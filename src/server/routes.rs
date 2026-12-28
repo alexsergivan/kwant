@@ -5256,7 +5256,9 @@ async fn run_kwant_turn_inner(
                         edited: super::delivery_check::edited_in(own_steps.as_ref()),
                         // kd4: only in a space with Dev mode on, as the production floor sees it (boxed:
                         // this turn's future is already large, see #1262 round 6)
-                        deploy: Box::pin(super::delivery_check::deploy_seen(&state.db, &target_kwant.id, workspace_dir.as_deref(), activity.as_ref())).await,
+                        deploy: Box::pin(super::delivery_check::deploy_seen(&state.db, &target_kwant.id, workspace_dir.as_deref(), activity.as_ref()))
+                            .await
+                            .map(|d| d.said(&text)),
                     };
                     // ...counting what the delivery's earlier turns did (F1)
                     let seen = match opts.delivery_seen.as_ref().map(|d| d.lock()) {

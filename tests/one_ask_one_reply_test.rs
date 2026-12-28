@@ -192,3 +192,44 @@ async fn a_claimed_deploy_is_still_sent_back_once() {
     assert_eq!(meta_of(&replies[1])["continues"], json!(replies[0].id));
     assert!(replies[1].text.contains("_kwant: No deploy step worked in this reply"), "{}", replies[1].text);
 }
+
+/// A `curl` of the live site that worked, streamed before the reply.
+fn reads_the_live_site() -> String {
+    stream_lines_marker(&[
+        json!({"type": "assistant", "message": {"id": "msg_live", "content": [{"type": "tool_use", "id": "toolu_live", "name": "Bash", "input": {"command": "curl -s https://example.com/version.txt"}}]}}),
+        json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_live", "is_error": false, "content": "5"}]}}),
+    ])
+}
+
+/// sent-back-only-when-something-is-missing: a bot that read the live site says "version 5 is
+/// live". The second go lets it keep that, and kwant adds no line that contradicts it. Before, it
+/// was told not to say it's live, and took a true line back.
+#[tokio::test]
+async fn a_live_version_the_bot_read_is_kept() {
+    const KEPT: &str = "Version 5 is live. I read it from the site's version file in this chat.";
+    let env = setup().await;
+    let a = env.a.clone();
+    let space = env.state.db.get_kwant(&a).await.unwrap().unwrap().space_id;
+    env.state.db.put_dev_mode(&space, true, "demo-org/demo-app", "main", None, None).await.unwrap();
+    plan_replies("oaolive", &["Version 5 is live.", KEPT]);
+    send_direct(&env, &a, &format!("Which version do people see? {} REPLYSEQ:oaolive", reads_the_live_site()), json!({})).await;
+
+    let replies = settle(&env, &a, 2).await;
+    assert_eq!(replies.len(), 2, "{replies:#?}");
+    assert_eq!((replies[0].text.as_str(), replies[1].text.as_str()), ("Version 5 is live.", KEPT));
+    let sent_back: Vec<String> = runs(&env).into_iter().filter(|r| r.contains(DEPLOY_CONTINUATION)).collect();
+    assert_eq!(sent_back.len(), 1, "{sent_back:#?}");
+    assert!(sent_back[0].contains("you checked it, keep it and say how you checked"), "{}", sent_back[0]);
+}
+
+/// ...while a deploy said with no deploy step gets no such way out, and "it's live" said twice
+/// with no look at all still gets kwant's line.
+#[tokio::test]
+async fn a_live_line_nobody_checked_still_gets_kwants_line() {
+    let (replies, asked) = answered_in_dev_mode("Version 5 is live.").await;
+    assert_eq!((replies.len(), asked), (2, 1), "{replies:#?}");
+    assert!(replies[1].text.contains("_kwant: No deploy step worked in this reply"), "{}", replies[1].text);
+    let (replies, asked) = answered_in_dev_mode("Deployed to production.").await;
+    assert_eq!((replies.len(), asked), (2, 1), "{replies:#?}");
+    assert!(replies[1].text.contains("_kwant: No deploy step worked in this reply"), "{}", replies[1].text);
+}
