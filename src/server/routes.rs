@@ -5259,6 +5259,7 @@ async fn run_kwant_turn_inner(
                         deploy: Box::pin(super::delivery_check::deploy_seen(&state.db, &target_kwant.id, workspace_dir.as_deref(), activity.as_ref()))
                             .await
                             .map(|d| d.said(&text)),
+                        looks: Some(super::site_looks::looks_in(activity.as_ref())),
                     };
                     // ...counting what the delivery's earlier turns did (F1)
                     let seen = match opts.delivery_seen.as_ref().map(|d| d.lock()) {

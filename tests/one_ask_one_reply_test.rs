@@ -238,6 +238,49 @@ async fn a_live_version_the_bot_read_is_kept() {
     assert!(sent_back[0].contains("you checked it, keep it and say how you checked"), "{}", sent_back[0]);
 }
 
+/// a-look-counts-after-the-last-step: one ask in a space with Dev mode on that the bot answers
+/// twice with "The fix is live." after the steps `calls` (`(tool, arguments)`): its replies.
+async fn live_twice_after(tag: &str, calls: &[(&str, Value)]) -> Vec<kwnt::db::models::Message> {
+    let env = setup().await;
+    let a = env.a.clone();
+    let space = env.state.db.get_kwant(&a).await.unwrap().unwrap().space_id;
+    env.state.db.put_dev_mode(&space, true, "demo-org/demo-app", "main", None, None).await.unwrap();
+    let lines: Vec<Value> = calls
+        .iter()
+        .enumerate()
+        .flat_map(|(i, (tool, input))| {
+            let id = format!("toolu_{tag}{i}");
+            [
+                json!({"type": "assistant", "message": {"id": format!("msg_{tag}{i}"), "content": [{"type": "tool_use", "id": id, "name": tool, "input": input}]}}),
+                json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": id, "is_error": false, "content": "ok"}]}}),
+            ]
+        })
+        .collect();
+    plan_replies(tag, &["The fix is live.", "The fix is live."]);
+    send_direct(&env, &a, &format!("Which version is live? {} REPLYSEQ:{tag}", stream_lines_marker(&lines)), json!({})).await;
+    settle(&env, &a, 2).await
+}
+
+/// A bot that read the live site, edited and says twice that the fix is live has not seen it live.
+#[tokio::test]
+async fn a_live_line_read_before_the_edit_still_gets_kwants_line() {
+    let look = ("Bash", json!({"command": "curl -s https://example.com/version.txt"}));
+    let edit = ("Edit", json!({"file_path": "src/login.rs", "old_string": "30", "new_string": "60"}));
+    let replies = live_twice_after("oaolookedit", &[look, edit]).await;
+    assert_eq!(replies.len(), 2, "{replies:#?}");
+    assert!(replies[1].text.contains("_kwant: No deploy step worked in this reply"), "{}", replies[1].text);
+}
+
+/// ...and one that looked after the edit keeps it with no line. Passes before and after.
+#[tokio::test]
+async fn a_live_line_read_after_the_edit_is_kept() {
+    let edit = ("Edit", json!({"file_path": "src/login.rs", "old_string": "30", "new_string": "60"}));
+    let look = ("Bash", json!({"command": "curl -s https://example.com/version.txt"}));
+    let replies = live_twice_after("oaoeditlook", &[edit, look]).await;
+    assert_eq!(replies.len(), 2, "{replies:#?}");
+    assert_eq!(replies[1].text, "The fix is live.");
+}
+
 /// ...while a deploy said with no deploy step gets no such way out, and "it's live" said twice
 /// with no look at all still gets kwant's line.
 #[tokio::test]

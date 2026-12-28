@@ -56,6 +56,7 @@ pub mod home_claims;
 pub mod picture_claims;
 pub mod point;
 pub mod delivery_check;
+pub mod site_looks;
 pub mod video;
 pub mod watch_video;
 pub mod questions;
