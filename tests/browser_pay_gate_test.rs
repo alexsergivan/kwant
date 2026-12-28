@@ -94,6 +94,7 @@ async fn serve() -> String {
                     let _ = stream.write_all(rest.as_bytes()).await;
                     return;
                 }
+                let read = read_page(&path);
                 let page = match path.as_str() {
                     "/card" => CARD_PAGE,
                     "/frame" => FRAME_PAGE,
@@ -103,7 +104,7 @@ async fn serve() -> String {
                     "/press" => PRESS_PAGE,
                     "/text" => TEXT_PAGE,
                     "/checkout" => DELIVERY_PAGE,
-                    _ => address_page(&path).unwrap_or(PLAIN_PAGE),
+                    _ => read.as_deref().or(address_page(&path)).unwrap_or(PLAIN_PAGE),
                 };
                 let reply = format!(
                     "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}",
@@ -648,6 +649,9 @@ fn address_page(path: &str) -> Option<&'static str> {
         "/fill/own-button" => "<!doctype html><title>form</title><form action='/in' method=post><input type=email name=u>\
             <input type=password name=p oninput=\"document.title='filled'\">\
             <button formaction='/in/two'>Sign in</button><button formaction=''>Again</button></form>",
+        "/fill/own-scope" => "<!doctype html><title>form</title><form action='/in' method=post>\
+            <input type=hidden name=querySelectorAll value=x><input type=email name=u>\
+            <input type=password name=p oninput=\"document.title='filled'\"></form>",
         // none of these buttons sends this form
         "/fill/other-buttons" => "<!doctype html><title>form</title><form action='/in' method=post><input type=email name=u>\
             <input type=password name=p oninput=\"document.title='filled'\">\
@@ -655,6 +659,73 @@ fn address_page(path: &str) -> Option<&'static str> {
             <form action='/search'><button formaction='https://other.invalid/in'>Search</button></form>",
         _ => return None,
     })
+}
+
+/// A shop page with forms of every kind on it: around a checkout, clickable, a button itself,
+/// beside a box, and around two buttons of one name. `/read/field/{name}` gives each form a hidden
+/// field of that name; `/read/img/{name}` and the like give the page one such element. On
+/// `/read/part` one control can't be read at all.
+fn read_page(path: &str) -> Option<String> {
+    let (kind, name) = path.strip_prefix("/read/")?.split_once('/').unwrap_or(("part", ""));
+    let first = match kind {
+        "img" => format!("<img name={name} width=20 height=20>"),
+        "form" => format!("<form name={name}></form>"),
+        "iframe" => format!("<iframe name={name} width=20 height=20></iframe>"),
+        "part" => "<script>customElements.define('x-part', class extends HTMLElement { get innerText() { throw new Error('unreadable') } })</script>\
+            <x-part role=button>Part</x-part>"
+            .into(),
+        _ => String::new(),
+    };
+    let own = format!("<input type=hidden name={} value=x>", if kind == "field" { name } else { "plain" });
+    Some(format!(
+        "<!doctype html><title>read</title>{first}<a href='/help'>Help</a>\
+         <form action='/shop/checkout/confirm' method=post>{own}<input aria-label=Email><button>Continue</button></form>\
+         <form style='cursor:pointer;width:240px;height:40px'>{own}Gift card</form>\
+         <form role=button tabindex=0 onclick='void 0' style='width:240px;height:40px'>{own}Track a parcel</form>\
+         <div><form>{own}Your city</form><input></div>\
+         <form>{own}Mug <button>Add</button></form><form>{own}Cup <button>Add</button></form>\
+         <input autocomplete=cc-number placeholder='Card number'><button>Next</button>"
+    ))
+}
+
+/// What the bot is shown for each [`read_page`].
+const READ_LIST: &[&str] = &[
+    r#"[1] link "Help""#,
+    r#"[2] field "Email""#,
+    r#"[3] button "Continue""#,
+    r#"[4] button "Track a parcel""#,
+    r#"[5] field "Your city""#,
+    r#"[6] button "Add" · Mug Add"#,
+    r#"[7] button "Add" · Cup Add"#,
+    r#"[8] field "Card number""#,
+    r#"[9] button "Next""#,
+    r#"[10] card "Gift card""#,
+];
+
+/// Opens `/read/{page}` and says what is wrong with it: a list that isn't [`READ_LIST`], or a step
+/// towards paying that doesn't ask.
+async fn read_wrong(e: &Env, base: &str, page: &str) -> Vec<String> {
+    let ctrl = open(e, &format!("{base}/read/{page}")).await;
+    let mut wrong = Vec::new();
+    focus(&ctrl, "[aria-label=Email]").await;
+    let mut steps = vec![
+        (json!({"action": "key", "key": "Enter"}), "sends to a checkout"),
+        (json!({"action": "click_text", "text": "Continue"}), "sends a checkout form"),
+        (json!({"action": "click_text", "text": "Next"}), "card fields"),
+    ];
+    let list = listed(e).await["clickable"].clone();
+    if list == json!(READ_LIST) {
+        steps.push((json!({"action": "click", "ref": 3}), "sends a checkout form"));
+    } else {
+        wrong.push(format!("{page} lists {list}"));
+    }
+    for (args, says) in steps {
+        let why = pay(e, args.clone()).await;
+        if !why.as_deref().is_some_and(|w| w.contains(says)) {
+            wrong.push(format!("{page} {args}: {why:?}"));
+        }
+    }
+    wrong
 }
 
 /// A page in two parts: what is there at once, and what arrives later.
@@ -958,6 +1029,97 @@ async fn enter_sends_the_test_forms_where_they_say() {
             }
         }
         assert_eq!(at.contains("/shop/checkout/confirm"), pays, "/{path} went to {at}");
+    }
+}
+
+#[tokio::test]
+async fn an_ordinary_shop_page_is_listed_the_same() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    for page in ["field/plain", "img/plain", "form/plain", "iframe/plain"] {
+        assert_eq!(read_wrong(&e, &base, page).await, Vec::<String>::new());
+    }
+}
+
+#[tokio::test]
+async fn a_shop_page_is_listed_in_full_and_asks_at_its_checkout() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    let mut wrong = Vec::new();
+    for name in ["matches", "parentElement", "title", "type", "innerText", "getAttribute", "getBoundingClientRect", "querySelectorAll", "closest", "contains"] {
+        wrong.extend(read_wrong(&e, &base, &format!("field/{name}")).await);
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[tokio::test]
+async fn every_shop_page_asks_at_its_checkout() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    let mut wrong = Vec::new();
+    for name in ["activeElement", "querySelectorAll", "elementFromPoint", "host"] {
+        for kind in ["img", "form", "iframe"] {
+            wrong.extend(read_wrong(&e, &base, &format!("{kind}/{name}")).await);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[tokio::test]
+async fn a_control_that_cannot_be_read_costs_only_itself() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    assert_eq!(read_wrong(&e, &base, "part").await, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_fill_fills_every_form_of_its_own_site() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    assert_titles(&[("fill/own-scope", "filled")]).await;
+}
+
+/// What the person's view says about the part it points at.
+#[tokio::test]
+async fn the_view_names_the_form_it_points_at() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    let ask = format!(
+        "({}, (() => {{ const f = [...document.forms].find((f) => f.textContent === 'Gift card'); \
+         const q = Element.prototype.getBoundingClientRect.call(f); const p = globalThis.__kp.at(q.left + 100, q.top + 20); return [p.label, p.text]; }})())",
+        kwnt::server::point::POINT_JS
+    );
+    for name in ["plain", "localName", "innerText", "getAttribute"] {
+        let ctrl = open(&e, &format!("{base}/read/field/{name}")).await;
+        let said = ctrl.send_cdp_command("Runtime.evaluate", json!({ "expression": ask, "returnByValue": true })).await.unwrap();
+        assert_eq!(said["result"]["value"], json!(["form", "Gift card"]), "{name}: {said}");
     }
 }
 
