@@ -28,7 +28,8 @@ const YES = 'Yes, update the public game', NO = 'Not yet';
 const ROW = `team:studio:update:${ADDRESS}`;
 const REFUSED = { error: 'kwant can’t save “don’t ask again” for this one now. You can still pick an answer.', code: 'standing_yes_refused' };
 const OFFER = { name: 'Sky Harbor', address: ADDRESS, choice: 0, yeses: 2, scope: 'team', covers: 'Game Studio', bot: 'Robin', tests: 'passed', days: 30, a_day: 5 };
-const OFFER_TEXT = `You’ve said yes to this twice. You can also say yes to the next updates of ${ADDRESS}, by every bot in Game Studio: for 30 days, at most 5 a day. kwant goes by what the bots say: it can’t check the address or the tests.`;
+const OFFER_TEXT = [`You’ve said yes to this twice. You can also say yes to the next updates of ${ADDRESS} by every bot in Game Studio, for 30 days and at most 5 a day.`,
+  'They still ask if a test failed, it costs money or it can’t be undone. kwant can’t check that, or the address: it goes by what the bots say.'];
 const DONT_ASK = 'Yes, and don’t ask again before updating Sky Harbor';
 const ANYWAY = 'You said not to ask before updating Sky Harbor. This time Finn says a test failed, so kwant asks.';
 const FAILED = 'Couldn’t take that back. Try again.';
@@ -62,14 +63,16 @@ const click = async (el) => {
 describe('the card', () => {
   test('the offer: what one yes covers, and that kwant only has the bots’ word', async () => {
     const box = (await question(card({ offer: OFFER }))).querySelector('[data-standing-offer]');
-    assert.equal(flat(box.querySelector('p')), OFFER_TEXT);
+    assert.deepEqual([...box.querySelectorAll('p')].map(flat), OFFER_TEXT);
     assert.equal(flat(box.querySelector('button')), DONT_ASK);
-    assert.equal(box.querySelector('button').getAttribute('aria-describedby'), box.querySelector('p').id);
+    assert.equal(box.querySelector('button').getAttribute('aria-describedby'), box.querySelector('div').id);
+    assert.equal(box.querySelectorAll('div[id] p').length, 2, 'a screen reader hears both paragraphs');
   });
 
   test('the offer for one bot, after more than two yeses', async () => {
     const host = await question(card({ offer: { ...OFFER, yeses: 3, scope: 'bot', covers: 'Robin' } }));
-    assert.equal(flat(host.querySelector('[data-standing-offer] p')), `You’ve said yes to this 3 times. You can also say yes to the next updates of ${ADDRESS}, by Robin: for 30 days, at most 5 a day. kwant goes by what Robin says: it can’t check the address or the tests.`);
+    assert.deepEqual([...host.querySelectorAll('[data-standing-offer] p')].map(flat), [`You’ve said yes to this 3 times. You can also say yes to the next updates of ${ADDRESS} by Robin, for 30 days and at most 5 a day.`,
+      'Robin still asks if a test failed, it costs money or it can’t be undone. kwant can’t check that, or the address: it goes by what Robin says.']);
   });
 
   test('the tap sends the bot’s yes with "always", and a plain Yes sends the choice alone', async () => {
@@ -127,7 +130,7 @@ describe('the card', () => {
 });
 
 describe('Allowed without asking', () => {
-  const row = (over = {}) => ({ id: ROW, scope: 'team', team_id: 'studio', team_name: 'Game Studio', kind: 'update', name: 'Sky Harbor', address: ADDRESS, target: ADDRESS, value: ADDRESS, label: 'updating Sky Harbor', tool_name: 'ask_user', conversation: null, conversation_kind: 'team', conversation_label: 'every bot in Game Studio', created_at: iso(NOW - 26 * HOUR), ...over });
+  const row = (over = {}) => ({ id: ROW, scope: 'team', team_id: 'studio', team_name: 'Game Studio', kind: 'update', name: 'Sky Harbor', address: ADDRESS, target: ADDRESS, value: ADDRESS, label: 'updating Sky Harbor', tool_name: 'ask_user', conversation: null, conversation_kind: 'team', conversation_label: 'every bot in Game Studio', created_at: iso(NOW - 26 * HOUR), until: iso(NOW - 26 * HOUR + 30 * DAY), ...over });
   const own = row({ id: `bot:update:${ADDRESS}`, scope: 'bot', team_id: undefined, team_name: undefined, conversation_kind: 'bot', conversation_label: 'every chat and routine' });
   const site = { scope: 'bot', kind: 'host', target: 'fonts.example.com', value: 'fonts.example.com', tool_name: 'WebFetch', conversation: null, conversation_kind: 'bot', conversation_label: '', created_at: iso(NOW - 6 * DAY) };
   let calls, reply;
@@ -143,12 +146,14 @@ describe('Allowed without asking', () => {
   };
   const words = (host) => [...host.querySelectorAll('[data-always-allowed-row]')].map((r) => [...r.querySelectorAll('p')].map(flat));
 
-  test('the row says what, where and since when, and the intro fits it', async () => {
+  test('the row says what, where and until when, and the intro fits it', async () => {
     const host = await list([row(), site]);
-    assert.deepEqual(words(host), [['Updating Sky Harbor', `only ${ADDRESS}, for every bot in Game Studio · allowed yesterday`], ['Going online to fonts.example.com', 'in every chat and routine · allowed 6 days ago']]);
+    assert.deepEqual(words(host), [['Updating Sky Harbor', `only ${ADDRESS}, for every bot in Game Studio · until Jan 24`], ['Going online to fonts.example.com', 'in every chat and routine · allowed 6 days ago']]);
     assert.match(flat(host), /You allowed these yourself\. Each one goes ahead without a card where it says, also after kwant restarts\./);
     assert.doesNotMatch(flat(host), /You answered Always allow/);
-    assert.deepEqual(words(await list([own])), [['Updating Sky Harbor', `only ${ADDRESS}, in every chat and routine · allowed yesterday`]]);
+    assert.deepEqual(words(await list([own])), [['Updating Sky Harbor', `only ${ADDRESS}, in every chat and routine · until Jan 24`]]);
+    const time = (await list([row()])).querySelector('time');
+    assert.deepEqual([time.dateTime || time.getAttribute('datetime'), time.title.startsWith('Allowed ')], [row().until, true]);
   });
 
   test('Take back, for the team and for one bot', async () => {
@@ -240,6 +245,11 @@ describe('in the real app', { skip }, () => {
       await note.waitFor();
       assert.equal(await textOf(note), 'Every bot in Game Studio won’t ask again before updating Sky Harbor, until Jan 25.');
       assert.equal(await page.locator('[data-standing-offer]').count(), 0);
+      const off = await note.evaluate((e) => {
+        const icon = e.querySelector('svg').getBoundingClientRect(), p = e.querySelector('p');
+        return Math.abs(icon.top + icon.height / 2 - p.getBoundingClientRect().top - parseFloat(getComputedStyle(p).lineHeight) / 2);
+      });
+      assert.ok(off <= 1.5, `the double check is ${off} px off the middle of its line`);
       await note.getByRole('button', { name: 'Take back: updating Sky Harbor, for every bot in Game Studio' }).click();
       await page.locator('[data-standing-yes="off"]').waitFor();
       assert.equal(await textOf(note), TAKEN);
