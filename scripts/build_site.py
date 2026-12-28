@@ -618,7 +618,7 @@ def trust_strip():
 # ---- The /for/ pages: one template, three sets of words ----
 CODING_WORKS = [
     ("Claude Code, Codex, Grok CLI", "Use the logins you already pay for. When one runs out, the next takes over."),
-    ("API keys or your own server", "Anthropic, OpenAI or xAI keys, local Ollama, or an OpenAI-compatible server."),
+    ("API keys or your own server", "Anthropic, OpenAI, xAI or Mistral keys, local Ollama, or an OpenAI-compatible server."),
     ("Any MCP server", "Give bots your own tools."),
     ("A private browser", "Bots open pages in their own browser, and you can point at what’s wrong."),
     ("VM mode", "Run a bot’s work inside a container."),
@@ -684,7 +684,7 @@ PERSONAS = {
         "works_h": "It works with the tools you already use.",
         "works": [("Gmail or Outlook drafts", "Replies are saved in your mail app, still unsent."),
                   ("Any mailbox, read-only", "Bots read new mail over IMAP. They can’t send from it."),
-                  ("Inbox", "What finished, what’s stuck and the one thing that waits for you."),
+                  ("Needs you", "What finished, what’s stuck and the one thing that waits for you."),
                   ("Routines", "Morning orders, new enquiries, a Friday wrap-up. Off until you turn them on."),
                   ("A space per client", "Each space has its own bots, chats, accounts and rules. Nothing leaks between them."),
                   ("A CRM", "The Sales pack skips companies you already have."),

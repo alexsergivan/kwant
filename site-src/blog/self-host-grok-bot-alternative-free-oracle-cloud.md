@@ -219,14 +219,14 @@ kwant does not come with a model of its own. Your bots run on AI accounts you al
 
 The sign-ins need the matching tool from `KWNT_CLIS` in step 6. API keys, custom servers and Ollama do not.
 
-Open **Settings → This space → Accounts**. While nothing is connected, it offers three ways to start: **Sign in with Claude**, **Sign in with ChatGPT** and **Paste an API key**.
+Open **Settings → This space → Apps & accounts**, then **Sign-ins and settings**. While nothing is connected, it offers four ways to start: **Sign in with Claude**, **Sign in with ChatGPT**, **Paste an API key** and **Use your own model server**.
 
 <figure>
   <div class="frame"><img src="{{root}}assets/media/oracle-free-kwant-accounts.webp" width="1300" height="1440" loading="lazy" decoding="async" alt="kwant's Accounts settings: Claude, Codex and Grok on This machine, each marked Signed out, and three ways to start: Sign in with Claude with your Claude Pro or Max plan, Sign in with ChatGPT through Codex with your ChatGPT plan, or paste an Anthropic, OpenAI or xAI API key"></div>
-  <figcaption>Settings → This space → Accounts on our test server, before any sign-in. Our test image had all three tools, so Claude, Codex and Grok each show Signed out; you see the ones you put in <code>KWNT_CLIS</code>.</figcaption>
+  <figcaption>The page on our test server on 2026-11-05, before any sign-in. It was called Accounts then, and had three ways to start. Our test image had all three tools, so Claude, Codex and Grok each show Signed out; you see the ones you put in <code>KWNT_CLIS</code>.</figcaption>
 </figure>
 
-**Sign in with your plan.** **Sign in with Claude** opens claude.ai in a new tab, and you paste the one-time code it shows back into kwant. **Sign in with ChatGPT** works through Codex's own sign-in: kwant shows a link, and you open it and enter the code. For Grok, choose **Add account** on the Grok card under **Engines & accounts**; it works like ChatGPT's. A sign-in you start in the app expires after 10 minutes ([accounts docs](https://kwant.si/docs/accounts)).
+**Sign in with your plan.** **Sign in with Claude** opens claude.ai in a new tab, and you paste the one-time code it shows back into kwant. **Sign in with ChatGPT** works through Codex's own sign-in: kwant shows a link, and you open it and enter the code. For Grok, choose **Add account** on the Grok card under **AIs & accounts**; it works like ChatGPT's. A sign-in you start in the app expires after 10 minutes ([accounts docs](https://kwant.si/docs/accounts)).
 
 You can also sign in from the server's terminal, in your SSH session:
 
@@ -243,7 +243,7 @@ Run only the ones for the tools you built in. We tried the Grok one: it prints a
   <figcaption>The Grok sign-in waiting for you to approve it. We replaced the code with X's. From our test run.</figcaption>
 </figure>
 
-**Paste an API key.** This takes an Anthropic, OpenAI or xAI key. Keys are write-only: kwant never shows a saved key again ([accounts docs](https://kwant.si/docs/accounts)).
+**Paste an API key.** This takes an Anthropic, OpenAI, xAI or Mistral key. Keys are write-only: kwant never shows a saved key again ([accounts docs](https://kwant.si/docs/accounts)).
 
 **Any other model.** Choose **Add a custom server** on the Custom API card. Pick the format, **OpenAI-compatible** or **Anthropic-compatible**, then paste the server's address and its key. kwant reads the server's model list when you save, and shows whether the server is ready, unreachable or rejected the key. The form has a fill-in button for OpenRouter (`https://openrouter.ai/api/v1`), where one key reaches models from many providers. Google's Gemini API has an OpenAI-compatible address too, `https://generativelanguage.googleapis.com/v1beta/openai/` ([Google's docs](https://ai.google.dev/gemini-api/docs/openai), checked 2026-11-05).
 

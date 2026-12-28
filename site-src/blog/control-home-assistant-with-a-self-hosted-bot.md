@@ -166,7 +166,7 @@ Open the team's routines, review the prompt, then switch Lights out on when you'
 
 ## 9. Models for House
 
-The Home team's **A local model** need is optional; it opens Accounts so you can add Ollama (or another local endpoint). A local model keeps the house on your computer, but **for House, prefer a cloud account or a larger local model**.
+The Home team's **A local model** need is optional; it opens **Apps & accounts** so you can add Ollama (or another local endpoint). A local model keeps the house on your computer, but **for House, prefer a cloud account or a larger local model**.
 
 What we actually saw with Ollama:
 
@@ -192,7 +192,7 @@ If you do pin 7B, keep the prompts specific, and open **Details** whenever the r
 | The bot says it is unlocking or turning something off, but Details shows no steps | Nothing ran. The 7B House bot did this after a confirmation to unlock the front door. Don't trust the claim; pin a cloud or larger model. |
 | A lock, door, garage, gate or alarm ran without a card | It shouldn't, in any approval mode, if a tool actually ran. Check **Details**. A sentence with no tool call is a model claim, not a completed action, and is not this always-ask card. |
 | A routine runs but does not turn lights off | Read the routine reply and **Details**. If it says a step was waiting for your approval, allow the card or tighten the prompt. Confirm the lights are exposed. |
-| **No account can run bots here yet** / **Add an AI account first** | Add or re-enable Ollama (or another account) under **Settings → This space → Accounts**. |
+| **No account can run bots here yet** / **Add an AI account first** | Add or re-enable Ollama (or another account) under **Settings → This space → Apps & accounts**. |
 | **The model request failed: connection failed** or `model '…' not found` | Ollama is down, or the pinned model name no longer exists. Check `ollama list` and the account in that space. |
 
 ## Advanced: adding Home Assistant as a generic MCP server
