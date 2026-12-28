@@ -266,6 +266,28 @@ async fn a_question_answered_after_the_result_reaches_the_leads_next_turn_once()
     assert_eq!(prompts_with(&["teammate says greenkites", NOTE]).len(), 1);
 }
 
+/// The person writes to the lead while it still answers their message before: the lead's reply to that
+/// one is saved after the new message, so the chat's newest line isn't the person's any more. The new
+/// message's turn still has what they told the teammate meanwhile.
+#[tokio::test]
+async fn a_message_sent_while_the_lead_answers_another_hears_the_words_too() {
+    let env = setup().await;
+    let d = quiet_hand_off(&env, &env.ann, "Tulip bed", None).await;
+    let hold = env.tmp.path().join("lead");
+    let before = write_to_lead(&env.app, &env.lead, &format!("Tulips: one moment HOLD:{}", hold.display())).await;
+    wait_for("the lead's first turn to start", || async { !prompts_with(&["Tulips: one moment"]).is_empty() }).await;
+    write_and_wait(&env, &d.thread_id, "Only white tulips SAY:whitetulips").await;
+
+    let id = write_to_lead(&env.app, &env.lead, "Tulips: what is next?").await;
+    assert!(env.state.turns.on_its_way(&before), "the lead still answers the first message");
+    std::fs::write(&hold, "go").unwrap();
+    turn_over(&env.state, &id).await;
+    let next = the_prompt(&["### Current User Request:\nTulips: what is next?"]);
+    assert!(next.split("### Current User Request:").next().unwrap().contains("noted"), "the first reply came in between: {next}");
+    assert_eq!(next.matches("Only white tulips").count(), 1, "{next}");
+    assert_eq!(next.matches("teammate says whitetulips").count(), 1, "{next}");
+}
+
 /// Two tasks go out together, `label` and `other`. The person writes `text` to the teammate that
 /// finished first, and it answers; then the other one is done too. The turn with both results.
 async fn written_between_two_results(env: &Env, label: &str, other: &str, text: &str) -> String {
