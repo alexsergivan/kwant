@@ -1289,7 +1289,7 @@ async fn a_leads_mention_that_ends_on_a_busy_browser_step_is_retried_as_a_hand_o
     })
     .await;
     let note = channel_messages(&env, &d.thread_id).await.into_iter().find(|m| meta_kind(m).as_deref() == Some("browser_busy_retry")).unwrap();
-    assert!(note.text.contains(&specialist) && note.text.contains("retry 1 of 2"), "{}", note.text);
+    assert!(note.text.contains(&specialist) && note.text.contains("(try 1 of 2)"), "{}", note.text);
     // It waits its cooldown, still running: no result, nothing failed back to the lead
     assert_eq!(delegation_status(&env, &d.id).await, "running");
     let d = env.state.db.get_delegation(&d.id).await.unwrap().unwrap();
@@ -1362,7 +1362,7 @@ async fn a_teammates_mention_that_ends_on_a_busy_browser_step_parks_a_retry_in_t
     })
     .await;
     let note = channel_messages(&env, &channel).await.into_iter().find(|m| meta_kind(m).as_deref() == Some("browser_busy_retry")).unwrap();
-    assert!(note.text.contains(&lead) && note.text.contains("retry 1 of 2"), "the retry is said in the chat: {}", note.text);
+    assert!(note.text.contains(&lead) && note.text.contains("(try 1 of 2)"), "the retry is said in the chat: {}", note.text);
     assert!(env.state.db.list_delegations(Some(&env.specialist), None, 10).await.unwrap().is_empty(), "not a delegation");
 }
 
