@@ -903,7 +903,7 @@ impl Stepping {
     async fn is_stuck(&self, step: &str, bot: &str) {
         assert!(!self.looks_in(0).await, "the step got another turn");
         let c = self.change().await;
-        let line = format!("Stuck at the {step} of “Add an export”: {bot}'s model declined the request, so the step got no more turns.");
+        let line = format!("{bot}'s model declined the {step} step. To go on, write in the chat and word it differently.");
         assert_eq!((c.drive.stuck_line.as_deref(), c.drive.nudges), (Some(line.as_str()), 0));
         assert!(c.drive.stuck_at.is_some() && c.closed_at.is_none(), "{c:?}");
         assert!(!self.looks_in(11).await && !self.looks_in(60).await, "the step got another turn");

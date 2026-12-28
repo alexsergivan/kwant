@@ -2657,14 +2657,16 @@ fn mark_stuck(c: &mut Change, method: &Method, at: chrono::DateTime<chrono::Utc>
         return;
     };
     let step = stage(method, &c.steps[i].id).map_or_else(|| c.steps[i].id.clone(), |s| s.label.clone());
-    let why = match declined {
-        Some(bot) => format!("{bot}'s model declined the request, so the step got no more turns"),
-        None if failed => format!("kwnt gave it {MAX_NUDGES} more turns and its last turn failed"),
-        None => format!("kwnt gave it {MAX_NUDGES} more turns and it didn't end with `Done:`"),
+    let line = match declined {
+        Some(bot) => format!("{bot}'s model declined the {step} step. To go on, write in the chat and word it differently."),
+        None => {
+            let why = if failed { "its last turn failed" } else { "it didn't end with `Done:`" };
+            format!("Stuck at the {step} of “{}”: kwnt gave it {MAX_NUDGES} more turns and {why}.", c.title)
+        }
     };
     c.drive.step_id = Some(c.steps[i].id.clone());
     c.drive.stuck_at = Some(at);
-    c.drive.stuck_line = Some(format!("Stuck at the {step} of “{}”: {why}.", c.title));
+    c.drive.stuck_line = Some(line);
 }
 
 /// The watchdog's turn for step `step` of change `title`. `yours`: the runner wears it; else it is
@@ -4070,7 +4072,7 @@ mod tests {
         nudged(&mut c, t0, true);
         assert_eq!(drive_call(&c, t0, t0, false, true, false), DriveCall::Stuck, "after a turn that failed for another reason too");
         mark_stuck(&mut c, kwant(), t0, false, Some("Dev"));
-        assert_eq!(c.drive.stuck_line.as_deref(), Some("Stuck at the s0 of “x”: Dev's model declined the request, so the step got no more turns."));
+        assert_eq!(c.drive.stuck_line.as_deref(), Some("Dev's model declined the s0 step. To go on, write in the chat and word it differently."));
         assert_eq!(drive_call(&c, t0, t0, false, true, false), DriveCall::Wait, "it is said once");
     }
 
