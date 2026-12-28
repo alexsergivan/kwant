@@ -57,7 +57,7 @@ use super::routes::TurnScope;
 use super::AppState;
 use crate::db::framework_changes::{Change, Gate, NewChange, StepState, PATH_BY_LEAD, PATH_BY_LEAD_PICKED, PATH_BY_PERSON};
 use crate::db::models::{Kwant, Message, Team};
-use crate::db::questions::{QuestionPlace, QuestionReason};
+use crate::db::questions::{QuestionPlace, QuestionReason, MAX_ANSWER_CHARS};
 use crate::db::waiting::NewWaitingItem;
 use crate::teams::methods::{self, Hat, Method, Stage, DEFAULT_ID};
 use axum::{
@@ -152,6 +152,9 @@ struct Starts {
     /// The moved step that waits for the person to check an earlier browser step ([`next_turn`]),
     /// until a turn starts it. Their answer there isn't a talk the watchdog keeps out of.
     checking: Option<String>,
+    /// When the person last let the change go on without writing in its chat ([`went_on`]): a Stop
+    /// from before that is over ([`stop_holds`]).
+    went_on: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 static STARTS: std::sync::Mutex<BTreeMap<String, Starts>> = std::sync::Mutex::new(BTreeMap::new());
@@ -175,6 +178,26 @@ fn handed_on(change_id: &str) {
 
 fn forget_starts(change_id: &str) {
     STARTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(change_id);
+}
+
+/// The person let the work in chat `context_id` go on with a button that writes nothing there: Retry
+/// or a late Allow on an approval card.
+pub(super) async fn went_on(state: &AppState, context_id: &str) {
+    if let Ok(Some(c)) = state.db.open_framework_change(context_id).await {
+        with_starts(&c.change_id, |s| s.went_on = Some(chrono::Utc::now()));
+    }
+}
+
+/// Whether the person pressed Stop on a reply in the chat of `c` and hasn't written there, or let it
+/// go on ([`went_on`]), since. A turn that an archive, a move, a bot or the silent-turn sweep ended
+/// is no such Stop: its line doesn't say it was the person's.
+fn stop_holds(c: &Change, msgs: &[Message]) -> bool {
+    let went_on = with_starts(&c.change_id, |s| s.went_on);
+    msgs.iter()
+        .rev()
+        .take_while(|m| !super::routes::is_persons(m))
+        .filter(|m| super::routes::persons_stop(m))
+        .any(|m| went_on.is_none_or(|w| m.created_at.is_none_or(|t| t > w)))
 }
 
 /// The step `c` is on: the one that's now, else the one waiting on its card.
@@ -1094,8 +1117,10 @@ fn review_gate(c: &Change, method: &Method) -> Option<usize> {
 const CHOICE_FILLER: [&str; 12] = ["ok", "okay", "yes", "no", "just", "please", "thanks", "thank", "you", "lets", "let's", "then"];
 
 /// The bare answers that go on with the findings open.
-const NO_FIX: [&str; 9] =
-    ["don't fix it", "dont fix it", "do not fix it", "don't fix them", "dont fix them", "do not fix them", "skip the fix", "skip it", "skip"];
+const NO_FIX: [&str; 13] = [
+    "don't fix it", "dont fix it", "do not fix it", "don't fix them", "dont fix them", "do not fix them", "skip the fix", "skip it", "skip",
+    "leave it", "leave them", "leave it open", "leave them open",
+];
 
 /// Whether the answer on a [`review_gate`]'s card goes on with the findings open: only that choice,
 /// bare. A plain no does too, but on a card an older kwnt asked (`older`) it answers "Approve?", so
@@ -1107,6 +1132,197 @@ fn leaves_open(answer: &str, older: bool) -> bool {
     NO_FIX.contains(&words.join(" ").as_str())
         || (!older && words.is_empty() && all.contains(&"no") && !all.contains(&"yes"))
         || (older && words.first().is_some_and(|w| w.starts_with("approve")) && approves(answer))
+}
+
+/// What an answer at a [`review_gate`] means ([`meant`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Meant {
+    /// The Build goes again, with what they wrote as its note.
+    Fix,
+    /// The next step, with the findings open.
+    GoOn,
+    /// Neither: a question, a wait, or words that don't say which. The card stays open.
+    NotYet,
+}
+
+/// How much one clause of an answer says ([`clause`]); the strongest clause decides ([`meant`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Says {
+    /// What they want, without telling anyone to do it ("it should be blue").
+    Wish,
+    /// Nothing that starts work ("the reviewer is wrong").
+    Unclear,
+    /// Work to do ("cover the retry").
+    Work,
+    /// A question or a wait. It wins over work beside it: a Build that starts by mistake costs more
+    /// than one more answer.
+    Hold,
+}
+
+/// Words that say nothing at the start of a clause, besides [`YES`].
+const LEAD_IN: [&str; 24] = [
+    "ok", "okay", "no", "please", "pls", "thanks", "thank", "you're", "lets", "let's", "then", "and", "so", "well", "hmm", "oh", "hey", "hi",
+    "sorry", "actually", "also", "first", "right", "great",
+];
+const YES: [&str; 6] = ["yes", "yeah", "yep", "yup", "sure", "absolutely"];
+/// What to do with the findings, as an order or a request.
+const WORK: [&str; 56] = [
+    "fix", "repair", "solve", "resolve", "address", "handle", "correct", "cover", "test", "add", "keep", "remove", "delete", "drop", "change",
+    "replace", "rename", "move", "use", "make", "update", "write", "rewrite", "revert", "restore", "undo", "refactor", "clean", "split", "put",
+    "set", "adjust", "tweak", "include", "ensure", "apply", "implement", "simplify", "limit", "swap", "do", "try", "start", "run", "build",
+    "rebuild", "improve", "finish", "check", "show", "return", "document", "log", "validate", "merge", "redo",
+];
+/// [`WORK`] that asks for a look, not a fix, in "can you …?".
+const LOOK: [&str; 4] = ["check", "show", "finish", "merge"];
+const WAIT: [&str; 18] = [
+    "wait", "hold", "hang", "stop", "pause", "cancel", "abort", "later", "tomorrow", "maybe", "perhaps", "nope", "nah", "nevermind", "unsure",
+    "idk", "dunno", "tell",
+];
+const EXPLAIN: [&str; 8] = ["explain", "describe", "clarify", "elaborate", "remind", "summarize", "summarise", "list"];
+const WHICH: [&str; 11] = ["which", "what", "what's", "whats", "why", "who", "who's", "whose", "how", "how's", "hows"];
+const IS_IT: [&str; 27] = [
+    "is", "are", "am", "was", "were", "does", "did", "has", "will", "would", "could", "can", "should", "shall", "may", "might", "isn't", "aren't",
+    "wasn't", "doesn't", "didn't", "can't", "couldn't", "won't", "wouldn't", "shouldn't", "any",
+];
+/// "I …" with one of these is about the person's own next move, not the Build's.
+const THINK: [&str; 21] = [
+    "know", "see", "think", "look", "check", "decide", "read", "ask", "understand", "sure", "unsure", "back", "wait", "hold", "stop", "info",
+    "information", "details", "time", "later", "wondering",
+];
+
+/// The clauses of `text`: their words, whether they open their sentence, and whether it ends in "?".
+fn clauses(text: &str) -> Vec<(Vec<&str>, bool, bool)> {
+    let mut all = Vec::new();
+    for line in text.lines() {
+        let (mut from, mut words) = (all.len(), Vec::new());
+        for token in line.split_whitespace().chain(["."]) {
+            let end = token.trim_end_matches(['"', '\'', ')', '”', '*']);
+            let word = token.trim_matches(|c: char| !c.is_alphanumeric());
+            if !word.is_empty() && word != "but" {
+                words.push(word);
+            }
+            let sentence = end.ends_with(['.', '!', '?', '…']);
+            if (sentence || word.is_empty() || word == "but" || end.ends_with([',', ';', ':'])) && !words.is_empty() {
+                all.push((std::mem::take(&mut words), all.len() == from, false));
+            }
+            if sentence {
+                all[from..].iter_mut().for_each(|c| c.2 = end.ends_with('?'));
+                from = all.len();
+            }
+        }
+    }
+    all
+}
+
+/// What one clause says, without its [`LEAD_IN`]; `None` when nothing is left. `opens`, `asks`: it
+/// opens its sentence, and that ends in "?" (so "…, which is slow" is no question).
+fn clause(words: &[&str], opens: bool, asks: bool) -> Option<Says> {
+    let at = words.iter().position(|w| !LEAD_IN.contains(w) && !YES.contains(w))?;
+    let mut w = &words[at..];
+    let of = |i: usize| w.get(i).copied().unwrap_or("");
+    if ["just", "only"].contains(&of(0)) {
+        if w.len() == 1 || (!asks && !WORK.contains(&of(1)) && !WAIT.contains(&of(1)) && !["don't", "dont", "a", "one"].contains(&of(1))) {
+            return Some(if w.len() == 1 { Says::Unclear } else { Says::Work }); // "only the first one"
+        }
+        w = &w[1..];
+    }
+    let of = |i: usize| w.get(i).copied().unwrap_or("");
+    let (first, second, last) = (of(0), of(1), of(w.len() - 1));
+    let question = opens || asks;
+    let them = ["you", "we", "i", "they"];
+    let work = |i: usize| WORK.contains(&of(i));
+
+    if WAIT.contains(&first)
+        || EXPLAIN.contains(&first)
+        || ["later", "tomorrow", "tonight"].contains(&last)
+        || (first == "not" && ["yet", "now", "sure", "today"].contains(&second))
+        || (asks && WHICH.contains(&last))
+        || matches!((first, second), ("never", "mind") | ("let", "me") | ("do", "nothing") | ("give" | "show" | "send", "me" | "us"))
+        || (["one", "a"].contains(&first) && ["moment", "sec", "second", "minute", "min"].contains(&second))
+    {
+        return Some(Says::Hold);
+    }
+    let not = if ["don't", "dont"].contains(&first) { 1 } else if (first, second) == ("do", "not") { 2 } else { 0 };
+    if not > 0 {
+        let put_off = ["yet", "now", "until", "before", "today"].iter().any(|p| w.contains(p)) || last == "anything";
+        return Some(match of(not) {
+            "start" | "begin" | "build" | "proceed" | "continue" | "go" | "run" | "do" => Says::Hold,
+            "fix" | "change" | "touch" | "bother" if put_off => Says::Hold,
+            "skip" | "leave" | "ignore" | "forget" | "miss" => Says::Work,
+            _ => Says::Unclear,
+        });
+    }
+    // "can you …": a request when it names work, else a question
+    if ["can", "could", "would", "can't", "couldn't"].contains(&first) && ["you", "we"].contains(&second) {
+        let i = (2..w.len()).find(|&i| !["please", "just", "also", "only", "first", "then", "at", "least"].contains(&of(i))).unwrap_or(w.len());
+        return Some(if work(i) && !LOOK.contains(&of(i)) { Says::Work } else { Says::Hold });
+    }
+    if WHICH.contains(&first)
+        || IS_IT.contains(&first)
+        || (["when", "where"].contains(&first) && IS_IT.contains(&second))
+        || (["do", "have"].contains(&first) && them.contains(&second))
+    {
+        return Some(if question { Says::Hold } else { Says::Unclear });
+    }
+    if work(0) || (first == "go" && ["ahead", "for", "with"].contains(&second)) {
+        return Some(Says::Work);
+    }
+    if first == "you" && ["can", "could", "should", "must", "may"].contains(&second) && work(2) {
+        return Some(Says::Work);
+    }
+    if let Some(i) = w.iter().position(|w| ["should", "must"].contains(w)) {
+        return Some(if work(i + 1) || of(i + 1) == "be" { Says::Wish } else { Says::Unclear });
+    }
+    if ["i", "i'm", "im", "i'll", "i'd", "we", "we'll"].contains(&first) {
+        if w.iter().any(|w| THINK.contains(w)) {
+            return Some(Says::Hold);
+        }
+        if w.iter().any(|w| ["want", "need", "like", "prefer"].contains(w)) {
+            return Some(Says::Wish);
+        }
+    }
+    Some(if ["approve", "approved"].contains(&first) { Says::Wish } else { Says::Unclear })
+}
+
+/// What the person's `answer` at a [`review_gate`] means. Its strongest clause decides ([`Says`]),
+/// so a question mark alone makes no question ("can you fix only the first one?") and a note may
+/// open with a yes or a no. What doesn't say which of the two it wants is [`Meant::NotYet`].
+fn meant(answer: &str, older: bool) -> Meant {
+    // What kwnt adds to the bot's prompt about files sent along isn't the person's
+    let said = ["\n\n[Attached files]\n", "\n\n[Pointed at]\n"].iter().fold(answer, |a, note| a.split(note).next().unwrap_or(a)).trim();
+    let text = without_mentions(said).trim().to_lowercase().replace('\u{2019}', "'");
+    let asks = text.ends_with('?');
+    if !asks && leaves_open(said, older) {
+        return Meant::GoOn;
+    }
+    if !text.contains(char::is_alphanumeric) {
+        // An empty answer is an older kwnt's "Ask for changes" without a note
+        let yes = answer.trim().is_empty() || text.contains(['✓', '✔', '✅', '👍', '👌']);
+        return if yes { Meant::Fix } else { Meant::NotYet };
+    }
+    if fix_request(said).is_none() {
+        return Meant::Fix;
+    }
+    let all = clauses(&text);
+    let agreed = all.first().is_some_and(|(words, ..)| YES.contains(&words[0]));
+    let says = all.iter().filter_map(|(words, opens, asks)| {
+        Some(match clause(words, *opens, *asks)? {
+            Says::Unclear if agreed && !asks => Says::Wish, // "yes, the retry too"
+            Says::Wish if *asks => Says::Unclear,
+            says => says,
+        })
+    });
+    match says.max() {
+        Some(Says::Work | Says::Wish) => Meant::Fix,
+        Some(_) => Meant::NotYet,
+        // "ok, thanks"; a no to an older card's "Approve?" asks for the fix
+        None => {
+            let has = |word: &dyn Fn(&str) -> bool| all.iter().any(|(words, ..)| words.iter().any(|w| word(w)));
+            let yes = has(&|w| YES.contains(&w) || ["ok", "okay"].contains(&w));
+            let no = has(&|w| w == "no");
+            if !asks && ((yes && !no) || (older && no)) { Meant::Fix } else { Meant::NotYet }
+        }
+    }
 }
 
 /// What the person's answer asks the Build for beyond the findings; `None` when it only says to fix
@@ -1123,12 +1339,47 @@ fn fix_request(answer: &str) -> Option<String> {
 
 /// The person's answer to the step that waits: at a [`review_gate`] the Build goes again with the
 /// findings, or the change goes on with them open; at any other gate the step is approved or goes
-/// again. `older`: the card is one an older kwnt asked ([`older_card`]). `false` when none waits.
+/// again. `older`: the card is one an older kwnt asked ([`older_card`]). `false` when none waits,
+/// or the answer picks neither ([`Meant::NotYet`]).
 fn answer_gate(c: &mut Change, method: &Method, answer: &str, older: bool) -> bool {
     if review_gate(c, method).is_none() {
         return if approves(answer) { approve(c) } else { ask_changes(c, Some(answer)) };
     }
-    if leaves_open(answer, older) { go_on_open(c) } else { fix_open(c, method, fix_request(answer).as_deref()) }
+    match meant(answer, older) {
+        Meant::GoOn => go_on_open(c),
+        Meant::Fix => fix_open(c, method, fix_request(answer).as_deref()),
+        Meant::NotYet => false,
+    }
+}
+
+/// On the person's message that answered neither choice of an open card: that card's question id.
+/// The card counts as asked again after it (`router::sticky`), so their next words can answer it.
+pub const KEPT_KEY: &str = "kept_card";
+
+/// Whether `answer` leaves `q` open: `q` is the card of a review that waits for the person, and the
+/// answer picks neither choice ([`Meant::NotYet`]). Takes no lock: `questions` calls it, and a card
+/// whose change has moved on already waits for nothing.
+pub(super) async fn keeps_open(state: &AppState, q: &crate::db::questions::Question, answer: &str) -> bool {
+    let Some(chat) = q.channel_id.as_deref().filter(|_| q.thread_id.is_none()) else {
+        return false;
+    };
+    let Ok(Some(c)) = state.db.open_framework_change(chat).await else {
+        return false;
+    };
+    // What the question would keep of it, so `settle` reads the same words
+    let kept: String = answer.trim().chars().take(MAX_ANSWER_CHARS).collect();
+    c.gate.as_ref().is_some_and(|g| g.question_id.as_deref() == Some(q.id.as_str()))
+        && review_gate(&c, resolve(&c.framework_id).0).is_some()
+        && meant(&kept, older_card(q)) == Meant::NotYet
+}
+
+/// Marks the person's `msg` with the card it left open ([`KEPT_KEY`]).
+pub(super) async fn mark_kept(state: &AppState, msg: &Message, question_id: &str) {
+    let msg = state.db.get_message(&msg.id).await.ok().flatten().unwrap_or_else(|| msg.clone());
+    let marked = msg.meta.as_deref().and_then(|m| serde_json::from_str::<serde_json::Value>(m).ok()).is_some_and(|m| m[KEPT_KEY] == question_id);
+    if !marked {
+        super::asks::set_meta_key(state, &msg, KEPT_KEY, json!(question_id)).await;
+    }
 }
 
 /// "Don’t fix it" at a [`review_gate`]: the next step is now, the findings stay open. kwnt starts
@@ -1248,7 +1499,15 @@ async fn settle(state: &AppState, c: &mut Change, method: &Method) -> bool {
         return false;
     }
     let older = older_card(&q);
-    answer_gate(c, method, &q.answer.unwrap_or_default(), older)
+    let answer = q.answer.unwrap_or_default();
+    // A card closed on words that pick neither choice (by an older kwnt): `ask_gate` asks again
+    if review_gate(c, method).is_some() && meant(&answer, older) == Meant::NotYet {
+        if let Some(g) = c.gate.as_mut() {
+            g.question_id = None;
+        }
+        return false;
+    }
+    answer_gate(c, method, &answer, older)
 }
 
 /// Whether the card is one an older kwnt asked for any gate: "Approve" is among its choices.
@@ -1845,15 +2104,27 @@ pub(super) async fn before_turn(scope: &TurnScope, kwant: &Kwant, person: Option
         let theirs = wears(method, &hats, &kwant.id, &c.steps[g].id);
         if review_gate(&c, method).is_some() {
             // Findings are open: what they wrote to the builder (who may wear the review too) or a
-            // later step's bot decides, and it asks for the fix unless it clearly goes on without
+            // later step's bot decides, unless it is a question or a wait: that bot answers it (and
+            // so does the lead), and the card stays open
             let builds = wears(method, &hats, &kwant.id, &c.steps[build_index(method, &c.steps)].id);
-            if let Some(msg) = person.filter(|_| builds || (later && !theirs)) {
-                let mut older = false;
-                if let Some(qid) = c.gate.as_ref().and_then(|g| g.question_id.clone()) {
-                    older = state.db.get_question(&qid).await.ok().flatten().is_some_and(|q| older_card(&q));
-                    super::questions::close_answered(state, &qid, &msg.text).await;
+            let decides = builds || (later && !theirs);
+            if let Some(msg) = person.filter(|_| decides || kwant.id == c.lead_bot_id) {
+                let qid = c.gate.as_ref().and_then(|g| g.question_id.clone());
+                let card = match qid.as_deref() {
+                    Some(id) => state.db.get_question(id).await.ok().flatten(),
+                    None => None,
+                };
+                let older = card.as_ref().is_some_and(older_card);
+                if meant(&msg.text, older) == Meant::NotYet {
+                    if let Some(q) = card.filter(|q| q.status == "open") {
+                        mark_kept(state, msg, &q.id).await;
+                    }
+                } else if decides {
+                    if let Some(qid) = qid {
+                        super::questions::close_answered(state, &qid, &msg.text).await;
+                    }
+                    moved |= answer_gate(&mut c, method, &msg.text, older);
                 }
-                moved |= answer_gate(&mut c, method, &msg.text, older);
             }
         } else if later && !theirs {
             if let Some(qid) = c.gate.as_ref().and_then(|g| g.question_id.clone()) {
@@ -1946,7 +2217,9 @@ fn hold_block(method: &Method, c: &Change, g: usize) -> String {
     if review_gate(c, method).is_some() {
         return format!(
             "\n\n[Framework step]\nThe {} of this change used up its rounds and still found things. The person decides on its card: \
-             have it fixed, or go on with it open. Don't start or hand on anything until they answer; then the right step starts by itself.",
+             have it fixed, or go on with it open. Don't start or hand on anything until they answer; then the right step starts by itself. \
+             If they ask something or want to wait, answer that here in a few lines, say the card is still open, and end without a question \
+             of your own.",
             label(g)
         );
     }
@@ -2234,6 +2507,11 @@ async fn next_turn(scope: &TurnScope, tt: &TeamTurn, ender: &Kwant) -> Option<(K
         with_starts(&c.change_id, |s| s.checking = Some(step_id));
         return None;
     }
+    // They stopped a reply here, and this is another turn of the chat: the move stays for when they
+    // write again
+    if stop_holds(&c, &msgs) {
+        return None;
+    }
     // The person wrote since (an answer to a card resumes its own turn, which comes back here)
     let wrote = msgs.iter().any(|m| {
         super::routes::is_persons(m)
@@ -2394,12 +2672,13 @@ fn nudge_prompt(step: &str, title: &str, yours: bool, who: &str, retry: bool, ne
     )
 }
 
-/// Whether the person was asked to check a browser step since step `i` of `c` became "now", and
-/// dealt with it. `updated_at` can't tell since when: a save inside the step moves it too. A step
+/// Whether the person was asked to check a browser step since step `i` of `c` became "now", by a busy
+/// browser's note or a restart's, and dealt with it. A step that can't have gone out asks no check
+/// and doesn't count. `updated_at` can't tell since when: a save inside the step moves it too. A step
 /// that doesn't say counts from the change's start. When in doubt, yes: a needless check costs little.
 async fn earlier_browser_step(state: &AppState, c: &Change, i: usize) -> bool {
     let since = c.steps[i].since.unwrap_or(c.created_at);
-    state.db.settled_since(&c.context_id, super::busy_retry::STOPPED_NOTE, since).await.unwrap_or(true)
+    state.db.settled_since(&c.context_id, None::<&str>, since).await.unwrap_or(true)
 }
 
 /// Whether the change's chat is busy for the watchdog (see [`drive_call`]).
@@ -2411,9 +2690,13 @@ async fn chat_busy(state: &AppState, c: &Change, runner: &Kwant, msgs: &[Message
     if !state.db.list_questions(Some("open"), Some(ctx), None).await.unwrap_or_default().is_empty() {
         return true;
     }
+    // A Stop the person pressed always stops it, whatever they do with an older check
+    if stop_holds(c, msgs) {
+        return true;
+    }
     let waiting = state.db.list_waiting(None).await.unwrap_or_default();
     let never = c.stop_mode == "never";
-    // A Stop the person pressed always stops it; in `never` a bot's plain "waiting on you" doesn't
+    // So does work that stopped and asks them; in `never` a bot's plain "waiting on you" doesn't
     if waiting.iter().any(|w| w.channel_id.as_deref() == Some(ctx) && w.status != "closed" && (!never || w.kind.as_deref() == Some(crate::db::waiting::STOPPED))) {
         return true;
     }
@@ -2432,23 +2715,28 @@ async fn chat_busy(state: &AppState, c: &Change, runner: &Kwant, msgs: &[Message
     }
     // Outside `never`, a bot that spoke last without finishing a step waits on the person (it asked
     // them, or posted something for their read); a failed turn or a finished step waits on nobody.
-    // Nor does the note of a browser step to check, once they dealt with it (its item, above, is
-    // closed), or a step that waited for that check only, unless they pressed Stop since they wrote
+    // Nor does a busy browser's note or a restart's check, once they dealt with it (its item, above,
+    // is closed), or a step that waited for that check only, unless they pressed Stop since they
+    // wrote. A restart's note that asks no check, or that nobody was asked about, still does
     let stopped = msgs.iter().rev().take_while(|m| !super::routes::is_persons(m)).any(|m| has_kind(m, "stopped_by_person"));
     let checked = !stopped && c.now_index().is_some_and(|i| with_starts(&c.change_id, |s| s.checking.as_deref() == Some(c.steps[i].id.as_str())));
-    let spoke_last = msgs.iter().rev().find(|m| !has_kind(m, super::busy_retry::STOPPED_NOTE));
-    !never && !checked && spoke_last.is_some_and(|m| !super::routes::is_persons(m) && !turn_failed(m) && step_done_line(&m.text).is_none())
+    if never || checked {
+        return false;
+    }
+    let settled = state.db.settled_checks(ctx).await.unwrap_or_default();
+    let spoke_last = msgs.iter().rev().find(|m| !has_kind(m, super::busy_retry::STOPPED_NOTE) && !settled.contains(&m.id));
+    spoke_last.is_some_and(|m| !super::routes::is_persons(m) && !turn_failed(m) && step_done_line(&m.text).is_none())
 }
 
 /// Whether the person still has a browser step to check in the chat with these messages: a
-/// Needs-you item with a [`super::busy_retry::STOPPED_NOTE`] is open there, from any turn.
+/// Needs-you item that asks for it (`check_question`), or one with a
+/// [`super::busy_retry::STOPPED_NOTE`], is open there, from any turn.
 async fn check_waits(state: &AppState, msgs: &[Message]) -> bool {
-    let notes: Vec<&str> = msgs.iter().filter(|m| has_kind(m, super::busy_retry::STOPPED_NOTE)).map(|m| m.id.as_str()).collect();
-    if notes.is_empty() {
-        return false;
-    }
     let waiting = state.db.list_waiting(None).await.unwrap_or_default();
-    waiting.iter().any(|w| w.status != "closed" && w.message_id.as_deref().is_some_and(|id| notes.contains(&id)))
+    waiting.iter().filter(|w| w.status != "closed").any(|w| {
+        let note = msgs.iter().find(|m| w.message_id.as_deref() == Some(m.id.as_str()));
+        note.is_some_and(|m| w.check_question || has_kind(m, super::busy_retry::STOPPED_NOTE))
+    })
 }
 
 /// When the person dealt with the browser step to check of `c`, whose last move is over
@@ -2967,7 +3255,17 @@ pub async fn gate(State(state): State<AppState>, headers: HeaderMap, Path((id, c
         }
         let approved = p.action == "approve";
         let qid = c.gate.as_ref().and_then(|g| g.question_id.clone());
-        let moved = if review_gate(&c, method).is_some() {
+        let card = match qid.as_deref() {
+            Some(id) => state.db.get_question(id).await.ok().flatten(),
+            None => None,
+        };
+        let older = card.as_ref().is_some_and(older_card);
+        // A question or a wait written as the note moves nothing: the lead answers it below
+        let kept = !approved && review_gate(&c, method).is_some() && note.is_some_and(|n| meant(n, older) == Meant::NotYet);
+        let moved = if kept {
+            answer = note.unwrap_or_default().to_string();
+            true
+        } else if review_gate(&c, method).is_some() {
             // The card's own words, so the lead hears which of the two it was
             answer = if approved { LEAVE_OPEN.into() } else { note.unwrap_or(FIX_IT).to_string() };
             if approved { go_on_open(&mut c) } else { fix_open(&mut c, method, note) }
@@ -2981,6 +3279,8 @@ pub async fn gate(State(state): State<AppState>, headers: HeaderMap, Path((id, c
         if !moved {
             return error(StatusCode::CONFLICT, "no step of this change waits for your approval");
         }
+        // Their choice counts as going on: a card they dismissed leaves no answer in the chat
+        with_starts(&c.change_id, |s| s.went_on = Some(chrono::Utc::now()));
         save(&state, &mut c).await;
         // #1784: the approved step's next one starts once the lead's turn on the answer is over
         if approved {
@@ -3977,6 +4277,91 @@ mod tests {
         ] {
             assert!(!leaves_open(note, false) && !leaves_open(note, true), "{note}");
             assert_eq!(fix_request(note).as_deref(), Some(note));
+        }
+    }
+
+    /// review-card-takes-a-question: a question, a wait, or words that don't say which move nothing
+    /// and count no round; the answer after them does what it says.
+    #[test]
+    fn an_answer_that_picks_neither_moves_nothing() {
+        let m = method("superpowers");
+        for (i, neither) in ["which ones?", "wait", "Don't fix it yet", "can you explain the first one?", "the reviewer is wrong"].iter().enumerate() {
+            let mut c = out_of_rounds("before_build", &format!("neither-{i}"));
+            assert_eq!(review_loop(&mut c, m, 3, 1, IMPORTANT), Some(ReviewMove::Held));
+            let before = (c.steps.clone(), c.gate.clone(), c.drive.review_rounds);
+            assert!(!answer_gate(&mut c, m, neither, false), "{neither}");
+            assert_eq!((c.steps.clone(), c.gate.clone(), c.drive.review_rounds), before, "{neither}");
+            assert!(answer_gate(&mut c, m, "can you fix only the first one?", false), "{neither}");
+            assert_eq!(ids_of(&c)[2..], [("build", "now"), ("review", "upcoming"), ("finish", "upcoming")], "{neither}");
+        }
+    }
+
+    /// "leave it" is the bare choice too.
+    #[test]
+    fn leave_it_goes_on_with_the_findings_open() {
+        let m = method("superpowers");
+        for (i, go) in ["leave it", "Leave them open, thanks."].iter().enumerate() {
+            let mut c = out_of_rounds("before_build", &format!("leave-{i}"));
+            assert_eq!(review_loop(&mut c, m, 3, 1, IMPORTANT), Some(ReviewMove::Held));
+            assert!(answer_gate(&mut c, m, go, false), "{go}");
+            assert_eq!(ids_of(&c)[2..], [("build", "done"), ("review", "done"), ("finish", "now")], "{go}");
+        }
+    }
+
+    #[test]
+    fn an_answer_means_fix_go_on_or_neither_yet() {
+        // Neither yet: a question, a wait, a stop, or words that don't say which
+        for neither in [
+            "which ones?", "Which ones", "what are they", "what's critical about it?", "why?", "how bad is it?", "who found this?", "is it serious?",
+            "Is that safe to ship", "are they real", "can you explain the first one?", "could you show me the finding?", "can you check with Cid first?",
+            "do you think it matters?", "should we fix it?", "should I worry?", "fix what?", "skip it?", "leave it?", "no?", "ok?", "yes?", "?", "??",
+            "tell me more", "explain the second one", "show me the diff", "give me an hour", "let me look first", "I want to see it first",
+            "I'll check tonight", "I don't know", "not sure", "I'm not sure yet", "what do you recommend? I could live with it.",
+            "wait", "Wait!", "@Ann wait", "wait, don't fix it yet", "hold on", "hang on a sec", "one moment", "just a minute", "stop", "pause", "later",
+            "not yet", "not now", "ok, not yet", "yes, but not now", "maybe later", "tomorrow", "nevermind", "never mind", "Don't fix it yet", "don’t fix it now",
+            "don't fix anything", "don't do anything", "do nothing", "don't start yet", "don't start the build", "do not build", "ok wait", "yes, wait",
+            "fix it later", "fix it, but not yet", "fix it tomorrow", "don't fix it until I say so", "hmm", "thanks", "@Ann", "🤔", "...", "the reviewer is wrong",
+            "it's fine", "sounds good", "don't fix the colour", "leave the colour as it is", "warte", "welche?", "ok\nwhich ones?",
+            "which ones?\n\n[Attached files]\nfix the retry", "how does the retry work? also fix the typo",
+        ] {
+            assert_eq!(meant(neither, false), Meant::NotYet, "{neither}");
+            assert_eq!(meant(neither, true), Meant::NotYet, "older card: {neither}");
+        }
+        // Work to do is the Build's note, however it is put
+        for fix in [
+            "fix only the first one", "yes, but keep the old API", "can you fix only the first one?", "Could you please also add a test?", "would you fix the retry",
+            "you can fix the first one", "fix the first one, ok?", "Fix the retry. Thanks!", "only the first one", "just the retry", "yes, the retry too",
+            "yes, only the critical one", "ok, fix it", "please fix", "go ahead and fix it", "go for it", "do it", "add a test for the retry", "keep the old button colour while you do",
+            "@Ann fix the retry first", "skip the fix for the colour but cover the retry", "don't fix the colour, cover the retry", "approve only if you add tests",
+            "don't skip it", "no, cover the retry", "cover the retry", "the button should be blue", "I want the retry covered", "I'd like the first one fixed",
+            "use `foo.is_ready` instead of the flag", "remove the call that is slow", "fix the one Cid found, which is in b.rs", "- fix the retry\n- cover the empty case",
+            "do the first two", "update the docs when it is done", "yes please", "no worries, fix it", "rename it, what a mess",
+        ] {
+            assert_eq!(meant(fix, false), Meant::Fix, "{fix}");
+            assert_eq!(meant(fix, true), Meant::Fix, "older card: {fix}");
+        }
+        // The two buttons and the plain answers as before
+        for (answer, new, older) in [
+            (FIX_IT, Meant::Fix, Meant::Fix),
+            (ASK_CHANGES, Meant::Fix, Meant::Fix),
+            (LEAVE_OPEN, Meant::GoOn, Meant::GoOn),
+            ("", Meant::Fix, Meant::Fix),
+            ("yes", Meant::Fix, Meant::Fix),
+            ("ok", Meant::Fix, Meant::Fix),
+            ("go ahead", Meant::Fix, Meant::Fix),
+            ("lgtm", Meant::Fix, Meant::Fix),
+            ("✓", Meant::Fix, Meant::Fix),
+            ("👍", Meant::Fix, Meant::Fix),
+            ("skip it", Meant::GoOn, Meant::GoOn),
+            ("ok, don’t fix it", Meant::GoOn, Meant::GoOn),
+            ("leave it", Meant::GoOn, Meant::GoOn),
+            ("Leave them open, thanks.", Meant::GoOn, Meant::GoOn),
+            ("no", Meant::GoOn, Meant::Fix),
+            ("No thanks.", Meant::GoOn, Meant::Fix),
+            ("Approve", Meant::Fix, Meant::GoOn),
+        ] {
+            assert_eq!(meant(answer, false), new, "{answer}");
+            assert_eq!(meant(answer, true), older, "older card: {answer}");
         }
     }
 

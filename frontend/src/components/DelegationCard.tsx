@@ -3,7 +3,7 @@ import { ArrowRightLeft, CheckCircle2, ShieldCheck, Undo2, Clock, ExternalLink, 
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { ModernAvatar } from './ModernAvatar';
 import { Sticker } from './Sticker';
-import { Delegation, DelegationMeta, DelegationReview, DelegationStatus, DelegationWaiting, delegationReview, delegationRetryAt, delegationStatusLine, failoverText, isOpenDelegation } from '../threads';
+import { Delegation, DelegationMeta, DelegationReview, DelegationStatus, DelegationWaiting, delegationReview, delegationRetryAt, delegationStatusLine, failoverText, isOpenDelegation, notStartedReason } from '../threads';
 import { usageResetTime } from '../profiles';
 
 export interface DelegationCardProps {
@@ -23,6 +23,8 @@ export interface DelegationCardProps {
   waiting?: DelegationWaiting | null;
   /** 32j: for an approval, what it asks to do in the approval card's words ("send an email"). */
   waitingAction?: string | null;
+  /** The hand-off never began and its result card is on screen too: that one gives the reason, this one doesn't repeat it. */
+  reasonBelow?: boolean;
 }
 
 const LONG_RESULT = 1400;
@@ -80,7 +82,7 @@ const ReviewLine: React.FC<{ review: DelegationReview; leadId?: string }> = ({ r
  * A delegation in the lead's chat: who got the task, its live status, a link to the specialist's
  * thread and Stop while it runs. The result card also shows the specialist's answer.
  */
-export const DelegationCard: React.FC<DelegationCardProps> = ({ meta, text, messageId, live, queuePos, onOpenThread, onCancel, flash, waiting, waitingAction }) => {
+export const DelegationCard: React.FC<DelegationCardProps> = ({ meta, text, messageId, live, queuePos, onOpenThread, onCancel, flash, waiting, waitingAction, reasonBelow }) => {
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
@@ -95,9 +97,12 @@ export const DelegationCard: React.FC<DelegationCardProps> = ({ meta, text, mess
   const retryAt = waitingOn === 'usage_limit' ? delegationRetryAt(live) : null;
   // A usage limit isn't an ask: the thread button keeps its own words, "Go to it" is for the person's OK or answer.
   const asks = waitingOn === 'approval' || waitingOn === 'question';
+  // The message says it too, so the line is right before the live record is here, and without it.
+  const notStarted = notStartedReason(meta, text, live);
   const line = delegationStatusLine(status, meta.specialist_name, {
     queuePos,
-    error: live?.error,
+    error: notStarted ? `not started: ${notStarted}` : live?.error,
+    reasonBelow,
     waiting: waitingOn,
     action: waitingAction,
     back: retryAt ? usageResetTime(retryAt) : null,
@@ -157,7 +162,7 @@ export const DelegationCard: React.FC<DelegationCardProps> = ({ meta, text, mess
           {review && <ReviewLine review={review} leadId={live?.lead_kwant_id ?? meta.lead_id} />}
         </div>
 
-        {isResult ? (
+        {notStarted ? null : isResult ? (
           <div className="px-4 pb-2 text-ui text-zinc-200 leading-relaxed border-t border-zinc-800/80 pt-3">
             <div className={long && !expanded ? 'max-h-72 overflow-hidden relative' : ''}>
               <MarkdownRenderer content={text} />

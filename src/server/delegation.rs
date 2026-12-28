@@ -623,7 +623,7 @@ async fn release(state: &AppState, prereq_id: &str, again: bool) -> Released {
         let Some(p) = p else {
             for d in waiting {
                 let name = name_of(state, &d.specialist_kwant_id).await;
-                let why = "not started: the task it waited for no longer exists";
+                let why = "not started: the task it waited for no longer exists. If you still need it, ask for it again";
                 if let Some(id) = end_parked(state, &d, "failed", why, &name, held.then_some(&mut ending)).await {
                     released.ended.push(id.clone());
                     work.push(id);
@@ -2024,11 +2024,23 @@ async fn continue_lead(
         return;
     };
     let budget = 4000 / batch.len().max(1);
+    // Whether this turn's own note quotes what a teammate answered the person in its thread since
+    // (see `thread_words::hears` and `note`): only the person's own turn, outside a customer's or guest's chat
+    let has_note = follow.is_own() && !super::outsider_turns::is_outsiders_thread(state, d.origin_thread_id.as_deref()).await;
     let mut results = String::new();
     for b in batch {
         let who = name_of(state, &b.specialist_kwant_id).await;
         let body = match b.status.as_str() {
-            "completed" => clip_noted(&result_of(state, b).await, budget, "The whole result is in the delegation's thread."),
+            "completed" => {
+                // Such an answer isn't its result where the note quotes it. A turn without the note
+                // reads the newest reply, or nothing would tell it of a correction
+                let own = if has_note { super::thread_words::reported(state, &b.thread_id, &who).await } else { None };
+                let result = match own {
+                    Some(r) => r,
+                    None => result_of(state, b).await,
+                };
+                clip_noted(&result, budget, "The whole result is in the delegation's thread.")
+            }
             _ => format!("({}: {})", b.status, b.error.as_deref().unwrap_or("no result")),
         };
         results.push_str(&format!("### {who}: “{}”\n{}\n", b.title, crate::drivers::peer_message(&who, &body)));
@@ -2540,7 +2552,7 @@ pub async fn interrupt_open(state: &AppState) {
             &done,
             "system",
             "kwnt",
-            format!("kwnt restarted again before {specialist} finished “{}”, after one retry. Ask again to restart it.", done.title),
+            format!("kwant restarted again before {specialist} finished “{}”, after one retry. Ask again to restart it.", done.title),
             meta("delegation_result", &done, &specialist),
         )
         .await;
@@ -2573,7 +2585,7 @@ pub async fn interrupt_open(state: &AppState) {
             &d,
             "system",
             "kwnt",
-            format!("kwnt restarted before {specialist} finished “{}”: retrying it once now.", d.title),
+            format!("kwant restarted before {specialist} finished “{}”: retrying it once now.", d.title),
             meta("delegation_started", &d, &specialist),
         )
         .await;

@@ -311,7 +311,7 @@ test('Mark handled during the wait, with another ask behind it: that one shows n
 const reasonShows = async (reason) => {
   const strip = await until('that it couldn’t', failedNow);
   assert.equal(strip.querySelector('.kw-msg-head').textContent, 'Couldn’t retry.');
-  assert.equal(strip.querySelector('.kw-msg-why').textContent, `${reason} If it keeps failing, write to Ann.`);
+  assert.equal(strip.querySelector('.kw-msg-why').textContent, reason, 'it stopped on purpose, so no “If it keeps failing”');
   assert.equal(strip.querySelector('details') === null, true, 'nothing is behind Show details');
   assert.equal(sends.some((s) => s.retry), false, 'and nothing went out again');
 };
