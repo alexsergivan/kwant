@@ -1,6 +1,9 @@
 //! 33m stopped-row-names-the-job: a stopped job's Needs-you row in the Inbox is titled with the
 //! person's request it was working on, so they can tell which job stopped; the reason stays its
 //! summary. No request found: the title is the reason, as before. /api/away keeps the reason.
+//!
+//! check-sentence-ends-cleanly: that reason is at most 320 characters, and a longer one loses the
+//! end of its explanation, never what it asks the person to do.
 
 use axum::{
     body::{to_bytes, Body},
@@ -12,15 +15,16 @@ use kwnt::{
     broker::PermissionBroker,
     config::Config,
     db::{
-        models::{Kwant, MessageExtra, NewChannel, NewMessage},
+        continuity::RunningTurn,
+        models::{Kwant, MessageExtra, NewChannel, NewMessage, MAX_NAME_CHARS},
         spaces::SpaceId,
         Database,
     },
     router::LayaRouter,
-    server::{create_router, AppState},
+    server::{busy_retry, create_router, restart_resume, stopped, AppState},
     tools::ToolRunner,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 use sqlx::sqlite::SqlitePoolOptions;
 use tempfile::{tempdir, TempDir};
 use tower::ServiceExt;
@@ -230,4 +234,82 @@ async fn a_blank_request_keeps_the_reason() {
     let row = inbox_row(&app, &id).await;
     assert_eq!(row["title"], REASON, "{row}");
     assert!(row.get("title_is_request").is_none(), "{row}");
+}
+
+/// The longest reason a stopped item keeps.
+const MAX_REASON: usize = 320;
+
+/// What /api/away says about a stop whose reason is `line`, recorded by `stopped::ask` itself.
+async fn asked(app: &Router, state: &AppState, k: &Kwant, line: &str) -> String {
+    let notice = say(state, Chat::Direct(&k.id), "system", "kwnt", line, at(10, 0, 0)).await;
+    let place = stopped::Place { kwant_id: k.id.clone(), direct_kwant_id: Some(k.id.clone()), ..Default::default() };
+    let item = stopped::ask(state, &place, Some(&notice), line, stopped::Resume::ResendMessage).await.expect("an item");
+    away_row(app, &item.id).await["summary"].as_str().unwrap().to_string()
+}
+
+/// kwant's two sentences that ask to check whether a step went out, for a bot called `name` and a
+/// tool with a long name, each with its question.
+fn check_sentences(name: &str) -> [(String, String); 2] {
+    let tool = "mcp__customer-newsletter-service__send_the_monthly_newsletter_to_every_subscriber";
+    let step = json!({"id": "", "name": tool, "read_only": false, "done": false});
+    let turn = RunningTurn { kwant_name: name.into(), ..Default::default() };
+    let restart = restart_resume::outward_line(&turn, &serde_json::from_value(step).unwrap());
+    let step = busy_retry::Step { tool: tool.into(), args: String::new(), sends: true };
+    let busy = busy_retry::ask_line(name, &step, &busy_retry::Exit::Outward);
+    [(restart, "out"), (busy, "through")]
+        .map(|(line, went)| (line, format!("Check whether it went {went}, then tell {name} in the chat whether to do it again.")))
+}
+
+/// Both sentences for `name` are too long, and lose the end of their explanation only.
+async fn keeps_the_question(name: &str) {
+    assert_eq!(name.chars().count(), MAX_NAME_CHARS, "the longest name a bot can have");
+    let (app, state, _tmp, k) = setup().await;
+    for (line, question) in check_sentences(name) {
+        assert!(line.chars().count() > MAX_REASON && line.ends_with(&question), "{line}");
+        let kept = asked(&app, &state, &k, &line).await;
+        assert!(kept.chars().count() <= MAX_REASON, "{} characters: {kept}", kept.chars().count());
+        let why = kept.strip_suffix(&format!("… {question}")).unwrap_or_else(|| panic!("the question isn't whole: {kept}"));
+        assert!(why.chars().count() > 100 && line.starts_with(why), "{kept}");
+    }
+}
+
+#[tokio::test]
+async fn a_long_check_sentence_keeps_its_question_whole() {
+    keeps_the_question("Newsletter and Release Notes Desk Writer").await;
+}
+
+#[tokio::test]
+async fn so_does_one_whose_bot_has_a_full_stop_in_its_name() {
+    keeps_the_question("Dr. Ann of the Newsletter and Notes Desk").await;
+}
+
+#[tokio::test]
+async fn any_other_long_reason_keeps_its_last_sentence() {
+    let (app, state, _tmp, k) = setup().await;
+    let step = busy_retry::Step { tool: "t".repeat(400), args: String::new(), sends: false };
+    let kept = asked(&app, &state, &k, &busy_retry::ask_line("Dr. Ann", &step, &busy_retry::Exit::Exhausted)).await;
+    assert!(kept.chars().count() <= MAX_REASON, "{kept}");
+    assert!(kept.starts_with("Dr. Ann couldn't finish: ") && kept.ends_with("ttt… Retry in the chat sends your message again."), "{kept}");
+}
+
+#[tokio::test]
+async fn a_long_reason_of_one_sentence_ends_with_an_ellipsis() {
+    let (app, state, _tmp, k) = setup().await;
+    for name in ["Ann", "Dr. Ann"] {
+        let kept = asked(&app, &state, &k, &format!("{name} stopped {}", "and stopped ".repeat(40))).await;
+        assert!(kept.chars().count() <= MAX_REASON && kept.chars().count() > MAX_REASON - 12, "{kept}");
+        assert!(kept.starts_with(&format!("{name} stopped and stopped ")) && kept.ends_with('…'), "{kept}");
+    }
+}
+
+/// Guard: a reason that fits stays as it is, line breaks and double spaces included.
+#[tokio::test]
+async fn a_reason_that_fits_is_unchanged() {
+    let (app, state, _tmp, k) = setup().await;
+    let start = "Stopped:  the shop said no.\nTwo  lines. ";
+    let longest = format!("{start}{}", "é".repeat(MAX_REASON - start.chars().count()));
+    assert_eq!(longest.chars().count(), MAX_REASON);
+    for line in [REASON, start.trim_end(), longest.as_str()] {
+        assert_eq!(asked(&app, &state, &k, line).await, line);
+    }
 }

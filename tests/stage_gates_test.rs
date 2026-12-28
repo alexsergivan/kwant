@@ -19,7 +19,7 @@ use kwnt::{
     config::Config,
     db::{
         framework_changes::{DriveState, NewChange, StepState},
-        models::Message,
+        models::{Message, MessageExtra, NewMessage},
         Database,
     },
     router::LayaRouter,
@@ -630,6 +630,40 @@ async fn approve_after_the_card_was_dismissed_still_resumes_the_lead() {
     let c = the_change(&env, &team_id).await;
     assert_eq!(statuses(&c), [pair("plan", "done"), pair("build", "done")]);
     assert!(!c["closed_at"].is_null(), "{c}");
+}
+
+/// The person pressed Stop on a reply, then approves a card they had dismissed. That writes nothing in
+/// the chat, but it is their word to go on: the next step starts once.
+#[tokio::test]
+async fn approve_after_a_stop_and_a_dismissed_card_starts_the_next_step() {
+    let env = setup().await;
+    let (team_id, channel, _) = coding_team(&env, "sg-stop", "TLs", "Bes", "").await;
+    let c = plan_and_hold(&env, &team_id, &channel, "TLs", "Bes", "fix the print view").await;
+    let change_id = c["change_id"].as_str().unwrap().to_string();
+    dismiss(&env, c["gate"]["gate_id"].as_str().unwrap()).await;
+    settle(&env, &channel).await;
+    let line = NewMessage {
+        channel_id: Some(channel.clone()),
+        direct_kwant_id: None,
+        sender_role: "kwant".into(),
+        sender_id: "TLs".into(),
+        text: "You stopped this reply.".into(),
+        reasoning_content: None,
+        tool_calls: None,
+        tokens_used: 0,
+    };
+    let meta = json!({"kind": "stopped_by_person", "pressed": true});
+    env.state.db.insert_message_with(&line, &MessageExtra { thread_id: None, meta: Some(meta) }).await.unwrap();
+
+    behave("TLs.answer", "Thanks.");
+    behave("TLs.next", "Bes builds it next.");
+    let (s, v) = gate(&env, &team_id, &change_id, json!({"action": "approve"})).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let next = || prompts_of("TLs").iter().filter(|p| p.contains("step is next")).count();
+    wait_for("the Build's turn", || async { next() > 0 }).await;
+    settle(&env, &channel).await;
+    assert_eq!(next(), 1, "the Build starts once");
+    assert_eq!(statuses(&the_change(&env, &team_id).await), [pair("plan", "done"), pair("build", "now")]);
 }
 
 /// Ada's decision 1, ask for changes: after a dismissed card the note still reaches the lead,

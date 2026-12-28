@@ -196,6 +196,7 @@ import type { EditTab } from './components/NewAgentModal';
 import { Skill, applySkillEvent, pendingByKwant, skillsApi } from './skills';
 import { AttachmentRef, sendAttachmentErrorText } from './attachments';
 import {
+  AnswerOutcome,
   Question,
   QuestionMeta,
   applyQuestion,
@@ -207,7 +208,7 @@ import {
 } from './questions';
 import { AwayError, AwayItem, affectsAway, awayApi, clearAnswered, handOffRetryTask, resolveBody } from './away';
 import { scrollToDispute } from './memoryTidy';
-import { askAction, asksHere, closedId, markHolds, needsYouListedIds, onlyHeldPush, stripOwnsRetry, onlyLiveApproval, stripHasLiveApproval, isHandOff, dismissKind, dropClosed, loadAskWindow, openTarget as askOpenTarget, resendTarget, retryRoute, switchFor, type AskAction, type Here } from './askHere';
+import { askAction, asksHere, closedId, markHolds, needsYouListedIds, onlyHeldPush, stripOwnsRetry, onlyLiveApproval, stripHasLiveApproval, isHandOff, dismissKind, dropClosed, loadAskWindow, openTarget as askOpenTarget, resendTarget, retryRoute, RetryStopped, switchFor, type AskAction, type Here } from './askHere';
 import { NeedsYouStrip } from './components/NeedsYouStrip';
 import { chainBudgetApi } from './chainBudget';
 import { needsYouRows, attentionRows, NEEDS_YOU_LABEL, waitingMembers, needsElsewhere, elsewhereWords, rowText, waitsText, chatWaits, rowInStrip, unreadFinished, finishedLine, type AttentionRow, type NeedsYouRow } from './chatsTab';
@@ -3403,11 +3404,12 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     }
   };
 
-  const handleAnswerQuestion = async (id: string, answer: { choice: number } | { text: string }): Promise<string | void> => {
+  const handleAnswerQuestion = async (id: string, answer: { choice: number } | { text: string }): Promise<AnswerOutcome> => {
     haptic('tap');
     try {
       const { question } = await questionsApi.answer(id, answer);
       setQuestions((prev) => applyQuestion(prev, question));
+      if (question.status === 'open') return { stillOpen: true };
     } catch (err) {
       // Answered from another tab, dismissed, or its turn was stopped: show what happened.
       try {
@@ -3815,7 +3817,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     if (!(await handleSendMessage(`@${handle} ${question.text}`))) return `Saved: ${name} answers these from now on. It wasn’t asked this time, so send it again with @${handle}.`;
   };
 
-  const renderDelegation = (msg: ChatMessage, meta: DelegationMeta, flash: boolean) => {
+  const renderDelegation = (msg: ChatMessage, meta: DelegationMeta, flash: boolean, reasonBelow: boolean) => {
     const queued = turnsIn(turns, meta.thread_id).find((t) => t.state === 'queued');
     // 32j: a teammate blocked on the person's OK or answer says so here, not "working on it",
     // naming the approval's action in the approval card's own words; one a usage limit holds
@@ -3831,6 +3833,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         queuePos={queued ? queuePosition(turns, queued.turn_id) : null}
         waiting={delegationWaiting(meta, pendingApprovals, questions, live)}
         waitingAction={ask ? approvalAction(ask) : null}
+        reasonBelow={reasonBelow}
         onOpenThread={(m) => openThread(m.specialist_id, m.thread_id)}
         onCancel={handleCancelDelegation}
         flash={flash}
@@ -5734,8 +5737,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           const { waiting } = await awayApi.get();
           target = resendTarget(messagesCacheRef.current[openCtx] ?? messages, item.message_id, asksFirst);
           // Their message closes the item too, so this reason goes first.
-          if (!target) throw new Error('You’ve written in this chat since, so your earlier message wasn’t sent again.');
-          if (!waiting.some((w) => w.id === item.id && w.check_question)) throw new Error('This is already handled, so your message wasn’t sent again.');
+          if (!target) throw new RetryStopped('You’ve written in this chat since, so your earlier message wasn’t sent again.');
+          if (!waiting.some((w) => w.id === item.id && w.check_question)) throw new RetryStopped('This is already handled, so your message wasn’t sent again.');
         }
         let notNow = false;
         const sent = await handleSendMessage(target.text, target.attachments, { retry: true, onNotNow: () => (notNow = true) });

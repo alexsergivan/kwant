@@ -22,6 +22,7 @@ use axum::{
     Json,
 };
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -197,6 +198,34 @@ pub struct BrokerApprover {
 pub struct TurnSteps {
     allowed: std::collections::HashSet<String>,
     waiting: std::collections::HashSet<String>,
+    /// The turn's servers by the name its calls carry (see [`TurnServer`]).
+    servers: std::collections::HashMap<String, TurnServer>,
+}
+
+/// A server as its turn started with it. A turn keeps its servers' names to its end, so what a
+/// name stands for is read from the turn, and the server's stored row is found by its id.
+#[derive(Clone)]
+pub struct TurnServer {
+    pub id: String,
+    pub url: Option<String>,
+    /// [`entry_hash`] of its stored row when the turn started.
+    pub entry: [u8; 32],
+}
+
+/// A hash of where a stored server is: its address, or its program with arguments and environment
+/// (a proxy can take its address from there). Only the hash is kept, since those can hold keys.
+fn entry_hash(server: &McpServer) -> [u8; 32] {
+    let entry = json!([server.transport, server.url, server.command, server.args, server.env]);
+    Sha256::digest(entry.to_string().as_bytes()).into()
+}
+
+impl TurnSteps {
+    /// The steps of a turn that has these servers, as they are stored: before a sign-in or an
+    /// empty folder is added to them.
+    fn of_turn(servers: &[McpServer]) -> Arc<std::sync::Mutex<Self>> {
+        let servers = servers.iter().map(|s| (s.name.clone(), TurnServer { id: s.id.clone(), url: s.url.clone(), entry: entry_hash(s) })).collect();
+        Arc::new(std::sync::Mutex::new(Self { servers, ..Default::default() }))
+    }
 }
 
 /// Most steps one turn remembers: a turn that makes more distinct cards than this asks again.
@@ -386,18 +415,29 @@ fn plain_read(req: &ToolApprovalRequest) -> bool {
 }
 
 impl BrokerApprover {
+    /// The turn's server a call goes to. `None` for claude's built-in tools and for an approver
+    /// that wasn't given its turn's servers: the rules then look the name up.
+    fn turn_server(&self, req: &ToolApprovalRequest) -> Option<TurnServer> {
+        if req.builtin.is_some() {
+            return None;
+        }
+        self.steps.lock().unwrap_or_else(|e| e.into_inner()).servers.get(&req.server).cloned()
+    }
+
     /// A push the person's Retry or Override covers (0.9.7): uses the grant up and records the call
     /// as approved by it (`Some(approval id)`), with no card. `None` when it must ask as usual: the
     /// payment floor, Flight School or the production floor wants a card (exactly as in
     /// [`Self::classified`]), it names kwnt's secrets, or the grant was used or expired.
     async fn granted(&self, req: &ToolApprovalRequest, grant: &mcp::PrepushGrant) -> Option<Option<String>> {
-        if req.payment.is_some() || mcp::payment_floor::reason(req, None).is_some() || credit_floor(&self.db, req).await.is_some() {
+        let server = self.turn_server(req);
+        let server = server.as_ref();
+        if req.payment.is_some() || mcp::payment_floor::reason(req, None).is_some() || credit_floor(&self.db, req, server).await.is_some() {
             return None;
         }
-        if home_floor(&self.db, req).await {
+        if home_floor(&self.db, req, server).await {
             return None;
         }
-        if self.tier_gate(req).await.is_some() || super::dev::floor::for_call(&self.db, req).await.is_some() {
+        if self.tier_gate(req).await.is_some() || super::dev::floor::for_turn_call(&self.db, req, server.map(|s| s.id.as_str())).await.is_some() {
             return None;
         }
         let cwd = req.builtin.as_ref().and_then(|b| b.cwd.as_deref()).map(std::path::Path::new);
@@ -430,11 +470,13 @@ impl BrokerApprover {
         // Approvals the person switched off: run, and keep a record of what ran. A setting that
         // can't be read asks, as before.
         let mode = self.db.kwant_approvals(&req.kwant_id).await.ok();
+        let server = self.turn_server(&req);
+        let server = server.as_ref();
         // The payment floor (D8): a call that pays always gets a card, whatever the approvals,
         // "Ask only when risky" or "always allow" say. Allowing it covers this one call.
         let payment = match req.payment.clone().or_else(|| mcp::payment_floor::reason(&req, None)) {
             Some(why) => Some(why),
-            None => credit_floor(&self.db, &req).await,
+            None => credit_floor(&self.db, &req, server).await,
         };
         // Flight School (C3): the bot's tier for this task can add a card, never remove one. It
         // skips approvals off and smart Allow; a session "always allow" still counts (D9).
@@ -446,10 +488,10 @@ impl BrokerApprover {
         // (a deploy, a push to the watched branch, a migration, a marked connection) asks, unless
         // the person chose Always allow for that kind of step from this bot in this space
         // (0.12.14, `floor_grant` below).
-        let floor = super::dev::floor::for_call(&self.db, &req).await;
+        let floor = super::dev::floor::for_turn_call(&self.db, &req, server.map(|s| s.id.as_str())).await;
         // 26f: on a Home Assistant server, a lock, a door, a garage door, a gate or an alarm
         // always asks, in every mode, and "always allow" covers just that call
-        let home = home_floor(&self.db, &req).await;
+        let home = home_floor(&self.db, &req, server).await;
         let forced = payment.is_some() || tier.is_some() || floor.is_some() || home;
         // The two audit calls only record the audit in kwnt (risks the person closes), so they
         // follow approvals off even in an always-asking audit turn; its other tools still ask
@@ -847,13 +889,16 @@ fn card_settles<E, T>(decision: &Result<Result<ApprovalDecision, E>, T>) -> Opti
     }
 }
 
-/// 26h: why a call to a renamed credit app (FLUX, Picsart) asks: the bot's stored server with
-/// this name is at the app's address ([`mcp::payment_floor::credits_reason`]). Calls kwnt runs
-/// itself already carry the address in `req.payment`; this covers the ones an agent CLI asks
-/// about by name only. `None` for kwnt's own and claude's built-in tools.
-pub async fn credit_floor(db: &Database, req: &ToolApprovalRequest) -> Option<String> {
+/// 26h: why a call to a renamed credit app (FLUX, Picsart) asks: the turn's `server` is at the
+/// app's address ([`mcp::payment_floor::credits_reason`]); without one, the bot's stored server
+/// with this name. Calls kwnt runs itself already carry the address in `req.payment`; this covers
+/// the ones an agent CLI asks about by name only. `None` for kwnt's own and claude's built-in tools.
+pub async fn credit_floor(db: &Database, req: &ToolApprovalRequest, server: Option<&TurnServer>) -> Option<String> {
     if req.builtin.is_some() || req.server.is_empty() || req.server == mcp::SELF_SERVER_NAME {
         return None;
+    }
+    if let Some(server) = server {
+        return mcp::payment_floor::credits_reason(&req.server, server.url.as_deref(), &req.tool);
     }
     let servers = match db.list_active_mcp_servers_for_kwant(&req.kwant_id).await {
         Ok(servers) => servers,
@@ -891,8 +936,11 @@ pub async fn home_server_names(db: &Database, servers: &[McpServer]) -> Vec<Stri
 /// Assistant server ([`mcp::home_floor`]), so it always asks. What the server is comes from what
 /// it said on kwnt's last connection to it in this run, else from what its last test stored; one
 /// learned in this run is stored too. A server kwnt never heard from counts as Home Assistant's
-/// (the safe side), and only for a call whose arguments name one of those things.
-pub async fn home_floor(db: &Database, req: &ToolApprovalRequest) -> bool {
+/// (the safe side), and only for a call whose arguments name one of those things. The turn's
+/// `server` is looked up by its id, and such a call asks when the bot no longer has it. When its
+/// entry was edited since the turn started, what kwnt knows is about the new one, so the turn's
+/// counts as one kwnt never heard from.
+pub async fn home_floor(db: &Database, req: &ToolApprovalRequest, server: Option<&TurnServer>) -> bool {
     if req.builtin.is_some() || req.server.is_empty() || req.server == mcp::SELF_SERVER_NAME {
         return false;
     }
@@ -900,15 +948,22 @@ pub async fn home_floor(db: &Database, req: &ToolApprovalRequest) -> bool {
     if !mcp::home_floor::sensitive_args(&req.arguments) {
         return false;
     }
-    let server = match db.list_active_mcp_servers_for_kwant(&req.kwant_id).await {
-        Ok(servers) => servers.into_iter().find(|s| s.name == req.server),
+    let row = match db.list_active_mcp_servers_for_kwant(&req.kwant_id).await {
+        Ok(servers) => servers.into_iter().find(|s| match server {
+            Some(turn) => s.id == turn.id,
+            None => s.name == req.server,
+        }),
         // Can't tell which server it is: ask
         Err(e) => {
             tracing::warn!(error = %e, "could not read the bot's MCP servers; a lock or a door asks");
             return true;
         }
     };
-    let Some(server) = server else { return false };
+    let Some(row) = row else { return server.is_some() };
+    if server.is_some_and(|turn| turn.entry != entry_hash(&row)) {
+        return mcp::home_floor::decide(mcp::home_floor::ServerKind::Unknown, &req.tool, &req.arguments, None);
+    }
+    let server = row;
     let seen = mcp::home_floor::seen(&server.id);
     let stored = db.mcp_reported_name(&server.id).await.unwrap_or_else(|e| {
         tracing::warn!(error = %e, "could not read what the MCP server said it is");
@@ -1072,6 +1127,7 @@ pub async fn resume_late_approval(state: &AppState, ticket_id: &str, decision: A
         Ok(s) => s,
         Err(why) => return with_grant(not_resumed(&why)),
     };
+    super::stage_engine::went_on(state, &conversation).await;
     // A guest's or a customer's turn ends with their note, as their first turn did
     let prompt = super::outsider_turns::with_resumed_note(state, &chat, &kwant, late_approval_prompt(&approval.tool_name, &arguments)).await;
     let target = kwant.clone();
@@ -1227,6 +1283,7 @@ pub async fn retry_expired(state: &AppState, ticket_id: &str) -> Option<Value> {
         Ok(s) => s,
         Err(why) => return not_resumed(&why),
     };
+    super::stage_engine::went_on(state, &conversation).await;
     // A guest's or a customer's turn ends with their note, as their first turn did
     let prompt = super::outsider_turns::with_resumed_note(state, &chat, &kwant, expired_retry_prompt(&approval.tool_name, &arguments)).await;
     let target = kwant.clone();
@@ -1436,6 +1493,7 @@ pub async fn prepare_turn_with_opts(
     if opts.every_call {
         servers.clear();
     }
+    let steps = TurnSteps::of_turn(&servers);
     let token = uuid::Uuid::new_v4().simple().to_string();
     isolate_stdio_servers(state, &mut servers, cwd.as_deref(), &token).await;
     if servers.is_empty() && self_scope.is_none() {
@@ -1494,7 +1552,7 @@ pub async fn prepare_turn_with_opts(
         strict_ask: opts.strict_ask,
         started_by: opts.started_by.clone(),
         data_dir: state.config.data_dir.clone(),
-        steps: Default::default(),
+        steps,
     });
     let approver: Arc<dyn ToolApprover> = if let Some(log) = opts.rehearse.clone() {
         Arc::new(RehearseApprover { log })
@@ -1678,7 +1736,7 @@ async fn decide(session: &PermissionSession, args: &Value, smart: bool, grant: O
                 };
                 verdict = Some(match read_only {
                     Some(read_only) => mcp::session::app_tool_verdict(read_only, tool, &input),
-                    None => mcp::SmartVerdict::Ask("kwnt couldn't check whether this MCP tool is read-only".into()),
+                    None => mcp::SmartVerdict::Ask("kwant couldn't check whether this MCP tool is read-only".into()),
                 });
             }
             // 26f: a call that names a lock, a door or an alarm needs to know what the server is;
@@ -1746,7 +1804,7 @@ async fn decide(session: &PermissionSession, args: &Value, smart: bool, grant: O
                 }
                 mcp::builtin_tools::BuiltinDecision::Ask { outside_folder } => {
                     if smart {
-                        verdict = Some(smart_verdict.unwrap_or_else(|| mcp::SmartVerdict::Ask("kwnt couldn't finish checking this call".into())));
+                        verdict = Some(smart_verdict.unwrap_or_else(|| mcp::SmartVerdict::Ask("kwant couldn't finish checking this call".into())));
                     }
                     let cwd = folder.or_else(|| session.cwd.clone()).map(|f| f.display().to_string());
                     ("", tool_name, Some(mcp::BuiltinCall { cwd, outside_folder }))

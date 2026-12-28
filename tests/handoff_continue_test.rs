@@ -279,6 +279,8 @@ async fn an_interrupted_hand_off_fails_its_card_and_a_retry_carries_it_on() {
     missions::listener::on_delegation(&env.state, &d.id).await;
     let task = card(&env, &d.id).await.unwrap();
     assert_eq!(task.state, "failed");
+    let failures = env.state.db.failures_of(&task.id).await.unwrap();
+    assert_eq!(failures.last().and_then(|f| f.excerpt.as_deref()), Some("kwant restarted twice while the hand-off ran"));
 
     person(&env, "POST", &format!("/api/tasks/{}/retry", task.id), None).await;
     wait_for("the hand-off to finish", || async { status_of(&env, &d.id).await == "completed" }).await;
