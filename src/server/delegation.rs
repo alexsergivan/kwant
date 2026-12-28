@@ -2017,14 +2017,17 @@ async fn continue_lead(
         return;
     };
     let budget = 4000 / batch.len().max(1);
+    // Whether this turn's own note quotes what a teammate answered the person in its thread since
+    // (see `thread_words::hears` and `note`): only the person's own turn, outside a customer's or guest's chat
+    let has_note = follow.is_own() && !super::outsider_turns::is_outsiders_thread(state, d.origin_thread_id.as_deref()).await;
     let mut results = String::new();
     for b in batch {
         let who = name_of(state, &b.specialist_kwant_id).await;
         let body = match b.status.as_str() {
             "completed" => {
-                // What it answered the person in its thread since isn't its result: the turn's own
-                // note quotes that, except in somebody else's chat
-                let own = if follow.is_theirs() { None } else { super::thread_words::reported(state, &b.thread_id, &who).await };
+                // Such an answer isn't its result where the note quotes it. A turn without the note
+                // reads the newest reply, or nothing would tell it of a correction
+                let own = if has_note { super::thread_words::reported(state, &b.thread_id, &who).await } else { None };
                 let result = match own {
                     Some(r) => r,
                     None => result_of(state, b).await,
