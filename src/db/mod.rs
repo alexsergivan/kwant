@@ -249,6 +249,18 @@ const LEGACY_STARTERS: [(&str, &str, &str, &str, &str); 3] = [
     ),
 ];
 
+/// Gives the past messages of bot `?3` its new name `?1` (from `?2`), in its own space only: another
+/// space may have a bot with the same name. A message's space is read as in
+/// [`Database::message_space_and_sender`]: from its channel, else its direct chat, else its thread.
+/// One whose space can't be found stays as it is. The lists of ids are each read once, not per message.
+const RENAME_SENDER: &str = "UPDATE messages SET sender_id = ?1 WHERE sender_role = 'kwant' AND sender_id = ?2 AND CASE \
+     WHEN channel_id IS NOT NULL THEN channel_id IN \
+       (SELECT id FROM channels WHERE space_id = (SELECT space_id FROM kwants WHERE id = ?3)) \
+     WHEN direct_kwant_id IS NOT NULL THEN direct_kwant_id IN \
+       (SELECT id FROM kwants WHERE space_id = (SELECT space_id FROM kwants WHERE id = ?3)) \
+     ELSE thread_id IN (SELECT t.id FROM threads t JOIN kwants k ON k.id = t.kwant_id \
+       WHERE k.space_id = (SELECT space_id FROM kwants WHERE id = ?3)) END";
+
 impl Database {
     pub async fn init(data_dir: &Path) -> Result<Self, DbError> {
         Self::open(data_dir, true, BUSY_TIMEOUT).await
@@ -778,7 +790,8 @@ impl Database {
         Ok(done.rows_affected() == 1)
     }
 
-    /// Updates a kwant's profile. Its past messages follow a rename, since messages store the sender's name.
+    /// Updates a kwant's profile. Its past messages follow a rename, since messages store the
+    /// sender's name; only those in its own space ([`RENAME_SENDER`]).
     pub async fn update_kwant(&self, id: &str, input: &UpdateKwant) -> Result<Option<Kwant>, DbError> {
         let Some(existing) = self.get_kwant(id).await? else {
             return Ok(None);
@@ -797,11 +810,7 @@ impl Database {
         .execute(&mut *tx)
         .await?;
         if existing.name != input.name {
-            sqlx::query("UPDATE messages SET sender_id = ? WHERE sender_role = 'kwant' AND sender_id = ?")
-                .bind(&input.name)
-                .bind(&existing.name)
-                .execute(&mut *tx)
-                .await?;
+            sqlx::query(RENAME_SENDER).bind(&input.name).bind(&existing.name).bind(id).execute(&mut *tx).await?;
         }
         if existing.preferred_model != input.preferred_model {
             // 0.9.0 (contract §5.2): a new model starts a new scorecard window; the old tasks stay
@@ -1389,26 +1398,38 @@ impl Database {
             .ok_or_else(|| DbError::Sqlx(sqlx::Error::RowNotFound))
     }
 
+    /// Saves `server` over its row. When that makes it another entry ([`crate::mcp::entry_hash`]),
+    /// what the server said about itself goes in the same step: it may be another server now.
     pub async fn update_mcp_server(&self, server: &McpServer) -> Result<Option<McpServer>, DbError> {
-        let res = sqlx::query(
+        let (args, env, headers) =
+            (serde_json::to_string(&server.args)?, serde_json::to_string(&server.env)?, serde_json::to_string(&server.headers)?);
+        let mut tx = self.begin_write().await?;
+        let old: Option<McpServerRow> =
+            sqlx::query_as("SELECT * FROM mcp_servers WHERE id = ?").bind(&server.id).fetch_optional(&mut *tx).await?;
+        let Some(old) = old else {
+            tx.rollback().await?;
+            return Ok(None);
+        };
+        sqlx::query(
             "UPDATE mcp_servers SET name = ?, transport = ?, command = ?, args = ?, url = ?, env = ?, headers = ?, \
              enabled = ?, timeout_secs = ? WHERE id = ?",
         )
         .bind(&server.name)
         .bind(&server.transport)
         .bind(&server.command)
-        .bind(serde_json::to_string(&server.args)?)
+        .bind(args)
         .bind(&server.url)
-        .bind(serde_json::to_string(&server.env)?)
-        .bind(serde_json::to_string(&server.headers)?)
+        .bind(env)
+        .bind(headers)
         .bind(server.enabled)
         .bind(server.timeout_secs)
         .bind(&server.id)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
-        if res.rows_affected() == 0 {
-            return Ok(None);
+        if crate::mcp::entry_hash(&McpServer::from_row(old)) != crate::mcp::entry_hash(server) {
+            sqlx::query("DELETE FROM mcp_server_facts WHERE server_id = ?").bind(&server.id).execute(&mut *tx).await?;
         }
+        tx.commit().await?;
         self.get_mcp_server(&server.id).await
     }
 

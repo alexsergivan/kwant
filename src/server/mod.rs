@@ -202,6 +202,8 @@ pub struct AppState {
     pub approval_wait_ms: Arc<std::sync::atomic::AtomicU64>,
     /// Hand-offs whose end the scheduler's pass tries again for the tasks still waiting for them.
     pub waiting_tries: Arc<delegation::WaitingTries>,
+    /// What the last goal remediation tick couldn't read, so it is logged once and not every tick.
+    pub goals_unread: Arc<goals_remediation::Unread>,
     /// Wakes the scheduler early when routines change.
     pub scheduler_wake: Arc<tokio::sync::Notify>,
     /// When the scheduler's loop last started and finished a pass (`/api/health` → `scheduler`).
@@ -311,6 +313,7 @@ impl AppState {
                 crate::mcp::APPROVAL_CARD_WAIT_SECS * 1000,
             )),
             waiting_tries: Default::default(),
+            goals_unread: Arc::default(),
             scheduler_wake: Default::default(),
             scheduler_heartbeat: Default::default(),
             questions: Default::default(),
