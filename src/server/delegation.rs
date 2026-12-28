@@ -1875,7 +1875,7 @@ pub async fn resume_after_answer(state: &AppState, d: Delegation, question_id: &
         return false;
     };
     let job = state.turns.start_job([d.id.clone(), d.thread_id.clone(), question_id.to_string()]);
-    let (state, asked) = (state.clone(), asked.cloned());
+    let (state, asked, question) = (state.clone(), asked.cloned(), question_id.to_string());
     tokio::spawn(async move {
         let scope = match scope_for(&state, &specialist, None, Some(d.thread_id.clone()), &job, d.depth).await {
             Ok(s) => s,
@@ -1898,6 +1898,7 @@ pub async fn resume_after_answer(state: &AppState, d: Delegation, question_id: &
             // #1480, as in `run`: an engine result flagged as an error (a provider's 400) fails this
             // turn, so it's posted as "Couldn't finish … after your reply", never as the result
             opts.error_result_fails = true;
+            opts.goes_ahead = Some(super::questions::begins(&state, &question));
             follow.apply(&mut opts);
             let (scope, specialist, follow) = (&scope, &specialist, &follow);
             async move {
@@ -1906,6 +1907,8 @@ pub async fn resume_after_answer(state: &AppState, d: Delegation, question_id: &
             }
         })
         .await;
+        // One that ended in the line (stopped, over the budget) is told below
+        let _ = state.db.settle_answer(&question).await;
         let outcome = if_stopped(&state, &job, outcome);
         // Busy until the result is posted and the lead's own job took over, as in `run`
         let reporting = state.turns.start_job([d.id.clone(), d.origin_context().unwrap_or(&d.lead_kwant_id).to_string()]);

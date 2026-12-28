@@ -3641,6 +3641,8 @@ pub async fn interrupt_running_turns(state: &AppState) -> usize {
     }
     // Their hand-offs waited for them to end, and they won't now
     super::delegation::release_cut_short(state, &turns).await;
+    // Answers whose turn was still to come: they have no row here
+    super::questions::say_never_begun(state).await;
     turns.len()
 }
 

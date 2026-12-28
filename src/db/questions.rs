@@ -133,6 +133,10 @@ pub struct QuestionReason<'a> {
     pub checked: Option<&'a str>,
 }
 
+/// `true` in the meta of the person's saved answer while the turn it starts is still to come. That turn is
+/// only in memory until it begins, so this is all a restart finds of it (see [`Database::answers_due`]).
+pub const TURN_DUE: &str = "turn_due";
+
 /// Where a question is asked.
 #[derive(Debug, Clone, Default)]
 pub struct QuestionPlace {
@@ -335,6 +339,32 @@ impl Database {
         .execute(&self.pool)
         .await?;
         Ok(done.rows_affected() == 1)
+    }
+
+    /// The questions whose answer was saved with [`TURN_DUE`] and whose turn hasn't begun, oldest first.
+    pub async fn answers_due(&self) -> Result<Vec<String>, DbError> {
+        Ok(sqlx::query_scalar(
+            "SELECT json_extract(meta, '$.question_id') FROM messages
+             WHERE meta IS NOT NULL AND json_valid(meta) AND json_extract(meta, '$.kind') = 'question_answer'
+               AND json_extract(meta, '$.turn_due') = 1 AND json_extract(meta, '$.question_id') IS NOT NULL
+             ORDER BY created_at, rowid",
+        )
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// The turn with the answer to `question_id` begins, or it never will and that was said: takes
+    /// [`TURN_DUE`] off the answer. `false` when it wasn't there (any more).
+    pub async fn settle_answer(&self, question_id: &str) -> Result<bool, DbError> {
+        let done = sqlx::query(
+            "UPDATE messages SET meta = json_remove(meta, '$.turn_due')
+             WHERE meta IS NOT NULL AND json_valid(meta) AND json_extract(meta, '$.kind') = 'question_answer'
+               AND json_extract(meta, '$.turn_due') = 1 AND json_extract(meta, '$.question_id') = ?",
+        )
+        .bind(question_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(done.rows_affected() > 0)
     }
 
     /// Replaces a message's `meta` JSON (a question card showing its new status).

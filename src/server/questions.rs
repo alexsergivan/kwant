@@ -584,6 +584,10 @@ pub async fn answer_from(state: &AppState, id: &str, text: &str, via: Option<&st
     if let Some(via) = via {
         meta["source"] = json!(via);
     }
+    // Saved with the answer: a push the yes lets go, and then the bot's other turns, can take long
+    if starts_a_turn(state, &q).await {
+        meta[crate::db::questions::TURN_DUE] = json!(true);
+    }
     save_message(state, &q, "user", "user", whole.to_string(), meta).await;
     super::delegation::pause_point(&q.id).await;
     let told = with_release(state, &q, &text, whole, person).await;
@@ -665,6 +669,7 @@ pub async fn answer_typed(state: &AppState, id: &str, text: &str, person: bool) 
 /// `why` is for the log only. It doesn't say that nothing happened: a yes may have let a push go.
 pub(super) async fn say_not_started(state: &AppState, q: &Question, why: &str) {
     tracing::warn!(question = %q.id, kwant = %q.kwant_id, why, "the turn with the person's answer couldn't begin");
+    let _ = state.db.settle_answer(&q.id).await;
     let text = match state.db.asker_name(&q.kwant_id).await {
         Ok(Some(name)) if q.channel_id.is_some() => {
             let handle = crate::router::tags::mention_handle(&name);
@@ -683,6 +688,42 @@ pub(super) async fn say_not_started(state: &AppState, q: &Question, why: &str) {
         Err(_) => "The bot that asked couldn't start on your answer. Please write it here again.".into(),
     };
     save_message(state, q, "system", "kwnt", text, json!({"kind": "answer_not_started", "question_id": q.id})).await;
+}
+
+/// Whether the answer to `q`, just closed, starts a turn of its own ([`resume`]): no turn waits for it,
+/// and neither a "Keep going?" card nor a Dev mode brief takes it.
+async fn starts_a_turn(state: &AppState, q: &Question) -> bool {
+    !state.questions.is_waiting(&q.id)
+        && !super::keep_going::card_has(state, q, super::keep_going::CARD_KEY).await
+        && matches!(state.db.ticket_question(&q.id).await, Ok(None))
+}
+
+/// [`TurnOpts::goes_ahead`] of the turn with the answer to `question_id`: it has its place and begins, so
+/// from here on its `running_turns` row is what a restart goes by.
+pub(super) fn begins(state: &AppState, question_id: &str) -> futures::future::BoxFuture<'static, bool> {
+    let (db, id) = (state.db.clone(), question_id.to_string());
+    Box::pin(async move {
+        let _ = db.settle_answer(&id).await;
+        true
+    })
+}
+
+/// kwant stopped after an answer was saved and before its turn began: says so where the question was
+/// asked, once per answer. Runs once at startup, before any new turn can start
+/// ([`super::routes::interrupt_running_turns`]). It never starts the turn itself: a yes may already have
+/// let a push go, and what the bot was to hear about that isn't saved.
+pub(super) async fn say_never_begun(state: &AppState) {
+    for id in state.db.answers_due().await.unwrap_or_default() {
+        // One that can't be read or settled now is tried again at the next start
+        let Ok(q) = state.db.get_question(&id).await else { continue };
+        // Settled before it is said, so no second start says it again
+        if !state.db.settle_answer(&id).await.unwrap_or(false) {
+            continue;
+        }
+        if let Some(q) = q {
+            say_not_started(state, &q, "kwant restarted before it began").await;
+        }
+    }
 }
 
 /// Whether what the person typed leaves the open card `id` waiting
@@ -735,6 +776,7 @@ async fn resume_with(state: &AppState, q: &Question, prompt: String, answer: &st
     let answer = answer.to_string();
     // A card kwant made for the lead has no turn: its own id says whose it is (`keep_going::ask_card`)
     let asked_in = q.turn_id.clone().unwrap_or_else(|| q.id.clone());
+    let question = q.id.clone();
     tokio::spawn(async move {
         let _job = job;
         // The answer goes on as the turn that asked: a customer's or a guest's is answered to them
@@ -747,7 +789,10 @@ async fn resume_with(state: &AppState, q: &Question, prompt: String, answer: &st
         follow.apply(&mut opts);
         opts.persons_answer = follow.is_own();
         let prompt = follow.prompt(&scope.state, &kwant, prompt).await;
+        opts.goes_ahead = Some(begins(&scope.state, &question));
         let result = try_kwant_turn(&scope, &kwant, prompt, opts).await;
+        // One that ended in the line (stopped, over the budget) has said so itself
+        let _ = scope.state.db.settle_answer(&question).await;
         if follow.is_theirs() {
             return follow.deliver(&scope.state, &kwant, result).await;
         }
