@@ -13,6 +13,8 @@
 //!   own tools never get a card in a person's turn; Bash always asks).
 //! - `REPLYTAG:<tag>`: reply "answer <tag>" (after any tool call).
 //! - `REPLYTEXT:<base64 text>`: reply exactly that text (say, a markdown table), and nothing else.
+//! - `REPLYONCE:<base64 text>`: the same, once per marker, so a text with markers of its own drives
+//!   the turn that quotes it (a held reply's second go) and isn't repeated from the history.
 //! - `REPLYSEQ:<tag>`: reply the test's planned answers in turn: the files `seq-<tag>-1`, `seq-<tag>-2`, …
 //!   next to the prompts folder ([`plan_replies`]); the last one repeats.
 //! - `QUOTAONCE:<tag>` / `QUOTAALWAYS`: fail with Claude's usage-limit error, once / every time;
@@ -225,6 +227,16 @@ if sq:
     print(json.dumps({"type": "result", "is_error": False, "num_turns": 1,
         "result": open("%s-%d" % (base, n)).read()}))
     sys.exit(0)
+# REPLYONCE:<base64>: reply exactly that text, once per marker
+ro = re.findall(r"REPLYONCE:([A-Za-z0-9+/=]+)", prompt)
+if ro:
+    import hashlib
+    ro_flag = os.path.join(flags, "replied-" + hashlib.sha1(ro[-1].encode()).hexdigest())
+    if not os.path.exists(ro_flag):
+        open(ro_flag, "w").close()
+        print(json.dumps({"type": "result", "is_error": False, "num_turns": 1,
+            "result": base64.b64decode(ro[-1]).decode()}))
+        sys.exit(0)
 # REPLYTEXT:<base64>: reply exactly that text
 rt = re.findall(r"REPLYTEXT:([A-Za-z0-9+/=]+)", prompt)
 if rt:
@@ -385,6 +397,12 @@ pub fn invocations_with(marker: &str) -> Vec<String> {
 pub fn call_tool_marker(tool: &str, args: Value) -> String {
     use base64::Engine;
     format!("CALLTOOL:{tool}:{}", base64::engine::general_purpose::STANDARD.encode(args.to_string()))
+}
+
+/// A prompt marker that makes the fake CLI reply exactly `text`, once.
+pub fn reply_once_marker(text: &str) -> String {
+    use base64::Engine;
+    format!("REPLYONCE:{}", base64::engine::general_purpose::STANDARD.encode(text))
 }
 
 /// A prompt marker that makes the fake CLI run its `PostToolUse` hooks for `mcp__<server>__<tool>`

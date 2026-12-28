@@ -163,7 +163,7 @@ export const BudgetPausedBanner: React.FC<{ budget: BotBudget; onRaise?: (kwantI
           <PauseCircle size={14} className="shrink-0 text-warn" aria-hidden="true" />
           {PAUSED_LINE}
         </p>
-        <p className="mt-0.5 pl-[22px] text-meta text-warn/70 text-balance" data-budget-banner-detail>{usedLine(budget)}. Your message waits and goes through once it can start again.</p>
+        <p className="mt-0.5 pl-[22px] text-meta text-warn/80 text-balance" data-budget-banner-detail>{usedLine(budget)}. Your message waits and goes through once it can start again.</p>
       </div>
       <PausedActions budget={budget} onRaise={onRaise} onContinued={focusComposer} describedBy={id} send={send} />
     </section>

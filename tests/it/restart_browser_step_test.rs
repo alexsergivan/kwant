@@ -45,6 +45,8 @@ pub(crate) struct FakeBrowser {
     pub(crate) page_vanishes: Arc<AtomicBool>,
     /// The page has no text.
     pub(crate) empty_page: Arc<AtomicBool>,
+    /// What has focus, as the payment check describes it. Unset: that can't be read.
+    pub(crate) focus: Arc<Mutex<Option<Value>>>,
     /// Where any address it opens redirects to; kwnt's site rules refuse that one.
     pub(crate) redirects_to: Arc<Mutex<Option<String>>>,
     /// The connection kwnt's site rules listen on and the page they watch, once they do.
@@ -60,12 +62,19 @@ pub(crate) enum Dropped {
     Scroll,
     /// The text going into a field.
     Insert,
+    /// A key press.
+    Key,
     /// Reading the page's text.
     Read,
 }
 
 fn is_send(cmd: &Value) -> bool {
     cmd["method"] == "Runtime.evaluate" && cmd["params"]["expression"].as_str().is_some_and(|e| e.ends_with("(\"Send\")"))
+}
+
+/// The payment check's look at what has focus.
+fn reads_focus(cmd: &Value) -> bool {
+    cmd["params"]["expression"].as_str().is_some_and(|e| e.contains("card_fields") && e.ends_with("(null)"))
 }
 
 impl FakeBrowser {
@@ -100,6 +109,9 @@ impl FakeBrowser {
                 }
                 json!({"result": {"value": {"match": {"label": "Send", "clicked": true}, "items": [{"label": "Send"}]}}})
             }
+            "Runtime.evaluate" if reads_focus(cmd) && self.focus.lock().unwrap().is_some() => {
+                json!({"result": {"value": {"url": "https://example.com/", "target": *self.focus.lock().unwrap()}}})
+            }
             "Runtime.evaluate" => {
                 let text = if self.empty_page.load(Ordering::SeqCst) { "" } else { "A form" };
                 json!({"result": {"value": ["https://example.com/", "Example", text, "0,0|", ""]}})
@@ -118,6 +130,11 @@ impl FakeBrowser {
         }
         if drops == Dropped::Insert {
             return (cmd["method"] == "Input.insertText").then_some(drops);
+        }
+        if drops == Dropped::Key {
+            let pressed = cmd["method"] == "Input.dispatchKeyEvent";
+            self.clicked.fetch_or(pressed, Ordering::SeqCst);
+            return pressed.then_some(drops);
         }
         if drops == Dropped::Read {
             return cmd["params"]["expression"].as_str().is_some_and(|e| e.contains("innerText")).then_some(drops);

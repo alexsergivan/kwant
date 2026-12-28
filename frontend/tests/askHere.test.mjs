@@ -9,7 +9,7 @@ import { loadBundled } from './bundle.mjs';
 
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/', pretendToBeVisual: true });
 const g = globalThis;
-for (const k of ['window', 'document', 'navigator', 'HTMLElement', 'Node', 'DOMParser', 'localStorage', 'sessionStorage', 'getComputedStyle']) {
+for (const k of ['window', 'document', 'navigator', 'HTMLElement', 'Node', 'DOMParser', 'localStorage', 'sessionStorage', 'getComputedStyle', 'requestAnimationFrame', 'cancelAnimationFrame', 'MutationObserver']) {
   if (k in dom.window) Object.defineProperty(g, k, { value: dom.window[k], configurable: true, writable: true });
 }
 g.IS_REACT_ACT_ENVIRONMENT = false;
@@ -408,15 +408,43 @@ test('bot row (was the pinned row) tooltip: shows at once on keyboard focus, aft
     attention: m.attentionRows({ kwants, needs, now: Date.parse('2026-11-15T17:45:00Z') }),
   })));
   const row = host.querySelector('[data-bot-row="quant"]');
-  const tip = () => host.querySelector('#pin-tip-none-quant');
+  // row-tooltip-over-the-chat: the drawn tooltip stands in <body>; the row keeps the hidden words its button is described by
+  const tip = () => document.querySelector('body > [data-row-tip]');
   row.dispatchEvent(new window.MouseEvent('mouseover', { bubbles: true, relatedTarget: document.body }));
   await tick();
-  assert.ok(tip().hidden, 'not yet: hover waits 300 ms');
+  assert.equal(tip(), null, 'not yet: hover waits 300 ms');
   await wait(330);
-  assert.ok(!tip().hidden, 'shown after hover');
+  assert.equal(tip()?.textContent, host.querySelector('#pin-tip-none-quant').textContent, 'shown after hover');
   row.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   await tick();
-  assert.ok(tip().hidden, 'Esc hides it');
+  assert.equal(tip(), null, 'Esc hides it');
+  m.flushSync(() => root.unmount());
+  host.remove();
+});
+
+test('bot row tooltip: a row that loses its sentence takes its tooltip with it, and the next sentence opens none by itself', async () => {
+  const kwants = [bot('quant', 'Quant')];
+  const needs = m.needsYouRows([stopped], {}, new Set(['quant']));
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = m.createRoot(host);
+  const draw = (attention) => m.flushSync(() => root.render(h(m.Sidebar, {
+    space, spaces: [space], onSwitchSpace: noop, onCreateSpace: noop, onOpenSpaceSettings: noop, onOpenArchived: noop, onOpenSearch: noop,
+    kwants, channels: [], teams: [], selectedId: null, isChannel: false, onSelectKwant: noop, onSelectChannel: noop, onSelectTeam: noop,
+    onSummonKwant: noop, onCreateTeam: noop, onOpenInbox: noop, onOpenNeedsYou: noop, busyKwants: {}, botStatus: {}, attention,
+  })));
+  const waits = m.attentionRows({ kwants, needs, now: Date.parse('2026-11-15T17:45:00Z') });
+  const open = () => document.querySelectorAll('body > [data-row-tip], [data-pin-tip]:not([hidden])').length;
+  draw(waits);
+  host.querySelector('[data-bot-row="quant"]').dispatchEvent(new window.MouseEvent('mouseover', { bubbles: true, relatedTarget: document.body }));
+  await wait(330);
+  assert.equal(open(), 1);
+  draw([]);
+  await tick();
+  assert.equal(open(), 0, 'nothing left to say');
+  draw(waits);
+  await tick();
+  assert.equal(open(), 0, 'it came back by itself');
   m.flushSync(() => root.unmount());
   host.remove();
 });
