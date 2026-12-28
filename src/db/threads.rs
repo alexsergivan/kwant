@@ -519,24 +519,23 @@ impl Database {
         self.get_thread(id).await
     }
 
-    /// Deletes one thread and everything in it (pa13a: a front desk guest's conversation with the
-    /// bot, when the guest's data expires or the pocket goes). Same order as deleting a bot:
-    /// files, messages, delegations, its waits closed, its questions, then the thread.
+    /// Deletes one thread and everything kwant kept from it (pa13a: a front desk guest's
+    /// conversation with the bot, when the guest's data expires or the pocket goes): see
+    /// [`super::deleted_chats`]. A turn that still runs in it leaves nothing either. `true` when
+    /// the thread was there. A browser step still open in it is the caller's to close first
+    /// (`server::desk_turns::forget_thread`).
     pub async fn delete_thread_with_messages(&self, id: &str) -> Result<bool, DbError> {
-        let mut tx = self.pool.begin().await?;
-        for sql in [
-            "DELETE FROM attachments WHERE thread_id = ?1",
-            "DELETE FROM messages WHERE thread_id = ?1",
-            "DELETE FROM delegations WHERE thread_id = ?1",
-            "UPDATE waiting_on_person SET status = 'closed' WHERE status != 'closed' AND thread_id = ?1",
-            "DELETE FROM questions WHERE thread_id = ?1",
-            "DELETE FROM outsider_thread_turns WHERE thread_id = ?1",
-        ] {
-            sqlx::query(sql).bind(id).execute(&mut *tx).await?;
+        let mut tx = self.begin_write().await?;
+        match super::deleted_chats::delete_chat(&mut tx, id).await {
+            Ok(was_there) => {
+                tx.commit().await?;
+                Ok(was_there)
+            }
+            Err(e) => {
+                let _ = tx.rollback().await;
+                Err(e)
+            }
         }
-        let done = sqlx::query("DELETE FROM threads WHERE id = ?1").bind(id).execute(&mut *tx).await?;
-        tx.commit().await?;
-        Ok(done.rows_affected() > 0)
     }
 
     /// pa13a: where `thread_id`'s messages end now (a row mark for [`Self::reply_cost_after`]).

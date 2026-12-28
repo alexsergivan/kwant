@@ -73,6 +73,7 @@ pub mod dev_jira;
 pub mod telegram;
 pub mod telegram_customers;
 pub mod outsider_turns;
+pub mod deleted_chats;
 pub mod ready;
 pub mod show_once;
 pub mod isolated_folders;
@@ -488,6 +489,10 @@ impl Database {
         // kwant Life sources (S4): the mails a mailbox source already read (add-only, no foreign key)
         db.migrate_life_sources().await?;
         db.migrate_life_nudge().await?;
+        // deleted-chats-take-their-summary-along: the ids of deleted chats, so nothing is written for
+        // one afterwards (add-only; down: `deleted_chats::DELETED_CHATS_DOWN`). Last, after every step
+        // that can rebuild a table its triggers are on
+        db.migrate_deleted_chats().await?;
         db.pool.close().await;
 
         // Said out loud rather than left to sqlx's default: every writer, a goal proposal
@@ -508,6 +513,11 @@ impl Database {
             .connect_with(options)
             .await?;
         let db = Self { pool, data_dir: data_dir.to_path_buf(), dev_on: Default::default(), life_on: Default::default() };
+        // On this pool, so what goes is also zeroed in the file (`secure_delete`). Never a reason not
+        // to start: the next start tries again
+        if let Err(e) = db.clear_deleted_chat_leftovers().await {
+            tracing::warn!(error = %e, "couldn't remove what chats deleted earlier left behind; trying again at the next start");
+        }
         db.refresh_dev_on().await;
         db.refresh_life_on().await;
         Ok(db)
@@ -1604,7 +1614,8 @@ pub(crate) async fn insert_message_on(
 
 /// [`insert_message_on`] with the attachments directory, so a shared file's card can get a
 /// preview. Without it a file card has no block. An archived channel takes no message, whoever
-/// writes it: [`DbError::Conflict`] ([`channel_archive::CHANNEL_ARCHIVED`]).
+/// writes it: [`DbError::Conflict`] ([`channel_archive::CHANNEL_ARCHIVED`]). Neither does a thread
+/// that was deleted while a turn still ran in it ([`deleted_chats::CHAT_DELETED`]).
 async fn insert_message_core(
     conn: &mut sqlx::SqliteConnection,
     id: Option<&str>,
@@ -1619,12 +1630,13 @@ async fn insert_message_core(
         .map(serde_json::to_string)
         .transpose()?;
 
-    // Checked by the insert itself, so a channel archived meanwhile is never written to
+    // Checked by the insert itself, so a channel archived or a chat deleted meanwhile is never written to
     let added = sqlx::query(
         r#"
         INSERT INTO messages (id, channel_id, direct_kwant_id, sender_role, sender_id, text, reasoning_content, tool_calls, tokens_used, thread_id, meta)
         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11
         WHERE NOT EXISTS (SELECT 1 FROM channels WHERE id = ?2 AND archived_at IS NOT NULL)
+          AND NOT EXISTS (SELECT 1 FROM deleted_chats WHERE id = ?10)
         "#,
     )
     .bind(&id)
@@ -1641,7 +1653,9 @@ async fn insert_message_core(
     .execute(&mut *conn)
     .await?;
     if added.rows_affected() == 0 {
-        return Err(DbError::Conflict(channel_archive::CHANNEL_ARCHIVED.into()));
+        let deleted: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM deleted_chats WHERE id = ?)").bind(&extra.thread_id).fetch_one(&mut *conn).await?;
+        let why = if deleted { deleted_chats::CHAT_DELETED } else { channel_archive::CHANNEL_ARCHIVED };
+        return Err(DbError::Conflict(why.into()));
     }
 
     let mut msg = sqlx::query_as::<_, Message>("SELECT * FROM messages WHERE id = ?")
