@@ -2,6 +2,9 @@
 //! runs; `off` runs it and records it as `auto_allowed`. Set per space, overridden per bot, and
 //! never changed by a bot.
 
+#[path = "common/fake_mac.rs"]
+mod fake_mac;
+
 use axum::{
     body::{to_bytes, Body},
     http::{Request, StatusCode},
@@ -629,4 +632,21 @@ async fn a_goal_draft_turn_proposes_without_a_card_and_still_asks_for_a_write() 
     let card = ask_with(&e, &e.bot, &self_name("routine_create"), routine, draft()).await.expect_err("a change asks");
     assert_eq!(card["always_ask"], true, "{card}");
     assert_eq!(card["started_by"], "Goal draft", "{card}");
+}
+
+/// mac-link: a server shared from the person's Mac asks also with approvals off, until they let it
+/// follow each bot's own setting.
+#[tokio::test]
+async fn approvals_off_doesnt_cover_the_persons_mac() {
+    let e = setup().await;
+    put(&e, "/api/spaces/spc_default/approvals", "off").await;
+    let (_mac, _work, id) = fake_mac::echo_linked_to(&e.state, e.app.clone()).await;
+    let ask = || ask_with(&e, &e.bot, "mcp__echo__echo", json!({"text": "hi"}), Default::default());
+    let card = ask().await.expect_err("a card, also for a tool that only reads");
+    assert_eq!(card["device"], json!({"label": "Studio Mac", "online": true}), "{card}");
+    // Only that server: the rest is as off as before
+    assert_eq!(ask_bash(&e, &e.bot, "ls").await, Some(true));
+
+    assert!(e.state.db.set_device_share_approval(&id, "bot").await.unwrap());
+    assert_eq!(ask().await, Ok(true));
 }

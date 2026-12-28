@@ -73,6 +73,7 @@ async fn register(state: &AppState, token: &str, approver: Arc<dyn ToolApprover>
         records: Default::default(),
         kwnt_only: false,
         media: None,
+        devices: None,
     };
     state.mcp_sessions.lock().await.insert(
         token.into(),
@@ -269,6 +270,7 @@ async fn ending_the_turn_cancels_a_call_waiting_for_its_card() {
         records: Default::default(),
         kwnt_only: false,
         media: None,
+        devices: None,
     };
     state
         .mcp_sessions

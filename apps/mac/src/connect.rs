@@ -21,7 +21,7 @@ pub(crate) fn error(code: &str, message: impl Into<String>, host: Option<String>
 }
 
 /// The capability already keeps server pages out; this is the second lock on the same door.
-fn bundled_only<R: Runtime>(webview: &Webview<R>) -> Result<(), Value> {
+pub(crate) fn bundled_only<R: Runtime>(webview: &Webview<R>) -> Result<(), Value> {
     match webview.url() {
         Ok(url) if links::is_bundled(&url) => Ok(()),
         _ => Err(error("not_allowed", "Only the app's own pages can do this.", None)),
@@ -127,6 +127,7 @@ pub async fn add_server<R: Runtime>(app: AppHandle<R>, webview: Webview<R>, addr
     if link.is_some() && listed {
         // a sign-in link signs a listed server's window in again: end the old session first,
         // so Signed-in devices doesn't list this app twice
+        crate::share::window::end_server(&app, &origin, false);
         crate::sign_out_of(&app, &origin).await;
     }
     let added = crate::add_place(&app, origin.clone(), link).map_err(|e| {

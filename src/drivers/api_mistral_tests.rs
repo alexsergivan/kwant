@@ -139,6 +139,7 @@ async fn run_up_to(url: String, model: &str, max_tool_iterations: usize) -> Resu
         records: Default::default(),
         kwnt_only: false,
         media: None,
+        devices: None,
     });
     driver.stream_turn(input, tx).await
 }

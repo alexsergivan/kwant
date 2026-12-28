@@ -1000,6 +1000,10 @@ pub fn step_end(result: &Value) -> (&'static str, Option<String>) {
             Some(crate::mcp::DECLINED_BEFORE_STEP_DETAIL.to_string()),
         );
     }
+    // mac-link: a server on the person's Mac took the name of the call's while its card was up
+    if refused && said(first_sentence(crate::mcp::SERVER_REPLACED_TEXT)) {
+        return ("failed", Some(crate::mcp::SERVER_REPLACED_STEP_DETAIL.to_string()));
+    }
     match failed_reason(result) {
         None => ("ok", None),
         Some(why) => (
@@ -1762,6 +1766,14 @@ mod tests {
             step_end(&json!({"status": "error", "content": crate::mcp::NO_FALSE_CLAIMS_TEXT})),
             ("failed", None)
         );
+    }
+
+    /// mac-link: a call whose server was replaced ends `failed`, in words for the person.
+    #[test]
+    fn a_call_whose_server_was_replaced_says_so_to_the_person() {
+        let want = ("failed", Some(crate::mcp::SERVER_REPLACED_STEP_DETAIL.to_string()));
+        assert_eq!(step_end(&json!({"status": "error", "error": crate::mcp::SERVER_REPLACED_TEXT})), want);
+        assert_eq!(step_end(&json!({"status": "error", "content": crate::mcp::with_no_false_claims(crate::mcp::SERVER_REPLACED_TEXT)})), want);
     }
 
     /// 27b: a call refused because the person already said no ends `declined`, with the step

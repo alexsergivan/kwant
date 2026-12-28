@@ -3979,6 +3979,7 @@ mod tests {
             records: Default::default(),
             kwnt_only: false,
             media: None,
+            devices: None,
         });
         match driver.stream_turn(input, tx).await {
             Err(DriverError::Execution(why)) => assert!(why.contains("MCP servers"), "{why}"),
@@ -4031,6 +4032,7 @@ mod tests {
             records: Default::default(),
             kwnt_only: false,
             media: None,
+            devices: None,
         });
         for input in [input, with_servers] {
             match driver.stream_turn(input, tx.clone()).await {
@@ -4329,6 +4331,7 @@ mod tests {
                 records: Default::default(),
                 kwnt_only: false,
                 media: None,
+                devices: None,
             });
             input.delivery = Some(crate::router::delivery::keyword_plan(complaint, &[]));
             driver.stream_turn(input, tx).await.unwrap();
@@ -5520,6 +5523,7 @@ printf '%s\n' '{"method":"exited"}' >> "$DIR/read.jsonl""#;
             records: Default::default(),
             kwnt_only: false,
             media: None,
+            devices: None,
         };
         let (session, problems) = McpToolSession::open(&ctx, None).await;
         assert!(problems.is_empty(), "{problems:?}");
@@ -5580,6 +5584,7 @@ printf '%s\n' '{"method":"exited"}' >> "$DIR/read.jsonl""#;
             records: Default::default(),
             kwnt_only: false,
             media: None,
+            devices: None,
         };
         let (session, problems) = McpToolSession::open(&ctx, Some(dir.path())).await;
         assert!(problems.is_empty(), "{problems:?}");

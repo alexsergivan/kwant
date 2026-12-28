@@ -1,0 +1,367 @@
+<!doctype html>
+<!-- The Share window: what this Mac shares with one server (share/view.rs says what it reads,
+     share/window.rs opens it). From Mira's design (mac-link, part 1), with the kit's tokens.
+     Every name, command and message is set as text, never as HTML. -->
+<html lang="en"><head><meta charset="utf-8"><meta name="color-scheme" content="light dark">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Share</title>
+<style>
+:root {
+  --canvas: #f3f1f9; --raised: #f8f7fc; --sunken: #efecf7; --main: #ffffff; --hover: #ffffff;
+  --hairline: rgba(30, 24, 64, .09); --control: #857eab; --ink: #1c1838; --ink2: #3a3460; --muted: #5f5886;
+  --accent-ink: #5340c9; --ok: #1b7a4c; --warn: #985000; --focus: #5b44d4; --go: rgb(91 68 212); --go-hover: rgb(77 55 192);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --canvas: #0c0a1c; --raised: #1b1636; --sunken: #100d22; --main: #141029; --hover: #221c44;
+    --hairline: rgba(255, 255, 255, .08); --control: #716aa6; --ink: #f4f2ff; --ink2: #d9d5f2; --muted: #a7a1cd;
+    --accent-ink: #b9adff; --ok: #6fdcae; --warn: #f6c860; --focus: #b3a5ff; --go: rgb(108 88 224); --go-hover: rgb(88 69 189);
+  }
+}
+* { box-sizing: border-box; }
+h2, h3, p, ul { margin: 0; padding: 0; }
+html, body { margin: 0; height: 100%; }
+body { display: flex; flex-direction: column; background: var(--canvas); color: var(--ink); font: 14px/20px Inter, -apple-system, BlinkMacSystemFont, system-ui, sans-serif; }
+header { flex: none; padding: 24px 30px 0; }
+main { flex: 1; min-height: 0; overflow-y: auto; margin-top: 10px; padding: 0 30px 24px; }
+h2 { font-size: 22px; line-height: 28px; font-weight: 600; overflow-wrap: anywhere; }
+.lead { margin-top: 6px; color: var(--muted); }
+.say { display: flex; align-items: flex-start; gap: 8px; margin-top: 14px; font-size: 12px; line-height: 18px; color: var(--ink2); }
+.say .btn { margin-left: auto; }
+.dot { width: 7px; height: 7px; flex: none; margin-top: 6px; border: 1.5px solid currentColor; border-radius: 50%; }
+.dot.ok { background: currentColor; color: var(--ok); } .dot.warn { color: var(--warn); } .dot.mut { color: var(--muted); }
+.lh { display: flex; align-items: center; justify-content: space-between; margin: 10px 0 8px; }
+h3 { font-size: 14px; line-height: 20px; font-weight: 600; }
+.list { list-style: none; border: 1px solid var(--hairline); border-radius: 14px; background: var(--raised); }
+.it { display: grid; grid-template-columns: minmax(0, 1fr) 44px; gap: 2px 12px; padding: 12px 14px; align-items: center; }
+.it + .it { border-top: 1px solid var(--hairline); }
+.it b { font-weight: 600; overflow-wrap: anywhere; }
+.it p { font-size: 12px; line-height: 18px; color: var(--muted); overflow-wrap: anywhere; }
+.it p.warn { color: var(--warn); }
+.act { display: flex; flex-wrap: wrap; gap: 0 14px; }
+.cmd { grid-column: 1 / -1; margin: 6px 0 0; padding: 6px 10px; border-radius: 8px; background: var(--sunken); color: var(--ink2); font: 12px/18px 'JetBrains Mono', ui-monospace, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow-y: auto; user-select: text; }
+.under { grid-column: 1 / -1; }
+button { font-family: inherit; cursor: pointer; color: inherit; }
+button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.btn { display: inline-flex; align-items: center; justify-content: center; min-height: 32px; padding: 0 12px; border-radius: 9px; border: 1px solid var(--control); background: transparent; font-size: 12px; line-height: 16px; font-weight: 500; white-space: nowrap; }
+.btn:hover { background: var(--hover); }
+.btn.go { border-color: transparent; background: var(--go); color: #ffffff; font-weight: 600; }
+.btn.go:hover { background: var(--go-hover); }
+.btn:disabled { opacity: .45; cursor: default; }
+.lnk { border: 0; padding: 0; min-height: 24px; background: none; color: var(--accent-ink); font-size: 12px; line-height: 16px; font-weight: 500; border-radius: 4px; }
+.lnk:hover { text-decoration: underline; text-underline-offset: 2px; }
+.sw { position: relative; width: 44px; height: 44px; border: 0; padding: 0; margin: -2px 0; background: none; border-radius: 12px; align-self: start; }
+.sw::before { content: ''; position: absolute; left: 2px; top: 10px; width: 40px; height: 24px; border-radius: 12px; background: var(--sunken); box-shadow: inset 0 0 0 1.5px var(--control); }
+.sw::after { content: ''; position: absolute; left: 6px; top: 14px; width: 16px; height: 16px; border-radius: 50%; background: var(--muted); transition: transform 140ms ease-out; }
+.sw[aria-checked="true"]::before { background: var(--go); box-shadow: none; }
+.sw[aria-checked="true"]::after { transform: translateX(16px); background: #ffffff; }
+.sw[aria-busy="true"]::after { transform: translateX(8px); }
+.sw:disabled { opacity: .45; cursor: default; }
+.where { display: flex; gap: 8px; margin-top: 8px; }
+.where select { flex: 1; min-width: 0; height: 32px; padding: 0 8px; border-radius: 9px; border: 1px solid var(--control); background: var(--main); color: var(--ink); font-family: inherit; font-size: 12px; line-height: 16px; }
+.foot { margin-top: 12px; }
+.add { margin-top: 12px; padding: 14px; border: 1px solid var(--hairline); border-radius: 14px; background: var(--raised); display: grid; gap: 6px; }
+.add label { font-size: 12px; line-height: 18px; font-weight: 600; }
+.add label.second { margin-top: 6px; }
+.add input { width: 100%; height: 40px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--control); background: var(--main); color: var(--ink); font: 14px/20px Inter, -apple-system, system-ui, sans-serif; }
+.add input.mono { font: 13px/20px 'JetBrains Mono', ui-monospace, Menlo, monospace; }
+.add p { font-size: 12px; line-height: 18px; color: var(--muted); }
+.add p.warn { color: var(--warn); }
+.add .r { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
+.empty { display: grid; justify-items: center; text-align: center; padding: 28px 24px 24px; }
+.empty svg { width: 42px; height: 42px; color: var(--accent-ink); margin-bottom: 12px; }
+.empty p { color: var(--muted); font-size: 12px; line-height: 18px; margin: 4px 0 14px; }
+.empty .r { display: flex; gap: 8px; }
+.said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+[hidden] { display: none !important; }
+@media (prefers-reduced-motion: reduce) { .sw::after { transition: none; } }
+</style></head>
+<body>
+<header>
+  <h2 id="title">Share</h2>
+  <p class="lead">Its bots can use what you turn on, while kwant is open. They ask you first, unless you change that on the server. Everything runs on this Mac with your access, so share only with a server you trust.</p>
+  <div class="say" id="say" hidden><span class="dot" id="dot" aria-hidden="true"></span><span id="status" role="status"></span><button type="button" class="btn go" id="fix" hidden></button></div>
+</header>
+<main>
+  <div class="lh" id="head" hidden><h3>Found on this Mac</h3><button type="button" class="lnk" id="again">Look again</button></div>
+  <ul class="list" id="list" hidden></ul>
+  <div class="empty" id="empty" hidden>
+    <svg viewBox="0 0 7 7" shape-rendering="crispEdges" fill="currentColor" aria-hidden="true"><rect x="1" y="1" width="5" height="1"/><rect x="1" y="2" width="1" height="1"/><rect x="5" y="2" width="1" height="1"/><rect x="1" y="3" width="1" height="1"/><rect x="5" y="3" width="1" height="1"/><rect x="1" y="4" width="5" height="1"/><rect x="0" y="5" width="7" height="1"/></svg>
+    <h3>Nothing to share found on this Mac</h3>
+    <p>kwant looks in Claude Code, Claude Desktop, Cursor and Codex for MCP servers that run on this Mac. They let AI use an app, like Roblox Studio or Blender. If you know the command that starts one, add it.</p>
+    <div class="r"><button type="button" class="btn go" id="add-first">Add by command</button><button type="button" class="btn" id="again-empty">Look again</button></div>
+  </div>
+  <div class="foot" id="foot" hidden><button type="button" class="btn" id="add-open">Add by command</button></div>
+  <form class="add" id="add" hidden novalidate>
+    <label for="name">Name</label>
+    <input id="name" autocomplete="off" spellcheck="false" maxlength="60" aria-describedby="name-error">
+    <p class="warn" id="name-error" hidden></p>
+    <label class="second" for="command">Command</label>
+    <input id="command" class="mono" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-describedby="command-help command-error">
+    <p class="warn" id="command-error" hidden></p>
+    <p id="command-help">The same line you’d type in Terminal. It arrives off.</p>
+    <div class="r"><button type="button" class="btn" id="cancel">Cancel</button><button type="submit" class="btn go">Add</button></div>
+  </form>
+</main>
+<p class="said" id="said" role="status"></p>
+<script>
+(function () {
+  var ipc = window.__TAURI_INTERNALS__;
+  var $ = function (id) { return document.getElementById(id); };
+  var state = null;
+  var drawn = '';
+  // what the person opened or chose here; the rest comes from the app each time
+  var open = {}, details = {}, newer = {}, errors = {}, space = {}, added = null, lines = {};
+  // a row's id changes when it is first switched on; its name and place among namesakes don't
+  var keys = {};
+
+  function el(tag, cls, text) {
+    var node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  function take(next) {
+    state = next;
+    draw();
+  }
+
+  function call(command, args) {
+    if (!ipc) return Promise.resolve(null);
+    return ipc.invoke(command, args);
+  }
+
+  function look() {
+    return call('share_state').then(function (next) { if (next) take(next); }, function () {});
+  }
+
+  function change(command, args, id) {
+    delete errors[id];
+    return call(command, args).then(function (next) {
+      if (next) take(next); else look();
+    }, function (e) {
+      errors[id] = (e && e.message) || 'kwant couldn’t do that.';
+      drawn = '';
+      look();
+    });
+  }
+
+  function link(text, key, run) {
+    var button = el('button', 'lnk', text);
+    button.type = 'button';
+    button.dataset.key = key;
+    button.addEventListener('click', run);
+    return button;
+  }
+
+  function redraw() { drawn = ''; draw(); }
+
+  function action(row, name) {
+    var id = row.id;
+    var at = keys[id];
+    var key = at + ' ' + name;
+    switch (name) {
+      case 'show_command':
+        return link(open[at] ? 'Hide command' : 'Show command', key, function () { open[at] = !open[at]; redraw(); });
+      case 'show_new':
+        return link(newer[at] ? 'Hide new command' : 'Show new command', key, function () { newer[at] = !newer[at]; redraw(); });
+      case 'show_details':
+        return link(details[at] !== undefined ? 'Hide details' : 'Show details', key, function () {
+          if (details[at] !== undefined) { delete details[at]; redraw(); return; }
+          call('share_details', { id: id }).then(function (text) {
+            details[at] = text || 'It printed nothing.';
+            redraw();
+          }, function () {});
+        });
+      case 'choose_bots':
+        return link('Choose bots', key, function () { call('share_choose_bots', { id: id }); });
+      case 'use_new':
+        return link('Use the new one', key, function () { change('share_use_new', { id: id, shown: row.new_stamp }, id); });
+      case 'try_again':
+        return link('Try again', key, function () { delete details[at]; change('share_set', { id: id, on: true, shown: row.stamp }, id); });
+      case 'remove':
+        return link('Remove', key, function () { change('share_remove', { id: id }, id); });
+      default:
+        return null;
+    }
+  }
+
+  function item(row) {
+    var li = el('li', 'it');
+    var about = el('div');
+    about.appendChild(el('b', '', row.name));
+    var line = errors[row.id] || (added === row.id && row.switch === 'off' ? 'Added. Turn it on to share it.' : row.line);
+    about.appendChild(el('p', errors[row.id] || row.tone === 'warn' ? 'warn' : '', line));
+    var acts = el('div', 'act');
+    row.actions.forEach(function (name) {
+      var made = action(row, name);
+      if (made) acts.appendChild(made);
+    });
+    if (acts.firstChild) about.appendChild(acts);
+    li.appendChild(about);
+
+    var sw = el('button', 'sw');
+    sw.type = 'button';
+    sw.setAttribute('role', 'switch');
+    sw.setAttribute('aria-checked', String(row.switch !== 'off'));
+    sw.setAttribute('aria-label', 'Share ' + row.name);
+    if (row.switch === 'busy') sw.setAttribute('aria-busy', 'true');
+    sw.disabled = state.signed_out;
+    sw.dataset.key = keys[row.id] + ' switch';
+    sw.addEventListener('click', function () {
+      if (added === row.id) added = null;
+      change('share_set', { id: row.id, on: row.switch === 'off', shown: row.stamp }, row.id);
+    });
+    li.appendChild(sw);
+
+    var at = keys[row.id];
+    if (open[at] && row.actions.indexOf('show_command') >= 0) {
+      li.appendChild(el('code', 'cmd', row.command));
+      if (row.uses) li.appendChild(el('p', 'under', row.uses));
+    }
+    if (newer[at] && row.actions.indexOf('show_new') >= 0) li.appendChild(el('code', 'cmd', row.new_command));
+    if (details[at] !== undefined && row.actions.indexOf('show_details') >= 0) li.appendChild(el('code', 'cmd', details[at]));
+
+    if (row.pick_space) {
+      var where = el('div', 'where under');
+      var select = el('select');
+      select.setAttribute('aria-label', 'Which space gets it?');
+      select.dataset.key = at + ' space';
+      state.spaces.forEach(function (s) {
+        var option = el('option', '', s.name);
+        option.value = s.id;
+        select.appendChild(option);
+      });
+      if (space[row.id]) select.value = space[row.id];
+      select.addEventListener('change', function () { space[row.id] = select.value; });
+      var no = el('button', 'btn', 'Cancel');
+      no.type = 'button';
+      no.dataset.key = at + ' cancel';
+      no.addEventListener('click', function () { change('share_set', { id: row.id, on: false }, row.id); });
+      var yes = el('button', 'btn go', 'Share');
+      yes.type = 'button';
+      yes.dataset.key = at + ' share';
+      yes.addEventListener('click', function () { change('share_space', { id: row.id, space: select.value }, row.id); });
+      where.appendChild(select);
+      where.appendChild(no);
+      where.appendChild(yes);
+      li.appendChild(where);
+    }
+    return li;
+  }
+
+  function draw() {
+    if (!state) return;
+    var text = JSON.stringify(state);
+    if (text === drawn) return;
+    drawn = text;
+
+    $('title').textContent = 'Share with ' + state.host;
+    var status = state.status;
+    $('say').hidden = false;
+    $('dot').className = 'dot ' + status.dot;
+    // set only when it changes: it is read out
+    if ($('status').textContent !== status.text) $('status').textContent = status.text;
+    var fix = $('fix');
+    fix.hidden = !status.button;
+    fix.textContent = status.button === 'update' ? 'Update kwant' : 'Sign in';
+
+    var none = state.rows.length === 0;
+    var adding = !$('add').hidden;
+    $('head').hidden = none;
+    $('list').hidden = none;
+    $('empty').hidden = !none || adding;
+    $('foot').hidden = none || adding;
+    $('add-open').disabled = $('add-first').disabled = state.signed_out;
+
+    var had = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.key : null;
+    var list = $('list');
+    list.textContent = '';
+    var said = '';
+    var seen = {};
+    var names = {};
+    keys = {};
+    state.rows.forEach(function (row) {
+      names[row.name] = (names[row.name] || 0) + 1;
+      var at = keys[row.id] = names[row.name] + ' ' + row.name;
+      list.appendChild(item(row));
+      var now = errors[row.id] || row.line;
+      // one announcement when a row's result changes
+      if (lines[at] !== undefined && lines[at] !== now) said = row.name + ': ' + now;
+      seen[at] = now;
+    });
+    lines = seen;
+    if (said) $('said').textContent = said;
+    if (had) focus(had);
+  }
+
+  function focus(key) {
+    var all = document.querySelectorAll('[data-key]');
+    for (var i = 0; i < all.length; i++) {
+      if (all[i].dataset.key === key) { all[i].focus(); return; }
+    }
+  }
+
+  function adding(on) {
+    $('add').hidden = !on;
+    $('name-error').hidden = $('command-error').hidden = true;
+    if (!on) $('add').reset();
+    redraw();
+    if (on) {
+      $('name').focus();
+      $('add').scrollIntoView({ block: 'nearest' });
+    }
+  }
+
+  function wrong(field, text) {
+    var p = $(field + '-error');
+    p.textContent = text;
+    p.hidden = false;
+    $(field).focus();
+  }
+
+  $('add').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var name = $('name').value.trim();
+    var command = $('command').value.trim();
+    $('name-error').hidden = $('command-error').hidden = true;
+    if (!name) { wrong('name', 'Type a name.'); return; }
+    if (!command) { wrong('command', 'Type the command.'); return; }
+    call('share_add', { name: name, command: command }).then(function (next) {
+      if (!next) return;
+      var row = next.rows.filter(function (r) { return r.name === name && r.line === 'Added by you'; })[0];
+      added = row ? row.id : null;
+      $('add').hidden = true;
+      $('add').reset();
+      drawn = '';
+      take(next);
+      if (added) focus(keys[added] + ' switch');
+    }, function (e) {
+      var text = (e && e.message) || 'kwant couldn’t do that.';
+      wrong(text === 'Type a name.' ? 'name' : 'command', text);
+    });
+  });
+
+  $('add-open').addEventListener('click', function () { adding(true); });
+  $('add-first').addEventListener('click', function () { adding(true); });
+  $('cancel').addEventListener('click', function () { adding(false); });
+  $('again').addEventListener('click', look);
+  $('again-empty').addEventListener('click', look);
+  $('fix').addEventListener('click', function () {
+    call(state && state.status.button === 'update' ? 'share_update' : 'share_sign_in');
+  });
+
+  // pictures and tests give the window its state without the app
+  window.kwShare = {
+    take: take,
+    add: function () { adding(true); },
+  };
+
+  // config files and the sign-in change outside this window: look again while it shows
+  setInterval(function () { if (!document.hidden) look(); }, 1000);
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) look(); });
+  look();
+})();
+</script>
+</body></html>

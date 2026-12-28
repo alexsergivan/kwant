@@ -25,6 +25,7 @@ mod picker;
 mod places;
 mod redact;
 mod remote;
+mod share;
 mod startup;
 mod switcher;
 mod target;
@@ -398,6 +399,19 @@ fn main() {
             connect::set_this_mac,
             connect::close_connect,
             connect::retry_start,
+            share::window::share_state,
+            share::window::share_set,
+            share::window::share_space,
+            share::window::share_add,
+            share::window::share_remove,
+            share::window::share_use_new,
+            share::window::share_details,
+            share::window::share_choose_bots,
+            share::window::share_sign_in,
+            share::window::share_update,
+            share::window::strip_state,
+            share::window::strip_stop,
+            share::window::strip_resume,
         ])
         .setup(move |app| {
             let handle = app.handle();
@@ -412,6 +426,10 @@ fn main() {
                     ensure_local(&h);
                     wake(&h);
                 });
+            }
+            // only the Mac app shares; the demos touch nothing of the person's
+            if cfg!(target_os = "macos") && !demo && !demo_perch {
+                share::window::start(handle, handle.state::<Nudges>().data_dir.clone());
             }
             build_tray(handle)?;
             perch_window::apply_shortcut(handle);
@@ -469,6 +487,7 @@ fn main() {
         RunEvent::Reopen { .. } => show_last(handle),
         RunEvent::ExitRequested { .. } => save_open(handle),
         RunEvent::Exit => {
+            share::window::stop(handle);
             stop_server(handle);
             if DEMO.get().is_some() || DEMO_PERCH.get().is_some() {
                 let _ = std::fs::remove_dir_all(&handle.state::<Nudges>().data_dir);
@@ -1267,6 +1286,8 @@ fn confirm_and_remove<R: Runtime>(app: &AppHandle<R>, origin: &Origin) -> Remove
             return Removed { save_failed: true, ..Removed::default() };
         }
     };
+    // sharing ends now, whether or not the server can be told
+    share::window::end_server(app, origin, true);
     let revoked = tauri::async_runtime::block_on(sign_out_of(app, origin));
     let_go(app, origin, back_here);
     if !revoked && !words.says_unreachable {
@@ -1462,6 +1483,10 @@ fn on_menu(app: &AppHandle, id: &str) {
                 }
             } else if let Some(origin) = id.strip_prefix("remove:") {
                 confirm_remove(app, origin);
+            } else if let Some(origin) = id.strip_prefix("share:") {
+                share::window::open(app, origin);
+            } else if let Some((origin, share_id)) = id.strip_prefix("stop:").and_then(|s| s.split_once('|')) {
+                share::window::stop_share(app, origin, share_id);
             }
         }
     }
@@ -1482,6 +1507,7 @@ fn build_tray(handle: &AppHandle) -> tauri::Result<()> {
         local_line: menu::Status::Starting.text(),
         show_nudges: show,
         update: None,
+        sharing: &[],
     });
     let (first_menu, mut shown) = build_menu(handle, first)?;
     let icon = tauri::image::Image::from_bytes(TRAY_ICON)?;
@@ -1615,6 +1641,9 @@ fn build_tray(handle: &AppHandle) -> tauri::Result<()> {
                 local_line,
                 show_nudges: show,
                 update: update::menu_item(&hub.status()),
+                sharing: &share::window::menu(&app, |o| {
+                    status_of(&Place::Server(o.clone())) != menu::Status::SignIn
+                }),
             });
             apply_menu(&app, &tray, &mut shown, entries);
             #[cfg(target_os = "macos")]
@@ -1853,6 +1882,19 @@ mod tests {
         "set_this_mac",
         "close_connect",
         "retry_start",
+        "share_state",
+        "share_set",
+        "share_space",
+        "share_add",
+        "share_remove",
+        "share_use_new",
+        "share_details",
+        "share_choose_bots",
+        "share_sign_in",
+        "share_update",
+        "strip_state",
+        "strip_stop",
+        "strip_resume",
     ];
 
     /// The app's commands and its real capabilities, on Tauri's mock runtime, in a window
@@ -1890,6 +1932,19 @@ mod tests {
                 connect::set_this_mac,
                 connect::close_connect,
                 connect::retry_start,
+                share::window::share_state,
+                share::window::share_set,
+                share::window::share_space,
+                share::window::share_add,
+                share::window::share_remove,
+                share::window::share_use_new,
+                share::window::share_details,
+                share::window::share_choose_bots,
+                share::window::share_sign_in,
+                share::window::share_update,
+                share::window::strip_state,
+                share::window::strip_stop,
+                share::window::strip_resume,
             ])
             .build(tauri::generate_context!(test = true))
             .expect("the mock app");
@@ -2009,6 +2064,67 @@ mod tests {
         }
         nothing_saved(&data_dir);
         let _ = std::fs::remove_dir_all(data_dir);
+    }
+
+    struct SignedOut;
+
+    impl share::Around for SignedOut {
+        fn cookie(&self, _: &str) -> Option<tokio_tungstenite::tungstenite::http::HeaderValue> {
+            None
+        }
+        fn changed(&self) {}
+        fn label(&self) -> String {
+            "Test Mac".into()
+        }
+        fn version(&self) -> String {
+            "0".into()
+        }
+    }
+
+    /// Sharing is the Share window's alone: no server's page can share, list or start anything,
+    /// not even one that got into that window, and no other window's page either. Nothing is
+    /// shared before that window asks.
+    #[test]
+    fn only_the_share_window_can_share_and_no_server_page_can_share_list_or_start() {
+        let (places, server) = server_place();
+        let Place::Server(origin) = &server else { unreachable!("a server") };
+        let share = share::window::label(share::window::SHARE_PREFIX, &origin.as_str());
+        let (app, window, data_dir) = app_with("share-window", &share, places.clone());
+        let runtime = tauri::async_runtime::handle().inner().clone();
+        let hub = share::Hub::new(data_dir.clone(), data_dir.clone(), runtime, std::sync::Arc::new(SignedOut));
+        app.manage(share::window::Sharing(hub));
+        let args = serde_json::json!({
+            "id": "f:0", "on": true, "name": "Notes", "command": "notes-mcp --stdio", "space": "s", "shares": ["x"]
+        });
+        for from in ["https://kwant.example.com/", "https://kwant.example.com/s/spc_default/inbox"] {
+            for cmd in COMMANDS {
+                let refused = invoke(&window, cmd, from, args.clone());
+                assert!(matches!(&refused, Err(serde_json::Value::String(_))), "{cmd} from {from}: {refused:?}");
+            }
+        }
+        assert!(!share::store::path(&data_dir).exists(), "nothing was added or switched on");
+
+        // the address the page really has here: http://tauri.localhost on Windows
+        let page = connect::bundled("share.html");
+        let page = page.as_str();
+        let state = invoke(&window, "share_add", page, args.clone()).expect("the Share window adds");
+        let rows = state["rows"].as_array().expect("rows");
+        assert!(rows.iter().any(|r| r["name"] == "Notes"), "{state}");
+        assert!(rows.iter().all(|r| r["switch"] == "off"), "it arrives off: {state}");
+        // the strip's commands answer the strip's window alone
+        let strip = invoke(&window, "strip_state", page, serde_json::json!({}));
+        assert_eq!(strip.expect_err("not the strip's window")["code"], "not_allowed");
+
+        // a place's window shows bundled pages too, and may still not share
+        let (app, window, other_dir) = app_with("share-from-main", MAIN, places);
+        let runtime = tauri::async_runtime::handle().inner().clone();
+        let hub = share::Hub::new(other_dir.clone(), other_dir.clone(), runtime, std::sync::Arc::new(SignedOut));
+        app.manage(share::window::Sharing(hub));
+        let refused = invoke(&window, "share_add", page, args);
+        assert!(matches!(&refused, Err(serde_json::Value::String(_))), "{refused:?}");
+        assert!(!share::store::path(&other_dir).exists());
+        let _ = std::fs::remove_dir_all(data_dir);
+        let _ = std::fs::remove_dir_all(other_dir);
     }
 
     /// The place picker is a bundled page in its own window (`places`), which no capability

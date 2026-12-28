@@ -35,6 +35,17 @@ What the server is comes from what it said on kwnt's own connections, stored at 
 (`POST /api/mcp/servers/:id/test`) so it holds after a restart, never from its address; a server
 kwnt never heard from asks for these calls.
 
+A server shared from the person's Mac ([device-link.md](device-link.md)) asks before every tool,
+reads too, whatever the mode, `off` included. "Allow once" there is for that one call: another text for
+the same file asks again, and so does the same call. "Always allow" works for its tools, and a no stays
+a no (below). The person can let one such server follow each bot's own mode (`PUT /api/device-link/shares/:server_id`
+`{"approval": "bot"}`); the table above then holds for it. It goes back to asking, and every "Always
+allow" for its tools is taken back, when the share is switched off, when another program is behind it
+and when it moves to another space. An answer is for the server as it was when its card came up: an
+"Always allow" on a card whose server has changed since isn't kept, and the reply has no `grant_saved`. When a
+Mac's server has taken the name of the card's server since, no Allow counts: the call doesn't run.
+While the Mac isn't there no card is shown: the call fails and says so.
+
 Whatever the mode, a call that names kwnt's own secret files (the vault, its key, the API token)
 is refused and recorded as `denied`. Calls that run without a card are recorded as
 `auto_allowed` (`GET /api/approvals?status=auto_allowed`); under `smart` the row's
@@ -167,6 +178,6 @@ may try the other way it points to, and that call gets its own card (29o).
 
 ## Tests
 
-`cargo test --test smart_approvals_test --test approvals_off_test --test approvals_passwords_test --test payment_floor_test --test home_locks_always_ask_test --test mcp_media_test`
+`cargo test --test smart_approvals_test --test approvals_off_test --test approvals_passwords_test --test payment_floor_test --test home_locks_always_ask_test --test mcp_media_test --test device_transport_test`
 and the classifier tables in `src/mcp/shell_risk.rs` (`cargo test --lib shell_risk`); a no that
 stays a no: `cargo test --lib declined`.

@@ -29,7 +29,7 @@ All endpoints are JSON. Errors use the status code plus `{"error": "<message>"}`
 |---|---|---|
 | `id` | string | Server-generated UUID. |
 | `name` | string | Unique. 1–48 chars, `[A-Za-z0-9_-]`, starts with a letter or digit, no `__`. `kwnt` is reserved. Used in tool names (`mcp__<name>__<tool>`), so renaming changes tool names. |
-| `transport` | `"stdio"` \| `"http"` | `stdio`: kwnt (or the agent CLI) starts `command` as a child process. `http`: streamable HTTP MCP endpoint at `url`. |
+| `transport` | `"stdio"` \| `"http"` | `stdio`: kwnt (or the agent CLI) starts `command` as a child process. `http`: streamable HTTP MCP endpoint at `url`. `"device"` is read-only: a server [shared from a Mac](device-link.md), see below. |
 | `command` | string \| null | Required for `stdio`, must be null/absent for `http`. Resolved via `PATH`; no shell is involved. |
 | `args` | string[] | `stdio` only. Default `[]`. |
 | `url` | string \| null | Required for `http` (`http://` or `https://`), null for `stdio`. |
@@ -39,6 +39,15 @@ All endpoints are JSON. Errors use the status code plus `{"error": "<message>"}`
 | `timeout_secs` | int | Per-request timeout (initialize, list, call), 1–1800 (30 minutes). Default `30`. |
 | `created_at` | string \| null | RFC 3339. |
 | `oauth` | object | Read-only sign-in status (see [Sign-in](#sign-in-oauth)): `connected` bool, `expires_at` RFC 3339 or null. Never contains tokens. Always `{"connected": false, …}` for stdio servers. |
+| `device` | object \| null | Read-only, `device` servers only: `{id, label, online, last_seen, approval, shared}` of the Mac that shares it. `online`: the Mac is connected and says the server is ready. |
+
+### Servers shared from a Mac
+
+A `device` server is made by linking a Mac ([device-link.md](device-link.md)), never through these routes. `PUT` can change its `name`, `enabled` and `timeout_secs`. Creating one, changing
+its transport or sending a `command`, `args`, `url`, `env` or `headers` for it is a `400`: "Shared from a Mac. Change
+it there." Renaming it takes back every "Always allow" for its tools. `DELETE` also switches it off on the
+Mac, now or when it next connects. `POST /test` answers with the tools the Mac last sent while it is connected and
+starts nothing.
 
 ### Secrets
 
@@ -333,6 +342,11 @@ bad app name; 409 when Composio isn't added, has no key, the key is refused, or 
   (`--permission-prompt-tool mcp__kwnt__approve`, served at `POST /api/mcp/permission/<token>`,
   valid only while that turn runs), so only the kwant's own MCP tools can be approved; claude's
   built-in tools stay denied as before.
+- **Servers shared from a Mac**: claude reaches each one at `POST /api/mcp/device/<server id>` with
+  the turn's token, valid only while that turn runs and only for the servers it has. An Allow on
+  claude's permission prompt covers one call there, of that tool with that very input; a call
+  without one asks first (below). The other agents reach them the way they reach every server. How a call runs and what a bot reads
+  when the Mac isn't there: [device-link.md](device-link.md).
 - **CLI agents (`codex`)**: codex gets exactly one MCP server, kwnt's per-turn gateway
   (`POST /api/mcp/gateway`), via
   `-c mcp_servers={kwnt={url=…,bearer_token_env_var="KWNT_MCP_GATEWAY_TOKEN",default_tools_approval_mode="approve",…}}`.
@@ -385,7 +399,8 @@ bad app name; 409 when Composio isn't added, has no key, the key is refused, or 
 Every MCP tool call needs approval through the permission broker, for both agent kinds, unless the
 bot's approvals are `off`, or `smart` and the server marks the tool `readOnlyHint: true`, whatever
 `destructiveHint` says (the MCP spec reads it only when `readOnlyHint` is false; see
-[approvals.md](approvals.md)):
+[approvals.md](approvals.md)). A server shared from a Mac asks whatever the bot's approvals are, until the
+person lets it follow them; its card has `details.device: {label, online}`.
 
 1. kwnt emits the SSE event
    `{"type":"ApprovalRequired","data":{"id":"<ticket>","tool_name":"mcp__echo__echo","details":{"source":"mcp","server":"echo","tool":"echo","arguments":{…},"kwant_id":"…","kwant_name":"…"}}}`

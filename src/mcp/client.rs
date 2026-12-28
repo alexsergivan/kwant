@@ -1,13 +1,16 @@
 //! A small MCP client: JSON-RPC over a child process's stdio, or over streamable HTTP.
 //! Supports what kwnt needs: initialize, tools/list, tools/call, timeouts and clean shutdown.
 
+use super::device::{DeviceAccess, ToCall};
 use crate::db::models::McpServer;
-use futures::StreamExt;
+use crate::device_link::words::{CallFail, Why};
+use futures::{FutureExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -15,9 +18,10 @@ use std::time::Duration;
 use thiserror::Error;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
-use tokio::sync::{oneshot, Mutex};
+use tokio::sync::{oneshot, Mutex, Notify};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
 /// Variables a stdio server inherits from kwnt; everything else (API keys…) stays private.
@@ -27,6 +31,8 @@ const MAX_TOOL_PAGES: usize = 20;
 /// How many times one client starts a stdio server again after it exited (mcp-stdio-respawn), so
 /// a server that crashes on start can't spin. A client lives for one turn.
 const MAX_RESPAWNS: usize = 3;
+/// How long a cancelled HTTP call waits for its server to take the notice.
+const CANCEL_NOTICE_WAIT: Duration = Duration::from_secs(2);
 
 #[derive(Error, Debug)]
 pub enum McpError {
@@ -50,6 +56,13 @@ pub enum McpError {
     /// The server failed before the handshake completed; keeps what it wrote to stderr.
     #[error("{message}")]
     Startup { message: String, stderr_tail: String },
+    /// The caller cancelled this one call ([`McpClient::call_tool_or_cancel`]), with its reason. It
+    /// may have run, or done part of its work, unless it was cancelled before it was sent.
+    #[error("cancelled: {0}")]
+    Cancelled(String),
+    /// A call to a server shared from a Mac gave no result; the words say whether it ran.
+    #[error("{0}")]
+    Device(CallFail),
 }
 
 /// What a 401 tells the person to do: sign in for a server that signs in (OAuth), put in a new
@@ -97,7 +110,7 @@ pub struct ToolCallResult {
 }
 
 /// One `tools/list` entry, or `None` when it has no name.
-fn tool_from_list_entry(t: &Value) -> Option<McpTool> {
+pub(crate) fn tool_from_list_entry(t: &Value) -> Option<McpTool> {
     Some(McpTool {
         name: t["name"].as_str()?.to_string(),
         description: t["description"].as_str().map(str::to_string),
@@ -107,6 +120,9 @@ fn tool_from_list_entry(t: &Value) -> Option<McpTool> {
 }
 
 type Pending = Arc<StdMutex<HashMap<i64, oneshot::Sender<Value>>>>;
+
+/// Ends one call when it completes, with the reason ([`McpClient::call_tool_or_cancel`]).
+type Cancel<'a> = Pin<&'a mut (dyn Future<Output = String> + Send + 'a)>;
 
 /// When a call last heard `notifications/progress` (mcp-progress-keeps-alive).
 type Clock = Arc<StdMutex<Instant>>;
@@ -186,6 +202,22 @@ async fn wait_alive<F: Future>(fut: F, idle: Duration, ceiling: Duration, clock:
     }
 }
 
+/// What a caller that keeps a stdio server running for days wants besides [`McpClient::connect`]
+/// (mac-link: the Mac app sharing a server). A restart starts the server with the same ones.
+#[derive(Clone, Default)]
+pub struct StdioOptions {
+    /// Starts the server as the leader of its own process group, so the caller can end everything
+    /// it started. Ending that group is the caller's job: the client kills only the server itself.
+    pub own_process_group: bool,
+    /// The pid of every process this client starts, restarts included.
+    pub on_spawn: Option<Arc<dyn Fn(u32) + Send + Sync>>,
+    /// Told when the server says its tool list changed.
+    pub tools_changed: Option<Arc<Notify>>,
+    /// Keeps what the server writes to stderr out of kwnt's log: it can hold what a call was
+    /// given, and [`McpClient::stderr_tail`] still has it.
+    pub private_stderr: bool,
+}
+
 struct StdioTransport {
     child: Mutex<Option<Child>>,
     stdin: Arc<Mutex<Option<ChildStdin>>>,
@@ -201,6 +233,7 @@ struct StdioConn {
     current: StdMutex<Arc<StdioTransport>>,
     server: McpServer,
     cwd: Option<PathBuf>,
+    options: StdioOptions,
     /// Held while the server is started again, so calls that found it exited start it once.
     restart: Mutex<()>,
     respawns: AtomicUsize,
@@ -211,6 +244,15 @@ struct StdioConn {
 impl StdioConn {
     fn current(&self) -> Arc<StdioTransport> {
         self.current.lock().unwrap().clone()
+    }
+
+    /// What of a process's stderr goes into a log line.
+    fn logged(&self, s: &StdioTransport) -> String {
+        if self.options.private_stderr {
+            String::new()
+        } else {
+            s.tail().trim().to_string()
+        }
     }
 }
 
@@ -267,9 +309,18 @@ impl PostFail {
     }
 }
 
+/// A server shared from a Mac (mac-link). Nothing is started or connected here: the Mac runs it,
+/// and its tools are the ones the Mac last sent.
+struct DeviceConn {
+    access: DeviceAccess,
+    /// Ends every call this client has running; replaced once used ([`McpClient::cancel_pending`]).
+    stop: StdMutex<CancellationToken>,
+}
+
 enum Transport {
     Stdio(StdioConn),
     Http(HttpTransport),
+    Device(DeviceConn),
 }
 
 pub struct McpClient {
@@ -355,13 +406,18 @@ pub(crate) fn result_text_with(result: &Value, instead: impl Fn(usize) -> Option
 impl McpClient {
     /// Starts or connects to `server` and completes the MCP handshake. Stdio servers run in `cwd`.
     pub async fn connect(server: &McpServer, cwd: Option<&Path>) -> Result<Self, McpError> {
-        let timeout = Duration::from_secs(server.timeout_secs.clamp(1, super::MAX_TIMEOUT_SECS) as u64);
+        Self::connect_with(server, cwd, StdioOptions::default()).await
+    }
+
+    /// [`Self::connect`] with [`StdioOptions`]; they change nothing for a server over HTTP.
+    pub async fn connect_with(server: &McpServer, cwd: Option<&Path>, options: StdioOptions) -> Result<Self, McpError> {
         let progress: Progress = Arc::default();
         let transport = match server.transport.as_str() {
             "stdio" => Transport::Stdio(StdioConn {
-                current: StdMutex::new(Arc::new(Self::spawn_stdio(server, cwd, progress.clone())?)),
+                current: StdMutex::new(Arc::new(Self::spawn_stdio(server, cwd, &options, progress.clone())?)),
                 server: server.clone(),
                 cwd: cwd.map(Path::to_path_buf),
+                options,
                 restart: Mutex::new(()),
                 respawns: AtomicUsize::new(0),
                 live: AtomicBool::new(false),
@@ -369,16 +425,7 @@ impl McpClient {
             "http" => Transport::Http(Self::http_transport(server)?),
             other => return Err(McpError::Spawn(format!("unknown transport '{other}'"))),
         };
-        let mut client = Self {
-            server_name: server.name.clone(),
-            server_id: server.id.clone(),
-            server_info: Value::Null,
-            timeout,
-            ceiling: Duration::from_secs(super::MAX_TIMEOUT_SECS as u64),
-            progress,
-            next_id: AtomicI64::new(1),
-            transport,
-        };
+        let mut client = Self::over(server, transport, progress);
         match client.handshake().await {
             Ok(()) => {
                 if let Transport::Stdio(conn) = &client.transport {
@@ -394,7 +441,12 @@ impl McpClient {
         }
     }
 
-    fn spawn_stdio(server: &McpServer, cwd: Option<&Path>, progress: Progress) -> Result<StdioTransport, McpError> {
+    fn spawn_stdio(
+        server: &McpServer,
+        cwd: Option<&Path>,
+        options: &StdioOptions,
+        progress: Progress,
+    ) -> Result<StdioTransport, McpError> {
         let program = server.command.as_deref().ok_or_else(|| McpError::Spawn("no command".into()))?;
         let mut cmd = Command::new(program);
         cmd.args(&server.args).env_clear();
@@ -408,7 +460,14 @@ impl McpClient {
             cmd.current_dir(dir);
         }
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        if options.own_process_group {
+            crate::drivers::cli::own_process_group(&mut cmd);
+        }
         let mut child = cmd.spawn().map_err(|e| McpError::Spawn(format!("{program}: {e}")))?;
+        if let (Some(told), Some(pid)) = (&options.on_spawn, child.id()) {
+            told(pid);
+        }
+        let tools_changed = options.tools_changed.clone();
 
         let stdin = Arc::new(Mutex::new(child.stdin.take()));
         let stdout = child.stdout.take().ok_or_else(|| McpError::Spawn("no stdout".into()))?;
@@ -439,7 +498,11 @@ impl McpClient {
                         };
                         let _ = write_line(&stdin, &reply).await;
                     } else {
-                        // Notifications: progress keeps the call it names alive; the rest are ignored
+                        // Notifications: progress keeps the call it names alive; a changed tool list
+                        // is passed on to whoever asked; the rest are ignored
+                        if let Some(changed) = tools_changed.as_ref().filter(|_| msg["method"] == "notifications/tools/list_changed") {
+                            changed.notify_one();
+                        }
                         note_progress(&progress, &msg);
                     }
                 }
@@ -508,6 +571,82 @@ impl McpClient {
         })
     }
 
+    fn over(server: &McpServer, transport: Transport, progress: Progress) -> Self {
+        Self {
+            server_name: server.name.clone(),
+            server_id: server.id.clone(),
+            server_info: Value::Null,
+            timeout: Duration::from_secs(server.timeout_secs.clamp(1, super::MAX_TIMEOUT_SECS) as u64),
+            ceiling: Duration::from_secs(super::MAX_TIMEOUT_SECS as u64),
+            progress,
+            next_id: AtomicI64::new(1),
+            transport,
+        }
+    }
+
+    /// A client for a server shared from a Mac. It needs no connection now: the Mac may be away,
+    /// and its tools are offered all the same.
+    pub async fn connect_device(server: &McpServer, access: &DeviceAccess) -> Result<Self, McpError> {
+        let transport = Transport::Device(DeviceConn { access: access.clone(), stop: Default::default() });
+        let mut client = Self::over(server, transport, Progress::default());
+        client.server_info = client.saved(access).await?.0;
+        super::home_floor::note_server_info(&client.server_id, &client.server_info);
+        Ok(client)
+    }
+
+    /// What the Mac last said about the shared server and its tools.
+    async fn saved(&self, access: &DeviceAccess) -> Result<(Value, Vec<McpTool>), McpError> {
+        let saved = access.calls.saved(&self.server_id).await.map_err(McpError::Protocol)?;
+        saved.ok_or_else(|| McpError::Device(CallFail::new(Why::Off, &self.server_name, "")))
+    }
+
+    /// Whether a call can reach the server now, asked before anyone is asked to allow it. Only a
+    /// server shared from a Mac can say no; the others find out when they are called. Gives such a
+    /// server's mark, for [`Self::call_allowed`].
+    pub async fn ready(&self) -> Result<Option<String>, McpError> {
+        match &self.transport {
+            Transport::Device(d) => {
+                let ready = d.access.calls.ready(&self.server_id, &self.server_name, &d.access.caller.kwant_id).await;
+                ready.map(Some).map_err(McpError::Device)
+            }
+            Transport::Stdio(_) | Transport::Http(_) => Ok(None),
+        }
+    }
+
+    /// One call to a server shared from a Mac. Every way out drops the call, which cancels it there.
+    async fn device_call(
+        &self,
+        d: &DeviceConn,
+        name: &str,
+        arguments: &Value,
+        timeout: Duration,
+        mark: Option<&str>,
+        cancel: Option<Cancel<'_>>,
+    ) -> Result<Value, McpError> {
+        let stop = d.stop.lock().unwrap().clone();
+        let cancelled = async {
+            match cancel {
+                Some(cancel) => cancel.await,
+                None => std::future::pending().await,
+            }
+        };
+        let call = ToCall {
+            server_id: &self.server_id,
+            server_name: &self.server_name,
+            tool: name,
+            arguments,
+            timeout,
+            caller: &d.access.caller,
+            mark,
+        };
+        tokio::select! {
+            biased;
+            why = cancelled => Err(McpError::Cancelled(why)),
+            _ = stop.cancelled() => Err(McpError::Cancelled("stopped".into())),
+            done = d.access.calls.call(call) => done.map_err(McpError::Device),
+        }
+    }
+
     fn initialize_params() -> Value {
         json!({
             "protocolVersion": PROTOCOL_VERSION,
@@ -532,12 +671,24 @@ impl McpClient {
     pub fn stderr_tail(&self) -> String {
         match &self.transport {
             Transport::Stdio(conn) => conn.current().tail(),
-            Transport::Http(_) => String::new(),
+            Transport::Http(_) | Transport::Device(_) => String::new(),
         }
     }
 
     pub async fn list_tools(&self) -> Result<Vec<McpTool>, McpError> {
-        let mut tools = Vec::new();
+        if let Transport::Device(d) = &self.transport {
+            let tools = self.saved(&d.access).await?.1;
+            super::home_floor::note_tools(&self.server_id, tools.iter().map(|t| (t.name.as_str(), t.read_only)));
+            return Ok(tools);
+        }
+        let tools: Vec<McpTool> = self.list_tool_entries().await?.iter().filter_map(tool_from_list_entry).collect();
+        super::home_floor::note_tools(&self.server_id, tools.iter().map(|t| (t.name.as_str(), t.read_only)));
+        Ok(tools)
+    }
+
+    /// The `tools/list` entries as the server sent them, all pages.
+    pub async fn list_tool_entries(&self) -> Result<Vec<Value>, McpError> {
+        let mut entries = Vec::new();
         let mut cursor: Option<String> = None;
         for _ in 0..MAX_TOOL_PAGES {
             let params = match &cursor {
@@ -546,19 +697,72 @@ impl McpClient {
             };
             let result = self.request("tools/list", params).await?;
             let page = result["tools"].as_array().ok_or_else(|| McpError::Protocol("tools/list without tools".into()))?;
-            tools.extend(page.iter().filter_map(tool_from_list_entry));
+            entries.extend(page.iter().cloned());
             cursor = result["nextCursor"].as_str().map(str::to_string);
             if cursor.is_none() {
                 break;
             }
         }
-        super::home_floor::note_tools(&self.server_id, tools.iter().map(|t| (t.name.as_str(), t.read_only)));
-        Ok(tools)
+        Ok(entries)
     }
 
     pub async fn call_tool(&self, name: &str, arguments: Value) -> Result<ToolCallResult, McpError> {
+        self.call(name, arguments, self.timeout, None, None).await
+    }
+
+    /// [`Self::call_tool`] for a call that was allowed for the server with this `mark`
+    /// ([`Self::ready`]). Only a server shared from a Mac has one: another one in its place by now
+    /// doesn't get the call.
+    pub async fn call_allowed(&self, name: &str, arguments: Value, mark: Option<&str>) -> Result<ToolCallResult, McpError> {
+        self.call(name, arguments, self.timeout, mark, None).await
+    }
+
+    /// [`Self::call_tool`] that ends with [`McpError::Cancelled`] once `cancel` completes with a
+    /// reason. Only this call ends: the server gets one `notifications/cancelled` with its id, a late
+    /// answer is dropped, and every other call on this client goes on. For a client that several
+    /// callers share, where [`Self::cancel_pending`] and dropping the call are both wrong: the first
+    /// ends everyone's calls, the second tells the server nothing.
+    ///
+    /// Already complete: nothing is sent. While a stdio server is being started again, the call ends
+    /// once that is done, because the others wait for the same start.
+    pub async fn call_tool_or_cancel(
+        &self,
+        name: &str,
+        arguments: Value,
+        cancel: impl Future<Output = String> + Send,
+    ) -> Result<ToolCallResult, McpError> {
+        let cancel = std::pin::pin!(cancel);
+        self.call(name, arguments, self.timeout, None, Some(cancel)).await
+    }
+
+    /// [`Self::call_tool_or_cancel`] that gives up after `idle` without a reply or progress, for a
+    /// caller told how long each call may take (mac-link: the server's row decides, not this client).
+    pub async fn call_tool_within(
+        &self,
+        name: &str,
+        arguments: Value,
+        idle: Duration,
+        cancel: impl Future<Output = String> + Send,
+    ) -> Result<ToolCallResult, McpError> {
+        let cancel = std::pin::pin!(cancel);
+        self.call(name, arguments, idle, None, Some(cancel)).await
+    }
+
+    async fn call(
+        &self,
+        name: &str,
+        arguments: Value,
+        idle: Duration,
+        mark: Option<&str>,
+        cancel: Option<Cancel<'_>>,
+    ) -> Result<ToolCallResult, McpError> {
         let args = if arguments.is_object() { arguments } else { json!({}) };
-        let result = self.send("tools/call", json!({"name": name, "arguments": args}), true).await?;
+        let result = match &self.transport {
+            Transport::Device(d) => self.device_call(d, name, &args, idle, mark, cancel).await?,
+            Transport::Stdio(_) | Transport::Http(_) => {
+                self.send("tools/call", json!({"name": name, "arguments": args}), true, idle, cancel).await?
+            }
+        };
         Ok(ToolCallResult {
             text: result_text(&result),
             is_error: result["isError"].as_bool().unwrap_or(false),
@@ -567,13 +771,20 @@ impl McpClient {
     }
 
     async fn request(&self, method: &str, params: Value) -> Result<Value, McpError> {
-        self.send(method, params, false).await
+        self.send(method, params, false, self.timeout, None).await
     }
 
     /// One request. With `progress` (only `tools/call`), it carries `_meta.progressToken` = its id,
     /// and the server's `notifications/progress` for it keep the wait going past `timeout`, up to
-    /// `ceiling` in total (mcp-progress-keeps-alive).
-    async fn send(&self, method: &str, mut params: Value, progress: bool) -> Result<Value, McpError> {
+    /// `ceiling` in total (mcp-progress-keeps-alive). `cancel` ends it early.
+    async fn send(
+        &self,
+        method: &str,
+        mut params: Value,
+        progress: bool,
+        idle: Duration,
+        cancel: Option<Cancel<'_>>,
+    ) -> Result<Value, McpError> {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let watch = progress.then(|| {
             params["_meta"] = json!({"progressToken": id});
@@ -581,14 +792,16 @@ impl McpClient {
         });
         let msg = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
         let response = match &self.transport {
-            Transport::Stdio(conn) => self.stdio_call(conn, id, method, &msg).await?,
+            Transport::Stdio(conn) => self.stdio_call(conn, id, method, &msg, idle, cancel).await?,
             Transport::Http(h) => {
                 let clock = watch.as_ref().map(|w| &w.clock);
-                wait_alive(self.http_post(h, &msg, Some(id)), self.timeout, self.ceiling, clock)
-                    .await
-                    .map_err(|why| self.gave_up(why, method))??
+                let answer = wait_alive(self.http_post(h, &msg, Some(id)), idle, self.ceiling, clock);
+                self.http_or_cancel(id, answer, cancel)
+                    .await?
+                    .map_err(|why| self.gave_up(why, method, idle))??
                     .ok_or_else(|| McpError::Protocol(format!("no response to {method}")))?
             }
+            Transport::Device(_) => return Err(McpError::Protocol(format!("a shared server takes no {method} from here"))),
         };
         drop(watch);
         if let Some(err) = response.get("error") {
@@ -597,18 +810,43 @@ impl McpClient {
         Ok(response.get("result").cloned().unwrap_or(Value::Null))
     }
 
+    /// Waits for `answer` to HTTP request `id`, or until `cancel` completes. The POST is dropped then,
+    /// and the server is told as well, because a dropped connection alone cancels nothing in MCP.
+    async fn http_or_cancel<T>(&self, id: i64, answer: impl Future<Output = T>, cancel: Option<Cancel<'_>>) -> Result<T, McpError> {
+        let Some(mut cancel) = cancel else { return Ok(answer.await) };
+        if let Some(why) = cancel.as_mut().now_or_never() {
+            return Err(McpError::Cancelled(why));
+        }
+        let why = tokio::select! {
+            biased;
+            done = answer => return Ok(done),
+            why = cancel => why,
+        };
+        let notice = self.notify("notifications/cancelled", json!({"requestId": id, "reason": why}));
+        let _ = tokio::time::timeout(CANCEL_NOTICE_WAIT, notice).await;
+        Err(McpError::Cancelled(why))
+    }
+
     /// Sends one request to a stdio server. When the server had already exited and the message
     /// never reached it, starts the server again ([`Self::respawn`]) and sends it there, once.
     /// A message that was written is never sent again: the server may have acted on it before it
     /// died, so that call gets `Closed` and the next call restarts the server.
-    async fn stdio_call(&self, conn: &StdioConn, id: i64, method: &str, msg: &Value) -> Result<Value, McpError> {
+    async fn stdio_call(
+        &self,
+        conn: &StdioConn,
+        id: i64,
+        method: &str,
+        msg: &Value,
+        idle: Duration,
+        mut cancel: Option<Cancel<'_>>,
+    ) -> Result<Value, McpError> {
         let seen = conn.current();
-        match self.stdio_request(&seen, id, method, msg).await {
+        match self.stdio_request(&seen, id, method, msg, idle, &mut cancel).await {
             Err(StdioFail::Unsent) if conn.live.load(Ordering::SeqCst) => {}
             other => return other.map_err(StdioFail::into_error),
         }
         let fresh = self.respawn(conn, &seen).await?;
-        self.stdio_request(&fresh, id, method, msg).await.map_err(StdioFail::into_error)
+        self.stdio_request(&fresh, id, method, msg, idle, &mut cancel).await.map_err(StdioFail::into_error)
     }
 
     /// Starts the stdio server again after process `dead` exited: stops what is left of it, spawns
@@ -625,29 +863,29 @@ impl McpClient {
         if used >= MAX_RESPAWNS {
             if used == MAX_RESPAWNS {
                 conn.respawns.store(used + 1, Ordering::SeqCst);
-                tracing::warn!(server = %self.server_name, stderr_tail = %dead.tail().trim(),
+                tracing::warn!(server = %self.server_name, stderr_tail = %conn.logged(dead),
                     "MCP server exited again after {MAX_RESPAWNS} restarts; not starting it again this turn");
             }
             return Err(McpError::Closed);
         }
         conn.respawns.store(used + 1, Ordering::SeqCst);
         dead.close().await;
-        let old_tail = dead.tail();
-        let fresh = match Self::spawn_stdio(&conn.server, conn.cwd.as_deref(), self.progress.clone()) {
+        let old_tail = conn.logged(dead);
+        let fresh = match Self::spawn_stdio(&conn.server, conn.cwd.as_deref(), &conn.options, self.progress.clone()) {
             Ok(t) => Arc::new(t),
             Err(e) => {
-                tracing::warn!(server = %self.server_name, error = %e, stderr_tail = %old_tail.trim(),
+                tracing::warn!(server = %self.server_name, error = %e, stderr_tail = %old_tail,
                     "MCP server exited and could not be started again");
                 return Err(e);
             }
         };
         if let Err(e) = self.stdio_handshake(&fresh).await {
             fresh.close().await;
-            tracing::warn!(server = %self.server_name, error = %e, stderr_tail = %old_tail.trim(),
-                new_stderr_tail = %fresh.tail().trim(), "MCP server exited; started again, but its handshake failed");
+            tracing::warn!(server = %self.server_name, error = %e, stderr_tail = %old_tail,
+                new_stderr_tail = %conn.logged(&fresh), "MCP server exited; started again, but its handshake failed");
             return Err(McpError::Closed);
         }
-        tracing::warn!(server = %self.server_name, restart = used + 1, stderr_tail = %old_tail.trim(),
+        tracing::warn!(server = %self.server_name, restart = used + 1, stderr_tail = %old_tail,
             "MCP server restarted after it exited");
         *conn.current.lock().unwrap() = fresh.clone();
         Ok(fresh)
@@ -658,14 +896,26 @@ impl McpClient {
     async fn stdio_handshake(&self, s: &StdioTransport) -> Result<(), McpError> {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let init = json!({"jsonrpc": "2.0", "id": id, "method": "initialize", "params": Self::initialize_params()});
-        let response = self.stdio_request(s, id, "initialize", &init).await.map_err(StdioFail::into_error)?;
+        let response =
+            self.stdio_request(s, id, "initialize", &init, self.timeout, &mut None).await.map_err(StdioFail::into_error)?;
         if let Some(err) = response.get("error") {
             return Err(rpc_error(err));
         }
         write_line(&s.stdin, &json!({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})).await
     }
 
-    async fn stdio_request(&self, s: &StdioTransport, id: i64, method: &str, msg: &Value) -> Result<Value, StdioFail> {
+    async fn stdio_request(
+        &self,
+        s: &StdioTransport,
+        id: i64,
+        method: &str,
+        msg: &Value,
+        idle: Duration,
+        cancel: &mut Option<Cancel<'_>>,
+    ) -> Result<Value, StdioFail> {
+        if let Some(why) = cancel.as_mut().and_then(|c| c.as_mut().now_or_never()) {
+            return Err(StdioFail::Error(McpError::Cancelled(why)));
+        }
         let (tx, rx) = oneshot::channel();
         s.pending.lock().unwrap().insert(id, tx);
         // Checked after registering: the reader marks `closed` before it drops the waiting
@@ -674,7 +924,20 @@ impl McpClient {
             s.pending.lock().unwrap().remove(&id);
             return Err(StdioFail::Unsent);
         }
-        if let Err(e) = write_line(&s.stdin, msg).await {
+        let written = match cancel {
+            None => write_line(&s.stdin, msg).await,
+            Some(cancel) => {
+                // In a task of its own: cancelled halfway through a long message, the rest of the line
+                // still goes out. Cut short, it would garble the next call on this pipe.
+                let (stdin, line) = (s.stdin.clone(), msg.clone());
+                let mut writing = tokio::spawn(async move { write_line(&stdin, &line).await });
+                tokio::select! {
+                    done = &mut writing => done.unwrap_or(Err(McpError::Closed)),
+                    why = cancel.as_mut() => return Err(s.cancel(id, why, Some(writing))),
+                }
+            }
+        };
+        if let Err(e) = written {
             s.pending.lock().unwrap().remove(&id);
             // A failed write means the pipe is gone: nothing read it
             return Err(match e {
@@ -682,24 +945,33 @@ impl McpClient {
                 e => StdioFail::Error(e),
             });
         }
-        // A `tools/call` has an idle clock ([`Self::send`]); other requests wait `timeout`
+        // A `tools/call` has an idle clock ([`Self::send`]); other requests wait `idle`
         let clock = self.progress.lock().unwrap().get(&id).cloned();
-        match wait_alive(rx, self.timeout, self.ceiling, clock.as_ref()).await {
+        let waiting = wait_alive(rx, idle, self.ceiling, clock.as_ref());
+        let waited = match cancel {
+            None => waiting.await,
+            Some(cancel) => tokio::select! {
+                biased;
+                done = waiting => done,
+                why = cancel.as_mut() => return Err(s.cancel(id, why, None)),
+            },
+        };
+        match waited {
             Ok(Ok(response)) => Ok(response),
             Ok(Err(_)) => Err(StdioFail::Error(McpError::Closed)),
             Err(why) => {
                 s.pending.lock().unwrap().remove(&id);
                 let _ = write_line(&s.stdin, &cancelled_notice(id, "timeout")).await;
-                Err(StdioFail::Error(self.gave_up(why, method)))
+                Err(StdioFail::Error(self.gave_up(why, method, idle)))
             }
         }
     }
 
-    /// The `Timeout` for a wait that ended: it names the idle window (`timeout_secs`), or the
-    /// ceiling when a call that kept sending progress ran that long.
-    fn gave_up(&self, why: GaveUp, method: &str) -> McpError {
+    /// The `Timeout` for a wait that ended: it names the idle window, or the ceiling when a call
+    /// that kept sending progress ran that long.
+    fn gave_up(&self, why: GaveUp, method: &str, idle: Duration) -> McpError {
         let after = match why {
-            GaveUp::Idle => self.timeout,
+            GaveUp::Idle => idle,
             GaveUp::Ceiling => self.ceiling,
         };
         McpError::Timeout(after.as_secs(), method.to_string())
@@ -710,9 +982,13 @@ impl McpClient {
     /// taken out first, so it is cancelled once and a late reply is ignored. Write errors are
     /// ignored: the server is being stopped anyway. HTTP does nothing: the dropped POST already
     /// ended that request. Only the running process is told: calls sent to one that exited and was
-    /// started again (mcp-stdio-respawn) died with it.
+    /// started again (mcp-stdio-respawn) died with it. One call of several: [`Self::call_tool_or_cancel`].
     pub async fn cancel_pending(&self, reason: &str) {
-        let Transport::Stdio(conn) = &self.transport else { return };
+        let conn = match &self.transport {
+            Transport::Stdio(conn) => conn,
+            Transport::Http(_) => return,
+            Transport::Device(d) => return std::mem::take(&mut *d.stop.lock().unwrap()).cancel(),
+        };
         let s = conn.current();
         let mut ids: Vec<i64> = s.pending.lock().map(|mut p| p.drain().map(|(id, _)| id).collect()).unwrap_or_default();
         ids.sort_unstable();
@@ -731,6 +1007,7 @@ impl McpClient {
                 .await
                 .map_err(|_| McpError::Timeout(self.timeout.as_secs(), method.to_string()))?
                 .map(|_| ()),
+            Transport::Device(_) => Ok(()),
         }
     }
 
@@ -875,11 +1152,29 @@ impl McpClient {
                     let _ = tokio::time::timeout(Duration::from_secs(2), req.send()).await;
                 }
             }
+            // The link is the Mac's, not this client's
+            Transport::Device(_) => {}
         }
     }
 }
 
 impl StdioTransport {
+    /// Ends the wait for call `id` and tells the server, once its message is out (`writing`). In the
+    /// background, so a server that reads slowly doesn't hold up whoever cancelled.
+    fn cancel(&self, id: i64, why: String, writing: Option<JoinHandle<Result<(), McpError>>>) -> StdioFail {
+        self.pending.lock().unwrap().remove(&id);
+        let (stdin, notice) = (self.stdin.clone(), cancelled_notice(id, &why));
+        tokio::spawn(async move {
+            if let Some(writing) = writing {
+                if !matches!(writing.await, Ok(Ok(()))) {
+                    return;
+                }
+            }
+            let _ = write_line(&stdin, &notice).await;
+        });
+        StdioFail::Error(McpError::Cancelled(why))
+    }
+
     /// Closes stdin and waits briefly, then kills the process; lets the readers drain what it
     /// wrote before it exited. Safe to call more than once.
     async fn close(&self) {
@@ -1073,6 +1368,125 @@ done"#;
         let methods: Vec<Value> = read_log(&log).into_iter().map(|m| m["method"].clone()).collect();
         assert_eq!(methods, vec![json!("initialize"), json!("notifications/initialized")]);
         assert!(cancel_notices(&log).is_empty());
+    }
+
+    /// A stdio server that holds every call. Once it reads a cancel notice it answers all of them, the
+    /// cancelled one too, each with its own id as the text. Logs like [`silent_stdio_server`].
+    #[cfg(unix)]
+    fn answers_after_a_cancel_server(log: &Path) -> McpServer {
+        let script = r#"calls=""
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$LOG"
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"holds"}}}\n' "$id" ;;
+    *'"method":"tools/call"'*) calls="$calls $id" ;;
+    *'"method":"notifications/cancelled"'*)
+      for c in $calls; do
+        printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"answer %s"}]}}\n' "$c" "$c"
+      done
+      calls="" ;;
+  esac
+done"#;
+        McpServer { name: "holds".into(), args: vec!["-c".into(), script.into()], ..silent_stdio_server(log) }
+    }
+
+    /// The id of the call to `tool`, once the server has read it.
+    #[cfg(unix)]
+    async fn call_read(log: &Path, tool: &str) -> i64 {
+        loop {
+            // The server may be mid-write: only whole lines count
+            let text = std::fs::read_to_string(log).unwrap_or_default();
+            let mut read = text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok());
+            if let Some(call) = read.find(|m| m["method"] == "tools/call" && m["params"]["name"] == tool) {
+                return call["id"].as_i64().unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// mac-link: two callers share one client. Cancelling one call tells the server about that one
+    /// only; the other goes on and gets its own answer.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cancelling_one_call_leaves_the_others_on_the_client_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("read.jsonl");
+        let mut client = McpClient::connect(&answers_after_a_cancel_server(&log), None).await.expect("connects");
+        let both_read = async {
+            call_read(&log, "mine").await;
+            call_read(&log, "theirs").await;
+            "stopped".to_string()
+        };
+        let (mine, theirs) = tokio::join!(
+            client.call_tool_or_cancel("mine", json!({}), both_read),
+            // Never cancelled, through the same function
+            client.call_tool_or_cancel("theirs", json!({}), std::future::pending()),
+        );
+        assert!(matches!(&mine, Err(McpError::Cancelled(why)) if why == "stopped"), "{mine:?}");
+        let (mine_id, theirs_id) = (call_read(&log, "mine").await, call_read(&log, "theirs").await);
+        assert_eq!(theirs.expect("the other call goes on").text, format!("answer {theirs_id}"));
+        assert_eq!(cancel_notices(&log), vec![cancelled_notice(mine_id, "stopped")]);
+        // Nothing is left to cancel, and the late answer to the cancelled call reached nobody
+        client.cancel_pending("turn ended").await;
+        client.shutdown().await;
+        assert_eq!(cancel_notices(&log).len(), 1);
+        assert!(client.progress.lock().unwrap().is_empty());
+    }
+
+    /// Cancelled before it starts: the server never hears of the call.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_call_cancelled_before_it_starts_is_not_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("read.jsonl");
+        let mut client = McpClient::connect(&silent_stdio_server(&log), None).await.expect("connects");
+        let err = client.call_tool_or_cancel("write", json!({}), std::future::ready("stopped".to_string())).await.unwrap_err();
+        assert_eq!(err.to_string(), "cancelled: stopped");
+        client.shutdown().await;
+        let methods: Vec<Value> = read_log(&log).into_iter().map(|m| m["method"].clone()).collect();
+        assert_eq!(methods, vec![json!("initialize"), json!("notifications/initialized")]);
+    }
+
+    /// Cancelled while its long message is still being written, to a server that reads nothing until
+    /// it is told to: the caller is free at once, and the line still goes out whole, then the notice.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_call_cancelled_mid_write_does_not_cut_its_line_short() {
+        let dir = tempfile::tempdir().unwrap();
+        let (log, go) = (dir.path().join("read.jsonl"), dir.path().join("go"));
+        let mut server = silent_stdio_server(&log);
+        // `initialize` is answered first; then it waits for the file before it reads on
+        let hold = r#"IFS= read -r line; printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"slow reader"}}}'
+while [ ! -e "$GO" ]; do sleep 0.05; done
+cat > "$LOG""#;
+        server.args = vec!["-c".into(), hold.into()];
+        server.env.insert("GO".into(), go.display().to_string());
+        let mut client = McpClient::connect(&server, None).await.expect("connects");
+        // Far more than a pipe holds
+        let long = json!({"text": "x".repeat(1024 * 1024)});
+        let soon = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            "stopped".to_string()
+        };
+        let err = tokio::time::timeout(Duration::from_secs(20), client.call_tool_or_cancel("write", long, soon)).await;
+        assert!(matches!(err, Ok(Err(McpError::Cancelled(_)))), "it doesn't wait for the reader");
+        std::fs::write(&go, "").unwrap();
+        let mut notices = Vec::new();
+        for _ in 0..1000 {
+            notices = std::fs::read_to_string(&log).unwrap_or_default().lines().filter(|l| l.contains("notifications/cancelled")).map(str::to_string).collect();
+            if !notices.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        client.shutdown().await;
+        let read = read_log(&log);
+        let methods: Vec<&str> = read.iter().filter_map(|m| m["method"].as_str()).collect();
+        assert_eq!(methods, ["notifications/initialized", "tools/call", "notifications/cancelled"], "{} notices", notices.len());
+        assert_eq!(read[1]["params"]["arguments"]["text"].as_str().map(str::len), Some(1024 * 1024));
+        assert_eq!(read[2]["params"]["requestId"], read[1]["id"]);
     }
 
     /// A stdio server for mcp-progress-keeps-alive. Logs every line it reads to `$LOG`, answers
@@ -1314,6 +1728,49 @@ done"#;
             }
         });
         (format!("http://{addr}/mcp"), metas)
+    }
+
+    /// Over HTTP the held POST is dropped, and the server gets the notice in a request of its own.
+    #[tokio::test]
+    async fn a_cancelled_http_call_tells_its_server() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, mut read) = tokio::sync::mpsc::unbounded_channel::<Value>();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    let Some((_, body)) = read_http_request(&mut sock).await else { return };
+                    let msg: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                    let _ = tx.send(msg.clone());
+                    if msg["method"] == "tools/call" {
+                        // Never answered: open until the client lets go
+                        let _ = sock.read(&mut [0u8; 1]).await;
+                        return;
+                    }
+                    let reply = json!({"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": PROTOCOL_VERSION,
+                        "capabilities": {}, "serverInfo": {"name": "holds"}}})
+                    .to_string();
+                    let out = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                        reply.len()
+                    );
+                    let _ = sock.write_all(out.as_bytes()).await;
+                });
+            }
+        });
+        let client = McpClient::connect(&http_server(&format!("http://{addr}/mcp"), &[]), None).await.expect("connects");
+        let mut call = Value::Null;
+        let once_read = async {
+            while call["method"] != "tools/call" {
+                call = read.recv().await.expect("the server is up");
+            }
+            "stopped".to_string()
+        };
+        let err = client.call_tool_or_cancel("write", json!({}), once_read).await.unwrap_err();
+        assert!(matches!(&err, McpError::Cancelled(why) if why == "stopped"), "{err}");
+        let notice = tokio::time::timeout(Duration::from_secs(5), read.recv()).await.expect("a notice").unwrap();
+        assert_eq!(notice, cancelled_notice(call["id"].as_i64().unwrap(), "stopped"));
     }
 
     /// mcp-progress-keeps-alive over HTTP: progress events on the call's SSE stream keep it going

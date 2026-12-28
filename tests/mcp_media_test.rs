@@ -77,6 +77,7 @@ fn ctx(env: &Env, server: McpServer, approver: Arc<dyn ToolApprover>, chat: bool
         records: Default::default(),
         kwnt_only: false,
         media: chat.then(|| Arc::new(ChatMedia { state: env.state.clone(), scope: scope(env) }) as Arc<dyn kwnt::mcp::media::MediaSink>),
+        devices: None,
     }
 }
 
