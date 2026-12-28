@@ -43,6 +43,7 @@
 .kw-dv-picker-input::placeholder { color: theme('colors.zinc.500'); }
 .kw-dv-picker-input:focus { border-color: theme('colors.sky.400 / 70%'); }
 .kw-dv-picker-input[aria-invalid='true'] { border-color: rgb(253 164 175 / 0.6); }
+.kw-dv-picker-input[aria-invalid='true']:focus-visible { outline: 2px solid var(--kw-focus); outline-offset: 2px; }
 
 /* 0.7.2 team repos: one row per repo under the status line. Rows wrap at 390 px: the cells take the
    line, the action drops below them at 44 px. Status words are --t3 or brighter (AA on the side surface). */
