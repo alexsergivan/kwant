@@ -575,11 +575,11 @@ export const LetterPages: React.FC<{ extraction: Extraction | null }> = ({ extra
         {pages.map((p, i) => (
           <li key={p.id} className="rounded-lg border border-zinc-800 bg-zinc-900/40 overflow-hidden">
             {isInlineImage(p.mime) ? (
-              <a href={p.url} target="_blank" rel="noopener noreferrer" title="Open full size">
+              <a href={p.url} target="_blank" rel="noopener noreferrer" title="Open full size" className="block focus-visible:-outline-offset-2">
                 <img src={p.url} alt={`Page ${i + 1} of the letter`} loading="lazy" className="block w-full max-h-[75vh] object-contain bg-zinc-950" />
               </a>
             ) : (
-              <a href={p.url} target="_blank" rel="noopener noreferrer" className="flex items-center gap-2 p-3 text-meta text-sky-300 hover:text-sky-200 hover:bg-zinc-800/60">
+              <a href={p.url} target="_blank" rel="noopener noreferrer" className="flex items-center gap-2 p-3 text-meta text-sky-300 hover:text-sky-200 hover:bg-zinc-800/60 focus-visible:-outline-offset-2">
                 <FileText size={18} className="shrink-0" aria-hidden="true" />
                 <span className="min-w-0 break-all">{p.name}</span>
                 <span className="ml-auto shrink-0 inline-flex items-center gap-1 text-meta">

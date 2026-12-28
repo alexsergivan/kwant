@@ -968,7 +968,7 @@ export const JiraSetupForm: React.FC<{
                     <li key={u.id} role="option" aria-selected={false}>
                       <button
                         type="button"
-                        className="w-full text-left px-2.5 py-1.5 text-ui text-zinc-200 hover:bg-zinc-800"
+                        className="w-full text-left px-2.5 py-1.5 text-ui text-zinc-200 hover:bg-zinc-800 focus-visible:-outline-offset-2"
                         onClick={() => (setAssignee({ id: u.id, name: u.display_name }), setUserQuery(''))}
                       >
                         {u.display_name}
