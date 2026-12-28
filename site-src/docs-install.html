@@ -80,7 +80,7 @@ card_art: avatar:devops
 </figure>
 
 <h2 id="app">Install the web app</h2>
-<p>kwant bots also installs from the browser, so it opens in its own window. In Chrome or Edge, click <b>Install app</b> in <b>Settings → All spaces</b> (or the install icon in the address bar; the sidebar also offers it once, as a tip). In Safari on a Mac, choose <b>File › Add to Dock</b>. On a phone, open your kwant in Safari or Chrome and add it to the Home Screen: <a href="phone.html">kwant on your phone</a> has the steps. Browsers only install pages served over https or from <code>127.0.0.1</code>, so a server needs an <a href="#proxy">HTTPS reverse proxy</a> first.</p>
+<p>kwant bots also installs from the browser, so it opens in its own window. In Chrome or Edge, click <b>Install app</b> in <b>Settings → All spaces</b> (or the install icon in the address bar; the sidebar also offers it once, as a tip). In Safari on a Mac, choose <b>File › Add to Dock</b>. On a phone, open your kwant in Safari or Chrome and add it to the Home Screen: <a href="phone.html">kwant on your phone</a> has the steps. Browsers only install pages served over https or from <code>127.0.0.1</code>, so a server needs <a href="#https">HTTPS</a> first.</p>
 
 <h2 id="local">On your own computer</h2>
 <p>Run <code>kwnt serve</code> and open <a href="http://127.0.0.1:8799">http://127.0.0.1:8799</a> in your browser. There's nothing to sign in to: requests from this machine need no token, and <code>kwnt serve</code> prints nothing about one.</p>
@@ -174,6 +174,7 @@ docker compose exec kwnt kwnt doctor                  <span class="c"># what wor
 docker compose exec kwnt claude auth login            <span class="c"># or codex login --device-auth, grok login --device-auth</span>
 docker compose exec kwnt kwnt token --raw             <span class="c"># the token to paste on the sign-in screen</span></code></pre>
 <p><strong>The released image.</strong> Since 0.7.6, <code>docker compose up -d</code> without <code>--build</code> pulls the released kwnt image, <code>ghcr.io/alexsergivan/kwnt</code>, instead of building it here. It has no AI CLIs inside, so add an API key in the app, or build with <code>KWNT_CLIS</code> as above. To pin a version, set <code>KWNT_VERSION=0.7.7</code> in <code>.env</code>. To update: <code>docker compose pull kwnt &amp;&amp; docker compose up -d</code>.</p>
+<p><strong>Disk and memory.</strong> As <code>docker image ls</code> counts them, the images take about 0.6 GB for kwnt (2.2 GB with all three CLIs), 3.2 GB for Laya and 1.2 GB for the browser. Idle, Laya uses about 2 GB of RAM, the browser about 0.5 GB and kwnt about 0.1 GB.</p>
 <p>Instead of CLIs you can add an API key in the app under <strong>Settings → This space → Accounts</strong>. CLI sign-ins persist in the <code>kwnt-home</code> volume and data in <code>kwnt-data</code>. The UI is published on <code>127.0.0.1:8799</code> only: put HTTPS in front (below) and set <code>KWNT_ALLOWED_ORIGINS=https://your.domain</code> in <code>.env</code>. With Caddy that's a two-line <code>Caddyfile</code>: <code>your.domain { reverse_proxy 127.0.0.1:8799 }</code>.</p>
 <p>Requests through Docker's published port count as remote, so sign in with a one-time link: <code>docker compose exec kwnt kwnt signin-link</code> prints a new one (and a QR code), or paste the token from <code>docker compose exec kwnt kwnt token --raw</code>. kwant's own <code>execute_shell</code> tool isn't available in this stack, because it would need the host's Docker socket; the CLIs' shell tools work. Upgrading from an older image, where kwnt ran as root? If it says <code>/data isn't writable</code>, run once: <code>docker compose run --rm -u root kwnt chown -R 10001:10001 /data</code>.</p>
 
@@ -226,7 +227,7 @@ kubectl -n kwant port-forward svc/kwant 8799:8799   <span class="c"># then open 
 <p>Like the listings above, this is kwnt alone, without Laya or the bots' private browser, and the image has no AI CLIs inside: add an API key in the app.</p>
 
 <h2 id="deps">Without Docker: <code>kwnt setup</code>, then <code>kwnt doctor</code></h2>
-<p><code>kwnt setup</code> installs what kwant needs on this machine: Chromium or Chrome for the bots' browser, Laya (in kwant's data folder, with its own <code>uv</code> if there's no Python) and a CLI (<code>claude</code> unless you name others with <code>--clis</code>). It asks before each step (<code>--yes</code> skips the questions), never runs <code>sudo</code> itself (it prints the command for you), installs into your home folder where it can, skips Docker unless you pass <code>--docker</code>, and is safe to run again.</p>
+<p><code>kwnt setup</code> installs what kwant needs on this machine: Chromium or Chrome for the bots' browser, Laya (in kwant's data folder, with its own <code>uv</code> if there's no Python) and a CLI (<code>claude</code> unless you name others with <code>--clis</code>). It asks before each step (<code>--yes</code> skips the questions), never runs <code>sudo</code> itself (it prints the command for you), installs into your home folder where it can, skips Docker unless you pass <code>--docker</code>, and is safe to run again. <code>kwnt setup --dry-run</code> shows the commands it would run and installs nothing.</p>
 <p><strong>No Node needed.</strong> Since 0.7.6, on a Mac or Linux computer without Node, kwant installs Codex from OpenAI's standalone release and checks its SHA-256 before unpacking anything. With no Chrome or Chromium on the computer, kwant downloads Chrome for Testing into its own folder the first time a bot needs the browser. If a download fails, Settings says why.</p>
 <pre><code><span class="c"># Mac or Linux app: nothing to run, it installs the Laya router itself on first start</span>
 <span class="c"># Mac or Linux, from source (needs Rust and Node)</span>
@@ -236,8 +237,30 @@ git clone https://github.com/alexsergivan/kwant.git &amp;&amp; cd kwant &amp;&am
 sh scripts/install-linux-deps.sh --clis claude &amp;&amp; kwnt doctor
 <span class="c"># VPS with Docker: see above, then</span>
 docker compose exec kwnt kwnt doctor</code></pre>
+<p><strong>Behind a proxy that blocks <code>huggingface.co</code>?</strong> Laya downloads its model from there on its first start. Start kwant once on an open network, or copy <code>~/.kwnt/laya/hf</code> from a machine where Laya already runs. With Docker Compose the model is already in the Laya image.</p>
+
+<h2 id="https">HTTPS by itself</h2>
+<p>With a domain name, kwant gets its own free Let's Encrypt certificate and renews it before it runs out. You don't need a reverse proxy. On a Linux server:</p>
+<pre class="prompt"><code>kwnt serve --domain kwant.example.com</code></pre>
+<ol>
+  <li><strong>Point the domain at the server:</strong> its DNS <strong>A</strong> record, and <strong>AAAA</strong> if you use IPv6.</li>
+  <li><strong>Open ports 80 and 443</strong> in the server's firewall. Let's Encrypt checks the domain on port 80. Once the certificate is there, port 80 sends visitors on to <code>https://</code>.</li>
+  <li><p><strong>Let kwnt use those ports without root.</strong> Run this again after each update, because an update replaces the program:</p>
+<pre><code>sudo setcap cap_net_bind_service=+ep "$(command -v kwnt)"</code></pre>
+  <p>Without it, <code>kwnt serve</code> stops and prints the command to run.</p></li>
+</ol>
+<p>The sign-in link then starts with <code>https://kwant.example.com</code>, and you don't need <code>KWNT_ALLOWED_ORIGINS</code> for that address. Leave out <code>--host</code>: the domain works from anywhere, and port 8799 stays on <code>127.0.0.1</code> for <code>kwnt signin-link</code> and an SSH tunnel.</p>
+<ul>
+  <li><p><strong>With the one-line installer:</strong> piped into <code>sh</code>, it can't ask you anything. Download it and run it instead, for updates too:</p>
+<pre><code>curl -fsSLO https://kwant.si/install.sh &amp;&amp; sh install.sh</code></pre>
+  <p>It asks for your domain once, saves it as <code>KWNT_DOMAIN</code> in <code>~/.kwnt/kwnt.env</code>, prints the <code>setcap</code> command and waits until you've run it.</p></li>
+  <li><strong>With the <a href="#systemd">systemd unit</a>:</strong> put <code>--domain kwant.example.com</code> in <code>ExecStart</code> in place of <code>--host 0.0.0.0 --port 8799</code>, and run <code>setcap</code> on <code>/usr/local/bin/kwnt</code>.</li>
+  <li><strong>No certificate yet?</strong> Open <code>http://</code> and your domain: the page says what went wrong. kwant keeps trying, at most once every 30 minutes after a few failures.</li>
+  <li><strong>Where it's kept:</strong> the certificate and its keys are in <code>&lt;data dir&gt;/tls/&lt;domain&gt;/</code>, which only kwnt's user can read.</li>
+</ul>
 
 <h2 id="proxy">Behind an HTTPS reverse proxy</h2>
+<p>For Docker Compose, or when a proxy such as Caddy or nginx already has ports 80 and 443. Leave <code>--domain</code> off here.</p>
 <p>Only the HTTPS port needs to be reachable from outside. Forward the original <code>Host</code> header, because the live browser stream checks <code>Origin</code> against it, and allow WebSocket upgrades:</p>
 <pre><code>location / {
     proxy_pass http://127.0.0.1:8799;
@@ -258,6 +281,7 @@ docker compose exec kwnt kwnt doctor</code></pre>
     <tr><td><code>KWNT_DATA_DIR</code></td><td>Where kwant keeps its database (<code>kwnt.db</code>), account profiles and saved passwords. Default <code>~/.kwnt</code>.</td></tr>
     <tr><td><code>KWNT_REQUIRE_TOKEN</code></td><td><code>always</code> requires the token for local requests too; <code>never</code> turns the check off (only behind your own authentication).</td></tr>
     <tr><td><code>KWNT_API_TOKEN</code></td><td>Use your own API token instead of the generated one.</td></tr>
+    <tr><td><code>KWNT_DOMAIN</code></td><td>Your domain, for <a href="#https">HTTPS by itself</a>. The same as <code>kwnt serve --domain</code>.</td></tr>
     <tr><td><code>KWNT_ALLOWED_ORIGINS</code></td><td>Extra browser origins allowed to call <code>/api</code>, comma separated.</td></tr>
     <tr><td><code>KWNT_COMPUTER_MODE</code></td><td><code>local</code> or <code>vm</code>, unless a choice is saved in Settings.</td></tr>
     <tr><td><code>LAYA_URL</code></td><td>Where the Laya router answers. Default <code>http://127.0.0.1:8000</code>.</td></tr>
