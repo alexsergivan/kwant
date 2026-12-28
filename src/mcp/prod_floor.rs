@@ -385,16 +385,22 @@ pub fn reason(req: &ToolApprovalRequest, ctx: &DevCtx) -> Option<Floor> {
         }
     };
     // A production connection is checked last: what the call does names the card first
-    match (found, prod_key(&req.server, &req.tool, &req.arguments, ctx)) {
-        (Some(f), Some(k)) => Some(f.merge(k)),
-        (f, k) => f.or(k),
-    }
+    found.into_iter().chain(prod_keys(&req.server, &req.tool, &req.arguments, ctx)).reduce(Floor::merge)
 }
 
-/// The connection a call goes through, when it's marked production.
-fn prod_key(server: &str, tool: &str, args: &Value, ctx: &DevCtx) -> Option<Floor> {
-    let hit = production_connection(server, tool, args, &ctx.prod_connections)?;
-    Some(Floor::new(FloorKind::ProdKey, format!("{tool} goes through {hit}, a connection marked production")).row("Key used", format!("{hit} · production")))
+/// The connections marked production that a call goes through. One that a tool of a multi-execute
+/// uses is about that tool's step, so it is named beside a stronger step of another tool. A marked
+/// MCP server, and a call that is one tool, are about the call as a whole.
+fn prod_keys(server: &str, tool: &str, args: &Value, ctx: &DevCtx) -> Vec<Floor> {
+    let key = |hit: String| Floor::new(FloorKind::ProdKey, format!("{tool} goes through {hit}, a connection marked production")).row("Key used", format!("{hit} · production"));
+    // The server's own mark would hit for every tool and hide the mark of the tool's app
+    let apps: Vec<String> = ctx.prod_connections.iter().filter(|m| m.to_lowercase() != server.to_lowercase()).cloned().collect();
+    let tools = args["tools"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let own: Vec<Floor> = tools.iter().enumerate().filter_map(|(i, t)| Some(key(production_connection(server, "", t, &apps)?).under(i + 1))).collect();
+    if own.is_empty() {
+        return production_connection(server, tool, args, &ctx.prod_connections).map(key).into_iter().collect();
+    }
+    own
 }
 
 /// The connection in `marks` (the space's production marks) that a call goes through: its MCP
