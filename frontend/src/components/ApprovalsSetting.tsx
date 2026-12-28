@@ -340,6 +340,8 @@ export const AlwaysAllowedList: React.FC<{
         one
           ? one.scope === 'team'
             ? `Taken back. Every bot in ${one.team_name} asks again before ${grantText(grantRowParts(one))}.`
+            : one.kind === 'update'
+            ? `Taken back. ${kwantName} asks again before ${grantText(grantRowParts(one))}.`
             : one.scope === 'bot'
             ? `Taken back. ${kwantName} asks again before ${grantText(grantRowParts(one))} ${grantWhere(one)}.`
             : `Taken back. ${kwantName} asks again before it can ${grantName(one).toLowerCase()} ${grantWhere(one)}.`
@@ -354,7 +356,8 @@ export const AlwaysAllowedList: React.FC<{
         return next ?? headingRef.current;
       });
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Couldn’t take that back. Try again.');
+      // A standing yes says the same here as in the chat
+      setError(e instanceof Error && one?.kind !== 'update' ? e.message : 'Couldn’t take that back. Try again.');
     } finally {
       setBusy(null);
     }
@@ -418,7 +421,9 @@ export const AlwaysAllowedList: React.FC<{
         </p>
       )}
       <p className="text-meta text-zinc-500">
-        {list.some((g) => g.scope === 'bot' || g.scope === 'team')
+        {list.some((g) => g.kind === 'update')
+          ? 'You allowed these yourself. Each one goes ahead without a card where it says, also after kwant restarts.'
+          : list.some((g) => g.scope === 'bot' || g.scope === 'team')
           ? 'You answered Always allow on these. Each one runs without a card where it says, also after kwant restarts.'
           : 'You answered Always allow on these. Each one runs without a card in that conversation only, also after kwant restarts.'}
       </p>
