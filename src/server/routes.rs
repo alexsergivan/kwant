@@ -2143,17 +2143,22 @@ pub(super) async fn delegate_mentions(
             continue;
         }
         let lines = handoff_lines(text, &specialist.name);
-        if lines.len() < 2 {
-            units.push((specialist, None));
-            continue;
-        }
+        let lines = if lines.len() < 2 { vec![None] } else { lines.into_iter().map(Some).collect() };
         for line in lines {
-            // Continue sends only the lines that weren't sent before the ceiling
-            let sent = |d: &crate::db::threads::Delegation| d.specialist_kwant_id == specialist.id && d.task.starts_with(&line_task(&line));
-            if resumed.is_some() && mine.iter().any(sent) {
-                continue;
+            if let Some(r) = resumed {
+                let unit_task = line.as_deref().map_or_else(|| task.clone(), line_task);
+                let sent = mine.iter().find(|d| d.specialist_kwant_id == specialist.id && d.task.starts_with(&unit_task));
+                // Continue sends only the lines that weren't sent before the ceiling, and nothing
+                // that a Continue before a restart sent
+                if let Some(d) = sent.filter(|d| r.sent_before(d)) {
+                    started.insert(specialist.id.clone(), d.id.clone());
+                    continue;
+                }
+                if sent.is_some() && line.is_some() {
+                    continue;
+                }
             }
-            units.push((specialist, Some(line)));
+            units.push((specialist, line));
         }
     }
     // (teammate, normalised task) handed out this round, so a line said twice goes once
@@ -2189,6 +2194,8 @@ pub(super) async fn delegate_mentions(
         let mut awaited = None;
         if let Some(p) = after_of.get(&specialist.id) {
             awaited = started.get(p).cloned();
+            // Sent by a Continue before a restart
+            before_the_pause = awaited.as_ref().is_some_and(|id| mine.iter().any(|d| &d.id == id));
             if let (None, Some(id)) = (&awaited, resumed.and_then(|r| r.waits_for(&specialist.id))) {
                 match scope.state.db.get_delegation(id).await {
                     Ok(d) => awaited = d.map(|d| d.id),
@@ -2246,6 +2253,9 @@ pub(super) async fn delegate_mentions(
     // Only now, with the whole round created: a teammate that finished while the next one was
     // being created resumed the lead without it (CI on 8f41657: the Continue notice left out SEO)
     let ids: Vec<String> = created.iter().map(|c| c.delegation.id.clone()).collect();
+    if let Some(r) = resumed {
+        r.handed_on(&scope.state).await;
+    }
     for c in created {
         c.start(&scope.state).await;
     }

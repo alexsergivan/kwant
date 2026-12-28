@@ -941,8 +941,10 @@ message in the channel with meta
 and text "Paused after 64 hand-offs for one message: A, B not sent yet. Press Continue or say
 "continue" to carry on." It works like the `budget_paused` notice: `POST
 /api/chains/:message_id/continue` (person only; 409 once continued, 410 if the lead is gone), or the
-person typing "continue" while it's the newest bot message. Continuing sets `resumed` true and hands
-only the waiting teammates the lead's reply, with a fresh allowance. `waits_for` says which hand-off
+person typing "continue" while it's the newest bot message. Of two presses at the same moment one
+carries it on. Continuing hands only the waiting teammates the lead's reply, with a fresh allowance.
+It counts `tries` in the meta first and sets `resumed` true once every hand-off is saved, so when a
+restart comes in between, Continue works again and sends only what is missing. `waits_for` says which hand-off
 from before the pause a waiting teammate waits for ("once @A has…"), also when that has ended by
 then: the teammate then gets its result, or doesn't start when it failed or was stopped, as after any
 wait. A notice from an older version has no `waits_for`.
