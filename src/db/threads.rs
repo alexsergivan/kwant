@@ -719,6 +719,19 @@ impl Database {
         .await?)
     }
 
+    /// `lead`'s hand-offs from the channel `channel_id`, newest first. One from another chat isn't read,
+    /// so a row there that can't be read is no error here.
+    pub async fn list_delegations_from_channel(&self, lead: &str, channel_id: &str, limit: i64) -> Result<Vec<Delegation>, DbError> {
+        Ok(sqlx::query_as::<_, Delegation>(
+            "SELECT * FROM delegations WHERE lead_kwant_id = ? AND origin_channel_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+        )
+        .bind(lead)
+        .bind(channel_id)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
     /// The same task from the same lead to the same specialist, from the same chat, since `since`,
     /// that is still open or finished with a result. One that failed, was cancelled or was
     /// interrupted doesn't count, so retrying it right away is allowed.
@@ -1141,7 +1154,7 @@ impl Database {
                 again.push(d);
             } else {
                 sqlx::query(
-                    "UPDATE delegations SET status = 'interrupted', error = 'kwnt stopped before the task finished', ended_at = ? WHERE id = ?",
+                    "UPDATE delegations SET status = 'interrupted', error = 'kwant stopped before the task finished', ended_at = ? WHERE id = ?",
                 )
                 .bind(Utc::now())
                 .bind(&d.id)

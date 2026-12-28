@@ -1323,7 +1323,7 @@ async fn prompt(state: &AppState, m: &Mission, bot: &Kwant, check: &WatchCheck, 
 pub async fn resume_after_restart(state: &AppState) {
     for c in state.db.live_watch_checks().await.unwrap_or_default() {
         close_cards(state, &c.kwant_id, c.started_at - Duration::seconds(1)).await;
-        fail_if_live(state, &c.id, Reason::new("restarted", "kwnt restarted during the check")).await;
+        fail_if_live(state, &c.id, Reason::new("restarted", "kwant restarted during the check")).await;
     }
 }
 

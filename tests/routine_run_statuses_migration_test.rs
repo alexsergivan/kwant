@@ -1,6 +1,6 @@
 //! 26b: routine runs can end `needs_you` or `incomplete`. A database whose `routine_runs` still
 //! has the old status rule is rebuilt once at start: every run, column and index kept, and a
-//! restart still ends a run that was going as "kwnt stopped during the run".
+//! restart still ends a run that was going as "kwant stopped during the run".
 
 use kwnt::db::Database;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
@@ -120,7 +120,7 @@ async fn old_run_history_is_kept_and_takes_the_new_statuses() {
     assert_eq!(after[1].2, "incomplete");
     assert_eq!(
         (after[2].2.as_str(), after[2].3.as_deref()),
-        ("error", Some("kwnt stopped during the run"))
+        ("error", Some("kwant stopped during the run"))
     );
 
     // Once is enough: a second start changes nothing

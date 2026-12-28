@@ -381,7 +381,7 @@ pub async fn on_delegation(state: &AppState, delegation_id: &str) {
         // Cut short by two restarts: failed, so the card offers Retry (a Ready card would wait for
         // nobody)
         (Some(t), "interrupted") => {
-            let why = "kwnt restarted twice while the hand-off ran";
+            let why = "kwant restarted twice while the hand-off ran";
             if finish(state, &t, "failed", why).await {
                 super::autofix::record(state, &t.id, "handoff", "error", why, why).await;
             }
