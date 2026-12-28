@@ -1,8 +1,9 @@
 import React, { useId, useSyncExternalStore } from 'react';
 import { AlertTriangle, ChevronRight, Loader2 } from 'lucide-react';
 import { claudeNeedsSignIn } from '../claudeLogin';
+import { SettingsLink } from './SettingsLink';
 import { Profile, profilesForEngine, readyCustomAccounts } from '../profiles';
-import { catalogRowsOf, customModels, followsNewVersions, isKeyless, noKeyLine, plainModelName, rowFor, subscribeCatalogRows, type PickerRow } from '../modelPick';
+import { catalogRowsOf, customModels, followsNewVersions, isKeyless, noKeyLine, noKeySaid, plainModelName, rowFor, subscribeCatalogRows, type PickerRow } from '../modelPick';
 import {
   CustomSource,
   EngineInfo,
@@ -37,6 +38,8 @@ interface ModelPickerProps {
   onPickAccount?: (profileId: string | null) => void;
   /** The space whose catalog names the models, as the Model chip does (settings-model-name-match). */
   spaceId?: string | null;
+  /** The id of the line under the selects, for the Account box below to be described by. */
+  hintId?: string;
 }
 
 /**
@@ -59,10 +62,19 @@ const SELECT =
 const SELECT_WARN = SELECT.replace('border-zinc-800', 'border-warn/60');
 
 /** What the line under the selects says: the pick's health, or the one thing only the accounts know (`model` null: none chosen). */
-type Hint = PickHealth | { kind: 'no_key'; account: string; model: string | null };
+type Hint = PickHealth | { kind: 'no_key'; account: Profile; model: string | null };
+
+/**
+ * No model chosen, and the bot's account only lacks its key: the Account box is the field to fix, and the line under the
+ * selects says so. When Custom API can't run at all, the AI box says it instead.
+ */
+export function accountNeedsKey(value: string, engines: EngineInfo[] | null, profiles: Profile[] | undefined, profileId: string | null | undefined): boolean {
+  const account = value === 'custom' ? profiles?.find((p) => p.id === profileId) : undefined;
+  return !!account && !!engines && isKeyless(account) && (engines.length === 0 || readyCustomAccounts(profiles).length > 0);
+}
 
 /** One Engine → Model choice used wherever a kwant's model is set. Only engines that can run are offered. */
-export const ModelPicker: React.FC<ModelPickerProps> = ({ value, onChange, engines: checked, onOpenSettings, onSignInClaude, profiles, profileId, onPickAccount, spaceId }) => {
+export const ModelPicker: React.FC<ModelPickerProps> = ({ value, onChange, engines: checked, onOpenSettings, onSignInClaude, profiles, profileId, onPickAccount, spaceId, hintId: givenHintId }) => {
   const id = useId();
   const rowsNow = () => catalogRowsOf(spaceId);
   const catalog = useSyncExternalStore(subscribeCatalogRows, rowsNow, rowsNow);
@@ -98,7 +110,15 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({ value, onChange, engin
   const keyless = family === 'custom' && !owner && (checkedHealth.kind === 'ok' || checkedHealth.kind === 'model_missing')
     ? (pinned ? [pinned] : profilesForEngine(profiles ?? [], 'custom').filter((p) => customModels(p).some((m) => m.id === pick.model))).find(isKeyless)
     : undefined;
-  const health: Hint = keyless ? { kind: 'no_key', account: keyless.name, model: pick.model } : checkedHealth;
+  const health: Hint = keyless ? { kind: 'no_key', account: keyless, model: pick.model } : checkedHealth;
+  // The name the chat's picker gives this model; the id when nobody names it.
+  const pickedName = ((): string => {
+    if (!pick.model) return '';
+    const listed = rowFor(catalog ?? [], value, profileId ?? keyless?.id)?.name;
+    if (listed) return plainModelName(family === 'auto' ? null : family, listed);
+    const accounts = family === 'custom' ? [keyless, pinned, ...profilesForEngine(profiles ?? [], 'custom')] : [];
+    return accounts.flatMap((p) => (p ? customModels(p) : [])).find((m) => m.id === pick.model)?.label || pick.model;
+  })();
   const engineSelect = health.kind === 'engine_unavailable' ? SELECT_WARN : SELECT;
   const modelSelect = health.kind === 'model_missing' || (health.kind === 'no_key' && health.model) ? SELECT_WARN : SELECT;
   // Custom API names the accounts that are ready. Pinned to one that isn't, theirs would read as the bot's own: name none.
@@ -111,7 +131,7 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({ value, onChange, engin
     onPickAccount?.(pid);
   };
 
-  const hintId = `${id}-hint`;
+  const hintId = givenHintId ?? `${id}-hint`;
   const describedBy = health.kind !== 'ok' ? hintId : undefined;
 
   return (
@@ -162,7 +182,7 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({ value, onChange, engin
                   ))}
                 </optgroup>
               ))}
-              {pick.model && !owner && <option value={pick.model}>{`${pick.model} (not offered now)`}</option>}
+              {pick.model && !owner && <option value={pick.model}>{`${pickedName} (not offered now)`}</option>}
             </select>
           ) : (
           <select
@@ -183,25 +203,16 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({ value, onChange, engin
                 ))}
               </optgroup>
             ))}
-            {staleModel && <option value={staleModel}>{`${staleModel} (not offered now)`}</option>}
+            {staleModel && <option value={staleModel}>{`${pickedName} (not offered now)`}</option>}
           </select>
           )}
         </div>
       </div>
 
-      <PickHint id={hintId} health={health} onOpenSettings={onOpenSettings} onSignInClaude={claudeNeedsSignIn(engines) ? onSignInClaude : undefined} />
+      <PickHint id={hintId} health={health} model={pickedName} onOpenSettings={onOpenSettings} onSignInClaude={claudeNeedsSignIn(engines) ? onSignInClaude : undefined} />
     </div>
   );
 };
-
-const SettingsLink: React.FC<{ onOpenSettings?: () => void }> = ({ onOpenSettings }) =>
-  onOpenSettings ? (
-    <button type="button" onClick={onOpenSettings} className="inline-flex items-center gap-0.5 font-medium text-sky-300 hover:text-sky-200 underline-offset-2 hover:underline">
-      Open Settings <ChevronRight size={11} />
-    </button>
-  ) : (
-    <span>Check Settings › This space › Apps & accounts.</span>
-  );
 
 /** "Sign in with Claude", when that's what fixes it. */
 const SignInClaudeLink: React.FC<{ onSignInClaude: () => void }> = ({ onSignInClaude }) => (
@@ -210,9 +221,10 @@ const SignInClaudeLink: React.FC<{ onSignInClaude: () => void }> = ({ onSignInCl
   </button>
 );
 
-const PickHint: React.FC<{ id: string; health: Hint; onOpenSettings?: () => void; onSignInClaude?: () => void }> = ({
+const PickHint: React.FC<{ id: string; health: Hint; model: string; onOpenSettings?: () => void; onSignInClaude?: () => void }> = ({
   id,
   health,
+  model,
   onOpenSettings,
   onSignInClaude,
 }) => {
@@ -265,14 +277,14 @@ const PickHint: React.FC<{ id: string; health: Hint; onOpenSettings?: () => void
       return (
         <p id={id} role="status" className="flex items-start gap-1.5 text-meta text-warn">
           <AlertTriangle size={12} className="mt-px shrink-0" />
-          {familyLabel(health.family)} no longer offers “{health.model}”. Pick another model, or Auto.
+          {familyLabel(health.family)} no longer offers “{model}”. Pick another model, or Auto.
         </p>
       );
     case 'no_key':
       return (
         <p id={id} role="status" className="flex items-start gap-1.5 text-meta text-warn">
           <AlertTriangle size={12} className="mt-px shrink-0" />
-          {health.model ? noKeyLine(health.account, health.model) : `${health.account} has no key. Add a key, or pick another account.`}
+          {health.model ? noKeyLine(noKeySaid(health.account), model) : `${noKeySaid(health.account)}. Add a key, or pick another account.`}
         </p>
       );
     case 'unknown':
