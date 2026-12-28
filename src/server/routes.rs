@@ -1299,7 +1299,8 @@ fn execute_single_turn(
     workspace_dir: Option<std::path::PathBuf>,
     teammates: Vec<Kwant>,
     routing: Option<serde_json::Value>,
-    held: Option<String>,
+    message_id: String,
+    held: bool,
     source: super::bot_status::TurnSource,
     mut nobody: Vec<(String, String)>,
 ) {
@@ -1337,8 +1338,8 @@ fn execute_single_turn(
         // H3: a message held for a stuck or waiting bot starts its turn once the bot can take it,
         // after the older ones the person held in this chat (27d: answered in the order sent)
         let mut held_place = super::bot_status::HeldPlace::default();
-        if let Some(id) = &held {
-            match Box::pin(super::bot_status::wait_turn(&scope.state, id, &scope.cancel_token)).await {
+        if held {
+            match Box::pin(super::bot_status::wait_turn(&scope.state, &message_id, &scope.cancel_token)).await {
                 Some(place) => held_place = place,
                 None => return,
             }
@@ -1347,11 +1348,12 @@ fn execute_single_turn(
         // starts (the fast model within ~3 s, else the keyword plan), for the turn that answers
         // the person's message. Read from their saved message, never `prompt` (attachment and
         // answer notes) or `turn_prompt` (routing, hire, team notes); none for a thanks
-        if let Some((message_id, plan, _why)) = super::delivery_plan::plan_for_message(
+        if let Some((plan, _why)) = super::delivery_plan::plan_for_message(
             &scope.state,
             &target_kwant,
             &scope.teammates,
             &scope.context_id(&target_kwant),
+            &message_id,
             scope.workspace_dir.as_deref(),
         )
         .await
@@ -1362,7 +1364,7 @@ fn execute_single_turn(
         let gate = is_team_channel_lead(&scope, &target_kwant).await.then(super::mention_push::Gate::new);
         let mention_push = gate.as_ref().map(super::mention_push::Gate::slot);
         // A full link in the person's own message may open the bot browser first
-        let opts = TurnOpts { routing, nav_prompt: Some(prompt.clone()), source: Some(source), held_place, mention_push, ..TurnOpts::default() };
+        let opts = TurnOpts { routing, nav_prompt: Some(prompt.clone()), answers: Some(message_id.into()), source: Some(source), held_place, mention_push, ..TurnOpts::default() };
         let reply = run_kwant_turn(&scope, &target_kwant, turn_prompt, opts).await;
         let answered = reply.is_some();
         if let Some(reply) = reply {
@@ -1449,7 +1451,12 @@ pub(super) async fn run_routed_turn(
     stop_keys: Vec<String>,
 ) -> Result<Option<String>, String> {
     let mut routing = Some(routing);
-    let opts = move || TurnOpts { routing: routing.take().flatten(), ..TurnOpts::default() };
+    let opts = move || {
+        let routing = routing.take().flatten();
+        // The person's message the card or the hand-back is about: other lines came after it
+        let answers = routing.as_ref().and_then(|r| r["message_id"].as_str()).map(Into::into);
+        TurnOpts { routing, answers, ..TurnOpts::default() }
+    };
     run_turn_with(state, kwant, channel_id, thread_id, prompt, None, opts, false, stop_keys, None).await
 }
 
@@ -2546,6 +2553,11 @@ pub(super) struct TurnOpts {
     /// turn. `None` (hand-offs, routines, follow-ups and other prompts kwnt or a bot wrote) never
     /// moves the browser.
     nav_prompt: Option<String>,
+    /// The id of the saved message this turn answers: by the time the turn starts it may not be the
+    /// chat's newest line (see [`crate::drivers::take_current_message`]). `None`: the newest line is
+    /// taken for it, when the prompt is that message.
+    /// Boxed `str`, one word less than a `String`: `TurnOpts` rides in every layer of a turn's future.
+    answers: Option<Box<str>>,
     /// Discussion reply handling: `[PASS]` replies aren't saved; `Some(label)` lets an `[ASK_USER]`
     /// reply be saved as a question for the user under that label.
     pub(super) discussion: Option<Option<String>>,
@@ -3920,8 +3932,13 @@ async fn run_kwant_turn_inner(
         // for the person's message this turn answers, else that message's words. A prompt kwant or a
         // bot wrote (hand-off, routine, mission, decide round) answers no message: no plan, no floor
         let read_only = super::dev::reading_purpose(opts.purpose.as_deref());
-        let newest = if opts.fresh_eyes { Vec::new() } else { db.list_messages(&tag.context_id, 1).await.unwrap_or_default() };
-        let answered = super::delivery_plan::answered_message(newest.last(), &prompt);
+        // In a `Vec`, not inline: it stays across awaits in this turn's future
+        let asked: Vec<Message> = match opts.answers.as_deref() {
+            Some(id) => db.get_message(id).await.ok().flatten().into_iter().collect(),
+            None if opts.fresh_eyes => Vec::new(),
+            None => db.list_messages(&tag.context_id, 1).await.unwrap_or_default(),
+        };
+        let answered = super::delivery_plan::answered_message(asked.last(), &prompt);
         let job_plan = super::delivery_plan::plan_for_answer(&scope.job_id, answered.map(|m| m.id.as_str()));
         if opts.routed.is_none() && opts.tier.is_none() && part.is_none() {
             let plan = crate::router::delivery::plan_for_turn(crate::router::delivery::TurnPlanInput {
@@ -3981,15 +3998,18 @@ async fn run_kwant_turn_inner(
         // B1: a fresh-eyes review gets no history at all, the author's or its own
         let mut history = if opts.fresh_eyes { Vec::new() } else { db.list_messages(&context_id, 20).await.unwrap_or_default() };
         let _fresh_eyes = opts.fresh_eyes.then(|| super::fresh_eyes::Guard::new(&tag.turn_id));
-        let last_before_drop = history.last().cloned();
-        let had = history.len();
-        crate::drivers::drop_current_message(&mut history, &prompt);
-        // The person's message this turn answers, when the prompt is that message
-        // df3a: the person's message this turn answers, for the stage engine. A person's turn whose
-        // prompt carries kwant's notes still answers the newest message in the chat
-        let stage_message = if opts.nav_prompt.is_some() { last_before_drop.clone() } else { None };
-        let current_message = last_before_drop.filter(|_| history.len() < had);
-        let stage_message = current_message.clone().or(stage_message).filter(is_persons);
+        let answers = opts.answers.as_deref();
+        // It waited so long that the lines above don't reach back to it
+        let older = match answers.filter(|id| history.iter().all(|m| m.id != *id)) {
+            Some(id) => db.get_message(id).await.ok().flatten(),
+            None => None,
+        };
+        let (answered, is_prompt) = crate::drivers::take_current_message(&mut history, answers, older, &prompt);
+        // df3a: the person's message this turn answers, for the stage engine: also when the prompt of
+        // a person's turn carries kwant's notes and so isn't just that message
+        let stage_message = answered.clone().filter(|m| (is_prompt || opts.nav_prompt.is_some()) && is_persons(m));
+        // The message this turn answers, when the prompt is that message
+        let current_message = answered.filter(|_| is_prompt);
         // P9: the person's own earlier words for the delivery plan, before the reply marks below
         // quote the bot's text in front of them (a connected agent's asks and a bot's chat-API
         // messages aren't the person's; see [`is_persons`])
@@ -6165,7 +6185,8 @@ async fn send_chat_routed(
                     workspace_dir.clone(),
                     members.clone(),
                     Some(routing),
-                    held.as_ref().map(|_| saved_user_msg.id.clone()),
+                    saved_user_msg.id.clone(),
+                    held.is_some(),
                     super::bot_status::TurnSource::sender(from_person),
                     nobody,
                 );
@@ -6424,7 +6445,8 @@ async fn send_chat_routed(
             workspace_dir,
             chat_teammates,
             routing,
-            held.as_ref().map(|_| saved_user_msg.id.clone()),
+            saved_user_msg.id.clone(),
+            held.is_some(),
             super::bot_status::TurnSource::sender(from_person),
             nobody,
         );
@@ -6543,6 +6565,7 @@ async fn send_to_thread(
     let scope = scope_for(&state, &kwant, None, Some(thread.id.clone()), &job, depth).await.map_err(|_| StatusCode::NOT_FOUND)?;
     let mut opts = TurnOpts {
         nav_prompt: Some(payload.prompt.clone()),
+        answers: Some(saved.id.as_str().into()),
         source: Some(super::bot_status::TurnSource::sender(from_person)),
         ..TurnOpts::default()
     };

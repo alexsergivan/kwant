@@ -140,16 +140,43 @@ pub struct Teammate {
 /// The prompt must be that message exactly, or it plus a block kwant appends itself, so a routine
 /// prompt that merely begins with the person's last words keeps that line.
 pub fn drop_current_message(history: &mut Vec<crate::db::models::Message>, prompt: &str) {
-    let Some(last) = history.last() else { return };
-    let text = last.text.trim();
-    let is_current = !text.is_empty()
+    if history.last().is_some_and(|last| prompt_is_message(prompt, last)) {
+        history.pop();
+    }
+}
+
+/// Whether `prompt` is the "user" message `m`, or it plus a block kwant appends itself.
+fn prompt_is_message(prompt: &str, m: &crate::db::models::Message) -> bool {
+    let text = m.text.trim();
+    m.sender_role == "user"
+        && !text.is_empty()
         && prompt.trim_start().strip_prefix(text).is_some_and(|rest| {
             rest.trim().is_empty()
                 || rest.strip_prefix("\n\n").is_some_and(|block| KWANT_PROMPT_SUFFIXES.iter().any(|s| block.starts_with(s)))
-        });
-    if last.sender_role == "user" && is_current {
-        history.pop();
+        })
+}
+
+/// Takes the message a turn answers out of `history` when `prompt` is that message, as
+/// [`drop_current_message`] does, and says which one it is and whether the prompt is it. `id`: the
+/// saved message the turn was started for. It is found by that wherever it stands: a message sent
+/// while the bot still answers waits for that reply, which is saved after it. `older`: that message
+/// when it is no longer among the lines of `history`. Without an `id` it is the newest line.
+pub(crate) fn take_current_message(
+    history: &mut Vec<crate::db::models::Message>,
+    id: Option<&str>,
+    older: Option<crate::db::models::Message>,
+    prompt: &str,
+) -> (Option<crate::db::models::Message>, bool) {
+    let at = match id {
+        Some(id) => history.iter().rposition(|m| m.id == id),
+        None => history.len().checked_sub(1),
+    };
+    let message = at.map(|i| history[i].clone()).or_else(|| older.filter(|m| Some(m.id.as_str()) == id));
+    let is_prompt = message.as_ref().is_some_and(|m| prompt_is_message(prompt, m));
+    if let Some(i) = at.filter(|_| is_prompt) {
+        history.remove(i);
     }
+    (message, is_prompt)
 }
 
 /// A turn's `prompt` with the words of `current` (the message it answers) in the frame the history
@@ -1628,6 +1655,57 @@ pub(crate) mod tests {
         assert_eq!(h.len(), 1);
         let mut empty = Vec::new();
         drop_current_message(&mut empty, "x");
+    }
+
+    fn texts(h: &[crate::db::models::Message]) -> Vec<&str> {
+        h.iter().map(|m| m.text.as_str()).collect()
+    }
+
+    /// `text` from the person, saved as message `id`.
+    fn asked(id: &str, text: &str) -> crate::db::models::Message {
+        crate::db::models::Message { id: id.into(), ..said("user", text) }
+    }
+
+    #[test]
+    fn a_turn_finds_its_message_where_it_stands() {
+        let chat = || vec![asked("m1", "plan my week"), asked("m2", "and the next"), said("kwant", "your week"), asked("m3", "thanks")];
+        let mut h = chat();
+        let (m, is_prompt) = take_current_message(&mut h, Some("m2"), None, "and the next");
+        assert_eq!((m.unwrap().id.as_str(), is_prompt), ("m2", true));
+        assert_eq!(texts(&h), ["plan my week", "your week", "thanks"], "the rest stays in its place");
+        // The same words twice: only the one it answers goes
+        let mut h = vec![asked("a", "go on"), said("kwant", "done"), asked("b", "go on"), said("kwant", "done again")];
+        take_current_message(&mut h, Some("a"), None, "go on");
+        assert_eq!(texts(&h), ["done", "go on", "done again"]);
+        // Found, but the prompt isn't its words: it stays where it is
+        let mut h = chat();
+        let (m, is_prompt) = take_current_message(&mut h, Some("m2"), None, "and the next one, in detail");
+        assert_eq!((m.unwrap().id.as_str(), is_prompt, h.len()), ("m2", false, 4));
+        // No longer among the lines: the one read by its id, and no line is taken for it
+        let mut h = chat();
+        let (m, is_prompt) = take_current_message(&mut h, Some("m0"), Some(asked("m0", "thanks")), "thanks");
+        assert_eq!((m.unwrap().id.as_str(), is_prompt, h.len()), ("m0", true, 4));
+        // Deleted meanwhile: none, whatever the newest line says
+        let (m, is_prompt) = take_current_message(&mut h, Some("gone"), None, "thanks");
+        assert!(m.is_none() && !is_prompt && h.len() == 4);
+    }
+
+    /// The message to a bot that isn't busy is the newest line: found by its id or taken as that line,
+    /// the turn reads the same.
+    #[test]
+    fn the_newest_line_is_taken_the_same_with_and_without_its_id() {
+        for prompt in ["plan my week", " plan my week\n", "plan my week\n\n[Attached files]\n- a.pdf", "plan my week and email it", "hi"] {
+            let chat = || vec![asked("m1", "plan my week"), said("kwant", "hello"), asked("m2", "plan my week")];
+            let (mut by_id, mut newest, mut before) = (chat(), chat(), chat());
+            let found = take_current_message(&mut by_id, Some("m2"), None, prompt);
+            let taken = take_current_message(&mut newest, None, None, prompt);
+            drop_current_message(&mut before, prompt);
+            assert_eq!(found.1, taken.1, "{prompt}");
+            assert!([&found, &taken].iter().all(|t| t.0.as_ref().is_some_and(|m| m.id == "m2")), "{prompt}");
+            assert_eq!(texts(&by_id), texts(&before), "{prompt}");
+            assert_eq!(texts(&newest), texts(&before), "{prompt}");
+        }
+        assert!(take_current_message(&mut Vec::new(), None, None, "x").0.is_none());
     }
 
     use super::*;

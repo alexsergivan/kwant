@@ -346,6 +346,49 @@ async fn kwant_default_walks_plan_then_build() {
     assert_eq!(s, StatusCode::NOT_FOUND, "{v}");
 }
 
+/// A change asked for while the lead still answers something else is started by that message's own
+/// turn, though the lead's reply stands after it in the chat by then.
+#[tokio::test]
+async fn a_change_asked_for_while_the_lead_still_answers_starts_at_its_first_step() {
+    let env = setup().await;
+    let (team_id, channel, _) = team(&env, "se-waits", &[("TLw", "Tech Lead"), ("Bew", "Backend Engineer")]).await;
+    env.state.db.set_team_instructions(&team_id, &coding_instructions()).await.unwrap();
+    let release = env._tmp.path().join("first-may-end");
+    behave("TLw", &format!("WAIT:{}\nIt listens on 8080.", release.display()));
+    say_in(&env, &channel, "@TLw which port does the server use?").await;
+    wait_for("TLw's first turn", || async { prompts_of("TLw").len() == 1 }).await;
+    say_in(&env, &channel, "@TLw fix the login button").await;
+    std::fs::write(&release, "").unwrap();
+    wait_for("TLw's second turn", || async { prompts_of("TLw").len() >= 2 }).await;
+    settle(&env, &channel).await;
+
+    let list = changes(&env, &team_id).await;
+    assert_eq!(list.len(), 1, "the message started its change: {list:?}");
+    assert_eq!(list[0]["title"], "fix the login button");
+    assert_eq!(statuses(&list[0])[0], pair("plan", "now"));
+    let steps = step_prompts("TLw");
+    assert!(steps.first().is_some_and(|p| p.contains("step \"Plan\"")), "{steps:?}");
+}
+
+/// The same request to a bot that isn't the lead stays with that bot: no change starts, so the lead
+/// isn't started on it too.
+#[tokio::test]
+async fn a_change_asked_for_while_another_bot_still_answers_stays_with_that_bot() {
+    let env = setup().await;
+    let (team_id, channel, _) = team(&env, "se-stays", &[("TLv", "Tech Lead"), ("Bev", "Backend Engineer")]).await;
+    env.state.db.set_team_instructions(&team_id, &coding_instructions()).await.unwrap();
+    let release = env._tmp.path().join("first-may-end");
+    behave("Bev", &format!("WAIT:{}\nIt listens on 8080.", release.display()));
+    say_in(&env, &channel, "@Bev which port does the server use?").await;
+    wait_for("Bev's first turn", || async { prompts_of("Bev").len() == 1 }).await;
+    say_in(&env, &channel, "@Bev fix the login button").await;
+    std::fs::write(&release, "").unwrap();
+    wait_for("Bev's second turn", || async { prompts_of("Bev").len() >= 2 }).await;
+    settle(&env, &channel).await;
+    assert!(changes(&env, &team_id).await.is_empty(), "{:?}", changes(&env, &team_id).await);
+    assert!(prompts_of("TLv").is_empty());
+}
+
 /// A step that makes a file stays `now` until the file exists: the next bot's hand-off gets no
 /// block, then once the file is there the list shows the step done and the next bot gets its block.
 #[tokio::test]

@@ -1788,6 +1788,17 @@ fn settle_drive(c: &mut Change) {
     }
 }
 
+/// Whether the person wrote `m` after `asked_at`: by its time, which is saved in whole seconds, or
+/// because it is still the newest line of `chat`.
+async fn written_since(state: &AppState, chat: &str, m: &Message, asked_at: chrono::DateTime<chrono::Utc>) -> bool {
+    m.created_at.is_some_and(|at| at >= asked_at) || is_newest(state, chat, m).await
+}
+
+/// Whether `m` is the newest line of `chat`: a message that waited for its bot's reply isn't.
+async fn is_newest(state: &AppState, chat: &str, m: &Message) -> bool {
+    state.db.list_messages(chat, 1).await.is_ok_and(|newest| newest.last().is_some_and(|n| n.id == m.id))
+}
+
 /// What a turn's prompt gets from the stage engine: the "[Framework step]" block when `kwant`
 /// wears the change's current step, else nothing. Starts the change for a person's message that
 /// asks for one (`person`: that message; `asks_change`: it asks for a change), and moves the steps
@@ -1805,6 +1816,13 @@ pub(super) async fn before_turn(scope: &TurnScope, kwant: &Kwant, person: Option
     // whatever read it as a change. An open change still takes it.
     let person = person.filter(|_| scope.channel_id.is_some() && scope.delegation_depth == 0);
     let asks_change = asks_change && person.is_none_or(|m| !standing_rule(&m.text) && !landing_request(&m.text));
+    // One that waited for the reply of another bot than the lead starts none either: that bot has the
+    // request, and the lead would be started on it as well
+    let asks_change = asks_change
+        && match person {
+            Some(m) if kwant.id != tt.team.lead_kwant_id => is_newest(state, &tt.context_id, m).await,
+            _ => true,
+        };
     if let Some(msg) = person {
         if let Some(mut old) = open.take_if(|c| replaceable(c, chrono::Utc::now()) && asks_change) {
             end_change(state, &mut old, false).await;
@@ -1835,6 +1853,12 @@ pub(super) async fn before_turn(scope: &TurnScope, kwant: &Kwant, person: Option
     };
     let (method, _) = resolve(&c.framework_id);
     let hats = hats_of(method, &c, &tt.members);
+    // A message that waited for this bot's reply may be from before the step asked the person: then
+    // it answers nothing here
+    let person = match (person, c.gate.as_ref()) {
+        (Some(m), Some(g)) if !written_since(state, &tt.context_id, m, g.asked_at).await => None,
+        _ => person,
+    };
     let mut moved = settle(state, &mut c, method).await;
     // #1784: a card answered elsewhere let the next step start; a turn the person's own message
     // started needs no other (it's theirs to carry on)
