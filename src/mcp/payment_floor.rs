@@ -1267,6 +1267,30 @@ mod tests {
     }
 
     #[test]
+    fn a_line_break_typed_alone_is_enter_on_a_checkout_page() {
+        let act = |a: Value, url: &str| self_reason("browser_act", &a, Some(url));
+        let enter = json!({"action": "key", "key": "Enter"});
+        for url in ["https://shop.example.com/checkout/step-2", "https://pay.example.com/", "https://example.com/search"] {
+            let asks = act(enter.clone(), url);
+            assert_eq!(asks.is_some(), !url.contains("search"), "{url}");
+            for typing in [json!({"action": "type", "text": "\n"}), json!({"action": "type", "text": "\n", "ref": 3})] {
+                assert_eq!(act(typing.clone(), url), asks, "{typing} on {url}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_break_with_other_text_is_not_enter_on_a_checkout_page() {
+        for text in ["hello\n", "\nhello", "one\ntwo", "\n\n", " \n", "", " "] {
+            let typing = json!({"action": "type", "text": text});
+            assert_eq!(self_reason("browser_act", &typing, Some("https://shop.example.com/checkout")), None, "{text:?}");
+        }
+        // The key's own rule doesn't read the text
+        let tab = json!({"action": "key", "key": "Tab", "text": "\n"});
+        assert_eq!(self_reason("browser_act", &tab, Some("https://shop.example.com/checkout")), None);
+    }
+
+    #[test]
     fn kwnt_browser_act() {
         let act = |a: Value, url: Option<&str>| self_reason("browser_act", &a, url);
         for label in ["Pay now", "Place order", "Buy", "Subscribe", "Upgrade to Pro", "Complete purchase", "Pay €12,99", "Donate", "Check out"] {
