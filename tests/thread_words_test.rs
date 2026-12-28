@@ -166,18 +166,32 @@ where
 
 /// The lead hands `task` to `to` from its own chat with the person; the hand-off's id and thread.
 async fn hand_off(env: &Env, to: &str, title: &str, task: &str) -> (String, String) {
-    let body = json!({"lead_kwant_id": env.lead, "specialist_kwant_id": to, "task": task, "title": title, "kwant_id": env.lead});
+    hand_off_from(env, None, to, title, task).await
+}
+
+/// [`hand_off`] from the lead's thread `from`, or from its own chat.
+async fn hand_off_from(env: &Env, from: Option<&str>, to: &str, title: &str, task: &str) -> (String, String) {
+    let mut body = json!({"lead_kwant_id": env.lead, "specialist_kwant_id": to, "task": task, "title": title});
+    match from {
+        Some(thread) => body["thread_id"] = json!(thread),
+        None => body["kwant_id"] = json!(env.lead),
+    }
     let d = ok(&env.app, "POST", "/api/delegations", Some(body)).await;
     (d["id"].as_str().unwrap().to_string(), d["thread_id"].as_str().unwrap().to_string())
 }
 
 /// A hand-off to `to` that runs nothing, from the lead's own chat or its thread `from`.
 async fn quiet_hand_off(env: &Env, to: &str, title: &str, from: Option<String>) -> Delegation {
+    quiet_hand_off_by(env, &env.lead, to, title, from).await
+}
+
+/// [`quiet_hand_off`] by bot `lead`.
+async fn quiet_hand_off_by(env: &Env, lead: &str, to: &str, title: &str, from: Option<String>) -> Delegation {
     let new = NewDelegation {
-        lead_kwant_id: env.lead.clone(),
+        lead_kwant_id: lead.into(),
         specialist_kwant_id: to.into(),
         origin_channel_id: None,
-        origin_kwant_id: from.is_none().then(|| env.lead.clone()),
+        origin_kwant_id: from.is_none().then(|| lead.to_string()),
         origin_thread_id: from,
         team_id: None,
         task: format!("{title} quietly"),
@@ -252,13 +266,45 @@ async fn a_question_answered_after_the_result_reaches_the_leads_next_turn_once()
     assert_eq!(prompts_with(&["teammate says greenkites", NOTE]).len(), 1);
 }
 
+/// The person writes to the lead while it still answers their message before: the lead's reply to that
+/// one is saved after the new message, so the chat's newest line isn't the person's any more. The new
+/// message's turn still has what they told the teammate meanwhile.
+#[tokio::test]
+async fn a_message_sent_while_the_lead_answers_another_hears_the_words_too() {
+    let env = setup().await;
+    let d = quiet_hand_off(&env, &env.ann, "Tulip bed", None).await;
+    let hold = env.tmp.path().join("lead");
+    let before = write_to_lead(&env.app, &env.lead, &format!("Tulips: one moment HOLD:{}", hold.display())).await;
+    wait_for("the lead's first turn to start", || async { !prompts_with(&["Tulips: one moment"]).is_empty() }).await;
+    write_and_wait(&env, &d.thread_id, "Only white tulips SAY:whitetulips").await;
+
+    let id = write_to_lead(&env.app, &env.lead, "Tulips: what is next?").await;
+    assert!(env.state.turns.on_its_way(&before), "the lead still answers the first message");
+    std::fs::write(&hold, "go").unwrap();
+    turn_over(&env.state, &id).await;
+    let next = the_prompt(&["### Current User Request:\nTulips: what is next?"]);
+    assert!(next.split("### Current User Request:").next().unwrap().contains("noted"), "the first reply came in between: {next}");
+    assert_eq!(next.matches("Only white tulips").count(), 1, "{next}");
+    assert_eq!(next.matches("teammate says whitetulips").count(), 1, "{next}");
+}
+
 /// Two tasks go out together, `label` and `other`. The person writes `text` to the teammate that
 /// finished first, and it answers; then the other one is done too. The turn with both results.
 async fn written_between_two_results(env: &Env, label: &str, other: &str, text: &str) -> String {
+    written_between_two_results_of(env, None, None, label, other, text).await
+}
+
+/// [`written_between_two_results`] for tasks from the lead's thread `from`, handed on by its turn `turn`.
+async fn written_between_two_results_of(env: &Env, from: Option<&str>, turn: Option<&str>, label: &str, other: &str, text: &str) -> String {
     // The label waits until the box is handed on too, or it would have a results turn of its own
     let (both, work) = (env.tmp.path().join("both"), env.tmp.path().join("work"));
-    let (first, thread) = hand_off(env, &env.ann, label, &format!("Write the label SAY:labeldone HOLD:{}", both.display())).await;
-    hand_off(env, &env.bob, other, &format!("Fold the box SAY:boxdone HOLD:{}", work.display())).await;
+    let (first, thread) = hand_off_from(env, from, &env.ann, label, &format!("Write the label SAY:labeldone HOLD:{}", both.display())).await;
+    let (second, _) = hand_off_from(env, from, &env.bob, other, &format!("Fold the box SAY:boxdone HOLD:{}", work.display())).await;
+    if let Some(turn) = turn {
+        for id in [&first, &second] {
+            env.state.db.set_delegation_lead_turn(id, turn).await.unwrap();
+        }
+    }
     std::fs::write(&both, "go").unwrap();
     wait_for("the first task to finish", || async {
         env.state.db.get_delegation(&first).await.unwrap().is_some_and(|d| d.status == "completed")
@@ -298,6 +344,50 @@ async fn what_follows_an_ok_is_still_the_result() {
     let heard = written_between_two_results(&env, "Soap label", "Soap box", "Ok, go ahead").await;
     assert!(!heard.contains(NOTE), "{heard}");
     assert!(result_in(&heard, "Soap label").contains("noted"), "{heard}");
+}
+
+/// Everything written in chat `thread`, once no turn runs any more.
+async fn all_said_in(env: &Env, thread: &str) -> String {
+    wait_for("every turn to end", || async { env.state.turns.active_turns().is_empty() }).await;
+    let messages = env.state.db.list_messages(thread, 100).await.unwrap();
+    messages.into_iter().map(|m| m.text + "\n").collect()
+}
+
+/// A task from a customer's chat, part of which the lead hands on: its turn gets no note, so what
+/// the teammate answered the person is what it reads as that part's result. The customer's chat has
+/// none of it.
+#[tokio::test]
+async fn a_lead_working_for_a_customer_reads_the_answer_as_the_result() {
+    let env = setup().await;
+    let shop = json!({"name": "Shopkeeper", "title": "Helper", "persona_prompt": "", "soul": "", "avatar_sprite": "s", "driver_type": "cli", "preferred_model": "claude"});
+    let shop = ok(&env.app, "POST", "/api/kwants", Some(shop)).await["id"].as_str().unwrap().to_string();
+    let customer = env.state.db.create_thread(&shop, "Customer", "chat", None, "telegram-customer").await.unwrap().id;
+    let task = quiet_hand_off_by(&env, &shop, &env.lead, "Jam order", Some(customer.clone())).await;
+
+    let text = "Call it Plum Sunday SAY:plumsunday";
+    let heard = written_between_two_results_of(&env, Some(&task.thread_id), None, "Jam label", "Jam box", text).await;
+    assert!(result_in(&heard, "Jam label").contains("teammate says plumsunday"), "{heard}");
+    assert!(result_in(&heard, "Jam box").contains("teammate says boxdone"), "{heard}");
+    assert!(!heard.contains(NOTE) && !heard.contains("Call it Plum Sunday"), "{heard}");
+    let said = all_said_in(&env, &customer).await;
+    assert!(!said.contains("Plum Sunday") && !said.contains("plumsunday"), "{said}");
+}
+
+/// The same for the person's own work in a customer's chat with the lead: the note stays out of that
+/// chat, so the answer is the result there too.
+#[tokio::test]
+async fn the_persons_own_work_in_a_customers_chat_reads_the_answer_as_the_result() {
+    let env = setup().await;
+    let customer = env.state.db.create_thread(&env.lead, "Customer", "chat", None, "telegram-customer").await.unwrap().id;
+    // The turn that hands the tasks on is recorded as the person's own
+    env.state.db.note_outsider_thread_turn("persons-turn", &customer, "").await.unwrap();
+
+    let text = "Call it Quiet Pear SAY:quietpear";
+    let heard = written_between_two_results_of(&env, Some(&customer), Some("persons-turn"), "Pear label", "Pear box", text).await;
+    assert!(result_in(&heard, "Pear label").contains("teammate says quietpear"), "{heard}");
+    assert!(!heard.contains(NOTE) && !heard.contains("Call it Quiet Pear"), "{heard}");
+    let said = all_said_in(&env, &customer).await;
+    assert!(!said.contains("Call it Quiet Pear"), "{said}");
 }
 
 /// The words are kept with the message, so a restart between the answer and the lead's next turn
