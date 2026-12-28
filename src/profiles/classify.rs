@@ -600,6 +600,10 @@ pub(crate) fn words_after_bearer(text: &str, end: usize) -> Option<Vec<(usize, u
     if first == end || word.is_empty() {
         return None;
     }
+    if let Some(more) = prose_behind_key(text, first) {
+        // the live text waits for the prose as well: cut off right behind it, it would read as a value
+        return Some(vec![word_range(text, first), (more, more)]);
+    }
     let words = words_from(text, first);
     (words.len() > 1 || !is_prose_after_bearer(word)).then_some(words)
 }
@@ -743,7 +747,7 @@ fn value_end(text: &str, at: usize) -> usize {
 /// is no label although a `:` or `=` ends it: a key padded with one `=` (`dXNlcjpwYXNzMQ=`, also behind
 /// an account's name, `reports:dXNl…`), or a placeholder before a sentence's colon (`<token>`, `$TOKEN`,
 /// or `[redacted]` when the text is cleaned a second time).
-/// Not asked after a bare `Bearer`.
+/// After a bare `Bearer` that is not enough ([`prose_behind_key`]).
 fn is_key_or_placeholder(text: &str, at: usize) -> bool {
     let value = text[at..].trim_start_matches(['"', '\'', '`', '*']);
     if value.starts_with(['<', '$']) || value.starts_with("[redacted]") {
@@ -761,6 +765,25 @@ fn is_key_or_placeholder(text: &str, at: usize) -> bool {
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/-_".contains(&b))
         && name.bytes().any(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
         && !is_credential_key(&name.to_ascii_lowercase())
+}
+
+/// When the word at `at`, right after a bare `Bearer`, is a key or a placeholder and a sentence goes on
+/// behind it, it is no label: where the second word of that sentence starts. Without an `Authorization`
+/// in front the word may be a label after all, so what follows has to be prose
+/// ([`is_prose_after_bearer`]) with another word behind it on its line. Anything else is hidden like the
+/// value of a label.
+fn prose_behind_key(text: &str, at: usize) -> Option<usize> {
+    let (from, to) = word_range(text, at);
+    // glued to a label (`$TOKEN:cookie: …`) it is read as that label
+    if !is_key_or_placeholder(text, at) || label_name(&text[from..to]).contains([':', '=']) {
+        return None;
+    }
+    let word = &text[value_after_label(text, at)?..];
+    let (word, more) = word.split_at(word.find(char::is_whitespace)?);
+    let more = more.trim_start_matches(' ');
+    // `value : …` is a label itself, and a word alone on its line may be the value
+    let goes_on = more.starts_with(char::is_alphanumeric);
+    (goes_on && !word.is_empty() && is_prose_after_bearer(word)).then(|| text.len() - more.len())
 }
 
 /// A label's name without what is written around it: `"token":` is `token`.
@@ -922,7 +945,10 @@ pub fn mask_credentials(text: &str) -> String {
         // `Bearer token: …`: the label's name stays readable
         let mut listed = false;
         let label = match scheme {
-            Some(_) => (name == "bearer" || !is_key_or_placeholder(text, j)) && value_after_label(text, j).is_some(),
+            Some(_) => {
+                let alone = if name == "bearer" { prose_behind_key(text, j).is_some() } else { is_key_or_placeholder(text, j) };
+                !alone && value_after_label(text, j).is_some()
+            }
             // with nothing behind it the word may be the key itself
             None => {
                 name.ends_with("authorization")
