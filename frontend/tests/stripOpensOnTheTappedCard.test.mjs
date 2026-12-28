@@ -44,7 +44,8 @@ describe('the Needs you strip opens on the tapped card', { skip }, () => {
     const put = (items) => { api['/api/away'] = { ...api['/api/away'], waiting: items, unseen: { waiting: items.length, finished: 0, failed: 0, total: items.length } }; };
     put(waiting);
     // The page's made-up event stream stays silent, so keep hold of it to send news through. And note every question the
-    // strip shows and the one it holds whenever it takes the focus, so a flash of another one is caught.
+    // strip shows and the one it holds whenever it takes the focus, so a flash of another one is caught. And note every
+    // message that gets the ring: it goes after 2.4 seconds, and on a busy computer a look from here can come later.
     const holding = { newContext: async (options) => {
       const context = await browser.newContext(options);
       await context.addInitScript((strip) => {
@@ -54,6 +55,10 @@ describe('the Needs you strip opens on the tapped card', { skip }, () => {
         Object.defineProperty(window, 'EventSource', { get: () => Kept, set: (C) => { Kept = class extends C { constructor(...a) { super(...a); window.streams.push(this); } }; } });
         window.shown = [];
         window.focused = [];
+        window.ringed = [];
+        new MutationObserver(() => {
+          for (const m of document.querySelectorAll('[data-message-id][data-flash-kind="ask"]')) if (!window.ringed.includes(m.dataset.messageId)) window.ringed.push(m.dataset.messageId);
+        }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-flash-kind'] });
         new MutationObserver(() => {
           const id = document.querySelector(strip)?.dataset.needsYouStrip;
           if (id && window.shown.at(-1) !== id) window.shown.push(id);
@@ -84,13 +89,14 @@ describe('the Needs you strip opens on the tapped card', { skip }, () => {
     if (phone && (await page.locator('[data-tab="needs"]').count()) === 0) await page.locator('[data-chat-header] button').first().tap();
     await (phone ? page.locator('[data-tab="needs"]') : page.getByRole('button', { name: /^Needs you/ }).first()).click();
     await page.locator('[data-option]').first().waitFor();
-    await page.evaluate(() => { window.shown = []; window.focused = []; });
+    await page.evaluate(() => { window.shown = []; window.focused = []; window.ringed = []; });
   };
   const tap = async (id) => { await toThePage(); await page.locator(`[data-option="${id}"]`).click(); };
   /** The strip, its place and the ringed message all name the tapped card, and the strip never showed another one. */
   const landedOn = async (id, where) => {
     await on(id, where);
-    await page.locator(`[data-message-id="m-${id}"][data-flash-kind="ask"]`).waitFor();
+    await page.waitForFunction((m) => window.ringed.includes(m), `m-${id}`);
+    await page.locator(`[data-message-id="m-${id}"]`).waitFor();
     assert.deepEqual(await page.evaluate(() => window.shown), [id]);
   };
   const row = (bot) => page.locator(`[data-bot-row="${bot}"]`).locator('button').first();
