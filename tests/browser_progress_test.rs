@@ -39,7 +39,9 @@ const OTHER_PAGE: &str = "<!doctype html><title>other</title><p>Elsewhere</p>";
 /// A small HTTP server for the pages above on 127.0.0.1, so the test needs no network.
 /// A page with a few words, a form and its script. `/read/img/{name}` and the like give it one such
 /// element of that name, `/read/field/{name}` gives its form a hidden field of that name, and
-/// `/read/around/{name}` is a page with `/read/img/{name}` in a frame.
+/// `/read/around/{name}` is a page with `/read/img/{name}` in a frame. On `/read/keeps/{name}` the
+/// page's own function of that name does nothing, on `/read/later/{name}` it acts later, and on
+/// `/read/throws/{name}` it throws.
 fn read_page(path: &str) -> Option<String> {
     let (kind, name) = path.strip_prefix("/read/")?.split_once('/')?;
     let first = match kind {
@@ -47,6 +49,9 @@ fn read_page(path: &str) -> Option<String> {
         "form" => format!("<form name={name}></form>"),
         "iframe" => format!("<iframe name={name} width=9 height=9></iframe>"),
         "around" => format!("<iframe src='/read/img/{name}'></iframe>"),
+        "keeps" => format!("<script>Element.prototype.{name} = function () {{}}</script>"),
+        "later" => format!("<script>{{ const was = Element.prototype.{name}; Element.prototype.{name} = function (...a) {{ setTimeout(() => was.apply(this, a)) }} }}</script>"),
+        "throws" => format!("<script>Element.prototype.{name} = function () {{ throw 1 }}</script>"),
         _ => String::new(),
     };
     let own = if kind == "field" { name } else { "plain" };
@@ -217,6 +222,27 @@ async fn every_page_gives_its_fields_and_focus() {
 async fn a_form_on_a_page_reads_as_ever() {
     if let Some(wrong) = read_wrong(&["field"], &["tagName", "id", "removeChild"]).await {
         assert!(wrong.is_empty(), "{wrong:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_page_with_its_own_functions_is_read_and_answers_afterwards() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    for page in ["keeps/remove", "later/remove", "throws/remove", "keeps/removeChild"] {
+        let ctrl = open(&e, &format!("{base}/read/{page}")).await;
+        let wait = std::time::Duration::from_secs(10);
+        // What the page keeps in place may stay in the text; its words are there either way
+        let text = tokio::time::timeout(wait, ctrl.extract_content()).await.expect(page).expect(page);
+        assert!(text.starts_with("Garden tools for sale") && text.ends_with("Go"), "{page}: {text}");
+        let sum = ctrl.send_cdp_command("Runtime.evaluate", json!({"expression": "1 + 1"}));
+        let sum = tokio::time::timeout(wait, sum).await.expect(page).expect(page);
+        assert_eq!(sum["result"]["value"], 2, "{page}");
     }
 }
 
