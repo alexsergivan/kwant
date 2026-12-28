@@ -4,7 +4,8 @@ import { inDesktopApp, leaveForSignIn, mcpSignIn, pollUntil, signInChanged } fro
 import { type SignInDeadEndCode, isSignInDeadEndCode } from './mcpSignInDeadEnd';
 import { request } from './threads';
 
-export type McpTransport = 'stdio' | 'http';
+/** `device`: shared by a person's own Mac (docs/device-link.md). It has no command and no address here. */
+export type McpTransport = 'stdio' | 'http' | 'device';
 
 export interface McpServer {
   id: string;
@@ -22,6 +23,8 @@ export interface McpServer {
   oauth?: { connected: boolean; expires_at: string | null };
   /** Kwants that switched this server off, sorted by name. Empty: every kwant gets it. */
   disabled_for_kwants?: string[];
+  /** The Mac it runs on (transport `device`). */
+  device?: { id: string; label: string; online: boolean } | null;
 }
 
 export interface McpTool {
@@ -593,7 +596,7 @@ export const validateMcpForm = (form: McpFormState): string | null => {
     if (splitCommandLine(form.commandLine).length === 0) return 'Add the command that starts the server.';
     const bad = form.env.find((r) => r.key.trim() && !ENV_KEY_RE.test(r.key.trim()));
     if (bad) return `"${bad.key}" isn't a valid variable name (letters, numbers and _ only).`;
-  } else {
+  } else if (form.transport === 'http') {
     if (!/^https?:\/\/\S+$/.test(form.url.trim())) return 'The URL should start with http:// or https://.';
   }
   if (!Number.isInteger(form.timeout_secs) || form.timeout_secs < 1 || form.timeout_secs > MAX_TIMEOUT_SECS)
@@ -630,6 +633,8 @@ export const formToPayload = (form: McpFormState) => {
     const [command, ...args] = splitCommandLine(form.commandLine);
     return { ...base, command, args, url: null, env: rowsToMap(form.env), headers: {} };
   }
+  // The Mac app says how it starts there; the server refuses anything else here.
+  if (form.transport === 'device') return { ...base, command: null, args: [], url: null, env: {}, headers: {} };
   return { ...base, command: null, args: [], url: form.url.trim(), env: {}, headers: rowsToMap(form.headers) };
 };
 

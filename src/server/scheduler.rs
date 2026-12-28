@@ -1737,6 +1737,7 @@ fn spawn_heartbeat_watch(state: AppState, shutdown: CancellationToken) {
 /// Starts the scheduler and the notifier. With the scheduler [`off`], only what serves the person's
 /// own screen and chats.
 pub fn spawn_background(state: AppState, shutdown: CancellationToken) {
+    super::tool_failures::spawn_device_lines(state.clone(), shutdown.clone());
     if off() {
         super::bot_status::spawn_watcher(state.clone());
         state.mcp_directory.arm(state.mcp_registry.clone(), shutdown);

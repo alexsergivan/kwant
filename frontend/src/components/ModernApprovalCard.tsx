@@ -3,7 +3,7 @@ import { ShieldAlert, Check, CheckCheck, X, MessageSquare, FileText, Clock, Cred
 import { playSfx } from '../audio/chiptune';
 import { formatArgs, parseMcpToolName } from '../mcp';
 import { tierReason } from '../flightSchool';
-import { toolAction, homeAction, homePhrase, type HomeAction } from '../toolLabel';
+import { toolAction, toolActionIn, homeAction, homePhrase, type HomeAction } from '../toolLabel';
 import { localClock, untilClock } from '../clock';
 import { isPhoneLayout } from '../layout';
 import { parseProdFloor, type BackupResult, type FloorBackup, type FloorResolveOpts } from '../dev/types';
@@ -13,6 +13,8 @@ import { leaveToIme } from '../ime';
 import { plainPath } from '../paths';
 import { GRANT_KINDS, grantParts, grantText, type GrantKind, type GrantPart } from '../alwaysAllowed';
 import { GrantWords } from './GrantWords';
+import { type LinkedMac, MacName, macIsOffline, macName, oneLine, readableName, useMacs } from '../deviceLink';
+import { PixelMac } from './MacServers';
 
 export interface PendingApproval {
   id: string;
@@ -93,6 +95,8 @@ interface ModernApprovalCardProps {
   onLoadBackup?: (spaceId: string) => Promise<FloorBackup | null>;
   /** 29q: the Say why field stacks (field, then a full-width button) at every width, for a narrow column like the Inbox list. */
   stackWhy?: boolean;
+  /** mac-link: the person's Macs for a test or a screenshot; by default they are read, only for a card whose tool runs on one. */
+  macs?: LinkedMac[] | null;
 }
 
 /** Server/tool/arguments of an MCP approval, or null for other tools. */
@@ -108,6 +112,24 @@ const mcpView = (approval: PendingApproval) => {
     raw: d.arguments,
   };
 };
+
+/**
+ * mac-link: the person's Mac the tool runs on (`details.device`), or null for any other card. Its `online` is from
+ * when the card was made, so it isn't read here: the list of Macs says whether it is offline now.
+ */
+export function deviceOf(approval: PendingApproval): { id: string | null; label: string } | null {
+  const d = approval.details?.device;
+  if (!d || typeof d !== 'object' || Array.isArray(d)) return null;
+  const { id, label } = d as Record<string, unknown>;
+  return { id: typeof id === 'string' && id ? id : null, label: oneLine(label) };
+}
+
+/** Where a call on the person's Mac runs: "Roblox Studio on Oleks’s Mac". Null for any other card. */
+export function devicePlace(approval: PendingApproval): string | null {
+  const device = deviceOf(approval);
+  const mcp = device && mcpView(approval);
+  return mcp ? `${readableName(mcp.server)} on ${macName(device.label)}` : null;
+}
 
 /** Arguments worth a line of their own on the card, in this order (0.6.13 spec C1). */
 const KEY_FACTS = ['title', 'name', 'path', 'files', 'url', 'repo', 'command'];
@@ -289,6 +311,8 @@ export function approvalAction(approval: PendingApproval): string {
   if (summary) return toolAction(summary.tool);
   const home = homeView(approval);
   if (home) return homePhrase(home, 'base');
+  const place = devicePlace(approval);
+  if (mcp && place) return toolActionIn(mcp.tool, mcp.server, place);
   return mcp ? toolAction(mcp.tool, mcp.server || null) : toolAction(approval.tool_name);
 }
 
@@ -301,7 +325,7 @@ export function homeView(approval: PendingApproval): HomeAction | null {
 }
 
 /** The facts under a Home Assistant card: Area (when it isn't the target), light settings, and where. */
-function homeFacts(raw: unknown): Array<[string, string]> {
+function homeFacts(raw: unknown, place: string | null): Array<[string, string]> {
   const a = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
   const out: Array<[string, string]> = [];
   const area = typeof a.area === 'string' && a.area.trim() ? a.area.trim() : null;
@@ -310,7 +334,7 @@ function homeFacts(raw: unknown): Array<[string, string]> {
   if (area && named) out.push(['Area', area]);
   if (typeof a.brightness === 'number' || (typeof a.brightness === 'string' && a.brightness)) out.push(['Brightness', `${a.brightness} %`]);
   if (typeof a.color === 'string' && a.color) out.push(['Colour', a.color]);
-  out.push(['In', 'Home Assistant']);
+  out.push(['In', place ?? 'Home Assistant']);
   return out;
 }
 
@@ -442,7 +466,21 @@ const Folder: React.FC<{ path: string; className?: string }> = ({ path, classNam
 
 const PRE = 'font-mono text-meta leading-[18px] whitespace-pre-wrap break-words [overflow-wrap:anywhere] max-h-[240px] overflow-y-auto rounded-md border border-zinc-800 bg-zinc-950/70 p-2';
 
-export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
+/** A greyed Allow while the Mac is offline: it keeps the focus and stays readable for a screen reader, so it isn't `disabled`. */
+const AWAY_BTN = 'aria-disabled:opacity-[.45] aria-disabled:cursor-not-allowed';
+
+export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = (props) =>
+  deviceOf(props.approval) ? <MacApprovalCard {...props} /> : approvalCard(props);
+
+/** A card whose tool runs on the person's Mac: it follows that Mac, so Allow goes grey while it is offline and comes back by itself. */
+const MacApprovalCard: React.FC<ModernApprovalCardProps> = (props) => {
+  const { macs } = useMacs(props.macs);
+  const device = deviceOf(props.approval);
+  return approvalCard({ ...props, mac: device && { label: device.label, offline: macIsOffline(macs, device) } });
+};
+
+/** The card itself. It keeps no state, so it is a plain function. */
+const approvalCard = ({
   approval,
   onResolve,
   disabled = false,
@@ -451,7 +489,8 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
   onSetCommand,
   onLoadBackup,
   stackWhy = false,
-}) => {
+  mac = null,
+}: ModernApprovalCardProps & { mac?: { label: string; offline: boolean } | null }): React.ReactElement => {
   // Dev mode's production floor has its own card: blast radius, backup row, and (0.12.14) Always allow for that bot,
   // space and kind when the server offers it.
   const floor = parseProdFloor(approval.details);
@@ -479,8 +518,25 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
       />
     );
   }
+  // mac-link: nothing can run on a Mac that is offline, so only Deny (and Say why) answer until it is back.
+  const macAway = mac?.offline === true;
+  const awayId = `apc-${approval.id}-mac`;
+  const allowProps = macAway ? { 'aria-disabled': true, 'aria-describedby': awayId } : {};
+  const macLine = mac && (
+    // There from the start, so a screen reader hears the words when they come.
+    <p role="status" id={awayId} className={macAway ? 'mt-3 flex items-start gap-2 text-meta leading-[18px] text-zinc-300' : 'sr-only'} data-approval-mac-offline={macAway ? '' : undefined}>
+      {macAway && (
+        <>
+          <PixelMac size={14} className="mt-0.5 text-warn" />
+          <span className="min-w-0 break-words [overflow-wrap:anywhere]">
+            <bdi>{MacName(mac.label)}</bdi> is offline. Open kwant on it, then allow this.
+          </span>
+        </>
+      )}
+    </p>
+  );
   const handleDecision = (decision: 'allow_once' | 'always_allow' | 'deny') => {
-    if (disabled) return;
+    if (disabled || (macAway && decision !== 'deny')) return;
     playSfx('click');
     onResolve(approval.id, decision);
   };
@@ -524,7 +580,8 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
   // A browser click bolds the page it appended, never an " on " inside the button's label ("Turn on alerts").
   const click = home ? null : browserClick(approval);
   // Home Assistant: bold the device, never the "on" of "turn on" (design §3.3).
-  const on = mcp && !summary && !home && !click ? / on (.+)$/.exec(action) : null;
+  const place = mcp && !summary && !home && !click ? devicePlace(approval) : null;
+  const on = mcp && !summary && !home && !click && !place ? / on (.+)$/.exec(action) : null;
   // 26f marks lock/door/alarm calls with `home_always_ask` (`always_ask` stays the started-by turn's
   // field). Only a Home Assistant card gets the lock note, as a second guard.
   const lockNote = !!home && homeAlwaysAsk;
@@ -537,7 +594,15 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
     <>
       {action.slice(0, action.length - click.page.length - 4)} on <strong className="font-semibold text-zinc-50">{click.page}</strong>
     </>
-  ) : click ? action : on ? <>{action.slice(0, on.index)} on <strong className="font-semibold text-zinc-50">{on[1]}</strong></> : action;
+  ) : click ? action : place && mac && mcp ? (
+    // Both names come from outside: each keeps to its own reading direction.
+    <>
+      {action.slice(0, action.length - place.length)}
+      <strong className="font-semibold text-zinc-50 [overflow-wrap:anywhere]" data-approval-place="">
+        <bdi>{readableName(mcp.server)}</bdi> on <bdi>{macName(mac.label)}</bdi>
+      </strong>
+    </>
+  ) : on ? <>{action.slice(0, on.index)} on <strong className="font-semibold text-zinc-50">{on[1]}</strong></> : action;
 
   // Lighter approvals part 3: the bot carried on without this step and the card stays answerable until expires_at.
   if (waiting && approval.expires_at) {
@@ -580,6 +645,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
             </p>
           </div>
         </div>
+        {macLine}
         <div className="mt-2.5 flex gap-2 sm:justify-end">
           <button type="button" disabled={disabled} onClick={() => handleDecision('deny')} aria-label="Skip this step" className={`${SECONDARY} flex-1 sm:flex-none`}>
             <X size={14} aria-hidden="true" />
@@ -588,9 +654,10 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
           <button
             type="button"
             disabled={disabled}
+            {...allowProps}
             onClick={() => handleDecision('allow_once')}
             data-approval-allow=""
-            className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] px-4 rounded-lg bg-ok-soft hover:bg-ok/25 text-ui font-semibold text-ok transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-ink disabled:opacity-50 disabled:cursor-not-allowed"
+            className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] px-4 rounded-lg bg-ok-soft hover:bg-ok/25 text-ui font-semibold text-ok transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-ink disabled:opacity-50 disabled:cursor-not-allowed${macAway ? ` ${AWAY_BTN}` : ''}`}
           >
             <Check size={15} aria-hidden="true" />
             <span className="whitespace-nowrap">Allow</span>
@@ -601,7 +668,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
   }
 
   const facts: Array<[string, string]> = home
-    ? homeFacts(mcp?.raw)
+    ? homeFacts(mcp?.raw, devicePlace(approval))
     : mcp
     ? keyFacts(mcp.raw)
     : builtin?.kind === 'file' && builtin.path
@@ -773,13 +840,15 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
           screen they sit in one row, right-aligned, with Allow last. Local shell approvals are never
           remembered, a late answer only lets that one call run, and a payment or a turn kwant
           started on its own always asks again, so none of them gets an "always". */}
+      {macLine}
       <div data-approval-actions className="mt-3 flex flex-col gap-2 sm:flex-row-reverse sm:flex-wrap sm:items-center sm:justify-start">
         <button
           type="button"
           disabled={disabled}
+          {...allowProps}
           onClick={() => handleDecision('allow_once')}
           data-approval-allow=""
-          className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 min-h-[48px] max-sm:!min-h-[48px] sm:min-h-[36px] px-4 rounded-lg bg-ok-soft hover:bg-ok/25 text-body sm:text-ui font-semibold text-ok shadow-sm transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-ink disabled:opacity-50 disabled:cursor-not-allowed"
+          className={`w-full sm:w-auto inline-flex items-center justify-center gap-1.5 min-h-[48px] max-sm:!min-h-[48px] sm:min-h-[36px] px-4 rounded-lg bg-ok-soft hover:bg-ok/25 text-body sm:text-ui font-semibold text-ok shadow-sm transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-ink disabled:opacity-50 disabled:cursor-not-allowed${macAway ? ` ${AWAY_BTN}` : ''}`}
         >
           <Check size={16} aria-hidden="true" />
           <span>{waiting ? 'Allow and continue' : 'Allow once'}</span>
@@ -796,6 +865,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
             <button
               type="button"
               disabled={disabled}
+              {...allowProps}
               onClick={() => handleDecision('always_allow')}
               title={
                 grant
@@ -810,7 +880,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
               // automatic minimum is its label's width capped by its max width, so with max-w-full it still drops to its own
               // line beside Deny when it doesn't fit, then stops at the row and the label ends in an ellipsis (whole name in
               // aria-label and the title).
-              className={`${SECONDARY} ${ROW_FIT}${grant ? ' max-w-full' : ''}`}
+              className={`${SECONDARY} ${ROW_FIT}${grant ? ' max-w-full' : ''}${macAway ? ` ${AWAY_BTN}` : ''}`}
             >
               <CheckCheck size={14} aria-hidden="true" className="shrink-0" />
               {grant ? (

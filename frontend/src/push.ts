@@ -99,6 +99,9 @@ export const cardFromQuery = (search: string): string | null => new URLSearchPar
 /** `?goal=<id>` on a goal notice's address (the push url or the worker's path, 34d): the goal to open on the board. */
 export const goalFromQuery = (search: string): string | null => new URLSearchParams(search).get('goal') || null;
 
+/** `/?plugins=<server id>`, opened by the Mac app: Plugins & MCPs with Choose bots for that server (mac-link). */
+export const pluginsFromQuery = (search: string): string | null => new URLSearchParams(search).get('plugins') || null;
+
 /** A tap on a notification that opens today's spending stop (it names no bot or chat). */
 export const opensSpendStop = (n: { kind?: unknown } | null | undefined): boolean => !!n && n.kind === 'spend_stopped';
 

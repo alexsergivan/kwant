@@ -3,7 +3,7 @@
 // connected again. Connect again". One per connection per turn; nothing when a retry fixed it.
 import { parseMetaObject } from './questions';
 
-export type ToolFailureCause = 'sign_in' | 'reconnect' | 'not_started' | 'down';
+export type ToolFailureCause = 'sign_in' | 'reconnect' | 'not_started' | 'down' | 'device_offline';
 
 export interface ToolFailureMeta {
   kind: 'tool_failure';
@@ -21,6 +21,8 @@ export interface ToolFailureMeta {
   resolved_at: string | null;
   /** 34g: closed because the connection was deleted ("Removed."), not because it works again. */
   removed: boolean;
+  /** mac-link, cause `device_offline`: the Mac and what went wrong there (`off`: the person turned it off). */
+  device: { id: string; why: string } | null;
 }
 
 /**
@@ -31,7 +33,7 @@ export interface ToolFailureMeta {
 export const fixLabel = (cause: string | null | undefined, label?: string | null): string =>
   cause === 'sign_in' ? 'Sign in again' : cause === 'reconnect' ? 'Connect again' : label || 'Check it';
 
-const CAUSES: readonly ToolFailureCause[] = ['sign_in', 'reconnect', 'not_started', 'down'];
+const CAUSES: readonly ToolFailureCause[] = ['sign_in', 'reconnect', 'not_started', 'down', 'device_offline'];
 const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
 
 export function parseToolFailureMeta(raw: unknown): ToolFailureMeta | null {
@@ -42,6 +44,7 @@ export function parseToolFailureMeta(raw: unknown): ToolFailureMeta | null {
   if (!line || !connection) return null;
   const fix = m.fix && typeof m.fix === 'object' ? (m.fix as Record<string, unknown>) : null;
   const label = fix ? str(fix.label) : null;
+  const device = m.device && typeof m.device === 'object' ? (m.device as Record<string, unknown>) : null;
   return {
     kind: 'tool_failure',
     kwant_id: str(m.kwant_id),
@@ -52,5 +55,6 @@ export function parseToolFailureMeta(raw: unknown): ToolFailureMeta | null {
     fix: label ? { label, connection_id: str(fix?.connection_id) } : null,
     resolved_at: str(m.resolved_at),
     removed: m.removed === true,
+    device: device ? { id: str(device.id) ?? '', why: str(device.why) ?? '' } : null,
   };
 }

@@ -7,6 +7,7 @@ import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Loader2, Plug, RefreshCw, X } from 'lucide-react';
 import { botsWithServer, giveServerTo, listNames } from '../appsAccounts';
+import type { ShareApproval } from '../deviceLink';
 import { useEscapeLayer } from '../escape';
 import { usePhoneLayout } from '../usePhoneLayout';
 import { ModernAvatar } from './ModernAvatar';
@@ -75,9 +76,58 @@ export interface ServerBotsSheetProps {
   onDone: (who: string[]) => void;
   api?: ServerBotsApi;
   phone?: boolean;
+  /** mac-link: the server runs on the person's Mac. Adds the quick picks and how bots may use it. */
+  mac?: ServerOnMac | null;
 }
 
-export const ServerBotsSheet: React.FC<ServerBotsSheetProps> = ({ serverId: rawId, name, kwants, onClose, onDone, api = defaultApi, phone }) => {
+export interface ServerOnMac {
+  /** As the server has it now; it follows a change made elsewhere until the person picks one here. */
+  approval: ShareApproval;
+  save: (approval: ShareApproval) => Promise<void>;
+  /** The space's teams that have a bot, each with its bots' ids. */
+  teams: Array<{ id: string; name: string; bots: string[] }>;
+}
+
+/** Teams offered before "More teams". */
+const TEAMS_FIRST = 3;
+const teamLabel = (name: string) => (/\bteam$/i.test(name.trim()) ? name.trim() : `${name.trim()} team`);
+
+const APPROVALS: Array<{ id: ShareApproval; label: string; about: string }> = [
+  { id: 'ask', label: 'Ask me first', about: 'Always allow on a card still counts, one tool at a time.' },
+  { id: 'bot', label: 'Follow each bot’s own approval setting', about: 'A bot with approvals off uses your Mac without asking.' },
+];
+
+/** One press ticks exactly these bots. It is a shortcut, not a setting: nothing remembers which one was pressed. */
+const QuickPicks: React.FC<{ all: string[]; teams: ServerOnMac['teams']; onPick: (ids: string[]) => void }> = ({ all, teams, onPick }) => {
+  const [more, setMore] = useState(false);
+  const row = useRef<HTMLDivElement>(null);
+  const shown = more || teams.length <= TEAMS_FIRST + 1 ? teams : teams.slice(0, TEAMS_FIRST);
+  // "More teams" goes away when pressed: go on from the first team it brought.
+  useEffect(() => {
+    if (more) row.current?.querySelectorAll<HTMLElement>('[data-quick-team]')[TEAMS_FIRST]?.focus();
+  }, [more]);
+  return (
+    <div ref={row} role="group" aria-label="Quick picks" className="flex flex-wrap gap-2" data-quick-picks>
+      <button type="button" className={quietBtn} onClick={() => onPick(all)} data-quick-every>
+        Every bot
+      </button>
+      {shown.map((t) => (
+        <button key={t.id} type="button" className={`${quietBtn} max-w-full`} onClick={() => onPick(t.bots)} data-quick-team={t.id}>
+          <span className="min-w-0 truncate" title={teamLabel(t.name)}>
+            {teamLabel(t.name)}
+          </span>
+        </button>
+      ))}
+      {shown.length < teams.length && (
+        <button type="button" className={quietBtn} onClick={() => setMore(true)} data-quick-more>
+          More teams
+        </button>
+      )}
+    </div>
+  );
+};
+
+export const ServerBotsSheet: React.FC<ServerBotsSheetProps> = ({ serverId: rawId, name, kwants, onClose, onDone, api = defaultApi, phone, mac }) => {
   const id = useId();
   const serverId = serverIdFrom(rawId);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -92,6 +142,8 @@ export const ServerBotsSheet: React.FC<ServerBotsSheetProps> = ({ serverId: rawI
   const [picked, setPicked] = useState<string[]>([]);
   const [load, setLoad] = useState<'loading' | 'ok' | 'error'>(kwants.length ? 'loading' : 'ok');
   const [loadError, setLoadError] = useState('');
+  const [pickedApproval, setPickedApproval] = useState<ShareApproval | null>(null);
+  const approval = pickedApproval ?? mac?.approval ?? 'ask';
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -125,10 +177,20 @@ export const ServerBotsSheet: React.FC<ServerBotsSheetProps> = ({ serverId: rawI
     if (load !== 'ok' || saving) return;
     setError(null);
     setSaving(true);
+    // How bots ask goes first: when that fails no bot gets it, so none can use the Mac more freely than was picked.
+    if (mac) {
+      try {
+        await mac.save(approval);
+      } catch (err) {
+        setError(`Saving how bots ask didn’t work: ${errText(err).replace(/\.$/, '')}. Nothing else was changed. Try again.`);
+        setSaving(false);
+        return;
+      }
+    }
     try {
       await api.give(serverId, ids, picked);
     } catch (err) {
-      setError(`Giving ${name} to your bots didn’t work: ${errText(err).replace(/\.$/, '')}. Try again.`);
+      setError(`Giving ${name} to your bots didn’t work: ${errText(err).replace(/\.$/, '')}. ${mac ? 'How bots ask is saved. ' : ''}Try again.`);
       setSaving(false);
       return;
     }
@@ -152,7 +214,7 @@ export const ServerBotsSheet: React.FC<ServerBotsSheetProps> = ({ serverId: rawI
             <h2 id={`${id}-t`} className="text-ui font-semibold text-zinc-100">
               {title}
             </h2>
-            <p className="text-meta text-zinc-400">Only the bots you tick can use it. They ask you before using a tool.</p>
+            <p className="text-meta text-zinc-400">{mac ? 'Only the bots you tick can use it.' : 'Only the bots you tick can use it. They ask you before using a tool.'}</p>
           </div>
           <button type="button" onClick={onClose} aria-label="Close" className="inline-flex items-center justify-center w-11 h-11 sm:w-8 sm:h-8 -mr-2 sm:-mr-1 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500">
             <X size={17} />
@@ -172,17 +234,45 @@ export const ServerBotsSheet: React.FC<ServerBotsSheetProps> = ({ serverId: rawI
               </p>
             ) : load === 'error' ? (
               <div role="alert" className="flex flex-wrap items-center gap-2 px-3 py-2 rounded-lg border border-bad/30 bg-bad/10 text-meta text-bad" data-sheet-load-error>
-                <span className="flex-1 min-w-0">Couldn’t check which bots have {name}: {loadError}.</span>
+                <span className="flex-1 min-w-0 break-words">Couldn’t check which bots have {name}: {loadError}.</span>
                 <button type="button" className={quietBtn} onClick={() => fetchPicked()}>
                   <RefreshCw size={12} aria-hidden="true" /> Try again
                 </button>
               </div>
             ) : (
               <>
+                {mac && <QuickPicks all={ids} teams={mac.teams} onPick={(next) => (setPicked(next), setError(null))} />}
                 <BotChips kwants={kwants} picked={picked} onToggle={toggle} legend={`Bots that can use ${name}`} />
                 <p className={`text-meta ${chosen.length ? 'text-zinc-400' : 'text-warn'}`} aria-live="polite" data-sheet-who-line>
                   {whoLine}
                 </p>
+                {mac && (
+                  <div role="radiogroup" aria-labelledby={`${id}-when`} className="space-y-2 pt-4" data-sheet-approval>
+                    <p id={`${id}-when`} className="text-meta font-medium text-zinc-100">
+                      When a bot wants to use it
+                    </p>
+                    {APPROVALS.map((a) => (
+                      <label key={a.id} className="flex items-start gap-2.5 text-meta text-zinc-100 min-h-[44px] sm:min-h-[32px] cursor-pointer">
+                        <input
+                          type="radio"
+                          name={`${id}-approval`}
+                          value={a.id}
+                          className="accent-sky-500 mt-[3px]"
+                          checked={approval === a.id}
+                          onChange={() => (setPickedApproval(a.id), setError(null))}
+                          aria-describedby={`${id}-${a.id}`}
+                          aria-label={a.label}
+                        />
+                        <span className="min-w-0">
+                          {a.label}
+                          <span id={`${id}-${a.id}`} className="block text-zinc-400">
+                            {a.about}
+                          </span>
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                )}
               </>
             )}
             {error && (

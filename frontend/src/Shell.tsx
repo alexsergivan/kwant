@@ -26,8 +26,9 @@ import {
   spacesApi,
 } from './spaces';
 import { NotifyEvent, TOAST_KINDS, browserNotifyEnabled, notificationPermission, shouldShowOsNotification } from './continuity';
-import { cardFromQuery, goalFromQuery, goalOfNotification, isNotificationOpen, placeOfQuery, resyncPushOnLoad, showDeviceNotification, spaceTargetOfNotification, targetFromQuery } from './push';
+import { cardFromQuery, goalFromQuery, goalOfNotification, isNotificationOpen, placeOfQuery, pluginsFromQuery, resyncPushOnLoad, showDeviceNotification, spaceTargetOfNotification, targetFromQuery } from './push';
 import { openGoalOnBoard } from './goals';
+import { wantServerBots } from './deviceLink';
 import { keepStreamOpen } from './connection';
 import { READ_LIMIT_MS, readWithin } from './readWithin';
 import { requestSpendStopFocus } from './spendStop';
@@ -95,6 +96,17 @@ export const App: React.FC<{ readLimit?: number }> = ({ readLimit = READ_LIMIT_M
       const stop = placeOfQuery(q.notify) === 'spend_stop';
       if (stop) requestSpendStopFocus();
       open(s.id, null, true, stop ? INBOX_NEW : null);
+      if (window.location.search) window.history.replaceState(null, '', window.location.pathname);
+      return;
+    }
+    // mac-link: the Mac app's Choose bots. The page takes the server; a reload stays on the page without the sheet.
+    const serverId = q ? null : pluginsFromQuery(window.location.search);
+    if (serverId) {
+      const s = pickSpace(list, parseSpacePath(window.location.pathname).spaceId, lastSpace());
+      if (!s) return;
+      opened.current = true;
+      wantServerBots(serverId);
+      open(s.id, null, true, { kind: 'plugins' });
       if (window.location.search) window.history.replaceState(null, '', window.location.pathname);
       return;
     }

@@ -225,6 +225,7 @@ import { useSignInEnds } from './useSignInEnds';
 import { canInstall, setupApi } from './setupInstall';
 import { claudeNeedsSignIn } from './claudeLogin';
 import { PersonCancelledError, SIGNED_OUT_EVENT, personFetch } from './auth';
+import { macsStore } from './deviceLink';
 import { ContinueError, continueChatApi, continueErrorLine, continuedLine, forkOf } from './continueChat';
 import { OPEN_ADD_TOOL_EVENT, type OpenAddTool, signInToServer } from './mcp';
 import type { McpServerFocus } from './components/McpServersModal';
@@ -1874,6 +1875,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         refreshContext(openCtxRef.current);
         if (!isChannelRef.current && selectedIdRef.current) loadThreads(selectedIdRef.current);
         refreshOpenDelegations();
+        macsStore.changed();
       }
       dropped = false;
     };
@@ -2053,6 +2055,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
               });
             break;
           }
+          case 'device_link_changed':
+          case 'DeviceLinkChanged':
+            macsStore.changed();
+            break;
           case 'mcp_suggestion_updated':
           case 'McpSuggestionUpdated': {
             const sg: Suggestion | undefined = event.data?.suggestion;
@@ -2881,9 +2887,13 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           // A late Allow resumes the bot; an Always allow on a card with a grant saved it bot-wide (lighter approvals part 2).
           const bot = typeof card?.details.kwant_name === 'string' ? card.details.kwant_name : null;
           // #1712: the reply has no grant_saved; the card's own always_allow says what was saved.
-          const saved = decision === 'always_allow' && card ? grantOf(card) : null;
-          const text = lateAnswerText(await res.json().catch(() => null), bot, saved);
-          if (text) pushToast(card?.waiting ? 'Card answered' : 'Always allowed', text);
+          // mac-link: a card about a server goes by the reply alone. That server may have changed since, or one on a Mac
+          // may have its name now; then nothing is saved.
+          const byReply = card?.details.source === 'mcp';
+          const saved = decision === 'always_allow' && card && !byReply ? grantOf(card) : null;
+          const reply = await res.json().catch(() => null);
+          const text = lateAnswerText(reply, bot, saved);
+          if (text) pushToast(card?.waiting || (byReply && !reply?.grant_saved) ? 'Card answered' : 'Always allowed', text);
         }
         refreshAwayCount(300);
       } else if (res.status === 401) {
@@ -5921,6 +5931,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       spaceName={space.name}
       spaceMode={space.approvals}
       kwants={kwants}
+      teams={teams}
       kwantsFailed={kwantsFailed}
       onBack={backToList}
       refresh={toolsRefresh}

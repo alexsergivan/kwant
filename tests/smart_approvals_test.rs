@@ -2,6 +2,9 @@
 //! recorded as `auto_allowed` with the reason; anything risky or unclear shows the card, with the
 //! reason on it. kwnt's own secrets stay refused, and `ask` (the default) and `off` don't change.
 
+#[path = "common/fake_mac.rs"]
+mod fake_mac;
+
 use axum::{
     body::{to_bytes, Body},
     http::{Request, StatusCode},
@@ -407,4 +410,21 @@ async fn an_older_approvals_table_learns_smart_and_keeps_its_rows() {
     drop(db);
     let db = Database::init(tmp.path()).await.unwrap();
     assert_eq!(db.space_approvals(&SpaceId::default_space()).await.unwrap(), "smart");
+}
+
+/// mac-link: what the person's Mac shares asks for every tool, until they let that server follow
+/// the bot: then a tool that only reads runs, and one that changes something still asks.
+#[tokio::test]
+async fn the_persons_mac_asks_for_reading_too_until_it_follows_the_bot() {
+    let e = setup().await;
+    space_mode(&e, "smart").await;
+    let (mac, _work, id) = fake_mac::echo_linked_to(&e.state, e.app.clone()).await;
+    let read = || ask(&e, "mcp__echo__echo", |_| json!({"text": "hi"}));
+    match read().await {
+        Outcome::Card(details) => assert_eq!(details["device"], json!({"id": mac.device_id, "label": "Studio Mac", "online": true}), "{details}"),
+        other => panic!("no card: {other:?}"),
+    }
+    assert!(e.state.db.set_device_share_approval(&id, "bot").await.unwrap());
+    assert_eq!(read().await, Outcome::Answered(true));
+    assert!(is_card(&ask(&e, "mcp__echo__add", |_| json!({"a": 1, "b": 2})).await));
 }

@@ -2,7 +2,7 @@
 //! calls it makes, each one approved through the turn's [`ToolApprover`] and recorded.
 
 use super::{
-    client::{McpClient, McpTool},
+    client::{McpClient, McpError, McpTool},
     namespaced_tool_name, redact, truncate_text, McpTurnContext, ToolApprovalRequest, RECORD_RESULT_MAX_CHARS,
 };
 use serde_json::{json, Value};
@@ -141,7 +141,10 @@ impl McpToolSession {
             Self { ctx: ctx.clone(), clients: Vec::new(), tools: Vec::new(), secrets, repeats: Default::default(), cwd: cwd.map(Path::to_path_buf) };
         let mut problems = Vec::new();
         let connections = ctx.servers.iter().map(|s| async move {
-            let client = McpClient::connect(s, cwd).await?;
+            let client = match &ctx.devices {
+                Some(access) if s.is_device() => McpClient::connect_device(s, access).await?,
+                _ => McpClient::connect(s, cwd).await?,
+            };
             match client.list_tools().await {
                 Ok(tools) => Ok((client, tools)),
                 Err(e) => {
@@ -321,9 +324,18 @@ impl McpToolSession {
             };
         }
         let offered = self.tools.iter().find(|t| t.name == name);
+        // mac-link: before any card, so nobody is asked about a step their Mac can't take now
+        let (mark, away) = match offered {
+            Some(t) if arguments.is_object() => match self.clients[t.server_index].1.ready().await {
+                Ok(mark) => (mark, None),
+                Err(e) => (None, Some(e.to_string())),
+            },
+            _ => (None, None),
+        };
         let (status, text) = match offered {
             None => ("error", format!("Unknown tool {name}.")),
             Some(_) if !arguments.is_object() => ("error", "Tool arguments must be a JSON object.".to_string()),
+            Some(_) if away.is_some() => ("error", away.unwrap_or_default()),
             Some(t) => {
                 let (server, client) = &self.clients[t.server_index];
                 let server_url = self.ctx.servers.iter().find(|s| &s.name == server).and_then(|s| s.url.as_deref());
@@ -365,20 +377,22 @@ impl McpToolSession {
                         Ok(pass) => {
                             // A push the person's Retry or Override covers skips the ordinary card (0.9.7)
                             // 29o: and a Deny may come with the person's reason
-                            let (outcome, reason) = super::hear_deny_reason(async {
+                            let decided = super::hear_deny_reason(async {
                                 match &pass.grant {
                                     Some(g) => self.ctx.approver.decide_granted(req, g).await,
                                     None => self.ctx.approver.decide(req).await,
                                 }
-                            })
-                            .await;
+                            });
+                            // mac-link: the call goes to the server that was decided about, no other
+                            let ((outcome, reason), decided_for) = super::hear_device_mark(decided).await;
+                            let mark = decided_for.or(mark);
                             if !outcome.allowed() {
                                 (outcome.record_status(), outcome.refusal(reason.as_deref()))
                             } else if let Some(why) = self.ctx.approver.prepush_use(&pass.overrides).await {
                                 held();
                                 ("denied", why)
                             } else {
-                                match client.call_tool(&t.tool.name, arguments.clone()).await {
+                                match client.call_allowed(&t.tool.name, arguments.clone(), mark.as_deref()).await {
                                     Ok(r) if r.is_error => ("error", r.text),
                                     // 26h: files it returned are saved in the chat and named, never sent as base64.
                                     // kwnt's own tools are not (bot-remembers-minors): read_attachment hands back
@@ -386,6 +400,8 @@ impl McpToolSession {
                                     // nothing is posted as the bot's new file; the CLI's media hook skips them too
                                     Ok(r) if !super::media::saves_media_for(server) => ("ok", r.text),
                                     Ok(r) => ("ok", super::media::finish(&r, server, server_url, &t.tool.name, self.ctx.media.as_deref()).await),
+                                    // Its words are the whole answer, also whether the step ran
+                                    Err(e @ McpError::Device(_)) => ("error", e.to_string()),
                                     Err(e) => ("error", format!("Tool call failed: {e}")),
                                 }
                             }

@@ -21,6 +21,9 @@ export const ToolFailureLine: React.FC<{
 }> = ({ meta, messageId, flash = false, tight = false, onFix }) => {
   const open = !meta.resolved_at;
   const urgent = open && meta.needs_you;
+  // mac-link: the person's own Mac is off or lost it. Not in Needs you and nothing to press here, but it is the
+  // person who gets it going again, so it stands out the same. What they turned off themselves stays quiet.
+  const bright = urgent || (open && meta.cause === 'device_offline' && meta.device?.why !== 'off');
   // 34g: a line whose connection was deleted closes grey, unplugged, "Removed."
   const removed = !open && meta.removed;
   const Icon = open || removed ? Unplug : Plug;
@@ -28,9 +31,9 @@ export const ToolFailureLine: React.FC<{
     <div
       data-message-id={messageId}
       data-tool-failure-line={meta.cause}
-      className={`flex items-start gap-2 pl-11 pr-4 py-1 rounded-lg text-meta leading-snug ${urgent ? 'text-zinc-300' : 'text-zinc-400'} ${tight ? '!mt-1' : ''} ${flash ? 'bg-sky-500/10' : ''}`}
+      className={`flex items-start gap-2 pl-11 pr-4 py-1 rounded-lg text-meta leading-snug ${bright ? 'text-zinc-300' : 'text-zinc-400'} ${tight ? '!mt-1' : ''} ${flash ? 'bg-sky-500/10' : ''}`}
     >
-      <Icon size={13} className={`mt-[3px] shrink-0 ${urgent ? 'text-warn' : 'text-zinc-500'}`} aria-hidden="true" />
+      <Icon size={13} className={`mt-[3px] shrink-0 ${bright ? 'text-warn' : 'text-zinc-500'}`} aria-hidden="true" />
       <p className="min-w-0 break-words">
         {urgent && <span className="sr-only">Needs you: </span>}
         {meta.line}

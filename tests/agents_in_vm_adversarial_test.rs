@@ -487,6 +487,7 @@ async fn approval_turn(name: &str, answer: bool) -> (Vec<String>, bool, usize, S
         records: Default::default(),
         kwnt_only: false,
         media: None,
+        devices: None,
     };
     state
         .mcp_sessions
