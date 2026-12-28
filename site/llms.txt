@@ -148,7 +148,7 @@ Key facts:
 - [Does kwant work in the EU?](https://kwant.si/faq#eu)
 
 ## Optional
-- [Privacy policy](https://kwant.si/privacy): What kwant.si and the self-hosted kwant software send where. The website sets no cookies and counts page views with cookie-free Cloudflare Web Analytics; the software has no telemetry.
+- [Privacy policy](https://kwant.si/privacy): What kwant.si, the self-hosted kwant software and our Secret Santa bot store and send. No cookies on kwant.si, no telemetry in the software.
 - [Terms of use](https://kwant.si/terms): kwant is free software under the GNU AGPL-3.0, provided as is. You run it yourself and are responsible for your accounts, your bots and their costs.
 
 - [llms-full.txt](https://kwant.si/llms-full.txt): the intro above plus the readable text of the main pages.
