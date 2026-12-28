@@ -765,3 +765,144 @@ async fn typing_by_number_on_an_unread_page_follows_the_click_address_rule() {
     assert_eq!(status, StatusCode::OK);
     assert!(page["error"].as_str().unwrap_or("").starts_with("Not done: this looks like a payment"), "{page}");
 }
+
+/// Gives the first element that matches `selector` the focus.
+async fn focus(ctrl: &kwnt::sandbox::BrowserController, selector: &str) {
+    let js = format!("document.querySelector({}).focus()", json!(selector));
+    ctrl.send_cdp_command("Runtime.evaluate", json!({ "expression": js })).await.unwrap();
+}
+
+/// What a line break typed without a number says in the element `selector` finds on `/{path}`:
+/// the same as the Enter key.
+async fn line_break_and_enter(e: &Env, base: &str, path: &str, selector: &str) -> Option<String> {
+    let ctrl = open(e, &format!("{base}/{path}")).await;
+    focus(&ctrl, selector).await;
+    let enter = pay(e, json!({"action": "key", "key": "Enter"})).await;
+    assert_eq!(pay(e, json!({"action": "type", "text": "\n"})).await, enter, "{selector} on /{path}");
+    enter
+}
+
+#[tokio::test]
+async fn a_line_break_typed_alone_asks_like_enter() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    for (path, selector, says) in [
+        ("card", "[name=name]", "card fields"),
+        ("card", "[name=cvc]", "card fields"),
+        ("text", "textarea", "card fields"),
+        ("form", "[name=email]", "sends to a checkout"),
+        ("checkout", "[aria-label='Full name']", "Enter on a checkout page"),
+    ] {
+        let why = line_break_and_enter(&e, &base, path, selector).await;
+        assert!(why.as_deref().is_some_and(|w| w.contains(says)), "{selector} on /{path}: {why:?}");
+    }
+    // A page that can't be read still goes by its address
+    let ctrl = open(&e, &format!("{base}/checkout/unread")).await;
+    assert!(ctrl.payment_signals(None).await.is_err(), "the page can't be read");
+    assert!(pay(&e, json!({"action": "type", "text": "\n"})).await.is_some());
+}
+
+#[tokio::test]
+async fn a_line_break_typed_alone_by_number_asks_like_enter_there() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    for (path, line, says) in [
+        ("text", r#""CVC""#, "card fields"),
+        ("text", r#""Amount""#, "card fields"),
+        ("form", r#""Email""#, "sends to a checkout"),
+        ("checkout", r#""Full name""#, "Enter on a checkout page"),
+    ] {
+        open(&e, &format!("{base}/{path}")).await;
+        let typing = json!({"action": "type", "ref": ref_of(&listed(&e).await, line), "text": "\n"});
+        let why = pay(&e, typing).await;
+        assert!(why.as_deref().is_some_and(|w| w.contains(says)), "{line} on /{path}: {why:?}");
+    }
+}
+
+/// The line break really sends the made-up card form, so it waits for a yes, and the shell bots'
+/// API, which can't ask, leaves it.
+#[tokio::test]
+async fn a_card_form_is_not_sent_by_a_typed_line_break_without_a_yes() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    let inner = mcp_runtime::BrokerApprover {
+        db: e.state.db.clone(),
+        data_dir: e.state.config.data_dir.clone(),
+        broker: e.state.broker.clone(),
+        events: e.state.event_sender.clone(),
+        timeout: Duration::from_millis(300),
+        conversation: "c-pay".into(),
+        chat: None,
+        always_ask: false,
+        strict_ask: false,
+        started_by: None,
+        steps: Default::default(),
+    };
+    let approver = SelfToolsApprover {
+        inner: Arc::new(inner),
+        always_ask: false,
+        browser: Some((e.state.clone(), e.bot.id.clone())),
+    };
+    let ctrl = open(&e, &format!("{base}/card")).await;
+    let by_number = json!({"action": "type", "ref": ref_of(&listed(&e).await, r#""CVC""#), "text": "\n"});
+    for typing in [json!({"action": "type", "text": "\n"}), by_number] {
+        focus(&ctrl, "[name=cvc]").await;
+        assert_eq!(approver.decide(act_request(&e, typing.clone())).await, ApprovalOutcome::Unanswered, "{typing}");
+        let (status, page) = post_act(&e.app, &e.bot.id, typing.clone()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(page["error"].as_str().unwrap_or("").starts_with("Not done: this looks like a payment"), "{typing}: {page}");
+        assert!(page["payment"].as_str().unwrap_or("").contains("card fields"), "{typing}: {page}");
+        assert_eq!(title(&ctrl).await, "card", "{typing}: the form was not sent");
+    }
+    // Typed past the check, the same line break sends the form
+    focus(&ctrl, "[name=cvc]").await;
+    ctrl.send_cdp_command("Input.insertText", json!({"text": "\n"})).await.unwrap();
+    assert_eq!(title(&ctrl).await, "sent");
+}
+
+#[tokio::test]
+async fn a_line_break_asks_nothing_new_where_enter_does_not_or_with_other_text() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    // A plain search box, with and without a number
+    for path in ["form", "plain"] {
+        assert_eq!(line_break_and_enter(&e, &base, path, "[name=q]").await, None, "/{path}");
+        let r = ref_of(&listed(&e).await, r#""Search""#);
+        assert_eq!(pay(&e, json!({"action": "type", "ref": r, "text": "\n"})).await, None, "/{path}");
+    }
+    // Text that ends in a line break doesn't send the card form, so it doesn't ask
+    let ctrl = open(&e, &format!("{base}/card")).await;
+    focus(&ctrl, "[name=name]").await;
+    let hello = json!({"action": "type", "text": "hello\n"});
+    assert_eq!(pay(&e, hello.clone()).await, None);
+    let (_, page) = post_act(&e.app, &e.bot.id, hello).await;
+    assert!(page.get("error").is_none(), "{page}");
+    assert_eq!(title(&ctrl).await, "card");
+    // By number on a page that can't be read: the click's address rule, as today
+    for path in ["unread", "checkout/unread"] {
+        let ctrl = open(&e, &format!("{base}/{path}")).await;
+        assert!(ctrl.payment_signals(None).await.is_err(), "the page can't be read");
+        let typing = json!({"action": "type", "ref": 1, "text": "\n"});
+        assert_eq!(pay(&e, typing).await.is_some(), path.starts_with("checkout"), "/{path}");
+    }
+}

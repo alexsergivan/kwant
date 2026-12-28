@@ -797,7 +797,7 @@ pub async fn browser_act_payment(state: &AppState, target: &str, args: &Value) -
 /// the page no more than the payment check does, except once for a click by ref when the label or
 /// address rule fired first; a page that can't be read only leaves the label out.
 pub async fn browser_act_check(state: &AppState, target: &str, args: &Value, want_click: bool) -> (Option<String>, Option<crate::mcp::ClickSeen>) {
-    use crate::mcp::payment_floor::{browser_act_reason, page_reason, PageSignals};
+    use crate::mcp::payment_floor::{browser_act_reason, page_reason, types_enter, typing_reason, PageSignals};
     use crate::sandbox::ClickTarget;
     let ctrl = state.browser_controllers.lock().await.get(target).cloned();
     let url = match &ctrl {
@@ -829,6 +829,8 @@ pub async fn browser_act_check(state: &AppState, target: &str, args: &Value, wan
         // `type` with a ref clicks that element first
         "type" => match ClickTarget::from_args(&serde_json::json!({ "ref": args["ref"] })) {
             Some(needle) => Some(needle),
+            // A line break alone goes to what has focus, as Enter does
+            None if types_enter(args) => None,
             None => return (None, None),
         },
         _ => return (None, None),
@@ -858,17 +860,7 @@ pub async fn browser_act_check(state: &AppState, target: &str, args: &Value, wan
         }
     }
     if action == "type" {
-        // The click that comes before the typing is judged like any other click. Not on a field or
-        // on what typing fills in: a text box labelled "Pay to" is not a pay button. A box listed
-        // by the words next to it may be a button in all but name, so it is judged either way
-        let clicked = signals.target.as_ref().is_some_and(|t| t.kind != "field" && (!t.takes_text || t.made_name && t.kind == "button"));
-        if !clicked {
-            return (None, None);
-        }
-        // The address rule, then the page's, as for a click. Only the action goes in: the typed
-        // words are not the label of the click
-        let as_click = serde_json::json!({ "action": "click" });
-        return (browser_act_reason(&as_click, shown).or_else(|| page_reason("click", None, &signals)), None);
+        return (typing_reason(args, needle.is_some(), shown, &signals), None);
     }
     (page_reason(action, args["key"].as_str(), &signals), click)
 }
