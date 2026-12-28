@@ -1101,6 +1101,28 @@ async fn a_fill_fills_every_form_of_its_own_site() {
     assert_titles(&[("fill/own-scope", "filled")]).await;
 }
 
+/// What the person's view says about the part it points at.
+#[tokio::test]
+async fn the_view_names_the_form_it_points_at() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    let ask = format!(
+        "({}, (() => {{ const f = [...document.forms].find((f) => f.textContent === 'Gift card'); \
+         const q = Element.prototype.getBoundingClientRect.call(f); const p = globalThis.__kp.at(q.left + 100, q.top + 20); return [p.label, p.text]; }})())",
+        kwnt::server::point::POINT_JS
+    );
+    for name in ["plain", "localName", "innerText", "getAttribute"] {
+        let ctrl = open(&e, &format!("{base}/read/field/{name}")).await;
+        let said = ctrl.send_cdp_command("Runtime.evaluate", json!({ "expression": ask, "returnByValue": true })).await.unwrap();
+        assert_eq!(said["result"]["value"], json!(["form", "Gift card"]), "{name}: {said}");
+    }
+}
+
 /// The line break really sends the made-up card form, so it waits for a yes, and the shell bots'
 /// API, which can't ask, leaves it.
 #[tokio::test]
