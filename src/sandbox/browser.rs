@@ -3016,10 +3016,8 @@ impl BrowserController {
                 var body = get(document, 'body');
                 if (!body) return '';
                 var clone = body.cloneNode(true);
-                var scripts = clone.getElementsByTagName('script');
-                while(scripts.length > 0) { scripts[0].remove(); }
-                var styles = clone.getElementsByTagName('style');
-                while(styles.length > 0) { styles[0].remove(); }
+                // One pass: a page's own remove() may leave the element where it is
+                clone.querySelectorAll('script,style').forEach(function (e) { try { e.remove(); } catch (x) {} });
                 return clone.innerText.substring(0, 10000);
             })()
         "#);
