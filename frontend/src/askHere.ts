@@ -498,6 +498,12 @@ export const stripStepsAside = (s: {
 }): boolean => s.strip && ((s.onlyApproval && (s.cardInView || s.followingCard)) || (!!s.onlyHold && (!!s.holdInView || !!s.followingHold)));
 
 /**
+ * A held push the person just let go: its card can say so a moment before its ask closes. The strip was aside for that
+ * card, so it waits this long before it takes the ask over. Not longer: an ask that stays open needs the person.
+ */
+export const HOLD_SETTLE_MS = 1000;
+
+/**
  * #1798 (errors-said-once): the strip's one ask is a stopped turn whose notice in this chat is a gave-up notice with
  * its own Update key and Retry. The notice says it once, where it happened, so the strip steps aside while it's loaded.
  */

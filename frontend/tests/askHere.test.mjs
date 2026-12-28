@@ -668,7 +668,8 @@ test('29w: App passes stripOnlyApproval; ChatView keeps approvalCardInView from 
   assert.match(check, /setApprovalCardInView\(buttonsVisible\)/);
   // errors-said-once B3 added the held-push half (onlyHold / holdInView / followingHold) to the same call;
   // #1798 ORs in gaveUpInChat (the gave-up notice in the chat already carries Update key and Retry).
-  assert.match(chat, /const stripAside = stripStepsAside\(\{\s*strip: !!needsYouStrip,\s*onlyApproval: stripOnlyApproval,\s*cardInView: approvalCardInView,\s*followingCard,\s*onlyHold: !!stripHoldCard,\s*holdInView,\s*followingHold,\s*\}\)(?: \|\| gaveUpInChat)?;/);
+  // holdSettling: a held push the person let go, whose ask is about to close.
+  assert.match(chat, /const stripAside = stripStepsAside\(\{\s*strip: !!needsYouStrip,\s*onlyApproval: stripOnlyApproval,\s*cardInView: approvalCardInView,\s*followingCard,\s*onlyHold: !!stripHoldCard(?: \|\| holdSettling)?,\s*holdInView(?:: holdInView \|\| holdSettling)?,\s*followingHold,\s*\}\)(?: \|\| gaveUpInChat)?;/);
   // Round 3 (Rigel): followingCard comes from the same measurement, after onScroll has updated stickRef.
   assert.match(check, /setFollowingCard\(stickRef\.current && rows\.length > 0\)/);
   // Kept mounted (no re-enter animation, its state stays) and hidden at once: no new motion.
