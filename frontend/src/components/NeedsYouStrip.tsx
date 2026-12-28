@@ -58,6 +58,11 @@ export interface NeedsYouStripProps {
   onOpenInbox?: (item: AwayItem) => void;
   /** Bumped when a row was opened from the keyboard: focus moves to the strip, so its ask is read. */
   focusKey?: number;
+  /**
+   * The ask a tapped card or row named, set only in the render that opens the chat: the strip starts on it, or on the
+   * first when it isn't here.
+   */
+  opensOn?: string | null;
   /** The chat on screen: another one starts at its first ask, and announcements only compare asks within one chat. */
   hereKey?: string;
   phone?: boolean;
@@ -227,7 +232,7 @@ const StripText: React.FC<{
  * through several. It reads the Needs-you list, not the messages, so it shows even when the ask's message
  * isn't loaded, and it goes in the same render as the sidebar row once the list drops the item.
  */
-export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCards, onAction, onDismiss, onShow, onOpenInbox, focusKey, hereKey, phone, waitTurn, elsewhere, now, sentWaitMs = SENT_WAIT_MS }) => {
+export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCards, onAction, onDismiss, onShow, onOpenInbox, focusKey, opensOn, hereKey, phone, waitTurn, elsewhere, now, sentWaitMs = SENT_WAIT_MS }) => {
   const asks = onCards?.length ? open.filter((a) => !(a.kind === 'stopped' && a.message_id && onCards.includes(a.message_id))) : open;
   const [index, setIndex] = useState(0);
   const shownId = useRef<string | null>(null);
@@ -287,7 +292,12 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCard
   // Another chat starts at its first ask. In an open one the ask on screen stays, whatever arrives. While the last chat's
   // strip fades out it is still that chat's, so its ask stays too.
   const shownIn = useRef(hereKey);
-  const i = asks.length && shownIn.current !== hereKey ? 0 : stripIndex(shown, shownId.current, index);
+  const at = (id: string | null) => shown.findIndex((a) => a.id === id);
+  // The tapped ask, until the person steps on. When its own card comes on screen it leaves the strip, which then shows
+  // the first one, not a neighbour nobody chose.
+  const tapped = useRef<string | null>(null);
+  const toItsCard = !!tapped.current && shownId.current === tapped.current && at(tapped.current) < 0 && open.some((a) => a.id === tapped.current);
+  const i = opensOn && asks.length ? Math.max(0, at(opensOn)) : asks.length && (shownIn.current !== hereKey || toItsCard) ? 0 : stripIndex(shown, shownId.current, index);
   const item = shown[i];
   useEffect(() => {
     if (i !== index) setIndex(i);
@@ -296,6 +306,10 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCard
     if (asks.length) shownIn.current = hereKey;
   }, [asks.length, hereKey]);
   const itemId = item?.id ?? null;
+  useEffect(() => {
+    if (opensOn) tapped.current = opensOn;
+    else if (itemId !== tapped.current) tapped.current = null;
+  }, [opensOn, itemId]);
   const { acting, clearing, error, sent, started, skipped, gone, switched } = (itemId && states[itemId]) || FRESH;
   // The one place an ask's leftovers go, whether the person stepped away or the ask on screen changed by itself.
   useEffect(() => {
