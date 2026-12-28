@@ -35,11 +35,15 @@
 //! Enter says nothing by its arguments either, so what has focus is read before it is pressed, and
 //! so is Space, which presses a focused button ([`Step::lands_on`]).
 //!
+//! A click by words that don't say it sends ("newsletter") may still land on "Send newsletter", and
+//! typing by number clicks its control first, so the control they hit is read the same way
+//! ([`Step::hits`]).
+//!
 //! A step that may reach outside and whose answer got lost (a timeout, a dropped connection) is
 //! kept like a busy one: nobody knows whether it went out. Only a later step the browser really
 //! answered, with the page read after it, settles it. See [`Ended`] for every way a step ends.
 
-use crate::mcp::payment_floor::{submit_key, PageSignals};
+use crate::mcp::payment_floor::{submit_key, PageSignals, TargetSignals};
 use crate::sandbox::{BrowserError, ClickTarget};
 use axum::http::StatusCode;
 use serde_json::Value;
@@ -181,9 +185,9 @@ pub struct Step {
     pub tool: String,
     pub args: String,
     /// A browser click on a control that says it sends
-    /// ([`super::restart_resume::says_it_sends`]), or an Enter that may send ([`key_sends`]): it
-    /// may reach outside, whatever its arguments say. Only this yes or no is kept, never what the
-    /// page wrote on the control.
+    /// ([`super::restart_resume::says_it_sends`]), typing that clicks one first, or an Enter that
+    /// may send ([`key_sends`]): it may reach outside, whatever its arguments say. Only this yes
+    /// or no is kept, never what the page wrote on the control.
     pub sends: bool,
 }
 
@@ -196,13 +200,20 @@ impl Step {
     /// Takes in what the control clicked by number ([`clicked_number`]) reads. One that can't be
     /// read may be sending: the person is asked if the click then gets no answer.
     pub(super) fn reads(&mut self, label: Option<&str>) {
-        self.sends = label.is_none_or(super::restart_resume::says_it_sends);
+        self.sends = label.is_none_or(|names| names.split(" / ").any(super::restart_resume::says_it_sends));
     }
 
     /// Takes in what the page showed right before a key that can send ([`sending_key`]). A page
     /// that can't be read may be sending, as for a click by number.
     pub(super) fn lands_on(&mut self, key: &str, page: Option<&PageSignals>) {
         self.sends = page.is_none_or(|page| key_sends(key, page));
+    }
+
+    /// Takes in the control a click by words or typing by number hits ([`hit_unsaid`]). Nothing
+    /// there: nothing gets clicked. A page that can't be read may be sending, as for a click by
+    /// number. What was found out before stays: this only adds.
+    pub(super) fn hits(&mut self, typing: bool, page: Option<&PageSignals>) {
+        self.sends |= page.is_none_or(|page| page.target.as_ref().is_some_and(|on| (!typing || typing_presses(on)) && names_send(on)));
     }
 
     fn is_outward(&self) -> bool {
@@ -237,6 +248,29 @@ pub(super) fn clicked_number(tool: &str, args: &Value) -> Option<u32> {
         ClickTarget::Ref(n) => Some(n),
         ClickTarget::Text(_) => None,
     }
+}
+
+/// What a `browser_act` clicks when only the page says whether that sends: a click by words that
+/// don't say so themselves, or the control that typing by number clicks first. Not with `replace`,
+/// which clicks nothing but text fields.
+pub(super) fn hit_unsaid(tool: &str, args: &Value) -> Option<ClickTarget> {
+    if let Some(on) = clicked(tool, args) {
+        return Some(on).filter(|on| matches!(on, ClickTarget::Text(text) if !super::restart_resume::says_it_sends(text)));
+    }
+    let replaces = args["replace"] == true || args["replace"] == "true";
+    let types = tool == super::continuity::BROWSER_ACT && args["action"] == "type" && !replaces;
+    types.then(|| ClickTarget::from_args(&serde_json::json!({"ref": args["ref"]}))).flatten()
+}
+
+/// Whether typing by number presses `on` rather than putting the cursor in it: the payment check's
+/// rule (`continuity::browser_act_check`).
+fn typing_presses(on: &TargetSignals) -> bool {
+    on.kind != "field" && (!on.takes_text || on.made_name && on.kind == "button")
+}
+
+/// Whether any name of a control says it sends.
+fn names_send(on: &TargetSignals) -> bool {
+    std::iter::once(&on.label).chain(&on.also_reads).any(|name| super::restart_resume::says_it_sends(name))
 }
 
 /// The key a `browser_act` presses, when it can send something: Enter or Space. Chrome takes a lone
@@ -822,7 +856,7 @@ mod tests {
         let mut step = act(by_number.clone());
         step.reads(Some("Next page"));
         assert!(matches!(decide(&step, 0), Exit::Retry { .. }));
-        for label in [Some("Send"), None] {
+        for label in [Some("Send"), Some("Check out / Check out / Basket"), Some("Go / Go / Submit order"), None] {
             step.reads(label);
             assert_eq!(decide(&step, 0), Exit::Outward, "{label:?}");
         }
@@ -835,6 +869,68 @@ mod tests {
         ] {
             assert_eq!(clicked_number("browser_act", &args), number, "{args}");
         }
+    }
+
+    /// A page where the control a step hits is `target`.
+    fn hitting(target: Value) -> PageSignals {
+        serde_json::from_value(json!({"target": target})).unwrap()
+    }
+
+    #[test]
+    fn a_click_by_other_words_goes_by_the_control_it_hits() {
+        let by_words = json!({"action": "click", "text": "newsletter"});
+        let page = |label: &str| hitting(json!({"kind": "other", "label": label}));
+        let read_out = hitting(json!({"kind": "button", "label": "Go", "also_reads": ["Go", "Submit order"]}));
+        for (page, asks) in [
+            (Some(page("Send newsletter")), true),
+            (Some(read_out), true),
+            (Some(page("Open newsletter")), false),
+            (Some(PageSignals::default()), false), // nothing there: nothing is clicked
+            (None, true),
+        ] {
+            let mut step = act(by_words.clone());
+            step.hits(false, page.as_ref());
+            assert_eq!(decide(&step, 0) == Exit::Outward, asks, "{page:?}");
+            assert_eq!(step.args, by_words.to_string(), "nothing of the page is kept");
+        }
+        let mut step = act(json!({"action": "click", "text": "Send"}));
+        step.hits(false, Some(&page("Next page")));
+        assert_eq!(decide(&step, 0), Exit::Outward, "its own words say it sends");
+    }
+
+    #[test]
+    fn typing_by_number_sends_only_when_it_presses_a_sending_control() {
+        for (what, on, asks) in [
+            ("a sending button", json!({"kind": "button", "label": "Send"}), true),
+            ("another button", json!({"kind": "button", "label": "Next page"}), false),
+            ("a field", json!({"kind": "field", "label": "Reply (field)", "takes_text": true}), false),
+            ("a checkbox", json!({"kind": "field", "label": "Send me news (checkbox)"}), false),
+            ("an editor", json!({"kind": "other", "label": "Post a reply", "takes_text": true}), false),
+            ("a box named by the words next to it", json!({"kind": "button", "label": "Post", "takes_text": true, "made_name": true}), true),
+        ] {
+            let mut step = act(json!({"action": "type", "ref": 3, "text": "hi"}));
+            step.hits(true, Some(&hitting(on)));
+            assert_eq!(decide(&step, 0) == Exit::Outward, asks, "{what}");
+        }
+    }
+
+    #[test]
+    fn the_page_is_asked_only_where_the_step_does_not_say_what_it_clicks() {
+        for (args, on) in [
+            (json!({"action": "click", "text": "newsletter"}), Some(ClickTarget::Text("newsletter".into()))),
+            (json!({"action": "click_text", "text": "Next page"}), Some(ClickTarget::Text("Next page".into()))),
+            (json!({"action": "type", "ref": 3, "text": "hi"}), Some(ClickTarget::Ref(3))),
+            (json!({"action": "type", "ref": 3, "text": "\n"}), Some(ClickTarget::Ref(3))),
+            (json!({"action": "click", "text": "Send newsletter"}), None), // says so itself
+            (json!({"action": "click", "ref": 3}), None),                  // read by its number
+            (json!({"action": "type", "ref": 3, "text": "hi", "replace": true}), None),
+            (json!({"action": "type", "ref": 3, "text": "hi", "replace": "true"}), None),
+            (json!({"action": "type", "text": "hi"}), None),
+            (json!({"action": "scroll", "ref": 3}), None),
+        ] {
+            assert_eq!(hit_unsaid("browser_act", &args), on, "{args}");
+        }
+        assert_eq!(hit_unsaid("browser_open", &json!({"action": "click", "text": "newsletter"})), None);
     }
 
     /// What has focus: a text box unless `kind` says otherwise.

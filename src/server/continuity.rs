@@ -1420,8 +1420,19 @@ async fn call_browser_tool(state: &AppState, scope: &SelfScope, target: &str, na
     }
 }
 
-/// How long the control of a click by number, or what a key lands on, is read for before the step.
+/// How long the control a step clicks, or what a key lands on, is read for before the step.
 const LABEL_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// What a step will land on (`on`, or what has focus), read the way the payment check reads it.
+/// `None` when the page can't be read in time.
+async fn lands_where(
+    opened: &Result<crate::sandbox::BrowserController, super::routes::PageRefusal>,
+    on: Option<&crate::sandbox::ClickTarget>,
+) -> Option<crate::mcp::payment_floor::PageSignals> {
+    let ctrl = opened.as_ref().ok()?;
+    let page = tokio::time::timeout(LABEL_WAIT, ctrl.payment_signals(on)).await.ok()?.ok()?;
+    serde_json::from_value(page).ok()
+}
 
 /// [`call_browser_tool`] once no step holds the page.
 async fn use_browser(state: &AppState, scope: &SelfScope, target: &str, name: &str, args: &Value) -> (String, bool) {
@@ -1464,11 +1475,12 @@ async fn use_browser(state: &AppState, scope: &SelfScope, target: &str, name: &s
     // payment check reads it
     if let Some(key) = super::busy_retry::sending_key(name, args).filter(|_| !reader.is_empty()) {
         let field = crate::sandbox::ClickTarget::from_args(&json!({"ref": args["ref"]})).filter(|_| args["action"] == "type");
-        let page = match &opened {
-            Ok(ctrl) => tokio::time::timeout(LABEL_WAIT, ctrl.payment_signals(field.as_ref())).await.ok().and_then(Result::ok),
-            Err(_) => None,
-        };
-        step.lands_on(key, page.and_then(|page| serde_json::from_value(page).ok()).as_ref());
+        step.lands_on(key, lands_where(&opened, field.as_ref()).await.as_ref());
+    }
+    // Nor do words that leave the sending one out ("newsletter"), or typing by number, which clicks
+    // its control first
+    if let Some(on) = super::busy_retry::hit_unsaid(name, args).filter(|_| !reader.is_empty()) {
+        step.hits(args["action"] == "type", lands_where(&opened, Some(&on)).await.as_ref());
     }
     drop(opened);
     super::busy_retry::step_starts(&state.db, &reader, &step).await;
