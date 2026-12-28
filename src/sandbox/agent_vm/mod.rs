@@ -1788,6 +1788,8 @@ mod tests {
         assert!(!all.contains("sk-real") && !all.contains("AWS_SECRET") && !all.contains("/home/p/.claude"), "{args:?}");
         assert!(args.contains(&format!("ANTHROPIC_BASE_URL=http://127.0.0.1:8080/t/{key}/anthropic")));
         assert!(args.contains(&format!("ANTHROPIC_API_KEY={DUMMY_API_KEY}")));
+        // Also keeps feature flags out, and with them the betas and tools the broker refuses
+        assert!(args.contains(&"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1".to_string()), "{args:?}");
         assert!(args.contains(&"CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1".to_string()));
         assert!(args.contains(&"CLAUDE_CODE_ENABLE_TODO_TOOLS=1".to_string()), "the plan's task tools reach claude in the container");
         // The approval wait's limits reach claude in the container too (QA F-2)

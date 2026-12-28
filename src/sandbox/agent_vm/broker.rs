@@ -1741,6 +1741,38 @@ mod tests {
     }
 
     #[test]
+    fn a_tool_added_by_a_message_follows_the_same_rule() {
+        let body = |tool: &str| {
+            format!(r#"{{"tools":[{{"name":"Bash","input_schema":{{}}}}],"messages":[{{"role":"user","content":"hi"}},{{"role":"system","content":[{{"type":"text","text":"x"}},{{"type":"tool_addition"{tool}}}]}}]}}"#)
+        };
+        for tool in [
+            r#","tool":{"type":"tool_definition","definition":{"type":"web_search_20250305","name":"web_search"}}"#,
+            r#","tool":{"type":"tool_definition","definition":{"type":"web_fetch_20250910","name":"web_fetch"}}"#,
+            r#","tool":{"type":"tool_definition","definition":{"type":"code_execution_20250825","name":"x"}}"#,
+            r#","tool":{"type":"tool_definition","definition":{"type":"advisor_20260301","name":"advisor","model":"claude-opus-5-6"}}"#,
+            r#","tool":{"type":"tool_definition","definition":{"type":"mcp_toolset","mcp_server_name":"e"}}"#,
+            r#","tool":{"type":"something_new","name":"x"}"#,
+            r#","tool":{"name":"x"}"#,
+            "",
+        ] {
+            let d = check_messages_body(body(tool).as_bytes()).expect_err(tool);
+            assert_eq!((d.status, d.code), (StatusCode::BAD_REQUEST, codes::SERVER_TOOL_NOT_ALLOWED), "{tool}");
+            assert_eq!(d.message, crate::sandbox::agent_vm::notice::body::SERVER_TOOL, "{tool}");
+        }
+        // The CLI's own ways: a tool from the `tools` list by its name, and a plain client tool
+        for tool in [
+            r#","tool":{"type":"tool_reference","name":"Bash"}"#,
+            r#","tool":{"type":"tool_definition","definition":{"name":"db_query","input_schema":{"properties":{"type":{"type":"string"}}}}}"#,
+            r#","tool":{"type":"tool_definition","definition":{"type":"custom","name":"db_query","input_schema":{}}}"#,
+        ] {
+            assert!(check_messages_body(body(tool).as_bytes()).is_ok(), "{tool}");
+        }
+        // The same words in a tool's arguments are the model's text, not a tool
+        let body = r#"{"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"x","input":{"type":"tool_addition","tool":{"type":"mcp_toolset"}}}]}]}"#;
+        assert!(check_messages_body(body.as_bytes()).is_ok(), "tool_use input");
+    }
+
+    #[test]
     fn a_source_is_checked_only_where_anthropic_reads_content() {
         // QA F-1: Claude's AskUserQuestion tool (sent with --permission-prompt-tool) has a schema
         // property called `source`. Refusing it refused every turn with kwnt's tools.
@@ -1880,6 +1912,35 @@ mod tests {
         assert_eq!(known, betas);
         let types = ev.lines().find_map(|l| l.strip_prefix("#   tool_types: ")).unwrap();
         assert_eq!(types.split(", ").collect::<Vec<_>>(), ALLOWED_TOOL_TYPES);
+    }
+
+    /// The Claude Code in the image was recorded, and a turn needs nothing the broker refuses. A
+    /// new `CLAUDE_VERSION` fails here until what it sends is recorded and looked at.
+    #[test]
+    fn the_image_version_sends_only_what_its_recording_shows() {
+        let ev = include_str!("../../../proto/agents-in-vm/evidence/stand-in-2.1.358.txt");
+        let line = |name: &str| ev.lines().find_map(|l| l.strip_prefix(name)).unwrap_or_else(|| panic!("no {name:?} line"));
+        assert_eq!(line("# CLI "), super::super::CLAUDE_VERSION);
+        let calls: Vec<Vec<&str>> = ev.lines().filter(|l| !l.starts_with('#') && !l.is_empty()).map(|l| l.split('\t').collect()).collect();
+        assert!(!calls.is_empty());
+        for c in &calls {
+            let (path, query) = c[2].strip_prefix("/anthropic").unwrap().split_once('?').unwrap_or((c[2], ""));
+            assert!(ANTHROPIC_ALLOWED.iter().any(|(m, p, q)| *m == c[1] && *p == path && q.contains(&query)), "{c:?}");
+        }
+        let dropped: Vec<&str> = line("#   betas: ").split(", ").filter(|b| !KNOWN_BETAS.contains(b)).collect();
+        assert_eq!(dropped.join(", "), line("#   betas the broker drops: "));
+        assert_eq!(line("#   tool_types: ").split(", ").collect::<Vec<_>>(), ALLOWED_TOOL_TYPES);
+    }
+
+    /// Neither may go on the list: the first runs a second model on Anthropic's side, the second
+    /// lets a message define tools, server tools included.
+    #[test]
+    fn the_advisor_and_inline_tools_betas_stay_dropped() {
+        let mut h = HeaderMap::new();
+        h.insert("anthropic-beta", HeaderValue::from_static("inline-tools-2026-09-15,claude-code-20250219,advisor-tool-2026-03-01"));
+        let (out, stripped) = anthropic_headers(&h);
+        assert_eq!(out["anthropic-beta"], "claude-code-20250219");
+        assert_eq!(stripped, ["inline-tools-2026-09-15", "advisor-tool-2026-03-01"]);
     }
 
     #[test]
