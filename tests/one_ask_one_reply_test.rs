@@ -226,7 +226,9 @@ async fn a_live_version_the_bot_read_is_kept() {
     let space = env.state.db.get_kwant(&a).await.unwrap().unwrap().space_id;
     env.state.db.put_dev_mode(&space, true, "demo-org/demo-app", "main", None, None).await.unwrap();
     plan_replies("oaolive", &["Version 5 is live.", KEPT]);
-    send_direct(&env, &a, &format!("Which version do people see? {} REPLYSEQ:oaolive", reads_the_live_site()), json!({})).await;
+    // Not "which version do people see?": "see" makes the plan expect a picture, and a reply
+    // without one gets its own line for that
+    send_direct(&env, &a, &format!("Which version is live? {} REPLYSEQ:oaolive", reads_the_live_site()), json!({})).await;
 
     let replies = settle(&env, &a, 2).await;
     assert_eq!(replies.len(), 2, "{replies:#?}");
