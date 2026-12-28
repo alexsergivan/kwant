@@ -1832,7 +1832,7 @@ mod tests {
         }
     }
 
-    /// bearer-label-hides-its-value: both rules are for `Authorization` only, a bare `Bearer` hides as before.
+    /// bearer-label-hides-its-value: after a bare `Bearer` what may be a value there is hidden as before.
     #[test]
     fn a_bare_bearer_hides_what_follows_a_padded_key_as_before() {
         for (text, want) in [
@@ -1842,6 +1842,55 @@ mod tests {
         ] {
             assert_eq!(mask_credentials(text), want, "{text}");
         }
+    }
+
+    /// Ordinary words stay readable, once cleaned and when `scrub_text` runs after it.
+    #[test]
+    fn ordinary_words_stay_readable_in_more_cases() {
+        for (text, want) in [
+            ("Use `Bearer <token>`: restart the app", "Use `Bearer [redacted]`: restart the app"),
+            ("Set it to `Bearer $TOKEN`:\nrestart the app after that.", "Set it to `Bearer [redacted]`:\nrestart the app after that."),
+            ("Send \"Bearer <access_token>\": the answer is JSON.", "Send \"Bearer [redacted]\": the answer is JSON."),
+            ("**Bearer <token>**: the header, then b", "**Bearer [redacted] the header, then b"),
+            ("sent Bearer dHVsaXA6dHVsaXA3OTE= and got 401", "sent Bearer [redacted] and got 401"),
+            ("I sent `Bearer dHVsaXA6dHVsaXA3OTE=` and got 401", "I sent `Bearer [redacted]` and got 401"),
+        ] {
+            let once = mask_credentials(text);
+            assert_eq!(once, want, "{text}");
+            assert_eq!(mask_credentials(&once), want, "twice: {text}");
+            assert_eq!(crate::import::scrub::scrub_text(&once).0, want, "cleaned twice: {text}");
+        }
+        // a key further on is still hidden by its own name
+        assert_eq!(mask_credentials("Use `Bearer <token>`: see token=tulip8 b"), "Use `Bearer [redacted]`: see token=[redacted] b");
+    }
+
+    /// What may be a value there stays hidden, and so does a word with no other word behind it on its line.
+    #[test]
+    fn what_may_be_a_value_stays_hidden_in_those_cases() {
+        for text in [
+            "Bearer {P} tulip8 is the key",
+            "Bearer {P} tulip",
+            "Bearer {P} tulip\nthen b",
+            "Bearer {P} tulip | b",
+            "Bearer {P}\ntulip\n\nthen b",
+            "Bearer {P} Tulip is the key",
+            "Bearer {P} \"tulip x\" b",
+            "Bearer {P} value : tulip8 b",
+            "Bearer {P} value = tulip8 b",
+            "Bearer {P} value: tulip8 b",
+            "Bearer {P} token tulip8 b",
+            "Bearer {P} Bearer tulip8 b",
+            "Bearer {P}\n\n```\ntulip8\n```\nthen b",
+        ] {
+            for before in ["<token>:", "$TOKEN:", "[redacted]:", "`<token>`:", "AccessTokenA=", "dHVsaXA6dHVsaXA3OTE="] {
+                let text = text.replace("{P}", before);
+                let once = mask_credentials(&text);
+                assert!(!once.to_ascii_lowercase().contains("tulip"), "{text}: {once}");
+                assert!(!mask_credentials(&once).to_ascii_lowercase().contains("tulip"), "twice: {text}");
+            }
+        }
+        // glued to a label it is that label
+        assert_eq!(mask_credentials("Bearer $TOKEN:Cookie: see a=tulip8"), "Bearer [redacted] [redacted]");
     }
 
     /// authorization-label-hides-its-value: the same for what is glued on in quotes, once cleaned and
