@@ -147,6 +147,20 @@ async fn a_continuation_carries_meta_continues() {
     assert!(first.get("continue_reason").is_none(), "{first}");
 }
 
+/// sent-back-only-when-something-is-missing: "Let's publish this game" with an edit on the way got
+/// a second go for a PR link, though publishing had none to give. One ask, one reply.
+#[tokio::test]
+async fn publishing_what_is_built_is_not_sent_back_for_a_pr_link() {
+    let env = setup().await;
+    let a = env.a.clone();
+    in_a_repo(&env, &a);
+
+    send_direct(&env, &a, &format!("Let's publish this game. {} REPLYTAG:oaqpublish", edits_a_file()), json!({})).await;
+    let replies = settle(&env, &a, 1).await;
+    assert_eq!(replies.len(), 1, "one ask, one reply: {replies:#?}");
+    assert_eq!(continuations(&env), 0, "no second go for a link: {:#?}", runs(&env));
+}
+
 /// The start of kwant's continuation prompt for a claimed deploy no deploy step made.
 const DEPLOY_CONTINUATION: &str = "no deploy step in this reply worked";
 
