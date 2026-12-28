@@ -11,8 +11,11 @@
 //! person said they want to pick themselves, a reply that hands on to a teammate, a delegation or
 //! system turn, or a second reply in the same chain (one round per person message). When the chain's budget can't fit the extra round, or
 //! the round fails or is stopped, the original reply is posted as it was.
+//!
+//! The hidden round keeps the held turn's place in the chat: a message sent meanwhile waits until
+//! the decided (or the original) reply is saved, as behind any other reply.
 
-use super::routes::{turn_once, TurnOpts, TurnScope};
+use super::routes::{turn_once, ChatHandover, TurnOpts, TurnScope};
 use super::AppState;
 use crate::db::decisions::{DecisionNote, NewDecisionNote};
 use crate::db::models::{Kwant, Message, NewMessage};
@@ -750,9 +753,20 @@ async fn post_original(scope: &TurnScope, kwant: &Kwant, held: Held, consulted: 
     held.text
 }
 
+/// Gives back the held turn's share of the turn limits and keeps its chat. The teammate's turn needs
+/// a share of its own: with the limits at 1 the round would otherwise wait for itself.
+fn free_share(handover: &Option<ChatHandover>) {
+    if let Some(Ok(mut slot)) = handover.as_ref().map(|h| h.lock()) {
+        if let Some(slot) = slot.as_mut() {
+            slot.free_share();
+        }
+    }
+}
+
 /// Runs the hidden round for a held reply and returns the text that reached the person (the
-/// decided reply, or the held one when the round couldn't run or finish).
-pub(super) async fn decide(scope: &TurnScope, kwant: &Kwant, mut held: Held) -> String {
+/// decided reply, or the held one when the round couldn't run or finish). `handover` has the held
+/// turn's chat slot: the round runs on it, and leaves it there for the caller to pass on or free.
+pub(super) async fn decide(scope: &TurnScope, kwant: &Kwant, mut held: Held, handover: Option<ChatHandover>) -> String {
     scope.state.turns.mark_decided(&scope.job_id);
     let gate = std::mem::take(&mut held.gate);
     // The bot already asked with a card in this turn: that ask is the person's, not the round's
@@ -768,6 +782,9 @@ pub(super) async fn decide(scope: &TurnScope, kwant: &Kwant, mut held: Held) -> 
         return post_original(scope, kwant, held, &[], "posted_original").await;
     }
     let mut views = Vec::new();
+    if !consult.is_empty() {
+        free_share(&handover);
+    }
     for k in &consult {
         let mut opts = TurnOpts::default();
         (opts.unsaved, opts.quiet_failure, opts.purpose) = (true, true, Some(PURPOSE.into()));
@@ -794,6 +811,7 @@ pub(super) async fn decide(scope: &TurnScope, kwant: &Kwant, mut held: Held) -> 
     opts.delivery_next = held.delivery_next.clone();
     opts.delivery_seen = held.delivery_seen.clone();
     opts.failed_before = held.failed_before;
+    opts.chat_handover = handover;
     let mut extra = json!({"decide_first": {"consulted": consulted, "held_turn_id": held.turn_id, "kwant_id": kwant.id}});
     // The decided reply answers the same routed message: it keeps the routing line and "Wrong bot?"
     if let Some(routing) = held.meta.as_ref().map(|m| &m["routing"]).filter(|r| !r.is_null()) {

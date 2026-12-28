@@ -36,6 +36,7 @@ pub mod spend_stop;
 pub mod bot_budget;
 pub mod sign_in_hold;
 pub mod kept_messages;
+pub mod thread_words;
 pub mod run_cost;
 pub mod scheduler;
 pub mod scheduler_heartbeat;
@@ -201,6 +202,8 @@ pub struct AppState {
     pub approval_wait_ms: Arc<std::sync::atomic::AtomicU64>,
     /// Hand-offs whose end the scheduler's pass tries again for the tasks still waiting for them.
     pub waiting_tries: Arc<delegation::WaitingTries>,
+    /// What the last goal remediation tick couldn't read, so it is logged once and not every tick.
+    pub goals_unread: Arc<goals_remediation::Unread>,
     /// Wakes the scheduler early when routines change.
     pub scheduler_wake: Arc<tokio::sync::Notify>,
     /// When the scheduler's loop last started and finished a pass (`/api/health` → `scheduler`).
@@ -310,6 +313,7 @@ impl AppState {
                 crate::mcp::APPROVAL_CARD_WAIT_SECS * 1000,
             )),
             waiting_tries: Default::default(),
+            goals_unread: Arc::default(),
             scheduler_wake: Default::default(),
             scheduler_heartbeat: Default::default(),
             questions: Default::default(),
@@ -616,6 +620,7 @@ pub fn create_router(state: AppState) -> Router {
             "/api/mcp/permission/:token/hook",
             post(mcp_runtime::permission_hook_endpoint).layer(axum::extract::DefaultBodyLimit::max(mcp_runtime::HOOK_BODY_LIMIT)),
         )
+        .route("/api/mcp/permission/:token/sign-in", post(mcp_runtime::sign_in_endpoint))
         .route("/api/mcp/gateway", post(mcp_runtime::gateway_endpoint))
         .route("/api/mcp/gateway/grok", post(mcp_runtime::gateway_grok_endpoint))
         .route("/api/mcp/self", post(continuity::self_endpoint))

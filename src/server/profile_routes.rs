@@ -5,6 +5,7 @@ use super::spaces::Scope;
 use super::AppState;
 use crate::db::models::{LlmProfile, LlmProfilePatch, NewLlmProfile};
 use crate::db::spaces::SpaceId;
+use crate::db::DbError;
 use crate::profiles::key_check::{self, KeyCheck};
 use crate::profiles::login::LoginView;
 use crate::profiles::{
@@ -91,7 +92,13 @@ pub struct CustomOut {
 /// Profiles that count as signed in through a key: their own, or for a system profile the
 /// engine's Settings key or env key, as before profiles.
 pub(super) async fn keyed_ids(state: &AppState, profiles: &[LlmProfile]) -> HashSet<String> {
-    let mut ids = state.db.profile_ids_with_key().await.unwrap_or_default();
+    let own_keys = state.db.profile_ids_with_key().await.unwrap_or_default();
+    with_host_keys(state, profiles, own_keys).await
+}
+
+/// `own_keys` and the system profiles whose engine has a key on this computer.
+async fn with_host_keys(state: &AppState, profiles: &[LlmProfile], own_keys: HashSet<String>) -> HashSet<String> {
+    let mut ids = own_keys;
     for p in profiles.iter().filter(|p| p.kind == "system") {
         let Some(engine) = Engine::parse(&p.engine) else {
             continue;
@@ -146,7 +153,8 @@ async fn recheck_unchecked(state: &AppState, profiles: &[LlmProfile]) {
     .await;
 }
 
-pub(super) async fn views(state: &AppState, profiles: Vec<LlmProfile>) -> Vec<ProfileOut> {
+/// `Err` when the saved keys can't be read: that is never shown as accounts without a key.
+pub(super) async fn views(state: &AppState, profiles: Vec<LlmProfile>) -> Result<Vec<ProfileOut>, DbError> {
     let endpoints = state.db.list_profile_endpoints().await.unwrap_or_default();
     recheck_unchecked(state, &profiles).await;
     // Stale checks of Custom API accounts run together, each bounded by its own timeout
@@ -157,12 +165,12 @@ pub(super) async fn views(state: &AppState, profiles: Vec<LlmProfile>) -> Vec<Pr
             .map(|p| super::profile_turn::refresh_custom(state, p, false)),
     )
     .await;
-    let own_keys = state.db.profile_ids_with_key().await.unwrap_or_default();
-    let keyed = keyed_ids(state, &profiles).await;
+    let own_keys = state.db.profile_ids_with_key().await?;
+    let keyed = with_host_keys(state, &profiles, own_keys.clone()).await;
     let states = state.db.list_profile_states().await.unwrap_or_default();
     let mut usage = state.db.list_profile_usage().await.unwrap_or_default();
     let statuses = state.profiles.statuses(&profiles, &keyed).await;
-    profiles
+    let out = profiles
         .into_iter()
         .map(|p| {
             let st = states.get(&p.id);
@@ -209,12 +217,16 @@ pub(super) async fn views(state: &AppState, profiles: Vec<LlmProfile>) -> Vec<Pr
                 priority: p.priority,
             }
         })
-        .collect()
+        .collect();
+    Ok(out)
 }
 
 async fn view_of(state: &AppState, id: &str) -> Response {
     match state.db.get_profile(id).await {
-        Ok(Some(p)) => Json(views(state, vec![p]).await.pop()).into_response(),
+        Ok(Some(p)) => match views(state, vec![p]).await {
+            Ok(mut v) => Json(v.pop()).into_response(),
+            Err(e) => db_err(e),
+        },
         Ok(None) => err(StatusCode::NOT_FOUND, "no such profile"),
         Err(e) => db_err(e),
     }
@@ -232,7 +244,10 @@ async fn load(state: &AppState, id: &str) -> Result<LlmProfile, Response> {
 /// `GET /api/profiles`
 pub async fn list(State(state): State<AppState>, Scope(space): Scope) -> Response {
     match state.db.list_profiles(&space).await {
-        Ok(profiles) => Json(views(&state, profiles).await).into_response(),
+        Ok(profiles) => match views(&state, profiles).await {
+            Ok(v) => Json(v).into_response(),
+            Err(e) => db_err(e),
+        },
         Err(e) => db_err(e),
     }
 }

@@ -17,11 +17,12 @@
 //!
 //! **When it applies:** only the pinned shapes ([`parse`]): `[cd <dir> && ...] git fetch [-q]
 //! [--prune] [<remote> [<branch>...]]` and `git pull --ff-only [-q] [<remote> [<branch>]]`, maybe
-//! with `2>&1` and followed by more of the bot's command after `&&` or `;` (run as written), in a
-//! Dev mode space, by a bot with an active GitHub server, from a remote whose fetch address is a
-//! plain https `github.com/<owner>/<repo>` (no user or token in it, after the repo's own
-//! `insteadOf` rules), on a server whose own git has no login for github.com. Anything else runs
-//! as the bot wrote it, as it always has.
+//! after a few looks (`ls;`, `git status &&`: [`look`]), with `2>&1`, and followed by more of the
+//! bot's command after `&&` or `;` (the looks and the rest run as written), in a Dev mode space,
+//! by a bot with an active GitHub server, from a remote whose fetch address is a plain https
+//! `github.com/<owner>/<repo>` (no user or token in it, after the repo's own `insteadOf` rules), on
+//! a server whose own git has no login for github.com. Anything else runs as the bot wrote it, as it
+//! always has.
 
 use super::connected_push::{basic, github_repo, github_token};
 use super::git::{self, Auth, GitError, Repo};
@@ -74,17 +75,62 @@ fn branch_name(w: &str) -> Option<String> {
     ok.then(|| b.to_string())
 }
 
+/// How many words the filter at the end of `w` takes: `| tail -<n>` or `| head -<n>` (`-n <n>`
+/// too); 0 without one.
+fn filter_words(w: &[&str]) -> usize {
+    fn digits(n: &str) -> bool {
+        !n.is_empty() && n.len() <= 6 && n.chars().all(|c| c.is_ascii_digit())
+    }
+    match w {
+        [.., "|", "tail" | "head", "-n", n] if digits(n) => 4,
+        [.., "|", "tail" | "head", n] if n.strip_prefix('-').is_some_and(digits) => 3,
+        _ => 0,
+    }
+}
+
+/// fetch-after-a-look-uses-the-connection: a segment that only looks around, so it may stand before
+/// the fetch: `ls`, `pwd`, `date`, `git status`, `git remote -v`, `git branch` (listing) or `git
+/// log`, plain words only, maybe with `2>/dev/null` or `2>&1`, then one `| head -<n>` or `| tail
+/// -<n>`. It runs as the bot wrote it ([`Fetched::before`]). kwant's fetch goes first, so
+/// nothing here may change what a fetch reads or what the bot meant by the state before it: `git
+/// branch <name>`, `git remote set-url`, `date <time>` and `git log --output` are not looks.
+fn look(segment: &str) -> bool {
+    // The shell's own blanks only: any other space is part of a word, and no such word is plain
+    let mut w: Vec<&str> = segment.split([' ', '\t']).filter(|w| !w.is_empty()).collect();
+    w.truncate(w.len() - filter_words(&w));
+    if matches!(w.last(), Some(&("2>/dev/null" | "2>&1"))) {
+        w.pop();
+    }
+    if !w.iter().all(|w| plain(w)) {
+        return false;
+    }
+    match w.as_slice() {
+        ["ls", ..] | ["pwd"] | ["pwd", "-P" | "-L"] | ["date"] | ["date", "-u"] | ["git", "status", ..] | ["git", "remote", "-v"] => true,
+        ["git", "branch", a @ ..] => a.iter().all(|a| matches!(*a, "-a" | "-r" | "-v" | "-vv" | "-av" | "-avv" | "-rv" | "--all" | "--remotes" | "--list" | "--show-current")),
+        // git takes a long option cut short (`--outp`), so of those with an `o` only `--oneline`
+        ["git", "log", a @ ..] => !a.iter().any(|a| a.starts_with("--o") && *a != "--oneline"),
+        _ => false,
+    }
+}
+
 /// `command` when it starts with one fetch kwant may run for the bot, in `folder` (the bot's
 /// folder for the turn, set by the host): `[cd <dir> && ...] [git -C <dir>] git fetch [-q|--quiet]
 /// [-p|--prune] [<remote> [<branch>...]] [2>&1]` or `git pull --ff-only [-q|--quiet] [<remote>
-/// [<branch>]] [2>&1]`, plain words only (a `cd` may quote its path, so it can have a space:
+/// [<branch>]] [2>&1]`, plain words only (a `cd` may quote its path or escape its spaces:
 /// [`super::prepush::quoted_cd`]), each `cd` inside the folder (`sleep <n>`, `true` and `:`
-/// before it are dropped). The fetch may start with `timeout <n>[s]` and end in `| tail -<n>` or
-/// `| head -<n>` (`-n <n>` too), which kwant drops (Ada's addendum: 7 of the 9 live failed steps,
-/// Dec 14-18, had these shapes). Whatever follows the fetch's `&&` or `;` is kept as written in
+/// before it are dropped). A few looks may stand before it too ([`look`]; [`parse_with_looks`] keeps
+/// them). The fetch may start with `timeout <n>[s]` and end in `| tail -<n>` or `| head -<n>` (`-n
+/// <n>` too), which kwant drops (Ada's addendum: 7 of the 9 live failed steps, Dec 14-18, had
+/// these shapes). Whatever follows the fetch's `&&` or `;` is kept as written in
 /// [`PinnedFetch::rest`]. `None` for anything else (another flag, a refspec, a pipe, `$`, `||`),
 /// which runs as the bot wrote it.
 pub fn parse(command: &str, folder: &Path) -> Option<PinnedFetch> {
+    parse_with_looks(command, folder).map(|(p, _)| p)
+}
+
+/// [`parse`], and what the bot's command does before the fetch when a [`look`] is in it: as
+/// written, its `cd`s included, up to and with the last `&&` or `;` (`cd app; ls;`).
+fn parse_with_looks(command: &str, folder: &Path) -> Option<(PinnedFetch, Option<String>)> {
     if super::prepush::odd_space(command) || command.len() > 1000 {
         return None;
     }
@@ -99,10 +145,12 @@ pub fn parse(command: &str, folder: &Path) -> Option<PinnedFetch> {
         Some(())
     };
     let step = |d: &str, here: &mut PathBuf| if plain(d) && !d.contains(':') { enter(d, here) } else { None };
-    // The segments before the fetch are plain words or a quoted `cd` with neither in its path
-    // ([`super::prepush::quoted_cd`]), so the first `&&` or `;` after each is the shell's own
-    // (never inside quotes)
+    // The segments before the fetch are plain words, a [`look`] or a quoted `cd` with neither in
+    // its path ([`super::prepush::quoted_cd`]), so the first `&&` or `;` after each is the shell's
+    // own (never inside quotes)
     let mut pos = 0;
+    // A look came before; one came since the last `;`, so what follows it runs only if it worked
+    let (mut looked, mut depends) = (false, false);
     let (mut w, rest) = loop {
         let tail = &command[pos..];
         let cut = [tail.find("&&"), tail.find(';')].into_iter().flatten().min();
@@ -122,10 +170,13 @@ pub fn parse(command: &str, folder: &Path) -> Option<PinnedFetch> {
         }
         let quoted = super::prepush::quoted_cd(seg);
         match w.as_slice() {
+            // `ls x && cd app; git fetch`: where the fetch runs depends on the look
+            ["cd", ..] if depends => return None,
             _ if quoted.is_some() => {
-                enter(quoted?, &mut here)?;
+                enter(&quoted?, &mut here)?;
                 cd = true;
             }
+            _ if look(seg) => (looked, depends) = (true, true),
             ["sleep", n] if n.chars().all(|c| c.is_ascii_digit()) => {}
             ["true" | ":"] => {}
             ["cd", d] => {
@@ -139,20 +190,15 @@ pub fn parse(command: &str, folder: &Path) -> Option<PinnedFetch> {
             _ => return None,
         }
         let c = cut?;
-        pos += c + if tail[c..].starts_with("&&") { 2 } else { 1 };
+        let and = tail[c..].starts_with("&&");
+        depends &= and;
+        pos += c + if and { 2 } else { 1 };
     };
     let shell = cd.then(|| here.clone());
+    let before = looked.then(|| command[..pos].trim().to_string());
     // `... [2>&1] | tail -<n>` (or `head`, `-n <n>`): kwant prints one line, so the filter
     // changes nothing. Any other pipe runs as written.
-    fn digits(n: &str) -> bool {
-        !n.is_empty() && n.len() <= 6 && n.chars().all(|c| c.is_ascii_digit())
-    }
-    let cut = match w.as_slice() {
-        [.., "|", "tail" | "head", "-n", n] if digits(n) => 4,
-        [.., "|", "tail" | "head", n] if n.strip_prefix('-').is_some_and(digits) => 3,
-        _ => 0,
-    };
-    w.truncate(w.len() - cut);
+    w.truncate(w.len() - filter_words(&w));
     if w.last() == Some(&"2>&1") {
         w.pop();
     }
@@ -200,7 +246,7 @@ pub fn parse(command: &str, folder: &Path) -> Option<PinnedFetch> {
             seen.push(b);
         }
     }
-    Some(PinnedFetch { dir: here, remote, branches: seen, prune, quiet, pull, cd: shell, rest })
+    Some((PinnedFetch { dir: here, remote, branches: seen, prune, quiet, pull, cd: shell, rest }, before))
 }
 
 /// What the bot is told after kwant fetched (or tried to fetch) for it.
@@ -213,6 +259,9 @@ pub struct Fetched {
     pub merge: Option<String>,
     /// The folder the bot's `cd`s took its shell to (absolute), so the rest runs where it would.
     pub cd: Option<PathBuf>,
+    /// What the bot's command does before the fetch, as written, its `cd`s included
+    /// ([`parse_with_looks`]).
+    pub before: Option<String>,
     /// The rest of the bot's command, as written ([`PinnedFetch::rest`]).
     pub rest: Option<String>,
 }
@@ -225,7 +274,8 @@ fn quoted(s: &str) -> String {
 impl Fetched {
     /// The command claude's `Bash` (or kwant's own shell) runs in place of the bot's: it prints
     /// the line (on stderr, failing, when nothing was fetched), then a pull's merge, then the rest
-    /// of the bot's command as it wrote it, in the folder its `cd`s took it to.
+    /// of the bot's command as it wrote it, in the folder its `cd`s took it to. With looks before
+    /// the fetch, they and the `cd`s run first, as the bot wrote them.
     pub fn bash_command(&self) -> String {
         let line = quoted(&self.text);
         let fetch = match (self.ok, &self.merge) {
@@ -234,7 +284,9 @@ impl Fetched {
             (true, None) => format!("printf '%s\\n' {line}"),
         };
         let mut out = format!("{{ {fetch}; }}");
-        if let Some(d) = &self.cd {
+        if let Some(b) = &self.before {
+            out = format!("{b} {out}");
+        } else if let Some(d) = &self.cd {
             out = format!("cd {} && {out}", quoted(&d.to_string_lossy()));
         }
         if let Some(r) = &self.rest {
@@ -253,7 +305,7 @@ pub async fn run(state: &AppState, kwant_id: &str, command: &str, folder: &Path)
     if !(lower.contains("git") && (lower.contains("fetch") || lower.contains("pull"))) {
         return None;
     }
-    let p = parse(command, folder)?;
+    let (p, before) = parse_with_looks(command, folder)?;
     let root = folder.canonicalize().ok()?;
     let dir = root.join(&p.dir);
     let (space_id, _) = super::floor::ctx_for_kwant(&state.db, kwant_id, Some((root.as_path(), dir.as_path()))).await?;
@@ -295,7 +347,7 @@ pub async fn run(state: &AppState, kwant_id: &str, command: &str, folder: &Path)
             Fetched { ok: false, text: format!("kwant fetched {slug} from GitHub but couldn't write it into this repo's git ({e}). Nothing in the repo changed."), ..Default::default() }
         }
     };
-    Some(Fetched { cd: p.cd.as_ref().map(|d| root.join(d)), rest: p.rest.clone(), ..told })
+    Some(Fetched { cd: p.cd.as_ref().map(|d| root.join(d)), before, rest: p.rest.clone(), ..told })
 }
 
 /// Why [`fetch`] didn't go.
@@ -475,6 +527,177 @@ mod tests {
             "cd \"my app\"\u{a0} && git fetch origin main",
         ] {
             assert_eq!(parse(c, t.path()), None, "{c}");
+        }
+    }
+
+    /// fetch-after-a-look-uses-the-connection: the shapes bots write, with made-up folders.
+    #[test]
+    fn a_fetch_after_a_look_is_read() {
+        let t = folder();
+        std::fs::create_dir_all(t.path().join("my app")).unwrap();
+        let abs = t.path().canonicalize().unwrap().join("my app").display().to_string();
+        for (before, fetch, quiet, rest) in [
+            (format!("cd \"{abs}\" && git status -sb &&"), "git fetch origin main 2>&1 | tail -2", false, Some("; ls; git branch -r")),
+            (format!("cd \"{abs}\"; ls;"), "git fetch origin main 2>&1 | tail -2", false, Some("; git log --oneline -3 origin/main")),
+            (format!("cd {}; ls -a; ls sub 2>/dev/null; git remote -v;", abs.replace(' ', "\\ ")), "git fetch origin main 2>&1 | tail -2", false, Some("; git log -1")),
+            (format!("cd \"{abs}\" && ls;"), "git fetch -q origin main", true, None),
+            (format!("cd \"{abs}\"; ls;"), "git fetch origin main -q", true, Some("; git log --oneline -3; cat 'a && b'")),
+        ] {
+            let c = format!("{before} {fetch}{}", rest.unwrap_or(""));
+            let got = parse(&c, t.path()).unwrap_or_else(|| panic!("{c}"));
+            assert_eq!((got.cd.clone(), got.rest.as_deref()), (Some(PathBuf::from("my app")), rest), "{c}");
+            assert_eq!(bare(Some(got)), f("my app", "origin", &["main"], false, quiet, false), "{c}");
+        }
+    }
+
+    #[test]
+    fn every_look_on_the_list_may_stand_before_the_fetch() {
+        let t = folder();
+        for look in [
+            "ls",
+            "ls -la app",
+            "pwd",
+            "date",
+            "date -u",
+            "git status",
+            "git status --short",
+            "git remote -v",
+            "git branch",
+            "git branch -vv",
+            "git branch --show-current",
+            "git log --oneline -5",
+            "git log origin/main..HEAD",
+            "ls nope 2>/dev/null",
+            "ls nope 2>&1",
+            "git log --oneline | head -5",
+            "git status 2>&1 | tail -n 3",
+            "ls; git status",
+            "sleep 1; ls && git branch",
+        ] {
+            for join in ["&&", ";"] {
+                let c = format!("{look} {join} git fetch origin main");
+                assert_eq!(parse(&c, t.path()), f("", "origin", &["main"], false, false, false), "{c}");
+            }
+        }
+        // Around a `cd` too, when the shell gets there whatever the look says
+        for c in ["ls; cd app && git fetch origin main", "cd app; ls && git -C . fetch origin main", "cd app && ls && git pull --ff-only origin main"] {
+            assert_eq!(parse(c, t.path()).unwrap_or_else(|| panic!("{c}")).dir, PathBuf::from("app"), "{c}");
+        }
+    }
+
+    #[test]
+    fn anything_but_a_look_before_the_fetch_runs_as_written() {
+        let t = folder();
+        for before in [
+            // The two live shapes that stay out
+            "find / -maxdepth 6 \\( -name a.txt -o -name b.txt \\) -type f 2>/dev/null;",
+            "cd app\nls\ngit status\n",
+            // Quotes, `$`, backticks, globs, parentheses, newlines, `||`, a background `&`
+            "ls \"app\";",
+            "ls 'app';",
+            "ls $HOME;",
+            "ls `pwd`;",
+            "ls *.md;",
+            "ls ~;",
+            "(ls);",
+            "ls $(pwd);",
+            "ls app\\ x;",
+            "ls\n",
+            "ls ||",
+            "ls || true;",
+            "ls &",
+            "ls & sleep 1;",
+            "ls\u{a0}app;",
+            // Another redirect or pipe
+            "ls > out.txt;",
+            "ls >/dev/null;",
+            "ls 2> err.txt;",
+            "ls < in.txt;",
+            "ls | cat;",
+            "ls | head -3 | tail -1;",
+            "ls | tail -f;",
+            "ls | head -3 2>&1;",
+            // A command that can change something, or isn't on the list
+            "touch x;",
+            "env ls;",
+            "X=1 ls;",
+            "! ls;",
+            "date 12271508;",
+            "git branch new;",
+            "git branch -D old;",
+            "git branch -m old new;",
+            "git remote set-url origin app;",
+            "git remote -v update;",
+            "git remote;",
+            "git log --output out.txt;",
+            "git log --outp out.txt;",
+            "git -C app status;",
+            "git checkout main;",
+            "git stash;",
+            "ls;;",
+            "ls && &&",
+            // Where the fetch runs would depend on the look
+            "ls nope && cd app;",
+            "git status && cd \"app\";",
+        ] {
+            for fetch in ["git fetch origin main", "git pull --ff-only origin main"] {
+                let c = format!("{before} {fetch}");
+                assert_eq!(parse(&c, t.path()), None, "{c}");
+            }
+        }
+        assert_eq!(parse("ls; git status", t.path()), None, "no fetch");
+    }
+
+    /// A folder with a space, each space escaped ([`crate::server::dev::prepush::quoted_cd`]).
+    #[test]
+    fn a_cd_with_escaped_spaces_is_followed() {
+        let t = folder();
+        std::fs::create_dir_all(t.path().join("my big app")).unwrap();
+        let c = "cd my\\ big\\ app && git fetch origin main";
+        let got = parse(c, t.path()).unwrap_or_else(|| panic!("{c}"));
+        assert_eq!(got.cd, Some(PathBuf::from("my big app")));
+        assert_eq!(bare(Some(got)), f("my big app", "origin", &["main"], false, false, false));
+        for cd in ["cd my\\ big app", "cd my\\ $APP", "cd my\\  app", "cd my\\\\ app", "cd my\\\tapp", "cd \"my\\ app\"", "cd my\\ *", "cd ../my\\ app", "cd -\\ app", "cd my\\ app\\"] {
+            let c = format!("{cd} && git fetch origin main");
+            assert_eq!(parse(&c, t.path()), None, "{c}");
+        }
+    }
+
+    /// A push is judged and checked in the folder it runs in ([`crate::server::dev::prepush::pushes_in`]):
+    /// a fetch after the same `cd`s goes into that folder's repo, so the check compares with what
+    /// it brought.
+    #[test]
+    fn a_fetch_goes_where_a_push_would_run() {
+        use crate::server::dev::prepush::{pushes_in, Parsed};
+        let t = folder();
+        std::fs::create_dir_all(t.path().join("my app/web")).unwrap();
+        let root = t.path().canonicalize().unwrap();
+        let abs = root.display();
+        for (cds, dir) in [
+            ("".to_string(), ""),
+            ("cd app && ".to_string(), "app"),
+            ("cd app; ".to_string(), "app"),
+            ("cd \"my app\" && ".to_string(), "my app"),
+            ("cd 'my app'; ".to_string(), "my app"),
+            ("cd my\\ app && ".to_string(), "my app"),
+            ("cd my\\ app && cd web && ".to_string(), "my app/web"),
+            (format!("cd {abs}/my\\ app/web && "), "my app/web"),
+            (format!("cd \"{abs}/my app\"; "), "my app"),
+        ] {
+            for git in ["git", "git -C ."] {
+                let push = match pushes_in(&format!("{cds}{git} push origin feat/x"), Some(&root)) {
+                    Parsed::Pushes(list) => list[0].dir.clone(),
+                    other => panic!("{cds}{git}: {other:?}"),
+                };
+                assert_eq!(push, PathBuf::from(dir), "{cds}{git}");
+                for look in ["", "ls; ", "git status -sb && "] {
+                    let c = format!("{cds}{look}{git} fetch origin main");
+                    assert_eq!(parse(&c, &root).unwrap_or_else(|| panic!("{c}")).dir, push, "{c}");
+                    // In one command the push would be checked before the fetch ran
+                    let both = format!("{c} && git push origin feat/x");
+                    assert!(matches!(pushes_in(&both, Some(&root)), Parsed::Refused(_)), "{both}");
+                }
+            }
         }
     }
 

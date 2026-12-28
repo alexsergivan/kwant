@@ -498,3 +498,108 @@ async fn an_answer_to_the_card_finishes_no_other_step() {
     assert_eq!(t.turns_on(&STEPS), [0, 1, 1], "Finish gets its own turn");
     t.all_done().await;
 }
+
+/// review-card-takes-a-question: what the person writes picks neither choice. The card stays open
+/// with both, no step moves, and one turn answers them; the person's words stay in the chat.
+impl Team {
+    async fn still_waits(&self, card: &str, wrote: &str, reply: &str) {
+        self.until(reply).await;
+        let (id, _, choices) = self.card().await;
+        assert_eq!((id.as_str(), choices), (card, vec!["Fix it".to_string(), "Don’t fix it".to_string()]), "{wrote}");
+        assert_eq!(self.turns_on(&STEPS), [0, 1, 0], "{wrote}: no step moved");
+        let said = messages(&self.env, &self.chat).await;
+        assert_eq!(said.iter().filter(|m| m.sender_role == "kwant" && m.text.contains(reply)).count(), 1, "{wrote}: one reply");
+        let theirs: Vec<_> = said.iter().filter(|m| m.sender_role == "user" && m.text == wrote).collect();
+        assert_eq!(theirs.len(), 1, "{wrote}");
+        assert!(!theirs[0].meta.as_deref().unwrap_or_default().contains("question_answer"), "the app would fold it into the card");
+        assert_eq!(self.view().await["gate"]["choices"], json!(["Fix it", "Don’t fix it"]), "{wrote}");
+    }
+
+    /// A real note, typed without a name, starts the Build once.
+    async fn a_note_starts_the_build(&self) {
+        self.say("cover the retry").await;
+        self.until("Looking at it now.").await;
+        assert_eq!(self.turns_on(&STEPS), [1, 1, 0]);
+        assert_eq!(self.prompts("The person asked you to fix them, and said: “cover the retry”").len(), 1);
+        assert!(self.env.state.db.list_questions(Some("open"), Some(&self.chat), None).await.unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_question_typed_in_the_chat_keeps_the_card() {
+    let t = on_the_last_review("rruqchat", "superpowers", "before_build", "review", &[ONE_IMPORTANT, "It is the one in b.rs.", "Looking at it now."]).await;
+    t.review("The retry isn't covered").await;
+    let (card, ..) = t.card().await;
+    t.say("which ones?").await;
+    t.still_waits(&card, "which ones?", "It is the one in b.rs.").await;
+    t.a_note_starts_the_build().await;
+}
+
+/// Typed in the team's own chat, where the app names the team: the bot that asked answers.
+#[tokio::test]
+async fn a_question_typed_in_the_teams_chat_keeps_the_card() {
+    let t = on_the_last_review("rruqteam", "superpowers", "before_build", "review", &[ONE_IMPORTANT, "It is the one in b.rs.", "Looking at it now."]).await;
+    t.review("The retry isn't covered").await;
+    let (card, ..) = t.card().await;
+    post(&t.env, "/api/chat/send", json!({"channel_id": t.chat, "team_id": t.id, "sender_id": "user", "prompt": "which ones?"})).await;
+    t.still_waits(&card, "which ones?", "It is the one in b.rs.").await;
+    t.a_note_starts_the_build().await;
+}
+
+#[tokio::test]
+async fn a_question_on_the_card_keeps_it() {
+    let t = on_the_last_review("rruqcard", "superpowers", "never", "review", &[ONE_CRITICAL, "It is the one in b.rs.", "Looking at it now."]).await;
+    t.review("Anyone can read the notes.").await;
+    let (card, ..) = t.card().await;
+    let v = post(&t.env, &format!("/api/questions/{card}/answer"), json!({"text": "which ones?"})).await;
+    assert_eq!((&v["question"]["status"], &v["question"]["answer"]), (&json!("open"), &Value::Null), "{v}");
+    t.still_waits(&card, "which ones?", "It is the one in b.rs.").await;
+    t.a_note_starts_the_build().await;
+}
+
+#[tokio::test]
+async fn wait_to_the_builder_keeps_the_card() {
+    let t = on_the_last_review("rruqwait", "superpowers", "before_build", "review", &[ONE_IMPORTANT, "Nothing starts until you say.", "Looking at it now."]).await;
+    t.review("The retry isn't covered").await;
+    let (card, ..) = t.card().await;
+    t.say("@Ann wait").await;
+    t.still_waits(&card, "@Ann wait", "Nothing starts until you say.").await;
+    t.a_note_starts_the_build().await;
+}
+
+/// The Building tab's API: a question can come as the note of "ask_changes".
+#[tokio::test]
+async fn a_question_as_the_changes_apis_note_keeps_the_card() {
+    let t = on_the_last_review("rruqgate", "superpowers", "before_build", "review", &[ONE_IMPORTANT, "It is the one in b.rs.", "Looking at it now."]).await;
+    t.review("The retry isn't covered").await;
+    let (card, ..) = t.card().await;
+    let (s, v) = t.gate(json!({"action": "ask_changes", "note": "which ones?"})).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    t.still_waits(&card, "which ones?", "It is the one in b.rs.").await;
+    t.a_note_starts_the_build().await;
+}
+
+/// The answer list closes cards through this path.
+#[tokio::test]
+async fn a_question_through_the_answer_list_keeps_the_card() {
+    let t = on_the_last_review("rruqlist", "superpowers", "before_build", "review", &[ONE_IMPORTANT]).await;
+    t.review("The retry isn't covered").await;
+    let (card, ..) = t.card().await;
+    assert!(!kwnt::server::questions::answer_by_message(&t.env.state, &card, "wait").await);
+    assert_eq!(t.card().await.0, card);
+}
+
+/// A kwnt before this one closed the card on a question: the next turn asks again.
+#[tokio::test]
+async fn a_card_closed_on_a_question_is_asked_again() {
+    let t = on_the_last_review("rruqagain", "superpowers", "before_build", "review", &[ONE_IMPORTANT, "The notes are tidy."]).await;
+    t.review("The retry isn't covered").await;
+    let (card, ..) = t.card().await;
+    assert!(t.env.state.db.close_question(&card, "answered", Some("which ones?")).await.unwrap());
+    t.say("@Cid tidy the notes").await;
+    t.until("The notes are tidy.").await;
+    let (again, _, choices) = t.card().await;
+    assert_ne!(again, card);
+    assert_eq!(choices, ["Fix it", "Don’t fix it"]);
+    assert_eq!(t.turns_on(&STEPS), [0, 1, 0]);
+}
