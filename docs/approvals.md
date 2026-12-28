@@ -151,6 +151,22 @@ person takes it back (`DELETE /api/kwants/:id/always-allowed`, see [mcp-api.md](
 command only. Neither covers a payment or a Home Assistant lock, door or alarm, and "Always this
 session" on such a card allows that one call.
 
+## "Yes, and don't ask again" on a question
+
+This allows no tool. A bot that asks (`ask_user`) before it updates something already public can say
+what in the optional `update` field: `{name, address, yes_choice, tests}`. After two yeses in a row
+for the same address, tapped on the card in the same team (or, outside a team, to the same bot), the
+next card's `meta` has an `offer`. `POST /api/questions/:id/answer` with `{"choice", "always": true}`
+then answers it and saves the standing yes, or neither (`409` with `code: "standing_yes_refused"`,
+and the card stays open). It is kept as kind `update` in `always_allowed_team_risks` or
+`always_allowed_risks`, listed and taken back like the others.
+
+From then on the bot still asks, and kwant answers with one line in the chat (`kind:
+"standing_yes_used"`): no card and no notification. The person is asked as before when it costs money
+or can't be undone, a test failed or didn't finish, kwant holds a push the question names, it was used
+10 times in 24 hours, or the turn is a customer's, a guest's or one kwant started by itself. The rules
+are in `src/server/standing_yes.rs`.
+
 ## A no stays a no
 
 When the person presses Deny, the bot is told not to try it again or another way, and for the

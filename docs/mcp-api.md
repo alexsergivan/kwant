@@ -404,6 +404,8 @@ bot's approvals are `off`, or `smart` and the server marks the tool `readOnlyHin
      one, with `{}` all of them → `{"revoked": <count>, "always_allowed": [...what is left]}`.
      An empty body or only one of the two fields is `400`. The next call asks again, no restart
      needed. Deleting the bot, or its thread or channel, removes its answers too.
+   - A row of kind `update` is no tool's: it is the person's standing yes to updates of one public
+     address, with `name` and `address` (see [approvals.md](approvals.md)). `{"id"}` takes it back.
    On a Home Assistant server (its test or kwnt's last connection got `serverInfo.name`
    `home-assistant`; kept per server in `mcp_server_facts`, forgotten when its address changes),
    a call that acts on a lock, a door, a garage door, a gate or an alarm (see
