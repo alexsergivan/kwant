@@ -2026,7 +2026,7 @@ pub(super) async fn delegate_mentions(
         report_skipped(scope, skipped).await;
         return Vec::new();
     }
-    let earlier = scope.state.db.list_delegations(Some(&lead.id), None, 4 * MAX_DELEGATIONS_PER_REQUEST as i64).await;
+    let earlier = scope.state.db.list_delegations_from_channel(&lead.id, &cid, 4 * MAX_DELEGATIONS_PER_REQUEST as i64).await;
     // When the request started; a Continue has a fresh allowance, so it counts nothing
     let since = match resumed {
         Some(_) => Ok(None),
@@ -2039,11 +2039,7 @@ pub(super) async fn delegate_mentions(
         tracing::warn!(lead = %lead.id, context = %cid, "the earlier hand-offs can't be read, so nothing is handed on: {why}");
     }
     let since = since.ok().flatten();
-    let mine: Vec<_> = earlier
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|d| d.origin_channel_id.as_deref() == Some(cid.as_str()))
-        .collect();
+    let mine = earlier.unwrap_or_default();
     let open: Vec<&str> = mine.iter().filter(|d| d.is_open()).map(|d| d.specialist_kwant_id.as_str()).collect();
     // Delegations this user message already started, counting earlier follow-up rounds
     let mut this_request: Vec<_> = match resumed {
