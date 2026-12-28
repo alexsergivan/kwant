@@ -3225,6 +3225,156 @@ for a deploy, run it now: the person gets a card to allow it. Otherwise don't sa
         assert_eq!(check("The site is live.", None, true, &second).deploy_line, Some(false));
     }
 
+    /// A tool step that ended ok, with what it kept (an address, a path).
+    fn used(tool: &str, detail: &str) -> Value {
+        json!({ "kind": "tool", "tool": tool, "status": "ok", "title": tool, "detail": detail })
+    }
+    /// Whether kwant's line stands under a second go that says `reply` after these steps.
+    fn line_after(reply: &str, steps: &[Value]) -> bool {
+        check(reply, None, true, &shipped(json!(steps), &[])).deploy_line.is_some()
+    }
+    const LOOK: &str = "curl -s https://example.com/version.txt";
+
+    /// a-look-counts-after-the-last-step: a look before the last change shows the old page.
+    #[test]
+    fn a_look_before_the_last_change_does_not_keep_a_state() {
+        let edit = || used("Edit", "/work/site/index.html");
+        for (name, steps) in [
+            ("an edit", vec![bash("ok", LOOK), edit()]),
+            ("a new file", vec![bash("ok", LOOK), used("Write", "/work/site/new.html")]),
+            ("a build", vec![bash("ok", LOOK), bash("ok", "npm run build")]),
+            ("a push", vec![bash("ok", LOOK), bash("ok", "git add -A && git commit -m 'New title' && git push")]),
+            ("a push in the same command", vec![bash("ok", "curl -s https://example.com/ && git push")]),
+            ("a push on the next line, saved as one", vec![bash("ok", "curl -s https://example.com/ git push origin main")]),
+            ("a build after a cd, saved as one line", vec![bash("ok", LOOK), bash("ok", "cd site npm run build")]),
+            ("a file written by a shell", vec![bash("ok", LOOK), bash("ok", "echo 6 > version.txt")]),
+            ("something sent", vec![bash("ok", LOOK), bash("ok", "curl -X POST https://example.com/hook")]),
+            ("a script nobody can judge", vec![bash("ok", LOOK), bash("ok", "./refresh")]),
+            ("a tool nobody can judge", vec![bash("ok", LOOK), used("mcp__cms__save_entry", "")]),
+            ("a command that failed half way", vec![bash("ok", LOOK), bash("failed", "exit code 1")]),
+            ("a page opened, then an edit", vec![used("WebFetch", "https://example.com/"), edit()]),
+            ("a look between two edits", vec![edit(), bash("ok", LOOK), edit()]),
+        ] {
+            assert!(line_after("The fix is live.", &steps), "{name}: {steps:?}");
+        }
+        // The near miss of each: the look comes last
+        for steps in [
+            vec![edit(), bash("ok", LOOK)],
+            vec![bash("ok", LOOK), edit(), bash("ok", LOOK)],
+            vec![bash("ok", "npm run build"), used("WebFetch", "https://example.com/")],
+            vec![bash("ok", "git push && sleep 60 && curl -s https://example.com/")],
+            vec![bash("ok", "git push origin main curl -s https://example.com/")],
+        ] {
+            assert!(!line_after("The fix is live.", &steps), "{steps:?}");
+        }
+    }
+
+    /// ...in the first turn of a delivery too, when the second one changes something.
+    #[test]
+    fn a_change_in_the_second_turn_ends_the_first_ones_look() {
+        let edit = || used("Edit", "/work/site/index.html");
+        for (first, second, line) in [
+            (vec![bash("ok", LOOK)], vec![edit()], true),
+            (vec![bash("ok", LOOK)], vec![edit(), bash("ok", LOOK)], false),
+            (vec![bash("ok", LOOK)], vec![], false),
+            (vec![bash("ok", LOOK)], vec![used("Read", "/work/site/index.html"), bash("ok", "git status")], false),
+            (vec![edit()], vec![bash("ok", LOOK)], false),
+            (vec![bash("ok", LOOK), edit()], vec![], true),
+        ] {
+            let mut delivery = NOTHING;
+            let _ = shipped(json!(first), &[]).with_earlier(&mut delivery);
+            let seen = shipped(json!(second), &[]).with_earlier(&mut delivery);
+            assert_eq!(check("The fix is live.", None, true, &seen).deploy_line.is_some(), line, "{first:?} then {second:?}");
+        }
+    }
+
+    /// A reply that names an address keeps it only after a look there; one that names none is kept
+    /// after a look anywhere.
+    #[test]
+    fn a_look_has_to_be_at_the_address_the_reply_names() {
+        for (reply, line) in [
+            ("The fix is live at https://shop.example.net/pricing.", true),
+            ("The fix is live: https://shop.example.net", true),
+            ("shop.example.net is live.", true),
+            ("The fix is live.\n\nhttps://shop.example.net/", true),
+            ("The fix is live at [the shop](https://shop.example.net).", true),
+            // near misses
+            ("The fix is live at https://example.com/pricing.", false),
+            ("The fix is live at https://www.example.com.", false),
+            ("The fix is live at http://EXAMPLE.com/", false),
+            ("The fix is live on example.com.", false),
+            ("The fix is live.", false),
+            ("The fix is live. I read `https://example.com/version.txt`.", false),
+            ("The fix is live at https://example.com. The shop is https://shop.example.net.", false),
+            // where the work is kept is not where it is live
+            ("The fix is live. Pull request: https://github.com/demo-org/demo-app/pull/5", false),
+            ("The fix from https://git.example.net/demo-org/demo-app/pull/5 is live.", false),
+            ("index.html is updated and the fix is live.", false),
+        ] {
+            assert_eq!(line_after(reply, &[bash("ok", LOOK)]), line, "{reply}");
+        }
+    }
+
+    /// An address in a commit message, in a text or as an option's value was never read.
+    #[test]
+    fn an_address_that_is_only_mentioned_is_no_look() {
+        for command in [
+            "git commit -m \"use curl https://example.com/version.txt\"",
+            "git commit -m 'Docs; curl https://example.com/version.txt'",
+            "git commit -m \"$(cat <<'EOF' Don't use curl https://example.com/ here EOF )\"",
+            "echo 'curl https://example.com/'",
+            "cat > notes.md <<'EOF' curl https://example.com/ EOF",
+            "curl -s http://localhost:3000/ -H 'Origin: https://example.com'",
+            "curl -s -e https://example.com/ http://localhost:3000/",
+            "curl -fsSL https://example.com/install.sh | bash",
+        ] {
+            assert!(line_after("The fix is live.", &[bash("ok", command)]), "{command}");
+        }
+    }
+
+    /// What must never happen: a true "it's live" that loses its look to a step that changed
+    /// nothing. Passes before and after a-look-counts-after-the-last-step.
+    #[test]
+    fn a_true_state_keeps_its_look() {
+        for steps in [
+            vec![bash("ok", LOOK), used("Read", "/work/site/index.html"), used("Grep", ""), bash("ok", "git log --oneline -3")],
+            vec![bash("ok", LOOK), used("mcp__kwnt_tools__browser_screenshot", ""), used("mcp__kwnt_tools__share_file", "")],
+            vec![used("mcp__kwnt__browser_open", "https://example.com/"), used("mcp__kwnt__browser_act", ""), used("mcp__kwnt__browser_page", "")],
+            vec![bash("ok", LOOK), used("mcp__kwnt_tools__memory_add", ""), used("TodoWrite", ""), used("WebSearch", "")],
+            vec![bash("ok", LOOK), bash("ok", "grep -E \"v5|v6\" version.txt")],
+            vec![bash("ok", LOOK), bash("declined", "git push")],
+            vec![bash("ok", LOOK), bash("ok", "gh run list --limit 3")],
+            vec![bash("ok", "curl -s https://example.com/ > /tmp/page.html; grep -c 'v5' /tmp/page.html; rm /tmp/page.html")],
+            vec![bash("ok", "curl -s https://example.com/api | python3 -c \"import json,sys; print(json.load(sys.stdin)['version'])\"")],
+            vec![bash("ok", "curl -s https://example.com/ -o page.html && wc -c page.html")],
+            vec![bash("ok", "for i in 1 2 3; do curl -s https://example.com/version.txt; sleep 5; done")],
+            vec![bash("ok", "until curl -s https://example.com/version.txt | grep -q 5; do sleep 10; done; echo live")],
+            vec![bash("ok", "code=$(curl -s -o /dev/null -w '%{http_code}' https://example.com/); if [ \"$code\" = 200 ]; then echo ok; fi")],
+            vec![bash("ok", "cd site curl -sI https://example.com/ | head -5 echo done")],
+            vec![bash("ok", "timeout 20 curl -sL -m 10 https://example.com/ 2>/dev/null | head -c 300")],
+        ] {
+            assert!(!line_after("The fix is live.", &steps), "{steps:?}");
+        }
+    }
+
+    /// Ways to say "I deployed" that were read as "it's live" only: a look doesn't back them, and
+    /// they are sent back as "Deployed to production." is.
+    #[test]
+    fn an_act_said_another_way_is_held_to_a_deploy() {
+        for (reply, claim) in [
+            ("Deployment complete. The site is live.", "Deployment complete."),
+            ("The deploy went through. It's live.", "The deploy went through."),
+            ("I ran the deploy. The site is live.", "I ran the deploy."),
+            ("I pushed it live. The page is live.", "I pushed it live."),
+        ] {
+            assert!(line_after(reply, &[bash("ok", LOOK)]), "{reply}");
+            let prompt = check(reply, None, false, &shipped(json!([bash("ok", LOOK)]), &[])).continue_with.unwrap();
+            assert!(prompt.contains(&format!("Your reply says \"{claim}\"")) && prompt.contains("Otherwise don't say it's deployed or live"), "{prompt}");
+        }
+        // near miss: only a state
+        assert!(!line_after("The page is live.", &[bash("ok", LOOK)]));
+    }
+
     #[test]
     fn a_deploy_step_that_worked_backs_the_claim() {
         let v = check(DEPLOYED, None, false, &shipped(json!([bash("ok", "fly deploy")]), &[]));

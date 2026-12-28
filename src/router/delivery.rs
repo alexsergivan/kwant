@@ -1547,6 +1547,65 @@ mod tests {
         }
     }
 
+    /// Whether `ask` is a change with a link to give, from keywords and over the analyzer's Change.
+    fn is_a_change(ask: &str) -> bool {
+        let change = DeliveryPlan::for_kind(Change, PlanSource::Analyzer);
+        let plans = [None, Some(change)].map(|carried| {
+            plan_for_turn(TurnPlanInput { person_message: Some(ask), carried, git_repo: true, ..Default::default() }).expect("a plan")
+        });
+        let linked = plans.iter().filter(|p| p.kind == Change && p.show.contains(&Show::Link)).count();
+        assert!(linked != 1 && words_for_the_chat(ask) == (linked == 0), "{ask}: {plans:?}");
+        linked == 2
+    }
+
+    /// a-look-counts-after-the-last-step: words to write and a PR to open are a change; words about
+    /// a PR are not.
+    #[test]
+    fn words_and_a_pull_request_are_a_change() {
+        for ask in [
+            "write a summary and open the PR",
+            "write a summary, then open a pull request",
+            "write a short summary with a link to the changes",
+            "write the steps here and send me the link",
+        ] {
+            assert!(is_a_change(ask), "{ask}");
+        }
+        for ask in [
+            "write a summary of the PR",
+            "write a short summary of what the PR changes",
+            "write the steps to open a PR",
+            "write the steps to pull the latest version here",
+            "write a summary of the last two PRs here",
+        ] {
+            assert!(!is_a_change(ask), "{ask}");
+        }
+    }
+
+    /// Text the product shows is a change; words for the person are not.
+    #[test]
+    fn text_the_product_shows_is_a_change() {
+        for ask in [
+            "write the answers for the FAQ",
+            "write the text that appears when login fails",
+            "write a short text that is shown after the payment",
+            "write the text that shows up when the cart is empty",
+            "write the steps for the checkout",
+        ] {
+            assert!(is_a_change(ask), "{ask}");
+        }
+        for ask in [
+            "write the answers for the interview",
+            "write the answers here for the FAQ",
+            "write a summary of the FAQ",
+            "write a summary that shows what changed",
+            "write here the text that appears when login fails",
+            "write the steps for the deploy",
+            "write the steps for the checkout here",
+        ] {
+            assert!(!is_a_change(ask), "{ask}");
+        }
+    }
+
     /// sent-back-only-when-something-is-missing: "Let's publish this game" got a second go for a PR
     /// link when publishing was a setting. With nothing to build there is no PR to link.
     #[test]

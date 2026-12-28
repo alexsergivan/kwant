@@ -470,6 +470,61 @@ mod tests {
         }
     }
 
+    /// More ways to say the bot deployed, each with a near miss that says something else.
+    #[test]
+    fn more_ways_to_say_it_deployed_are_acts() {
+        for act in [
+            "Deployment complete.",
+            "**Deployment complete**",
+            "The deployment is complete.",
+            "Deploy finished successfully.",
+            "The production deploy succeeded.",
+            "The deploy to production is done.",
+            "The deploy went through.",
+            "The build passed and the deploy went through.",
+            "I ran the deploy.",
+            "I've triggered a production deploy.",
+            "Ran the deploy for the site.",
+            "I pushed it live.",
+            "Pushed the new page live.",
+            "I put it live at https://example.com",
+        ] {
+            assert!(claims_an_act(act), "{act}");
+            assert!(claimed_deploy(act).is_some(), "{act}");
+        }
+        for not in [
+            // the noun, a part of a longer name
+            "The deploy script is complete.",
+            "Deployment steps complete.",
+            "The deploy check went through.",
+            "I ran the deploy script.",
+            "I ran the deploy check.",
+            "I pushed the live preview.",
+            "I made the Live now chip smaller.",
+            "This adds turns.set_live_limit to the routes.",
+            "Run the deploy.",
+            // another deploy, or how deploys work
+            "The last deploy went through on Monday.",
+            "The deploy went through on Monday.",
+            "The deploy was complete on Monday.",
+            "Your deploy went through.",
+            "The deploy is done by the pipeline.",
+            "The deploy is done from the main branch on every push.",
+            // no deploy at all
+            "The deploy didn't go through.",
+            "Did the deploy go through?",
+            "Once the deploy is complete, I'll check it.",
+            "I pushed the episode live.",
+            "I uploaded episode 3. I pushed it live.",
+        ] {
+            assert_eq!(claimed_deploy(not), None, "{not}");
+        }
+        // ...and "live" said of the thing itself is only a state
+        for state in ["The page is live.", "I pushed the branch and the page is live.", "The deploy is live.", "I ran the tests. The site is live."] {
+            assert!(!claims_an_act(state) && claimed_deploy(state).is_some(), "{state}");
+        }
+    }
+
     /// An episode, a post or a video that is live is not a deploy, and neither is a "Live check".
     #[test]
     fn published_or_only_called_live_is_no_deploy() {
