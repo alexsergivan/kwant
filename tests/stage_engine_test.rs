@@ -1438,7 +1438,8 @@ async fn the_watchdog_carries_an_idle_step_on_then_marks_it_stuck() {
     let c = env.state.db.framework_change(&change_id).await.unwrap().unwrap();
     assert_eq!(c.drive.nudges, 3);
     assert!(c.drive.stuck_at.is_some());
-    assert!(c.drive.stuck_line.as_deref().is_some_and(|l| l.starts_with("Stuck at the Brainstorm of")), "{:?}", c.drive.stuck_line);
+    let line = "The Brainstorm step isn't finished after 3 more tries. To go on, write in the chat and say what's missing.";
+    assert_eq!(c.drive.stuck_line.as_deref(), Some(line));
     assert!(c.closed_at.is_none());
     let rows = env.state.db.away_failed(&SpaceId::default_space(), t0 - min(60), t0, 50).await.unwrap();
     let row = rows.iter().find(|r| r.id == change_id).expect("a Stuck row in Needs attention");
