@@ -2720,16 +2720,32 @@ pub async fn notify_in(state: &AppState, n: Notification, space: Option<&crate::
 /// [`notify_in`], marking a `spend_stopped` notification whose held turn was the person's own
 /// message (see [`super::spend_stop`]).
 pub async fn notify_held(state: &AppState, n: Notification, space: Option<&crate::db::spaces::SpaceId>, held_message: bool) {
-    send_notification(state, n, space, held_message, None).await
+    send_notification(state, n, space, held_message, About::default()).await
 }
 
 /// [`notify`] for a goal notice (34d): the push and the app's event name the goal, so a tap opens it on
 /// the Mission board instead of the bot's chat.
 pub async fn notify_goal(state: &AppState, n: Notification, goal_id: &str) {
-    send_notification(state, n, None, false, Some(goal_id.to_string())).await
+    send_notification(state, n, None, false, About { goal_id: Some(goal_id.to_string()), ..About::default() }).await
 }
 
-async fn send_notification(state: &AppState, n: Notification, space: Option<&crate::db::spaces::SpaceId>, held_message: bool, goal_id: Option<String>) {
+/// [`notify`] for a notice about a routine: the app's event names it, as the title is clipped and two
+/// routines can share a name. `waiting_for`: what it waits for (see [`super::sign_in_hold`]).
+pub async fn notify_routine(state: &AppState, n: Notification, routine_id: &str, waiting_for: Option<&str>) {
+    let about = About { routine_id: Some(routine_id.to_string()), waiting_for: waiting_for.map(String::from), ..About::default() };
+    send_notification(state, n, None, false, about).await
+}
+
+/// What a notification is about besides its bot and chat, for the app's event.
+#[derive(Default)]
+struct About {
+    /// Also in the push.
+    goal_id: Option<String>,
+    routine_id: Option<String>,
+    waiting_for: Option<String>,
+}
+
+async fn send_notification(state: &AppState, n: Notification, space: Option<&crate::db::spaces::SpaceId>, held_message: bool, about: About) {
     // A copy of a running kwant would tell the person everything twice
     if super::scheduler::off() {
         return;
@@ -2758,7 +2774,7 @@ async fn send_notification(state: &AppState, n: Notification, space: Option<&cra
     if !state.push.subscriptions().is_empty() {
         let payload = super::push::Payload::new(n.kind, &title, &body, space_id.clone(), n.channel_id.clone(), n.kwant_id.clone())
             .at(n.thread_id.clone(), n.card_id.clone())
-            .about_goal(goal_id.clone());
+            .about_goal(about.goal_id.clone());
         let push = state.push.clone();
         tokio::spawn(async move { push.send_all(&payload).await });
     }
@@ -2774,7 +2790,9 @@ async fn send_notification(state: &AppState, n: Notification, space: Option<&cra
         held_message,
         thread_id: n.thread_id,
         card_id: n.card_id,
-        goal_id,
+        goal_id: about.goal_id,
+        routine_id: about.routine_id,
+        waiting_for: about.waiting_for,
     });
     let Some(url) = state
         .db

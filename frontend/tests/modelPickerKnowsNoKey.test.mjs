@@ -1,5 +1,5 @@
 // model-picker-knows-no-key: an account that needs a key and has none is not offered in the model pickers and not counted
-// on its AI's card, though its address answers without a key. "What runs your bots" keeps to what the server does.
+// on its AI's card, though its address answers without a key. "What runs your bots" keeps to what the server does: it skips it.
 import assert from 'node:assert/strict';
 import test, { after, afterEach } from 'node:test';
 import { JSDOM } from 'jsdom';
@@ -214,7 +214,7 @@ test('alone in the route it gets the no-key sentence; with another account after
   const row = (list) => m.routeSummary([customEngine(list[0])], list, NOW)[0];
   assert.equal(row([router()]).note, 'It has no key and nothing else is ready, so bots will stop and say so.');
   assert.equal(row([router({}, { status: 'unreachable' })]).note, 'It has no key and nothing else is ready, so bots will stop and say so.');
-  assert.deepEqual([row([router(), home]).account.name, row([router(), home]).then, row([router(), home]).note], ['Spare models', ['Home server'], null]);
+  assert.deepEqual([row([router(), home]).account.name, row([router(), home]).then, row([router(), home]).note], ['Home server', [], null]);
 });
 
 // ---- picker-says-no-key-everywhere: must fail without that change ----
@@ -361,12 +361,12 @@ test('guard: a model that is really gone keeps today’s line when no account th
   assert.deepEqual([shown.model, shown.words], ['spare-large · Home server', '']);
 });
 
-test('guard: the route says what the server does, so it still starts with the account without a key', () => {
-  assert.equal(m.accountRoutable(router(), NOW), true);
+test('the route says what the server does, so it starts with the account that can run', () => {
+  assert.equal(m.accountRoutable(router(), NOW), false);
   assert.equal(m.accountRoutable(router({}, { status: 'key_rejected' }), NOW), false);
-  assert.deepEqual(m.tryOrder([home, router()], 'custom', NOW).map((p) => p.id), ['router', 'my-server']);
+  assert.deepEqual(m.tryOrder([home, router()], 'custom', NOW).map((p) => p.id), ['my-server']);
   const [row] = m.routeSummary([customEngine(router())], [router(), home], NOW);
-  assert.deepEqual([row.account.name, row.then], ['Spare models', ['Home server']]);
+  assert.deepEqual([row.account.name, row.then], ['Home server', []]);
 });
 
 test('guard: Off and out of usage keep their words without a key', () => {
