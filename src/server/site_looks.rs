@@ -32,9 +32,10 @@ impl SiteLooks {
         !self.hosts.is_empty()
     }
 
-    /// Whether a look stands at one of `named`, or anywhere when the reply names no address.
+    /// Whether a look stands at the site of one of the hosts `named` ([`same_site`]), or anywhere
+    /// when the reply names no address.
     pub fn at(&self, named: &[String]) -> bool {
-        self.any() && (named.is_empty() || self.hosts.iter().any(|h| named.contains(h)))
+        self.any() && (named.is_empty() || self.hosts.iter().any(|h| named.iter().any(|n| same_site(h, n))))
     }
 
     /// ...followed by `later` steps.
@@ -127,6 +128,13 @@ pub fn host_of(address: &str) -> Option<String> {
     let url = url::Url::parse(address).ok()?;
     let host = url.host_str()?.trim_end_matches('.').to_ascii_lowercase();
     (!host.contains(['$', '{'])).then(|| host.strip_prefix("www.").unwrap_or(&host).to_string())
+}
+
+/// Whether hosts `a` and `b` are one site: `example.com` and its `api.example.com`, never two names
+/// on shared hosting ([`crate::db::human_steps::registrable_domain`]).
+fn same_site(a: &str, b: &str) -> bool {
+    let site = |host: &str| crate::db::human_steps::registrable_domain(&format!("https://{host}/"));
+    a == b || site(a).is_some_and(|s| Some(s) == site(b))
 }
 
 /// The host of the address `text` starts with, when it is outside this machine and its private

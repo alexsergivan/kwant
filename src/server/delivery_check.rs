@@ -36,7 +36,7 @@
 //!   If the continuation still claims it, its reply gets kwant's own line ([`deploy_line`]). A
 //!   reply that only says something is live ("Version 5 is live.") may be true with no deploy in
 //!   it: its continuation may keep that after a look, and then gets no line ([`kept_state`]). Only
-//!   a look after the last change counts, at the address the reply names if it names one
+//!   a look after the last change counts, at the site the reply names if it names one
 //!   ([`super::site_looks`]). A deploy waiting on, unanswered on or declined on the production
 //!   floor's card is never a miss. Never a delivery note.
 //!
@@ -629,7 +629,7 @@ fn only_a_state(reply: &str, seen: &Seen) -> bool {
 }
 
 /// Whether the continuation's `reply` keeps a state after the delivery looked at a site
-/// ([`DeploySeen::looked`]), at the address it names if it names one ([`named_hosts`]): it was told
+/// ([`DeploySeen::looked`]), at the site it names if it names one ([`named_hosts`]): it was told
 /// to keep what it checked, so kwant's line would contradict it.
 fn kept_state(reply: &str, seen: &Seen) -> bool {
     seen.deploy.is_some_and(|d| d.looked)
@@ -3242,6 +3242,7 @@ for a deploy, run it now: the person gets a card to allow it. Otherwise don't sa
             ("shop.example.net is live.", true),
             ("The fix is live.\n\nhttps://shop.example.net/", true),
             ("The fix is live at [the shop](https://shop.example.net).", true),
+            ("The fix is live at https://example.com.shop.example.net/", true),
             // near misses
             ("The fix is live at https://example.com/pricing.", false),
             ("The fix is live at https://www.example.com.", false),
@@ -3257,6 +3258,69 @@ for a deploy, run it now: the person gets a card to allow it. Otherwise don't sa
         ] {
             assert_eq!(line_after(reply, &[bash("ok", LOOK)]), line, "{reply}");
         }
+    }
+
+    /// Whether kwant's line stands under a reply that names the host `named` after a look at `looked`,
+    /// the same for `curl` and for a page.
+    fn line_at(named: &str, looked: &str) -> bool {
+        let reply = format!("The fix is live at https://{named}/pricing.");
+        let looks = [bash("ok", &format!("curl -s https://{looked}/v1/status")), used("WebFetch", &format!("https://{looked}/"))];
+        let [shell, page] = looks.map(|look| line_after(&reply, &[look]));
+        assert_eq!(shell, page, "{named} named, {looked} looked at");
+        shell
+    }
+
+    /// A site's own API or status page is often at another address of it: a look there counts.
+    #[test]
+    fn a_look_at_another_address_of_the_same_site_counts() {
+        for (named, looked) in [
+            ("example.com", "api.example.com"),
+            ("api.example.com", "example.com"),
+            ("www.example.com", "status.example.com"),
+            ("a.example.co.uk", "b.example.co.uk"),
+            ("one.github.io", "one.github.io"),
+            ("203.0.113.7", "203.0.113.7"),
+        ] {
+            assert!(!line_at(named, looked), "{named} named, {looked} looked at");
+        }
+    }
+
+    /// ...and one at another site doesn't. On shared hosting every name is a site of its own.
+    #[test]
+    fn a_look_at_another_site_does_not_count() {
+        for (named, looked) in [
+            ("shop.example.net", "example.com"),
+            ("example.com", "notexample.com"),
+            ("one.example.co.uk", "two.sample.co.uk"),
+            ("one.github.io", "two.github.io"),
+            ("shop.vercel.app", "blog.vercel.app"),
+            ("203.0.113.7", "198.51.100.7"),
+        ] {
+            assert!(line_at(named, looked), "{named} named, {looked} looked at");
+        }
+    }
+
+    /// The same as a whole delivery: published in the first turn, checked in the second one at two
+    /// other addresses of the site the reply links.
+    #[test]
+    fn a_page_checked_through_the_sites_own_api_is_kept() {
+        const FIRST: &str = "The new page is live, as version 7 of [the item](https://www.example.com/items/7).";
+        const SECOND: &str = "Version 7 of [the item](https://www.example.com/items/7) is live. I read its saved versions: version 7, published.";
+        let mut delivery = NOTHING;
+        let first = shipped(json!([used("Edit", "/work/item/page.txt"), bash("ok", "python3 upload.py")]), &[]).with_earlier(&mut delivery);
+        assert!(check(FIRST, None, false, &first).continue_with.is_some(), "sent back once");
+        let second = shipped(
+            json!([
+                { "kind": "tool", "tool": "Bash", "status": "failed", "title": "Running `ls item; grep -rn version item`", "detail": "exit code 2" },
+                bash("ok", "cd \"/work/item\"; curl -s \"https://api.example.com/v1/items?ids=7\"; echo; cat item/upload.py | head -60; ls -la item 2>/dev/null; echo $HOME"),
+                used("ToolSearch", ""),
+                used("mcp__kwnt_tools__browser_open", "https://status.example.com/v1/items/7/saved-versions?limit=10"),
+            ]),
+            &[],
+        )
+        .with_earlier(&mut delivery);
+        let v = check(SECOND, None, true, &second);
+        assert!(v.missing.is_empty() && v.deploy_line.is_none(), "{v:?}");
     }
 
     /// An address in a commit message, in a text or as an option's value was never read.
