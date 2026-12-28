@@ -232,7 +232,11 @@ const PickHint: React.FC<{ id: string; health: Hint; onOpenSettings?: () => void
             <AlertTriangle size={12} /> No AI can run right now
           </p>
           <p className="text-warn/80">
-            {onSignInClaude ? (
+            {health.reason ? (
+              <>
+                {health.reason} <SettingsLink onOpenSettings={onOpenSettings} />
+              </>
+            ) : onSignInClaude ? (
               <>
                 Claude Code is installed but signed out. <SignInClaudeLink onSignInClaude={onSignInClaude} />
               </>

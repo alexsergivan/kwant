@@ -824,7 +824,7 @@ const AccountRow: React.FC<{
             {inUse && <span className="px-1.5 py-0.5 rounded-md bg-ok/15 text-meta font-medium text-ok">In use</span>}
           </div>
           <p className="text-meta leading-snug text-zinc-400 break-words">
-            {status.detail && <span className={isCustom ? statusText : status.tone === 'warn' || status.tone === 'error' ? 'text-warn' : status.tone === 'ok' ? 'text-zinc-200' : ''}>{status.detail}</span>}
+            {status.detail && <span className={isCustom || status.label === 'Key rejected' ? statusText : status.tone === 'warn' || status.tone === 'error' ? 'text-warn' : status.tone === 'ok' ? 'text-zinc-200' : ''}>{status.detail}</span>}
             {status.detail && <span className="text-zinc-500"> · </span>}
             <span className="text-zinc-500">{kindText}</span>
           </p>
@@ -909,7 +909,7 @@ const AccountRow: React.FC<{
             disabled={busy}
             onClick={() => setKeyOpen((v) => !v)}
             // The main button when the key is refused or missing. A key is optional only on servers not known to need one.
-            className={p.custom?.status === 'key_rejected' || lacksKey(p) ? primaryBtn : quietBtn}
+            className={p.custom?.status === 'key_rejected' || lacksKey(p) || (!isCustom && status.label === 'Key rejected') ? primaryBtn : quietBtn}
             aria-expanded={keyOpen}
             data-key-button
           >
