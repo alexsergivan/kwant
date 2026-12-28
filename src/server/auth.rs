@@ -371,6 +371,7 @@ fn exempt(path: &str) -> bool {
         || path == crate::mcp::oauth::CLIENT_DOCUMENT_PATH
         || path.starts_with("/api/mcp/permission/")
         || path.starts_with("/api/mcp/gateway")
+        || path.starts_with("/api/mcp/device/")
         || path == "/api/mcp/self"
         // Connected coding agents: the handler checks its own `kag_` bearer on every call
         || path == super::agents_connect::ENDPOINT
@@ -389,6 +390,9 @@ pub fn person_only(method: &Method, path: &str) -> bool {
         // Folders isolated bots used (#446 item 6): forgetting one lets host CLIs load its files
         // again, so only the person reads or changes the list
         ["", "api", "isolated-folders", ..] => true,
+        // mac-link: only the person links a Mac, sees what it shares or changes how it asks. The
+        // socket asks for a sign-in of its own on top (`device_link::connect`)
+        ["", "api", "device-link", ..] => true,
         // P5 tool notes: bots file them with `note_tool`; only the person reads, edits, fixes or
         // deletes them, and their text is what every bot with the tool sees
         ["", "api", "tool-notes", ..] => true,
@@ -643,6 +647,13 @@ pub(super) fn require_person_token(state: &AppState, headers: &HeaderMap, peer: 
     Ok(())
 }
 
+/// Whether the request is the signed-in person's own: the API token or a live sign-in, from this
+/// machine too. For what they share from their Mac, which only a sign-in can link in the first
+/// place. `KWNT_REQUIRE_TOKEN=never` has no sign-ins to ask for.
+pub(super) fn is_signed_in(state: &AppState, headers: &HeaderMap) -> bool {
+    state.api_token.require == Require::Never || presented_token_ok(&state.api_token, headers)
+}
+
 fn person_token_required() -> Response {
     (
         StatusCode::UNAUTHORIZED,
@@ -766,7 +777,7 @@ fn session_cookie(value: &str, max_age: u64, secure: bool) -> HeaderValue {
     .unwrap_or_else(|_| HeaderValue::from_static("kwnt_token=; Max-Age=0; Path=/"))
 }
 
-fn is_https(headers: &HeaderMap) -> bool {
+pub(super) fn is_https(headers: &HeaderMap) -> bool {
     header_str(headers, "x-forwarded-proto").is_some_and(|p| p.eq_ignore_ascii_case("https"))
 }
 
@@ -820,10 +831,13 @@ pub async fn create_session(
 /// `DELETE /api/auth/session`: ends this browser's session and clears the cookie.
 pub async fn delete_session(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if let Some(secret) = cookie_token(&headers) {
-        if let Some(id) = state.api_token.signin.session_id(secret) {
-            state.push.drop_session(&id);
-        }
+        let id = state.api_token.signin.session_id(secret);
         state.api_token.signin.revoke_secret(secret);
+        if let Some(id) = id {
+            state.push.drop_session(&id);
+            // After the session is gone, so a Mac linking right now can't slip in between
+            state.device_links.drop_session(&id).await;
+        }
     }
     let mut resp = StatusCode::NO_CONTENT.into_response();
     resp.headers_mut().insert(
@@ -969,7 +983,10 @@ pub async fn sessions(State(state): State<AppState>, headers: HeaderMap) -> Resp
 pub async fn revoke_session(State(state): State<AppState>, axum::extract::Path(id): axum::extract::Path<String>) -> Response {
     // A signed-out phone stops getting notifications too
     state.push.drop_session(&id);
-    if state.api_token.signin.revoke(&id) {
+    let revoked = state.api_token.signin.revoke(&id);
+    // A signed-out Mac's link closes and what it shared goes, now that it can't come back
+    state.device_links.drop_session(&id).await;
+    if revoked {
         StatusCode::NO_CONTENT.into_response()
     } else {
         deny(StatusCode::NOT_FOUND, "no such session")
@@ -1105,6 +1122,14 @@ mod tests {
         let (get, post, put, del) = (Method::GET, Method::POST, Method::PUT, Method::DELETE);
         assert!(person_only(&get, "/api/sandbox/t1/passwords"));
         assert!(person_only(&get, "/api/tool-notes"));
+        // mac-link: linking a Mac and what it shares
+        assert!(person_only(&get, "/api/device-link/ws"));
+        assert!(person_only(&get, "/api/device-link/devices"));
+        assert!(person_only(&del, "/api/device-link/devices/d1"));
+        assert!(person_only(&put, "/api/device-link/shares/s1"));
+        assert!(person_only(&get, "/api/device-link/calls"));
+        // A bot's turn uses a shared server here, with its own token
+        assert!(!person_only(&post, "/api/mcp/device/s1"));
         assert!(person_only(&post, "/api/life/receipts/lrcpt_a/undo"));
         assert!(person_only(&post, "/api/life/moments/lmom_a/undo-all"));
         assert!(person_only(&get, "/api/life/moments/lmom_a/event.ics"));

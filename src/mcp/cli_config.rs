@@ -10,7 +10,12 @@ use std::path::{Path, PathBuf};
 pub fn claude_config(ctx: &McpTurnContext) -> Value {
     let mut servers = Map::new();
     for s in &ctx.servers {
-        let entry = if s.transport == "http" {
+        let entry = if s.is_device() {
+            // It runs on the person's Mac: claude reaches it through kwant (`/api/mcp/device`)
+            let Some(gateway) = &ctx.gateway else { continue };
+            let headers = json!({"Authorization": format!("Bearer {}", gateway.token)});
+            json!({"type": "http", "url": gateway.device_url(&s.id), "headers": headers})
+        } else if s.transport == "http" {
             json!({"type": "http", "url": s.url, "headers": s.headers})
         } else {
             json!({"type": "stdio", "command": s.command, "args": s.args, "env": s.env})

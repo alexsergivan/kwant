@@ -3750,6 +3750,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
                 records: Default::default(),
                 kwnt_only: false,
                 media: None,
+                devices: None,
             }
         }
 

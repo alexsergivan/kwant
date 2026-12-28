@@ -452,7 +452,7 @@ pub struct McpServerRow {
 pub struct McpServer {
     pub id: String,
     pub name: String,
-    pub transport: String, // "stdio" | "http"
+    pub transport: String, // "stdio" | "http" | "device"
     pub command: Option<String>,
     pub args: Vec<String>,
     pub url: Option<String>,
@@ -478,6 +478,11 @@ impl McpServer {
             timeout_secs: row.timeout_secs,
             created_at: row.created_at,
         }
+    }
+
+    /// Shared from a linked Mac: nothing here starts or reaches it but that Mac's own link.
+    pub fn is_device(&self) -> bool {
+        self.transport == super::device_links::DEVICE_TRANSPORT
     }
 
     /// Every stored secret value, for redacting text that may echo them.

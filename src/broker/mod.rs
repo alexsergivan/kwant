@@ -404,6 +404,18 @@ impl PermissionBroker {
         }
     }
 
+    /// mac-link: forgets what is kept in memory of the "always allow" answers and unused late
+    /// Allows for the tools of the MCP server named `server`, for these bots. The stored rows are
+    /// deleted with the share itself (`db::device_links`), in one transaction.
+    pub async fn forget_server(&self, server: &str, kwant_ids: &[String]) {
+        self.load_saved().await;
+        let prefix = crate::mcp::namespaced_tool_name(server, "");
+        let of = |kwant: &String, tool: &str| kwant_ids.contains(kwant) && tool.starts_with(&prefix);
+        self.always_allowed.lock().await.retain(|(k, _, tool)| !of(k, tool));
+        self.bot_wide.lock().await.retain(|(k, kind, value)| !(kind == "app_tool" && of(k, value)));
+        self.grants.lock().await.retain(|g| !of(&g.kwant_id, &g.tool_name));
+    }
+
     pub async fn is_allowed_for_session(&self, kwant_id: &str, conversation: &str, tool_name: &str) -> bool {
         self.load_saved().await;
         self.always_allowed.lock().await.contains(&(
