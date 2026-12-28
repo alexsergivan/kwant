@@ -42,13 +42,14 @@ export const approvalLine = (tool?: string | null): string => {
  * The question in an item that asks the person to check whether a step went out. With the server's word for what may
  * have gone out (`check_noun`), the row names it: "Check if the Slack message went out". Without one, it is the
  * question from the server's sentence ("Check whether it went out, then tell Ann …"), which explains first and asks
- * last, too late for a row. Undefined for any other item, or when there is neither (an older or reworded server).
+ * last, too late for a row. A long explanation is cut, so "…" can stand before the question. Undefined for any other
+ * item, or when there is neither (an older or reworded server).
  */
 export const checkLine = (item: Pick<AwayItem, 'check_question' | 'check_noun' | 'summary'>): string | undefined => {
   if (!item.check_question) return undefined;
   const noun = item.check_noun?.trim();
   if (noun) return `Check if the ${noun} went out`;
-  return /(?:^|[.!?]\s+)(Check whether\s.*)$/.exec((item.summary ?? '').replace(/\s+/g, ' ').trim())?.[1];
+  return /(?:^|[.!?…]\s+)(Check whether\s.*)$/.exec((item.summary ?? '').replace(/\s+/g, ' ').trim())?.[1];
 };
 
 /**
