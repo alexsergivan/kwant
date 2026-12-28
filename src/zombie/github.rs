@@ -1088,6 +1088,68 @@ mod tests {
         assert_eq!(repo_of("https://api.github.com/repos/o/r?x=1"), None);
     }
 
+    /// A case whose own lookup never gets an answer stays as it is, and the scan still counts
+    /// as read.
+    #[tokio::test]
+    async fn a_lookup_that_times_out_changes_nothing() {
+        use crate::db::Database;
+        use crate::zombie::{hunt::scan_with, settings::Settings};
+        use axum::{extract::Query, routing::get, Json, Router};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let old = (Utc::now() - chrono::Duration::days(30)).to_rfc3339();
+        let listed = Arc::new(AtomicBool::new(true));
+        let lookups = Arc::new(AtomicUsize::new(0));
+        let (l, n) = (listed.clone(), lookups.clone());
+        let app = Router::new()
+            .route("/user", get(|| async { Json(serde_json::json!({"login": "alex"})) }))
+            .route(
+                "/issues",
+                get(move |Query(q): Query<std::collections::HashMap<String, String>>| async move {
+                    if q.get("filter").map(String::as_str) != Some("created") || !l.load(Ordering::SeqCst) {
+                        return Json(serde_json::json!([]));
+                    }
+                    Json(serde_json::json!([{
+                        "number": 1, "title": "Demo change", "body": "A small demo change.", "state": "open",
+                        "html_url": "https://github.com/demo-org/demo-app/issues/1",
+                        "repository_url": "https://api.github.com/repos/demo-org/demo-app",
+                        "user": {"login": "alex"}, "created_at": old
+                    }]))
+                }),
+            )
+            .route(
+                "/repos/demo-org/demo-app/issues/1",
+                get(move || async move {
+                    n.fetch_add(1, Ordering::SeqCst);
+                    std::future::pending::<Json<serde_json::Value>>().await
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(&tmp.path().join("data")).await.unwrap();
+        let settings = Settings { kwant_source: false, ..Default::default() };
+        let source = || {
+            let mut gh = GithubSource::new("demo", GithubConfig { api_base: base.clone() }, Zeroizing::new("demo-token".into()));
+            gh.http = reqwest::Client::builder().timeout(std::time::Duration::from_secs(3)).build().unwrap();
+            vec![Box::new(gh) as Box<dyn MissionSource>]
+        };
+        let now = Utc::now();
+        scan_with(&db, &source(), None, &settings, now).await.unwrap();
+        let before = db.zombie_cases_of_source("demo").await.unwrap();
+        assert_eq!(before.len(), 1);
+
+        listed.store(false, Ordering::SeqCst);
+        let r = scan_with(&db, &source(), None, &settings, now + chrono::Duration::days(7)).await.unwrap();
+        assert_eq!(lookups.load(Ordering::SeqCst), 1, "it was asked for");
+        assert_eq!(db.zombie_cases_of_source("demo").await.unwrap(), before);
+        assert!(r.sources[0].ok && r.sources[0].error.is_none(), "{r:?}");
+        server.abort();
+    }
+
     /// A mock GitHub on a private local port (9481–9484 on the shared server, any free one
     /// otherwise): Dev mode's reads send the ETag back, reuse the cached answer on a 304, and
     /// report a rate limit with its wait.
