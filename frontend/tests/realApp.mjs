@@ -25,7 +25,7 @@ const noop = () => {}, q = new URLSearchParams(location.search);
 localStorage.setItem('kwant_theme', q.get('theme'));
 if (q.get('side')) localStorage.setItem('kw.sidebar.width.spc_default', q.get('side'));
 applyAppearance(); document.documentElement.dataset.theme = q.get('theme');
-window.EventSource = class { constructor() { this.readyState = 0; setTimeout(() => { this.readyState = 1; this.onopen?.(new Event('open')); }, 0); } addEventListener() {} removeEventListener() {} close() {} };
+window.EventSource = class { constructor() { window.__sse = this; this.readyState = 0; setTimeout(() => { this.readyState = 1; this.onopen?.(new Event('open')); }, 0); } addEventListener() {} removeEventListener() {} close() {} };
 const space = { id: 'spc_default', name: 'Home', icon: '', color: '', sort: 0, is_default: true, archived_at: null, created_at: '', general_channel_id: 'ch1', counts: { bots: 5, ready_accounts: 1, unread: 0 } };
 const chat = q.get('chat');
 createRoot(document.getElementById('root')).render(<div className="kw-canvas h-[var(--kwnt-app-height,100dvh)] w-screen flex flex-col text-zinc-100 overflow-hidden font-sans"><div className="kw-desk-row flex-1 min-h-0 flex"><SpaceApp space={space} spaces={[space]} initialView={null} initialTarget={chat === 'studio' || chat === 'ch1' ? { channelId: chat } : { botId: chat }} onSwitchSpace={noop} onCreateSpace={noop} onOpenArchived={noop} onSpacesChanged={noop} onSpaceArchived={noop} onChatChange={noop} /></div></div>);
