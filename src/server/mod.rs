@@ -8,6 +8,7 @@ pub mod browser_input;
 pub mod browser_stream;
 pub mod mcp_oauth;
 pub mod mcp_routes;
+pub mod device_link;
 pub mod mcp_runtime;
 pub mod profile_routes;
 pub mod profile_turn;
@@ -254,6 +255,8 @@ pub struct AppState {
     pub moves: Arc<space_move_relay::Moves>,
     /// kwant Cloud O2: `/api/ready`'s reused database and vault results
     pub ready: Arc<ready::ReadyCache>,
+    /// mac-link: the Macs connected right now and the servers they share
+    pub device_links: Arc<crate::device_link::DeviceLinks>,
 }
 
 impl AppState {
@@ -288,6 +291,8 @@ impl AppState {
         let agent_vm = crate::sandbox::agent_vm::AgentVm::new(&config.data_dir, config.agents_in_vm.clone(), db.clone());
         // "Always allow" answers are kept in this database and come back after a restart (25e)
         broker.attach_store(db.clone());
+        let device_links =
+            Arc::new(crate::device_link::DeviceLinks::new(db.clone(), broker.clone(), event_sender.clone(), api_token.clone()));
         // One keep-awake holder for pocket apps and work in progress (keep-working-while-away P0)
         let pocket: Arc<crate::pocket::Hub> = Arc::default();
         let turns = turns::TurnRegistry::default().with_awake(pocket.awake.clone());
@@ -336,6 +341,7 @@ impl AppState {
             mission_runs: Arc::default(),
             spend: Arc::default(),
             agent_vm,
+            device_links,
             dictation: Arc::default(),
             pocket,
             moves: Arc::default(),
@@ -609,6 +615,11 @@ pub fn create_router(state: AppState) -> Router {
             "/api/mcp/servers/:id",
             get(mcp_routes::get_server).put(mcp_routes::update_server).delete(mcp_routes::delete_server),
         )
+        .route("/api/device-link/ws", get(device_link::connect))
+        .route("/api/device-link/devices", get(device_link::devices))
+        .route("/api/device-link/devices/:id", delete(device_link::remove_device))
+        .route("/api/device-link/shares/:server_id", put(device_link::update_share))
+        .route("/api/device-link/calls", get(device_link::calls))
         .route("/api/mcp/servers/:id/test", post(mcp_routes::test_server))
         .route("/api/mcp/servers/:id/oauth/start", post(mcp_oauth::start))
         .route("/api/mcp/servers/:id/oauth", delete(mcp_oauth::disconnect))

@@ -259,6 +259,7 @@ Compare: [Grok Bot](https://kwant.si/alternatives/grok-bot) · [Claude Duet](htt
   - [Connections API](docs/connections.md)
   - [Live activity and human steps API](docs/live-activity.md)
   - [MCP API](docs/mcp-api.md)
+  - [Servers shared from a Mac (API)](docs/device-link.md)
   - [Saved passwords](docs/saved-passwords.md)
   - [Loose ends (zombie hunter)](docs/zombie-hunter.md)
   - [Letters (camera to completed)](docs/camera-to-completed.md)

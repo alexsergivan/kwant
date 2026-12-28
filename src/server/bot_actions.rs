@@ -1208,10 +1208,17 @@ impl Ctx<'_> {
 
     // Bots
 
+    /// The space's tool servers as bots know them. mac-link: what a Mac shares isn't among them yet.
+    async fn tool_servers(&self) -> Vec<crate::db::models::McpServer> {
+        let mut servers = self.db().list_mcp_servers(&self.space).await.unwrap_or_default();
+        servers.retain(|s| !s.is_device());
+        servers
+    }
+
     async fn bot_list(&self) -> ToolResult {
         let bots = self.db().kwant_views(&self.space).await.unwrap_or_default();
         let profiles = self.db().list_profiles(&self.space).await.unwrap_or_default();
-        let servers = self.db().list_mcp_servers(&self.space).await.unwrap_or_default();
+        let servers = self.tool_servers().await;
         let mut out = String::from("Bots in your space:\n");
         for v in &bots {
             let k = &v.kwant;
@@ -1476,7 +1483,7 @@ impl Ctx<'_> {
         let mcp_ids = match args.get("mcp_servers") {
             None | Some(Value::Null) => None,
             Some(Value::Array(list)) => {
-                let servers = self.db().list_mcp_servers(&self.space).await.unwrap_or_default();
+                let servers = self.tool_servers().await;
                 let mut ids = Vec::new();
                 for item in list {
                     let r = item.as_str().unwrap_or("").trim();

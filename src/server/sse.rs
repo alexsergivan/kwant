@@ -16,9 +16,10 @@ use crate::db::Database;
 use crate::drivers::events::RuntimeEvent;
 
 /// Event types that belong to no space and so reach every scoped stream when their `space_id`
-/// is null. Empty today: every event names a kwant, chat, team, routine, skill or approval. An
-/// event that can't be placed in a space and isn't listed here never reaches a scoped stream.
-pub const GLOBAL_EVENTS: &[&str] = &[];
+/// is null: a linked Mac, which can share with every space. Every other event names a kwant, chat,
+/// team, routine, skill or approval. An event that can't be placed in a space and isn't listed
+/// here never reaches a scoped stream.
+pub const GLOBAL_EVENTS: &[&str] = &["device_link_changed"];
 
 /// Something an event names that decides its space.
 #[derive(Debug, Clone, PartialEq)]
@@ -57,6 +58,8 @@ pub fn owners(event: &RuntimeEvent) -> Vec<Owner> {
         | E::ToolCallPending { .. }
         | E::ToolCallCompleted { .. }
         | E::Activity { .. } => Vec::new(),
+        // A Mac's servers can be in any space ([`GLOBAL_EVENTS`])
+        E::DeviceLinkChanged { .. } => Vec::new(),
         // Never broadcast: the turn's stall watchdog and spend meter take them
         E::Progress | E::UsageSoFar { .. } | E::UsageDetail(_) | E::WaitingForRoom { .. } | E::RoomTaken => Vec::new(),
         E::ApprovalRequired { id, .. } | E::ApprovalWithdrawn { id, .. } | E::ApprovalWaiting { id, .. } => {
@@ -385,6 +388,7 @@ mod tests {
             E::IdeaUpdated { id: s("i"), status: s("ready"), space_id: s("spc_x") },
             E::BotRemoved { space_id: s("spc_x"), kwant_id: s("k"), name: s("Ava") },
             E::BotUpdated { space_id: s("spc_x"), kwant_id: s("k"), name: s("Ava") },
+            E::DeviceLinkChanged { device_id: s("d") },
             E::Notify {
                 kind: s("x"),
                 kwant_id: s("k"),
@@ -470,6 +474,7 @@ mod tests {
                 | E::IdeaUpdated { .. }
                 | E::BotRemoved { .. }
                 | E::BotUpdated { .. }
+                | E::DeviceLinkChanged { .. }
                 | E::Notify { .. } => {}
             }
         }
