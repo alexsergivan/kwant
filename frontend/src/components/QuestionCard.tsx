@@ -212,11 +212,14 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({ meta, messageId, kwa
         {/* kwant's own choice, apart from the bot's: a quick tap on the usual place stays a plain yes. */}
         {offer && around && (
           <div className="mx-4 mb-3 pt-3 border-t border-zinc-800 space-y-1.5" data-standing-offer="">
-            <p id={`${headingId}-offer`} className="text-meta leading-[18px] text-zinc-400 break-words">
-              {around.before}
-              <span className="text-zinc-200">{offer.address}</span>
-              {around.after}
-            </p>
+            <div id={`${headingId}-offer`} className="space-y-1 text-meta leading-[18px] text-zinc-400 break-words">
+              <p>
+                {around.before}
+                <span className="text-zinc-200">{offer.address}</span>
+                {around.after}
+              </p>
+              <p>{around.limits}</p>
+            </div>
             <button
               type="button"
               disabled={busy !== null}

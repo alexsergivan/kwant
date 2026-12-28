@@ -72,6 +72,8 @@ export interface AlwaysAllowed {
   value?: string;
   /** Bot rows: the server's own words ("api.example.com in every chat"), used only when kind can't be named. */
   label?: string | null;
+  /** `update` rows: when it ends by itself. The only kind that does. */
+  until?: string;
 }
 
 const KINDS: ConversationKind[] = ['thread', 'channel', 'direct', 'unknown'];
@@ -105,6 +107,7 @@ export function parseAlwaysAllowed(body: unknown): AlwaysAllowed[] | null {
       scope,
       ...(keyed ? { kind: grantKind, value } : {}),
       ...(scope === 'team' ? { id, team_name: teamName } : {}),
+      ...(grantKind === 'update' && typeof x.until === 'string' && !Number.isNaN(Date.parse(x.until)) ? { until: x.until } : {}),
       ...(keyed && typeof x.label === 'string' && x.label.trim() ? { label: x.label.trim() } : {}),
     });
   }

@@ -49,7 +49,7 @@ const StandingYesNote: React.FC<{ yes: StandingYes; now: number; className?: str
             onClick={takeBack}
             disabled={state === 'busy'}
             aria-label={takeBackLabel(yes)}
-            className="inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-[24px] px-1 -mx-1 font-medium text-zinc-200 underline-offset-2 hover:underline disabled:opacity-60 rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
+            className="inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-[24px] sm:-my-1 px-1 -mx-1 font-medium text-zinc-200 underline-offset-2 hover:underline disabled:opacity-60 rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
             data-standing-take-back=""
           >
             {state === 'busy' && <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />}

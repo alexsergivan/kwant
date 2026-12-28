@@ -79,12 +79,13 @@ export const hasEnded = (yes: Pick<StandingYes, 'until'>, now: number): boolean 
 const everyone = (y: Pick<StandingYes, 'scope' | 'covers'>, sentenceStart = false) =>
   y.scope === 'team' ? `${sentenceStart ? 'Every' : 'every'} bot in ${y.covers}` : y.covers;
 
-/** The offer's text around the address, which is shown brighter. */
-export function offerText(o: StandingOffer): { before: string; after: string } {
-  const times = o.yeses === 2 ? 'twice' : `${o.yeses} times`;
+/** The offer's two paragraphs. The first goes around the address, which is shown brighter. */
+export function offerText(o: StandingOffer): { before: string; after: string; limits: string } {
+  const team = o.scope === 'team';
   return {
-    before: `You’ve said yes to this ${times}. You can also say yes to the next updates of `,
-    after: `, by ${everyone(o)}: for ${o.days} days, at most ${o.a_day} a day. kwant goes by what ${o.scope === 'team' ? 'the bots say' : `${o.covers} says`}: it can’t check the address or the tests.`,
+    before: `You’ve said yes to this ${o.yeses === 2 ? 'twice' : `${o.yeses} times`}. You can also say yes to the next updates of `,
+    after: ` by ${everyone(o)}, for ${o.days} days and at most ${o.a_day} a day.`,
+    limits: `${team ? 'They still ask' : `${o.covers} still asks`} if a test failed, it costs money or it can’t be undone. kwant can’t check that, or the address: it goes by what ${team ? 'the bots say' : `${o.covers} says`}.`,
   };
 }
 
@@ -92,8 +93,11 @@ export const offerButton = (o: Pick<StandingOffer, 'name'>): string => `Yes, and
 
 const day = (at: number, year = false) => new Date(at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', ...(year ? { year: 'numeric' } : {}) });
 
+/** "until Jan 27": when a standing yes ends by itself. */
+export const untilText = (until: string): string => `until ${day(Date.parse(until))}`;
+
 /** The closed card's line while it holds. */
-export const givenText = (y: StandingYes): string => `${everyone(y, true)} won’t ask again before updating ${y.name}, until ${day(Date.parse(y.until))}.`;
+export const givenText = (y: StandingYes): string => `${everyone(y, true)} won’t ask again before updating ${y.name}, ${untilText(y.until)}.`;
 /** The same line after its last day. */
 export const endedText = (y: StandingYes): string => `“Don’t ask again” for updating ${y.name} ended on ${day(Date.parse(y.until))}.`;
 export const takenBackText = (y: StandingYes): string => `Taken back. ${everyone(y, true)} asks again before updating ${y.name}.`;

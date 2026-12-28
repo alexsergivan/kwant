@@ -5,6 +5,7 @@ import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useFocusAfterRender } from '../focusAfterRender';
 import { AlertTriangle, CheckCheck, Loader2, RotateCcw, ShieldCheck, ShieldOff, Undo2 } from 'lucide-react';
 import { AlwaysAllowed, alwaysAllowedApi, andList, grantName, grantRowParts, grantText, grantWhere, takeBackAllTeamNote, teamGrantCounts } from '../alwaysAllowed';
+import { untilText } from '../standingYes';
 import { GrantWords } from './GrantWords';
 import { relativeTime } from '../away';
 import {
@@ -433,7 +434,8 @@ export const AlwaysAllowedList: React.FC<{
           const tool = grantName(g);
           const words = grantRowParts(g);
           const where = grantWhere(g);
-          const when = g.created_at ? relativeTime(g.created_at, now) : '';
+          // The one kind that ends by itself says when, not since when
+          const when = g.until ? untilText(g.until) : g.created_at ? `allowed ${relativeTime(g.created_at, now)}` : '';
           const full = g.created_at && !Number.isNaN(Date.parse(g.created_at)) ? new Date(g.created_at).toLocaleString() : undefined;
           return (
             <li key={key} className="flex items-center justify-between gap-3 p-2.5" data-always-allowed-row>
@@ -446,8 +448,8 @@ export const AlwaysAllowedList: React.FC<{
                   {when && (
                     <>
                       {' · '}
-                      <time dateTime={g.created_at} title={full ? `Allowed ${full}` : undefined} className="whitespace-nowrap">
-                        allowed {when}
+                      <time dateTime={g.until ?? g.created_at} title={full ? `Allowed ${full}` : undefined} className="whitespace-nowrap">
+                        {when}
                       </time>
                     </>
                   )}
