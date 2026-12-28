@@ -2360,8 +2360,15 @@ async fn undo_template(state: &AppState, a: &BotAction) -> Result<(), Response> 
                 }
                 (StatusCode::CONFLICT, Json(body)).into_response()
             };
+            let mut steps = Vec::new();
+            if let Ok(Some(c)) = state.db.team_creation_by_action(&a.id).await {
+                for b in c.created.bots.iter().filter(|b| !b.existing) {
+                    steps.extend(state.db.open_human_steps_in_chats_of(&b.id).await.unwrap_or_default());
+                }
+            }
             match state.db.undo_team_creation(&a.id).await {
                 Ok(created) => {
+                    super::human_steps::chats_deleted(state, steps).await;
                     let mut gone: Vec<&str> = created.bots.iter().filter(|b| !b.existing).map(|b| b.id.as_str()).collect();
                     if created.new_team {
                         gone.push(&created.team_id);
