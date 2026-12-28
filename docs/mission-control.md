@@ -944,7 +944,11 @@ and text "Paused after 64 hand-offs for one message: A, B not sent yet. Press Co
 person typing "continue" while it's the newest bot message. Of two presses at the same moment one
 carries it on. Continuing hands only the waiting teammates the lead's reply, with a fresh allowance.
 It counts `tries` in the meta first and sets `resumed` true once every hand-off is saved, so when a
-restart comes in between, Continue works again and sends only what is missing. `waits_for` says which hand-off
+restart comes in between, Continue works again and sends only what is missing. The same goes for a
+database error: the notice and its Needs-you item stay open, and the button's answer is a 500 with
+the reason (when the lead's earlier hand-offs can't be read, nothing is tried at all). A teammate that
+is refused for another reason (it is gone, or already has the task) would be refused again, so that
+uses Continue up. `waits_for` says which hand-off
 from before the pause a waiting teammate waits for ("once @A has…"), also when that has ended by
 then: the teammate then gets its result, or doesn't start when it failed or was stopped, as after any
 wait. A notice from an older version has no `waits_for`.

@@ -1890,6 +1890,9 @@ const IN_CODE_BLOCK: &str = "the mention was inside code. Write the name as plai
 /// this chat, and why the lead's same line to it again isn't sent. A lead's other mention of it
 /// waits for that task instead (see [`delegate_mentions`]).
 const STILL_ON_IT: &str = "still working on an earlier task from this chat";
+/// What a hand-off needs couldn't be read, or it couldn't be saved: asked again it may work, so a
+/// Continue that ran into it can be pressed again (see [`super::budget::HeldBack::keep_open`]).
+const DATABASE_ERROR: &str = "database error";
 /// The same task, normalised, already went to this teammate for this user message.
 pub const REPEATED_TASK: &str = "already asked {name} exactly this in this request";
 /// The teammate's last [`FAILURE_STREAK_LEN`] delegations for this user message all failed.
@@ -1998,7 +2001,8 @@ pub(super) struct Relay<'a> {
 /// When the lead's earlier hand-offs or the chat's messages can't be read, nothing is handed on and
 /// the channel says "database error" for each teammate asked.
 /// `resumed`: the person pressed Continue on such a notice: only the teammates it held back are
-/// handed the work, with a fresh allowance. Returns the ids of the hand-offs it started (for the lead's push,
+/// handed the work, with a fresh allowance, and the notice stays open when a database error kept one
+/// of them from getting it. Returns the ids of the hand-offs it started (for the lead's push,
 /// see [`super::mention_push`]).
 pub(super) async fn delegate_mentions(
     scope: &TurnScope,
@@ -2023,6 +2027,10 @@ pub(super) async fn delegate_mentions(
     let speaker = relay.map_or(lead.id.as_str(), |r| r.from.id.as_str());
     let not_a_handoff = |id: &str| id == lead.id || id == speaker;
     if found.targets.iter().all(|&i| not_a_handoff(&scope.teammates[i].id)) {
+        if let Some(r) = resumed {
+            // Nobody is left to hand it to
+            r.handed_on(&scope.state).await;
+        }
         report_skipped(scope, skipped).await;
         return Vec::new();
     }
@@ -2077,7 +2085,7 @@ pub(super) async fn delegate_mentions(
         } else if just_reported.contains(&k.id) && crate::router::only_credited(text, &k.name) {
             skipped.push((k.name.clone(), CREDIT_ONLY.to_string()));
         } else if unread.is_some() {
-            skipped.push((k.name.clone(), "database error".to_string()));
+            skipped.push((k.name.clone(), DATABASE_ERROR.to_string()));
         } else if relay.is_some() && open.contains(&k.id.as_str()) {
             skipped.push((k.name.clone(), STILL_ON_IT.to_string()));
         } else if failure_streak(this_request.iter().copied(), &k.id) {
@@ -2193,7 +2201,7 @@ pub(super) async fn delegate_mentions(
                     Ok(d) => awaited = d.map(|d| d.id),
                     Err(why) => {
                         tracing::warn!(delegation = %id, specialist = %specialist.id, "what a held-back task waits for can't be read, so it isn't sent: {why}");
-                        skipped.push((specialist.name.clone(), "database error".to_string()));
+                        skipped.push((specialist.name.clone(), DATABASE_ERROR.to_string()));
                         continue;
                     }
                 }
@@ -2238,15 +2246,22 @@ pub(super) async fn delegate_mentions(
                 created.push(c);
             }
             // Its longer text is for a bot or program that can try again; the chat keeps its one line
-            Err((StatusCode::INTERNAL_SERVER_ERROR, _)) => skipped.push((specialist.name.clone(), "database error".to_string())),
+            Err((StatusCode::INTERNAL_SERVER_ERROR, _)) => skipped.push((specialist.name.clone(), DATABASE_ERROR.to_string())),
             Err((_, why)) => skipped.push((specialist.name.clone(), why.trim_end_matches('.').to_string())),
         }
     }
     // Only now, with the whole round created: a teammate that finished while the next one was
     // being created resumed the lead without it (CI on 8f41657: the Continue notice left out SEO)
     let ids: Vec<String> = created.iter().map(|c| c.delegation.id.clone()).collect();
+    let mut kept_open = false;
     if let Some(r) = resumed {
-        r.handed_on(&scope.state).await;
+        // Any other reason would be the same on the next press
+        kept_open = skipped.iter().any(|(_, why)| why == DATABASE_ERROR);
+        if kept_open {
+            r.keep_open();
+        } else {
+            r.handed_on(&scope.state).await;
+        }
     }
     for c in created {
         c.start(&scope.state).await;
@@ -2270,7 +2285,8 @@ pub(super) async fn delegate_mentions(
         }
     }
     report_skipped(scope, skipped).await;
-    if !capped.is_empty() {
+    // A notice that stays open still holds these back
+    if !capped.is_empty() && !kept_open {
         super::budget::pause_capped(scope, lead, &capped, &waits_for, this_request.len() + sent, text, user_prompt).await;
     }
     ids
