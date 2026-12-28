@@ -2508,11 +2508,12 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     };
 
     // send-works-without-live-updates: kwant answers but the stream isn't open, so the open chat is read instead.
+    const openChatBusy = () => {
+      const ctx = openCtxRef.current;
+      return !!ctx && (ctx in liveRef.current || turnsIn(turnsRef.current, ctx).length > 0 || !!messagesCacheRef.current[ctx]?.some((m) => m.id.startsWith('temp-')));
+    };
     const withoutLive = (withoutLiveRef.current = readWithoutLive({
-      busy: () => {
-        const ctx = openCtxRef.current;
-        return !!ctx && (ctx in liveRef.current || turnsIn(turnsRef.current, ctx).length > 0 || !!messagesCacheRef.current[ctx]?.some((m) => m.id.startsWith('temp-')));
-      },
+      busy: openChatBusy,
       sending: () => sendingRef.current > 0,
       readChat: () => refreshContext(openCtxRef.current),
       readTurns: () => rereadTurnsRef.current(true),
@@ -2538,6 +2539,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         void withoutLive.read();
       },
       held: () => link.waiting(),
+      // Any chat of this space, not only the open one.
+      busy: () => openChatBusy() || sendingRef.current > 0 || Object.keys(turnsRef.current).length > 0 || Object.keys(liveRef.current).length > 0,
     });
 
     return () => {

@@ -363,6 +363,9 @@ Sent on every change. The board can patch its list from `data` or refetch. The c
 kwant line (`meta.kind = "mission"`) in the mission's chat when a mission is proposed, approved or done,
 and when a task is verified or failed.
 
+After 15 seconds without an event the stream sends `event: alive`, a named event whose data is the plain word `alive`,
+not JSON. `onmessage` doesn't hear it; `addEventListener('alive', …)` does.
+
 ## 8. Where tasks come from (one task universe, only while `mission_board` is on)
 
 | source | created when | state |
