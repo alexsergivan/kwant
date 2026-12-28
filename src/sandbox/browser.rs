@@ -815,12 +815,39 @@ const PAYMENT_SIGNALS_JS: &str = r#"function (needle) {
     var f = el.form || (el.closest && el.closest('form'));
     return f || null;
   }
-  // Where a form sends. A form answers `f.action`, `f.getAttribute` and the like with its field
-  // of that name when it has one, so these are read past its fields
-  function formAddress(f) {
-    var a = Element.prototype.getAttribute.call(f, 'action');
+  // The address a form or a button names. A form answers `f.action`, `f.getAttribute` and the like
+  // with its field of that name when it has one, so these are read past its fields
+  function address(el, attribute) {
+    var a = Element.prototype.getAttribute.call(el, attribute);
     if (!a) return '';
-    try { return new URL(a, Object.getOwnPropertyDescriptor(Node.prototype, 'baseURI').get.call(f)).href; } catch (e) { return a; }
+    try { return new URL(a, Object.getOwnPropertyDescriptor(Node.prototype, 'baseURI').get.call(el)).href; } catch (e) { return a; }
+  }
+  function formElements(f) {
+    return Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, 'elements').get.call(f);
+  }
+  // The addresses that the submit buttons Enter may press in a field name for themselves. That is
+  // the form's first one in page order; each says which form it belongs to, which counts those
+  // outside it too, and image buttons, which `f.elements` leaves out
+  function enterSendsTo(el, f) {
+    var field = el.tagName === 'LABEL' ? el.control : el;
+    if (!f || !field) return [];
+    var tag = field.tagName, type = tag === 'INPUT' ? field.type : '', all;
+    var oneLine = tag === 'SELECT' || (tag === 'INPUT' && ['submit', 'button', 'image', 'reset'].indexOf(type) < 0);
+    // In these the page's own script says what Enter does, so each button counts
+    var scripted = tag === 'TEXTAREA' || tag.indexOf('-') > 0 || (field.isContentEditable && ['BUTTON', 'A', 'SUMMARY', 'INPUT'].indexOf(tag) < 0);
+    if (!oneLine && !scripted) return [];
+    try { all = Node.prototype.getRootNode.call(f).querySelectorAll('button, input'); } catch (e) { all = formElements(f); }
+    var buttons = Array.prototype.filter.call(all, function (b) {
+      return b.form === f && (b.type === 'submit' || b.type === 'image');
+    });
+    function on(b) { return !b.matches(':disabled'); }
+    if (oneLine) {
+      // A disabled first button stops Enter in a text box (HTML standard, "Implicit submission").
+      // From a date, a checkbox and the like Chrome presses the first one that isn't disabled
+      if (!/^(text|search|email|password|tel|url|number)$/.test(type)) buttons = buttons.filter(on);
+      buttons = buttons.slice(0, 1).filter(on);
+    }
+    return buttons.map(function (b) { return address(b, 'formaction'); }).filter(Boolean);
   }
   // Whether Enter here searches, filters or picks from an open list, so it sends nothing: by the
   // field's type and role, its form, or a name that starts with such a word ("Search mail", not
@@ -845,8 +872,7 @@ const PAYMENT_SIGNALS_JS: &str = r#"function (needle) {
   function pressedByEnter(el, f) {
     if (el.tagName === 'IFRAME' || (el.tagName.indexOf('-') > 0 && !el.hasAttribute('tabindex'))) return [''];
     if (!f || (el.tagName !== 'INPUT' && el.tagName !== 'SELECT')) return [];
-    var all = Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, 'elements').get.call(f);
-    return Array.prototype.filter.call(all, function (b) {
+    return Array.prototype.filter.call(formElements(f), function (b) {
       return b.type === 'submit' && (b.tagName === 'BUTTON' || b.tagName === 'INPUT');
     }).slice(0, 10).map(function (b) {
       var name = b.getAttribute('aria-label') || (b.tagName === 'INPUT' ? b.value : b.innerText) || b.title || '';
@@ -866,7 +892,7 @@ const PAYMENT_SIGNALS_JS: &str = r#"function (needle) {
     if (made && kind !== 'field' && !el.isContentEditable && role !== 'textbox') kind = 'button';
     var f = formOf(el), action = '', formCard = false;
     if (f) {
-      var a = el.getAttribute && el.getAttribute('formaction') ? el.formAction : formAddress(f);
+      var a = el.getAttribute && el.getAttribute('formaction') ? el.formAction : address(f, 'action');
       action = String(a || '');
       var inputs = Element.prototype.querySelectorAll.call(f, 'input');
       for (var i = 0; i < inputs.length; i++) if (isCard(inputs[i])) { formCard = true; break; }
@@ -879,7 +905,7 @@ const PAYMENT_SIGNALS_JS: &str = r#"function (needle) {
       else takesText = h === 'TEXTAREA' || h === 'SELECT' || (h !== 'BUTTON' && h !== 'A' && h !== 'SUMMARY' && held.isContentEditable);
     }
     return { label: label || '', kind: kind, in_form: !!f, form_action: action, form_card: formCard, card_field: isCard(el), made_name: !!made, takes_text: takesText,
-      enter_looks_up: looksUp(el, f), enter_presses: pressedByEnter(el, f) };
+      enter_sends_to: enterSendsTo(el, f), enter_looks_up: looksUp(el, f), enter_presses: pressedByEnter(el, f) };
   }
   var target = null;
   if (needle) {
