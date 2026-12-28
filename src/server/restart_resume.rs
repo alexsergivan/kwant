@@ -146,13 +146,28 @@ const SENDING_PAIRS: &[[&str; 2]] = &[["place", "order"], ["confirm", "order"], 
 
 /// Whether a control that reads `label` sends something: one of the words stands in it as a whole
 /// word ("Send newsletter", "Post reply"; not "Posts" or "Sender"), or a pair does ("Place your
-/// order"), or it ends in "check out" (not "Check out our blog"). For browser steps only.
+/// order"), or it says to check out ([`checks_out`]). For browser steps only.
 pub fn says_it_sends(label: &str) -> bool {
     let label = label.to_ascii_lowercase();
     let words: Vec<&str> = label.split(|c: char| !c.is_alphanumeric()).filter(|w| !matches!(*w, "" | "your" | "my")).collect();
     words.iter().any(|w| SENDING_WORDS.contains(w))
         || words.windows(2).any(|pair| SENDING_PAIRS.iter().any(|p| p == pair))
-        || words.ends_with(&["check", "out"])
+        || words.windows(2).enumerate().any(|(at, pair)| pair == ["check", "out"] && checks_out(&words[at + 2..]))
+}
+
+/// First words after "check out with" that name no way to pay.
+const NOT_PAID_WITH: &[&str] = &["our", "us", "the", "these", "this", "friends"];
+
+/// Whether `rest`, the words after "check out", keep it about an order: none, or only "now",
+/// "securely", "as guest", the cart, and "with" a short name ("Check out your cart with PayPal").
+/// Any other word makes it something to look at ("Check out our blog").
+fn checks_out(rest: &[&str]) -> bool {
+    match rest {
+        [] => true,
+        ["now" | "securely" | "cart" | "bag" | "basket" | "order", rest @ ..] | ["as", "guest", rest @ ..] | ["as", "a", "guest", rest @ ..] => checks_out(rest),
+        ["with", name @ ..] => (1..=3).contains(&name.len()) && !NOT_PAID_WITH.contains(&name[0]),
+        _ => false,
+    }
 }
 
 /// The step a restart cut off mid-call that reaches outside, if any: then the reply isn't
@@ -311,6 +326,28 @@ mod tests {
         for label in [
             "Subscribed", "Subscribers", "Unsubscribe", "Confirm", "Confirm age", "Order history", "Your order", "Place", "Order a place",
             "Check out our blog", "Booking",
+        ] {
+            assert!(!says_it_sends(label), "{label}");
+        }
+    }
+
+    #[test]
+    fn a_control_that_checks_out_says_it_sends_whatever_follows_about_the_order() {
+        for label in [
+            "Check out now", "CHECK OUT NOW \u{2192}", "Check out with PayPal", "Check out with Shop Pay", "Check out with a credit card",
+            "Check out as guest", "Check out as a guest", "Check out your cart", "Check out my bag", "Check out your basket",
+            "Check out your order", "Check out securely", "Check out securely with Klarna", "Check out your cart now", "Continue to check out now",
+        ] {
+            assert!(says_it_sends(label), "{label}");
+        }
+    }
+
+    #[test]
+    fn a_control_that_shows_something_to_look_at_does_not_say_it_sends() {
+        for label in [
+            "Check out our blog", "Check out the new collection", "Check out what's new", "Check out now trending", "Check out with our guide",
+            "Check out with", "Check out as seen on TV", "Check out your order history", "Check out our bags", "Check out my bag collection",
+            "Check out your basketball stats", "Check out secure payments", "Check in now", "Checked out now",
         ] {
             assert!(!says_it_sends(label), "{label}");
         }
