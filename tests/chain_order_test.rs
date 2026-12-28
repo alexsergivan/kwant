@@ -1336,6 +1336,16 @@ impl Stuck {
         wait_for("the task to wait for the newer one", || async { self.row(id).await.after_delegation_id.as_deref() == Some(after) }).await;
     }
 
+    /// `id` waits for `after` right now; if not, says what it waits for instead.
+    async fn is_behind(&self, id: &str, after: &str, what: &str) {
+        let now = self.row(id).await.after_delegation_id;
+        let instead = match &now {
+            Some(other) => Some(self.row(other).await),
+            None => None,
+        };
+        assert_eq!(now.as_deref(), Some(after), "{what}; it waits for {:?}", instead.map(|d| (d.title, d.status, d.task)));
+    }
+
     async fn ended(&self, id: &str) -> kwnt::db::threads::Delegation {
         wait_for("the hand-off to end", || async { !self.row(id).await.is_open() }).await;
         self.row(id).await
@@ -1493,18 +1503,19 @@ async fn an_answer_just_before_the_move_starts_the_waiting_task_once() {
 async fn a_waiting_task_never_waits_for_work_that_waits_for_it() {
     let s = stuck(46).await;
     s.an_replies("Fine.");
-    s.lead_says("@An46, once @Wr46 has the summary, check it.").await;
+    // Without an @, Wr isn't handed anything new: what An waits for is Wr's parked task itself
+    s.lead_says("@An46, once Wr46 has the summary, check it.").await;
     let check = s.next_to(&s.an, 2).await;
     s.settled().await;
-    assert_eq!(s.row(&check).await.after_delegation_id.as_deref(), Some(s.parked.as_str()));
-    assert_eq!(s.row(&s.parked).await.after_delegation_id.as_deref(), Some(s.old.as_str()), "it stays where it was");
+    s.is_behind(&check, &s.parked, "An's new task waits for Wr's parked one").await;
+    s.is_behind(&s.parked, &s.old, "Wr's task stays where it was").await;
 
     let release = s.file("sc");
     behave("Sc46", &format!("WAIT:{}\nMarket scanned.", release.display()));
     s.lead_says("@Sc46 please scan the market. @An46, once @Sc46 has the scan, list the sources.").await;
     let sources = s.next_to(&s.an, 3).await;
     wait_for("Sc's turn", || async { !prompts_of("Sc46").is_empty() }).await;
-    assert_eq!(s.row(&s.parked).await.after_delegation_id.as_deref(), Some(s.old.as_str()), "it stays where it was");
+    s.is_behind(&s.parked, &s.old, "Wr's task stays where it was").await;
     std::fs::write(&release, "").unwrap();
     s.waits_for(&sources, &check).await;
 
@@ -1514,6 +1525,28 @@ async fn a_waiting_task_never_waits_for_work_that_waits_for_it() {
     }
     s.settled().await;
     assert_eq!((s.wr_prompts().len(), prompts_of("An46").len()), (1, 4), "each ran once, and An took the answer");
+}
+
+/// The same one step further: "once @Wr50 has…" hands Wr a second task, which waits behind its parked
+/// one, and An's newer work waits for that second task.
+#[tokio::test]
+async fn a_waiting_task_never_waits_for_work_that_waits_for_its_second_try() {
+    let s = stuck(50).await;
+    s.an_replies("Fine.");
+    s.lead_says("@An50, once @Wr50 has the summary, check it.").await;
+    let check = s.next_to(&s.an, 2).await;
+    let again = s.next_to(&s.wr, 2).await;
+    s.settled().await;
+    s.is_behind(&check, &again, "An's new task waits for Wr's second one").await;
+    s.is_behind(&again, &s.parked, "Wr's second task waits for its first").await;
+    s.is_behind(&s.parked, &s.old, "Wr's first task stays where it was").await;
+
+    s.answer(&s.question).await;
+    for id in [&s.parked, &again, &check] {
+        assert_eq!(s.ended(id).await.status, "completed");
+    }
+    s.settled().await;
+    assert_eq!((s.wr_prompts().len(), prompts_of("An50").len()), (2, 3), "each ran once, and An took the answer");
 }
 
 /// Handing the work to Wr again doesn't help while its first task waits: the second waits behind it.
