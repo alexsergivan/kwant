@@ -248,8 +248,8 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCard
   const hadFocus = useRef(false);
   const hadKeyFocus = useRef(false);
   const [narrow, setNarrow] = useState(false);
-  /** A phone narrower than 390 px, as `max-[389px]:` in the classes below. */
-  const small = useMedia('(max-width: 389px)');
+  /** A phone held upright, as `max-[479px]:` in the classes below. */
+  const upright = useMedia('(max-width: 479px)');
   const [whole, setWhole] = useState(false);
 
   // Leaving: the last ask fades for 120 ms (none under reduced motion) instead of vanishing mid-read.
@@ -561,11 +561,15 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCard
   const even = phone && !gone && checkBeforeRetry(item, action);
   // Below 390 px, Mark handled beside a short label: the same width for both leaves room for its whole check icon.
   const tight = phone && resolving && !gone && !stopHere;
-  // With Stop as a third button there, the main one has a row of its own, and the other two share the row below.
-  const twoRows = phone && small && clearable && !!stopHere && !!action;
+  // With Stop as a third button, up to 479 px: the main one has a row of its own, and the other two share the row below.
+  const twoRows = phone && upright && clearable && !!stopHere && !!action;
   const inColumn = phone && (action === 'browser' || action === 'tools') && !gone;
-  // Beside a longer label ("Answer <bot>") Mark handled has room for its words only.
+  // Beside a longer label ("Answer <bot>") below 390 px, Mark handled is only as wide as its words: the name gets the rest.
+  // From there to 479 px the name may come nearer to its button's edges before it ends in "…". The 30 px are what the usual
+  // padding and border take, so both buttons stay as wide as they were.
   const wordsOnly = phone && !!action && !stopHere && !even && !tight && !inColumn;
+  // Beside Stop alone ("Go to the question") the main button takes a bit more of the row there.
+  const besideStop = phone && !!stopHere && !clearable && !inColumn;
   const btnH = phone ? 'h-11 text-ui' : 'h-8';
   const Icon = gone ? Inbox : started ? Check : action ? ICON[action] : null;
   const busyAct = acting && resolving;
@@ -593,7 +597,7 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCard
       aria-label={markHandledName(bot, !!item.prepush_hold)}
       title={markHandledHint(bot, !!item.prepush_hold)}
       onClick={(e) => void clear(e.currentTarget)}
-      className={`kw-btn-ghost ${btnH} ${phone ? 'flex-1' : ''} ${even || twoRows ? 'px-2' : tight || wordsOnly ? 'max-[389px]:px-2' : ''} disabled:opacity-60 disabled:cursor-default`}
+      className={`kw-btn-ghost ${btnH} ${phone ? 'flex-1' : ''} ${even || twoRows ? 'px-2' : tight ? 'max-[389px]:px-2' : wordsOnly ? 'max-[389px]:flex-none max-[389px]:px-2' : ''} disabled:opacity-60 disabled:cursor-default`}
     >
       {clearing ? <Loader2 size={13} aria-hidden="true" className="kw-dict-spin shrink-0" /> : <Check size={13} aria-hidden="true" className={even || twoRows ? 'shrink-0' : tight ? 'max-[389px]:shrink-0' : wordsOnly ? 'max-[389px]:hidden' : undefined} />}
       {clearing ? (phone ? 'Marking…' : 'Marking handled…') : MARK_HANDLED}
@@ -624,10 +628,10 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCard
       aria-describedby={`${lineId} ${hintId}`}
       onClick={(e) => void act(e.currentTarget)}
       // Neither button is filled until the person has checked: Retry could send it a second time.
-      className={`${!gone && checkBeforeRetry(item, action) ? 'kw-btn-ghost' : 'kw-btn-primary'} ${btnH} ${twoRows ? 'min-w-0 basis-full' : even ? 'flex-1 px-2' : phone ? `flex-[1.4] ${tight ? 'max-[389px]:flex-1 max-[389px]:px-2' : wordsOnly ? 'max-[389px]:min-w-0 max-[389px]:px-1.5' : ''}` : ''} whitespace-nowrap`}
+      className={`${!gone && checkBeforeRetry(item, action) ? 'kw-btn-ghost' : 'kw-btn-primary'} ${btnH} ${twoRows ? 'min-w-0 basis-full' : even ? 'flex-1 px-2' : phone ? `flex-[1.4] ${tight ? 'max-[389px]:flex-1 max-[389px]:px-2' : wordsOnly ? 'max-[479px]:min-w-0 max-[479px]:basis-[30px] max-[479px]:px-[3px] max-[389px]:px-1.5' : besideStop ? 'max-[389px]:flex-[1.7]' : ''}` : ''} whitespace-nowrap`}
     >
       {busyAct ? <Loader2 size={14} aria-hidden="true" className="kw-dict-spin shrink-0" /> : Icon && <Icon size={14} aria-hidden="true" className="shrink-0" />}
-      {small && action === 'reply' && !gone ? <span className="min-w-0 truncate">{label}</span> : label}
+      {upright && action === 'reply' && !gone ? <span className="min-w-0 truncate">{label}</span> : label}
     </button>
   );
   const buttons = (
