@@ -19,11 +19,13 @@ const nameOf = (el) => el.openingElement.name.name ?? 'X.Y';
 const host = (name) => /^[a-z]/.test(name ?? 'X');
 const attrs = (open) => Object.fromEntries(open.attributes.filter((a) => a.type === 'JSXAttribute').map((a) => [a.name.name, a.value]));
 
-/** [{ at: 'Panel.tsx <div>', line, html: [every condition true, every condition false] }] */
-export function controlsWithoutOutline() {
+/** `quiet`: the controls that switch their outline off and name nothing else, [{ at: 'Panel.tsx <div>', line, html: [every
+ *  condition true, every condition false] }]. `mistaken`: every field that can have a mistake, whatever it names for the
+ *  focus, drawn while it has one: its error style often replaces the focus style. */
+export function controlsInSource() {
   const files = readdirSync(src, { recursive: true }).map((f) => f.replaceAll('\\', '/')).filter((f) => /\.tsx?$/.test(f) && !f.endsWith('.d.ts'));
   const parsed = files.map((f) => { const code = readFileSync(src + f, 'utf8'); return { f, code, ast: parseAst(code, { lang: f.endsWith('x') ? 'tsx' : 'ts' }) }; });
-  const everywhere = new Map(), found = [];
+  const everywhere = new Map(), quiet = [], mistaken = [];
   for (const p of parsed) {
     p.names = new Map();
     walk(p.ast, (n, up) => {
@@ -54,8 +56,8 @@ export function controlsWithoutOutline() {
     }
   };
   /** The JSX as HTML; the control itself gets data-hit. */
-  const draw = (p, n, no, hit) => {
-    const d = (x) => draw(p, x, no, hit), holds = (x) => { let yes = false; walk(x, (m) => { yes ||= m === hit; }); return yes; };
+  const draw = (p, n, no, hit, wrong = false) => {
+    const d = (x) => draw(p, x, no, hit, wrong), holds = (x) => { let yes = false; walk(x, (m) => { yes ||= m === hit; }); return yes; };
     if (Array.isArray(n)) return n.map(d).join('');
     switch (n?.type) {
       case 'JSXText': return esc(n.value.replace(/\s+/g, ' '));
@@ -71,7 +73,7 @@ export function controlsWithoutOutline() {
         const tag = nameOf(n), a = attrs(n.openingElement), cls = esc(text(p, a.className, no));
         if (!host(tag)) return n.children.length ? d(n.children) : `<i class="${cls}" style="display:inline-block;width:14px;height:14px"></i>`; // an icon
         const kept = Object.keys(a).filter((k) => /^(data-.+|type|placeholder)$/.test(k)).map((k) => [k, text(p, a[k], no)]).filter(([k, v]) => v || a[k]?.type !== 'JSXExpressionContainer').map(([k, v]) => ` ${k}="${esc(v)}"`).join('');
-        const open = `<${tag} class="${cls}"${kept}${n.openingElement === hit ? ' data-hit tabindex="0"' : ''}>`;
+        const open = `<${tag} class="${cls}"${kept}${n.openingElement === hit ? ` data-hit tabindex="0"${wrong ? ' aria-invalid="true"' : ''}` : ''}>`;
         return /^(input|img|br|hr)$/.test(tag) ? open : `${open}${d(n.children)}</${tag}>`;
       }
       default: return '';
@@ -82,10 +84,12 @@ export function controlsWithoutOutline() {
     const tag = n.name.name, a = attrs(n), tab = a.tabIndex ? p.code.slice(a.tabIndex.start, a.tabIndex.end) : '';
     const arrows = /^(menuitem|option|tab|radio|treeitem|gridcell)/.test(text(p, a.role)); // Tab skips it, the arrow keys don't
     if (!arrows && (tab === '{-1}' || !(['a', 'button', 'input', 'select', 'textarea', 'summary'].includes(tag) || /\b0\b/.test(tab)))) return;
+    const around = up.filter((u) => u.type === 'JSXElement'), boxes = around.slice(0, -1).filter((u) => host(nameOf(u))), top = boxes.slice(-3)[0] ?? around.at(-1);
+    const at = `${p.f.replace('components/', '')} <${tag}>`, line = p.code.slice(0, n.start).split('\n').length;
+    if (a['aria-invalid']) mistaken.push({ at, line, html: draw(p, top, false, n, true) });
     const classes = [false, true].map((no) => text(p, a.className, no)).join(' ').split(/\s+/);
     if (!classes.some((c) => /^(focus:|focus-visible:)?outline-none$/.test(c)) || classes.some((c) => /^focus(-visible)?:(ring|shadow|border|outline(?!-none|-offset))/.test(c))) return;
-    const around = up.filter((u) => u.type === 'JSXElement'), boxes = around.slice(0, -1).filter((u) => host(nameOf(u))), top = boxes.slice(-3)[0] ?? around.at(-1);
-    found.push({ at: `${p.f.replace('components/', '')} <${tag}>`, line: p.code.slice(0, n.start).split('\n').length, html: [false, true].map((no) => draw(p, top, no, n)) });
+    quiet.push({ at, line, html: [false, true].map((no) => draw(p, top, no, n)) });
   });
-  return found;
+  return { quiet, mistaken };
 }

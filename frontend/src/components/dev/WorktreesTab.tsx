@@ -821,7 +821,7 @@ const CreateDialog: React.FC<{
                 autoComplete="off"
                 aria-invalid={!!fieldErr || undefined}
                 aria-describedby={fieldErr ? `${ids.err} ${ids.hint}` : ids.hint}
-                className={`${field} font-mono ${fieldErr ? 'border-bad/70' : 'border-sky-400/60'}`}
+                className={`${field} font-mono ${fieldErr ? 'border-bad' : 'border-sky-400/60'}`}
                 data-wt-branch-input
               />
               {fieldErr && (

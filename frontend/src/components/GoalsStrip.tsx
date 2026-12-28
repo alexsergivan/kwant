@@ -94,7 +94,7 @@ const linkBtn = `inline-flex items-center min-h-[40px] sm:min-h-0 rounded text-s
 // makes the tap target 44 px tall instead.
 const inlineLinkBtn = `relative inline rounded text-left text-sky-300 underline underline-offset-2 hover:text-sky-200 after:absolute after:inset-x-0 after:-inset-y-[14px] sm:after:hidden ${focusRing}`;
 const field =
-  'w-full min-w-0 min-h-[40px] sm:min-h-[36px] px-2.5 py-1.5 bg-zinc-950 border border-zinc-800 rounded-lg text-meta text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-sky-500 aria-[invalid=true]:border-bad/70';
+  'w-full min-w-0 min-h-[40px] sm:min-h-[36px] px-2.5 py-1.5 bg-zinc-950 border border-zinc-800 rounded-lg text-meta text-zinc-100 placeholder:text-zinc-500 focus:border-sky-500 [&:not([aria-invalid=true])]:outline-none aria-[invalid=true]:border-bad';
 const heading = 'text-meta font-medium text-zinc-500';
 // Long names, addresses and commands wrap anywhere instead of pushing the card wider than a phone.
 const wrap = 'break-words [overflow-wrap:anywhere]';

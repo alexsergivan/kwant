@@ -45,7 +45,7 @@ export const TagListInput: React.FC<{
       </label>
       <div
         className={`flex flex-wrap items-center gap-1.5 w-full bg-zinc-950 border rounded-lg px-2 py-1.5 focus-within:border-sky-500 transition-colors ${
-          error ? 'border-bad/60' : 'border-zinc-800'
+          error ? 'border-bad' : 'border-zinc-800'
         }`}
       >
         {value.map((t) => (

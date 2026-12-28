@@ -74,7 +74,7 @@ export const IdeaQuickAdd = forwardRef<IdeaQuickAddHandle, IdeaQuickAddProps>(({
       </label>
       <div
         className={`flex items-center gap-2 rounded-[14px] border bg-sunken focus-within:border-sky-500 focus-within:ring-1 focus-within:ring-sky-500 ${
-          over ? 'border-bad/50' : 'border-ink/[0.14]'
+          over ? 'border-bad' : 'border-ink/[0.14]'
         } ${sidebar ? 'min-h-[34px] pl-2.5 pr-1.5 py-1 rounded-[10px]' : phone ? 'min-h-[52px] pl-3.5 pr-1.5 py-1.5' : 'min-h-[48px] pl-3.5 pr-1.5 py-1.5'}`}
       >
         <input
