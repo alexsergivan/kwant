@@ -170,12 +170,17 @@ pub(super) fn for_turn(depth: i64, quiet_failure: bool, unsaved: bool, discussio
     depth == 0 && !quiet_failure && !unsaved && !discussion && !rehearse && !routine
 }
 
+/// The `meta` key of a line that only says a turn waits for a usage limit to reset, never a reply
+/// ([`crate::db::Database::first_reply_since`]).
+pub const PARKED: &str = "parked";
+
 /// The meta a gave-up reply is saved with when it has none of its own: marks it as a failure the
-/// chat offers Retry on. `None` for a turn that resumes by itself (parked behind a limit).
+/// chat offers Retry on. A turn that resumes by itself (parked behind a limit) gets no `kind`, so
+/// no Retry, only [`PARKED`]: its line is under the bot's name but answers nothing.
 pub fn gave_up_meta(meta: Option<Value>, resumes_itself: bool) -> Option<Value> {
     match (meta, resumes_itself) {
         (Some(m), _) => Some(m),
-        (None, true) => None,
+        (None, true) => Some(json!({ PARKED: true })),
         (None, false) => Some(json!({"kind": "turn_failed", "gave_up": true})),
     }
 }
@@ -246,7 +251,8 @@ mod tests {
 
     #[test]
     fn a_parked_turn_gets_no_retry_meta() {
-        assert_eq!(gave_up_meta(None, true), None);
+        let parked = gave_up_meta(None, true).unwrap();
+        assert_eq!((parked["kind"].is_null(), &parked["gave_up"], &parked["parked"]), (true, &Value::Null, &json!(true)), "{parked}");
         assert_eq!(gave_up_meta(None, false), Some(json!({"kind": "turn_failed", "gave_up": true})));
         let stall = json!({"kind": "turn_stalled"});
         assert_eq!(gave_up_meta(Some(stall.clone()), false), Some(stall));

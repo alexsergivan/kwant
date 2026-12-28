@@ -961,6 +961,14 @@ impl Database {
             .await?)
     }
 
+    /// The task's latest claim, open or released: its latest run.
+    pub async fn latest_claim(&self, task_id: &str) -> Result<Option<Claim>, DbError> {
+        Ok(sqlx::query_as::<_, Claim>("SELECT * FROM agent_claims WHERE task_id = ? ORDER BY claimed_at DESC, rowid DESC LIMIT 1")
+            .bind(task_id)
+            .fetch_optional(&self.pool)
+            .await?)
+    }
+
     /// Open claims of `kwant_id`: system claims first.
     pub async fn claims_of(&self, kwant_id: &str) -> Result<Vec<Claim>, DbError> {
         Ok(sqlx::query_as::<_, Claim>(
