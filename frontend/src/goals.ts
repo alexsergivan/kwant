@@ -1111,8 +1111,9 @@ export type GoalDecision =
   /**
    * The person chose Not now, or stopped the look or the fix (`stopped`): not a request, so nothing asks for
    * them (B.0 rule 1). A stopped one is tried again on its own task (`retry`) while its mission is open.
+   * `cancelled`: the server says `declined` for this too, but its attempt is closed, so nothing waits.
    */
-  | { kind: 'declined'; taskId: string | null; at: string | null; stopped?: 'retry' | 'over' }
+  | { kind: 'declined'; taskId: string | null; at: string | null; stopped?: 'retry' | 'over'; cancelled?: true }
   | { kind: 'needs_you'; text: string }
   | null;
 
@@ -1137,11 +1138,18 @@ const lookFailed = (e: Pick<GoalEvent, 'detail'>): boolean => {
   return d.failed === true || d.failed === 'true' || d.status === 'failed';
 };
 
+/**
+ * The newest report or failed look of the open attempt. One that names another attempt's mission is history: a new
+ * look is on its way (the server skips it too, `diagnosis_of`). One that names none counts, as before.
+ */
+const lookEvent = (g: Pick<Goal, 'open_mission'>, events: GoalEvent[]): GoalEvent | undefined =>
+  [...events].reverse().find((e) => e.kind === 'investigated' && (!g.open_mission || !s(e.detail.mission_id) || s(e.detail.mission_id) === g.open_mission.id));
+
 export function goalDiagnosis(g: Goal, events: GoalEvent[] = [], now: number = Date.now()): Diagnosis {
   const c = brokenCheck(g, now);
   const m = g.open_mission;
   const own = g.diagnosis;
-  const inv = [...events].reverse().find((e) => e.kind === 'investigated');
+  const inv = lookEvent(g, events);
   // A failed look carries its raw reason, not a report (the server skips it too, goals_remediation.rs).
   const d = inv && !lookFailed(inv) ? inv.detail : {};
   const broke = [...events].reverse().find((e) => e.kind === 'not_met');
@@ -1163,7 +1171,7 @@ export function goalDiagnosis(g: Goal, events: GoalEvent[] = [], now: number = D
  * an event that says it failed, or 30 minutes since the mission opened with neither, means it couldn't finish.
  */
 export function diagnosisPhase(g: Goal, events: GoalEvent[] = [], now: number = Date.now()): DiagnosisPhase {
-  const inv = [...events].reverse().find((e) => e.kind === 'investigated');
+  const inv = lookEvent(g, events);
   if (inv && lookFailed(inv)) return 'failed';
   const d = goalDiagnosis(g, events, now);
   if (d.cause || d.proposed_fix || d.summary || inv) return 'ready';
@@ -1213,15 +1221,19 @@ export function goalDecision(g: Goal, events: GoalEvent[] = [], now: number = Da
   const status = serverStatus(g);
   if (status === 'draft') return { kind: 'approve' };
   const task = heldFixTask(g);
-  if (status === 'needs_you' && (g.status_reason ?? '').trim().toLowerCase() === 'declined') return { kind: 'declined', taskId: task, at: g.updated_at || null };
+  if (status === 'needs_you' && (g.status_reason ?? '').trim().toLowerCase() === 'declined') {
+    // After a real Not now the attempt stays open. A server that doesn't send the attempt can't say, so nothing claims it.
+    const cancelled = g.has_mission_info && !(g.open_mission && isOpenMission(g.open_mission)) && !g.open_fix_task;
+    return { kind: 'declined', taskId: task, at: g.updated_at || null, ...(cancelled ? { cancelled } : {}) };
+  }
   if (status === 'needs_you' && (g.status_reason ?? '').trim().toLowerCase() === 'stopped') return { kind: 'declined', taskId: null, at: null, stopped: g.open_mission && isOpenMission(g.open_mission) ? 'retry' : 'over' };
   // The server reports a held fix as needs_you / fix_ready (suggest mode, the look is done): that is the
   // same decision as a failing goal with a held fix, so it gets Fix it / Not now / Always fix.
   if (status === 'needs_you' && (g.status_reason ?? '').trim().toLowerCase() === 'fix_ready' && task) {
     if (notNowTask === task) return { kind: 'declined', taskId: task, at: null };
     // The server says the look is over, so the 30-minute timeout doesn't apply; only an event that says it failed does.
-    const inv = [...events].reverse().find((e) => e.kind === 'investigated');
-    const failed = !!inv && (inv.detail.failed === true || inv.detail.failed === 'true' || inv.detail.status === 'failed');
+    const inv = lookEvent(g, events);
+    const failed = !!inv && lookFailed(inv);
     return { kind: 'run', taskId: task, phase: failed ? 'failed' : 'ready', diagnosis: goalDiagnosis(g, events, now) };
   }
   // fix_ready with the task no longer held: it was released (Fix it) and waits to be claimed. Nothing to ask.

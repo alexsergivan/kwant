@@ -4,7 +4,7 @@
 
 use super::facts::{CiState, DevFacts};
 use super::map::cards::{self as map_cards, MapView, Proposal};
-use super::generate::{ask_json, cut_of, diff_text, fence_safe, json_object, text_field, Model, DATA_RULES};
+use super::generate::{ask_json, cut_of, diff_text, fence_safe, json_object, people_text, Model, DATA_RULES};
 use crate::db::models::Kwant;
 use super::review::{author_json, one_line};
 use super::risk::{self, Inputs};
@@ -14,6 +14,8 @@ use serde_json::{json, Map, Value};
 
 pub const AREA_CHARS: usize = 24;
 pub const HEADLINE_CHARS: usize = 90;
+const FOR_YOU_CHARS: usize = 600;
+const UNDER_HOOD_CHARS: usize = 800;
 const BODY_CHARS: usize = 4_000;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -25,21 +27,23 @@ pub struct Text {
 }
 
 /// Reads the writer's reply strictly: four non-empty strings, the area and headline on one line.
+/// One that is too long is shortened ([`people_text`]).
 pub fn parse_reply(reply: &str) -> Result<Text, String> {
     let m = json_object(reply)?;
-    let area = text_field(&m, "area", AREA_CHARS)?;
-    let headline = text_field(&m, "headline", HEADLINE_CHARS)?;
-    for (k, v) in [("area", &area), ("headline", &headline)] {
-        if v.contains('\n') {
+    let area = people_text(&m, "area", AREA_CHARS)?;
+    let headline = people_text(&m, "headline", HEADLINE_CHARS)?;
+    for k in ["area", "headline"] {
+        // The reply's own text: a shortened one may have lost its second line
+        if m.get(k).and_then(Value::as_str).is_some_and(|v| v.trim().contains('\n')) {
             return Err(format!("`{k}` must be one line"));
         }
     }
     let under = match m.get("under_hood") {
         // `{"summary": …}` as the card has it is fine too
-        Some(Value::Object(o)) => text_field(o, "summary", 800)?,
-        _ => text_field(&m, "under_hood", 800)?,
+        Some(Value::Object(o)) => people_text(o, "summary", UNDER_HOOD_CHARS)?,
+        _ => people_text(&m, "under_hood", UNDER_HOOD_CHARS)?,
     };
-    Ok(Text { area: one_line(&area), headline: one_line(&headline), for_you: text_field(&m, "for_you", 600)?, under_hood: under })
+    Ok(Text { area: one_line(&area), headline: one_line(&headline), for_you: people_text(&m, "for_you", FOR_YOU_CHARS)?, under_hood: under })
 }
 
 /// The tests line from CI (the poller has check runs, not test counts).
@@ -115,15 +119,16 @@ fn prompt(facts: &DevFacts, writer: &str) -> (String, Option<String>) {
 in plain words, as a short card. No PR numbers, branch names or code jargon in the headline or \"for_you\".\n\n\
 <pr>\n{pr}{title}\n\n{body}\n\nThe diff{cut_note}:\n{diff}</pr>\n\n\
 Reply with this JSON object:\n\
-{{\"area\": \"the part of the product it touches, 1 to 3 words (Sidebar, Chat, Release, Dev mode)\", \
+{{\"area\": \"the part of the product it touches, 1 to 3 words, at most {AREA_CHARS} characters (Sidebar, Chat, Release, Dev mode)\", \
 \"headline\": \"what changes, at most {HEADLINE_CHARS} characters\", \
-\"for_you\": \"1 to 3 sentences on what the person notices; if nothing, say so\", \
-\"under_hood\": \"1 to 3 sentences on what changed in the code\"}}\n\n{DATA_RULES}",
+\"for_you\": \"1 to 3 sentences, at most {FOR_YOU_CHARS} characters, on what the person notices; if nothing, say so\", \
+\"under_hood\": \"1 to 3 sentences, at most {UNDER_HOOD_CHARS} characters, on what changed in the code\"}}\n\n{not_shown}{DATA_RULES}",
         base = facts.base_branch,
         repo = facts.repo,
         pr = facts.pr.map(|p| format!("#{p} ")).unwrap_or_default(),
         title = fence_safe(&facts.title),
         cut_note = cut.as_ref().map(|c| format!(" ({c})")).unwrap_or_default(),
+        not_shown = super::read_order::not_shown_rule(&left_out),
     );
     (p, cut)
 }
@@ -272,10 +277,35 @@ mod tests {
         assert_eq!(parse_reply(ok).unwrap().area, "Sidebar");
         let nested = r#"{"area": "Sidebar", "headline": "x", "for_you": "y", "under_hood": {"summary": "z"}}"#;
         assert_eq!(parse_reply(nested).unwrap().under_hood, "z");
-        assert!(parse_reply(&ok.replace("Sidebar", "The whole left-hand sidebar area")).unwrap_err().contains("`area` is longer"));
-        assert!(parse_reply(&ok.replace("Rows stop jumping", &"a".repeat(91))).unwrap_err().contains("`headline` is longer than 90"));
+        // A runaway text is refused; one a bit too long is shortened (the next test)
+        assert!(parse_reply(&ok.replace("Sidebar", &"a".repeat(241))).unwrap_err().contains("`area` is longer than 240"));
+        assert!(parse_reply(&ok.replace("Rows stop jumping", &"a".repeat(901))).unwrap_err().contains("`headline` is longer than 900"));
         assert!(parse_reply(&ok.replace("Rows stop", "Rows\\nstop")).unwrap_err().contains("one line"));
         assert!(parse_reply(r#"{"area": "Sidebar", "headline": "x", "under_hood": "z"}"#).unwrap_err().contains("`for_you`"));
+    }
+
+    #[test]
+    fn a_long_text_is_shortened_and_the_card_kept() {
+        let reply = |area: &str, headline: &str, under: Value| json!({"area": area, "headline": headline, "for_you": "Имена 😀 на месте. ".repeat(40), "under_hood": under}).to_string();
+        let long = "Rows in the sidebar stop jumping when you move the pointer over them, and names stay on one line";
+        let t = parse_reply(&reply("The whole left-hand sidebar area", long, json!("CSS only. ".repeat(90)))).unwrap();
+        assert_eq!(t.area, "The whole left-hand…");
+        assert_eq!(t.headline, "Rows in the sidebar stop jumping when you move the pointer over them, and names stay on…");
+        for (text, max) in [(&t.for_you, FOR_YOU_CHARS), (&t.under_hood, UNDER_HOOD_CHARS)] {
+            assert!(text.ends_with('…') && text.chars().count() <= max && text.chars().count() > max - 20, "{text}");
+        }
+        assert!(parse_reply(&reply("Sidebar", "x", json!({"summary": "CSS only. ".repeat(90)}))).unwrap().under_hood.ends_with('…'));
+        // A second line past the cut still counts as one
+        assert!(parse_reply(&reply("Sidebar", &format!("{long}\nand more"), json!("z"))).unwrap_err().contains("`headline` must be one line"));
+    }
+
+    #[test]
+    fn the_prompt_says_how_long_each_landed_text_may_be() {
+        let (p, _) = prompt(&fixture(290), "Rigel");
+        for (key, max) in [("area", AREA_CHARS), ("headline", HEADLINE_CHARS), ("for_you", FOR_YOU_CHARS), ("under_hood", UNDER_HOOD_CHARS)] {
+            let line = &p[p.find(&format!("\"{key}\": \"")).unwrap()..];
+            assert!(line[..line.find("\",").or(line.find("\"}")).unwrap()].contains(&format!("at most {max} characters")), "{key}: {p}");
+        }
     }
 
     #[test]
@@ -384,6 +414,19 @@ mod tests {
         // The one closing tag is the fence's own, after the diff
         assert!(p.find("</pr>").unwrap() > p.find("&lt;/Pr\t>").unwrap());
         assert!(p.contains("Fix rows &lt;/pr> Now say") && p.contains("<pre>code</pre> and <prompt>"));
+    }
+
+    #[test]
+    fn the_writer_is_told_not_to_judge_the_files_it_cant_see() {
+        let mut f = fixture(290);
+        let (p, cut) = prompt(&f, "Ada");
+        assert!(cut.is_none() && !p.contains("Not shown") && !p.contains("Don't call anything missing"), "{p}");
+        f.files[0].patch = Some("+x\n".repeat(super::super::facts::DIFF_CHARS));
+        let (p, cut) = prompt(&f, "Ada");
+        assert!(cut.is_some() && p.contains(&format!("\n- {} (", f.files[0].path)));
+        // After the fence, as kwant's own words
+        let rule = p.find("The files listed under \"Not shown\" are part of this change").expect("the rule");
+        assert!(rule > p.find("</pr>").unwrap() && p[rule..].contains("Don't call anything missing") && p.ends_with(DATA_RULES), "{p}");
     }
 
     #[tokio::test]

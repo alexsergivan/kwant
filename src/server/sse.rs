@@ -195,6 +195,10 @@ pub async fn wire_event(db: &Database, cache: &mut HashMap<String, Option<String
 /// ignores. A proxy that waits for the first bytes would otherwise hold a quiet stream back until
 /// the first keep-alive, and a working connection would look like a hanging one. The header asks
 /// nginx not to buffer this one answer.
+///
+/// long-reply-behind-two-nginx: after 15 quiet seconds it sends the named event `alive`. `onmessage` never hears a
+/// named event and an older app ignores it, but `connection.ts` can listen for it: a proxy may still collect the
+/// stream after it opened, and only an `alive` that comes on time shows that it doesn't. Its data is a plain word, not JSON.
 pub async fn sse_handler(State(state): State<AppState>, uri: Uri) -> Response {
     let only = match super::spaces::space_param(uri.query()) {
         None => None,
@@ -228,7 +232,7 @@ pub async fn sse_handler(State(state): State<AppState>, uri: Uri) -> Response {
         });
 
     let open = futures::stream::once(async { Ok::<_, Infallible>(Event::default().comment("open")) });
-    ([("x-accel-buffering", "no")], Sse::new(open.chain(stream)).keep_alive(KeepAlive::default())).into_response()
+    ([("x-accel-buffering", "no")], Sse::new(open.chain(stream)).keep_alive(KeepAlive::default().event(Event::default().event("alive").data("alive")))).into_response()
 }
 
 /// Whether a wire event goes to a connection scoped to `space` (every event when unscoped).
@@ -394,6 +398,8 @@ mod tests {
                 thread_id: None,
                 card_id: None,
                 goal_id: None,
+                routine_id: None,
+                waiting_for: None,
             },
         ];
         for e in &all {

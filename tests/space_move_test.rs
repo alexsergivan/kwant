@@ -804,3 +804,26 @@ async fn a_moved_sign_in_card_keeps_its_button() {
     let here = server.state.db.system_profile_ids("claude").await.unwrap();
     assert!(!server.state.db.sign_in_worked(&here, "claude").await.unwrap(), "neither is proof of a sign-in");
 }
+
+/// A name such as `secrets` counts for the objects and lists under it, wherever a message keeps them.
+#[tokio::test]
+async fn a_secret_in_a_list_under_a_secret_name_stays_behind() {
+    let key = "abcd1234efgh";
+    let meta = json!({ "kind": "note", "secrets": [{ "name": "production", "value": key }], "tokens": { "input": 5000 }, "step": "Saved for later" });
+    let (mac, server) = (setup().await, setup().await);
+    let s = seed(&mac).await;
+    save_reply(&mac, &s.bots[0], "Here is the setup.", &meta.to_string()).await;
+
+    let bytes = archive(&mac, &s.space).await;
+    for (name, body) in entries(&bytes) {
+        assert!(!String::from_utf8_lossy(&body).contains(key), "{name} holds it");
+    }
+    let (st, got) = import(&server, &bytes, "").await;
+    assert_eq!(st, StatusCode::CREATED, "import: {got}");
+    let mut want = meta.clone();
+    want["secrets"][0]["value"] = json!("[removed key]");
+    let got: Value = serde_json::from_str(&saved_meta(&server, "Here is the setup.").await).unwrap();
+    assert_eq!(got, want, "only the value is gone");
+    let kept: Value = serde_json::from_str(&saved_meta(&mac, "Here is the setup.").await).unwrap();
+    assert_eq!(kept, meta, "the copy on the old computer stays as it was");
+}

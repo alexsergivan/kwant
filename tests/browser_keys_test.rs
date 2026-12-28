@@ -194,3 +194,67 @@ async fn a_bots_enter_submits_the_form_and_other_keys_still_type() {
     assert_eq!(resp.status(), StatusCode::OK);
     assert!(url_after(&ctrl, Duration::from_secs(10)).await.ends_with("/done?q=person&other="));
 }
+
+/// What a page says about an Enter there: whether it only looks something up, and the names of the
+/// submit buttons it may press.
+#[tokio::test]
+async fn the_page_says_what_enter_does_where_the_focus_is() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let ctrl = get_or_create_browser_controller(&e.state, &e.bot.id).await.expect("local Chrome session");
+    ctrl.navigate(&serve().await).await.unwrap();
+    for (html, looks_up, presses) in [
+        // where a message is written
+        ("<textarea id=x placeholder='Message #search'></textarea>", false, json!([])),
+        ("<div id=x contenteditable>hi</div>", false, json!([])),
+        ("<form><input id=x aria-label=Subject><button type=button>Attach</button><button>Send</button></form>", false, json!(["Send"])),
+        ("<form><input id=x><button><svg></svg></button></form>", false, json!([""])),
+        ("<form><input id=x type=password><input name=elements><input type=submit value='Sign in'></form>", false, json!(["Sign in"])),
+        // where something is looked up
+        ("<input id=x type=search>", true, json!([])),
+        ("<div role=search><input id=x></div>", true, json!([])),
+        ("<input id=x name=q>", true, json!([])),
+        ("<input id=x placeholder='Filter by name'>", true, json!([])),
+        ("<label for=x>Find a place</label><input id=x>", true, json!([])),
+        ("<form method=get><input id=x><button>Go</button></form>", true, json!(["Go"])),
+        ("<input id=x aria-expanded=true aria-activedescendant=o><div id=o>Berlin</div>", true, json!([])),
+        ("<input id=x aria-expanded=false aria-activedescendant=o><div id=o>Berlin</div>", false, json!([])),
+        // where nobody can look
+        ("<iframe id=x sandbox srcdoc='<input>'></iframe>", false, json!([""])),
+    ] {
+        eval(&ctrl, &format!("document.body.innerHTML = {}; document.getElementById('x').focus()", json!(html))).await;
+        let page = ctrl.payment_signals(None).await.unwrap();
+        let on = &page["target"];
+        assert_eq!((&on["enter_looks_up"], &on["enter_presses"]), (&json!(looks_up), &presses), "{html}: {page}");
+    }
+}
+
+/// Chrome takes a lone line break typed into a one-line field for Enter; one in or after other text
+/// sends nothing, and in a bigger box it starts a new line.
+#[tokio::test]
+async fn only_a_lone_line_break_typed_into_a_one_line_field_submits() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let ctrl = get_or_create_browser_controller(&e.state, &e.bot.id).await.expect("local Chrome session");
+    ctrl.navigate(&serve().await).await.unwrap();
+    for (field, text, submits) in [
+        ("<input id=x>", "\n", true),
+        ("<input id=x>", "hello\n", false),
+        ("<input id=x>", "one\ntwo", false),
+        ("<textarea id=x></textarea>", "\n", false),
+    ] {
+        let html = format!("<form onsubmit='window.sent=true;return false'>{field}<button>Send</button></form>");
+        eval(&ctrl, &format!("window.sent=false; document.body.innerHTML = {}; document.getElementById('x').focus()", json!(html))).await;
+        let (status, v) = act(&e, json!({"action": "type", "text": text})).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        assert_eq!(eval(&ctrl, "sent").await, json!(submits), "{text:?} in {field}: {v}");
+    }
+}

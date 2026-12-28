@@ -213,6 +213,7 @@ pub struct SearchHit {
     /// The thread holding the hit, null outside threads (33i: so search opens the thread).
     pub thread_id: Option<String>,
     pub thread_title: Option<String>,
+    /// The sender bot's name; the stored sender when no bot of the space matches it.
     pub author: String,
     pub snippet: String,
     pub created_at: Option<DateTime<Utc>>,
@@ -604,6 +605,10 @@ impl Database {
 
     /// Best matches first (bm25), newer first among equals, from the space's channels, direct chats
     /// and threads only. An empty result for a query with no words.
+    ///
+    /// Most bot messages store the bot's name as their sender, a few its id (mission lines, a
+    /// suggested MCP server's card). Both find the bot, and `author` is its name. At most one bot
+    /// per message, so none comes back twice: a name wins over an id, and the oldest of two bots with one name.
     pub async fn search_messages(
         &self,
         space: &SpaceId,
@@ -616,15 +621,19 @@ impl Database {
         let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(
             "SELECT m.id AS message_id, m.channel_id, c.name AS channel_name, \
              COALESCE(m.direct_kwant_id, tk.id, k.id) AS kwant_id, m.thread_id, \
-             t.title AS thread_title, m.sender_id AS author, \
+             t.title AS thread_title, COALESCE(k.name, m.sender_id) AS author, \
              snippet(messages_fts, 0, '<mark>', '</mark>', '…', 16) AS snippet, m.created_at \
              FROM messages_fts JOIN messages m ON m.rowid = messages_fts.rowid \
              LEFT JOIN channels c ON c.id = m.channel_id \
              LEFT JOIN kwants dk ON dk.id = m.direct_kwant_id \
              LEFT JOIN threads t ON t.id = m.thread_id \
              LEFT JOIN kwants tk ON tk.id = t.kwant_id \
-             LEFT JOIN kwants k ON m.sender_role = 'kwant' AND k.name = m.sender_id \
-               AND k.space_id = COALESCE(c.space_id, dk.space_id, tk.space_id) \
+             LEFT JOIN kwants k ON m.sender_role = 'kwant' AND k.id = COALESCE(\
+               (SELECT n.id FROM kwants n WHERE n.name = m.sender_id \
+                 AND n.space_id = COALESCE(c.space_id, dk.space_id, tk.space_id) \
+                 ORDER BY n.created_at, n.rowid LIMIT 1), \
+               (SELECT i.id FROM kwants i WHERE i.id = m.sender_id \
+                 AND i.space_id = COALESCE(c.space_id, dk.space_id, tk.space_id))) \
              WHERE messages_fts MATCH ",
         );
         qb.push_bind(query);
@@ -1558,7 +1567,7 @@ impl Database {
 
     /// Runs left 'running' by a kwnt that stopped mid-run.
     pub async fn fail_interrupted_runs(&self) -> Result<u64, DbError> {
-        let res = sqlx::query("UPDATE routine_runs SET status = 'error', error = 'kwnt stopped during the run', ended_at = ? WHERE status = 'running'")
+        let res = sqlx::query("UPDATE routine_runs SET status = 'error', error = 'kwant stopped during the run', ended_at = ? WHERE status = 'running'")
             .bind(Utc::now())
             .execute(&self.pool)
             .await?;

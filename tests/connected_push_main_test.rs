@@ -18,9 +18,10 @@ use common::*;
 use kwnt::db::models::McpServer;
 use kwnt::db::spaces::SpaceId;
 use kwnt::drivers::events::RuntimeEvent;
+use kwnt::mcp::prod_floor::FloorKind;
 use kwnt::mcp::{ApprovalOutcome, FixedApprover, McpTurnContext, ToolApprovalRequest, ToolApprover};
 use kwnt::server::computer;
-use kwnt::server::dev::{connected_push, prepush};
+use kwnt::server::dev::{connected_push, floor, prepush};
 use kwnt::server::mcp_runtime::{BrokerApprover, PermissionSession};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -457,7 +458,8 @@ async fn only_a_push_that_names_its_branch_uses_the_connection() {
     git(&w.folder, &["init", "-q", "-b", "notes"]);
     commit(&w.folder, "notes.md", "Notes\n", "Notes");
     let command = "cd app && git push origin HEAD";
-    let answer = w.ask(command, Arc::new(FixedApprover(true))).await;
+    let (answer, card) = w.answered(command, "allow_once", || {}).await;
+    assert_eq!(card["prod_floor"]["kind"], "push_main", "{card}");
     assert_eq!(answer["updatedInput"]["command"], command, "as written: {answer}");
     assert!(!w.used_the_connection());
     let (answer, card) = w.answered("cd app && git push origin main", "allow_once", || {}).await;
@@ -523,6 +525,62 @@ async fn a_push_goes_to_main_only_after_the_card_about_main() {
     assert_eq!(card["prod_floor"]["kind"], "push_main", "{card}");
     assert_eq!(answer["behavior"], "deny", "{answer}");
     assert_eq!(w.on_github("main"), before);
+}
+
+/// The production card asks about the branch checked out where the push runs, for claude's `Bash`
+/// and kwant's own shell tool alike.
+#[tokio::test]
+async fn a_push_is_judged_where_it_runs() {
+    let _turn = TURN.lock().await;
+    let w = world(true, "app").await;
+    let (state, bot) = (&w.env.state, w.env.a.as_str());
+    let before = w.on_github("main");
+    // The bot's own folder is on another branch, and so is `side`
+    for (at, branch) in [("", "notes"), ("my app", "main"), ("side", "feat/y")] {
+        let dir = w.folder.join(at);
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-q", "-b", branch]);
+        commit(&dir, "notes.md", "Notes\n", "Notes");
+    }
+    for command in [
+        "cd app && git push origin HEAD",
+        "cd app && git push origin @",
+        "cd app && git push",
+        "git -C app push origin HEAD",
+        "cd \"my app\" && git push origin HEAD",
+        "git -C \"my app\" push origin HEAD",
+        "git -C 'my app' push origin main",
+        "git -C side push origin HEAD && git -C app push origin HEAD",
+    ] {
+        let (answer, card) = w.answered(command, "deny", || {}).await;
+        assert_eq!(card["prod_floor"]["kind"], "push_main", "{command}: {card}");
+        assert_eq!(answer["behavior"], "deny", "{command}: {answer}");
+        // As when the person writes again: else their no covers the next `git push` here, with no card
+        state.broker.declined.clear(bot, bot);
+
+        let pass = prepush::check_command(state, bot, command, &w.folder).await.unwrap();
+        let mut cards = state.event_sender.subscribe();
+        let (allowed, card) = tokio::join!(computer::approve_local_shell_granted(state, bot, command, &w.folder, pass.grant.as_ref()), async {
+            let (id, card) = next_card(&mut cards).await;
+            resolve(&w.env, &id, "deny").await;
+            card
+        });
+        assert_eq!(card["prod_floor"]["kind"], "push_main", "{command}: {card}");
+        assert!(!allowed, "{command}");
+    }
+    assert!(!w.used_the_connection());
+    assert_eq!(w.on_github("main"), before);
+
+    // The other way round: the bot's own folder is on main, the push goes from another branch
+    git(&w.folder, &["checkout", "-q", "-b", "main"]);
+    git(&w.folder.join("app"), &["checkout", "-q", "-b", "feat/x"]);
+    for command in ["cd app && git push origin HEAD", "git -C side push origin HEAD"] {
+        assert!(floor::for_shell(&state.db, bot, command, &w.folder).await.is_none(), "{command}");
+    }
+    for command in ["git push origin HEAD", "cd app && git push origin main"] {
+        let (found, _) = floor::for_shell(&state.db, bot, command, &w.folder).await.expect(command);
+        assert_eq!(found.kind, FloorKind::PushMain, "{command}");
+    }
 }
 
 /// A folder with a space, quoted: the push and the fetch both go with the connection.

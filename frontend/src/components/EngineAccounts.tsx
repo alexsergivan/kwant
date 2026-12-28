@@ -21,6 +21,7 @@ import {
   usageRows,
   usageStale,
   isThirdPartyLabel,
+  lacksKey,
   newAccountFor,
   profilesApi,
   customKindText,
@@ -823,7 +824,7 @@ const AccountRow: React.FC<{
             {inUse && <span className="px-1.5 py-0.5 rounded-md bg-ok/15 text-meta font-medium text-ok">In use</span>}
           </div>
           <p className="text-meta leading-snug text-zinc-400 break-words">
-            {status.detail && <span className={isCustom ? statusText : status.tone === 'warn' || status.tone === 'error' ? 'text-warn' : status.tone === 'ok' ? 'text-zinc-200' : ''}>{status.detail}</span>}
+            {status.detail && <span className={isCustom || status.label === 'Key rejected' ? statusText : status.tone === 'warn' || status.tone === 'error' ? 'text-warn' : status.tone === 'ok' ? 'text-zinc-200' : ''}>{status.detail}</span>}
             {status.detail && <span className="text-zinc-500"> · </span>}
             <span className="text-zinc-500">{kindText}</span>
           </p>
@@ -892,7 +893,8 @@ const AccountRow: React.FC<{
               type="button"
               disabled={busy}
               onClick={() => run(() => profilesApi.check(p.id))}
-              className={p.custom?.status && p.custom.status !== 'ready' ? primaryBtn : quietBtn}
+              // Checking again can't help while the key it needs is missing: Add key is the main button then.
+              className={p.custom?.status && p.custom.status !== 'ready' && !lacksKey(p) ? primaryBtn : quietBtn}
             >
               <RefreshCw size={11} aria-hidden="true" /> Check again
             </button>
@@ -906,8 +908,8 @@ const AccountRow: React.FC<{
             type="button"
             disabled={busy}
             onClick={() => setKeyOpen((v) => !v)}
-            // A key is optional on a custom server, unless its server just refused the one it has.
-            className={p.custom?.status === 'key_rejected' || (!isCustom && !p.has_key) ? primaryBtn : quietBtn}
+            // The main button when the key is refused or missing. A key is optional only on servers not known to need one.
+            className={p.custom?.status === 'key_rejected' || lacksKey(p) || (!isCustom && status.label === 'Key rejected') ? primaryBtn : quietBtn}
             aria-expanded={keyOpen}
             data-key-button
           >
