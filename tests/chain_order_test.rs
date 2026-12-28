@@ -1280,6 +1280,13 @@ async fn ask_in(env: &Env, an: &str, id: &str, text: &str) -> String {
 }
 
 async fn stuck(n: u32) -> Stuck {
+    let s = stuck_with(n, false).await;
+    s.settled().await;
+    s
+}
+
+/// [`stuck`], with Wr{n} still on an older task of its own when `busy`, until its file "wr" exists.
+async fn stuck_with(n: u32, busy: bool) -> Stuck {
     let env = setup().await;
     let (channel, ids) = team(&env, &format!("f4-newer-{n}"), &[&format!("Ld{n}"), &format!("Wr{n}"), &format!("An{n}"), &format!("Sc{n}")]).await;
     let (lead, wr, an) = (ids[0].clone(), ids[1].clone(), ids[2].clone());
@@ -1287,14 +1294,20 @@ async fn stuck(n: u32) -> Stuck {
     behave(&format!("Ld{n}"), &format!("On it. @Wr{n}, once @An{n} has the numbers, write the summary. @An{n} please crunch the numbers."));
     behave(&format!("Ld{n}.resume"), "Thanks, noted.");
     behave(&format!("An{n}"), &format!("WAIT:{}\nRevenue is 42k OLDRESULT{n}.", release.display()));
-    behave(&format!("Wr{n}"), &format!("Summary written WRRESULT{n}."));
+    if busy {
+        behave(&format!("Wr{n}"), &format!("WAIT:{}\nWritten WRRESULT{n}.", release_file(&format!("wr{n}")).display()));
+        older_task(&env, &channel, &lead, &wr).await;
+        wait_for("the older task to run", || async { !prompts_of(&format!("Wr{n}")).is_empty() }).await;
+    } else {
+        behave(&format!("Wr{n}"), &format!("Summary written WRRESULT{n}."));
+    }
     say_in(&env, &channel, &format!("@Ld{n} get me the report")).await;
     wait_for("An's turn", || async { !prompts_of(&format!("An{n}")).is_empty() }).await;
     let old = delegation_to(&env, &lead, &an).await.unwrap().id;
     let question = ask_in(&env, &an, &old, "Does the first version look right?").await;
     std::fs::write(&release, "").unwrap();
     wait_for("the lead to hear from An", || async { resumes(&format!("Ld{n}")) == 1 }).await;
-    settle(&env, &channel).await;
+    wait_for("the lead's turn to end", || async { !env.state.turns.has_job(&channel) }).await;
     let parked = delegation_to(&env, &lead, &wr).await.unwrap();
     assert_eq!((parked.status.as_str(), parked.after_delegation_id.as_deref()), ("queued", Some(old.as_str())), "Wr waits for the answer");
     Stuck { env, n, channel, lead, wr, an, old, question, parked: parked.id }
@@ -1389,29 +1402,29 @@ impl Stuck {
 /// The newer work settles it: the waiting task starts, and an answer given later doesn't start it again.
 #[tokio::test]
 async fn a_waiting_task_starts_when_its_teammates_newer_task_ends() {
-    let s = stuck(40).await;
-    s.an_replies("Revenue is 43k NEWRESULT40.");
+    let s = stuck(51).await;
+    s.an_replies("Revenue is 43k NEWRESULT51.");
     let newer = s.newer().await;
     s.ran_once_with_both().await;
     assert_eq!(s.row(&newer).await.status, "completed");
     assert_eq!(s.env.state.db.get_question(&s.question).await.unwrap().unwrap().status, "open", "the question isn't touched");
 
-    s.an_replies("Then it stays at 42k LATERESULT40.");
+    s.an_replies("Then it stays at 42k LATERESULT51.");
     s.answer(&s.question).await;
-    s.said("LATERESULT40").await;
-    wait_for("the lead to hear of the late answer", || async { prompts_of("Ld40").iter().any(|p| p.contains("got the person's reply")) }).await;
+    s.said("LATERESULT51").await;
+    wait_for("the lead to hear of the late answer", || async { prompts_of("Ld51").iter().any(|p| p.contains("got the person's reply")) }).await;
     s.settled().await;
     assert_eq!(s.wr_prompts().len(), 1, "Wr isn't started again");
 }
 
 #[tokio::test]
 async fn a_waiting_task_waits_for_the_answer_its_teammates_newer_task_asks_for() {
-    let s = stuck(41).await;
+    let s = stuck(52).await;
     let release = s.file("an-new");
-    s.an_replies(&format!("WAIT:{}\nRevenue is 43k NEWRESULT41.", release.display()));
+    s.an_replies(&format!("WAIT:{}\nRevenue is 43k NEWRESULT52.", release.display()));
     let newer = s.newer().await;
     s.waits_for(&s.parked, &newer).await;
-    wait_for("An's newer turn", || async { prompts_of("An41").len() == 2 }).await;
+    wait_for("An's newer turn", || async { prompts_of("An52").len() == 2 }).await;
     let question = ask_in(&s.env, &s.an, &newer, "And the second version?").await;
     std::fs::write(&release, "").unwrap();
     s.said("And the second version?").await;
@@ -1419,21 +1432,21 @@ async fn a_waiting_task_waits_for_the_answer_its_teammates_newer_task_asks_for()
     assert!(s.wr_prompts().is_empty(), "Wr waits for the new answer");
     assert_eq!(s.row(&s.parked).await.after_delegation_id.as_deref(), Some(newer.as_str()));
 
-    s.an_replies("Good, 43k it is NEWRESULT41.");
+    s.an_replies("Good, 43k it is NEWRESULT52.");
     s.answer(&question).await;
     s.ran_once_with_both().await;
 }
 
 #[tokio::test]
 async fn a_waiting_task_ends_when_its_teammates_newer_task_fails() {
-    let s = stuck(42).await;
+    let s = stuck(53).await;
     s.an_replies("FAIL");
     let newer = s.newer().await;
     assert_eq!(s.ended(&newer).await.status, "failed");
     let parked = s.ended(&s.parked).await;
     s.settled().await;
     assert_eq!(parked.status, "failed");
-    assert_eq!(parked.error.as_deref(), Some("not started: it waited for An42's result, and An42's task was failed"));
+    assert_eq!(parked.error.as_deref(), Some("not started: it waited for An53's result, and An53's task was failed"));
     assert!(s.wr_prompts().is_empty());
 }
 
@@ -1476,6 +1489,39 @@ async fn an_answer_during_the_newer_task_doesnt_start_the_waiting_one_twice() {
     s.an_replies(&newer_reply);
     std::fs::write(&release, "").unwrap();
     s.ran_once_with_both().await;
+}
+
+/// Wr is still on an older task of its own when the newer work ends: its waiting task has that result
+/// and starts after the older one. The lead's report on the newer work says so, though the waiting
+/// task was handed on to wait for the first one.
+#[tokio::test]
+async fn the_newer_tasks_report_names_a_moved_task_that_still_waits() {
+    let s = stuck_with(54, true).await;
+    let own = delegations_to(&s.env, &s.lead, &s.wr).await.into_iter().find(|d| d.id != s.parked).unwrap();
+    assert_eq!(own.status, "running", "Wr is on its older task");
+    s.an_replies("Revenue is 43k NEWRESULT54.");
+    let newer = s.newer().await;
+    assert_eq!(s.ended(&newer).await.status, "completed");
+    s.waits_for(&s.parked, &own.id).await;
+    let task = s.row(&s.parked).await.task;
+    assert!(task.contains("OLDRESULT54") && task.contains("NEWRESULT54"), "it has both results: {task}");
+
+    wait_for("the lead to hear of the newer work", || async { resumes("Ld54") == 2 }).await;
+    let told = resumed_with("Ld54").pop().unwrap();
+    assert!(told.contains("NEWRESULT54"), "{told}");
+    assert!(
+        told.contains("Not started yet: Wr54 has An54's result for") && told.contains("first finishes an earlier task of its own"),
+        "the lead hears that the summary still comes: {told}"
+    );
+
+    std::fs::write(s.file("wr"), "").unwrap();
+    assert_eq!(s.ended(&s.parked).await.status, "completed");
+    wait_for("the lead to hear from Wr", || async { resumes("Ld54") == 3 }).await;
+    s.settled().await;
+    let prompts = s.wr_prompts();
+    assert_eq!(prompts.len(), 2, "Wr ran each task once");
+    let (old, new) = (prompts[1].find("OLDRESULT54"), prompts[1].find("NEWRESULT54"));
+    assert!(old.is_some() && old < new, "both results, the older first: {}", prompts[1]);
 }
 
 /// The answer comes between reading what the waiting task needs and moving it: the answer starts it,
@@ -1615,6 +1661,291 @@ async fn a_waiting_task_stays_where_it_was_when_it_cant_be_moved() {
     let prompts = s.wr_prompts();
     assert_eq!(prompts.len(), 1, "Wr ran once");
     assert!(prompts[0].contains("LATERESULT49"), "with what the answer brought: {}", prompts[0]);
+}
+
+// --- continue-loose-ends: one press wins, and a restart loses nothing ---
+
+/// kwnt stopped and started again.
+async fn restart(env: &mut Env) {
+    env.state = boot(&env._tmp).await;
+    env.app = create_router(env.state.clone());
+    kwnt::server::delegation::interrupt_open(&env.state).await;
+}
+
+/// Two presses at the same moment: the database is busy until both have read the notice. One
+/// carries the work on, the other is told so and changes nothing. Both used to be told yes.
+#[tokio::test]
+async fn of_two_continues_at_the_same_moment_one_wins() {
+    let env = setup().await;
+    let names = ["Ld34", "Wr34", "An34", "Fi34"];
+    let (channel, ids) = team(&env, "f4-two-presses", &names).await;
+    let (lead, wr, an) = (&ids[0], &ids[1], &ids[2]);
+    let reply = "On it. @An34 please crunch the numbers. @Wr34, once An34 has the numbers, write the summary.";
+    let notice = paused(&env, &channel, (&names, &ids), reply, 0, &["An34", "Wr34"]).await;
+    settle(&env, &channel).await;
+
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", env._tmp.path().join("data/kwnt.db").display())).await.unwrap();
+    let mut busy = pool.acquire().await.unwrap();
+    sqlx::query("BEGIN IMMEDIATE").execute(&mut *busy).await.unwrap();
+    let free = async {
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        sqlx::query("COMMIT").execute(&mut *busy).await.unwrap();
+    };
+    let (one, two, ()) = tokio::join!(press_continue(&env, &notice), press_continue(&env, &notice), free);
+    let mut answers = [one, two];
+    answers.sort();
+    assert_eq!(answers, [StatusCode::OK, StatusCode::CONFLICT]);
+    wait_for("the lead's resume", || async { resumes("Ld34") == 1 }).await;
+    settle(&env, &channel).await;
+    assert_eq!((delegations_to(&env, lead, an).await.len(), delegations_to(&env, lead, wr).await.len()), (1, 1), "one task each");
+    assert_eq!((prompts_of("An34").len(), prompts_of("Wr34").len()), (1, 1), "each ran once");
+    assert_eq!(not_sent(&env, &channel).await, [""; 0], "and the chat has nothing to explain");
+}
+
+/// The button and a typed "continue" at the same moment. The slower one is held right before it is
+/// saved, until the other one was told yes.
+async fn a_button_and_a_typed_continue(n: u32, typed_is_slower: bool) {
+    let env = setup().await;
+    let [lead_name, wr_name, fill] = ["Ld", "Wr", "Fi"].map(|who| format!("{who}{n}"));
+    let names = [lead_name.as_str(), &wr_name, &fill];
+    let (channel, ids) = team(&env, &format!("f4-typed-{n}"), &names).await;
+    let notice = paused(&env, &channel, (&names, &ids), &format!("On it. @{wr_name} please write the summary."), 0, &[&wr_name]).await;
+    settle(&env, &channel).await;
+
+    let button = |app: Router| {
+        let uri = format!("/api/chains/{notice}/continue");
+        async move { call(&app, "POST", &uri, None).await }
+    };
+    let typed = |app: Router| {
+        let said = json!({"channel_id": channel, "prompt": "continue", "sender_id": "user"});
+        async move { call(&app, "POST", "/api/chat/send", Some(said)).await }
+    };
+    let (held, go) = kwnt::server::delegation::pause_release(&notice);
+    let slower = if typed_is_slower { tokio::spawn(typed(env.app.clone())) } else { tokio::spawn(button(env.app.clone())) };
+    tokio::time::timeout(Duration::from_secs(15), held.notified()).await.expect("the slower one is held before it is saved");
+    let (s, v) = if typed_is_slower { button(env.app.clone()).await } else { typed(env.app.clone()).await };
+    assert_eq!((s, &v["status"]), (StatusCode::OK, &json!("continued")), "{v}");
+    go.notify_one();
+    let (s, v) = slower.await.unwrap();
+    if typed_is_slower {
+        // What it asks for is under way, so it isn't a new request for the lead
+        assert_eq!((s, &v["status"], &v["notice_id"]), (StatusCode::OK, &json!("continued"), &json!(notice)), "{v}");
+    } else {
+        assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    }
+    wait_for("the lead's resume", || async { resumes(&lead_name) == 1 }).await;
+    settle(&env, &channel).await;
+    assert_eq!(delegations_to(&env, &ids[0], &ids[1]).await.len(), 1, "one task");
+    assert_eq!(prompts_of(&wr_name).len(), 1, "it ran once");
+    assert_eq!(prompts_of(&lead_name).len(), 2, "the lead's reply and its one report");
+    assert_eq!(not_sent(&env, &channel).await, [""; 0]);
+}
+
+#[tokio::test]
+async fn a_button_wins_over_a_typed_continue_at_the_same_moment() {
+    a_button_and_a_typed_continue(35, true).await;
+}
+
+#[tokio::test]
+async fn a_typed_continue_wins_over_a_button_at_the_same_moment() {
+    a_button_and_a_typed_continue(36, false).await;
+}
+
+/// kwnt stops right after it saved that the person said "continue", before any task exists. After
+/// the start Continue works again; it used to say "already continued", and the work was lost.
+#[tokio::test]
+async fn a_continue_cut_short_before_its_tasks_can_be_pressed_again() {
+    let mut env = setup().await;
+    let names = ["Ld37", "Wr37", "An37", "Fi37"];
+    let (channel, ids) = team(&env, "f4-cut-short", &names).await;
+    let (lead, wr, an) = (&ids[0], &ids[1], &ids[2]);
+    behave("An37", "Revenue is 42k ANRESULT37.");
+    behave("Wr37", "Summary written.");
+    let reply = "On it. @An37 please crunch the numbers. @Wr37, once An37 has the numbers, write the summary.";
+    let notice = paused(&env, &channel, (&names, &ids), reply, 0, &["An37", "Wr37"]).await;
+    settle(&env, &channel).await;
+
+    // A kwnt of its own that is gone, with all it was doing, as soon as it answered
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            rt.block_on(async {
+                let app = create_router(boot(&env._tmp).await);
+                let (s, v) = call(&app, "POST", "/api/chat/send", Some(json!({"channel_id": channel, "prompt": "continue", "sender_id": "user"}))).await;
+                assert_eq!((s, &v["status"]), (StatusCode::OK, &json!("continued")), "{v}");
+            });
+        });
+    });
+    for id in [wr, an] {
+        assert!(delegation_to(&env, lead, id).await.is_none(), "it stopped before the tasks were saved");
+    }
+
+    restart(&mut env).await;
+    assert_eq!(press_continue(&env, &notice).await, StatusCode::OK, "Continue works again");
+    wait_for("the lead's resume", || async { resumes("Ld37") == 1 }).await;
+    settle(&env, &channel).await;
+    assert_eq!((delegations_to(&env, lead, an).await.len(), delegations_to(&env, lead, wr).await.len()), (1, 1), "one task each");
+    assert_eq!((prompts_of("An37").len(), prompts_of("Wr37").len()), (1, 1), "each ran once");
+    assert!(prompts_of("Wr37")[0].contains("ANRESULT37"), "Wr37 has An37's result");
+    assert_eq!(press_continue(&env, &notice).await, StatusCode::CONFLICT, "once it is done, it is done");
+}
+
+/// kwnt stopped with one of two tasks saved. Continue after the start sends only the other one,
+/// which gets the result of the first.
+#[tokio::test]
+async fn a_continue_cut_short_between_its_tasks_sends_only_the_missing_one() {
+    let mut env = setup().await;
+    let names = ["Ld38", "Wr38", "An38", "Fi38"];
+    let (channel, ids) = team(&env, "f4-cut-between", &names).await;
+    let (lead, wr, an) = (&ids[0], &ids[1], &ids[2]);
+    behave("An38", "Revenue is 42k ANRESULT38.");
+    behave("Wr38", "Summary written.");
+    let reply = "On it. @An38 please crunch the numbers. @Wr38, once An38 has the numbers, write the summary.";
+    let notice = paused(&env, &channel, (&names, &ids), reply, 0, &["An38", "Wr38"]).await;
+    settle(&env, &channel).await;
+
+    // Wr38's task can't be saved, and the notice isn't done yet: what a stop in between leaves
+    on_db(&env, &format!("CREATE TRIGGER refuse BEFORE INSERT ON delegations WHEN NEW.specialist_kwant_id = '{wr}' BEGIN SELECT RAISE(ABORT, 'not now'); END")).await;
+    assert_eq!(press_continue(&env, &notice).await, StatusCode::OK);
+    wait_for("the lead to hear from An38", || async { resumes("Ld38") == 1 }).await;
+    settle(&env, &channel).await;
+    let before = not_sent(&env, &channel).await;
+    assert_eq!(before, ["Not sent to Wr38: database error"]);
+    on_db(&env, "DROP TRIGGER refuse").await;
+    on_db(&env, &format!("UPDATE messages SET meta = json_set(meta, '$.resumed', json('false')) WHERE id = '{notice}'")).await;
+
+    restart(&mut env).await;
+    assert_eq!(press_continue(&env, &notice).await, StatusCode::OK);
+    wait_for("Wr38 to be handed the work or refused", || async {
+        delegation_to(&env, lead, wr).await.is_some() || not_sent(&env, &channel).await.len() > 1
+    })
+    .await;
+    assert_eq!(not_sent(&env, &channel).await, before, "nobody is refused");
+    wait_for("the lead to hear from Wr38", || async { resumes("Ld38") == 2 }).await;
+    settle(&env, &channel).await;
+    assert_eq!((delegations_to(&env, lead, an).await.len(), delegations_to(&env, lead, wr).await.len()), (1, 1), "one task each");
+    let prompts = prompts_of("Wr38");
+    assert_eq!((prompts_of("An38").len(), prompts.len()), (1, 1), "each ran once");
+    assert!(prompts[0].contains("An38's result, which this task waited for") && prompts[0].contains("ANRESULT38"), "with An38's result: {}", prompts[0]);
+}
+
+/// Wr and Sc wait for An, who works, when kwnt stops: An's task ended as `failed` right before, or
+/// the start cuts it short for the second time. They don't start, and the lead hears of all three
+/// in one turn.
+async fn the_lead_hears_who_gave_up_after_a_restart(n: u32, failed_before: bool) {
+    let mut env = setup().await;
+    let [lead_name, wr_name, an_name, sc_name] = ["Ld", "Wr", "An", "Sc"].map(|who| format!("{who}{n}"));
+    let (channel, ids) = team(&env, &format!("f4-gave-up-{n}"), &[&lead_name, &wr_name, &an_name, &sc_name]).await;
+    let (lead, wr, an, sc) = (&ids[0], &ids[1], &ids[2], &ids[3]);
+    behave(&an_name, &format!("WAIT:{}\nToo late.", release_file(&format!("an{n}-never")).display()));
+    behave(
+        &lead_name,
+        &format!("On it. @{an_name} please crunch the numbers. @{wr_name}, once {an_name} has the numbers, write the summary. @{sc_name}, once {an_name} has the numbers, check the market."),
+    );
+    behave(&format!("{lead_name}.resume"), "The numbers didn't come.");
+    say_in(&env, &channel, &format!("@{lead_name} get me the report")).await;
+    let parked = |d: Option<kwnt::db::threads::Delegation>| d.is_some_and(|d| d.after_delegation_id.is_some());
+    wait_for("An to work and the others to wait", || async {
+        !prompts_of(&an_name).is_empty() && parked(delegation_to(&env, lead, wr).await) && parked(delegation_to(&env, lead, sc).await)
+    })
+    .await;
+    wait_for("the lead's turn to end", || async { !env.state.turns.has_job(&channel) }).await;
+    let awaited = delegation_to(&env, lead, an).await.unwrap();
+    if failed_before {
+        assert!(env.state.db.finish_delegation(&awaited.id, "failed", Some("boom"), None).await.unwrap());
+    } else {
+        on_db(&env, &format!("UPDATE delegations SET retries = 1 WHERE id = '{}'", awaited.id)).await;
+    }
+
+    restart(&mut env).await;
+    wait_for("the lead to hear of them", || async { resumes(&lead_name) > 0 }).await;
+    settle(&env, &channel).await;
+    let told = resumed_with(&lead_name);
+    assert_eq!(told.len(), 1, "in one turn");
+    for (name, id) in [(&wr_name, wr), (&sc_name, sc)] {
+        assert_eq!(delegation_to(&env, lead, id).await.unwrap().status, "failed", "{name}");
+        assert!(prompts_of(name).is_empty(), "{name} never ran");
+        assert!(told[0].contains(&format!("### {name}:")), "the lead hears of {name}: {}", told[0]);
+    }
+}
+
+/// The lead used to hear nothing.
+#[tokio::test]
+async fn the_lead_hears_of_those_whose_teammate_failed_before_a_restart() {
+    the_lead_hears_who_gave_up_after_a_restart(39, true).await;
+}
+
+#[tokio::test]
+async fn the_lead_hears_once_of_those_whose_teammate_the_restart_cut_short() {
+    the_lead_hears_who_gave_up_after_a_restart(40, false).await;
+}
+
+/// The person stops An41 during the pause: Wr41, who waits for it, ends as stopped too, and the lead
+/// is told not to restart it.
+#[tokio::test]
+async fn a_continue_doesnt_start_who_waits_for_one_stopped_during_the_pause() {
+    let env = setup().await;
+    let names = ["Ld41", "Wr41", "An41", "Sc41", "Fi41"];
+    let (channel, ids) = team(&env, "f4-paused-stopped", &names).await;
+    let (lead, wr, an, sc) = (&ids[0], &ids[1], &ids[2], &ids[3]);
+    behave("An41", &format!("WAIT:{}\nToo late.", release_file("an41-never").display()));
+    behave("Sc41", "Market scanned.");
+    let reply = "On it. @An41 please crunch the numbers. @Wr41, once An41 has the numbers, write the summary. @Sc41 please scan the market.";
+    let notice = paused(&env, &channel, (&names, &ids), reply, 1, &["Sc41", "Wr41"]).await;
+    wait_for("An41's task to run", || async { !prompts_of("An41").is_empty() }).await;
+    let stopped = delegation_to(&env, lead, an).await.unwrap();
+    assert!(kwnt::server::delegation::cancel(&env.state, &stopped.id).await.is_some());
+    settle(&env, &channel).await;
+
+    assert_eq!(press_continue(&env, &notice).await, StatusCode::OK);
+    handed_or_refused(&env, &channel, lead, wr).await;
+    assert_eq!(not_sent(&env, &channel).await, [""; 0]);
+    let heard = || resumed_with("Ld41").into_iter().find(|p| p.contains("### Wr41:"));
+    wait_for("the lead to hear of Wr41", || async { heard().is_some() }).await;
+    settle(&env, &channel).await;
+    let d = delegation_to(&env, lead, wr).await.unwrap();
+    assert_eq!(d.status, "cancelled");
+    assert!(d.error.as_deref().is_some_and(|e| e.contains("An41's task was stopped")), "{:?}", d.error);
+    assert!(prompts_of("Wr41").is_empty(), "Wr41 never ran");
+    assert_eq!(delegation_to(&env, lead, sc).await.unwrap().status, "completed", "Sc41 waits for nobody");
+    let told = heard().unwrap();
+    let about = told.split("### Wr41:").nth(1).unwrap().split("### ").next().unwrap();
+    assert!(about.contains("Don't restart it"), "{told}");
+}
+
+/// Wr42 has the result of An42's first task and still finishes an older one of its own. An42's
+/// report on something else doesn't say so; it used to, as Wr42's task has a result of An42's.
+#[tokio::test]
+async fn a_report_names_only_those_who_waited_for_that_task() {
+    let env = setup().await;
+    let (channel, ids) = team(&env, "f4-other-report", &["Ld42", "Wr42", "An42"]).await;
+    let (lead, wr, an) = (&ids[0], &ids[1], &ids[2]);
+    let release = release_file("wr42-release");
+    behave("Wr42", &format!("WAIT:{}\nPart done.", release.display()));
+    behave("An42", "Revenue is 42k ANRESULT42.");
+    older_task(&env, &channel, lead, wr).await;
+    wait_for("the older task to run", || async { !prompts_of("Wr42").is_empty() }).await;
+    behave("Ld42", "On it. @Wr42, once An42 has the numbers, write the summary. @An42 please crunch the numbers.");
+    behave("Ld42.resume", "The report is ready.");
+    say_in(&env, &channel, "@Ld42 get me the report").await;
+    wait_for("the lead to hear from An42", || async { resumes("Ld42") == 1 }).await;
+    let waits = "Not started yet: Wr42 has An42's result";
+    assert!(resumed_with("Ld42")[0].contains(waits), "{}", resumed_with("Ld42")[0]);
+
+    behave("An42", "Twelve chairs CHAIRS42.");
+    let task = json!({"lead_kwant_id": lead, "specialist_kwant_id": an, "task": "Count the chairs.", "channel_id": channel, "continue_lead": true});
+    let (s, v) = call(&env.app, "POST", "/api/delegations", Some(task)).await;
+    assert!(s.is_success(), "{s} {v}");
+    wait_for("the lead to hear of the chairs", || async { resumes("Ld42") == 2 }).await;
+    let told = &resumed_with("Ld42")[1];
+    assert!(told.contains("CHAIRS42") && !told.contains(waits), "{told}");
+
+    std::fs::write(&release, "").unwrap();
+    wait_for("the lead to hear from Wr42", || async { resumes("Ld42") == 3 }).await;
+    settle(&env, &channel).await;
+    let prompts = prompts_of("Wr42");
+    assert_eq!(prompts.len(), 2, "Wr42 ran each task once");
+    assert!(prompts[1].contains("ANRESULT42") && !prompts[1].contains("CHAIRS42"), "{}", prompts[1]);
 }
 
 // --- F5: one list of what the team needs from the person ---

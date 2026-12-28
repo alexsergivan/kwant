@@ -572,8 +572,9 @@ static MOVING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// answer nobody needs any more. The question itself stays open.
 ///
 /// Each is moved in one write that only counts while it still waits for the earlier one, so the answer
-/// can't start it as well. One that can't be read or saved, or that `new` would itself end up waiting
-/// for, stays where it is. `new` goes out in any case.
+/// can't start it as well; the task's line in the chat notes it (see [`crate::db::Database::waited_for`]).
+/// One that can't be read or saved, or that `new` would itself end up waiting for, stays where it is.
+/// `new` goes out in any case.
 async fn follow_newer(state: &AppState, new: &Delegation) {
     let _moving = MOVING.lock().await;
     let waiting = match state.db.list_waiting_for_an_answer_to(new).await {
@@ -590,7 +591,7 @@ async fn follow_newer(state: &AppState, new: &Delegation) {
                 continue;
             }
         };
-        match state.db.park_delegation_on(&d.id, &after, &task, &new.id).await {
+        match state.db.move_parked_delegation(&d.id, &after, &task, &new.id).await {
             Ok(true) => {}
             Ok(false) => continue,
             Err(e) => {
@@ -864,10 +865,10 @@ fn earlier_result(task: &str, who: &str, result: &str) -> String {
     clip(result, MAX_TASK_CHARS.saturating_sub(taken) / 2)
 }
 
-/// The tasks from `b`'s lead and chat that have the result of `b`'s bot `who` and are still parked,
-/// now behind an older task of their own bot (see [`own_task_first`]) or a newer one of `who`'s (see
-/// [`follow_newer`]).
-async fn waiting_with_result(state: &AppState, b: &Delegation, who: &str) -> Vec<Delegation> {
+/// The tasks from `b`'s lead and chat that waited for `b`, have its result and are still parked, now
+/// behind an older task of their own bot (see [`own_task_first`]) or a newer one of `b`'s bot (see
+/// [`follow_newer`]). One that was moved behind `b` waited for it too.
+async fn waiting_with_result(state: &AppState, b: &Delegation) -> Vec<Delegation> {
     let parked = match state.db.list_parked_delegations().await {
         Ok(parked) => parked,
         Err(e) => {
@@ -875,9 +876,16 @@ async fn waiting_with_result(state: &AppState, b: &Delegation, who: &str) -> Vec
             return Vec::new();
         }
     };
-    let result = waited_result(who);
     let same_chat = |d: &Delegation| d.lead_kwant_id == b.lead_kwant_id && d.origin_context() == b.origin_context();
-    parked.into_iter().filter(|d| same_chat(d) && d.after_delegation_id.as_deref() != Some(b.id.as_str()) && d.task.contains(&result)).collect()
+    let mut with_result = Vec::new();
+    for d in parked.into_iter().filter(|d| same_chat(d) && d.after_delegation_id.as_deref() != Some(b.id.as_str())) {
+        match state.db.waited_for(&d.id, &b.id).await {
+            Ok(true) => with_result.push(d),
+            Ok(false) => {}
+            Err(e) => tracing::warn!(delegation = %d.id, after = %b.id, error = %e, "could not read what a task waited for: the lead isn't told of it"),
+        }
+    }
+    with_result
 }
 
 /// The older hand-off of `d`'s own bot, from the same lead and channel, that it was still on when it
@@ -2158,7 +2166,7 @@ async fn continue_lead(
                 parked.title
             ));
         }
-        for parked in waiting_with_result(state, b, &who).await {
+        for parked in waiting_with_result(state, b).await {
             let newer = match &parked.after_delegation_id {
                 Some(after) => state.db.get_delegation(after).await.ok().flatten().is_some_and(|p| p.specialist_kwant_id == b.specialist_kwant_id),
                 None => false,
@@ -2646,13 +2654,17 @@ pub async fn interrupt_open(state: &AppState) {
         spawn_report_to_lead(state, done);
     }
     // Tasks parked behind one that ended while kwnt was down go on (or give up) now
+    let mut gave_up = Released::default();
     for parked in state.db.list_parked_delegations().await.unwrap_or_default() {
         if let Some(after) = &parked.after_delegation_id {
             if !state.db.get_delegation(after).await.ok().flatten().is_some_and(|p| p.is_open()) {
-                release_dependents(state, after).await;
+                gave_up.ended.append(&mut release_dependents(state, after).await.ended);
             }
         }
     }
+    // Nobody else tells the lead of those that gave up: the one they waited for ended before the
+    // restart. Those behind one in `cut` ended above and are in its report
+    report_ended(state, &gave_up).await;
     for d in again {
         let Ok(Some(d)) = state.db.get_delegation(&d.id).await else {
             continue;
