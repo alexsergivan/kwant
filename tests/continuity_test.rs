@@ -2073,6 +2073,7 @@ async fn interrupted_runs_are_failed_on_start() {
     let runs = state.db.list_routine_runs(&id, 5).await.unwrap();
     assert_eq!(runs[0].id, run.id);
     assert_eq!(runs[0].status, "error");
+    assert_eq!(runs[0].error.as_deref(), Some("kwant stopped during the run"));
     assert!(runs[0].ended_at.is_some());
 }
 

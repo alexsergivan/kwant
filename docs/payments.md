@@ -122,6 +122,8 @@ vila-zlatica.example/booking`. Telegram never shows either.
   `pay.google.com`, …), a host starting `checkout.`/`pay.`/`payment.`/`billing.`, or a path
   segment like `/checkout`, `/payment`, `/pay`, `/billing`, `/buy`, `/subscribe`. The address
   comes from the browser, not the bot.
+- Typing one line break and nothing else, wherever Enter would ask: the browser takes it for Enter
+  in a one-line field. Text that only contains a line break or ends in one doesn't count.
 - Typing anything that looks like a card number: 13–19 digits (spaces or dashes allowed) that
   pass the Luhn check.
 
@@ -140,7 +142,8 @@ rules in `payment_floor::page_reason`), so the bot's own words never decide:
 - A submit button whose form posts to a checkout address (`action` or `formaction`).
 - Enter or Space in a card field, in a form with card fields, in a form that posts to a checkout
   address, or anywhere on a page with a payment provider's card frame. Either key on a focused
-  button or link presses it, so the click rules above apply to it, by the text it shows.
+  button or link presses it, so the click rules above apply to it, by the text it shows. A line
+  break typed alone is judged as Enter here too, on what has focus or on the control its `ref` names.
 
 The shell bots' browser API (`POST /api/sandbox/:id/bot/:kwant_id/chat/:chat_id/act`, the address
 in each bot's prompt; the older `/bot/:kwant_id/act` and the person's plain `/api/sandbox/:id/act`

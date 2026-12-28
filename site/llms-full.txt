@@ -84,7 +84,7 @@ kwant · Team: Shop 3 working [Full size](https://kwant.si/assets/media/reel-tea
 
 You ask Ann, the lead. She hands it to Ben, his risky step waits for your OK, and a second bot checks the result.
 
-- ★ 748 on GitHub
+- ★ 749 on GitHub
 
 - Claude, Codex, Grok or API keys
 
@@ -203,18 +203,18 @@ Inbox: 4 done, 1 waiting on you. Each done task lists the checks it passed. 4 ch
 
 An approval card: QA asks before it runs the exact command.
 
-## Added in 0.12.44
+## Added in 0.12.45
 [All changes in 0.12.45 →](https://kwant.si/changelog#new-01245)
 
-- [Buttons that stay in view Only the question scrolls.](https://kwant.si/changelog#buttons-stay-in-view)
+- [See what waits in another chat The line above the message box says it.](https://kwant.si/changelog#see-what-waits-in-another-chat)
 
-- [Spot accounts without a key They sit under Not used.](https://kwant.si/changelog#spot-accounts-without-a-key)
+- [Replies catch up after a stall Usually without a reload.](https://kwant.si/changelog#replies-catch-up-after-a-stall)
 
-- [Waiting tasks go on by themselves No restart needed.](https://kwant.si/changelog#waiting-tasks-go-on)
+- [Goals say what happened Cancelled, stopped or put off.](https://kwant.si/changelog#goals-say-what-happened)
 
-- [Critical findings reach you Also on a team that never stops.](https://kwant.si/changelog#critical-findings-reach-you)
+- [Reviews read more of big pushes Up to four times as much.](https://kwant.si/changelog#reviews-read-more-of-big-pushes)
 
-Also new: [smaller fixes](https://kwant.si/changelog#fixes-01244). See every release on [GitHub](https://github.com/alexsergivan/kwant/releases).
+Also new: [smaller fixes](https://kwant.si/changelog#fixes-01245). See every release on [GitHub](https://github.com/alexsergivan/kwant/releases).
 
 0.12.45 came out on Dec 27, one of [158 releases since Oct 25](https://github.com/alexsergivan/kwant/releases). kwant is [open source under AGPL-3.0](https://github.com/alexsergivan/kwant).
 

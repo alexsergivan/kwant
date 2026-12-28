@@ -1422,3 +1422,54 @@ async fn an_email_answer_within_the_limit_arrives_as_written() {
         assert_turn_got(&env, question, tag, want).await;
     }
 }
+
+// --- An email answer that wasn't saved (telegram-says-when-an-answer-wasnt-taken) ----------------
+
+/// Runs one statement on the test's database, past kwant.
+async fn run_sql(env: &common::Env, sql: &str) {
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", env.state.config.data_dir.join("kwnt.db").display())).await.unwrap();
+    sqlx::query(sql).execute(&pool).await.unwrap();
+    pool.close().await;
+}
+
+/// An emailed answer kwant can't save gets a short reply that says so, and the same address takes
+/// the next one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_email_answer_that_wasnt_saved_says_so_and_the_next_one_counts() {
+    let (env, st) = asks_by_email("test_answer_not_saved").await;
+    let place = QuestionPlace { kwant_id: env.a.clone(), direct_kwant_id: Some(env.a.clone()), ..Default::default() };
+    let question = "Which day is the workshop? REPLYTAG:notsaved1";
+    let q = env.state.db.create_question(&place, question, &["Monday".into(), "Wednesday".into()]).await.unwrap();
+    bot_email::tick(&env.state).await;
+    let ask = st.lock().unwrap().sent.iter().rev().map(sent_text).find(|m| m.contains("1. Monday")).expect("the question went out");
+    let to = header(&ask, "Reply-To").unwrap().to_string();
+    let irt = format!("In-Reply-To: {}\r\n", header(&ask, "Message-ID").unwrap());
+    let said = |line: &str| st.lock().unwrap().sent.iter().map(sent_text).filter(|m| m.contains(line)).count();
+    let reply = || {
+        let mail = hosted_mail(true, PERSON, "person.test", &to, "Re: a question", &irt, "2");
+        st.lock().unwrap().deliver(&to, mail);
+    };
+
+    // The question can't be read
+    run_sql(&env, &format!("UPDATE questions SET checked = x'ff' WHERE id = '{}'", q.id)).await;
+    reply();
+    bot_email::tick(&env.state).await;
+    assert_eq!(said("Your answer couldn't be saved."), 1);
+    run_sql(&env, &format!("UPDATE questions SET checked = NULL WHERE id = '{}'", q.id)).await;
+
+    // It can be read, and its answer can't be saved
+    run_sql(&env, "CREATE TRIGGER refuse_answers BEFORE UPDATE OF status ON questions BEGIN SELECT RAISE(ABORT, 'not saved'); END").await;
+    reply();
+    bot_email::tick(&env.state).await;
+    assert_eq!(said("Your answer couldn't be saved."), 2);
+    assert_eq!(said("Got it: Wednesday."), 0);
+    run_sql(&env, "DROP TRIGGER refuse_answers").await;
+    assert_eq!(env.state.db.get_question(&q.id).await.unwrap().unwrap().status, "open");
+
+    reply();
+    bot_email::tick(&env.state).await;
+    assert_eq!(said("Got it: Wednesday."), 1);
+    assert_eq!(said("Your answer couldn't be saved."), 2);
+    assert_eq!(saved_answer(&env, &q.id).await, "Wednesday");
+    assert_turn_got(&env, question, "notsaved1", "Wednesday").await;
+}

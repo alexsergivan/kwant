@@ -221,8 +221,10 @@ async fn account_connections(state: &AppState, space: &SpaceId, kwants: &[Kwant]
     let bindings = state.db.list_kwant_bindings(space).await.unwrap_or_default();
     let users: HashMap<String, Vec<UsedBy>> =
         profiles.iter().map(|p| (p.id.clone(), used(&account_users(p, &profiles, kwants, &bindings)))).collect();
+    // Accounts that can't be read are left out, never shown as signed out
     super::profile_routes::views(state, profiles)
         .await
+        .unwrap_or_default()
         .into_iter()
         .map(|p| {
             let custom_status = p.custom.as_ref().and_then(|c| c.status);
