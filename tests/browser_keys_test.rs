@@ -19,8 +19,8 @@ use kwnt::{
     config::Config,
     db::{models::Kwant, spaces::SpaceId, Database},
     router::LayaRouter,
-    sandbox::{browser::BrowserController, computer},
-    server::{create_router, routes::get_or_create_browser_controller, AppState},
+    sandbox::{browser::BrowserController, computer, ClickTarget},
+    server::{create_router, restart_resume::says_it_sends, routes::get_or_create_browser_controller, AppState},
     tools::ToolRunner,
 };
 use serde_json::{json, Value};
@@ -257,4 +257,33 @@ async fn only_a_lone_line_break_typed_into_a_one_line_field_submits() {
         assert_eq!(status, StatusCode::OK, "{v}");
         assert_eq!(eval(&ctrl, "sent").await, json!(submits), "{text:?} in {field}: {v}");
     }
+}
+
+/// Before a step kwnt reads the control it hits by what it shows and by its name for screen
+/// readers; the bot's list keeps saying what it shows.
+#[tokio::test]
+async fn a_control_is_read_by_what_it_shows_and_by_its_name_for_screen_readers() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let ctrl = get_or_create_browser_controller(&e.state, &e.bot.id).await.expect("local Chrome session");
+    ctrl.navigate(&serve().await).await.unwrap();
+    for (named, sends) in [("Submit order", true), ("Go to start", false)] {
+        let html = format!("<button aria-label='{named}'>Go</button>");
+        eval(&ctrl, &format!("document.body.innerHTML = {}", json!(html))).await;
+        let list = ctrl.list_clickables(10).await;
+        assert!(list.len() == 1 && list[0].contains("\"Go\"") && !list[0].contains(named), "{list:?}");
+        let by_number = ctrl.ref_label(1).await.unwrap().unwrap();
+        assert_eq!(says_it_sends(&by_number), sends, "{by_number}");
+        for on in [ClickTarget::Ref(1), ClickTarget::Text("go".into())] {
+            let page = ctrl.payment_signals(Some(&on)).await.unwrap();
+            let target = &page["target"];
+            assert_eq!((&target["label"], &target["also_reads"]), (&json!("Go"), &json!(["Go", named])), "{on:?}: {page}");
+        }
+    }
+    let nothing = ctrl.payment_signals(Some(&ClickTarget::Text("newsletter".into()))).await.unwrap();
+    assert_eq!(nothing["target"], Value::Null, "{nothing}");
 }

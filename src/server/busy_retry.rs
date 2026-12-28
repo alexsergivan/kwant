@@ -822,7 +822,7 @@ mod tests {
         let mut step = act(by_number.clone());
         step.reads(Some("Next page"));
         assert!(matches!(decide(&step, 0), Exit::Retry { .. }));
-        for label in [Some("Send"), None] {
+        for label in [Some("Send"), Some("Check out / Check out / Basket"), Some("Go / Go / Submit order"), None] {
             step.reads(label);
             assert_eq!(decide(&step, 0), Exit::Outward, "{label:?}");
         }

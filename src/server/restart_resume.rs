@@ -293,6 +293,22 @@ mod tests {
     }
 
     #[test]
+    fn a_control_that_orders_books_or_subscribes_says_it_sends() {
+        for label in [
+            "Place order", "Place your order", "PLACE ORDER \u{2192}", "Checkout", "Check out", "Subscribe", "Subscribe now",
+            "Confirm order", "Confirm my purchase", "Confirm payment", "Confirm booking",
+        ] {
+            assert!(says_it_sends(label), "{label}");
+        }
+        for label in [
+            "Subscribed", "Subscribers", "Unsubscribe", "Confirm", "Confirm age", "Order history", "Your order", "Place", "Order a place",
+            "Check out our blog", "Booking",
+        ] {
+            assert!(!says_it_sends(label), "{label}");
+        }
+    }
+
+    #[test]
     fn reads_are_told_apart_from_steps_that_act() {
         for name in ["Read", "Grep", "WebFetch", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "mcp__browser__agent_browser_snapshot", "mcp__kwnt_tools__memory_search", "mcp__x__list_issues", "mcp__browser__agent_browser_get_text", "mcp__gh__get_file"] {
             assert!(read_only(name), "{name}");
