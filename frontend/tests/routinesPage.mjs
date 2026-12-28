@@ -20,11 +20,12 @@ const q = new URLSearchParams(location.search), noop = () => {};
 localStorage.setItem('kwant_theme', q.get('theme'));
 applyAppearance(); document.documentElement.dataset.theme = q.get('theme');
 window.EventSource = class { addEventListener() {} removeEventListener() {} close() {} };
-createRoot(document.getElementById('root')).render(<div className="kw-canvas h-screen w-screen flex text-zinc-100 overflow-hidden font-sans"><RoutinesPage kwants={[{ id: 'k1', name: 'Ann' }]} channels={[]} focus={{ id: 'hint', mode: 'pause', nonce: 1 }} phone={innerWidth < 640} onBack={noop} /></div>);
+createRoot(document.getElementById('root')).render(<div className="kw-canvas h-screen w-screen flex transition-none text-zinc-100 overflow-hidden font-sans"><RoutinesPage kwants={[{ id: 'k1', name: 'Ann' }]} channels={[]} focus={{ id: 'hint', mode: 'pause', nonce: 1 }} phone={innerWidth < 640} onBack={noop} /></div>);
 `;
 
-/** The page's script and stylesheet: src/ bundled, and the real Tailwind build of every sheet main.tsx loads. */
-export async function buildPage() {
+/** The page's script and stylesheet: src/ bundled, and the real Tailwind build of every sheet main.tsx loads. `entry` is
+ *  the script that draws the page. */
+export async function buildPage(entry = ENTRY) {
   const stubs = { name: 'routines-page', setup(b) {
     b.onResolve({ filter: /^virtual:kwant-whatsnew$/ }, (a) => ({ path: a.path, namespace: 'whatsnew' }));
     b.onLoad({ filter: /.*/, namespace: 'whatsnew' }, () => ({ contents: whatsNewModule(), loader: 'js' }));
@@ -35,7 +36,7 @@ export async function buildPage() {
   const tailwind = promisify(execFile)(process.execPath, [`${root}node_modules/tailwindcss/lib/cli.js`, '-i', '-'], { cwd: root, maxBuffer: 1 << 26 });
   tailwind.child.stdin.end(sheets.join('\n'));
   const [js, css] = await Promise.all([
-    build({ stdin: { contents: ENTRY, resolveDir: root, loader: 'tsx' }, bundle: true, minify: true, write: false, format: 'iife', platform: 'browser', jsx: 'automatic', logLevel: 'silent',
+    build({ stdin: { contents: entry, resolveDir: root, loader: 'tsx' }, bundle: true, minify: true, write: false, format: 'iife', platform: 'browser', jsx: 'automatic', logLevel: 'silent',
       define: { 'process.env.NODE_ENV': '"production"', 'import.meta.env': '{}' }, loader: { '.css': 'empty' }, plugins: [stubs] }).then((r) => r.outputFiles[0].text),
     tailwind.then((r) => r.stdout),
   ]);
@@ -56,10 +57,10 @@ export const ROUTINES = [
   routine('hint', 'Sum up the week'),
 ];
 
-export async function openPage(browser, { js, css }, { width, height = 900, theme = 'dark', scale = 1 }) {
+export async function openPage(browser, { js, css }, { width, height = 900, theme = 'dark', scale = 1, touch = false }) {
   const fonts = `${root}src/assets/fonts/`;
   const html = readFileSync(`${root}index.html`, 'utf8').replace(/<script type="module"[^>]*><\/script>/, '<link rel="stylesheet" href="/app.css"><script src="/app.js"></script>');
-  const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: scale, colorScheme: theme, reducedMotion: 'reduce', timezoneId: 'UTC', locale: 'en-US' });
+  const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: scale, hasTouch: touch, colorScheme: theme, reducedMotion: 'reduce', timezoneId: 'UTC', locale: 'en-US' });
   const page = await context.newPage();
   page.errors = [];
   page.on('pageerror', (e) => page.errors.push(e.message));
@@ -68,7 +69,7 @@ export async function openPage(browser, { js, css }, { width, height = 900, them
     const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
     if (path === '/') return route.fulfill({ contentType: 'text/html', body: html });
     if (path === '/app.js') return route.fulfill({ contentType: 'text/javascript', body: js });
-    if (path === '/app.css') return route.fulfill({ contentType: 'text/css', body: css });
+    if (path === '/app.css') return route.fulfill({ contentType: 'text/css', body: `${css}\n*, ::before, ::after { transition: none !important; }` }); // a width read right after a change is the final one
     if (path === '/api/routines') return json(ROUTINES);
     if (/^\/api\/routines\/[^/]+\/run$/.test(path)) return json({ id: 'run1', status: 'skipped' });
     if (/^\/api\/routines\/[^/]+\/runs$/.test(path)) return json([]);
@@ -82,6 +83,21 @@ export async function openPage(browser, { js, css }, { width, height = 900, them
   await page.getByText('Turn the switch off to pause it.').waitFor();
   await page.evaluate(() => document.fonts.ready);
   return page;
+}
+
+/** The add box, in px: the room its text has, how wide that text is, and where the box, the text and Enter are. */
+export async function readAddBox(page) {
+  return page.evaluate(async () => {
+    for (let i = 0; i < 2; i++) await new Promise((r) => requestAnimationFrame(r));
+    const form = document.querySelector('[data-routine-add-row]'), input = form.querySelector('input'), style = getComputedStyle(input), text = document.createElement('span');
+    text.textContent = input.placeholder;
+    Object.assign(text.style, { position: 'fixed', whiteSpace: 'pre', fontFamily: style.fontFamily, fontSize: style.fontSize, fontWeight: style.fontWeight, letterSpacing: style.letterSpacing });
+    document.body.append(text);
+    const width = text.getBoundingClientRect().width, left = form.getBoundingClientRect().left;
+    text.remove();
+    return { text: input.placeholder, name: input.getAttribute('aria-label'), width, room: input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
+      boxes: [form, input, form.querySelector('button')].map((e) => e.getBoundingClientRect()).map((b) => [b.left - left, b.width, b.height].map(Math.round)) };
+  });
 }
 
 /** Every row's four buttons, in px: where they are, how much room their words have, and the icons that show. */

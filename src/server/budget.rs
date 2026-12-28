@@ -14,6 +14,7 @@ use axum::{
     Json,
 };
 use serde_json::json;
+use std::collections::HashMap;
 
 /// Setting key: fresh tokens one chain may use before hand-offs pause; 0 turns the guard off.
 pub const SETTING: &str = "chain_token_budget";
@@ -103,10 +104,46 @@ pub(super) async fn pause_if_over(scope: &TurnScope, spoken: &[String], replies:
     true
 }
 
+/// The teammates a capped-hand-offs notice held back, as saved in its meta.
+pub(super) struct HeldBack {
+    pub(super) waiting: Vec<String>,
+    /// `None` on a notice an older version saved.
+    waits_for: Option<HashMap<String, String>>,
+}
+
+impl HeldBack {
+    fn read(meta: &serde_json::Value) -> Self {
+        let text = |v: &serde_json::Value| v.as_str().map(str::to_string);
+        Self {
+            waiting: meta["waiting_ids"].as_array().into_iter().flatten().filter_map(text).collect(),
+            waits_for: meta["waits_for"].as_object().map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), text(v)?))).collect()),
+        }
+    }
+
+    /// The hand-off whose result teammate `id` is to wait for, when it was sent before the pause.
+    pub(super) fn waits_for(&self, id: &str) -> Option<&str> {
+        self.waits_for.as_ref()?.get(id).map(String::as_str)
+    }
+
+    /// Whether the notice tells that `awaited`, whom teammate `id` is to wait for, was refused before
+    /// the pause: it neither has a hand-off to wait for nor gets one now.
+    pub(super) fn wasnt_sent(&self, awaited: &str, id: &str) -> bool {
+        self.waits_for.as_ref().is_some_and(|w| !w.contains_key(id)) && !self.waiting.iter().any(|w| w == awaited)
+    }
+}
+
 /// A lead's @mentions went past the hard ceiling on hand-offs for one message: saves one notice
 /// naming the teammates `capped` (`sent` hand-offs so far for this request), which the person
-/// carries on with one press.
-pub(super) async fn pause_capped(scope: &TurnScope, lead: &Kwant, capped: &[&Kwant], sent: usize, text: &str, user_prompt: &str) {
+/// carries on with one press. `waits_for`: see [`HeldBack::waits_for`].
+pub(super) async fn pause_capped(
+    scope: &TurnScope,
+    lead: &Kwant,
+    capped: &[&Kwant],
+    waits_for: &HashMap<String, String>,
+    sent: usize,
+    text: &str,
+    user_prompt: &str,
+) {
     let names: Vec<String> = capped.iter().map(|k| k.name.clone()).collect();
     tracing::info!(lead = %lead.id, sent, waiting = ?names, "hand-off ceiling reached: waiting for Continue");
     let line = format!(
@@ -119,6 +156,7 @@ pub(super) async fn pause_capped(scope: &TurnScope, lead: &Kwant, capped: &[&Kwa
         "lead": lead.id,
         "waiting": names,
         "waiting_ids": capped.iter().map(|k| k.id.clone()).collect::<Vec<_>>(),
+        "waits_for": waits_for,
         "sent": sent,
         "text": text,
         "user_prompt": user_prompt,
@@ -197,7 +235,7 @@ async fn resume(state: &AppState, notice_id: &str) -> Result<(), (StatusCode, &'
 async fn resume_capped(state: &AppState, notice_id: &str, mut meta: serde_json::Value, channel_id: String) -> Result<(), (StatusCode, &'static str)> {
     let lead_id = meta["lead"].as_str().unwrap_or_default().to_string();
     let lead = state.db.get_kwant(&lead_id).await.ok().flatten().ok_or((StatusCode::GONE, "the lead of this chat is gone"))?;
-    let waiting: Vec<String> = meta["waiting_ids"].as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_string)).collect();
+    let held_back = HeldBack::read(&meta);
     let text = meta["text"].as_str().unwrap_or_default().to_string();
     let user_prompt = meta["user_prompt"].as_str().unwrap_or_default().to_string();
     meta["resumed"] = json!(true);
@@ -209,7 +247,7 @@ async fn resume_capped(state: &AppState, notice_id: &str, mut meta: serde_json::
         .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "could not set up the chat"))?;
     tokio::spawn(async move {
         let _job = job;
-        super::routes::delegate_mentions(&scope, &lead, &text, &user_prompt, &[], Some(&waiting), None).await;
+        super::routes::delegate_mentions(&scope, &lead, &text, &user_prompt, &[], Some(&held_back), None).await;
     });
     Ok(())
 }
@@ -258,6 +296,22 @@ mod tests {
         for t in ["continue with the plan but shorter", "don't continue", "stop", ""] {
             assert!(!is_continue(t), "{t}");
         }
+    }
+
+    #[test]
+    fn a_notice_tells_who_waits_for_what() {
+        let read = |v: serde_json::Value| HeldBack::read(&v);
+        let new = read(json!({"waiting_ids": ["cy", "di", "ed"], "waits_for": {"cy": "task-of-ben", "di": 7}}));
+        assert_eq!(new.waiting, ["cy", "di", "ed"]);
+        assert_eq!((new.waits_for("cy"), new.waits_for("di")), (Some("task-of-ben"), None));
+        assert!(!new.wasnt_sent("ben", "cy"), "Ben was sent it");
+        assert!(new.wasnt_sent("ben", "di"), "Ben was refused");
+        assert!(!new.wasnt_sent("cy", "di"), "Cy gets it now");
+        // An older version's notice doesn't say
+        let old = read(json!({"waiting_ids": ["cy"]}));
+        assert_eq!((old.waiting.as_slice(), old.waits_for("cy")), (["cy".to_string()].as_slice(), None));
+        assert!(!old.wasnt_sent("ben", "cy"));
+        assert!(read(json!({})).waiting.is_empty());
     }
 
     #[test]

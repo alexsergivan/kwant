@@ -83,6 +83,8 @@ pub struct AuditTurn {
 #[derive(Default)]
 struct Inner {
     jobs: HashMap<String, Job>,
+    /// What is being saved and has no job yet (see [`TurnRegistry::arriving`]).
+    arriving: HashSet<String>,
     /// The Needs-you item a reply opened itself, by job and bot (see [`TurnRegistry::keep_ask`]).
     asks: HashMap<(String, String), String>,
     /// Whose busy browser step kwant follows up on, by job and bot (see [`TurnRegistry::mark_followed_up`]).
@@ -96,6 +98,8 @@ struct Inner {
     holds: HashMap<String, Hold>,
     /// [`HOLD_LIMIT`] unless a test shortened it.
     hold_limit: Option<Duration>,
+    /// [`REPLY_WAIT`] unless a test shortened it.
+    reply_wait: Option<Duration>,
     /// The pictures of a running turn, by turn id (see [`TurnRegistry::note_screenshot`]).
     pictures: HashMap<String, TurnPictures>,
     /// Why each bot has its status, its held sends and recent client message ids (H4/H3).
@@ -143,6 +147,10 @@ pub struct TurnPictures {
 /// person's answer ends within 5 minutes.
 pub const HOLD_LIMIT: Duration = Duration::from_secs(600);
 
+/// How long the check of a task waits at most for the turn that handed it in to end: that turn's
+/// reply is saved only then (see `missions::auditor::drive`).
+pub const REPLY_WAIT: Duration = Duration::from_secs(120);
+
 /// A lead's turn that started hand-offs with the `delegate` tool.
 enum Hold {
     /// Running: the hand-offs that ended meanwhile wait for it, by delegation id.
@@ -185,6 +193,18 @@ pub struct JobGuard {
 impl Drop for JobGuard {
     fn drop(&mut self) {
         self.registry.finish_job(&self.id);
+    }
+}
+
+/// Ends its note when dropped (see [`TurnRegistry::arriving`]).
+pub struct Arriving {
+    inner: Arc<Mutex<Inner>>,
+    key: String,
+}
+
+impl Drop for Arriving {
+    fn drop(&mut self) {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).arriving.remove(&self.key);
     }
 }
 
@@ -400,6 +420,21 @@ impl TurnRegistry {
 
     pub fn has_job(&self, key: &str) -> bool {
         self.lock().jobs.values().any(|j| j.keys.iter().any(|k| k == key))
+    }
+
+    /// Notes that the person's message (or answer) `key` is about to be saved. Hold it until the job
+    /// of its turn has started: in between nothing else says that a turn is coming. Not a job, so
+    /// Stop and everything that asks for a chat's jobs see what they saw before.
+    pub fn arriving(&self, key: &str) -> Arriving {
+        self.lock().arriving.insert(key.to_string());
+        Arriving { inner: self.inner.clone(), key: key.to_string() }
+    }
+
+    /// Whether the turn of `key` is still to come or not over yet: [`Self::arriving`], or a job
+    /// holds it. Read at once, so the step from the one to the other is never seen as neither.
+    pub fn on_its_way(&self, key: &str) -> bool {
+        let inner = self.lock();
+        inner.arriving.contains(key) || inner.jobs.values().any(|j| j.keys.iter().any(|k| k == key))
     }
 
     /// Every key of the job holding `key`, its turns' ids among them; empty when no job holds it.
@@ -667,6 +702,16 @@ impl TurnRegistry {
     /// Shortens the hold limit (tests).
     pub fn set_hold_limit(&self, limit: Duration) {
         self.lock().hold_limit = Some(limit);
+    }
+
+    /// How long a check waits for the owner's reply (see [`REPLY_WAIT`]).
+    pub fn reply_wait(&self) -> Duration {
+        self.lock().reply_wait.unwrap_or(REPLY_WAIT)
+    }
+
+    /// Shortens that wait (tests).
+    pub fn set_reply_wait(&self, limit: Duration) {
+        self.lock().reply_wait = Some(limit);
     }
 
     /// Notes the fresh tokens a running turn used so far, as its engine reports them.
@@ -1396,6 +1441,26 @@ mod tests {
         drop(b);
         assert!(!r.has_job("chat-1"));
         assert!(r.has_job("thread-9"));
+    }
+
+    /// kept-message-survives-a-check-in-between: a message is on its way from before it is saved until
+    /// its job ends, with no gap when the job takes over, and it is no job before that.
+    #[test]
+    fn a_message_is_on_its_way_from_its_save_to_the_end_of_its_job() {
+        let r = TurnRegistry::default();
+        assert!(!r.on_its_way("m1"));
+        let arriving = r.arriving("m1");
+        assert!(r.on_its_way("m1") && !r.on_its_way("m2"));
+        assert!(!r.has_job("m1"), "nothing for Stop to end yet");
+        assert_eq!(r.stop("m1"), 0);
+        let job = r.start_job(["m1", "chat"]);
+        drop(arriving);
+        assert!(r.on_its_way("m1"));
+        drop(job);
+        assert!(!r.on_its_way("m1"));
+        // A send that ends without a turn leaves nothing behind
+        drop(r.arriving("m1"));
+        assert!(!r.on_its_way("m1"));
     }
 
     /// stuck-work-says-check-first: the sweep's cancel is a failure, unless the person stopped it too.
