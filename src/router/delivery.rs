@@ -1253,6 +1253,120 @@ mod tests {
         assert_eq!(carried(false), None);
     }
 
+    const FOR_THE_CHAT: &[&str] = &[
+        "just write instructions here",
+        "Just write the instructions here please",
+        "no, just write instructions here",
+        "@Ann just write instructions here",
+        "thanks! write the steps here",
+        "write a summary",
+        "write a short text",
+        "write the answer",
+        "write me a short summary in the chat",
+        "can you write down the steps to install it here?",
+        "write step-by-step instructions on how to deploy it",
+        "write a short text about the summer sale in your reply",
+        "write a summary of the last deploy in two lines",
+        "write the answer to my question in plain English",
+        "write instructions here, don't change anything",
+        "write the instructions here for the docs page",
+        "write a summary of https://example.com/a/b here",
+    ];
+    const FOR_THE_PROJECT: &[&str] = &[
+        "write a test",
+        "write a script",
+        "write a function",
+        "write a docs page",
+        "write the instructions in the README",
+        "write the instructions here and in the README",
+        "write the steps to docs/setup.md",
+        "write a summary in the wiki",
+        "write a summary page",
+        "write a steps component here",
+        "write a text file",
+        "write a short text for the footer",
+        "write a short text for the summer sale",
+        "write the text on the pricing page",
+        "write instructions for the app",
+        "write the answer here in the footer",
+        "write a summary and fix the login",
+        "write the steps here, then add them to the menu",
+        "write a summary, I want you to fix the login",
+        "write a short email to Anna",
+        "write it",
+        "write here",
+    ];
+
+    /// sent-back-only-when-something-is-missing: words to write in the chat are an answer, from
+    /// keywords or over the analyzer's Change; a doubt stays a change with its PR link.
+    #[test]
+    fn words_to_write_in_the_chat_are_no_change() {
+        let plan = |m: &str, carried: Option<DeliveryPlan>| {
+            plan_for_turn(TurnPlanInput { person_message: Some(m), carried, git_repo: true, ..Default::default() }).expect("a plan")
+        };
+        let change = DeliveryPlan { who: vec![("b1".into(), "write it".into())], ..DeliveryPlan::for_kind(Change, PlanSource::Analyzer) };
+        for ask in FOR_THE_CHAT {
+            assert_eq!(keyword_plan(ask, &[]).kind, Explain, "{ask}");
+            for carried in [None, Some(change.clone())] {
+                let who = carried.as_ref().map(|p| p.who.clone()).unwrap_or_default();
+                let p = plan(ask, carried);
+                assert!(p.kind == Explain && p.show == [Show::Text] && p.done_when.is_empty(), "{ask}: {p:?}");
+                assert_eq!(p.who, who, "{ask}: who does what stays");
+                assert!(!p.hint().contains("PR"), "{ask}: {}", p.hint());
+            }
+        }
+        for ask in FOR_THE_PROJECT {
+            assert_eq!(keyword_plan(ask, &[]).kind, Change, "{ask}");
+            for carried in [None, Some(change.clone())] {
+                let p = plan(ask, carried);
+                assert!(p.kind == Change && p.show.contains(&Show::Link), "{ask}: {p:?}");
+            }
+        }
+    }
+
+    /// sent-back-only-when-something-is-missing: "Let's publish this game" got a second go for a PR
+    /// link when publishing was a setting. With nothing to build there is no PR to link.
+    #[test]
+    fn publishing_what_is_built_needs_no_pr_link() {
+        let plan = |m: &str, carried: Option<DeliveryPlan>| {
+            plan_for_turn(TurnPlanInput { person_message: Some(m), carried, git_repo: true, ..Default::default() }).expect("a plan")
+        };
+        let change = DeliveryPlan::for_kind(Change, PlanSource::Analyzer);
+        for ask in [
+            "Let's publish this game",
+            "publish it",
+            "can you publish the page now?",
+            "ok, go ahead and deploy it",
+            "deploy the app to production",
+            "deploy the latest build",
+            "publish",
+        ] {
+            assert_eq!(keyword_plan(ask, &[]).kind, Change, "{ask}: whether a change opens stays as it is");
+            for carried in [None, Some(change.clone())] {
+                let p = plan(ask, carried);
+                assert!(p.kind == Change && p.show == [Show::Text] && !p.landing, "{ask}: {p:?}");
+                let hint = p.hint();
+                assert!(hint.contains("Putting out work that is already built") && !hint.contains("open the PR"), "{ask}: {hint}");
+                assert!(!hint.trim().contains('\n'), "one line: {hint}");
+            }
+        }
+        for ask in [
+            "publish a post about the summer sale",
+            "deploy it with a dark mode",
+            "fix the login and deploy it",
+            "deploy it and add a menu",
+            "deploy it, the menu button is broken",
+            "publish it and open the PR",
+            "deploy script needs a retry",
+            "build the app and publish it",
+        ] {
+            let p = plan(ask, None);
+            assert!(p.kind == Change && p.show.contains(&Show::Link), "{ask}: {p:?}");
+        }
+        // Without a git project there is no plan, as for any change
+        assert_eq!(plan_for_turn(TurnPlanInput { person_message: Some("publish it"), ..Default::default() }), None);
+    }
+
     #[test]
     fn a_git_project_is_a_git_folder_or_file_here_or_above() {
         let root = tempfile::tempdir().unwrap();

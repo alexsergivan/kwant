@@ -2964,6 +2964,61 @@ doors, gates and alarms. Otherwise say plainly that nothing changed."
         assert_eq!(last.deploy_line, Some(false));
     }
 
+    /// The bot read the live site in the turn, as `curl` or as a page.
+    fn looked_at_the_site() -> Vec<Value> {
+        vec![
+            bash("ok", "curl -s https://example.com/version.txt"),
+            json!({ "kind": "tool", "tool": "WebFetch", "status": "ok", "title": "Opening example.com", "detail": "https://example.com/" }),
+            json!({ "kind": "tool", "tool": "mcp__kwnt__browser_open", "status": "done", "title": "Opening example.com", "detail": "https://example.com/" }),
+        ]
+    }
+
+    /// "Version 5 is live." can be true with no deploy in the turn: the second go may keep it when
+    /// the bot checked, and is never told to say it didn't.
+    #[test]
+    fn a_state_may_be_kept_by_a_bot_that_checked_it() {
+        for reply in ["Version 5 is live.", "The page is live.", "It's live at https://example.com", "Version 5 went live this morning."] {
+            let v = check(reply, None, false, &shipped(json!([]), &[]));
+            assert_eq!(v.missing, [Missing::DeployClaim], "{reply}");
+            let prompt = v.continue_with.unwrap();
+            assert!(prompt.contains("no deploy step in this reply worked, so kwant can't confirm it"), "{prompt}");
+            assert!(prompt.contains("If it went live earlier or another way and you checked it, keep it and say how you checked"), "{prompt}");
+            assert!(prompt.contains("If you didn't check, check now, or take it back"), "{prompt}");
+            assert!(prompt.contains("Never say you didn't check something you did"), "{prompt}");
+            assert!(prompt.contains("or your own check, for what you said is live"), "{prompt}");
+            assert!(prompt.contains("the person gets a card to allow it"), "{prompt}");
+            assert!(!prompt.contains("don't say it's deployed or live"), "{prompt}");
+        }
+    }
+
+    /// A state kept after a look at the site gets no line that contradicts it, whether the look was
+    /// in the first turn or in the second go. With no look it still does, and so does an act.
+    #[tokio::test]
+    async fn a_state_kept_after_a_look_gets_no_line() {
+        const KEPT: &str = "Version 5 is live: I read it from the site's version file.";
+        let none = || shipped(json!([]), &[]);
+        for step in looked_at_the_site() {
+            let look = shipped(json!([step]), &[]);
+            for (first, second) in [(look.clone(), none()), (none(), look.clone())] {
+                let mut delivery = NOTHING;
+                let (first, second) = (first.with_earlier(&mut delivery), second.with_earlier(&mut delivery));
+                let (text, runs, last) = play(None, ("Version 5 is live.", first), (KEPT, second)).await;
+                assert_eq!(runs, 1);
+                assert!(!text.contains("_kwant:"), "{text}");
+                assert!(last.missing.is_empty() && last.deploy_line.is_none(), "{last:?}");
+            }
+            // An act is only backed by a deploy step
+            for act in ["Deployed to production.", "Version 5 is live. I deployed it to production."] {
+                assert_eq!(check(act, None, true, &look).deploy_line, Some(false), "{act}");
+            }
+        }
+        // No look at all: nothing backs it
+        assert_eq!(check(KEPT, None, true, &none()).deploy_line, Some(false));
+        // A deploy ran and failed: a look doesn't make up for it
+        let failed = shipped(json!([own_shell("failed"), card("c1", "mcp__kwnt__execute_shell", "ok"), looked_at_the_site()[0]]), &["c1"]);
+        assert_eq!(check(KEPT, None, true, &failed).deploy_line, Some(true));
+    }
+
     #[test]
     fn a_deploy_step_that_worked_backs_the_claim() {
         let v = check(DEPLOYED, None, false, &shipped(json!([bash("ok", "fly deploy")]), &[]));
