@@ -22,7 +22,6 @@ use axum::{
     Json,
 };
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -208,22 +207,15 @@ pub struct TurnSteps {
 pub struct TurnServer {
     pub id: String,
     pub url: Option<String>,
-    /// [`entry_hash`] of its stored row when the turn started.
-    pub entry: [u8; 32],
-}
-
-/// A hash of where a stored server is: its address, or its program with arguments and environment
-/// (a proxy can take its address from there). Only the hash is kept, since those can hold keys.
-fn entry_hash(server: &McpServer) -> [u8; 32] {
-    let entry = json!([server.transport, server.url, server.command, server.args, server.env]);
-    Sha256::digest(entry.to_string().as_bytes()).into()
+    /// [`mcp::entry_hash`] of its stored row when the turn started.
+    pub entry: mcp::EntryHash,
 }
 
 impl TurnSteps {
     /// The steps of a turn that has these servers, as they are stored: before a sign-in or an
     /// empty folder is added to them.
     fn of_turn(servers: &[McpServer]) -> Arc<std::sync::Mutex<Self>> {
-        let servers = servers.iter().map(|s| (s.name.clone(), TurnServer { id: s.id.clone(), url: s.url.clone(), entry: entry_hash(s) })).collect();
+        let servers = servers.iter().map(|s| (s.name.clone(), TurnServer { id: s.id.clone(), url: s.url.clone(), entry: mcp::entry_hash(s) })).collect();
         Arc::new(std::sync::Mutex::new(Self { servers, ..Default::default() }))
     }
 }
@@ -915,14 +907,19 @@ pub async fn credit_floor(db: &Database, req: &ToolApprovalRequest, server: Opti
 /// said on kwnt's last connection to it in this run, else by what its last test stored. A server
 /// kwnt never heard from counts when its address is Home Assistant's MCP path (28m: on the Claude
 /// CLI the CLI connects, not kwnt, so a new server is often one kwnt never heard from), see
-/// [`mcp::home_floor::counts_as_home_assistant`]. The delivery check only adds a continuation.
+/// [`mcp::home_floor::counts_as_home_assistant`]. So does one whose entry was edited since the turn
+/// started: what kwnt knows is about the new one. The delivery check only adds a continuation.
 pub async fn home_server_names(db: &Database, servers: &[McpServer]) -> Vec<String> {
     let mut names = Vec::new();
     for server in servers.iter().filter(|s| s.name != mcp::SELF_SERVER_NAME && s.name != mcp::RESERVED_SERVER_NAME) {
-        let heard = match mcp::home_floor::seen(&server.id) {
-            Some(seen) => Some(seen.reported),
-            // A read that failed is a server kwnt can't place: its address decides (the safe side)
-            None => db.mcp_reported_name(&server.id).await.ok().flatten(),
+        let entry = mcp::entry_hash(server);
+        let seen = mcp::home_floor::seen_of(&server.id, &entry).map(|seen| seen.reported);
+        let heard = match db.mcp_entry_facts(&server.id).await {
+            Ok(Some(facts)) if facts.entry == entry => seen.or(facts.reported),
+            Ok(_) => None,
+            // A read that failed is a server kwnt can't place: without a connection in this run
+            // its address decides (the safe side)
+            Err(_) => seen,
         };
         let heard = heard.as_ref().map(Option::as_deref);
         if mcp::home_floor::counts_as_home_assistant(heard, &server.transport, server.url.as_deref(), &server.args) {
@@ -960,18 +957,21 @@ pub async fn home_floor(db: &Database, req: &ToolApprovalRequest, server: Option
         }
     };
     let Some(row) = row else { return server.is_some() };
-    if server.is_some_and(|turn| turn.entry != entry_hash(&row)) {
+    let entry = mcp::entry_hash(&row);
+    if server.is_some_and(|turn| turn.entry != entry) {
         return mcp::home_floor::decide(mcp::home_floor::ServerKind::Unknown, &req.tool, &req.arguments, None);
     }
     let server = row;
-    let seen = mcp::home_floor::seen(&server.id);
-    let stored = db.mcp_reported_name(&server.id).await.unwrap_or_else(|e| {
+    let seen = mcp::home_floor::seen_of(&server.id, &entry);
+    let facts = db.mcp_entry_facts(&server.id).await.unwrap_or_else(|e| {
         tracing::warn!(error = %e, "could not read what the MCP server said it is");
         None
     });
+    // A name stored since `row` was read, for another entry, isn't this one's
+    let stored = facts.filter(|f| f.entry == entry).and_then(|f| f.reported);
     if let Some(s) = &seen {
         if stored.as_ref() != Some(&s.reported) {
-            if let Err(e) = db.save_mcp_reported_name(&server.id, s.reported.as_deref()).await {
+            if let Err(e) = db.save_mcp_reported_name_at(&server.id, &entry, s.reported.as_deref()).await {
                 tracing::warn!(error = %e, "could not store what the MCP server said it is");
             }
         }
@@ -1743,7 +1743,7 @@ async fn decide(session: &PermissionSession, args: &Value, smart: bool, grant: O
             // kwnt connects to it once in this turn to hear it say so
             if server != mcp::SELF_SERVER_NAME
                 && mcp::home_floor::sensitive_args(&input)
-                && session.ctx.servers.iter().any(|s| s.name == server && mcp::home_floor::seen(&s.id).is_none())
+                && session.ctx.servers.iter().any(|s| s.name == server && mcp::home_floor::seen_of(&s.id, &mcp::entry_hash(s)).is_none())
             {
                 let _ = session.tool_session().await;
             }
