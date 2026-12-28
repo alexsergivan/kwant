@@ -1410,6 +1410,9 @@ pub(super) async fn run_routine_turn(
     let opts = || TurnOpts {
         source: Some(super::bot_status::TurnSource::routine(routine_name)),
         extra_meta: Some(serde_json::json!({ key: run_id })),
+        // declined-is-not-done: an error the engine returned as its reply is no result. Nobody
+        // reads it as it lands, so the run ends as failed, not "ok"
+        error_result_fails: true,
         ..TurnOpts::default()
     };
     run_turn_with(state, kwant, channel_id, thread_id, prompt, told, opts, true, Vec::new(), Some(run_id)).await
@@ -5185,7 +5188,8 @@ async fn run_kwant_turn_inner(
             }
             // (its spend is booked above either way)
             if opts.error_result_fails && output.is_error {
-                let first = output.text.lines().map(str::trim).find(|l| !l.is_empty());
+                // Its own ⚠️ goes: what shows it (the failed line, the run's history) has one
+                let first = output.text.lines().map(|l| l.trim().trim_start_matches("⚠️").trim_start()).find(|l| !l.is_empty());
                 let why = first.map_or_else(|| format!("the {target_model} turn ended with an error"), String::from);
                 // #1480: saved as a failed turn, as a driver error is (a hand-off's thread shows it)
                 if !opts.quiet_failure && !opts.unsaved {

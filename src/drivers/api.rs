@@ -174,16 +174,54 @@ pub const DEFAULT_CLAUDE_MODEL: &str = "claude-opus-5-6";
 /// can stop mid-sentence, and without a mark it read as the whole answer.
 const CUT_OFF_NOTE: &str = "(Cut off: this reply reached its output limit of ";
 
-/// Why the provider stopped a reply that has no tool calls, as a line for the person: the output
-/// limit (Anthropic `max_tokens`, OpenAI-style `length`) or a refusal. `None` when it just finished.
-fn stop_note(reply: &Value, max_tokens: i64) -> Option<String> {
-    let anthropic = reply["stop_reason"].as_str();
-    let openai = reply["choices"][0]["finish_reason"].as_str();
-    match anthropic.or(openai) {
-        Some("max_tokens" | "length") => Some(format!("{CUT_OFF_NOTE}{max_tokens} tokens before it finished.)")),
-        Some("refusal") => Some("(The model declined to answer this request.)".into()),
+/// Why the provider stopped a reply before it was finished.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stop {
+    /// At the output limit: Anthropic `max_tokens`, OpenAI-style `length`.
+    Cut,
+    /// The model, or its provider's filter, declined the request. The answer still comes with HTTP
+    /// 200 and may hold a part of the text, which isn't an answer (declined-is-not-done).
+    Declined,
+}
+
+/// Why `reply` stopped, `None` when it just finished: a whole reply, or one event of a streamed one
+/// (Anthropic's `message_delta`, an OpenAI-style chunk). Declined is Anthropic's `refusal`, and
+/// OpenAI's `content_filter` or words in the message's own `refusal` field.
+fn stop_of(reply: &Value) -> Option<Stop> {
+    let choice = &reply["choices"][0];
+    if ["message", "delta"].iter().any(|k| choice[*k]["refusal"].as_str().is_some_and(|r| !r.is_empty())) {
+        return Some(Stop::Declined);
+    }
+    let why = [&reply["stop_reason"], &reply["delta"]["stop_reason"], &choice["finish_reason"]].into_iter().find_map(Value::as_str);
+    match why? {
+        "max_tokens" | "length" => Some(Stop::Cut),
+        "refusal" | "content_filter" => Some(Stop::Declined),
         _ => None,
     }
+}
+
+/// The line under a reply that was cut at the output limit; `None` for any other.
+fn stop_note(reply: &Value, max_tokens: i64) -> Option<String> {
+    (stop_of(reply) == Some(Stop::Cut)).then(|| cut_note(max_tokens))
+}
+
+fn cut_note(max_tokens: i64) -> String {
+    format!("{CUT_OFF_NOTE}{max_tokens} tokens before it finished.)")
+}
+
+/// What a declined turn says before and after the model's name ([`ChatRequest::declined`]).
+const DECLINED_BY: &str = "This request was declined by ";
+const NO_ANSWER: &str = ", so there's no answer.";
+
+/// Whether a failed run's error (any case) is kwant's own line about a declined request: it opens
+/// with it, as the turn or the routine run (`routine_turn_error`) recorded it. The same line quoted
+/// later in a text isn't one. The same request is usually declined again, so nothing runs it again
+/// by itself: the person decides.
+pub(crate) fn is_declined(error: &str) -> bool {
+    let t = error.trim_start().to_lowercase();
+    let t = t.strip_prefix("the bot's turn failed: ").unwrap_or(&t);
+    let t = t.trim_start_matches("⚠️").trim_start();
+    t.strip_prefix(&DECLINED_BY.to_lowercase()).is_some_and(|rest| rest.contains(NO_ANSWER))
 }
 
 fn is_anthropic(url: &str) -> bool {
@@ -1676,17 +1714,27 @@ fn round_body(
 /// What a reply with no text says.
 const NO_CONTENT: &str = "No response content";
 
+/// What [`stream_reply`] read.
+struct Streamed {
+    text: String,
+    usage: Option<Usage>,
+    stop: Option<Stop>,
+    /// A declined reply's policy area, for the log.
+    category: Option<String>,
+}
+
 /// Reads a streamed reply (server-sent events, OpenAI or Anthropic shaped), sending each piece
 /// of text as it arrives. A server that answers with one JSON body instead is read whole. Returns
 /// the full text and token counts; a stream cut off midway keeps what arrived, with a note. A
 /// reply with no text is [`NO_CONTENT`], and isn't sent. With `may_ask_again`, a stream that failed
-/// before any text or thinking was sent is `None`, with nothing sent about it.
+/// before any text or thinking was sent is `None`, with nothing sent about it. Why the provider
+/// stopped it comes back too, for the caller to say.
 async fn stream_reply(
     mut resp: reqwest::Response,
     anthropic: bool,
     may_ask_again: bool,
     event_tx: &mpsc::Sender<RuntimeEvent>,
-) -> Option<(String, Option<Usage>)> {
+) -> Option<Streamed> {
     let is_sse = resp
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
@@ -1699,11 +1747,12 @@ async fn stream_reply(
         if let Some(thinking) = reply_reasoning(&reply) {
             let _ = event_tx.send(RuntimeEvent::ThinkingDelta(thinking)).await;
         }
-        let Some(text) = reply_text(&reply) else {
-            return Some((NO_CONTENT.into(), Usage::parse(&reply["usage"])));
+        let (usage, stop, category) = (Usage::parse(&reply["usage"]), stop_of(&reply), declined_category(&reply));
+        let Some(text) = reply_text(&reply).filter(|_| stop != Some(Stop::Declined)) else {
+            return Some(Streamed { text: NO_CONTENT.into(), usage, stop, category });
         };
         let _ = event_tx.send(RuntimeEvent::TextDelta(text.clone())).await;
-        return Some((text, Usage::parse(&reply["usage"])));
+        return Some(Streamed { text, usage, stop, category });
     }
     // Until something is shown or the wait ran out: a server that hung for that long isn't asked twice
     let mut may_ask_again = may_ask_again;
@@ -1711,6 +1760,8 @@ async fn stream_reply(
     let mut usage: Option<Usage> = None;
     let mut pending: Vec<u8> = Vec::new();
     let mut failure: Option<String> = None;
+    let mut stop: Option<Stop> = None;
+    let mut category: Option<String> = None;
     'read: loop {
         let chunk = match resp.chunk().await {
             Ok(Some(c)) => c,
@@ -1737,6 +1788,10 @@ async fn stream_reply(
             if event.get("error").is_some_and(|e| !e.is_null()) {
                 failure = Some(error_message(data));
                 break 'read;
+            }
+            if stop != Some(Stop::Declined) {
+                stop = stop_of(&event).or(stop);
+                category = declined_category(&event);
             }
             if let Some(thinking) = stream_reasoning(&event, anthropic).filter(|t| !t.is_empty()) {
                 may_ask_again = false;
@@ -1767,7 +1822,11 @@ async fn stream_reply(
             }
         }
     }
+    // Declined is how the reply ended, whatever happened to the stream after it: not asked again
+    let failure = failure.filter(|_| stop != Some(Stop::Declined));
     if let Some(why) = failure {
+        // The line below says how it ended
+        stop = None;
         if may_ask_again && text.is_empty() {
             tracing::info!(error = %why, "a streamed reply failed before anything was shown");
             return None;
@@ -1783,7 +1842,13 @@ async fn stream_reply(
     if let Some(u) = usage.as_mut() {
         u.cost = u.cost.or(header_cost);
     }
-    Some((text, usage.filter(|u| u.tokens() > 0)))
+    Some(Streamed { text, usage: usage.filter(|u| u.tokens() > 0), stop, category })
+}
+
+/// The policy area Anthropic names for a declined reply (`stop_details.category`), in a whole reply
+/// or a stream's `message_delta`. For the log only: the person reads kwant's own sentence.
+fn declined_category(reply: &Value) -> Option<String> {
+    [&reply["stop_details"], &reply["delta"]["stop_details"]].into_iter().find_map(|d| d["category"].as_str()).map(str::to_string)
 }
 
 struct ChatRequest<'a> {
@@ -1836,6 +1901,8 @@ struct Tally {
     cost_unknown: bool,
     /// Ollama only: the largest call's [`word_chars`] and the prompt tokens reported for it.
     largest: (usize, u64),
+    /// The model declined the request, so the turn's text is kwant's line about that, not a reply.
+    declined: bool,
 }
 
 impl ChatRequest<'_> {
@@ -1855,6 +1922,22 @@ impl ChatRequest<'_> {
             return super::model_catalog::facts(Some(super::engines::EngineId::Ollama), self.model);
         }
         super::model_catalog::facts_on_account(self.url, self.model)
+    }
+
+    /// Ends the turn as declined: what it says, in place of any part of an answer that came. kwant
+    /// doesn't reword the request or ask another model; the person decides. `ran_tools`: steps of
+    /// this turn ran before that.
+    fn declined(&self, category: Option<&str>, ran_tools: bool) -> String {
+        tracing::warn!(model = self.model, category, ran_tools, "the model declined the request");
+        self.tally().declined = true;
+        // The hosted account's model is an alias, and the person can't pick another
+        let (name, next) = if self.hosted {
+            ("kwant AI", "it differently and try again.")
+        } else {
+            (self.model_facts().name.unwrap_or(self.model), "it differently, or pick another model for this bot.")
+        };
+        let word = if ran_tools { "Steps already run weren't undone, so check them first. Then word" } else { "Word" };
+        format!("⚠️ {DECLINED_BY}{name}{NO_ANSWER} {word} {next}")
     }
 
     /// The turn's usage so far for the status bar; `None` until a call reported usage.
@@ -2238,7 +2321,8 @@ impl ApiDriver {
             Ok(reply) => {
                 let usage = Usage::parse(&reply["usage"]);
                 record_call(request, crate::db::usage::PURPOSE_SUMMARY, usage, &body).await;
-                reply_text(&reply).filter(|t| !t.trim().is_empty())
+                // A part of a declined summary would stand in for the whole conversation from then on
+                reply_text(&reply).filter(|t| !t.trim().is_empty() && stop_of(&reply) != Some(Stop::Declined))
             }
             Err(e) => {
                 tracing::warn!(error = %e, "could not summarise the conversation; sending its newest messages");
@@ -2298,6 +2382,7 @@ impl ApiDriver {
             counts: !request.hosted,
         };
         let mut told_to_write = false;
+        let mut ran_tools = false;
         if request.stream && tools.is_empty() {
             if request.hosted && !fit_budget(&mut messages, &[], &mut history, &mut results, Budget::now()) {
                 return Ok((TOO_LONG_TO_SEND.into(), 0, false));
@@ -2322,14 +2407,27 @@ impl ApiDriver {
                 let resp = self.send_giving_way(request, &mut body, &mut asked).await?;
                 reply = stream_reply(resp, anthropic, false, event_tx).await;
             }
-            let (text, usage) = reply.unwrap_or_else(|| (NO_CONTENT.into(), None));
+            let Streamed { mut text, usage, stop, category } =
+                reply.unwrap_or_else(|| Streamed { text: NO_CONTENT.into(), usage: None, stop: None, category: None });
             if let Some(u) = usage {
                 u.log(request.model);
             }
             record_call(request, crate::db::usage::PURPOSE_REPLY, usage, &body).await;
             request.send_usage_detail(event_tx).await;
+            if stop == Some(Stop::Declined) {
+                let said = request.declined(category.as_deref(), false);
+                // A part of the answer may be on screen; what is saved is the line alone
+                let shown = if text == NO_CONTENT { said.clone() } else { format!("\n\n{said}") };
+                let _ = event_tx.send(RuntimeEvent::TextDelta(shown)).await;
+                return Ok((said, usage.map_or(45, |u| u.tokens() as usize), true));
+            }
             // `stream_reply` writes this when the reply had no text
             if text != NO_CONTENT {
+                if stop == Some(Stop::Cut) {
+                    let note = format!("\n\n{}", cut_note(asked.max_tokens));
+                    text.push_str(&note);
+                    let _ = event_tx.send(RuntimeEvent::TextDelta(note)).await;
+                }
                 return Ok((text, usage.map_or(45, |u| u.tokens() as usize), true));
             }
             // All thinking and no text (it ran out of room): ask again the way a reply that isn't
@@ -2384,6 +2482,10 @@ impl ApiDriver {
                 let _ = event_tx.send(RuntimeEvent::UsageSoFar { fresh }).await;
             }
             request.send_usage_detail(event_tx).await;
+            // Before anything of it is shown or run: a declined reply can hold a part of an answer or of a call
+            if stop_of(&reply) == Some(Stop::Declined) {
+                return Ok((request.declined(declined_category(&reply).as_deref(), ran_tools), tokens, false));
+            }
             let thinking = reply_reasoning(&reply);
             if let Some(thinking) = &thinking {
                 let _ = event_tx.send(RuntimeEvent::ThinkingDelta(thinking.clone())).await;
@@ -2478,6 +2580,7 @@ impl ApiDriver {
                     .send(RuntimeEvent::ToolCallPending { id: id.to_string(), name: name.to_string(), args: shown_args })
                     .await;
                 let outcome = session.call(caller, id, name, raw_args).await;
+                ran_tools |= !matches!(outcome.status, "denied" | "unanswered");
                 let _ = event_tx
                     .send(RuntimeEvent::ToolCallCompleted { id: id.to_string(), result: live_result(&outcome, name) })
                     .await;
@@ -2696,7 +2799,7 @@ impl Driver for ApiDriver {
             let mut gateway_said = false;
             let (text, tokens, streamed, is_error) = match outcome {
                 Ok((text, tokens, streamed)) => {
-                    let failed = text.starts_with(FAILED_AFTER_TOOLS) || text == NO_ROOM_LEFT || text == TOO_LONG_TO_SEND;
+                    let failed = request.tally().declined || text.starts_with(FAILED_AFTER_TOOLS) || text == NO_ROOM_LEFT || text == TOO_LONG_TO_SEND;
                     (text, tokens, streamed, failed)
                 }
                 // The hosted account is the only one: its pause, a prompt too long and an outage
@@ -3067,8 +3170,8 @@ mod tests {
         assert_eq!(body["output_config"], json!({"effort": "high"}));
     }
 
-    /// harness-audit-1: a reply stopped at the output limit, or refused, says so instead of
-    /// reading as the whole answer (or as "No response content").
+    /// harness-audit-1: a reply stopped at the output limit says so instead of reading as the whole
+    /// answer (or as "No response content"). A declined one: `tests/declined_request_test.rs`.
     #[tokio::test]
     async fn a_reply_cut_at_the_output_limit_says_so() {
         let caller = Caller { kwant_id: "k".into(), kwant_name: "K".into(), turn_id: "t".into() };
@@ -3076,7 +3179,6 @@ mod tests {
             (json!({"content": [{"type": "text", "text": "The first half"}], "stop_reason": "max_tokens"}), "The first half\n\n(Cut off: this reply reached its output limit of 100 tokens before it finished.)"),
             // All thinking and no text is asked once more to write (room-to-think); still nothing says so
             (json!({"content": [{"type": "thinking", "thinking": ""}], "stop_reason": "max_tokens"}), NO_ROOM_LEFT),
-            (json!({"content": [], "stop_reason": "refusal"}), "(The model declined to answer this request.)"),
             (json!({"content": [{"type": "text", "text": "Done."}], "stop_reason": "end_turn"}), "Done."),
         ];
         for (reply, want) in cases {
@@ -3095,6 +3197,64 @@ mod tests {
         assert_eq!(stop_note(&reply, 512).as_deref(), Some("(Cut off: this reply reached its output limit of 512 tokens before it finished.)"));
         let done = json!({"choices": [{"message": {"content": "abc"}, "finish_reason": "stop"}]});
         assert_eq!(stop_note(&done, 512), None);
+    }
+
+    /// declined-is-not-done: the providers' own fields say a request was declined, never the words.
+    #[test]
+    fn only_the_providers_own_fields_count_as_declined() {
+        let openai = |message: Value, why: &str| json!({"choices": [{"message": message, "finish_reason": why}]});
+        for reply in [
+            json!({"content": [], "stop_reason": "refusal"}),
+            json!({"type": "message_delta", "delta": {"stop_reason": "refusal", "stop_details": {"category": "cyber"}}}),
+            openai(json!({"content": "Half"}), "content_filter"),
+            openai(json!({"content": null, "refusal": "I can't help with that."}), "stop"),
+            json!({"choices": [{"delta": {"refusal": "I"}, "finish_reason": null}]}),
+        ] {
+            assert_eq!(stop_of(&reply), Some(Stop::Declined), "{reply}");
+        }
+        for reply in [
+            json!({"content": [{"type": "text", "text": "refusal"}], "stop_reason": "end_turn"}),
+            json!({"type": "content_block_delta", "delta": {"type": "text_delta", "text": "refusal"}}),
+            openai(json!({"content": "I declined this request, so there is no answer.", "refusal": null}), "stop"),
+            openai(json!({"content": "Hi", "refusal": ""}), "stop"),
+            json!({}),
+            Value::Null,
+        ] {
+            assert_eq!(stop_of(&reply), None, "{reply}");
+        }
+    }
+
+    /// Each form of the line is known as kwant's own, so AutoFix leaves the run alone.
+    #[test]
+    fn the_declined_line_names_the_model_and_is_known_again() {
+        let mut r = request("https://api.anthropic.com/v1/messages", "k");
+        r.model = "claude-opus-5-5";
+        assert!(!r.tally().declined);
+        let plain = r.declined(None, false);
+        assert_eq!(plain, "⚠️ This request was declined by Claude Opus 5.5, so there's no answer. Word it differently, or pick another model for this bot.");
+        assert!(r.tally().declined);
+        let after_steps = r.declined(Some("cyber"), true);
+        assert_eq!(
+            after_steps,
+            "⚠️ This request was declined by Claude Opus 5.5, so there's no answer. Steps already run weren't undone, so check them first. \
+             Then word it differently, or pick another model for this bot."
+        );
+        r.model = "my-own-model";
+        let own = r.declined(None, false);
+        assert!(own.contains("declined by my-own-model, so"), "{own}");
+        r.hosted = true;
+        let hosted = r.declined(None, false);
+        assert_eq!(hosted, "⚠️ This request was declined by kwant AI, so there's no answer. Word it differently and try again.");
+        let hosted_after_steps = r.declined(None, true);
+        assert!(hosted_after_steps.ends_with("so check them first. Then word it differently and try again."), "{hosted_after_steps}");
+        for said in [plain, after_steps, own, hosted, hosted_after_steps] {
+            let bare = said.trim_start_matches("⚠️").trim_start();
+            for text in [said.clone(), bare.into(), said.to_lowercase(), format!("the bot's turn failed: {bare}")] {
+                assert!(is_declined(&text), "{text}");
+            }
+            assert!(!is_declined(&format!("The log says: {bare}")), "a quote isn't the turn's own line");
+        }
+        assert!(!is_declined("This request was declined by the person."));
     }
 
     #[tokio::test]
@@ -3664,7 +3824,7 @@ mod tests {
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let resp = reqwest::Client::new().post(&url).send().await.unwrap();
         let (tx, _rx) = mpsc::channel(8);
-        let (text, usage) = stream_reply(resp, true, false, &tx).await.unwrap();
+        let Streamed { text, usage, .. } = stream_reply(resp, true, false, &tx).await.unwrap();
         assert_eq!(text, "Hi");
         let u = usage.unwrap();
         assert_eq!((u.input, u.cache_read, u.output, u.tokens()), (3, 2000, 5, 2008));
@@ -3838,7 +3998,7 @@ mod tests {
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let resp = reqwest::Client::new().post(&url).send().await.unwrap();
         let (tx, mut rx) = mpsc::channel(32);
-        let (text, _) = stream_reply(resp, anthropic, false, &tx).await.unwrap();
+        let Streamed { text, .. } = stream_reply(resp, anthropic, false, &tx).await.unwrap();
         drop(tx);
         let mut events = Vec::new();
         while let Some(e) = rx.recv().await {
@@ -4753,6 +4913,21 @@ mod tests {
         db.save_api_summary("k1", "t1", &lost).await.unwrap();
         let history = driver.conversation_history(&request(&url, "sk-ant-test-key"), &input).await;
         assert_eq!((history.summary, history.messages.len()), (None, 20));
+    }
+
+    /// A part of a summary the model declined halfway isn't saved: it would stand in for the whole
+    /// conversation from then on.
+    #[tokio::test]
+    async fn a_declined_summary_is_not_kept() {
+        let (url, seen) = mock(200, json!({"content": [{"type": "text", "text": "Half a summary"}], "stop_reason": "refusal"})).await;
+        let driver = ApiDriver::new(Some("sk-ant-test-key".into()), Some(url.clone()));
+        let (_tmp, db, all) = conversation(30).await;
+        let mut input = turn("message 30", all[10..].to_vec());
+        input.store = Some(db.clone());
+        let history = driver.conversation_history(&request(&url, "sk-ant-test-key"), &input).await;
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert_eq!((history.summary, history.messages.len()), (None, HISTORY_WINDOW));
+        assert_eq!(db.api_summary("k1", "t1").await.unwrap(), None);
     }
 
     #[tokio::test]
