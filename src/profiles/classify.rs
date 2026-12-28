@@ -1673,6 +1673,59 @@ mod tests {
         }
     }
 
+    /// label-without-a-scheme-word: a label with a key's name right after `Authorization:` is read the same.
+    #[test]
+    fn a_label_right_after_authorization_hides_the_value_behind_it() {
+        for (text, want) in [
+            ("Authorization: token: tulip7", "Authorization: token: [redacted]"),
+            ("a authorization: token: tulip7, then b", "a authorization: token: [redacted], then b"),
+            ("Authorization: token : tulip7 b", "Authorization: token : [redacted] b"),
+            ("Authorization: token=tulip7 b", "Authorization: [redacted] b"),
+            ("authorization = api_key = tulip7 b", "authorization = api_key = [redacted] b"),
+            ("Proxy-Authorization: api_key: tulip7 b", "Proxy-Authorization: api_key: [redacted] b"),
+            ("Authorization:token: tulip7 b", "Authorization:token: [redacted] b"),
+            ("Authorization:token:tulip7 b", "Authorization:[redacted] b"),
+            // in one piece with what stands before it, the label is hidden as well
+            ("x=tulip8&authorization=token: tulip7 b", "x=tulip8&authorization=[redacted] [redacted] b"),
+            // a key's name that isn't listed, and another scheme or label before the value
+            ("Authorization: x-api-key: tulip7 b", "Authorization: [redacted] [redacted] b"),
+            ("Authorization: token: Bearer tulip7 b", "Authorization: token: Bearer [redacted] b"),
+            ("Authorization: token: value: tulip7 b", "Authorization: token: [redacted] [redacted] b"),
+            // quotes and backticks
+            ("Authorization: \"token\": \"tulip7 x\" b", "Authorization: \"token\": \"[redacted]\" b"),
+            ("curl -H \"Authorization: token: tulip7\" example.com", "curl -H \"Authorization: token: [redacted]\" example.com"),
+            ("`Authorization: token: tulip7` b", "`Authorization: token: [redacted]` b"),
+            ("Authorization: `token: tulip7` b", "Authorization: `token: [redacted]` b"),
+            ("Authorization: token: `tulip7` b", "Authorization: token: [redacted] b"),
+            // the value on a later line
+            ("Authorization: token:\ntulip7\nb", "Authorization: token:\n[redacted]\nb"),
+            ("Authorization: token:\n```\ntulip7\n```", "Authorization: token:\n```\n[redacted]\n```"),
+            ("Authorization: token: étulip7é b", "Authorization: token: [redacted] b"),
+        ] {
+            assert_eq!(mask_credentials(text), want, "{text}");
+            assert_eq!(mask_credentials(want), want, "twice: {text}");
+        }
+    }
+
+    /// label-without-a-scheme-word: another word before a colon can be the key itself, and a placeholder
+    /// stands in for one, so what follows them reads as before.
+    #[test]
+    fn another_word_right_after_authorization_is_no_label() {
+        for (text, want) in [
+            ("Authorization: tulip7: no access", "Authorization: [redacted] no access"),
+            ("Authorization: required: yes", "Authorization: [redacted] yes"),
+            ("Authorization: tulipé: no access", "Authorization: [redacted] no access"),
+            ("Set `Authorization: $TOKEN`: then restart.", "Set `Authorization: [redacted]`: then restart."),
+            ("Set Authorization: <token>: then restart.", "Set Authorization: [redacted] then restart."),
+            ("Set Authorization: YOUR_API_KEY: then restart.", "Set Authorization: [redacted] then restart."),
+            // nothing behind the label
+            ("Authorization: token:", "Authorization: [redacted]"),
+            ("Authorization: token: ", "Authorization: [redacted] "),
+        ] {
+            assert_eq!(mask_credentials(text), want, "{text}");
+        }
+    }
+
     /// authorization-label-hides-its-value: a key padded with one `=` is no label, so what follows it
     /// stays readable, once cleaned and when `scrub_text` runs after it.
     #[test]

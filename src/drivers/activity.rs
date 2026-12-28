@@ -1610,6 +1610,44 @@ mod tests {
         }
     }
 
+    /// label-without-a-scheme-word: the same for a label with a key's name right after `Authorization:`.
+    #[test]
+    fn a_label_right_after_authorization_hides_its_value_live_and_saved() {
+        for (text, want) in [
+            ("A Authorization: token: tulip7 now and more", "A Authorization: token: [redacted] now and more"),
+            ("A authorization: token : tulip7 now and more", "A authorization: token : [redacted] now and more"),
+            ("A Authorization: token=tulip7 now and more", "A Authorization: [redacted] now and more"),
+            ("A authorization = api_key = tulip7 now and more", "A authorization = api_key = [redacted] now and more"),
+            ("A Proxy-Authorization: api_key: tulip7 now and more", "A Proxy-Authorization: api_key: [redacted] now and more"),
+            ("A Authorization:token: tulip7 now and more", "A Authorization:token: [redacted] now and more"),
+            ("A --authorization token: Basic tulip7 now and more", "A --authorization token: Basic [redacted] now and more"),
+            ("A Authorization: \"token\": \"tulip7 x\" now and more", "A Authorization: \"token\": \"[redacted]\" now and more"),
+            ("A `Authorization: token: tulip7` now and more", "A `Authorization: token: [redacted]` now and more"),
+            ("A Authorization: token:\n\ntulip7\nnow and more", "A Authorization: token:\n\n[redacted]\nnow and more"),
+            ("A Authorization: token: étulip7é now and more", "A Authorization: token: [redacted] now and more"),
+        ] {
+            assert_eq!(redact(text, &[]), want);
+            for live in streamed_every_way(text) {
+                assert_eq!(live, want, "{text}");
+            }
+        }
+    }
+
+    /// label-without-a-scheme-word: what follows another word there stays readable.
+    #[test]
+    fn what_follows_another_word_right_after_authorization_stays_live_and_saved() {
+        for (text, want) in [
+            ("A Authorization: tulip7: no access and more", "A Authorization: [redacted] no access and more"),
+            ("A Authorization: required: yes and more", "A Authorization: [redacted] yes and more"),
+            ("Set `Authorization: $TOKEN`: then go on.", "Set `Authorization: [redacted]`: then go on."),
+        ] {
+            assert_eq!(redact(text, &[]), want);
+            for live in streamed_every_way(text) {
+                assert_eq!(live, want, "{text}");
+            }
+        }
+    }
+
     /// authorization-label-hides-its-value: what follows a padded key or a placeholder there stays readable.
     #[test]
     fn what_follows_a_key_or_placeholder_after_an_authorization_scheme_stays_live_and_saved() {
