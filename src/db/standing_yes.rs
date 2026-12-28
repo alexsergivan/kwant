@@ -33,7 +33,9 @@ pub const USED: &str = "used";
 pub const ASIDE: &str = "aside";
 
 /// Most times kwant answers for one address in 24 hours; the next question gets its card.
-pub const MAX_USES: i64 = 10;
+pub const MAX_USES: i64 = 5;
+/// How long a standing yes holds after the tap; then the person is asked again.
+pub const LASTS_DAYS: i64 = 30;
 /// How long after a yes an approval card counts as having come with that update.
 const CARD_WINDOW_MINUTES: i64 = 60;
 /// Most closed questions read to count the yeses in a row.
@@ -97,6 +99,18 @@ pub struct StandingYes {
     pub since: DateTime<Utc>,
 }
 
+impl StandingYes {
+    /// When it ends by itself.
+    pub fn until(&self) -> DateTime<Utc> {
+        self.since + Duration::days(LASTS_DAYS)
+    }
+}
+
+/// A standing yes given before this has ended.
+pub(super) fn ended_before(now: DateTime<Utc>) -> DateTime<Utc> {
+    now - Duration::days(LASTS_DAYS)
+}
+
 /// The bot's own yes choice, tapped by the person in kwant.
 #[derive(Debug, Clone)]
 pub struct Tap {
@@ -129,19 +143,19 @@ impl Database {
     }
 
     /// The standing yes to updates of `address` that covers `kwant_id` now: its team's (any team
-    /// it is in at this moment), else its own.
+    /// it is in at this moment), else its own. One that ended covers nobody.
     pub async fn standing_yes_for(&self, kwant_id: &str, address: &str) -> Result<Option<StandingYes>, DbError> {
         type Row = (String, String, String, Option<String>, DateTime<Utc>);
         let sql = format!(
             "SELECT 'team' AS scope, g.team_id AS who, t.name AS covers, g.label AS label, g.created_at AS created_at \
              FROM always_allowed_team_risks g JOIN teams t ON t.id = g.team_id \
-             WHERE g.kind = ?3 AND g.value = ?2 AND g.team_id IN ({TEAMS_OF_BOT}) \
+             WHERE g.kind = ?3 AND g.value = ?2 AND julianday(g.created_at) > julianday(?4) AND g.team_id IN ({TEAMS_OF_BOT}) \
              UNION ALL \
              SELECT 'bot', g.kwant_id, k.name, g.label, g.created_at FROM always_allowed_risks g JOIN kwants k ON k.id = g.kwant_id \
-             WHERE g.kind = ?3 AND g.value = ?2 AND g.kwant_id = ?1 \
+             WHERE g.kind = ?3 AND g.value = ?2 AND julianday(g.created_at) > julianday(?4) AND g.kwant_id = ?1 \
              ORDER BY scope DESC, created_at LIMIT 1"
         );
-        let row: Option<Row> = sqlx::query_as(&sql).bind(kwant_id).bind(address).bind(KIND).fetch_optional(&self.pool).await?;
+        let row: Option<Row> = sqlx::query_as(&sql).bind(kwant_id).bind(address).bind(KIND).bind(ended_before(Utc::now())).fetch_optional(&self.pool).await?;
         Ok(row.map(|(scope, id, covers, label, since)| StandingYes {
             who: if scope == "team" { Who::Team(id) } else { Who::Bot(id) },
             covers,
@@ -218,8 +232,9 @@ impl Database {
 
     /// Saves a question kwant answers from standing yes `yes`, answered from the start, with the
     /// chat's line about it (`line`, from the question's id), in one transaction. `None`, and
-    /// nothing saved, when at this moment the standing yes no longer covers the bot or was used
-    /// [`MAX_USES`] times in 24 hours.
+    /// nothing saved, when at this moment the standing yes no longer covers the bot, has ended or was
+    /// used [`MAX_USES`] times in 24 hours. All of it is judged by the INSERT itself, so of two bots
+    /// asking at once only one gets the last use.
     pub async fn create_used_question(
         &self,
         place: &QuestionPlace,
@@ -232,8 +247,8 @@ impl Database {
         let Some(answer) = usize::try_from(update.yes_choice).ok().and_then(|i| choices.get(i)) else { return Ok(None) };
         let (id, now) = (Uuid::new_v4().to_string(), Utc::now());
         let still = match &yes.who {
-            Who::Team(_) => format!("SELECT 1 FROM always_allowed_team_risks WHERE kind = '{KIND}' AND value = ?2 AND 'team:' || team_id = ?1 AND team_id IN ({})", TEAMS_OF_BOT.replace("?1", "?4")),
-            Who::Bot(_) => format!("SELECT 1 FROM always_allowed_risks WHERE kind = '{KIND}' AND value = ?2 AND 'bot:' || kwant_id = ?1 AND kwant_id = ?4"),
+            Who::Team(_) => format!("SELECT 1 FROM always_allowed_team_risks WHERE kind = '{KIND}' AND value = ?2 AND julianday(created_at) > julianday(?20) AND 'team:' || team_id = ?1 AND team_id IN ({})", TEAMS_OF_BOT.replace("?1", "?4")),
+            Who::Bot(_) => format!("SELECT 1 FROM always_allowed_risks WHERE kind = '{KIND}' AND value = ?2 AND julianday(created_at) > julianday(?20) AND 'bot:' || kwant_id = ?1 AND kwant_id = ?4"),
         };
         let sql = format!(
             "INSERT INTO questions (id, kwant_id, channel_id, direct_kwant_id, thread_id, turn_id, question, choices, why_you, checked, status, answer, \
@@ -262,6 +277,7 @@ impl Database {
             .bind(update.yes_choice)
             .bind(&update.tests)
             .bind(update.scope.as_ref().map(Who::key))
+            .bind(ended_before(now))
             .execute(&mut *tx)
             .await?;
         if added.rows_affected() == 0 {
@@ -304,20 +320,21 @@ impl Database {
                     format!(
                         "INSERT INTO always_allowed_team_risks (team_id, kind, value, tool_name, created_at, label) \
                          SELECT t.id, ?3, ?4, ?5, ?6, ?7 FROM teams t WHERE t.id = ?2 AND t.id IN ({}) \
-                         ON CONFLICT (team_id, kind, value) DO NOTHING",
+                         ON CONFLICT (team_id, kind, value) {RENEW}",
                         TEAMS_OF_BOT.replace("?1", "(SELECT kwant_id FROM questions WHERE id = ?1)")
                     ),
                     team,
                 ),
                 Who::Bot(bot) => (
-                    "INSERT INTO always_allowed_risks (kwant_id, kind, value, tool_name, created_at, label) \
-                     SELECT k.id, ?3, ?4, ?5, ?6, ?7 FROM kwants k WHERE k.id = ?2 AND k.id = (SELECT kwant_id FROM questions WHERE id = ?1) \
-                     ON CONFLICT (kwant_id, kind, value) DO NOTHING"
-                        .to_string(),
+                    format!(
+                        "INSERT INTO always_allowed_risks (kwant_id, kind, value, tool_name, created_at, label) \
+                         SELECT k.id, ?3, ?4, ?5, ?6, ?7 FROM kwants k WHERE k.id = ?2 AND k.id = (SELECT kwant_id FROM questions WHERE id = ?1) \
+                         ON CONFLICT (kwant_id, kind, value) {RENEW}"
+                    ),
                     bot,
                 ),
             };
-            let saved = sqlx::query(&sql).bind(id).bind(who).bind(KIND).bind(&yes.address).bind(TOOL).bind(yes.since).bind(&yes.name).execute(&mut *tx).await?;
+            let saved = sqlx::query(&sql).bind(id).bind(who).bind(KIND).bind(&yes.address).bind(TOOL).bind(yes.since).bind(&yes.name).bind(ended_before(yes.since)).execute(&mut *tx).await?;
             // Not saved: someone else's yes for it just landed, or the bot left the team. Dropping
             // the transaction leaves the question open
             if saved.rows_affected() == 0 {
@@ -370,6 +387,10 @@ impl Database {
         Ok(out)
     }
 }
+
+/// A new standing yes takes the place of one that has ended (before `?8`), never of one that holds.
+const RENEW: &str = "DO UPDATE SET created_at = excluded.created_at, label = excluded.label, tool_name = excluded.tool_name \
+    WHERE julianday(created_at) <= julianday(?8)";
 
 /// How often the standing yes of `?1` ([`Who::key`]) to address `?2` was used since `?3`.
 const USES: &str = "(SELECT COUNT(*) FROM questions WHERE standing = 'used' AND standing_by = ?1 AND update_address = ?2 AND julianday(created_at) > julianday(?3))";
@@ -539,7 +560,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_used_question_is_never_open_and_ten_a_day_is_the_most() {
+    async fn a_used_question_is_never_open_and_five_a_day_is_the_most() {
         let (_tmp, db) = db().await;
         assert!(used(&db, "ys-finn", team()).await.is_none(), "no standing yes, nothing saved");
         assert!(give(&db, "ys-finn", team()).await);
@@ -550,11 +571,56 @@ mod tests {
             assert!(used(&db, "ys-wren", team()).await.is_some());
         }
         let yes = db.standing_yes_for("ys-finn", GAME).await.unwrap().unwrap();
-        assert_eq!(db.standing_yes_uses(&yes, Utc::now()).await.unwrap(), 10, "the team's bots share the ten");
-        assert!(used(&db, "ys-finn", team()).await.is_none(), "the 11th");
+        assert_eq!(db.standing_yes_uses(&yes, Utc::now()).await.unwrap(), 5, "the team's bots share the five");
+        assert!(used(&db, "ys-finn", team()).await.is_none(), "the 6th");
         sqlx::query("UPDATE questions SET created_at = ? WHERE id = ?").bind(Utc::now() - Duration::hours(25)).bind(&q.id).execute(&db.pool).await.unwrap();
         assert!(used(&db, "ys-finn", team()).await.is_some(), "a day later one is free again");
         assert!(db.list_questions(Some("open"), None, None).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn two_bots_at_once_cant_both_take_the_last_use() {
+        let (_tmp, db) = db().await;
+        assert!(give(&db, "ys-finn", team()).await);
+        for _ in 1..MAX_USES {
+            assert!(used(&db, "ys-finn", team()).await.is_some());
+        }
+        let ask = |bot: &'static str| {
+            let db = db.clone();
+            tokio::spawn(async move { used(&db, bot, team()).await.is_some() })
+        };
+        let all = [ask("ys-finn"), ask("ys-wren"), ask("ys-finn"), ask("ys-wren")];
+        let mut went = 0;
+        for one in all {
+            went += usize::from(one.await.unwrap());
+        }
+        assert_eq!(went, 1);
+    }
+
+    #[tokio::test]
+    async fn it_ends_thirty_days_after_the_tap_and_can_be_given_again() {
+        let (_tmp, db) = db().await;
+        for (who, table, bot) in [(team(), "always_allowed_team_risks", "ys-wren"), (Who::Bot("ys-poppy".into()), "always_allowed_risks", "ys-poppy")] {
+            let asker = if who.is_team() { "ys-finn" } else { bot };
+            assert!(give(&db, asker, who.clone()).await);
+            let given = |ago: Duration| {
+                let (pool, sql) = (db.pool.clone(), format!("UPDATE {table} SET created_at = ?"));
+                async move { sqlx::query(&sql).bind(Utc::now() - ago).execute(&pool).await.unwrap() }
+            };
+            given(Duration::days(30) - Duration::minutes(1)).await;
+            assert!(db.standing_yes_for(bot, GAME).await.unwrap().is_some());
+            assert!(used(&db, bot, who.clone()).await.is_some(), "the last minute");
+            given(Duration::days(30) + Duration::seconds(1)).await;
+            assert!(db.standing_yes_for(bot, GAME).await.unwrap().is_none());
+            assert!(used(&db, bot, who.clone()).await.is_none(), "judged again when it is saved");
+            assert!(db.list_team_wide_allowed(bot).await.unwrap().is_empty() && db.list_bot_wide_allowed(bot).await.unwrap().is_empty(), "nor listed");
+            // The row is still there, and a new tap starts 30 new days
+            assert!(give(&db, asker, who.clone()).await);
+            let again = db.standing_yes_for(bot, GAME).await.unwrap().unwrap();
+            assert!(again.until() > Utc::now() + Duration::days(29));
+            assert!(!give(&db, asker, who.clone()).await, "one that holds is never replaced");
+            sqlx::query(&format!("DELETE FROM {table}")).execute(&db.pool).await.unwrap();
+        }
     }
 
     #[tokio::test]
@@ -605,6 +671,20 @@ mod tests {
         add("5", "ys-wren", "allowed_once", 40).await;
         assert!(db.card_came_after(&team(), yes).await.unwrap(), "a teammate's");
         assert!(!db.card_came_after(&Who::Bot("ys-finn".into()), yes).await.unwrap());
+    }
+
+    /// The two tables write their times differently ("2026-12-28 21:25:54" and
+    /// "2026-12-28T21:25:54+00:00"): as text, no card of the same day would ever be found.
+    #[tokio::test]
+    async fn an_approval_is_found_after_a_yes_as_each_table_saves_its_time() {
+        let (_tmp, db) = db().await;
+        yes(&db, "ys-finn").await;
+        sqlx::query("INSERT INTO approvals (id, turn_id, kwant_id, tool_name, parameters, status) VALUES ('a', 't', 'ys-finn', 'Bash', '{}', 'denied')").execute(&db.pool).await.unwrap();
+        let (at,): (String,) = sqlx::query_as("SELECT CAST(created_at AS TEXT) FROM approvals").fetch_one(&db.pool).await.unwrap();
+        let (yes,): (String,) = sqlx::query_as("SELECT CAST(answered_at AS TEXT) FROM questions").fetch_one(&db.pool).await.unwrap();
+        assert!(at.contains(' ') && yes.contains('T'), "{at} {yes}");
+        let yeses = db.yeses_in_a_row(&team(), GAME).await.unwrap();
+        assert!(db.card_came_after(&team(), yeses[0]).await.unwrap());
     }
 
     #[tokio::test]

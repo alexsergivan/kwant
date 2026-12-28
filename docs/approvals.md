@@ -162,9 +162,11 @@ and the card stays open). It is kept as kind `update` in `always_allowed_team_ri
 `always_allowed_risks`, listed and taken back like the others.
 
 From then on the bot still asks, and kwant answers with one line in the chat (`kind:
-"standing_yes_used"`): no card and no notification. The person is asked as before when it costs money
-or can't be undone, a test failed or didn't finish, kwant holds a push the question names, it was used
-10 times in 24 hours, or the turn is a customer's, a guest's or one kwant started by itself. The rules
+"standing_yes_used"`): no card and no notification. kwant can't check the address, nor most tests: it
+goes by what the bot says, so the line shows the address and what the bot said about the tests.
+A standing yes ends 30 days after the tap. The person is asked as before when it costs money
+or can't be undone, the bot (or a check of kwant's own) says a test failed or didn't finish, kwant holds a push the question names, it was used
+5 times in 24 hours, or the turn is a customer's, a guest's or one kwant started by itself. The rules
 are in `src/server/standing_yes.rs`.
 
 ## A no stays a no

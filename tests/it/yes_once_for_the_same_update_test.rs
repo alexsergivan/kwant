@@ -138,6 +138,10 @@ async fn lines(env: &Env, chat: &str) -> Vec<(String, Value)> {
         .collect()
 }
 
+async fn bot_name(env: &Env, id: &str) -> String {
+    env.state.db.get_kwant(id).await.unwrap().unwrap().name
+}
+
 async fn new_bot(env: &Env, name: &str) -> String {
     let body = json!({"name": name, "title": format!("{name} the tester"), "persona_prompt": "Test persona",
         "avatar_sprite": "s", "driver_type": "api", "preferred_model": "claude"});
@@ -174,9 +178,12 @@ async fn the_fourth_question_about_the_same_update_is_one_line() {
     let (id, meta, text) = card(&env, &chat).await;
     assert_eq!(
         meta["offer"],
-        json!({"name": "Sky Harbor", "address": "roblox.com/games/7315550142", "choice": 0, "yeses": 2, "scope": "team", "covers": "game-studio"})
+        json!({"name": "Sky Harbor", "address": "roblox.com/games/7315550142", "choice": 0, "yeses": 2, "scope": "team", "covers": "game-studio",
+            // Whose word it is, and how far a yes goes
+            "bot": bot_name(&env, &a).await, "tests": "passed", "days": 30, "a_day": 5})
     );
-    assert!(text.ends_with("\n\nUpdates: Sky Harbor (https://roblox.com/games/7315550142)"), "teammates read the address: {text}");
+    let says = format!("\n\n{} says this updates Sky Harbor (https://roblox.com/games/7315550142).", bot_name(&env, &a).await);
+    assert!(text.ends_with(&says), "teammates read the address, and whose word it is: {text}");
     // The extra choice is no choice of the bot's: Telegram, email, the push and Needs you read these
     assert_eq!(meta["choices"], json!([YES, "Not yet"]));
     assert_eq!(open_in(&env, &chat).await[0]["choices"], json!([YES, "Not yet"]));
@@ -205,7 +212,8 @@ async fn the_fourth_question_about_the_same_update_is_one_line() {
     assert_eq!(after.len(), before + 1, "one line and nothing else");
     assert!(!after.iter().skip(before).any(|m| m.sender_role == "user"), "nothing in the person's name");
     let (text, meta) = lines(&env, &chat).await.pop().unwrap();
-    assert_eq!(text, "Scripty went ahead with updating Sky Harbor without asking. You allowed that today.");
+    assert_eq!(text, "Scripty went ahead with updating Sky Harbor (roblox.com/games/7315550142) without asking, and says there are no tests. You allowed that today.");
+    assert_eq!(meta["tests"], "none", "what the bot said");
     assert_eq!((&meta["bot"], &meta["standing"]["id"], &meta["standing"]["taken_back"]), (&json!("Scripty"), &json!(row), &json!(false)), "{meta}");
     assert!(open_in(&env, &chat).await.is_empty());
     assert_eq!(env.state.db.list_decision_notes(&space, &[], 100).await.unwrap().len(), notes, "no note on how the person decides");
@@ -284,16 +292,17 @@ async fn it_is_never_used_for_anything_else() {
     let env = setup().await;
     let a = env.a.clone();
     standing_yes(&env, &a, &a, GAME).await;
+    let name = bot_name(&env, &a).await;
     for (change, reason, says) in [
-        (json!({"why_you": "money"}), "money", "This time it costs money, so kwant asks."),
-        (json!({"why_you": "irreversible"}), "irreversible", "This time it can’t be undone, so kwant asks."),
-        (json!({"tests": "failed"}), "tests_failed", "This time a test failed, so kwant asks."),
-        (json!({"tests": "unfinished"}), "tests_unfinished", "This time the tests didn’t finish, so kwant asks."),
+        (json!({"why_you": "money"}), "money", "This time it costs money, so kwant asks.".to_string()),
+        (json!({"why_you": "irreversible"}), "irreversible", "This time it can’t be undone, so kwant asks.".to_string()),
+        (json!({"tests": "failed"}), "tests_failed", format!("This time {name} says a test failed, so kwant asks.")),
+        (json!({"tests": "unfinished"}), "tests_unfinished", format!("This time {name} says the tests didn’t finish, so kwant asks.")),
     ] {
         let meta = asks_and_taps(&env, &a, &a, question(GAME, change), 0).await;
         assert_eq!(
             meta["asks_anyway"],
-            json!({"name": "Sky Harbor", "address": "roblox.com/games/7315550142", "reason": reason, "text": format!("You said not to ask before updating Sky Harbor. {says}")})
+            json!({"name": "Sky Harbor", "address": "roblox.com/games/7315550142", "reason": reason, "said_by": name, "text": format!("You said not to ask before updating Sky Harbor. {says}")})
         );
         assert!(meta.get("offer").is_none(), "{meta}");
     }
@@ -415,4 +424,76 @@ async fn only_the_persons_own_tap_in_kwant_counts() {
     assert_eq!(rows, json!([]), "nothing was saved");
     assert_eq!(answer(&env, &id, json!({"choice": 0})).await.0, 200);
     asked.await.unwrap();
+}
+
+/// Five in 24 hours, then a card that says why; and 30 days after the tap the normal card.
+#[tokio::test]
+async fn the_sixth_in_a_day_and_one_after_thirty_days_bring_a_card() {
+    let env = setup().await;
+    let a = env.a.clone();
+    let standing = standing_yes(&env, &a, &a, GAME).await;
+    let time = |v: &Value| chrono::DateTime::parse_from_rfc3339(v.as_str().unwrap()).unwrap();
+    assert_eq!(time(&standing["until"]) - time(&standing["since"]), chrono::Duration::days(30), "{standing}");
+    for _ in 0..5 {
+        assert!(ask(&env, &turn(&env, &a, direct(&a), false).await, question(GAME, json!({}))).await.unwrap().starts_with("The person allowed"));
+    }
+    let meta = asks_and_taps(&env, &a, &a, question(GAME, json!({})), 0).await;
+    assert_eq!((&meta["asks_anyway"]["reason"], &meta["asks_anyway"]["said_by"]), (&json!("used_up"), &Value::Null), "{meta}");
+    assert!(meta["asks_anyway"]["text"].as_str().unwrap().ends_with("This would be the 6th update today, so kwant asks."), "{meta}");
+    assert_eq!(lines(&env, &a).await.len(), 5);
+
+    let db = sqlx::SqlitePool::connect(&format!("sqlite://{}", db_file(&env).display())).await.unwrap();
+    for sql in ["UPDATE always_allowed_risks SET created_at = ?", "UPDATE questions SET created_at = ? WHERE standing = 'used'"] {
+        sqlx::query(sql).bind(chrono::Utc::now() - chrono::Duration::days(31)).execute(&db).await.unwrap();
+    }
+    let meta = asks_and_taps(&env, &a, &a, question(GAME, json!({})), 0).await;
+    assert!(meta.get("asks_anyway").is_none() && meta.get("offer").is_none(), "the normal card: {meta}");
+    let (_, rows) = call(&env.app, "GET", &format!("/api/kwants/{a}/always-allowed"), None).await;
+    assert_eq!(rows, json!([]), "and settings don't list it any more");
+    // With a second new yes the third card offers it again, and it can be given again
+    asks_and_taps(&env, &a, &a, question(GAME, json!({})), 0).await;
+    let asked = ask(&env, &turn(&env, &a, direct(&a), false).await, question(GAME, json!({})));
+    let (id, meta, _) = card(&env, &a).await;
+    assert_eq!(meta["offer"]["yeses"], 2, "{meta}");
+    let (s, v) = answer(&env, &id, json!({"choice": 0, "always": true})).await;
+    assert_eq!(s, 200, "{v}");
+    asked.await.unwrap();
+    assert!(ask(&env, &turn(&env, &a, direct(&a), false).await, question(GAME, json!({}))).await.unwrap().starts_with("The person allowed"));
+}
+
+fn db_file(env: &Env) -> std::path::PathBuf {
+    let data = env.tmp.path().join("data").join("kwnt.db");
+    if data.exists() { data } else { env.tmp.path().join("kwnt.db") }
+}
+
+/// A standing yes nobody can see or take back is worse than none, so the server part never ships
+/// alone: this fails until the app has the card's offer, the line in the chat and the settings row.
+#[test]
+fn the_app_shows_it_and_takes_it_back() {
+    fn read(dir: &std::path::Path, out: &mut Vec<String>) {
+        for f in std::fs::read_dir(dir).unwrap().flatten().map(|f| f.path()) {
+            if f.is_dir() {
+                read(&f, out);
+            } else if f.extension().is_some_and(|e| e == "ts" || e == "tsx") {
+                out.push(std::fs::read_to_string(&f).unwrap());
+            }
+        }
+    }
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("frontend/src");
+    let mut app = Vec::new();
+    read(&src, &mut app);
+    // Words of this feature alone, or two in one file: `taken_back` by itself is in the app already
+    let has = |words: &[&str]| app.iter().any(|f| words.iter().all(|w| f.contains(w)));
+    let kinds = std::fs::read_to_string(src.join("alwaysAllowed.ts")).unwrap();
+    let kinds = kinds.lines().find(|l| l.contains("GRANT_KINDS") && l.contains('[')).unwrap_or_default().to_string();
+    let missing: Vec<&str> = [
+        ("the card's extra choice, and a refused tap that leaves the card open (`always` and `standing_yes_refused`)", has(&["always", "standing_yes_refused"])),
+        ("why it asks in spite of it (`asks_anyway`)", has(&["asks_anyway"])),
+        ("the line in the chat with Take back (`standing_yes_used` and `taken_back`)", has(&["standing_yes_used", "taken_back"])),
+        ("the row in settings (`update` in GRANT_KINDS)", kinds.contains("'update'")),
+    ]
+    .into_iter()
+    .filter_map(|(what, there)| (!there).then_some(what))
+    .collect();
+    assert!(missing.is_empty(), "the app still lacks: {missing:?}");
 }

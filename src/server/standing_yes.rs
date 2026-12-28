@@ -7,20 +7,25 @@
 //! told it needn't ask, so every question is checked and Take back works from the next one on.
 //!
 //! What it may never do: only the person's own tap on that card in kwant makes one
-//! ([`tap`]); it allows no tool and lets no held push go; it is neither offered nor used for money,
+//! ([`tap`]), and it ends 30 days later; it allows no tool and lets no held push go; it is neither offered nor used for money,
 //! something that can't be undone, a secret or sign-in, failed or unfinished tests, a customer's or
 //! guest's turn or a guarded one. When anything can't be read, the person is asked. Storage and
 //! counting: `crate::db::standing_yes`.
 //!
+//! kwant can't check the address, nor most tests: it goes by what the bot says. So every sentence
+//! here says who said it, and the line shows the address and what the bot said about the tests, for
+//! the person to see a wrong claim afterwards. Without the app's card, line and Take back this must
+//! not ship (`the_app_shows_it_and_takes_it_back`).
+//!
 //! On the card's message, beside the question's own `meta`: `offer` (only while it is open),
 //! `asks_anyway` (it asks although a standing yes covers it, and why) and `standing` (it made one).
-//! The line's `meta` is `{"kind": "standing_yes_used", "question_id", "bot", "standing"}`.
+//! The line's `meta` is `{"kind": "standing_yes_used", "question_id", "bot", "tests", "standing"}`.
 
 use super::continuity::SelfScope;
 use super::AppState;
 use crate::db::models::{Message, MessageExtra, NewMessage};
 use crate::db::questions::{Question, QuestionPlace, QuestionReason};
-use crate::db::standing_yes::{NewUpdate, StandingYes, Tap, Who, KIND, MAX_USES};
+use crate::db::standing_yes::{NewUpdate, StandingYes, Tap, Who, KIND, LASTS_DAYS, MAX_USES};
 use crate::drivers::events::RuntimeEvent;
 use axum::{
     http::StatusCode,
@@ -86,6 +91,16 @@ impl Tests {
             Tests::None => "none",
             Tests::Unfinished => "unfinished",
             Tests::Failed => "failed",
+        }
+    }
+
+    /// What the line says after "Finn went ahead with …, and says ": the bot's word.
+    fn said(self) -> &'static str {
+        match self {
+            Tests::Passed => "the tests passed",
+            Tests::None => "there are no tests",
+            Tests::Unfinished => "the tests didn’t finish",
+            Tests::Failed => "a test failed",
         }
     }
 
@@ -204,12 +219,29 @@ impl Different {
         }
     }
 
-    fn sentence(self) -> String {
+    /// Whether kwant has this only from the bot. `tests`: how the tests went is what the bot said,
+    /// not what a check of kwant's own found.
+    fn is_the_bots_word(self, tests: bool) -> bool {
+        match self {
+            Different::Money | Different::Irreversible => true,
+            Different::TestsFailed | Different::TestsUnfinished => tests,
+            Different::HeldPush | Different::UsedUp => false,
+        }
+    }
+
+    /// `bot`: who said how the tests went; `None` when a check of kwant's own did.
+    fn sentence(self, bot: Option<&str>) -> String {
         match self {
             Different::Money => "This time it costs money, so kwant asks.".into(),
             Different::Irreversible => "This time it can’t be undone, so kwant asks.".into(),
-            Different::TestsFailed => "This time a test failed, so kwant asks.".into(),
-            Different::TestsUnfinished => "This time the tests didn’t finish, so kwant asks.".into(),
+            Different::TestsFailed => match bot {
+                Some(bot) => format!("This time {bot} says a test failed, so kwant asks."),
+                None => "This time a check of kwant’s own failed, so kwant asks.".into(),
+            },
+            Different::TestsUnfinished => match bot {
+                Some(bot) => format!("This time {bot} says the tests didn’t finish, so kwant asks."),
+                None => "This time a check of kwant’s own didn’t finish, so kwant asks.".into(),
+            },
             Different::HeldPush => "This time kwant’s review stopped the push, so kwant asks.".into(),
             Different::UsedUp => format!("This would be the {}th update today, so kwant asks.", MAX_USES + 1),
         }
@@ -330,6 +362,8 @@ struct Known {
     covers: String,
     yeses: usize,
     own_turn: bool,
+    /// How the tests went, kwant's own checks included.
+    tests: Tests,
 }
 
 /// Reads everything [`verdict`] looks at.
@@ -358,14 +392,14 @@ async fn look(state: &AppState, place: &QuestionPlace, asked: &Asked<'_>) -> Res
         yeses: yeses.len(),
         card_came,
     };
-    Ok(Known { verdict: verdict(&facts), standing, scope, covers, yeses: yeses.len(), own_turn })
+    Ok(Known { verdict: verdict(&facts), standing, scope, covers, yeses: yeses.len(), own_turn, tests: facts.tests })
 }
 
 /// Before `ask_user` makes its card: whether kwant answers the question from a standing yes, and
 /// otherwise what the card is saved with. `update` is the tool's field.
 pub async fn before_asking(state: &AppState, scope: &SelfScope, place: &QuestionPlace, question: &str, choices: &[String], reason: QuestionReason<'_>, update: &Value) -> Before {
     let Some(u) = read(update, choices.len()) else { return Before::Card(None) };
-    let text = format!("\n\nUpdates: {} ({})", u.name, u.link);
+    let text = format!("\n\n{} says this updates {} ({}).", scope.kwant_name, u.name, u.link);
     let mut row = NewUpdate {
         name: u.name.clone(),
         address: u.address.clone(),
@@ -391,14 +425,15 @@ pub async fn before_asking(state: &AppState, scope: &SelfScope, place: &Question
             }
             None
         }
-        (Verdict::Offer, _) => Some(("offer", offer(&u, &known))),
-        (Verdict::AskAnyway(d), Some(yes)) => Some(("asks_anyway", asks_anyway(yes, d))),
+        (Verdict::Offer, _) => Some(("offer", offer(&u, &known, &scope.kwant_name))),
+        (Verdict::AskAnyway(d), Some(yes)) => Some(("asks_anyway", asks_anyway(yes, d, d.is_the_bots_word(known.tests == u.tests).then_some(scope.kwant_name.as_str())))),
         _ => None,
     };
     Before::Card(Some(OnCard { row, text, extra }))
 }
 
-fn offer(u: &Update, known: &Known) -> Value {
+/// The offer on a card: whom it covers and for how long, and what kwant has only from `bot`.
+fn offer(u: &Update, known: &Known, bot: &str) -> Value {
     json!({
         "name": u.name,
         "address": u.address,
@@ -406,15 +441,21 @@ fn offer(u: &Update, known: &Known) -> Value {
         "yeses": known.yeses,
         "scope": scope_word(&known.scope),
         "covers": known.covers,
+        "bot": bot,
+        "tests": u.tests.as_str(),
+        "days": LASTS_DAYS,
+        "a_day": MAX_USES,
     })
 }
 
-fn asks_anyway(yes: &StandingYes, d: Different) -> Value {
+/// `bot`: whose word the reason is; `None` when kwant knows it itself.
+fn asks_anyway(yes: &StandingYes, d: Different, bot: Option<&str>) -> Value {
     json!({
         "name": yes.name,
         "address": yes.address,
         "reason": d.key(),
-        "text": format!("You said not to ask before updating {}. {}", yes.name, d.sentence()),
+        "said_by": bot,
+        "text": format!("You said not to ask before updating {}. {}", yes.name, d.sentence(bot)),
     })
 }
 
@@ -437,6 +478,7 @@ fn shown(yes: &StandingYes, kwant_id: &str) -> Value {
         "scope": scope_word(&yes.who),
         "covers": yes.covers,
         "since": yes.since,
+        "until": yes.until(),
         "taken_back": false,
     })
 }
@@ -461,7 +503,14 @@ async fn go_ahead(state: &AppState, scope: &SelfScope, place: &QuestionPlace, (q
     }
     let tz = crate::life::sources::person_tz(state).await;
     let day = day_words(yes.since, Utc::now(), &tz);
-    let text = format!("{} went ahead with updating {} without asking. You allowed that {day}.", scope.kwant_name, yes.name);
+    let tests = Tests::read(&row.tests)?;
+    let text = format!(
+        "{} went ahead with updating {} ({}) without asking, and says {}. You allowed that {day}.",
+        scope.kwant_name,
+        yes.name,
+        yes.address,
+        tests.said()
+    );
     let line = |id: &str| {
         let msg = NewMessage {
             channel_id: place.channel_id.clone(),
@@ -473,7 +522,7 @@ async fn go_ahead(state: &AppState, scope: &SelfScope, place: &QuestionPlace, (q
             tool_calls: None,
             tokens_used: 0,
         };
-        let meta = json!({"kind": LINE, "question_id": id, "bot": scope.kwant_name, "standing": shown(yes, &place.kwant_id)});
+        let meta = json!({"kind": LINE, "question_id": id, "bot": scope.kwant_name, "tests": tests.as_str(), "standing": shown(yes, &place.kwant_id)});
         (msg, MessageExtra { thread_id: place.thread_id.clone(), meta: Some(meta) })
     };
     let (q, saved) = match state.db.create_used_question(place, (question, choices), reason, row, yes, line).await {
@@ -741,22 +790,38 @@ mod tests {
     fn kwant_answers_only_the_same_update() {
         let covered = || Facts { standing: Some(0), yeses: 0, ..third() };
         assert_eq!(verdict(&covered()), Verdict::GoAhead);
-        assert_eq!(verdict(&Facts { standing: Some(9), tests: Tests::None, card_came: true, ..covered() }), Verdict::GoAhead);
+        assert_eq!(verdict(&Facts { standing: Some(4), tests: Tests::None, card_came: true, ..covered() }), Verdict::GoAhead);
         for (f, why, says) in [
-            (Facts { why_you: Some("money"), ..covered() }, Different::Money, "it costs money"),
-            (Facts { why_you: Some("irreversible"), ..covered() }, Different::Irreversible, "it can’t be undone"),
-            (Facts { tests: Tests::Failed, ..covered() }, Different::TestsFailed, "a test failed"),
-            (Facts { tests: Tests::Unfinished, ..covered() }, Different::TestsUnfinished, "the tests didn’t finish"),
+            (Facts { why_you: Some("money"), ..covered() }, Different::Money, "This time it costs money"),
+            (Facts { why_you: Some("irreversible"), ..covered() }, Different::Irreversible, "This time it can’t be undone"),
+            (Facts { tests: Tests::Failed, ..covered() }, Different::TestsFailed, "Finn says a test failed"),
+            (Facts { tests: Tests::Unfinished, ..covered() }, Different::TestsUnfinished, "Finn says the tests didn’t finish"),
             (Facts { held: true, ..covered() }, Different::HeldPush, "kwant’s review stopped the push"),
-            (Facts { standing: Some(10), ..covered() }, Different::UsedUp, "This would be the 11th update today"),
+            (Facts { standing: Some(5), ..covered() }, Different::UsedUp, "This would be the 6th update today"),
         ] {
             assert_eq!(verdict(&f), Verdict::AskAnyway(why));
-            assert!(why.sentence().contains(says) && why.sentence().ends_with("so kwant asks."), "{}", why.sentence());
+            let sentence = why.sentence(Some("Finn"));
+            assert!(sentence.contains(says) && sentence.ends_with("so kwant asks."), "{sentence}");
         }
         // Not an update alone, or not the person's turn: the card, without a word about it
         for f in [Facts { why_you: Some("secret_or_signin"), ..covered() }, Facts { why_you: None, ..covered() }, Facts { own_turn: false, ..covered() }] {
             assert_eq!(verdict(&f), Verdict::Ask);
         }
+    }
+
+    /// kwant goes by the bot's word for the address and the tests, and no sentence hides that.
+    #[test]
+    fn the_words_say_who_said_it() {
+        for d in [Different::TestsFailed, Different::TestsUnfinished] {
+            assert!(d.sentence(Some("Finn")).contains(" Finn says "), "{}", d.sentence(Some("Finn")));
+            assert!(d.sentence(None).contains("a check of kwant’s own "), "only when one did: {}", d.sentence(None));
+        }
+        assert!(Different::Money.is_the_bots_word(false) && Different::TestsFailed.is_the_bots_word(true));
+        assert!(!Different::TestsFailed.is_the_bots_word(false) && !Different::HeldPush.is_the_bots_word(true) && !Different::UsedUp.is_the_bots_word(true));
+        let yes = StandingYes { who: Who::Bot("b".into()), covers: "Finn".into(), name: "Sky Harbor".into(), address: "skyharbor.example".into(), since: Utc::now() };
+        assert_eq!(asks_anyway(&yes, Different::TestsFailed, Some("Finn"))["said_by"], "Finn");
+        assert_eq!(asks_anyway(&yes, Different::TestsFailed, None)["said_by"], Value::Null);
+        assert_eq!(shown(&yes, "b")["until"], json!(yes.since + chrono::Duration::days(30)));
     }
 
     #[test]

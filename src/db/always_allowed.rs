@@ -144,13 +144,15 @@ impl Database {
         Ok(sqlx::query_as("SELECT kwant_id, kind, value FROM always_allowed_risks WHERE kind != 'update'").fetch_all(&self.pool).await?)
     }
 
-    /// One bot's bot-wide grants, newest first.
+    /// One bot's bot-wide grants, newest first, without a standing yes that has ended.
     pub async fn list_bot_wide_allowed(&self, kwant_id: &str) -> Result<Vec<BotWideAllowed>, DbError> {
         type Row = (String, String, String, DateTime<Utc>, Option<String>);
         let rows: Vec<Row> = sqlx::query_as(
-            "SELECT kind, value, tool_name, created_at, label FROM always_allowed_risks WHERE kwant_id = ? ORDER BY created_at DESC, kind, value",
+            "SELECT kind, value, tool_name, created_at, label FROM always_allowed_risks WHERE kwant_id = ? \
+             AND (kind != 'update' OR julianday(created_at) > julianday(?)) ORDER BY created_at DESC, kind, value",
         )
         .bind(kwant_id)
+        .bind(super::standing_yes::ended_before(Utc::now()))
         .fetch_all(&self.pool)
         .await?;
         Ok(rows.into_iter().map(|(kind, value, tool_name, created_at, label)| BotWideAllowed { kind, value, tool_name, created_at, label }).collect())
@@ -224,14 +226,16 @@ impl Database {
         Ok(n > 0)
     }
 
-    /// The team-wide grants that cover one bot (from every team it is in), newest first.
+    /// The team-wide grants that cover one bot (from every team it is in), newest first, without a
+    /// standing yes that has ended.
     pub async fn list_team_wide_allowed(&self, kwant_id: &str) -> Result<Vec<TeamWideAllowed>, DbError> {
         let sql = format!(
             "SELECT g.team_id, t.name, g.kind, g.value, g.tool_name, g.created_at, g.label FROM always_allowed_team_risks g \
-             JOIN teams t ON t.id = g.team_id WHERE g.team_id IN ({TEAMS_OF_BOT}) ORDER BY g.created_at DESC, t.name, g.kind, g.value"
+             JOIN teams t ON t.id = g.team_id WHERE g.team_id IN ({TEAMS_OF_BOT}) \
+             AND (g.kind != 'update' OR julianday(g.created_at) > julianday(?2)) ORDER BY g.created_at DESC, t.name, g.kind, g.value"
         );
         type Row = (String, String, String, String, String, DateTime<Utc>, Option<String>);
-        let rows: Vec<Row> = sqlx::query_as(&sql).bind(kwant_id).fetch_all(&self.pool).await?;
+        let rows: Vec<Row> = sqlx::query_as(&sql).bind(kwant_id).bind(super::standing_yes::ended_before(Utc::now())).fetch_all(&self.pool).await?;
         Ok(rows
             .into_iter()
             .map(|(team_id, team_name, kind, value, tool_name, created_at, label)| TeamWideAllowed { team_id, team_name, kind, value, tool_name, created_at, label })
