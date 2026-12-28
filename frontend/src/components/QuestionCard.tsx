@@ -3,7 +3,7 @@ import { ArrowUp, Check, CheckCircle2, Clock, HelpCircle, Loader2, MinusCircle }
 import { ModernAvatar } from './ModernAvatar';
 import { BubbleFold } from './BubbleFold';
 import { ViaTelegram } from './TelegramMarks';
-import { ANSWER_MAX, Question, QuestionMeta, answerLength, answerTextError, answeredLine, questionView } from '../questions';
+import { ANSWER_MAX, AnswerOutcome, Question, QuestionMeta, answerLength, answerTextError, answeredLine, questionView } from '../questions';
 import { whyYouText } from '../decideFirst';
 import { askedAgo } from '../waitingState';
 import { longerAnswer } from '../questions';
@@ -17,8 +17,7 @@ export interface QuestionCardProps {
   live?: Question | null;
   /** A turn is paused on this question right now (else an answer starts a new reply). */
   waiting: boolean;
-  /** Resolves to an error message on failure. */
-  onAnswer: (questionId: string, answer: { choice: number } | { text: string }) => Promise<string | void>;
+  onAnswer: (questionId: string, answer: { choice: number } | { text: string }) => Promise<AnswerOutcome>;
   onDismiss: (questionId: string) => Promise<string | void>;
   flash?: boolean;
 }
@@ -34,6 +33,8 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({ meta, messageId, kwa
   const [error, setError] = useState<string | null>(null);
   // Shown right away; the server's question_updated confirms it.
   const [sent, setSent] = useState<string | null>(null);
+  // They asked something or wait: the server left the card open and the bot answers in the chat.
+  const [passedOn, setPassedOn] = useState(false);
   const choiceRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const open = view.status === 'open' && sent === null;
@@ -69,9 +70,11 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({ meta, messageId, kwa
     setError(null);
     const err = await onAnswer(meta.question_id, 'text' in a ? { text: a.text.trim() } : a);
     setBusy(null);
-    if (err) setError(err);
+    if (typeof err === 'string') setError(err);
     else {
-      setSent('text' in a ? a.text.trim() : view.choices[a.choice]);
+      // Their words are in the chat and the bot answers them there: the card waits on
+      if (err?.stillOpen) setPassedOn(true);
+      else setSent('text' in a ? a.text.trim() : view.choices[a.choice]);
       setText('');
     }
   };
@@ -117,6 +120,15 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({ meta, messageId, kwa
       // Not on a phone: the working strip under the chat already says the bot waits, and says it once (spec C2).
       <span className="inline-flex items-center gap-1.5 text-warn max-md:hidden" data-question-waiting="">
         <Clock size={13} aria-hidden="true" /> {kwantName} is waiting for your answer. A message you send here answers it.
+      </span>
+    ) : passedOn ? (
+      <span className="inline-flex items-center gap-1.5 text-zinc-400">
+        <Clock size={13} className="shrink-0" aria-hidden="true" /> {kwantName} got your message and answers in the chat. The question is still open.
+      </span>
+    ) : live && !live.turn_id ? (
+      // No reply ever waited on this one, so none stopped.
+      <span className="inline-flex items-center gap-1.5 text-zinc-400">
+        <Clock size={13} className="shrink-0" aria-hidden="true" /> This question stays open until you answer or skip it.
       </span>
     ) : (
       <span className="inline-flex items-center gap-1.5 text-zinc-400">
