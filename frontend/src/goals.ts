@@ -728,8 +728,8 @@ export function goalEventText(e: Pick<GoalEvent, 'kind' | 'actor' | 'detail'>, n
       // The goal to delete is named only when the server checked that deleting it lets fixes start again.
       const other = s(d.goal_title);
       return other
-        ? `kwant can’t read an earlier fix attempt for “${other}” in the same folder, so no new fix starts here for now. If you delete that goal, fixes can start again.`
-        : 'kwant can’t read an earlier fix attempt, so no new fix starts here for now';
+        ? `No new fix for now: kwant can’t read an earlier fix attempt for “${other}” in the same folder, but keeps trying. If that doesn’t help, delete that goal and fixes can start again.`
+        : 'No new fix for now: kwant can’t read an earlier fix attempt, but keeps trying';
     }
     case 'withdrawn':
     case 'not_needed':

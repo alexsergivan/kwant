@@ -172,9 +172,9 @@ test('a goal held by an earlier attempt that can’t be read says so, and names 
   const held = (detail) => b.goalEventText({ kind: 'no_new_fix', actor: 'kwant', detail }, names);
   assert.equal(
     held({ goal_title: 'Site is up' }),
-    'kwant can’t read an earlier fix attempt for “Site is up” in the same folder, so no new fix starts here for now. If you delete that goal, fixes can start again.',
+    'No new fix for now: kwant can’t read an earlier fix attempt for “Site is up” in the same folder, but keeps trying. If that doesn’t help, delete that goal and fixes can start again.',
   );
-  assert.equal(held({}), 'kwant can’t read an earlier fix attempt, so no new fix starts here for now');
+  assert.equal(held({}), 'No new fix for now: kwant can’t read an earlier fix attempt, but keeps trying');
   assert.equal(b.goalEventTone('no_new_fix'), 'plain', 'the line has no colour of its own');
 });
 
