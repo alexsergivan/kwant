@@ -1,2 +1,2 @@
 ### Fixed
-- Two messages you send right after each other go to the same bot, so a line and the text you paste after it aren't built twice (#3294)
+- A second message you send within a minute goes to the bot still answering your first, unless you name another bot, so two bots don't build the same thing (#3294)
