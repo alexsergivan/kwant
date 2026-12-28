@@ -2151,7 +2151,7 @@ fn names_an_action(rest: &str) -> bool {
 }
 
 /// An answer that agrees: the gate's approval words ([`approves`]) or a plain yes ("Yes, go with B").
-fn says_yes(answer: &str) -> bool {
+pub(super) fn says_yes(answer: &str) -> bool {
     if approves(answer) {
         return true;
     }

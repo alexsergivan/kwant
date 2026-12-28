@@ -2705,6 +2705,9 @@ pub(super) struct TurnOpts {
     /// The turn carries the person's answer to a question or a step this bot asked for: like their
     /// own message, it is kept when nothing can run it because of a lost sign-in.
     pub(super) persons_answer: bool,
+    /// The question whose late answer the turn carries on from: the delivery check counts a yes to it
+    /// as one given in this turn (see [`super::delivery_check::deploy_seen`]).
+    pub(super) answers: Option<Box<str>>,
     /// Awaited once the turn has its place in its chat and passed every gate, before anything of it
     /// shows: `false` ends it there, quietly (see [`super::kept_messages`]).
     pub(super) goes_ahead: Option<futures::future::BoxFuture<'static, bool>>,
@@ -5256,9 +5259,16 @@ async fn run_kwant_turn_inner(
                         edited: super::delivery_check::edited_in(own_steps.as_ref()),
                         // kd4: only in a space with Dev mode on, as the production floor sees it (boxed:
                         // this turn's future is already large, see #1262 round 6)
-                        deploy: Box::pin(super::delivery_check::deploy_seen(&state.db, &target_kwant.id, workspace_dir.as_deref(), activity.as_ref()))
-                            .await
-                            .map(|d| d.said(&text)),
+                        deploy: Box::pin(super::delivery_check::deploy_seen(
+                            &state.db,
+                            &target_kwant.id,
+                            workspace_dir.as_deref(),
+                            activity.as_ref(),
+                            &tag.turn_id,
+                            opts.answers.as_deref(),
+                        ))
+                        .await
+                        .map(|d| d.said(&text)),
                         looks: Some(super::site_looks::looks_in(activity.as_ref())),
                     };
                     // ...counting what the delivery's earlier turns did (F1)

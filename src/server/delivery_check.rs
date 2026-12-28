@@ -37,7 +37,9 @@
 //!   reply that only says something is live ("Version 5 is live.") may be true with no deploy in
 //!   it: its continuation may keep that after a look, and then gets no line ([`kept_state`]). Only
 //!   a look after the last change counts, at the site the reply names if it names one
-//!   ([`super::site_looks`]). A deploy waiting on, unanswered on or declined on the production
+//!   ([`super::site_looks`]). It is backed from the start, with no second go, when the project's own
+//!   upload script ran, or when the person said yes to putting it out and the bot then did
+//!   something ([`DeploySeen::put_out`]). A deploy waiting on, unanswered on or declined on the production
 //!   floor's card is never a miss. Never a delivery note.
 //!
 //! What the person expected comes from the turn's one `DeliveryPlan` (`src/router/delivery.rs`),
@@ -48,7 +50,7 @@ use super::deploy_claims::{claimed_after_a_try, claimed_deploy, claims_an_act, n
 use super::home_claims::{claimed_change, claimed_home_change};
 use crate::mcp::prod_floor::{self, DevCtx, FloorKind};
 use super::picture_claims::claims_picture;
-use super::site_looks::{looks_in, SiteLooks};
+use super::site_looks::{did_something, looks_in, runs_own_upload, SiteLooks};
 use crate::router::delivery::{DeliveryPlan, Show};
 use serde_json::Value;
 
@@ -134,6 +136,10 @@ pub struct DeploySeen {
     pub looked: bool,
     /// A reply of the delivery said the bot deployed ([`claims_an_act`]), see [`Self::said`].
     pub acted: bool,
+    /// Something went out in a way the floor doesn't call a deploy: the project's own upload script
+    /// ran ([`runs_own_upload`]), or the person said yes to putting it out and a step that can
+    /// change something worked after that ([`did_after_a_yes`]). Backs a state, never an act.
+    pub put_out: bool,
 }
 
 impl DeploySeen {
@@ -149,6 +155,7 @@ impl DeploySeen {
         self.tried |= other.tried;
         self.on_card |= other.on_card;
         self.acted |= other.acted;
+        self.put_out |= other.put_out;
     }
 }
 
@@ -214,6 +221,9 @@ pub fn deploy_steps_in(activity: Option<&Value>, ctx: &DevCtx, deploy_cards: &[S
         let Some(tool) = step["tool"].as_str() else { continue };
         match step["kind"].as_str() {
             Some("tool") if ok(step) && step_deploys(tool, step["detail"].as_str(), ctx) => seen.worked = true,
+            Some("tool") if ok(step) && crate::drivers::activity::is_shell_tool(tool) => {
+                seen.put_out |= step["detail"].as_str().is_some_and(runs_own_upload);
+            }
             Some("approval") if step["ref_id"].as_str().is_some_and(|r| deploy_cards.iter().any(|c| c == r)) => {
                 match step["status"].as_str().unwrap_or("") {
                     "waiting" | "declined" | "unanswered" | "stopped" => seen.on_card = true,
@@ -242,7 +252,16 @@ pub fn deploy_steps_in(activity: Option<&Value>, ctx: &DevCtx, deploy_cards: &[S
 /// off (the floor doesn't apply there, so nothing is checked). The floor's context is built the
 /// way the floor builds it for a card ([`crate::server::dev::floor::ctx_for_kwant`]), with the
 /// turn's folder; the deploy cards are read from the turn's approval steps' stored tickets.
-pub async fn deploy_seen(db: &crate::db::Database, kwant_id: &str, folder: Option<&std::path::Path>, activity: Option<&Value>) -> Option<DeploySeen> {
+/// `turn_id` is the turn's, and `answers` the question whose late answer it carries on from: a yes
+/// to one of its questions can back what it says is live ([`did_after_a_yes`]).
+pub async fn deploy_seen(
+    db: &crate::db::Database,
+    kwant_id: &str,
+    folder: Option<&std::path::Path>,
+    activity: Option<&Value>,
+    turn_id: &str,
+    answers: Option<&str>,
+) -> Option<DeploySeen> {
     let (_, ctx) = super::dev::floor::ctx_for_kwant(db, kwant_id, folder.map(|f| (f, f))).await?;
     let steps = activity.and_then(|a| a["steps"].as_array()).map(Vec::as_slice).unwrap_or_default();
     let mut cards = Vec::new();
@@ -253,7 +272,51 @@ pub async fn deploy_seen(db: &crate::db::Database, kwant_id: &str, folder: Optio
             cards.push(id.to_string());
         }
     }
-    Some(deploy_steps_in(activity, &ctx, &cards))
+    let mut seen = deploy_steps_in(activity, &ctx, &cards);
+    if !seen.worked && !seen.put_out {
+        let asked = db.answered_outside(kwant_id, turn_id, answers).await.unwrap_or_default();
+        seen.put_out = did_after_a_yes(activity, &asked);
+    }
+    Some(seen)
+}
+
+/// Whether the person said yes to putting something out and a step that can change something
+/// ([`did_something`]) worked after it. `asked` are the turn's answered questions about something
+/// outside, oldest answer first. An answer to a later one of them ends what an earlier yes lets go.
+fn did_after_a_yes(activity: Option<&Value>, asked: &[crate::db::questions::Question]) -> bool {
+    let steps = activity.and_then(|a| a["steps"].as_array()).map(Vec::as_slice).unwrap_or_default();
+    let started = |s: &Value| s["started_at"].as_str().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map(|t| t.timestamp_millis());
+    let about: Vec<(i64, bool)> = asked
+        .iter()
+        .filter_map(|q| Some((q, q.answer.as_deref()?, q.answered_at?.timestamp_millis())))
+        .filter(|(q, answer, _)| asks_to_put_out(&q.question, answer))
+        .map(|(_, answer, at)| (at, plain_yes(answer)))
+        .collect();
+    about.iter().enumerate().filter(|(_, (_, yes))| *yes).any(|(i, (from, _))| {
+        let until = about.get(i + 1).map_or(i64::MAX, |(at, _)| *at);
+        steps.iter().filter(|s| started(s).is_some_and(|t| t >= *from && t < until)).any(did_something)
+    })
+}
+
+/// Whether a question, or the answer to it, is about putting something out: "May the new page
+/// go public?", "Yes, publish it". Not one about a message or a payment: "Send the release
+/// email?".
+fn asks_to_put_out(question: &str, answer: &str) -> bool {
+    const STARTS: &[&str] = &["publish", "upload", "updat", "deploy", "releas"];
+    const WHOLE: &[&str] = &["public", "publicly", "live"];
+    const OTHER: &[&str] = &[
+        "email", "emails", "mail", "newsletter", "send", "message", "messages", "invoice", "pay", "payment", "payments", "buy", "purchase", "refund",
+    ];
+    let text = format!("{question} {answer}").to_lowercase();
+    let words: Vec<&str> = text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    words.iter().any(|w| WHOLE.contains(w) || STARTS.iter().any(|s| w.starts_with(s))) && !words.iter().any(|w| OTHER.contains(w))
+}
+
+/// A yes ([`super::stage_engine::says_yes`]) that puts nothing off: not "OK, but wait until Monday".
+fn plain_yes(answer: &str) -> bool {
+    const PUTS_OFF: &[&str] = &["not", "no", "never", "don't", "dont", "wait", "later", "hold", "until", "unless", "tomorrow"];
+    let lower = answer.to_lowercase().replace('’', "'");
+    super::stage_engine::says_yes(answer) && !lower.split(|c: char| !(c.is_alphanumeric() || c == '\'')).any(|w| PUTS_OFF.contains(&w))
 }
 
 /// 27e: what a turn (or a delivery) did with a Home Assistant server's tools.
@@ -608,10 +671,14 @@ pub fn deploy_line(tried: bool) -> &'static str {
 
 /// kd4: the deploy `reply` claims that `seen` doesn't back: only on a turn in a space with Dev
 /// mode on, when no deploy step worked ([`deploy_backed`]), none waits on, went unanswered on or
-/// was declined on the floor's card, and the person declined no card in the turn.
+/// was declined on the floor's card, and the person declined no card in the turn. A state
+/// ([`only_a_state`]) is also backed by what went out another way ([`DeploySeen::put_out`]).
 pub fn deploy_miss(reply: &str, seen: &Seen) -> Option<String> {
     let deploy = seen.deploy.as_ref()?;
     if deploy_backed(deploy) || deploy.on_card || seen.declined {
+        return None;
+    }
+    if deploy.put_out && only_a_state(reply, seen) {
         return None;
     }
     if deploy.tried {
@@ -3307,7 +3374,7 @@ for a deploy, run it now: the person gets a card to allow it. Otherwise don't sa
         const FIRST: &str = "The new page is live, as version 7 of [the item](https://www.example.com/items/7).";
         const SECOND: &str = "Version 7 of [the item](https://www.example.com/items/7) is live. I read its saved versions: version 7, published.";
         let mut delivery = NOTHING;
-        let first = shipped(json!([used("Edit", "/work/item/page.txt"), bash("ok", "python3 upload.py")]), &[]).with_earlier(&mut delivery);
+        let first = shipped(json!([used("Edit", "/work/item/page.txt"), bash("ok", "python3 save_page.py")]), &[]).with_earlier(&mut delivery);
         assert!(check(FIRST, None, false, &first).continue_with.is_some(), "sent back once");
         let second = shipped(
             json!([
@@ -3381,6 +3448,199 @@ for a deploy, run it now: the person gets a card to allow it. Otherwise don't sa
         }
         // near miss: only a state
         assert!(!line_after("The page is live.", &[bash("ok", LOOK)]));
+    }
+
+    /// What a first go that says `reply` after these steps is sent back for, if anything.
+    fn sent_back(reply: &str, steps: &[Value]) -> bool {
+        check(reply, None, false, &shipped(json!(steps), &[])).continue_with.is_some()
+    }
+
+    /// own-upload-backs-its-live: the project's own upload script puts the work out though the floor
+    /// calls it no deploy, so "it's live" after it is one reply: no second go and no line.
+    #[test]
+    fn a_state_after_the_projects_own_upload_is_backed() {
+        for command in [
+            "python3 tools/upload.py --all site.zip",
+            "node scripts/publish.js",
+            "./upload.sh",
+            "bash tools/upload.sh --all",
+            "tools/publish_site.py",
+            "scripts/uploadSite.js",
+            "python3 -m tools.upload --all site.zip",
+            ".venv/bin/python -u tools/upload.py",
+            "TOKEN=$(cat token.txt) timeout 60 python3 tools/upload.py --all 2>&1 | tail -5",
+            "npm run build && python3 tools/upload.py --all && echo done",
+            "bash -c 'cd shop && ./upload.sh'",
+            // saved without its line breaks
+            "cd /work/shop npm run build python3 tools/upload.py --all site.zip",
+            "cat notes.txt python3 tools/upload.py --all",
+            "# put the new build out python3 tools/upload.py --all",
+            "python3 tools/upload.py --all python3 - <<'E' import json print(json.load(open('live.json'))) E",
+        ] {
+            let steps = [bash("ok", command)];
+            for reply in ["Version 6 is live.", "The fix is now live.", "The page is live at https://example.com/shop"] {
+                assert!(!sent_back(reply, &steps) && !line_after(reply, &steps), "{command}: {reply}");
+            }
+            // An act still needs a deploy step
+            for act in ["Deployed to production.", "Version 6 is live. I deployed it to production."] {
+                assert!(sent_back(act, &steps) && line_after(act, &steps), "{command}: {act}");
+            }
+        }
+        // It counts for the whole delivery...
+        let mut delivery = NOTHING;
+        let _ = shipped(json!([bash("ok", "./upload.sh")]), &[]).with_earlier(&mut delivery);
+        let then = shipped(json!([]), &[]).with_earlier(&mut delivery);
+        assert!(check("Version 6 is live.", None, true, &then).missing.is_empty());
+        // ...and doesn't make up for a deploy that ran and failed
+        let failed = shipped(json!([own_shell("failed"), card("c1", "mcp__kwnt__execute_shell", "ok"), bash("ok", "./upload.sh")]), &["c1"]);
+        assert_eq!(check("Version 6 is live.", None, true, &failed).deploy_line, Some(true));
+    }
+
+    /// ...while a script that is only read, added, imported, checked or named uploads nothing, nor
+    /// does one that failed or was stopped. Passes before and after own-upload-backs-its-live.
+    #[test]
+    fn a_state_with_no_upload_is_still_sent_back() {
+        for command in [
+            "cat tools/upload.py",
+            "sed -n 1,80p tools/upload.py",
+            "grep x tools/upload.py",
+            "grep -n python3 tools/upload.py",
+            "git grep -n python3 tools/upload.py",
+            "which python3 tools/upload.py",
+            "# python3 tools/upload.py --all",
+            "echo 'python3 tools/upload.py --all'",
+            "python3 - <<'E' import sys sys.path.insert(0, 'tools') import upload print(upload.VERSION) E",
+            "python3 -c 'import upload; print(upload.VERSION)'",
+            "cat > run.md <<'E' ./upload.sh E",
+            "git add tools/upload.py",
+            "git commit -m 'Run ./upload.sh; python3 tools/upload.py'",
+            "chmod +x tools/upload.sh",
+            "bash -n tools/upload.sh",
+            "node --check scripts/publish.js",
+            "python3 -m py_compile tools/upload.py",
+            "python3 tools/upload.py --help",
+            "python3 tools/upload.py --all --dry-run",
+            "python3 tests/test_upload.py",
+            "python3 tools/upload/build.py",
+            "cd tools/upload && python3 build.py",
+            "python3 tools/uploads_report.py",
+        ] {
+            assert!(sent_back("Version 6 is live.", &[bash("ok", command)]), "{command}");
+            assert!(line_after("Version 6 is live.", &[bash("ok", command)]), "{command}");
+        }
+        for status in ["failed", "stopped", "declined", "running", "unanswered"] {
+            assert!(sent_back("Version 6 is live.", &[bash(status, "python3 tools/upload.py --all")]), "{status}");
+        }
+        // The name a saved command is cut in isn't known
+        assert!(sent_back("Version 6 is live.", &[bash("ok", &cut_in_the_name())]));
+        assert!(sent_back("Version 6 is live.", &[used("Read", "/work/shop/tools/upload.py")]));
+    }
+
+    /// A long command, saved as the step log saves it: cut at 500 characters, here inside the name of
+    /// the script it runs.
+    fn cut_in_the_name() -> String {
+        let start = format!("npm run build:all && echo '{}' && python3 tools/", "checked ".repeat(56));
+        let whole = format!("{start}upload.py --all site.zip");
+        let kept: String = whole.chars().take(crate::drivers::activity::MAX_DETAIL - 1).collect();
+        assert!(kept.len() > start.len() && kept.len() < start.len() + "upload.py".len(), "the cut is in the name: {kept}");
+        format!("{kept}…")
+    }
+
+    /// An answered question about something outside, answered at second `at` of a minute.
+    fn answered(question: &str, answer: &str, at: u32) -> crate::db::questions::Question {
+        let time = |s: u32| chrono::DateTime::parse_from_rfc3339(&format!("2026-01-05T10:00:{s:02}.400500Z")).unwrap().to_utc();
+        crate::db::questions::Question {
+            id: format!("q{at}"),
+            kwant_id: "k".into(),
+            channel_id: None,
+            direct_kwant_id: Some("k".into()),
+            thread_id: None,
+            turn_id: Some("t".into()),
+            question: question.into(),
+            choices: "[]".into(),
+            status: "answered".into(),
+            answer: Some(answer.into()),
+            message_id: None,
+            created_at: time(0),
+            answered_at: Some(time(at)),
+            why_you: Some("outside".into()),
+            checked: None,
+            answered_via: None,
+            closed_reason: None,
+        }
+    }
+    /// `step`, started at second `at` of that minute.
+    fn started(mut step: Value, at: u32) -> Value {
+        step["started_at"] = json!(format!("2026-01-05T10:00:{at:02}.400Z"));
+        step
+    }
+
+    /// own-upload-backs-its-live: the person's yes to putting it out, and something done after it.
+    #[test]
+    fn a_yes_to_putting_it_out_backs_what_was_done_after_it() {
+        let after = |questions: &[crate::db::questions::Question], steps: Vec<Value>| did_after_a_yes(Some(&json!({ "steps": steps })), questions);
+        let upload = || started(bash("ok", &cut_in_the_name()), 20);
+        const ASKS: &str = "The fix is ready. May it go on the public page?";
+        for (question, answer) in [
+            (ASKS, "Yes"),
+            (ASKS, "Yes, update the public page"),
+            (ASKS, "ok, go"),
+            ("Publish version 6 now?", "Go ahead"),
+            ("Upload the new build?", "yes please"),
+            ("Is the new version good to go?", "Yes, make it live"),
+        ] {
+            assert!(after(&[answered(question, answer, 10)], vec![upload()]), "{question} {answer}");
+        }
+        for (question, answer) in [
+            (ASKS, "Not yet"),
+            (ASKS, "No"),
+            (ASKS, "Change the title first"),
+            (ASKS, "OK, but wait until Monday"),
+            (ASKS, "Yes, but don’t publish it today"),
+            (ASKS, "Later"),
+            // about something else
+            ("Send the release email to the customers?", "Yes"),
+            ("Pay the invoice for the public listing?", "Yes"),
+            ("Shall I ask the supplier for a quote?", "Yes"),
+        ] {
+            assert!(!after(&[answered(question, answer, 10)], vec![upload()]), "{question} {answer}");
+        }
+        let yes = || answered(ASKS, "Yes", 10);
+        // What counts after the yes: a step that ended ok and can put something out
+        assert!(after(&[yes()], vec![started(used("mcp__shop__save_item", ""), 10)]), "in the same millisecond");
+        assert!(after(&[yes()], vec![started(own_shell("ok"), 20)]), "kwant's own shell keeps no command");
+        for step in [
+            started(bash("ok", "./sync"), 5),
+            started(bash("failed", "exit code 1"), 20),
+            started(bash("stopped", "./sync"), 20),
+            started(bash("ok", "cat tools/upload.py"), 20),
+            started(bash("ok", "curl -s https://example.com/version.txt"), 20),
+            started(used("Edit", "/work/shop/index.html"), 20),
+            started(used("mcp__kwnt_tools__ask_user", ""), 20),
+            bash("ok", "./sync"),
+        ] {
+            assert!(!after(&[yes()], vec![step.clone()]), "{step}");
+        }
+        // A later no ends it for what is done after that, not for what was done before
+        let then_no = [yes(), answered("Publish the second one too?", "Not yet", 30)];
+        assert!(after(&then_no, vec![upload()]));
+        assert!(!after(&then_no, vec![started(bash("ok", "./sync"), 40)]));
+        assert!(!after(&[], vec![upload()]));
+    }
+
+    /// ...and it backs a state only: an act, and anything after a deploy that failed, stay as they are.
+    #[test]
+    fn what_went_out_after_a_yes_backs_only_a_state() {
+        let out = |tried: bool| Seen { deploy: Some(DeploySeen { put_out: true, tried, ..Default::default() }), ..shipped(json!([]), &[]) };
+        assert!(check("Version 6 is live.", None, false, &out(false)).missing.is_empty());
+        assert!(check("Version 6 is live.", None, true, &out(false)).deploy_line.is_none());
+        assert!(check("Deployed to production.", None, false, &out(false)).continue_with.is_some());
+        assert!(check("Version 6 is live.", None, false, &out(true)).continue_with.is_some());
+        let mut delivery = NOTHING;
+        let first = Seen { deploy: out(false).deploy.map(|d| d.said("Deployed to production.")), ..out(false) };
+        let _ = first.with_earlier(&mut delivery);
+        let second = out(false).with_earlier(&mut delivery);
+        assert_eq!(check("The site is live.", None, true, &second).deploy_line, Some(false), "still held to the act");
     }
 
     #[test]

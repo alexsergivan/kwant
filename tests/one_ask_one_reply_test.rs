@@ -292,3 +292,59 @@ async fn a_live_line_nobody_checked_still_gets_kwants_line() {
     assert_eq!((replies.len(), asked), (2, 1), "{replies:#?}");
     assert!(replies[1].text.contains("_kwant: No deploy step worked in this reply"), "{}", replies[1].text);
 }
+
+/// own-upload-backs-its-live: in a space with Dev mode on, the bot asks whether it may publish and
+/// hears `answer` after its turn ended. The turn with the answer runs one long command, saved cut
+/// inside the name of the upload script it ends with, and says "Version 6 is live.": the replies of
+/// that turn on, and how many turns asked the bot to prove a deploy.
+async fn live_after_the_answer(tag: &str, answer: &str) -> (Vec<kwnt::db::models::Message>, usize) {
+    let env = setup().await;
+    let a = env.a.clone();
+    let space = env.state.db.get_kwant(&a).await.unwrap().unwrap().space_id;
+    env.state.db.put_dev_mode(&space, true, "demo-org/demo-app", "main", None, None).await.unwrap();
+    env.state.questions.set_wait(Duration::from_millis(300));
+    let ask = json!({
+        "question": "The fix is ready. May it go on the public page?",
+        "choices": ["Yes, publish it", "Not yet"],
+        "why_you": "outside",
+        "checked": "The build passes.",
+    });
+    send_direct(&env, &a, &format!("How is it going? {} REPLYTAG:{tag}asked", call_tool_marker("ask_user", ask)), json!({})).await;
+    // The card, and the reply that ends the turn
+    let before = settle(&env, &a, 2).await.len();
+    let open = env.state.db.list_questions(Some("open"), Some(&a), None).await.unwrap();
+    assert_eq!(open.len(), 1, "{open:#?}");
+
+    let command = format!("npm run build:all && echo '{}' && python3 tools/upload.py --all site.zip", "checked ".repeat(56));
+    let id = format!("toolu_{tag}");
+    let steps = stream_lines_marker(&[
+        json!({"type": "assistant", "message": {"id": format!("msg_{tag}"), "content": [{"type": "tool_use", "id": id, "name": "Bash", "input": {"command": command}}]}}),
+        json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": id, "is_error": false, "content": "ok"}]}}),
+    ]);
+    plan_replies(tag, &["Version 6 is live."]);
+    let answer = json!({ "text": format!("{answer} {steps} REPLYSEQ:{tag}") });
+    let (status, body) = call(&env.app, "POST", &format!("/api/questions/{}/answer", open[0].id), Some(answer)).await;
+    assert_eq!((status.as_u16(), &body["resumed"]), (200, &json!("new_turn")), "{body}");
+    let replies = settle(&env, &a, before + 1).await.split_off(before);
+    let saved = meta_of(&replies[0])["activity"]["steps"].to_string();
+    assert!(saved.contains("python3 tools/") && !saved.contains("tools/upload.py"), "the saved command is cut in the name: {saved}");
+    let asked = runs(&env).iter().filter(|r| r.contains(DEPLOY_CONTINUATION)).count();
+    (replies, asked)
+}
+
+/// The person said yes to publishing it and the bot did something after that: one reply, no second
+/// go and no line from kwant.
+#[tokio::test]
+async fn a_live_line_after_a_yes_and_an_upload_is_one_reply() {
+    let (replies, asked) = live_after_the_answer("oaoyes", "Yes, publish it.").await;
+    assert_eq!((replies.len(), asked), (1, 0), "{replies:#?}");
+    assert_eq!(replies[0].text, "Version 6 is live.");
+}
+
+/// ...and after "Not yet" it is sent back once, as before.
+#[tokio::test]
+async fn a_live_line_after_not_yet_is_still_sent_back_once() {
+    let (replies, asked) = live_after_the_answer("oaonotyet", "Not yet.").await;
+    assert_eq!((replies.len(), asked), (2, 1), "{replies:#?}");
+    assert!(replies[1].text.contains("_kwant: No deploy step worked in this reply"), "{}", replies[1].text);
+}

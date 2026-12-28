@@ -604,7 +604,7 @@ async fn resume(state: &AppState, q: &Question, answer: &str) {
     let Ok(scope) = scope_for(state, &kwant, q.channel_id.clone(), q.thread_id.clone(), &job, depth).await else {
         return;
     };
-    let answer = answer.to_string();
+    let (answer, question_id) = (answer.to_string(), q.id.clone());
     // A card kwant made for the lead has no turn: its own id says whose it is (`keep_going::ask_card`)
     let asked_in = q.turn_id.clone().unwrap_or_else(|| q.id.clone());
     tokio::spawn(async move {
@@ -618,6 +618,7 @@ async fn resume(state: &AppState, q: &Question, answer: &str) {
         opts.mention_push = gate.as_ref().map(super::mention_push::Gate::slot);
         follow.apply(&mut opts);
         opts.persons_answer = follow.is_own();
+        opts.answers = Some(question_id.into());
         let prompt = follow.prompt(&scope.state, &kwant, prompt).await;
         let result = try_kwant_turn(&scope, &kwant, prompt, opts).await;
         if follow.is_theirs() {

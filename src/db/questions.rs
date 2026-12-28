@@ -258,6 +258,21 @@ impl Database {
         Ok(n > 0)
     }
 
+    /// `kwant_id`'s answered questions about something that reaches outside (`why_you`), asked by
+    /// turn `turn_id` or the one with id `late`, oldest answer first.
+    pub async fn answered_outside(&self, kwant_id: &str, turn_id: &str, late: Option<&str>) -> Result<Vec<Question>, DbError> {
+        Ok(sqlx::query_as::<_, Question>(
+            "SELECT * FROM questions
+             WHERE status = 'answered' AND kwant_id = ?1 AND why_you = 'outside' AND (turn_id = ?2 OR id = ?3)
+             ORDER BY answered_at",
+        )
+        .bind(kwant_id)
+        .bind(turn_id)
+        .bind(late)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
     pub async fn get_question(&self, id: &str) -> Result<Option<Question>, DbError> {
         Ok(sqlx::query_as::<_, Question>("SELECT * FROM questions WHERE id = ?")
             .bind(id)
@@ -365,5 +380,37 @@ mod tests {
             db.create_question(&place, "Which?", &s(&["a", "b"])).await.unwrap();
         }
         assert_eq!(db.create_question(&place, "Which?", &s(&["a", "b"])).await, Err(QuestionError::TooManyOpen));
+    }
+
+    /// A question of bot `kwant` in turn `turn`, answered when `answer` is given: its id.
+    async fn asked(db: &Database, kwant: &str, turn: &str, why: &str, answer: Option<&str>) -> String {
+        let place = QuestionPlace { kwant_id: kwant.into(), direct_kwant_id: Some(kwant.into()), turn_id: Some(turn.into()), ..Default::default() };
+        let reason = QuestionReason { why_you: Some(why), checked: None };
+        let (q, _) = db.create_question_with_card(&place, "Publish it?", &s(&["Yes", "Not yet"]), reason, |_| None).await.unwrap();
+        if let Some(a) = answer {
+            assert!(db.close_question(&q.id, "answered", Some(a)).await.unwrap());
+        }
+        q.id
+    }
+
+    async fn ids(db: &Database, turn: &str, late: Option<&str>) -> Vec<String> {
+        db.answered_outside("k", turn, late).await.unwrap().into_iter().map(|q| q.id).collect()
+    }
+
+    /// Only the bot's answered `outside` questions of that turn, or the one a late answer names.
+    #[tokio::test]
+    async fn answered_outside_is_this_turns_answers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let first = asked(&db, "k", "t1", "outside", Some("Yes")).await;
+        let second = asked(&db, "k", "t1", "outside", Some("Not yet")).await;
+        asked(&db, "k", "t1", "money", Some("Yes")).await;
+        let open = asked(&db, "k", "t1", "outside", None).await;
+        asked(&db, "other", "t1", "outside", Some("Yes")).await;
+        let late = asked(&db, "k", "t0", "outside", Some("Yes")).await;
+        assert_eq!(ids(&db, "t1", None).await, [first, second]);
+        assert_eq!(ids(&db, "t2", None).await, Vec::<String>::new());
+        assert_eq!(ids(&db, "t2", Some(&late)).await, [late.clone()]);
+        assert_eq!(ids(&db, "t2", Some(&open)).await, Vec::<String>::new());
     }
 }
