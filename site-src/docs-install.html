@@ -246,16 +246,16 @@ docker compose exec kwnt kwnt doctor</code></pre>
   <li><strong>Point the domain at the server:</strong> its DNS <strong>A</strong> record, and <strong>AAAA</strong> if you use IPv6.</li>
   <li><strong>Open ports 80 and 443</strong> in the server's firewall. Let's Encrypt checks the domain on port 80. Once the certificate is there, port 80 sends visitors on to <code>https://</code>.</li>
   <li><p><strong>Let kwnt use those ports without root.</strong> Run this again after each update, because an update replaces the program:</p>
-<pre><code>sudo setcap cap_net_bind_service=+ep "$(command -v kwnt)"</code></pre>
+<pre class="prompt"><code>sudo setcap cap_net_bind_service=+ep "$(command -v kwnt)"</code></pre>
   <p>Without it, <code>kwnt serve</code> stops and prints the command to run.</p></li>
 </ol>
 <p>The sign-in link then starts with <code>https://kwant.example.com</code>, and you don't need <code>KWNT_ALLOWED_ORIGINS</code> for that address. Leave out <code>--host</code>: the domain works from anywhere, and port 8799 stays on <code>127.0.0.1</code> for <code>kwnt signin-link</code> and an SSH tunnel.</p>
 <ul>
   <li><p><strong>With the one-line installer:</strong> piped into <code>sh</code>, it can't ask you anything. Download it and run it instead, for updates too:</p>
-<pre><code>curl -fsSLO https://kwant.si/install.sh &amp;&amp; sh install.sh</code></pre>
+<pre class="prompt"><code>curl -fsSLO https://kwant.si/install.sh &amp;&amp; sh install.sh</code></pre>
   <p>It asks for your domain once, saves it as <code>KWNT_DOMAIN</code> in <code>~/.kwnt/kwnt.env</code>, prints the <code>setcap</code> command and waits until you've run it.</p></li>
-  <li><strong>With the <a href="#systemd">systemd unit</a>:</strong> put <code>--domain kwant.example.com</code> in <code>ExecStart</code> in place of <code>--host 0.0.0.0 --port 8799</code>, and run <code>setcap</code> on <code>/usr/local/bin/kwnt</code>.</li>
-  <li><strong>No certificate yet?</strong> Open <code>http://</code> and your domain: the page says what went wrong. kwant keeps trying, at most once every 30 minutes after a few failures.</li>
+  <li><strong>With the <a href="#systemd">systemd unit</a>:</strong> change the line to <code>ExecStart=/usr/local/bin/kwnt serve --domain kwant.example.com</code>, and run <code>setcap</code> on <code>/usr/local/bin/kwnt</code>.</li>
+  <li><strong>No certificate yet?</strong> Open <code>http://kwant.example.com</code>: the page says what went wrong. kwant keeps trying, at most once every 30 minutes after a few failures.</li>
   <li><strong>Where it's kept:</strong> the certificate and its keys are in <code>&lt;data dir&gt;/tls/&lt;domain&gt;/</code>, which only kwnt's user can read.</li>
 </ul>
 

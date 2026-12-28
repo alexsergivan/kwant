@@ -1569,9 +1569,9 @@ curl -fsSLO https://kwant.si/install.sh && sh install.sh
 
 It asks for your domain once, saves it as KWNT_DOMAIN in ~/.kwnt/kwnt.env, prints the setcap command and waits until you've run it.
 
-- With the systemd unit: put --domain kwant.example.com in ExecStart in place of --host 0.0.0.0 --port 8799, and run setcap on /usr/local/bin/kwnt.
+- With the systemd unit: change the line to ExecStart=/usr/local/bin/kwnt serve --domain kwant.example.com, and run setcap on /usr/local/bin/kwnt.
 
-- No certificate yet? Open http:// and your domain: the page says what went wrong. kwant keeps trying, at most once every 30 minutes after a few failures.
+- No certificate yet? Open http://kwant.example.com: the page says what went wrong. kwant keeps trying, at most once every 30 minutes after a few failures.
 
 - Where it's kept: the certificate and its keys are in <data dir>/tls/<domain>/, which only kwnt's user can read.
 
