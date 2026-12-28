@@ -154,10 +154,12 @@ async fn a_stopped_hand_off_doesnt_resume_the_lead_when_the_list_cant_be_read() 
     let _busy = env.state.turns.limiter.try_acquire(&env.b).ok().expect("bot B's only place");
     unreadable(&env, saved(&env, "Ulstopped old", "Old")).await;
     let d = start(&env, "Ulstopped text", "Write it", &env.b, "ulstopped-turn").await;
-    assert!(delegation::cancel(&env.state, &d.id).await.is_some());
+    // Nothing when the stopped turn's own end was saved first; either way the hand-off is stopped now
+    delegation::cancel(&env.state, &d.id).await;
+    assert_eq!(stored(&env, &d.id).await.status, "cancelled", "the stop is saved");
     // Longer than the list is tried again
     rest(&env, 4_500).await;
-    assert_eq!(stored(&env, &d.id).await.status, "cancelled");
+    assert_eq!(stored(&env, &d.id).await.status, "cancelled", "and stays");
     assert!(told("Ulstopped text").is_empty(), "a stop doesn't resume the lead");
 }
 
