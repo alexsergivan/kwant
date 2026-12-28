@@ -1712,6 +1712,139 @@ mod tests {
         }
     }
 
+    /// What goes out live when `log` gets `pieces` as thinking text, with the rest sent at the end.
+    fn relayed(log: &mut ActivityLog, pieces: &[&str]) -> Vec<String> {
+        let mut out = Vec::new();
+        for piece in pieces {
+            let (flushed, _, sent) = log.relay(&RuntimeEvent::ThinkingDelta(piece.to_string()));
+            out.extend(flushed.into_iter().chain(sent));
+        }
+        out.extend(log.flush_held());
+        out.into_iter()
+            .map(|event| match event {
+                RuntimeEvent::ThinkingDelta(text) => text,
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    }
+
+    fn all_steps_used() -> ActivityLog {
+        let mut log = ActivityLog::default();
+        for i in 0..MAX_STEPS {
+            log.observe(&pending(&i.to_string(), "Read", json!({"file_path": "a.rs"})));
+            log.observe(&done(&i.to_string(), "ok"));
+        }
+        log
+    }
+
+    /// `text` cut in two at every place, in three at every `step`th, and in pieces of one and of seven.
+    fn cut_every_way(text: &str, step: usize) -> Vec<Vec<&str>> {
+        let ends: Vec<usize> = text.char_indices().map(|(i, _)| i).chain([text.len()]).collect();
+        let mut out: Vec<Vec<&str>> = ends.iter().map(|&i| vec![&text[..i], &text[i..]]).collect();
+        for (n, &a) in ends.iter().enumerate().step_by(step) {
+            out.extend(ends[n..].iter().step_by(step).map(|&b| vec![&text[..a], &text[a..b], &text[b..]]));
+        }
+        for size in [1, 7] {
+            let at: Vec<usize> = ends.iter().copied().step_by(size).chain([text.len()]).collect();
+            out.push(at.windows(2).map(|w| &text[w[0]..w[1]]).collect());
+        }
+        out
+    }
+
+    const LINES: [(&str, &str); 10] = [
+        ("A Cookie: a=tulip7; b=tulip8 c\nnow and more", "A Cookie: [redacted]\nnow and more"),
+        ("A Set-Cookie: a=tulip7; Path=/; b=tulip8  \nnow and more", "A Set-Cookie: [redacted]  \nnow and more"),
+        ("A cookie = a=tulip7; b=tulip8\r\nnow and more", "A cookie = [redacted]\r\nnow and more"),
+        ("A \"Cookie\": \"a=tulip7; b=tulip8 c\", now and more", "A \"Cookie\": \"[redacted]\", now and more"),
+        ("A curl -H 'Cookie: a=tulip7; b=tulip8' now\nand more", "A curl -H 'Cookie: [redacted]\nand more"),
+        ("A Cookie: é=tulip7; 日本=tulip8 c\n日本 and more", "A Cookie: [redacted]\n日本 and more"),
+        ("Then Cookie: a=tulip7; b=tulip8 c", "Then Cookie: [redacted]"),
+        ("A password: tulip7 now\nand more", "A password: [redacted] now\nand more"),
+        ("A password = \"tulip7 x y\" now\nand more", "A password = \"[redacted]\" now\nand more"),
+        ("A Authorization: Bearer tulip7\nnow and more", "A Authorization: Bearer [redacted]\nnow and more"),
+    ];
+
+    /// Wherever the text is cut.
+    #[test]
+    fn live_text_reads_as_saved_wherever_it_is_cut() {
+        for (text, want) in LINES {
+            assert_eq!(redact(text, &[]), want);
+            for pieces in cut_every_way(text, 1) {
+                assert_eq!(relayed(&mut ActivityLog::default(), &pieces).concat(), want, "{pieces:?}");
+            }
+        }
+    }
+
+    /// Whatever the turn did before.
+    #[test]
+    fn live_text_reads_as_saved_in_every_turn() {
+        let mut used = all_steps_used();
+        for (text, want) in LINES {
+            for pieces in cut_every_way(text, 3) {
+                assert_eq!(relayed(&mut used, &pieces).concat(), want, "{pieces:?}");
+            }
+        }
+    }
+
+    /// However long it is.
+    #[test]
+    fn live_text_reads_as_saved_at_any_length() {
+        let mut used = all_steps_used();
+        let long = "Tulip7-x9_".repeat(35);
+        let shown = "tulips".repeat(50);
+        let words = "a=Tulip7; b=x9 ".repeat(24);
+        for (text, want) in [
+            (format!("A Cookie: {words}c\nnow and more"), "A Cookie: [redacted]\nnow and more"),
+            (format!("A password = \"{words}c\" now and more"), "A password = \"[redacted]\" now and more"),
+            (format!("A --token \"{words}c\" now and more"), "A --token \"[redacted]\" now and more"),
+            (format!("A password: {long} now and more"), "A password: [redacted] now and more"),
+            (format!("A Authorization: Bearer {long} now and more"), "A Authorization: Bearer [redacted] now and more"),
+            (format!("A Bearer token: {long} now and more"), "A Bearer token: [redacted] now and more"),
+            (format!("A ghp_{} now and more", "Tulip7x9".repeat(45)), "A [redacted] now and more"),
+            (format!("A Cookie: {words}"), "A Cookie: [redacted] "),
+            (format!("A password = \"{words}c\",\"token\":\"{long}\" now and more"), "A password = \"[redacted]\",\"token\":\"[redacted]\" now and more"),
+            (
+                format!("{{\"access_token\":\"{long}\",\"expires_in\":3600,\"refresh_token\":\"{long}\"}} now and more"),
+                "{\"access_token\":\"[redacted]\",\"expires_in\":3600,\"refresh_token\":\"[redacted]\"} now and more",
+            ),
+            (format!("A token = Tulip7x9;{shown} now and more"), &format!("A token = [redacted];{shown} now and more")),
+        ] {
+            assert_eq!(redact(&text, &[]), want);
+            for pieces in cut_every_way(&text, 97) {
+                assert_eq!(relayed(&mut ActivityLog::default(), &pieces).concat(), want, "{pieces:?}");
+            }
+            for size in [1, 40] {
+                let pieces: Vec<&str> = (0..text.len()).step_by(size).map(|i| &text[i..text.len().min(i + size)]).collect();
+                assert_eq!(relayed(&mut used, &pieces).concat(), want, "{pieces:?}");
+            }
+        }
+    }
+
+    /// Ordinary text isn't held longer than before, all of it arrives, and a line that has ended goes out
+    /// whole once the steps are used up: it replaces the one before.
+    #[test]
+    fn ordinary_lines_go_out_live_as_before() {
+        for (head, next) in [
+            ("The cookie policy says", "it is fine"),
+            ("cookies: 3", "of them"),
+            ("curl --cookie-jar", "/tmp/jar now"),
+            ("A Cookie: a=tulip7\n", "now and"),
+            ("A \"Cookie\": \"a=tulip7\",", "now and"),
+        ] {
+            assert_eq!(value_pending(head, next), None, "{head}");
+        }
+        let mut used = all_steps_used();
+        let line = "The server is busy, trying again.\n";
+        assert_eq!(relayed(&mut used, &[line, line]), [line, line]);
+        let word = "日本語".repeat(120);
+        for text in ["The cookie policy says it is fine, with cookies: 3 of them\nand more", word.as_str()] {
+            for pieces in cut_every_way(text, 97) {
+                assert_eq!(relayed(&mut ActivityLog::default(), &pieces).concat(), text);
+                assert_eq!(relayed(&mut used, &pieces).concat(), text);
+            }
+        }
+    }
+
     /// authorization-label-hides-its-value: what follows a padded key or a placeholder there stays readable.
     #[test]
     fn what_follows_a_key_or_placeholder_after_an_authorization_scheme_stays_live_and_saved() {
