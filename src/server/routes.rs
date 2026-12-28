@@ -6199,6 +6199,12 @@ async fn send_chat_routed(
             }
             _ => team_decision,
         };
+        // One everyday word doesn't pick the bot for the person's new request: the lead takes it.
+        // Judged on what they wrote, not on kwant's notes (attachments) after it
+        let one_word = from_person
+            .then(|| crate::router::team::to_lead_for_one_word(&saved_user_msg.text, &team_decision, &team, &members))
+            .flatten();
+        let team_decision = one_word.unwrap_or(team_decision);
 
         match team_decision {
             TeamDecision::Direct { kwant_id, reason, basis, matched_terms } => {
