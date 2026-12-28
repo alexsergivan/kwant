@@ -87,7 +87,6 @@ test('the question is found with a full stop, an apostrophe or many words in the
 const LONG_NAMES = ['Newsletter and Release Notes Desk Writer', 'Dr. Ann of the Newsletter and Notes Desk'];
 const LONG = (n) => [
   [kept(RESTART(n).replace('sending a message on Slack', 'using send the monthly newsletter to every subscriber of the list (customer-newsletter-service)')), ASKS_OUT(n)],
-  [kept(BUSY(n).replace('browser_act', 'mcp__customer-newsletter-service__send_the_monthly_newsletter')), ASKS_THROUGH(n)],
 ];
 
 test('the question is found after "…", where the server cut a long explanation', () => {
@@ -98,6 +97,10 @@ test('the question is found after "…", where the server cut a long explanation
       assert.equal(detail(row(check(sentence), { name: n })), asks);
     }
   }
+});
+
+test('the busy sentence names no tool, so the server keeps it whole for the longest name', () => {
+  for (const n of LONG_NAMES) assert.equal(kept(BUSY(n)), BUSY(n));
 });
 
 test('the strip and the tooltip have all that is left of a cut sentence', () => {
