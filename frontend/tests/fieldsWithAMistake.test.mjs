@@ -15,6 +15,17 @@ const LEAST = 30; // clearly changed pixels
 /** Drawn with every condition true, it is also loading, which a field with a mistake never is. */
 const DRAWN_WRONG = { 'DeskReplyComposer.tsx <textarea>': 'its box is faded only while it loads' };
 
+/** wrong-value-has-a-red-border: what is typed here isn't wrong when they say something, or they say it another way. */
+const NOT_RED = {
+  'ChatView.tsx <textarea>': "the message box: the idea can't be sent from here",
+  'DeskReplyComposer.tsx <textarea>': "the reply wasn't sent, the text isn't wrong",
+  'McpSuggestionCard.tsx <input>': "the install failed, nobody knows which field is to blame",
+  'ModelPicker.tsx <select>': "its AI can't run now: an amber border",
+  'TeamNeedBox.tsx <textarea>': 'an amber border',
+  'MoveSpaceDialog.tsx <input>': 'its edge is a ring, not a border',
+  'life/LifeSettings.tsx <input>': 'its edge is a ring, not a border',
+};
+
 /** In the page: kwant's focus colour, as the browser writes it. */
 const focusColor = () => { const e = document.body.appendChild(document.createElement('i')); e.style.color = 'var(--kw-focus)'; const { color } = getComputedStyle(e); e.remove(); return color; };
 
@@ -77,10 +88,10 @@ describe('fields with a mistake', { skip, concurrency: 3 }, () => {
   });
 
   // Drawn from the source, as in focusShowsWhereItsSwitchedOff: also the fields nobody thought of.
-  test('every field in src/ that can have a mistake: a red border is solid, and the focus shows', async () => {
+  test('every field in src/ that can have a mistake: a red border is solid and stays red with the focus in it, and the focus shows', async () => {
     const jobs = controlsInSource().mistaken, wrong = [];
     assert.ok(jobs.length > 45, `${jobs.length} found`);
-    assert.deepEqual(Object.keys(DRAWN_WRONG).filter((at) => !jobs.some((c) => c.at === at)), [], 'still there');
+    assert.deepEqual(Object.keys({ ...DRAWN_WRONG, ...NOT_RED }).filter((at) => !jobs.some((c) => c.at === at)), [], 'still there');
     await Promise.all([1, 2, 3].map(async () => {
       const page = await browser.newPage({ viewport: { width: 760, height: 460 }, reducedMotion: 'reduce' });
       await page.setContent('<button id="before">.</button><div id="stage"></div>');
@@ -94,17 +105,23 @@ describe('fields with a mistake', { skip, concurrency: 3 }, () => {
           document.querySelector('#stage').innerHTML = html;
           const hit = document.querySelector('[data-hit]'), bad = getComputedStyle(document.documentElement).getPropertyValue('--kw-bad-rgb').trim();
           hit.scrollIntoView({ block: 'center', inline: 'center' });
-          for (let e = hit, i = 0; e.id !== 'stage' && i < 3; e = e.parentElement, i++) {
-            const s = getComputedStyle(e), [r, g, b, a = '1'] = s.borderTopColor.match(/[\d.]+/g), red = s.borderTopWidth !== '0px' && `${r} ${g} ${b}` === bad;
-            if (red && a !== '1') return `a pale red border (${a})`;
-            if (!red && /border-bad/.test(e.className)) return 'its red border never shows';
-          }
-          return '';
+          const alpha = () => {
+            for (let e = hit, i = 0; e.id !== 'stage' && i < 3; e = e.parentElement, i++) {
+              const s = getComputedStyle(e), [r, g, b, a = '1'] = s.borderTopColor.match(/[\d.]+/g);
+              if (s.borderTopWidth !== '0px' && `${r} ${g} ${b}` === bad) return a;
+            }
+            return null;
+          };
+          const before = alpha();
+          hit.focus({ preventScroll: true });
+          if (before === null) return 'no red border';
+          if (before !== '1') return `a pale red border (${before})`;
+          return alpha() === '1' ? '' : 'the red border changes with the focus in it';
         }, [c.html, theme]);
         const shots = [];
         for (const at of ['#before', '[data-hit]']) { await page.evaluate((at) => document.querySelector(at).focus({ preventScroll: true }), at); shots.push((await page.screenshot()).toString('base64')); }
         const changed = await page.evaluate(countClear, shots);
-        if (border) wrong.push(`${c.at} line ${c.line}, ${theme}: ${border}`);
+        if (NOT_RED[c.at] ? border !== 'no red border' : border) wrong.push(`${c.at} line ${c.line}, ${theme}: ${border}`);
         if (changed < LEAST && !DRAWN_WRONG[c.at]) wrong.push(`${c.at} line ${c.line}, ${theme}: the focus doesn't show, ${changed}`);
       }
       await page.close();

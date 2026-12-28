@@ -433,6 +433,8 @@ body:not(:has([data-main-pane])) [data-skip-link] {
   .kw-focus {
     @apply focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400;
   }
+  /* kwant's ring around the box a field stands in, when the box has the border and the field has none. */
+  .kw-focus-box:has(input:focus-visible) { outline: 2px solid var(--kw-focus); outline-offset: 2px; }
 
   .kw-chip {
     @apply inline-flex items-center gap-1 rounded-full border border-hairline-strong bg-white/[0.04] px-2.5 py-0.5 text-meta font-medium text-zinc-300;

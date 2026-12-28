@@ -965,7 +965,7 @@ test('22f: a refused save keeps the field open with the server’s reason; an ol
   await typeInto(host.querySelector('[data-floor-command] input'), 'x');
   await click(host.querySelector('[data-floor-command-save]'));
   assert.match(host.querySelector('[data-floor-command] [role=alert]').textContent, /at most 2000 characters/);
-  assert.equal(host.querySelector('[data-floor-command] input').getAttribute('aria-invalid'), 'true');
+  assert.equal(host.querySelector('[data-floor-command] input').getAttribute('aria-invalid'), null, 'the save failed, the command isn’t wrong');
   assert.ok(host.querySelector('[data-floor-skip-open]'), '0.12.14: destructive too can be allowed without a backup');
 
   const host2 = await mount(m.ModernApprovalCard, { approval: fx.FLOOR_NO_COMMAND, onResolve() {}, onSetCommand: async () => {}, onLoadBackup: async () => null });

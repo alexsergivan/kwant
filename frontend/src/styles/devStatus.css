@@ -88,7 +88,7 @@
   .kw-dv-repos .act { min-height: 44px; padding: 0 12px; margin-left: 18px; }
   .kw-dv-disclosure { min-height: 44px; }
   .kw-dv-repo-form { padding-left: 0; }
-  .kw-dv-repo-form-row .kw-dv-picker-input { height: 44px; }
+  .kw-dv-repo-form .kw-dv-picker-input { height: 44px; }
   .kw-dv-repo-form-row .kw-button { margin-left: 0; }
 }
 @media (prefers-reduced-motion: reduce) { .kw-dv-disclosure svg { transition: none; } }
