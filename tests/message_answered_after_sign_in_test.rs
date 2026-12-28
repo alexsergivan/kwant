@@ -832,7 +832,7 @@ async fn a_message_nothing_answered_within_a_day_asks_once_in_needs_you() {
         let asks = env.needs_you().await;
         assert_eq!(asks.len(), 1, "{asks:?}");
         assert_eq!((asks[0].kind.as_deref(), asks[0].direct_kwant_id.as_ref()), (Some("stopped"), Some(&env.ann)));
-        assert_eq!(asks[0].question, "Your message waited 24 hours without an answer. Retry in the chat sends your message again.");
+        assert_eq!(asks[0].question, "Your message waited 24 hours without an answer. Send it again in the chat.");
         env.pass().await;
         assert_eq!(env.needs_you().await.len(), 1, "it asks once");
         // Send again and a new message both go this way, signed in or not

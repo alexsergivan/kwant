@@ -206,8 +206,8 @@ test('the failed reply says what else its kept message waits for', () => {
   const text = (over) => m.interruptionText(m.parseInterruption(lostSignIn('n1', over)));
   for (const [hold, until] of Object.entries({
     spend_stopped: "today's spending stop lifts",
-    bot_budget: 'you raise its monthly budget or continue',
-    space_moving: "this space's move ends",
+    bot_budget: 'you raise its monthly budget or press Continue this month',
+    space_moving: "this space's move is over, if the space still runs here",
     space_moved: 'this space is back on this computer',
   })) {
     const said = text({ parked: 'waiting', parked_for: hold });
