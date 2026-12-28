@@ -302,7 +302,7 @@ pub fn redact(text: &str) -> String {
     mask_next_line(text)
         .lines()
         .map(|line| {
-            let line = mask_flags(&crate::profiles::classify::mask_credentials(line));
+            let line = mask_flags(&crate::profiles::classify::mask_credentials(line), line);
             let mut out = String::with_capacity(line.len());
             let mut rest = line.as_str();
             while let Some(start) = rest.find(word) {
@@ -330,7 +330,11 @@ pub(super) fn redact_failure(text: &str) -> String {
 /// The labelled values, flags and links in one argument of a tool call. Bare words stay, unlike in
 /// [`redact`]: they are mostly ids and commits.
 pub(super) fn mask_argument(text: &str) -> String {
-    let lines: Vec<String> = mask_next_line(&crate::profiles::classify::mask_credentials(text)).split('\n').map(mask_flags).collect();
+    let masked = mask_next_line(&crate::profiles::classify::mask_credentials(text));
+    // a value hidden across lines takes their breaks with it: then no line is known as it was before
+    let same = masked.split('\n').count() == text.split('\n').count();
+    let before = if same { text } else { &masked };
+    let lines: Vec<String> = masked.split('\n').zip(before.split('\n')).map(|(line, before)| mask_flags(line, before)).collect();
     mask_links(&lines.join("\n"))
 }
 
@@ -437,21 +441,32 @@ const NESTS: [(&str, char); 5] = [("\"", '"'), ("'", '\''), ("`", '`'), ("(", ')
 /// [`PASSWORD_FLAGS`] after that tool, up to the next command, glued (`-phunter2`) or not. A value
 /// already masked is left as it is. A separator with one of [`NESTS`] opened between the tool and it,
 /// and a matching close anywhere after it, doesn't end the command. Quotes are not paired up, as an
-/// escaped one or an apostrophe would throw the count off.
-fn mask_flags(line: &str) -> String {
+/// escaped one or an apostrophe would throw the count off. What a hidden value opened or closed is
+/// read from `before`, the line as it was before anything was hidden ([`Before`]): that only ever
+/// hides more, and a word with one of [`LABEL_WORDS`] in it stays, as it hides what comes after it.
+fn mask_flags(line: &str, before: &str) -> String {
     let tokens: Vec<&str> = line.split(' ').collect();
     let program = |t: &str| t.rsplit(['/', '"', '\'', '(', '`', '=']).next().unwrap_or(t).to_string();
     let mut flags: Vec<&str> = Vec::new();
     let closes = NESTS.map(|(_, close)| line.rfind(close).unwrap_or(0));
     let mut opened = [false; NESTS.len()];
+    let mut before = Before::new(line, before);
+    // the flags of the command that goes on according to `before`, and whether one was the last word
+    let mut kept: Vec<&str> = Vec::new();
+    let mut kept_next = false;
     let mut next_at = 0;
+    let json_key = line.contains("\"key\"");
     let is_key_flag = |t: &str| t.starts_with("--") && (t == "--key" || t.ends_with("-key")) && !t.starts_with("--no-");
     let mut out: Vec<String> = Vec::with_capacity(tokens.len());
     let mut hide_next = false;
     for t in &tokens {
         let at = next_at;
         next_at += t.len() + 1;
-        if matches!(*t, "&&" | "||" | "|" | ";") && !opened.iter().zip(closes).any(|(open, close)| *open && close > at) {
+        let separator = matches!(*t, "&&" | "||" | "|" | ";");
+        if separator && !opened.iter().zip(closes).any(|(open, close)| *open && close > at) {
+            if !kept.is_empty() && !before.nested(at) {
+                kept.clear();
+            }
             flags.clear();
             opened = [false; NESTS.len()];
             hide_next = false;
@@ -463,10 +478,16 @@ fn mask_flags(line: &str) -> String {
         }
         let name = program(t);
         for (_, flag) in PASSWORD_FLAGS.iter().filter(|(tool, _)| name == *tool) {
-            if !flags.contains(flag) {
-                flags.push(flag);
+            if kept.is_empty() {
+                before.start(at + t.len());
+            }
+            for flags in [&mut flags, &mut kept] {
+                if !flags.contains(flag) {
+                    flags.push(flag);
+                }
             }
         }
+        let after_kept = std::mem::replace(&mut kept_next, kept.contains(t));
         if hide_next && !t.is_empty() && !t.starts_with('-') {
             out.push(mask_word(t));
             hide_next = false;
@@ -487,6 +508,16 @@ fn mask_flags(line: &str) -> String {
         if let Some(f) = flags.iter().find(|f| t.len() > f.len() && t.starts_with(**f) && !t[f.len()..].starts_with(MASK)) {
             out.push(format!("{f}{MASK}"));
             continue;
+        }
+        if !kept.is_empty() && !separator && !json_key && !LABEL_WORDS.iter().any(|w| t.to_ascii_lowercase().contains(w)) {
+            if after_kept && !t.is_empty() && !t.starts_with('-') {
+                out.push(mask_word(t));
+                continue;
+            }
+            if let Some(f) = kept.iter().find(|f| t.len() > f.len() && t.starts_with(**f) && !t[f.len()..].starts_with(MASK)) {
+                out.push(format!("{f}{MASK}"));
+                continue;
+            }
         }
         out.push((*t).to_string());
     }
@@ -513,6 +544,77 @@ fn mask_flags(line: &str) -> String {
     }
     res.push_str(rest);
     res
+}
+
+/// Parts of the names that make `scrub_text` hide the value after them.
+const LABEL_WORDS: [&str; 10] = ["pass", "pwd", "secret", "token", "key", "api", "auth", "bearer", "cookie", "aws"];
+
+/// The line [`mask_flags`] reads as it was before its values were hidden, to tell whether a separator
+/// is part of a command inside the command whose opening or closing sign went with a value.
+struct Before<'a> {
+    text: &'a str,
+    /// Where each stretch between two masks starts, in the masked line and in `text`.
+    stretches: Vec<(usize, usize)>,
+    /// How far `text` is read, and how many `` ` ``, `(` and `${` are open there.
+    read: usize,
+    open: [usize; 3],
+    /// Whether one backtick on the line has no partner: then any of them may be the open one.
+    stray: bool,
+    /// Where the last closing sign of each kind is.
+    closes: [usize; 3],
+}
+
+impl<'a> Before<'a> {
+    fn new(masked: &str, mut text: &'a str) -> Self {
+        let mut stretches = Vec::new();
+        let (mut at, mut from) = (0, 0);
+        for stretch in masked.split(MASK) {
+            // a password in a link is hidden first, and can leave its `]` behind
+            let left = usize::from(!text[from..].contains(stretch) && stretch.starts_with(']'));
+            let Some(found) = text[from..].find(&stretch[left..]) else {
+                // not the line this one was made from: it says nothing about it
+                text = "";
+                break;
+            };
+            stretches.push((at + left, from + found));
+            at += stretch.len() + MASK.len();
+            from += found + stretch.len() - left;
+        }
+        let stray = text.matches('`').count().saturating_sub(text.matches("\\`").count()) % 2 == 1;
+        let closes = ['`', ')', '}'].map(|close| text.rfind(close).unwrap_or(0));
+        Self { text, stretches, read: 0, open: [0; 3], stray, closes }
+    }
+
+    /// Where `at` in the masked line, outside a mask, is in `text`.
+    fn place(&self, at: usize) -> usize {
+        let n = self.stretches.partition_point(|(start, _)| *start <= at);
+        self.stretches[..n].last().map_or(0, |(start, from)| from + at - start).min(self.text.len())
+    }
+
+    /// The command starts after `at`.
+    fn start(&mut self, at: usize) {
+        self.read = self.place(at);
+        self.open = [0; 3];
+    }
+
+    /// Whether the separator at `at` has something opened since the command started and closed after it.
+    fn nested(&mut self, at: usize) -> bool {
+        let to = self.place(at);
+        for i in self.read..to {
+            let after = |c: u8| i > 0 && self.text.as_bytes()[i - 1] == c;
+            let [ticks, brackets, braces] = &mut self.open;
+            match self.text.as_bytes()[i] {
+                b'`' if !after(b'\\') => *ticks = if self.stray { 1 } else { 1 - *ticks },
+                b'(' => *brackets += 1,
+                b')' => *brackets = brackets.saturating_sub(1),
+                b'{' if after(b'$') => *braces += 1,
+                b'}' => *braces = braces.saturating_sub(1),
+                _ => {}
+            }
+        }
+        self.read = to;
+        self.open.iter().zip(self.closes).any(|(open, close)| *open > 0 && close > to)
+    }
 }
 
 /// A flag's value masked, keeping a closing quote or bracket it was written with.
@@ -1757,6 +1859,32 @@ mod tests {
         ] {
             assert_eq!(redact(text), want, "{text}");
             assert_eq!(redact(want), want, "twice: {text}");
+        }
+    }
+
+    #[test]
+    fn a_sign_hidden_with_a_value_still_holds_the_command_together() {
+        for (text, want) in [
+            // the opening one
+            ("mysql --token `cat a | head` -ptulip8", "mysql --token [redacted] a | head` -p[redacted]"),
+            ("mysql --token $(cat a | head) -p tulip8 -u bob", "mysql --token [redacted] a | head) -p [redacted] -u bob"),
+            ("redis-cli --token ${A:-a ; b} -a tulip8", "redis-cli --token [redacted] ; b} -a [redacted]"),
+            ("mysql --token `https://bob:tulip7@h/x | head` -ptulip8", "mysql --token [redacted]]@h/x | head` -p[redacted]"),
+            // the closing one, alone or behind an escaped or a stray one
+            ("mysql -u `cat a | grep token=` -ptulip8", "mysql -u `cat a | grep token=[redacted] -p[redacted]"),
+            ("mysql api key: `cat a | grep token=tulip7` -ptulip8", "mysql api key: `cat a | grep token=[redacted] -p[redacted]"),
+            ("mysql -u `echo \\`cat a | grep token=tulip7\\`` -ptulip8", "mysql -u `echo \\`cat a | grep token=[redacted] -p[redacted]"),
+            ("mysql -h it`s `cat a | grep token=tulip7` -ptulip8", "mysql -h it`s `cat a | grep token=[redacted] -p[redacted]"),
+        ] {
+            assert_eq!(redact(text), want, "{text}");
+            assert_eq!(redact(want), want, "twice: {text}");
+        }
+        // here the separator does end the command
+        for (text, want) in [
+            ("mysql --token $(cat a) db && ssh -p 2222 $(cat b)", "mysql --token [redacted] a) db && ssh -p 2222 $(cat b)"),
+            ("mysql --token `cat a | head` && mkdir -p out", "mysql --token [redacted] a | head` && mkdir -p out"),
+        ] {
+            assert_eq!(redact(text), want, "{text}");
         }
     }
 

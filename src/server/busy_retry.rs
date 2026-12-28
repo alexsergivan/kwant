@@ -281,7 +281,7 @@ pub(super) fn sending_key(tool: &str, args: &Value) -> Option<&'static str> {
     }
     match args["action"].as_str()? {
         "key" => submit_key(args["key"].as_str()),
-        "type" if args["text"] == "\n" => Some("Enter"),
+        "type" if crate::mcp::payment_floor::types_enter(args) => Some("Enter"),
         _ => None,
     }
 }

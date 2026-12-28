@@ -501,6 +501,12 @@ pub enum RuntimeEvent {
         /// The goal a goal notice is about (34d): a tap opens it on the Mission board. Absent on other kinds.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         goal_id: Option<String>,
+        /// `routine_failed` only: the routine it is about.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        routine_id: Option<String>,
+        /// Set when that routine waits instead of having failed: `"sign_in"` or `"key"`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        waiting_for: Option<String>,
     },
 }
 

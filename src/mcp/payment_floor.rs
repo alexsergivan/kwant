@@ -149,9 +149,9 @@ fn self_reason(tool: &str, args: &Value, page_url: Option<&str>) -> Option<Strin
             }
             page_url.and_then(checkout_page).map(|page| format!("a click on a checkout page ({page})"))
         }
-        "type" => card_number(text).then(|| "typing what looks like a card number".to_string()),
-        "key" => {
-            let name = submit_key(args["key"].as_str())?;
+        "type" if !types_enter(args) => card_number(text).then(|| "typing what looks like a card number".to_string()),
+        action @ ("key" | "type") => {
+            let name = if action == "type" { "Enter" } else { submit_key(args["key"].as_str())? };
             page_url.and_then(checkout_page).map(|page| format!("{name} on a checkout page ({page})"))
         }
         _ => None,
@@ -242,6 +242,35 @@ pub(crate) fn submit_key(key: Option<&str>) -> Option<&'static str> {
         " " | "space" | "spacebar" => Some("Space"),
         _ => None,
     }
+}
+
+/// Whether a `browser_act` types one line break and nothing else. Chrome takes that for Enter in a
+/// one-line field, so it is judged as Enter. A line break in or after other text sends nothing.
+pub(crate) fn types_enter(args: &Value) -> bool {
+    args["action"] == "type" && args["text"] == "\n"
+}
+
+/// Why a `browser_act` `type` is a payment from the address and what the page shows, or `None`.
+/// With a number (`by_number`) it clicks that control first, and the page's target is that
+/// control; without one it is what has focus.
+pub(crate) fn typing_reason(args: &Value, by_number: bool, page_url: Option<&str>, page: &PageSignals) -> Option<String> {
+    // The click is judged like any other click. Not on a field or on what typing fills in: a text
+    // box labelled "Pay to" is not a pay button. A box listed by the words next to it may be a
+    // button in all but name, so it is judged either way
+    let clicked = |t: &TargetSignals| t.kind != "field" && (!t.takes_text || t.made_name && t.kind == "button");
+    if by_number && page.target.as_ref().is_some_and(clicked) {
+        // The address rule, then the page's. Only the action goes in: the typed words are not the
+        // label of the click
+        let as_click = serde_json::json!({ "action": "click" });
+        if let Some(why) = browser_act_reason(&as_click, page_url).or_else(|| page_reason("click", None, page)) {
+            return Some(why);
+        }
+    }
+    // Then the typing: a line break alone is Enter, the same as the key
+    if types_enter(args) {
+        return page_reason("key", Some("Enter"), page);
+    }
+    None
 }
 
 /// Why a `browser_act` is a payment from what the page shows (see [`PageSignals`]), or `None`.
@@ -1267,6 +1296,83 @@ mod tests {
         assert!(key("Enter", &stripe).is_some());
         assert!(page_reason("scroll", None, &stripe).is_none());
         assert!(page_reason("type", None, &stripe).is_none(), "typing alone doesn't pay; the submit does");
+    }
+
+    #[test]
+    fn a_line_break_typed_alone_is_enter_on_a_checkout_page() {
+        let act = |a: Value, url: &str| self_reason("browser_act", &a, Some(url));
+        let enter = json!({"action": "key", "key": "Enter"});
+        for url in ["https://shop.example.com/checkout/step-2", "https://pay.example.com/", "https://example.com/search"] {
+            let asks = act(enter.clone(), url);
+            assert_eq!(asks.is_some(), !url.contains("search"), "{url}");
+            for typing in [json!({"action": "type", "text": "\n"}), json!({"action": "type", "text": "\n", "ref": 3})] {
+                assert_eq!(act(typing.clone(), url), asks, "{typing} on {url}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_break_with_other_text_is_not_enter_on_a_checkout_page() {
+        for text in ["hello\n", "\nhello", "one\ntwo", "\n\n", " \n", "", " "] {
+            let typing = json!({"action": "type", "text": text});
+            assert_eq!(self_reason("browser_act", &typing, Some("https://shop.example.com/checkout")), None, "{text:?}");
+        }
+        // The key's own rule doesn't read the text
+        let tab = json!({"action": "key", "key": "Tab", "text": "\n"});
+        assert_eq!(self_reason("browser_act", &tab, Some("https://shop.example.com/checkout")), None);
+    }
+
+    #[test]
+    fn a_line_break_typed_alone_asks_where_enter_asks() {
+        let field = |label: &str, form_card: bool, form_action: &str| TargetSignals {
+            in_form: true,
+            takes_text: true,
+            form_card,
+            form_action: form_action.into(),
+            ..target(label, "field")
+        };
+        let button = |label: &str, form_card: bool| TargetSignals { in_form: true, form_card, ..target(label, "button") };
+        let on = |t: TargetSignals| PageSignals { card_fields: u32::from(t.form_card), target: Some(t), ..Default::default() };
+        let frame = vec![FrameSignal { host: "js.stripe.com".into(), title: String::new() }];
+        let card = "in a form with card fields";
+        // The page, and what a lone line break says there, with a number or without
+        let rows = [
+            (on(field("Name on card", true, "")), Some(card)),
+            // A box of many lines too: Enter asks there today
+            (on(field("Note (many lines)", true, "")), Some(card)),
+            (on(field("Email", false, "https://example.com/checkout/confirm")), Some("sends to a checkout")),
+            (on(field("Search", false, "https://example.com/search")), None),
+            (on(target("Search", "field")), None),
+            // A button: Enter presses it, so it says what a click on it says, if that asks
+            (on(button("Continue", true)), Some("\"Continue\" on a page")),
+            (on(button("Cancel", true)), Some(card)),
+            (on(button("Help", false)), None),
+            (on(target("Place order", "button")), Some("place order")),
+            (PageSignals { frames: frame, ..Default::default() }, Some("payment frame")),
+            // Nothing has focus, or the number is gone
+            (PageSignals::default(), None),
+        ];
+        let url = Some("https://example.com/");
+        for (page, says) in &rows {
+            let enter = page_reason("key", Some("Enter"), page);
+            assert_eq!(enter.is_some(), says.is_some(), "{enter:?} on {page:?}");
+            assert!(enter.as_deref().unwrap_or("").contains(says.unwrap_or("")), "{enter:?} on {page:?}");
+            for by_number in [false, true] {
+                let why = typing_reason(&json!({"action": "type", "text": "\n"}), by_number, url, page);
+                assert_eq!(why, enter, "as the key, by number {by_number}, on {page:?}");
+            }
+            // Other text: nothing without a number, the click's answer with one
+            let other = json!({"action": "type", "text": "hello\n"});
+            assert_eq!(typing_reason(&other, false, url, page), None, "{page:?}");
+            let click = page.target.as_ref().filter(|t| t.kind == "button").and_then(|_| page_reason("click", None, page));
+            assert_eq!(typing_reason(&other, true, url, page), click, "{page:?}");
+        }
+        // With a number on a button, the click keeps the address rule it has today
+        let checkout = Some("https://shop.example.com/checkout");
+        let next = on(target("Next", "button"));
+        let why = typing_reason(&json!({"action": "type", "text": "x"}), true, checkout, &next).expect("a click on a checkout page");
+        assert!(why.starts_with("a click on a checkout page"), "{why}");
+        assert_eq!(typing_reason(&json!({"action": "type", "text": "x"}), false, checkout, &next), None);
     }
 
     #[test]
