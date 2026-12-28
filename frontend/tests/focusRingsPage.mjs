@@ -20,6 +20,16 @@ import { Button } from './src/components/Button';
 import { ReviewCard } from './src/components/dev/ReviewCard';
 import { parseReview } from './src/dev/types';
 import { REVIEW_294 } from './src/dev/fixtures';
+import { SearchModal } from './src/components/SearchModal';
+import { Questions } from './src/components/PocketGallery';
+import { ComposerPlusMenu } from './src/components/ComposerPlusMenu';
+import { BrowserSwitcherMenu } from './src/components/WatchLive';
+import { SelectPopover } from './src/components/BrowserPopups';
+import { SandboxViewer } from './src/components/SandboxViewer';
+import { TeamPreviewSheet } from './src/components/TeamPreviewSheet';
+import { Chart } from './src/components/results/Chart';
+import { FIXTURES } from './src/components/results/fixtures';
+import { TEMPLATES_FIXTURE } from './src/teams/templateFixtures';
 import { applyAppearance } from './src/appearance';
 const q = new URLSearchParams(location.search), noop = () => {};
 localStorage.setItem('kwant_theme', q.get('theme'));
@@ -27,6 +37,7 @@ applyAppearance(); document.documentElement.dataset.theme = q.get('theme');
 window.EventSource = class { addEventListener() {} removeEventListener() {} close() {} };
 const pages = [{ id: 'a1', name: 'water-bill.pdf', mime: 'application/pdf', url: '/bill.pdf' }, { id: 'a2', name: 'page-2.png', mime: 'image/png', url: '/page-2.png' }];
 const Loose = () => { const [tab, setTab] = useState('open'); return <LooseEndsView cases={[]} loading={false} running={false} error={null} tab={tab} sources={null} onTab={setTab} onRefresh={noop} onScan={noop} onAction={noop} />; };
+const Split = () => { const [x, set] = useState({ kit: 'split', a: { title: 'Lisbon', people: ['Ben'], currency: 'EUR' } }); return <div className="mx-auto max-w-lg p-4"><Questions x={x} set={set} now={new Date(2026, 11, 28)} lang="en" /></div>; };
 const PAGES = {
   space: () => <NewSpaceModal spaces={[]} onClose={noop} onCreated={noop} />,
   tools: () => <McpServersModal isOpen onClose={noop} kwants={[{ id: 'k1', name: 'Ann' }]} />,
@@ -36,6 +47,15 @@ const PAGES = {
   letter: () => <div className="p-4"><LetterPages extraction={{ pages, text: '' }} /></div>,
   computer: () => <VirtualMachinePane isOpen onClose={noop} isRunning={false} />,
   review: () => <div className="p-4"><ReviewCard card={parseReview(REVIEW_294)} onFinding={noop} sample forge="github" /></div>,
+  // focus-shows-where-its-switched-off: controls that switch their outline off.
+  search: () => <SearchModal isOpen onClose={noop} kwants={[{ id: 'k1', name: 'Ann' }]} onJump={noop} />,
+  names: () => <Split />,
+  plus: () => <div className="absolute bottom-6 right-6"><ComposerPlusMenu phone={innerWidth < 768} toolClass="h-11 w-11" attachDisabled={false} attachTitle="Attach files" onAttach={noop} onNewPocketApp={noop} teaser="Quiz, Secret Santa, Split costs" /></div>,
+  switcher: () => <div className="p-6"><BrowserSwitcherMenu title="@Ann" current="k1" onPick={noop} entries={[['k1', 'Ann', 'example.com'], ['k2', 'Ben', 'example.org']].map(([owner, label, host]) => ({ kind: 'bot', owner, label, host, url: '', at: 0, needsYou: false, sprite: 'cat' }))} /></div>,
+  rename: () => <TeamPreviewSheet open space="spc" mode={{ kind: 'template', templateId: TEMPLATES_FIXTURE[0].id }} templates={TEMPLATES_FIXTURE} takenNames={[]} takenHandles={[]} onClose={noop} onCreated={noop} />,
+  charts: () => <div className="p-4 max-w-2xl"><Chart block={FIXTURES.chartBar.results.blocks[0]} /><Chart block={FIXTURES.chartLine.results.blocks[0]} /></div>,
+  popup: () => <div className="relative h-screen"><SelectPopover request={{ multiple: false, rect: null, options: ['Small', 'Medium', 'Large'].map((label, i) => ({ label, value: label, disabled: false, selected: i === 1 })) }} anchor={{ left: 40, top: 40, width: 200, height: 30 }} stage={{ width: innerWidth, height: innerHeight }} onPick={noop} onClose={noop} /></div>,
+  sandbox: () => <SandboxViewer teamId="t1" />,
   // The shared button (a ring of its own) and a dialog's own panel, which takes focus and shows none.
   kit: () => <div className="p-6 space-y-6"><Button id="own">Save</Button><button id="own-near" type="button" className="block rounded-lg px-3 py-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500">Near</button>
     <input id="own-field" aria-label="Name" className="block border border-zinc-700 focus:border-sky-500 focus:outline-none" /><div id="panel" tabIndex={-1} data-escape-focus="">Panel</div></div>,
@@ -50,9 +70,11 @@ export const buildRings = () => buildPage(ENTRY);
 const mcp = (id, name, over = {}) => ({ id, name, transport: 'stdio', command: 'npx', args: ['-y', `${id}-mcp`], url: null, env: {}, headers: {}, enabled: true, timeout_secs: 60, created_at: null, disabled_for_kwants: [], ...over });
 const API = {
   '/api/settings': {}, '/api/skills': [], '/api/mcp/servers': [mcp('files', 'Files'), mcp('shop', 'Shop'), mcp('calendar', 'Calendar', { enabled: false })],
+  '/api/sandbox/t1/screenshot': { image_base64: 'R0lGODlhAQABAIAAAMLCwgAAACH5BAAAAAAALAAAAAABAAEAAAICRAEAOw==', url: 'https://example.com', title: 'Example' },
   '/api/system/directories': { current_path: '/home/ann/shop', parent_path: '/home/ann', directories: ['orders', 'prices'], quick_paths: [{ name: 'Home', path: '/home/ann' }] },
 };
-const READY = { space: '#space-name', tools: '[data-server-card="calendar"]', picker: '#agent-more-options li [role="switch"]', folder: '[title="/home/ann/shop"]', loose: '[role="tablist"]', letter: 'a[href="/bill.pdf"]', computer: 'button', review: 'figure pre', kit: '#own' };
+const READY = { space: '#space-name', tools: '[data-server-card="calendar"]', picker: '#agent-more-options li [role="switch"]', folder: '[title="/home/ann/shop"]', loose: '[role="tablist"]', letter: 'a[href="/bill.pdf"]', computer: 'button', review: 'figure pre', kit: '#own',
+  search: '[role="combobox"]', names: '[aria-label="Add a name"]', plus: '[aria-label="Add"]', switcher: '[data-browser-switcher]', rename: '[data-bot]', charts: 'svg rect[tabindex]', popup: '[role="listbox"]', sandbox: 'main [tabindex]' };
 
 /** One screen. */
 export async function openRings(browser, { js, css }, { view, width, height = 900, theme = 'dark', scale = 1, touch = false }) {
@@ -96,4 +118,43 @@ export function readRing() {
   }
   against({ left: 0, top: 0, right: innerWidth, bottom: innerHeight }, 'the window');
   return { tag: e.tagName, name: (e.getAttribute('aria-label') ?? e.getAttribute('title') ?? e.textContent).trim().slice(0, 60), style: shown ? s.outlineStyle : 'none', width: s.outlineWidth, color: s.outlineColor, offset: s.outlineOffset, box: { x: b.x, y: b.y, width: b.width, height: b.height }, cut, cls: String(e.className?.baseVal ?? e.className) };
+}
+
+/** How many pixels clearly change when the control with focus loses it: at least 1.5:1 between the two, or plainly another
+ *  colour. A faint fill (1.1:1) counts as nothing. The control has the focus again afterwards. */
+export async function clearChange(page, room = 24) {
+  const clip = await page.evaluate(async (room) => {
+    const frame = () => new Promise((r) => requestAnimationFrame(r)), e = document.activeElement;
+    let was = '', b;
+    for (let same = 0; same < 3; ) { await frame(); b = e.getBoundingClientRect(); const now = `${b.x} ${b.y}`; same = now === was ? same + 1 : 0; was = now; } // Tab may still be scrolling
+    const x = Math.max(0, b.x - room), y = Math.max(0, b.y - room);
+    globalThis.focusWas = e;
+    return { x, y, width: Math.max(1, Math.min(innerWidth, b.right + room) - x), height: Math.max(1, Math.min(innerHeight, b.bottom + room) - y) };
+  }, room);
+  const shot = async (focus) => {
+    await page.evaluate(async (focus) => { if (focus) focusWas.focus({ preventScroll: true }); else focusWas.blur(); for (let i = 0; i < 2; i++) await new Promise((r) => requestAnimationFrame(r)); }, focus);
+    return (await page.screenshot({ clip })).toString('base64');
+  };
+  const shots = [await shot(true), await shot(false), await shot(true)];
+  return page.evaluate(countClear, shots);
+}
+
+/** In the page: the pixels that clearly differ between two PNGs. With a third, taken like the first, whatever moves on its
+ *  own (a blinking avatar) is left out. */
+export async function countClear([one, two, again = one]) {
+  const pixels = async (png) => {
+    const img = new Image(); img.src = `data:image/png;base64,${png}`; await img.decode();
+    const c = Object.assign(document.createElement('canvas'), { width: img.width, height: img.height }).getContext('2d'); c.drawImage(img, 0, 0);
+    return c.getImageData(0, 0, img.width, img.height).data;
+  };
+  const [a, b, c] = [await pixels(one), await pixels(two), await pixels(again)], lin = (v) => ((v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+  const light = (d, i) => 0.2126 * lin(d[i]) + 0.7152 * lin(d[i + 1]) + 0.0722 * lin(d[i + 2]) + 0.05;
+  let n = 0;
+  for (let i = 0; i < a.length; i += 4) {
+    const apart = Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]);
+    if (apart < 12 || a[i] !== c[i] || a[i + 1] !== c[i + 1] || a[i + 2] !== c[i + 2]) continue;
+    const [x, y] = [light(a, i), light(b, i)];
+    if (apart >= 90 || Math.max(x, y) / Math.min(x, y) >= 1.5) n++;
+  }
+  return n;
 }

@@ -921,7 +921,7 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
             )}
             {/* Browser Address Bar (not on a phone: the trail's host says where it is, typing a URL is a Take over job) */}
             {!narrow && (
-            <div className="flex items-center gap-1.5 p-1.5 bg-zinc-900 border border-zinc-800 rounded-lg text-meta">
+            <div className="flex items-center gap-1.5 p-1.5 bg-zinc-900 border border-zinc-800 rounded-lg text-meta has-[input:focus-visible]:border-sky-500">
               <Globe size={13} className="text-zinc-400 flex-shrink-0" />
               <input
                 type="text"

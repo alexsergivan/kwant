@@ -399,7 +399,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
         role="dialog"
         aria-modal="true"
         aria-labelledby="agent-modal-title"
-        className={`kw-dialog-panel outline-none bg-zinc-900 border border-zinc-800 rounded-2xl max-w-lg w-full max-h-[92vh] overflow-y-auto p-4 sm:p-6 text-zinc-100 shadow-2xl space-y-5 ${
+        className={`kw-dialog-panel outline-none bg-zinc-900 border border-zinc-800 rounded-2xl max-w-lg w-full max-h-[92vh] overflow-y-auto scroll-pb-24 p-4 sm:p-6 text-zinc-100 shadow-2xl space-y-5 ${
           showForm ? '!pb-0' : ''
         }`}
       >
