@@ -36,7 +36,7 @@ export interface PickerRow {
   speed: number | null;
   abilities: CatalogAbilities;
   ready: boolean;
-  /** The bot's own pick, when only the key is missing: the name of the account that lacks it. */
+  /** The bot's own pick, when only the key is missing: what noKeySaid says of the account that lacks it. */
   noKey?: string;
   isDefault: boolean;
   source: string | null;
@@ -93,8 +93,11 @@ export function rowFor(rows: PickerRow[], value: string, profileId?: string | nu
 export const isKeyless = (p: Profile): boolean => p.kind === 'custom_api' && p.enabled && lacksKey(p);
 
 /** Why a bot can't use its model when only the key is missing: the same words in its settings and in the chat's picker. */
-export const noKeyLine = (account: string, model: string): string =>
-  `${account} has no key, so this bot can’t use “${model}”. Add a key, or pick another model.`;
+export const noKeyLine = (said: string, model: string): string =>
+  `${said}, so this bot can’t use “${model}”. Add a key, or pick another model.`;
+
+/** What is missing on an account without its key; also that its server is down, as the key alone won't bring it back. */
+export const noKeySaid = (p: Profile): string => `${p.name} has no key${p.custom?.status === 'unreachable' ? ' and nothing is answering at its address' : ''}`;
 
 /**
  * The rows to offer. The server lists an account's models whether or not it has its key; here an account without its
@@ -111,7 +114,8 @@ export function offeredRows(rows: PickerRow[], profiles: Profile[] | null | unde
   const kept = mine && lacks(mine) && (mine.accountId === profileId || !rowFor(offered, value, profileId)) ? mine : null;
   // Pinned to another account, a key here wouldn't help: no reason then, as in the bot's settings.
   const pinned = profiles?.some((p) => p.id === profileId);
-  const noKey = kept && (!pinned || kept.accountId === profileId) ? keyless.find((p) => p.id === kept.accountId)?.name : undefined;
+  const account = kept && (!pinned || kept.accountId === profileId) ? keyless.find((p) => p.id === kept.accountId) : undefined;
+  const noKey = account && noKeySaid(account);
   return all.flatMap((r) => (!lacks(r) ? [r] : r === kept ? [{ ...r, ready: false, noKey }] : []));
 }
 

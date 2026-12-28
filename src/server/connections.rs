@@ -229,7 +229,8 @@ fn account_users<'a>(
 async fn account_connections(state: &AppState, space: &SpaceId, kwants: &[Kwant]) -> Vec<Connection> {
     let profiles = state.db.list_profiles(space).await.unwrap_or_default();
     let bindings = state.db.list_kwant_bindings(space).await.unwrap_or_default();
-    let views = super::profile_routes::views(state, profiles.clone()).await;
+    // Accounts that can't be read are left out, never shown as signed out
+    let views = super::profile_routes::views(state, profiles.clone()).await.unwrap_or_default();
     // After the views: they run the sign-in checks this goes by
     let starts = starts(state, space, &profiles).await;
     let users: HashMap<String, Vec<UsedBy>> = profiles

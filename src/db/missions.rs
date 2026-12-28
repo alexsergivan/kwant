@@ -491,7 +491,7 @@ impl Database {
         }
         // A restart stops every check that was running. One that was waiting goes back to
         // waiting in [`Database::migrate_waiting_checks`], once the table allows that status
-        sqlx::query("UPDATE outcome_checks SET status = 'error', output_excerpt = 'kwnt restarted while the check ran', finished_at = ? WHERE status = 'running' AND waiting_since IS NULL")
+        sqlx::query("UPDATE outcome_checks SET status = 'error', output_excerpt = 'kwant restarted while the check ran', finished_at = ? WHERE status = 'running' AND waiting_since IS NULL")
             .bind(Utc::now())
             .execute(&self.pool)
             .await?;
@@ -956,6 +956,14 @@ impl Database {
     /// The task's open claim, live or expired-but-not-yet-swept.
     pub async fn open_claim(&self, task_id: &str) -> Result<Option<Claim>, DbError> {
         Ok(sqlx::query_as::<_, Claim>("SELECT * FROM agent_claims WHERE task_id = ? AND released_at IS NULL")
+            .bind(task_id)
+            .fetch_optional(&self.pool)
+            .await?)
+    }
+
+    /// The task's latest claim, open or released: its latest run.
+    pub async fn latest_claim(&self, task_id: &str) -> Result<Option<Claim>, DbError> {
+        Ok(sqlx::query_as::<_, Claim>("SELECT * FROM agent_claims WHERE task_id = ? ORDER BY claimed_at DESC, rowid DESC LIMIT 1")
             .bind(task_id)
             .fetch_optional(&self.pool)
             .await?)
