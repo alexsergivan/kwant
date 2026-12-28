@@ -77,7 +77,7 @@ import { HostedFirstAnswer } from './components/HostedBits';
 import { HireCard, type HireDecision } from './components/HireCard';
 import { RouteChoiceCard } from './components/RouteChoiceCard';
 import { RouteChoiceMeta, applyRouteChoice, correctRoute, isAskingReply, rerouteTargetsFor, resolveRouteChoice, routeChoiceView } from './routeChoice';
-import type { RoutineFocus } from './components/RoutinesPanel';
+import { emptyAddBox, type RoutineFocus } from './components/RoutinesPanel';
 import { failedRoutineToastAction, noticeTone, openFailedRoutine, openRoutineHistory, runAgain } from './routineRunAgain';
 import { InboxNew } from './components/InboxNew';
 import { isReview, type InboxItem } from './api/inbox';
@@ -6339,9 +6339,13 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     />
   );
   const todayPage = <TodayPage key={space.id} spaceId={space.id} phone={isPhone} onOpenMenu={backToList} onOpenSettings={() => openSpaceSettings(lifeApi.ready ? 'life' : 'general')} />;
+  // A phone and a wide window draw the page in different places, so a turned phone builds it anew: its add box's words
+  // wait here (a ref: typing draws nothing else), until the page closes.
+  const addBoxKept = useRef(emptyAddBox());
   const routinesPage = (
     <RoutinesPage
       key={space.id}
+      addBoxKept={addBoxKept}
       kwants={kwants}
       channels={channels}
       focus={routineFocus}
@@ -6455,6 +6459,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     />
   );
   const showPhoneList = isPhone && phoneView === 'list' && !needsSetup;
+  const routinesShown = mainPane === routinesPage && !showPhoneList;
+  useEffect(() => {
+    if (!routinesShown) addBoxKept.current = emptyAddBox();
+  }, [routinesShown]);
   const readyBots = useMemo(() => kwants.map((k) => ({ id: k.id, name: k.name, role: k.avatar_sprite })), [kwants]);
 
   return (
