@@ -50,6 +50,10 @@ const Loose = () => { const [tab, setTab] = useState('open'); return <LooseEndsV
 const Split = () => { const [x, set] = useState({ kit: 'split', a: { title: 'Lisbon', people: ['Ben'], currency: 'EUR' } }); return <div className="mx-auto max-w-lg p-4"><Questions x={x} set={set} now={new Date(2026, 11, 28)} lang="en" /></div>; };
 const CHANGES = parseChanges({ card_id: 'c1', repo: 'ann/shop', pr: 7, head_sha: 'c3d9a18f', pr_url: null, pr_state: 'open', author_bot: { id: 'k1', name: 'Ann' }, files: [{ path: 'orders.js', status: 'modified', additions: 1, deletions: 0, hunks: [{ header: '@@ -1 +1,2 @@', lines: [{ kind: 'ctx', old: 1, new: 1, text: 'const paid = [];' }, { kind: 'add', new: 2, text: 'let total = 0;' }] }] }] });
 const Steps = () => { useState(() => showOnceStore.set({ kwantId: 'k_rook', botName: 'Rook', stage: 'k_rook', rec: rec({ state: 'stopped', stop_reason: 'stop' }), steps: STEPS.slice(0, 5), phase: 'review', pending: null, handBackAfter: false, syncedAt: 0, error: null })); return <StepReview />; };
+// The Dev desk stands on the main sheet, as App.tsx draws it: white in light, not the canvas.
+const Desk = ({ children }) => <main className="relative flex h-full kw-main-sheet flex-col overflow-hidden kw-blueprint"><div>{children}</div></main>;
+const Watched = ({ repos }) => <Desk><DevStatusLine spaceId="spc" remove={() => Promise.reject(new Error('Couldn’t remove the repo.'))}
+  state={parseDevMode({ on: true, repo: 'ann/' + repos[0], status: 'watching', sources: [], repos: repos.map((name) => ({ key: 'github.com/ann/' + name, repo: 'ann/' + name, host: 'github.com', team: null, team_id: null, from: 'hand', branch: 'main', status: 'watching', added_by: 'hand' })) })} /></Desk>;
 const PAGES = {
   space: () => <NewSpaceModal spaces={[]} onClose={noop} onCreated={noop} />,
   tools: () => <McpServersModal isOpen onClose={noop} kwants={[{ id: 'k1', name: 'Ann' }]} />,
@@ -72,7 +76,10 @@ const PAGES = {
   note: () => <div className="p-4"><ChangesSection cardId="c1" defaultOpen phone stat={{ files: 1, additions: 1, deletions: 0 }} api={{ changes: async () => CHANGES, notes: async () => ({ notes: [], summary: null }) }} /></div>,
   later: () => <div className="absolute" style={{ bottom: 24, right: 24 }}><NotNowMenu card={{ kind: 'birthday_theirs' }} onPick={noop} /></div>,
   steps: () => <Steps />,
-  repo: () => <DevStatusLine spaceId="spc" state={parseDevMode({ on: true, repo: null, status: 'no_repo', sources: [] })} />,
+  repo: () => <Desk><DevStatusLine spaceId="spc" state={parseDevMode({ on: true, repo: null, status: 'no_repo', sources: [] })} /></Desk>,
+  // repo-error-reads-in-light: a repo that can't be removed, on the single line and in the list.
+  'repo-kept': () => <Watched repos={['docs']} />,
+  'repos-kept': () => <Watched repos={['docs', 'shop']} />,
   // The shared button (a ring of its own) and a dialog's own panel, which takes focus and shows none.
   kit: () => <div className="p-6 space-y-6"><Button id="own">Save</Button><button id="own-near" type="button" className="block rounded-lg px-3 py-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500">Near</button>
     <input id="own-field" aria-label="Name" className="block border border-zinc-700 focus:border-sky-500 focus:outline-none" /><div id="panel" tabIndex={-1} data-escape-focus="">Panel</div></div>,
@@ -92,7 +99,7 @@ const API = {
 };
 const READY = { space: '#space-name', tools: '[data-server-card="calendar"]', picker: '#agent-more-options li [role="switch"]', folder: '[title="/home/ann/shop"]', loose: '[role="tablist"]', letter: 'a[href="/bill.pdf"]', computer: 'button', review: 'figure pre', kit: '#own',
   search: '[role="combobox"]', names: '[aria-label="Add a name"]', plus: '[aria-label="Add"]', switcher: '[data-browser-switcher]', rename: '[data-bot]', charts: 'svg rect[tabindex]', popup: '[role="listbox"]', sandbox: 'main [tabindex]',
-  need: 'textarea', note: '[data-ln-point] button', later: '[aria-haspopup="menu"]', steps: '.so-rv', repo: 'button' };
+  need: 'textarea', note: '[data-ln-point] button', later: '[aria-haspopup="menu"]', steps: '.so-rv', repo: 'button', 'repo-kept': '[aria-label^="Stop watching"]', 'repos-kept': '[aria-label^="Stop watching"]' };
 
 /** One screen. */
 export async function openRings(browser, { js, css }, { view, width, height = 900, theme = 'dark', scale = 1, touch = false }) {

@@ -42,7 +42,7 @@
 }
 .kw-dv-picker-input::placeholder { color: theme('colors.zinc.500'); }
 .kw-dv-picker-input:focus { border-color: theme('colors.sky.400 / 70%'); }
-.kw-dv-picker-input[aria-invalid='true'] { border-color: rgb(253 164 175 / 0.6); }
+.kw-dv-picker-input[aria-invalid='true'] { border-color: rgb(var(--kw-bad-rgb) / 0.6); }
 .kw-dv-picker-input[aria-invalid='true']:focus-visible { outline: 2px solid var(--kw-focus); outline-offset: 2px; }
 
 /* 0.7.2 team repos: one row per repo under the status line. Rows wrap at 390 px: the cells take the
@@ -81,8 +81,8 @@
 .kw-dv-repo-form-label { display: block; margin-bottom: 4px; font-size: var(--kw-fs-meta); font-weight: 500; color: var(--t3); }
 .kw-dv-repo-form-row { display: flex; flex-wrap: wrap; gap: 6px; }
 .kw-dv-repo-form-row .kw-dv-picker-input { flex: 1 1 200px; }
-.kw-dv-repo-form-err { min-height: 1em; margin-top: 4px; font-size: var(--kw-fs-meta); color: rgb(253 164 175); }
-.kw-dv-repo-err { margin: 0; padding: 0 0 6px 18px; font-size: var(--kw-fs-meta); color: rgb(253 164 175); }
+.kw-dv-repo-form-err { min-height: 1em; margin-top: 4px; font-size: var(--kw-fs-meta); color: rgb(var(--kw-bad-rgb)); }
+.kw-dv-repo-err { margin: 0; padding: 0 0 6px 18px; font-size: var(--kw-fs-meta); color: rgb(var(--kw-bad-rgb)); }
 @media (max-width: 639px) {
   .kw-dv-repos, .kw-dv-repo-form-wrap { padding-left: 12px; padding-right: 12px; }
   .kw-dv-repos .act { min-height: 44px; padding: 0 12px; margin-left: 18px; }

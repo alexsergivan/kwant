@@ -554,7 +554,7 @@ export const NewSpaceModal: React.FC<NewSpaceProps> = ({ spaces, onClose, onCrea
               aria-invalid={touched && !!nameErr}
               aria-describedby="space-name-error"
               className={`w-full bg-zinc-950 border rounded-lg px-3 py-2 text-ui text-zinc-100 placeholder-zinc-600 ${
-                touched && nameErr ? 'border-bad/70' : 'border-zinc-800 focus:border-sky-500 focus:outline-none'
+                touched && nameErr ? 'border-bad' : 'border-zinc-800 focus:border-sky-500 focus:outline-none'
               }`}
             />
           </div>
