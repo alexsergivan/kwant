@@ -184,6 +184,15 @@ fn step_line(s: &Step) -> String {
     }
 }
 
+/// How the note in [`prompt`] begins and ends.
+const NOTE_HEAD: &str = "[kwnt restarted while you were working on the message below";
+const NOTE_TAIL: &str = "\nThen finish the person's request.]";
+
+/// The request in a continuation's [`prompt`]; `None` for any other prompt.
+pub(super) fn request(prompt: &str) -> Option<&str> {
+    prompt.strip_prefix(NOTE_HEAD)?.split_once(NOTE_TAIL)?.1.strip_prefix("\n\n")
+}
+
 /// The prompt that continues `t` after a restart; `None` when it isn't continued (no message
 /// recorded, already a continuation, or the cut-off step reaches outside: [`cut_off_outward`]).
 pub fn prompt(t: &RunningTurn) -> Option<String> {
@@ -192,8 +201,8 @@ pub fn prompt(t: &RunningTurn) -> Option<String> {
         return None;
     }
     let steps = steps_of(t);
-    let mut note = String::from(
-        "[kwnt restarted while you were working on the message below, which cut your turn off; kwnt is continuing it once, now. \
+    let mut note = format!(
+        "{NOTE_HEAD}, which cut your turn off; kwnt is continuing it once, now. \
          What you did before the restart isn't in this conversation.",
     );
     let done_acting: Vec<String> = steps.iter().filter(|s| s.done && !s.read_only).map(step_line).collect();
@@ -218,7 +227,7 @@ pub fn prompt(t: &RunningTurn) -> Option<String> {
             ));
         }
     }
-    note.push_str("\nThen finish the person's request.]");
+    note.push_str(NOTE_TAIL);
     Some(format!("{note}\n\n{original}"))
 }
 
