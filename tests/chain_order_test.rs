@@ -1280,6 +1280,13 @@ async fn ask_in(env: &Env, an: &str, id: &str, text: &str) -> String {
 }
 
 async fn stuck(n: u32) -> Stuck {
+    let s = stuck_with(n, false).await;
+    s.settled().await;
+    s
+}
+
+/// [`stuck`], with Wr{n} still on an older task of its own when `busy`, until its file "wr" exists.
+async fn stuck_with(n: u32, busy: bool) -> Stuck {
     let env = setup().await;
     let (channel, ids) = team(&env, &format!("f4-newer-{n}"), &[&format!("Ld{n}"), &format!("Wr{n}"), &format!("An{n}"), &format!("Sc{n}")]).await;
     let (lead, wr, an) = (ids[0].clone(), ids[1].clone(), ids[2].clone());
@@ -1287,14 +1294,20 @@ async fn stuck(n: u32) -> Stuck {
     behave(&format!("Ld{n}"), &format!("On it. @Wr{n}, once @An{n} has the numbers, write the summary. @An{n} please crunch the numbers."));
     behave(&format!("Ld{n}.resume"), "Thanks, noted.");
     behave(&format!("An{n}"), &format!("WAIT:{}\nRevenue is 42k OLDRESULT{n}.", release.display()));
-    behave(&format!("Wr{n}"), &format!("Summary written WRRESULT{n}."));
+    if busy {
+        behave(&format!("Wr{n}"), &format!("WAIT:{}\nWritten WRRESULT{n}.", release_file(&format!("wr{n}")).display()));
+        older_task(&env, &channel, &lead, &wr).await;
+        wait_for("the older task to run", || async { !prompts_of(&format!("Wr{n}")).is_empty() }).await;
+    } else {
+        behave(&format!("Wr{n}"), &format!("Summary written WRRESULT{n}."));
+    }
     say_in(&env, &channel, &format!("@Ld{n} get me the report")).await;
     wait_for("An's turn", || async { !prompts_of(&format!("An{n}")).is_empty() }).await;
     let old = delegation_to(&env, &lead, &an).await.unwrap().id;
     let question = ask_in(&env, &an, &old, "Does the first version look right?").await;
     std::fs::write(&release, "").unwrap();
     wait_for("the lead to hear from An", || async { resumes(&format!("Ld{n}")) == 1 }).await;
-    settle(&env, &channel).await;
+    wait_for("the lead's turn to end", || async { !env.state.turns.has_job(&channel) }).await;
     let parked = delegation_to(&env, &lead, &wr).await.unwrap();
     assert_eq!((parked.status.as_str(), parked.after_delegation_id.as_deref()), ("queued", Some(old.as_str())), "Wr waits for the answer");
     Stuck { env, n, channel, lead, wr, an, old, question, parked: parked.id }
@@ -1389,29 +1402,29 @@ impl Stuck {
 /// The newer work settles it: the waiting task starts, and an answer given later doesn't start it again.
 #[tokio::test]
 async fn a_waiting_task_starts_when_its_teammates_newer_task_ends() {
-    let s = stuck(40).await;
-    s.an_replies("Revenue is 43k NEWRESULT40.");
+    let s = stuck(51).await;
+    s.an_replies("Revenue is 43k NEWRESULT51.");
     let newer = s.newer().await;
     s.ran_once_with_both().await;
     assert_eq!(s.row(&newer).await.status, "completed");
     assert_eq!(s.env.state.db.get_question(&s.question).await.unwrap().unwrap().status, "open", "the question isn't touched");
 
-    s.an_replies("Then it stays at 42k LATERESULT40.");
+    s.an_replies("Then it stays at 42k LATERESULT51.");
     s.answer(&s.question).await;
-    s.said("LATERESULT40").await;
-    wait_for("the lead to hear of the late answer", || async { prompts_of("Ld40").iter().any(|p| p.contains("got the person's reply")) }).await;
+    s.said("LATERESULT51").await;
+    wait_for("the lead to hear of the late answer", || async { prompts_of("Ld51").iter().any(|p| p.contains("got the person's reply")) }).await;
     s.settled().await;
     assert_eq!(s.wr_prompts().len(), 1, "Wr isn't started again");
 }
 
 #[tokio::test]
 async fn a_waiting_task_waits_for_the_answer_its_teammates_newer_task_asks_for() {
-    let s = stuck(41).await;
+    let s = stuck(52).await;
     let release = s.file("an-new");
-    s.an_replies(&format!("WAIT:{}\nRevenue is 43k NEWRESULT41.", release.display()));
+    s.an_replies(&format!("WAIT:{}\nRevenue is 43k NEWRESULT52.", release.display()));
     let newer = s.newer().await;
     s.waits_for(&s.parked, &newer).await;
-    wait_for("An's newer turn", || async { prompts_of("An41").len() == 2 }).await;
+    wait_for("An's newer turn", || async { prompts_of("An52").len() == 2 }).await;
     let question = ask_in(&s.env, &s.an, &newer, "And the second version?").await;
     std::fs::write(&release, "").unwrap();
     s.said("And the second version?").await;
@@ -1419,21 +1432,21 @@ async fn a_waiting_task_waits_for_the_answer_its_teammates_newer_task_asks_for()
     assert!(s.wr_prompts().is_empty(), "Wr waits for the new answer");
     assert_eq!(s.row(&s.parked).await.after_delegation_id.as_deref(), Some(newer.as_str()));
 
-    s.an_replies("Good, 43k it is NEWRESULT41.");
+    s.an_replies("Good, 43k it is NEWRESULT52.");
     s.answer(&question).await;
     s.ran_once_with_both().await;
 }
 
 #[tokio::test]
 async fn a_waiting_task_ends_when_its_teammates_newer_task_fails() {
-    let s = stuck(42).await;
+    let s = stuck(53).await;
     s.an_replies("FAIL");
     let newer = s.newer().await;
     assert_eq!(s.ended(&newer).await.status, "failed");
     let parked = s.ended(&s.parked).await;
     s.settled().await;
     assert_eq!(parked.status, "failed");
-    assert_eq!(parked.error.as_deref(), Some("not started: it waited for An42's result, and An42's task was failed"));
+    assert_eq!(parked.error.as_deref(), Some("not started: it waited for An53's result, and An53's task was failed"));
     assert!(s.wr_prompts().is_empty());
 }
 
@@ -1476,6 +1489,39 @@ async fn an_answer_during_the_newer_task_doesnt_start_the_waiting_one_twice() {
     s.an_replies(&newer_reply);
     std::fs::write(&release, "").unwrap();
     s.ran_once_with_both().await;
+}
+
+/// Wr is still on an older task of its own when the newer work ends: its waiting task has that result
+/// and starts after the older one. The lead's report on the newer work says so, though the waiting
+/// task was handed on to wait for the first one.
+#[tokio::test]
+async fn the_newer_tasks_report_names_a_moved_task_that_still_waits() {
+    let s = stuck_with(54, true).await;
+    let own = delegations_to(&s.env, &s.lead, &s.wr).await.into_iter().find(|d| d.id != s.parked).unwrap();
+    assert_eq!(own.status, "running", "Wr is on its older task");
+    s.an_replies("Revenue is 43k NEWRESULT54.");
+    let newer = s.newer().await;
+    assert_eq!(s.ended(&newer).await.status, "completed");
+    s.waits_for(&s.parked, &own.id).await;
+    let task = s.row(&s.parked).await.task;
+    assert!(task.contains("OLDRESULT54") && task.contains("NEWRESULT54"), "it has both results: {task}");
+
+    wait_for("the lead to hear of the newer work", || async { resumes("Ld54") == 2 }).await;
+    let told = resumed_with("Ld54").pop().unwrap();
+    assert!(told.contains("NEWRESULT54"), "{told}");
+    assert!(
+        told.contains("Not started yet: Wr54 has An54's result for") && told.contains("first finishes an earlier task of its own"),
+        "the lead hears that the summary still comes: {told}"
+    );
+
+    std::fs::write(s.file("wr"), "").unwrap();
+    assert_eq!(s.ended(&s.parked).await.status, "completed");
+    wait_for("the lead to hear from Wr", || async { resumes("Ld54") == 3 }).await;
+    s.settled().await;
+    let prompts = s.wr_prompts();
+    assert_eq!(prompts.len(), 2, "Wr ran each task once");
+    let (old, new) = (prompts[1].find("OLDRESULT54"), prompts[1].find("NEWRESULT54"));
+    assert!(old.is_some() && old < new, "both results, the older first: {}", prompts[1]);
 }
 
 /// The answer comes between reading what the waiting task needs and moving it: the answer starts it,
