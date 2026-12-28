@@ -821,6 +821,37 @@ const PAYMENT_SIGNALS_JS: &str = r#"function (needle) {
     if (!a) return '';
     try { return new URL(a, Object.getOwnPropertyDescriptor(Node.prototype, 'baseURI').get.call(f)).href; } catch (e) { return a; }
   }
+  // Whether Enter here searches, filters or picks from an open list, so it sends nothing: by the
+  // field's type and role, its form, or a name that starts with such a word ("Search mail", not
+  // "Message #search")
+  function looksUp(el, f) {
+    function attr(n) { return el.getAttribute(n) || ''; }
+    if ((el.type || '') === 'search' || /^searchbox$/i.test(attr('role')) || el.closest('[role="search" i], search')) return true;
+    // A dropdown outside a form only opens
+    if (el.tagName === 'SELECT' && !f) return true;
+    // An open list of suggestions with one marked: Enter takes that one
+    var root = el.getRootNode(), marked = attr('aria-activedescendant');
+    if (marked && attr('aria-expanded') === 'true' && root.getElementById && root.getElementById(marked)) return true;
+    if (f && /^get$/i.test(Element.prototype.getAttribute.call(f, 'method') || '')) return true;
+    if (/^(q|s|query)$/i.test(attr('name'))) return true;
+    var named = el.labels && el.labels[0] ? el.labels[0].innerText : '';
+    return [attr('aria-label'), named, attr('placeholder'), attr('data-placeholder'), attr('title'), attr('name'), el.id].some(function (n) {
+      return /^[^a-z]*(search|find|filter)(?![a-z])/i.test(n || '');
+    });
+  }
+  // The names of the submit buttons of a one-line field's form, the one Enter presses first. One
+  // empty name when the focus is where this can't look: another site's frame, a closed shadow root
+  function pressedByEnter(el, f) {
+    if (el.tagName === 'IFRAME' || (el.tagName.indexOf('-') > 0 && !el.hasAttribute('tabindex'))) return [''];
+    if (!f || (el.tagName !== 'INPUT' && el.tagName !== 'SELECT')) return [];
+    var all = Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, 'elements').get.call(f);
+    return Array.prototype.filter.call(all, function (b) {
+      return b.type === 'submit' && (b.tagName === 'BUTTON' || b.tagName === 'INPUT');
+    }).slice(0, 10).map(function (b) {
+      var name = b.getAttribute('aria-label') || (b.tagName === 'INPUT' ? b.value : b.innerText) || b.title || '';
+      return name.replace(/\s+/g, ' ').trim().slice(0, 80);
+    });
+  }
   // made: the name is the page's words next to a control that had none (see CLICKABLES_JS)
   function describe(el, label, made) {
     if (!el) return null;
@@ -846,7 +877,8 @@ const PAYMENT_SIGNALS_JS: &str = r#"function (needle) {
       if (h === 'INPUT') takesText = !held.readOnly && ['submit', 'button', 'image', 'reset', 'checkbox', 'radio', 'file'].indexOf(held.type) < 0;
       else takesText = h === 'TEXTAREA' || h === 'SELECT' || (h !== 'BUTTON' && h !== 'A' && h !== 'SUMMARY' && held.isContentEditable);
     }
-    return { label: label || '', kind: kind, in_form: !!f, form_action: action, form_card: formCard, card_field: isCard(el), made_name: !!made, takes_text: takesText };
+    return { label: label || '', kind: kind, in_form: !!f, form_action: action, form_card: formCard, card_field: isCard(el), made_name: !!made, takes_text: takesText,
+      enter_looks_up: looksUp(el, f), enter_presses: pressedByEnter(el, f) };
   }
   var target = null;
   if (needle) {

@@ -799,10 +799,10 @@ fn value_pending(head: &str, next: &str) -> Option<usize> {
     None
 }
 
-/// Where a bare `Bearer` in `head` starts whose value, also one behind a label (`Bearer token: …`),
-/// reaches into `next`. Only the part of `head` that can still be held is read.
+/// Where a bare `Bearer` in `head`, or an `Authorization` with its scheme, starts whose value, also one
+/// behind a label (`Bearer token: …`), reaches into `next`. Only the part of `head` that can still be held is read.
 fn bearer_pending(head: &str, next: &str) -> Option<usize> {
-    use crate::profiles::classify::words_after_bearer;
+    use crate::profiles::classify::{scheme_end, words_after_bearer, words_after_scheme};
     let from = head.char_indices().rev().nth(MAX_HELD_THINKING).map_or(0, |(i, _)| i);
     // `next` starts a word of its own
     let gap = if head.ends_with(char::is_whitespace) { "" } else { " " };
@@ -810,16 +810,27 @@ fn bearer_pending(head: &str, next: &str) -> Option<usize> {
     let next_at = head.len() - from + gap.len();
     let is_name = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
     let lower = text[..next_at].to_ascii_lowercase();
-    lower.match_indices("bearer").find_map(|(at, word)| {
-        let end = at + word.len();
-        if (at > 0 && is_name(lower.as_bytes()[at - 1])) || is_name(lower.as_bytes()[end]) {
-            return None;
-        }
-        let value_end = words_after_bearer(&text, end)?.last()?.1;
+    let reaches = |at: usize, words: Option<Vec<(usize, usize)>>| {
+        let value_end = words?.last()?.1;
         // held from the start of its word, so `secret=(Bearer` is not cut in two
         let start = text[..at].rfind(char::is_whitespace).map_or(0, |i| i + text[i..].chars().next().map_or(1, char::len_utf8));
         (value_end >= next_at).then_some(from + start)
-    })
+    };
+    let bearer = lower.match_indices("bearer").find_map(|(at, word)| {
+        let end = at + word.len();
+        let whole = (at == 0 || !is_name(lower.as_bytes()[at - 1])) && !is_name(lower.as_bytes()[end]);
+        whole.then(|| reaches(at, words_after_bearer(&text, end)))?
+    });
+    let authorization = lower.match_indices("authorization").find_map(|(at, word)| {
+        let rest = &text[at + word.len()..];
+        let rest = rest.strip_prefix(['"', '\'']).unwrap_or(rest).trim_start_matches(' ');
+        let value = rest.strip_prefix([':', '=']).unwrap_or(rest).trim_start_matches(' ');
+        let scheme = scheme_end(&text, text.len() - value.len())?;
+        // a `Bearer` behind the scheme word is looked at on its own above
+        let word = text[scheme..].trim_start_matches(' ').get(..7).unwrap_or("");
+        (!word.eq_ignore_ascii_case("bearer ")).then(|| reaches(at, words_after_scheme(&text, scheme)))?
+    });
+    bearer.into_iter().chain(authorization).min()
 }
 
 enum Field {
@@ -1574,6 +1585,53 @@ mod tests {
             assert_eq!(redact(text, &[]), want);
             for live in streamed_every_way(text) {
                 assert_eq!(live, want, "{text}");
+            }
+        }
+    }
+
+    /// authorization-label-hides-its-value: the same after the scheme word of an `Authorization` value.
+    #[test]
+    fn a_label_after_an_authorization_scheme_hides_its_value_live_and_saved() {
+        assert_eq!(value_pending("A Authorization: Bearer token:", "tulip7 now"), Some(2));
+        assert_eq!(value_pending("A Authorization: Basic value :", "tulip7 now"), Some(2));
+        assert_eq!(value_pending("A Authorization: Bearer token: tulip7", "now and"), None);
+        for (text, want) in [
+            ("A Authorization: Bearer token: tulip7 now and more", "A Authorization: Bearer token: [redacted] now and more"),
+            ("A Authorization: Basic value: tulip7 now and more", "A Authorization: Basic [redacted] [redacted] now and more"),
+            ("A Authorization: Token value : tulip7 now and more", "A Authorization: Token [redacted] : [redacted] now and more"),
+            ("A Authorization: Bearer token: \"tulip7 x y\" now and more", "A Authorization: Bearer token: \"[redacted]\" now and more"),
+            ("A Authorization: Bearer token:\n\ntulip7\nnow and more", "A Authorization: Bearer token:\n\n[redacted]\nnow and more"),
+            ("A Authorization: Bearer tulip7 now and more", "A Authorization: Bearer [redacted] now and more"),
+        ] {
+            assert_eq!(redact(text, &[]), want);
+            for live in streamed_every_way(text) {
+                assert_eq!(live, want, "{text}");
+            }
+        }
+    }
+
+    /// authorization-label-hides-its-value: what follows a padded key or a placeholder there stays readable.
+    #[test]
+    fn what_follows_a_key_or_placeholder_after_an_authorization_scheme_stays_live_and_saved() {
+        for (text, want) in [
+            ("A Authorization: Basic {K} status=401 took 12ms", "A Authorization: Basic [redacted] status=401 took 12ms"),
+            ("A Authorization: Basic {K}\nHost: example.com", "A Authorization: Basic [redacted]\nHost: example.com"),
+            ("A Authorization: Basic {K}\n\nThe server said no.", "A Authorization: Basic [redacted]\n\nThe server said no."),
+            (
+                "curl -H \"Authorization: Basic {K}\" https://example.com/v1",
+                "curl -H \"Authorization: Basic [redacted]\" https://example.com/v1",
+            ),
+            ("Set `Authorization: Basic $TOKEN`:\nrestart the app.", "Set `Authorization: Basic [redacted]`:\nrestart the app."),
+            ("Set `Authorization: Basic <token>`: then go on.", "Set `Authorization: Basic [redacted]`: then go on."),
+        ] {
+            for key in ["dHVsaXA6dHVsaXA3OTE=", "dHVsaXA3dHVsaXA4dHVsaXA5dHVsaXAxdHVsaXAyMTI="] {
+                for scheme in ["Basic", "Bearer"] {
+                    let (text, want) = (text.replace("Basic", scheme).replace("{K}", key), want.replace("Basic", scheme));
+                    assert_eq!(redact(&text, &[]), want);
+                    for live in streamed_every_way(&text) {
+                        assert_eq!(live, want, "{text}");
+                    }
+                }
             }
         }
     }

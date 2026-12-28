@@ -248,6 +248,18 @@ const LEGACY_STARTERS: [(&str, &str, &str, &str, &str); 3] = [
     ),
 ];
 
+/// Gives the past messages of bot `?3` its new name `?1` (from `?2`), in its own space only: another
+/// space may have a bot with the same name. A message's space is read as in
+/// [`Database::message_space_and_sender`]: from its channel, else its direct chat, else its thread.
+/// One whose space can't be found stays as it is. The lists of ids are each read once, not per message.
+const RENAME_SENDER: &str = "UPDATE messages SET sender_id = ?1 WHERE sender_role = 'kwant' AND sender_id = ?2 AND CASE \
+     WHEN channel_id IS NOT NULL THEN channel_id IN \
+       (SELECT id FROM channels WHERE space_id = (SELECT space_id FROM kwants WHERE id = ?3)) \
+     WHEN direct_kwant_id IS NOT NULL THEN direct_kwant_id IN \
+       (SELECT id FROM kwants WHERE space_id = (SELECT space_id FROM kwants WHERE id = ?3)) \
+     ELSE thread_id IN (SELECT t.id FROM threads t JOIN kwants k ON k.id = t.kwant_id \
+       WHERE k.space_id = (SELECT space_id FROM kwants WHERE id = ?3)) END";
+
 impl Database {
     pub async fn init(data_dir: &Path) -> Result<Self, DbError> {
         Self::open(data_dir, true, BUSY_TIMEOUT).await
@@ -777,7 +789,8 @@ impl Database {
         Ok(done.rows_affected() == 1)
     }
 
-    /// Updates a kwant's profile. Its past messages follow a rename, since messages store the sender's name.
+    /// Updates a kwant's profile. Its past messages follow a rename, since messages store the
+    /// sender's name; only those in its own space ([`RENAME_SENDER`]).
     pub async fn update_kwant(&self, id: &str, input: &UpdateKwant) -> Result<Option<Kwant>, DbError> {
         let Some(existing) = self.get_kwant(id).await? else {
             return Ok(None);
@@ -796,11 +809,7 @@ impl Database {
         .execute(&mut *tx)
         .await?;
         if existing.name != input.name {
-            sqlx::query("UPDATE messages SET sender_id = ? WHERE sender_role = 'kwant' AND sender_id = ?")
-                .bind(&input.name)
-                .bind(&existing.name)
-                .execute(&mut *tx)
-                .await?;
+            sqlx::query(RENAME_SENDER).bind(&input.name).bind(&existing.name).bind(id).execute(&mut *tx).await?;
         }
         if existing.preferred_model != input.preferred_model {
             // 0.9.0 (contract §5.2): a new model starts a new scorecard window; the old tasks stay

@@ -1,5 +1,6 @@
 // Engines: whether each way of running a model (a CLI, an API key, Ollama) can run right now, from
 // GET /api/engines, and the shared Engine → Model choice stored in a kwant's preferred_model.
+import { claudeNeedsSignIn } from './claudeLogin';
 import { aiNameHere } from './hosted';
 import { accountState, accountsForCard, hasUsageLimits, isMistralModel, lacksKey, readyCustomAccounts, usageSummary, type Profile } from './profiles';
 
@@ -35,6 +36,8 @@ export interface EngineInfo {
   needs_key?: boolean;
   /** Never sent: set by withRefusedKey, the name of the account whose key was refused. */
   rejected_key?: string;
+  /** Never sent: set with it, how many of this AI's accounts had their key refused. */
+  rejected_count?: number;
 }
 
 /** What a kwant picks: the model family, whichever of its engines (CLI or key) can run it. */
@@ -101,9 +104,20 @@ export function withRefusedKey(engines: EngineInfo[], profiles: Profile[] | null
     if (e.kind !== 'api' || e.id === 'custom_api' || e.enabled === false || e.status === 'disabled' || e.status === 'checking' || isUsable(e)) return e;
     const refused = accountsForCard(profiles ?? [], e.id).filter((p) => accountState(p, now).label === 'Key rejected');
     const account = refused.find((p) => p.id === pinnedId) ?? refused[0];
-    return account ? { ...e, rejected_key: account.name } : e;
+    return account ? { ...e, rejected_key: account.name, rejected_count: refused.length } : e;
   });
 }
+
+/**
+ * The AIs whose refused key is why nothing can run, in the order given (engines from withRefusedKey). None while one is
+ * still being checked, and none when turning an AI on or signing in to Claude Code is the shorter way back.
+ */
+export function stoppedByRefusedKey(engines: EngineInfo[]): EngineInfo[] {
+  if (canRunNow(engines) !== false || engines.some((e) => e.enabled === false) || claudeNeedsSignIn(engines)) return [];
+  return engines.filter((e) => e.rejected_key);
+}
+
+const keyRejectedLine = (e: EngineInfo) => `The key for ${e.rejected_key} was rejected. Replace it in Settings.`;
 
 export function statusView(e: Pick<EngineInfo, 'status' | 'enabled' | 'ready' | 'needs_key' | 'rejected_key'> & { kind?: EngineKind; id?: EngineId }): { label: string; tone: Tone } {
   if (e.enabled === false || e.status === 'disabled') return { label: 'Off', tone: 'muted' };
@@ -266,7 +280,8 @@ export function familyOptions(engines: EngineInfo[], custom: CustomSource[] = []
 export type PickHealth =
   | { kind: 'ok' }
   | { kind: 'loading' }
-  | { kind: 'none_ready' }
+  /** Nothing can run; `reason` names the refused key when that is why. */
+  | { kind: 'none_ready'; reason?: string }
   /** The saved engine can't run now; `reason` is the first engine's explanation. */
   | { kind: 'engine_unavailable'; family: Family; reason: string | null }
   /** The engine can run but no longer offers this model. */
@@ -278,7 +293,11 @@ export function pickHealth(value: string, engines: EngineInfo[] | null, custom: 
   if (!engines) return { kind: 'loading' };
   const options = familyOptions(engines, custom);
   const pick = parsePick(value);
-  if (pick.family === 'auto') return options.length ? { kind: 'ok' } : { kind: 'none_ready' };
+  if (pick.family === 'auto') {
+    if (options.length) return { kind: 'ok' };
+    const [refused] = stoppedByRefusedKey(engines);
+    return refused ? { kind: 'none_ready', reason: keyRejectedLine(refused) } : { kind: 'none_ready' };
+  }
   if (pick.family === null) return { kind: 'unknown', value };
   const family = pick.family;
   const opt = options.find((o) => o.id === family);
@@ -293,7 +312,7 @@ export function pickHealth(value: string, engines: EngineInfo[] | null, custom: 
     const reason = installed.some((e) => e.enabled === false) || (mine.length > 0 && mine.every((e) => e.enabled === false))
       ? 'Switched off in Settings'
       : refused
-        ? installed.find((e) => e.detail && e !== refused && e.status !== 'ready')?.detail ?? `The key for ${refused.rejected_key} was rejected. Replace it in Settings.`
+        ? installed.find((e) => e.detail && e !== refused && e.status !== 'ready')?.detail ?? keyRejectedLine(refused)
         : (installed.find((e) => e.detail) ?? mine.find((e) => e.enabled !== false && e.detail))?.detail ?? null;
     return { kind: 'engine_unavailable', family, reason };
   }

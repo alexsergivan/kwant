@@ -38,6 +38,7 @@ use crate::drivers::events::RuntimeEvent;
 use crate::mcp::{prod_floor, PrepushGrant};
 use crate::server::AppState;
 use serde_json::{json, Value};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
@@ -117,7 +118,7 @@ pub fn pushes_in(command: &str, folder: Option<&Path>) -> Parsed {
         if words.first().map(String::as_str) == Some("cd") || words.first().map(String::as_str) == Some("pushd") {
             cds += 1;
             let quoted = quoted_cd(segment);
-            match quoted.or(words.get(1).map(String::as_str)) {
+            match quoted.as_deref().or(words.get(1).map(String::as_str)) {
                 // `cd "$X app"`, `cd ""`, `cd -`: the shell goes somewhere the first word alone doesn't name
                 _ if quoted.is_none() && (odd_space(segment) || segment.split_whitespace().nth(1).is_some_and(|w| open_quote(w) || matches!(w, "\"\"" | "''") || w.starts_with('-'))) => dir = PathBuf::from(".."),
                 None | Some("~") => dir = PathBuf::new(),
@@ -220,15 +221,25 @@ pub(super) fn odd_space(text: &str) -> bool {
     text.contains(|c: char| c.is_whitespace() && !matches!(c, ' ' | '\t'))
 }
 
-/// The folder in a segment that is exactly `cd "<path>"` or `cd '<path>'`, so one with a space in
-/// it is read too: letters, digits, spaces and `-_./@+` only, which mean themselves inside either
-/// quote. `None` for anything else (`$`, a backtick, a backslash, another quote, a second word).
-/// Only spaces and tabs around it are dropped, as the shell does.
-pub(super) fn quoted_cd(segment: &str) -> Option<&str> {
+/// The folder in a segment that is exactly `cd "<path>"`, `cd '<path>'` or `cd <path>` with each
+/// space written `\ ` (`cd Two\ Words`), so one with a space in it is read too: letters, digits,
+/// spaces and `-_./@+` only, which mean themselves in all three. `None` for anything else (`$`, a
+/// backtick, a backslash before anything but a space, another quote, a second word). Only spaces
+/// and tabs around it are dropped, as the shell does.
+pub(super) fn quoted_cd(segment: &str) -> Option<Cow<'_, str>> {
     let word = segment.trim_matches([' ', '\t']).strip_prefix("cd")?.strip_prefix([' ', '\t'])?.trim_start_matches([' ', '\t']);
-    let quote = word.chars().next().filter(|c| matches!(c, '"' | '\''))?;
-    let path = word.strip_prefix(quote)?.strip_suffix(quote)?;
-    prod_floor::plain_folder(path).then_some(path)
+    let path = match word.chars().next()? {
+        quote @ ('"' | '\'') => Cow::Borrowed(word.strip_prefix(quote)?.strip_suffix(quote)?),
+        _ => {
+            // Every space escaped, at least one: what is left between them has neither
+            let parts: Vec<&str> = word.split("\\ ").collect();
+            if parts.len() < 2 || parts.iter().any(|p| p.contains([' ', '\\'])) {
+                return None;
+            }
+            Cow::Owned(parts.join(" "))
+        }
+    };
+    prod_floor::plain_folder(&path).then_some(path)
 }
 
 /// Whether `word` opens a quote it doesn't close (`"my` of `cd "my app"`).
@@ -1253,7 +1264,7 @@ fn pinned_text(cds: &[String], remote: &str, sha: &str, branch: &str) -> String 
 /// prepush-friction: with the bot's `folder`, an absolute `cd <path>` or a `git -C <path>` inside
 /// it ([`moved`]) is kept as a `cd`, and a `sleep <n>`, `true` or `:` before the push is dropped
 /// (it changes nothing that is sent), so those pushes are pinned, and sent with the bot's GitHub
-/// connection, like the plain shape. A quoted `cd "<path>"` ([`quoted_cd`]) is kept too.
+/// connection, like the plain shape. A `cd` to a folder with a space ([`quoted_cd`]) is kept too.
 fn pin_parts(command: &str, sha: &str, branch: &str, local_src: bool, folder: Option<&Path>) -> Option<(Vec<String>, String)> {
     let root = folder.and_then(|f| f.canonicalize().ok());
     let root = root.as_deref();
@@ -5138,6 +5149,42 @@ mod friction_tests {
             assert_eq!(pushes_in(&cmd, Some(&folder)), Parsed::Refused(OUTSIDE.into()), "{cmd}");
             assert_eq!(pin_parts(&cmd, sha, "feat/x", true, Some(&folder)), None, "{cmd}");
         }
+    }
+
+    /// fetch-after-a-look-uses-the-connection: `cd my\ app` is read like `cd "my app"`.
+    #[test]
+    fn a_cd_with_escaped_spaces_inside_the_bots_folder_is_a_push_there() {
+        let (_tmp, folder, _) = folders();
+        std::fs::create_dir_all(folder.join("my app")).unwrap();
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        let f = folder.display();
+        for (cd, pinned) in [("cd my\\ app".to_string(), "cd 'my app'".to_string()), (format!("cd {f}/my\\ app"), format!("cd '{f}/my app'"))] {
+            let cmd = format!("{cd} && git push origin feat/x");
+            assert_eq!(pushes_in(&cmd, Some(&folder)), push_in("my app"), "{cmd}");
+            let (cds, remote) = pin_parts(&cmd, sha, "feat/x", true, Some(&folder)).unwrap_or_else(|| panic!("{cmd}"));
+            assert_eq!(pinned_text(&cds, &remote, sha, "feat/x"), format!("{pinned} && git push origin {sha}:refs/heads/feat/x"), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn a_cd_with_escaped_spaces_out_of_the_bots_folder_is_still_refused() {
+        let (_tmp, folder, base) = folders();
+        std::fs::create_dir_all(base.join("other app")).unwrap();
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        for cd in ["cd ../other\\ app".to_string(), format!("cd {}/other\\ app", base.display())] {
+            let cmd = format!("{cd} && git push origin feat/x");
+            assert_eq!(pushes_in(&cmd, Some(&folder)), Parsed::Refused(OUTSIDE.into()), "{cmd}");
+            assert_eq!(pin_parts(&cmd, sha, "feat/x", true, Some(&folder)), None, "{cmd}");
+        }
+    }
+
+    /// The same through a symlink inside the folder that leads out.
+    #[test]
+    fn a_cd_with_escaped_spaces_through_a_symlink_out_is_refused() {
+        let (_tmp, folder, base) = folders();
+        std::fs::create_dir_all(base.join("other app")).unwrap();
+        std::os::unix::fs::symlink(base.join("other app"), folder.join("way out")).unwrap();
+        assert_eq!(pushes_in("cd way\\ out && git push origin feat/x", Some(&folder)), Parsed::Refused(OUTSIDE.into()));
     }
 
     #[test]

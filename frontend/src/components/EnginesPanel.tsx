@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { AlertTriangle, ArrowRight, ChevronDown, ChevronRight, Cpu, ExternalLink, Key, Loader2, RefreshCw, Route, Server } from 'lucide-react';
-import { EngineInfo, INSTALL_URL, checkedAgo, engineSummary, isAbsent, isUsable, onlyCliReady, sortEngines, statusView, withRefusedKey, withoutKeylessAccount } from '../engines';
+import { EngineInfo, INSTALL_URL, checkedAgo, engineSummary, isAbsent, isUsable, onlyCliReady, sortEngines, statusView, stoppedByRefusedKey, withRefusedKey, withoutKeylessAccount } from '../engines';
 import { playSfx } from '../audio/chiptune';
 import type { EnginesApi } from '../useEngines';
 import { claudeNeedsSignIn } from '../claudeLogin';
@@ -262,7 +262,10 @@ export const EnginesPanel: React.FC<{
 
   // Nothing runs yet: "Pick one to start" leads, and holds Claude's sign-in so it isn't drawn twice.
   // An engine someone switched off isn't a first run: its card says how to turn it back on.
-  const picking = !!engines && engines.length > 0 && !engines.some(isUsable) && !engines.some((e) => e.enabled === false);
+  const nothingRuns = !!engines && engines.length > 0 && !engines.some(isUsable) && !engines.some((e) => e.enabled === false);
+  // Nor is a refused key: it is replaced on its card, and every card keeps its own buttons.
+  const refusedKeys = stoppedByRefusedKey(sorted).reduce((n, e) => n + (e.rejected_count ?? 0), 0);
+  const picking = nothingRuns && refusedKeys === 0;
 
   /** This computer's Claude account, while its sign-in ends soon. */
   const endingHere = profiles?.find((p) => p.engine === 'claude' && p.kind === 'system' && signInEnds?.hints[p.id])?.id;
@@ -322,7 +325,9 @@ export const EnginesPanel: React.FC<{
               ? 'This server doesn’t report AI status yet.'
               : picking
                 ? 'Nothing can answer yet. Pick one way to start:'
-                : headline(engines, profiles, now)}
+                : refusedKeys > 0
+                  ? `No AI can run right now. Replace ${refusedKeys === 1 ? 'the' : 'a'} rejected key below, or add another account.`
+                  : headline(engines, profiles, now)}
         </p>
       )}
 
