@@ -713,6 +713,165 @@ async fn a_continue_that_cant_read_the_earlier_hand_offs_can_be_pressed_again() 
     assert_eq!(press_continue(&env, "notice15").await, StatusCode::CONFLICT, "once it is done, it is done");
 }
 
+// --- one-odd-hand-off-stops-only-its-chat: a lead's mentions go by this chat's hand-offs only ---
+
+/// Bot `lead` leads two team chats: one with An`n`, one with Bo`n` and Wr`n`. Returns both chats and
+/// the ids of the lead, An, Bo and Wr.
+async fn two_chats(env: &Env, n: u32) -> ([String; 2], [String; 4]) {
+    let [ld, an, bo, wr] = ["Ld", "An", "Bo", "Wr"].map(|who| format!("{who}{n}"));
+    let (first, ids) = team(env, &format!("f4-one-{n}"), &[&ld, &an]).await;
+    let (bo, wr) = (add_bot(env, &bo).await, add_bot(env, &wr).await);
+    let name = format!("f4-two-{n}");
+    let body = json!({"name": name, "lead_kwant_id": ids[0], "member_kwants": [ids[0], bo, wr]});
+    let (s, v) = call(&env.app, "POST", "/api/teams", Some(body)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (_, channels) = call(&env.app, "GET", "/api/channels", None).await;
+    let second = channels.as_array().unwrap().iter().find(|c| c["name"] == format!("team-{name}").as_str()).unwrap()["id"].as_str().unwrap().to_string();
+    ([first, second], [ids[0].clone(), ids[1].clone(), bo, wr])
+}
+
+/// Hands `to` a task from `channel` as the lead's delegate tool does; the lead isn't resumed with it.
+async fn hand_over(env: &Env, channel: &str, lead: &str, to: &str) {
+    let task = json!({"lead_kwant_id": lead, "specialist_kwant_id": to, "task": "Crunch the numbers.", "channel_id": channel, "continue_lead": false});
+    let (s, v) = call(&env.app, "POST", "/api/delegations", Some(task)).await;
+    assert!(s.is_success(), "{s} {v}");
+}
+
+/// The lead's hand-off to `an` in the first chat, done and over. Before anything runs in the second one:
+/// [`settle`] waits for every chat's turns.
+async fn done_in_the_first(env: &Env, first: &str, lead: &str, an: &str) {
+    hand_over(env, first, lead, an).await;
+    wait_for("the first chat's task to end", || async { delegation_to(env, lead, an).await.is_some_and(|d| d.status == "completed") }).await;
+    settle(env, first).await;
+}
+
+/// That hand-off can't be read from now on, until [`MEND`].
+async fn garble(env: &Env, lead: &str, an: &str) {
+    on_db(env, &format!("UPDATE delegations SET error = x'ff' WHERE specialist_kwant_id = '{an}'")).await;
+    assert!(env.state.db.list_delegations(Some(lead), None, 20).await.is_err(), "the lead's whole list can't be read");
+}
+
+const MEND: &str = "UPDATE delegations SET error = NULL WHERE error = x'ff'";
+
+/// A hand-off in one chat can't be read: in the lead's other chat its mention is handed on, and so is
+/// the one in that teammate's result, once each.
+#[tokio::test]
+async fn an_unreadable_hand_off_in_one_chat_doesnt_stop_mentions_in_another() {
+    let env = setup().await;
+    let ([first, second], [lead, an, bo, wr]) = two_chats(&env, 40).await;
+    done_in_the_first(&env, &first, &lead, &an).await;
+    garble(&env, &lead, &an).await;
+    let release = release_file("wr40-release");
+    behave("Ld40", "On it. @Bo40 please crunch the numbers.");
+    behave("Ld40.resume", "The report is ready.");
+    behave("Bo40", "Numbers done. @Wr40 please write the summary.");
+    behave("Wr40", &format!("WAIT:{}\nSummary written.", release.display()));
+    say_in(&env, &second, "@Ld40 get me the report").await;
+    let refused = || lines_starting(&env, &second, "Not sent to");
+    wait_for("Wr40 to run, or a refusal", || async { !prompts_of("Wr40").is_empty() || refused().await > 0 }).await;
+    let msgs = messages(&env, &second).await;
+    assert_eq!(refused().await, 0, "nobody is refused: {:?}", texts(&msgs));
+    assert!(env.state.db.list_delegations(Some(&lead), None, 20).await.is_err(), "the first chat's row is still unreadable");
+
+    on_db(&env, MEND).await;
+    std::fs::write(&release, "").unwrap();
+    wait_for("the lead's resume", || async { lead_resumed("Ld40") }).await;
+    settle(&env, &second).await;
+    for (name, id) in [("Bo40", &bo), ("Wr40", &wr)] {
+        let ds = delegations_to(&env, &lead, id).await;
+        assert_eq!(ds.iter().map(|d| d.status.as_str()).collect::<Vec<_>>(), ["completed"], "{name} has one task");
+        assert_eq!(prompts_of(name).len(), 1, "{name} ran once");
+    }
+}
+
+/// In the chat that hand-off is from, the lead's mentions are still refused, with the same line.
+#[tokio::test]
+async fn an_unreadable_hand_off_still_stops_mentions_in_its_own_chat() {
+    let env = setup().await;
+    let ([first, _], [lead, an, ..]) = two_chats(&env, 41).await;
+    done_in_the_first(&env, &first, &lead, &an).await;
+    garble(&env, &lead, &an).await;
+    behave("Ld41", "On it. @An41 please check the numbers again.");
+    say_in(&env, &first, "@Ld41 are the numbers right?").await;
+    // The first one is the task handed over above
+    let asked = || lines_starting(&env, &first, "Ld41 asked An41 to work on");
+    wait_for("An41 to be handed the work or refused", || async { asked().await > 1 || lines_starting(&env, &first, "Not sent to").await > 0 }).await;
+    on_db(&env, MEND).await;
+    settle(&env, &first).await;
+    let msgs = messages(&env, &first).await;
+    let refused: Vec<&str> = texts(&msgs).into_iter().filter(|t| t.starts_with("Not sent to")).collect();
+    assert_eq!(refused, ["Not sent to An41: database error"], "{:?}", texts(&msgs));
+    assert_eq!(delegations_to(&env, &lead, &an).await.len(), 1, "nothing is handed on");
+    assert_eq!(prompts_of("An41").len(), 1, "An41 ran only its first task");
+}
+
+/// Bo`n` is still on a task in the second chat when the lead asks Wr`n` there for something that needs
+/// its result: Wr waits for Bo and runs once, with the result. `tidy` undoes what the test did to the
+/// first chat's hand-offs, before anything else reads the lead's whole list.
+async fn waits_for_bo(env: &Env, n: u32, second: &str, [lead, _, bo, wr]: &[String; 4], tidy: &str) {
+    let (ld, wr_name) = (format!("Ld{n}"), format!("Wr{n}"));
+    behave(&ld, &format!("On it. @{wr_name}, once Bo{n} has the numbers, write the summary."));
+    behave(&format!("{ld}.resume"), "The report is ready.");
+    behave(&wr_name, "Summary written.");
+    say_in(env, second, &format!("@{ld} I also need a summary")).await;
+    let asked = format!("{ld} asked {wr_name} to work on");
+    wait_for("Wr to be handed the work or refused", || async { lines_starting(env, second, &asked).await + lines_starting(env, second, "Not sent to").await > 0 }).await;
+    let msgs = messages(env, second).await;
+    let line = texts(&msgs).into_iter().find(|t| t.starts_with(&asked));
+    assert!(line.is_some_and(|l| l.contains(&format!("once Bo{n} has finished"))), "Wr waits for Bo: {:?}", texts(&msgs));
+    on_db(env, tidy).await;
+    let (b, w) = (delegation_to(env, lead, bo).await.unwrap(), delegation_to(env, lead, wr).await.unwrap());
+    assert_eq!((w.status.as_str(), w.after_delegation_id.as_deref()), ("queued", Some(b.id.as_str())));
+    assert!(prompts_of(&wr_name).is_empty(), "Wr hasn't started");
+
+    std::fs::write(release_file(&format!("bo{n}-release")), "").unwrap();
+    wait_for("the lead's resume", || async { lead_resumed(&ld) }).await;
+    settle(env, second).await;
+    let prompts = prompts_of(&wr_name);
+    assert_eq!(prompts.len(), 1, "Wr ran once");
+    assert!(prompts[0].contains(&format!("BORESULT{n}")), "with Bo's result: {}", prompts[0]);
+}
+
+/// Bo`n` works on a task from the second chat until its release file exists (see [`waits_for_bo`]).
+async fn bo_is_busy(env: &Env, n: u32, second: &str, [lead, _, bo, _]: &[String; 4]) {
+    behave(&format!("Bo{n}"), &format!("WAIT:{}\nRevenue is 42k BORESULT{n}.", release_file(&format!("bo{n}-release")).display()));
+    hand_over(env, second, lead, bo).await;
+    wait_for("Bo's task to run", || async { !prompts_of(&format!("Bo{n}")).is_empty() }).await;
+}
+
+#[tokio::test]
+async fn a_busy_teammate_is_waited_for_while_another_chats_hand_off_cant_be_read() {
+    let env = setup().await;
+    let ([first, second], ids) = two_chats(&env, 42).await;
+    done_in_the_first(&env, &first, &ids[0], &ids[1]).await;
+    bo_is_busy(&env, 42, &second, &ids).await;
+    garble(&env, &ids[0], &ids[1]).await;
+    waits_for_bo(&env, 42, &second, &ids, MEND).await;
+}
+
+/// The lead handed on 256 more in its other chat since: they don't push Bo's open task out of what its
+/// mentions here go by.
+#[tokio::test]
+async fn a_busy_teammate_is_waited_for_after_many_hand_offs_in_another_chat() {
+    let env = setup().await;
+    let ([first, second], ids) = two_chats(&env, 43).await;
+    let [lead, an, bo, _] = &ids;
+    done_in_the_first(&env, &first, lead, an).await;
+    bo_is_busy(&env, 43, &second, &ids).await;
+    // Copies of the first chat's hand-off, saved after Bo's and as new as it
+    let same = "thread_id, lead_kwant_id, specialist_kwant_id, origin_channel_id, task, title, status, continue_lead, depth, followed_up, started_at, ended_at";
+    on_db(
+        &env,
+        &format!(
+            "INSERT INTO delegations (id, {same}, created_at) WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 256) \
+             SELECT 'copy-' || i, {same}, (SELECT created_at FROM delegations WHERE specialist_kwant_id = '{bo}') \
+             FROM delegations, n WHERE specialist_kwant_id = '{an}'"
+        ),
+    )
+    .await;
+    waits_for_bo(&env, 43, &second, &ids, "DELETE FROM delegations WHERE id LIKE 'copy-%'").await;
+}
+
 // --- chain-of-four-says-who-waits: everybody starts after the one they wait for ---
 
 /// What a message says to four teammates at once: `waits[i]` is the one the i-th of `names` waits for.
