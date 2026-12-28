@@ -81,6 +81,7 @@ fn input() -> TurnInput {
         records: Default::default(),
         kwnt_only: false,
         media: None,
+        sign_ins: None,
     };
     TurnInput {
         linked_dirs: Vec::new(),

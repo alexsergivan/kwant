@@ -162,6 +162,7 @@ fn tools() -> McpTurnContext {
         records: Default::default(),
         kwnt_only: false,
         media: None,
+        sign_ins: None,
     }
 }
 
