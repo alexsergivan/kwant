@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
 import { findChrome } from './realApp.mjs';
 import { buildRings, clearChange, countClear, openRings, readRing } from './focusRingsPage.mjs';
-import { controlsWithoutOutline } from './focusSkeleton.mjs';
+import { controlsInSource } from './focusSkeleton.mjs';
 
 const chrome = findChrome();
 const skip = !chrome && !process.env.CI && 'needs Chrome or Chromium: set CHROMIUM to its path';
@@ -111,7 +111,7 @@ describe('focus without an outline', { skip, concurrency: 3 }, () => {
   });
 
   test('every control in src/ that switches its outline off shows the focus another way', async () => {
-    const controls = controlsWithoutOutline(), wrong = [];
+    const controls = controlsInSource().quiet, wrong = [];
     assert.ok(controls.length > 30, `${controls.length} found`);
     const jobs = controls.filter((c) => !SHOWN_ELSEWHERE[c.at]);
     assert.deepEqual(Object.keys(SHOWN_ELSEWHERE).filter((at) => !controls.some((c) => c.at === at)), [], 'still there');
