@@ -1,6 +1,7 @@
 //! A small MCP client: JSON-RPC over a child process's stdio, or over streamable HTTP.
 //! Supports what kwnt needs: initialize, tools/list, tools/call, timeouts and clean shutdown.
 
+use super::sign_in::SignIns;
 use crate::db::models::McpServer;
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -230,10 +231,36 @@ impl StdioFail {
     }
 }
 
+/// The sign-in behind a connection's `Authorization` header, when kwnt looks after it.
+struct SignedIn {
+    sign_ins: Arc<dyn SignIns>,
+    /// The token in the header now.
+    token: StdMutex<String>,
+    /// The server refused a token right after it was renewed: renewing doesn't help, so this
+    /// connection doesn't try again.
+    hopeless: AtomicBool,
+}
+
+impl HttpTransport {
+    /// Puts a renewed token in the header. False for a token no header can hold.
+    fn use_token(&self, sign_in: &SignedIn, token: String) -> bool {
+        let Ok(mut value) = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}")) else {
+            return false;
+        };
+        value.set_sensitive(true);
+        self.headers.lock().unwrap().insert(reqwest::header::AUTHORIZATION, value);
+        *sign_in.token.lock().unwrap() = token;
+        true
+    }
+}
+
 struct HttpTransport {
     client: reqwest::Client,
     url: String,
-    headers: reqwest::header::HeaderMap,
+    /// Behind a lock: a renewed sign-in replaces `Authorization` ([`SignedIn`]).
+    headers: StdMutex<reqwest::header::HeaderMap>,
+    /// Set for a server whose `Authorization` header kwnt added.
+    sign_in: Option<SignedIn>,
     /// A stored header carries a key ([`is_key_header`]): a 401 means that key was rejected.
     key: bool,
     session_id: StdMutex<Option<String>>,
@@ -355,6 +382,12 @@ pub(crate) fn result_text_with(result: &Value, instead: impl Fn(usize) -> Option
 impl McpClient {
     /// Starts or connects to `server` and completes the MCP handshake. Stdio servers run in `cwd`.
     pub async fn connect(server: &McpServer, cwd: Option<&Path>) -> Result<Self, McpError> {
+        Self::connect_signed_in(server, cwd, None).await
+    }
+
+    /// [`connect`](Self::connect) for a turn's server: when kwnt added its `Authorization` header
+    /// (`sign_ins` manages it), a 401 renews the sign-in once and the refused message is sent once more.
+    pub async fn connect_signed_in(server: &McpServer, cwd: Option<&Path>, sign_ins: Option<Arc<dyn SignIns>>) -> Result<Self, McpError> {
         let timeout = Duration::from_secs(server.timeout_secs.clamp(1, super::MAX_TIMEOUT_SECS) as u64);
         let progress: Progress = Arc::default();
         let transport = match server.transport.as_str() {
@@ -366,7 +399,7 @@ impl McpClient {
                 respawns: AtomicUsize::new(0),
                 live: AtomicBool::new(false),
             }),
-            "http" => Transport::Http(Self::http_transport(server)?),
+            "http" => Transport::Http(Self::http_transport(server, sign_ins)?),
             other => return Err(McpError::Spawn(format!("unknown transport '{other}'"))),
         };
         let mut client = Self {
@@ -482,7 +515,7 @@ impl McpClient {
         })
     }
 
-    fn http_transport(server: &McpServer) -> Result<HttpTransport, McpError> {
+    fn http_transport(server: &McpServer, sign_ins: Option<Arc<dyn SignIns>>) -> Result<HttpTransport, McpError> {
         let url = server.url.clone().ok_or_else(|| McpError::Spawn("no url".into()))?;
         let mut headers = reqwest::header::HeaderMap::new();
         for (k, v) in &server.headers {
@@ -497,11 +530,18 @@ impl McpClient {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| McpError::Spawn(e.to_string()))?;
+        let bearer = server.headers.get("Authorization").and_then(|v| v.strip_prefix("Bearer "));
+        let sign_in = sign_ins.filter(|s| s.manages(&server.id)).zip(bearer).map(|(sign_ins, token)| SignedIn {
+            sign_ins,
+            token: StdMutex::new(token.to_string()),
+            hopeless: AtomicBool::new(false),
+        });
         Ok(HttpTransport {
             client,
             url,
             key: server.headers.keys().any(|k| is_key_header(k)),
-            headers,
+            headers: StdMutex::new(headers),
+            sign_in,
             session_id: StdMutex::new(None),
             protocol_version: StdMutex::new(None),
             restart: Mutex::new(()),
@@ -734,10 +774,34 @@ impl McpClient {
         }
     }
 
-    /// POSTs one message. For requests, returns the matching response from a JSON or SSE body.
+    /// POSTs one message, renewing the sign-in when it ran out: after a 401 to a header kwnt added,
+    /// gets a new token and sends the message once more. A 401 means the server didn't act on the
+    /// message, so nothing happens twice; no other error is repeated here.
+    async fn http_post(&self, h: &HttpTransport, msg: &Value, id: Option<i64>) -> Result<Option<Value>, McpError> {
+        let Some(sign_in) = h.sign_in.as_ref().filter(|s| !s.hopeless.load(Ordering::SeqCst)) else {
+            return self.http_post_in_session(h, msg, id).await;
+        };
+        let used = sign_in.token.lock().unwrap().clone();
+        let refused = match self.http_post_in_session(h, msg, id).await {
+            Err(e @ McpError::Unauthorized { .. }) => e,
+            other => return other,
+        };
+        let renewed = sign_in.sign_ins.renew(&self.server_id, &used).await;
+        if !renewed.is_some_and(|token| h.use_token(sign_in, token)) {
+            return Err(refused);
+        }
+        tracing::info!(server = %self.server_name, "the sign-in ran out during the turn; renewed it and sent the message again");
+        let again = self.http_post_in_session(h, msg, id).await;
+        if matches!(again, Err(McpError::Unauthorized { .. })) {
+            sign_in.hopeless.store(true, Ordering::SeqCst);
+        }
+        again
+    }
+
+    /// One message within the MCP session. For requests, returns the matching response from a JSON or SSE body.
     /// When the server answers 404 to our session id (it restarted and forgot it), starts a new
     /// session and sends the message once more (MCP spec, Streamable HTTP session management).
-    async fn http_post(&self, h: &HttpTransport, msg: &Value, id: Option<i64>) -> Result<Option<Value>, McpError> {
+    async fn http_post_in_session(&self, h: &HttpTransport, msg: &Value, id: Option<i64>) -> Result<Option<Value>, McpError> {
         let gone = match self.http_post_once(h, msg, id).await {
             Err(PostFail::SessionGone { sent }) => sent,
             other => return other.map_err(PostFail::into_error),
@@ -780,10 +844,11 @@ impl McpClient {
     /// session), and its answer sets the session id, or clears it when the server sends none.
     async fn http_post_once(&self, h: &HttpTransport, msg: &Value, id: Option<i64>) -> Result<Option<Value>, PostFail> {
         let initialize = msg["method"] == "initialize";
+        let headers = h.headers.lock().unwrap().clone();
         let mut req = h
             .client
             .post(&h.url)
-            .headers(h.headers.clone())
+            .headers(headers)
             .header("Accept", "application/json, text/event-stream")
             .json(msg);
         let sent = if initialize { None } else { h.session_id.lock().unwrap().clone() };
@@ -871,7 +936,8 @@ impl McpClient {
             Transport::Http(h) => {
                 let sid = h.session_id.lock().unwrap().take();
                 if let Some(sid) = sid {
-                    let req = h.client.delete(&h.url).headers(h.headers.clone()).header("Mcp-Session-Id", sid);
+                    let headers = h.headers.lock().unwrap().clone();
+                    let req = h.client.delete(&h.url).headers(headers).header("Mcp-Session-Id", sid);
                     let _ = tokio::time::timeout(Duration::from_secs(2), req.send()).await;
                 }
             }
