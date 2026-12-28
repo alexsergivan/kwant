@@ -345,6 +345,54 @@ async fn a_card_about_two_kinds_of_step_offers_no_always_allow() {
     }
 }
 
+/// One call that runs several of an app connection's tools: `merge` merges a pull request, `write`
+/// writes to that table through Supabase.
+fn multi(bot: &str, merge: bool, write: Option<&str>) -> ToolApprovalRequest {
+    let mut tools = Vec::new();
+    if merge {
+        tools.push(json!({"tool_slug": "GITHUB_MERGE_A_PULL_REQUEST", "arguments": {"owner": "demo-org", "repo": "song-studio", "pull_number": 7}}));
+    }
+    if let Some(table) = write {
+        tools.push(json!({"tool_slug": "SUPABASE_INSERT_ROW", "arguments": {"table": table}}));
+    }
+    ToolApprovalRequest {
+        turn_id: format!("t-multi-{}", uuid::Uuid::new_v4().simple()),
+        tool_name: "mcp__composio__COMPOSIO_MULTI_EXECUTE_TOOL".into(),
+        server: "composio".into(),
+        tool: "COMPOSIO_MULTI_EXECUTE_TOOL".into(),
+        arguments: json!({"tools": tools}),
+        ..drop_table(bot, "x")
+    }
+}
+
+/// An Always allow for pushes to main doesn't cover a write through a production connection that
+/// another tool of the same call makes.
+#[tokio::test]
+async fn always_allow_never_covers_a_production_connection_beside_it() {
+    let env = setup().await;
+    let space = dev_mode_on(&env).await;
+    env.state.db.set_prod_connection(&space, "composio:supabase", true).await.unwrap();
+    let a = env.a.clone();
+    let dm = in_dm(&env, &a);
+
+    let (ticket, details) = asks(&env, &dm, multi(&a, true, None), "GITHUB_MERGE").await;
+    assert_eq!(details["prod_floor"]["kind"], "push_main", "{details}");
+    let v = always_allow(&env, &ticket).await;
+    assert_eq!(v["grant_saved"]["target"], format!("{space}:push_main"), "{v}");
+    assert_eq!(dm.decide(multi(&a, true, None)).await, ApprovalOutcome::Allowed, "the merge alone is allowed");
+
+    let (_, details) = asks(&env, &dm, multi(&a, true, Some("beside")), "beside").await;
+    assert_eq!(details["prod_floor"]["kind"], "push_main", "{details}");
+    assert_eq!(details["prod_floor"]["also"][0]["kind"], "prod_key", "{details}");
+    assert!(details.get("grant").is_none() && details.get("grant_team").is_none(), "{details}");
+
+    // With both kinds allowed, the call runs
+    let (ticket, details) = asks(&env, &dm, multi(&a, false, Some("alone")), "alone").await;
+    assert_eq!(details["prod_floor"]["kind"], "prod_key", "{details}");
+    always_allow(&env, &ticket).await;
+    assert_eq!(dm.decide(multi(&a, true, Some("again"))).await, ApprovalOutcome::Allowed, "both are allowed");
+}
+
 /// Two findings about one step are one step (`git push heroku main` is a push and a deploy).
 #[tokio::test]
 async fn a_push_that_deploys_is_one_step() {

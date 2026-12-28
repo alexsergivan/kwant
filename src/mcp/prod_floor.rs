@@ -2958,6 +2958,64 @@ mod tests {
         assert_eq!(also(&f), vec![("push_main".to_string(), "git push sends new commits to main".to_string())]);
     }
 
+    /// A multi-execute of `tools` (slug, arguments), with `marks` marked production: its kind, and
+    /// the kinds of the other steps it names.
+    fn kinds_of(server: &str, marks: &[&str], tools: &[(&str, Value)]) -> Vec<String> {
+        let c = DevCtx { prod_connections: marks.iter().map(|m| m.to_string()).collect(), ..ctx() };
+        let tools: Vec<Value> = tools.iter().map(|(slug, args)| json!({"tool_slug": slug, "arguments": args})).collect();
+        let f = reason(&req(server, "COMPOSIO_MULTI_EXECUTE_TOOL", json!({"tools": tools})), &c).unwrap();
+        let first = serde_json::to_value(f.kind).unwrap().as_str().unwrap().to_string();
+        std::iter::once(first).chain(also(&f).into_iter().map(|(kind, _)| kind)).collect()
+    }
+
+    fn tool_push() -> (&'static str, Value) {
+        ("GITHUB_COMMIT_MULTIPLE_FILES", json!({"owner": "demo-org", "repo": "demo-app", "branch": "main"}))
+    }
+
+    /// A tool's connection marked production is a step beside another tool's, whatever the order.
+    #[test]
+    fn a_production_connection_beside_another_step_is_named() {
+        let write = ("SUPABASE_INSERT_ROW", json!({"table": "demo"}));
+        for (other, kind) in [
+            (tool_push(), "push_main"),
+            (("VERCEL_DEPLOY_PROJECT", json!({})), "deploy_migration"),
+            (("RAILWAY_DELETE_VOLUME", json!({})), "destructive"),
+        ] {
+            for tools in [[other.clone(), write.clone()], [write.clone(), other.clone()]] {
+                assert_eq!(kinds_of("composio", &["supabase"], &tools), [kind, "prod_key"], "{tools:?}");
+            }
+            // Two tools on the same connection name it once
+            assert_eq!(kinds_of("composio", &["supabase"], &[write.clone(), other.clone(), write.clone()]), [kind, "prod_key"]);
+            // Also when the server that carries them is marked, in either order of the marks
+            for marks in [["composio", "supabase"], ["supabase", "composio"]] {
+                assert_eq!(kinds_of("composio", &marks, &[other.clone(), write.clone()]), [kind, "prod_key"], "{marks:?}");
+            }
+        }
+        // The deploy's own connection is its own step, the other tool's isn't
+        let deploy = ("SUPABASE_DEPLOY_FUNCTION", json!({}));
+        assert_eq!(kinds_of("composio", &["supabase"], &[deploy, write.clone()]), ["deploy_migration", "prod_key"]);
+        // The sentence is the one its own card has
+        let c = DevCtx { prod_connections: vec!["supabase".into()], ..ctx() };
+        let tools = json!([{"tool_slug": tool_push().0, "arguments": tool_push().1}, {"tool_slug": write.0, "arguments": write.1}]);
+        let f = reason(&req("composio", "COMPOSIO_MULTI_EXECUTE_TOOL", json!({"tools": tools})), &c).unwrap();
+        assert_eq!(also(&f), vec![("prod_key".to_string(), "COMPOSIO_MULTI_EXECUTE_TOOL goes through supabase, a connection marked production".to_string())]);
+        assert!(f.blast.iter().any(|(l, v)| l == "Key used" && v == "supabase · production"), "{:?}", f.blast);
+    }
+
+    /// What a step does through its own marked connection is one step, and so is a marked server.
+    #[test]
+    fn a_step_on_its_own_production_connection_is_one_step() {
+        let write = ("SUPABASE_INSERT_ROW", json!({"table": "demo"}));
+        let deploy = ("VERCEL_DEPLOY_PROJECT", json!({}));
+        assert_eq!(kinds_of("composio", &["supabase"], std::slice::from_ref(&write)), ["prod_key"]);
+        assert_eq!(kinds_of("composio", &["supabase"], &[write.clone(), ("SUPABASE_UPDATE_ROW", json!({}))]), ["prod_key"]);
+        assert_eq!(kinds_of("composio", &["vercel"], std::slice::from_ref(&deploy)), ["deploy_migration"]);
+        assert_eq!(kinds_of("composio", &["github"], &[tool_push()]), ["push_main"]);
+        assert_eq!(kinds_of("composio", &["composio"], &[deploy, ("GMAIL_SEND_EMAIL", json!({}))]), ["deploy_migration"]);
+        // No mark, no step
+        assert_eq!(kinds_of("composio", &["stripe"], &[tool_push(), write]), ["push_main"]);
+    }
+
     /// Where a redirect goes is no branch.
     #[test]
     fn a_redirect_is_not_part_of_the_push() {
