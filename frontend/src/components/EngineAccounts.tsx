@@ -247,6 +247,9 @@ export const AccountUsageBars: React.FC<{ profile: Profile; canCheck: boolean; d
   );
 };
 
+/** Below sm a 32 x 18 px switch reacts to a tap in 44 x 44 px. It needs 13 px free above and below, 6 px on each side. */
+export const SWITCH_TOUCH = "max-sm:before:absolute max-sm:before:-inset-x-1.5 max-sm:before:-inset-y-[13px] max-sm:before:content-['']";
+
 /** A small on/off switch with its name for screen readers. On phones it's at the right edge and 44 px to the touch. */
 const Switch: React.FC<{ on: boolean; label: string; disabled?: boolean; onChange: (on: boolean) => void }> = ({ on, label, disabled, onChange }) => (
   <button
@@ -260,7 +263,7 @@ const Switch: React.FC<{ on: boolean; label: string; disabled?: boolean; onChang
       playSfx('click');
       onChange(!on);
     }}
-    className={`relative shrink-0 max-sm:ml-auto max-sm:before:absolute max-sm:before:-inset-x-1.5 max-sm:before:-inset-y-[13px] max-sm:before:content-[''] w-8 h-[18px] rounded-full transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400 ${
+    className={`relative shrink-0 max-sm:ml-auto ${SWITCH_TOUCH} w-8 h-[18px] rounded-full transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400 ${
       on ? 'bg-sky-600' : 'bg-zinc-700'
     }`}
   >
