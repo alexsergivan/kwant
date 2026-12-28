@@ -39,12 +39,17 @@ export const approvalLine = (tool?: string | null): string => {
 };
 
 /**
- * check-question-row-says-check: the question in an item that asks the person to check whether a step went out
- * ("Check whether it went out, then tell Ann …"). The server's sentence explains first and asks last, too late for a
- * row. Undefined for any other item, or when its sentence asks nothing like it (an older or reworded server).
+ * The question in an item that asks the person to check whether a step went out. With the server's word for what may
+ * have gone out (`check_noun`), the row names it: "Check if the Slack message went out". Without one, it is the
+ * question from the server's sentence ("Check whether it went out, then tell Ann …"), which explains first and asks
+ * last, too late for a row. Undefined for any other item, or when there is neither (an older or reworded server).
  */
-export const checkLine = (item: Pick<AwayItem, 'check_question' | 'summary'>): string | undefined =>
-  item.check_question ? /(?:^|[.!?]\s+)(Check whether\s.*)$/.exec((item.summary ?? '').replace(/\s+/g, ' ').trim())?.[1] : undefined;
+export const checkLine = (item: Pick<AwayItem, 'check_question' | 'check_noun' | 'summary'>): string | undefined => {
+  if (!item.check_question) return undefined;
+  const noun = item.check_noun?.trim();
+  if (noun) return `Check if the ${noun} went out`;
+  return /(?:^|[.!?]\s+)(Check whether\s.*)$/.exec((item.summary ?? '').replace(/\s+/g, ' ').trim())?.[1];
+};
 
 /**
  * Bots that need you, oldest ask first (S1: by how long the ask has waited, whatever its kind), one row
