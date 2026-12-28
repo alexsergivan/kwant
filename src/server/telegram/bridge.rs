@@ -233,6 +233,11 @@ async fn person_message(state: &AppState, runner: &Runner, link: &TelegramLink, 
         if let Some(ask) = state.db.telegram_open_asks(&space, "question", false).await.unwrap_or_default().into_iter().find(|a| a.message_id == Some(r)) {
             if state.db.telegram_close_ask(&ask.id).await.unwrap_or(false) {
                 match crate::server::questions::answer_via(state, &ask.ref_id, text, Some("telegram")).await {
+                    // They asked something or wait: the question stays open here too
+                    Some((q, _)) if q.status == "open" => {
+                        let _ = state.db.telegram_reopen_ask(&ask.id).await;
+                        runner.enqueue(chat_id, plain(&copy::still_open(&kwant_name(state, &q.kwant_id).await)));
+                    }
                     Some(_) => edit_answered(state, runner, &ask, &format!("{TEAL_CHECK} You answered · {}", hhmm(state).await)).await,
                     None => edit_answered(state, runner, &ask, &format!("{TEAL_CHECK} Answered in kwant · {}", hhmm(state).await)).await,
                 }

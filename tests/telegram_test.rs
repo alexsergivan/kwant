@@ -9,6 +9,7 @@ mod mock_telegram;
 use axum::http::StatusCode;
 use common::{call, call_with, setup, Env};
 use kwnt::broker::{ApprovalDecision, ApprovalRequest};
+use kwnt::db::framework_changes::{DriveState, Gate, NewChange, StepState};
 use kwnt::db::human_steps::HumanStepPlace;
 use kwnt::db::models::{NewApproval, NewKwant, NewMessage};
 use kwnt::db::questions::QuestionPlace;
@@ -558,11 +559,51 @@ async fn a_reply_answers_and_kwant_answers_edit_the_message() {
     assert!(edit.buttons().is_empty());
 }
 
+/// review-card-takes-a-question: a reply that asks something leaves the review's card open, here
+/// too; the next reply to the same message answers it.
+#[tokio::test]
+async fn a_question_back_leaves_a_reviews_card_open() {
+    let env = setup().await;
+    let tg = mock_telegram::shared();
+    let bot = paired(&env, tg, 32).await;
+    let q = ask(&env, "Code review still found 1 important thing to fix", &["Fix it", "Don’t fix it"]).await;
+    let steps = [("brainstorm", "done"), ("plan", "done"), ("build", "done"), ("review", "waiting"), ("finish", "upcoming")];
+    let step = |(id, status): (&str, &str)| StepState { id: id.into(), status: status.into(), file_path: None, since: None };
+    let new = NewChange {
+        team_id: "t".into(),
+        lead_bot_id: env.a.clone(),
+        context_id: general(&env).await,
+        message_id: None,
+        title: "add a search page".into(),
+        framework_id: "superpowers".into(),
+        stop_mode: "before_build".into(),
+        path: "all".into(),
+        path_by: "person".into(),
+        fallback_reason: None,
+        steps: steps.map(step).to_vec(),
+    };
+    let mut c = env.state.db.create_framework_change(&new).await.unwrap();
+    c.gate = Some(Gate { step_id: "review".into(), question_id: Some(q.id.clone()), asked_at: chrono::Utc::now() });
+    c.drive = DriveState { review_rounds: 3, findings: Some("Done: reviewed lin-x, 0 critical, 1 important".into()), ..Default::default() };
+    env.state.db.update_framework_change(&c).await.unwrap();
+
+    let msg = tg.wait_send(&bot, |c| c.text().contains("Code review still found")).await;
+    tg.reply_to(&bot, &PERSON, msg.message_id(), "which ones?");
+    let said = tg.wait_send(&bot, |c| c.text().contains("The question is still open")).await;
+    let who = env.state.db.get_kwant(&env.a).await.unwrap().unwrap().name;
+    assert_eq!(said.text(), format!("{who} got your message and answers in kwant. The question is still open: pick an answer above when you're ready."));
+    assert_eq!(env.state.db.get_question(&q.id).await.unwrap().unwrap().status, "open");
+    tg.reply_to(&bot, &PERSON, msg.message_id(), "fix only the first one");
+    tg.wait_edit(&bot, |c| c.message_id() == msg.message_id() && c.text().contains("✓ You answered · ")).await;
+    let got = env.state.db.get_question(&q.id).await.unwrap().unwrap();
+    assert_eq!((got.status.as_str(), got.answer.as_deref()), ("answered", Some("fix only the first one")));
+}
+
 #[tokio::test]
 async fn kinds_that_are_off_send_nothing() {
     let env = setup().await;
     let tg = mock_telegram::shared();
-    let bot = paired(&env, tg, 32).await;
+    let bot = paired(&env, tg, 33).await;
     let (s, v) = call(&env.app, "PATCH", BASE, Some(json!({"kinds": {"question": false}}))).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(v["kinds"]["question"], false);

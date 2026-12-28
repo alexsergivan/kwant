@@ -5961,7 +5961,7 @@ async fn send_chat_routed(
     }
 
     // Detect if a team is targeted
-    let target_team = if let Some(tid) = payload.team_id.as_ref().filter(|_| reply_bot.is_none()) {
+    let mut target_team = if let Some(tid) = payload.team_id.as_ref().filter(|_| reply_bot.is_none()) {
         team_by_id_or_name(&all_teams, tid).cloned()
     } else if let Some(tname) = team_mention {
         team_called(&all_teams, tname).cloned()
@@ -6128,6 +6128,18 @@ async fn send_chat_routed(
                 "kwant": asker,
                 "question_id": qid,
             })));
+        }
+        // It picked neither choice of a review's card: the card waits on and the bot that asked
+        // answers, in a team chat too, where the message would be routed like a new one
+        if super::questions::typed_keeps_open(&state, qid, &payload.prompt).await {
+            super::stage_engine::mark_kept(&state, &saved_user_msg, qid).await;
+            if awaiting.is_none() {
+                let card = state.db.get_question(qid).await.ok().flatten();
+                if let Some(k) = card.and_then(|q| all_kwants.iter().find(|k| k.id == q.kwant_id)) {
+                    awaiting = Some((k.clone(), Some(qid.clone())));
+                    target_team = None;
+                }
+            }
         }
     }
 
