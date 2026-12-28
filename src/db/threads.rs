@@ -710,6 +710,19 @@ impl Database {
         .await?)
     }
 
+    /// `lead`'s hand-offs from the channel `channel_id`, newest first. One from another chat isn't read,
+    /// so a row there that can't be read is no error here.
+    pub async fn list_delegations_from_channel(&self, lead: &str, channel_id: &str, limit: i64) -> Result<Vec<Delegation>, DbError> {
+        Ok(sqlx::query_as::<_, Delegation>(
+            "SELECT * FROM delegations WHERE lead_kwant_id = ? AND origin_channel_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+        )
+        .bind(lead)
+        .bind(channel_id)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
     /// The same task from the same lead to the same specialist, from the same chat, since `since`,
     /// that is still open or finished with a result. One that failed, was cancelled or was
     /// interrupted doesn't count, so retrying it right away is allowed.
@@ -927,6 +940,19 @@ impl Database {
         Ok(sqlx::query_scalar(sql).bind(chat).bind(mark).fetch_one(&self.pool).await?)
     }
 
+    /// Whether hand-off `id` waited for `after` when it was handed on, as its line in the chat says.
+    pub async fn first_waited_for(&self, id: &str, after: &str) -> Result<bool, DbError> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM messages WHERE meta IS NOT NULL AND json_valid(meta) \
+               AND json_extract(meta, '$.kind') = 'delegation_started' AND json_extract(meta, '$.delegation_id') = ? \
+               AND json_extract(meta, '$.after_delegation_id') = ?)",
+        )
+        .bind(id)
+        .bind(after)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
     /// Ends a delegation that is still parked behind `after`; `false` when it isn't any more (it
     /// started, it ended, or it was opened again).
     pub async fn end_parked_delegation(&self, id: &str, after: &str, status: &str, error: &str) -> Result<bool, DbError> {
@@ -1065,7 +1091,7 @@ impl Database {
                 again.push(d);
             } else {
                 sqlx::query(
-                    "UPDATE delegations SET status = 'interrupted', error = 'kwnt stopped before the task finished', ended_at = ? WHERE id = ?",
+                    "UPDATE delegations SET status = 'interrupted', error = 'kwant stopped before the task finished', ended_at = ? WHERE id = ?",
                 )
                 .bind(Utc::now())
                 .bind(&d.id)

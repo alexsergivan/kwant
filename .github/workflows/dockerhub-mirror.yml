@@ -104,10 +104,13 @@ jobs:
         run: |
           set -euo pipefail
           src="ghcr.io/alexsergivan/kwnt:${TAG}"
-          tags=(--tag "docker.io/alexsergivan/kwnt:${TAG}")
-          if [ "$LATEST" = "true" ]; then tags+=(--tag "docker.io/alexsergivan/kwnt:latest"); fi
           docker buildx imagetools inspect "$src"
-          docker buildx imagetools create "${tags[@]}" "$src"
+          docker buildx imagetools create --tag "docker.io/alexsergivan/kwnt:${TAG}" "$src"
+          # GHCR's :latest, not this tag's image: only this job run again, or "latest" ticked by hand for an
+          # older version, then can't move Docker Hub back. In a normal release the two are the same image.
+          if [ "$LATEST" = "true" ]; then
+            docker buildx imagetools create --tag "docker.io/alexsergivan/kwnt:latest" "ghcr.io/alexsergivan/kwnt:latest"
+          fi
 
       - name: Say that the mirror failed
         if: failure()

@@ -371,6 +371,9 @@ pub fn validate_user_home(
 pub struct Availability {
     pub states: HashMap<String, LlmProfileState>,
     pub with_key: HashSet<String>,
+    /// Custom API profiles on a service that runs nothing without a key (OpenRouter, NVIDIA; see
+    /// [`crate::drivers::custom::needs_key`]).
+    pub needs_key: HashSet<String>,
     /// Profiles whose last login check said signed out.
     pub signed_out: HashSet<String>,
     /// Profiles whose last login check said signed in.
@@ -388,8 +391,15 @@ pub enum SignInBar {
 }
 
 impl Availability {
-    /// Whether `p` passes `bar`: also never out of quota, and never an API-key profile without
-    /// its key.
+    /// Whether `p` can't run without a key and has none: an API-key profile, or a Custom API one on
+    /// a service that needs a key. Any other Custom API server may run without one. The web app's
+    /// `lacksKey` is the same rule.
+    pub fn lacks_key(&self, p: &LlmProfile) -> bool {
+        (p.kind == "api_key" || self.needs_key.contains(&p.id)) && !self.with_key.contains(&p.id)
+    }
+
+    /// Whether `p` passes `bar`: also never out of quota, and never without a key it needs
+    /// ([`Self::lacks_key`]).
     pub fn admits(&self, p: &LlmProfile, now: DateTime<Utc>, bar: SignInBar) -> bool {
         self.usable(p, now)
             && (bar == SignInBar::NotSignedOut
@@ -402,20 +412,18 @@ impl Availability {
     /// not it is out of usage right now. For showing an account as set up while it waits for its
     /// limit to reset; turn routing and failover use [`Self::admits`], which skips it.
     pub fn signed_in_ignoring_limit(&self, p: &LlmProfile) -> bool {
-        let keyless = p.kind == "api_key" && !self.with_key.contains(&p.id);
-        !keyless && !self.signed_out.contains(&p.id) && (p.kind == "api_key" || self.signed_in.contains(&p.id))
+        !self.lacks_key(p) && !self.signed_out.contains(&p.id) && (p.kind == "api_key" || self.signed_in.contains(&p.id))
     }
 
-    /// Whether `p` could take a turn now: not out of usage, not an API key without its key,
-    /// not known to be signed out.
+    /// Whether `p` could take a turn now: not out of usage, not without a key it needs
+    /// ([`Self::lacks_key`]), not known to be signed out.
     pub fn usable(&self, p: &LlmProfile, now: DateTime<Utc>) -> bool {
         let limited = self
             .states
             .get(&p.id)
             .and_then(|s| s.limited_until)
             .is_some_and(|t| t > now);
-        let keyless = p.kind == "api_key" && !self.with_key.contains(&p.id);
-        !limited && !keyless && !self.signed_out.contains(&p.id)
+        !limited && !self.lacks_key(p) && !self.signed_out.contains(&p.id)
     }
 }
 
@@ -558,7 +566,7 @@ pub fn global_order(
         };
         let live: Vec<&LlmProfile> = elig
             .iter()
-            .filter(|p| !avail.signed_out.contains(&p.id) && !(p.kind == "api_key" && !avail.with_key.contains(&p.id)))
+            .filter(|p| !avail.signed_out.contains(&p.id) && !avail.lacks_key(p))
             .collect();
         if !live.is_empty() && live.iter().all(|p| limited_until(p).is_some()) {
             plan.all_out_until = live.iter().filter_map(|p| limited_until(p)).min();
@@ -967,6 +975,31 @@ mod tests {
         let p = global_order(&space(), Engine::Claude, None, true, &with_key, now(), &OrderRules { host_head: false, eligible: &no_grok });
         // codex signed out, grok switched off, the Claude key has no key
         assert_eq!(plan_ids(&p), ["claude", "maestro"]);
+    }
+
+    /// A Custom API account on a service that needs a key ("maestro" here) goes by the rule for API-key
+    /// accounts; without the mark it is a server of one's own, tried without a key.
+    #[test]
+    fn a_custom_account_on_a_service_that_needs_a_key_is_skipped_without_one() {
+        let plan = |engine, avail: &Availability| {
+            global_order(&space(), engine, None, true, avail, now(), &OrderRules { host_head: false, eligible: &all_on })
+        };
+        let maestro = &space()[2];
+        let mut avail = limited(&[("claude", 3), ("codex", 5), ("grok", 9)]);
+        avail.signed_in.insert("maestro".into());
+        assert!(!avail.lacks_key(maestro) && avail.usable(maestro, now()) && avail.signed_in_ignoring_limit(maestro));
+        assert_eq!(plan_ids(&plan(Engine::Claude, &avail)), ["maestro"]);
+
+        avail.needs_key.insert("maestro".into());
+        assert!(avail.lacks_key(maestro) && !avail.usable(maestro, now()) && !avail.signed_in_ignoring_limit(maestro));
+        // Every account that could work is out of usage: neither keyless one keeps the turn from waiting
+        let p = plan(Engine::Claude, &avail);
+        assert!(p.attempts.is_empty());
+        assert_eq!(p.all_out_until, Some(now() + chrono::Duration::hours(3)));
+
+        avail.with_key.insert("maestro".into());
+        assert!(!avail.lacks_key(maestro) && avail.usable(maestro, now()) && avail.signed_in_ignoring_limit(maestro));
+        assert_eq!(plan_ids(&plan(Engine::Claude, &avail)), ["maestro"]);
     }
 
     #[test]
