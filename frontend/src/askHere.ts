@@ -12,7 +12,7 @@ import { parseMetaObject } from './questions';
 import { runAgainId } from './routineRunAgain';
 import { phaseOf, type PrepushCard } from './dev/prepush';
 import { plainError, plainLine, type PlainError } from './plainWords';
-import { checkLine, needsYouRows } from './chatsTab';
+import { askOrder, checkLine, needsYouRows } from './chatsTab';
 
 /** What resolves an item. Servers with Lin's 22i part send it as `action`; older ones get it inferred. */
 export type AskAction = 'retry' | 'continue' | 'ask_again' | 'answer' | 'decide' | 'browser' | 'tools' | 'run_again' | 'reply' | 'check';
@@ -378,10 +378,12 @@ export function isHere(item: Pick<AwayItem, 'kwant_id' | 'link'>, here: Here | n
   return 'direct' in t && t.direct === here.direct;
 }
 
-/** The open asks in the chat on screen, oldest first (the order the strip steps through), minus any just cleared. */
+/**
+ * The open asks in the chat on screen, minus any just cleared, in the order the strip steps through. It is the row's own
+ * (`askOrder`), so the strip opens on the one the row names.
+ */
 export function asksHere(waiting: AwayItem[], here: Here | null, cleared: ReadonlySet<string> = new Set()): AwayItem[] {
-  const ts = (i: AwayItem) => Date.parse(i.timestamp) || 0;
-  return waiting.filter((i) => onStrip(i) && !cleared.has(i.id) && isHere(i, here)).sort((a, b) => ts(a) - ts(b) || a.id.localeCompare(b.id));
+  return waiting.filter((i) => onStrip(i) && !cleared.has(i.id) && isHere(i, here)).sort(askOrder);
 }
 
 /** The strip's eyebrow and its name: "Quant needs you" for one, "2 things need you" for more. */

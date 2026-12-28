@@ -34,7 +34,7 @@ import { PlainMessage } from './Message';
 import type { PlainError } from '../plainWords';
 
 export interface NeedsYouStripProps {
-  /** The open asks in this chat, oldest first (`asksHere`). Nothing shows when empty. */
+  /** The open asks in this chat, in the order of its bot's row (`asksHere`). Nothing shows when empty. */
   asks: AwayItem[];
   /**
    * isolation-notice-once: messages whose card on screen already says an ask and has its Retry. Those asks aren't
@@ -58,7 +58,7 @@ export interface NeedsYouStripProps {
   onOpenInbox?: (item: AwayItem) => void;
   /** Bumped when a row was opened from the keyboard: focus moves to the strip, so its ask is read. */
   focusKey?: number;
-  /** The chat on screen; announcements only compare asks within one chat. */
+  /** The chat on screen: another one starts at its first ask, and announcements only compare asks within one chat. */
   hereKey?: string;
   phone?: boolean;
   /**
@@ -284,11 +284,17 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCard
     }, 120);
   }, [asks]);
 
-  const i = stripIndex(shown, shownId.current, index);
+  // Another chat starts at its first ask. In an open one the ask on screen stays, whatever arrives. While the last chat's
+  // strip fades out it is still that chat's, so its ask stays too.
+  const shownIn = useRef(hereKey);
+  const i = asks.length && shownIn.current !== hereKey ? 0 : stripIndex(shown, shownId.current, index);
   const item = shown[i];
   useEffect(() => {
     if (i !== index) setIndex(i);
   }, [i, index]);
+  useEffect(() => {
+    if (asks.length) shownIn.current = hereKey;
+  }, [asks.length, hereKey]);
   const itemId = item?.id ?? null;
   const { acting, clearing, error, sent, started, skipped, gone, switched } = (itemId && states[itemId]) || FRESH;
   // The one place an ask's leftovers go, whether the person stepped away or the ask on screen changed by itself.
