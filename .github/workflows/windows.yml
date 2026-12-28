@@ -297,7 +297,7 @@ jobs:
       - name: Build the NSIS installer
         working-directory: apps/mac
         shell: bash
-        run: npx --yes @tauri-apps/cli@2.12.4 build --ci --bundles nsis -- --locked
+        run: npx --yes @tauri-apps/cli@2.13.1 build --ci --bundles nsis -- --locked
       - name: Installer file
         id: nsis
         shell: pwsh
