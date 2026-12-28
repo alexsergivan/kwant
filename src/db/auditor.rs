@@ -413,12 +413,13 @@ impl Database {
         Ok(r.rows_affected() == 1)
     }
 
-    /// The reply a routine run posted, or a hand-off's result message (`kind` `routine` or
-    /// `delegation`, `source_id` the run or the delegation).
+    /// The reply a routine run posted, a hand-off's result message or a "worked ahead" post (`kind`
+    /// `routine`, `delegation` or `work_ahead`, `source_id` the run or the delegation).
     pub async fn source_result(&self, kind: &str, source_id: &str) -> Result<Option<super::models::Message>, DbError> {
         let sql = match kind {
             "routine" => "SELECT m.* FROM routine_runs r JOIN messages m ON m.id = r.message_id WHERE r.id = ?",
             "delegation" => "SELECT m.* FROM delegations d JOIN messages m ON m.id = d.result_message_id WHERE d.id = ?",
+            "work_ahead" => "SELECT m.* FROM work_ahead_runs r JOIN messages m ON m.id = r.message_id WHERE r.id = ?",
             _ => return Ok(None),
         };
         Ok(sqlx::query_as::<_, super::models::Message>(sql).bind(source_id).fetch_optional(&self.pool).await?)

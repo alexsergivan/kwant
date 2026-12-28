@@ -1033,7 +1033,8 @@ shows as a message in the challenger's or the owner's chat; what the person need
 task's audit.
 
 The challenger's prompt has the task's acceptance, **the owner's result**, its evidence and checks.
-The result is the routine run's reply or the hand-off's result message; otherwise the reply of the turn
+The result is the routine run's reply, the hand-off's result message or, for a "worked ahead" task still in
+review as it was posted, that post (never a later reply in the chat); otherwise the reply of the turn
 that handed the task in: the owner's first one in the task's chat since the hand-in, never a later one
 or one from before. Only a real reply counts: a turn waiting for a usage limit, a shared file's line, a
 mission line and a card are passed over, and a turn that was stopped, failed, went silent, hit a limit
