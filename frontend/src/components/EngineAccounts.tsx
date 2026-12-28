@@ -21,6 +21,7 @@ import {
   usageRows,
   usageStale,
   isThirdPartyLabel,
+  lacksKey,
   newAccountFor,
   profilesApi,
   customKindText,
@@ -892,7 +893,8 @@ const AccountRow: React.FC<{
               type="button"
               disabled={busy}
               onClick={() => run(() => profilesApi.check(p.id))}
-              className={p.custom?.status && p.custom.status !== 'ready' ? primaryBtn : quietBtn}
+              // Checking again can't help while the key it needs is missing: Add key is the main button then.
+              className={p.custom?.status && p.custom.status !== 'ready' && !lacksKey(p) ? primaryBtn : quietBtn}
             >
               <RefreshCw size={11} aria-hidden="true" /> Check again
             </button>
@@ -906,8 +908,8 @@ const AccountRow: React.FC<{
             type="button"
             disabled={busy}
             onClick={() => setKeyOpen((v) => !v)}
-            // A key is optional on a custom server, unless its server just refused the one it has.
-            className={p.custom?.status === 'key_rejected' || (!isCustom && !p.has_key) ? primaryBtn : quietBtn}
+            // The main button when the key is refused or missing. A key is optional only on servers not known to need one.
+            className={p.custom?.status === 'key_rejected' || lacksKey(p) ? primaryBtn : quietBtn}
             aria-expanded={keyOpen}
             data-key-button
           >
