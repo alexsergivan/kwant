@@ -193,6 +193,30 @@ async fn each_customer_gets_their_own_thread_and_only_their_reply() {
     assert_eq!(v["counts"]["active"], 2, "{v}");
 }
 
+/// lead-hears-who-wasnt-sent: the bot that answers customers also leads a team. "B is on it" in a
+/// customer's chat hands nothing on, as before, and starts no second turn there.
+#[tokio::test]
+async fn a_customers_chat_gets_no_turn_about_who_wasnt_sent() {
+    let env = setup().await;
+    env.state.db.set_setting("keep_going_turns", "2").await.unwrap();
+    let tg = mock_telegram::shared();
+    let bot = customers_on(&env, tg, 91).await;
+    let team = json!({"name": "unsent-desk", "lead_kwant_id": env.a, "member_kwants": [env.a, env.b]});
+    let (s, v) = call(&env.app, "POST", "/api/teams", Some(team)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let b = env.state.db.get_kwant(&env.b).await.unwrap().unwrap().name;
+    let reply = common::reply_once_marker(&format!("It is on its way UNSENT70. @{b} please send the parcel."));
+    tg.text(&bot, &ANN, &format!("Where is my parcel? {reply}"));
+    tg.wait_send(&bot, |c| c.text().contains("UNSENT70")).await;
+    let thread = chat_row(&env, &ANN).await.thread_id;
+    wait_for("the customer's chat to be quiet", || async { !env.state.turns.has_job(&thread) }).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let msgs = env.state.db.list_messages(&thread, 100).await.unwrap();
+    assert_eq!(msgs.iter().filter(|m| m.sender_role == "kwant").count(), 1, "one answer: {msgs:?}");
+    assert_eq!(tg.sent(&bot).iter().filter(|c| c.chat() == ANN.id).count(), 1);
+    assert!(invocations_with("[kwnt: Not sent to ").is_empty());
+}
+
 #[tokio::test]
 async fn groups_channels_bots_and_forwards_are_ignored() {
     let env = setup().await;
