@@ -1714,6 +1714,16 @@ fn round_body(
 /// What a reply with no text says.
 const NO_CONTENT: &str = "No response content";
 
+/// Starts the note under a streamed reply that broke off, before why.
+const STOPPED_EARLY: &str = "⚠️ The reply stopped early: ";
+
+/// The line of an error result's `text` that says why it failed, without its own ⚠️: a broken
+/// stream's note, which stands under what had arrived ([`stream_reply`]), else the first line.
+pub(crate) fn error_line(text: &str) -> Option<&str> {
+    let note = text.lines().rev().find(|l| l.starts_with(STOPPED_EARLY));
+    note.into_iter().chain(text.lines()).map(|l| l.trim().trim_start_matches("⚠️").trim_start()).find(|l| !l.is_empty())
+}
+
 /// What [`stream_reply`] read.
 struct Streamed {
     text: String,
@@ -1721,6 +1731,8 @@ struct Streamed {
     stop: Option<Stop>,
     /// A declined reply's policy area, for the log.
     category: Option<String>,
+    /// The stream broke off: `text` is what had arrived and a note, not a whole reply.
+    broke: bool,
 }
 
 /// Reads a streamed reply (server-sent events, OpenAI or Anthropic shaped), sending each piece
@@ -1749,10 +1761,10 @@ async fn stream_reply(
         }
         let (usage, stop, category) = (Usage::parse(&reply["usage"]), stop_of(&reply), declined_category(&reply));
         let Some(text) = reply_text(&reply).filter(|_| stop != Some(Stop::Declined)) else {
-            return Some(Streamed { text: NO_CONTENT.into(), usage, stop, category });
+            return Some(Streamed { text: NO_CONTENT.into(), usage, stop, category, broke: false });
         };
         let _ = event_tx.send(RuntimeEvent::TextDelta(text.clone())).await;
-        return Some(Streamed { text, usage, stop, category });
+        return Some(Streamed { text, usage, stop, category, broke: false });
     }
     // Until something is shown or the wait ran out: a server that hung for that long isn't asked twice
     let mut may_ask_again = may_ask_again;
@@ -1824,6 +1836,7 @@ async fn stream_reply(
     }
     // Declined is how the reply ended, whatever happened to the stream after it: not asked again
     let failure = failure.filter(|_| stop != Some(Stop::Declined));
+    let broke = failure.is_some();
     if let Some(why) = failure {
         // The line below says how it ended
         stop = None;
@@ -1831,7 +1844,7 @@ async fn stream_reply(
             tracing::info!(error = %why, "a streamed reply failed before anything was shown");
             return None;
         }
-        let note = format!("{}⚠️ The reply stopped early: {why}", if text.is_empty() { "" } else { "\n\n" });
+        let note = format!("{}{STOPPED_EARLY}{why}", if text.is_empty() { "" } else { "\n\n" });
         text.push_str(&note);
         let _ = event_tx.send(RuntimeEvent::TextDelta(note)).await;
     } else if text.is_empty() {
@@ -1842,7 +1855,7 @@ async fn stream_reply(
     if let Some(u) = usage.as_mut() {
         u.cost = u.cost.or(header_cost);
     }
-    Some(Streamed { text, usage: usage.filter(|u| u.tokens() > 0), stop, category })
+    Some(Streamed { text, usage: usage.filter(|u| u.tokens() > 0), stop, category, broke })
 }
 
 /// The policy area Anthropic names for a declined reply (`stop_details.category`), in a whole reply
@@ -1903,6 +1916,8 @@ struct Tally {
     largest: (usize, u64),
     /// The model declined the request, so the turn's text is kwant's line about that, not a reply.
     declined: bool,
+    /// The turn's streamed reply broke off, so its text is a part of an answer and a note.
+    broke: bool,
 }
 
 impl ChatRequest<'_> {
@@ -2407,8 +2422,9 @@ impl ApiDriver {
                 let resp = self.send_giving_way(request, &mut body, &mut asked).await?;
                 reply = stream_reply(resp, anthropic, false, event_tx).await;
             }
-            let Streamed { mut text, usage, stop, category } =
-                reply.unwrap_or_else(|| Streamed { text: NO_CONTENT.into(), usage: None, stop: None, category: None });
+            let Streamed { mut text, usage, stop, category, broke } =
+                reply.unwrap_or_else(|| Streamed { text: NO_CONTENT.into(), usage: None, stop: None, category: None, broke: false });
+            request.tally().broke = broke;
             if let Some(u) = usage {
                 u.log(request.model);
             }
@@ -2799,7 +2815,8 @@ impl Driver for ApiDriver {
             let mut gateway_said = false;
             let (text, tokens, streamed, is_error) = match outcome {
                 Ok((text, tokens, streamed)) => {
-                    let failed = request.tally().declined || text.starts_with(FAILED_AFTER_TOOLS) || text == NO_ROOM_LEFT || text == TOO_LONG_TO_SEND;
+                    let ended = { let t = request.tally(); t.declined || t.broke };
+                    let failed = ended || text.starts_with(FAILED_AFTER_TOOLS) || text == NO_ROOM_LEFT || text == TOO_LONG_TO_SEND;
                     (text, tokens, streamed, failed)
                 }
                 // The hosted account is the only one: its pause, a prompt too long and an outage
@@ -3828,6 +3845,14 @@ mod tests {
         assert_eq!(text, "Hi");
         let u = usage.unwrap();
         assert_eq!((u.input, u.cache_read, u.output, u.tokens()), (3, 2000, 5, 2008));
+    }
+
+    #[test]
+    fn an_error_results_reason_is_its_note_or_its_first_line() {
+        assert_eq!(error_line("Half\n\nof it\n\n⚠️ The reply stopped early: the stream was cut off"), Some("The reply stopped early: the stream was cut off"));
+        assert_eq!(error_line("⚠️ The reply stopped early: overloaded"), Some("The reply stopped early: overloaded"));
+        assert_eq!(error_line("\n⚠️ API Error: 400\nmore"), Some("API Error: 400"));
+        assert_eq!(error_line(" \n⚠️\n"), None);
     }
 
     #[test]
