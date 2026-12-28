@@ -165,12 +165,13 @@ export function engineOfModel(model: string | null | undefined): Engine | null {
   return null;
 }
 
-/** An engine's profiles in the order turns try them: default first, then by priority. */
+/** An engine's profiles in the order turns try them: default first, then by priority. Equal ones keep the server's
+ *  order (oldest first), which is the one it tries. */
 export function profilesForEngine(profiles: Profile[], engine: Engine | null): Profile[] {
   if (!engine) return [];
   return profiles
     .filter((p) => p.engine === engine)
-    .sort((a, b) => Number(b.is_default) - Number(a.is_default) || a.priority - b.priority || a.name.localeCompare(b.name));
+    .sort((a, b) => Number(b.is_default) - Number(a.is_default) || a.priority - b.priority);
 }
 
 export const isLoginDone = (s: LoginStatus) => s !== 'starting' && s !== 'waiting';
@@ -534,11 +535,11 @@ export function accountsForCard(profiles: Profile[], card: string): Profile[] {
     );
 }
 
-/** What turn routing asks of an account (Availability::usable on the server): not out of usage, not an
- * API-key account without its key, and not signed out on its last check. Not checked yet still counts,
+/** What turn routing asks of an account (Availability::usable on the server): not out of usage, not
+ * without a key it needs (`lacksKey`), and not signed out on its last check. Not checked yet still counts,
  * so the server tries it; a refused turn's "auth" error doesn't matter until a check says signed out. */
 export const accountRoutable = (p: Profile, now = Date.now()) =>
-  !activeLimit(p.limited_until, now) && !(p.kind === 'api_key' && !p.has_key) && p.signed_in !== false && (p.kind !== 'custom_api' || !p.custom?.status || p.custom.status === 'ready');
+  !activeLimit(p.limited_until, now) && !lacksKey(p) && p.signed_in !== false && (p.kind !== 'custom_api' || !p.custom?.status || p.custom.status === 'ready');
 
 /** Could run a turn as last checked: on, signed in (or keyed), not out of usage. */
 export const accountUsable = (p: Profile, now = Date.now()) =>
