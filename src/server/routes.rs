@@ -2842,12 +2842,18 @@ impl TurnOpts {
             || super::dev::reading_purpose(self.purpose.as_deref())
     }
 
+    /// The turn was started by the person's own message or answer, also when the chat's newest line is
+    /// something else by now: a message sent while the bot still answers waits for that reply, which is
+    /// saved after it.
+    pub(super) fn for_the_person(&self) -> bool {
+        self.persons_answer || (self.nav_prompt.is_some() && self.source.as_ref().is_some_and(|s| s.kind == "person"))
+    }
+
     /// The turn carries the person's own message or answer and shows its failure in their chat: when
     /// nothing can run it because of a lost sign-in, it is kept and answered after the next one (see
     /// [`super::kept_messages`]). Hand-offs, routines and kwant's own turns aren't.
     fn kept_for_sign_in(&self) -> bool {
-        let persons = self.persons_answer || (self.nav_prompt.is_some() && self.source.as_ref().is_some_and(|s| s.kind == "person"));
-        persons && !self.no_park() && !self.unsaved && !self.quiet_failure && self.purpose.is_none() && self.delegation_id.is_none()
+        self.for_the_person() && !self.no_park() && !self.unsaved && !self.quiet_failure && self.purpose.is_none() && self.delegation_id.is_none()
     }
 
     /// The link to open in the bot browser before the turn: only a full link in the person's own
@@ -9610,6 +9616,7 @@ mod tests {
         let theirs = || TurnOpts { source: Some(super::super::bot_status::TurnSource::person()), ..person_turn() };
         assert!(theirs().kept_for_sign_in());
         assert!(TurnOpts { persons_answer: true, ..Default::default() }.kept_for_sign_in());
+        assert!(!TurnOpts { source: Some(super::super::bot_status::TurnSource::sender(false)), ..person_turn() }.for_the_person(), "a bot's chat-API message");
         for (what, opts) in [
             ("a turn nobody typed", TurnOpts { source: Some(super::super::bot_status::TurnSource::person()), ..Default::default() }),
             ("another source", person_turn()),

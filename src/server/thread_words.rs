@@ -71,12 +71,13 @@ pub(super) struct Hears {
 }
 
 /// Whether this turn may hear what the person wrote elsewhere: the lead hearing its results, or a
-/// turn for the person's own message or answer (`persons`). Never one for somebody outside, whose
+/// turn for the person's own message or answer ([`TurnOpts::for_the_person`], or `persons`, the
+/// person's message it was found to answer). Never one for somebody outside, whose
 /// reply others read, nor one kwant started for a purpose of its own. Read before [`note`], as a
 /// turn's options can't be held across an await.
 pub(super) fn hears(opts: &TurnOpts, persons: Option<&Message>) -> Option<Hears> {
     let own = opts.stage_turn() && !opts.no_tools && !opts.asks_its_own_way();
-    let persons = opts.persons_answer || persons.is_some_and(|m| is_persons(m) && !crate::drivers::from_routine(m));
+    let persons = opts.for_the_person() || persons.is_some_and(|m| is_persons(m) && !crate::drivers::from_routine(m));
     (own && (opts.lead_resume || persons)).then_some(Hears { results: opts.lead_resume })
 }
 
