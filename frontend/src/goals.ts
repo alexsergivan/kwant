@@ -715,11 +715,13 @@ export function goalEventText(e: Pick<GoalEvent, 'kind' | 'actor' | 'detail'>, n
       return Number.isFinite(n) && n > 1 ? `Trying another fix (attempt ${n})` : 'Trying another fix';
     }
     case 'conflict': {
-      const other = s(d.goal_title) ?? s(d.other_title);
+      // The server writes the other goal's name as `after_title`.
+      const other = s(d.after_title) ?? s(d.goal_title) ?? s(d.other_title);
       return other ? `Fixing “${other}” broke this goal` : 'Fixing another goal broke this one';
     }
     case 'waiting': {
-      const other = s(d.waiting_title) ?? s(d.goal_title);
+      // The server writes the other goal's name as `title`.
+      const other = s(d.waiting_title) ?? s(d.goal_title) ?? s(d.title);
       return other ? `Waiting for “${other}” to finish its fix` : 'Waiting for another fix in the same folder';
     }
     case 'no_new_fix': {
