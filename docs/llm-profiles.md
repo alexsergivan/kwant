@@ -307,3 +307,6 @@ model gets `400`.
 - `turn_ended` `{"kwant_id", "context_id", "outcome": "completed"|"failed"|"cancelled"}`: always follows `turn_started`
 - `profile_switched` `{"kwant_id", "from_profile_id", "from_name", "to_profile_id", "to_name", "class": "quota"|"auth", "retry_at"?}`
 - `TurnComplete` gains `"kwant_id"` and `"profile_id"`; `Error` gains `"kwant_id"`
+
+After 15 seconds without an event the stream sends `event: alive`, a named event whose data is the plain word `alive`,
+not JSON. `onmessage` doesn't hear it; `addEventListener('alive', …)` does.
