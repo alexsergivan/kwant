@@ -794,6 +794,15 @@ pub(crate) fn flag_value_end(text: &str, start: usize, end: usize) -> Option<usi
     Some(words_behind_flag_value(text, at).last().map_or(0, |w| w.1).max(value_to(text, &name, at)))
 }
 
+/// Where the value ends of the name ending in `cookie` at `end`, or `None` when no `:` or `=` follows it.
+/// The live text asks this, and waits until all of it is there.
+pub(crate) fn cookie_value_end(text: &str, end: usize) -> Option<usize> {
+    let rest = &text[end..];
+    let rest = rest.strip_prefix(['"', '\'']).unwrap_or(rest).trim_start_matches(' ');
+    let value = rest.strip_prefix([':', '='])?.trim_start_matches(' ');
+    Some(value_to(text, "cookie", text.len() - value.len()))
+}
+
 /// Whether the word at `at`, right after an `Authorization` scheme, is a key or stands in for one, so it
 /// is no label although a `:` or `=` ends it: a key padded with one `=` (`dXNlcjpwYXNzMQ=`, also behind
 /// an account's name, `reports:dXNl…`), or a placeholder before a sentence's colon (`<token>`, `$TOKEN`,

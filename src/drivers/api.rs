@@ -2502,7 +2502,7 @@ impl ApiDriver {
                 }
             };
             tracing::info!(kwant = %caller.kwant_id, stopped = last_word, "the turn's last steps brought nothing new");
-            let _ = event_tx.send(RuntimeEvent::ThinkingDelta(told.to_string())).await;
+            let _ = event_tx.send(RuntimeEvent::ThinkingDelta(format!("{told}\n"))).await;
             if last_word && !strict_roles {
                 messages.push(json!({"role": "user", "content": told}));
             } else if let Some(last) = messages.last_mut() {
