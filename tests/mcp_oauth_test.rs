@@ -657,21 +657,28 @@ fn refreshes(e: &Env) -> u64 {
     e.mock.refreshes.load(Ordering::SeqCst)
 }
 
+/// Every 401 the server sent so far. Starting a sign-in already gets one (kwnt asks without a token
+/// to learn where to sign in), so a test counts from what it was right after the sign-in.
+fn refusals(e: &Env) -> u64 {
+    e.mock.refusals.load(Ordering::SeqCst)
+}
+
 #[tokio::test]
 async fn a_sign_in_that_runs_out_between_two_calls_is_renewed_and_the_call_sent_again() {
     let e = env(oauth_mock::MockOptions::default()).await;
     let id = create_http_server(&e).await;
     sign_in(&e, &id).await;
+    let before = refusals(&e);
     let kwant = bot_with(&e, &id).await;
     let (ctx, turn) = turn_of(&e, &kwant).await;
     assert_eq!(whoami(&e, &turn).await, (false, "signed in to the mock".to_string()));
 
     run_out(&e, &id).await;
     assert_eq!(whoami(&e, &turn).await, (false, "signed in to the mock".to_string()));
-    assert_eq!((refreshes(&e), e.mock.refusals.load(Ordering::SeqCst)), (1, 1), "one refusal, one renewal");
+    assert_eq!((refreshes(&e), refusals(&e) - before), (1, 1), "one refusal, one renewal");
     // The turn goes on with the new token
     assert!(!whoami(&e, &turn).await.0);
-    assert_eq!((refreshes(&e), e.mock.refusals.load(Ordering::SeqCst)), (1, 1));
+    assert_eq!((refreshes(&e), refusals(&e) - before), (1, 1));
     let new = stored_token(&e, &id).await.unwrap().access_token;
     assert!(ctx.secret_values().contains(&new), "the new token is masked in what tools say");
     assert_eq!(ctx.take_records().iter().filter(|r| r["status"] == "ok").count(), 3);
@@ -714,15 +721,16 @@ async fn a_sign_in_that_is_gone_fails_the_call_as_before_and_is_not_retried() {
     let e = env(oauth_mock::MockOptions::default()).await;
     let id = create_http_server(&e).await;
     sign_in(&e, &id).await;
+    let before = refusals(&e);
     let kwant = bot_with(&e, &id).await;
     let (_, turn) = turn_of(&e, &kwant).await;
     assert!(!whoami(&e, &turn).await.0);
 
     e.mock.revoke_all();
-    for refusals in 1..=2 {
+    for calls in 1..=2 {
         let (failed, text) = whoami(&e, &turn).await;
         assert!(failed && text.contains("Tool call failed: transport error: HTTP 401 Unauthorized"), "{text}");
-        assert_eq!(e.mock.refusals.load(Ordering::SeqCst), refusals, "each call is sent once");
+        assert_eq!(refusals(&e) - before, calls, "each call is sent once");
     }
     assert_eq!(refreshes(&e), 0);
     assert!(stored_token(&e, &id).await.is_none(), "the server needs a new sign-in");
@@ -735,15 +743,16 @@ async fn a_renewed_token_that_is_refused_too_ends_the_retries() {
     let e = env(oauth_mock::MockOptions::default()).await;
     let id = create_http_server(&e).await;
     sign_in(&e, &id).await;
+    let before = refusals(&e);
     let kwant = bot_with(&e, &id).await;
     let (_, turn) = turn_of(&e, &kwant).await;
     assert!(!whoami(&e, &turn).await.0);
 
     e.mock.refuse_every_token();
     assert!(whoami(&e, &turn).await.0);
-    assert_eq!((refreshes(&e), e.mock.refusals.load(Ordering::SeqCst)), (1, 2));
+    assert_eq!((refreshes(&e), refusals(&e) - before), (1, 2));
     assert!(whoami(&e, &turn).await.0);
-    assert_eq!((refreshes(&e), e.mock.refusals.load(Ordering::SeqCst)), (1, 3));
+    assert_eq!((refreshes(&e), refusals(&e) - before), (1, 3));
     mcp_runtime::finish_turn(&e.state, &turn).await;
 }
 
