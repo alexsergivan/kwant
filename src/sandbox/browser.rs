@@ -165,21 +165,25 @@ async fn await_reply(ws: &mut WsStream, id: u64) -> Result<Result<Value, Browser
     Err(BrowserError::Closed)
 }
 
-/// `get(el, name)` and `run(el, name, …)` for the page scripts: `el.name` and `el.name(…)` as the
-/// browser itself answers them. A form answers `el.matches` and the like with its own field of
-/// that name when it has one, and in the page's own world a document with its form, image or
-/// frame, so a script that may meet either reads them this way.
+/// `get(el, name)` and `run(el, name, …)` for the page scripts: `el.name` and `el.name(…)`, but
+/// never a form's own field of that name, nor, in the page's own world, the document's form, image
+/// or frame. For those the browser's own answer counts (`past`). Everything else, also what a
+/// page's script keeps on an element, reads as `el.name` does.
 macro_rules! page_reads {
     () => {
         r#"
-  var natives = new Map();
+  function past(el, name) {
+    for (var p = Object.getPrototypeOf(el), d; p && !d; p = Object.getPrototypeOf(p)) d = Object.getOwnPropertyDescriptor(p, name);
+    return d && (d.get ? d.get.call(el) : d.value);
+  }
   function get(el, name) {
-    var kind = Object.getPrototypeOf(el), known = natives.get(kind);
-    if (!known) natives.set(kind, known = Object.create(null));
-    var d = known[name];
-    for (var p = kind; p && !d; p = Object.getPrototypeOf(p)) d = Object.getOwnPropertyDescriptor(p, name);
-    known[name] = d = d || {};
-    return d.get ? d.get.call(el) : d.value;
+    var v = el[name], own = v && typeof v === 'object' && Object.getOwnPropertyDescriptor(el, name);
+    if (!own || own.get) return v;
+    // A script's own value is mostly writable on a form, and no form is a field of one. On a
+    // document only the page's elements tell
+    var named = past(el, 'nodeType') === 9 ? past(el, 'querySelector').call(el, '[name=' + name + '],[id=' + name + ']')
+      : past(el, 'localName') === 'form' && !own.writable && own.configurable && past(v, 'localName') !== 'form';
+    return named ? past(el, name) : v;
   }
   function run(el, name, ...args) { return get(el, name).apply(el, args); }"#
     };
@@ -828,27 +832,34 @@ const PAYMENT_SIGNALS_JS: &str = concat!(r#"function (needle) {"#, page_reads!()
     try { all = run(root, 'querySelectorAll', '*'); } catch (e) { return; }
     for (var i = 0; i < all.length; i++) {
       var el = all[i];
-      if (get(el, 'shadowRoot')) walk(get(el, 'shadowRoot'));
-      if (get(el, 'tagName') === 'IFRAME') {
-        var host = '';
-        try { host = new URL(el.src, location.href).hostname; } catch (e) {}
-        if (shown(el)) frames.push({ host: host, title: (get(el, 'title') || get(el, 'name') || '').slice(0, 120) });
-        try { var d = get(el, 'contentDocument'); if (d) walk(d); } catch (e) {}
-        continue;
-      }
-      if (isCard(el) && shown(el)) cards++;
+      // One that can't be read never stops the check: it counts as a card field, so a button asks
+      try {
+        if (get(el, 'shadowRoot')) walk(get(el, 'shadowRoot'));
+        if (get(el, 'tagName') === 'IFRAME') {
+          var host = '';
+          try { host = new URL(el.src, location.href).hostname; } catch (e) {}
+          if (shown(el)) frames.push({ host: host, title: (get(el, 'title') || get(el, 'name') || '').slice(0, 120) });
+          try { var d = get(el, 'contentDocument'); if (d) walk(d); } catch (e) {}
+          continue;
+        }
+        if (isCard(el) && shown(el)) cards++;
+      } catch (e) { cards++; }
     }
   }
   walk(document);
   function formOf(el) {
-    var f = get(el, 'form') || run(el, 'closest', 'form');
+    var f = get(el, 'form') || (get(el, 'closest') && run(el, 'closest', 'form'));
     return f || null;
   }
-  // The address a form or a button names
+  // The address a form or a button names. A form answers `f.action`, `f.getAttribute` and the like
+  // with its field of that name when it has one, so these are read past its fields
   function address(el, attribute) {
-    var a = run(el, 'getAttribute', attribute);
+    var a = Element.prototype.getAttribute.call(el, attribute);
     if (!a) return '';
-    try { return new URL(a, get(el, 'baseURI')).href; } catch (e) { return a; }
+    try { return new URL(a, Object.getOwnPropertyDescriptor(Node.prototype, 'baseURI').get.call(el)).href; } catch (e) { return a; }
+  }
+  function formElements(f) {
+    return Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, 'elements').get.call(f);
   }
   // The addresses that the submit buttons Enter may press in a field name for themselves. That is
   // the form's first one in page order; each says which form it belongs to, which counts those
@@ -861,7 +872,7 @@ const PAYMENT_SIGNALS_JS: &str = concat!(r#"function (needle) {"#, page_reads!()
     // In these the page's own script says what Enter does, so each button counts
     var scripted = tag === 'TEXTAREA' || tag.indexOf('-') > 0 || (get(field, 'isContentEditable') && ['BUTTON', 'A', 'SUMMARY', 'INPUT'].indexOf(tag) < 0);
     if (!oneLine && !scripted) return [];
-    try { all = run(run(f, 'getRootNode'), 'querySelectorAll', 'button, input'); } catch (e) { all = get(f, 'elements'); }
+    try { all = run(Node.prototype.getRootNode.call(f), 'querySelectorAll', 'button, input'); } catch (e) { all = formElements(f); }
     var buttons = Array.prototype.filter.call(all, function (b) {
       return b.form === f && (b.type === 'submit' || b.type === 'image');
     });
@@ -885,7 +896,7 @@ const PAYMENT_SIGNALS_JS: &str = concat!(r#"function (needle) {"#, page_reads!()
     // An open list of suggestions with one marked: Enter takes that one
     var root = run(el, 'getRootNode'), marked = attr('aria-activedescendant');
     if (marked && attr('aria-expanded') === 'true' && get(root, 'getElementById') && run(root, 'getElementById', marked)) return true;
-    if (f && /^get$/i.test(run(f, 'getAttribute', 'method') || '')) return true;
+    if (f && /^get$/i.test(Element.prototype.getAttribute.call(f, 'method') || '')) return true;
     if (/^(q|s|query)$/i.test(attr('name'))) return true;
     var named = get(el, 'labels') && get(el, 'labels')[0] ? get(el, 'labels')[0].innerText : '';
     return [attr('aria-label'), named, attr('placeholder'), attr('data-placeholder'), attr('title'), attr('name'), get(el, 'id')].some(function (n) {
@@ -897,13 +908,15 @@ const PAYMENT_SIGNALS_JS: &str = concat!(r#"function (needle) {"#, page_reads!()
   function pressedByEnter(el, f) {
     if (get(el, 'tagName') === 'IFRAME' || (get(el, 'tagName').indexOf('-') > 0 && !run(el, 'hasAttribute', 'tabindex'))) return [''];
     if (!f || (get(el, 'tagName') !== 'INPUT' && get(el, 'tagName') !== 'SELECT')) return [];
-    return Array.prototype.filter.call(get(f, 'elements'), function (b) {
+    return Array.prototype.filter.call(formElements(f), function (b) {
       return b.type === 'submit' && (b.tagName === 'BUTTON' || b.tagName === 'INPUT');
     }).slice(0, 10).map(function (b) {
       var name = b.getAttribute('aria-label') || (b.tagName === 'INPUT' ? b.value : b.innerText) || b.title || '';
       return name.replace(/\s+/g, ' ').trim().slice(0, 80);
     });
   }
+  // What read says, or other when it meets a control that can't be read
+  function or(other, read) { try { return read(); } catch (e) { return other; } }
   // made: the name is the page's words next to a control that had none (see CLICKABLES_JS)
   function describe(el, label, made) {
     if (!el) return null;
@@ -917,10 +930,10 @@ const PAYMENT_SIGNALS_JS: &str = concat!(r#"function (needle) {"#, page_reads!()
     if (made && kind !== 'field' && !get(el, 'isContentEditable') && role !== 'textbox') kind = 'button';
     var f = formOf(el), action = '', formCard = false;
     if (f) {
-      var a = run(el, 'getAttribute', 'formaction') ? get(el, 'formAction') : address(f, 'action');
+      var a = get(el, 'getAttribute') && run(el, 'getAttribute', 'formaction') ? get(el, 'formAction') : address(f, 'action');
       action = String(a || '');
-      var inputs = run(f, 'querySelectorAll', 'input');
-      for (var i = 0; i < inputs.length; i++) if (isCard(inputs[i])) { formCard = true; break; }
+      var inputs = Element.prototype.querySelectorAll.call(f, 'input');
+      for (var i = 0; i < inputs.length; i++) if (or(true, function () { return isCard(inputs[i]); })) { formCard = true; break; }
     }
     // What typing fills in rather than presses; a label stands for its control
     var held = tag === 'LABEL' ? get(el, 'control') : el, takesText = false;
@@ -930,7 +943,8 @@ const PAYMENT_SIGNALS_JS: &str = concat!(r#"function (needle) {"#, page_reads!()
       else takesText = h === 'TEXTAREA' || h === 'SELECT' || (h !== 'BUTTON' && h !== 'A' && h !== 'SUMMARY' && get(held, 'isContentEditable'));
     }
     return { label: label || '', kind: kind, in_form: !!f, form_action: action, form_card: formCard, card_field: isCard(el), made_name: !!made, takes_text: takesText,
-      enter_sends_to: enterSendsTo(el, f), enter_looks_up: looksUp(el, f), enter_presses: pressedByEnter(el, f) };
+      enter_sends_to: or([], function () { return enterSendsTo(el, f); }), enter_looks_up: or(false, function () { return looksUp(el, f); }),
+      enter_presses: or([''], function () { return pressedByEnter(el, f); }) };
   }
   var target = null;
   if (needle) {
@@ -939,7 +953,7 @@ const PAYMENT_SIGNALS_JS: &str = concat!(r#"function (needle) {"#, page_reads!()
     if (m) {
       target = describe(m.el, m.label, listed ? !!listed.items[needle - 1].made : m.made);
       // What the bot's list calls it, and its name for screen readers ("Go" may be "Submit order")
-      target.also_reads = [listed ? listed.items[needle - 1].label : m.item.label, run(m.el, 'getAttribute', 'aria-label')]
+      target.also_reads = [listed ? listed.items[needle - 1].label : m.item.label, Element.prototype.getAttribute.call(m.el, 'aria-label')]
         .map(function (n) { return (n || '').replace(/\s+/g, ' ').trim().slice(0, 80); }).filter(Boolean);
     }
   } else {
@@ -1757,15 +1771,18 @@ const AUTOFILL_SCRIPT: &str = concat!(r#"
     function postsHere(input) {
         var f = input.form;
         if (!f) return true;
-        var base = get(f, 'baseURI');
+        // A form answers `f.getAttribute`, `f.action`, `f.baseURI` and the like with its field
+        // of that name when it has one, so these are read past its fields
+        var attr = Element.prototype.getAttribute;
+        var base = Object.getOwnPropertyDescriptor(Node.prototype, 'baseURI').get.call(f);
         function here(address) {
             if (!address) return true;
             try { return new URL(address, base).origin === location.origin; } catch (e) { return false; }
         }
         // A submit button can have its own address. Each button says which form it belongs to,
         // which counts those outside it too, and image buttons, which `f.elements` leaves out
-        return here(run(f, 'getAttribute', 'action')) && Array.prototype.every.call(document.querySelectorAll('button, input'), function(b) {
-            return b.form !== f || (b.type !== 'submit' && b.type !== 'image') || here(run(b, 'getAttribute', 'formaction'));
+        return here(attr.call(f, 'action')) && Array.prototype.every.call(document.querySelectorAll('button, input'), function(b) {
+            return b.form !== f || (b.type !== 'submit' && b.type !== 'image') || here(attr.call(b, 'formaction'));
         });
     }
     function set(input, value) {
