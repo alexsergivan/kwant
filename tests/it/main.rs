@@ -83,6 +83,7 @@ mod dropped_retry_says_so_test;
 
 // Groups 5 and 6: a browser step whose answer never came
 mod click_by_number_test;
+mod control_a_step_hits_test;
 mod enter_can_send_test;
 mod lost_browser_answer_test;
 

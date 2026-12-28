@@ -139,12 +139,20 @@ pub fn outward(name: &str, args: &str) -> bool {
 }
 
 /// Words that, standing whole in what a clicked control reads, say the click may send something.
-const SENDING_WORDS: &[&str] = &["send", "post", "publish", "pay", "buy", "submit", "tweet", "reply"];
+const SENDING_WORDS: &[&str] = &["send", "post", "publish", "pay", "buy", "submit", "tweet", "reply", "checkout", "subscribe"];
+
+/// Words that say it only next to each other: "Confirm" alone may be anything.
+const SENDING_PAIRS: &[[&str; 2]] = &[["place", "order"], ["confirm", "order"], ["confirm", "purchase"], ["confirm", "payment"], ["confirm", "booking"]];
 
 /// Whether a control that reads `label` sends something: one of the words stands in it as a whole
-/// word ("Send newsletter", "Post reply"; not "Posts" or "Sender"). For browser clicks only.
+/// word ("Send newsletter", "Post reply"; not "Posts" or "Sender"), or a pair does ("Place your
+/// order"), or it ends in "check out" (not "Check out our blog"). For browser steps only.
 pub fn says_it_sends(label: &str) -> bool {
-    label.split(|c: char| !c.is_alphanumeric()).any(|word| SENDING_WORDS.iter().any(|s| word.eq_ignore_ascii_case(s)))
+    let label = label.to_ascii_lowercase();
+    let words: Vec<&str> = label.split(|c: char| !c.is_alphanumeric()).filter(|w| !matches!(*w, "" | "your" | "my")).collect();
+    words.iter().any(|w| SENDING_WORDS.contains(w))
+        || words.windows(2).any(|pair| SENDING_PAIRS.iter().any(|p| p == pair))
+        || words.ends_with(&["check", "out"])
 }
 
 /// The step a restart cut off mid-call that reaches outside, if any: then the reply isn't
@@ -288,6 +296,22 @@ mod tests {
             assert!(says_it_sends(label), "{label}");
         }
         for label in ["Posts", "Sender", "Payments", "PayPal", "Next page", ""] {
+            assert!(!says_it_sends(label), "{label}");
+        }
+    }
+
+    #[test]
+    fn a_control_that_orders_books_or_subscribes_says_it_sends() {
+        for label in [
+            "Place order", "Place your order", "PLACE ORDER \u{2192}", "Checkout", "Check out", "Subscribe", "Subscribe now",
+            "Confirm order", "Confirm my purchase", "Confirm payment", "Confirm booking",
+        ] {
+            assert!(says_it_sends(label), "{label}");
+        }
+        for label in [
+            "Subscribed", "Subscribers", "Unsubscribe", "Confirm", "Confirm age", "Order history", "Your order", "Place", "Order a place",
+            "Check out our blog", "Booking",
+        ] {
             assert!(!says_it_sends(label), "{label}");
         }
     }
