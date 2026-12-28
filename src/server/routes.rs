@@ -1919,7 +1919,7 @@ const IN_CODE_BLOCK: &str = "the mention was inside code. Write the name as plai
 /// Why a teammate's result (a relay) doesn't hand work to a teammate still on an earlier task from
 /// this chat, and why the lead's same line to it again isn't sent. A lead's other mention of it
 /// waits for that task instead (see [`delegate_mentions`]).
-const STILL_ON_IT: &str = "still working on an earlier task from this chat";
+pub(super) const STILL_ON_IT: &str = "still working on an earlier task from this chat";
 /// What a hand-off needs couldn't be read, or it couldn't be saved: asked again it may work, so a
 /// Continue that ran into it can be pressed again (see [`super::budget::HeldBack::keep_open`]).
 const DATABASE_ERROR: &str = "database error";
@@ -1929,16 +1929,20 @@ pub const REPEATED_TASK: &str = "already asked {name} exactly this in this reque
 pub const FAILURE_STREAK: &str = "{name} failed its last 3 tasks here: do it yourself or give it to someone else";
 /// A follow-up that only credited a teammate who just reported ("As @SEO found, …").
 const CREDIT_ONLY: &str = "the mention only credited their result. To hand them more work, @mention them with the task";
+/// A bot of this space that isn't in the team.
+const OUTSIDE: &str = "not in this chat";
 /// No bot of this space has the name.
 const NOBODY: &str = "no teammate has that name here";
 
 /// lead-hears-who-wasnt-sent: whether `name`, refused with `why` in the lead's reply `text`, was asked
 /// for something nobody does now, so the lead has to know. Not when nobody was asked (no such name, a
-/// mention in code or one that only credits them), nor when they have that task already. What waits
-/// for the person or for an earlier step is kept apart in [`delegate_mentions`].
+/// mention in code or one that only credits them), nor when they have that task already, nor about a
+/// bot outside the team when the reply ends with a `Done: …` that doesn't name it: the work is
+/// finished. What waits for the person or for an earlier step is kept apart in [`delegate_mentions`].
 fn needs_the_lead(text: &str, name: &str, why: &str) -> bool {
     ![NOBODY, IN_CODE_BLOCK, CREDIT_ONLY, STILL_ON_IT].contains(&why)
         && why != REPEATED_TASK.replace("{name}", name)
+        && !(why == OUTSIDE && super::keep_going::done_line(text).is_some_and(|done| !done.contains(name)))
         && !crate::router::only_credited(text, name)
 }
 
@@ -1996,7 +2000,7 @@ async fn unknown_mention(scope: &TurnScope, name: &str) -> String {
         None => false,
     };
     if in_space {
-        "not in this chat".to_string()
+        OUTSIDE.to_string()
     } else {
         NOBODY.to_string()
     }
@@ -10325,7 +10329,7 @@ mod tests {
     /// the whole line, also the part about others.
     #[test]
     fn a_lead_hears_only_of_work_nobody_does() {
-        use super::{unsent_line, CREDIT_ONLY, FAILURE_STREAK, IN_CODE_BLOCK, NOBODY, REPEATED_TASK, STILL_ON_IT};
+        use super::{unsent_line, CREDIT_ONLY, FAILURE_STREAK, IN_CODE_BLOCK, NOBODY, OUTSIDE, REPEATED_TASK, STILL_ON_IT};
         let said = |name: &str, why: &str| vec![(why.to_string(), vec![name.to_string()])];
         let asks = "On it. @Ben please draw the chart. @Cleo, once @Ben is done, add it to the page.";
         let failed = FAILURE_STREAK.replace("{name}", "Ben");
@@ -10346,6 +10350,12 @@ mod tests {
         // Nothing was refused, or it was only credited
         assert_eq!(unsent_line(&[], asks, &[]), None);
         assert_eq!(unsent_line(&said("Ben", "database error"), "As @Ben found, the chart is right.", &[]), None);
+        // The reply says the work is finished and only names a bot outside the team. Not when its Done
+        // is the hand-off itself, or when a teammate was asked
+        let done = "I checked the numbers. @Ben has the raw file.\nDone: checked the numbers.";
+        assert_eq!(unsent_line(&said("Ben", OUTSIDE), done, &[]), None);
+        assert_eq!(unsent_line(&said("Ben", "database error"), done, &[]).as_deref(), Some("Not sent to Ben: database error"));
+        assert!(unsent_line(&said("Ben", OUTSIDE), "Done: handed the numbers to @Ben.", &[]).is_some());
         // Held by a Framework step, and so is who was to wait for that one
         let held = [
             ("the Plan waits for approval first".to_string(), vec!["Ben".to_string()]),

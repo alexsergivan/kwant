@@ -471,11 +471,16 @@ pub(super) async fn after_unsent(scope: &TurnScope, lead: &Kwant, reply: &str, l
     turn_and_hand_on(scope, lead, 1, &msgs, prompt_with(&msgs, &unsent_note(line)), opts).await;
 }
 
-/// What the turn of [`after_unsent`] is told.
+/// What the turn of [`after_unsent`] is told. Someone the line calls still working does have a task.
 fn unsent_note(line: &str) -> String {
+    let (nobody, task) = if line.contains(super::routes::STILL_ON_IT) {
+        (". Who is still working goes on with their earlier task, but nobody works on the rest", "the rest")
+    } else {
+        (", and nobody works on it", "that task")
+    };
     format!(
-        "{line}. So nothing your last reply hands on was sent, and nobody works on it, though the person may think so. \
-        Now do that task yourself, give it to a teammate who can take it, or tell the person plainly that it isn't being \
+        "{line}. So nothing your last reply hands on was sent{nobody}, though the person may think so. \
+        Now do {task} yourself, give it to a teammate who can take it, or tell the person plainly that it isn't being \
         done and why. Don't say someone is on it unless this reply hands it to them."
     )
 }
@@ -933,6 +938,14 @@ with `Blocked: <what>. <what would unblock it>`."
         assert!(prompt.contains("tell the person plainly that it isn't being done and why. Don't say"), "{prompt}");
         assert!(prompt.contains("oldest first:\n> Draw the chart\n\n"), "{prompt}");
         assert!(!prompt.contains(PROMPT), "{prompt}");
+    }
+
+    /// The line also names a teammate that is still working: the lead isn't told nobody works on that.
+    #[test]
+    fn the_unsent_note_leaves_out_who_is_still_working() {
+        let note = unsent_note(&format!("Not sent to Ann: {}; Ben: database error", super::super::routes::STILL_ON_IT));
+        assert!(note.contains("Who is still working goes on with their earlier task, but nobody works on the rest, though"), "{note}");
+        assert!(note.contains("Now do the rest yourself") && !note.contains("nobody works on it"), "{note}");
     }
 
     #[test]
