@@ -288,6 +288,15 @@ pub fn still_open_text(bot: &str, choices: &[String], link: Option<&str>) -> Str
     )
 }
 
+/// The reply was read, but kwant couldn't save it as the answer: the question stays open, and so
+/// does this address.
+pub fn not_saved_text(link: Option<&str>) -> String {
+    format!(
+        "Your answer couldn't be saved. The question is still open: reply to this email again, or answer in kwant.{}",
+        link_lines(link, "See it in kwant:")
+    )
+}
+
 /// M5: the reply picked no single option.
 pub fn unclear_text(reply: &str, choices: &[String], link: Option<&str>) -> String {
     let r: String = clean_line(reply).chars().take(80).collect();
@@ -420,6 +429,9 @@ mod tests {
         let open = still_open_text("Drafter", &["Fix it".into(), "Don’t fix it".into()], Some("https://kwant.example/q/1"));
         assert!(open.starts_with("Drafter got your message and answers in kwant. The question is still open."), "{open}");
         assert!(open.contains("1. Fix it\n2. Don’t fix it\n\nOr answer in kwant:\nhttps://kwant.example/q/1"), "{open}");
+        let again = "Your answer couldn't be saved. The question is still open: reply to this email again, or answer in kwant.";
+        assert_eq!(not_saved_text(None), again);
+        assert_eq!(not_saved_text(Some("https://kwant.example/q/1")), format!("{again}\n\nSee it in kwant:\nhttps://kwant.example/q/1"));
         assert!(confirm_text("Drafter", "Wednesday", None)
             .starts_with("Got it: Wednesday. Drafter is carrying on."));
         assert!(too_late_text("answered", Some("Monday"), "10:22", None)
