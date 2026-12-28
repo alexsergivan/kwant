@@ -2684,9 +2684,137 @@ mod tests {
         let f = shell_reason("git push origin main && fly deploy -a demo-app", &ctx()).unwrap();
         assert_eq!(f.kind, FloorKind::DeployMigration);
         assert!(f.blast.iter().any(|(l, v)| l == "Where" && v == "Fly app demo-app"));
-        assert!(f.blast.iter().any(|(l, _)| l == "What changes"));
+        // "What changes" goes only when an "Also" row says the same
+        let changes = |cmd: &str| -> Vec<String> {
+            let f = shell_reason(cmd, &ctx()).unwrap_or_else(|| panic!("no floor for {cmd}"));
+            f.blast.into_iter().filter(|(l, _)| l == "What changes").map(|(_, v)| v).collect()
+        };
+        for cmd in [
+            "git push origin main && fly deploy -a demo-app",
+            "fly deploy && git push origin main",
+            "fly deploy && gh pr merge 12",
+            "fly deploy && git push origin :v1.2.0",
+            "git push origin main; fly deploy; rm -rf /srv/app/data",
+            "rm -rf /srv/app/data; bash -c 'fly deploy; git push origin main'",
+        ] {
+            assert_eq!(changes(cmd), Vec::<String>::new(), "{cmd}");
+        }
+        let (lands, lost) = ("New commits land on main.", "main is rewritten; commits others have can be lost.");
+        for (cmd, want) in [
+            // The card's main step
+            ("git push origin main", lands),
+            ("git push -f origin main && git push origin prod", lost),
+            // A force-push says more than its "Also" row, whatever comes before it
+            ("git push -f origin main && fly deploy", lost),
+            ("fly deploy; git push origin prod; git push -f origin main", lost),
+            ("git push -f origin main; fly deploy; rm -rf /srv/app/data", lost),
+            // One step that also pushes to main: no "Also" row names that
+            ("git push heroku main", lands),
+            ("git push heroku main; rm -rf /srv/app/data", lands),
+            ("rm -rf /srv/app/data; git push heroku main", lands),
+        ] {
+            assert_eq!(changes(cmd), vec![want], "{cmd}");
+        }
         let f = shell_reason("ssh deploy@kwant.example.com docker compose up -d", &ctx()).unwrap();
         assert!(f.blast.iter().any(|(l, v)| l == "Where" && v == "deploy@kwant.example.com"), "{:?}", f.blast);
+    }
+
+    /// The other steps a floor names, as the card's JSON says them.
+    fn also(f: &Floor) -> Vec<(String, String)> {
+        let v = serde_json::to_value(f).unwrap();
+        let of = |s: &Value, k: &str| s[k].as_str().unwrap_or_default().to_string();
+        v["also"].as_array().map(|l| l.iter().map(|s| (of(s, "kind"), of(s, "why"))).collect()).unwrap_or_default()
+    }
+
+    #[test]
+    fn a_floor_names_every_other_step() {
+        let push = ("push_main", "git push sends new commits to main");
+        let fly = ("deploy_migration", "fly deploy ships the app");
+        for (cmd, kind, others) in [
+            ("git push origin main && fly deploy", FloorKind::DeployMigration, vec![push]),
+            ("fly deploy; git push origin main", FloorKind::DeployMigration, vec![push]),
+            ("rm -rf /srv/app/data; git push origin main", FloorKind::Destructive, vec![push]),
+            ("rm -rf /srv/app/data\ngit push origin main\nfly deploy", FloorKind::Destructive, vec![push, fly]),
+            ("psql -c 'DROP TABLE demo' && git push origin main", FloorKind::Destructive, vec![push]),
+            ("bash -c 'rm -rf /srv/app/data; git push origin main'", FloorKind::Destructive, vec![push]),
+            ("git push -f origin main && git push origin prod", FloorKind::ForcePush, vec![("push_main", "git push sends new commits to prod")]),
+        ] {
+            let f = shell_reason(cmd, &ctx()).unwrap_or_else(|| panic!("no floor for {cmd}"));
+            assert_eq!(f.kind, kind, "{cmd}");
+            let others: Vec<(String, String)> = others.into_iter().map(|(k, w)| (k.to_string(), w.to_string())).collect();
+            assert_eq!(also(&f), others, "{cmd}");
+        }
+    }
+
+    /// Two findings about one step stay one, and the same step twice is named once.
+    #[test]
+    fn one_step_names_no_other() {
+        for cmd in [
+            "git push heroku main",
+            "git push origin main v1.2.0",
+            "git push -f origin main",
+            "fly deploy",
+            "rm -rf /srv/app/data",
+            "psql -c 'DROP TABLE demo'",
+            "RAILS_ENV=production bin/rails db:migrate",
+            "ssh deploy@app.example.com 'cd /srv && docker compose up -d'",
+            "ssh deploy@app.example.com \"psql -c 'DROP TABLE demo'\"",
+            "bash -c \"psql -c 'DROP TABLE demo'\"",
+            "wrangler d1 execute demo --remote --command 'DROP TABLE demo'",
+            "cd app && git push origin main",
+            "sleep 5; git push origin main",
+            "git push origin main 2>&1 | tail -5",
+            "git push origin main && git push origin main",
+            "git -C \"my app\" push origin main",
+        ] {
+            let f = shell_reason(cmd, &ctx()).unwrap_or_else(|| panic!("no floor for {cmd}"));
+            assert_eq!(also(&f), vec![], "{cmd}");
+        }
+    }
+
+    #[test]
+    fn a_tool_call_names_every_other_step() {
+        let write = |branch: &str| json!({"tool_slug": "GITHUB_CREATE_OR_UPDATE_FILE_CONTENTS", "arguments": {"owner": "demo-org", "repo": "demo-app", "branch": branch, "path": "a.txt", "content": "a", "message": "Add a"}});
+        let deploy = json!({"tool_slug": "VERCEL_CREATE_DEPLOY", "arguments": {}});
+        let call = |tools: Value| reason(&req("composio", "COMPOSIO_MULTI_EXECUTE_TOOL", json!({"tools": tools})), &ctx()).unwrap();
+        let f = call(json!([write("main"), deploy]));
+        assert_eq!(f.kind, FloorKind::DeployMigration);
+        assert_eq!(also(&f), vec![("push_main".to_string(), "GITHUB_CREATE_OR_UPDATE_FILE_CONTENTS writes commits straight to main on GitHub".to_string())]);
+        // A production connection is about the same call
+        let c = DevCtx { prod_connections: vec!["digitalocean-droplets".into()], ..ctx() };
+        let one = reason(&req("digitalocean-droplets", "droplet-delete", json!({"id": 1})), &c).unwrap();
+        for f in [call(json!([write("main")])), call(json!([deploy])), one] {
+            assert_eq!(also(&f), vec![], "{f:?}");
+        }
+        // The shell a remote tool runs has steps of its own
+        let f = reason(&req("composio", "COMPOSIO_REMOTE_BASH_TOOL", json!({"command": "git push origin main && fly deploy"})), &ctx()).unwrap();
+        assert_eq!(f.kind, FloorKind::DeployMigration);
+        assert_eq!(also(&f), vec![("push_main".to_string(), "git push sends new commits to main".to_string())]);
+    }
+
+    /// Where a redirect goes is no branch.
+    #[test]
+    fn a_redirect_is_not_part_of_the_push() {
+        let on = |branch: &str| DevCtx { head_branch: Some(branch.into()), ..ctx() };
+        for cmd in [
+            "git push origin 2>&1",
+            "git push > log",
+            "git push origin > push.log 2>&1",
+            "git push origin 2> err.log",
+            "git push 2>/dev/null",
+            "git push origin 2>&1 | tail -3",
+            "git -C \"my app\" push origin 2>&1",
+            "git -C \"my app\" push > log",
+            "bash -c \"git push origin 2>&1\"",
+        ] {
+            assert_eq!(kind(cmd, &on("main")), Some(FloorKind::PushMain), "{cmd}");
+            assert_eq!(kind(cmd, &on("feat/x")), None, "{cmd}");
+        }
+        // Words after it still belong to the push
+        for cmd in ["git push 2>&1 origin main", "git push origin 2>&1 main", "git push origin >&2 main", "git push > log origin main", "git push 2>/dev/null origin main", "bash -c 'git push origin 2>&1 main'"] {
+            assert_eq!(kind(cmd, &on("feat/x")), Some(FloorKind::PushMain), "{cmd}");
+        }
+        assert_eq!(kind("git push 2>&1 -f origin main", &on("feat/x")), Some(FloorKind::ForcePush));
     }
 
     /// Oleks's deploy on Nov 15 (22f), verbatim from his card: `ssh $R` names

@@ -1180,6 +1180,14 @@ async fn kwants_own_github_tools_go_through_the_pre_push_card() {
         assert_eq!(floor(server, tool, a.clone()).await, Some(want), "{tool}");
         assert_eq!(prepush::check_mcp(&env.state, &env.a, server, tool, &a).await, Ok(prepush::Pass::default()), "{tool}: the floor's card asks instead");
     }
+    // A card about something else in the call leaves the write to the check
+    let beside = json!({"tools": [
+        {"tool_slug": "GITHUB_CREATE_OR_UPDATE_FILE_CONTENTS", "arguments": gh_write(None, "a.txt", "a")},
+        {"tool_slug": "GITHUB_MERGE_A_PULL_REQUEST", "arguments": {"owner": "demo-org", "repo": "demo-app", "pull_number": 7}},
+    ]});
+    assert_eq!(floor("composio", "COMPOSIO_MULTI_EXECUTE_TOOL", beside.clone()).await, Some(FloorKind::PushMain));
+    let why = prepush::check_mcp(&env.state, &env.a, "composio", "COMPOSIO_MULTI_EXECUTE_TOOL", &beside).await.unwrap_err();
+    assert!(why.contains("names no branch"), "{why}");
     // A bot's own branch: no floor, and the write gets the pre-push card (below); a delete of it
     // and creating a branch ask nothing
     assert_eq!(floor("github", "create_or_update_file", args.clone()).await, None);
