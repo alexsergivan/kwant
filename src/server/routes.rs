@@ -3445,7 +3445,7 @@ async fn save_stuck(scope: &TurnScope, kwant: &Kwant, turn_id: &str, keep: Optio
 /// bot with no account that works. Returns the row its card names.
 async fn keep_refused(scope: &TurnScope, kwant: &Kwant, pin: &str, prompt: &str) -> Option<String> {
     let space = SpaceId::new(&kwant.space_id);
-    match super::profile_turn::can_run(&scope.state, &space, pin).await {
+    match super::profile_turn::can_answer(&scope.state, &space, pin).await {
         Err(super::profile_turn::Stuck::SignedOut(..)) => super::kept_messages::keep(scope, kwant, prompt, false).await,
         _ => None,
     }

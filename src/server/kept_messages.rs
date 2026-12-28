@@ -244,7 +244,7 @@ pub async fn release_due(state: &AppState, now: DateTime<Utc>) {
         return;
     }
     let mut checked = HashSet::new();
-    let mut can_run: HashMap<(String, String), bool> = HashMap::new();
+    let mut can_answer: HashMap<(String, String), bool> = HashMap::new();
     for p in kept {
         if p.retry_at <= now {
             too_late(state, &p).await;
@@ -280,11 +280,11 @@ pub async fn release_due(state: &AppState, now: DateTime<Utc>) {
             profile_turn::finish_first_checks(state, &space).await;
         }
         let key = (kwant.space_id.clone(), kwant.preferred_model.clone());
-        let ready = match can_run.get(&key) {
+        let ready = match can_answer.get(&key) {
             Some(ready) => *ready,
             None => {
-                let ready = profile_turn::can_run(state, &space, &kwant.preferred_model).await.is_ok();
-                can_run.insert(key, ready);
+                let ready = profile_turn::can_answer(state, &space, &kwant.preferred_model).await.is_ok();
+                can_answer.insert(key, ready);
                 ready
             }
         };

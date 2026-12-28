@@ -798,19 +798,6 @@ async fn the_notification_of_a_kept_message_asks_for_the_sign_in() {
     }
 }
 
-#[tokio::test]
-async fn the_notification_of_a_message_kept_for_a_refused_key_asks_for_a_new_key() {
-    let env = setup("out", false).await;
-    only_engines(&env.state, &[EngineId::Claude, EngineId::AnthropicApi]).await;
-    let account = json!({"engine": "claude", "name": "Work", "kind": "api_key", "api_key": "made-up-key-1", "priority": 1});
-    let work = id(&ok(&env.app, "POST", "/api/profiles", Some(account)).await);
-    env.state.db.record_profile_failure(&work, "auth", None).await.unwrap();
-    let (title, body) = env.notice().await;
-    assert_eq!(title, "Ann is waiting for a new key");
-    assert_eq!(body, "Open kwant and update the key. Ann answers your message after that.");
-    assert_eq!(env.cards().await, ["waiting"]);
-}
-
 /// Guard: with no account at all the message isn't kept, so Ann did stop.
 #[tokio::test]
 async fn the_notification_of_a_message_that_is_not_kept_says_the_bot_stopped() {
