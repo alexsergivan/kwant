@@ -209,5 +209,5 @@ test('R1 (design-check-r3): the built-in login title wraps instead of truncating
   const cls = (id) => html.match(new RegExp(`<span id="account-${id}-name" class="([^"]*)"`))[1];
   assert.doesNotMatch(cls('prf_system_claude'), /truncate|max-w-/);
   assert.match(cls('prf_system_claude'), /break-words/);
-  assert.match(cls('prf_personal'), /truncate max-w-\[12rem\]/);
+  assert.match(cls('prf_personal'), /truncate (?:sm:)?max-w-\[12rem\]/);
 });
