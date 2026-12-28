@@ -263,6 +263,46 @@ async fn a_task_behind_the_step_starts_with_a_newer_result_of_that_teammate() {
     assert!(only_run("Ysnewer second").contains("The old draft."), "and with the earlier one");
 }
 
+/// `d` still waits for `newer` and hasn't run.
+async fn still_behind(env: &Env, d: &Delegation, newer: &Delegation, when: &str) {
+    let now = stored(env, &d.id).await;
+    assert_eq!((now.status.as_str(), now.after_delegation_id.as_ref()), ("queued", Some(&newer.id)), "{when}");
+    assert_eq!(invocations_with(&format!("Task: {}\n", d.title)).len(), 0, "{when}: it hasn't run");
+}
+
+/// The newer task asks for a step of its own while the earlier one's is still open. What waited follows
+/// the newer one and waits for that step: neither the newer task's end nor Done on the old step starts it.
+#[tokio::test]
+async fn a_task_that_follows_a_newer_one_waits_for_the_step_that_one_asks_for() {
+    let env = setup().await;
+    let (first, second) = ended_with_one_waiting(&env, "Ysboth", Some("The old draft.")).await;
+    let old = step_in(&env, &env.b, Some(&first.thread_id), "other").await;
+    env.state.human_steps.set_wait(Wait::from_millis(300));
+    let ask = json!({"kind": "other", "reason": "Upload the new draft REPLYTAG:ysbothup", "url": "https://example.com/new"});
+    let task = format!("Do it anew. {} REPLYTAG:ysbothnotyet", call_tool_marker("request_human_step", ask));
+    let newer = delegation::start(&env.state, request(&env, "Ysboth again", &task).await).await.unwrap();
+    still_behind(&env, &second, &newer, "it follows the newer task").await;
+
+    completed(&env, &newer).await;
+    settled(&env, &newer).await;
+    let step = open_step(&env, &newer).await.id;
+    still_behind(&env, &second, &newer, "the newer task ended, its step is open").await;
+    press(&env, &old, "done").await;
+    settled(&env, &first).await;
+    let now = Utc::now();
+    for half in 0..=10 {
+        delegation::follow_ups(&env.state, now + Duration::seconds(half * 30)).await;
+    }
+    still_behind(&env, &second, &newer, "the old step is done, the newer one is open").await;
+
+    press(&env, &step, "done").await;
+    ran_with(&env, &second, "answer ysbothup").await;
+    settled(&env, &second).await;
+    assert!(only_run("Ysboth second").contains("The old draft."), "with the earlier result too");
+    let task = stored(&env, &second.id).await.task;
+    assert!(!task.contains("answer ysbothnotyet"), "and without the one from before the step: {task}");
+}
+
 // --- A step nobody has to act on any more holds nothing ---
 
 /// Closed without a turn: its page was gone, or its time was up. The result the hand-off has counts.
