@@ -1316,7 +1316,7 @@ mod tests {
         assert!(!db.unpark_delegation(&one.id, &old, "started early").await.unwrap());
         let now = db.get_delegation(&one.id).await.unwrap().unwrap();
         assert_eq!((now.task.as_str(), now.after_delegation_id.as_deref()), ("with the old result", Some(new.id.as_str())));
-        assert_eq!(found(new.clone()).await, [two.id.clone()], "and isn't moved twice");
+        assert_eq!(found(new.clone()).await, std::slice::from_ref(&two.id), "and isn't moved twice");
 
         // It waited for each it was moved behind, and for nothing else
         let newest = db.create_delegation(&task("lead", "an", Some("c1"))).await.unwrap().1;
