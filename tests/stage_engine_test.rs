@@ -200,7 +200,9 @@ where
     panic!("timed out waiting for {what}");
 }
 
-/// What still runs for `channel`: a turn, or a job holding the chat or one of its hand-offs.
+/// What still runs for `channel`: a job holding the chat or one of its hand-offs, or a turn in any
+/// chat of the test's server (a hand-off's turn has a chat of its own). So a chat can't [`settle`]
+/// while a bot is held in another one.
 /// - The person's message holds a job keyed by the chat until its turn, the hand-offs that run in that
 ///   turn's task (a teammate's @mentions, in order, "once @An1 has the numbers" ones too) and the
 ///   one list of asks are done (routes.rs `send_chat`, `execute_single_turn`). A lead resumed with
@@ -225,7 +227,15 @@ async fn running(env: &Env, channel: &str) -> Vec<String> {
 
 /// Waits until the chat's dispatches have ended, then checks nothing starts there again.
 async fn settle(env: &Env, channel: &str) {
-    wait_for("the chat's dispatches to end", || async { running(env, channel).await.is_empty() }).await;
+    let mut left = running(env, channel).await;
+    for _ in 0..300 {
+        if left.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        left = running(env, channel).await;
+    }
+    assert!(left.is_empty(), "timed out waiting for the dispatches of chat {channel} to end, still running: {left:#?}");
     tokio::time::sleep(Duration::from_millis(300)).await;
     let late = running(env, channel).await;
     assert!(late.is_empty(), "started in the chat after its dispatches ended: {late:?}");
@@ -2172,7 +2182,8 @@ impl Quick {
         ["Lead", "Fe", "Be", "QA"].map(|r| prompts_of(&self.name(r)).len())
     }
 
-    /// Lets QA answer and waits for the chat to end.
+    /// Lets QA answer and waits for the chat to end. No other [`Quick`] chat's QA may be held then:
+    /// [`running`] counts its turn too.
     async fn release(&self, env: &Env) {
         std::fs::write(&self.file, "").unwrap();
         settle(env, &self.channel).await;
@@ -2188,8 +2199,8 @@ impl Quick {
     }
 }
 
-/// A [`Quick`] chat with `first` on its way to QA; `coding` teams walk Framework steps (#1785).
-async fn qa_answers(env: &Env, p: &str, coding: bool, first: &str) -> Quick {
+/// A [`Quick`] chat nobody has written in yet; `coding` teams walk Framework steps (#1785).
+async fn quick_chat(env: &Env, p: &str, coding: bool) -> Quick {
     let bots = coding_pack(p);
     let pairs: Vec<(&str, &str)> = bots.iter().map(|(n, t)| (n.as_str(), *t)).collect();
     let (team_id, channel, ids) = team(env, &format!("quick-{}", p.to_lowercase()), &pairs).await;
@@ -2197,6 +2208,12 @@ async fn qa_answers(env: &Env, p: &str, coding: bool, first: &str) -> Quick {
     env.state.db.set_team_instructions(&team_id, &instructions).await.unwrap();
     let q = Quick { team_id, channel, ids, p: p.into(), file: env.data.join(format!("release-{p}")) };
     behave(&q.name("QA"), &format!("WAIT:{}\nI have both.", q.file.display()));
+    q
+}
+
+/// A [`quick_chat`] with `first` on its way to QA.
+async fn qa_answers(env: &Env, p: &str, coding: bool, first: &str) -> Quick {
+    let q = quick_chat(env, p, coding).await;
     q.say(env, first, json!({})).await;
     wait_for("QA's turn", || async { q.got() == [0, 0, 0, 1] }).await;
     q
@@ -2334,10 +2351,10 @@ async fn only_the_same_persons_next_message_in_the_same_chat_follows() {
     assert_eq!(env.app.clone().oneshot(request).await.unwrap().status(), StatusCode::OK);
     wait_for("the frontend bot's turn for the bot", || async { q.got() == [0, 2, 0, 1] }).await;
 
-    let other = qa_answers(&env, "Tq8", false, QA_ASK).await;
-    other.release(&env).await;
+    // Not released here: the first chat's QA is still held, and a release waits for its turn too
+    let other = quick_chat(&env, "Tq8", false).await;
     other.say(&env, FE_ASK, json!({})).await;
-    wait_for("the frontend bot's turn in the other chat", || async { other.got() == [0, 1, 0, 1] }).await;
+    wait_for("the frontend bot's turn in the other chat", || async { other.got() == [0, 1, 0, 0] }).await;
 
     // The person's own next one still follows: what the others wrote in between changes nothing
     q.say(&env, FE_ASK, json!({})).await;
