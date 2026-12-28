@@ -66,7 +66,7 @@ fn prompts_dir() -> &'static PathBuf {
         let prompts = root.join("prompts");
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::create_dir_all(&prompts).unwrap();
-        exe::write_executable(&bin.join("claude"), FAKE_CLAUDE);
+        exe::write_executable(bin.join("claude"), FAKE_CLAUDE);
         std::env::set_var("KWNT_TEST_PROMPTS", &prompts);
         std::env::set_var("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()));
         prompts
