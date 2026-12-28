@@ -406,6 +406,15 @@ const DECLINE_THIS: &str = "DECLINETHIS";
 /// In a prompt, makes the model call itself fail.
 const BREAK_THIS: &str = "BREAKTHIS";
 
+/// The app's two bots.
+const BOTS: [&str; 2] = ["Quill", "Wren"];
+
+/// The line kwant itself posts when a bot's turn begins and its tools server can't be reached. No
+/// kwant listens on a port here, so every turn of a bot gets it, whatever the model answers.
+fn is_no_tools_line(text: &str) -> bool {
+    BOTS.iter().any(|bot| text == format!("kwant's own tools didn't start for {bot}, so its tools weren't available."))
+}
+
 struct Env {
     app: Router,
     state: AppState,
@@ -501,7 +510,7 @@ async fn setup_with(answers: Model) -> Env {
         "base_url": format!("{root}/v1"), "api_key": "sk-test-not-real", "model": MODEL});
     call(&app, "POST", &format!("/api/profiles?space={space}"), Some(account)).await;
     let mut bots = [String::new(), String::new()];
-    for (id, name) in bots.iter_mut().zip(["Quill", "Wren"]) {
+    for (id, name) in bots.iter_mut().zip(BOTS) {
         let bot = json!({"name": name, "title": "Tester", "persona_prompt": "Test persona", "avatar_sprite": "s",
             "driver_type": "api", "preferred_model": "custom"});
         let made = call(&app, "POST", &format!("/api/kwants?space={space}"), Some(bot)).await;
@@ -551,10 +560,10 @@ impl Env {
         (id, ended)
     }
 
-    /// What the bots said in `chat`.
+    /// What the bots said in `chat`, without [`is_no_tools_line`]'s line. Everything else counts.
     async fn said_in(&self, chat: &str) -> Vec<String> {
         let messages = self.state.db.list_messages(chat, 50).await.unwrap();
-        messages.into_iter().filter(|m| m.sender_role == "kwant").map(|m| m.text).collect()
+        messages.into_iter().filter(|m| m.sender_role == "kwant").map(|m| m.text).filter(|t| !is_no_tools_line(t)).collect()
     }
 
     /// Hands the second bot `task`, and returns the ended hand-off and what was said in its thread.
