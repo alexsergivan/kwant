@@ -93,11 +93,30 @@ test('guard: a server not known to need a key keeps Add key quiet, also after it
   assert.equal(m.accountState(custom({ last_error: 'auth' }), NOW).label, 'No key', 'the label alone doesn’t decide');
 });
 
-test('guard: a refused key keeps Replace key as a main button, a saved one stays quiet, and API key accounts are as before', () => {
-  assert.deepEqual(buttons(refusedByCheck({ has_key: true })), { key: 'Replace key: main', check: 'Check again: main' });
+test('a refused key makes Replace key the one main button, a saved one stays quiet, and API key accounts are as before', () => {
+  assert.deepEqual(buttons(refusedByCheck({ has_key: true })), { key: 'Replace key: main', check: 'Check again: quiet' });
   assert.deepEqual(buttons(openRouter({ has_key: true })), { key: 'Replace key: quiet', check: 'Check again: quiet' });
   assert.deepEqual(buttons(apiKey()), { key: 'Add key: main', check: null });
   assert.deepEqual(buttons(apiKey({ has_key: true })), { key: 'Replace key: quiet', check: null });
+});
+
+test('in every state an account has at most one main button, and "Key rejected" always makes it Replace key', () => {
+  const either = [true, false], errors = [null, 'auth', 'unchecked'], states = [];
+  for (const enabled of either) for (const last_error of errors) {
+    for (const signed_in of [...either, null]) states.push(profile({ enabled, last_error, signed_in }));
+    for (const has_key of either) {
+      states.push(apiKey({ enabled, last_error, has_key }), custom({ enabled, last_error, has_key }, null));
+      for (const status of ['ready', 'unreachable', 'key_rejected', 'error', null]) for (const make of [custom, openRouter]) states.push(make({ enabled, last_error, has_key }, { status, detail: null }));
+    }
+  }
+  let refused = 0;
+  for (const p of states) {
+    const row = html(h(m.AccountList, { engine: engineOf(p), accounts: [p], onChanged: async () => {} })).querySelector(`[data-profile-id="${p.id}"]`);
+    const main = [...row.querySelectorAll('button:not([role="switch"])')].filter((b) => b.classList.contains('bg-sky-600')).map(text), at = JSON.stringify(p);
+    assert.ok(main.length <= 1, `${main.join(' and ')}: ${at}`);
+    if (row.dataset.state === 'Key rejected') { refused++; assert.deepEqual(main, ['Replace key'], at); }
+  }
+  assert.ok(refused > 10, `only ${refused} states say "Key rejected"`);
 });
 
 test('guard: without any account it still says "No AI accounts yet." with Add an account', () => {

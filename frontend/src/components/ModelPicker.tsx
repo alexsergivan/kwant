@@ -246,15 +246,15 @@ const PickHint: React.FC<{ id: string; health: Hint; model: string; onOpenSettin
           <p className="text-warn/80">
             {health.reason ? (
               <>
-                {health.reason} <SettingsLink onOpenSettings={onOpenSettings} />
+                {health.reason} <OwnLine><SettingsLink onOpenSettings={onOpenSettings} /></OwnLine>
               </>
             ) : onSignInClaude ? (
               <>
-                Claude Code is installed but signed out. <SignInClaudeLink onSignInClaude={onSignInClaude} />
+                Claude Code is installed but signed out. <OwnLine><SignInClaudeLink onSignInClaude={onSignInClaude} /></OwnLine>
               </>
             ) : (
               <>
-                Sign in to a CLI like Claude Code, or add an API key. <SettingsLink onOpenSettings={onOpenSettings} />
+                Sign in to a CLI like Claude Code, or add an API key. <OwnLine><SettingsLink onOpenSettings={onOpenSettings} /></OwnLine>
               </>
             )}
           </p>
@@ -269,7 +269,7 @@ const PickHint: React.FC<{ id: string; health: Hint; model: string; onOpenSettin
           <p className="text-warn/80">
             {health.reason ? `${health.reason.replace(/`/g, '').replace(/\.$/, '')}. ` : ''}
             This bot won’t switch to another AI by itself: fix it, or pick another AI.{' '}
-            {health.family === 'claude' && onSignInClaude ? <SignInClaudeLink onSignInClaude={onSignInClaude} /> : <SettingsLink onOpenSettings={onOpenSettings} />}
+            <OwnLine>{health.family === 'claude' && onSignInClaude ? <SignInClaudeLink onSignInClaude={onSignInClaude} /> : <SettingsLink onOpenSettings={onOpenSettings} />}</OwnLine>
           </p>
         </div>
       );
@@ -296,3 +296,7 @@ const PickHint: React.FC<{ id: string; health: Hint; model: string; onOpenSettin
       );
   }
 };
+
+/** Puts the link after a hint's text on its own line on phones. It's around the button, since touch screens make a
+ * button with an icon inline-flex (modern.css). */
+const OwnLine: React.FC<{ children: React.ReactNode }> = ({ children }) => <span className="block sm:inline">{children}</span>;

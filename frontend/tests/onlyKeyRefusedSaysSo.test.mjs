@@ -196,9 +196,9 @@ test('guard: a missing key stays amber with Add key as the main button; a key th
   assert.deepEqual([text(fine), look(fine).includes('bg-sky-600')], ['Replace key', false]);
 });
 
-test('guard: a custom server’s account is as before: only its own check makes Replace key the main button', async () => {
+test('a custom server’s account with a rejected key: Replace key is the main button, whether its check or a turn was refused', async () => {
   const custom = engine('custom_api', 'Custom API');
   const server = (status) => account({ id: status, name: status, engine: 'custom', kind: 'custom_api', last_error: 'auth', custom: { base_url: 'http://box.example:8000/v1', status, detail: null, models: [], model: null, supports_tools: true, format: 'openai' } });
   const p = await page([codex(), custom], [server('ready'), server('key_rejected')]);
-  assert.deepEqual(['ready', 'key_rejected'].map((id) => look(keyButton(p.row(id))).includes('bg-sky-600')), [false, true]);
+  assert.deepEqual(['ready', 'key_rejected'].map((id) => look(keyButton(p.row(id))).includes('bg-sky-600')), [true, true]);
 });
