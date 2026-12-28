@@ -208,7 +208,7 @@ import {
 } from './questions';
 import { AwayError, AwayItem, affectsAway, awayApi, clearAnswered, handOffRetryTask, resolveBody } from './away';
 import { scrollToDispute } from './memoryTidy';
-import { askAction, asksHere, closedId, markHolds, needsYouListedIds, onlyHeldPush, stripOwnsRetry, onlyLiveApproval, stripHasLiveApproval, isHandOff, dismissKind, dropClosed, loadAskWindow, openTarget as askOpenTarget, resendTarget, retryRoute, switchFor, type AskAction, type Here } from './askHere';
+import { askAction, asksHere, closedId, markHolds, needsYouListedIds, onlyHeldPush, stripOwnsRetry, onlyLiveApproval, stripHasLiveApproval, isHandOff, dismissKind, dropClosed, loadAskWindow, openTarget as askOpenTarget, resendTarget, retryRoute, RetryStopped, switchFor, type AskAction, type Here } from './askHere';
 import { NeedsYouStrip } from './components/NeedsYouStrip';
 import { chainBudgetApi } from './chainBudget';
 import { needsYouRows, attentionRows, NEEDS_YOU_LABEL, waitingMembers, needsElsewhere, elsewhereWords, rowText, waitsText, chatWaits, rowInStrip, unreadFinished, finishedLine, type AttentionRow, type NeedsYouRow } from './chatsTab';
@@ -249,6 +249,7 @@ import { GitHubConnectHost, connectedToast, openGitHubConnect } from './componen
 import { HomeAssistantHost, openHomeAssistant } from './components/HomeAssistantSheet';
 import { SideToggleContext } from './components/PageHeader';
 import { RoutinesPage } from './components/RoutinesPage';
+import { emptyAddBox } from './components/RoutinesPanel';
 import { PocketAppsPage, PocketGallerySheet, loadPocketSettings, usePocketSettings } from './components/PocketGallery';
 import { galleryKits, kitsTeaser } from './pocketGallery';
 import { JiraSetupHost } from './components/JiraSetup';
@@ -2509,11 +2510,12 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     };
 
     // send-works-without-live-updates: kwant answers but the stream isn't open, so the open chat is read instead.
+    const openChatBusy = () => {
+      const ctx = openCtxRef.current;
+      return !!ctx && (ctx in liveRef.current || turnsIn(turnsRef.current, ctx).length > 0 || !!messagesCacheRef.current[ctx]?.some((m) => m.id.startsWith('temp-')));
+    };
     const withoutLive = (withoutLiveRef.current = readWithoutLive({
-      busy: () => {
-        const ctx = openCtxRef.current;
-        return !!ctx && (ctx in liveRef.current || turnsIn(turnsRef.current, ctx).length > 0 || !!messagesCacheRef.current[ctx]?.some((m) => m.id.startsWith('temp-')));
-      },
+      busy: openChatBusy,
       sending: () => sendingRef.current > 0,
       readChat: () => refreshContext(openCtxRef.current),
       readTurns: () => rereadTurnsRef.current(true),
@@ -2539,6 +2541,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         void withoutLive.read();
       },
       held: () => link.waiting(),
+      // Any chat of this space, not only the open one.
+      busy: () => openChatBusy() || sendingRef.current > 0 || Object.keys(turnsRef.current).length > 0 || Object.keys(liveRef.current).length > 0,
     });
 
     return () => {
@@ -5737,8 +5741,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           const { waiting } = await awayApi.get();
           target = resendTarget(messagesCacheRef.current[openCtx] ?? messages, item.message_id, asksFirst);
           // Their message closes the item too, so this reason goes first.
-          if (!target) throw new Error('You’ve written in this chat since, so your earlier message wasn’t sent again.');
-          if (!waiting.some((w) => w.id === item.id && w.check_question)) throw new Error('This is already handled, so your message wasn’t sent again.');
+          if (!target) throw new RetryStopped('You’ve written in this chat since, so your earlier message wasn’t sent again.');
+          if (!waiting.some((w) => w.id === item.id && w.check_question)) throw new RetryStopped('This is already handled, so your message wasn’t sent again.');
         }
         let notNow = false;
         const sent = await handleSendMessage(target.text, target.attachments, { retry: true, onNotNow: () => (notNow = true) });
@@ -6342,9 +6346,13 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     />
   );
   const todayPage = <TodayPage key={space.id} spaceId={space.id} phone={isPhone} onOpenMenu={backToList} onOpenSettings={() => openSpaceSettings(lifeApi.ready ? 'life' : 'general')} />;
+  // A phone and a wide window draw the page in different places, so a turned phone builds it anew: its add box's words
+  // wait here (a ref: typing draws nothing else), until the page closes.
+  const addBoxKept = useRef(emptyAddBox());
   const routinesPage = (
     <RoutinesPage
       key={space.id}
+      addBoxKept={addBoxKept}
       kwants={kwants}
       channels={channels}
       focus={routineFocus}
@@ -6458,6 +6466,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     />
   );
   const showPhoneList = isPhone && phoneView === 'list' && !needsSetup;
+  const routinesShown = mainPane === routinesPage && !showPhoneList;
+  useEffect(() => {
+    if (!routinesShown) addBoxKept.current = emptyAddBox();
+  }, [routinesShown]);
   const readyBots = useMemo(() => kwants.map((k) => ({ id: k.id, name: k.name, role: k.avatar_sprite })), [kwants]);
 
   return (
