@@ -14,7 +14,7 @@ export const SystemNotice: React.FC<{ messageId: string; text: string; flash?: b
     role="note"
     className={`w-full max-w-5xl flex justify-center ${flash ? 'kw-flash rounded-xl' : ''}`}
   >
-    <p className="flex items-start gap-1.5 max-w-full px-3 py-1.5 rounded-full text-meta text-zinc-400 bg-zinc-900/60 border border-zinc-800 break-words">
+    <p className="flex items-start gap-1.5 max-w-full px-3 py-1.5 rounded-2xl text-meta text-zinc-400 bg-zinc-900/60 border border-zinc-800 break-words">
       <Info size={12} className="mt-0.5 shrink-0 text-zinc-500" aria-hidden="true" />
       <span className="min-w-0">
         <span className="sr-only">Notice: </span>
