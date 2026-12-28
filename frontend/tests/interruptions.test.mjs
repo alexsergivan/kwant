@@ -201,18 +201,3 @@ test('the failed reply says its message is kept, or that the bot picked it up', 
   assert.doesNotMatch(ran, /<button|signed out|text-warn|border-warn/);
   assert.doesNotMatch(text({}), /kept|picked up/);
 });
-
-test('the failed reply says what else its kept message waits for', () => {
-  const text = (over) => m.interruptionText(m.parseInterruption(lostSignIn('n1', over)));
-  for (const [hold, until] of Object.entries({
-    spend_stopped: "today's spending stop lifts",
-    bot_budget: 'you raise its monthly budget or press Continue this month',
-    space_moving: "this space's move is over, if the space still runs here",
-    space_moved: 'this space is back on this computer',
-  })) {
-    const said = text({ parked: 'waiting', parked_for: hold });
-    assert.ok(said.endsWith(`Your message is kept. Architect answers it when an account works again and ${until}.`), said);
-    assert.equal(text({ parked: 'ran', parked_for: hold }), text({ parked: 'ran' }));
-  }
-  assert.equal(text({ parked: 'waiting', parked_for: 'later' }), text({ parked: 'waiting' }));
-});

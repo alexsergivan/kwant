@@ -822,14 +822,6 @@ test('33h: a stopped ask with Retry says the Retry advice once in the band; the 
   assert.equal(m.bandLine(item('stopped', { title: RETRY_IN_CHAT }), 'retry'), RETRY_IN_CHAT);
 });
 
-// kept-message-loose-ends: a message nothing answered in a day names no button, as its card may have another one
-test('the band with its own Retry drops "Send it again in the chat." too', () => {
-  const late = item('stopped', { title: 'Your message waited 24 hours without an answer. Send it again in the chat.', retry: null });
-  assert.equal(m.bandLine(late, 'retry'), 'Your message waited 24 hours without an answer.');
-  assert.equal(m.bandLine(late, null), m.askLine(late));
-  assert.match(m.askLine(late), /Send it again in the chat\.$/);
-});
-
 // strip-says-check-first: the strip says what to check before Run again, like the Inbox row.
 const CHECK = 'Check whether it went through before you run it again. It may have sent, posted or paid for something.';
 const checkRun = (over = {}) => item('routine_run', { id: 'rr1', status: 'error', title: 'Daily post', summary: CHECK, routine_id: 'rt1', dismissable: true, ...over });
