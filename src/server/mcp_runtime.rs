@@ -1072,6 +1072,7 @@ pub async fn resume_late_approval(state: &AppState, ticket_id: &str, decision: A
         Ok(s) => s,
         Err(why) => return with_grant(not_resumed(&why)),
     };
+    super::stage_engine::went_on(state, &conversation).await;
     // A guest's or a customer's turn ends with their note, as their first turn did
     let prompt = super::outsider_turns::with_resumed_note(state, &chat, &kwant, late_approval_prompt(&approval.tool_name, &arguments)).await;
     let target = kwant.clone();
@@ -1227,6 +1228,7 @@ pub async fn retry_expired(state: &AppState, ticket_id: &str) -> Option<Value> {
         Ok(s) => s,
         Err(why) => return not_resumed(&why),
     };
+    super::stage_engine::went_on(state, &conversation).await;
     // A guest's or a customer's turn ends with their note, as their first turn did
     let prompt = super::outsider_turns::with_resumed_note(state, &chat, &kwant, expired_retry_prompt(&approval.tool_name, &arguments)).await;
     let target = kwant.clone();
