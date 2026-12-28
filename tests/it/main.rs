@@ -59,6 +59,9 @@ mod team_repo_link_test;
 // Group 7: hand-offs between bots
 mod waiting_hand_off_keeps_its_place_test;
 
+// Group 8: which message a turn answers
+mod waiting_message_test;
+
 // Group 4: signing in
 mod cloud_signin_test;
 
