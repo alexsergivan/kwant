@@ -243,7 +243,7 @@ docker compose exec kwnt claude auth login            <span class="c"># or codex
 docker compose exec kwnt kwnt token --raw             <span class="c"># the token to paste on the sign-in screen</span></code></pre>
 <p><strong>The released image.</strong> Since 0.7.6, <code>docker compose up -d</code> without <code>--build</code> pulls the released kwnt image, <code>ghcr.io/alexsergivan/kwnt</code>, instead of building it here. It has no AI CLIs inside, so add an API key in the app, or build with <code>KWNT_CLIS</code> as above. To pin a version, set <code>KWNT_VERSION=0.7.7</code> in <code>.env</code>. To update: <code>docker compose pull kwnt &amp;&amp; docker compose up -d</code>.</p>
 <p><strong>Disk and memory.</strong> As <code>docker image ls</code> counts them, the images take about 0.6 GB for kwnt (2.2 GB with all three CLIs), 3.2 GB for Laya and 1.2 GB for the browser. Idle, Laya uses about 2 GB of RAM, the browser about 0.5 GB and kwnt about 0.1 GB.</p>
-<p>Instead of CLIs you can add an API key in the app under <strong>Settings → This space → Accounts</strong>. CLI sign-ins persist in the <code>kwnt-home</code> volume and data in <code>kwnt-data</code>. The UI is published on <code>127.0.0.1:8799</code> only: put HTTPS in front (below) and set <code>KWNT_ALLOWED_ORIGINS=https://your.domain</code> in <code>.env</code>. With Caddy that's a two-line <code>Caddyfile</code>: <code>your.domain { reverse_proxy 127.0.0.1:8799 }</code>.</p>
+<p>Instead of CLIs you can add an API key in the app under <strong>Settings → This space → Accounts</strong>. CLI sign-ins persist in the <code>kwnt-home</code> volume and data in <code>kwnt-data</code>. The UI is published on <code>127.0.0.1:8799</code> only: put an <a href="#proxy">HTTPS reverse proxy</a> in front and set <code>KWNT_ALLOWED_ORIGINS=https://your.domain</code> in <code>.env</code>. With Caddy that's a two-line <code>Caddyfile</code>: <code>your.domain { reverse_proxy 127.0.0.1:8799 }</code>.</p>
 <p>Requests through Docker's published port count as remote, so sign in with a one-time link: <code>docker compose exec kwnt kwnt signin-link</code> prints a new one (and a QR code), or paste the token from <code>docker compose exec kwnt kwnt token --raw</code>. kwant's own <code>execute_shell</code> tool isn't available in this stack, because it would need the host's Docker socket; the CLIs' shell tools work. Upgrading from an older image, where kwnt ran as root? If it says <code>/data isn't writable</code>, run once: <code>docker compose run --rm -u root kwnt chown -R 10001:10001 /data</code>.</p>
 
 <h2 id="railway">On Railway, in one click</h2>
@@ -309,20 +309,23 @@ docker compose exec kwnt kwnt doctor</code></pre>
 
 <h2 id="https">HTTPS by itself</h2>
 <p>With a domain name, kwant gets its own free Let's Encrypt certificate and renews it before it runs out. You don't need a reverse proxy. On a Linux server:</p>
-<pre class="prompt"><code>kwnt serve --domain kwant.example.com</code></pre>
 <ol>
   <li><strong>Point the domain at the server:</strong> its DNS <strong>A</strong> record, and <strong>AAAA</strong> if you use IPv6.</li>
   <li><strong>Open ports 80 and 443</strong> in the server's firewall. Let's Encrypt checks the domain on port 80. Once the certificate is there, port 80 sends visitors on to <code>https://</code>.</li>
   <li><p><strong>Let kwnt use those ports without root.</strong> Run this again after each update, because an update replaces the program:</p>
 <pre class="prompt"><code>sudo setcap cap_net_bind_service=+ep "$(command -v kwnt)"</code></pre>
   <p>Without it, <code>kwnt serve</code> stops and prints the command to run.</p></li>
+  <li><p><strong>Start kwant:</strong></p>
+<pre class="prompt"><code>kwnt serve --domain kwant.example.com</code></pre></li>
 </ol>
 <p>The sign-in link then starts with <code>https://kwant.example.com</code>, and you don't need <code>KWNT_ALLOWED_ORIGINS</code> for that address. Leave out <code>--host</code>: the domain works from anywhere, and port 8799 stays on <code>127.0.0.1</code> for <code>kwnt signin-link</code> and an SSH tunnel.</p>
 <ul>
   <li><p><strong>With the one-line installer:</strong> piped into <code>sh</code>, it can't ask you anything. Download it and run it instead, for updates too:</p>
 <pre class="prompt"><code>curl -fsSLO https://kwant.si/install.sh &amp;&amp; sh install.sh</code></pre>
   <p>It asks for your domain once, saves it as <code>KWNT_DOMAIN</code> in <code>~/.kwnt/kwnt.env</code>, prints the <code>setcap</code> command and waits until you've run it.</p></li>
-  <li><strong>With the <a href="#systemd">systemd unit</a>:</strong> change the line to <code>ExecStart=/usr/local/bin/kwnt serve --domain kwant.example.com</code>, and run <code>setcap</code> on <code>/usr/local/bin/kwnt</code>.</li>
+  <li><p><strong>With the <a href="#systemd">systemd unit</a>:</strong> run <code>setcap</code> on <code>/usr/local/bin/kwnt</code> and change the <code>ExecStart</code> line to:</p>
+<pre class="prompt"><code>ExecStart=/usr/local/bin/kwnt serve --domain kwant.example.com</code></pre>
+  <p>Then run <code>systemctl daemon-reload</code> and <code>systemctl restart kwnt</code>.</p></li>
   <li><strong>No certificate yet?</strong> Open <code>http://kwant.example.com</code>: the page says what went wrong. kwant keeps trying, at most once every 30 minutes after a few failures.</li>
   <li><strong>Where it's kept:</strong> the certificate and its keys are in <code>&lt;data dir&gt;/tls/&lt;domain&gt;/</code>, which only kwnt's user can read.</li>
 </ul>
