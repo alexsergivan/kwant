@@ -2021,7 +2021,16 @@ async fn continue_lead(
     for b in batch {
         let who = name_of(state, &b.specialist_kwant_id).await;
         let body = match b.status.as_str() {
-            "completed" => clip_noted(&result_of(state, b).await, budget, "The whole result is in the delegation's thread."),
+            "completed" => {
+                // What it answered the person in its thread since isn't its result: the turn's own
+                // note quotes that, except in somebody else's chat
+                let own = if follow.is_theirs() { None } else { super::thread_words::reported(state, &b.thread_id, &who).await };
+                let result = match own {
+                    Some(r) => r,
+                    None => result_of(state, b).await,
+                };
+                clip_noted(&result, budget, "The whole result is in the delegation's thread.")
+            }
             _ => format!("({}: {})", b.status, b.error.as_deref().unwrap_or("no result")),
         };
         results.push_str(&format!("### {who}: “{}”\n{}\n", b.title, crate::drivers::peer_message(&who, &body)));

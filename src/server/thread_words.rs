@@ -15,8 +15,11 @@ use crate::drivers::events::TurnTag;
 use crate::drivers::{neutralise_frame_markers, peer_message};
 use serde_json::Value;
 
-/// How much of the person's message, and of its answer, the lead's turn quotes.
+/// How much of the person's message the lead's turn quotes.
 const QUOTE_CHARS: usize = 800;
+/// How much of its answer: as much as a results turn quotes of each of two results, as the answer can
+/// be a new version of one (see [`reported`]).
+const ANSWER_CHARS: usize = 2000;
 /// How many messages one turn quotes; the rest go into the next one.
 const MAX_QUOTED: usize = 6;
 
@@ -42,6 +45,23 @@ pub(super) async fn answered(state: &AppState, id: &str, thread_id: &str, bot: &
     if let Err(e) = state.db.note_answer_for_lead(id, &answer.id).await {
         tracing::warn!(message = %id, "couldn't note the answer for the lead: {e}");
     }
+}
+
+/// What `bot` reported in hand-off thread `thread_id`, for its lead's results turn: its newest reply
+/// that isn't an answer [`note`] quotes. `None` when there is no such answer (its newest reply is the
+/// result, also one after an "ok") or nothing beside them.
+pub(super) async fn reported(state: &AppState, thread_id: &str, bot: &str) -> Option<String> {
+    let messages = state.db.list_messages(thread_id, 100).await.ok()?;
+    let answers: Vec<String> = messages.iter().filter_map(|m| noted(m)["answer"].as_str().map(str::to_string)).collect();
+    if answers.is_empty() {
+        return None;
+    }
+    messages.into_iter().rev().find(|m| is_reply_by(m, bot) && !answers.contains(&m.id)).map(|m| m.text)
+}
+
+/// What is noted on message `m` for the lead; null when nothing is.
+fn noted(m: &Message) -> Value {
+    m.meta.as_deref().and_then(|s| serde_json::from_str::<Value>(s).ok()).map(|v| v[FOR_LEAD].clone()).unwrap_or_default()
 }
 
 /// A turn that hears what the person wrote elsewhere (see [`hears`]).
@@ -92,19 +112,20 @@ pub(super) async fn note(state: &AppState, lead: &Kwant, tag: &TurnTag, hears: O
             }
             continue;
         }
-        let noted: Value = m.meta.as_deref().and_then(|s| serde_json::from_str::<Value>(s).ok()).map(|v| v[FOR_LEAD].clone()).unwrap_or_default();
+        let noted = noted(&m);
         // Another turn of the lead that still runs has it (the results turn can run beside one)
         if noted["turn"].as_str().is_some_and(|t| t != tag.turn_id && state.turns.has_turn(t)) || quoted.len() == MAX_QUOTED {
             continue;
         }
         let when = m.created_at.map(|t| t.format(" (%Y-%m-%d %H:%M UTC)").to_string()).unwrap_or_default();
-        quotes.push_str(&format!("\n\n### To {who}, in the thread of “{}”{when}\nThe person wrote:\n{}\n", d.title, cut(&neutralise_frame_markers(m.text.trim()))));
+        let words = cut(&neutralise_frame_markers(m.text.trim()), QUOTE_CHARS);
+        quotes.push_str(&format!("\n\n### To {who}, in the thread of “{}”{when}\nThe person wrote:\n{words}\n", d.title));
         let answer = match noted["answer"].as_str() {
             Some(id) => state.db.get_message(id).await.ok().flatten(),
             None => None,
         };
         match answer {
-            Some(a) => quotes.push_str(&format!("{who} answered:\n{}", peer_message(&who, &cut(a.text.trim())))),
+            Some(a) => quotes.push_str(&format!("{who} answered:\n{}", peer_message(&who, &cut(a.text.trim(), ANSWER_CHARS)))),
             None => quotes.push_str(&format!("({who}'s answer isn't quoted here. Ask {who} if you need it.)")),
         }
         if let Err(e) = state.db.note_turn_for_lead(&m.id, &tag.turn_id).await {
@@ -136,11 +157,11 @@ pub(super) async fn told(state: &AppState, ids: &[String]) {
     }
 }
 
-/// At most [`QUOTE_CHARS`] of `text`, saying so when it is cut.
-fn cut(text: &str) -> String {
-    if text.chars().count() <= QUOTE_CHARS {
+/// At most `max` characters of `text`, saying so when it is cut.
+fn cut(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
         return text.to_string();
     }
-    let start: String = text.chars().take(QUOTE_CHARS).collect();
+    let start: String = text.chars().take(max).collect();
     format!("{start}…\n(Cut here. The rest is in that thread.)")
 }

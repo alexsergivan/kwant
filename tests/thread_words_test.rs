@@ -252,28 +252,52 @@ async fn a_question_answered_after_the_result_reaches_the_leads_next_turn_once()
     assert_eq!(prompts_with(&["teammate says greenkites", NOTE]).len(), 1);
 }
 
-/// Two tasks go out together. The person writes to the teammate that finished first, and it
-/// answers; when the other one is done too, the turn with both results has the words and the answer.
-#[tokio::test]
-async fn words_answered_before_the_last_result_are_in_the_results_turn() {
-    let env = setup().await;
+/// Two tasks go out together, `label` and `other`. The person writes `text` to the teammate that
+/// finished first, and it answers; then the other one is done too. The turn with both results.
+async fn written_between_two_results(env: &Env, label: &str, other: &str, text: &str) -> String {
     // The label waits until the box is handed on too, or it would have a results turn of its own
     let (both, work) = (env.tmp.path().join("both"), env.tmp.path().join("work"));
-    let (first, thread) = hand_off(&env, &env.ann, "Tea label", &format!("Write the tea label SAY:labeldone HOLD:{}", both.display())).await;
-    hand_off(&env, &env.bob, "Tea box", &format!("Fold the tea box SAY:boxdone HOLD:{}", work.display())).await;
+    let (first, thread) = hand_off(env, &env.ann, label, &format!("Write the label SAY:labeldone HOLD:{}", both.display())).await;
+    hand_off(env, &env.bob, other, &format!("Fold the box SAY:boxdone HOLD:{}", work.display())).await;
     std::fs::write(&both, "go").unwrap();
     wait_for("the first task to finish", || async {
         env.state.db.get_delegation(&first).await.unwrap().is_some_and(|d| d.status == "completed")
     })
     .await;
-    write_and_wait(&env, &thread, "Call it Morning Mint SAY:morningmint").await;
+    write_and_wait(env, &thread, text).await;
 
     std::fs::write(&work, "go").unwrap();
-    let results = ["Tea label", "Tea box", NOTE];
+    let results = ["All 2 tasks you delegated have ended", label, other];
     wait_for("the turn with both results", || async { !prompts_with(&results).is_empty() }).await;
-    let heard = the_prompt(&results);
+    the_prompt(&results)
+}
+
+/// What the results turn `prompt` quotes as the result of the task `title`.
+fn result_in<'a>(prompt: &'a str, title: &str) -> &'a str {
+    let request = prompt.rsplit("### Current User Request:\n").next().unwrap();
+    let from = request.split(&format!(": “{title}”\n")).nth(1).unwrap_or_else(|| panic!("no result of {title}: {prompt}"));
+    from.split("[End of message").next().unwrap()
+}
+
+/// The turn with both results has the person's words and the answer once, and the task's own result
+/// is still what the teammate reported, not what it answered since.
+#[tokio::test]
+async fn words_answered_before_the_last_result_are_in_the_results_turn() {
+    let env = setup().await;
+    let heard = written_between_two_results(&env, "Tea label", "Tea box", "Call it Morning Mint SAY:morningmint").await;
     assert_eq!(heard.matches("Call it Morning Mint").count(), 1, "{heard}");
     assert_eq!(heard.matches("teammate says morningmint").count(), 1, "{heard}");
+    assert!(result_in(&heard, "Tea label").contains("teammate says labeldone"), "{heard}");
+}
+
+/// An "ok" isn't told, so what the teammate wrote after it is still what the lead reads as the
+/// result: nothing else would bring it.
+#[tokio::test]
+async fn what_follows_an_ok_is_still_the_result() {
+    let env = setup().await;
+    let heard = written_between_two_results(&env, "Soap label", "Soap box", "Ok, go ahead").await;
+    assert!(!heard.contains(NOTE), "{heard}");
+    assert!(result_in(&heard, "Soap label").contains("noted"), "{heard}");
 }
 
 /// The words are kept with the message, so a restart between the answer and the lead's next turn
