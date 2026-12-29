@@ -1778,6 +1778,8 @@ pub fn spawn_background(state: AppState, shutdown: CancellationToken) {
     super::dev::worktrees::spawn(state.clone(), shutdown.clone());
     // Repo copies no project links any more (project-map-copy-sweep)
     super::dev::map::linked::spawn_sweep(state.clone());
+    // Copies a fetch was using when kwant stopped (every-fetch-uses-the-connection)
+    super::dev::connected_fetch::spawn_sweep(&state);
     super::dev::tickets::pickup::spawn(state.clone(), shutdown.clone());
     super::telegram::spawn(state.clone(), shutdown.clone());
     super::bot_email::spawn(state.clone(), shutdown.clone());

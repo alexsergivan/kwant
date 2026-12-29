@@ -2208,10 +2208,19 @@ impl Repo {
     /// the person's own config (`isolated`), no credential helper, no redirect, `pin` (from
     /// [`checked_push_remote`]) holding git to the checked addresses, and the mirror's size cap.
     pub async fn fetch_heads_with(&self, url: &str, auth: &Auth, pin: &[String]) -> Result<Vec<(String, String)>, GitError> {
+        self.fetch_refs_with(url, auth, pin, &[]).await
+    }
+
+    /// [`Self::fetch_heads_with`], with `more` refspecs (kwant's own, never a bot's text) after the
+    /// branches.
+    pub async fn fetch_refs_with(&self, url: &str, auth: &Auth, pin: &[String], more: &[String]) -> Result<Vec<(String, String)>, GitError> {
         if self.local || fetch_url(url).as_deref() != Some(url) {
             return Err(GitError::Refused);
         }
-        let args = ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--prune", "--", url, "+refs/heads/*:refs/heads/*"];
+        let mut args = vec![
+            "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--prune", "--", url, "+refs/heads/*:refs/heads/*",
+        ];
+        args.extend(more.iter().map(String::as_str));
         let o = Opts { timeout: FETCH_TIMEOUT, max_out: MAX_OUT, auth: Some(auth), file: false, pin, fsize: None, isolated: true };
         self.fetch_capped(&args, o, crate::server::dev::mirror_cap()).await?;
         let out = self.text(&["for-each-ref", "--format=%(objectname) %(refname)", "refs/heads/"]).await?;
@@ -2258,6 +2267,58 @@ impl Repo {
         args.extend(specs.iter().map(String::as_str));
         let o = Opts { timeout: FETCH_TIMEOUT, max_out: MAX_OUT, auth: None, file: true, pin: &[], fsize: None, isolated: true };
         run("git", Some(&self.dir), &args, o).await.map(|_| ())
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// every-fetch-uses-the-connection: the throwaway mirror can stand in for GitHub while one command of
+// the bot runs.
+
+/// Where a mirror keeps kwant's own refs: never shown to whoever reads from it
+/// ([`Repo::stand_in`]).
+const OWN_REFS: &str = "refs/kwant";
+
+/// The refspec that brings GitHub's `HEAD` into a mirror for [`Repo::stand_in`].
+pub fn head_spec() -> String {
+    format!("+HEAD:{OWN_REFS}/head")
+}
+
+impl Repo {
+    /// Readies this filled mirror to stand in for the remote it was fetched from: `HEAD` names the
+    /// branch GitHub's does ([`head_spec`] fetched it), kwant's own refs are hidden, a commit may be
+    /// fetched by its id as from GitHub, and **every push into it is turned down**, so a push that
+    /// ends up here fails instead of saying it worked.
+    pub async fn stand_in(&self) -> Result<(), GitError> {
+        if self.local {
+            return Err(GitError::Refused);
+        }
+        let tip = self.resolve(&format!("{OWN_REFS}/head")).await?;
+        let at = self.text(&["for-each-ref", "--format=%(refname)", "--points-at", &tip, "refs/heads/"]).await?;
+        let names: Vec<&str> = at.lines().collect();
+        // As git guesses it from a server that only gives the commit
+        let named = ["refs/heads/main", "refs/heads/master"].into_iter().find(|b| names.contains(b)).or(names.first().copied());
+        let head = named.map_or(format!("{tip}\n"), |b| format!("ref: {b}\n"));
+        tokio::fs::write(self.dir.join("HEAD"), head).await.map_err(|_| GitError::Failed)?;
+        let config = self.dir.join("config");
+        let mut text = tokio::fs::read_to_string(&config).await.map_err(|_| GitError::Failed)?;
+        text.push_str(&format!("[uploadpack]\n\thideRefs = {OWN_REFS}\n\tallowFilter = true\n\tallowAnySHA1InWant = true\n[receive]\n\thideRefs = refs\n"));
+        tokio::fs::write(&config, text).await.map_err(|_| GitError::Failed)
+    }
+
+    /// `(name, value)` of the settings git reads in this team folder's repo that say where a
+    /// remote is and how a pull ends: `remote.*`, `branch.*`, `pull.*` and `merge.*`, in git's
+    /// order. The repo writes them, so they are data.
+    pub async fn remote_settings(&self) -> Result<Vec<(String, String)>, GitError> {
+        if !self.local {
+            return Err(GitError::Refused);
+        }
+        let out = self.text(&["config", "--null", "--get-regexp", r"^(remote|branch|pull|merge)\."]).await?;
+        Ok(out
+            .split('\0')
+            .filter(|e| !e.is_empty())
+            .map(|e| e.split_once('\n').unwrap_or((e, "")))
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect())
     }
 }
 
@@ -2400,6 +2461,28 @@ mod tests {
         sh(dir, &["add", "-A"]);
         sh(dir, &["commit", "-q", "--allow-empty", "-m", msg]);
         sh(dir, &["rev-parse", "HEAD"])
+    }
+
+    // every-fetch-uses-the-connection
+    #[tokio::test]
+    async fn a_mirror_stands_in_without_taking_a_push() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().canonicalize().unwrap();
+        let (w, _) = upstream(&root);
+        let data = root.join("data");
+
+        // A mirror as a fetch leaves it, standing in: a clone of it has everything but kwant's refs
+        let m = Repo::mirror(&data, "s1", "full").await.unwrap();
+        let tip = sh(&w, &["rev-parse", "main"]);
+        sh(&m.dir, &["fetch", "-q", w.to_str().unwrap(), "+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*", &head_spec()]);
+        m.stand_in().await.unwrap();
+        let at = m.dir.to_str().unwrap().to_string();
+        let listed = sh(&root, &["ls-remote", "--symref", &at]);
+        assert!(listed.starts_with(&format!("ref: refs/heads/main\tHEAD\n{tip}\tHEAD\n")), "{listed}");
+        assert!(listed.contains("refs/heads/feature") && listed.contains("refs/tags/v0.1.0") && !listed.contains("refs/kwant"), "{listed}");
+        let push = Command::new("git").arg("-C").arg(&w).args(["push", &at, "main:refs/heads/new", "main:refs/tags/v9"]).output().unwrap();
+        assert!(!push.status.success(), "a push into it fails");
+        assert_eq!(sh(&root, &["ls-remote", "--symref", &at]), listed, "and changes nothing");
     }
 
     /// A work repo with: a root commit, a feature branch merged with a merge commit, a rename, a
