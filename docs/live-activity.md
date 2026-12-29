@@ -96,7 +96,8 @@ touched.
 So that a secret split across two `ThinkingDelta` chunks is matched whole, each chunk goes out
 without its last two words; they are joined to the next chunk and redacted with it. Once a turn has
 used up its steps, no thinking step is open and a chunk is a status line that replaces the one
-before: then whole lines go out, or up to 256 characters of a longer one. A credential whose value
+before: then whole lines go out, or up to 256 characters of a longer one, and an empty line waits for
+the text behind it. A credential whose value
 has not fully arrived is held with it: `password:` or `password =` until the next word,
 `Authorization: Basic` / `Bearer` until the credential after it, a bare `Bearer` before a word that
 is not all lowercase, and a quoted value (`password = "two words"`) until its closing quote, and a

@@ -622,6 +622,11 @@ impl ActivityLog {
                 let buf = &mut self.held[at].1;
                 buf.push_str(text);
                 let ready = take_ready(buf, self.thinking.is_none(), |text| redact(text, &self.secrets));
+                // an empty line would blank the status line, so it waits for the text behind it
+                if self.thinking.is_none() && ready.trim().is_empty() && ready.len() < MAX_HELD_THINKING {
+                    buf.insert_str(0, &ready);
+                    return None;
+                }
                 (!ready.is_empty()).then_some(RuntimeEvent::ThinkingDelta(ready))
             }
             other => Some(self.redact_event(other)),
@@ -736,13 +741,15 @@ fn take_ready(held: &mut String, whole_lines: bool, clean: impl Fn(&str) -> Stri
 
 /// Where `held` is cut when it is too long to be held: as near as can be to its last
 /// [`MAX_HELD_THINKING`] characters, but not inside a hidden value, so the two parts read as the whole
-/// does. Tried are the places behind punctuation, and a few in between.
+/// does. Tried are the places behind punctuation, and a few in between. The short part behind one is read
+/// first: the long part before it is only read when that fits, and in a very long text not as often.
 fn cut_between_values(held: &str, clean: impl Fn(&str) -> String) -> usize {
     let places: Vec<(usize, char)> = held.char_indices().map(|(i, c)| (i + c.len_utf8(), c)).collect();
     let (before, after) = places.split_at(places.len().saturating_sub(MAX_HELD_THINKING));
     let longest = before.last().map_or(held.len(), |&(at, _)| at);
     let whole = clean(held);
     let few = places.len() / 64 + 1;
+    let reads = if before.len() > MAX_THINKING_CHARS { 20 } else { 200 };
     before
         .iter()
         .rev()
@@ -751,7 +758,10 @@ fn cut_between_values(held: &str, clean: impl Fn(&str) -> String) -> usize {
         .filter(|(n, (_, c))| n % few == 0 || !(c.is_alphanumeric() || "-_".contains(*c)))
         .map(|(_, &(at, _))| at)
         .take(200)
-        .find(|&at| clean(&held[..at]) + &clean(&held[at..]) == whole)
+        .filter_map(|at| Some((at, whole.strip_suffix(&clean(&held[at..]))?)))
+        .take(reads)
+        .find(|&(at, start)| clean(&held[..at]) == start)
+        .map(|(at, _)| at)
         .unwrap_or(longest)
 }
 
@@ -782,10 +792,16 @@ fn hold_from(text: &str) -> usize {
 
 /// `at`, moved back while the text before it ends in a credential whose value is not all there yet.
 fn before_pending(text: &str, mut at: usize) -> usize {
-    while let Some(key) = value_pending(&text[..at], &text[at..]).filter(|&k| k < at) {
-        at = key;
+    let mut read = at;
+    let mut values = value_ends(text, at);
+    loop {
+        match value_pending(&text[..at], &text[at..], &values).filter(|&k| k < at) {
+            Some(key) => at = key,
+            None if read == at => return at,
+            // one that starts further back than was read may reach here
+            None => (read, values) = (at, value_ends(text, at)),
+        }
     }
-    at
 }
 
 /// Where the credential starts when `head`, the text about to stream, ends before its value is
@@ -794,8 +810,9 @@ fn before_pending(text: &str, mut at: usize) -> usize {
 /// it), `Authorization: Basic` (a scheme), a bare `Bearer` before a word that is no prose (so
 /// "Bearer tokens expire" goes out), `--password` before the word it takes as its value, and
 /// `password = "` with the closing quote still to come.
-/// A credential word on its own ("the password field") is not held.
-fn value_pending(head: &str, next: &str) -> Option<usize> {
+/// A credential word on its own ("the password field") is not held. `values` are the [`value_ends`] of
+/// the whole text.
+fn value_pending(head: &str, next: &str, values: &[(usize, usize)]) -> Option<usize> {
     use crate::profiles::classify::{is_credential_key, is_prose_after_bearer};
     let is_key = |word: &str| -> bool {
         // `"password"` and `X-Api-Key` count; the name is the trailing run of name characters
@@ -809,7 +826,9 @@ fn value_pending(head: &str, next: &str) -> Option<usize> {
     };
     // the last words of `head` with their byte offsets; a held key is held from its word start
     let trimmed = head.trim_end();
-    if let Some(at) = bearer_pending(head, next) {
+    // the first value that reaches into `next`
+    let first = values.partition_point(|&(_, end)| end < head.len());
+    if let Some(&(at, _)) = values.get(first).filter(|v| v.0 < head.len()) {
         return Some(at);
     }
     let mut words = trimmed.split_whitespace().rev().map(|w| (w.as_ptr() as usize - head.as_ptr() as usize, w));
@@ -860,48 +879,54 @@ fn value_pending(head: &str, next: &str) -> Option<usize> {
     None
 }
 
-/// Where a bare `Bearer` in `head`, an `Authorization` with its scheme or a label, a `--flag` before a
-/// space, or a `Cookie:` starts whose value, also one behind a label (`Bearer token: …`), reaches into
-/// `next`. Only the last [`MAX_THINKING_CHARS`] characters of `head` are read.
-fn bearer_pending(head: &str, next: &str) -> Option<usize> {
+/// Where a bare `Bearer`, an `Authorization` with its scheme or a label, a `--flag` before a space, and
+/// a `Cookie:` start in `text` before `at`, each with the furthest any of them so far reaches, also over
+/// a label (`Bearer token: …`). Only those in the last [`MAX_THINKING_CHARS`] characters before `at` are
+/// read, and none behind one that reaches `at`: the first is the one that counts.
+fn value_ends(text: &str, at: usize) -> Vec<(usize, usize)> {
     use crate::profiles::classify::{cookie_value_end, flag_value_end, scheme_end, words_after_bearer, words_of_authorization};
-    let from = head.char_indices().rev().nth(MAX_THINKING_CHARS).map_or(0, |(i, _)| i);
-    // `next` starts a word of its own
-    let gap = if head.ends_with(char::is_whitespace) { "" } else { " " };
-    let text = format!("{}{gap}{}", &head[from..], next.trim_start());
-    let next_at = head.len() - from + gap.len();
-    let is_name = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
-    let lower = text[..next_at].to_ascii_lowercase();
-    let reaches_to = |at: usize, value_end: usize| {
-        // held from the start of its word, so `secret=(Bearer` is not cut in two
-        let start = text[..at].rfind(char::is_whitespace).map_or(0, |i| i + text[i..].chars().next().map_or(1, char::len_utf8));
-        (value_end >= next_at).then_some(from + start)
-    };
-    let reaches = |at: usize, words: Option<Vec<(usize, usize)>>| reaches_to(at, words?.last()?.1);
-    let bearer = lower.match_indices("bearer").find_map(|(at, word)| {
-        let end = at + word.len();
-        let whole = (at == 0 || !is_name(lower.as_bytes()[at - 1])) && !is_name(lower.as_bytes()[end]);
-        whole.then(|| reaches(at, words_after_bearer(&text, end)))?
-    });
-    let authorization = lower.match_indices("authorization").find_map(|(at, word)| {
-        let rest = &text[at + word.len()..];
-        let rest = rest.strip_prefix(['"', '\'']).unwrap_or(rest).trim_start_matches(' ');
+    let from = text[..at].char_indices().rev().nth(MAX_THINKING_CHARS).map_or(0, |(i, _)| i);
+    let lower = text.to_ascii_lowercase();
+    let is_name = |i: usize| lower.as_bytes().get(i).is_some_and(|&b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    let starts = |i: usize| i == 0 || !is_name(i - 1);
+    let last = |words: Option<Vec<(usize, usize)>>| Some(words?.last()?.1);
+    let bearer = |start: usize, end: usize| (starts(start) && !is_name(end)).then(|| last(words_after_bearer(text, end)))?;
+    let authorization = |_: usize, end: usize| {
+        let rest = text[end..].strip_prefix(['"', '\'']).unwrap_or(&text[end..]).trim_start_matches(' ');
         let value = rest.strip_prefix([':', '=']).unwrap_or(rest).trim_start_matches(' ');
         let value_at = text.len() - value.len();
         // a `Bearer` behind the scheme word is looked at on its own above
-        let word = scheme_end(&text, value_at).and_then(|end| text[end..].trim_start_matches(' ').get(..7)).unwrap_or("");
-        (!word.eq_ignore_ascii_case("bearer ")).then(|| reaches(at, words_of_authorization(&text, value_at)))?
-    });
-    let flag = lower.match_indices("--").find_map(|(at, _)| {
-        let end = at + lower[at..].bytes().take_while(|&b| is_name(b)).count();
-        let whole = at == 0 || !is_name(lower.as_bytes()[at - 1]);
-        whole.then(|| reaches_to(at, flag_value_end(&text, at, end)?))?
-    });
-    let cookie = lower.match_indices("cookie").find_map(|(at, word)| {
-        let end = at + word.len();
-        (!is_name(lower.as_bytes()[end])).then(|| reaches_to(at, cookie_value_end(&text, end)?))?
-    });
-    bearer.into_iter().chain(authorization).chain(flag).chain(cookie).min()
+        let word = scheme_end(text, value_at).and_then(|end| text[end..].trim_start_matches(' ').get(..7)).unwrap_or("");
+        (!word.eq_ignore_ascii_case("bearer ")).then(|| last(words_of_authorization(text, value_at)))?
+    };
+    let flag = |start: usize, end: usize| starts(start).then(|| flag_value_end(text, start, (end..).find(|&i| !is_name(i))?))?;
+    let cookie = |_: usize, end: usize| (!is_name(end)).then(|| cookie_value_end(text, end))?;
+    type ValueEnd<'a> = &'a dyn Fn(usize, usize) -> Option<usize>;
+    let kinds: [(&str, ValueEnd); 4] = [("bearer", &bearer), ("authorization", &authorization), ("--", &flag), ("cookie", &cookie)];
+    let mut values = Vec::new();
+    for (word, value_end) in kinds {
+        for (start, _) in lower[from..at].match_indices(word) {
+            let start = from + start;
+            let Some(end) = value_end(start, start + word.len()) else { continue };
+            values.push((start, end));
+            if end >= at {
+                break;
+            }
+        }
+    }
+    values.sort_unstable();
+    let word = |i: usize| text[..i].rfind(char::is_whitespace).map_or(0, |i| i + text[i..].chars().next().map_or(1, char::len_utf8));
+    let (mut seen, mut word, mut furthest) = (from, word(from), 0);
+    for (start, end) in &mut values {
+        // held from the start of its word, so `secret=(Bearer` is not cut in two
+        if let Some((i, c)) = text[seen..*start].char_indices().rev().find(|(_, c)| c.is_whitespace()) {
+            word = seen + i + c.len_utf8();
+        }
+        (seen, *start) = (*start, word);
+        furthest = furthest.max(*end);
+        *end = furthest;
+    }
+    values
 }
 
 enum Field {
@@ -1797,6 +1822,12 @@ mod tests {
             .collect()
     }
 
+    /// What is still pending at the end of `head`, with `next` behind it.
+    fn value_pending(head: &str, next: &str) -> Option<usize> {
+        let text = format!("{head} {next}");
+        super::value_pending(&text[..head.len() + 1], next, &value_ends(&text, head.len() + 1))
+    }
+
     fn all_steps_used() -> ActivityLog {
         let mut log = ActivityLog::default();
         for i in 0..MAX_STEPS {
@@ -1853,6 +1884,8 @@ mod tests {
                 assert_eq!(relayed(&mut used, &pieces).concat(), want, "{pieces:?}");
             }
         }
+        // an empty line comes with the text behind it
+        assert_eq!(relayed(&mut used, &["Trying again.\n", "\n", "Now ", "it works.\n"]), ["Trying again.\n", "\nNow it works.\n"]);
     }
 
     /// However long it is.
@@ -1886,6 +1919,17 @@ mod tests {
                 let pieces: Vec<&str> = (0..text.len()).step_by(size).map(|i| &text[i..text.len().min(i + size)]).collect();
                 assert_eq!(relayed(&mut used, &pieces).concat(), want, "{pieces:?}");
             }
+        }
+    }
+
+    /// A long text in one piece doesn't keep the others waiting: this takes well under a second.
+    #[test]
+    fn a_long_text_in_one_piece_goes_out_live_in_time() {
+        let text = "--token Bearer ".repeat(2_700);
+        for mut log in [ActivityLog::default(), all_steps_used()] {
+            let start = std::time::Instant::now();
+            assert!(!relayed(&mut log, &[&text]).is_empty());
+            assert!(start.elapsed().as_secs() < 15, "{:?}", start.elapsed());
         }
     }
 
