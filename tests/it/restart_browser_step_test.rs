@@ -283,7 +283,7 @@ pub(crate) async fn env_at(url: String) -> Env {
     env
 }
 
-/// The turn each of [`start`]'s tokens is for.
+/// The turn each token is for ([`token_is_for`]).
 static TURNS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
 
 /// Records `turn` as running and returns the token its tools are called with.
@@ -298,8 +298,13 @@ pub(crate) async fn start(env: &Env, turn: &RunningTurn) -> String {
         ..Default::default()
     };
     let token = mcp_runtime::prepare_turn_with_self(&env.state, &bot, Some(turn.turn_id.clone()), None, Some(scope)).await.unwrap().1;
-    TURNS.lock().unwrap().insert(token.clone(), turn.turn_id.clone());
+    token_is_for(&token, &turn.turn_id);
     token
+}
+
+/// [`browser_tool`] needs the turn a token is for, as kwnt allows a step for its turn.
+pub(crate) fn token_is_for(token: &str, turn_id: &str) {
+    TURNS.lock().unwrap().insert(token.to_string(), turn_id.to_string());
 }
 
 /// The bot's `browser_act` call, as its engine makes it once kwnt allowed it: the answer's text and whether it failed.
@@ -310,7 +315,7 @@ pub(crate) async fn act(app: Router, token: String, args: Value) -> (String, boo
 /// [`act`] for any of the bot's browser tools.
 pub(crate) async fn browser_tool(app: Router, token: String, name: &str, args: Value) -> (String, bool) {
     if name == "browser_act" {
-        let turn = TURNS.lock().unwrap().get(&token).cloned().expect("a turn `start` made");
+        let turn = TURNS.lock().unwrap().get(&token).cloned().expect("`token_is_for` knows the turn");
         step_pass::give(&turn, &args);
     }
     call_tool(app, token, name, args).await
