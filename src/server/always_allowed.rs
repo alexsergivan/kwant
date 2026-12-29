@@ -27,7 +27,7 @@
 //! An app's tool that runs other actions (`mcp::app_actions`) is listed by the action it was
 //! answered for: `tool_name` (a conversation row) or `target` is `<tool>#<action>`, and `label`,
 //! which such a conversation row has too, names it ("using Gmail: fetch emails"). An answer from
-//! before that, for the whole tool, says what it still covers ("reading in your connected apps");
+//! before that, for the whole tool, says what it still covers ("reading from your connected apps");
 //! one for a tool that runs any code covers nothing now, so it isn't listed.
 
 use super::AppState;

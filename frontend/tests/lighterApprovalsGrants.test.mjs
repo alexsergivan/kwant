@@ -402,7 +402,7 @@ test('team-always-allow (Ada): Take back all says beforehand that it also ends t
 
 const MULTI = 'mcp__composio__COMPOSIO_MULTI_EXECUTE_TOOL';
 const readGrant = { kind: 'app_tool', target: `${MULTI}#GMAIL_FETCH_EMAILS`, label: 'using Gmail: fetch emails' };
-const olderGrant = { kind: 'app_tool', target: MULTI, label: 'reading in your connected apps' };
+const olderGrant = { kind: 'app_tool', target: MULTI, label: 'reading from your connected apps' };
 const appCard = (extra) => ({
   id: 'ap2',
   tool_name: MULTI,
@@ -419,7 +419,7 @@ test('a card for one app action says and offers that action', () => {
 });
 
 test('a card whose answer can’t be kept says why and has no Always allow', () => {
-  for (const [why, says] of [['any_code', /can run any code, so it asks every time/], ['several_actions', /several different things at once/], ['unclear', /isn’t certain what this will do/], ['later_reason', /isn’t certain what this will do/]]) {
+  for (const [why, says] of [['any_code', /can run any code, so it asks every time/], ['several_actions', /it covers one action at a time, and this does several\./], ['unclear', /isn’t clear exactly what this will do.*Check the details/], ['later_reason', /isn’t clear exactly what this will do.*Check the details/]]) {
     const html = m.card(appCard({ asks_every_time: why }), { botName: 'Orders' });
     assert.match(text(html), says, why);
     assert.doesNotMatch(html, /data-approval-always-bot|Always this session|>Always allow</, why);
@@ -433,7 +433,17 @@ test('a card whose answer can’t be kept says why and has no Always allow', () 
 test('a card with several app actions names them', () => {
   const says = (a) => m.approvalAction(appCard({ app_actions: a, asks_every_time: 'several_actions' }));
   assert.equal(says(['Gmail: fetch emails', 'Gmail: send email']), 'use Gmail: fetch emails and Gmail: send email');
-  assert.equal(says(['A: a', 'B: b', 'C: c', 'D: d']), 'use A: a, B: b and 2 more');
+  assert.equal(says(['A: a', 'B: b', 'C: c', 'D: d', 'E: e']), 'use 5 app actions: A: a, B: b, C: c, D: d and E: e', 'none is hidden');
+  // The compact card has no details: the sentence is all there is
+  const waiting = { ...appCard({ app_actions: ['A: a', 'B: b', 'C: c', 'D: d'], asks_every_time: 'several_actions' }), waiting: true, expires_at: '2026-12-30T08:00:00Z' };
+  assert.match(text(m.card(waiting)), /wants to use 4 app actions: A: a, B: b, C: c and D: d/);
+});
+
+test('a card for any code, or for a call that can’t be read, says so instead of a raw tool name', () => {
+  const says = (tool, why) => m.approvalAction(appCard({ tool, asks_every_time: why }));
+  assert.equal(says('COMPOSIO_REMOTE_WORKBENCH', 'any_code'), 'run code through Composio');
+  assert.equal(says('COMPOSIO_MULTI_EXECUTE_TOOL', 'any_code'), 'use your connected apps');
+  assert.equal(says('COMPOSIO_MULTI_EXECUTE_TOOL', 'unclear'), 'use your connected apps');
 });
 
 test('Settings list an app action by its name, and an older answer by what it still covers', () => {
@@ -446,7 +456,7 @@ test('Settings list an app action by its name, and an older answer by what it st
   ]);
   assert.deepEqual(rows.map((r) => `${m.grantName(r)} ${m.grantWhere(r)}`), [
     'Using Gmail: fetch emails in every chat and routine',
-    'Reading in your connected apps for every bot in shop',
+    'Reading from your connected apps for every bot in shop',
     'Using Gmail: fetch emails in your chat',
   ]);
   assert.doesNotMatch(text(m.list(rows)), /multi execute/i);

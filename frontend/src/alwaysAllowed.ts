@@ -27,7 +27,7 @@ const middle = (t: string, max: number) => {
 
 /** An app tool that runs other app actions (app_actions.rs), alone or with the one it was allowed for
  * (`…COMPOSIO_MULTI_EXECUTE_TOOL#GMAIL_FETCH_EMAILS`): its own name says nothing, the server's label says what is covered. */
-const RUNS_ACTIONS = /MULTI_EXECUTE|EXECUTE_TOOL/i;
+export const RUNS_ACTIONS = /MULTI_EXECUTE|EXECUTE_TOOL/i;
 
 /**
  * What a grant lets the bot do, in words that fit after "won’t ask again before": "going online to api.example.com",

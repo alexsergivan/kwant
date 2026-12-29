@@ -163,7 +163,7 @@ card is in a team's chat. A tool that runs other actions is different (`src/mcp/
 - A tool that runs any code (a workbench, a remote shell) never offers one.
 - An answer given for the whole tool before 0.12.47 goes on covering only actions that surely just
   read (get, list, fetch, search, read or find right after the app's name, and no word that changes
-  anything). Settings list it as "reading in your connected apps".
+  anything). Settings list it as "reading from your connected apps".
 
 Such a card has `details.app_actions` (the actions in words) and, when no answer can be kept,
 `details.asks_every_time`: `several_actions`, `unclear` or `any_code`. An `always_allow` sent

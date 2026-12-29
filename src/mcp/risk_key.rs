@@ -108,7 +108,7 @@ impl RiskKey {
 
 /// What an "Always allow" for a whole tool that runs app actions still covers, given before each
 /// action had its own answer ([`app_actions::only_reads`]).
-pub const READS_IN_APPS: &str = "reading in your connected apps";
+pub const READS_IN_APPS: &str = "reading from your connected apps";
 
 /// The production floor's grant kind.
 pub const PROD_FLOOR: &str = "prod_floor";
