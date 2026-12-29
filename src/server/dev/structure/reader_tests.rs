@@ -329,6 +329,8 @@ async fn an_overload_that_couldnt_be_read_before_isnt_called_new() {
     // The readable one went at the same time: still one `M`, and still not known
     let gone = sharp(" if (c) {\n").replace(" void M(int a) { b(); }\n", "");
     assert_eq!(unsure(Grammar::CSharp, &sharp(cut), &format!("{gone}class D {{ void M(int a) {{\n{cut} }} }} }}\n"), "M").await.unwrap(), [true]);
+    // The readable one went and nothing is broken any more: the one that stays is the old unread one
+    assert_eq!(unsure(Grammar::CSharp, &sharp(cut), &gone, "M").await.unwrap(), [true]);
     let cpp = |head: &str| format!("void m(int a) {{ b(); }}\nvoid m(char a) {{ {head}\n{ifs} }}\n");
     assert_eq!(unsure(Grammar::Cpp, &cpp("if (a {"), &cpp(""), "m").await.unwrap(), [true, true]);
     // Both were read: a third one is new, and so is a worse one that a broken function only calls
@@ -336,6 +338,50 @@ async fn an_overload_that_couldnt_be_read_before_isnt_called_new() {
     assert_eq!(unsure(Grammar::Cpp, two, &format!("{two}void m(long a) {{ {ifs} }}\n"), "m").await.unwrap(), [false; 3]);
     let calls = |body: &str| format!("void m(int a) {{ {body} }}\nvoid odd(void) {{ if (a {{ m(1); }} }}\n");
     assert_eq!(unsure(Grammar::Cpp, &calls("b();"), &calls(&ifs), "m").await.unwrap(), [false]);
+}
+
+/// Names with signs in them (`~S`, `operator=`, `save!`, `r#type`) beside code that couldn't be read:
+/// they are looked up in the old text, and none of them may stop the script, touched or not.
+#[tokio::test]
+async fn names_with_signs_dont_stop_the_check() {
+    let cpp = "S::~S() { f(); }\nstruct S { S& operator=(const S& o) { return *this; }\n int operator()(int a) { return a; }\n int operator[](int a) { return a; } };\n\
+        bool operator==(A a, A b) { return a.x == b.x; }\nA operator-(A a) { return a; }\n";
+    let cpp_odd = "int odd(int a) { if (a { b(); }\n";
+    // Each language: functions that can be read, a broken one, and the names of the first ones
+    let all: [(Grammar, &str, &str, &[&str]); 4] = [
+        (Grammar::Cpp, cpp, cpp_odd, &["~S", "operator=", "operator()", "operator[]", "operator==", "operator-"]),
+        (
+            Grammar::CSharp,
+            "class C {\n public static bool operator ==(C a, C b) { return true; }\n ~C() { F(); }\n}\n",
+            "class D { void Odd() {\n#if A\n if (a) {\n#else\n if (b) {\n#endif\n } } }\n",
+            &["operator==", "~C"],
+        ),
+        (
+            Grammar::Ruby,
+            "class A\n  def save!\n    a\n  end\n  def ok?\n    a\n  end\n  def ==(o)\n    b\n  end\n  def name=(v)\n    c\n  end\n  def [](i)\n    i\n  end\nend\n",
+            "def odd(\n if\nend\n",
+            &["save!", "ok?", "==", "name=", "[]"],
+        ),
+        (Grammar::Rust, "fn r#type() { a(); }\n", "fn odd() { let = ; }\n", &["r#type"]),
+    ];
+    for (g, fine, odd, names) in all {
+        let text = format!("{fine}{odd}");
+        // Untouched, and new beside the broken one: nothing here is in doubt
+        for before in [text.as_str(), odd] {
+            let Some(got) = counted(g, Some(before), &text).await else { return };
+            assert!(!got["bad"].as_array().unwrap().is_empty(), "{got}");
+            let seen: Vec<(&str, bool)> = got["fns"].as_array().unwrap().iter().map(|f| (f[0].as_str().unwrap().rsplit('.').next().unwrap(), f[5].as_bool().unwrap())).collect();
+            assert_eq!(seen, names.iter().map(|n| (*n, false)).collect::<Vec<_>>(), "{g:?}");
+        }
+    }
+    // Such a name is found in the old text too
+    assert_eq!(unsure(Grammar::Cpp, "S::~S() { if (a { f(); }\n", "S::~S() { f(); }\n", "~S").await.unwrap(), [true]);
+    assert_eq!(unsure(Grammar::Ruby, "def save!(\n if\nend\n", "def save!\n  a\nend\n", "save!").await.unwrap(), [true]);
+    // On the card: a C++ file like that doesn't cost a Rust one its finding
+    let (was, now) = (format!("{cpp}{cpp_odd}"), format!("{cpp}{cpp_odd}// x\n"));
+    let o = checked(&[("db/s.cc", &was), ("src/shop.rs", &three(Grammar::Rust, 3, 1))], &[("db/s.cc", &now), ("src/shop.rs", &three(Grammar::Rust, 16, 2))]).await.unwrap();
+    assert_eq!((o.tile.state, o.tile.count, o.tile.reason.as_deref()), (State::Hit, 1, None), "{o:?}");
+    assert_eq!(o.found[0].names, ["calm"], "{o:?}");
 }
 
 /// An `#if` in a class line costs the class its name, so its old functions seem to be new ones.

@@ -171,7 +171,7 @@ pub fn mine(files: &[FileDiff]) -> (Vec<(Grammar, &FileDiff)>, bool) {
 }
 
 /// The reason for a language whose changed files are all over [`super::MAX_FILE`].
-pub const ONLY_BIG: &str = "the changed files are over 1 MB, more than the structure check reads";
+pub const ONLY_BIG: &str = "the structure check only reads files up to 1 MB";
 
 /// A changed file and its two versions in the push's trees, the old one when there is one.
 pub(super) struct Sized<'a> {
