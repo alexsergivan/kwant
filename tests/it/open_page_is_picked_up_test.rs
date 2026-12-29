@@ -8,8 +8,8 @@ use crate::step_waits_for_the_page_test::{asks, checkout, open, plain, soon, ste
 use kwnt::broker::PermissionBroker;
 use kwnt::db::{missions::NewTask, spaces::SpaceId, Database};
 use kwnt::router::LayaRouter;
-use kwnt::sandbox::{computer, computer::ComputerMode, service::BrowserService};
-use kwnt::server::{browser_pages, create_router, AppState};
+use kwnt::sandbox::{computer, computer::ComputerMode, service::{BrowserService, BROWSER_BUSY, BROWSER_DOWN_RETRY}};
+use kwnt::server::{browser_down, browser_pages, busy_retry, create_router, AppState};
 use kwnt::tools::ToolRunner;
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
@@ -36,6 +36,11 @@ async fn gets_a_card(browser: &Browser, env: &Env, token: &str, args: &Value) {
 async fn restarted(browser: &Browser, env: Env) -> Env {
     let url = browser.serve().await;
     kwnt::sandbox::quick_answers_at(&url, Duration::from_secs(1));
+    started_at(url, env).await
+}
+
+/// kwnt started anew on the same data folder, with its browser at `url`.
+async fn started_at(url: String, env: Env) -> Env {
     let config = env.state.config.clone();
     let db = Database::init(&config.data_dir).await.unwrap();
     let tools = ToolRunner::new(config.data_dir.join("workspace"));
@@ -109,17 +114,47 @@ async fn a_page_that_hung_asks_like_any_other_once_it_is_back() {
     }
 }
 
+/// kwnt's answer when it is asked about the step says why the page can't be opened, in the words the
+/// step itself has for it, and nobody is asked. Returns how the step was noted.
+async fn ends_with(browser: &Browser, env: &Env, turn: &str, token: &str, args: &Value, words: &str) -> Option<busy_retry::Step> {
+    let answer = asks(env, token, args).await;
+    assert_eq!(answer["behavior"], "deny", "{args}: {answer}");
+    assert!(answer["message"].as_str().unwrap().starts_with(words), "{args}: {answer}");
+    let noted = busy_retry::take(turn);
+    let (text, failed) = soon(call_tool(env.app.clone(), token.into(), "browser_act", args.clone())).await;
+    assert!(failed && text.starts_with(words), "{args}, the step itself: {text}");
+    assert_eq!(busy_retry::take(turn), noted, "{args}: noted as the step itself is");
+    assert_eq!(browser.steps(), 0, "{args} reached the page");
+    assert!(env.state.broker.pending_ids().await.is_empty(), "{args}: no card");
+    noted
+}
+
+/// kwnt may try such a step again by itself, so it is noted like any other on a busy browser.
 #[tokio::test]
-async fn a_step_ends_as_a_timeout_when_its_page_cannot_be_opened() {
+async fn a_step_says_the_browser_is_busy_when_its_page_cannot_be_opened() {
     let (browser, env) = open().await;
-    let token = start(&env, &running(&env, "cannot-be-opened")).await;
-    browser.shows([plain()]);
     browser.hangs.store(true, Ordering::SeqCst);
-    for args in steps() {
+    for (i, args) in steps().into_iter().enumerate() {
+        let turn = format!("cannot-be-opened-{i}");
+        let token = start(&env, &running(&env, &turn)).await;
         loses_touch(&env).await;
-        let (text, failed) = step(&env, &token, &args).await;
-        assert_eq!(browser.steps(), 0, "{args} reached the page: {text}");
-        assert!(failed && text.starts_with(TIMED_OUT), "{args}: {text}");
+        let noted = ends_with(&browser, &env, &turn, &token, &args, BROWSER_BUSY).await;
+        assert_eq!(noted.map(|step| step.args), Some(args.to_string()));
+    }
+}
+
+/// A routine's run is told apart too: it stopped because the browser was down.
+#[tokio::test]
+async fn a_step_says_the_browser_is_down_when_nothing_answers_there() {
+    let (browser, env) = open().await;
+    let env = started_at("http://127.0.0.1:9".into(), env).await;
+    for (i, args) in steps().into_iter().enumerate() {
+        let (turn, run) = (format!("browser-down-{i}"), format!("run-browser-down-{i}"));
+        let token = start(&env, &running(&env, &turn)).await;
+        let _watched = browser_down::watch(&turn, &run);
+        assert_eq!(asks(&env, &token, &args).await["behavior"], "deny", "{args}");
+        assert!(browser_down::take(&run), "{args}: the run knows");
+        assert_eq!(ends_with(&browser, &env, &turn, &token, &args, BROWSER_DOWN_RETRY).await, None, "{args}");
     }
 }
 
