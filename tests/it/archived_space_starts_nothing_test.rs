@@ -6,11 +6,13 @@ use crate::common::*;
 use axum::http::StatusCode;
 use kwnt::db::channel_archive::SPACE_ARCHIVED;
 use kwnt::db::human_steps::{HumanStepPlace, ToolsFix};
+use kwnt::db::dev_mode::{PENDING, REVIEW};
 use kwnt::db::missions::NewCheck;
 use kwnt::db::parked::ParkedTurn;
 use kwnt::db::questions::QuestionPlace;
 use kwnt::db::threads::{Delegation, NewDelegation};
 use kwnt::db::waiting::NewWaitingItem;
+use kwnt::server::dev::generate;
 use kwnt::server::{delegation, missions, parked, waiting};
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -592,4 +594,40 @@ async fn a_task_cut_off_after_a_send_nobody_saw_end_waits_for_the_person() {
     missions::runner::tick(&env.state).await;
     quiet(&env).await;
     assert_eq!(starts(&env, &task).await, 1, "so it isn't run again by itself");
+}
+
+#[tokio::test]
+async fn a_dev_card_cut_off_by_the_archive_is_written_after_the_restore() {
+    let env = setup().await;
+    let side = side(&env).await;
+    let facts = json!({
+        "repo": "demo-org/demo-app", "kind": "review", "pr": 7, "title": "ARCHCARD SLEEPONCE:archcard:25000", "body": "",
+        "head_sha": "a".repeat(40), "base_branch": "main", "merged_at": null, "merged_by": null,
+        "author": {"login": "sam", "name": "Sam", "email": null, "bot": null},
+        "files": [], "cut": null, "checks": [], "ci": "none", "task": null, "first_edit_files": [],
+    });
+    let db = &env.state.db;
+    let card = db.insert_dev_card(&side.space, REVIEW, "pr:7", &"a".repeat(40), &facts.to_string()).await.unwrap().unwrap().id;
+    let status = || async { db.dev_card(&card).await.unwrap().unwrap().status };
+    let writing = tokio::spawn(generate(env.state.clone(), card.clone()));
+    wait_for("the card's turn", || async { !invocations_with("ARCHCARD").is_empty() }).await;
+    archive(&env, &side, true).await;
+    writing.await.unwrap();
+    assert_eq!(status().await, PENDING, "the archive ended its turn, so it isn't failed");
+    // As the start after a restart does with every pending card: it doesn't wait there
+    let asked = invocations_with("ARCHCARD").len();
+    let again = tokio::time::timeout(Duration::from_secs(5), generate(env.state.clone(), card.clone())).await;
+    assert!(again.is_ok(), "a start isn't held up by it");
+    quiet(&env).await;
+    assert_eq!((status().await.as_str(), invocations_with("ARCHCARD").len()), (PENDING, asked), "nothing starts there");
+
+    archive(&env, &side, false).await;
+    // It looks every 30 seconds
+    let written = tokio::time::timeout(Duration::from_secs(90), async {
+        while status().await == PENDING {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    });
+    written.await.expect("the card is written after the restore");
+    assert!(invocations_with("ARCHCARD").len() > asked, "by a turn of its own");
 }

@@ -52,13 +52,39 @@ pub async fn generate_with_cap(state: AppState, card_id: String, cap: i64) {
             return;
         }
     };
+    // No turn runs in an archived space, and the archive ends one that does. The card stays pending and
+    // is written after the restore: nobody can ask for a failed one again
+    if after_restore(&state, &row, cap).await {
+        return;
+    }
     let (status, card) = build(&state, &row, cap).await;
+    if status == FAILED && after_restore(&state, &row, cap).await {
+        return;
+    }
     let card = card.to_string();
     match state.db.set_dev_card(&card_id, status, Some(&card)).await {
         Ok(Some(row)) => super::notify_card(&state, &row),
         Ok(None) => {}
         Err(e) => tracing::warn!(card = %card_id, "dev: could not save the card: {e}"),
     }
+}
+
+/// Whether the card's space is archived: then it is generated once the space is restored, in the
+/// background (a restart's own pass must not wait for it). A failed read counts as active.
+async fn after_restore(state: &AppState, row: &DevCardRow, cap: i64) -> bool {
+    if crate::server::spaces::read_archived(state, &row.space_id).await != Some(true) {
+        return false;
+    }
+    tokio::spawn(generate_later(state.clone(), row.space_id.clone(), row.id.clone(), cap));
+    true
+}
+
+/// [`generate_with_cap`] once `space` is restored. Boxed: that function is what starts this one.
+fn generate_later(state: AppState, space: String, card_id: String, cap: i64) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+    Box::pin(async move {
+        crate::server::spaces::restored(&state, &space).await;
+        generate_with_cap(state, card_id, cap).await;
+    })
 }
 
 /// The card's status and JSON. A failed card still carries everything rules could work out,
