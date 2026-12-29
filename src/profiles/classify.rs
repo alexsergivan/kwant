@@ -87,7 +87,6 @@ const TRANSIENT_PATTERNS: &[&str] = &[
     "rate limit",
     "rate_limit",
     "too many requests",
-    "temporarily limiting requests",
     "timed out",
     "timeout",
     "temporarily unavailable",
@@ -98,16 +97,6 @@ const TRANSIENT_PATTERNS: &[&str] = &[
     "connection refused",
 ];
 
-/// Claude Code's own words for a short rate limit: "Server is temporarily limiting requests (not
-/// your usage limit)" (2.1.358). They contain "usage limit" and say the opposite.
-const NOT_A_USAGE_LIMIT: &str = "not your usage limit";
-
-/// Lowercased `lower` without [`NOT_A_USAGE_LIMIT`], for every check that knows a used-up limit by
-/// its words. A real limit named elsewhere in the text still counts.
-pub fn without_short_limit(lower: &str) -> String {
-    lower.replace(NOT_A_USAGE_LIMIT, "")
-}
-
 /// Classifies a failed call. `status` is the HTTP status when there was one. Returns `None` when
 /// nothing marks it as a provider failure (then it's an ordinary error and nothing fails over).
 pub fn classify(
@@ -115,7 +104,7 @@ pub fn classify(
     text: &str,
     now: DateTime<Utc>,
 ) -> Option<(FailClass, Option<DateTime<Utc>>)> {
-    let lower = without_short_limit(&text.to_lowercase());
+    let lower = text.to_lowercase();
     let quota = QUOTA_PATTERNS.iter().any(|p| lower.contains(p))
         || hit_your_limit(&lower)
         || has_cli_limit_line(&lower)
@@ -173,7 +162,7 @@ pub fn is_limit_line(text: &str) -> bool {
     if t.is_empty() || t.chars().count() > LIMIT_LINE_MAX_CHARS || t.lines().filter(|l| !l.trim().is_empty()).count() > 2 {
         return false;
     }
-    let lower = without_short_limit(&t.to_lowercase());
+    let lower = t.to_lowercase();
     LIMIT_LINE_PATTERNS.iter().any(|p| lower.contains(p)) || opens_like_cli_limit(&lower)
 }
 

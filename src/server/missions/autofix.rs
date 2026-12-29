@@ -103,13 +103,12 @@ const QUOTA: [&str; 14] = [
     "every model is out",
 ];
 
-const TRANSIENT: [&str; 20] = [
+const TRANSIENT: [&str; 19] = [
     "rate limit",
     "rate-limit",
     "rate_limit",
     "overloaded",
     "too many requests",
-    "temporarily limiting requests",
     "timed out",
     "timeout",
     "connection refused",
@@ -143,7 +142,6 @@ fn is_auth(t: &str) -> bool {
 }
 
 fn is_quota(t: &str) -> bool {
-    let t = &crate::profiles::classify::without_short_limit(t);
     QUOTA.iter().any(|p| t.contains(p))
         || crate::profiles::classify::hit_your_limit(t)
         || crate::profiles::classify::has_cli_limit_line(t)

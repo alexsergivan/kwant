@@ -257,7 +257,7 @@ fn take_opts() -> TurnOpts {
 /// A take's turn error that is kwant's doing, not the bot's: `(cause, plain reason)`, the cause
 /// one of [`KWANT_CAUSES`]. `None` for any other error, which counts as an ordinary failed take.
 pub fn kwant_cause(error: &str) -> Option<(&'static str, String)> {
-    let lower = crate::profiles::classify::without_short_limit(&error.to_lowercase());
+    let lower = error.to_lowercase();
     if lower.contains("must run with no tools") {
         return Some(("no_tools", "kwant didn't run this bot: its engine can't run a turn with every tool switched off. Look now asks another free bot.".into()));
     }
