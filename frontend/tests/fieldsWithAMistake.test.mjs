@@ -15,6 +15,8 @@ const LEAST = 30; // clearly changed pixels
 /** Drawn with every condition true, it is also loading, which a field with a mistake never is. */
 const DRAWN_WRONG = { 'DeskReplyComposer.tsx <textarea>': 'its box is faded only while it loads' };
 
+/** Marked since #3269, which is on main but not under this branch: so it may be missing from src/. */
+const ACCOUNT = 'NewAgentModal.tsx <select>';
 /** wrong-value-has-a-red-border: what is typed here isn't wrong when they say something, or they say it another way. */
 const NOT_RED = {
   'ChatView.tsx <textarea>': "the message box: the idea can't be sent from here",
@@ -22,6 +24,7 @@ const NOT_RED = {
   'McpSuggestionCard.tsx <input>': "the install failed, nobody knows which field is to blame",
   'ModelPicker.tsx <select>': "its AI can't run now: an amber border",
   'TeamNeedBox.tsx <textarea>': 'an amber border',
+  [ACCOUNT]: "the account in \"New bot\": as in ModelPicker, its AI can't run now",
   'MoveSpaceDialog.tsx <input>': 'its edge is a ring, not a border',
   'life/LifeSettings.tsx <input>': 'its edge is a ring, not a border',
 };
@@ -91,7 +94,7 @@ describe('fields with a mistake', { skip, concurrency: 3 }, () => {
   test('every field in src/ that can have a mistake: a red border is solid and stays red with the focus in it, and the focus shows', async () => {
     const jobs = controlsInSource().mistaken, wrong = [];
     assert.ok(jobs.length > 45, `${jobs.length} found`);
-    assert.deepEqual(Object.keys({ ...DRAWN_WRONG, ...NOT_RED }).filter((at) => !jobs.some((c) => c.at === at)), [], 'still there');
+    assert.deepEqual(Object.keys({ ...DRAWN_WRONG, ...NOT_RED }).filter((at) => at !== ACCOUNT && !jobs.some((c) => c.at === at)), [], 'still there');
     await Promise.all([1, 2, 3].map(async () => {
       const page = await browser.newPage({ viewport: { width: 760, height: 460 }, reducedMotion: 'reduce' });
       await page.setContent('<button id="before">.</button><div id="stage"></div>');
