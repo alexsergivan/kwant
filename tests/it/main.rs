@@ -51,6 +51,7 @@ mod dev_worktrees_route_test;
 
 // Group 2: usage limits
 mod limit_5_hour_wording_test;
+mod short_claude_limit_test;
 
 // Group 3: Settings
 mod settings_save_failure_test;

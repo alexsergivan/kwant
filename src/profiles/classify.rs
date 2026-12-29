@@ -87,6 +87,7 @@ const TRANSIENT_PATTERNS: &[&str] = &[
     "rate limit",
     "rate_limit",
     "too many requests",
+    "temporarily limiting requests",
     "timed out",
     "timeout",
     "temporarily unavailable",
@@ -97,6 +98,16 @@ const TRANSIENT_PATTERNS: &[&str] = &[
     "connection refused",
 ];
 
+/// Claude Code's own words for a short rate limit: "Server is temporarily limiting requests (not
+/// your usage limit)" (2.1.358). They contain "usage limit" and say the opposite.
+const NOT_A_USAGE_LIMIT: &str = "not your usage limit";
+
+/// Lowercased `lower` without [`NOT_A_USAGE_LIMIT`], for every check that knows a used-up limit by
+/// its words. A real limit named elsewhere in the text still counts.
+pub fn without_short_limit(lower: &str) -> String {
+    lower.replace(NOT_A_USAGE_LIMIT, "")
+}
+
 /// Classifies a failed call. `status` is the HTTP status when there was one. Returns `None` when
 /// nothing marks it as a provider failure (then it's an ordinary error and nothing fails over).
 pub fn classify(
@@ -104,7 +115,7 @@ pub fn classify(
     text: &str,
     now: DateTime<Utc>,
 ) -> Option<(FailClass, Option<DateTime<Utc>>)> {
-    let lower = text.to_lowercase();
+    let lower = without_short_limit(&text.to_lowercase());
     let quota = QUOTA_PATTERNS.iter().any(|p| lower.contains(p))
         || hit_your_limit(&lower)
         || has_cli_limit_line(&lower)
@@ -162,7 +173,7 @@ pub fn is_limit_line(text: &str) -> bool {
     if t.is_empty() || t.chars().count() > LIMIT_LINE_MAX_CHARS || t.lines().filter(|l| !l.trim().is_empty()).count() > 2 {
         return false;
     }
-    let lower = t.to_lowercase();
+    let lower = without_short_limit(&t.to_lowercase());
     LIMIT_LINE_PATTERNS.iter().any(|p| lower.contains(p)) || opens_like_cli_limit(&lower)
 }
 
@@ -1257,6 +1268,43 @@ mod tests {
         assert!(classify(None, "You've hit your rate-limit", now()).is_none());
         // A word that only contains "rate" is still a window
         assert!(hit_your_limit("you've hit your moderate-use limit"));
+    }
+
+    /// What Claude Code 2.1.358 says when it is asked too often for a moment, measured against a
+    /// stand-in API: with the API's message, and with none. Then its line about the usage page.
+    const SHORT_LIMITS: [&str; 3] = [
+        "API Error: Server is temporarily limiting requests (not your usage limit) · This request would exceed your rate limit.",
+        "API Error: Server is temporarily limiting requests (not your usage limit) · status code (no body)",
+        "Claude is temporarily limiting requests to the usage page (not your usage limit). Try again in a moment.",
+    ];
+
+    #[test]
+    fn a_short_rate_limit_is_no_failover() {
+        for text in SHORT_LIMITS {
+            for status in [None, Some(429)] {
+                assert_eq!(classify(status, text, now()), Some((FailClass::Transient, None)), "{status:?} {text}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_short_rate_limit_is_no_limit_line() {
+        for text in SHORT_LIMITS {
+            assert!(!is_limit_line(text), "{text}");
+        }
+        assert!(!is_limit_line("That was a short rate limit, not your usage limit."));
+    }
+
+    /// Guard: a real limit in the same text still counts, with its own reset time.
+    #[test]
+    fn a_usage_limit_next_to_a_short_rate_limit_still_counts() {
+        for limit in ["You've hit your 5-hour limit · resets 9pm (UTC)", "Claude AI usage limit reached|1792184400"] {
+            let reset = Utc.with_ymd_and_hms(2026, 10, 16, 21, 0, 0).unwrap();
+            for text in [format!("{}\n{limit}", SHORT_LIMITS[0]), format!("{limit}\n{}", SHORT_LIMITS[0])] {
+                assert_eq!(classify(None, &text, now()), Some((FailClass::Quota, Some(reset))), "{text}");
+            }
+        }
+        assert!(is_limit_line("Usage limit reached (not your usage limit for Opus) · resets 9pm (UTC)"));
     }
 
     #[test]

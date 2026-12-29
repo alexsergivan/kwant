@@ -103,12 +103,13 @@ const QUOTA: [&str; 14] = [
     "every model is out",
 ];
 
-const TRANSIENT: [&str; 19] = [
+const TRANSIENT: [&str; 20] = [
     "rate limit",
     "rate-limit",
     "rate_limit",
     "overloaded",
     "too many requests",
+    "temporarily limiting requests",
     "timed out",
     "timeout",
     "connection refused",
@@ -142,6 +143,7 @@ fn is_auth(t: &str) -> bool {
 }
 
 fn is_quota(t: &str) -> bool {
+    let t = &crate::profiles::classify::without_short_limit(t);
     QUOTA.iter().any(|p| t.contains(p))
         || crate::profiles::classify::hit_your_limit(t)
         || crate::profiles::classify::has_cli_limit_line(t)
@@ -1716,6 +1718,29 @@ mod tests {
         // A plain rate limit still passes in a minute
         assert_eq!(classify("turn", "error", "stream error: rate-limiting (HTTP 429)"), "transient");
         assert_eq!(classify("turn", "error", "rate limit exceeded, retry in 20s"), "transient");
+    }
+
+    /// Claude's words for a short rate limit contain "usage limit" (`NOT_A_USAGE_LIMIT`)
+    #[test]
+    fn claudes_short_rate_limit_is_a_temporary_error() {
+        for t in [
+            "API Error: Server is temporarily limiting requests (not your usage limit) · This request would exceed your rate limit.",
+            "API Error: Server is temporarily limiting requests (not your usage limit) · status code (no body)",
+        ] {
+            for source in ["turn", "routine"] {
+                assert_eq!(classify(source, "error", t), "transient", "{t}");
+            }
+            assert_eq!(fix_text(classify("turn", "error", t)), None, "{t}");
+        }
+    }
+
+    /// Guard: a real limit in the same text still is one.
+    #[test]
+    fn a_usage_limit_next_to_a_short_rate_limit_is_quota() {
+        for limit in ["You've hit your 5-hour limit · resets 9pm (UTC)", "Claude AI usage limit reached|1792162800"] {
+            let t = format!("API Error: Server is temporarily limiting requests (not your usage limit)\n{limit}");
+            assert_eq!(classify("turn", "error", &t), "quota", "{t}");
+        }
     }
 
     #[tokio::test]
