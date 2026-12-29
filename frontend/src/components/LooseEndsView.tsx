@@ -25,7 +25,7 @@ import { PERSON_SIGNED_IN_EVENT, requestPersonToken } from '../auth';
 import { playSfx } from '../audio/chiptune';
 import { SAVE_FIRST, SaveGate, saveGate, storeApi } from '../passwordStore';
 import { approvalModeApi } from '../approvalMode';
-import { BitwardenLoginForm, usePasswordStore } from './PasswordStorePanel';
+import { BESIDE_LOOK, BitwardenLoginForm, usePasswordStore } from './PasswordStorePanel';
 import { AddLetterForm, LetterPage } from './LetterView';
 import {
   ACTION_LABELS,
@@ -87,8 +87,12 @@ const SOURCE_ICON: Record<string, React.ReactNode> = {
   document: <FileText size={12} aria-hidden="true" />,
 };
 
-const actionBtn =
-  'inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[30px] px-3 py-1 rounded-lg text-meta font-medium transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
+const btnShape = 'inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[30px] px-3 py-1 rounded-lg text-meta font-medium transition-colors disabled:opacity-50';
+const actionBtn = `${btnShape} focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500`;
+/** The first button of a save card. It gets the focus when the card comes up, so it has kwant's ring, 2 px away: actionBtn's own ring is this violet and touches the button. */
+const firstBtn = `${btnShape} kw-focus bg-sky-500 hover:bg-sky-400 text-zinc-950 font-semibold`;
+/** The way on beside it. */
+const besideBtn = `${actionBtn} ${BESIDE_LOOK}`;
 const quietBtn = `${actionBtn} border border-zinc-700 bg-zinc-800/80 text-zinc-100 hover:bg-zinc-700 hover:border-zinc-600`;
 const field =
   'w-full min-h-[36px] px-2.5 py-1.5 bg-zinc-950 border border-zinc-800 rounded-lg text-meta text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-sky-500';
@@ -338,16 +342,16 @@ export const NeedsBitwarden: React.FC<{
 
   return (
     <div role="alert" className="rounded-xl border border-warn/40 bg-warn/10 p-3 space-y-2" data-needs-bitwarden>
-      <p className="text-meta text-warn">{locked ? 'Bitwarden is locked. Unlock it to save this login there.' : message}</p>
+      <p className="text-meta text-warn">{locked ? SAVE_FIRST.lockedTitle : message}</p>
       <p className="text-meta text-warn/80">{stays}</p>
       {!step ? (
         <div className="flex flex-wrap gap-2">
           {canAccept && !locked && (
-            <button type="button" onClick={() => onReady(true)} className={`${actionBtn} bg-sky-500 hover:bg-sky-400 text-zinc-950 font-semibold`} data-needs-bitwarden-save>
+            <button type="button" onClick={() => onReady(true)} className={firstBtn} data-needs-bitwarden-save>
               {SAVE_FIRST.save}
             </button>
           )}
-          <button type="button" onClick={() => setStep(true)} disabled={!s} className={`${actionBtn} ${canAccept && !locked ? 'border border-zinc-600 bg-zinc-800/70 text-zinc-100 hover:bg-zinc-700' : 'bg-sky-500 hover:bg-sky-400 text-zinc-950 font-semibold'}`}>
+          <button type="button" onClick={() => setStep(true)} disabled={!s} className={canAccept && !locked ? besideBtn : firstBtn}>
             {mode === 'unlock' ? 'Unlock Bitwarden' : 'Move to Bitwarden'}
           </button>
           <button type="button" onClick={onCancel} className={quietBtn}>
@@ -426,7 +430,7 @@ export const SaveFirst: React.FC<{
       {!step ? (
         <div className="flex flex-wrap gap-2">
           {!locked && (
-            <button type="button" onClick={() => onReady(null, true)} className={`${actionBtn} w-full sm:w-auto justify-center bg-sky-500 hover:bg-sky-400 text-zinc-950 font-semibold`} data-save-first-save data-land>
+            <button type="button" onClick={() => onReady(null, true)} className={`${firstBtn} w-full sm:w-auto justify-center`} data-save-first-save data-land>
               {SAVE_FIRST.save}
             </button>
           )}
@@ -434,7 +438,7 @@ export const SaveFirst: React.FC<{
             type="button"
             onClick={() => setStep(true)}
             disabled={!store.status}
-            className={`${actionBtn} w-full sm:w-auto justify-center ${locked ? 'bg-sky-500 hover:bg-sky-400 text-zinc-950 font-semibold' : 'border border-zinc-600 bg-zinc-800/70 text-zinc-100 hover:bg-zinc-700'}`}
+            className={`${locked ? firstBtn : besideBtn} w-full sm:w-auto justify-center`}
             data-save-first-bitwarden
             data-land={locked || undefined}
           >
