@@ -447,6 +447,8 @@ pub async fn lead_review_note(state: &AppState, d: &crate::db::threads::Delegati
     if let Err(e) = state.db.log_task_event(&t.id, REVIEW_ASKED, "kwant", &detail).await {
         tracing::warn!(error = %e, task_id = %t.id, "could not log a lead review ask");
     }
+    // The card names its reviewer again when a Stop or a declined review had taken the name off
+    super::emit_task_id(state, &t.id).await;
     let mut note = format!(
         "(Board card {task} is in Review and you, who handed it out, review it: {who} can't approve its own work. Call \
         task_review with task_id \"{task}\": verdict \"pass\" with evidence_ids [\"{ev}\"] (its result) when it does what you \
@@ -489,6 +491,7 @@ pub async fn note_review_stopped(state: &AppState, d: &crate::db::threads::Deleg
     if let Err(e) = state.db.log_task_event(&t.id, REVIEW_STOPPED, "kwant", &detail).await {
         tracing::warn!(error = %e, task_id = %t.id, "could not log a stopped lead review");
     }
+    super::emit_task_id(state, &t.id).await;
 }
 
 /// In the detail of the note that a card's review was declined, as it is stored.
@@ -505,12 +508,15 @@ pub async fn note_review_declined(state: &AppState, d: &crate::db::threads::Dele
     if let Err(e) = state.db.log_task_event(&t.id, "note", "kwant", &serde_json::json!({"note": note, "review_declined": true})).await {
         tracing::warn!(error = %e, task_id = %t.id, "could not note a declined lead review");
     }
+    super::emit_task_id(state, &t.id).await;
 }
 
 /// Whether the lead isn't to be reminded of card `task_id`, because the person stopped its turn
-/// ([`REVIEW_STOPPED`]) or its model declined the review ([`note_review_declined`]): the latest of these has no later [`REVIEW_ASKED`] (the lead heard the result again) and no later
-/// move to a state other than Review (sent back, blocked, closed). A move into Review after it
-/// doesn't end it: the Stop can land before the board moves the card to Review.
+/// ([`REVIEW_STOPPED`]) or its model declined the review ([`note_review_declined`]): the latest of
+/// these has no later [`REVIEW_ASKED`] (the lead heard the result again) and no later move to a
+/// state other than Review (sent back, blocked, closed). A move into Review after it doesn't end
+/// it: the Stop can land before the board moves the card to Review. The card then names no
+/// reviewer either (`reviewer` in the task's JSON).
 pub async fn review_stopped_on_card(state: &AppState, task_id: &str) -> bool {
     let events = state.db.task_events(task_id, 500).await.unwrap_or_default();
     let held = |e: &crate::db::missions::TaskEvent| e.kind == REVIEW_STOPPED || (e.kind == "note" && e.detail.contains(REVIEW_DECLINED));

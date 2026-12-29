@@ -12,6 +12,8 @@
 //!
 //! declined-task-isnt-sent-round-again: a lead whose teammate's model declined a task isn't told to
 //! retry it, and a card whose review was declined gets no reminder.
+//!
+//! stopped-review-card-says-so: that card doesn't say it waits for the lead, also on an open board.
 //! The model is a mock on 127.0.0.1: no network, no keys, no spend.
 
 use axum::{
@@ -1088,4 +1090,53 @@ async fn a_review_that_failed_otherwise_still_gets_its_reminder() {
     .await;
     let card = env.review_and_look_again().await;
     assert_eq!((env.calls_with(REVIEW_IT), card.state.as_str()), (2, "review"));
+}
+
+// stopped-review-card-says-so: a card nobody will review names no reviewer
+
+/// The `reviewer` in every update of card `id` that an open board was sent since `rx` subscribed.
+fn reviewers_sent(rx: &mut tokio::sync::broadcast::Receiver<RuntimeEvent>, id: &str) -> Vec<Value> {
+    let mut sent = Vec::new();
+    loop {
+        match rx.try_recv() {
+            Ok(event) => {
+                if let RuntimeEvent::TaskUpdated { task } = event.unscoped() {
+                    if task["id"] == id {
+                        sent.push(task["reviewer"].clone());
+                    }
+                }
+            }
+            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {}
+            Err(_) => return sent,
+        }
+    }
+}
+
+/// The board then says "Bot says done. Not checked yet" instead of "Waiting for Quill to review".
+#[tokio::test]
+async fn a_card_whose_review_was_declined_names_no_reviewer() {
+    let env = setup_with(|prompt| if prompt.contains(REVIEW_IT) { declines() } else { says("All done.") }).await;
+    let mut rx = env.state.event_sender.subscribe();
+    let card = env.review_and_look_again().await;
+    assert_eq!(card.state, "review");
+    assert_eq!(missions::task_json(&env.state, &card).await["reviewer"], Value::Null);
+    let sent = reviewers_sent(&mut rx, &card.id);
+    assert!(sent.iter().any(|r| r["name"] == "Quill"), "it waited for Quill until then: {sent:?}");
+    assert_eq!(sent.last(), Some(&Value::Null), "an open board shows it at once: {sent:?}");
+}
+
+/// A guard, green before the change too: a review that failed is asked for again, and after the
+/// reminder the card still names the lead.
+#[tokio::test]
+async fn a_card_whose_review_failed_otherwise_still_names_its_reviewer() {
+    let env = setup_with(|prompt| {
+        if prompt.contains(REVIEW_IT) {
+            return (StatusCode::BAD_REQUEST, Json(json!({"error": {"message": "no such model here"}}))).into_response();
+        }
+        says("All done.")
+    })
+    .await;
+    let card = env.review_and_look_again().await;
+    assert_eq!(card.state, "review");
+    assert_eq!(missions::task_json(&env.state, &card).await["reviewer"]["name"], "Quill");
 }
