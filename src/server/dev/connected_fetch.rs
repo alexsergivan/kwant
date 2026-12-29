@@ -318,7 +318,7 @@ pub async fn run(state: &AppState, kwant_id: &str, command: &str, folder: &Path)
     let dir = root.join(&p.dir);
     let src = source(state, kwant_id, &root, &dir, &p.remote).await?;
     let slug = src.slug.clone();
-    let fetched = fetch(state, src, &p).await;
+    let fetched = fetch(state, src, &dir, &p).await;
     match &fetched {
         Ok(_) => tracing::info!(kwant = %kwant_id, repo = %slug, branches = p.branches.len(), "dev: fetched with the GitHub connection"),
         Err(e) => tracing::info!(kwant = %kwant_id, repo = %slug, "dev: a fetch with the GitHub connection didn't go: {e:?}"),
@@ -412,19 +412,35 @@ struct Filled {
 }
 
 /// Every branch of `src` (and the refspecs in `more`) from GitHub into a new throwaway mirror.
-async fn fill(state: &AppState, src: &Source, more: &[String]) -> Result<Filled, GitError> {
+/// It starts from what the repo in `dir` already has ([`Repo::borrow_known`]), so GitHub sends only
+/// what is new; where that can't be borrowed, or a fetch on top of it fails (the repo lacks an
+/// object it names), into an empty one.
+async fn fill(state: &AppState, src: &Source, dir: &Path, more: &[String]) -> Result<Filled, GitError> {
     let pin = if src.test { Vec::new() } else { git::checked_push_remote(&src.url).await? };
-    let key = format!("fetch-{}", uuid::Uuid::new_v4().simple());
-    let scratch = Scratch(git::mirror_dir(&state.config.data_dir, &src.space_id, &key));
-    let mirror = Repo::mirror(&state.config.data_dir, &src.space_id, &key).await?;
-    let heads = mirror.fetch_refs_with(&src.url, &src.auth, &pin, more).await?;
-    Ok(Filled { scratch, mirror, heads })
+    let data_dir = &state.config.data_dir;
+    for borrow in [true, false] {
+        let key = format!("fetch-{}", uuid::Uuid::new_v4().simple());
+        let scratch = Scratch(git::mirror_dir(data_dir, &src.space_id, &key));
+        let mirror = Repo::mirror(data_dir, &src.space_id, &key).await?;
+        if borrow {
+            if let Err(e) = mirror.borrow_known(&src.repo, dir, data_dir).await {
+                tracing::debug!(repo = %src.slug, "dev: a fetch gets the whole repo, the folder's own copy can't be built on: {e:?}");
+                continue;
+            }
+        }
+        match mirror.fetch_refs_with(&src.url, &src.auth, &pin, more).await {
+            Ok(heads) => return Ok(Filled { scratch, mirror, heads }),
+            Err(GitError::Failed) if borrow => tracing::debug!(repo = %src.slug, "dev: a fetch on top of the folder's own copy failed, so it gets the whole repo"),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(GitError::Failed)
 }
 
-/// The fetch itself: GitHub into a throwaway mirror ([`fill`]), then the mirror into the bot's repo.
-/// The branches the bot gets, with their tips.
-async fn fetch(state: &AppState, src: Source, p: &PinnedFetch) -> Result<Vec<(String, String)>, Failed> {
-    let Filled { scratch: _scratch, mirror, heads } = fill(state, &src, &[]).await.map_err(Failed::Git)?;
+/// The fetch itself: GitHub into a throwaway mirror ([`fill`]), then the mirror into the repo in
+/// `dir`. The branches the bot gets, with their tips.
+async fn fetch(state: &AppState, src: Source, dir: &Path, p: &PinnedFetch) -> Result<Vec<(String, String)>, Failed> {
+    let Filled { scratch: _scratch, mirror, heads } = fill(state, &src, dir, &[]).await.map_err(Failed::Git)?;
     let Source { repo, slug, auth, .. } = src;
     drop(auth);
     let wanted: Vec<(String, String)> = if p.branches.is_empty() {
@@ -704,7 +720,7 @@ pub async fn lend(state: &AppState, kwant_id: &str, command: &str, folder: &Path
     let mut more = vec!["+refs/tags/*:refs/tags/*".to_string(), git::head_spec()];
     more.extend(wants.pulls.iter().map(|r| format!("+{r}:{r}")));
     let lent = async {
-        let Filled { scratch, mirror, .. } = fill(state, &src, &more).await?;
+        let Filled { scratch, mirror, .. } = fill(state, &src, &root, &more).await?;
         mirror.stand_in().await?;
         Lent::new(scratch, &std::env::temp_dir(), &src.slug, &written, push_too).map_err(|_| GitError::Failed)
     }

@@ -566,3 +566,33 @@ async fn the_copy_is_gone_once_the_command_has_ended() {
     }
     connected_push::github_origin_for_test(None);
 }
+
+/// GitHub sends only the new commit, for a fetch in any form; a shallow folder has nothing to build
+/// on, so it gets the whole repo, as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fetch_gets_only_what_is_new() {
+    let w = world().await;
+    for (i, command) in ["git fetch origin main", "git worktree list; git fetch origin main"].iter().enumerate() {
+        let tip = w.lands(i);
+        let before = w.hub.sent.load(Ordering::SeqCst);
+        let (_, code, _, err) = w.bash(&format!("s{i}"), command).await;
+        assert_eq!((code, w.origin_main()), (0, tip), "{err}");
+        let sent = w.hub.sent.load(Ordering::SeqCst) - before;
+        assert!(sent > 0 && sent < BIG / 10, "{command}: {sent} bytes");
+    }
+    git(&w.folder, &["fsck", "--connectivity-only"]);
+
+    // The bot's folder, shallow
+    git(&w.folder, &["worktree", "remove", "--force", w.side.to_str().unwrap()]);
+    let address = format!("{}/demo-org/demo-app.git", w.base);
+    std::fs::remove_dir_all(&w.folder).unwrap();
+    git(w.env.tmp.path(), &["clone", "-q", "--depth", "1", &format!("file://{}", w.origin.display()), w.folder.to_str().unwrap()]);
+    git(&w.folder, &["remote", "set-url", "origin", &address]);
+    let tip = w.lands(9);
+    let before = w.hub.sent.load(Ordering::SeqCst);
+    let (sent, code, _, err) = w.bash("s9", "git status -sb | head; git fetch origin main").await;
+    assert!(lent(&sent).is_some(), "{sent}");
+    assert_eq!((code, w.origin_main()), (0, tip), "{err}");
+    assert!(w.hub.sent.load(Ordering::SeqCst) - before > BIG);
+    connected_push::github_origin_for_test(None);
+}
