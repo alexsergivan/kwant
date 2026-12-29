@@ -1356,12 +1356,7 @@ impl CliDriver {
 
 /// A provider refusal (quota, auth) in a CLI's error output, if that's what stopped it.
 fn refusal(text: &str) -> Option<crate::profiles::ProviderFailure> {
-    refusal_with_status(None, text)
-}
-
-/// [`refusal`], for a CLI that also reports the HTTP status of the answer that stopped it.
-fn refusal_with_status(status: Option<u16>, text: &str) -> Option<crate::profiles::ProviderFailure> {
-    let (class, retry_at) = crate::profiles::classify(status, text, chrono::Utc::now())?;
+    let (class, retry_at) = crate::profiles::classify(None, text, chrono::Utc::now())?;
     class
         .fails_over()
         .then(|| crate::profiles::ProviderFailure {
@@ -1909,22 +1904,9 @@ struct ClaudeResult {
     /// Time the run spent waiting on the model, in ms (tools and approvals excluded).
     #[serde(default)]
     duration_api_ms: Option<u64>,
-    /// The HTTP status of the API answer that ended the run: a number, else null or not there
-    /// (claude 2.1.100 and older). Any other shape is let through, so it never costs the line.
-    #[serde(default)]
-    api_error_status: Option<serde_json::Value>,
 }
 
 impl ClaudeResult {
-    /// 401 when Anthropic refused this account's sign-in or key: claude's sentence for it changes
-    /// ("Failed to authenticate. API Error: 401 OAuth access token is invalid."), the number
-    /// doesn't. Only 401: a 403 can be about one model or organization, and the rest isn't a lost
-    /// sign-in, so those are still judged by their text alone.
-    fn refused_status(&self) -> Option<u16> {
-        let status = self.api_error_status.as_ref().and_then(serde_json::Value::as_u64);
-        (self.is_error && status == Some(401)).then_some(401)
-    }
-
     /// The result line of claude's JSON output, if it printed one.
     fn parse(stdout: &str) -> Option<Self> {
         stdout
@@ -2536,7 +2518,7 @@ impl Driver for CliDriver {
                             // the CLI flagged it as an error: it is never the reply
                             let bare_limit = crate::profiles::classify::is_limit_line(&result.result);
                             if (result.is_error && result.num_turns <= 1) || bare_limit {
-                                if let Some(failure) = refusal_with_status(result.refused_status(), &result.result) {
+                                if let Some(failure) = refusal(&result.result) {
                                     return Ok(TurnOutput::refused(failure).with_usage(rate_limits));
                                 }
                             }
