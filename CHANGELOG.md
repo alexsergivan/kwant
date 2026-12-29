@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Changed
+- Each chat's bots now get a temp folder of their own for downloads, renders and other working files. kwant clears it about six hours after the chat's last turn, so these files no longer pile up on the disk
+
 ## [Mac 0.12.46] - 2026-12-28
 
 kwant 0.12.46: chats that stay at the newest message when you turn your phone, answers that come one after the other and checks that can read the answer they judge.

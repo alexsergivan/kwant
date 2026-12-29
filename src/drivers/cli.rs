@@ -1,4 +1,4 @@
-use super::{events::RuntimeEvent, Driver, DriverError, TurnInput, TurnOutput};
+use super::{events::RuntimeEvent, work_files::WorkFolder, Driver, DriverError, TurnInput, TurnOutput};
 use async_trait::async_trait;
 use std::path::Path;
 use std::process::Stdio;
@@ -489,6 +489,12 @@ fn no_shell_line(windows: bool, gits_bash: bool, own_tools: bool) -> String {
 When a step needs a command, tell the person: {}",
         crate::tools::shell::GIT_MISSING
     )
+}
+
+/// Whether the turn's bot can make files with its CLI's own tools, so it is told where its working
+/// files go: not one with no tools, a customer's, a turn that only reads or one whose plan waits.
+fn writes_files(input: &TurnInput) -> bool {
+    !input.no_tools && !input.read_only && input.plan_lock.is_none() && !input.mcp.as_ref().is_some_and(|c| c.kwnt_only)
 }
 
 pub fn grok_disallowed_args() -> [String; 2] {
@@ -1050,6 +1056,8 @@ enum GrokAuth {
 struct GrokLaunch<'a> {
     bin_path: &'a str,
     input: &'a TurnInput,
+    /// The chat's temp folder, which grok and its commands get as theirs.
+    work: Option<&'a WorkFolder>,
     args: Vec<String>,
     /// Goes in a file in the temp home, never in `args`: Linux refuses one of 131,072 bytes.
     prompt: &'a str,
@@ -1128,6 +1136,9 @@ impl CliDriver {
         cmd.env("BROWSER", "none");
         cmd.env("DISPLAY", "");
         cmd.env("GROK_HOME", home);
+        if let Some(work) = launch.work {
+            work.set_env(&mut cmd);
+        }
         for (key, value) in super::grok::ISOLATION_ENV {
             cmd.env(key, value);
         }
@@ -1325,6 +1336,7 @@ impl CliDriver {
         &self,
         bin_path: &str,
         input: &TurnInput,
+        work: Option<&WorkFolder>,
         mut args: Vec<String>,
         prompt: &str,
         event_tx: &mpsc::Sender<RuntimeEvent>,
@@ -1367,6 +1379,7 @@ impl CliDriver {
         let launch = GrokLaunch {
             bin_path,
             input,
+            work,
             args,
             prompt,
             config,
@@ -2137,7 +2150,13 @@ impl Driver for CliDriver {
             "invoking local CLI"
         );
 
-        let mut system_prompt = input.format_system_prompt();
+        // The chat's own temp folder, held until this turn ends. A VM turn has the VM's
+        let work = if isolated.is_none() { WorkFolder::for_turn(&input.thread_id) } else { None };
+        if let Some(work) = &work {
+            work.set_env(&mut cmd);
+        }
+        let work_block = work.as_ref().filter(|_| writes_files(&input)).map(WorkFolder::prompt_block).unwrap_or_default();
+        let mut system_prompt = input.format_system_prompt() + &work_block;
         let effective_prompt = plain_prompt(&self.tool_kind, build_cli_prompt(&input), &input, isolated.is_some());
 
         // Prevent CLI tools from spawning desktop browser windows on host
@@ -2256,7 +2275,7 @@ impl Driver for CliDriver {
                     args.extend(grok_disallowed_args());
                 }
                 args.extend(["--rules".into(), system_prompt.clone()]);
-                let (text, tokens) = match self.run_grok(&bin_path, &input, args, &effective_prompt, &event_tx).await {
+                let (text, tokens) = match self.run_grok(&bin_path, &input, work.as_ref(), args, &effective_prompt, &event_tx).await {
                     Ok(run) if input.no_tools && run.no_tools_problem().is_some() => {
                         let what = run.no_tools_problem().unwrap_or_default();
                         tracing::warn!(cli = "grok", %what, "no-tools grok run stopped");
@@ -2414,7 +2433,7 @@ impl Driver for CliDriver {
                             let mut bare = input.clone();
                             bare.drop_app_tools();
                             bare.mcp = None;
-                            system_prompt = bare.format_system_prompt();
+                            system_prompt = bare.format_system_prompt() + &work_block;
                             let _ = event_tx
                                 .send(RuntimeEvent::ThinkingDelta("MCP tools are unavailable this turn (config file error).".into()))
                                 .await;
@@ -3901,6 +3920,45 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
                 let out = self.driver().stream_turn(input, tx).await;
                 drain.await.unwrap();
                 out
+            }
+        }
+
+        /// a-chats-temp-folder: every CLI and what it starts get the chat's own temp folder, and a
+        /// bot that can make files is told to use it (`TMPDIR` alone doesn't stop a `/tmp/<name>`)
+        #[tokio::test]
+        async fn every_cli_gets_the_chats_own_temp_folder() {
+            const TEMP: &str = "printf '%s' \"${TMPDIR:-unset}\" > {dir}/temp";
+            let fake = |kind: &str| match kind {
+                "claude" => Fake::new("claude", &format!("{TEMP}\n{RECORD}\n{READ_PROMPT}\necho '{CLAUDE_INIT_EMPTY}'\necho '{CLAUDE_RESULT}'")),
+                "grok" => grok_reading_its_prompt(TEMP),
+                _ => fake_codex(TEMP),
+            };
+            let run = |kind: &'static str, input: TurnInput| async move {
+                let fake = fake(kind);
+                fake.run(input).await.unwrap_or_else(|e| panic!("{kind}: {e}"));
+                let told = format!("{}\n{}", fake.argv().join("\n"), fake.prompt());
+                (PathBuf::from(std::fs::read_to_string(fake.path("temp")).unwrap()), told)
+            };
+            let chat = |id: &str| format!("temp-folder-test-{id}-{}", std::process::id());
+            for kind in ["claude", "codex", "grok"] {
+                let (one, two) = (chat("one"), chat("two"));
+                let (temp, told) = run(kind, TurnInput { thread_id: one.clone(), ..turn(false) }).await;
+                assert!(temp.is_dir() && temp.parent() == Some(crate::drivers::work_files::root().as_path()), "{kind}: {temp:?}");
+                assert!(told.contains(&format!("use {} instead", temp.display())), "{kind} is told: {told}");
+                assert_eq!(run(kind, TurnInput { thread_id: one.clone(), ..turn(false) }).await.0, temp, "{kind}: the chat's next turn");
+                let (other, _) = run(kind, TurnInput { thread_id: two.clone(), ..turn(false) }).await;
+                assert_ne!(other, temp, "{kind}: another chat's");
+                // Nothing to tell a bot that has no tools; and no chat, no folder
+                let (same, told) = run(kind, TurnInput { thread_id: one, ..turn(true) }).await;
+                assert_eq!(same, temp, "{kind}");
+                assert!(!told.contains("[Working files]"), "{kind}: {told}");
+                let (none, told) = run(kind, turn(false)).await;
+                assert!(!none.starts_with(crate::drivers::work_files::root()) && !told.contains("[Working files]"), "{kind}: {none:?}");
+            }
+            for id in ["one", "two"] {
+                let path = WorkFolder::for_turn(&chat(id)).unwrap().path().to_path_buf();
+                std::fs::remove_dir_all(&path).unwrap();
+                std::fs::remove_file(path.with_extension("chat")).unwrap();
             }
         }
 

@@ -299,6 +299,29 @@ impl Database {
         .await?)
     }
 
+    /// The chats (channel, thread or bot ids) with work that is under way or goes on by itself or
+    /// when the person answers: a running, parked or kept turn, a hand-off and the chat that waits
+    /// for it, an open question, step, reminder or approval card.
+    pub async fn chats_with_open_work(&self) -> Result<std::collections::HashSet<String>, DbError> {
+        let ids: Vec<String> = sqlx::query_scalar(
+            "WITH open(a, b, c) AS (
+                SELECT COALESCE(channel_id, thread_id, direct_kwant_id, kwant_id), thread_id, direct_kwant_id FROM running_turns
+                UNION ALL SELECT channel_id, thread_id, direct_kwant_id FROM parked_turns WHERE status NOT IN ('done', 'dropped')
+                UNION ALL SELECT channel_id, thread_id, direct_kwant_id FROM questions WHERE status = 'open'
+                UNION ALL SELECT channel_id, thread_id, direct_kwant_id FROM human_steps WHERE status = 'open'
+                UNION ALL SELECT channel_id, thread_id, direct_kwant_id FROM waiting_on_person WHERE status <> 'closed'
+                UNION ALL SELECT json_extract(resume, '$.channel_id'), json_extract(resume, '$.thread_id'), json_extract(resume, '$.direct_kwant_id')
+                    FROM approvals WHERE status IN ('pending', 'waiting') AND json_valid(resume)
+                UNION ALL SELECT origin_channel_id, origin_thread_id, origin_kwant_id FROM delegations WHERE status IN ('queued', 'running')
+                UNION ALL SELECT thread_id, NULL, NULL FROM delegations WHERE status IN ('queued', 'running')
+             )
+             SELECT a FROM open WHERE a IS NOT NULL UNION SELECT b FROM open WHERE b IS NOT NULL UNION SELECT c FROM open WHERE c IS NOT NULL",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(ids.into_iter().collect())
+    }
+
     pub async fn list_parked(&self) -> Result<Vec<ParkedTurn>, DbError> {
         Ok(sqlx::query_as::<_, ParkedTurn>("SELECT * FROM parked_turns ORDER BY created_at").fetch_all(&self.pool).await?)
     }

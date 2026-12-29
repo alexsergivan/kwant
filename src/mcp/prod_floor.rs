@@ -3372,6 +3372,37 @@ mod tests {
         DevCtx { work: Some(work), ..ctx() }
     }
 
+    /// A chat's temp folder ([`crate::drivers::work_files`]) is judged as any other place in
+    /// `/tmp`: no louder and no quieter.
+    #[cfg(unix)]
+    #[test]
+    fn a_chats_temp_folder_is_judged_like_tmp() {
+        let c = at_work("acme");
+        let mine = "/tmp/kwnt-work-1a2b3c4d/0123456789abcdef";
+        let (mut asks, mut runs) = (0, 0);
+        for cmd in [
+            "rm -rf {}/data", "rm -f {}/shadow.db", "rm -f {}/*.db", "cd {}/x && rm -rf *", "cd {}/x && rm -rf ..", "rm -rf {}/../srv/data",
+            "mv app.db {}/x.db && rm -f {}/x.db", "echo x > {}/out", "ssh host rm -f {}/shadow.db", "cp -r {}/uploads /srv/app/data",
+        ] {
+            let (a, b) = (kind(&cmd.replace("{}", "/tmp/wgr"), &c), kind(&cmd.replace("{}", mine), &c));
+            assert_eq!(a, b, "{cmd}");
+            if a.is_some() { asks += 1 } else { runs += 1 }
+        }
+        assert!(asks > 0 && runs > 0, "both kinds are compared");
+        let ws = tempfile::tempdir().unwrap();
+        for (tool, input) in [
+            ("Write", json!({"file_path": "{}/a.txt"})), ("Edit", json!({"file_path": "{}/a.txt"})), ("Read", json!({"file_path": "{}/a.txt"})),
+            ("Bash", json!({"command": "echo x > {}/a.txt"})), ("Bash", json!({"command": "cat {}/a.txt"})), ("Bash", json!({"command": "rm -rf {}/a"})),
+        ] {
+            let at = |place: &str| {
+                let input = serde_json::from_str(&input.to_string().replace("{}", place)).unwrap();
+                let folder = Some(ws.path());
+                (crate::mcp::builtin_tools::decide(tool, &input, folder), crate::mcp::builtin_tools::smart_verdict(tool, &input, folder).is_allowed())
+            };
+            assert_eq!(at("/tmp/wgr"), at(mine), "{tool} {input}");
+        }
+    }
+
     /// The step that asked in each of these was a bot clearing its own test files.
     #[cfg(unix)]
     #[test]

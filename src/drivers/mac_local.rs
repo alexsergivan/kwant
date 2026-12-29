@@ -64,6 +64,11 @@ fn data_dir_for(running: Option<PathBuf>, env: Option<std::ffi::OsString>) -> Pa
         .unwrap_or_else(crate::config::default_data_dir)
 }
 
+/// [`data_dir_for`] this process.
+pub(crate) fn data_dir() -> PathBuf {
+    data_dir_for(DATA_DIR.read().ok().and_then(|d| d.clone()), std::env::var_os("KWNT_DATA_DIR"))
+}
+
 /// One denied place: an absolute Mac path, a folder (`dir`) or a file, and whether reading it is
 /// denied too (`read`) or only changing it (kwnt's own config and the programs it starts).
 #[derive(Debug, Clone, PartialEq, Eq)]
