@@ -187,6 +187,8 @@ pub(super) async fn set_meta_key(state: &AppState, m: &Message, key: &str, value
     if state.db.set_message_meta(&m.id, &meta).await.is_ok() {
         let mut updated = m.clone();
         updated.meta = Some(meta.to_string());
+        // The page puts this copy in place of its own, so it carries the reply's table, 👍 and reply-to too
+        state.db.attach_chat_fields(std::slice::from_mut(&mut updated)).await;
         let _ = state.event_sender.send(RuntimeEvent::MessageAdded { message: serde_json::to_value(&updated).unwrap_or(Value::Null) });
     }
 }
