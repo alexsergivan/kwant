@@ -1536,6 +1536,9 @@ impl<'a> Shell<'a> {
     }
 
     fn temporary(&self, path: &str) -> bool {
+        // Git's bash on Windows keeps `/tmp` in the person's own folder for temporary files
+        let git_temp = path.strip_prefix("/tmp").filter(|rest| cfg!(windows) && (rest.is_empty() || rest.starts_with('/')));
+        let git_temp = git_temp.map(|rest| std::env::temp_dir().join(rest.trim_start_matches('/')));
         // `$OLDPWD` leads anywhere, and `/tmp/w*` may be a link too
         !path.starts_with('$')
             && !path.contains(['*', '?', '['])
@@ -1543,7 +1546,7 @@ impl<'a> Shell<'a> {
                 let path = cwd.join(path);
                 let links = self.links.borrow();
                 self.spend(PATH_WORK + 4 * path.as_os_str().len() + links.iter().map(|l| 20 + l.as_os_str().len() / COPY).sum::<usize>());
-                if self.over() || !self.places.temporary(&path) {
+                if self.over() || !self.places.temporary(git_temp.as_ref().unwrap_or(&path)) {
                     return false;
                 }
                 let path = plain_path(&path);
@@ -2480,7 +2483,7 @@ mod tests {
         let (_tmp, ws) = folder();
         std::fs::create_dir_all(ws.join(".claude/skills/pdf/scripts")).unwrap();
         std::fs::write(ws.join(".claude/settings.json"), "{}").unwrap();
-        for command in [
+        let quiet = [
             // Running a skill's own script
             "uv run .claude/skills/pdf/scripts/fill.py",
             "uv run --with x python .claude/skills/pdf/scripts/fill.py",
@@ -2542,9 +2545,9 @@ mod tests {
             "git reset HEAD -- .claude",
             "git rm --cached .claude/settings.json",
             "git restore --staged .claude/settings.json",
-        ] {
-            assert!(!shell_call(command, Some(&ws)), "{command}");
-        }
+        ];
+        let asked: Vec<&str> = quiet.into_iter().filter(|c| shell_call(c, Some(&ws))).collect();
+        assert_eq!(asked, Vec::<&str>::new());
     }
 
     #[cfg(unix)]
@@ -2792,6 +2795,12 @@ mod tests {
         );
     }
 
+    /// The milliseconds this thread has been computing, without the waiting; only Linux says it.
+    fn computing() -> Option<u128> {
+        let text = std::fs::read_to_string("/proc/thread-self/schedstat").ok()?;
+        text.split_whitespace().next()?.parse::<u128>().ok().map(|nanos| nanos / 1_000_000)
+    }
+
     #[test]
     fn a_long_text_is_read_in_a_moment() {
         let (_tmp, ws) = folder();
@@ -2831,9 +2840,9 @@ mod tests {
         for command in &quiet {
             // Tens of milliseconds; the limit and the three tries leave room for a busy machine
             let took = |_| {
-                let start = std::time::Instant::now();
+                let (start, before) = (std::time::Instant::now(), computing());
                 assert!(!shell_call(command, Some(&ws)), "{}", &command[..40]);
-                start.elapsed().as_millis()
+                before.zip(computing()).map_or(start.elapsed().as_millis(), |(from, to)| to - from)
             };
             assert!((0..3).map(took).any(|ms| ms < 1000), "too slow: {}", &command[..40]);
         }
