@@ -223,10 +223,11 @@ test('Connect email: a Loose ends mailbox never ticks it, and it says why it is 
   const inbox = m.TEMPLATES_FIXTURE.find((t) => t.id === 'inbox');
   const email = inbox.needs.find((n) => n.id === 'email');
   const ctx = { canRun: true, imap: { state: 'ok', detail: 'ops@gmail.com' }, apps: [], repo: { state: 'none' }, needsDone: [] };
-  assert.deepEqual(m.needView(email, ctx), { state: 'req', text: `${email.why} ops@gmail.com is connected to Loose ends only; bots can’t read it.` });
+  assert.deepEqual(m.needView(email, ctx), { state: 'req', text: email.why, note: 'ops@gmail.com is connected, but only for Loose ends. Bots can’t read it there.' });
   assert.equal(m.openCount(inbox, ctx), 1);
+  assert.equal(m.needView(email, { ...ctx, imap: { state: 'ok' } }).note, 'Your mailbox is connected, but only for Loose ends. Bots can’t read it there.');
   // With the app connected the mailbox is not mentioned
-  assert.equal(m.needView(email, { ...ctx, apps: [GMAIL] }).text, 'Connected · Gmail');
+  assert.deepEqual(m.needView(email, { ...ctx, apps: [GMAIL] }), { state: 'done', text: 'Connected · Gmail' });
   // Other apps of the same company aren't mail, and Gmail is no calendar
   assert.equal(m.needView(email, { ...ctx, apps: [{ slug: 'microsoft_teams', name: 'Microsoft Teams' }, GCAL] }).state, 'req');
   const calendar = { ...email, id: 'calendar', required: false };
@@ -264,6 +265,24 @@ test('botApps: apps on Composio and tool servers the team can use, never a mailb
   assert.deepEqual(m.botApps({}), []);
 });
 
+test('Connect email says why a connected app doesn’t count: one sentence, the app before the link before the mailbox', () => {
+  const email = m.TEMPLATES_FIXTURE.find((t) => t.id === 'inbox').needs.find((n) => n.id === 'email');
+  const see = (list, bots, imap = { state: 'ok', detail: 'ops@gmail.com' }) =>
+    m.needView(email, { canRun: true, imap, apps: m.botApps(list, bots), gap: m.composioGap(list, bots), repo: { state: 'none' }, needsDone: [] });
+  const off = 'Gmail is connected, but no bot in this team can use it yet. Press Connect, then choose bots for Gmail.';
+  assert.equal(see(connectionsList(), ['b_other']).note, off, 'on, but for other bots');
+  assert.equal(see(connectionsList({ enabled: false }), ['b_lead']).note, off, 'off for every bot');
+  assert.equal(see(connectionsList({ enabled: false }), ['b_lead']).state, 'req');
+  const link = { mode: 'url', apps_known: false, can_connect: false, apps_connected: [] };
+  assert.match(see(connectionsList(link), ['b_lead']).note, /^You added Composio with a link, so kwant can’t see which apps are connected\./);
+  // Composio just hasn't answered yet: nothing is claimed about the link
+  assert.match(see(connectionsList({ ...link, can_connect: true }), ['b_lead']).note, /only for Loose ends/);
+  assert.equal(see(connectionsList({ mode: 'connect', apps_known: false, apps_connected: [] }), ['b_lead'], { state: 'none' }).note, undefined);
+  // Another app nobody can use is not this step's business
+  assert.equal(see(connectionsList({ enabled: false, apps_connected: [{ slug: 'slack', name: 'Slack' }] }), ['b_lead'], { state: 'none' }).note, undefined);
+  assert.deepEqual(see(connectionsList(), ['b_lead']), { state: 'done', text: 'Connected · Gmail' });
+});
+
 test('The card reads the live list: a mailbox alone leaves Connect email open, Gmail on Composio ticks it', async () => {
   let apps = [];
   const before = g.fetch;
@@ -284,7 +303,7 @@ test('The card reads the live list: a mailbox alone leaves Connect email open, G
     await settle(40);
     const row = () => document.querySelector('[data-need="email"]');
     assert.equal(row().dataset.s, 'req');
-    assert.match(row().textContent, /shop@gmail\.com is connected to Loose ends only; bots can’t read it\./);
+    assert.match(row().textContent, /shop@gmail\.com is connected, but only for Loose ends\. Bots can’t read it there\./);
     apps = [{ slug: 'gmail', name: 'Gmail' }];
     window.dispatchEvent(new window.Event('focus'));
     await settle(40);

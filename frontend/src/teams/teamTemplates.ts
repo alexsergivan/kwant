@@ -478,6 +478,13 @@ export interface BotApp {
   name: string;
 }
 
+/** `unused`: apps signed in on Composio that none of the team's bots can use. `unseen`: Composio was added with a
+ *  pasted link that doesn't say which apps are signed in. */
+export interface ComposioGap {
+  unused: BotApp[];
+  unseen: boolean;
+}
+
 export interface NeedsContext {
   /** The space has a working account (model). */
   canRun: boolean;
@@ -485,6 +492,8 @@ export interface NeedsContext {
   imap: { state: 'none' | 'checking' | 'ok' | 'failed'; detail?: string | null };
   /** The apps this team's bots can use (`botApps`). */
   apps: BotApp[];
+  /** Why a connected app may still not count (`composioGap`). */
+  gap?: ComposioGap;
   /** Dev mode for this team's repo. */
   repo: { state: 'none' | 'checking' | 'watching' | 'failed'; detail?: string | null };
   /** `needs_done` from GET /api/teams/:id/template (A5): Need ids the server sees are done. Sales'
@@ -498,6 +507,8 @@ export interface NeedView {
   state: NeedState;
   /** The line under the label: the why, the checking text, the result or the reason. */
   text: string;
+  /** One more sentence on its own line: why an open step isn't done although something is connected. */
+  note?: string;
 }
 
 /** Which app does a `connections` step: Composio's by exact slug where we list them (`microsoft_teams` is no mail
@@ -521,6 +532,26 @@ export function botApps(list: Partial<Pick<ConnectionsList, 'connections' | 'cat
   ];
 }
 
+export function composioGap(list: Partial<Pick<ConnectionsList, 'connections' | 'catalog'>>, bots?: string[]): ComposioGap {
+  const composio = (list.catalog ?? []).find((c) => c.id === 'composio');
+  const usable = botApps(list, bots);
+  return {
+    unused: (composio?.apps_connected ?? []).filter((a) => !usable.some((u) => u.slug === a.slug)).map(({ slug, name }) => ({ slug, name })),
+    // Without `can_connect` the link names no Composio user; with it, `apps_known: false` only means no answer yet.
+    unseen: composio?.mode === 'url' && composio.apps_known === false && !composio.can_connect,
+  };
+}
+
+/** Why "Connect email" is still open although something is connected: one sentence at most, words by Mira. */
+function mailNote(ctx: NeedsContext): string | undefined {
+  const unused = ctx.gap?.unused.find((a) => a.slug && APPS_FOR.mail.slugs?.includes(a.slug));
+  if (unused) return `${unused.name} is connected, but no bot in this team can use it yet. Press Connect, then choose bots for ${unused.name}.`;
+  if (ctx.gap?.unseen)
+    return 'You added Composio with a link, so kwant can’t see which apps are connected. To fix that, press Connect, then Manage next to Composio, and switch to the one-key setup.';
+  if (ctx.imap.state === 'ok') return `${ctx.imap.detail ?? 'Your mailbox'} is connected, but only for Loose ends. Bots can’t read it there.`;
+  return undefined;
+}
+
 export function needView(n: TemplateNeed, ctx: NeedsContext): NeedView {
   const idle: NeedView = { state: n.required ? 'req' : 'opt', text: n.why };
   switch (n.opens) {
@@ -533,10 +564,8 @@ export function needView(n: TemplateNeed, ctx: NeedsContext): NeedView {
       const { slugs, named } = APPS_FOR[n.id === 'crm' || n.id === 'calendar' ? n.id : 'mail'];
       const hit = ctx.apps.find((a) => (a.slug && slugs ? slugs.includes(a.slug) : named.test(a.name)));
       if (hit) return { state: 'done', text: `Connected · ${hit.name}` };
-      // This step used to take a mailbox for Loose ends: say why it is open again.
-      if (n.id === 'email' && ctx.imap.state === 'ok')
-        return { ...idle, text: `${n.why} ${ctx.imap.detail ?? 'Your mailbox'} is connected to Loose ends only; bots can’t read it.` };
-      return idle;
+      const note = n.id === 'email' ? mailNote(ctx) : undefined;
+      return note ? { ...idle, note } : idle;
     }
     case 'dev_mode_setup':
       if (ctx.repo.state === 'watching') return { state: 'done', text: ctx.repo.detail ? `Watching ${ctx.repo.detail}` : 'Watching' };

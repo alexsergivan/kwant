@@ -766,7 +766,7 @@ fn content_creator_answers_fill_their_lines_and_never_rules_are_everywhere() {
     assert!(sort.body.contains("or can paste comments here"), "{}", sort.body);
     assert!(plain.bots[1].persona.contains("If nothing reaches the inbox, say so once"), "{}", plain.bots[1].persona);
     let email = t.needs.iter().find(|n| n.id == "email").unwrap();
-    assert!(email.why.contains("Turn on email notifications for comments on each platform."), "{}", email.why);
+    assert!(email.why.contains("Turn on email notifications on each platform first."), "{}", email.why);
     assert!(t.readme.contains(&format!("- Connect email: {}{}", email.why[..1].to_lowercase(), &email.why[1..])), "README email line");
     // A reply is drafted only for a plain question or thanks, and only from what the person said
     let reply = t.skills.iter().find(|s| s.name == "Draft a comment reply").unwrap();
@@ -776,7 +776,7 @@ fn content_creator_answers_fill_their_lines_and_never_rules_are_everywhere() {
     // A mail draft only answers an email a person sent; a platform's notification goes nowhere
     assert!(reply.body.contains("only if a mail app is connected and the message is an email a person sent directly, not a notification from a platform"), "{}", reply.body);
     assert!(!reply.body.contains("came by email"), "{}", reply.body);
-    assert!(email.why.contains("emails people send you directly") && email.why.contains("Comment replies stay in the chat"), "{}", email.why);
+    assert!(email.why.contains("replies to direct emails") && email.why.contains("Replies to comments stay in the chat"), "{}", email.why);
     // A post plan uses only the person's facts and never copies another creator
     let plan = t.skills.iter().find(|s| s.name == "Draft a week's post plan").unwrap();
     for w in ["Mark any fact you aren't sure of with \"check\"", "Never copy another creator's post, image or words", "nothing is posted or scheduled"] {

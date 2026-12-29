@@ -24,6 +24,7 @@ import {
   SELL_STARTER,
   TeamsError,
   botApps,
+  composioGap,
   plural,
   teamsApi,
   undoWindowOver,
@@ -559,7 +560,7 @@ export function useNeedsContext(
         ? { state: 'failed', detail: row.poll_error }
         : { state: 'checking', detail: row.repo };
   const homeAssistant = haServers === null ? { state: 'none' as const } : haNeedState(haServers, loadStatuses());
-  return { canRun, imap, apps: botApps(conns, bots), repo, needsDone, homeAssistant, info };
+  return { canRun, imap, apps: botApps(conns, bots), gap: composioGap(conns, bots), repo, needsDone, homeAssistant, info };
 }
 
 export interface TeamNeedsTopProps {

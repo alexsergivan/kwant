@@ -21,7 +21,7 @@ You can skip these. The team then asks you once in its chat.
 
 ## Starts with
 
-- Connect email: so Comments can read the comment and mention notifications, messages and brand or sponsor mail that reach your inbox. Turn on email notifications for comments on each platform. Connect Gmail or Outlook; replies to emails people send you directly are saved there as drafts, still unsent. Comment replies stay in the chat for you to post. Done when a Gmail or Outlook app connection is active.
+- Connect email: so Comments can read comment notifications, mentions, messages and brand mail in your inbox. Turn on email notifications on each platform first. Connect Gmail or Outlook; replies to direct emails are saved there as drafts, still unsent. Replies to comments stay in the chat for you to post. Done when a Gmail or Outlook app connection is active.
 
 ## Routines (off until you turn them on)
 

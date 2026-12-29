@@ -130,7 +130,7 @@ export const TeamNeedsCard: React.FC<TeamNeedsCardProps> = ({ template: t, handl
   const btn = (primary: boolean) =>
     `${phone ? 'h-11 w-full mt-2' : 'h-8'} shrink-0 px-3 rounded-lg text-ui font-medium disabled:opacity-50 ${primary ? 'bg-sky-600 hover:bg-sky-700 text-white' : 'border border-zinc-700 text-zinc-100 hover:bg-ink/5'} ${FOCUS}`;
 
-  const row = (key: string, s: NeedState, label: string, text: string, optional: boolean, action: React.ReactNode, earned?: React.ReactNode) => (
+  const row = (key: string, s: NeedState, label: string, text: string, optional: boolean, action: React.ReactNode, earned?: React.ReactNode, note?: string) => (
     <li key={key} data-need={key} data-s={s} className={`flex ${phone ? 'flex-wrap' : 'items-center'} gap-3 min-h-[52px] p-2 border-t border-ink/5 first:border-t-0`}>
       <Circle s={s} />
       <div className={`${phone ? 'flex-1 min-w-0 basis-[calc(100%-44px)]' : 'flex-1 min-w-0'}`}>
@@ -141,6 +141,11 @@ export const TeamNeedsCard: React.FC<TeamNeedsCardProps> = ({ template: t, handl
         </p>
         <p className="text-meta leading-[17px]" style={{ color: s === 'done' ? 'var(--kw-ok)' : s === 'bad' ? 'var(--kw-bad)' : 'var(--t4)' }}>
           {text}
+          {note && (
+            <span className="block mt-1" data-need-note>
+              {note}
+            </span>
+          )}
           {earned}
         </p>
       </div>
@@ -197,6 +202,7 @@ export const TeamNeedsCard: React.FC<TeamNeedsCardProps> = ({ template: t, handl
                 Tested
               </Sticker>
             ) : undefined,
+            v.note,
           ),
         )}
       </ul>
