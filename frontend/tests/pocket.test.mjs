@@ -592,3 +592,31 @@ test('pa11: join.quick_tunnel false puts the box’s line where the quick link g
   assert.equal('quick_tunnel' in m.validPocket({ ...raw('readyAnywhere'), join: { ...j, quick_tunnel: true } }).join, false);
 });
 
+// ---------------------------------------------------------------------------------------------------
+// quiz-ends-look-right: "Maya wins", "Quizzly Bears win"
+
+test('results card: one player "wins" by name, and as "Player 1" once names are gone; two at the top and teams "win"', async () => {
+  const row = (name, points, members = [], players = 1) => ({ name, players, points, palette: null, members });
+  const says = async (...teams) => {
+    const v = await card('results', { results: { teams, margin: teams[1] ? teams[0].points - teams[1].points : null, missed: [], near_misses: null, near_misses_accepted: null } });
+    const [line, under] = [...v.host.querySelectorAll('[data-winner] p')].map((p) => p.textContent);
+    return [line, under, v.host.querySelector('[data-winner] [aria-label^="Winners"]').getAttribute('aria-label')];
+  };
+  assert.deepEqual(await says(row('Player 1', 3, ['Maya']), row('Player 2', 1, ['Ben'])), ['Maya wins', '3 points · 2 ahead', 'Winners: Maya']);
+  assert.deepEqual(await says(row('Player 1', 3), row('Player 2', 1)), ['Player 1 wins', '3 points · 2 ahead', 'Winners: Player 1']);
+  assert.equal((await says(row('Player 1', 3, ['Maya']), row('Player 2', 3, ['Ben']), row('Player 3', 1, ['Theo'])))[0], 'Maya and Ben win');
+  assert.equal((await says(row('Player 1', 3), row('Player 2', 3)))[0], 'Player 1 and Player 2 win');
+  assert.deepEqual(await says(row('Quizzly Bears', 7, ['Ana', 'Ben'], 2), row('Table 6', 3, ['Dev'])), ['Quizzly Bears win', 'Ana, Ben · 7 points · 4 ahead', 'Winners: Quizzly Bears']);
+  assert.deepEqual(await says(row('Table 6', 7, ['Dev']), row('Quizzly Bears', 3, ['Ana', 'Ben'], 2)), ['Table 6 win', 'Dev · 7 points · 4 ahead', 'Winners: Table 6'], 'a team of one');
+  assert.equal((await says(row('Table 6', 7), row('Quizzly Bears', 7)))[0], 'Table 6 and Quizzly Bears win');
+});
+
+test('End the quiz now?: a leader in a quiz without teams "wins", a team "win"', async () => {
+  const says = async (live) => {
+    const v = await card('live', { live: { ...raw('live').live, ...live } });
+    await click(button(v, 'End quiz'));
+    return v.host.querySelector('[data-confirm="end"] p').textContent.match(/final results: (.*?)\. Everyone/)?.[1];
+  };
+  assert.equal(await says({ teams: 0, leader: { name: 'Maya', points: 3 } }), 'Maya wins with 3');
+  assert.equal(await says({}), 'Quizzly Bears win with 1,840');
+});
