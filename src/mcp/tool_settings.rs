@@ -167,7 +167,10 @@ fn follow(path: &Path) -> PathBuf {
 }
 
 /// What claude reads at the top of a skill's folder without being told to.
-const SKILL_FILES: &[&str] = &["SKILL.md", ".claude-plugin", "hooks"];
+const SKILL_FILES: &[&str] = &["SKILL.md", PLUGIN, "hooks"];
+/// What makes such a folder a plugin, and what claude reads there too once it is one.
+const PLUGIN: &str = ".claude-plugin";
+const PLUGIN_FILES: &[&str] = &["agents", "commands", "skills"];
 
 /// Most entries of the settings folders that are looked at for links.
 const LINKS: usize = 500;
@@ -213,7 +216,8 @@ impl Places {
         let root = follow(folder);
         for link in links {
             if root.starts_with(&link) {
-                real.extend(SKILL_FILES.iter().map(|name| follow(&link.join(name))));
+                let plugin = if link.join(PLUGIN).exists() { PLUGIN_FILES } else { &[] };
+                real.extend(SKILL_FILES.iter().chain(plugin).map(|name| follow(&link.join(name))));
             } else {
                 real.push(link);
             }
@@ -2469,6 +2473,11 @@ mod tests {
         assert!(write("hooks/hooks.json"));
         assert!(!write("src/a.ts"));
         assert!(!write("src/hooks/use-a.ts"));
+        // It is a plugin too
+        assert!(!write("commands/go.md") && !write("skills/go/SKILL.md"), "before it is one");
+        std::fs::create_dir_all(ws.join(".claude-plugin")).unwrap();
+        assert!(write("commands/go.md") && write("skills/go/SKILL.md") && write("agents/a.md"));
+        assert!(!write("src/a.ts") && !write("docs/commands/go.md"));
     }
 
     /// Commands that count, and ones that don't, in a folder with a skill, a template and two archives.
