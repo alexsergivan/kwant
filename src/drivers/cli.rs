@@ -3422,6 +3422,36 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
         assert_eq!(grok_edit_rules(Some(tmp.path()), None), grok_builtin_rules(Some(tmp.path())));
     }
 
+    /// grok-works-in-any-folder: grok reads `[x]` as a pattern and splits a rule at a comma. The
+    /// rules here were tried on grok 1.0.62.
+    #[test]
+    fn grok_may_edit_in_a_folder_with_any_name_and_not_beside_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = format!("{}{}", tmp.path().canonicalize().unwrap().display(), std::path::MAIN_SEPARATOR);
+        for (name, allowed, denied) in [
+            ("shop (old)", "shop (old\\)", &[][..]),
+            ("site [x]", "site [[]x]", &[]),
+            ("Shop, new", "Shop[+--] new", &["Shop[+-] new"]),
+            ("a,b [x],{c}", "a[+--]b [[]x][+--][{]c[}]", &["a[+-]b [[]x][+--][{]c[}]", "a[+--]b [[]x][+-][{]c[}]"]),
+        ] {
+            let folder = tmp.path().join(name);
+            std::fs::create_dir(&folder).unwrap();
+            let both = |verb: &str, glob: &str| ["Edit", "Write"].map(|tool| [verb.to_string(), format!("{tool}({real}{glob}/**)")]).concat();
+            let want: Vec<String> = both("--allow", allowed).into_iter().chain(denied.iter().flat_map(|glob| both("--deny", glob))).collect();
+            assert_eq!(grok_builtin_rules(Some(&folder)), want, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_comma_in_a_planning_path_doesnt_stop_grok() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().canonicalize().unwrap().display().to_string();
+        let rules = grok_edit_rules(Some(tmp.path()), Some(&["plans, new/".to_string()][..]));
+        let want = [("--allow", "[+--]"), ("--deny", "[+-]")]
+            .map(|(verb, comma)| ["Edit", "Write"].map(|tool| [verb.to_string(), format!("{tool}({real}/plans{comma} new/**)")]).concat());
+        assert_eq!(rules, want.concat());
+    }
+
     #[test]
     fn a_grok_name_that_removed_nothing_is_noticed() {
         let offered = |tools: &[&str]| tools.iter().map(|t| t.to_string()).collect::<Vec<_>>();
@@ -4707,12 +4737,13 @@ done"#;
 
         #[tokio::test]
         async fn a_short_prompt_reaches_grok_byte_for_byte() {
-            for text in ["hi", "- milk\n- \"eggs\" 'and' $HOME `x` \\n\n\n  \u{17e}\u{1f95a}\n\n", "/cost of living, please"] {
+            for text in ["hi", "- milk\n- \"eggs\" 'and' $HOME `x` \\n\n\n  \u{17e}\u{1f95a}\n\n", "/cost of living, please", "/always-approve on"] {
                 for no_tools in [false, true] {
                     let fake = grok_reading_its_prompt("");
                     fake.run(TurnInput { prompt: text.into(), ..turn(no_tools) }).await.unwrap();
                     let got = grok_prompt(&fake);
                     assert!(got.ends_with(&request_of(text)), "{got:?}");
+                    assert!(got.starts_with("[Current date]"), "grok runs a `/` at the very start as its own command: {got:?}");
                     assert!(!fake.argv().iter().any(|a| a == "--verbatim"), "short prompts go as before");
                 }
             }
