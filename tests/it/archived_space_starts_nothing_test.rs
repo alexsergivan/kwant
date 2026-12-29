@@ -10,6 +10,7 @@ use kwnt::db::dev_mode::{PENDING, REVIEW};
 use kwnt::db::missions::NewCheck;
 use kwnt::db::parked::ParkedTurn;
 use kwnt::db::questions::QuestionPlace;
+use kwnt::db::spaces::SpaceId;
 use kwnt::db::threads::{Delegation, NewDelegation};
 use kwnt::db::waiting::NewWaitingItem;
 use kwnt::server::dev::generate;
@@ -506,9 +507,18 @@ async fn a_failed_read_of_the_space_sends_no_reminder_and_closes_no_question() {
     let side = side(&env).await;
     let q = asks(&env, &side, "Ship the ARCHREAD release?", 1).await;
     let db = &env.state.db;
-    db.exec_raw_for_test("ALTER TABLE spaces RENAME COLUMN archived_at TO archived_at_gone").await.unwrap();
+    // The table goes away, not the column: a connection that ran the read before keeps its old
+    // column names, so the read goes on working after a column is renamed
+    db.exec_raw_for_test("ALTER TABLE spaces RENAME TO spaces_away").await.unwrap();
     let sent = remind(&env, 2).await;
-    db.exec_raw_for_test("ALTER TABLE spaces RENAME COLUMN archived_at_gone TO archived_at").await.unwrap();
+    let space = db.get_space(&SpaceId::new(&side.space)).await;
+    let bot = db.get_kwant(&side.lead).await;
+    db.exec_raw_for_test("ALTER TABLE spaces_away RENAME TO spaces").await.unwrap();
+    // Only the space can't be read: the question was due and taken up, and its bot is there
+    assert!(space.is_err(), "the space can't be read");
+    assert!(matches!(bot, Ok(Some(_))), "its bot can");
+    let taken = format!("UPDATE waiting_on_person SET status = status WHERE question_id = '{q}' AND status = 'reminded'");
+    assert_eq!(db.exec_raw_for_test(&taken).await.unwrap(), 1, "it was due");
     assert_eq!(sent, 0);
     assert_eq!(lines(&env, &side.lead, "Still waiting on you").await, 0);
     assert_eq!(listed(&env, &side).await, [q], "it is still open");
