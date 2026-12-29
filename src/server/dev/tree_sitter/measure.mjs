@@ -225,7 +225,10 @@ function doubt(a, b, before) {
   const lines = before.split(/\r\n|\n|\r/);
   const lost = a.bad.map(([from, to]) => lines.slice(from - 1, to).join('\n')).join('\n');
   const named = (x) => Boolean(x.bare) && x.bare !== '<anonymous>';
-  const inside = (x, text) => new RegExp(`(?<![\\p{L}\\p{N}_])${x.bare.replace(/[^\p{L}\p{N}_]/gu, '\\$&')}(?![\\p{L}\\p{N}_])`, 'u').test(text);
+  // Only these signs may have a backslash with the `u` flag: `\=` or `\~` (`operator=`, `~Shop`, `save!`) throws
+  // RED PROOF, never merge: a backslash before every sign
+  const plain = (name) => name.replace(/[^\p{L}\p{N}_]/gu, '\\$&');
+  const inside = (x, text) => new RegExp(`(?<![\\p{L}\\p{N}_])${plain(x.bare)}(?![\\p{L}\\p{N}_])`, 'u').test(text);
   return (x) => {
     const was = count(a, x.name);
     if (!was) {
@@ -233,7 +236,7 @@ function doubt(a, b, before) {
       return (a.bad.length > 0 && (!named(x) || inside(x, before))) || (b.bad.length > 0 && a.fns.some((y) => y.bare === x.bare));
     }
     // An overload: the name was read, but one of its functions wasn't, and this may be that one
-    return a.bad.length > 0 && (!named(x) || inside(x, lost)) && (count(b, x.name) > was || b.cut.has(x.bare));
+    return a.bad.length > 0 && (!named(x) || inside(x, lost)) && (count(b, x.name) > was || a.cut.has(x.bare) || b.cut.has(x.bare));
   };
 }
 
