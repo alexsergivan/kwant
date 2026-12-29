@@ -293,12 +293,14 @@ pub fn deny_globs(folder: Option<&Path>) -> Vec<String> {
     globs
 }
 
-/// A path as a glob that matches only itself.
+/// A path as a glob that matches only itself. A comma becomes `?`, any one character: grok splits
+/// a rule at each comma, also at an escaped one, and then doesn't start.
 fn literal(path: &str) -> String {
     let mut glob = String::new();
     for c in path.chars() {
         match c {
             '*' | '?' | '[' | '{' | '}' => glob.extend(['[', c, ']']),
+            ',' => glob.push('?'),
             c => glob.push(c),
         }
     }
@@ -2294,19 +2296,20 @@ mod tests {
     #[test]
     fn deny_globs_hold_the_real_place_of_a_linked_settings_folder() {
         let (_tmp, ws) = folder();
-        std::fs::create_dir_all(ws.join("own [a]{b}")).unwrap();
-        std::os::unix::fs::symlink("own [a]{b}", ws.join(".claude")).unwrap();
+        std::fs::create_dir_all(ws.join("own, [a]{b}")).unwrap();
+        std::os::unix::fs::symlink("own, [a]{b}", ws.join(".claude")).unwrap();
         let globs = deny_globs(Some(&ws));
-        let real = format!("{}/own [[]a][{{]b[}}]", ws.display());
+        let real = format!("{}/own? [[]a][{{]b[}}]", ws.display());
         for place in [format!("{real}/skills"), format!("{real}/skills/**"), format!("{real}/settings.json")] {
             assert!(globs.contains(&place), "{place}: {globs:?}");
         }
+        assert!(!globs.iter().any(|g| g.contains(',')), "grok splits a rule at a comma: {globs:?}");
         assert!(!globs.contains(&real) && !globs.contains(&format!("{real}/**")), "its other files stay free: {globs:?}");
         // One skill that is a link, and one that leads to the bot's whole folder
-        std::fs::create_dir_all(ws.join("own [a]{b}/skills")).unwrap();
+        std::fs::create_dir_all(ws.join("own, [a]{b}/skills")).unwrap();
         std::fs::create_dir_all(ws.join("shared/shop")).unwrap();
-        std::os::unix::fs::symlink("../../shared/shop", ws.join("own [a]{b}/skills/shop")).unwrap();
-        std::os::unix::fs::symlink("../..", ws.join("own [a]{b}/skills/self")).unwrap();
+        std::os::unix::fs::symlink("../../shared/shop", ws.join("own, [a]{b}/skills/shop")).unwrap();
+        std::os::unix::fs::symlink("../..", ws.join("own, [a]{b}/skills/self")).unwrap();
         let (globs, ws) = (deny_globs(Some(&ws)), ws.display());
         assert!(globs.contains(&format!("{ws}/shared/shop/**")) && globs.contains(&format!("{ws}/SKILL.md")), "{globs:?}");
         assert!(globs.contains(&format!("{ws}/hooks/**")) && globs.contains(&format!("{ws}/.claude-plugin/**")), "{globs:?}");
