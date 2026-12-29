@@ -5898,9 +5898,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           <PrepushNeedsYou cards={prepush.cards} names={kwantNames} onOpen={openPrepush} acted={prepush.acted} onWaiting={setPrepushRows} />
           <SpendStopNeedsYou refreshKey={spendStopSeq} onOpenSettings={openUsageSettings} onWaiting={setSpendRows} />
           <SignInEndsNeedsYou item={signInEnds.item} onSignIn={openSettings} onPutAway={signInEnds.putAway} onOpened={refreshProfiles} onWaiting={setEndRows} />
+          {/* Each block here has a key of its own: with the same key, React kept old copies on the page. */}
           {missionBoard && (
             <GoalsNeedYou
-              key={space.id}
+              key={`goals:${space.id}`}
               onWaiting={setGoalRows}
               onOpen={(id) => {
                 showPage('board');
@@ -5908,10 +5909,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
               }}
             />
           )}
-          <ProposedFactsNeedYou key={space.id} facts={proposedFacts.facts} names={kwantNames} onChanged={proposedFacts.reload} onWaiting={setFactRows} />
+          <ProposedFactsNeedYou key={`facts:${space.id}`} facts={proposedFacts.facts} names={kwantNames} onChanged={proposedFacts.reload} onWaiting={setFactRows} />
           <BudgetNeedsYou onRaise={raiseBudget} onWaiting={setBudgetRows} />
           {/* cb5b: the watchdog's open findings, after the other strips (Mira's design.md). */}
-          <WatchdogNeedsYou key={space.id} onWaiting={setWatchdogRows} onOpen={openWatchdogFinding} onOpenTask={missionBoard ? (id) => { setPendingTaskId(id); showPage('board'); } : undefined} />
+          <WatchdogNeedsYou key={`watchdog:${space.id}`} onWaiting={setWatchdogRows} onOpen={openWatchdogFinding} onOpenTask={missionBoard ? (id) => { setPendingTaskId(id); showPage('board'); } : undefined} />
         </>
       }
     />

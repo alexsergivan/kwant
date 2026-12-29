@@ -31,8 +31,9 @@ const chat = q.get('chat');
 createRoot(document.getElementById('root')).render(<div className="kw-canvas h-[var(--kwnt-app-height,100dvh)] w-screen flex flex-col text-zinc-100 overflow-hidden font-sans"><div className="kw-desk-row flex-1 min-h-0 flex"><SpaceApp space={space} spaces={[space]} initialView={null} initialTarget={chat === 'studio' || chat === 'ch1' ? { channelId: chat } : { botId: chat }} onSwitchSpace={noop} onCreateSpace={noop} onOpenArchived={noop} onSpacesChanged={noop} onSpaceArchived={noop} onChatChange={noop} /></div></div>);
 `;
 
-/** The app's script and stylesheet. `entry` is what the page runs: one space, unless a test brings its own. */
-export async function buildApp(entry = ENTRY) {
+/** The app's script and stylesheet. `entry` is what the page runs: one space, unless a test brings its own. `dev`: with
+ * React's own warnings in the console, which the app people get doesn't have. */
+export async function buildApp(entry = ENTRY, { dev = false } = {}) {
   const stubs = { name: 'real-app', setup(b) {
     b.onResolve({ filter: /^virtual:kwant-whatsnew$/ }, (a) => ({ path: a.path, namespace: 'whatsnew' }));
     b.onLoad({ filter: /.*/, namespace: 'whatsnew' }, () => ({ contents: whatsNewModule(), loader: 'js' }));
@@ -44,7 +45,7 @@ export async function buildApp(entry = ENTRY) {
   tailwind.child.stdin.end(sheets.join('\n'));
   const [js, css] = await Promise.all([
     build({ stdin: { contents: entry, resolveDir: root, loader: 'tsx' }, bundle: true, minify: true, write: false, format: 'iife', platform: 'browser', jsx: 'automatic', logLevel: 'silent',
-      define: { 'process.env.NODE_ENV': '"production"', 'import.meta.env': '{}' }, loader: { '.css': 'empty' }, plugins: [stubs] }).then((r) => r.outputFiles[0].text),
+      define: { 'process.env.NODE_ENV': dev ? '"development"' : '"production"', 'import.meta.env': '{}' }, loader: { '.css': 'empty' }, plugins: [stubs] }).then((r) => r.outputFiles[0].text),
     tailwind.then((r) => r.stdout),
   ]);
   return { js, css };
