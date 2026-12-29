@@ -3,7 +3,7 @@
 //! that is just loading the next one is read once more, so the step goes on there.
 
 use crate::common::*;
-use crate::restart_browser_step_test::{act, env_at, restart, running, start};
+use crate::restart_browser_step_test::{call_tool, env_at, restart, running, start};
 use axum::extract::{ws::Message as Frame, State, WebSocketUpgrade};
 use axum::{routing::get, Json, Router};
 use futures::StreamExt;
@@ -15,11 +15,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-const TIMED_OUT: &str = "Operation timed out";
+pub(crate) const TIMED_OUT: &str = "Operation timed out";
 
 /// How the page answers when kwnt reads what a step would land on.
 #[derive(Clone)]
-enum Look {
+pub(crate) enum Look {
     Answers(Value),
     /// Its own functions got in the way.
     Fails,
@@ -33,10 +33,12 @@ enum Look {
 
 /// A DevTools endpoint with one page. It shows "Continue", which is also its control 3.
 #[derive(Clone, Default)]
-struct Browser {
+pub(crate) struct Browser {
     targets: Arc<Mutex<Vec<Value>>>,
     /// The answers to the next looks; the last one stays.
     looks: Arc<Mutex<VecDeque<Look>>>,
+    /// How often kwnt looked.
+    looked: Arc<AtomicUsize>,
     /// Clicks, keys and typed text that reached the page.
     steps: Arc<AtomicUsize>,
     /// All of them so far: the page reads differently after each, so kwnt doesn't take a few steps
@@ -45,15 +47,20 @@ struct Browser {
 }
 
 impl Browser {
-    fn shows(&self, looks: impl IntoIterator<Item = Look>) {
+    pub(crate) fn shows(&self, looks: impl IntoIterator<Item = Look>) {
         *self.looks.lock().unwrap() = looks.into_iter().collect();
     }
 
-    fn steps(&self) -> usize {
+    pub(crate) fn steps(&self) -> usize {
         self.steps.swap(0, Ordering::SeqCst)
     }
 
+    pub(crate) fn looked(&self) -> usize {
+        self.looked.swap(0, Ordering::SeqCst)
+    }
+
     fn look(&self) -> Look {
+        self.looked.fetch_add(1, Ordering::SeqCst);
         let mut looks = self.looks.lock().unwrap();
         if looks.len() > 1 { looks.pop_front().unwrap() } else { looks.front().cloned().unwrap_or(Look::Fails) }
     }
@@ -150,16 +157,16 @@ fn page(card_fields: u32) -> Value {
     })
 }
 
-fn plain() -> Look {
+pub(crate) fn plain() -> Look {
     Look::Answers(page(0))
 }
 
-fn checkout() -> Look {
+pub(crate) fn checkout() -> Look {
     Look::Answers(page(2))
 }
 
 /// A click by words, a click by number, Enter, and typing with a line break: by itself and by number.
-fn steps() -> [Value; 5] {
+pub(crate) fn steps() -> [Value; 5] {
     [
         json!({"action": "click", "text": "Continue"}),
         json!({"action": "click", "ref": 3}),
@@ -171,7 +178,7 @@ fn steps() -> [Value; 5] {
 
 /// kwnt with a bot whose page is open in `browser`. A command waits 1 s for its answer, not 15, and
 /// a card a third of a second for the person.
-async fn open() -> (Browser, Env) {
+pub(crate) async fn open() -> (Browser, Env) {
     let browser = Browser::default();
     let url = browser.serve().await;
     kwnt::sandbox::quick_answers_at(&url, Duration::from_secs(1));
@@ -182,20 +189,25 @@ async fn open() -> (Browser, Env) {
 }
 
 /// Nothing here may hang.
-async fn soon<T>(what: impl Future<Output = T>) -> T {
+pub(crate) async fn soon<T>(what: impl Future<Output = T>) -> T {
     tokio::time::timeout(Duration::from_secs(40), what).await.expect("it ends")
 }
 
-/// The bot's step as claude makes it: it asks for permission, then calls the tool. Returns the
-/// answer's text and whether the step failed.
-async fn step(env: &Env, token: &str, args: &Value) -> (String, bool) {
+/// kwnt's answer when claude asks about a step.
+pub(crate) async fn asks(env: &Env, token: &str, args: &Value) -> Value {
     let ask = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "approve",
         "arguments": {"tool_name": "mcp__kwnt_tools__browser_act", "input": args, "tool_use_id": "tu_1"}}});
     let (status, v) = soon(call(&env.app, "POST", &format!("/api/mcp/permission/{token}"), Some(ask))).await;
     assert_eq!(status, 200, "{v}");
-    let answer: Value = serde_json::from_str(v["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    serde_json::from_str(v["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+}
+
+/// The bot's step as claude makes it: it asks for permission, then calls the tool. Returns the
+/// answer's text and whether the step failed.
+pub(crate) async fn step(env: &Env, token: &str, args: &Value) -> (String, bool) {
+    let answer = asks(env, token, args).await;
     if answer["behavior"] == "allow" {
-        return soon(act(env.app.clone(), token.into(), args.clone())).await;
+        return soon(call_tool(env.app.clone(), token.into(), "browser_act", args.clone())).await;
     }
     (answer["message"].as_str().unwrap().to_string(), true)
 }

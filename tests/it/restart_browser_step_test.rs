@@ -293,6 +293,11 @@ pub(crate) async fn act(app: Router, token: String, args: Value) -> (String, boo
 
 /// [`act`] for any of the bot's browser tools.
 pub(crate) async fn browser_tool(app: Router, token: String, name: &str, args: Value) -> (String, bool) {
+    call_tool(app, token, name, args).await
+}
+
+/// The call alone, as the server gets it.
+pub(crate) async fn call_tool(app: Router, token: String, name: &str, args: Value) -> (String, bool) {
     let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}});
     let (status, v) = call_with(&app, "POST", "/api/mcp/self", Some(call), &[("authorization", &format!("Bearer {token}"))]).await;
     assert_eq!(status, 200, "{v}");
