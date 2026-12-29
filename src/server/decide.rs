@@ -1315,6 +1315,8 @@ mod tests {
             "Open the demo. If the arrows are backwards, tell me which one and your phone model.",
             "If you print it yourself, let me know. I'll then check the margins.",
             "If fewer than three sound better to you, tell me what's off and I'll retune it.",
+            "If something doesn't look right, tell me and I'll fix it.",
+            "If it looks good but the lid sticks, tell me and I'll oil it.",
             "If the bell stays silent, send me the page name, tell me which phone and I'll pick another sound.",
         ] {
             assert_eq!(gate(&format!("The new version is ready.\n\n{reply}")), None, "{reply}");
@@ -1326,6 +1328,11 @@ mod tests {
             "If it should be bigger, tell me and I'll change it.",
             "If your fonts live somewhere else, tell me the path and I'll move them.",
             "If both open, tell me which one you prefer and I'll use it.",
+            "If both open, tell me which one to use.",
+            "If some links are broken, tell me which ones to remove.",
+            "If both open, tell me which one I should keep.",
+            "If this looks good, let me know and I'll start building.",
+            "If you're happy with it, tell me and I'll add it to the menu.",
             "If the lid opens too slowly, tell me. Round or square?",
             "If the lid opens too slowly, tell me and I'll fix it.\nDo you want it round or square?",
             "Tell me if you want one.",
@@ -1340,6 +1347,8 @@ mod tests {
         for reply in [
             "When you try it, open the menu and look at:\n- **Colour:** is any page too pale or too busy?\n- **Sound:** louder or quieter than before?",
             "Open the first page, then tell me:\n\n1. Is the bell clear, or just a click?\n\n2. Were the steps too short or too long?",
+            "Open the first page, then tell me:\n- Is the bell too loud or too quiet?\n- **Were the steps too short or too long?**",
+            "Play a round and tell me how it feels.\n- Does the lid creak or click?",
             "**Play two rounds and let me know:**\n* Too easy or too hard?",
             "Try it on your phone. Look at:\n- When the lid opens, does it creak or click?",
             "Listen to both songs, then send me:\n- Is the start or the end too long?\nI'll fix what you find.",
