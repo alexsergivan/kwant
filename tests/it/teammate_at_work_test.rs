@@ -127,6 +127,25 @@ async fn a_leads_mention_waits_for_the_run_a_member_started() {
     assert_eq!(t.runs(IN_THE_CHAT).len(), 1, "and the first run was the only one in the chat");
 }
 
+/// The person asks Ben how far he is while he works: his short answer comes after the result, and both
+/// go to the hand-off.
+#[tokio::test]
+async fn a_short_answer_after_the_result_does_not_replace_it() {
+    let t = Team::new("tawtwo").await;
+    t.cleo_asks("Ben").await;
+    t.say("@Ben how far is it? REPLYTAG:tawtwoasked").await;
+    let in_chat = || t.env.state.turns.active_turns().iter().filter(|x| x.kwant_id == t.bots[1] && x.context_id == t.chat).count();
+    wait_for("the question to wait behind his run", || async { in_chat() == 2 }).await;
+    let d = t.ann_asks_ben().await;
+    t.waits(&d).await;
+
+    end_held(t.tag, false);
+    let run = t.ran_once(&d).await;
+    let (_, before) = run.split_once(WAITED).expect("it starts with what was replied");
+    let (result, short) = (before.find("answer tawtwofirst"), before.find("answer tawtwoasked"));
+    assert!(result.is_some() && short.is_some() && result < short, "both, the result first: {run}");
+}
+
 #[tokio::test]
 async fn the_delegate_tool_waits_too_and_says_so() {
     let t = Team::new("tawtool").await;
