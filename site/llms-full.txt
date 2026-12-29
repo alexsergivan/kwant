@@ -203,18 +203,16 @@ Inbox: 4 done, 1 waiting on you. Each done task lists the checks it passed. 4 ch
 
 An approval card: QA asks before it runs the exact command.
 
-## Added in 0.12.45
+## Added in 0.12.46
 [All changes in 0.12.46 →](https://kwant.si/changelog#new-01246)
 
-- [See what waits in another chat The line above the message box says it.](https://kwant.si/changelog#see-what-waits-in-another-chat)
+- [The newest message stays in view Also when you turn your phone.](https://kwant.si/changelog#newest-message-stays-in-view)
 
-- [Replies catch up after a stall Usually without a reload.](https://kwant.si/changelog#replies-catch-up-after-a-stall)
+- [One answer after the other Your next message waits its turn.](https://kwant.si/changelog#one-answer-after-the-other)
 
-- [Goals say what happened Cancelled, stopped or put off.](https://kwant.si/changelog#goals-say-what-happened)
+- [Checks that read the answer Not only the notes about it.](https://kwant.si/changelog#checks-that-read-the-answer)
 
-- [Reviews read more of big pushes Up to four times as much.](https://kwant.si/changelog#reviews-read-more-of-big-pushes)
-
-Also new: [smaller fixes](https://kwant.si/changelog#fixes-01245). See every release on [GitHub](https://github.com/alexsergivan/kwant/releases).
+Also new: [smaller fixes](https://kwant.si/changelog#fixes-01246). See every release on [GitHub](https://github.com/alexsergivan/kwant/releases).
 
 0.12.46 came out on Dec 28, one of [159 releases since Oct 25](https://github.com/alexsergivan/kwant/releases). kwant is [open source under AGPL-3.0](https://github.com/alexsergivan/kwant).
 
