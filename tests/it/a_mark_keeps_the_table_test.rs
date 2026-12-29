@@ -42,7 +42,7 @@ async fn loaded(env: &Env, chat: &str, message: &Value) -> Value {
 async fn a_reply_marked_done_is_sent_with_its_table() {
     let env = setup_chain("2").await;
     let mut events = env.state.event_sender.subscribe();
-    let reply = "Compared them.\n\n| Plan | Price | Seats |\n|---|---|---|\n| Basic | EUR 12 | 1 |\n| Team | EUR 18 | 5 |\n\nDone: the plans are compared.";
+    let reply = "Compared them.\n\n| Plan | Price | Seats |\n|---|---|---|\n| Basic | EUR 12 | 1 |\n| Team | EUR 18 | 5 |\n| Business | EUR 26 | 20 |\n\nDone: the plans are compared.";
     results_turn(&env, "marktable", false, &[reply]).await;
     let sent = sent_with_mark(&mut events, "| Team | EUR 18 | 5 |", DONE_KEY).await;
     chain_over(&env, &env.a).await;
