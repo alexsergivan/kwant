@@ -50,18 +50,15 @@ fn elsewhere(folder: &Path, cwd: &str) -> Option<(PathBuf, PathBuf)> {
 
 /// Whether two real paths are one folder. On Linux and Mac also by the disk's own number for it, as
 /// a Mac path can keep the upper and lower case it was asked with.
+#[cfg(unix)]
 fn same(a: &Path, b: &Path) -> bool {
-    if a == b {
-        return true;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if let (Ok(a), Ok(b)) = (a.metadata(), b.metadata()) {
-            return (a.dev(), a.ino()) == (b.dev(), b.ino());
-        }
-    }
-    false
+    use std::os::unix::fs::MetadataExt;
+    a == b || matches!((a.metadata(), b.metadata()), (Ok(a), Ok(b)) if (a.dev(), a.ino()) == (b.dev(), b.ino()))
+}
+
+#[cfg(not(unix))]
+fn same(a: &Path, b: &Path) -> bool {
+    a == b
 }
 
 /// A real path as the bot knows it: without the `\\?\` Windows puts in front.
