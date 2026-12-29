@@ -50,6 +50,8 @@
 //!   (a turn stopped mid-step).
 //! - `LATEERROR:<base64 text>`: after any `STREAMLINES` and `HANGONCE`, end with that text as claude's
 //!   error result ([`late_error_marker`]); an empty text dies with no result at all.
+//! - `ENDERROR:<base64 text>`: the same, but after any `CALLTOOL`, in place of the reply
+//!   ([`end_error_marker`]).
 //!
 //! Each "once" above is once per kwant instance (the test's own `setup()`), never shared with
 //! another test in the binary. `REPLYSEQ`'s planned answers stay one set per binary: the test
@@ -338,6 +340,13 @@ if m and "--mcp-config" in args:
             reply.append("TOOLERROR")
     except Exception as e:
         reply.append("TOOLFAILED " + type(e).__name__)
+# ENDERROR:<base64>: LATEERROR, but after the tool call
+ee = re.findall(r"ENDERROR:([A-Za-z0-9+/=]*)", prompt)
+if ee:
+    if ee[-1]:
+        print(json.dumps({"type": "result", "is_error": True, "num_turns": 2,
+            "result": base64.b64decode(ee[-1]).decode()}))
+    sys.exit(1)
 t = re.findall(r"REPLYTAG:([A-Za-z0-9_]+)", prompt)
 reply.append("answer " + (t[-1] if t else "none"))
 res = {"type": "result", "is_error": False, "num_turns": 1, "result": " ".join(reply)}
@@ -425,6 +434,11 @@ pub fn stream_lines_marker(lines: &[Value]) -> String {
 pub fn late_error_marker(text: &str) -> String {
     use base64::Engine;
     format!("LATEERROR:{}", base64::engine::general_purpose::STANDARD.encode(text))
+}
+
+/// [`late_error_marker`], but after the prompt's `CALLTOOL`.
+pub fn end_error_marker(text: &str) -> String {
+    late_error_marker(text).replacen("LATEERROR", "ENDERROR", 1)
 }
 
 pub async fn call(app: &Router, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {

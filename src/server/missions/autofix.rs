@@ -14,7 +14,7 @@ use crate::db::autofix::{Attempt, ChangeWrite, Failure, NewAttempt, NewFailure, 
 use crate::db::checkpoints::ToolCall;
 use crate::db::missions::{Task, TaskChange};
 use crate::db::DbError;
-use crate::server::{busy_retry, AppState};
+use crate::server::{busy_retry, run_again, AppState};
 use axum::{
     extract::{Path, RawQuery, State},
     http::{HeaderMap, StatusCode},
@@ -262,6 +262,19 @@ fn strategy_of(failure: &Failure) -> &'static str {
     } else {
         strategy_for(&failure.class)
     }
+}
+
+/// Whether AutoFix would start a routine again after a run that ended with `error`, going by the
+/// error alone. Not for a lost sign-in or a used-up limit, nor after kwnt's own busy retries.
+pub fn runs_again_after(error: &str) -> bool {
+    busy_retry::gave_up(error).is_none() && strategy_for(classify("routine", "error", error)) != "none"
+}
+
+/// Why AutoFix leaves a failed routine run alone whatever its error, if it does: a step of it may
+/// have done something ([`run_again::acted`]).
+async fn left_alone(state: &AppState, task: &Task) -> Option<&'static str> {
+    let run = task.source_id.as_deref().filter(|_| task.source_kind == "routine")?;
+    run_again::acted(state, run).await.then_some(run_again::NOT_AGAIN)
 }
 
 /// What the person must do for `failure` when AutoFix never retries it: the busy browser's fix,
@@ -858,11 +871,18 @@ async fn plan(state: &AppState, task: &Task, failure: &Failure) -> Option<Attemp
             strategy = "none";
         }
     }
+    let alone = if strategy == "none" { None } else { left_alone(state, task).await };
+    if alone.is_some() {
+        strategy = "none";
+    }
     let k = key(&task.id, &failure.id, strategy);
     let new = |status, not_before, reason: String| NewAttempt { task, failure_id: &failure.id, strategy, idempotency_key: k.clone(), status, not_before, reason };
     if strategy == "none" {
         // The code first, as for the other skips, so the attempt doesn't repeat the Needs-you text
-        let why = fix_of(failure).map_or_else(|| "AutoFix retried this once already".into(), |fix| format!("not_retryable: {fix}"));
+        let why = match alone {
+            Some(why) => why.to_string(),
+            None => fix_of(failure).map_or_else(|| "AutoFix retried this once already".into(), |fix| format!("not_retryable: {fix}")),
+        };
         return insert(state, &new("skipped", None, why)).await;
     }
     if strategy == "propose_change" {
