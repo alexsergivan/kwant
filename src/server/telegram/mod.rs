@@ -664,6 +664,7 @@ mod tests {
             json!({"source": "mcp", "server": "files", "payment_reason": "pays"}),
             json!({"source": "mcp", "server": "files", "tier_reason": "tier"}),
             json!({"source": "claude_builtin", "tool": "Write", "outside_folder": false, "prod_floor": {"needs_backup": false}}),
+            json!({"source": "claude_builtin", "tool": "Write", "outside_folder": false, "settings_reason": "tool settings"}),
         ] {
             assert!(!approvable(&d), "{d}");
         }
