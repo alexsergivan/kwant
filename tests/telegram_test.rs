@@ -45,7 +45,8 @@ async fn status(env: &Env) -> Value {
 /// A fresh mock bot whose token kwant saved; kwant is polling it.
 async fn connect(env: &Env, tg: &MockTelegram, n: u32) -> Bot {
     let bot = tg.bot(n);
-    let (s, v) = call(&env.app, "PUT", &format!("{BASE}/token"), Some(json!({"token": bot.token}))).await;
+    // A fresh install asks only when risky, so the first save carries the person's yes, as the page sends it
+    let (s, v) = call(&env.app, "PUT", &format!("{BASE}/token"), Some(json!({"token": bot.token, "accept_risk": true}))).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(v["state"], "token_saved", "{v}");
     tg.wait_call(&bot, "getUpdates", |_| true).await;
@@ -147,7 +148,7 @@ async fn a_bad_token_is_refused_and_a_pasted_url_is_taken_apart() {
     assert_eq!((s, v["error"]["code"].as_str()), (StatusCode::BAD_REQUEST, Some("token_shape")));
     // Shaped right, but Telegram doesn't know it
     let (_, unknown) = mock_telegram::fake_token(9_999);
-    let (s, v) = call(&env.app, "PUT", &format!("{BASE}/token"), Some(json!({"token": unknown}))).await;
+    let (s, v) = call(&env.app, "PUT", &format!("{BASE}/token"), Some(json!({"token": unknown, "accept_risk": true}))).await;
     assert_eq!((s, v["error"]["code"].as_str()), (StatusCode::BAD_REQUEST, Some("token_rejected")), "{v}");
     assert!(!v.to_string().contains(&unknown));
     assert_eq!(status(&env).await["state"], "off", "nothing saved");
@@ -167,6 +168,78 @@ async fn a_bad_token_is_refused_and_a_pasted_url_is_taken_apart() {
     assert_eq!(v["error"]["message"], "Telegram asked kwant to slow down. Try again in 1 second.", "Telegram's own wait");
     let (s, v) = call(&env.app, "PUT", &format!("{BASE}/token"), Some(json!({"token": other.token, "app_url": "http://kwant.example.com"}))).await;
     assert_eq!((s, v["error"]["code"].as_str()), (StatusCode::BAD_REQUEST, Some("app_url_not_https")));
+}
+
+/// The answer of a save that waits for the person's yes, as the page reads it.
+fn assert_asks_first(s: StatusCode, v: &Value, token: &str) {
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert!(v["error"].as_str().is_some_and(|e| e.contains("Ask only when risky")), "a plain sentence: {v}");
+    assert_eq!((&v["needs_bitwarden"], &v["can_accept"]), (&json!(true), &json!(true)), "{v}");
+    assert!(!v.to_string().contains(token), "{v}");
+}
+
+#[tokio::test]
+async fn the_first_bot_of_a_fresh_install_waits_for_the_persons_yes() {
+    let env = setup().await;
+    let tg = mock_telegram::shared();
+    let put = |uri: String, body: Value| {
+        let app = env.app.clone();
+        async move { call(&app, "PUT", &uri, Some(body)).await }
+    };
+    let uri = format!("{BASE}/token");
+    // What can't be a token is told at once, without the question
+    let (s, v) = put(uri.clone(), json!({"token": "hello"})).await;
+    assert_eq!((s, v["error"]["code"].as_str()), (StatusCode::BAD_REQUEST, Some("token_shape")), "{v}");
+
+    let bot = tg.bot(901);
+    let (s, v) = put(uri.clone(), json!({"token": bot.token})).await;
+    assert_asks_first(s, &v, &bot.token);
+    assert!(tg.calls(&bot).is_empty(), "Telegram wasn't asked: {:?}", tg.calls(&bot));
+    assert_eq!(status(&env).await["state"], "off");
+    assert!(kwnt::server::telegram::load_token(&env.state, "spc_default").await.unwrap().is_none());
+
+    // Yes, but Telegram doesn't know this one: nothing is saved, and the yes stays
+    let (_, unknown) = mock_telegram::fake_token(9_997);
+    let (s, v) = put(uri.clone(), json!({"token": unknown, "accept_risk": true})).await;
+    assert_eq!((s, v["error"]["code"].as_str()), (StatusCode::BAD_REQUEST, Some("token_rejected")), "{v}");
+    assert_eq!(status(&env).await["state"], "off");
+    let (s, v) = put(uri.clone(), json!({"token": bot.token})).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["state"], "token_saved", "{v}");
+
+    // Once for the server: a second space isn't asked again
+    let new_space = NewSpace { name: "Side project".into(), icon: "S".into(), color: None, this_machine_enabled: true };
+    let side = env.state.db.create_space(&new_space).await.unwrap().id;
+    let (s, v) = put(format!("{uri}?space={side}"), json!({"token": tg.bot(902).token})).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+}
+
+#[tokio::test]
+async fn a_replaced_token_waits_for_the_yes_too_and_the_saved_one_keeps_listening() {
+    let env = setup().await;
+    let tg = mock_telegram::shared();
+    let uri = format!("{BASE}/token");
+    let space = SpaceId::default_space();
+    // Every bot asks before commands: saved at once
+    env.state.db.set_space_approvals(&space, "ask").await.unwrap();
+    let bot = tg.bot(903);
+    let (s, v) = call(&env.app, "PUT", &uri, Some(json!({"token": bot.token}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    tg.wait_call(&bot, "getUpdates", |_| true).await;
+
+    env.state.db.set_space_approvals(&space, "smart").await.unwrap();
+    let (s, v) = call(&env.app, "PUT", &uri, Some(json!({"token": bot.token}))).await;
+    assert_asks_first(s, &v, &bot.token);
+    assert_eq!(tg.calls_of(&bot, "getMe").len(), 1, "only the first save asked Telegram");
+    // Nothing changed for the saved one: still there, still polled
+    assert_eq!(kwnt::server::telegram::load_token(&env.state, "spc_default").await.unwrap().unwrap().as_str(), bot.token);
+    let polls = tg.calls_of(&bot, "getUpdates").len();
+    wait_for("another poll", || async { tg.calls_of(&bot, "getUpdates").len() > polls + 1 }).await;
+
+    let (s, v) = call(&env.app, "PUT", &uri, Some(json!({"token": bot.token, "accept_risk": true}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = call(&env.app, "PUT", &uri, Some(json!({"token": tg.bot(904).token}))).await;
+    assert_eq!(s, StatusCode::OK, "the yes was for good: {v}");
 }
 
 #[tokio::test]

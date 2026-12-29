@@ -110,7 +110,7 @@ async fn page_call(page: &Router, method: &str, uri: &str, body: Option<Value>, 
 /// Ann as a customer of bot A.
 async fn a_customer(env: &Env, tg: &MockTelegram, n: u32) -> Who {
     let bot = tg.bot(n);
-    ok(env, "PUT", &format!("{CUSTOMERS}/token"), json!({"token": bot.token})).await;
+    ok(env, "PUT", &format!("{CUSTOMERS}/token"), json!({"token": bot.token, "accept_risk": true})).await;
     let v = ok(env, "PATCH", CUSTOMERS, json!({"kwant_id": env.a})).await;
     assert_eq!(v["state"], "on", "{v}");
     tg.wait_call(&bot, "getUpdates", |_| true).await;
