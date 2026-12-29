@@ -25,6 +25,8 @@ import {
 } from '../toolNotes';
 import { timeText } from '../clock';
 import { copyText } from '../copyText';
+import { useSheetSlide } from '../useSheetSlide';
+import { SheetHandle } from './SheetHandle';
 
 export type ToolNotesApi = Pick<typeof toolNotesApi, 'list' | 'add' | 'update' | 'remove'>;
 
@@ -347,6 +349,7 @@ export const NoteSheet: React.FC<{
   const id = useId();
   const ref = useRef<HTMLDivElement>(null);
   useEscapeLayer(ref, true, onClose, { modal: true });
+  const slide = useSheetSlide(ref, true, onClose);
   const fixed = n.state === 'fixed';
   const row = `w-full flex items-center gap-3 h-[52px] px-4 text-left text-ui border-t border-zinc-800 hover:bg-zinc-800/60 ${focusRing}`;
   const run = (f?: () => void) => () => (onClose(), f?.());
@@ -354,8 +357,8 @@ export const NoteSheet: React.FC<{
     <div className="fixed inset-0 z-50 flex items-end" data-note-sheet={n.id}>
       <button type="button" aria-label="Close" tabIndex={-1} className="absolute inset-0 bg-scrim" onClick={onClose} />
       <div ref={ref} role="dialog" aria-modal="true" aria-labelledby={`${id}-t`} className="relative w-full rounded-t-2xl border-t border-zinc-700 bg-zinc-900 pb-[env(safe-area-inset-bottom)]">
-        <div className="px-4 pt-3 pb-3 space-y-1.5">
-          <div aria-hidden="true" className="mx-auto mb-2 h-1 w-9 rounded-full bg-zinc-700" />
+        <div {...slide} className="px-4 pt-3 pb-3 space-y-1.5">
+          <SheetHandle slide={slide} className="pb-2" />
           <h4 id={`${id}-t`} className="flex flex-wrap items-center gap-1.5 text-ui text-zinc-100">
             <KindTag kind={fixed ? 'fixed' : n.kind} />
             <ToolChip n={n} />

@@ -95,6 +95,8 @@ import { SPACE_PIXEL_ICONS } from '../../spaceIcons';
 import { Dialog } from './WorktreesTab';
 import { useFocusAfterRender } from '../../focusAfterRender';
 import type { MapBot } from '../../dev/useMap';
+import { useSheetSlide, type SheetSlide } from '../../useSheetSlide';
+import { SheetHandle } from '../SheetHandle';
 
 export { DRAWING_REREAD_MS, useMap, type MapBot } from '../../dev/useMap';
 
@@ -348,7 +350,7 @@ export const MapPanel: React.FC<MapPanelProps> = ({ space, repo, repoName, hasRe
 
 /** The Add dialog (design §7 "Local folder"), read-only in B2a: bots read the folder and change files only in the
  *  project's own folder. No facts the server doesn't send (no file counts, no git state). */
-const AddDialog: React.FC<{ link: MapLink; project: string; team: MapBot[]; phone: boolean; onCancel: () => void; onAdd: () => Promise<string | null> }> = ({ link, project, team, phone, onCancel, onAdd }) => {
+export const AddDialog: React.FC<{ link: MapLink; project: string; team: MapBot[]; phone: boolean; onCancel: () => void; onAdd: () => Promise<string | null> }> = ({ link, project, team, phone, onCancel, onAdd }) => {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const primary = useRef<HTMLButtonElement>(null);
@@ -370,6 +372,8 @@ const AddDialog: React.FC<{ link: MapLink; project: string; team: MapBot[]; phon
       Not now
     </button>
   );
+  const box = useRef<HTMLDivElement>(null);
+  const slide = useSheetSlide(box, phone, onCancel, () => !busy);
   const confirm = (
     <button key="confirm" ref={primary} type="button" onClick={() => void go()} disabled={busy} aria-busy={busy} className={`kw-btn-primary ${focusRing}`} data-map-add-confirm>
       <Plus size={14} aria-hidden="true" />
@@ -377,10 +381,10 @@ const AddDialog: React.FC<{ link: MapLink; project: string; team: MapBot[]; phon
     </button>
   );
   return (
-    <Dialog role="dialog" labelledBy="kw-dm-add-title" describedBy="kw-dm-add-lead" phone={phone} onClose={onCancel} busy={busy} data="map-add">
+    <Dialog role="dialog" labelledBy="kw-dm-add-title" describedBy="kw-dm-add-lead" phone={phone} onClose={onCancel} busy={busy} data="map-add" boxRef={box}>
       <div className="kw-dm-add" data-map-add-dialog={link.id}>
-        {phone && <div className="kw-dm-grab" aria-hidden="true" />}
-        <h2 id="kw-dm-add-title">
+        {phone && <SheetHandle slide={slide} className="-mx-4 -mt-4 pb-3 pt-4" />}
+        <h2 {...slide} id="kw-dm-add-title">
           Add {link.name} to <span className="whitespace-nowrap">{project}?</span>
         </h2>
         <p id="kw-dm-add-lead" className="kw-dm-add-lead" data-map-add-lead>
@@ -582,7 +586,8 @@ const MapView: React.FC<{ map: ProjectMap; bots: MapBot[]; phone: boolean; now?:
     { key: 'deps', label: 'Dependencies' },
   ];
 
-  const detail = sel ? <Detail map={map} sel={sel} workOf={workOf} live={shown.live} onClose={close} onPick={(id, el) => select({ kind: 'part', id }, el)} /> : null;
+  const detailIn = (slide?: SheetSlide) => (sel ? <Detail map={map} sel={sel} workOf={workOf} live={shown.live} slide={slide} onClose={close} onPick={(id, el) => select({ kind: 'part', id }, el)} /> : null);
+  const detail = phone ? null : detailIn();
   const summary = <Summary map={map} bots={bots} shown={shown} phone={phone} onOpenWorktrees={onOpenWorktrees} onPick={(id, el) => select({ kind: 'part', id }, el)} />;
 
   return (
@@ -632,10 +637,10 @@ const MapView: React.FC<{ map: ProjectMap; bots: MapBot[]; phone: boolean; now?:
         <>
           <PhoneCanvas map={map} shown={shown} sel={sel} workOf={workOf} onPick={select} link={link} />
           <div className="kw-dm-card">{summary}</div>
-          {detail && (
+          {sel && (
             <>
               <div className="kw-dm-scrim" onClick={close} aria-hidden="true" data-map-scrim />
-              <Sheet onClose={close}>{detail}</Sheet>
+              <Sheet onClose={close}>{detailIn}</Sheet>
             </>
           )}
         </>
@@ -653,15 +658,16 @@ const MapView: React.FC<{ map: ProjectMap; bots: MapBot[]; phone: boolean; now?:
 
 type WorkOf = (id: string) => Array<{ part_id: string; bot_id: string; what: string; ticket: string | null; worktree: string | null; bot: { id: string | null; name: string; role?: string | null } }>;
 
-const Sheet: React.FC<{ onClose: () => void; children: React.ReactNode }> = ({ onClose, children }) => {
+export const Sheet: React.FC<{ onClose: () => void; children: (slide: SheetSlide) => React.ReactNode }> = ({ onClose, children }) => {
   const ref = useRef<HTMLDivElement>(null);
+  const slide = useSheetSlide(ref, true, onClose);
   useEffect(() => {
     ref.current?.focus();
   }, []);
   return (
     <div ref={ref} role="dialog" aria-modal="true" aria-label="Part detail" tabIndex={-1} className="kw-dm-sheet outline-none" data-map-sheet>
-      <div className="kw-dm-grab" aria-hidden="true" />
-      {children}
+      <SheetHandle slide={slide} className="-mx-4 -mt-2.5 pb-3 pt-2.5" />
+      {children(slide)}
       <button type="button" onClick={onClose} className={`kw-btn-ghost w-full mt-4 min-h-[44px] ${focusRing}`}>
         Close
       </button>
@@ -1161,9 +1167,9 @@ const linkDetailLine = (l: MapLink): string => {
   return o.why;
 };
 
-const Detail: React.FC<{ map: ProjectMap; sel: NonNullable<Sel>; workOf: WorkOf; live: boolean; onClose: () => void; onPick: (id: string, el: HTMLElement) => void }> = ({ map, sel, workOf, live, onClose, onPick }) => {
+const Detail: React.FC<{ map: ProjectMap; sel: NonNullable<Sel>; workOf: WorkOf; live: boolean; /** In the phone sheet: the head slides it down. */ slide?: SheetSlide; onClose: () => void; onPick: (id: string, el: HTMLElement) => void }> = ({ map, sel, workOf, live, slide, onClose, onPick }) => {
   const head = (icon: React.ReactNode, title: string, sub: string | null) => (
-    <div className="kw-dm-ph-head">
+    <div {...slide} className="kw-dm-ph-head">
       <span className="kw-dm-ico">{icon}</span>
       <div className="min-w-0">
         <h3>{title}</h3>

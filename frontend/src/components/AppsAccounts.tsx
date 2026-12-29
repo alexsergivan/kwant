@@ -37,6 +37,8 @@ import { useAfterRender } from '../focusAfterRender';
 import type { SignInAgain } from '../signInEnds';
 import { useSignInEnds } from '../useSignInEnds';
 import { BotChips } from './ServerBotsSheet';
+import { useSheetSlide } from '../useSheetSlide';
+import { SheetHandle } from './SheetHandle';
 
 /** The tile mark: plain initials on the overlay colour, never a brand logo. */
 const TILE_BG = 'rgb(var(--kw-zinc-800))';
@@ -149,6 +151,7 @@ export const ConnectSheet: React.FC<ConnectSheetProps> = ({ app, composio, kwant
   const [inBody, setInBody] = useState(false);
   useEffect(() => setInBody(true), []);
   useEscapeLayer(rootRef, inBody, onClose, { modal: true });
+  const slide = useSheetSlide(rootRef, isPhone, onClose);
 
   // Composio set up already (or just now, if giving it to bots failed after): skip to the app.
   const [serverId, setServerId] = useState<string | null>(composio.added ? serverIdOf(composio.connection_id) : null);
@@ -302,8 +305,8 @@ export const ConnectSheet: React.FC<ConnectSheetProps> = ({ app, composio, kwant
     <div className="fixed inset-0 z-[60]" data-connect-sheet={app?.slug ?? 'composio'}>
       <div className="absolute inset-0 bg-scrim" aria-hidden="true" onClick={onClose} />
       <div ref={rootRef} role="dialog" aria-modal="true" aria-labelledby={`${id}-t`} tabIndex={-1} className={`${panel} flex flex-col focus:outline-none bg-zinc-900 border-zinc-800 shadow-2xl`}>
-        {isPhone && <span aria-hidden="true" className="mx-auto mt-2 h-1 w-10 rounded-full bg-zinc-700" />}
-        <div className="flex items-start gap-3 px-4 sm:px-5 pt-4 pb-3 border-b border-zinc-800">
+        {isPhone && <SheetHandle slide={slide} />}
+        <div {...slide} className="flex items-start gap-3 px-4 sm:px-5 pt-4 pb-3 border-b border-zinc-800">
           {app ? <AppMark name={app.name} tint={app.tint} /> : <AppMark name="Composio" />}
           <div className="min-w-0 flex-1">
             <h2 id={`${id}-t`} className="text-ui font-semibold text-zinc-100">

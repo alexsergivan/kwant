@@ -848,6 +848,19 @@ a.kw-sticker:hover { transform: rotate(var(--kw-tilt)) scale(1.04); box-shadow: 
     transform: translateY(0);
   }
 }
+/* A phone sheet slides down to close (useSheetSlide): its handle and header take the finger, and the dimming behind it
+   fades while the sheet leaves. The dimming is either around the sheet or beside it. */
+[data-sheet-grab] { touch-action: pinch-zoom; -webkit-user-select: none; user-select: none; }
+:is(.bg-scrim, .kw-dialog):has(> [data-sheet-leaving]) {
+  background-color: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  transition: background-color 200ms;
+}
+:has(> [data-sheet-leaving]) > :is(.bg-scrim, .kw-dm-scrim, [data-new-sheet-scrim]) {
+  opacity: 0;
+  transition: opacity 200ms;
+}
 /* df6a: the Framework sheet is a centred card from 768 px; it fades in instead of sliding up (Mira fix 5) */
 @media (min-width: 768px) {
   .kw-dialog-panel.kw-sheet[data-fw-sheet] {

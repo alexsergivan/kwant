@@ -5,6 +5,8 @@ import React, { useEffect, useId, useRef } from 'react';
 import { Route, X } from 'lucide-react';
 import { focusTargets } from '../../escape';
 import { trapFocusTarget } from '../../imports';
+import { useSheetSlide } from '../../useSheetSlide';
+import { SheetHandle } from '../SheetHandle';
 
 export interface WorkButtonProps {
   open: boolean;
@@ -53,11 +55,12 @@ export const WorkSheet: React.FC<WorkSheetProps> = ({ open, onClose, returnFocus
     if (open) closeRef.current?.focus();
   }, [open]);
 
-  if (!open) return null;
   const close = () => {
     onClose();
     returnFocus?.current?.focus();
   };
+  const slide = useSheetSlide(sheetRef, open, close);
+  if (!open) return null;
   return (
     <>
       <div aria-hidden="true" className="fixed inset-0 z-[60] bg-scrim" onClick={close} data-work-scrim="" />
@@ -86,10 +89,8 @@ export const WorkSheet: React.FC<WorkSheetProps> = ({ open, onClose, returnFocus
         }}
         className="fixed inset-x-0 bottom-0 top-16 z-[61] flex flex-col bg-panel rounded-t-[var(--kw-r-lg)] shadow-panel border-t border-hairline"
       >
-        <div className="pt-2 flex justify-center" aria-hidden="true">
-          <span className="h-1 w-9 rounded-full bg-[var(--kw-hairline-strong)]" />
-        </div>
-        <div className="flex items-center justify-between pl-4 pr-1 h-14 shrink-0">
+        <SheetHandle slide={slide} />
+        <div {...slide} className="flex items-center justify-between pl-4 pr-1 h-14 shrink-0">
           <h2 id={titleId} className="text-body font-semibold text-ink">
             Work
           </h2>

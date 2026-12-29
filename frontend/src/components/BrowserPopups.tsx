@@ -16,6 +16,8 @@ import {
   popoverPlacement,
 } from '../browserInput';
 import { filesFrom, preflightFile, uploadProgressText, uploadWithRetry } from '../attachments';
+import { useSheetSlide } from '../useSheetSlide';
+import { SheetHandle } from './SheetHandle';
 
 const PAGE_STEP = 8;
 const TYPEAHEAD_MS = 500;
@@ -213,38 +215,20 @@ const Kbd = ({ children }: { children: React.ReactNode }) => (
   <kbd className="inline-block px-1 rounded bg-zinc-800 font-sans text-meta text-zinc-300">{children}</kbd>
 );
 
-/** A bottom sheet with a grabber: swiping it down closes it. */
+/** A bottom sheet with a handle: sliding it down closes it. */
 function SheetBody({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
-  const start = useRef<number | null>(null);
-  const [drag, setDrag] = useState(0);
+  const root = useRef<HTMLDivElement>(null);
+  const slide = useSheetSlide(root, true, onClose);
   return (
     <div
+      ref={root}
       role="dialog"
       aria-label={title}
       data-select-sheet
       className="kw-sheet w-full max-h-[60vh] flex flex-col rounded-t-2xl bg-raised border-t border-ink/[0.14] shadow-2xl"
-      style={{ transform: drag ? `translateY(${drag}px)` : undefined }}
     >
-      <div
-        className="shrink-0 pt-2 pb-1 touch-none"
-        onPointerDown={(e) => {
-          start.current = e.clientY;
-          e.currentTarget.setPointerCapture?.(e.pointerId);
-        }}
-        onPointerMove={(e) => start.current !== null && setDrag(Math.max(0, e.clientY - start.current))}
-        onPointerUp={() => {
-          if (drag > 60) onClose();
-          start.current = null;
-          setDrag(0);
-        }}
-        onPointerCancel={() => {
-          start.current = null;
-          setDrag(0);
-        }}
-      >
-        <div className="mx-auto w-9 h-1 rounded-full bg-zinc-700" aria-hidden="true" />
-        <p className="px-4 pt-2.5 pb-1 text-ui text-muted truncate">{title}</p>
-      </div>
+      <SheetHandle slide={slide} />
+      <p {...slide} className="shrink-0 px-4 pt-2.5 pb-2 text-ui text-muted truncate">{title}</p>
       {children}
     </div>
   );

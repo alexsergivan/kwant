@@ -35,6 +35,8 @@ import {
   subscribePrefs,
   focusGuideFallback,
 } from '../guide';
+import { useSheetSlide } from '../useSheetSlide';
+import { SheetHandle } from './SheetHandle';
 
 // ---------- what's open (one panel, one menu, one confirm for the whole app) ----------
 
@@ -712,6 +714,7 @@ function GuidePanel({ guide, phone, screen, version, onOpenChat }: GuideLayerPro
     return () => cancelAnimationFrame(r);
   }, []);
   useEscapeLayer(ref, true, closeGuidePanel, { modal: phone });
+  const slide = useSheetSlide(ref, phone, closeGuidePanel);
   useEffect(() => {
     ref.current?.querySelector<HTMLInputElement>('input')?.focus({ preventScroll: true });
   }, []);
@@ -721,7 +724,7 @@ function GuidePanel({ guide, phone, screen, version, onOpenChat }: GuideLayerPro
       ? 'fixed inset-x-0 bottom-0 max-h-[88vh] rounded-t-[20px] border-t border-sky-800'
       : 'fixed right-0 top-0 h-full w-[380px] border-l border-sky-800';
   const header = (
-    <div className="flex shrink-0 items-center gap-2.5 border-b border-hairline px-4 py-3">
+    <div {...slide} className="flex shrink-0 items-center gap-2.5 border-b border-hairline px-4 py-3">
       <ModernAvatar role="guide" name={name} kwantId={guide.id ?? undefined} size={36} modelBadge={false} />
       <div className="min-w-0 flex-1">
         <h2 className="text-body font-bold leading-5 text-zinc-100">{name}</h2>
@@ -757,7 +760,7 @@ function GuidePanel({ guide, phone, screen, version, onOpenChat }: GuideLayerPro
         shown ? 'translate-y-0 opacity-100' : 'translate-y-2 opacity-0'
       }`}
     >
-      {phone && <div className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-zinc-600" aria-hidden="true" />}
+      {phone && <SheetHandle slide={slide} />}
       {header}
       <p className="shrink-0 px-4 pt-2 text-meta text-zinc-400">Pip sees which screen you're on, nothing else.</p>
       <GuideConversation guide={guide} screen={screen} phone={phone} version={version} />

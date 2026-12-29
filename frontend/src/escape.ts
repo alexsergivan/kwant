@@ -68,6 +68,11 @@ function dialogAbove(root: Element): boolean {
   );
 }
 
+/** What each open layer answers to `escapeKeeps`. */
+const keeping = new WeakMap<Element, () => boolean>();
+/** Whether Escape would leave this layer open because something typed or changed in it would be lost. */
+export const escapeKeeps = (root: Element): boolean => keeping.get(root)?.() ?? false;
+
 /** Open layers, oldest first. Only the last one acts on Escape. */
 const layers: object[] = [];
 
@@ -112,6 +117,7 @@ export function useEscapeLayer(rootRef: RefObject<HTMLElement | null>, open: boo
     };
     const onFocus = (e: FocusEvent) => track(e.target as Element);
     root?.addEventListener('focusin', onFocus);
+    if (root) keeping.set(root, () => !!latest.current.opts.unsaved || keepsText(root, typing));
     // A dialog root with no tabindex can't take focus, so focus would stay in the page behind: give it -1 for as
     // long as the dialog is open (and take it back only if we added it).
     const madeFocusable = modal && !!root && !root.hasAttribute('tabindex');
@@ -147,9 +153,8 @@ export function useEscapeLayer(rootRef: RefObject<HTMLElement | null>, open: boo
       if (e.key !== 'Escape' || (o.covered ? o.covered() : dialogAbove(root))) return;
       const t = window.setTimeout(() => {
         timers.delete(t);
-        const { close: done, opts: now } = latest.current;
-        if (e.defaultPrevented || !root.isConnected || now.unsaved || keepsText(root, typing)) return;
-        done();
+        if (e.defaultPrevented || !root.isConnected || escapeKeeps(root)) return;
+        latest.current.close();
       });
       timers.add(t);
     };
@@ -157,6 +162,7 @@ export function useEscapeLayer(rootRef: RefObject<HTMLElement | null>, open: boo
     return () => {
       layers.splice(layers.indexOf(me), 1);
       root?.removeAttribute('data-escape-layer');
+      if (root) keeping.delete(root);
       root?.removeEventListener('focusin', onFocus);
       window.removeEventListener('keydown', onKey);
       timers.forEach((t) => window.clearTimeout(t));

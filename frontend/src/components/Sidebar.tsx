@@ -52,6 +52,9 @@ import { PluginsRow } from './PluginsRow';
 import type { PluginCounts } from '../plugins';
 import { useBrowserWaits } from '../browserOutageStore';
 import { stoppedByOutage } from '../browserOutage';
+import { useSheetSlide } from '../useSheetSlide';
+import { usePhoneLayout } from '../usePhoneLayout';
+import { SheetHandle } from './SheetHandle';
 
 /** A bot's name in its row; the tooltip says what it runs on in the same words as its avatar's model badge. */
 const BotName: React.FC<{ kwant: Kwant; className: string }> = ({ kwant: k, className }) => {
@@ -1756,7 +1759,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 /** A team member's actions as a bottom sheet on phones. Removing asks once more, away from the
  * other buttons, so a stray tap can't take a bot out of its team; desktop's Remove opens straight
  * on that question, as a small centred dialog. */
-const MemberSheet: React.FC<{
+export const MemberSheet: React.FC<{
   /** None for a bot in no team: the sheet then has Chat and Edit only. */
   team?: Team;
   kwant: Kwant;
@@ -1769,6 +1772,8 @@ const MemberSheet: React.FC<{
   onRemove?: () => void;
 }> = ({ team, kwant, isLead, confirmRemove, onClose, onChat, onEdit, onAskRemove, onRemove }) => {
   const ref = React.useRef<HTMLDivElement>(null);
+  const phone = usePhoneLayout();
+  const slide = useSheetSlide(ref, phone, onClose);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
     window.addEventListener('keydown', onKey);
@@ -1799,8 +1804,8 @@ const MemberSheet: React.FC<{
         onKeyDown={onKeyDown}
         className="kw-sheet w-full max-h-[80vh] overflow-y-auto rounded-t-2xl bg-zinc-900 border-t border-zinc-800 p-3 shadow-2xl md:max-w-sm md:rounded-2xl md:border"
       >
-        <div className="mx-auto mb-2 h-1 w-10 rounded-full bg-zinc-700 md:hidden" aria-hidden="true" />
-        <div className="flex items-center gap-3 px-3 pb-3">
+        {phone && <SheetHandle slide={slide} className="-mx-3 -mt-3 pb-2 pt-3" />}
+        <div {...slide} className="flex items-center gap-3 px-3 pb-3">
           <ModernAvatar role={kwant.avatar_sprite} name={kwant.name} size={32} kwantId={kwant.id} />
           <div className="min-w-0">
             <p id={titleId} className="text-ui font-semibold text-zinc-100 truncate">{kwant.name}</p>

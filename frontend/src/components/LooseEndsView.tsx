@@ -70,6 +70,7 @@ import {
   tabOf,
 } from '../looseEnds';
 import { copyText } from '../copyText';
+import type { SheetSlide } from '../useSheetSlide';
 
 const TONES: Record<Tone, string> = {
   amber: 'border-warn/30 bg-warn/10 text-warn',
@@ -519,6 +520,8 @@ export const GitHubConnectForm: React.FC<{
   /** Scroll into view on landing (a page); a popover or sheet is already in view. */
   scroll?: boolean;
   heading?: string;
+  /** In a phone sheet: the heading slides the sheet down (useSheetSlide). */
+  slide?: SheetSlide;
   /** Above the fields: Loose ends' kind picker. */
   above?: React.ReactNode;
   /** The line above the buttons. */
@@ -527,7 +530,7 @@ export const GitHubConnectForm: React.FC<{
   initialGate?: SaveGate;
   /** 0.7.4 (G4): a GitLab, Gitea or Forgejo connection instead, prefilled from a repo row's Connect GitLab. */
   forge?: { url?: string; choice?: ForgeChoice | null };
-}> = ({ onAdded, onCancel, land = false, scroll = true, heading = 'Connect GitHub', above, note, initialGate, forge }) => {
+}> = ({ onAdded, onCancel, land = false, scroll = true, heading = 'Connect GitHub', slide, above, note, initialGate, forge }) => {
   const id = useId();
   const isForge = !!forge;
   const [address, setAddress] = useState(forge?.url ?? '');
@@ -654,7 +657,7 @@ export const GitHubConnectForm: React.FC<{
 
   return (
     <form ref={formRef} onSubmit={submit} className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-3 sm:p-4 space-y-3 scroll-mt-4" aria-labelledby={`${id}-h`} data-add-source={isForge ? 'forge' : 'github'} data-github-connect={isForge ? undefined : true} data-forge-connect={isForge || undefined}>
-      <div className="flex items-center justify-between gap-2">
+      <div {...slide} className={`flex items-center justify-between gap-2 ${slide ? '-mx-3 -mt-3 px-3 pt-3' : ''}`}>
         <h4 id={`${id}-h`} className="text-meta font-semibold text-zinc-200">
           {heading}
         </h4>

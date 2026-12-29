@@ -53,6 +53,8 @@ import { BarTrigger, type RecipientsLoad, type SendTo } from './RecipientPicker'
 import { badRecipientNotes, noDefaultNotes, target, toFor } from '../../dev/recipients';
 import type { RecipientBot } from '../../dev/types';
 import { useAfterRender, useFocusAfterRender } from '../../focusAfterRender';
+import { useSheetSlide } from '../../useSheetSlide';
+import { SheetHandle } from '../SheetHandle';
 
 /** The app re-sends the `dev_card` SSE as this window event (DevDesk.tsx DEV_CARD_EVENT). */
 const DEV_CARD_EVENT = 'kwant:dev-card';
@@ -1190,7 +1192,7 @@ const Composer: React.FC<ComposerProps> = ({ writing: w, setWriting, bot, onCanc
   );
 };
 
-const NoteSheet: React.FC<{ writing: Writing; setWriting: ComposerProps['setWriting']; bot: string; onCancel: () => void; onSubmit: () => void; onExtend: (() => void) | null }> = ({
+export const NoteSheet: React.FC<{ writing: Writing; setWriting: ComposerProps['setWriting']; bot: string; onCancel: () => void; onSubmit: () => void; onExtend: (() => void) | null }> = ({
   writing: w,
   setWriting,
   bot,
@@ -1200,18 +1202,22 @@ const NoteSheet: React.FC<{ writing: Writing; setWriting: ComposerProps['setWrit
 }) => {
   const onKey = useComposerKeys(w, setWriting, onCancel, onSubmit);
   const title = useId();
+  const sheet = useRef<HTMLDivElement>(null);
+  // As a tap beside it: a note with text stays.
+  const slide = useSheetSlide(sheet, true, onCancel, () => !w.text.trim());
   return (
     <div className="fixed inset-0 z-50 flex flex-col justify-end bg-scrim" onClick={(e) => e.target === e.currentTarget && !w.text.trim() && onCancel()}>
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby={title}
+        ref={sheet}
         data-ln-sheet
         onKeyDown={(e) => e.key === 'Escape' && !w.text.trim() && onCancel()}
         className="max-h-[85vh] overflow-y-auto rounded-t-2xl border-t border-ink/10 bg-surface-raised px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-2.5"
       >
-        <div aria-hidden="true" className="mx-auto mb-3 h-1 w-9 rounded-full bg-ink/20" />
-        <h2 id={title} className="flex flex-wrap items-baseline gap-x-2 text-body font-semibold text-zinc-50">
+        <SheetHandle slide={slide} className="-mx-4 -mt-2.5 pb-3 pt-2.5" />
+        <h2 {...slide} id={title} className="flex flex-wrap items-baseline gap-x-2 text-body font-semibold text-zinc-50">
           {w.editing ? 'Edit note' : bot ? `Note for ${bot}` : 'Note'}
           <span className="text-ui font-normal text-zinc-400 [overflow-wrap:anywhere]">
             {base(w.path)} · {lineWords(w.start, w.end)}

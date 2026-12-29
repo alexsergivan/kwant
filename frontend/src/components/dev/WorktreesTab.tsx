@@ -634,8 +634,9 @@ const EmptyTerm: React.FC<{ out: string; title: string; line: string; data: stri
 // ---------------------------------------------------------------------------
 // Dialogs: a centred 520 px box on desktop, a bottom sheet on the phone. Focus is trapped; Esc closes.
 
-export const Dialog: React.FC<{ role: 'dialog' | 'alertdialog'; labelledBy: string; describedBy?: string; phone: boolean; onClose: () => void; busy?: boolean; children: React.ReactNode; data: string }> = ({ role, labelledBy, describedBy, phone, onClose, busy, children, data }) => {
-  const box = useRef<HTMLDivElement>(null);
+export const Dialog: React.FC<{ role: 'dialog' | 'alertdialog'; labelledBy: string; describedBy?: string; phone: boolean; onClose: () => void; busy?: boolean; children: React.ReactNode; data: string; /** For a sheet that slides down (useSheetSlide). */ boxRef?: React.RefObject<HTMLDivElement | null> }> = ({ role, labelledBy, describedBy, phone, onClose, busy, children, data, boxRef }) => {
+  const own = useRef<HTMLDivElement>(null);
+  const box = boxRef ?? own;
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Escape') {
       e.stopPropagation();
