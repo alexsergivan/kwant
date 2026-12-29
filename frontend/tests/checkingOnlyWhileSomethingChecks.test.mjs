@@ -1,6 +1,7 @@
 // A card in Review says "Checking" only while a check that counts can still come back. Optional checks never verify a
 // task, so a card with nothing else reads like one that wasn't checked: it waits for a look. The server says so with
-// `checks_summary.required`, the number of required checks that count. Tests named "guard:" hold with and without it.
+// `checks_summary.required`, the number of required checks that count. A failed optional check is named with
+// `checks_summary.optional_failed`, since `failed` counts only required ones. Tests named "guard:" hold with and without it.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { loadBundled } from './bundle.mjs';
@@ -34,12 +35,12 @@ const card = (summary, over) => {
   return { line, chip, shown };
 };
 
-// What the server sends for one optional check in each state: only a passed one shows in the numbers.
+// What the server sends for one optional check in each state.
 for (const [state, summary, chip] of [
   ['open', sums(), 'No required checks'],
   ['running', sums(), 'No required checks'],
   ['passed', sums({ passed: 1 }), '1 optional check passed'],
-  ['failed', sums(), 'No required checks'],
+  ['failed', sums({ optional_failed: 1 }), '1 optional check failed'],
 ]) {
   test(`only an optional check, ${state}: the card reads like one that wasn’t checked`, () => {
     const c = card(summary);
@@ -52,6 +53,50 @@ for (const [state, summary, chip] of [
 
 test('several optional checks passed: the chip says they are optional', () => {
   assert.equal(card(sums({ passed: 2, total: 3 })).chip, '2 optional checks passed');
+});
+
+test('optional checks failed: the chip names them, before the ones that passed, and stays grey', () => {
+  for (const [over, chip] of [
+    [{ optional_failed: 1 }, '1 optional check failed'],
+    [{ optional_failed: 1, passed: 1, total: 2 }, '1 optional check failed'],
+    [{ optional_failed: 2, total: 2 }, '2 optional checks failed'],
+    [{ optional_failed: 2, passed: 3, total: 5 }, '2 optional checks failed'],
+  ]) {
+    for (const [who, line] of [[{}, 'Bot says done. Not checked yet'], [QUILL, 'Waiting for Quill to review']]) {
+      const c = card(sums(over), who);
+      assert.deepEqual([c.line, c.chip], [line, chip]);
+      assert.doesNotMatch(c.shown, /passed|checking|Needs you/i);
+    }
+    assert.equal(m.checksText(sums(over)).tone, 'zinc', 'it holds nothing, so it is never the red of a check that counts');
+  }
+});
+
+test('an optional check failed and another waits for your OK: the chip names the failure, the grey note the wait', () => {
+  const c = card(sums({ optional_failed: 1, needs_approval: 1, total: 2 }));
+  assert.equal(c.chip, '1 optional check failed');
+  assert.match(c.shown, /\|1 optional check waiting\|/);
+});
+
+test('guard: a failed optional check changes nothing next to a required one, or one that waits', () => {
+  for (const [over, chip, tone] of [
+    [{ required: 1 }, 'Checking', 'zinc'],
+    [{ required: 1, passed: 1 }, '1 check passed, still checking', 'zinc'],
+    [{ status: 'passed', required: 1, passed: 1 }, 'Check passed', 'emerald'],
+    [{ status: 'failed', required: 1, failed: 1 }, '1 check failed', 'rose'],
+    [{ needs_approval: 1, required_needs_approval: 1 }, '1 check needs your OK', 'amber'],
+    [{ waiting: 1 }, '1 check waiting', 'zinc'],
+  ]) {
+    const s = sums({ total: 2, ...over });
+    assert.deepEqual(m.checksText({ ...s, optional_failed: 1 }), { text: chip, tone });
+    assert.deepEqual(m.checksText({ ...s, optional_failed: 1 }), m.checksText(s));
+  }
+});
+
+test('guard: one that waited too long isn’t failed, and a server without the number names no failure', () => {
+  // The server counts a check that waited too long in `waiting`, never in `optional_failed`.
+  assert.equal(card(sums({ waiting: 1, optional_failed: 0 })).chip, '1 check waiting');
+  assert.equal(card(sums()).chip, 'No required checks');
+  assert.equal(card(sums({ passed: 1, total: 2 })).chip, '1 optional check passed');
 });
 
 test('only optional checks and a named reviewer: the card says who it waits for', () => {
