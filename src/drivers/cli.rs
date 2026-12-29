@@ -1043,6 +1043,21 @@ struct GrokRun {
 }
 
 impl GrokRun {
+    fn as_empty(&self) -> super::grok::EmptyRun<'_> {
+        super::grok::EmptyRun {
+            stderr: &self.stderr,
+            errors: &self.errors,
+            stop_reason: self.stop_reason.as_deref(),
+            exit_code: self.exit_code,
+        }
+    }
+
+    /// The model declined the request, whether or not a part of an answer came first. An account
+    /// that is out or signed out isn't that: the turn can move on from it.
+    fn declined(&self) -> bool {
+        self.killed.is_none() && self.as_empty().declined() && refusal(&self.stderr).is_none()
+    }
+
     /// What makes this run unusable as a no-tools turn, if anything.
     /// A run that printed nothing has no reply to use and is judged by the usual failure path
     /// (a crash is a failed turn, not an engine that can't run with no tools).
@@ -1394,6 +1409,21 @@ fn codex_had_effects(stderr: &str) -> bool {
     })
 }
 
+/// The line of a grok run that ended because the model declined the request, as for any other model
+/// ([`super::api::declined_line`]). A part of an answer may be on screen; what is saved is the line alone.
+async fn declined_grok_reply(
+    input: &TurnInput,
+    run: &GrokRun,
+    event_tx: &mpsc::Sender<RuntimeEvent>,
+) -> String {
+    let facts = input.model.as_deref().map(|m| super::model_catalog::facts(Some(super::engines::EngineId::Grok), m));
+    let line = super::api::declined_line(facts.and_then(|f| f.name).unwrap_or("Grok"), run.tool_calls);
+    tracing::warn!(model = ?input.model, ran_tools = run.tool_calls, "grok declined the request");
+    let shown = if run.stdout.trim().is_empty() { line.clone() } else { format!("\n\n{line}") };
+    let _ = event_tx.send(RuntimeEvent::TextDelta(shown)).await;
+    line
+}
+
 /// Says why grok gave no reply, so the chat never shows an empty message.
 async fn empty_grok_reply(
     input: &TurnInput,
@@ -1414,15 +1444,7 @@ async fn empty_grok_reply(
     );
     let notice = match &run.killed {
         Some(line) => line.clone(),
-        None => super::grok::empty_reply_notice(
-            &super::grok::EmptyRun {
-                stderr: &run.stderr,
-                errors: &run.errors,
-                stop_reason: run.stop_reason.as_deref(),
-                exit_code: run.exit_code,
-            },
-            &secrets,
-        ),
+        None => super::grok::empty_reply_notice(&run.as_empty(), &secrets),
     };
     tracing::warn!(exit_code = ?run.exit_code, stop_reason = ?run.stop_reason, "grok gave no reply");
     let msg = format!("⚠️ [{}] {notice}", input.kwant.name);
@@ -2215,11 +2237,16 @@ impl Driver for CliDriver {
                     args.extend(grok_disallowed_args());
                 }
                 args.extend(["--rules".into(), system_prompt.clone()]);
+                let mut is_error = false;
                 let (text, tokens) = match self.run_grok(&bin_path, &input, args, &effective_prompt, &event_tx).await {
                     Ok(run) if input.no_tools && run.no_tools_problem().is_some() => {
                         let what = run.no_tools_problem().unwrap_or_default();
                         tracing::warn!(cli = "grok", %what, "no-tools grok run stopped");
                         return Err(no_tools_broken("grok", &what));
+                    }
+                    Ok(run) if run.declined() => {
+                        is_error = true;
+                        (declined_grok_reply(&input, &run, &event_tx).await, run.stdout.len() / 4)
                     }
                     Ok(run) if run.stdout.trim().is_empty() && !run.tool_calls => {
                         match refusal(&format!("{}\n{}", run.errors.join("\n"), run.stderr)) {
@@ -2260,6 +2287,7 @@ impl Driver for CliDriver {
                     text,
                     reasoning: Some(self.executed_via(effort)),
                     tokens_used: tokens,
+                    is_error,
                     ..Default::default()
                 });
             }
@@ -2301,6 +2329,13 @@ impl Driver for CliDriver {
                 if let Some(ctx) = &input.mcp {
                     // Isolated: the config lives where the container sees it, and lists only
                     // kwnt's own endpoints (through the broker); the bot's other servers stay off
+                    // A sign-in kwnt added is asked for by a helper, so it can be renewed while the turn
+                    // runs. Where that can't work, the header is written as it is now
+                    let mut helper = crate::mcp::sign_in::helper_binary()
+                        .filter(|_| isolated.is_none() && ctx.sign_ins.is_some() && self.tool_kind == "claude");
+                    if helper.is_some() && !super::engines::claude_takes_header_helper(&bin_path).await {
+                        helper = None;
+                    }
                     let written = match isolated.as_mut() {
                         Some(t) => t.write_mcp_config(ctx).map(|(path, dropped)| {
                             if !dropped.is_empty() {
@@ -2308,7 +2343,7 @@ impl Driver for CliDriver {
                             }
                             (std::ffi::OsString::from(path), None, dropped)
                         }),
-                        None => crate::mcp::cli_config::write_claude_config(ctx)
+                        None => crate::mcp::cli_config::write_claude_config_with(ctx, helper)
                             .map(|file| (file.path.clone().into_os_string(), Some(file), Vec::new())),
                     };
                     match written {
@@ -3750,6 +3785,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
                 records: Default::default(),
                 kwnt_only: false,
                 media: None,
+                sign_ins: None,
             }
         }
 
