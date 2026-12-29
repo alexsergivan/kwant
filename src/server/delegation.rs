@@ -2147,11 +2147,15 @@ async fn continue_lead(
         let result = std::mem::replace(&mut outcome, Err("answered outside".into()));
         follow.deliver(state, &lead, result).await;
     }
-    // 32h: the person stopped the lead's turn: nothing runs after it, no review turn either (it
-    // posted "Both pass: …" under the stopped summary). The cards wait in Review for the person
+    // 32h: the lead's turn was stopped: nothing runs after it, no review turn either (it posted
+    // "Both pass: …" under the stopped summary). Only the person's own Stop leaves the cards to
+    // them: after a turn that went silent, or that something else ended, the sweep asks the lead
     if scope.cancel_token.is_cancelled() {
-        stop_reviews(state, batch).await;
-        return tracing::info!(delegation = %d.id, "the person stopped the lead's results turn: no review turn after it");
+        let by_person = state.turns.stopped_by_person(&job.id);
+        if by_person {
+            stop_reviews(state, batch).await;
+        }
+        return tracing::info!(delegation = %d.id, by_person, "the lead's results turn was stopped: no review turn after it");
     }
     // The cards of the batch are reviewed in a turn of their own that sees only each brief and
     // result (fresh eyes). A card still waiting after it gets its one reminder from the sweep, after
@@ -2159,7 +2163,13 @@ async fn continue_lead(
     // the reminder ran straight after and the lead posted the same reply twice or three times).
     // A results turn that failed left no summary in the chat, so its review line is the only word
     // there and is kept whole, as for a missed card (#2440 QA F2)
-    review_turn_as(state, batch, reviewed_as).await;
+    let stopped = review_turn_as(state, batch, reviewed_as).await;
+    // The person's Stop on that review counts like one on the summary: no hand-off, keep-going turn
+    // or next step follows. A direct chat's Stop names only the review's turn, which has a job of
+    // its own; a team chat's ends this job too, which the hand-offs below don't look at
+    if stopped || scope.cancel_token.is_cancelled() {
+        return tracing::info!(delegation = %d.id, "the review after the lead's results turn was stopped: nothing follows");
+    }
     if let Ok(reply) = outcome {
         let mut spoken = vec![lead.id.clone()];
         spoken.extend(batch.iter().map(|b| b.specialist_kwant_id.clone()));
@@ -2224,7 +2234,7 @@ fn lead_turn_runs<'a>(state: &AppState, batch: impl Iterator<Item = &'a Delegati
 /// turn), and as the one reminder, which the sweep sends after its grace time. Cards no longer waiting in Review are left out; nothing runs
 /// when none is.
 pub async fn review_turn(state: &AppState, batch: &[Delegation], reminder: bool) {
-    review_turn_as(state, batch, if reminder { ReviewKind::Reminder } else { ReviewKind::Missed }).await
+    review_turn_as(state, batch, if reminder { ReviewKind::Reminder } else { ReviewKind::Missed }).await;
 }
 
 /// Which review turn runs (see [`review_turn`]).
@@ -2241,14 +2251,15 @@ enum ReviewKind {
     Reminder,
 }
 
-async fn review_turn_as(state: &AppState, batch: &[Delegation], kind: ReviewKind) {
+/// Runs the review turn of `kind` (see [`review_turn`]); whether the person stopped it.
+async fn review_turn_as(state: &AppState, batch: &[Delegation], kind: ReviewKind) -> bool {
     let reminder = kind == ReviewKind::Reminder;
-    let Some(d) = batch.first() else { return };
-    let Ok(Some(lead)) = state.db.get_kwant(&d.lead_kwant_id).await else { return };
+    let Some(d) = batch.first() else { return false };
+    let Ok(Some(lead)) = state.db.get_kwant(&d.lead_kwant_id).await else { return false };
     let context = d.origin_context().unwrap_or(&lead.id).to_string();
     let job = state.turns.start_job(std::iter::once(context).chain(batch.iter().map(|b| b.id.clone())));
     let Ok(scope) = scope_for(state, &lead, d.origin_channel_id.clone(), d.origin_thread_id.clone(), &job, d.depth - 1).await else {
-        return;
+        return false;
     };
     let mut cards = String::new();
     let mut titles = Vec::new();
@@ -2268,7 +2279,7 @@ async fn review_turn_as(state: &AppState, batch: &[Delegation], kind: ReviewKind
         asked.push(b.id.clone());
     }
     if titles.is_empty() {
-        return;
+        return false;
     }
     let opening = match (reminder, titles.len()) {
         (true, 1) => format!("Reminder: the result on {} is still waiting for your review on the board.", titles[0]),
@@ -2314,7 +2325,8 @@ async fn review_turn_as(state: &AppState, batch: &[Delegation], kind: ReviewKind
             }
         }
         stop_reviews(state, &waiting).await;
-        return tracing::info!(delegation = %d.id, "the person stopped the lead's review turn: no reminder after it");
+        tracing::info!(delegation = %d.id, "the person stopped the lead's review turn: no reminder after it");
+        return true;
     }
     match outcome {
         // The reminder would send the declined request once more: the cards wait for the person
@@ -2326,6 +2338,7 @@ async fn review_turn_as(state: &AppState, batch: &[Delegation], kind: ReviewKind
         Ok(_) => {}
         Err(e) => tracing::info!(delegation = %d.id, error = %e, "a lead review turn failed"),
     }
+    false
 }
 
 /// The review turn right after a lead's results turn (review-verdict-on-card, Dec 20 2026: after

@@ -897,7 +897,9 @@ the lead's model declined gets no reminder, which would be the same request agai
 card says so (`listener::note_review_declined`). After that, or after the person's Stop on the lead's
 results or review turn, nobody is asked, so `task_json` gives no `reviewer` and the board shows "Bot says done. Not
 checked yet"; both the note and the Stop are sent to an open board at once. The name comes back when the
-lead is asked again. Cards
+lead is asked again. A Stop on the review right after the results turn also ends what would follow that
+turn: its hand-offs, a keep-going turn, the next step. Only the person's own Stop counts: a turn that
+went silent still gets its review from the sweep, which starts nothing in an archived chat or space. Cards
 from before this change (no result evidence) and cards whose lead was deleted are left for the person.
 
 ### One card per hand-off line

@@ -585,6 +585,12 @@ pub async fn sweep_unreviewed(state: &AppState, grace: std::time::Duration) {
         if !wants_lead_review(state, &t).await || review_stopped_on_card(state, &t.id).await || crate::server::delegation::batch_running(state, &d).await {
             continue;
         }
+        // Nothing starts in an archived chat or space: the lead is asked once it is restored
+        if crate::server::channel_archive::is_archived(state, d.origin_channel_id.as_deref()).await
+            || state.db.space_archived(&SpaceId::new(&t.space_id)).await.unwrap_or(true)
+        {
+            continue;
+        }
         let (asks, last) = review_asks(state, &t.id).await;
         let quiet_since = last.or(super::review_since(state, &t.id).await).unwrap_or(t.updated_at);
         if (now - quiet_since).to_std().unwrap_or_default() < grace {
