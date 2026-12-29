@@ -38,12 +38,14 @@ async fn hand_on(env: &Env, chat: &str, title: &str, tag: &str) -> Delegation {
     hand_on_for(env, chat, title, tag, 2500).await
 }
 
-/// [`hand_on`], with a run that takes `ms` milliseconds.
+/// [`hand_on`], with a run that takes `ms` milliseconds. The run has begun: an answer given before that
+/// would be in its own prompt, with the answer's tag as its reply.
 async fn hand_on_for(env: &Env, chat: &str, title: &str, tag: &str, ms: u32) -> Delegation {
     let task = format!("Make it ready. HANGONCE:{tag}:{ms} REPLYTAG:{tag}");
     let body = json!({"lead_kwant_id": env.a, "specialist_kwant_id": env.b, "channel_id": chat, "task": task, "title": title});
     let (s, d) = call(&env.app, "POST", "/api/delegations", Some(body)).await;
     assert_eq!(s, StatusCode::ACCEPTED, "{d}");
+    wait_for("the hand-off's run", || async { !runs_of(&format!("REPLYTAG:{tag}")).is_empty() }).await;
     stored(env, d["id"].as_str().unwrap()).await
 }
 
