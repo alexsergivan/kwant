@@ -1178,6 +1178,48 @@ mod tests {
         assert!(gate("Want me to add a dark mode too?").is_some());
     }
 
+    /// The person is asked to try the result and say what is wrong with it: nothing to choose.
+    #[test]
+    fn asking_what_is_still_wrong_is_no_choice() {
+        for reply in [
+            "Tell me which ones still feel or sound wrong.",
+            "To try it:\n1. Open the level.\n4. Jump on a few things. Tell me which ones still feel or sound wrong.",
+            "Let me know which screens look off.",
+            "If something sounds off, tell me which song and what you hear, and I'll retune it.",
+            "Let me know what's still broken on your phone.",
+            "**Tell me which pages feel a bit off.** I'll fix them.",
+            "Let me know which buttons don’t work.",
+            "Tell me which labels are too small, and I'll make them larger.",
+        ] {
+            assert_eq!(gate(&format!("The new version is ready.\n\n{reply}")), None, "{reply}");
+        }
+        // Next to a choice, only the choice is held
+        let g = gate("Tell me which ones still feel wrong.\nDo you want it louder or quieter?").expect("held");
+        assert_eq!(g.choices, ["Do you want it louder or quieter?"]);
+    }
+
+    /// ...but a choice is still held, also one that names a fault or stands next to such a sentence.
+    #[test]
+    fn a_choice_near_a_fault_is_still_held() {
+        for reply in [
+            "Tell me which headline and I'll finish the page.",
+            "Tell me which one looks better and I'll use it.",
+            "Let me know which version you prefer.",
+            "Do you want it louder or quieter?",
+            "Tell me which broken links to remove and I'll do it.",
+            "Tell me which lights to turn off and I'll do it.",
+            "Tell me which of the missing pages you'd like and I'll write them.",
+            "Tell me which one feels wrong and which one I should keep.",
+            "Tell me which ones still feel wrong. Do you want it louder or quieter?",
+            "**Tell me which ones still feel wrong.** Louder or quieter?",
+            "Louder or quieter? Tell me which ones still feel wrong.",
+            "Tell me which ones still feel wrong.\nDo you want it louder or quieter?",
+            "Do you want it louder or quieter?\n\nTell me which ones still feel wrong.",
+        ] {
+            assert!(gate(&format!("The new version is ready.\n\n{reply}")).is_some(), "not held: {reply}");
+        }
+    }
+
     #[test]
     fn closers_and_plain_replies_are_not_soft_offers() {
         assert_eq!(gate("Done."), None);
