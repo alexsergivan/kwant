@@ -683,7 +683,7 @@ PERSONAS = {
         "packs": "business", "packs_h": "Ready-made teams for your business.", "methods": False,
         "works_h": "It works with the tools you already use.",
         "works": [("Gmail or Outlook drafts", "Replies are saved in your mail app, still unsent."),
-                  ("Any mailbox, read-only", "Bots read new mail over IMAP. They can’t send from it."),
+                  ("Your Gmail or Outlook inbox", "Bots read new mail there once you connect the app."),
                   ("Inbox", "What finished, what’s stuck and the one thing that waits for you."),
                   ("Routines", "Morning orders, new enquiries, a Friday wrap-up. Off until you turn them on."),
                   ("A space per client", "Each space has its own bots, chats, accounts and rules. Nothing leaks between them."),
