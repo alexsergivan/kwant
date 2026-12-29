@@ -158,14 +158,19 @@ pub fn split_target(target: &str) -> (&str, Option<&str>) {
     }
 }
 
+/// Apps outside the bundled list whose name goes on with a word of [`READS`], so that it isn't
+/// taken for the action's first word: `GOOGLE_SEARCH_CONSOLE_VERIFY_SITE_OWNERSHIP` doesn't search.
+const LONGER_APP_NAMES: &[&str] = &["google_search_console", "brave_search", "job_search", "true_list", "supabase_read_mcp"];
+
 /// The app an action belongs to, in words, and the rest of its name: `Gmail` and `FETCH_EMAILS`.
 fn app_and_rest(action: &str) -> (String, &str) {
-    let known = super::composio::popular_apps()
-        .iter()
-        .filter(|app| action.get(..app.slug.len()).is_some_and(|a| a.eq_ignore_ascii_case(&app.slug)) && action[app.slug.len()..].starts_with('_'))
-        .max_by_key(|app| app.slug.len());
+    let popular = super::composio::popular_apps().iter().map(|app| (app.slug.as_str(), Some(app.name.as_str())));
+    let known = popular
+        .chain(LONGER_APP_NAMES.iter().map(|slug| (*slug, None)))
+        .filter(|(slug, _)| action.get(..slug.len()).is_some_and(|a| a.eq_ignore_ascii_case(slug)) && action[slug.len()..].starts_with('_'))
+        .max_by_key(|(slug, _)| slug.len());
     match known {
-        Some(app) => (app.name.clone(), &action[app.slug.len() + 1..]),
+        Some((slug, name)) => (name.map_or_else(|| super::risk_key::app_name(slug), str::to_string), &action[slug.len() + 1..]),
         None => {
             let (app, rest) = action.split_once('_').unwrap_or(("", action));
             (super::risk_key::app_name(&app.to_ascii_lowercase()), rest)
@@ -192,7 +197,7 @@ const ALSO_CHANGES: &[&str] = &[
     "replace", "trash", "untrash", "empty", "copy", "duplicate", "convert", "apply", "accept", "decline", "reject", "close",
     "complete", "resolve", "restore", "undo", "destroy", "drop", "erase", "purge", "wipe", "expire", "unarchive", "append",
     "prepend", "increment", "register", "confirm", "reserve", "claim", "consume", "acknowledge", "pop", "rotate", "regenerate",
-    "refresh", "change",
+    "refresh", "change", "verify",
 ];
 
 /// Whether an action surely just reads: the first word after its app's name reads, and no later
@@ -285,13 +290,16 @@ mod tests {
 
     #[test]
     fn only_an_action_that_surely_just_reads_keeps_an_older_answer() {
-        for slug in ["GMAIL_FETCH_EMAILS", "GMAIL_GET_ATTACHMENT", "GMAIL_LIST_DRAFTS", "OUTLOOK_LIST_MESSAGES", "NOTION_SEARCH_NOTION_PAGE", "SLACK_FIND_USERS", "MICROSOFT_TEAMS_LIST_CHANNELS", "SHOPIFY_GET_ORDER"] {
+        for slug in ["GMAIL_FETCH_EMAILS", "GMAIL_GET_ATTACHMENT", "GMAIL_LIST_DRAFTS", "OUTLOOK_LIST_MESSAGES", "NOTION_SEARCH_NOTION_PAGE", "SLACK_FIND_USERS", "MICROSOFT_TEAMS_LIST_CHANNELS", "SHOPIFY_GET_ORDER", "GOOGLE_SEARCH_CONSOLE_LIST_SITES"] {
             assert!(only_reads(slug), "{slug}");
         }
         for slug in [
             "GMAIL_SEND_EMAIL", "GMAIL_DELETE_MESSAGE", "GMAIL_CREATE_EMAIL_DRAFT", "GOOGLESHEETS_FIND_REPLACE", "GOOGLESHEETS_BATCH_GET",
             "GOOGLECALENDAR_EVENTS_LIST", "HUBSPOT_FIND_OR_CREATE_CONTACT", "X_GET_AND_DELETE", "X_getThenSend", "TRELLO_LIST_ARCHIVE", "GETRESPONSE_SEND",
             "GMAIL_READER", "GMAIL_", "GMAIL", "", "GET_EMAILS",
+            // The app's own name goes on with a word that reads
+            "GOOGLE_SEARCH_CONSOLE_VERIFY_SITE_OWNERSHIP", "google_search_console_inspect_url", "BRAVE_SEARCH_CHECK_SPELLING", "JOB_SEARCH_START",
+            "TRUE_LIST_CHECK", "SUPABASE_READ_MCP_CALL", "SOMEAPP_FIND_VERIFY",
         ] {
             assert!(!only_reads(slug), "{slug}");
         }
@@ -303,6 +311,7 @@ mod tests {
             ("GMAIL_FETCH_EMAILS", "Gmail: fetch emails"),
             ("GOOGLECALENDAR_EVENTS_LIST", "Google Calendar: events list"),
             ("MICROSOFT_TEAMS_SEND_MESSAGE", "Microsoft teams: send message"),
+            ("GOOGLE_SEARCH_CONSOLE_LIST_SITES", "Google search console: list sites"),
             ("GITHUB_CREATE_AN_ISSUE", "GitHub: create an issue"),
             ("SOMEAPP_DO_IT", "Someapp: do it"),
             ("GMAIL_", "GMAIL_"),

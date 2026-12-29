@@ -161,7 +161,7 @@ card is in a team's chat. A tool that runs other actions is different (`src/mcp/
   without a card only when every action in it is covered. A call with several different actions, or
   one whose actions kwnt can't read for certain, offers no "Always allow".
 - A tool that runs any code (a workbench, a remote shell) never offers one.
-- An answer given for the whole tool before 0.12.47 goes on covering only actions that surely just
+- An answer given for the whole tool in an older version goes on covering only actions that surely just
   read (get, list, fetch, search, read or find right after the app's name, and no word that changes
   anything). Settings list it as "reading from your connected apps".
 
