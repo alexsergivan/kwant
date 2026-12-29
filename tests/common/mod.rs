@@ -552,6 +552,33 @@ pub async fn wait_reply(env: &Env, context_id: &str, needle: &str) -> kwnt::db::
     panic!("timed out waiting for a reply with {needle}");
 }
 
+/// [`wait_reply`] for a reply that also has its `results` (its table or card), which it returns.
+/// kwnt saves the reply first and its block set a moment later, so [`wait_reply`] can come back
+/// between the two.
+pub async fn wait_reply_with_results(env: &Env, context_id: &str, needle: &str) -> kwnt::db::models::Message {
+    let mut without = None;
+    for _ in 0..300 {
+        let found = messages(env, context_id).await.into_iter().find(|m| m.sender_role == "kwant" && m.text.contains(needle));
+        if let Some(mut m) = found {
+            env.state.db.attach_results(std::slice::from_mut(&mut m)).await;
+            if m.results.is_some() {
+                return m;
+            }
+            without = Some(m.id);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    match without {
+        Some(id) => panic!("the reply with {needle} came (message {id}), but its `results` didn't"),
+        None => panic!("timed out waiting for a reply with {needle}"),
+    }
+}
+
+/// Waits until no turn runs or waits: whatever a turn saves with its reply is saved by then.
+pub async fn wait_turns_over(env: &Env) {
+    wait_for("every turn to end", || async { env.state.turns.active_turns().is_empty() }).await;
+}
+
 /// Sends a user message to `kwant`'s direct chat.
 pub async fn send_direct(env: &Env, kwant: &str, prompt: &str, extra: Value) -> Value {
     let mut body = json!({"prompt": prompt, "sender_id": "user", "kwant_id": kwant});
