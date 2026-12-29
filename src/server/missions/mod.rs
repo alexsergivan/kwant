@@ -474,7 +474,8 @@ pub async fn evaluate(state: &AppState, task_id: &str) -> Option<Task> {
 
 /// `checks_summary` of a task: `passed` only when [`verdict`] could pass on them. Counts the
 /// checks that count (see [`counts`]); `needs_approval` is how many wait for the person, and
-/// `required_needs_approval` how many of those are required, so hold the task.
+/// `required_needs_approval` how many of those are required, so hold the task. `required` is how
+/// many required checks count: `pending` with none means nothing here can verify the task.
 pub fn checks_summary(task: &Task, checks: &[OutcomeCheck]) -> Value {
     let mut live: Vec<&OutcomeCheck> = checks.iter().filter(|c| counts(task, c)).collect();
     // As in [`verdict`]: the person's Verify settles a check that waits on an outside service
@@ -490,11 +491,12 @@ pub fn checks_summary(task: &Task, checks: &[OutcomeCheck]) -> Value {
     let failed = live.iter().filter(gating).filter(|c| matches!(c.status.as_str(), "failed" | "error") && !timed_out(c)).count();
     // Waiting on an outside service (or stopped at its deadline): the summary stays pending
     let waiting_n = live.iter().filter(|c| waits(c)).count();
+    let required = live.iter().filter(gating).count();
     let status = if live.is_empty() && waiting == 0 {
         "not_checked"
     } else if failed > 0 {
         "failed"
-    } else if holding || live.iter().filter(gating).any(|c| c.status != "passed") || !live.iter().any(|c| c.required) {
+    } else if holding || live.iter().filter(gating).any(|c| c.status != "passed") || required == 0 {
         "pending"
     } else {
         "passed"
@@ -506,6 +508,7 @@ pub fn checks_summary(task: &Task, checks: &[OutcomeCheck]) -> Value {
         "needs_approval": waiting,
         "required_needs_approval": required_waiting,
         "waiting": waiting_n,
+        "required": required,
         "total": checks.len(),
     })
 }
@@ -1579,6 +1582,34 @@ mod tests {
         assert_eq!(s["status"], "pending");
         assert_eq!((s["needs_approval"].as_u64(), s["required_needs_approval"].as_u64()), (Some(1), Some(0)));
         assert_eq!(checks_summary(&t, &[])["required_needs_approval"], 0);
+    }
+
+    #[test]
+    fn summary_counts_the_required_checks_that_count() {
+        let t = task("bot-a");
+        let of = |checks: &[OutcomeCheck]| {
+            let s = checks_summary(&t, checks);
+            (s["status"].as_str().unwrap_or("").to_string(), s["required"].as_u64())
+        };
+        assert_eq!(of(&[]), ("not_checked".into(), Some(0)));
+        // Only optional checks: pending whatever they say, with nothing that could verify the task
+        for status in ["pending", "running", "waiting", "passed", "failed", "error"] {
+            assert_eq!(of(&[check("command", status, Some("kwant"), false)]), ("pending".into(), Some(0)), "optional and {status}");
+        }
+        for (status, want) in [("pending", "pending"), ("running", "pending"), ("waiting", "pending"), ("passed", "passed"), ("failed", "failed"), ("error", "failed")] {
+            let checks = [check("command", status, Some("kwant"), true), check("http", "passed", Some("kwant"), false)];
+            assert_eq!(of(&checks), (want.into(), Some(1)), "required and {status}");
+        }
+        // One that waits for the person's OK, or the owner's own, doesn't count yet
+        let mut held = check("http", "needs_approval", None, true);
+        (held.approved, held.approved_by) = (false, None);
+        assert_eq!(of(&[held.clone()]), ("pending".into(), Some(0)));
+        assert_eq!(of(&[held, check("command", "running", None, true)]), ("pending".into(), Some(1)));
+        let mut own = check("file_exists", "passed", Some("kwant"), true);
+        (own.requested_by, own.approved_by) = ("bot-a".into(), Some("auto".into()));
+        assert_eq!(of(&[own, check("command", "passed", Some("kwant"), false)]), ("pending".into(), Some(0)));
+        // The person's Verify counts, and settles one that waits on an outside service
+        assert_eq!(of(&[check("command", "waiting", None, true), check("person", "passed", Some("person"), true)]), ("passed".into(), Some(1)));
     }
 
     #[test]

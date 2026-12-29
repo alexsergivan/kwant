@@ -103,6 +103,8 @@ export interface ChecksSummary {
   required_needs_approval?: number;
   /** Checks that count and wait on an outside service, or waited too long (older servers leave it out). */
   waiting?: number;
+  /** Required checks that count: with none, no check can verify the task (older servers leave it out). */
+  required?: number;
   total: number;
 }
 
@@ -841,6 +843,9 @@ function optionalWaitingCount(s: ChecksSummary): number {
   return Math.max(0, (s.needs_approval ?? 0) - (s.required_needs_approval ?? 0));
 }
 
+/** No required check counts, so nothing is being checked: the task waits for a look, whatever its optional checks say. */
+const onlyOptional = (s: ChecksSummary): boolean => s.status === 'pending' && s.required === 0 && !approvalHolds(s);
+
 /**
  * The one-line check chip on a card. It counts only checks that count (`passed`/`failed`), never
  * `total`: an optional check waiting for you isn't a check that didn't pass. A task that has never
@@ -855,6 +860,7 @@ export function checksText(s: ChecksSummary, stopped = 0): { text: string; tone:
   if (s.status === 'pending' && stopped > 0) return { text: n(stopped, '1 check stopped waiting', '# checks stopped waiting'), tone: 'amber' };
   const waiting = (s.waiting ?? 0) - stopped;
   if (s.status === 'pending' && waiting > 0) return { text: n(waiting, '1 check waiting', '# checks waiting'), tone: 'zinc' };
+  if (onlyOptional(s)) return { text: s.passed > 0 ? n(s.passed, '1 optional check passed', '# optional checks passed') : 'Not checked', tone: 'zinc' };
   if (s.status === 'pending') return { text: s.passed > 0 ? n(s.passed, '1 check passed, still checking', '# checks passed, still checking') : 'Checking', tone: 'zinc' };
   return { text: s.passed > 1 ? `${s.passed} checks passed` : 'Check passed', tone: 'emerald' };
 }
@@ -910,17 +916,18 @@ export function cardStatus(t: Task, names: Record<string, string> = {}, now: num
       return t.claim ? `${names[t.claim.kwant_id] || t.owner_name || 'A bot'} started ${ago(t.claim.claimed_at, now)}` : 'Starting';
     case 'needs_you':
       return t.needs_you[0]?.text ?? 'A bot is waiting for you';
-    case 'review':
+    case 'review': {
       if (approvalHolds(t.checks_summary)) return waitingApprovalText(t.checks_summary.required_needs_approval);
-      if (t.checks_summary.status === 'not_checked') {
-        return t.reviewer?.name ? `Waiting for ${t.reviewer.name} to review` : 'Bot says done. Not checked yet';
-      }
+      const notChecked = t.reviewer?.name ? `Waiting for ${t.reviewer.name} to review` : 'Bot says done. Not checked yet';
+      if (t.checks_summary.status === 'not_checked') return notChecked;
       if (stoppedWaiting(t) > 0) return 'Waiting for you: wait longer, or verify by hand';
       // Between looks nothing is checking: the waiting line says what it waits on.
       if (t.checks_summary.status === 'pending' && (t.checks_summary.waiting ?? 0) > 0) return 'Bot says done';
+      if (onlyOptional(t.checks_summary)) return notChecked;
       // While a required check runs the card reads as checking; the grey note covers optional ones.
       if (t.checks_summary.status === 'pending') return 'Bot says done. Checking';
       return optionalWaitingText(optionalWaitingCount(t.checks_summary)) ?? 'Bot says done. Checking';
+    }
     case 'verified':
       return t.finished_at ? `Verified ${ago(t.finished_at, now)}` : 'Verified';
     case 'ready':
