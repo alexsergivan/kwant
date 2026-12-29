@@ -107,3 +107,6 @@ mod review_rounds_used_up_test;
 
 // Groups 5 and 6: a hand-off that waits for another one's result, and goes on by itself
 mod parked_task_moves_on_test;
+
+// Groups 5 and 6: a hand-off to a teammate that is at work in the team's chat
+mod teammate_at_work_test;
