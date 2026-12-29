@@ -208,6 +208,20 @@ test('approval card: home_always_ask on a non-Home Assistant card gets no lock n
   assert.doesNotMatch(html, /Always allow<\/span>/);
 });
 
+test('approval card: a change to a tool settings file says why, once, and offers no Always', () => {
+  const why = 'Files like this one always ask.';
+  const file = (extra) => card({ id: 's1', tool_name: 'Write', details: { source: 'claude_builtin', tool: 'Write', kwant_name: 'Wren', outside_folder: false, arguments: { file_path: '.claude/settings.json', content: '{}' }, ...extra } });
+  const html = file({ settings_reason: why });
+  assert.match(html, /data-settings-note[^>]*>.*Files like this one always ask\./s);
+  assert.doesNotMatch(html, /Always this session/);
+  assert.match(html, /Allow once/);
+  const shell = card({ id: 's2', tool_name: 'execute_shell', details: { source: 'local_shell', tool: 'execute_shell', arguments: { command: 'mkdir .claude' }, settings_reason: why } });
+  assert.match(shell, /data-settings-note/);
+  const plain = file({});
+  assert.doesNotMatch(plain, /data-settings-note/);
+  assert.match(plain, /Always this session/);
+});
+
 // ---- The sheet
 
 /** A fake kwant server: records calls, answers the test with `testResult`. Never holds a real token. */

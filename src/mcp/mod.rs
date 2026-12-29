@@ -22,6 +22,7 @@ pub mod repeat_guard;
 pub mod risk_key;
 pub mod session;
 pub mod shell_risk;
+pub mod tool_settings;
 
 pub use client::{McpClient, McpError, McpTool};
 pub use oauth::OAuthStatus;

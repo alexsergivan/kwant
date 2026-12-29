@@ -56,6 +56,9 @@ mod limit_5_hour_wording_test;
 mod settings_save_failure_test;
 mod team_repo_link_test;
 
+// Group 8: approvals
+mod tool_settings_ask_test;
+
 // Group 7: hand-offs between bots
 mod waiting_hand_off_keeps_its_place_test;
 
