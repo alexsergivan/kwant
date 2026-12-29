@@ -14,7 +14,7 @@ const m = await loadBundled(`
   import { renderToStaticMarkup } from 'react-dom/server.browser';
   import { ModernApprovalCard } from './src/components/ModernApprovalCard';
   import { AlwaysAllowedList } from './src/components/ApprovalsSetting';
-  export { grantOf, grantWho, shortGrantLabel } from './src/components/ModernApprovalCard';
+  export { grantOf, grantWho, shortGrantLabel, approvalAction, asksEveryTimeNote } from './src/components/ModernApprovalCard';
   export { untilClock } from './src/clock';
   export * from './src/alwaysAllowed';
   export { approvalFromAway, upsertApproval, markApprovalWaiting, lateAnswerText } from './src/approvals';
@@ -396,4 +396,58 @@ test('team-always-allow (Ada): Take back all says beforehand that it also ends t
   // Two teams read as a list in the done message too (Mira)
   assert.equal(m.andList(['Song Studio', 'Mix']), 'Song Studio and Mix');
   assert.equal(m.andList(['A', 'B', 'C']), 'A, B and C');
+});
+
+// ---- An app tool that runs other actions (app_actions.rs) names the action, never the tool -------------------------
+
+const MULTI = 'mcp__composio__COMPOSIO_MULTI_EXECUTE_TOOL';
+const readGrant = { kind: 'app_tool', target: `${MULTI}#GMAIL_FETCH_EMAILS`, label: 'using Gmail: fetch emails' };
+const olderGrant = { kind: 'app_tool', target: MULTI, label: 'reading in your connected apps' };
+const appCard = (extra) => ({
+  id: 'ap2',
+  tool_name: MULTI,
+  details: { source: 'mcp', server: 'composio', tool: 'COMPOSIO_MULTI_EXECUTE_TOOL', kwant_name: 'Orders', arguments: { tools: [] }, ...extra },
+});
+
+test('a card for one app action says and offers that action', () => {
+  const c = appCard({ grant: readGrant, app_actions: ['Gmail: fetch emails'] });
+  assert.equal(m.approvalAction(c), 'use Gmail: fetch emails');
+  const t = text(m.card(c, { botName: 'Orders' }));
+  assert.match(t, /Always allow: Orders won’t ask again before using Gmail: fetch emails\./);
+  assert.doesNotMatch(t.replace(/Details.*$/, ''), /multi execute/i);
+  assert.equal(m.lateAnswerText({ grant_saved: readGrant }, 'Orders'), 'Orders won’t ask again before using Gmail: fetch emails, in any chat or routine. You can take it back in Orders’s settings.');
+});
+
+test('a card whose answer can’t be kept says why and has no Always allow', () => {
+  for (const [why, says] of [['any_code', /can run any code, so it asks every time/], ['several_actions', /several different things at once/], ['unclear', /isn’t certain what this will do/], ['later_reason', /isn’t certain what this will do/]]) {
+    const html = m.card(appCard({ asks_every_time: why }), { botName: 'Orders' });
+    assert.match(text(html), says, why);
+    assert.doesNotMatch(html, /data-approval-always-bot|Always this session|>Always allow</, why);
+    assert.match(html, /data-approval-allow=""/, 'Allow once stays');
+  }
+  // Where no card offers it (a payment, a waiting card), the sentence isn't needed
+  assert.doesNotMatch(m.card(appCard({ asks_every_time: 'any_code', payment_reason: 'it pays' })), /data-approval-asks-every-time/);
+  assert.equal(m.asksEveryTimeNote(appCard({})), null, 'an older server: as before');
+});
+
+test('a card with several app actions names them', () => {
+  const says = (a) => m.approvalAction(appCard({ app_actions: a, asks_every_time: 'several_actions' }));
+  assert.equal(says(['Gmail: fetch emails', 'Gmail: send email']), 'use Gmail: fetch emails and Gmail: send email');
+  assert.equal(says(['A: a', 'B: b', 'C: c', 'D: d']), 'use A: a, B: b and 2 more');
+});
+
+test('Settings list an app action by its name, and an older answer by what it still covers', () => {
+  const at = '2026-12-05T11:00:00Z';
+  const row = (g, scope, more = {}) => ({ id: `${scope}:${g.target}`, scope, ...g, tool_name: MULTI, conversation: null, conversation_kind: scope, conversation_label: 'x', created_at: at, ...more });
+  const rows = m.parseAlwaysAllowed([
+    row(readGrant, 'bot'),
+    row(olderGrant, 'team', { team_name: 'shop' }),
+    { tool_name: readGrant.target, scope: 'conversation', conversation: 'k1', conversation_kind: 'direct', conversation_label: 'your chat', label: readGrant.label, created_at: at },
+  ]);
+  assert.deepEqual(rows.map((r) => `${m.grantName(r)} ${m.grantWhere(r)}`), [
+    'Using Gmail: fetch emails in every chat and routine',
+    'Reading in your connected apps for every bot in shop',
+    'Using Gmail: fetch emails in your chat',
+  ]);
+  assert.doesNotMatch(text(m.list(rows)), /multi execute/i);
 });

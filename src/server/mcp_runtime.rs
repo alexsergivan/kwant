@@ -10,6 +10,7 @@ use crate::db::Database;
 use crate::drivers::events::RuntimeEvent;
 use crate::mcp::{
     self,
+    app_actions::Covers,
     client::PROTOCOL_VERSION,
     session::{Caller, GatewayNaming, McpToolSession},
     ApprovalOutcome, Approvals, GatewayAccess, McpTurnContext, ToolApprovalRequest, ToolApprover,
@@ -224,10 +225,13 @@ impl TurnSteps {
 const TURN_STEPS_CAP: usize = 200;
 
 /// The step a call is: the bot, its tool and its target (the command, the file, the address),
-/// else all of its arguments.
+/// else all of its arguments. Always all of them for an app's tool that runs other actions: a
+/// `path` beside them says nothing about what runs.
 fn step_key(req: &ToolApprovalRequest) -> String {
+    let runs_others = mcp::app_actions::covers(&req.server, &req.tool, &req.arguments) != Covers::Tool;
     let target = ["command", "file_path", "notebook_path", "path", "url"]
         .iter()
+        .filter(|_| !runs_others)
         .find_map(|k| req.arguments.get(*k).and_then(Value::as_str))
         .map(str::to_string)
         .unwrap_or_else(|| req.arguments.to_string());
@@ -586,13 +590,26 @@ impl BrokerApprover {
         // an app's tool). None at the floors and in a strict turn: there it stays the old one
         let bot_wide = (!forced && !strict && !every_call(&req.turn_id))
             .then(|| {
-                crate::mcp::risk_key::risk_key(&req.tool_name, req.builtin.is_some(), &req.server, &req.arguments, &|u| {
+                crate::mcp::risk_key::risk_key(&req.tool_name, req.builtin.is_some(), &req.server, &req.tool, &req.arguments, &|u| {
                     crate::mcp::shell_risk::kwnt_url(u)
                 })
             })
             .flatten();
         if let Some(key) = &bot_wide {
             details["grant"] = key.details();
+        }
+        // What an "Always allow" here may stand for: an app's tool that runs other actions is
+        // never kept by its name alone, and the card says when nothing may be kept
+        let covers = match &req.builtin {
+            Some(_) => Covers::Tool,
+            None => mcp::app_actions::covers(&req.server, &req.tool, &req.arguments),
+        };
+        if let Some(why) = covers.asks_every_time() {
+            details["asks_every_time"] = json!(why);
+        }
+        // The card names the app actions, not the tool that runs them
+        if let Covers::Actions(actions) = &covers {
+            details["app_actions"] = json!(actions.iter().map(|a| mcp::app_actions::action_words(a)).collect::<Vec<_>>());
         }
         // 0.12.14: a production step's own Always allow (this bot, this space, this floor kind).
         // Never with a payment, a tier, a lock, or in a strict or customer turn: those stay once
@@ -676,6 +693,16 @@ impl BrokerApprover {
             tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, kind = ?f.kind, "can reach production: asking whatever the approvals say");
         } else if home {
             tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, "a lock, a door or an alarm: asking whatever the approvals say");
+        } else if covers != Covers::Tool {
+            // An app's tool that runs other actions: every one it names must be covered
+            if let Covers::Actions(actions) = &covers {
+                let here = (!self.always_ask).then_some(self.conversation.as_str());
+                let wide = !forced && !strict && !every_call(&req.turn_id);
+                if !off && self.broker.covers_actions(&req.kwant_id, here, wide, &req.tool_name, actions).await {
+                    tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, ?actions, "ran without a card: each of its app actions is always allowed");
+                    return (ApprovalOutcome::Allowed, "allowed", None);
+                }
+            }
         } else if !off && !self.always_ask && self.broker.is_allowed_for_session(&req.kwant_id, &self.conversation, &req.tool_name).await {
             return (ApprovalOutcome::Allowed, "allowed", None);
         } else if let Some(key) = bot_wide.as_ref() {
@@ -789,7 +816,12 @@ impl BrokerApprover {
                     Some(key) => {
                         self.broker.allow_from_card(&req.kwant_id, key, &req.tool_name, grant_team.as_deref()).await;
                     }
-                    None => self.broker.allow_for_session(&req.kwant_id, &self.conversation, &req.tool_name).await,
+                    None => {
+                        // Nothing to keep: it allows this one call
+                        if let Some(name) = covers.kept_as(&req.tool_name) {
+                            self.broker.allow_for_session(&req.kwant_id, &self.conversation, &name).await;
+                        }
+                    }
                 }
                 ApprovalOutcome::Allowed
             }
@@ -1106,7 +1138,11 @@ pub async fn resume_late_approval(state: &AppState, ticket_id: &str, decision: A
             Some(key) => {
                 grant_saved = Some(save_card_grant(state, &kwant.id, &key, &approval.tool_name, &details).await);
             }
-            None if details.get("prod_floor").is_none() => state.broker.allow_for_session(&kwant.id, &conversation, &approval.tool_name).await,
+            None if details.get("prod_floor").is_none() => {
+                if let Some(name) = mcp::app_actions::covers_card(&approval.tool_name, &details).kept_as(&approval.tool_name) {
+                    state.broker.allow_for_session(&kwant.id, &conversation, &name).await;
+                }
+            }
             None => {}
         }
     }
@@ -1178,7 +1214,16 @@ pub(crate) fn card_grant(details: &Value) -> Option<crate::mcp::risk_key::RiskKe
         let key = super::dev::floor::grant_key(f)?;
         return (offered? == key).then_some(key);
     }
-    offered
+    let key = offered?;
+    // A card from before actions had their own answer offers the whole tool: only the action the
+    // card shows is saved, or nothing
+    let (tool_name, _) = mcp::app_actions::split_target(&key.target);
+    let runs_others = mcp::split_tool_name(tool_name).is_some_and(|(_, tool)| mcp::app_actions::runs_other_actions(tool));
+    if key.kind != "app_tool" || !runs_others {
+        return Some(key);
+    }
+    let target = mcp::app_actions::covers_card(tool_name, details).kept_as(tool_name)?;
+    Some(crate::mcp::risk_key::RiskKey { kind: "app_tool", target })
 }
 
 /// Cards nobody answered within [`crate::db::approval_modes::WAITING_APPROVAL_HOURS`] expire

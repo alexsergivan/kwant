@@ -340,7 +340,7 @@ export const AlwaysAllowedList: React.FC<{
         one
           ? one.scope === 'team'
             ? `Taken back. Every bot in ${one.team_name} asks again before ${grantText(grantRowParts(one))}.`
-            : one.scope === 'bot'
+            : grantRowParts(one)
             ? `Taken back. ${kwantName} asks again before ${grantText(grantRowParts(one))} ${grantWhere(one)}.`
             : `Taken back. ${kwantName} asks again before it can ${grantName(one).toLowerCase()} ${grantWhere(one)}.`
           : teams.length

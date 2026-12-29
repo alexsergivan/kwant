@@ -395,7 +395,8 @@ bot's approvals are `off`, or `smart` and the server marks the tool `readOnlyHin
    `always_allow` lets that kwant use that tool in that conversation (the thread, else the channel,
    else the direct chat) without asking again, also after kwnt restarts (table `always_allowed`,
    kept out of exports and imports). Never for a payment, a production step, a shell card or an
-   always-ask tool. The person sees each one, and takes it back, in the bot's settings; both
+   always-ask tool, and for a tool that runs other app actions only for the one on the card (see
+   [approvals.md](approvals.md)). The person sees each one, and takes it back, in the bot's settings; both
    routes are person-only:
    - `GET /api/kwants/:id/always-allowed` →
      `[{"tool_name","conversation","conversation_kind":"thread"|"channel"|"direct"|"unknown","conversation_label","created_at"}]`,

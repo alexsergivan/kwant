@@ -151,6 +151,24 @@ person takes it back (`DELETE /api/kwants/:id/always-allowed`, see [mcp-api.md](
 command only. Neither covers a payment or a Home Assistant lock, door or alarm, and "Always this
 session" on such a card allows that one call.
 
+## "Always allow" on a connected app's tool
+
+It covers that tool for the bot in every chat and routine, or for every bot in the team when the
+card is in a team's chat. A tool that runs other actions is different (`src/mcp/app_actions.rs`):
+
+- `COMPOSIO_MULTI_EXECUTE_TOOL` runs the app actions in its arguments, so the answer covers the one
+  action on the card ("using Gmail: fetch emails"), kept as `<tool>#<action>`. A later call runs
+  without a card only when every action in it is covered. A call with several different actions, or
+  one whose actions kwnt can't read for certain, offers no "Always allow".
+- A tool that runs any code (a workbench, a remote shell) never offers one.
+- An answer given for the whole tool before 0.12.47 goes on covering only actions that surely just
+  read (get, list, fetch, search, read or find right after the app's name, and no word that changes
+  anything). Settings list it as "reading in your connected apps".
+
+Such a card has `details.app_actions` (the actions in words) and, when no answer can be kept,
+`details.asks_every_time`: `several_actions`, `unclear` or `any_code`. An `always_allow` sent
+anyway allows that one call.
+
 ## A no stays a no
 
 When the person presses Deny, the bot is told not to try it again or another way, and for the

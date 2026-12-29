@@ -23,6 +23,12 @@
 //! team_id, team_name, kind, target, value, label, tool_name, conversation: null, conversation_kind:
 //! "team", conversation_label: "every bot in <team>", created_at}`. `DELETE` with that `{id}` takes it
 //! back for the whole team; `{}` also takes back the team rows that cover this bot.
+//!
+//! An app's tool that runs other actions (`mcp::app_actions`) is listed by the action it was
+//! answered for: `tool_name` (a conversation row) or `target` is `<tool>#<action>`, and `label`,
+//! which such a conversation row has too, names it ("using Gmail: fetch emails"). An answer from
+//! before that, for the whole tool, says what it still covers ("reading in your connected apps");
+//! one for a tool that runs any code covers nothing now, so it isn't listed.
 
 use super::AppState;
 use axum::{
@@ -108,11 +114,29 @@ async fn space_name(state: &AppState, target: &str) -> String {
     }
 }
 
+/// Whether a kept answer still lets anything run: one for a tool that runs any code doesn't.
+fn still_covers(tool_name: &str) -> bool {
+    use crate::mcp::app_actions::{runs_named_actions, runs_other_actions, split_target};
+    let Some((server, tool)) = crate::mcp::split_tool_name(split_target(tool_name).0) else { return true };
+    server == crate::mcp::SELF_SERVER_NAME || !runs_other_actions(tool) || runs_named_actions(tool)
+}
+
+/// What a conversation row for an app's tool that runs other actions allows, in words; none for
+/// every other tool, which the app names itself.
+fn action_label(tool_name: &str) -> Option<String> {
+    use crate::mcp::app_actions::{runs_named_actions, split_target};
+    let (server, tool) = crate::mcp::split_tool_name(split_target(tool_name).0)?;
+    (server != crate::mcp::SELF_SERVER_NAME && runs_named_actions(tool)).then(|| crate::mcp::risk_key::RiskKey::new("app_tool", tool_name).map(|k| k.label()))?
+}
+
 #[allow(clippy::result_large_err)]
 async fn listed(state: &AppState, id: &str) -> Result<Value, Response> {
     let rows = async {
         let mut out: Vec<Value> = Vec::new();
         for row in state.db.list_team_wide_allowed(id).await? {
+            if row.kind == "app_tool" && !still_covers(&row.value) {
+                continue;
+            }
             let label = grant_label(state, &row.kind, &row.value).await;
             out.push(json!({
                 "id": team_row_id(&row.team_id, &row.kind, &row.value),
@@ -131,6 +155,9 @@ async fn listed(state: &AppState, id: &str) -> Result<Value, Response> {
             }));
         }
         for row in state.db.list_bot_wide_allowed(id).await? {
+            if row.kind == "app_tool" && !still_covers(&row.value) {
+                continue;
+            }
             let label = grant_label(state, &row.kind, &row.value).await;
             out.push(json!({
                 "id": bot_row_id(&row.kind, &row.value),
@@ -147,8 +174,14 @@ async fn listed(state: &AppState, id: &str) -> Result<Value, Response> {
             }));
         }
         for row in state.db.list_always_allowed(id).await? {
+            if !still_covers(&row.tool_name) {
+                continue;
+            }
             let mut v = json!(row);
             v["scope"] = json!("conversation");
+            if let Some(label) = action_label(&row.tool_name) {
+                v["label"] = json!(label);
+            }
             out.push(v);
         }
         // Newest first across both kinds (RFC 3339 times sort as text)

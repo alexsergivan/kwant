@@ -11,7 +11,7 @@ import { ProdFloorCard } from './dev/ProdFloorCard';
 import { DENY_REASON_MAX } from '../away';
 import { leaveToIme } from '../ime';
 import { plainPath } from '../paths';
-import { GRANT_KINDS, grantParts, grantText, type GrantKind, type GrantPart } from '../alwaysAllowed';
+import { GRANT_KINDS, andList, grantParts, grantText, type GrantKind, type GrantPart } from '../alwaysAllowed';
 import { GrantWords } from './GrantWords';
 
 export interface PendingApproval {
@@ -287,6 +287,8 @@ export function approvalAction(approval: PendingApproval): string {
   if (builtin) return toolAction(builtin.tool);
   const summary = summaryView(approval);
   if (summary) return toolAction(summary.tool);
+  const actions = appActions(approval);
+  if (actions.length) return `use ${andList(actions.length > 3 ? [...actions.slice(0, 2), `${actions.length - 2} more`] : actions)}`;
   const home = homeView(approval);
   if (home) return homePhrase(home, 'base');
   return mcp ? toolAction(mcp.tool, mcp.server || null) : toolAction(approval.tool_name);
@@ -312,6 +314,24 @@ function homeFacts(raw: unknown): Array<[string, string]> {
   if (typeof a.color === 'string' && a.color) out.push(['Colour', a.color]);
   out.push(['In', 'Home Assistant']);
   return out;
+}
+
+/** Why a card for an app tool that runs other actions offers no "Always allow" (the server's `details.asks_every_time`, app_actions.rs). */
+const ASKS_EVERY_TIME: Record<string, string> = {
+  any_code: 'This tool can run any code, so it asks every time. Always allow isn’t offered for it.',
+  several_actions: 'This does several different things at once, so it asks every time. Always allow covers one action at a time.',
+  unclear: 'It isn’t certain what this will do, so it asks every time.',
+};
+/** That sentence, or null when the card may offer Always allow. A reason this app doesn't know still hides the button. */
+export function asksEveryTimeNote(approval: PendingApproval): string | null {
+  const why = approval.details?.asks_every_time;
+  return typeof why === 'string' && why ? ASKS_EVERY_TIME[why] ?? ASKS_EVERY_TIME.unclear : null;
+}
+
+/** The app actions a call runs, as the server names them (`details.app_actions`: "Gmail: fetch emails"); empty for any other call. */
+export function appActions(approval: PendingApproval): string[] {
+  const a = approval.details?.app_actions as unknown;
+  return Array.isArray(a) ? a.filter((x): x is string => typeof x === 'string' && !!x.trim()).map((x) => x.trim()) : [];
 }
 
 /** The 26f note: these never get "Always allow". */
@@ -513,7 +533,9 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
   // on your computer too (the server keeps it now); without a grant, today's rules.
   const grant = grantOf(approval);
   const grantTeam = grant ? grantTeamOf(approval) : null;
-  const offerAlways = (!shell || !!grant) && !waiting && !payment && !alwaysAsk && !homeAlwaysAsk;
+  const asksEveryTime = asksEveryTimeNote(approval);
+  const mayAlways = !waiting && !payment && !alwaysAsk && !homeAlwaysAsk;
+  const offerAlways = (!shell || !!grant) && mayAlways && !asksEveryTime;
   // 29p: a `waiting` card's turn has stopped, so nobody would hear the reason; plain Deny only there.
   const offerWhy = !waiting;
 
@@ -524,7 +546,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
   // A browser click bolds the page it appended, never an " on " inside the button's label ("Turn on alerts").
   const click = home ? null : browserClick(approval);
   // Home Assistant: bold the device, never the "on" of "turn on" (design §3.3).
-  const on = mcp && !summary && !home && !click ? / on (.+)$/.exec(action) : null;
+  const on = mcp && !summary && !home && !click && !appActions(approval).length ? / on (.+)$/.exec(action) : null;
   // 26f marks lock/door/alarm calls with `home_always_ask` (`always_ask` stays the started-by turn's
   // field). Only a Home Assistant card gets the lock note, as a second guard.
   const lockNote = !!home && homeAlwaysAsk;
@@ -769,6 +791,12 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
         </p>
       )}
 
+      {mayAlways && asksEveryTime && (
+        <p className="mt-2 text-meta leading-[18px] text-zinc-400 break-words" data-approval-asks-every-time="">
+          {asksEveryTime}
+        </p>
+      )}
+
       {/* Allow on a row of its own, first; Deny and Always allow share the row under it. On a wider
           screen they sit in one row, right-aligned, with Allow last. Local shell approvals are never
           remembered, a late answer only lets that one call run, and a payment or a turn kwant
@@ -800,7 +828,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
               title={
                 grant
                   ? alwaysAllowTitle(botName, grant, grantTeam)
-                  : perSession ? 'Allow this tool for this bot in this conversation' : mcp ? 'Allow this tool for this bot in this conversation, also after kwant restarts' : undefined
+                  : perSession ? 'Allow this tool for this bot in this conversation' : mcp ? `Allow ${appActions(approval)[0] ?? 'this tool'} for this bot in this conversation, also after kwant restarts` : undefined
               }
               data-approval-always-bot={grant ? '' : undefined}
               // WCAG 2.5.3 (Rigel, Dec 16): the accessible name starts with the visible label, so a voice user saying

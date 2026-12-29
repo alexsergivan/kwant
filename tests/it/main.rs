@@ -107,3 +107,6 @@ mod review_rounds_used_up_test;
 
 // Groups 5 and 6: a hand-off that waits for another one's result, and goes on by itself
 mod parked_task_moves_on_test;
+
+// What an "Always allow" covers
+mod always_allow_app_action_test;
