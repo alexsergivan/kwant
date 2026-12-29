@@ -478,6 +478,72 @@ async fn the_sixth_in_a_day_and_one_after_thirty_days_bring_a_card() {
     assert!(ask(&env, &turn(&env, &a, direct(&a), false).await, question(GAME, json!({}))).await.unwrap().starts_with("The person allowed"));
 }
 
+/// framework-runs-itself: in a project whose steps never wait for the person, their yes on a bot's
+/// own card finishes the step. kwant's answer isn't theirs.
+#[tokio::test]
+async fn kwants_own_answer_finishes_no_step_of_a_project() {
+    use kwnt::db::framework_changes::{NewChange, StepState};
+    let env = setup().await;
+    env.state.db.set_setting(kwnt::server::keep_going::SETTING, "0").await.unwrap();
+    env.state.db.set_setting("mission_board", "false").await.unwrap();
+    plan_replies("yesstep", &["The door opens again.", "The harbor is next.", "Nothing new."]);
+    let mut bots = Vec::new();
+    for (name, title) in [("Ann", "Tech Lead"), ("Cid", "Technical Writer")] {
+        let body = json!({"name": name, "title": title, "persona_prompt": "", "avatar_sprite": "s", "driver_type": "cli", "preferred_model": "claude"});
+        let (s, v) = call(&env.app, "POST", "/api/kwants", Some(body)).await;
+        assert!(s.is_success(), "{v}");
+        bots.push(v["id"].as_str().unwrap().to_string());
+    }
+    let ann = bots[0].clone();
+    let (s, v) = call(&env.app, "POST", "/api/teams", Some(json!({"name": "harbor", "lead_kwant_id": ann, "member_kwants": bots}))).await;
+    assert!(s.is_success(), "{v}");
+    let team_id = v["id"].as_str().or(v["team"]["id"].as_str()).unwrap().to_string();
+    env.state.db.set_team_framework(&team_id, Some("superpowers"), Some("never")).await.unwrap();
+    let chat = env.state.db.team_channel(&kwnt::db::spaces::SpaceId::default_space(), "harbor").await.unwrap().expect("the team's chat");
+    standing_yes(&env, &ann, &chat, GAME).await;
+
+    // The change is on its Build, after the person's own yeses
+    let all = &kwnt::teams::methods::get("superpowers").unwrap().tracks.all;
+    let at = all.iter().position(|s| s == "build").unwrap();
+    let status = |i: usize| if i < at { "done" } else if i == at { "now" } else { "upcoming" };
+    let new = NewChange {
+        team_id,
+        lead_bot_id: ann.clone(),
+        context_id: chat.clone(),
+        message_id: None,
+        title: "fix the lighthouse door".into(),
+        framework_id: "superpowers".into(),
+        stop_mode: "never".into(),
+        path: "all".into(),
+        path_by: "person".into(),
+        fallback_reason: None,
+        steps: all.iter().enumerate().map(|(i, s)| StepState { id: s.clone(), status: status(i).into(), file_path: None, since: None }).collect(),
+    };
+    let change = env.state.db.create_framework_change(&new).await.unwrap().change_id;
+    // Ann's next turn in the chat, and how the Build stands once all that follows is over
+    let build_after = |said: &'static str| {
+        let (env, chat, change) = (&env, &chat, &change);
+        async move {
+            let prompt = "@Ann go on with the build REPLYSEQ:yesstep";
+            let (s, v) = call(&env.app, "POST", "/api/chat/send", Some(json!({"channel_id": chat, "sender_id": "user", "prompt": prompt}))).await;
+            assert!(s.is_success(), "{v}");
+            wait_reply(env, chat, said).await;
+            let turns = &env.state.turns;
+            wait_for("the chain to end", || async { !turns.has_job(chat) && turns.active_turns().is_empty() }).await;
+            env.state.db.framework_change(change).await.unwrap().unwrap().steps[at].status.clone()
+        }
+    };
+
+    let approve = json!({"question": "OK to update Sky Harbor?"});
+    let told = ask(&env, &turn(&env, &ann, channel(&chat), false).await, question(GAME, approve.clone())).await.unwrap();
+    assert!(told.starts_with("The person allowed updates of Sky Harbor"), "{told}");
+    assert_eq!(build_after("The door opens again.").await, "now", "nobody signed the Build off");
+
+    // The person's own yes to the same words does
+    asks_and_taps(&env, &ann, &chat, question("https://harbor.example", approve), 0).await;
+    assert_eq!(build_after("The harbor is next.").await, "done");
+}
+
 fn db_file(env: &Env) -> std::path::PathBuf {
     let data = env.tmp.path().join("data").join("kwnt.db");
     if data.exists() { data } else { env.tmp.path().join("kwnt.db") }

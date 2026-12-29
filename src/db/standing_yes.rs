@@ -147,6 +147,11 @@ impl Database {
         .await?)
     }
 
+    /// Whether kwant answered question `id` from a standing yes, and not the person.
+    pub async fn answered_by_kwant(&self, id: &str) -> Result<bool, DbError> {
+        Ok(self.asked_update(id).await?.is_some_and(|u| u.standing.as_deref() == Some(USED)))
+    }
+
     /// The standing yes to updates of `address` that covers `kwant_id` now: its team's (any team
     /// it is in at this moment), else its own. One that ended covers nobody.
     pub async fn standing_yes_for(&self, kwant_id: &str, address: &str) -> Result<Option<StandingYes>, DbError> {

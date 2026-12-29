@@ -166,8 +166,9 @@ From then on the bot still asks, and kwant answers with one line in the chat (`k
 goes by what the bot says, so the line shows the address and what the bot said about the tests.
 A standing yes ends 30 days after the tap. The person is asked as before when it costs money
 or can't be undone, the bot (or a check of kwant's own) says a test failed or didn't finish, kwant holds a push the question names, it was used
-5 times in 24 hours, or the turn is a customer's, a guest's or one kwant started by itself. The rules
-are in `src/server/standing_yes.rs`.
+5 times in 24 hours, or the turn is a customer's, a guest's or one kwant started by itself. Where the
+person's yes on a bot's card finishes a step of a project, kwant's answer doesn't. The rules are in
+`src/server/standing_yes.rs`.
 
 ## A no stays a no
 

@@ -52,8 +52,9 @@ pub fn field() -> Value {
         "type": "object",
         "description": "Only when this question asks for nothing but updating something that is already public at an address: \
             a game, a website or a page people can open today. Leave it out for a first publication, a new episode or post, \
-            something private, or a question that also asks for something else. If the update also costs money or can't be \
-            undone, say that in why_you.",
+            something private, or a question that also asks for something else. Leave it out as well when the update changes a \
+            price or what people pay, even if that is all it changes. If the update also costs money or can't be undone, say \
+            that in why_you.",
         "properties": {
             "name": {"type": "string", "description": "What the user calls it (max 40 characters, no link)"},
             "address": {"type": "string", "description": "Its public link"},
@@ -722,6 +723,16 @@ mod tests {
             assert_eq!(address(raw), None, "{raw}");
         }
         assert_eq!(address(&format!("https://example.com/{}", "a".repeat(300))), None);
+    }
+
+    #[test]
+    fn the_field_says_when_to_leave_it_out() {
+        let field = field();
+        let says = field["description"].as_str().unwrap();
+        for part in ["a first publication", "a new episode or post", "something private", "also asks for something else", "changes a price or what people pay"] {
+            assert!(says.contains(part), "{part}: {says}");
+        }
+        assert!(!says.contains("  "), "{says}");
     }
 
     #[test]
