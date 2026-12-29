@@ -36,10 +36,10 @@ const card = (summary, over) => {
 
 // What the server sends for one optional check in each state: only a passed one shows in the numbers.
 for (const [state, summary, chip] of [
-  ['open', sums(), 'Not checked'],
-  ['running', sums(), 'Not checked'],
+  ['open', sums(), 'No required checks'],
+  ['running', sums(), 'No required checks'],
   ['passed', sums({ passed: 1 }), '1 optional check passed'],
-  ['failed', sums(), 'Not checked'],
+  ['failed', sums(), 'No required checks'],
 ]) {
   test(`only an optional check, ${state}: the card reads like one that wasn’t checked`, () => {
     const c = card(summary);
@@ -61,7 +61,7 @@ test('only optional checks and a named reviewer: the card says who it waits for'
 
 test('only an optional check that waits for your OK: nothing is checking, and the grey note says it waits', () => {
   const c = card(sums({ needs_approval: 1 }));
-  assert.equal(c.line, 'Bot says done. Not checked yet');
+  assert.deepEqual([c.line, c.chip], ['Bot says done. Not checked yet', 'No required checks']);
   assert.match(c.shown, /\|1 optional check waiting\|/);
   assert.doesNotMatch(c.shown, /checking|Needs you/i);
 });

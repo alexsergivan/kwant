@@ -860,7 +860,7 @@ export function checksText(s: ChecksSummary, stopped = 0): { text: string; tone:
   if (s.status === 'pending' && stopped > 0) return { text: n(stopped, '1 check stopped waiting', '# checks stopped waiting'), tone: 'amber' };
   const waiting = (s.waiting ?? 0) - stopped;
   if (s.status === 'pending' && waiting > 0) return { text: n(waiting, '1 check waiting', '# checks waiting'), tone: 'zinc' };
-  if (onlyOptional(s)) return { text: s.passed > 0 ? n(s.passed, '1 optional check passed', '# optional checks passed') : 'Not checked', tone: 'zinc' };
+  if (onlyOptional(s)) return { text: s.passed > 0 ? n(s.passed, '1 optional check passed', '# optional checks passed') : 'No required checks', tone: 'zinc' };
   if (s.status === 'pending') return { text: s.passed > 0 ? n(s.passed, '1 check passed, still checking', '# checks passed, still checking') : 'Checking', tone: 'zinc' };
   return { text: s.passed > 1 ? `${s.passed} checks passed` : 'Check passed', tone: 'emerald' };
 }
