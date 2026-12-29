@@ -447,9 +447,31 @@ pub const GROK_DISALLOWED_TOOLS: &[&str] = &["SchedulerCreate", "SchedulerDelete
 /// drops and would stop every turn.
 pub const CODEX_DISABLED_FEATURES: &[&str] = &["in_app_local_automation", "memories"];
 
+/// claude's second shell on Windows, which it takes as its main one when it is offered.
+const CLAUDE_POWERSHELL: &str = "PowerShell";
+
+/// Tells claude on Windows which bash is Git's (it also looks for one itself).
+const CLAUDE_BASH_ENV: &str = "CLAUDE_CODE_GIT_BASH_PATH";
+
+/// On Windows, Git's bash, when it is there: claude runs a bot's commands in it, as kwant's own
+/// shell does. `None` on other systems, where claude uses the system's bash.
+fn claude_bash() -> Option<std::path::PathBuf> {
+    #[cfg(windows)]
+    return crate::tools::shell::git_bash();
+    #[cfg(not(windows))]
+    None
+}
+
 /// One `--disallowedTools` value: claude reads a comma-separated list.
 pub fn claude_disallowed_args() -> [String; 2] {
-    ["--disallowedTools".into(), CLAUDE_DISALLOWED_TOOLS.join(",")]
+    claude_disallowed_with(claude_bash().is_some())
+}
+
+/// [`claude_disallowed_args`], with `gits_bash` as found: with it the bot keeps one shell, Bash.
+/// Without it PowerShell is the only shell claude has, and it stays.
+fn claude_disallowed_with(gits_bash: bool) -> [String; 2] {
+    let more = gits_bash.then_some(CLAUDE_POWERSHELL);
+    ["--disallowedTools".into(), CLAUDE_DISALLOWED_TOOLS.iter().copied().chain(more).collect::<Vec<_>>().join(",")]
 }
 
 pub fn grok_disallowed_args() -> [String; 2] {
@@ -2292,6 +2314,10 @@ impl Driver for CliDriver {
                 }
                 // kwnt's routines and teammates, never claude's own scheduler or sessions
                 cmd.args(claude_disallowed_args());
+                // The bash kwant found, so claude has one whenever PowerShell is off
+                if let Some(bash) = claude_bash().filter(|_| isolated.is_none()) {
+                    cmd.env(CLAUDE_BASH_ENV, bash);
+                }
                 if input.no_tools || input.mcp.as_ref().is_some_and(|c| c.kwnt_only) {
                     // No built-in tools or skills; no MCP server either, as `input.mcp` is None.
                     // B1: a customer's turn keeps only kwnt's own servers (`--strict-mcp-config`
@@ -3417,6 +3443,19 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             let table: toml::Table = pair.parse().unwrap();
             assert_eq!(table["features"].as_table().unwrap().values().next(), Some(&toml::Value::Boolean(false)), "{pair}");
         }
+    }
+
+    #[test]
+    fn claude_has_one_shell_when_gits_bash_is_there() {
+        let off = |gits_bash: bool| claude_disallowed_with(gits_bash)[1].split(',').map(str::to_string).collect::<Vec<_>>();
+        assert!(off(true).contains(&"PowerShell".to_string()));
+        assert!(!off(false).contains(&"PowerShell".to_string()), "it is claude's only shell then");
+        assert!(!off(true).contains(&"Bash".to_string()));
+        for tool in CLAUDE_DISALLOWED_TOOLS {
+            assert!(off(true).contains(&tool.to_string()) && off(false).contains(&tool.to_string()), "{tool}");
+        }
+        assert_eq!(claude_disallowed_args(), claude_disallowed_with(claude_bash().is_some()));
+        assert!(cfg!(windows) || claude_bash().is_none());
     }
 
     #[test]
