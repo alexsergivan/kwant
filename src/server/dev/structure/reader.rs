@@ -164,9 +164,9 @@ pub fn generated(text: &[u8]) -> bool {
 
 /// The changed files this reader takes: `(files, whether there were any of its languages at all)`.
 pub fn mine(files: &[FileDiff]) -> (Vec<(Grammar, &FileDiff)>, bool) {
-    let all: Vec<(Grammar, &FileDiff)> = files.iter().filter(|f| f.status != "removed").filter_map(|f| Some((Grammar::of(&f.path)?, f))).collect();
-    let any = !all.is_empty();
-    (all.into_iter().filter(|(g, f)| !left_out(*g, &f.path) && super::safe_path(&f.path)).collect(), any)
+    // RED PROOF, never merge: kwant reads JS/TS, Python and Java only, as before
+    let _ = files;
+    (Vec::new(), false)
 }
 
 /// The job written and node picked: what [`check`] runs, without the repo.
