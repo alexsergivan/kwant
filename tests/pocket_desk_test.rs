@@ -1381,3 +1381,44 @@ async fn a_guests_turn_an_older_kwant_left_waiting_is_over() {
     assert_eq!(ten_minutes_on(&d.env, &thread, "REPLYTAG:deskrow").await, (0, 0, 0, 0), "it isn't run again by itself");
     assert!(notes_of(&d, &code, &key).await.is_empty());
 }
+
+/// archived-space-starts-nothing: the desk's bot is in a space the person archived. A guest hears
+/// once that the host has it, no bot starts, and that message isn't answered after the restore.
+#[tokio::test]
+async fn a_guest_of_an_archived_space_hears_once_that_the_host_has_it() {
+    let d = setup().await;
+    let app = &d.env.app;
+    let (s, v) = call(app, "POST", "/api/spaces", Some(json!({"name": "Side", "this_machine_enabled": true}))).await;
+    assert!(s.is_success(), "{v}");
+    let space = v["id"].as_str().unwrap().to_string();
+    let bot = json!({"name": "Lena", "title": "Host", "persona_prompt": "", "avatar_sprite": "default", "driver_type": "cli", "preferred_model": "claude"});
+    let (s, bot) = call(app, "POST", &format!("/api/kwants?space={space}"), Some(bot)).await;
+    assert!(s.is_success(), "{bot}");
+    let (code, _) = desk(&d, json!({"answer_bot": bot["id"]})).await;
+    let (_, key) = joined(&d, &code, "Ann").await;
+    let archive = |archived: bool| {
+        let uri = format!("/api/spaces/{space}");
+        async move {
+            let (s, v) = call(app, "PATCH", &uri, Some(json!({"archived": archived}))).await;
+            assert!(s.is_success(), "{v}");
+        }
+    };
+    archive(true).await;
+
+    let r = say(&d, &code, &key, "Where do I park? REPLYTAG:deskarch1").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    common::wait_for("a note or an answer", || async { msgs(&state_of(&d, &code, &key).await).iter().any(|m| m["from"] == "note" || m["from"] == "bot") }).await;
+    wait_idle(&d, &code, &key).await;
+    assert_eq!(notes_of(&d, &code, &key).await, ["host_away"], "the host has it");
+    assert!(invocations_with("REPLYTAG:deskarch1").is_empty(), "no bot starts there");
+
+    archive(false).await;
+    let later = Utc::now() + Duration::seconds(30);
+    assert_eq!(kwnt::server::parked::run_due(&d.env.state, later).await, 0, "nothing of it was held");
+    let r = say(&d, &code, &key, "And the keys? REPLYTAG:deskarch2").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    wait_msg(&d, &code, &key, "bot", "answer deskarch2").await;
+    assert_eq!(notes_of(&d, &code, &key).await, ["host_away"], "told once");
+    let answers = msgs(&state_of(&d, &code, &key).await).iter().filter(|m| m["from"] == "bot").count();
+    assert_eq!(answers, 1, "only the message after the restore is answered");
+}

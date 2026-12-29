@@ -759,8 +759,11 @@ pub async fn task_json(state: &AppState, task: &Task) -> Value {
 }
 
 /// Who reviews a task whose result came in without checks: the bot that handed out a hand-off.
+/// Nobody while its card is in Review and that bot isn't asked any more, because the person stopped
+/// it or its model declined ([`listener::review_stopped_on_card`]). Only a card in Review is looked
+/// up: this runs for every card on the board.
 async fn reviewer(state: &AppState, task: &Task) -> Value {
-    if task.source_kind != "delegation" {
+    if task.source_kind != "delegation" || (task.state == "review" && listener::review_stopped_on_card(state, &task.id).await) {
         return Value::Null;
     }
     let Some(id) = task.source_id.as_deref() else { return Value::Null };
