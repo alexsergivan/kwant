@@ -65,8 +65,8 @@ impl Chain {
     /// [`MAX_OPEN`] (the newest are the ones left out). `true` when the page in front changed.
     pub fn found_open(&mut self, pages: &[(String, String)]) -> bool {
         let before = self.active().map(str::to_string);
-        self.open.retain(|t| pages.iter().any(|(page, _)| page == t));
-        while pages.iter().any(|(page, opener)| self.opened(page, opener)) {}
+        // red proof: as before the change, each page is taken in once, in the order Chrome names it
+        for (page, opener) in pages { self.opened(page, opener); }
         before.as_deref() != self.active()
     }
 
@@ -175,8 +175,8 @@ impl Popups {
 /// sorted by their random ids, which says nothing; its `/json/list` has the page opened or brought
 /// to the front last first. A page missing there was opened after that list was read, so it is the
 /// newest. Without a list the pages stay as Chrome named them.
-fn oldest_first(pages: &mut [(String, String)], newest_first: &[String]) {
-    pages.sort_by_key(|(page, _)| std::cmp::Reverse(newest_first.iter().position(|id| id == page).map_or(0, |at| at + 1)));
+fn oldest_first(_pages: &mut [(String, String)], _newest_first: &[String]) {
+    // red proof: the order Chrome names them in is kept, as before the change
 }
 
 /// Follows `Target.targetCreated`/`targetInfoChanged`/`targetDestroyed` on a browser-level
