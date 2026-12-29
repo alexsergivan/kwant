@@ -570,6 +570,10 @@ pub(super) async fn remove_bot(state: &AppState, id: &str) -> Response {
     // #1814: every open tab of the space drops it, and one with its chat open says it was deleted.
     // The space rides on the event: the bot can no longer be looked up to place it.
     let _ = state.event_sender.send(RuntimeEvent::BotRemoved { space_id: space.as_str().to_string(), kwant_id: id.clone(), name: bot.name.clone() });
+    // Its chats went with it, and so did their rows about large working files
+    if !state.work_files.list().is_empty() {
+        let _ = state.event_sender.send(RuntimeEvent::WorkFiles { space_id: space.as_str().to_string() });
+    }
     tracing::info!(kwant_id = %id, name = %bot.name, "the person deleted a bot");
     let folder = crate::db::spaces::space_data_dir(&state.config.data_dir, &space).join("bot-workspaces").join(&id);
     Json(json!({

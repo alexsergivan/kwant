@@ -138,7 +138,8 @@ pub fn owners(event: &RuntimeEvent) -> Vec<Owner> {
         | E::TelegramExpired { space_id }
         | E::TelegramStatus { space_id }
         | E::BotRemoved { space_id, .. }
-        | E::BotUpdated { space_id, .. } => vec![Owner::Space(space_id.clone())],
+        | E::BotUpdated { space_id, .. }
+        | E::WorkFiles { space_id } => vec![Owner::Space(space_id.clone())],
         E::Notify { space_id, kwant_id, channel_id, .. } => {
             let mut out: Vec<Owner> = space_id.iter().cloned().map(Owner::Space).collect();
             out.extend(contexts([channel_id, &Some(kwant_id.clone())]));
@@ -385,6 +386,7 @@ mod tests {
             E::IdeaUpdated { id: s("i"), status: s("ready"), space_id: s("spc_x") },
             E::BotRemoved { space_id: s("spc_x"), kwant_id: s("k"), name: s("Ava") },
             E::BotUpdated { space_id: s("spc_x"), kwant_id: s("k"), name: s("Ava") },
+            E::WorkFiles { space_id: s("spc_x") },
             E::Notify {
                 kind: s("x"),
                 kwant_id: s("k"),
@@ -470,6 +472,7 @@ mod tests {
                 | E::IdeaUpdated { .. }
                 | E::BotRemoved { .. }
                 | E::BotUpdated { .. }
+                | E::WorkFiles { .. }
                 | E::Notify { .. } => {}
             }
         }

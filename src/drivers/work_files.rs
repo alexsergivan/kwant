@@ -9,11 +9,13 @@
 
 use crate::fsx::UnixMode;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
+
+pub mod rows;
 
 /// How long a folder stays after its chat's last turn, and after the last write in it. Later turns
 /// and hand-offs do read such files, nearly always within a few hours; a day of them can fill a
@@ -30,6 +32,14 @@ static HELD: LazyLock<Mutex<HashMap<PathBuf, usize>>> = LazyLock::new(Default::d
 
 fn held() -> MutexGuard<'static, HashMap<PathBuf, usize>> {
     HELD.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The folders being deleted right now, by the sweep or by the person's press: the other one leaves
+/// them alone.
+static DELETING: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
+
+fn deleting() -> MutexGuard<'static, HashSet<PathBuf>> {
+    DELETING.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn short(s: &str, bytes: usize) -> String {
@@ -213,10 +223,14 @@ fn listed(mounts: &str, dir: &Path) -> bool {
 /// Whether `mounts` has something whose path goes on after `dir` as `such` says. Told by the last
 /// two names of `dir`, as the list may name the temp folder another way than `dir` does.
 fn mounted(mounts: &str, dir: &Path, such: impl Fn(&str) -> bool) -> bool {
+    dir.iter().count() < 2 || places_in(mounts, dir).any(such)
+}
+
+/// Where in `dir` something of `mounts` is: its path after `dir`'s own.
+fn places_in<'a>(mounts: &'a str, dir: &Path) -> impl Iterator<Item = &'a str> {
     let names: Vec<_> = dir.iter().rev().take(2).map(|n| n.to_string_lossy()).collect();
-    let [name, root] = names.as_slice() else { return true };
-    let tail = format!("/{root}/{name}");
-    mounts.lines().filter_map(|l| l.split(' ').nth(4)).any(|at| at.split_once(&tail).is_some_and(|(_, rest)| such(rest)))
+    let tail = format!("/{}", names.into_iter().rev().collect::<Vec<_>>().join("/"));
+    mounts.lines().filter_map(|l| l.split(' ').nth(4)).filter_map(move |at| at.split_once(&tail).map(|(_, rest)| rest))
 }
 
 /// Whether `dir` or anything in it is `such`, or can't be looked at. Links are looked at, never
@@ -248,7 +262,18 @@ fn rested(at: SystemTime, now: SystemTime) -> bool {
 /// Deletes a folder [`sweep`] took out of the way, unless a drive is mounted in it: what is on that
 /// isn't kwant's. `home` is the root's disk. Links in it go, what they point to stays. Some tools
 /// leave folders nobody may write in (Go's module cache): those are opened up first.
+///
+/// Nothing when somebody else is at it already.
 fn delete(dir: &Path, home: u64, mounts: &impl Fn() -> String) -> std::io::Result<()> {
+    if !deleting().insert(dir.to_path_buf()) {
+        return Ok(());
+    }
+    let done = delete_now(dir, home, mounts);
+    deleting().remove(dir);
+    done
+}
+
+fn delete_now(dir: &Path, home: u64, mounts: &impl Fn() -> String) -> std::io::Result<()> {
     let no_drive = || match listed(&mounts(), dir) || any_in(dir, |m| disk(m) != home) {
         true => Err(std::io::Error::other("a drive is mounted in it")),
         false => Ok(()),
@@ -315,6 +340,7 @@ fn sweep_with(root: &Path, now: SystemTime, busy: impl Fn(&str) -> bool, mounts:
                 continue;
             }
             let _ = std::fs::remove_file(root.join(format!("{name}.{CHAT_FILE}")));
+            rows::forget(root, name);
         }
         if there {
             match delete(&gone, home, &mounts) {

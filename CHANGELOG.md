@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Added
+- When the bots' working files from one chat take up more than 5 GB, or the disk is almost full and clearing them would help, Needs you says so. One button clears them, right away or after the bot's turn
+
 ### Changed
 - Each chat's bots now get a temp folder of their own for downloads, renders and other working files. kwant clears it about six hours after the chat's last turn, so these files no longer pile up on the disk
 
