@@ -5,17 +5,23 @@
 
 use crate::common::*;
 use axum::http::StatusCode;
+use kwnt::db::continuity::RunningTurn;
 use kwnt::db::parked::NewParkedTurn;
 use kwnt::db::spaces::{NewSpace, SpaceId};
+use kwnt::db::threads::{DelegationLinks, NewDelegation};
 use kwnt::drivers::events::RuntimeEvent;
 use kwnt::drivers::work_files::{
     rows::{Limits, Place, Rows},
     WorkFolder,
 };
-use kwnt::server::{turns::TurnRegistry, work_files, AppState};
+use kwnt::server::{
+    turns::{ActiveTurn, TurnRegistry},
+    work_files, AppState,
+};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::broadcast::Receiver;
 use tokio_util::sync::CancellationToken;
 
@@ -24,7 +30,7 @@ const LIST: &str = "/api/spaces/default/work-files";
 const SMALL: Limits = Limits { big: 500_000, low: 500_000, helps: 100_000, enough: 1_000_000 };
 
 fn place(env: &Env, free: u64) -> Place {
-    Place { root: Some(env.tmp.path().join("kwnt-work-1a2b3c4d")), limits: SMALL, free: Some(free) }
+    Place { root: Some(env.tmp.path().join("kwnt-work-1a2b3c4d")), limits: SMALL, free: Some(free), goes_on_within: None }
 }
 
 /// Writes `bytes` in `chat`'s folder, as a turn does that is over.
@@ -165,6 +171,132 @@ async fn a_press_during_a_turn_clears_right_after_it() {
     wait_for("the space to hear it", || std::future::ready(told(&mut events) == ["default"])).await;
 }
 
+/// A full disk: the turn is over, and its line in the database couldn't be deleted.
+#[tokio::test]
+async fn a_press_doesnt_wait_for_the_line_of_a_turn_that_is_over() {
+    let env = setup().await;
+    env.state.work_files.set_place(place(&env, 0));
+    let folder = wrote(&env, &env.a, 600_000);
+    look(&env.state).await;
+    let started_at = chrono::Utc::now();
+    let line = RunningTurn {
+        turn_id: "t".into(),
+        kwant_id: env.a.clone(),
+        kwant_name: "Nova".into(),
+        channel_id: None,
+        direct_kwant_id: Some(env.a.clone()),
+        thread_id: None,
+        started_at,
+        asks: Some(true),
+        prompt: None,
+        steps: None,
+        resumed: None,
+        browser_step: None,
+    };
+    env.state.db.add_running_turn(&line).await.unwrap();
+    env.state.turns.set_turn(ActiveTurn {
+        turn_id: "t".into(),
+        kwant_id: env.a.clone(),
+        context_id: env.a.clone(),
+        thread_id: None,
+        state: "running".into(),
+        since: started_at,
+        purpose: None,
+        audit: None,
+    });
+    assert_eq!(clear(&env, &env.a).await["result"], "waiting", "it runs, though no job names its chat");
+    assert!(folder.join("render.png").exists());
+    env.state.turns.end_turn("t");
+    wait_for("the folder to go", || async { !folder.exists() && rows(&env, LIST).await.is_empty() }).await;
+    assert!(env.state.db.running_turn("t").await.unwrap().is_some(), "its line is still there");
+}
+
+/// The next process: nothing in memory, the same folders and database.
+fn restarted(env: &Env) -> AppState {
+    let after = AppState { work_files: Arc::new(Rows::default()), turns: TurnRegistry::default(), ..env.state.clone() };
+    after.work_files.set_place(place(env, 20_000_000));
+    after
+}
+
+/// A reply in `thread` that a restart cut off, about to go on.
+fn cut_off(env: &Env, thread: &str) -> NewParkedTurn {
+    NewParkedTurn {
+        kwant_id: env.a.clone(),
+        channel_id: None,
+        direct_kwant_id: None,
+        thread_id: Some(thread.into()),
+        delegation_id: None,
+        depth: 0,
+        prompt: "go on".into(),
+        retry_at: chrono::Utc::now(),
+        reason: "restart",
+    }
+}
+
+/// A hand-off that a restart cut off goes on in its thread: until then a press there waits, however
+/// far the restart has come with it. One that waits for a limit or for another hand-off doesn't count.
+#[tokio::test]
+async fn a_press_waits_for_a_hand_off_that_starts_again() {
+    let env = setup().await;
+    let new = |title: &str| NewDelegation {
+        lead_kwant_id: env.a.clone(),
+        specialist_kwant_id: env.b.clone(),
+        origin_channel_id: None,
+        origin_kwant_id: Some(env.a.clone()),
+        origin_thread_id: None,
+        team_id: None,
+        task: "render it".into(),
+        title: title.into(),
+        continue_lead: true,
+        depth: 1,
+        follow_up_at: None,
+    };
+    let db = &env.state.db;
+    let (cut, limited, over) = (
+        db.create_delegation(&new("cut off")).await.unwrap().1,
+        db.create_delegation(&new("limited")).await.unwrap().1,
+        db.create_delegation(&new("over")).await.unwrap().1,
+    );
+    let behind = DelegationLinks { after: Some(cut.id.clone()), ..DelegationLinks::default() };
+    let behind = db.create_linked_delegation(&new("behind it"), &behind).await.unwrap().1;
+    let limit = NewParkedTurn { delegation_id: Some(limited.id.clone()), reason: "usage_limit", ..cut_off(&env, &limited.thread_id) };
+    db.park_turn(&limit).await.unwrap().unwrap();
+    db.finish_delegation(&over.id, "failed", None, None).await.unwrap();
+    let goes_on = || async {
+        let mut chats = Vec::new();
+        for d in [&cut, &limited, &over, &behind] {
+            if db.chat_goes_on(&d.thread_id).await.unwrap() {
+                chats.push(d.title.clone());
+            }
+        }
+        assert!(!db.chat_goes_on(&env.a).await.unwrap(), "the lead's own chat");
+        chats
+    };
+    assert_eq!(goes_on().await, ["cut off"], "as the restart left it");
+    let (again, _) = db.restart_open_delegations().await.unwrap();
+    assert_eq!(again.iter().map(|d| d.title.as_str()).collect::<Vec<_>>(), ["cut off"], "the same ones start again");
+    assert_eq!(goes_on().await, ["cut off"], "queued, its job not started");
+    db.finish_delegation(&cut.id, "completed", None, None).await.unwrap();
+    assert!(goes_on().await.is_empty());
+}
+
+/// On a full disk a cut-off turn may never start: some minutes after the start a press clears.
+#[tokio::test]
+async fn a_press_doesnt_wait_for_good_for_a_turn_that_never_goes_on() {
+    let env = setup().await;
+    env.state.work_files.set_place(place(&env, 0));
+    let thread = env.state.db.create_thread(&env.a, "Weekly report", "chat", None, "user").await.unwrap().id;
+    let folder = wrote(&env, &thread, 600_000);
+    look(&env.state).await;
+    env.state.db.park_turn(&cut_off(&env, &thread)).await.unwrap().unwrap();
+    assert_eq!(clear(&env, &thread).await["result"], "waiting");
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(folder.exists());
+    env.state.work_files.set_place(Place { goes_on_within: Some(Duration::ZERO), ..place(&env, 0) });
+    wait_for("the folder to go", || async { !folder.exists() && rows(&env, LIST).await.is_empty() }).await;
+    assert!(env.state.db.chat_goes_on(&thread).await.unwrap(), "it still says so");
+}
+
 /// kwant stops while a press waits: it waits again for the turn the restart cut off, then clears.
 #[tokio::test]
 async fn a_press_that_waits_goes_on_after_a_restart() {
@@ -175,27 +307,22 @@ async fn a_press_that_waits_goes_on_after_a_restart() {
     look(&env.state).await;
     let turn = env.state.turns.start_job([thread.clone()]);
     assert_eq!(clear(&env, &thread).await["result"], "waiting");
-    let parked = NewParkedTurn {
-        kwant_id: env.a.clone(),
-        channel_id: None,
-        direct_kwant_id: None,
-        thread_id: Some(thread.clone()),
-        delegation_id: None,
-        depth: 0,
-        prompt: "go on".into(),
-        retry_at: chrono::Utc::now(),
-        reason: "restart",
-    };
-    let parked = env.state.db.park_turn(&parked).await.unwrap().unwrap();
-    // The new process: nothing in memory, the same folders and database
-    let after = AppState { work_files: Arc::new(Rows::default()), turns: TurnRegistry::default(), ..env.state.clone() };
-    after.work_files.set_place(place(&env, 20_000_000));
-    assert!(env.state.db.chat_has_turn(&thread).await.unwrap() && !env.state.db.chat_has_turn(&env.a).await.unwrap());
+    env.state.db.park_turn(&cut_off(&env, &thread)).await.unwrap().unwrap();
+    let after = restarted(&env);
+    assert!(env.state.db.chat_goes_on(&thread).await.unwrap() && !env.state.db.chat_goes_on(&env.a).await.unwrap());
     work_files::go_on_after_restart(&after).await;
     look(&after).await;
-    let list = after.work_files.list();
-    assert!(list.len() == 1 && list[0].1.waiting && folder.exists(), "{list:?}");
-    env.state.db.set_parked_status(&parked.id, "done").await.unwrap();
+    let waits = || {
+        let list = after.work_files.list();
+        assert!(list.len() == 1 && list[0].1.waiting && folder.exists(), "{list:?}");
+    };
+    waits();
+    // Claimed to go on, and its job hasn't started: longer than the press looks away
+    let claimed = env.state.db.take_due_parked(chrono::Utc::now()).await.unwrap();
+    assert_eq!(claimed.len(), 1);
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    waits();
+    env.state.db.set_parked_status(&claimed[0].id, "done").await.unwrap();
     wait_for("the folder to go", || std::future::ready(!folder.exists() && after.work_files.list().is_empty())).await;
     drop(turn);
 }

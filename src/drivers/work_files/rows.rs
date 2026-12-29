@@ -9,8 +9,14 @@
 use super::*;
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::Instant;
 
 const GB: u64 = 1_000_000_000;
+
+/// How long after kwant's start a turn that a restart cut off may still be about to go on. After
+/// that a press no longer waits for one: on a full disk it may never start, and the press is what
+/// makes room.
+const GOES_ON_WITHIN: Duration = Duration::from_secs(10 * 60);
 
 /// When a chat's folder is worth telling the person about, in bytes.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -331,6 +337,8 @@ pub struct Place {
     pub limits: Limits,
     /// The free space a test makes up.
     pub free: Option<u64>,
+    /// `None` means [`GOES_ON_WITHIN`].
+    pub goes_on_within: Option<Duration>,
 }
 
 #[derive(Default)]
@@ -345,10 +353,16 @@ struct Inner {
     place: Place,
 }
 
-/// The rows of all chats, in every space.
-#[derive(Default)]
+/// The rows of all chats, in every space. Made once, when kwant starts.
 pub struct Rows {
     inner: Mutex<Inner>,
+    started: Instant,
+}
+
+impl Default for Rows {
+    fn default() -> Self {
+        Self { inner: Mutex::default(), started: Instant::now() }
+    }
 }
 
 impl Rows {
@@ -362,6 +376,11 @@ impl Rows {
 
     pub fn set_place(&self, place: Place) {
         self.lock().place = place;
+    }
+
+    /// Whether kwant started so recently that a turn a restart cut off may be about to go on.
+    pub fn just_started(&self) -> bool {
+        self.started.elapsed() < self.lock().place.goes_on_within.unwrap_or(GOES_ON_WITHIN)
     }
 
     /// The rows, the largest folder first.
@@ -429,7 +448,8 @@ impl Rows {
             }
             let old = before.get(chat);
             let was = old.map(|r| r.case).or_else(|| noted_case(root, name));
-            let waiting = old.map_or_else(|| is_noted(root, name, CLEAR_FILE), |r| r.waiting);
+            // Only a press makes it wait. After a restart [`Self::pressed_before`] has read those
+            let waiting = old.is_some_and(|r| r.waiting);
             // The person's press stays until the files are gone, however few are left
             let case = limits.case(was, holds.size, free).or(was.filter(|_| waiting));
             let failed = old.and_then(|r| r.failed).filter(|f| *f != Failed::Drive || holds.drive);
@@ -438,6 +458,8 @@ impl Rows {
                 None => inner.rows.remove(chat),
             };
             note_case(root, name, case);
+            // A file nobody's press made would hide the button, or clear the folder after a restart
+            note(root, name, CLEAR_FILE, waiting);
         }
         changed(&before, &inner.rows)
     }
@@ -745,6 +767,34 @@ mod tests {
         assert!(Rows::default().pressed_before(&root).is_empty(), "done once");
         // Pressed right after a start, before kwant has looked
         assert_eq!(press(&Rows::default(), &root, "open").outcome, Outcome::Cleared);
+    }
+
+    /// A `.clear` file that no press made, by a bot's shell say, is no press.
+    #[test]
+    fn only_a_press_makes_a_row_wait() {
+        let (_tmp, root) = temp();
+        let rows = Rows::default();
+        let plant = || std::fs::write(beside(&root, &short("chat-a", 8), CLEAR_FILE), "").unwrap();
+        wrote(&root, "chat-a", "a", 600_000);
+        for _ in 0..2 {
+            // Without a row, then with one
+            plant();
+            look(&rows, &root, PLENTY);
+            assert!(!row(&rows, "chat-a").unwrap().waiting);
+            assert!(Rows::default().pressed_before(&root).is_empty(), "nor after a restart");
+        }
+        rows.press(&root, &SMALL, "chat-a", || true, || PLENTY);
+        look(&rows, &root, PLENTY);
+        assert_eq!(Rows::default().pressed_before(&root), ["chat-a"], "a look keeps the person's");
+    }
+
+    #[test]
+    fn a_press_waits_for_a_cut_off_turn_only_right_after_the_start() {
+        let rows = Rows::default();
+        assert!(rows.just_started() && GOES_ON_WITHIN == Duration::from_secs(600));
+        rows.set_place(Place { goes_on_within: Some(Duration::from_millis(20)), ..Place::default() });
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(!rows.just_started());
     }
 
     /// A row that was open below its limit is open again after a restart.

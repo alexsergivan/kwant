@@ -131,18 +131,25 @@ async fn tell(state: &AppState, chats: Vec<String>) {
     }
 }
 
-/// Clears `chat`'s working files, or leaves that to [`clear_after_turn`]. When it can't be read
-/// whether a turn runs, it waits. `None` when it broke off.
+/// Whether a turn of `chat` that a restart cut off is about to go on. When that can't be read, it is.
+async fn goes_on(state: &AppState, chat: &str) -> bool {
+    state.work_files.just_started()
+        && state.db.chat_goes_on(chat).await.unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "couldn't tell whether a chat's turn goes on after the restart; its working files wait");
+            true
+        })
+}
+
+/// Clears `chat`'s working files, or leaves that to [`clear_after_turn`]. Whether a turn runs is
+/// asked in memory, never of its line in the database: on a full disk that line can't be deleted
+/// when the turn ends, and the press would wait for good. `None` when it broke off.
 async fn clear_now(state: &AppState, chat: &str) -> Option<Done> {
-    let has_turn = state.db.chat_has_turn(chat).await.unwrap_or_else(|e| {
-        tracing::warn!(error = %e, "couldn't tell whether a chat has a turn; its working files wait");
-        true
-    });
+    let goes_on = goes_on(state, chat).await;
     let (rows, turns, id) = (state.work_files.clone(), state.turns.clone(), chat.to_string());
     let (done, changed) = tokio::task::spawn_blocking(move || {
         let place = rows.place();
         let root = root_of(&place);
-        rows.press(&root, &place.limits, &id, || has_turn || turns.on_its_way(&id), || free(&place, &root))
+        rows.press(&root, &place.limits, &id, || goes_on || turns.on_its_way(&id) || turns.runs_in(&id), || free(&place, &root))
     })
     .await
     .inspect_err(|e| tracing::error!(error = %e, "clearing a chat's working files broke off"))

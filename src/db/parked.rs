@@ -339,14 +339,19 @@ impl Database {
         Ok(ids.into_iter().collect())
     }
 
-    /// Whether a turn of `chat` (a channel, thread or bot id) runs, or waits to go on because a
-    /// restart cut it off. A turn that waits for a limit isn't one: that can take days.
-    pub async fn chat_has_turn(&self, chat: &str) -> Result<bool, DbError> {
+    /// Whether a turn of `chat` (a channel, thread or bot id) that a restart cut off is about to go
+    /// on: a reply that waits to, or was claimed ([`Self::take_due_parked`]) and has no job yet, or a
+    /// hand-off that [`Self::restart_open_delegations`] starts again. A turn that waits for a limit
+    /// isn't one: that can take days. Only right after a start: a line nobody could update, on a full
+    /// disk, says so for good.
+    pub async fn chat_goes_on(&self, chat: &str) -> Result<bool, DbError> {
         Ok(sqlx::query_scalar(
             "SELECT EXISTS (
-                SELECT 1 FROM running_turns WHERE COALESCE(channel_id, thread_id, direct_kwant_id, kwant_id) = ?1
-                UNION ALL SELECT 1 FROM parked_turns
-                    WHERE COALESCE(channel_id, thread_id, direct_kwant_id, kwant_id) = ?1 AND status = 'pending' AND reason = 'restart')",
+                SELECT 1 FROM parked_turns
+                    WHERE COALESCE(channel_id, thread_id, direct_kwant_id, kwant_id) = ?1 AND status IN ('pending', 'running') AND reason = 'restart'
+                UNION ALL SELECT 1 FROM delegations d
+                    WHERE d.thread_id = ?1 AND d.status IN ('queued', 'running') AND d.after_delegation_id IS NULL
+                    AND NOT EXISTS (SELECT 1 FROM parked_turns p WHERE p.delegation_id = d.id AND p.status = 'pending'))",
         )
         .bind(chat)
         .fetch_one(&self.pool)
