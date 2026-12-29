@@ -14,8 +14,6 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "lowercase")]
 pub enum Deliverable {
     /// "What cool feature can we add?": a few grounded ideas, each with a mockup, and one pick.
-    /// Ideas about nothing the person looks at ("a dinner idea") are an ordinary answer
-    /// ([`DeliveryPlan::without_mockups`]).
     Ideas,
     /// "Show me", "a mockup", "a screenshot": an image shared in the chat.
     Visual,
@@ -155,23 +153,10 @@ impl DeliveryPlan {
         self.show.contains(&Show::Image)
     }
 
-    /// This Ideas plan for ideas nobody looks at (a dinner, a gift, a name): an ordinary answer, so
-    /// no mockups, and nothing for the delivery check to miss. An analyzer's `who` stays.
-    pub fn without_mockups(mut self) -> Self {
-        self.show.retain(|s| *s != Show::Image);
-        if self.show.is_empty() {
-            self.show.push(Show::Text);
-        }
-        self.done_when.clear();
-        self
-    }
-
     /// The one-line "[What to deliver]" prompt hint, starting with a blank line; empty for
-    /// [`Deliverable::Other`], and for ideas without a mockup unless a team shares the work.
+    /// [`Deliverable::Other`].
     pub fn hint(&self) -> String {
         let what = match self.kind {
-            Deliverable::Ideas if !self.wants_picture() && self.who.is_empty() => return String::new(),
-            Deliverable::Ideas if !self.wants_picture() => "An answer.",
             Deliverable::Ideas => "Ideas: read the project first, then give 2–3 ideas grounded in it, each with why, what it \
                 would change and a rough effort, and a mockup of each rendered in the browser with the project's real CSS, \
                 screenshotted and shared in the chat. End with one recommendation and one choice card for which to build.",
@@ -221,38 +206,6 @@ const FEATURE_ASK: &[&str] = &["new", "add", "cool", "could", "can", "should", "
 const IDEA_PHRASES: &[&str] = &[
     "what could we add", "what can we add", "what should we add", "what else could", "what else can",
     "what would you add", "what would make", "how could we make", "how can we make",
-];
-/// What an idea can be about that the person looks at: only then do ideas come with a mockup of
-/// each. In doubt a word isn't here ("card", "theme", "menu", "style"): a missing mockup can be
-/// asked for, an unwanted one costs a second turn.
-const IDEA_LOOKS: &[&str] = &[
-    "page", "pages", "homepage", "webpage", "website", "websites", "site", "sites", "app", "apps", "screen", "screens",
-    "dashboard", "dashboards", "feature", "features", "design", "designs", "redesign", "layout", "layouts", "ui", "ux",
-    "interface", "hero", "header", "footer", "navbar", "sidebar", "button", "buttons", "css", "styling", "font", "fonts",
-    "typography",
-];
-/// The [`IDEA_LOOKS`] that are always a picture, whatever is said about them ("a logo with our name").
-const IDEA_PICTURES: &[&str] = &[
-    "logo", "logos", "icon", "icons", "banner", "banners", "poster", "posters", "flyer", "flyers", "thumbnail",
-    "thumbnails", "illustration", "illustrations", "mockup", "mockups", "mock-up", "mock-ups", "wireframe", "wireframes",
-];
-/// Phrases that ask for a picture with the ideas.
-const IDEA_PICTURE_PHRASES: &[&str] = &[
-    "book cover", "cover ideas", "with a picture", "with pictures", "with an image", "with images", "picture of each",
-    "image of each", "picture for each", "image for each",
-];
-/// Things made of words: "names for the app", "a post about our new feature" and "page title ideas"
-/// ask for words, not for a mockup of the app, the feature or the page.
-const IDEA_TEXTS: &[&str] = &[
-    "name", "names", "title", "titles", "headline", "headlines", "tagline", "taglines", "slogan", "slogans", "caption",
-    "captions", "copy", "wording", "text", "texts", "post", "posts", "tweet", "tweets", "article", "articles",
-    "newsletter", "newsletters", "email", "emails", "message", "messages",
-];
-/// Words around a request for ideas that names nothing they are for ("any other ideas?", "give me
-/// three more", "how can we make it better?").
-const BARE_IDEA_FILLER: &[&str] = &[
-    "any", "other", "else", "different", "better", "good", "best", "have", "got", "give", "do", "what", "how", "would",
-    "should", "come", "with", "for", "about", "on", "make", "add", "next", "two", "three", "2", "3", "5",
 ];
 /// Words that ask to see something.
 const SEE_WORDS: &[&str] = &[
@@ -431,24 +384,22 @@ pub fn expected_kind(prompt: &str, recent: &[&str]) -> Deliverable {
 
 /// The fast plan for every turn, from the message's words alone (no model call): its kind, what
 /// to show and the plain checks for it. A change to something the person looks at shows a before
-/// and after picture ([`DeliveryPlan::visible_change`]), and only ideas about such a thing come
-/// with mockups ([`ideas_want_mockups`]). `who` stays empty; Juno's analyzer fills
+/// and after picture ([`DeliveryPlan::visible_change`]). `who` stays empty; Juno's analyzer fills
 /// it for team chats. It is firm or lean ([`DeliveryPlan::firm`], see [`asks_firmly`]): a
 /// complaint with no change verb ("the button is not aligned!!") is a lean visible Change, while
 /// "fix it" / "Fix differences!" after it is firm.
 pub fn keyword_plan(prompt: &str, recent: &[&str]) -> DeliveryPlan {
     let (kind, visible) = plan_kind(prompt, recent);
     let firm = text_that_gave(kind, prompt, recent).is_some_and(|t| asks_firmly(&t, kind));
-    let base = match kind {
-        Deliverable::Change if visible => DeliveryPlan::visible_change(PlanSource::Keywords),
-        Deliverable::Ideas if !visible => DeliveryPlan::for_kind(kind, PlanSource::Keywords).without_mockups(),
-        _ => DeliveryPlan::for_kind(kind, PlanSource::Keywords),
+    let base = if kind == Deliverable::Change && visible {
+        DeliveryPlan::visible_change(PlanSource::Keywords)
+    } else {
+        DeliveryPlan::for_kind(kind, PlanSource::Keywords)
     };
     DeliveryPlan { firm, ..base }
 }
 
-/// The kind `prompt` expects, and for ideas ([`ideas_want_mockups`]) or a change whether it's about
-/// something the person looks at:
+/// The kind `prompt` expects, and for a change whether it's to something the person looks at:
 /// its own words say so, or for a bare "fix it" / "Fix differences!" or a follow-up ("again"),
 /// the person's last earlier message that asked for something.
 fn plan_kind(prompt: &str, recent: &[&str]) -> (Deliverable, bool) {
@@ -483,7 +434,6 @@ fn plan_kind(prompt: &str, recent: &[&str]) -> (Deliverable, bool) {
                 || (is_bare_change(&own) && earlier().is_some_and(|(_, t)| names_something_visible(&t)));
             (Deliverable::Change, visible)
         }
-        Some(Deliverable::Ideas) => (Deliverable::Ideas, ideas_want_mockups(&own, recent)),
         Some(kind) => (kind, false),
         None if super::team::reads_as_follow_up(&own) => inherited(),
         None => (Deliverable::Other, false),
@@ -546,51 +496,6 @@ fn names_something_visible(text: &str) -> bool {
         let next = words.get(i + 1).map(String::as_str);
         !(matches!(w, "look" | "looks") && next.is_some_and(|n| NOT_LOOKS_AFTER.contains(&n)))
     })
-}
-
-/// Whether the ideas `text` asks for are about something the person looks at ([`names_idea_looks`]):
-/// in its own words, or, when it names nothing itself ("any other ideas?"), in the person's earlier
-/// message it follows up on. `recent` is oldest first.
-pub(crate) fn ideas_want_mockups(text: &str, recent: &[&str]) -> bool {
-    if names_idea_looks(text) {
-        return true;
-    }
-    let bare = tokens(text).iter().all(|w| {
-        let w = w.as_str();
-        [IDEA_WORDS, LEAD_IN, ARTICLES, BARE_OBJECTS, BARE_IDEA_FILLER].iter().any(|list| list.contains(&w))
-    });
-    let earlier = || recent.iter().enumerate().rev().find_map(|(i, m)| without_acknowledgements(m).map(|t| (i, t)));
-    bare && earlier().is_some_and(|(i, t)| ideas_want_mockups(&t, &recent[..i]))
-}
-
-/// Whether `text` names something ideas can be drawn for: [`IDEA_PICTURES`], a phrase that asks for
-/// a picture, or one of [`IDEA_LOOKS`] that isn't only what some words are for ([`IDEA_TEXTS`]
-/// before it or right after it), "screen time", or an app or site to recommend ("suggest a good app").
-fn names_idea_looks(text: &str) -> bool {
-    let words = tokens(text);
-    let joined = format!(" {} ", words.join(" "));
-    if any_in(&words, IDEA_PICTURES) || IDEA_PICTURE_PHRASES.iter().any(|p| joined.contains(&format!(" {p} "))) {
-        return true;
-    }
-    let is_text = |w: &String| IDEA_TEXTS.contains(&w.as_str());
-    words.iter().enumerate().any(|(i, w)| {
-        IDEA_LOOKS.contains(&w.as_str())
-            && !words[..i].iter().any(is_text)
-            && !words.get(i + 1).is_some_and(|n| is_text(n) || (w == "screen" && n == "time"))
-            && !is_recommended(&words, i)
-    })
-}
-
-/// Whether the word at `i` is an app or a site to recommend, not to draw: "suggest a good app for
-/// learning Spanish", "suggest some websites"; not "suggest a change to the app".
-fn is_recommended(words: &[String], i: usize) -> bool {
-    if !["app", "apps", "site", "sites", "website", "websites"].contains(&words[i].as_str()) {
-        return false;
-    }
-    let Some(asked) = words[..i].iter().rposition(|w| w == "suggest") else { return false };
-    let between = &words[asked + 1..i];
-    let articles = between.iter().take_while(|w| ARTICLES.contains(&w.as_str())).count();
-    articles > 0 && between.len() - articles <= 1
 }
 
 /// Whether a change ask names nothing but its verb and a pointer back ("fix it", "Fix differences!").

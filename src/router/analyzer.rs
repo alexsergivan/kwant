@@ -16,7 +16,7 @@
 //! really answering). It also feeds the router: a plan with an image, a link or a change never
 //! runs on the fast tier ([`effort_floor`]).
 
-use super::delivery::{ideas_want_mockups, keyword_plan, Deliverable, DeliveryPlan, PlanSource, Show};
+use super::delivery::{keyword_plan, Deliverable, DeliveryPlan, PlanSource, Show};
 use serde::Deserialize;
 use std::time::Duration;
 
@@ -62,8 +62,7 @@ else, exactly this shape:\n{\"kind\": \"ideas\" | \"visual\" | \"change\" | \"ex
 \"show\": [\"image\" | \"link\" | \"table\" | \"file\" | \"video\" | \"text\", ...], \"who\": [{\"bot\": \
 \"<a bot id from TEAM>\", \"part\": \"<that bot's part, under 25 words>\"}], \"done_when\": [\"<a plain \
 check anyone can see in the chat, under 15 words>\", ...]}\n\nRules:\n- ideas: the person wants options \
-to choose from: show text, plus an image (a mockup per idea) only when they are about something people \
-look at, like a page, a feature, an app or a logo.\n- visual: they want to see something: show \
+to choose from: show an image (a mockup per idea) and text.\n- visual: they want to see something: show \
 an image, every time.\n- change: they want something made or fixed: show a link (the PR or page), plus \
 an image if it changes what people see.\n- explain: a question: text, plus an image or table when the \
 answer is about how something looks or compares.\n- other: greetings, thanks and go-aheads.\n- The \
@@ -304,15 +303,13 @@ pub enum Refused {
 
 /// The plan in the model's `answer`, checked against `input`: the exact schema, bots only from the
 /// team (by id, or by name when the model used one), every text clipped. A kind's must-haves are
-/// kept whatever the model said: a visual always shows an image, a change a link. Ideas get theirs
-/// in [`plan`].
+/// kept whatever the model said: ideas and visual always show an image, a change a link.
 pub fn parse_plan(answer: &str, input: &Input) -> Result<DeliveryPlan, Refused> {
     let obj = json_object(answer).ok_or(Refused::NoJson)?;
     let raw: RawPlan = serde_json::from_str(&obj).map_err(|_| Refused::BadShape)?;
     let defaults = DeliveryPlan::for_kind(raw.kind, PlanSource::Analyzer);
     let mut show: Vec<Show> = Vec::new();
-    let must = defaults.show.iter().copied().filter(|s| *s != Show::Text && raw.kind != Deliverable::Ideas);
-    for s in raw.show.into_iter().chain(must) {
+    for s in raw.show.into_iter().chain(defaults.show.iter().copied().filter(|s| *s != Show::Text)) {
         if !show.contains(&s) && show.len() < MAX_SHOW {
             show.push(s);
         }
@@ -355,11 +352,6 @@ pub fn learn(mut plan: DeliveryPlan, notes: &[Note]) -> DeliveryPlan {
     }
     let Some(newest) = notes.iter().take(MAX_NOTES).find(|n| n.kind == plan.kind) else { return plan };
     if let (Outcome::Miss, Some(wanted)) = (newest.outcome, newest.wanted) {
-        // Ideas come with a picture when they are about something to look at ([`settle_ideas`]): a
-        // "show me" after ideas for a page adds none to a dinner idea
-        if plan.kind == Deliverable::Ideas && wanted == Show::Image {
-            return plan;
-        }
         if !plan.show.contains(&wanted) {
             plan.show.insert(0, wanted);
             plan.show.truncate(MAX_SHOW);
@@ -404,25 +396,6 @@ impl Why {
     }
 }
 
-/// Whether a model's Ideas plan comes with mockups: the same rule as the keyword plan's
-/// ([`ideas_want_mockups`]), whatever the model said. Only when no keyword read the message
-/// (`keyword` is Other: another language) does the model's own `show` decide.
-fn settle_ideas(mut plan: DeliveryPlan, input: &Input, keyword: &DeliveryPlan) -> DeliveryPlan {
-    let recent: Vec<&str> = input.recent.iter().filter(|(who, _)| who == "person").map(|(_, text)| text.as_str()).collect();
-    let mockups = match keyword.kind {
-        Deliverable::Other => plan.wants_picture(),
-        _ => ideas_want_mockups(&input.message, &recent),
-    };
-    if !mockups {
-        return plan.without_mockups();
-    }
-    if !plan.wants_picture() {
-        plan.show.insert(0, Show::Image);
-        plan.show.truncate(MAX_SHOW);
-    }
-    plan
-}
-
 /// Whether `message` only greets, thanks or acknowledges ("hi team!", "thanks!", "lgtm", "ok, see
 /// you tomorrow"), so there is nothing for the model to plan. Anything else is asked, keyword match
 /// or not: the analyzer is for what keywords miss ("the export is slow", "Покажи мне макет").
@@ -456,7 +429,6 @@ pub async fn plan(
         Ok(Err(_)) => (keyword, Why::Failed),
         Ok(Ok(answer)) => match parse_plan(&answer, input) {
             Ok(p) => {
-                let p = if p.kind == Deliverable::Ideas { settle_ideas(p, input, &keyword) } else { p };
                 let firm = keyword.firm && keyword.kind == p.kind;
                 (DeliveryPlan { firm, ..p }, Why::Analyzer)
             }
