@@ -45,7 +45,8 @@ pub fn file_call(tool: &str, input: &Value, folder: Option<&Path>) -> bool {
         return false;
     }
     let places = Places::of(folder);
-    ["file_path", "notebook_path", "path"].iter().filter_map(|k| input.get(*k).and_then(Value::as_str)).any(|p| places.holds(p.trim(), &places.folder, false))
+    // One that is too long to be a file's may still be shortened first: it asks
+    ["file_path", "notebook_path", "path"].iter().filter_map(|k| input.get(*k).and_then(Value::as_str)).any(|p| p.len() > LONGEST || places.holds(p.trim(), &places.folder, false))
 }
 
 /// Whether a shell command writes, moves, copies, links, unpacks to or deletes one of these files.
@@ -133,6 +134,9 @@ fn names_settings(parts: &[String], glob: bool) -> bool {
     })
 }
 
+/// The longest path a system opens.
+const LONGEST: usize = if cfg!(windows) { 32_767 } else { 4096 };
+
 /// Where `path` leads once every symlink on the way is followed, also when its end doesn't exist
 /// yet or is a link to something that doesn't.
 fn follow(path: &Path) -> PathBuf {
@@ -146,10 +150,14 @@ fn follow(path: &Path) -> PathBuf {
                 out.pop();
             }
             Some(Component::Normal(name)) => {
-                let next = out.join(name);
-                match std::fs::read_link(&next) {
+                out.push(name);
+                if out.as_os_str().len() > LONGEST {
+                    continue;
+                }
+                match std::fs::read_link(&out) {
                     Ok(target) if links < 40 => {
                         links += 1;
+                        out.pop();
                         if target.is_absolute() {
                             out = PathBuf::new();
                         }
@@ -157,7 +165,7 @@ fn follow(path: &Path) -> PathBuf {
                             todo.push_front(p);
                         }
                     }
-                    _ => out = next,
+                    _ => {}
                 }
             }
             Some(_) => out.push(&part),
@@ -303,6 +311,10 @@ impl Word {
 #[derive(Debug, Default, Clone)]
 struct Simple {
     words: Vec<Word>,
+    /// How many of them, from the first on, are `do`, `then` and the like.
+    lead: usize,
+    /// One of them is none of [`BEFORE`].
+    begun: bool,
     outputs: Vec<Word>,
     /// `a=(b c)`
     lists: Vec<(String, Vec<Word>)>,
@@ -320,8 +332,13 @@ struct Simple {
 impl Simple {
     /// Its words without `do`, `then` and the like.
     fn command(&self) -> &[Word] {
-        let start = self.words.iter().position(|w| !KEYWORDS.contains(&w.text.as_str())).unwrap_or(self.words.len());
-        &self.words[start..]
+        &self.words[self.lead.min(self.words.len())..]
+    }
+
+    fn push(&mut self, word: Word) {
+        self.lead += usize::from(self.lead == self.words.len() && KEYWORDS.contains(&word.text.as_str()));
+        self.begun |= !BEFORE.contains(&word.text.as_str());
+        self.words.push(word);
     }
 
     /// The program it runs.
@@ -506,10 +523,10 @@ impl Reader {
         let simple = &mut self.open.simple;
         match std::mem::take(&mut self.open.next) {
             Next::Argument => {
-                if matches!(word.text.as_str(), "case" | "esac") && simple.words.iter().all(|w| BEFORE.contains(&w.text.as_str())) {
+                if matches!(word.text.as_str(), "case" | "esac") && !simple.begun {
                     self.open.cases = if word.text == "case" { self.open.cases + 1 } else { self.open.cases.saturating_sub(1) };
                 }
-                simple.words.push(word);
+                simple.push(word);
             }
             Next::Output => simple.outputs.push(word),
             Next::Input => {}
@@ -1079,35 +1096,9 @@ struct Var {
     glob: bool,
 }
 
-/// What `echo` makes of its words: a line for each value they may have, taken side by side.
-fn lines(words: &[Vec<String>], between: &str) -> Vec<String> {
-    let most = words.iter().map(Vec::len).max().unwrap_or(1);
-    (0..most).map(|n| words.iter().map(|w| w.get(n).or(w.last()).map_or("", |t| t)).collect::<Vec<_>>().join(between)).collect()
-}
-
-/// What `printf` prints, from its format and its words with a `\0` after each.
-fn formatted(line: &str) -> String {
-    let mut words = line.split('\0');
-    let format = unescape(words.next().unwrap_or(""));
-    let mut words = words.peekable();
-    let mut out = String::new();
-    loop {
-        let before = words.clone().count();
-        let mut chars = format.chars().peekable();
-        while let Some(c) = chars.next() {
-            if c != '%' || chars.next_if(|c| *c == '%').is_some() {
-                out.push(c);
-                continue;
-            }
-            while chars.next_if(|c| "-+ #.*".contains(*c) || c.is_ascii_digit()).is_some() {}
-            chars.next();
-            out.push_str(words.next().unwrap_or(""));
-        }
-        // The format is used again for the words that are left
-        if words.peek().is_none() || words.clone().count() == before {
-            return out;
-        }
-    }
+/// What a copy of these costs.
+fn copying(values: &[String]) -> usize {
+    values.iter().map(|v| 1 + v.len() / COPY).sum()
 }
 
 /// Where a command is: a relative path counts from each of `now`.
@@ -1159,8 +1150,8 @@ struct Shell<'a> {
     work: Cell<usize>,
     /// A part of it couldn't be read for sure, or was cut off.
     unsure: Cell<bool>,
-    /// Where it copied one of the folders to, in a temporary folder.
-    copied: RefCell<Vec<PathBuf>>,
+    /// Where it copied one of the folders to, in a temporary folder, as [`parts`].
+    copied: RefCell<Vec<Vec<String>>>,
     /// The links it made there: they may lead anywhere.
     links: RefCell<Vec<PathBuf>>,
     places: &'a Places,
@@ -1201,6 +1192,58 @@ impl<'a> Shell<'a> {
             all.truncate(most);
         }
         all
+    }
+
+    /// What `echo` makes of its words: a line for each value they may have, taken side by side.
+    fn lines(&self, words: &[Vec<String>], between: &str) -> Vec<String> {
+        let most = words.iter().map(Vec::len).max().unwrap_or(1);
+        self.spend(most * words.iter().map(|w| 1 + w.iter().map(String::len).max().unwrap_or(0) / COPY).sum::<usize>());
+        if self.over() {
+            return Vec::new();
+        }
+        (0..most).map(|n| words.iter().map(|w| w.get(n).or(w.last()).map_or("", |t| t)).collect::<Vec<_>>().join(between)).collect()
+    }
+
+    /// What `printf` prints, from its format and its words with a `\0` after each.
+    fn formatted(&self, line: &str) -> String {
+        let mut words = line.split('\0');
+        let format = unescape(words.next().unwrap_or(""));
+        let mut words = words.peekable();
+        let mut out = String::new();
+        loop {
+            self.spend(1 + format.len() / COPY);
+            if self.over() {
+                return String::new();
+            }
+            let mut used = false;
+            let mut chars = format.chars().peekable();
+            while let Some(c) = chars.next() {
+                if c != '%' || chars.next_if(|c| *c == '%').is_some() {
+                    out.push(c);
+                    continue;
+                }
+                while chars.next_if(|c| "-+ #.*".contains(*c) || c.is_ascii_digit()).is_some() {}
+                chars.next();
+                used |= words.peek().is_some();
+                out.push_str(words.next().unwrap_or(""));
+            }
+            // The format is used again for the words that are left
+            if words.peek().is_none() || !used {
+                return out;
+            }
+        }
+    }
+
+    /// Everything in `said`, one after the other.
+    fn joined(&self, said: &[Rc<str>]) -> Rc<str> {
+        self.spend(said.len() + said.iter().map(|s| s.len()).sum::<usize>() / COPY);
+        if self.over() { "".into() } else { said.concat().into() }
+    }
+
+    /// Whether the text a command is handed names one of the files.
+    fn handed(&self, body: &str) -> bool {
+        self.spend(body.len());
+        !self.over() && mentions(body)
     }
 
     fn writes(&mut self, command: &str, depth: u8) -> bool {
@@ -1270,8 +1313,7 @@ impl<'a> Shell<'a> {
                         End::Feed => {
                             self.fed |= inner.names;
                             // `bash <(echo …)`
-                            self.spend(inner.said.iter().map(|s| s.len()).sum::<usize>() / COPY);
-                            part.heard = Some(inner.said.concat().into()).filter(|t: &Rc<str>| !t.is_empty()).or(part.heard.take());
+                            part.heard = Some(self.joined(&inner.said)).filter(|t| !t.is_empty()).or(part.heard.take());
                         }
                         _ => {
                             part.commands += 2;
@@ -1288,6 +1330,7 @@ impl<'a> Shell<'a> {
                         glob |= var.glob;
                     }
                     let var = Var { values: self.cut(values, VALUES), glob };
+                    self.spend(2 * copying(&var.values));
                     if *keep {
                         self.vars.insert(name.clone(), var.clone());
                     }
@@ -1332,8 +1375,8 @@ impl<'a> Shell<'a> {
                     }
                     if simple.piped {
                         part.heard = Some(match first {
-                            "" => part.last.concat().into(),
-                            "done" | "fi" | "esac" => part.said.concat().into(),
+                            "" => self.joined(&part.last),
+                            "done" | "fi" | "esac" => self.joined(&part.said),
                             _ => body,
                         });
                         self.spend(part.heard.as_ref().map_or(0, |h| h.len()) / COPY);
@@ -1354,12 +1397,12 @@ impl<'a> Shell<'a> {
                 let options = args.iter().take_while(|a| a.text.len() > 1 && a.text.starts_with('-') && a.text[1..].chars().all(|c| "neE".contains(c))).count();
                 let escapes = args[..options].iter().any(|a| a.text.contains('e'));
                 let words: Vec<Vec<String>> = args[options..].iter().map(|a| self.values(a).0).collect();
-                let lines = lines(&words, " ");
+                let lines = self.lines(&words, " ");
                 Some(if escapes { lines.iter().map(|l| unescape(l)).collect() } else { lines })
             }
             "printf" => {
                 let words: Vec<Vec<String>> = args.iter().skip_while(|a| a.text == "--").map(|a| self.values(a).0).collect();
-                Some(lines(&words, "\0").iter().map(|l| formatted(l)).collect())
+                Some(self.lines(&words, "\0").iter().map(|l| self.formatted(l)).collect())
             }
             // One with a folder of its own isn't always temporary
             "mktemp" => match only() {
@@ -1395,12 +1438,17 @@ impl<'a> Shell<'a> {
         let mut out = vec![String::new()];
         let mut glob = word.glob;
         let mut rest = word.text.as_str();
+        if self.over() {
+            return (Vec::new(), glob);
+        }
         while let Some(i) = rest.find('$') {
             out.iter_mut().for_each(|o| o.push_str(&rest[..i]));
             rest = &rest[i + 1..];
             let (name, after) = match rest.strip_prefix('{').and_then(|r| r.split_once('}')) {
                 Some(braced) => braced,
                 None => {
+                    // It was looked for up to the end
+                    self.spend(if rest.starts_with('{') { rest.len() / COPY } else { 0 });
                     let end = match rest.chars().next() {
                         Some(c) if c.is_ascii_digit() || "@*?$!#-".contains(c) => 1,
                         _ => rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(rest.len()),
@@ -1420,16 +1468,35 @@ impl<'a> Shell<'a> {
                 self.unsure.set(true);
                 out.iter_mut().for_each(|o| o.push('$'));
             }
+            self.spend(copying(&out));
+            if self.over() {
+                return (Vec::new(), glob);
+            }
         }
         out.iter_mut().for_each(|o| o.push_str(rest));
-        if word.brace && word.text.matches('{').count() <= BRACES {
-            let all = out.iter().flat_map(|o| super::builtin_tools::expand_braces(o).unwrap_or_else(|| {
-                self.unsure.set(true);
-                vec![o.clone()]
-            }));
-            out = self.cut(all.collect(), VALUES * 4);
-        } else if word.brace {
-            self.unsure.set(true);
+        if word.brace {
+            let mut all = Vec::new();
+            for o in &out {
+                if all.len() > VALUES * 4 {
+                    break;
+                }
+                // Counted here, as a variable may bring more of them; each one is read again for
+                // most of what it is written out as
+                let braces = o.matches('{').count();
+                let few = braces <= BRACES;
+                self.spend(if few { o.len() << braces.min(6) } else { 0 });
+                if self.over() {
+                    return (Vec::new(), glob);
+                }
+                match few.then(|| super::builtin_tools::expand_braces(o)).flatten() {
+                    Some(more) => all.extend(more),
+                    None => {
+                        self.unsure.set(true);
+                        all.push(o.clone());
+                    }
+                }
+            }
+            out = self.cut(all, VALUES * 4);
         }
         self.spend(out.iter().map(|o| o.len() + 8).sum());
         (out.into_iter().map(|o| o.replace(DOLLAR, "$")).collect(), glob)
@@ -1440,8 +1507,15 @@ impl<'a> Shell<'a> {
         let end = if name.starts_with('(') { name.len() } else { name.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(name.len()) };
         let (base, change) = if matches!(name, "@" | "*") { (name, "") } else { name.split_at(end) };
         let unknown = |c: char| Var { values: vec![c.to_string()], glob: false };
-        match self.vars.get(base) {
-            Some(var) if change.is_empty() || change.starts_with('[') => var.clone(),
+        let var = self.vars.get(base);
+        // A change to it means reading it, and not only a copy
+        let plain = change.is_empty() || change.starts_with('[');
+        self.spend(var.map_or(0, |v| copying(&v.values) * if plain { 1 } else { COPY }));
+        if self.over() {
+            return unknown('$');
+        }
+        match var {
+            Some(var) if plain => var.clone(),
             Some(var) if change == "##*/" => Var { values: var.values.iter().map(|v| last_part(v).to_string()).collect(), glob: var.glob },
             Some(var) if var.values.iter().any(|v| v.contains(FED) || names_settings(&parts(v), var.glob)) => unknown(FED),
             _ => unknown('$'),
@@ -1466,9 +1540,14 @@ impl<'a> Shell<'a> {
         !path.starts_with('$')
             && !path.contains(['*', '?', '['])
             && self.folders.now.iter().all(|cwd| {
-                self.spend(PATH_WORK + self.links.borrow().len() * 20);
                 let path = cwd.join(path);
-                !self.over() && self.places.temporary(&path) && !self.links.borrow().iter().any(|link| plain_path(&path).starts_with(link))
+                let links = self.links.borrow();
+                self.spend(PATH_WORK + 4 * path.as_os_str().len() + links.iter().map(|l| 20 + l.as_os_str().len() / COPY).sum::<usize>());
+                if self.over() || !self.places.temporary(&path) {
+                    return false;
+                }
+                let path = plain_path(&path);
+                !links.iter().any(|link| path.starts_with(link))
             })
     }
 
@@ -1510,7 +1589,11 @@ impl<'a> Shell<'a> {
                 if t.contains(FED) {
                     return !self.temporary(t);
                 }
-                let file = every || t.contains(['.', '/', '*']) || self.folders.now.iter().any(|f| f.join(t).symlink_metadata().is_ok());
+                let there = |f: &PathBuf| {
+                    self.spend(10 + (f.as_os_str().len() + t.len()) / COPY);
+                    !self.over() && f.join(t).symlink_metadata().is_ok()
+                };
+                let file = every || t.contains(['.', '/', '*']) || self.folders.now.iter().any(there);
                 file && self.holds(t, glob)
             })
         })
@@ -1671,7 +1754,7 @@ impl<'a> Shell<'a> {
     /// `xargs`: the names it is handed go at the end, or where `-I` says.
     fn fed_to(&mut self, options: &[Word], command: &[Word], body: &str, depth: u8) -> bool {
         self.waited = true;
-        self.fed |= mentions(body);
+        self.fed = self.fed || self.handed(body);
         if !self.fed {
             return self.run(command, "", depth + 1);
         }
@@ -1693,6 +1776,7 @@ impl<'a> Shell<'a> {
             "cd" | "pushd" => {
                 let back = args.first().is_some_and(|a| matches!(a.text.as_str(), "-" | "$OLDPWD" | "${OLDPWD}"));
                 let now = if back {
+                    self.spend(self.folders.size());
                     self.folders.before.clone()
                 } else {
                     let targets = args.iter().find(|a| !a.option()).map_or_else(|| vec!["~".to_string()], |a| self.values(a).0);
@@ -1736,13 +1820,13 @@ impl<'a> Shell<'a> {
             }
             "read" | "mapfile" | "readarray" => {
                 self.waited = true;
-                self.fed |= mentions(body);
+                self.fed = self.fed || self.handed(body);
                 let value = if self.fed { FED } else { '$' };
                 for a in args.iter().filter(|a| variable(&a.text)) {
                     self.vars.insert(a.text.clone(), Var { values: vec![value.to_string()], glob: false });
                 }
             }
-            "done" => self.fed |= mentions(body) || body.contains(FED),
+            "done" => self.fed = self.fed || self.handed(body) || body.contains(FED),
             "export" | "local" | "readonly" | "declare" | "typeset" => {
                 for a in args {
                     self.set(a);
@@ -1818,11 +1902,11 @@ impl<'a> Shell<'a> {
                 let files = args.iter().filter(|a| !a.option() && !a.text.is_empty()).skip(usize::from(!given)).cloned().collect::<Vec<_>>();
                 any(&files)
             }
-            "patch" | "ed" | "ex" => mentions(body) || name == "patch" && self.inside() || any(&self.plain(name, args)),
+            "patch" | "ed" | "ex" => self.handed(body) || name == "patch" && self.inside() || any(&self.plain(name, args)),
             "git" => {
                 // `rm --cached` and `restore --staged` only change git's own list
                 let list_only = word == "rm" && long("--cached") || word == "restore" && long("--staged") && !long("--worktree");
-                GIT_WRITES.contains(&word) && !list_only && (mentions(body) || args.iter().any(|w| self.names(w, false)))
+                GIT_WRITES.contains(&word) && !list_only && (self.handed(body) || args.iter().any(|w| self.names(w, false)))
             }
             "tar" | "bsdtar" | "gtar" => self.tar(args),
             "unzip" => {
@@ -1907,13 +1991,15 @@ impl<'a> Shell<'a> {
             for word in such {
                 for (dir, cwd) in dirs.iter().flat_map(|d| self.folders.now.iter().map(move |cwd| (d, cwd))) {
                     let to = plain_path(&cwd.join(dir));
-                    let mut copied = self.copied.borrow_mut();
-                    copied.extend(self.values(word).0.iter().map(|from| to.join(last_part(from))));
-                    copied.push(to);
-                    self.spend(PATH_WORK);
+                    let to = parts(&to.to_string_lossy());
+                    let from = self.values(word).0;
+                    self.spend((1 + from.len()) * (PATH_WORK + 4 * (dir.len() + cwd.as_os_str().len())));
                     if self.over() {
                         return false;
                     }
+                    let mut copied = self.copied.borrow_mut();
+                    copied.extend(from.iter().map(|from| to.iter().cloned().chain(parts(last_part(from))).collect()));
+                    copied.push(to);
                 }
             }
         }
@@ -1931,28 +2017,44 @@ impl<'a> Shell<'a> {
 
     /// Whether `word` is a folder with such a folder in it, other than those left out.
     fn carries(&self, word: &Word, left_out: &[Word]) -> bool {
+        if self.over() {
+            return false;
+        }
         let out: Vec<String> = left_out.iter().flat_map(|w| self.values(w).0).filter_map(|t| parts(&t).pop()).collect();
         self.values(word).0.iter().any(|dir| {
-            self.spend(PATH_WORK);
-            self.folders.now.iter().any(|cwd| !self.over() && (self.places.carries(dir, cwd, &out) || self.copied_from(&cwd.join(dir))))
+            self.folders.now.iter().any(|cwd| {
+                self.spend(PATH_WORK + out.len());
+                !self.over() && (self.places.carries(dir, cwd, &out) || self.copied_from(&cwd.join(dir)))
+            })
         })
     }
 
     /// Whether the command itself copied one of the folders into `dir`, a temporary folder.
     fn copied_from(&self, dir: &Path) -> bool {
+        let copied = self.copied.borrow();
+        if copied.is_empty() {
+            return false;
+        }
+        self.spend(4 * dir.as_os_str().len());
         let dir = parts(&plain_path(dir).to_string_lossy());
-        self.spend(self.copied.borrow().len() * 20);
-        self.copied.borrow().iter().any(|to| {
-            let to = parts(&to.to_string_lossy());
-            dir.len() <= to.len() && dir.iter().zip(&to).all(|(d, t)| part_is(d, t, true))
+        let same = |(d, t): (&String, &String)| {
+            // Each character of a wildcard may be held against each of the name
+            self.spend(if d == t { 1 } else { 1 + d.len() * t.len() / COPY });
+            !self.over() && part_is(d, t, true)
+        };
+        copied.iter().any(|to| {
+            self.spend(20);
+            dir.len() <= to.len() && dir.iter().zip(to).all(same)
         })
     }
 
     /// Whether copying `source` into the folder `dir` makes one of the files there.
     fn lands(&self, dir: &str, source: &str) -> bool {
         let name = last_part(source);
-        self.spend(PATH_WORK);
-        !name.is_empty() && !self.over() && self.folders.now.iter().any(|cwd| cwd.join(dir).is_dir() && self.places.holds(&format!("{}/{name}", dir.trim_end_matches('/')), cwd, false))
+        !name.is_empty() && self.folders.now.iter().any(|cwd| {
+            self.spend(PATH_WORK + 4 * (dir.len() + name.len() + cwd.as_os_str().len()));
+            !self.over() && cwd.join(dir).is_dir() && self.places.holds(&format!("{}/{name}", dir.trim_end_matches('/')), cwd, false)
+        })
     }
 
     /// A shell or an interpreter: its inline code, or what a heredoc or a `|` hands it, is read. A
@@ -2011,6 +2113,7 @@ impl<'a> Shell<'a> {
         }
         let lines = rest.first().map(|a| self.values(a).0).unwrap_or_default();
         // The commands in it read what it is given
+        self.spend(body.len() / COPY);
         let input: Rc<str> = body.into();
         lines.iter().any(|line| self.reads(line, input.clone(), depth + 1))
     }
@@ -2693,6 +2796,8 @@ mod tests {
     fn a_long_text_is_read_in_a_moment() {
         let (_tmp, ws) = folder();
         let notes = "- `foo` prints \"x\" (see `bar`), and `a \"b\" c` stays.\n".repeat(370);
+        // 32 long values
+        let values = format!("for a in {}{}; do", "L".repeat(4000), "{a,b}".repeat(5));
         let quiet = [
             format!("git commit -m \"$(cat <<'EOF'\n{notes}EOF\n)\""),
             format!("git commit -m \"$(cat <<EOF\n{notes}EOF\n)\""),
@@ -2711,6 +2816,17 @@ mod tests {
             format!("echo {};))", "$((".repeat(30_000)),
             // Eight folders with long names, copied for each bracket
             format!("for d in a b c d e f g h; do cd \"$d/{}\"; done; {}", "L".repeat(4000), "(".repeat(9000)),
+            // What isn't a character of the text: words, values and printed text used again
+            format!("printf '%s\\n' {}", "a ".repeat(10_000)),
+            format!("printf '%{}s' {}", "0".repeat(5000), "a ".repeat(5000)),
+            format!("{values} echo {}; done", "$a ".repeat(3000)),
+            format!("{values} echo {}; done", "${a%x}".repeat(2500)),
+            format!("{values} echo {}; done", "${a:-}".repeat(2500)),
+            format!("echo {} | ( {})", "a".repeat(10_000), "read a; ".repeat(1400)),
+            format!("rsync -a {}{}c", "--exclude a ".repeat(1500), "b ".repeat(3000)),
+            format!("cp {} {{{}}}", "L".repeat(20_000), ["src", "docs", "x", "."].join(",")),
+            format!("{}{}", "if ".repeat(3300), "a@(b) ".repeat(2500)),
+            format!("echo {}{{{},b}}", "{a,b}".repeat(6), "L".repeat(50_000)),
         ];
         for command in &quiet {
             // Tens of milliseconds; the limit and the three tries leave room for a busy machine
@@ -2724,6 +2840,9 @@ mod tests {
         // Too much to read: the text alone decides
         let tar = format!("tar x {}{}", "-C a ".repeat(2500), "b ".repeat(5000));
         assert!(shell_call(&format!("{tar} .claude/settings.json"), Some(&ws)));
+        assert!(shell_call(&format!("printf '%s\\n' {}; rm .claude/settings.json", "a ".repeat(10_000)), Some(&ws)));
+        assert!(shell_call(&format!("{values} echo {}; done; rm .claude/settings.json", "$a ".repeat(3000)), Some(&ws)));
+        assert!(reason("Write", &json!({"file_path": "a/".repeat(500_000)}), Some(&ws)).is_some());
         let much = "a=xxxxxxxx;".to_string() + &"a=$a$a$a$a; rm $a;".repeat(3000);
         assert!(!shell_call(&much, Some(&ws)));
         assert!(shell_call(&format!("{much} rm .claude/settings.json"), Some(&ws)));
@@ -2737,6 +2856,10 @@ mod tests {
         assert!(!shell_call(&"(".repeat(5000), Some(&ws)));
         assert!(!shell_call(&"a=$a$a; ".repeat(200), Some(&ws)));
         assert!(!shell_call(&format!("echo {}", "*?".repeat(200)), Some(&ws)));
+        // Far more brackets than are written out, from a variable
+        let nested = format!("a='{}'; echo $a{{x,y}}", "{a}".repeat(30_000));
+        assert!(!shell_call(&nested, Some(&ws)));
+        assert!(shell_call(&format!("{nested}; rm .claude/settings.json"), Some(&ws)));
         assert!(shell_call(&format!("{} mkdir .claude", "true;".repeat(2000)), Some(&ws)));
     }
 }
