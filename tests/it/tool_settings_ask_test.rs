@@ -172,7 +172,7 @@ async fn a_late_always_allow_covers_that_one_call() {
         click: None,
     };
     let mut events = env.state.event_sender.subscribe();
-    assert_eq!(approver.decide(req).await, ApprovalOutcome::Unanswered);
+    assert_eq!(approver.decide(req.clone()).await, ApprovalOutcome::Unanswered);
     let id = loop {
         if let RuntimeEvent::ApprovalRequired { id, .. } = events.recv().await.unwrap() {
             break id;
@@ -181,6 +181,10 @@ async fn a_late_always_allow_covers_that_one_call() {
     let reply = mcp_runtime::resume_late_approval(&env.state, &id, ApprovalDecision::AlwaysAllowSession, "always_allowed", None).await.unwrap();
     assert_eq!(reply["resolved"], json!(true), "{reply}");
     assert!(!env.state.broker.is_allowed_for_session(&env.a, &env.a, "Bash").await, "nothing is remembered");
+    assert!(reply.get("grant_saved").is_none(), "not for the bot either: {reply}");
+    // That one call may run once, unless the turn that went on is already over; then it asks again
+    approver.decide(req.clone()).await;
+    assert_eq!(approver.decide(req).await, ApprovalOutcome::Unanswered, "the same call asks again");
 }
 
 #[tokio::test]
