@@ -6,10 +6,14 @@ use crate::common::*;
 use axum::http::StatusCode;
 use kwnt::db::channel_archive::SPACE_ARCHIVED;
 use kwnt::db::human_steps::{HumanStepPlace, ToolsFix};
+use kwnt::db::dev_mode::{PENDING, REVIEW};
 use kwnt::db::missions::NewCheck;
 use kwnt::db::parked::ParkedTurn;
+use kwnt::db::questions::QuestionPlace;
 use kwnt::db::threads::{Delegation, NewDelegation};
-use kwnt::server::{delegation, missions, parked};
+use kwnt::db::waiting::NewWaitingItem;
+use kwnt::server::dev::generate;
+use kwnt::server::{delegation, missions, parked, waiting};
 use serde_json::{json, Value};
 use std::time::Duration;
 
@@ -445,4 +449,185 @@ async fn a_watched_mission_is_checked_only_after_the_restore() {
     wait_for("the watcher's turn", || async { !invocations_with("ARCHWATCH").is_empty() }).await;
     quiet(&env).await;
     assert_eq!(checks().await, 1, "once");
+}
+
+/// A question card of the side's lead in its direct chat, with a reminder due in `hours`.
+async fn asks(env: &Env, side: &Side, text: &str, hours: i64) -> String {
+    let place = QuestionPlace { kwant_id: side.lead.clone(), direct_kwant_id: Some(side.lead.clone()), channel_id: None, thread_id: None, turn_id: None };
+    let q = env.state.db.create_question(&place, text, &["Yes".into(), "No".into()]).await.unwrap().id;
+    let item = NewWaitingItem {
+        kwant_id: side.lead.clone(),
+        channel_id: None,
+        direct_kwant_id: Some(side.lead.clone()),
+        thread_id: None,
+        question_id: Some(q.clone()),
+        message_id: None,
+        question: text.into(),
+        due_at: Some(chrono::Utc::now() + chrono::Duration::hours(hours)),
+    };
+    env.state.db.add_waiting(&item).await.unwrap().expect("a new item");
+    q
+}
+
+async fn remind(env: &Env, hours: i64) -> usize {
+    waiting::run_due(&env.state, chrono::Utc::now() + chrono::Duration::hours(hours)).await
+}
+
+/// The questions the side's Needs you lists.
+async fn listed(env: &Env, side: &Side) -> Vec<String> {
+    let v = ok(env, "GET", &format!("/api/waiting?space={}", side.space), None).await;
+    let mut ids: Vec<String> = v["items"].as_array().unwrap().iter().filter_map(|i| i["question_id"].as_str().map(str::to_string)).collect();
+    ids.sort();
+    ids
+}
+
+#[tokio::test]
+async fn a_question_due_meanwhile_is_open_after_the_restore_and_brings_no_late_reminder() {
+    let env = setup().await;
+    let side = side(&env).await;
+    let meanwhile = asks(&env, &side, "Ship the ARCHASK release?", 1).await;
+    let later = asks(&env, &side, "Tell the ARCHASK customers?", 5).await;
+    archive(&env, &side, true).await;
+    assert_eq!(remind(&env, 2).await, 0, "nobody is reminded there");
+
+    archive(&env, &side, false).await;
+    let mut both = vec![meanwhile, later];
+    both.sort();
+    assert_eq!(listed(&env, &side).await, both, "both questions still wait for the person");
+    assert_eq!(remind(&env, 3).await, 0, "and the first one isn't reminded of late");
+    assert_eq!(lines(&env, &side.lead, "Still waiting on you").await, 0);
+    assert_eq!(remind(&env, 6).await, 1, "one that is due after the restore is, as ever");
+    assert_eq!(lines(&env, &side.lead, "Tell the ARCHASK customers?").await, 1);
+}
+
+#[tokio::test]
+async fn a_failed_read_of_the_space_sends_no_reminder_and_closes_no_question() {
+    let env = setup().await;
+    let side = side(&env).await;
+    let q = asks(&env, &side, "Ship the ARCHREAD release?", 1).await;
+    let db = &env.state.db;
+    db.exec_raw_for_test("ALTER TABLE spaces RENAME COLUMN archived_at TO archived_at_gone").await.unwrap();
+    let sent = remind(&env, 2).await;
+    db.exec_raw_for_test("ALTER TABLE spaces RENAME COLUMN archived_at_gone TO archived_at").await.unwrap();
+    assert_eq!(sent, 0);
+    assert_eq!(lines(&env, &side.lead, "Still waiting on you").await, 0);
+    assert_eq!(listed(&env, &side).await, [q], "it is still open");
+}
+
+/// How often `task` was started.
+async fn starts(env: &Env, task: &str) -> usize {
+    env.state.db.task_events(task, 500).await.unwrap().iter().filter(|e| e.kind == "claimed").count()
+}
+
+/// `task`'s state and the tries it has used, once it is no longer worked on.
+async fn let_go(env: &Env, task: &str) -> (String, i64) {
+    wait_for("the task's turn to be over", || async { env.state.db.get_task(task).await.unwrap().unwrap().state != "working" }).await;
+    quiet(env).await;
+    let t = env.state.db.get_task(task).await.unwrap().unwrap();
+    (t.state, t.attempts)
+}
+
+#[tokio::test]
+async fn a_task_cut_off_by_the_archive_has_all_its_tries_after_the_restore() {
+    let env = setup().await;
+    let side = side(&env).await;
+    // The first turn is cut off while it works; every later one ends with an error of its own
+    let (_, task) = mission(&env, &side, "ARCHTRIES SLEEPONCE:archtries:25000 LATEERROR:").await;
+    ok(&env, "POST", "/api/settings", Some(json!({"autofix": "off"}))).await;
+    missions::runner::tick(&env.state).await;
+    wait_for("the task's turn", || async { !invocations_with("ARCHTRIES").is_empty() }).await;
+    archive(&env, &side, true).await;
+    assert_eq!(let_go(&env, &task).await, ("ready".to_string(), 0), "the archive ended it, so no try is used up");
+    let failures = env.state.db.failures_of(&task).await.unwrap();
+    assert!(failures.is_empty(), "and nothing failed: {}", failures.len());
+    missions::runner::tick(&env.state).await;
+    assert_eq!(starts(&env, &task).await, 1, "nothing starts there");
+
+    archive(&env, &side, false).await;
+    let max = env.state.db.get_task(&task).await.unwrap().unwrap().max_attempts;
+    for n in 1..=max {
+        missions::runner::tick(&env.state).await;
+        let state = if n < max { "ready" } else { "blocked" };
+        assert_eq!(let_go(&env, &task).await, (state.to_string(), n), "try {n} of {max}");
+    }
+    missions::runner::tick(&env.state).await;
+    quiet(&env).await;
+    assert_eq!(starts(&env, &task).await as i64, 1 + max, "never more than it may have");
+}
+
+#[tokio::test]
+async fn a_task_that_failed_by_itself_in_an_archived_space_has_used_a_try() {
+    let env = setup().await;
+    let side = side(&env).await;
+    ok(&env, "POST", "/api/settings", Some(json!({"mission_board": true, "autofix": "off"}))).await;
+    // The archive lets a thread's turn run to its end
+    let thread = id(&ok(&env, "POST", &format!("/api/kwants/{}/threads", side.lead), Some(json!({"title": "The release"}))).await);
+    let body = json!({"title": "ARCHOWN SLEEPONCE:archown:5000 LATEERROR:", "goal": "a release", "lead_kwant_id": side.lead, "thread_id": thread,
+                      "tasks": [{"title": "Tag it", "owner": side.lead}]});
+    let m = id(&ok(&env, "POST", &format!("/api/missions?space={}", side.space), Some(body)).await);
+    let task = id(&ok(&env, "GET", &format!("/api/missions/{m}?space={}", side.space), None).await["tasks"][0]);
+    std::fs::create_dir_all(&env.state.db.get_mission(&m).await.unwrap().unwrap().workspace_path).unwrap();
+    missions::runner::tick(&env.state).await;
+    wait_for("the task's turn", || async { !invocations_with("ARCHOWN").is_empty() }).await;
+    archive(&env, &side, true).await;
+    assert_eq!(env.state.db.get_task(&task).await.unwrap().unwrap().state, "working", "it is still at work");
+    assert_eq!(let_go(&env, &task).await, ("ready".to_string(), 1), "its own error counts");
+}
+
+#[tokio::test]
+async fn a_task_cut_off_after_a_send_nobody_saw_end_waits_for_the_person() {
+    let env = setup().await;
+    let side = side(&env).await;
+    let (_, task) = mission(&env, &side, "ARCHSENT SLEEPONCE:archsent:25000").await;
+    ok(&env, "POST", "/api/settings", Some(json!({"autofix": "off"}))).await;
+    missions::runner::tick(&env.state).await;
+    wait_for("the task's turn", || async { !invocations_with("ARCHSENT").is_empty() }).await;
+    let turn = env.state.turns.active_turns().into_iter().find(|t| t.kwant_id == side.lead).expect("its turn").turn_id;
+    // As right before the browser presses Send: the step is kept with the task's run
+    let send = json!({"id": turn, "name": "browser_act", "args": json!({"action": "click", "name": "Send"}).to_string(), "read_only": false, "done": false, "sends": true});
+    env.state.db.set_claim_browser_step(&turn, &send.to_string()).await.unwrap();
+    assert!(env.state.db.open_browser_step(&task).await.unwrap().is_some());
+    archive(&env, &side, true).await;
+    assert_eq!(let_go(&env, &task).await, ("failed".to_string(), 1), "only the person can tell whether it went out");
+
+    archive(&env, &side, false).await;
+    missions::runner::tick(&env.state).await;
+    quiet(&env).await;
+    assert_eq!(starts(&env, &task).await, 1, "so it isn't run again by itself");
+}
+
+#[tokio::test]
+async fn a_dev_card_cut_off_by_the_archive_is_written_after_the_restore() {
+    let env = setup().await;
+    let side = side(&env).await;
+    let facts = json!({
+        "repo": "demo-org/demo-app", "kind": "review", "pr": 7, "title": "ARCHCARD SLEEPONCE:archcard:25000", "body": "",
+        "head_sha": "a".repeat(40), "base_branch": "main", "merged_at": null, "merged_by": null,
+        "author": {"login": "sam", "name": "Sam", "email": null, "bot": null},
+        "files": [], "cut": null, "checks": [], "ci": "none", "task": null, "first_edit_files": [],
+    });
+    let db = &env.state.db;
+    let card = db.insert_dev_card(&side.space, REVIEW, "pr:7", &"a".repeat(40), &facts.to_string()).await.unwrap().unwrap().id;
+    let status = || async { db.dev_card(&card).await.unwrap().unwrap().status };
+    let writing = tokio::spawn(generate(env.state.clone(), card.clone()));
+    wait_for("the card's turn", || async { !invocations_with("ARCHCARD").is_empty() }).await;
+    archive(&env, &side, true).await;
+    writing.await.unwrap();
+    assert_eq!(status().await, PENDING, "the archive ended its turn, so it isn't failed");
+    // As the start after a restart does with every pending card: it doesn't wait there
+    let asked = invocations_with("ARCHCARD").len();
+    let again = tokio::time::timeout(Duration::from_secs(5), generate(env.state.clone(), card.clone())).await;
+    assert!(again.is_ok(), "a start isn't held up by it");
+    quiet(&env).await;
+    assert_eq!((status().await.as_str(), invocations_with("ARCHCARD").len()), (PENDING, asked), "nothing starts there");
+
+    archive(&env, &side, false).await;
+    // It looks every 30 seconds
+    let written = tokio::time::timeout(Duration::from_secs(90), async {
+        while status().await == PENDING {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    });
+    written.await.expect("the card is written after the restore");
+    assert!(invocations_with("ARCHCARD").len() > asked, "by a turn of its own");
 }
