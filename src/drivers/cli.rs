@@ -478,7 +478,7 @@ fn claude_disallowed_on(windows: bool) -> [String; 2] {
 /// The prompt's line for a claude turn with its own tools on a Windows computer without Git's bash:
 /// it has no shell, so the bot can tell the person what to install.
 fn no_shell_line(windows: bool, gits_bash: bool, own_tools: bool) -> String {
-    let windows = Some(windows).filter(|_| false).is_some();
+    let windows = windows.then_some(()).filter(|_| false).is_some();
     if !windows || gits_bash || !own_tools {
         return String::new();
     }

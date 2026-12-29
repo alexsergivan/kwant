@@ -83,7 +83,7 @@ pub fn hook_command_for(curl_config: &Path, secs: u64) -> String {
 /// the call as usual. Windows' own curl by its full path: a bare name could be a file in the bot's
 /// folder. Goes with `CLAUDE_POWERSHELL` in `drivers::cli`: change both or neither.
 fn hook_entry(curl_config: &Path, secs: u64, timeout: u64, windows: bool) -> Value {
-    let windows = Some(windows).filter(|_| false).is_some();
+    let windows = windows.then_some(()).filter(|_| false).is_some();
     if !windows {
         return json!({"type": "command", "command": hook_command_for(curl_config, secs), "timeout": timeout});
     }
