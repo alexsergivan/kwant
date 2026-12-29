@@ -156,11 +156,12 @@ pub(super) fn is_busy(state: &AppState, d: &Delegation) -> bool {
 }
 
 /// Waits until the runs of `d`'s teammate that go on now in the chat `d` came from are over. `Err` when
-/// `job` was stopped first, else the last reply, if one of them had any: a run that failed or was
-/// stopped holds nothing up. Runs that begin later aren't waited for, so this always ends when they do.
-pub(super) async fn wait(state: &AppState, d: &Delegation, job: &JobGuard) -> Result<Option<Arc<str>>, ()> {
+/// `job` was stopped first, else their replies, oldest run first: a short answer to "how far is it?"
+/// doesn't stand for the result before it. A run that failed or was stopped has none and holds nothing
+/// up. Runs that begin later aren't waited for, so this always ends when these do.
+pub(super) async fn wait(state: &AppState, d: &Delegation, job: &JobGuard) -> Result<Vec<Arc<str>>, ()> {
     let mut runs = before(state, d);
-    let mut reply = None;
+    let mut replies = Vec::new();
     if !runs.is_empty() {
         tracing::info!(delegation = %d.id, bot = %d.specialist_kwant_id, runs = runs.len(), "the hand-off waits: its bot is at work in the chat it came from");
     }
@@ -177,7 +178,7 @@ pub(super) async fn wait(state: &AppState, d: &Delegation, job: &JobGuard) -> Re
                 if crate::drivers::api::hit_call_cap(&text) {
                     capped.push(run.job.clone());
                 }
-                reply = Some(text);
+                replies.push(text);
             }
         }
         // Out of model calls: its one automatic continuation follows in the same job, right away
@@ -186,7 +187,7 @@ pub(super) async fn wait(state: &AppState, d: &Delegation, job: &JobGuard) -> Re
             runs = before(state, d).into_iter().filter(|r| capped.contains(&r.job)).collect();
         }
     }
-    Ok(reply)
+    Ok(replies)
 }
 
 /// How soon a reply cut at the limit of model calls is continued (see

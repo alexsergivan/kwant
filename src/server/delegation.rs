@@ -1209,12 +1209,14 @@ async fn run(state: AppState, job: super::turns::JobGuard, d: Delegation, lead: 
 }
 
 /// Holds hand-off `d` while its bot is at work in the chat it came from (see [`super::at_work::wait`]).
-/// It stays queued meanwhile, and starts with that run's reply as it does behind an earlier hand-off:
+/// It stays queued meanwhile, and starts with what was replied there as it does behind an earlier hand-off:
 /// kept in its task, so a restart or a retry after a usage limit has it too. `false`: `d` was stopped.
 async fn after_its_run(state: &AppState, d: &mut Delegation, specialist: &Kwant, job: &super::turns::JobGuard) -> bool {
-    let Ok(reply) = super::at_work::wait(state, d, job).await else { return false };
-    if let Some(reply) = reply {
-        d.task = clip(&format!("{}{}{}", d.task, waited_result(&specialist.name), clip(&reply, WAITED_RESULT_CHARS)), MAX_TASK_CHARS);
+    let Ok(replies) = super::at_work::wait(state, d, job).await else { return false };
+    if !replies.is_empty() {
+        let each = WAITED_RESULT_CHARS / replies.len();
+        let replies: Vec<String> = replies.iter().map(|r| clip(r, each)).collect();
+        d.task = clip(&format!("{}{}{}", d.task, waited_result(&specialist.name), replies.join("\n\n")), MAX_TASK_CHARS);
         if let Err(e) = state.db.set_delegation_task(&d.id, &d.task).await {
             tracing::warn!(delegation = %d.id, error = %e, "could not keep the reply a hand-off waited for: only this run has it");
         }
