@@ -268,7 +268,8 @@ const CAME_FROM: &str = "COALESCE(p.origin_channel_id, p.origin_thread_id, p.ori
 
 /// Whether what its teammate asked in that chat at `asked_at` holds hand-off `p`: asked after `p` was
 /// made and before it ended, or later while its board card is still at work (what it goes on with
-/// after an answer can ask again). Not once the card is over: then nothing waits for the answer.
+/// after an answer can ask again). Not once the card is over: then nothing waits for the answer. Nor
+/// later on a blocked card, which can stay so for weeks: what the bot asks by then is other work's.
 /// A question carries no word of what it is for, so another one the teammate asks there in that time
 /// holds it too.
 fn asked_for_it(asked_at: &str) -> String {
@@ -276,7 +277,7 @@ fn asked_for_it(asked_at: &str) -> String {
         "{asked_at} >= p.created_at AND CASE (SELECT t.state FROM tasks t WHERE t.source_kind = 'delegation' AND t.source_id = p.id \
          ORDER BY t.created_at DESC LIMIT 1) \
          WHEN 'verified' THEN 0 WHEN 'failed' THEN 0 WHEN 'cancelled' THEN 0 \
-         WHEN 'ready' THEN 1 WHEN 'working' THEN 1 WHEN 'needs_you' THEN 1 WHEN 'blocked' THEN 1 \
+         WHEN 'working' THEN 1 WHEN 'needs_you' THEN 1 \
          ELSE p.ended_at IS NULL OR {asked_at} <= p.ended_at END"
     )
 }
