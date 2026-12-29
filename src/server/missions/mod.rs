@@ -1582,6 +1582,34 @@ mod tests {
     }
 
     #[test]
+    fn summary_counts_the_required_checks_that_count() {
+        let t = task("bot-a");
+        let of = |checks: &[OutcomeCheck]| {
+            let s = checks_summary(&t, checks);
+            (s["status"].as_str().unwrap_or("").to_string(), s["required"].as_u64())
+        };
+        assert_eq!(of(&[]), ("not_checked".into(), Some(0)));
+        // Only optional checks: pending whatever they say, with nothing that could verify the task
+        for status in ["pending", "running", "waiting", "passed", "failed", "error"] {
+            assert_eq!(of(&[check("command", status, Some("kwant"), false)]), ("pending".into(), Some(0)), "optional and {status}");
+        }
+        for (status, want) in [("pending", "pending"), ("running", "pending"), ("waiting", "pending"), ("passed", "passed"), ("failed", "failed"), ("error", "failed")] {
+            let checks = [check("command", status, Some("kwant"), true), check("http", "passed", Some("kwant"), false)];
+            assert_eq!(of(&checks), (want.into(), Some(1)), "required and {status}");
+        }
+        // One that waits for the person's OK, or the owner's own, doesn't count yet
+        let mut held = check("http", "needs_approval", None, true);
+        (held.approved, held.approved_by) = (false, None);
+        assert_eq!(of(&[held.clone()]), ("pending".into(), Some(0)));
+        assert_eq!(of(&[held, check("command", "running", None, true)]), ("pending".into(), Some(1)));
+        let mut own = check("file_exists", "passed", Some("kwant"), true);
+        (own.requested_by, own.approved_by) = ("bot-a".into(), Some("auto".into()));
+        assert_eq!(of(&[own, check("command", "passed", Some("kwant"), false)]), ("pending".into(), Some(0)));
+        // The person's Verify counts, and settles one that waits on an outside service
+        assert_eq!(of(&[check("command", "waiting", None, true), check("person", "passed", Some("person"), true)]), ("passed".into(), Some(1)));
+    }
+
+    #[test]
     fn an_old_review_doesnt_count_after_rework() {
         let t = task("bot-a");
         let mut old = check("peer_review", "failed", Some("bot-b"), true);
