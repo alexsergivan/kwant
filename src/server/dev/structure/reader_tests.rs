@@ -311,6 +311,53 @@ async fn what_the_parser_cant_read_is_never_guessed() {
     assert_eq!(unsure, [("f", true), ("g", false)]);
 }
 
+/// Whether each function named `name` is one whose old version nobody knows, in the file's order.
+async fn unsure(g: Grammar, before: &str, after: &str, name: &str) -> Option<Vec<bool>> {
+    let got = counted(g, Some(before), after).await?;
+    Some(got["fns"].as_array().unwrap().iter().filter(|f| f[0].as_str().unwrap().rsplit('.').next() == Some(name)).map(|f| f[5].as_bool().unwrap()).collect())
+}
+
+/// One overload read and the other not: which of them the new one is, nobody knows. A name the
+/// unreadable part only calls says nothing about the function itself.
+#[tokio::test]
+async fn an_overload_that_couldnt_be_read_before_isnt_called_new() {
+    let ifs = "  if (a) { b(); }\n".repeat(20);
+    let sharp = |head: &str| format!("class C {{\n void M(int a) {{ b(); }}\n void M(string a) {{\n{head}{ifs} }}\n }}\n}}\n");
+    let cut = "#if A\n if (a) {\n#else\n if (b) {\n#endif\n";
+    let Some(got) = unsure(Grammar::CSharp, &sharp(cut), &sharp(" if (c) {\n"), "M").await else { return };
+    assert_eq!(got, [true, true]);
+    // The readable one went at the same time: still one `M`, and still not known
+    let gone = sharp(" if (c) {\n").replace(" void M(int a) { b(); }\n", "");
+    assert_eq!(unsure(Grammar::CSharp, &sharp(cut), &format!("{gone}class D {{ void M(int a) {{\n{cut} }} }} }}\n"), "M").await.unwrap(), [true]);
+    let cpp = |head: &str| format!("void m(int a) {{ b(); }}\nvoid m(char a) {{ {head}\n{ifs} }}\n");
+    assert_eq!(unsure(Grammar::Cpp, &cpp("if (a {"), &cpp(""), "m").await.unwrap(), [true, true]);
+    // Both were read: a third one is new, and so is a worse one that a broken function only calls
+    let two = "void m(int a) { b(); }\nvoid m(char a) { b(); }\n";
+    assert_eq!(unsure(Grammar::Cpp, two, &format!("{two}void m(long a) {{ {ifs} }}\n"), "m").await.unwrap(), [false; 3]);
+    let calls = |body: &str| format!("void m(int a) {{ {body} }}\nvoid odd(void) {{ if (a {{ m(1); }} }}\n");
+    assert_eq!(unsure(Grammar::Cpp, &calls("b();"), &calls(&ifs), "m").await.unwrap(), [false]);
+}
+
+/// An `#if` in a class line costs the class its name, so its old functions seem to be new ones.
+#[tokio::test]
+async fn a_class_line_that_couldnt_be_read_doesnt_make_old_functions_new() {
+    let ifs = "   if (a) { b(); }\n".repeat(20);
+    let class = |head: &str, mark: u32, more: &str| format!("namespace N {{\n public partial class Writer{head} {{\n  void Old(int a) {{\n{ifs}   int c = {mark};\n  }}\n{more} }}\n}}\n");
+    let cut = "\n#if NET6\n : IAsyncDisposable\n#endif\n";
+    let fresh = format!("  void Fresh(int a) {{\n{ifs}  }}\n");
+    let (plain, broken) = (class("", 1, ""), class(cut, 2, &fresh));
+    let Some(got) = unsure(Grammar::CSharp, &plain, &broken, "Old").await else { return };
+    assert_eq!(got, [true]);
+    // One that really is new still counts, and the other way round nothing old is new either
+    assert_eq!(unsure(Grammar::CSharp, &plain, &broken, "Fresh").await.unwrap(), [false]);
+    assert_eq!(unsure(Grammar::CSharp, &class(cut, 1, ""), &class("", 2, &fresh), "Old").await.unwrap(), [true]);
+    // On the card: only the new one, and the row says that a part wasn't checked
+    let o = checked(&[("A/Writer.cs", &plain)], &[("A/Writer.cs", &broken)]).await.unwrap();
+    assert_eq!((o.tile.state, o.tile.count, o.covered.unread), (State::Hit, 1, 1), "{o:?}");
+    assert!(o.found[0].names[0].ends_with("Fresh"), "{o:?}");
+    assert_eq!(words(&o), ("hit", "1 new structure problem to look at. Some changed code in 1 file couldn't be checked".into()));
+}
+
 #[test]
 fn the_scripts_answer_becomes_findings_or_a_file_that_couldnt_be_read() {
     let files = s(&["src/a.rs", "src/b.rs"]);
@@ -441,6 +488,33 @@ async fn only_tests_or_generated_code_is_not_checked() {
     assert_eq!((o.tile.state, o.tile.count), (State::Hit, 2), "{o:?}");
 }
 
+/// A changed file over 1 MB isn't read, and the row says so: counted beside others of its language,
+/// a language of its own with the reason when there are none.
+#[tokio::test]
+async fn a_file_too_big_to_read_is_said_never_dropped() {
+    let line = "// 0123456789\n";
+    let big = |n: usize| format!("{}{}", three(Grammar::Rust, n, 1), line.repeat(76_000));
+    let (before, after) = (big(3), big(16));
+    let small = ("src/shop.rs", "fn f() {}\n");
+    let Some(o) = checked(&[("src/big.rs", &before)], &[("src/big.rs", &after), small]).await else { return };
+    assert_eq!((o.tile.state, o.covered.unread), (State::Pass, 1), "{o:?}");
+    assert_eq!(words(&o).1, "No new tangled functions or oversized files in Rust. Cycles and hubs aren't checked there. Some changed code in 1 file couldn't be checked.");
+    // Too big only before counts too: there is nothing to compare with
+    let o = checked(&[("src/big.rs", &before)], &[("src/big.rs", "fn g() {}\n"), small]).await.unwrap();
+    assert_eq!((o.tile.state, o.covered.unread), (State::Pass, 1), "{o:?}");
+    // The only Rust file, beside Go
+    let o = checked(&[("src/big.rs", &before)], &[("src/big.rs", &after), ("a/a.go", "package a\n")]).await.unwrap();
+    assert_eq!((o.tile.state, o.covered.unread, &o.covered.functions[..]), (State::NotRun, 0, &["Go"][..]), "{o:?}");
+    assert_eq!(words(&o).1, format!("Rust not checked: {}. No new tangled functions or oversized files in Go. Optional, never blocks a push.", reader::ONLY_BIG));
+    // Alone, and beside generated code: not "only tests or generated code"
+    let gen = format!("// Code generated by x. DO NOT EDIT.\n{}", three(Grammar::Rust, 16, 2));
+    for more in [vec![], vec![("src/gen.rs", gen.as_str())]] {
+        let after: Vec<(&str, &str)> = [("src/big.rs", after.as_str())].into_iter().chain(more).collect();
+        let o = checked(&[("src/big.rs", &before)], &after).await.unwrap();
+        assert_eq!(o, Outcome::not_run(Tile::not_run(reader::ONLY_BIG)));
+    }
+}
+
 /// A push in Rust and TypeScript: both are checked, on one row, whichever has more files.
 #[tokio::test]
 async fn a_push_in_rust_and_typescript_shows_both() {
@@ -457,7 +531,7 @@ async fn a_push_in_rust_and_typescript_shows_both() {
     let before = three(Grammar::Rust, 3, 1);
     let (repo, w, a, b) = two_commits(tmp.path(), &[("web/package.json", "{}\n"), ("src/shop.rs", &before)], &after).await;
     let work = prepare(&repo, &a, &b, &push(&w, &a, &b)).await.unwrap_or_else(|t| panic!("{t:?}"));
-    assert_eq!((work.archify.len(), work.reader.is_some()), (1, true));
+    assert_eq!((work.archify.len(), work.reader.len()), (1, 1));
     // Both readers from their shared folders, put side by side as `finish` finds them
     let tools = tempfile::tempdir().unwrap();
     for from in [&package, &archify] {
@@ -475,7 +549,7 @@ async fn a_push_in_rust_and_typescript_shows_both() {
     copy(&package, &only.path().join(package.file_name().unwrap()));
     let o = finish(work, only.path(), &offline(), &reader::pinned()).await;
     assert_eq!((o.tile.state, o.tile.count, o.tile.reason.as_deref()), (State::Hit, 1, Some(NO_FETCH)), "{flag} {o:?}");
-    assert_eq!(words(&o), ("hit", format!("1 new structure problem to look at. JS/TS not checked: {NO_FETCH}.")));
+    assert_eq!(words(&o), ("hit", format!("1 new structure problem to look at. JS/TS not checked: {NO_FETCH}")));
 }
 
 fn copy(from: &Path, to: &Path) {
@@ -509,9 +583,9 @@ fn the_row_says_what_was_checked_and_what_wasnt() {
         (vec![part(&["JS/TS"], true, Ok(0))], State::Pass, ("pass", "No new cycles, hubs or tangled functions".into())),
         (vec![part(&["Rust", "Go"], false, Ok(0))], State::Pass, ("pass", "No new tangled functions or oversized files in Rust and Go. Cycles and hubs aren't checked there.".into())),
         (vec![part(&["Rust"], false, Ok(0)), part(&["JS/TS"], true, Ok(0))], State::Pass, ("pass", "No new cycles, hubs or tangled functions. In Rust, only functions and file size are checked.".into())),
-        (vec![part(&["Rust"], false, Ok(0)), part(&["JS/TS"], true, Err(slow))], State::NotRun, ("error", format!("No new tangled functions or oversized files in Rust. JS/TS not checked: {slow}. {optional}"))),
-        (vec![part(&["Rust"], false, Err(NO_FETCH)), part(&["JS/TS"], true, Ok(0))], State::NotRun, ("error", format!("No new cycles, hubs or tangled functions in JS/TS. Rust not checked: {NO_FETCH}. {optional}"))),
-        (vec![part(&["Rust"], false, Ok(2)), part(&["JS/TS"], true, Err(slow)), part(&["Python"], true, Err(slow))], State::Hit, ("hit", format!("2 new structure problems to look at. JS/TS and Python not checked: {slow}."))),
+        (vec![part(&["Rust"], false, Ok(0)), part(&["JS/TS"], true, Err(slow))], State::NotRun, ("error", format!("JS/TS not checked: {slow}. No new tangled functions or oversized files in Rust. {optional}"))),
+        (vec![part(&["Rust"], false, Err(NO_FETCH)), part(&["JS/TS"], true, Ok(0))], State::NotRun, ("error", format!("Rust not checked: {NO_FETCH}. No new cycles, hubs or tangled functions in JS/TS. {optional}"))),
+        (vec![part(&["Rust"], false, Ok(2)), part(&["JS/TS"], true, Err(slow)), part(&["Python"], true, Err(slow))], State::Hit, ("hit", format!("2 new structure problems to look at. JS/TS and Python not checked: {slow}"))),
         (vec![part(&["Rust"], false, Err(ONLY_TESTS)), part(&["JS/TS"], true, Ok(0))], State::Pass, ("pass", "No new cycles, hubs or tangled functions".into())),
     ];
     for (parts, state, want) in cases {
@@ -525,7 +599,10 @@ fn the_row_says_what_was_checked_and_what_wasnt() {
     // Files the parser couldn't read are said, without failing the row
     let mut p = part(&["C/C++"], false, Ok(0));
     p.result = Ok((vec![], 2));
-    assert_eq!(words(&gather(vec![p])), ("pass", "No new tangled functions or oversized files in C/C++. Cycles and hubs aren't checked there. Parts of 2 changed files couldn't be read.".into()));
+    assert_eq!(words(&gather(vec![p])), ("pass", "No new tangled functions or oversized files in C/C++. Cycles and hubs aren't checked there. Some changed code in 2 files couldn't be checked.".into()));
+    // Two languages that couldn't be checked, for two reasons, stay in their order
+    let o = gather(vec![part(&["Rust"], false, Err(NO_FETCH)), part(&["Go"], false, Ok(0)), part(&["Python"], true, Err(NO_TIME))]);
+    assert_eq!(words(&o).1, format!("Rust not checked: {NO_FETCH}. Python not checked: the structure check ran out of time on the other languages. No new tangled functions or oversized files in Go. {optional}"));
     // Nothing ran: the reason alone, once, and no words here (the row says "Didn't run")
     let o = gather(vec![part(&["Rust"], false, Err(NO_FETCH)), part(&["JS/TS"], true, Err(NO_FETCH))]);
     assert_eq!((o.tile.clone(), row_words(&o.tile_json(), 0)), (Tile::not_run(NO_FETCH), None));
@@ -554,7 +631,7 @@ fn job(node: PathBuf, flag: &'static str, timeout: Duration) -> reader::Prepared
     let tmp = super::super::prepush::TempDir::new().unwrap();
     std::fs::write(tmp.path().join("0.after"), "fn a() {}\n").unwrap();
     std::fs::write(tmp.path().join("job.json"), "[{\"lang\":\"rust\",\"before\":false,\"after\":true}]").unwrap();
-    reader::Prepared { tmp, node, flag, files: s(&["src/a.rs"]), langs: [Grammar::Rust].into_iter().collect(), changed: [("src/a.rs".to_string(), None)].into_iter().collect(), timeout }
+    reader::Prepared { tmp, node, flag, files: s(&["src/a.rs"]), langs: [Grammar::Rust].into_iter().collect(), changed: [("src/a.rs".to_string(), None)].into_iter().collect(), big: 0, timeout }
 }
 
 fn package_with(root: &Path, js: &str) -> PathBuf {
@@ -684,4 +761,90 @@ async fn archifys_languages_share_one_time_budget() {
     let why = analyse(&p, &archify, tokio::time::Instant::now() + Duration::from_secs(4)).await.unwrap_err();
     assert!(why.starts_with("the structure check took longer than ") && started.elapsed() < Duration::from_secs(30), "{why}");
     assert_eq!(ARCHIFY_BUDGET, 2 * TIMEOUT, "one language keeps the time it always had");
+}
+
+/// A server that takes connections and never answers.
+fn silent() -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let mut open = Vec::new();
+        for conn in listener.incoming() {
+            open.push(conn);
+        }
+    });
+    base
+}
+
+/// `dir` put into `tools` as the installed `name`, and the source that finds it there.
+fn installed(tools: &Path, name: &str, dir: &Path, src: Source) -> Source {
+    let digest = subset_digest(dir).unwrap();
+    copy(dir, &tools.join(format!("{name}-{}", &digest[..12])));
+    Source { subset_sha256: digest, ..src }
+}
+
+/// A push of one Rust and one TS file, everything written.
+fn both(node: &Path, flag: &'static str) -> Work {
+    let slow = Duration::from_secs(60);
+    Work { archify: vec![(Lang::Ts, Ok(super::tests::prepared(node.into(), flag, slow)))], reader: vec![(vec!["Rust"], Ok(job(node.into(), flag, slow)))] }
+}
+
+/// Past the card's own limit the push is held, so a download that hangs may cost each push only
+/// its own limit, however many pushes wait for it.
+#[tokio::test]
+async fn pushes_at_once_dont_wait_for_each_others_hung_downloads() {
+    let Some((node, flag)) = node_22().await else { return };
+    let limit = Duration::from_secs(4);
+    let base = silent();
+    let (archify, parsers) = (Source { fetch_timeout: limit, ..Source::at(&base) }, Source { fetch_timeout: limit, ..reader::at(&base) });
+    let tools = tempfile::tempdir().unwrap();
+    let push = || async {
+        let started = std::time::Instant::now();
+        (finish(both(&node, flag), tools.path(), &archify, &parsers).await, started.elapsed())
+    };
+    let (a, b, c) = tokio::join!(push(), push(), push());
+    for (o, took) in [a, b, c] {
+        assert_eq!(o, Outcome::not_run(Tile::not_run(NO_FETCH)));
+        // One limit for each reader's download; in line behind each other the last took six
+        assert!(took < limit * 4, "{took:?}");
+    }
+    // And a reader that is already there doesn't wait for the other one's download
+    let fake = fake_archify(tools.path(), "import fs from 'node:fs';\nfs.writeFileSync(process.argv[process.argv.indexOf('--out') + 1] + '/findings.json', '{\"diagnostics\":[]}');\n");
+    let there = installed(tools.path(), "archify", &fake, archify.clone());
+    let hung = Source { fetch_timeout: Duration::from_secs(60), ..parsers.clone() };
+    let waiting = reader::ensure(tools.path(), &hung);
+    let ts = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        finish(Work { reader: vec![], ..both(&node, flag) }, tools.path(), &there, &hung).await
+    };
+    tokio::select! {
+        o = ts => assert_eq!((o.tile.state, o.tile.reason.as_deref()), (State::Pass, None), "{o:?}"),
+        got = waiting => panic!("the hung download ended first: {got:?}"),
+    }
+}
+
+/// Downloads and runs share one limit: what didn't fit in it says so, whichever step it was.
+#[tokio::test]
+async fn the_whole_check_ends_within_its_budget() {
+    let Some((node, flag)) = node_22().await else { return };
+    let tools = tempfile::tempdir().unwrap();
+    let base = silent();
+    let (archify, parsers) = (Source::at(&base), reader::at(&base));
+    let started = std::time::Instant::now();
+    let o = finish_within(both(&node, flag), tools.path(), &archify, &parsers, Duration::from_secs(3)).await;
+    assert_eq!(o, Outcome::not_run(Tile::not_run(NO_FETCH)));
+    assert!(started.elapsed() < Duration::from_secs(30), "{:?}", started.elapsed());
+    // Both readers there, and both hang
+    let tmp = tempfile::tempdir().unwrap();
+    let archify = installed(tools.path(), "archify", &fake_archify(tmp.path(), "setInterval(() => {}, 1000);\n"), archify);
+    let parsers = installed(tools.path(), "tree-sitter", &package_with(tmp.path(), "for (;;) {}"), parsers);
+    let started = std::time::Instant::now();
+    let o = finish_within(both(&node, flag), tools.path(), &archify, &parsers, Duration::from_secs(5)).await;
+    let why = o.tile.reason.unwrap();
+    assert!(why.starts_with("the structure check took longer than ") && why.ends_with(&format!("; {NO_TIME}")), "{why}");
+    assert!(started.elapsed() < Duration::from_secs(40), "{:?}", started.elapsed());
+    // Nothing else to blame: the row doesn't speak of other languages
+    let o = finish_within(Work { reader: vec![], ..both(&node, flag) }, tools.path(), &archify, &parsers, Duration::from_millis(900)).await;
+    assert!(o.tile.reason.as_deref().is_some_and(|w| w.starts_with("the structure check took longer than ")), "{o:?}");
+    assert_eq!(FINISH_BUDGET, FETCH_TIMEOUT + ARCHIFY_BUDGET, "what one download and Archify could always take");
 }

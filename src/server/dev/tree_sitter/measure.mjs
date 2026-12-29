@@ -9,8 +9,8 @@
 //   {before: V | null, after: V | null},  V = {lines, bad: [[from, to]], fns: [[name, from, to, branches, nesting, unsure]]}
 //
 // `bad` are the line ranges the parser couldn't read: a function with an error in it, or an error outside of every
-// function. Such a function isn't measured. `unsure` marks a function of `after` whose old version may be one of those:
-// `before` has errors, didn't give this function, and has its name in its text. kwant shows neither.
+// function. Such a function isn't measured. `unsure` marks a function of `after` whose old version may be one of those,
+// or may be in `before` under another name (`doubt` below). kwant shows neither.
 //
 // Counted like Archify (extract/ts/functions.mjs), so the same thresholds mean the same thing:
 // - branches: 1, +1 for each if (else-if too), loop, catch, conditional expression, case that isn't the default, and each
@@ -149,7 +149,8 @@ function measure(parser, lang, text) {
   const L = LANGS[lang];
   const tree = parser.parse(text);
   if (!tree) throw new Error('no tree');
-  const out = { lines: lineCount(text), bad: [], fns: [] };
+  // `cut`: the names of the functions with an error in them, for `doubt`
+  const out = { lines: lineCount(text), bad: [], cut: new Set(), fns: [] };
   const from = (n) => n.startPosition.row + 1;
   const to = (n) => n.endPosition.row + 1;
   const broken = tree.rootNode.hasError;
@@ -169,8 +170,10 @@ function measure(parser, lang, text) {
       const own = named ? nameOf(lang, n) || (type === 'accessor_declaration' ? n.children.find((c) => c && /^(get|set|init|add|remove)$/.test(c.type))?.type || '' : '') : type === 'arrow_expression_clause' ? '' : boundName(n) || '<anonymous>';
       const name = own ? prefix + own : prefix.replace(/\.$/, '') || '<anonymous>';
       fn = { name, bare: own.split('.').pop(), from: from(n), to: to(n), branches: 1, nesting: 0, bad: broken && (n.hasError || KEYWORDS.has(own)) };
-      if (fn.bad) out.bad.push([fn.from, fn.to]);
-      else out.fns.push(fn);
+      if (fn.bad) {
+        out.bad.push([fn.from, fn.to]);
+        out.cut.add(fn.bare);
+      } else out.fns.push(fn);
       depth = 0;
       prefix = `${name}.<locals>.`;
     } else if (L.owner.has(type)) {
@@ -199,7 +202,7 @@ function measure(parser, lang, text) {
         }
         if (c.type === 'inner_attribute_item' && type === 'source_file' && RUST_TEST.test(c.text)) {
           tree.delete();
-          return { lines: out.lines, bad: [], fns: [] };
+          return { lines: out.lines, bad: [], cut: new Set(), fns: [] };
         }
         if (!/_comment$/.test(c.type)) {
           const skip = test || (c.type === 'mod_item' && /^tests?$/.test(c.childForFieldName('name')?.text || ''));
@@ -213,6 +216,25 @@ function measure(parser, lang, text) {
   }
   tree.delete();
   return out;
+}
+
+/** Tells for a function of `b` whether nobody knows how it was in `a`, the version before (its text is `before`). */
+function doubt(a, b, before) {
+  if (!a || !(a.bad.length || b.bad.length)) return () => false;
+  const count = (v, name) => v.fns.reduce((n, y) => n + (y.name === name ? 1 : 0), 0);
+  const lines = before.split(/\r\n|\n|\r/);
+  const lost = a.bad.map(([from, to]) => lines.slice(from - 1, to).join('\n')).join('\n');
+  const named = (x) => Boolean(x.bare) && x.bare !== '<anonymous>';
+  const inside = (x, text) => new RegExp(`(?<![\\p{L}\\p{N}_])${x.bare.replace(/[^\p{L}\p{N}_]/gu, '\\$&')}(?![\\p{L}\\p{N}_])`, 'u').test(text);
+  return (x) => {
+    const was = count(a, x.name);
+    if (!was) {
+      // Its old version had an error, or an error around it (an `#if` in the class line) changed the name it goes by
+      return (a.bad.length > 0 && (!named(x) || inside(x, before))) || (b.bad.length > 0 && a.fns.some((y) => y.bare === x.bare));
+    }
+    // An overload: the name was read, but one of its functions wasn't, and this may be that one
+    return a.bad.length > 0 && (!named(x) || inside(x, lost)) && (count(b, x.name) > was || b.cut.has(x.bare));
+  };
 }
 
 const [pkg, job, outDir] = process.argv.slice(2);
@@ -231,14 +253,12 @@ for (const lang of Object.keys(LANGS)) {
     const text = (side) => (f[side] ? fs.readFileSync(path.join(job, `${f.i}.${side}`), 'utf8') : null);
     const [before, after] = [text('before'), text('after')];
     const [a, b] = [before, after].map((t) => (t === null ? null : measure(parser, lang, t)));
+    // RED PROOF, never merge: only a name that wasn't read at all is in doubt
     const known = new Set(a?.fns.map((x) => x.name));
-    const word = (s) => new RegExp(`(?<![\\p{L}\\p{N}_])${s.replace(/[^\p{L}\p{N}_]/gu, '\\$&')}(?![\\p{L}\\p{N}_])`, 'u').test(before);
+    const unsure = (x) => Boolean(a?.bad.length) && !known.has(x.name) && doubt(a, b, before)(x);
     const row = (x, unsure) => [x.name, x.from, x.to, x.branches, x.nesting, unsure];
-    const pack = (v, unsure) => v && { lines: v.lines, bad: v.bad, fns: v.fns.map((x) => row(x, unsure(x))) };
-    answer[f.i] = {
-      before: pack(a, () => false),
-      after: pack(b, (x) => Boolean(a?.bad.length) && !known.has(x.name) && (!x.bare || x.bare === '<anonymous>' || word(x.bare))),
-    };
+    const pack = (v, asked) => v && { lines: v.lines, bad: v.bad, fns: v.fns.map((x) => row(x, asked(x))) };
+    answer[f.i] = { before: pack(a, () => false), after: pack(b, unsure) };
   }
   parser.delete();
 }

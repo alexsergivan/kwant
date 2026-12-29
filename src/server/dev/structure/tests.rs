@@ -185,7 +185,7 @@ pub(super) fn push(dir: &Path, from: &str, to: &str) -> Vec<FileDiff> {
 async fn check(repo: &Repo, from: &str, to: &str, files: &[FileDiff], archify: &Path) -> (Tile, Vec<Found>) {
     match prepare(repo, from, to, files).await {
         Ok(mut w) => {
-            assert!(w.reader.is_none() && w.archify.len() == 1);
+            assert!(w.reader.is_empty() && w.archify.len() == 1);
             analysed(&w.archify.remove(0).1.unwrap_or_else(|why| panic!("{why}")), archify).await
         }
         Err(tile) => (tile, Vec::new()),
