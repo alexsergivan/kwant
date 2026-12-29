@@ -435,6 +435,9 @@ pub const CLAUDE_DISALLOWED_TOOLS: &[&str] = &[
     "SendMessage",
     "Skill(schedule)",
     "Skill(loop)",
+    // Its git worktrees: a bot works in its own folder. Goes with `mcp::own_folder`: change both or neither
+    "EnterWorktree",
+    "ExitWorktree",
 ];
 
 /// grok's own scheduler, for the same reason. Its subagents are already off (`--no-subagents`).
@@ -3459,6 +3462,17 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
         for pair in codex.iter().skip(1).step_by(2) {
             let table: toml::Table = pair.parse().unwrap();
             assert_eq!(table["features"].as_table().unwrap().values().next(), Some(&toml::Value::Boolean(false)), "{pair}");
+        }
+    }
+
+    #[test]
+    fn claude_starts_no_worktree_of_its_own() {
+        for windows in [false, true] {
+            let [_, list] = claude_disallowed_on(windows);
+            let off: Vec<&str> = list.split(',').collect();
+            assert!(off.contains(&"EnterWorktree") && off.contains(&"ExitWorktree"), "{list}");
+            // Helpers stay
+            assert!(!off.iter().any(|t| ["Bash", "Task", "Agent", "Workflow"].contains(t)), "{list}");
         }
     }
 
