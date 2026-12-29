@@ -29,8 +29,6 @@ import { devApi, devStore } from '../devMode';
 import { DevBadge } from './DevModeSwitch';
 import { glyphPx, iconKey, iconTitle, pixelIconFor } from '../spaceIcons';
 import { useRailJust, onRailJustEnd } from '../railJust';
-import { useSheetSlide } from '../useSheetSlide';
-import { SheetHandle } from './SheetHandle';
 
 const badge = (n: number) => (n > 99 ? '99+' : String(n));
 
@@ -342,8 +340,6 @@ interface SwitcherProps {
 }
 
 export const SpaceSwitcher: React.FC<SwitcherProps> = ({ spaces, currentId, onSwitch, onCreate, onOpenSpaceSettings, onOpenArchived, onClose, sheet, currentCounts }) => {
-  const sheetRef = useRef<HTMLDivElement>(null);
-  const slide = useSheetSlide(sheetRef, !!sheet, onClose);
   const ref = useRef<HTMLDivElement>(null);
   const current = spaces.find((s) => s.id === currentId);
   useEffect(() => {
@@ -444,9 +440,9 @@ export const SpaceSwitcher: React.FC<SwitcherProps> = ({ spaces, currentId, onSw
   if (sheet) {
     return (
       <div className="fixed inset-0 z-50 bg-scrim flex items-end" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-        <div ref={sheetRef} className="kw-sheet w-full max-h-[80vh] overflow-y-auto rounded-t-2xl bg-zinc-900 border-t border-zinc-800 p-3 pb-6 shadow-2xl">
-          <SheetHandle slide={slide} className="-mx-3 -mt-3 pb-2 pt-3" />
-          <p {...slide} className="px-2.5 pb-2 text-meta font-semibold text-zinc-500">Spaces</p>
+        <div className="kw-sheet w-full max-h-[80vh] overflow-y-auto rounded-t-2xl bg-zinc-900 border-t border-zinc-800 p-3 pb-6 shadow-2xl">
+          <div className="mx-auto mb-2 h-1 w-10 rounded-full bg-zinc-700" aria-hidden="true" />
+          <p className="px-2.5 pb-2 text-meta font-semibold text-zinc-500">Spaces</p>
           {list}
           {current?.moved_in && <MovedInCard space={current} server={here} />}
         </div>

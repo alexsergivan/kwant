@@ -42,8 +42,6 @@ import { addressToShow, choosePage, noteTitle, ownNewestPage, pageOpened, pageTe
 import { useBrowserPages } from '../useBrowserPages';
 import { BrowserPageStrip } from './BrowserPageStrip';
 import { secondsText } from '../clock';
-import { useSheetSlide } from '../useSheetSlide';
-import { SheetHandle } from './SheetHandle';
 
 const PHONE_QUERY = '(max-width: 639px)';
 /** 17b: the footer's pointing slot. It shrinks and truncates instead of spilling over the buttons, on one line. */
@@ -644,18 +642,19 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
       if (before && before.isConnected && before !== document.body) before.focus();
     };
   }, [isOpen, narrow]);
-  const pane = useRef<HTMLDivElement>(null);
-  const close = () => {
-    playSfx('click');
-    onClose();
-  };
-  const slide = useSheetSlide(pane, isOpen && narrow && !embedded, close);
+  // Dragging the grabber down more than 96 px closes the sheet; a tap does nothing
+  const [drag, setDrag] = useState<{ y0: number; dy: number } | null>(null);
+  const dragging = drag && drag.dy > 0 ? drag.dy : 0;
 
   if (!isOpen) return null;
   const switching = !!switcher && switcher.entries.length >= 2;
   const status = paneStatus({ running, finishedAt });
   const live = status.kind === 'browsing';
   const finished = status.kind === 'finished';
+  const close = () => {
+    playSfx('click');
+    onClose();
+  };
   const statusLine = (
     <p className="text-meta text-zinc-400 truncate flex items-center gap-1" aria-live="polite" data-pane-status={status.kind}>
       {live && <span aria-hidden="true" className="shrink-0 w-[7px] h-[7px] rounded-full bg-ok" />}
@@ -709,13 +708,13 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
       />
     )}
     <div
-      ref={pane}
       data-vm-pane=""
       data-pane-closing={closing || undefined}
       data-vm-embedded={embedded ? '' : undefined}
       role={narrow ? 'dialog' : undefined}
       aria-modal={narrow ? true : undefined}
       aria-label={narrow ? paneTitle : undefined}
+      style={dragging ? { transform: `translateY(${dragging}px)`, transition: 'none' } : undefined}
       className={`${
         embedded
           ? 'flex-1 min-h-0 w-full'
@@ -724,9 +723,28 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
           : `w-96 border-l border-zinc-800 h-full z-30 bg-zinc-950 shadow-2xl animate-in slide-in-from-right duration-200 ${closing ? 'translate-x-4 opacity-0' : ''}`
       } flex flex-col select-none transition-[transform,opacity] ease-out duration-150 motion-reduce:transition-none motion-reduce:animate-none`}
     >
-      {narrow && !embedded && <SheetHandle slide={slide} className="pb-1 pt-2" />}
+      {narrow && (
+        <div
+          data-vm-grabber=""
+          aria-hidden="true"
+          className="shrink-0 pt-2 pb-1 touch-none cursor-grab"
+          onPointerDown={(e) => {
+            (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
+            setDrag({ y0: e.clientY, dy: 0 });
+          }}
+          onPointerMove={(e) => drag && setDrag({ y0: drag.y0, dy: e.clientY - drag.y0 })}
+          onPointerUp={() => {
+            const far = !!drag && drag.dy > 96;
+            setDrag(null);
+            if (far) close();
+          }}
+          onPointerCancel={() => setDrag(null)}
+        >
+          <div className="mx-auto w-9 h-1 rounded-full bg-zinc-700" />
+        </div>
+      )}
       {/* Header: whose browser it is and whether it's browsing now (0.9.8 C) */}
-      <div {...slide} className={`${narrow ? 'h-[52px]' : 'h-14 bg-zinc-900/60'} border-b border-zinc-800 px-4 flex items-center justify-between gap-2`}>
+      <div className={`${narrow ? 'h-[52px]' : 'h-14 bg-zinc-900/60'} border-b border-zinc-800 px-4 flex items-center justify-between gap-2`}>
         <div className="flex items-center gap-2 min-w-0">
           <ModernAvatar role={whoBrowses ?? teamName} name={whoBrowses ?? teamName} size={24} modelBadge={false} />
           <div className="min-w-0">

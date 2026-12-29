@@ -79,8 +79,6 @@ import {
   type Suggestion,
   type TeamTemplate,
 } from '../teams/teamTemplates';
-import { useSheetSlide } from '../useSheetSlide';
-import { SheetHandle } from './SheetHandle';
 
 export const TEMPLATE_ICONS: Record<string, LucideIcon> = {
   inbox: Inbox,
@@ -599,8 +597,21 @@ const Sheet: React.FC<TeamPreviewSheetProps> = ({
     }
   };
 
-  // ---- phone: slides down to close, except while a team is made or a second suggestion is read (close() then stays)
-  const slide = useSheetSlide(rootRef, phone, close, () => phase !== 'creating' && !(isN && again && dPhase === 'reading'));
+  // ---- phone drag-to-close (past 30% of the sheet's height)
+  const drag = useRef<{ y: number; h: number } | null>(null);
+  const [dy, setDy] = useState(0);
+  const onGrabDown = (e: React.PointerEvent) => {
+    drag.current = { y: e.clientY, h: rootRef.current?.offsetHeight ?? 600 };
+    (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
+  };
+  const onGrabMove = (e: React.PointerEvent) => {
+    if (drag.current) setDy(Math.max(0, e.clientY - drag.current.y));
+  };
+  const onGrabUp = () => {
+    if (drag.current && dy > drag.current.h * 0.3) close();
+    drag.current = null;
+    setDy(0);
+  };
 
   // ---- header
   const src = isD && mode.kind === 'suggest' ? (mode.workspace_path || mode.repo_url || '') : '';
@@ -1255,14 +1266,19 @@ const Sheet: React.FC<TeamPreviewSheetProps> = ({
       aria-busy={busy || undefined}
       data-team-sheet={isD ? 'suggest' : t?.id ?? templateId}
       onClick={(e) => e.stopPropagation()}
+      style={phone && dy ? { transform: `translateY(${dy}px)` } : undefined}
       className={
         phone
           ? 'absolute inset-x-0 bottom-0 max-h-[92%] flex flex-col rounded-t-2xl bg-zinc-900 border-t border-zinc-800 outline-none animate-[t-sheet_200ms_ease-out] motion-reduce:animate-none'
           : 'w-[576px] max-w-[calc(100vw-32px)] max-h-[calc(100vh-48px)] flex flex-col overflow-hidden rounded-2xl bg-zinc-900 border border-zinc-800 shadow-panel outline-none animate-[t-rise_180ms_ease-out] motion-reduce:animate-none'
       }
     >
-      {phone && <SheetHandle slide={slide} className="pb-2 pt-2" />}
-      <header {...slide} className={`flex items-center gap-3 ${phone ? 'px-4 pt-1 pb-3' : 'px-5 py-4'} border-b border-zinc-800`}>
+      {phone && (
+        <div aria-hidden="true" className="h-5 shrink-0 grid place-items-center touch-none cursor-grab" onPointerDown={onGrabDown} onPointerMove={onGrabMove} onPointerUp={onGrabUp} onPointerCancel={onGrabUp}>
+          <span className="w-9 h-1 rounded-full bg-zinc-700" />
+        </div>
+      )}
+      <header className={`flex items-center gap-3 ${phone ? 'px-4 pt-1 pb-3' : 'px-5 py-4'} border-b border-zinc-800`}>
         {glyph === 'sparkles' ? (
           <span aria-hidden="true" className="w-10 h-10 rounded-[11px] shrink-0 grid place-items-center bg-sky-400/15 text-sky-400 ring-1 ring-inset ring-sky-300/20">
             <Sparkles size={20} />

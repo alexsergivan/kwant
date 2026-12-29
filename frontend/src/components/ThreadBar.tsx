@@ -4,8 +4,6 @@ import { Archive, ArchiveRestore, ArrowLeft, ArrowRightLeft, Check, ChevronDown,
 import { Badge, BadgeKind, Thread, TurnMap, sortThreads, threadBadge, writingBadge } from '../threads';
 import { useKeyboardUp } from '../keyboard';
 import { leaveToIme } from '../ime';
-import { useSheetSlide } from '../useSheetSlide';
-import { SheetHandle } from './SheetHandle';
 
 const BADGE_STYLE: Record<BadgeKind, string> = {
   working: 'text-sky-300 bg-sky-500/10 border-sky-500/30',
@@ -241,7 +239,6 @@ export const ThreadPicker: React.FC<ThreadBarProps> = ({
     setOpen(false);
     triggerRef.current?.focus();
   };
-  const slide = useSheetSlide(sheetRef, open, close);
   useEffect(() => {
     if (!open) return;
     sheetRef.current?.querySelector<HTMLElement>('button')?.focus();
@@ -306,11 +303,9 @@ export const ThreadPicker: React.FC<ThreadBarProps> = ({
               aria-label={`Conversations with ${kwantName}`}
               className="kw-sheet relative max-h-[70vh] flex flex-col rounded-t-2xl bg-raised border-t border-ink/10 pb-[env(safe-area-inset-bottom)] shadow-2xl"
             >
-              <SheetHandle slide={slide} />
-              {/* The dialog's own name, shown: with the handle alone there was hardly anything to slide by. */}
-              <p {...slide} aria-hidden="true" className="shrink-0 truncate px-4 pb-2 pt-3 text-meta font-semibold text-muted">
-                Conversations with {kwantName}
-              </p>
+              <div className="shrink-0 flex justify-center pt-2 pb-1" aria-hidden="true">
+                <span className="w-9 h-1 rounded-sm bg-zinc-700" />
+              </div>
               <ul className="overflow-y-auto py-1" role="list">
                 <li>
                   <button type="button" onClick={create} disabled={creating} className={`${sheetRow} text-accent-ink disabled:opacity-60`}>

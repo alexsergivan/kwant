@@ -51,8 +51,6 @@ import {
   whatsappUrl,
 } from '../pocketShare';
 import { copyText } from '../copyText';
-import { useSheetSlide } from '../useSheetSlide';
-import { SheetHandle } from './SheetHandle';
 
 /** What both layers need to know about a pocket. `join` when the caller has it (the chat card's live read). */
 export interface SharePocket {
@@ -181,13 +179,10 @@ const Frame: React.FC<{
   onClose: () => void;
   data: Record<string, string>;
   className?: string;
-  /** On a phone it slides the sheet down (useSheetSlide). */
-  header: React.ReactNode;
   children: React.ReactNode;
-}> = ({ phone, titleId, onClose, data, className = '', header, children }) => {
+}> = ({ phone, titleId, onClose, data, className = '', children }) => {
   const root = useRef<HTMLDivElement>(null);
   useEscapeLayer(root, true, onClose, { modal: true });
-  const slide = useSheetSlide(root, phone, onClose);
   return createPortal(
     <div className={`fixed inset-0 z-[80] ${phone ? '' : 'grid place-items-center p-6'} bg-scrim`} onClick={onClose} data-share-scrim>
       <div
@@ -202,10 +197,7 @@ const Frame: React.FC<{
           phone ? 'absolute inset-x-0 bottom-0 max-h-[94%] rounded-t-2xl border-t border-hairline-strong' : 'max-h-[calc(100vh-48px)] w-[480px] max-w-[calc(100vw-32px)] rounded-2xl border border-hairline-strong shadow-raised'
         } ${className}`}
       >
-        {phone && <SheetHandle slide={slide} />}
-        <div {...slide} className="flex shrink-0 items-start gap-3 border-b border-hairline px-4 pb-3 pt-3 sm:px-5 sm:pt-4">
-          {header}
-        </div>
+        {phone && <span aria-hidden="true" className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-zinc-600" />}
         {children}
       </div>
     </div>,
@@ -477,26 +469,22 @@ export const PocketShareSheet: React.FC<PocketShareSheetProps> = ({ pocket, onCl
   };
 
   return (
-    <Frame
-      phone={phone} titleId={titleId} onClose={onClose}
-      data={{ 'data-share-sheet': url ? 'link' : loading ? 'loading' : noBox ? 'no-box' : failed ? 'failed' : 'no-link' }}
-      header={
-        <>
-          <KitFace kit={pocket.kit} size={phone ? 40 : 32} />
-          <div className="min-w-0 flex-1">
-            <h2 id={titleId} className="break-words text-title font-bold leading-7 text-zinc-50 sm:text-body sm:leading-6">
-              Share {pocket.title}
-            </h2>
-            {step && (
-              <p className="text-ui leading-5 text-sky-200 sm:text-meta" data-share-step>
-                {step}
-              </p>
-            )}
-          </div>
-          <CloseX onClose={onClose} />
-        </>
-      }
-    >
+    <Frame phone={phone} titleId={titleId} onClose={onClose} data={{ 'data-share-sheet': url ? 'link' : loading ? 'loading' : noBox ? 'no-box' : failed ? 'failed' : 'no-link' }}>
+      <div className="flex shrink-0 items-start gap-3 border-b border-hairline px-4 pb-3 pt-3 sm:px-5 sm:pt-4">
+        <KitFace kit={pocket.kit} size={phone ? 40 : 32} />
+        <div className="min-w-0 flex-1">
+          <h2 id={titleId} className="break-words text-title font-bold leading-7 text-zinc-50 sm:text-body sm:leading-6">
+            Share {pocket.title}
+          </h2>
+          {step && (
+            <p className="text-ui leading-5 text-sky-200 sm:text-meta" data-share-step>
+              {step}
+            </p>
+          )}
+        </div>
+        <CloseX onClose={onClose} />
+      </div>
+
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-4 sm:px-5">
         {url ? (
           <>

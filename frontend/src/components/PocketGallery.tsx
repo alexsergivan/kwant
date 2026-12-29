@@ -47,8 +47,6 @@ import {
   type SplitAnswers,
   type WallAnswers,
 } from '../pocketGallery';
-import { useSheetSlide } from '../useSheetSlide';
-import { SheetHandle } from './SheetHandle';
 
 // kg1 pocket-gallery (design.md B.1-B.4, B.7). The gallery (step 1), at most 3 questions (step 2) and Make it,
 // which sends one prefilled message to the chat's bot through the composer's own send path. Step 3 (kg1b): the sheet
@@ -741,7 +739,6 @@ export const PocketGallerySheet: React.FC<PocketGallerySheetProps> = ({ botName,
     modal: true,
     fallback: () => document.querySelector<HTMLElement>('[data-composer-plus]'),
   });
-  const slide = useSheetSlide(root, phone, onClose, () => !sending);
 
   useEffect(() => {
     void loadPocketSettings();
@@ -954,8 +951,8 @@ export const PocketGallerySheet: React.FC<PocketGallerySheetProps> = ({ botName,
             : `${step.at === 'gallery' ? 'w-[680px]' : 'w-[520px]'} max-h-[calc(100vh-48px)] max-w-[calc(100vw-32px)] rounded-2xl border border-hairline-strong shadow-raised`
         }`}
       >
-        {phone && <SheetHandle slide={slide} />}
-        <div {...slide} className="shrink-0 px-4 pb-3 pt-3 sm:px-5 sm:pt-5">{header}</div>
+        {phone && <span aria-hidden="true" className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-zinc-600" />}
+        <div className="shrink-0 px-4 pb-3 pt-3 sm:px-5 sm:pt-5">{header}</div>
         <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-4 sm:px-5 sm:pb-5">{body}</div>
         {dock}
       </div>

@@ -68,15 +68,6 @@ function dialogAbove(root: Element): boolean {
   );
 }
 
-/** What each open layer answers to `escapeKeeps`. */
-const keeping = new WeakMap<Element, () => boolean>();
-/** Whether Escape would leave this layer open because something typed or changed in it would be lost. */
-export const escapeKeeps = (root: Element): boolean => keeping.get(root)?.() ?? false;
-/** What each open layer answers to `slideKeeps`. */
-const typedIn = new WeakMap<Element, () => boolean>();
-/** Whether a slide would lose something: what Escape keeps, and text typed into any field of the layer, focused or not. A saved value left read-only doesn't count. */
-export const slideKeeps = (root: Element): boolean => escapeKeeps(root) || (typedIn.get(root)?.() ?? false);
-
 /** Open layers, oldest first. Only the last one acts on Escape. */
 const layers: object[] = [];
 
@@ -121,8 +112,6 @@ export function useEscapeLayer(rootRef: RefObject<HTMLElement | null>, open: boo
     };
     const onFocus = (e: FocusEvent) => track(e.target as Element);
     root?.addEventListener('focusin', onFocus);
-    if (root) keeping.set(root, () => !!latest.current.opts.unsaved || keepsText(root, typing));
-    if (root) typedIn.set(root, () => [...firstSeen].some(([el, first]) => el.isConnected && root.contains(el) && !el.readOnly && !el.closest('[data-editor]') && el.value !== first));
     // A dialog root with no tabindex can't take focus, so focus would stay in the page behind: give it -1 for as
     // long as the dialog is open (and take it back only if we added it).
     const madeFocusable = modal && !!root && !root.hasAttribute('tabindex');
@@ -158,8 +147,9 @@ export function useEscapeLayer(rootRef: RefObject<HTMLElement | null>, open: boo
       if (e.key !== 'Escape' || (o.covered ? o.covered() : dialogAbove(root))) return;
       const t = window.setTimeout(() => {
         timers.delete(t);
-        if (e.defaultPrevented || !root.isConnected || escapeKeeps(root)) return;
-        latest.current.close();
+        const { close: done, opts: now } = latest.current;
+        if (e.defaultPrevented || !root.isConnected || now.unsaved || keepsText(root, typing)) return;
+        done();
       });
       timers.add(t);
     };
@@ -167,8 +157,6 @@ export function useEscapeLayer(rootRef: RefObject<HTMLElement | null>, open: boo
     return () => {
       layers.splice(layers.indexOf(me), 1);
       root?.removeAttribute('data-escape-layer');
-      if (root) keeping.delete(root);
-      if (root) typedIn.delete(root);
       root?.removeEventListener('focusin', onFocus);
       window.removeEventListener('keydown', onKey);
       timers.forEach((t) => window.clearTimeout(t));

@@ -6,8 +6,6 @@ import { devApi, devStore } from '../devMode';
 import { forgeChoiceName, forgeConnectedText, forgeHost, type LooseSource } from '../looseEnds';
 import type { OtherForge } from '../devMode';
 import { GitHubConnectForm } from './LooseEndsView';
-import { useSheetSlide } from '../useSheetSlide';
-import { SheetHandle } from './SheetHandle';
 
 /**
  * One GitHub connect form, opened in place (0.7.3 B1). Every Connect GitHub (the Dev desk's status
@@ -100,7 +98,6 @@ const GitHubConnectLayer: React.FC<{ req: GitHubConnectRequest; onClose: () => v
     if (a?.isConnected) window.setTimeout(() => a.focus({ preventScroll: true }), 0);
   };
   useEscapeLayer(ref, true, close, { modal: true, fallback: () => (req.anchor?.isConnected ? req.anchor : null) });
-  const slide = useSheetSlide(ref, phone, close);
 
   // The desktop popover follows its button and its own height (the card, then the token field).
   useLayoutEffect(() => {
@@ -136,9 +133,9 @@ const GitHubConnectLayer: React.FC<{ req: GitHubConnectRequest; onClose: () => v
 
   const title = connectTitle(req);
   const form = req.forge ? (
-    <GitHubConnectForm onAdded={onAdded} onCancel={close} land scroll={false} slide={slide} heading={title} forge={{ url: req.forge.url, choice: req.forge.forge }} />
+    <GitHubConnectForm onAdded={onAdded} onCancel={close} land scroll={false} heading={title} forge={{ url: req.forge.url, choice: req.forge.forge }} />
   ) : (
-    <GitHubConnectForm onAdded={onAdded} onCancel={close} land scroll={false} slide={slide} />
+    <GitHubConnectForm onAdded={onAdded} onCancel={close} land scroll={false} />
   );
 
   if (phone)
@@ -146,7 +143,9 @@ const GitHubConnectLayer: React.FC<{ req: GitHubConnectRequest; onClose: () => v
       <div className="fixed inset-0 z-[70] flex flex-col justify-end" data-github-connect-sheet>
         <button type="button" aria-label="Close" tabIndex={-1} onClick={close} className="absolute inset-0 bg-scrim cursor-default" />
         <div ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-label={title} className="kw-sheet outline-none relative max-h-[88vh] overflow-y-auto rounded-t-2xl bg-zinc-900 border-t border-zinc-800 p-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] shadow-2xl">
-          <SheetHandle slide={slide} className="-mx-2 -mt-2 pb-2 pt-3" />
+          <div className="flex justify-center pt-1 pb-2" aria-hidden="true">
+            <span className="w-9 h-1 rounded-sm bg-zinc-700" />
+          </div>
           {form}
         </div>
       </div>,

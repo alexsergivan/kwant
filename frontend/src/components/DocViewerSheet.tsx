@@ -4,10 +4,7 @@ import { AlertTriangle, ChevronLeft, ChevronRight, CircleCheck, Copy, RotateCw, 
 import { CiteState, DocPage, copyQuote, docKind, formatSize, spaceDocsApi, updatedWhen } from '../spaceDocs';
 import { DocMark } from './DocMark';
 import { sheetShown } from '../pwa';
-import { useMedia } from '../useMedia';
 import { copyText } from '../copyText';
-import { useSheetSlide } from '../useSheetSlide';
-import { SheetHandle } from './SheetHandle';
 
 const focusRing = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400';
 const secondaryBtn = `inline-flex items-center justify-center gap-1.5 px-3 rounded-lg text-meta font-medium text-zinc-200 border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 disabled:opacity-40 disabled:pointer-events-none ${focusRing}`;
@@ -46,9 +43,6 @@ export const DocViewerSheet: React.FC<{ open: DocViewerOpen; onClose: () => void
   const bodyRef = useRef<HTMLDivElement>(null);
   const markRef = useRef<HTMLElement>(null);
   const subId = useId();
-  // From 640 px it is a panel at the side.
-  const phone = useMedia('(max-width: 639px)');
-  const slide = useSheetSlide(panelRef, phone, onClose);
   const gone = open.check === 'gone' || data === 'gone';
   const missing = open.check === 'missing';
 
@@ -184,8 +178,10 @@ export const DocViewerSheet: React.FC<{ open: DocViewerOpen; onClose: () => void
           shown ? 'translate-x-0 translate-y-0' : 'translate-y-full sm:translate-y-0 sm:translate-x-full'
         }`}
       >
-        {phone && <SheetHandle slide={slide} />}
-        <div {...slide} className="flex items-start gap-2.5 py-3 pl-5 pr-3 border-b border-zinc-800/80 bg-zinc-900/30">
+        <div className="sm:hidden flex justify-center pt-2" aria-hidden="true">
+          <span className="w-9 h-1 rounded-full bg-zinc-700" />
+        </div>
+        <div className="flex items-start gap-2.5 py-3 pl-5 pr-3 border-b border-zinc-800/80 bg-zinc-900/30">
           <DocMark name={file} size={28} />
           <div className="min-w-0 flex-1">
             <h3 className="text-ui font-semibold text-zinc-100 truncate" title={file}>

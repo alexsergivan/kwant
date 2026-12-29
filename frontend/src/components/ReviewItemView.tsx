@@ -68,8 +68,6 @@ import {
 
 export type { ReviewDone, ReviewEntry } from '../reviewItem';
 import { atClock } from '../clock';
-import { useSheetSlide } from '../useSheetSlide';
-import { SheetHandle } from './SheetHandle';
 
 /** The calls the view makes; tests and screenshots pass a fake. */
 export interface ReviewItemApi {
@@ -1177,7 +1175,6 @@ export const Modal: React.FC<{ title: string; titleIcon?: React.ReactNode; phone
 }) => {
   const box = useRef<HTMLDivElement>(null);
   const id = useId();
-  const slide = useSheetSlide(box, phone, onClose);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   useEffect(() => {
@@ -1219,8 +1216,8 @@ export const Modal: React.FC<{ title: string; titleIcon?: React.ReactNode; phone
         }`}
         data-review-dialog
       >
-        {phone && <SheetHandle slide={slide} />}
-        <div {...slide} className="flex items-center gap-2 px-4 pt-3 pb-2">
+        {phone && <div className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-zinc-600" aria-hidden="true" />}
+        <div className="flex items-center gap-2 px-4 pt-3 pb-2">
           {titleIcon}
           <h2 id={`${id}-t`} className="min-w-0 flex-1 text-body font-semibold text-zinc-50 break-words">
             {title}

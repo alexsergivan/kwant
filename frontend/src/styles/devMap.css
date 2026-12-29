@@ -123,6 +123,7 @@
 .kw-dm-scrim { position: fixed; inset: 0; z-index: 60; background: color-mix(in srgb, var(--kw-surface-rail) 62%, transparent); }
 .kw-dm-sheet { position: fixed; left: 0; right: 0; bottom: 0; z-index: 61; max-height: 86vh; overflow-y: auto; border-radius: 18px 18px 0 0; border: 1px solid var(--kw-hairline-strong); border-bottom: 0; background: var(--kw-surface-overlay); box-shadow: theme('boxShadow.raised'); padding: 10px 16px calc(20px + env(safe-area-inset-bottom)); animation: kw-dm-up 180ms var(--kw-ease) both; }
 .kw-dm-sheet .kw-dm-panel { padding: 0; }
+.kw-dm-grab { width: 40px; height: 4px; border-radius: 4px; background: var(--kw-hairline-strong); margin: 0 auto 12px; }
 /* B2a linked folders (design §7): a second region with a teal dashed border; amber card when the folder is gone. */
 .kw-dm-region[data-linked] { pointer-events: none; border-color: color-mix(in srgb, var(--kw-ok) 55%, transparent); background: color-mix(in srgb, var(--kw-ok) 4%, transparent); }
 .kw-dm-region[data-missing] { border-color: color-mix(in srgb, var(--kw-warn) 50%, transparent); background: color-mix(in srgb, var(--kw-warn) 5%, transparent); }

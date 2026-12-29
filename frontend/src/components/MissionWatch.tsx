@@ -44,8 +44,6 @@ import {
 } from '../missionWatch';
 import { inlineCodeClass } from './markdownInline';
 import { OwnerAvatar, UndoToast } from './MissionBoardView';
-import { useSheetSlide } from '../useSheetSlide';
-import { SheetHandle } from './SheetHandle';
 
 const ring = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent';
 const ghostBtn = `inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[32px] px-3 rounded-lg border border-ink/10 bg-ink/[.03] text-meta font-medium text-zinc-100 hover:bg-ink/[.07] disabled:opacity-50 ${ring}`;
@@ -198,8 +196,6 @@ export const WatchSetup: React.FC<{
     }
   };
 
-  const slide = useSheetSlide(box, phone, onClose);
-
   const watcher = watch?.kwant_name ?? picked?.name ?? 'the watcher';
   const shell = phone
     ? 'fixed inset-x-0 bottom-0 z-50 max-h-[85vh] overflow-y-auto rounded-t-[18px] border-t border-ink/10 bg-surface-overlay px-4 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl'
@@ -318,8 +314,8 @@ export const WatchSetup: React.FC<{
     <>
       {phone && <div aria-hidden="true" className="fixed inset-0 z-40 bg-scrim" onClick={onClose} data-watch-backdrop />}
       <div ref={box} id={id} role="dialog" aria-modal={phone ? true : undefined} aria-labelledby={titleId} onKeyDown={onKeyDown} className={shell} data-watch-setup={phone ? 'sheet' : 'popover'} data-mission-id={mission.id}>
-        {phone && <SheetHandle slide={slide} className="-mx-4 -mt-2 pb-3 pt-2" />}
-        <h4 {...slide} id={titleId} className={`mb-2 flex items-center gap-2 font-[650] text-zinc-100 ${phone ? 'text-body' : 'text-ui'}`}>
+        {phone && <div aria-hidden="true" className="mx-auto mb-3 h-1 w-10 rounded-full bg-ink/15" />}
+        <h4 id={titleId} className={`mb-2 flex items-center gap-2 font-[650] text-zinc-100 ${phone ? 'text-body' : 'text-ui'}`}>
           <Eye size={16} aria-hidden="true" />
           Watch this mission
         </h4>

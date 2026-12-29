@@ -6,7 +6,6 @@ import { MarkdownRenderer } from './MarkdownRenderer';
 import { useEscapeLayer } from '../escape';
 import { useMedia } from '../useMedia';
 import { useSheetSlide } from '../useSheetSlide';
-import { SheetHandle } from './SheetHandle';
 import { PHONE_QUERY } from '../layout';
 import type { SpaceView } from '../nav';
 import {
@@ -85,6 +84,7 @@ export const WhatsNewSheetView: React.FC<SheetProps> = ({ entry, changelog, phon
   useEscapeLayer(rootRef, true, onClose, { modal: true });
   // On a phone, the handle and the whole header slide the sheet down to close it. The list below only scrolls.
   const slide = useSheetSlide(rootRef, phone, onClose);
+  const grab = phone ? 'select-none touch-pinch-zoom' : '';
 
   // Switching views starts at the top, with focus on the new title (as a page change would).
   const first = useRef(true);
@@ -121,7 +121,7 @@ export const WhatsNewSheetView: React.FC<SheetProps> = ({ entry, changelog, phon
 
   const main = (
     <>
-      <div {...slide} className={`flex shrink-0 items-center ${phone ? 'gap-3 py-3 pl-[18px] pr-[52px]' : 'gap-3.5 pb-3.5 pl-6 pr-14 pt-5'}`}>
+      <div {...slide} className={`${grab} flex shrink-0 items-center ${phone ? 'gap-3 py-3 pl-[18px] pr-[52px]' : 'gap-3.5 pb-3.5 pl-6 pr-14 pt-5'}`}>
         <span className={`grid shrink-0 place-items-center rounded-xl bg-surface-overlay ring-1 ring-inset ring-hairline ${phone ? 'h-10 w-10' : 'h-11 w-11'}`}>
           <WhatsNewMark size={phone ? 26 : 30} />
         </span>
@@ -243,7 +243,7 @@ export const WhatsNewSheetView: React.FC<SheetProps> = ({ entry, changelog, phon
 
   const all = (
     <>
-      <div {...slide} className={`flex shrink-0 flex-col items-start gap-1 ${phone ? 'py-3 pl-[18px] pr-[52px]' : 'pb-3.5 pl-6 pr-14 pt-5'}`}>
+      <div {...slide} className={`${grab} flex shrink-0 flex-col items-start gap-1 ${phone ? 'py-3 pl-[18px] pr-[52px]' : 'pb-3.5 pl-6 pr-14 pt-5'}`}>
         {notesOnly ? (
           <p className="m-0 text-meta leading-[18px] text-zinc-400" data-whats-new-eyebrow>
             {date ? `Released ${date}` : 'New version'}
@@ -277,7 +277,7 @@ export const WhatsNewSheetView: React.FC<SheetProps> = ({ entry, changelog, phon
 
   return (
     <div
-      className={`fixed inset-0 z-[80] bg-scrim ${phone ? 'flex items-end' : 'grid place-items-center p-10'}`}
+      className={`fixed inset-0 z-[80] bg-scrim ${phone ? 'flex items-end transition-colors duration-200 has-[[data-sheet-leaving]]:bg-transparent' : 'grid place-items-center p-10'}`}
       onClick={onClose}
       data-whats-new={entry.version}
     >
@@ -294,7 +294,11 @@ export const WhatsNewSheetView: React.FC<SheetProps> = ({ entry, changelog, phon
             : 'relative flex max-h-[min(760px,calc(100vh-80px))] w-[640px] max-w-[calc(100vw-32px)] flex-col overflow-hidden rounded-2xl border border-ink/[0.14] bg-surface-raised shadow-panel outline-none animate-[t-rise_180ms_ease-out] motion-reduce:animate-none'
         }
       >
-        {phone && <SheetHandle slide={slide} />}
+        {phone && (
+          <div {...slide} aria-hidden="true" className={`${grab} shrink-0 pt-2`} data-sheet-handle>
+            <span className="mx-auto block h-1 w-9 rounded bg-zinc-700" />
+          </div>
+        )}
         {page === 'all' ? all : main}
       </div>
     </div>
