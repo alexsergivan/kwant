@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { AlertTriangle, CheckCircle2, ExternalLink, Globe, KeyRound, Loader2, MinusCircle, Monitor, Plug } from 'lucide-react';
 import { ModernAvatar } from './ModernAvatar';
-import { Suggestion, SuggestionMeta, failureText, inputKey, inputLabel, installPayload, runsLine, suggestionView } from '../mcpSuggestions';
+import { Suggestion, SuggestionMeta, failureText, inputKey, inputLabel, installPayload, runsLine, suggestionView, valueRefused } from '../mcpSuggestions';
 import { inDesktopApp } from '../externalLinks';
 import { type SignInDeadEnd, type SignInDeadEndCode, signInDeadEnd } from '../mcpSignInDeadEnd';
 import type { SuggestionServerState } from '../suggestionServerState';
@@ -53,6 +53,8 @@ export const McpSuggestionCard: React.FC<McpSuggestionCardProps> = ({
   const [values, setValues] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<'install' | 'dismiss' | 'signin' | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** Install was pressed with a required field still empty. */
+  const [blank, setBlank] = useState(false);
   const [dismissError, setDismissError] = useState<string | null>(null);
   const [signInError, setSignInError] = useState<string | SignInDeadEnd | null>(null);
 
@@ -69,6 +71,7 @@ export const McpSuggestionCard: React.FC<McpSuggestionCardProps> = ({
   const install = async () => {
     if (!pending || busy) return;
     const { body, missing } = installPayload(view.inputs, values);
+    setBlank(missing.length > 0);
     if (missing.length) {
       setError(`Fill in ${missing.join(', ')} first.`);
       return;
@@ -193,7 +196,7 @@ export const McpSuggestionCard: React.FC<McpSuggestionCardProps> = ({
                     data-lpignore="true"
                     required={i.required}
                     aria-describedby={i.description || note ? `${id}-hint` : undefined}
-                    aria-invalid={!!failure || undefined}
+                    aria-invalid={(blank ? i.required && !values[key]?.trim() : !!failure && valueRefused(failure, i, view.inputs)) || undefined}
                     disabled={installing || busy !== null}
                     value={values[key] ?? ''}
                     placeholder={i.placeholder && !i.secret ? i.placeholder : i.secret ? 'Paste it here' : ''}

@@ -33,6 +33,7 @@ import {
   cleanPastedCode,
   cliName,
   codeAriaLabel,
+  codeRefused,
   deviceLabel,
   dismiss,
   heroText,
@@ -372,6 +373,8 @@ const ClaudePaste: React.FC<{ api: LoginApi; phone: boolean; onDone: () => void;
   const [opened, setOpened] = useState(false);
   const [code, setCode] = useState('');
   const [bad, setBad] = useState(false);
+  /** The code never got an answer: only words, the code may be fine. */
+  const [unsent, setUnsent] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const field = useRef<HTMLInputElement>(null);
   const tab = useRef<Window | null>(null);
@@ -442,6 +445,7 @@ const ClaudePaste: React.FC<{ api: LoginApi; phone: boolean; onDone: () => void;
     const c = cleanPastedCode(code);
     if (!c || !sid) return;
     setBad(false);
+    setUnsent(null);
     try {
       const next = await api.submitCode('claude', sid, c);
       setS(next);
@@ -450,8 +454,9 @@ const ClaudePaste: React.FC<{ api: LoginApi; phone: boolean; onDone: () => void;
         setBad(true);
         field.current?.focus();
       }
-    } catch {
-      setBad(true);
+    } catch (err) {
+      if (codeRefused(err)) setBad(true);
+      else setUnsent(err instanceof LoginError && err.status === 0 ? 'Couldn’t reach the server. Check your connection and try again.' : 'That didn’t send. Try again.');
       field.current?.focus();
     }
   };
@@ -524,6 +529,7 @@ const ClaudePaste: React.FC<{ api: LoginApi; phone: boolean; onDone: () => void;
               onChange={(e) => {
                 setCode(e.target.value);
                 setBad(false);
+                setUnsent(null);
               }}
               onPaste={(e) => {
                 const t = e.clipboardData.getData('text');
@@ -531,13 +537,14 @@ const ClaudePaste: React.FC<{ api: LoginApi; phone: boolean; onDone: () => void;
                   e.preventDefault();
                   setCode(cleanPastedCode(t));
                   setBad(false);
+                  setUnsent(null);
                 }
               }}
               placeholder="Paste the code"
               autoComplete="off"
               spellCheck={false}
               aria-invalid={bad || undefined}
-              aria-describedby={bad ? `${fieldId}-err` : undefined}
+              aria-describedby={bad || unsent ? `${fieldId}-err` : undefined}
               className={`flex-1 min-w-0 rounded-lg border bg-zinc-950/70 px-3 font-mono text-zinc-100 placeholder:text-zinc-500 ${phone ? 'h-11 text-body' : 'h-9 text-ui'} ${
                 bad ? 'border-bad' : 'border-zinc-700'
               } ${FOCUS}`}
@@ -551,9 +558,9 @@ const ClaudePaste: React.FC<{ api: LoginApi; phone: boolean; onDone: () => void;
               Sign in
             </Btn>
           </div>
-          {bad ? (
+          {bad || unsent ? (
             <p id={`${fieldId}-err`} className="text-meta text-bad mt-1.5" role="alert">
-              That code didn’t work. Copy the whole code from claude.ai and paste it again.
+              {unsent ?? 'That code didn’t work. Copy the whole code from claude.ai and paste it again.'}
             </p>
           ) : null}
         </form>

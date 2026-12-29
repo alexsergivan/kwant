@@ -6,7 +6,7 @@ import { chromium } from 'playwright-core';
 import { findChrome } from './realApp.mjs';
 import { buildRings, openRings, readRing } from './focusRingsPage.mjs';
 import { redBorder, setTheme } from './fieldMistakePlaces.mjs';
-import { WRONG } from './wrongValuePlaces.mjs';
+import { answer, SENT, WAYS, WRONG } from './wrongValuePlaces.mjs';
 
 const chrome = findChrome();
 const skip = !chrome && !process.env.CI && 'needs Chrome or Chromium: set CHROMIUM to its path';
@@ -38,14 +38,14 @@ describe('a wrong value has a red border', { skip, concurrency: 3 }, () => {
     const page = await openRings(browser, app, { view, width });
     try { await use(page); assert.deepEqual(page.errors, []); } finally { await page.context().close(); }
   };
-  const isRed = async (page, { place, at, box, own }, width) => {
+  const isRed = async (page, { place, at, box, own, offset = '2px' }, width) => {
     await page.locator(`${at}[aria-invalid="true"]`).first().waitFor();
     for (const theme of ['dark', 'light']) {
       await setTheme(page, theme);
       const where = `${place}, ${width} px, ${theme}`, now = await page.evaluate(look, [at, box]), ring = await page.evaluate(readRing, '[data-edge]');
       assert.deepEqual([now.focus, now.width, await page.evaluate(redBorder, at)], [true, '1px', 1], `${where}: red while you are in it`);
       if (own) assert.ok(now.shadow, `${where}: its ring`);
-      else assert.deepEqual([ring.style, ring.width, ring.offset, ring.cut, (await page.evaluate(violets)).includes(ring.color)], ['solid', '2px', '2px', [], true], `${where}: kwant's ring, whole (${ring.color})`);
+      else assert.deepEqual([ring.style, ring.width, ring.offset, ring.cut, (await page.evaluate(violets)).includes(ring.color)], ['solid', '2px', offset, [], true], `${where}: kwant's ring, whole (${ring.color})`);
       await page.evaluate(() => { globalThis.was = document.activeElement; was.blur(); });
       if (await page.locator(`${at}[aria-invalid="true"]`).count()) assert.equal(await page.evaluate(redBorder, at), 1, `${where}: red without the focus`);
       await page.evaluate(() => was.focus());
@@ -58,7 +58,7 @@ describe('a wrong value has a red border', { skip, concurrency: 3 }, () => {
         await page.keyboard.press('Tab');
         await p.open?.(page);
         for (const make of [p.wrong, p.refused].filter(Boolean)) { await make(page); await isRed(page, p, width); }
-        if (p.fine) assert.deepEqual([await page.evaluate(redBorder, p.fine), await page.locator(p.fine).getAttribute('aria-invalid')], [null, null], 'the other field is fine');
+        if (p.fine) assert.deepEqual([await page.evaluate(redBorder, p.fine), await page.locator(p.fine).getAttribute('aria-invalid') === 'true'], [null, false], 'the other field is fine');
       })));
     });
     if (p.failed) test(`${p.place}: when a good value couldn't be sent or saved, only the words say so`, async () => {
@@ -75,6 +75,36 @@ describe('a wrong value has a red border', { skip, concurrency: 3 }, () => {
       });
     });
   }
+
+  for (const { place, view, at, open, path, go, more, never } of SENT) {
+    test(`${place}: however sending a good value fails, the field stays plain and only the words say so`, async () => {
+      await on(view, 390, async (page) => {
+        await open?.(page);
+        for (const [way, how] of Object.entries({ ...WAYS, ...more })) {
+          await answer(page, path, how);
+          const sent = page.waitForRequest((r) => r.method() !== 'GET');
+          await go(page);
+          await sent;
+          const alert = page.locator('[role="alert"], [data-dv-link-form] [aria-live="polite"]').filter({ hasText: /\S/ }).first();
+          await alert.waitFor();
+          const said = await alert.innerText();
+          if (never) assert.doesNotMatch(said, never, `${way}: the value isn't blamed`);
+          assert.equal(await page.locator('[aria-invalid="true"]').count(), 0, `${way}: not marked for a screen reader`);
+          for (const theme of ['dark', 'light']) { await setTheme(page, theme); assert.equal(await page.evaluate(redBorder, at), null, `${way}, ${theme}: plain`); }
+          assert.match(await page.locator(at).first().getAttribute('aria-describedby') ?? (view === 'tool' ? 'x' : ''), /./, `${way}: the words belong to the field`);
+          await page.locator(at).first().fill('');
+        }
+      });
+    });
+  }
+
+  test("Composio's key: a refused one says so, and doesn't say Composio is already added", async () => {
+    const key = WRONG.find((p) => p.view === 'connect-key');
+    await on(key.view, 390, async (page) => {
+      await key.wrong(page);
+      assert.match(await page.locator('[data-sheet-error="1"]').innerText(), /^Composio didn't accept this key\. Copy your key again/);
+    });
+  });
 
   test('the base branch stays marked until it is changed itself, and Create waits for that', async () => {
     const base = WRONG.find((p) => p.place === "the base branch's name");
@@ -126,6 +156,25 @@ describe('a wrong value has a red border', { skip, concurrency: 3 }, () => {
       await page.locator('[aria-label="Remove amounts 1"]').click();
       assert.deepEqual(await page.locator('[data-list] input').evaluateAll((all) => all.map((e) => [e.value, e.getAttribute('aria-invalid')])), [['99', 'true']]);
     });
+  });
+
+  test('"Repo to watch": after a failed save the field is plain and still shows the focus, and so does "Team" above it, dark and light', async () => {
+    const repo = SENT.find((p) => p.view === 'repo-team');
+    await Promise.all([390, 1440].map((width) => on(repo.view, width, async (page) => {
+      await repo.open(page);
+      await answer(page, repo.path, WAYS[500]);
+      await repo.go(page);
+      await page.locator('[data-dv-link-form] [aria-live="polite"]').filter({ hasText: /\S/ }).waitFor();
+      for (const at of [repo.at, '[data-dv-team-pick]']) {
+        if (at !== repo.at) await page.keyboard.press('Shift+Tab');
+        for (const theme of ['dark', 'light']) {
+          await setTheme(page, theme);
+          const where = `${at}, ${width} px, ${theme}`, now = await page.evaluate(look, [at]), ring = await page.evaluate(readRing, at);
+          assert.deepEqual([now.focus, now.invalid, await page.evaluate(redBorder, at)], [true, false, null], `${where}: plain, with the focus`);
+          assert.deepEqual([ring.style, ring.width, ring.offset, ring.cut, (await page.evaluate(violets)).includes(ring.color)], ['solid', '2px', '2px', [], true], `${where}: kwant's ring, whole (${ring.color})`);
+        }
+      }
+    })));
   });
 
   test('the "Team" picker above "Repo to watch" on a phone is 44 px high, like the field under it; on a desktop it keeps its 34 px', async () => {

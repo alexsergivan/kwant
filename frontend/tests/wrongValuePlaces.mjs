@@ -1,10 +1,11 @@
 // The fields that say with their border too that what is typed or picked is wrong, on focusRingsPage's screens. `wrong`
 // makes the mistake, `failed` a good value that couldn't be sent or saved: only the words then. The field has the focus
 // afterwards. `box`: the box around the field has the border. `own`: the field has a ring of its own, as without a mistake.
+// `offset`: how far kwant's ring is from the border.
 const press = async (page, at) => { await page.locator(at).first().focus(); await page.keyboard.press('Enter'); };
 const fill = async (page, at, text) => { await page.locator(at).first().fill(text); await page.locator(at).first().focus(); };
 const send = async (page, at, text) => { await fill(page, at, text); await page.keyboard.press('Enter'); };
-const answer = (page, path, how) => page.route(path, (route) => (how ? route.fulfill({ contentType: 'application/json', ...how, body: JSON.stringify(how.body) }) : route.abort()));
+export const answer = (page, path, how) => page.route(path, (route) => (route.request().method() === 'GET' ? route.fallback() : how ? route.fulfill({ contentType: 'application/json', ...how, body: typeof how.body === 'string' ? how.body : JSON.stringify(how.body) }) : route.abort()));
 
 const KEY = '[data-composio-key-field] input', LINK = '[data-composio-link-form] input[type="url"]', NAME = '[data-add] input', JAR = '[data-jar-quick-input]', FLOOR = '[data-floor-command] input', NOTE = '[data-note-editor] textarea', TOOL = '[data-note-editor] input';
 const openLink = (page) => press(page, '[data-composio-link-toggle]');
@@ -20,6 +21,30 @@ const wrongBase = async (page) => { await create(page, 'unknown_base'); await pa
 const openJira = (page) => press(page, 'button:text-is("Connect Jira")');
 const wrongKey = async (page) => { await answer(page, '**/api/connections/composio', { status: 409, body: { error: 'Composio didn’t accept this key.' } }); await send(page, KEY, 'ck_bad'); };
 const saveNote = async (page) => { await page.locator('[data-note-editor] button:text-is("Save")').click(); };
+
+// a-failure-is-no-mistake: red only when the server says the value is wrong. Its real answers, from src/.
+const SHEETKEY = '[data-sheet-step="1"] input', REPO = '[data-dv-link-form] input', CODE = '[data-claude-paste] input', OWN = '#pocket-telegram-bot', TGTOKEN = '[data-tg-token]', TGURL = 'input[type="url"]', REPLY = '[data-desk-reply]', TOOLKEY = 'form input[type="password"]';
+const openRepo = (page) => press(page, '[data-dv-norepo-action]'), openOwn = (page) => page.locator('summary').click();
+const openClaude = async (page) => { await page.evaluate(() => { window.open = () => null; }); await press(page, '[data-open-claude]'); await page.locator('[data-open-claude]:has-text("Open again")').waitFor(); };
+const to = { key: '**/api/connections/composio', repo: '**/api/spaces/spc/dev_mode', code: '**/login/L1/code', own: '**/api/settings', tg: '**/api/connections/telegram/token', reply: '**/api/pockets/seaview/action', tool: '**/api/mcp/suggestions/s1/install' };
+const sendKey = async (page) => { await fill(page, SHEETKEY, 'ck_abc'); await press(page, '[data-sheet-add-key]'); };
+const sendTool = async (page) => { await fill(page, 'form input[type="text"]', 'ann'); await send(page, TOOLKEY, 'key'); };
+/** Sends the value, gets this answer, and goes back into the field. */
+const refuse = (path, at, how, go) => async (page) => { await answer(page, path, how); await go(page); await page.locator(`${at}[aria-invalid="true"]`).first().waitFor(); await page.locator(at).first().focus(); };
+const sendToken = (page) => send(page, TGTOKEN, '123456:FAKE-token-for-tests-only');
+
+/** The six ways sending can fail that say nothing about the value. */
+export const WAYS = { 'no connection': null, 403: { status: 403, body: { error: 'forbidden', code: 'forbidden' } }, 429: { status: 429, body: { error: 'Slow down.' } }, 500: { status: 500, body: { error: 'boom' } }, '502 with a web page': { status: 502, contentType: 'text/html', body: '<html>bad gateway</html>' }, 503: { status: 503, body: { error: 'busy', code: 'busy' } } };
+/** A good value in each of the seven, and how it's sent. `more`: the server's own answers about something else. `never`: words that would blame the value. */
+export const SENT = [
+  { place: "Composio's key when you connect an app", view: 'connect-key', at: SHEETKEY, path: to.key, go: sendKey, more: { 'already added': { status: 409, body: { error: 'Composio is already added. Replace its key on the Composio tile instead.', action: 'replace_key' } }, 'Composio is down': { status: 502, body: { error: "Composio couldn't be reached; try again in a minute.", action: 'try_again' } } }, never: /accept this key/ },
+  { place: '"Repo to watch"', view: 'repo-team', at: REPO, open: openRepo, path: to.repo, go: (page) => send(page, REPO, 'ann/site'), more: { 'GitHub is down': { status: 502, body: { error: 'GitHub didn’t answer.', code: 'github' } }, 'too many repos': { status: 409, body: { error: 'Dev mode watches at most 10 repos in a space', code: 'too_many' } } }, never: /find that repo/ },
+  { place: "Claude's sign-in code", view: 'claude-code', at: CODE, open: openClaude, path: to.code, go: (page) => send(page, CODE, 'good-code'), more: { 'already sent': { status: 400, body: { error: 'a code was already sent' } }, 'the sign-in is gone': { status: 404, body: { error: 'no such sign-in' } } }, never: /code didn’t work/ },
+  { place: 'your own Telegram bot', view: 'own-bot', at: OWN, open: openOwn, path: to.own, go: (page) => send(page, OWN, 'yourshop_bot') },
+  { place: "Telegram's bot token", view: 'telegram-check', at: TGTOKEN, path: to.tg, go: sendToken, more: { 'the vault is locked': { status: 423, body: { error: { code: 'vault_locked', message: 'Unlock your saved passwords first, then try again.' } } } }, never: /didn.t accept/ },
+  { place: 'the reply to a guest', view: 'desk-reply', at: REPLY, path: to.reply, go: (page) => send(page, REPLY, 'On my way') },
+  { place: "a suggested tool's fields", view: 'tool', at: 'form input', path: to.tool, go: sendTool, more: { "the tool's server is down": { status: 422, body: { error: "The server didn't start: timed out" } } }, never: /turned down the key/ },
+];
 
 export const WRONG = [
   { place: "Composio's link", view: 'composio-link', at: LINK, open: openLink, wrong: (page) => send(page, LINK, 'https://example.com/mcp'),
@@ -70,4 +95,12 @@ export const WRONG = [
   { place: "the base branch's name", view: 'branch', at: 'input[data-wt-base]', own: true, open: openNew, wrong: wrongBase, fine: NEWNAME,
     failed: (page) => create(page, 'git_failed'), says: 'Git refused' },
   { place: 'an idea in the jar', view: 'idea', at: 'input', box: true, wrong: (page) => fill(page, 'input', 'a'.repeat(2001)) },
+  // a-failure-is-no-mistake: what the server really refuses is red, as before. The address was never marked, the token was.
+  { place: "Composio's key when you connect an app", view: 'connect-key', at: SHEETKEY, wrong: refuse(to.key, SHEETKEY, { status: 409, body: { error: "Composio didn't accept this key. Copy your key again from your Composio dashboard.", action: 'replace_key' } }, sendKey) },
+  { place: '"Repo to watch"', view: 'repo-team', at: REPO, open: openRepo, wrong: refuse(to.repo, REPO, { status: 400, body: { error: "that isn't a GitHub repo URL or owner/name", code: 'bad_repo' } }, (page) => send(page, REPO, 'ann/site')) },
+  { place: "Claude's sign-in code", view: 'claude-code', at: CODE, open: openClaude, wrong: refuse(to.code, CODE, { status: 400, body: { error: "that doesn't look like a sign-in code" } }, (page) => send(page, CODE, 'bad')),
+    refused: refuse(to.code, CODE, { status: 200, body: { session_id: 'L1', engine: 'claude', kind: 'paste_code', state: 'failed', detail: "Claude didn't accept that code. Start sign-in again.", url: null, user_code: null, expires_at: null } }, (page) => send(page, CODE, 'wrong-code')) },
+  { place: 'your own Telegram bot', view: 'own-bot', at: OWN, box: true, offset: '0px', open: openOwn, wrong: (page) => send(page, OWN, 'lisbon'), refused: refuse(to.own, OWN, { status: 400, body: { error: 'pocket_telegram_bot must be off or a Telegram bot username' } }, (page) => send(page, OWN, 'yourshop_bot')) },
+  { place: "Telegram's bot token", view: 'telegram-check', at: TGTOKEN, wrong: refuse(to.tg, TGTOKEN, { status: 400, body: { error: { code: 'token_rejected', message: 'no' } } }, sendToken), refused: refuse(to.tg, TGTOKEN, { status: 400, body: { error: { code: 'token_shape', message: 'no' } } }, sendToken) },
+  { place: "the app's web address for Telegram", view: 'telegram-check', at: TGURL, fine: TGTOKEN, wrong: refuse(to.tg, TGURL, { status: 400, body: { error: { code: 'app_url_not_https', message: 'The kwant address must start with https:// and have no path.' } } }, async (page) => { await fill(page, TGURL, 'http://kwant.example.com'); await sendToken(page); }) },
 ];

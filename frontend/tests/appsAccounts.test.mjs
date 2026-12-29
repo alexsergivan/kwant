@@ -18,6 +18,7 @@ g.CSS ??= { escape: (x) => String(x).replace(/[^\w-]/g, (c) => '\\' + c) };
 
 const m = await loadBundled(`
   export * from './src/appsAccounts';
+  export { ConnectionsError } from './src/connections';
   export { parseView, viewSegment, SPACE_SETTINGS_TABS } from './src/nav';
   export { AppsAccounts, ConnectSheet } from './src/components/AppsAccounts';
   export { PluginsPage } from './src/components/PluginsPage';
@@ -151,8 +152,7 @@ test('Add key saves the key on its own, then the sign-in step opens', async () =
 });
 
 test('Composio refusing the key shows its reason at step 1, next to the key', async () => {
-  const { ConnectionsError } = await loadBundled(`export { ConnectionsError } from './src/connections';`);
-  const api = fakeApi({ addComposio: async () => { throw new ConnectionsError('Composio didn’t accept this key. Copy your key again from your Composio dashboard.', 400); } });
+  const api = fakeApi({ addComposio: async () => { throw new m.ConnectionsError('Composio didn’t accept this key. Copy your key again from your Composio dashboard.', 409, 'replace_key'); } });
   const host = await mount(m.ConnectSheet, sheetProps({ api, initial: { key: 'ck_bad', picked: ['k1'] } }));
   await submit(host);
   assert.match(text(host.querySelector('[data-sheet-error="1"]')), /Composio didn’t accept this key\. .*Open your API keys/);

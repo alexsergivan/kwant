@@ -200,9 +200,16 @@ export function installPayload(
   return { body, missing };
 }
 
+/** The tool's own server turned the key down. A 403 from kwant itself says nothing about the key. */
+const keyRefused = (raw: string) => /^The server didn.t start:/.test(raw) && /\b(401|403)\b|unauthori[sz]ed|forbidden/i.test(raw);
+
+/** Whether a failed install is about what this field holds: a key the tool's server turned down, or a value kwant names. */
+export const valueRefused = (raw: string, input: SuggestionInput, all: SuggestionInput[]): boolean =>
+  raw.startsWith(`${input.name} `) || (keyRefused(raw) && (input.secret || !all.some((i) => i.secret)));
+
 /** A failed install in plain words: a refused key says so instead of the server's transport error. */
 export function failureText(raw: string, asksForKeys: boolean): string {
-  if (asksForKeys && /\b(401|403)\b|unauthori[sz]ed|forbidden/i.test(raw)) return 'The server turned down the key. Check it and try again.';
+  if (asksForKeys && keyRefused(raw)) return 'The server turned down the key. Check it and try again.';
   return `${raw.trim().replace(/\.?$/, '.')}${asksForKeys ? ' Check what you typed and try again.' : ' You can try again.'}`;
 }
 
