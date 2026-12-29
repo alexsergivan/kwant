@@ -6,7 +6,7 @@ import { chromium } from 'playwright-core';
 import { findChrome } from './realApp.mjs';
 import { buildRings, openRings, readRing } from './focusRingsPage.mjs';
 import { redBorder, setTheme } from './fieldMistakePlaces.mjs';
-import { answer, SENT, WAYS, WRONG } from './wrongValuePlaces.mjs';
+import { answer, BACK, SENT, TOOL_SAYS, WAYS, WRONG } from './wrongValuePlaces.mjs';
 
 const chrome = findChrome();
 const skip = !chrome && !process.env.CI && 'needs Chrome or Chromium: set CHROMIUM to its path';
@@ -97,6 +97,105 @@ describe('a wrong value has a red border', { skip, concurrency: 3 }, () => {
       });
     });
   }
+
+  // suggested-tool-says-what-failed
+  const toolSays = (page) => page.locator('form [role="alert"]').innerText();
+  const tool = SENT.find((p) => p.view === 'tool');
+  for (const { what, how, says } of TOOL_SAYS) {
+    test(`a suggested tool, ${what}: the words say that`, async () => {
+      await on('tool', 390, async (page) => {
+        await answer(page, tool.path, how);
+        // Without an answer Chromium, Firefox and Safari each have their own words for it.
+        for (const browserSays of how ? [null] : [null, 'NetworkError when attempting to fetch resource.', 'Load failed']) {
+          if (browserSays) await page.evaluate((m) => { window.fetch = async () => { throw new TypeError(m); }; }, browserSays);
+          await tool.go(page);
+          await page.locator('form [role="alert"]').waitFor();
+          await page.locator('form [type="submit"]:text-is("Try again")').waitFor();
+          assert.equal(await toolSays(page), `It didn’t install. ${says}`);
+        }
+      });
+    });
+  }
+
+  test('a suggested tool with a field left blank only says which one to fill in', async () => {
+    await on('tool', 390, async (page) => {
+      await page.locator('form input[type="text"]').fill('ann');
+      await page.locator('form input[type="password"]').fill(' ');
+      await page.keyboard.press('Enter');
+      await page.locator('form [role="alert"]').waitFor();
+      assert.equal(await toolSays(page), 'It didn’t install. Fill in X-Key first.');
+    });
+  });
+
+  test("a suggested tool: a refused key and a blank one are red with kwant's ring, the other field is plain, and a plain field shows the focus, dark and light", async () => {
+    const SHOP = 'form input[type="text"]', KEY = 'form input[type="password"]';
+    const violet = () => { const e = document.body.appendChild(document.createElement('i')); e.style.color = 'rgb(var(--kw-sky-500))'; const { color } = getComputedStyle(e); e.remove(); return color; };
+    await Promise.all([390, 1440].map((width) => on('tool', width, async (page) => {
+      const plain = async (at, why) => {
+        await page.locator(at).focus();
+        for (const theme of ['dark', 'light']) {
+          await setTheme(page, theme);
+          const where = `${why}, ${width} px, ${theme}`;
+          assert.deepEqual([(await page.evaluate(look, [at])).invalid, await page.evaluate(redBorder, at)], [false, null], `${where}: plain`);
+          assert.equal(await page.locator(at).evaluate((e) => getComputedStyle(e).borderTopColor), await page.evaluate(violet), `${where}: its border shows the focus`);
+        }
+      };
+      await answer(page, tool.path, TOOL_SAYS.find((t) => /turned the key down/.test(t.what)).how);
+      await tool.go(page);
+      await isRed(page, { place: 'a refused key', at: KEY }, width);
+      await plain(SHOP, 'the other field');
+      await answer(page, tool.path, null);
+      await tool.go(page);
+      await page.locator('form [role="alert"]:has-text("reach the server")').waitFor();
+      for (const at of [SHOP, KEY]) await plain(at, `${at} without a connection`);
+      await page.locator(KEY).fill(' ');
+      await page.keyboard.press('Enter');
+      await isRed(page, { place: 'a blank key', at: KEY }, width);
+      await page.locator(KEY).fill('key');
+      await plain(KEY, 'the key once it is filled in');
+    })));
+  });
+
+  /** Sends it, and answers only once the focus is where `meanwhile` leaves it. */
+  const sendHeld = async (page, { path, how, ready }, send, meanwhile) => {
+    let go;
+    const held = new Promise((r) => { go = r; });
+    await ready(page);
+    await page.route(path, async (route) => { await held; return how ? route.fulfill({ status: how.status, contentType: 'application/json', body: JSON.stringify(how.body) }) : route.abort(); });
+    const sent = page.waitForRequest((r) => r.method() !== 'GET');
+    await send();
+    await sent;
+    await meanwhile();
+    go();
+    await page.locator('[role="alert"]').filter({ hasText: /\S/ }).first().waitFor();
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  };
+  const has = (page, at) => page.evaluate((s) => document.activeElement === document.querySelector(s), at);
+  const lost = (page) => page.waitForFunction(() => document.activeElement === document.body);
+
+  for (const p of BACK) {
+    test(`after a failed send the focus is back, by keyboard and by mouse: ${p.place}`, async () => {
+      const ways = { 'Enter on the button': (page) => page.locator(p.press).press('Enter'), 'the mouse': (page) => page.locator(p.press).click(), ...(p.field && { 'Enter in the field': (page) => page.locator(p.field).press('Enter') }) };
+      for (const [way, send] of Object.entries(ways)) await on(p.view, 390, async (page) => {
+        await sendHeld(page, p, () => send(page), () => lost(page));
+        assert.ok(await has(page, p.to), `${way}: on ${await page.evaluate(() => document.activeElement.outerHTML.slice(0, 120))}`);
+      });
+    });
+  }
+
+  test('after a failed send the focus stays where the person put it meanwhile, and nothing takes it when it was elsewhere', async () => {
+    for (const p of BACK) await on(p.view, 1440, async (page) => {
+      const away = p.away ?? '#away';
+      if (!p.away) await page.evaluate(() => { const b = document.createElement('button'); b.id = 'away'; document.body.append(b); });
+      await sendHeld(page, p, () => page.locator(p.press).press('Enter'), async () => { await lost(page); await page.locator(away).first().focus(); });
+      assert.ok(await has(page, away), `${p.place}: moved meanwhile`);
+    });
+    const p = BACK.at(-1);
+    await on(p.view, 1440, async (page) => {
+      await sendHeld(page, p, () => page.evaluate(() => { document.activeElement.blur(); document.querySelector('form').requestSubmit(); }), () => lost(page));
+      assert.ok(await page.evaluate(() => document.activeElement === document.body), 'it was not in the form');
+    });
+  });
 
   test("Composio's key: a refused one says so, and doesn't say Composio is already added", async () => {
     const key = WRONG.find((p) => p.view === 'connect-key');

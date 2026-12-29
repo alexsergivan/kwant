@@ -27,7 +27,7 @@ import {
   tokenErrorText,
   tokenRefused,
 } from '../telegram';
-import { useFocusAfterRender } from '../focusAfterRender';
+import { useFocusAfterFailure, useFocusAfterRender } from '../focusAfterRender';
 import { copyText } from '../copyText';
 import { useFocusOnCard, useSaveGate } from '../useSaveGate';
 import { NeedsBitwarden, SaveFirst } from './LooseEndsView';
@@ -144,6 +144,7 @@ export const SetupSheet: React.FC<SetupSheetProps> = ({ status, api, start, onSt
   const id = useId();
   const rootRef = useRef<HTMLDivElement>(null);
   const tokenRef = useRef<HTMLInputElement>(null);
+  const urlRef = useRef<HTMLInputElement>(null);
   const pairedHeadRef = useRef<HTMLHeadingElement>(null);
   const [step, setStep] = useState<SetupStep>(initialStep ?? (start === 'pair' && status.bot ? (status.state === 'paired' ? { kind: 'paired' } : { kind: 'pair' }) : { kind: 'token', error: null, checking: false }));
   const [token, setToken] = useState(initialToken);
@@ -241,10 +242,13 @@ export const SetupSheet: React.FC<SetupSheetProps> = ({ status, api, start, onSt
   }, [toast]);
 
   const focusAfterRender = useFocusAfterRender();
+  const sending = useFocusAfterFailure();
   const check = async (e?: React.FormEvent) => {
     e?.preventDefault();
     const t = token.trim();
     if (!t || checking || gate !== 'open') return;
+    // Tried again from the password store's card, the focus goes with that card.
+    const refocus = e ? sending(rootRef.current) : (target: () => HTMLElement | null) => focusAfterRender(() => (document.activeElement === document.body ? target() : null));
     setVault(null);
     setStep({ kind: 'token', error: null, checking: true });
     try {
@@ -264,10 +268,11 @@ export const SetupSheet: React.FC<SetupSheetProps> = ({ status, api, start, onSt
       }
       if (err instanceof TelegramError && err.code === 'app_url_not_https') {
         setStep({ kind: 'token', error: { text: err.message, net: false, wrong: 'url' }, checking: false });
+        refocus(() => urlRef.current);
         return;
       }
       setStep({ kind: 'token', error: { ...tokenErrorText(err), wrong: tokenRefused(err) ? 'token' : undefined }, checking: false });
-      tokenRef.current?.focus();
+      refocus(() => tokenRef.current);
     }
   };
 
@@ -436,6 +441,7 @@ export const SetupSheet: React.FC<SetupSheetProps> = ({ status, api, start, onSt
                         This app's web address <span className="font-normal text-zinc-500">(optional)</span>
                       </label>
                       <input
+                        ref={urlRef}
                         id={`${id}-url`}
                         type="url"
                         inputMode="url"

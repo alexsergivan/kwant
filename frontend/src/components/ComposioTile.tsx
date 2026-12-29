@@ -8,7 +8,7 @@ import { ChevronDown, Info, KeyRound, Loader2, Lock, Plus } from 'lucide-react';
 import { CatalogEntry, ConnectionsError, connectionsApi, isComposioUrl } from '../connections';
 import { listNames, removeServer, serverIdOf, setServerEnabled } from '../appsAccounts';
 import { editorProps } from '../escape';
-import { KeyField, KeyPhase } from './FindTool';
+import { KeyField, KeyPhase, keyPhaseOf } from './FindTool';
 import { useFocusAfterRender } from '../focusAfterRender';
 
 export interface ComposioTileApi {
@@ -127,9 +127,7 @@ export const ComposioTile: React.FC<ComposioTileProps> = (p) => {
       else if (open === 'switchKey') await api.switchTo(key);
       else await api.replaceKey(key);
     } catch (e) {
-      const text = e instanceof Error ? e.message : 'Something went wrong.';
-      const isRefused = e instanceof ConnectionsError && (e.status === 409 || e.status === 400);
-      setPhase(isRefused ? { s: 'refused', text } : { s: 'down', text });
+      setPhase(keyPhaseOf(e));
       focusAfterRender(() => keyRef.current);
       return;
     }

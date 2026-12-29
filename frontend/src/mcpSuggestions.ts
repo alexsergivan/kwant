@@ -200,17 +200,29 @@ export function installPayload(
   return { body, missing };
 }
 
+/** What a failed install says when there was no answer at all; `suggestionsApi.install` gives it, never the server. */
+export const UNREACHABLE = 'Couldn’t reach the server. Check your connection and try again.';
+
+const didntStart = (raw: string) => /^The server didn.t start:/.test(raw);
 /** The tool's own server turned the key down. A 403 from kwant itself says nothing about the key. */
-const keyRefused = (raw: string) => /^The server didn.t start:/.test(raw) && /\b(401|403)\b|unauthori[sz]ed|forbidden/i.test(raw);
+const keyRefused = (raw: string) => didntStart(raw) && /\b(401|403)\b|unauthori[sz]ed|forbidden/i.test(raw);
+
+/** kwant's own words about one field start with its name ("API_KEY must be one line of …"). */
+const names = (raw: string, input: SuggestionInput) => raw.startsWith(`${input.name} `);
 
 /** Whether a failed install is about what this field holds: a key the tool's server turned down, or a value kwant names. */
 export const valueRefused = (raw: string, input: SuggestionInput, all: SuggestionInput[]): boolean =>
-  raw.startsWith(`${input.name} `) || (keyRefused(raw) && (input.secret || !all.some((i) => i.secret)));
+  names(raw, input) || (keyRefused(raw) && (input.secret || !all.some((i) => i.secret)));
 
-/** A failed install in plain words: a refused key says so instead of the server's transport error. */
-export function failureText(raw: string, asksForKeys: boolean): string {
-  if (asksForKeys && keyRefused(raw)) return 'The server turned down the key. Check it and try again.';
-  return `${raw.trim().replace(/\.?$/, '.')}${asksForKeys ? ' Check what you typed and try again.' : ' You can try again.'}`;
+/**
+ * A failed install in plain words: a refused key says so instead of the server's transport error. What was typed is
+ * only worth a check when it can be the reason: the tool didn't start with it, or kwant names the field.
+ */
+export function failureText(raw: string, inputs: SuggestionInput[]): string {
+  if (raw === UNREACHABLE) return raw;
+  if (inputs.length && keyRefused(raw)) return 'The server turned down the key. Check it and try again.';
+  const typed = inputs.some((i) => didntStart(raw) || names(raw, i));
+  return `${raw.trim().replace(/\.?$/, '.')} ${typed ? 'Check what you typed and try again.' : 'You can try again.'}`;
 }
 
 const enc = encodeURIComponent;
@@ -218,7 +230,10 @@ const enc = encodeURIComponent;
 export const suggestionsApi = {
   list: (status?: SuggestionStatus) => request<Suggestion[]>('GET', `/api/mcp/suggestions${status ? `?status=${status}` : ''}`),
   install: (id: string, body: { env?: Record<string, string>; headers?: Record<string, string> }) =>
-    request<InstallResult>('POST', `/api/mcp/suggestions/${enc(id)}/install`, body),
+    request<InstallResult>('POST', `/api/mcp/suggestions/${enc(id)}/install`, body).catch((e: unknown) => {
+      // fetch rejects with a TypeError when nothing answered; each browser words it differently.
+      throw e instanceof TypeError ? new Error(UNREACHABLE) : e;
+    }),
   dismiss: (id: string) => request<Suggestion>('POST', `/api/mcp/suggestions/${enc(id)}/dismiss`),
   /** Re-checks an installed server, e.g. after its sign-in window closes. */
   testServer: (serverId: string) => request<McpTestResult>('POST', `/api/mcp/servers/${enc(serverId)}/test`),

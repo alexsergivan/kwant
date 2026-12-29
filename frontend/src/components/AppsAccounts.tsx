@@ -33,7 +33,7 @@ import { Profile, cardOf, runsOnOwnKey } from '../profiles';
 import type { Kwant } from './Sidebar';
 import { usePhoneLayout } from '../usePhoneLayout';
 import { ModernAvatar } from './ModernAvatar';
-import { useAfterRender } from '../focusAfterRender';
+import { useAfterRender, useFocusAfterFailure } from '../focusAfterRender';
 import type { SignInAgain } from '../signInEnds';
 import { useSignInEnds } from '../useSignInEnds';
 import { BotChips } from './ServerBotsSheet';
@@ -156,6 +156,8 @@ export const ConnectSheet: React.FC<ConnectSheetProps> = ({ app, composio, kwant
   const ready = composio.added;
   const [key, setKey] = useState(initial.key ?? '');
   const [addingKey, setAddingKey] = useState(false);
+  const keyRef = useRef<HTMLInputElement>(null);
+  const sending = useFocusAfterFailure();
   const [showKey, setShowKey] = useState(false);
   // 36f: a first connect starts with every bot in the space ticked, unless a chat card passed its own bot.
   // Once Composio is set up the sheet starts from the bots that have it now (the effect below).
@@ -244,6 +246,7 @@ export const ConnectSheet: React.FC<ConnectSheetProps> = ({ app, composio, kwant
       setError({ step: 1, text: 'Paste your Composio API key first.', wrongKey: true });
       return null;
     }
+    const refocus = sending(rootRef.current);
     setAddingKey(true);
     setError(null);
     try {
@@ -251,12 +254,14 @@ export const ConnectSheet: React.FC<ConnectSheetProps> = ({ app, composio, kwant
       const sid = serverIdOf(r.connection_id);
       if (!sid) {
         setError({ step: 1, text: 'Composio was added, but kwant didn’t say which server it is. Find it in the Connected list.' });
+        refocus(() => keyRef.current);
         return null;
       }
       setServerId(sid);
       return sid;
     } catch (err) {
       setError({ step: 1, text: composioErrorText(err), wrongKey: composioKeyRefused(err) });
+      refocus(() => keyRef.current);
       return null;
     } finally {
       setAddingKey(false);
@@ -354,6 +359,7 @@ export const ConnectSheet: React.FC<ConnectSheetProps> = ({ app, composio, kwant
                   <div className="flex flex-wrap gap-2">
                     <div className="relative flex-1 min-w-[12rem]">
                       <input
+                        ref={keyRef}
                         id={`${id}-key`}
                         className={`${field} pr-11`}
                         type={showKey ? 'text' : 'password'}

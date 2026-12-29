@@ -27,6 +27,8 @@ const SHEETKEY = '[data-sheet-step="1"] input', REPO = '[data-dv-link-form] inpu
 const openRepo = (page) => press(page, '[data-dv-norepo-action]'), openOwn = (page) => page.locator('summary').click();
 const openClaude = async (page) => { await page.evaluate(() => { window.open = () => null; }); await press(page, '[data-open-claude]'); await page.locator('[data-open-claude]:has-text("Open again")').waitFor(); };
 const to = { key: '**/api/connections/composio', repo: '**/api/spaces/spc/dev_mode', code: '**/login/L1/code', own: '**/api/settings', tg: '**/api/connections/telegram/token', reply: '**/api/pockets/seaview/action', tool: '**/api/mcp/suggestions/s1/install' };
+const ADDED = { status: 409, body: { error: 'Composio is already added. Replace its key on the Composio tile instead.', action: 'replace_key' } };
+const openFind = async (page) => { await page.locator('[data-find-input]').focus(); await page.keyboard.press('Enter'); await page.locator(KEY).waitFor(); };
 const sendKey = async (page) => { await fill(page, SHEETKEY, 'ck_abc'); await press(page, '[data-sheet-add-key]'); };
 const sendTool = async (page) => { await fill(page, 'form input[type="text"]', 'ann'); await send(page, TOOLKEY, 'key'); };
 /** Sends the value, gets this answer, and goes back into the field. */
@@ -37,13 +39,39 @@ const sendToken = (page) => send(page, TGTOKEN, '123456:FAKE-token-for-tests-onl
 export const WAYS = { 'no connection': null, 403: { status: 403, body: { error: 'forbidden', code: 'forbidden' } }, 429: { status: 429, body: { error: 'Slow down.' } }, 500: { status: 500, body: { error: 'boom' } }, '502 with a web page': { status: 502, contentType: 'text/html', body: '<html>bad gateway</html>' }, 503: { status: 503, body: { error: 'busy', code: 'busy' } } };
 /** A good value in each of the seven, and how it's sent. `more`: the server's own answers about something else. `never`: words that would blame the value. */
 export const SENT = [
-  { place: "Composio's key when you connect an app", view: 'connect-key', at: SHEETKEY, path: to.key, go: sendKey, more: { 'already added': { status: 409, body: { error: 'Composio is already added. Replace its key on the Composio tile instead.', action: 'replace_key' } }, 'Composio is down': { status: 502, body: { error: "Composio couldn't be reached; try again in a minute.", action: 'try_again' } } }, never: /accept this key/ },
+  { place: "Composio's key when you connect an app", view: 'connect-key', at: SHEETKEY, path: to.key, go: sendKey, more: { 'already added': ADDED, 'Composio is down': { status: 502, body: { error: "Composio couldn't be reached; try again in a minute.", action: 'try_again' } } }, never: /accept this key/ },
+  { place: 'the Composio key in its own place', view: 'composio-link', at: KEY, path: to.key, go: (page) => send(page, KEY, 'ck_abc'), more: { 'already added': ADDED }, never: /Open your API keys/ },
+  { place: 'the Composio key in Find a tool', view: 'find-key', at: KEY, open: openFind, path: to.key, go: (page) => send(page, KEY, 'ck_abc'), more: { 'already added': ADDED }, never: /Open your API keys/ },
   { place: '"Repo to watch"', view: 'repo-team', at: REPO, open: openRepo, path: to.repo, go: (page) => send(page, REPO, 'ann/site'), more: { 'GitHub is down': { status: 502, body: { error: 'GitHub didn’t answer.', code: 'github' } }, 'too many repos': { status: 409, body: { error: 'Dev mode watches at most 10 repos in a space', code: 'too_many' } } }, never: /find that repo/ },
   { place: "Claude's sign-in code", view: 'claude-code', at: CODE, open: openClaude, path: to.code, go: (page) => send(page, CODE, 'good-code'), more: { 'already sent': { status: 400, body: { error: 'a code was already sent' } }, 'the sign-in is gone': { status: 404, body: { error: 'no such sign-in' } } }, never: /code didn’t work/ },
   { place: 'your own Telegram bot', view: 'own-bot', at: OWN, open: openOwn, path: to.own, go: (page) => send(page, OWN, 'yourshop_bot') },
   { place: "Telegram's bot token", view: 'telegram-check', at: TGTOKEN, path: to.tg, go: sendToken, more: { 'the vault is locked': { status: 423, body: { error: { code: 'vault_locked', message: 'Unlock your saved passwords first, then try again.' } } } }, never: /didn.t accept/ },
   { place: 'the reply to a guest', view: 'desk-reply', at: REPLY, path: to.reply, go: (page) => send(page, REPLY, 'On my way') },
   { place: "a suggested tool's fields", view: 'tool', at: 'form input', path: to.tool, go: sendTool, more: { "the tool's server is down": { status: 422, body: { error: "The server didn't start: timed out" } } }, never: /turned down the key/ },
+];
+
+/** The tool's own server said this: kwant passes it on after "The server didn't start: ". */
+const started = (error) => ({ status: 422, body: { error: `The server didn't start: ${error}` } });
+/** suggested-tool-says-what-failed: what went wrong, and the words after "It didn’t install.". */
+export const TOOL_SAYS = [
+  { what: 'no connection', how: null, says: 'Couldn’t reach the server. Check your connection and try again.' },
+  { what: "the tool's server turned the key down", how: started('HTTP 401 Unauthorized'), says: 'The server turned down the key. Check it and try again.' },
+  { what: "the tool didn't start", how: started('timed out'), says: "The server didn't start: timed out. Check what you typed and try again." },
+  { what: 'kwant names a field', how: { status: 400, body: { error: 'X-Shop must be one line of at most 8192 characters' } }, says: 'X-Shop must be one line of at most 8192 characters. Check what you typed and try again.' },
+  { what: 'anything else', how: { status: 409, body: { error: 'the agent that suggested this server no longer exists' } }, says: 'the agent that suggested this server no longer exists. You can try again.' },
+];
+const TGERR = (code) => ({ status: 400, body: { error: { code, message: 'no' } } });
+const readyTool = async (page) => { await fill(page, 'form input[type="text"]', 'ann'); await fill(page, TOOLKEY, 'key'); };
+const readyToken = (page) => fill(page, TGTOKEN, '123456:FAKE-token-for-tests-only');
+const CLOSE = 'button[aria-label="Close"]', TRY = 'form [type="submit"]';
+/** Where the focus belongs after a failed send. `ready`: fills it in. `press`: what sends it. `away`: somewhere else to go meanwhile. */
+export const BACK = [
+  { place: "Composio's key, from \"Add key\"", view: 'connect-key', path: to.key, how: null, ready: (page) => fill(page, SHEETKEY, 'ck_abc'), press: '[data-sheet-add-key]', to: SHEETKEY, away: CLOSE },
+  { place: "Composio's key, from the button at the bottom", view: 'connect-key', path: to.key, how: { status: 409, body: { error: "Composio didn't accept this key.", action: 'replace_key' } }, ready: (page) => fill(page, SHEETKEY, 'ck_abc'), press: '[data-sheet-submit]', to: SHEETKEY, away: CLOSE },
+  { place: "Telegram's token", view: 'telegram-check', path: to.tg, how: TGERR('token_rejected'), ready: readyToken, press: '[data-tg-sheet] [type="submit"]', field: TGTOKEN, to: TGTOKEN, away: CLOSE },
+  { place: "Telegram's web address without https", view: 'telegram-check', path: to.tg, how: TGERR('app_url_not_https'), ready: async (page) => { await fill(page, TGURL, 'http://kwant.example.com'); await readyToken(page); }, press: '[data-tg-sheet] [type="submit"]', field: TGTOKEN, to: TGURL, away: CLOSE },
+  { place: 'a suggested tool with a refused key: the key', view: 'tool', path: to.tool, how: started('HTTP 401 Unauthorized'), ready: readyTool, press: TRY, field: 'form input[type="text"]', to: TOOLKEY },
+  { place: 'a suggested tool without a connection: "Try again"', view: 'tool', path: to.tool, how: null, ready: readyTool, press: TRY, field: TOOLKEY, to: TRY },
 ];
 
 export const WRONG = [
@@ -83,7 +111,7 @@ export const WRONG = [
     await fill(page, '[data-ha-address]', 'homeassistant.local:8123'); await send(page, '[data-ha-token]', 'nope');
     await page.locator('[data-ha-sheet="bad_token"]').waitFor(); await page.locator('[data-ha-token]').focus(); } },
   { place: 'the Composio key', view: 'composio-link', at: KEY, wrong: wrongKey },
-  { place: 'the Composio key in Find a tool', view: 'find-key', at: KEY, open: async (page) => { await page.locator('[data-find-input]').focus(); await page.keyboard.press('Enter'); await page.locator(KEY).waitFor(); }, wrong: wrongKey },
+  { place: 'the Composio key in Find a tool', view: 'find-key', at: KEY, open: openFind, wrong: wrongKey },
   // more-wrong-values-are-red. The two links had a ring for an edge; the others were marked in the wrong place, or not at all.
   { place: 'the link in "Move"', view: 'move', at: MOVE, wrong: async (page) => { await answer(page, '**/api/move/servers', { status: 400, body: { error: 'no', code: 'bad_link' } }); await send(page, MOVE, 'no link'); await press(page, '[data-move-continue]'); await page.locator(`${MOVE}[aria-invalid="true"]`).waitFor(); await page.locator(MOVE).focus(); },
     failed: async (page) => { await answer(page, '**/api/move/servers', { status: 500, body: { error: 'The disk is full.', code: 'internal' } }); await fill(page, MOVE, 'https://box.example.org/#kwnt_token=x'); await press(page, '[data-move-continue]'); }, says: 'The disk is full.' },

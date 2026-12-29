@@ -345,8 +345,11 @@ export function composioBody(url: string, apiKey: string, enabled: boolean): Com
   return key ? { url: u, api_key: key, enabled } : { url: u, enabled };
 }
 
-/** Composio turned the key down. "Already added" is a 409 with the same action, but not the key's fault. */
-export const composioKeyRefused = (e: unknown): boolean => e instanceof ConnectionsError && e.status === 409 && e.action === 'replace_key' && !/already added/i.test(e.message);
+/** Someone added Composio already, say in another tab. It has the status and action of a refused key. */
+export const composioAlreadyAdded = (e: unknown): boolean => e instanceof ConnectionsError && e.status === 409 && /already added/i.test(e.message);
+
+/** Composio turned the key down. */
+export const composioKeyRefused = (e: unknown): boolean => e instanceof ConnectionsError && e.status === 409 && e.action === 'replace_key' && !composioAlreadyAdded(e);
 
 /** What the add form says when the server refuses. */
 export function composioErrorText(e: unknown): string {

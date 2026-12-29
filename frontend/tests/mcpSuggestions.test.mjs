@@ -119,14 +119,22 @@ test('only the key is marked when the tool\'s server turned it down; when it cou
   assert.deepEqual(fields("The server didn't start: transport error: HTTP 401 Unauthorized"), [false, true]);
   assert.deepEqual(fields('X-Shop must be one line of at most 8192 characters'), [true, false], 'kwant names the field');
   for (const failed of ["The server didn't start: timed out", 'Failed to fetch', 'Request failed (HTTP 502).', 'forbidden']) assert.deepEqual(fields(failed), [false, false], failed);
-  assert.equal(s.failureText('forbidden', true), 'forbidden. Check what you typed and try again.', "kwant's own 403 isn't about the key");
+  assert.match(ui.render(props(httpMeta({ last_error: 'forbidden' }))), /It didn’t install\. forbidden\./, "kwant's own 403 isn't about the key");
+});
+
+test('after a reload the card says the same: only a value that can be the reason is worth a check', () => {
+  const says = (last_error, over = {}) => ui.render(props(httpMeta({ last_error, inputs: [{ name: 'X-Shop', kind: 'header', required: true, secret: false }], ...over }))).match(/It didn’t install\. ([^<]*)</)[1].replaceAll('&#x27;', "'");
+  assert.equal(says("The server didn't start: timed out"), "The server didn't start: timed out. Check what you typed and try again.");
+  assert.equal(says('X-Shop is required'), 'X-Shop is required. Check what you typed and try again.');
+  assert.equal(says('an MCP server with that name already exists'), 'an MCP server with that name already exists. You can try again.');
+  assert.equal(says("The server didn't start: timed out.", { inputs: [] }), "The server didn't start: timed out. You can try again.");
 });
 
 test('failure wording: a refused key is named; other errors keep their detail', () => {
+  const inputs = [{ name: 'X-Key', kind: 'header', required: true, secret: true }];
   const raw = "The server didn't start: transport error: HTTP 401 Unauthorized (sign in to this server from the Tools screen)";
-  assert.equal(s.failureText(raw, true), 'The server turned down the key. Check it and try again.');
-  assert.equal(s.failureText("The server didn't start: connection refused", true), "The server didn't start: connection refused. Check what you typed and try again.");
-  assert.equal(s.failureText("The server didn't start: timed out.", false), "The server didn't start: timed out. You can try again.");
+  assert.equal(s.failureText(raw, inputs), 'The server turned down the key. Check it and try again.');
+  assert.equal(s.failureText("The server didn't start: connection refused", inputs), "The server didn't start: connection refused. Check what you typed and try again.");
 });
 
 test('installing, installed, needs sign-in and dismissed states', () => {

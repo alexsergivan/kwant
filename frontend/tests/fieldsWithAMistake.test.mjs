@@ -21,7 +21,6 @@ const ACCOUNT = 'NewAgentModal.tsx <select>';
 const NOT_RED = {
   'ChatView.tsx <textarea>': "the message box: the idea can't be sent from here",
   'DeskReplyComposer.tsx <textarea>': "the reply wasn't sent, the text isn't wrong",
-  'McpSuggestionCard.tsx <input>': "the install failed, nobody knows which field is to blame",
   'ModelPicker.tsx <select>': "its AI can't run now: an amber border",
   'TeamNeedBox.tsx <textarea>': 'an amber border',
   [ACCOUNT]: "the account in \"New bot\": as in ModelPicker, its AI can't run now",
