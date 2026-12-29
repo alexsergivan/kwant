@@ -1213,10 +1213,6 @@ pub struct TurnOutput {
     /// message, so a caller outside a chat shows it only when this is set.
     #[serde(skip)]
     pub gateway_said: bool,
-    /// With `is_error`: the driver knows that asking again would end the same way (the conversation
-    /// is too long, the month's AI is used up or off).
-    #[serde(skip)]
-    pub ends_the_same: bool,
     /// The account's 5-hour and weekly windows as the engine reported them during the turn
     /// (Claude's last `rate_limit_event`), kept per profile by the turn's caller.
     #[serde(skip)]

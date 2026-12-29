@@ -1421,12 +1421,7 @@ pub(super) async fn run_routine_turn(
     let key = super::scheduler::ROUTINE_RUN_KEY;
     let opts = || TurnOpts {
         source: Some(super::bot_status::TurnSource::routine(routine_name)),
-        // Its failed line says which run it was too, so a card left open in it is found
-        failure_meta: Some(serde_json::json!({ key: run_id })),
         extra_meta: Some(serde_json::json!({ key: run_id })),
-        // declined-is-not-done: an error the engine returned as its reply is no result. Nobody
-        // reads it as it lands, so the run ends as failed, not "ok"
-        error_result_fails: true,
         ..TurnOpts::default()
     };
     run_turn_with(state, kwant, channel_id, thread_id, prompt, told, opts, true, Vec::new(), Some(run_id)).await
@@ -1534,12 +1529,6 @@ async fn run_turn_with(
                 .rev()
                 .find(|m| is_reply_by(m, &kwant.name))
                 .map(|m| m.id);
-            if let Some(run) = run_id {
-                let names: Vec<&str> = scope.teammates.iter().map(|k| k.name.as_str()).collect();
-                if crate::router::handoff_mentions(&text, &names).targets.iter().any(|&i| scope.teammates[i].id != kwant.id) {
-                    super::run_again::handed_on(state, run).await;
-                }
-            }
             run_handoffs(&scope, std::slice::from_ref(&kwant.id), &[(kwant.clone(), text)], &prompt).await;
             Ok(reply_id)
         }
@@ -1584,8 +1573,7 @@ pub(super) async fn continue_once_if_capped(
 /// [`continue_once_if_capped`] for an unwatched turn: the continuation, when there is one, is the
 /// turn that ended last, so only its busy step (if any) is left in `busy_slot`. There is none after
 /// a busy step that may have gone out: it stays in the slot, for the caller to report. `extra_meta` is
-/// the first turn's [`TurnOpts::extra_meta`], saved on the continuation's reply too. A routine run's
-/// continuation that fails, on an engine's error too, fails the run.
+/// the first turn's [`TurnOpts::extra_meta`], saved on the continuation's reply too.
 pub(super) async fn continue_once_if_capped_into(
     scope: &TurnScope,
     kwant: &Kwant,
@@ -1594,11 +1582,7 @@ pub(super) async fn continue_once_if_capped_into(
     busy_slot: Option<&super::busy_retry::Slot>,
     extra_meta: Option<serde_json::Value>,
 ) -> Result<String, String> {
-    let mut opts = TurnOpts { always_ask: started_by.is_some(), started_by: started_by.map(str::to_string), extra_meta, ..Default::default() };
-    if let Some(run) = opts.routine_run().map(str::to_string) {
-        opts.error_result_fails = true;
-        opts.failure_meta = Some(serde_json::json!({ super::scheduler::ROUTINE_RUN_KEY: run }));
-    }
+    let opts = TurnOpts { always_ask: started_by.is_some(), started_by: started_by.map(str::to_string), extra_meta, ..Default::default() };
     continue_capped(scope, kwant, first, busy_slot, opts).await
 }
 
@@ -1642,7 +1626,6 @@ async fn continue_capped(
     if let Some(slot) = busy_slot {
         let _ = slot.take();
     }
-    let fails = opts.error_result_fails;
     let opts = TurnOpts {
         label: Some("Automatic continuation (once): the last turn ran out of model calls".into()),
         busy_slot: busy_slot.cloned(),
@@ -1652,8 +1635,6 @@ async fn continue_capped(
         Ok(more) => Ok(format!("{}\n\n{more}", text.trim_end())),
         // It failed after a busy step that may have reached outside: the run fails, and says why
         Err(why) if busy_slot.is_some_and(super::busy_retry::Slot::is_left) => Err(why),
-        // A routine's run isn't done with half its work. A spending hold is no failure of it
-        Err(why) if fails && !super::spend_stop::is_stop_error(&why) => Err(why),
         Err(_) => first,
     }
 }
@@ -2623,9 +2604,6 @@ pub(super) struct TurnOpts {
     pub(super) hook: Option<super::decide::HookSlot>,
     /// Merged into the saved reply's meta.
     pub(super) extra_meta: Option<serde_json::Value>,
-    /// The routine run this turn works for, when [`Self::extra_meta`] doesn't say it: the delivery
-    /// check's continuation and a held reply's second go (see [`TurnOpts::routine_run`]).
-    pub(super) for_run: Option<String>,
     /// Merged into the meta of a note the turn saves instead of a reply (`turn_failed`, or the note
     /// a turn that gave up leaves), before the chat is told to refresh.
     pub(super) failure_meta: Option<serde_json::Value>,
@@ -2826,13 +2804,6 @@ pub const CONTINUES_KEY: &str = "continues";
 pub const CONTINUE_REASON_KEY: &str = "continue_reason";
 
 impl TurnOpts {
-    /// The routine run this turn works for, if any: its steps count for that run
-    /// ([`super::run_again`]).
-    fn routine_run(&self) -> Option<&str> {
-        let named = || self.extra_meta.as_ref()?[super::scheduler::ROUTINE_RUN_KEY].as_str();
-        self.for_run.as_deref().or_else(named)
-    }
-
     /// Leaves `notice`, a sentence kwant wrote itself, with a caller that asked for it (see
     /// [`TurnOpts::cant_run`]). Never call it with an engine's or a provider's text in it.
     fn leave_why(&self, bot: &str, notice: &str) {
@@ -3013,17 +2984,13 @@ pub(super) async fn try_kwant_turn(
     // A new delivery: what this ask's turns share (see [`TurnOpts::delivery_seen`])
     opts.delivery_seen = Some(DeliverySeen::default());
     let carried = Carried::of(&opts);
-    let for_run = opts.routine_run().map(str::to_string);
     let first = try_kwant_turn_once(scope, target_kwant, prompt, opts).await;
     let Some(NextTurn { prompt, plan, label, first_id }) = next.and_then(|n| n.lock().ok().and_then(|mut n| n.take())) else {
         return first;
     };
     tracing::info!(kwant = %target_kwant.id, label, "reply missed what the person expected: one automatic continuation");
-    // The continuation's steps count for the same routine run
-    let again = |prompt: String| {
-        let opts = TurnOpts { for_run, ..carried.continuation(plan, label, handover, first_id) };
-        try_kwant_turn_once(scope, target_kwant, prompt, opts)
-    };
+    let again =
+        |prompt: String| try_kwant_turn_once(scope, target_kwant, prompt, carried.continuation(plan, label, handover, first_id));
     super::delivery_check::after_turn(first, Some(prompt), scope.cancel_token.is_cancelled(), again).await
 }
 
@@ -4622,8 +4589,6 @@ async fn run_kwant_turn_inner(
         let mut stall_retried: Option<u64> = None;
         // Its tool steps, kept with its running record so a restart knows what it cut off (0.9.5)
         let mut restart_steps = super::restart_resume::Steps::default();
-        // Whether a routine's run may be started again by itself goes by what its steps did
-        let mut run_steps = opts.routine_run().map(|run| super::run_again::RunSteps::new(run, &tag.turn_id, workspace_dir.as_deref()));
         let mut next_attempt = 0;
         while next_attempt < attempts.len() {
             let i = next_attempt;
@@ -4869,12 +4834,7 @@ async fn run_kwant_turn_inner(
                             }
                             // Only resets the stall clock (above)
                             Some(RuntimeEvent::Progress) => {}
-                            // Only a routine's run asks about it
-                            Some(event @ RuntimeEvent::UnknownStep { .. }) => {
-                                if let Some(steps) = &mut run_steps {
-                                    Box::pin(steps.saw(&state.db, &event_broadcast.activity, &event)).await;
-                                }
-                            }
+                            Some(RuntimeEvent::UnknownStep { .. }) => {}
                             // An isolated reply waits for a spot in the VM: shown as queued, and the
                             // stall clock (above) is off until it gets one
                             Some(RuntimeEvent::WaitingForRoom { reason, position, slots }) => {
@@ -4936,10 +4896,6 @@ async fn run_kwant_turn_inner(
                                 side_effects |= visible;
                                 acted |= matches!(event, RuntimeEvent::ToolCallPending { .. } | RuntimeEvent::ApprovalRequired { .. });
                                 event_broadcast.activity.relay(&event);
-                                if let Some(steps) = &mut run_steps {
-                                    // boxed, so it adds nothing to this turn's future
-                                    Box::pin(steps.saw(&state.db, &event_broadcast.activity, &event)).await;
-                                }
                                 if let Some(w) = &failure_watch {
                                     w.0.observe(&event).await;
                                 }
@@ -5315,8 +5271,7 @@ async fn run_kwant_turn_inner(
             }
             // (its spend is booked above either way)
             if opts.error_result_fails && output.is_error {
-                // Its own ⚠️ goes: what shows it (the failed line, the run's history) has one
-                let first = output.text.lines().map(|l| l.trim().trim_start_matches("⚠️").trim_start()).find(|l| !l.is_empty());
+                let first = output.text.lines().map(str::trim).find(|l| !l.is_empty());
                 let why = first.map_or_else(|| format!("the {target_model} turn ended with an error"), String::from);
                 // #1480: saved as a failed turn, as a driver error is (a hand-off's thread shows it)
                 if !opts.quiet_failure && !opts.unsaved {
@@ -5326,9 +5281,6 @@ async fn run_kwant_turn_inner(
                     };
                     let meta = with_failure_meta(Some(json!({"kind": "turn_failed"})), &opts.failure_meta);
                     scope.save(&msg, super::activity::with_activity(meta, activity)).await;
-                }
-                if let Some(run) = opts.routine_run().filter(|_| output.ends_the_same) {
-                    super::run_again::ends_the_same(run);
                 }
                 return Err(returned_failure(why, &opts, &event_broadcast.activity));
             }

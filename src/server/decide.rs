@@ -781,8 +781,6 @@ pub(super) async fn decide(scope: &TurnScope, kwant: &Kwant, mut held: Held, han
     if !fits_budget(scope).await {
         return post_original(scope, kwant, held, &[], "posted_original").await;
     }
-    // Whatever the hidden round does counts for the routine run the held reply was for
-    let for_run = held.meta.as_ref().and_then(|m| m[crate::drivers::ROUTINE_RUN_KEY].as_str()).map(str::to_string);
     let mut views = Vec::new();
     if !consult.is_empty() {
         free_share(&handover);
@@ -792,7 +790,6 @@ pub(super) async fn decide(scope: &TurnScope, kwant: &Kwant, mut held: Held, han
         (opts.unsaved, opts.quiet_failure, opts.purpose) = (true, true, Some(PURPOSE.into()));
         // The model's error is no view: the bot decides without this teammate
         opts.error_result_fails = true;
-        opts.for_run = for_run.clone();
         if let Ok(view) = turn_once(scope, k, consult_prompt(&kwant.name, &held.text), opts).await {
             views.push((k.name.clone(), view));
         }
@@ -814,7 +811,6 @@ pub(super) async fn decide(scope: &TurnScope, kwant: &Kwant, mut held: Held, han
     opts.delivery_next = held.delivery_next.clone();
     opts.delivery_seen = held.delivery_seen.clone();
     opts.failed_before = held.failed_before;
-    opts.for_run = for_run;
     opts.chat_handover = handover;
     let mut extra = json!({"decide_first": {"consulted": consulted, "held_turn_id": held.turn_id, "kwant_id": kwant.id}});
     // The decided reply answers the same routed message: it keeps the routing line and "Wrong bot?"

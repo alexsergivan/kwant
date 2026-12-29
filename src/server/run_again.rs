@@ -11,6 +11,8 @@
 //! command it didn't see whole, counts as a step that did something. A step that never ran doesn't
 //! count ([`super::activity::TurnActivity::never_ran`]).
 
+#![allow(dead_code)] // red proof: nothing calls it
+
 use super::AppState;
 use crate::db::Database;
 use crate::drivers::events::RuntimeEvent;

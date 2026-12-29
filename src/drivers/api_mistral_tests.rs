@@ -306,7 +306,7 @@ async fn a_reply_that_was_all_thinking_is_asked_for_once_more() {
 
     let (url, bodies) = fake_chat(false, |_, _| cut_off()).await;
     let out = run(url, "some-model").await.unwrap();
-    assert_eq!((out.text.as_str(), out.is_error, out.ends_the_same), (NO_ROOM_LEFT, true, true));
+    assert_eq!((out.text.as_str(), out.is_error), (NO_ROOM_LEFT, true));
     assert_eq!(bodies.lock().unwrap().len(), 2);
 }
 

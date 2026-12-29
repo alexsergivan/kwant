@@ -1595,9 +1595,8 @@ impl Database {
     /// what to check first.
     pub async fn fail_interrupted_runs(&self) -> Result<u64, DbError> {
         const WHY: &str = "kwant stopped during the run";
-        let res = sqlx::query("UPDATE routine_runs SET status = 'error', error = CASE WHEN acted IS NULL THEN ? ELSE ? END, ended_at = ? WHERE status = 'running'")
+        let res = sqlx::query("UPDATE routine_runs SET status = 'error', error = ?, ended_at = ? WHERE status = 'running'")
             .bind(WHY)
-            .bind(crate::server::run_again::check_first(Some(WHY)))
             .bind(Utc::now())
             .execute(&self.pool)
             .await?;
