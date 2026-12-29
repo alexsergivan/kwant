@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## Unreleased
 
 ### Fixed
-- Asking for a dinner idea, a gift or a name gets you a plain answer: no mockups, no second reply and no "No picture was attached to this reply." Ideas for a page, a feature, an app or a logo still come with a picture (#PRNUM)
+- Asking for a dinner idea, a gift or a name gets you a plain answer: no mockups, no second reply and no "No picture was attached to this reply." Ideas for a page, a feature, an app or a logo still come with a picture (#3505)
 
 ## [Mac 0.12.46] - 2026-12-28
 
