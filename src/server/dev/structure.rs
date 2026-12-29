@@ -7,7 +7,13 @@
 //! skips them. Brief: `/home/maus/shared/ship-software-safely/autonomy/prepush-structure-check/brief.md`.
 //! kwant is not affiliated with Archify.
 //!
-//! - **What it reads:** JS/TS, Python or Java, whichever the push changes most ([`Lang`]). The
+//! - **Two readers:** Archify reads JS/TS, Python and Java ([`Lang`]), and [`reader`] reads Rust,
+//!   Go, C#, C/C++, PHP and Ruby. Every language the push changes is checked, on one row: the
+//!   reader first (a second or two), then Archify once per language, the most changed first, all
+//!   within [`ARCHIFY_BUDGET`]. Archify's loops and hubs exist only for its own languages, so the
+//!   row's words say what was checked and what wasn't ([`row_words`]). When one part can't run, the
+//!   others still count. The rest of this comment is about Archify's part.
+//! - **What it reads:** the
 //!   analysis root is the nearest folder above the changed files with that language's project
 //!   file (`package.json`, `pyproject.toml`, `pom.xml` …). Only the root's top folders that hold
 //!   changed files are exported, plus the project files at the root. Tests, generated folders and
@@ -59,6 +65,9 @@ const ENTRY: &str = "archify/modules/code-analysis/bin/check.mjs";
 
 /// How long one tree's analysis may run.
 pub const TIMEOUT: Duration = Duration::from_secs(90);
+/// How long Archify may take for all of a push's languages: what two versions of one could always
+/// take, so a push in three languages never waits longer than a push in one.
+pub const ARCHIFY_BUDGET: Duration = Duration::from_secs(180);
 /// How long the first-use download may take.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long kwant may spend writing both trees.
@@ -98,13 +107,17 @@ pub const RULES: [(&str, &str, &str); 5] = [
 ];
 
 /// The tile's reason when the push changes no file in a language the check reads.
-pub const OTHER_LANGS: &str = "Structure check covers JS/TS, Python and Java for now";
+pub const OTHER_LANGS: &str = "Structure check covers JS/TS, Python, Java, Rust, Go, C#, C/C++, PHP and Ruby";
+/// [`OTHER_LANGS`] on cards from before structure-check-more-languages: still shown as it was.
+pub const OLD_OTHER_LANGS: &str = "Structure check covers JS/TS, Python and Java for now";
 /// The tile's reason when the push only changes tests or generated code.
 pub const ONLY_TESTS: &str = "the push changes only tests or generated code, which the structure check skips";
 /// The tile's reason when the analyzer can't be fetched.
 pub const NO_FETCH: &str = "couldn't fetch the structure checker (offline?)";
 /// The tile's reason when the download isn't the pinned one.
 pub const BAD_SHA: &str = "the structure checker's download didn't match its pinned checksum";
+/// The reason for a language the push's other languages left no time for ([`ARCHIFY_BUDGET`]).
+pub const NO_TIME: &str = "the push's other languages took all the time the structure check has";
 /// The tile's reason for a GitHub tool's write.
 pub const MCP_WRITE: &str = "a GitHub tool's write sends whole files, so kwant can't compare the code before and after";
 
@@ -160,6 +173,15 @@ impl Lang {
         }
     }
 
+    /// The name on the card.
+    pub fn name(self) -> &'static str {
+        match self {
+            Lang::Ts => "JS/TS",
+            Lang::Py => "Python",
+            Lang::Java => "Java",
+        }
+    }
+
     fn exts(self) -> &'static [&'static str] {
         match self {
             Lang::Ts => &["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"],
@@ -208,9 +230,9 @@ fn safe_path(p: &str) -> bool {
     !p.is_empty() && p.len() <= 1024 && !p.contains('\\') && Path::new(p).components().all(|c| matches!(c, std::path::Component::Normal(_)))
 }
 
-/// The language the push changes most, among files the export keeps: `Err` with the tile's
-/// reason when it changes none.
-pub fn pick_lang(files: &[FileDiff]) -> Result<Lang, &'static str> {
+/// Archify's languages the push changes, the most changed first, among files the export keeps, and
+/// whether it changes any file of them at all.
+pub fn pick_langs(files: &[FileDiff]) -> (Vec<Lang>, bool) {
     let mut counts: BTreeMap<Lang, usize> = BTreeMap::new();
     let mut any = false;
     for f in files.iter().filter(|f| f.status != "removed") {
@@ -220,12 +242,10 @@ pub fn pick_lang(files: &[FileDiff]) -> Result<Lang, &'static str> {
             *counts.entry(l).or_default() += 1;
         }
     }
-    // Most changed files wins; a tie goes to the first of Ts, Py, Java
-    match counts.iter().max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0))) {
-        Some((l, _)) => Ok(*l),
-        None if any => Err(ONLY_TESTS),
-        None => Err(OTHER_LANGS),
-    }
+    // Most changed files first; a tie goes in the order Ts, Py, Java
+    let mut langs: Vec<(Lang, usize)> = counts.into_iter().collect();
+    langs.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    (langs.into_iter().map(|(l, _)| l).collect(), any)
 }
 
 /// One file of a git tree: path, size and blob id. Symlinks and submodules are never listed.
@@ -398,17 +418,23 @@ pub fn in_subset(name: &str) -> bool {
 /// The installed analyzer's folder, fetching and unpacking it first if needed. `Err` is the
 /// tile's reason. One attempt per call: a failure is tried again on the next push.
 pub async fn ensure(tools_dir: &Path, src: &Source) -> Result<PathBuf, String> {
+    install(tools_dir, src, "archify", unpack).await
+}
+
+/// [`ensure`] for either reader: the download `src` pins, unpacked by `unpack` into
+/// `<tools_dir>/<name>-<digest>`.
+async fn install(tools_dir: &Path, src: &Source, name: &str, unpack: fn(&[u8], &Path) -> Result<(), String>) -> Result<PathBuf, String> {
     static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _one_at_a_time = LOCK.lock().await;
     let key: String = src.subset_sha256.chars().take(12).collect();
-    let dir = tools_dir.join(format!("archify-{key}"));
+    let dir = tools_dir.join(format!("{name}-{key}"));
     if dir.exists() {
         let d = dir.clone();
         if tokio::task::spawn_blocking(move || subset_digest(&d)).await.ok().flatten().as_deref() == Some(src.subset_sha256.as_str()) {
             return Ok(dir);
         }
         // Changed on disk since it was unpacked: unpack it again rather than run it
-        tracing::warn!("dev structure: the cached analyzer didn't match its checksum; fetching it again");
+        tracing::warn!("dev structure: the cached {name} didn't match its checksum; fetching it again");
         let _ = tokio::fs::remove_dir_all(&dir).await;
     }
     let zip = fetch(&src.url, src.fetch_timeout).await?;
@@ -416,7 +442,7 @@ pub async fn ensure(tools_dir: &Path, src: &Source) -> Result<PathBuf, String> {
         return Err(BAD_SHA.into());
     }
     tokio::fs::create_dir_all(tools_dir).await.map_err(|_| "the structure checker couldn't be saved in kwant's data folder".to_string())?;
-    let staging = tools_dir.join(format!(".archify-part-{}", uuid::Uuid::new_v4().simple()));
+    let staging = tools_dir.join(format!(".{name}-part-{}", uuid::Uuid::new_v4().simple()));
     let (st, want) = (staging.clone(), src.subset_sha256.clone());
     let unpacked = tokio::task::spawn_blocking(move || -> Result<(), String> {
         unpack(&zip, &st)?;
@@ -683,14 +709,24 @@ pub fn parse(json_text: &str, root: &str) -> Option<Vec<Diag>> {
 ///
 /// Base paths go through the push's renames first, so a renamed file in an old loop isn't new.
 pub fn new_only(base: &[Diag], head: &[Diag], plan: &Plan) -> Vec<Diag> {
-    let renamed = |p: &String| plan.renamed.get(p).cloned().unwrap_or_else(|| p.clone());
-    let base: Vec<Diag> = base.iter().map(|d| Diag { files: d.files.iter().map(renamed).collect(), ..d.clone() }).collect();
-    let of = |r: Rule| base.iter().filter(move |d| d.rule == r);
-    let touched = |file: &str, from: u64, to: u64| match plan.changed.get(file) {
+    only_new(base, head, &plan.changed, &plan.renamed)
+}
+
+/// Whether the push changed one of `file`'s lines `from` to `to`.
+fn touched(changed: &Changed, file: &str, from: u64, to: u64) -> bool {
+    match changed.get(file) {
         Some(None) => true,
         Some(Some(lines)) => lines.range(from.max(1)..=to.max(from).max(1)).next().is_some(),
         None => false,
-    };
+    }
+}
+
+/// [`new_only`] over the push's changed lines and its renames.
+fn only_new(base: &[Diag], head: &[Diag], changed: &Changed, renamed: &BTreeMap<String, String>) -> Vec<Diag> {
+    let renamed = |p: &String| renamed.get(p).cloned().unwrap_or_else(|| p.clone());
+    let base: Vec<Diag> = base.iter().map(|d| Diag { files: d.files.iter().map(renamed).collect(), ..d.clone() }).collect();
+    let of = |r: Rule| base.iter().filter(move |d| d.rule == r);
+    let touched = |file: &str, from: u64, to: u64| touched(changed, file, from, to);
     let mut seen = BTreeSet::new();
     let mut out: Vec<Diag> = head
         .iter()
@@ -786,12 +822,17 @@ impl Found {
 
 /// The card's findings for [`new_only`]'s answer: `low`, `source: "structure"`, in kwant's words.
 pub fn findings(new: &[Diag], plan: &Plan) -> Vec<Found> {
+    findings_by(new, &plan.changed, "Archify")
+}
+
+/// [`findings`] over the push's changed lines, naming the `tool` that read the code.
+fn findings_by(new: &[Diag], changed: &Changed, tool: &str) -> Vec<Found> {
     new.iter()
         .enumerate()
         .map(|(i, d)| {
             let (code, tell, fix) = RULES[d.rule as usize];
             // The file shown: a changed file of the loop, else the first
-            let file = d.files.iter().find(|f| plan.changed.contains_key(*f)).or(d.files.first()).cloned().unwrap_or_default();
+            let file = d.files.iter().find(|f| changed.contains_key(*f)).or(d.files.first()).cloned().unwrap_or_default();
             let (what, names) = match d.rule {
                 // The names are the loop's path, in import order, for the pass note's chain
                 Rule::ImportCycle => (loop_detail("Imports", &d.files, d.chain), d.files[..path_len(d.chain, d.files.len())].to_vec()),
@@ -812,7 +853,7 @@ pub fn findings(new: &[Diag], plan: &Plan) -> Vec<Found> {
                     title: tell.to_string(),
                     file,
                     line: (d.rule == Rule::Complexity && d.line > 0).then_some(d.line),
-                    detail: format!("{what} {fix} (Archify {code})"),
+                    detail: format!("{what} {fix} ({tool} {code})"),
                     fix: fix.to_string(),
                     source: "structure".into(),
                 },
@@ -825,7 +866,8 @@ pub fn findings(new: &[Diag], plan: &Plan) -> Vec<Found> {
 // ---------------------------------------------------------------------------------------------
 // The check
 
-/// Both trees written and node picked: what [`finish`] runs, without the repo.
+/// Both trees of one Archify language written and node picked: what [`analyse`] runs, without the
+/// repo.
 pub struct Prepared {
     tmp: super::prepush::TempDir,
     node: PathBuf,
@@ -838,28 +880,65 @@ pub struct Prepared {
     timeout: Duration,
 }
 
-/// Picks the language and node, plans the export and writes both trees (`base_sha` and
-/// `head_sha`) into a private folder. `Err` is the tile.
-pub async fn prepare(repo: &Repo, base_sha: &str, head_sha: &str, files: &[FileDiff]) -> Result<Prepared, Tile> {
+/// Everything a push needs checked, without the repo: what [`finish`] runs. `Err` is why that part
+/// can't run.
+pub struct Work {
+    /// Archify's languages, the most changed first.
+    archify: Vec<(Lang, Result<Prepared, String>)>,
+    /// The second reader's languages, when the push changes any.
+    reader: Option<(Vec<&'static str>, Result<reader::Prepared, String>)>,
+}
+
+/// Picks the languages and node, plans the exports and writes the code (`base_sha` and `head_sha`)
+/// into private folders. `Err` is the tile when there is nothing to check or no node.
+pub async fn prepare(repo: &Repo, base_sha: &str, head_sha: &str, files: &[FileDiff]) -> Result<Work, Tile> {
     prepare_with(repo, base_sha, head_sha, files, &super::design::node_candidates()).await
 }
 
 /// [`prepare`] with the `node`s to pick from.
-pub async fn prepare_with(repo: &Repo, base_sha: &str, head_sha: &str, files: &[FileDiff], nodes: &[PathBuf]) -> Result<Prepared, Tile> {
-    let lang = pick_lang(files).map_err(Tile::not_run)?;
+pub async fn prepare_with(repo: &Repo, base_sha: &str, head_sha: &str, files: &[FileDiff], nodes: &[PathBuf]) -> Result<Work, Tile> {
+    let (langs, any) = pick_langs(files);
+    let (mine, any_mine) = reader::mine(files);
+    if langs.is_empty() && mine.is_empty() {
+        return Err(Tile::not_run(if any || any_mine { ONLY_TESTS } else { OTHER_LANGS }));
+    }
     let (node, flag) = super::design::pick_node(nodes).await.map_err(Tile::not_run)?;
     let deadline = tokio::time::Instant::now() + EXPORT_TIMEOUT;
     let left = || deadline.saturating_duration_since(tokio::time::Instant::now()).max(Duration::from_secs(1));
-    let unread = || Tile::not_run("kwant couldn't read the code for the structure check");
+    let unread = || Tile::not_run(UNREAD);
     let head_tree = list(repo, head_sha, left()).await.ok_or_else(unread)?;
     let base_tree = list(repo, base_sha, left()).await.ok_or_else(unread)?;
-    let plan = plan(lang, files, &head_tree);
-    let head_sel = select(&plan, &head_tree).map_err(Tile::not_run)?;
-    let base_sel = select(&plan, &base_tree).map_err(Tile::not_run)?;
-    if !head_sel.iter().any(|e| Lang::of(&e.path) == Some(lang)) {
-        return Err(Tile::not_run(ONLY_TESTS));
+    let mut work = Work { archify: Vec::new(), reader: None };
+    if !mine.is_empty() {
+        let ready = reader::prepare(repo, &mine, &base_tree, &head_tree, (node.clone(), flag), deadline).await;
+        // What was left out on the way (generated files) isn't named as checked
+        let langs: BTreeSet<reader::Grammar> = ready.as_ref().map_or_else(|_| mine.iter().map(|(g, _)| *g).collect(), |p| p.langs.clone());
+        work.reader = Some((langs.into_iter().map(reader::Grammar::name).collect(), ready));
     }
-    let tmp = super::prepush::TempDir::new().ok_or_else(|| Tile::not_run("kwant couldn't make a folder for the structure check"))?;
+    for lang in langs {
+        let ready = export(repo, lang, files, (&base_tree, &head_tree), (node.clone(), flag), deadline).await;
+        work.archify.push((lang, ready));
+    }
+    Ok(work)
+}
+
+const UNREAD: &str = "kwant couldn't read the code for the structure check";
+
+fn export_slow() -> String {
+    format!("writing the code for the structure check took longer than {} seconds", EXPORT_TIMEOUT.as_secs())
+}
+
+/// Plans one language of Archify's and writes both its trees (`base`, `head`) by `deadline`.
+async fn export(repo: &Repo, lang: Lang, files: &[FileDiff], (base_tree, head_tree): (&[Entry], &[Entry]), (node, flag): (PathBuf, &'static str), deadline: tokio::time::Instant) -> Result<Prepared, String> {
+    let left = || deadline.saturating_duration_since(tokio::time::Instant::now()).max(Duration::from_secs(1));
+    let unread = || UNREAD.to_string();
+    let plan = plan(lang, files, head_tree);
+    let head_sel = select(&plan, head_tree)?;
+    let base_sel = select(&plan, base_tree)?;
+    if !head_sel.iter().any(|e| Lang::of(&e.path) == Some(lang)) {
+        return Err(ONLY_TESTS.into());
+    }
+    let tmp = super::prepush::TempDir::new().ok_or("kwant couldn't make a folder for the structure check")?;
     let (base_dir, head_dir) = (tmp.path().join("base"), tmp.path().join("head"));
     let mut written: BTreeMap<String, PathBuf> = BTreeMap::new();
     for (dir, sel) in [(&base_dir, &base_sel), (&head_dir, &head_sel)] {
@@ -877,7 +956,7 @@ pub async fn prepare_with(repo: &Repo, base_sha: &str, head_sha: &str, files: &[
                 }
             }
             if tokio::time::Instant::now() >= deadline {
-                return Err(Tile::not_run(format!("writing the code for the structure check took longer than {} seconds", EXPORT_TIMEOUT.as_secs())));
+                return Err(export_slow());
             }
             let bytes = repo.blob(&e.blob, MAX_FILE as usize, left()).await.map_err(|_| unread())?;
             std::fs::write(&to, bytes).map_err(|_| unread())?;
@@ -895,37 +974,151 @@ async fn list(repo: &Repo, sha: &str, timeout: Duration) -> Option<Vec<Entry>> {
     }
 }
 
-/// Fetches the analyzer if needed, runs it on both trees and keeps what the push introduces.
-pub async fn finish(p: Prepared, tools_dir: &Path, src: &Source) -> (Tile, Vec<Found>) {
-    let archify = match ensure(tools_dir, src).await {
-        Ok(d) => d,
-        Err(why) => return (Tile::not_run(why), Vec::new()),
-    };
-    analyse(&p, &archify).await
+/// One part of the check, run or not: the languages it covers and what it found.
+struct Part {
+    langs: Vec<&'static str>,
+    /// Whether loops and hubs were looked for too (Archify), or only functions and file size.
+    loops: bool,
+    /// What the push adds and how many files couldn't be read in full, or why it didn't run.
+    result: Result<(Vec<Found>, usize), String>,
 }
 
-/// Runs the installed analyzer in `archify` on the prepared trees.
-pub async fn analyse(p: &Prepared, archify: &Path) -> (Tile, Vec<Found>) {
-    let shim = p.tmp.path().join("no-spawn.mjs");
-    if std::fs::write(&shim, NO_SPAWN).is_err() {
-        return (Tile::not_run("kwant couldn't write the structure check's files"), Vec::new());
+/// The check's answer for the card: the tile, at most [`MAX_FINDINGS`] findings, and what the
+/// row may say was checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outcome {
+    pub tile: Tile,
+    pub found: Vec<Found>,
+    pub covered: Covered,
+}
+
+impl Outcome {
+    pub fn not_run(tile: Tile) -> Outcome {
+        Outcome { tile, found: Vec::new(), covered: Covered::default() }
     }
+
+    /// The card's `security.structure`: the tile's fields and [`Covered`]'s.
+    pub fn tile_json(&self) -> Value {
+        let mut v = serde_json::to_value(&self.tile).unwrap_or(Value::Null);
+        if self.covered != Covered::default() {
+            v["covered"] = serde_json::to_value(&self.covered).unwrap_or(Value::Null);
+        }
+        v
+    }
+}
+
+/// Which languages were checked for what, by the names the card shows ([`row_words`]).
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize)]
+pub struct Covered {
+    /// Checked for loops, hubs, file size and functions.
+    pub loops: Vec<&'static str>,
+    /// Checked for file size and functions only.
+    pub functions: Vec<&'static str>,
+    /// Not checked, and why.
+    pub missed: Vec<Missed>,
+    /// Changed files the parser couldn't read where the push changed them.
+    pub unread: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Missed {
+    pub langs: Vec<&'static str>,
+    pub why: String,
+}
+
+/// Puts the parts together, the way [`Tile`] reads: `hit` when anything was found, else `not_run`
+/// when any part didn't run, else `pass`.
+fn gather(mut parts: Vec<Part>) -> Outcome {
+    // A language whose files all turned out to be tests or generated isn't missing anything
+    if parts.iter().any(|p| p.result.as_ref().err().map(String::as_str) != Some(ONLY_TESTS)) {
+        parts.retain(|p| p.result.as_ref().err().map(String::as_str) != Some(ONLY_TESTS));
+    }
+    let (mut covered, mut found) = (Covered::default(), Vec::new());
+    for p in parts {
+        match p.result {
+            Ok((more, unread)) => {
+                if p.loops { &mut covered.loops } else { &mut covered.functions }.extend(p.langs);
+                covered.unread += unread;
+                found.extend(more);
+            }
+            Err(why) => match covered.missed.iter_mut().find(|m| m.why == why) {
+                Some(m) => m.langs.extend(p.langs),
+                None => covered.missed.push(Missed { langs: p.langs, why }),
+            },
+        }
+    }
+    // Loops first, whichever reader ran first, then numbered as one list
+    found.sort_by_key(|f: &Found| RULES.iter().position(|r| r.1 == f.finding.title));
+    for (i, f) in found.iter_mut().enumerate() {
+        f.finding.id = format!("st{}", i + 1);
+    }
+    let reason = (!covered.missed.is_empty()).then(|| covered.missed.iter().map(|m| m.why.as_str()).collect::<Vec<_>>().join("; "));
+    let state = match (found.is_empty(), &reason) {
+        (false, _) => State::Hit,
+        (true, Some(_)) => State::NotRun,
+        (true, None) => State::Pass,
+    };
+    let tile = Tile { state, count: found.len() as u32, missing: 0, reason };
+    found.truncate(MAX_FINDINGS);
+    // Nothing ran: the reason says it all, as it always did
+    let covered = if covered.loops.is_empty() && covered.functions.is_empty() { Covered::default() } else { covered };
+    Outcome { tile, found, covered }
+}
+
+/// Fetches the readers the push needs, runs them and keeps what the push introduces.
+pub async fn finish(work: Work, tools_dir: &Path, archify: &Source, parsers: &Source) -> Outcome {
+    let mut parts = Vec::new();
+    if let Some((langs, ready)) = work.reader {
+        let result = match ready {
+            Ok(p) => match reader::ensure(tools_dir, parsers).await {
+                Ok(dir) => reader::check(&p, &dir).await.map(|(new, unread)| (findings_by(&new, &p.changed, "tree-sitter"), unread)),
+                Err(why) => Err(why),
+            },
+            Err(why) => Err(why),
+        };
+        parts.push(Part { langs, loops: false, result });
+    }
+    // Fetched once, and only when a language is ready for it
+    let mut fetched: Option<Result<PathBuf, String>> = None;
+    let mut until = None;
+    for (lang, ready) in work.archify {
+        let result = match ready {
+            Ok(p) => {
+                if fetched.is_none() {
+                    fetched = Some(ensure(tools_dir, archify).await);
+                }
+                match fetched.clone().unwrap_or_else(|| Err(NO_FETCH.into())) {
+                    Ok(dir) => analyse(&p, &dir, *until.get_or_insert_with(|| tokio::time::Instant::now() + ARCHIFY_BUDGET)).await.map(|new| (findings(&new, &p.plan), 0)),
+                    Err(why) => Err(why),
+                }
+            }
+            Err(why) => Err(why),
+        };
+        parts.push(Part { langs: vec![lang.name()], loops: true, result });
+    }
+    gather(parts)
+}
+
+/// Runs the installed analyzer in `archify` on the prepared trees, both by `until`, and gives what
+/// the push introduces.
+async fn analyse(p: &Prepared, archify: &Path, until: tokio::time::Instant) -> Result<Vec<Diag>, String> {
+    let shim = p.tmp.path().join("no-spawn.mjs");
+    std::fs::write(&shim, NO_SPAWN).map_err(|_| "kwant couldn't write the structure check's files")?;
     let mut runs: Vec<Vec<Diag>> = Vec::new();
     for (name, tree) in [("base", p.base.as_ref()), ("head", Some(&p.head))] {
         let Some(tree) = tree else {
             runs.push(Vec::new());
             continue;
         };
-        let out = p.tmp.path().join(format!("out-{name}"));
-        match run_tree(&p.node, p.flag, archify, &shim, tree, &out, p.plan.lang, p.timeout).await.and_then(|text| parse(&text, &p.plan.root).ok_or_else(|| "the structure check's answer couldn't be read".to_string())) {
-            Ok(d) => runs.push(d),
-            Err(why) => return (Tile::not_run(why), Vec::new()),
+        let timeout = p.timeout.min(until.saturating_duration_since(tokio::time::Instant::now()));
+        if timeout < Duration::from_secs(1) {
+            return Err(NO_TIME.into());
         }
+        let out = p.tmp.path().join(format!("out-{name}"));
+        let text = run_tree(&p.node, p.flag, archify, &shim, tree, &out, p.plan.lang, timeout).await?;
+        runs.push(parse(&text, &p.plan.root).ok_or("the structure check's answer couldn't be read")?);
     }
-    let new = new_only(&runs[0], &runs[1], &p.plan);
-    let found = findings(&new, &p.plan);
-    let tile = Tile { state: if found.is_empty() { State::Pass } else { State::Hit }, count: found.len() as u32, missing: 0, reason: None };
-    (tile, found.into_iter().take(MAX_FINDINGS).collect())
+    Ok(new_only(&runs[0], &runs[1], &p.plan))
 }
 
 /// Runs the analyzer's `check` on `tree` into `out` (made here) and gives `findings.json`'s text;
@@ -935,19 +1128,29 @@ async fn run_tree(node: &Path, flag: &str, archify: &Path, shim: &Path, tree: &P
     let _ = std::fs::remove_dir_all(out);
     std::fs::create_dir(out).map_err(|_| "kwant couldn't make a folder for the structure check".to_string())?;
     use std::ffi::OsStr;
-    let args = [tree.as_os_str(), OsStr::new("--language"), OsStr::new(lang.flag()), OsStr::new("--out"), out.as_os_str(), OsStr::new("--fail-on"), OsStr::new("never"), OsStr::new("--json")];
+    let (from, to) = (real(tree), real(out));
+    let args = [from.as_os_str(), OsStr::new("--language"), OsStr::new(lang.flag()), OsStr::new("--out"), to.as_os_str(), OsStr::new("--fail-on"), OsStr::new("never"), OsStr::new("--json")];
     let ran = run(node, flag, &archify.join(ENTRY), Some(shim), &[archify, shim, tree, out], out, &args, timeout).await;
-    let read = ran.and_then(|_| {
-        let path = out.join("findings.json");
-        match std::fs::metadata(&path) {
-            Ok(m) if m.is_file() && m.len() <= MAX_FINDINGS_JSON => std::fs::read_to_string(&path).map_err(|_| "the structure check's answer couldn't be read".to_string()),
-            Ok(_) => Err("the structure check's answer was too big to read".to_string()),
-            Err(_) => Err("the structure check didn't answer".to_string()),
-        }
-    });
+    let read = ran.and_then(|_| read_answer(&out.join("findings.json"), MAX_FINDINGS_JSON));
     // Raw facts, graphs and the review never stay: only findings.json was read
     let _ = std::fs::remove_dir_all(out);
     read
+}
+
+/// The answer a run left at `path`, up to `max` bytes.
+fn read_answer(path: &Path, max: u64) -> Result<String, String> {
+    match std::fs::metadata(path) {
+        Ok(m) if m.is_file() && m.len() <= max => std::fs::read_to_string(path).map_err(|_| "the structure check's answer couldn't be read".to_string()),
+        Ok(_) => Err("the structure check's answer was too big to read".to_string()),
+        Err(_) => Err("the structure check didn't answer".to_string()),
+    }
+}
+
+/// `p` as [`run`] allows it. node checks a path as it is written, and a Mac's temp folder is behind
+/// a link (`/var` to `/private/var`), so a script given the other form can't read its own job. Not
+/// on Windows, where the real path has a form scripts don't expect.
+fn real(p: &Path) -> PathBuf {
+    if cfg!(windows) { p.to_path_buf() } else { std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()) }
 }
 
 /// Runs `script` with `args` under node's permission model: reads of `reads` only, writes to
@@ -996,6 +1199,52 @@ pub async fn run(node: &Path, flag: &str, script: &Path, preload: Option<&Path>,
     }
 }
 
+/// The row's words for a check that ran, at least for some languages, with `count` open problems:
+/// `(the row's state, its text)`. `tile` is the card's `security.structure`. Loops and hubs are
+/// only looked for in Archify's languages, so nothing here says they were in another one, and a
+/// language that wasn't checked is named with its reason. `None` when nothing ran.
+pub fn row_words(tile: &Value, count: u64) -> Option<(&'static str, String)> {
+    let names = |v: &Value| -> Vec<String> { v.as_array().map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default() };
+    let covered = &tile["covered"];
+    let (loops, functions) = (names(&covered["loops"]), names(&covered["functions"]));
+    let ran = matches!(tile["state"].as_str(), Some("pass" | "hit"));
+    // A card from before the second reader says nothing about languages: Archify's one was checked
+    if !ran && loops.is_empty() && functions.is_empty() {
+        return None;
+    }
+    let missed = covered["missed"].as_array().filter(|m| !m.is_empty());
+    let mut said = Vec::new();
+    if count > 0 {
+        said.push(format!("{count} new structure problem{} to look at", if count == 1 { "" } else { "s" }));
+    } else if loops.is_empty() && !functions.is_empty() {
+        said.push(format!("No new tangled functions or oversized files in {}", listed(&functions)));
+        if missed.is_none() {
+            said.push("Cycles and hubs aren't checked there".into());
+        }
+    } else {
+        let at = if missed.is_some() { format!(" in {}", listed(&loops)) } else { String::new() };
+        said.push(format!("No new cycles, hubs or tangled functions{at}"));
+        if !functions.is_empty() {
+            said.push(format!("In {}, only functions and file size are checked", listed(&functions)));
+        }
+    }
+    for m in missed.into_iter().flatten() {
+        said.push(format!("{} not checked: {}", listed(&names(&m["langs"])), m["why"].as_str().unwrap_or("it didn't run")));
+    }
+    match covered["unread"].as_u64().unwrap_or(0) {
+        0 => {}
+        1 => said.push("Part of 1 changed file couldn't be read".into()),
+        n => said.push(format!("Parts of {n} changed files couldn't be read")),
+    }
+    // One plain sentence has no full stop, like every other row
+    let text = if said.len() == 1 { said.remove(0) } else { format!("{}.", said.join(". ")) };
+    Some(match (count, missed.is_some()) {
+        (0, true) => ("error", format!("{text} Optional, never blocks a push.")),
+        (0, false) => ("pass", text),
+        _ => ("hit", text),
+    })
+}
+
 /// The note the bot gets once, when its push goes with open structure findings on its card: one
 /// short block, paths and names as data. `None` when there are none.
 pub fn pass_note(card: &Value) -> Option<String> {
@@ -1039,5 +1288,9 @@ pub fn pass_note(card: &Value) -> Option<String> {
     ))
 }
 
+pub mod reader;
+
+#[cfg(test)]
+mod reader_tests;
 #[cfg(test)]
 mod tests;

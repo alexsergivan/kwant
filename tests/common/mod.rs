@@ -349,13 +349,15 @@ if cu:
 print(json.dumps(res))
 "#;
 
-/// Dev mode's secrets and package checks never reach GitHub's releases or a real registry from a
-/// test: both point at a closed port, so a poll's scan reads `not_run`.
+/// Dev mode's secrets, package and structure checks never reach GitHub or a real registry from a
+/// test: all point at a closed port, so a poll's scan reads `not_run`.
 pub fn no_network_scans() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         std::env::set_var("KWANT_DEV_GITLEAKS_URL", "http://127.0.0.1:9");
         std::env::set_var("KWANT_DEV_REGISTRIES_URL", "http://127.0.0.1:9");
+        std::env::set_var("KWANT_DEV_ARCHIFY_URL", "http://127.0.0.1:9");
+        std::env::set_var("KWANT_DEV_TREE_SITTER_URL", "http://127.0.0.1:9");
     });
 }
 
