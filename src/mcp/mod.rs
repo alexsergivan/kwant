@@ -531,8 +531,8 @@ pub enum ApprovalOutcome {
     /// 27b: the person already declined a call of this kind in this chat ([`declined`]), so it was
     /// refused with no card. Recorded as `denied`.
     DeclinedBefore,
-    /// A click or key in kwant's browser whose page couldn't be read first: the step wasn't done and
-    /// nobody was asked. Recorded as `error`: it is no answer of the person's.
+    /// A click or key in kwant's browser whose page couldn't be opened or read first: the step wasn't
+    /// done and nobody was asked. Recorded as `error`: it is no answer of the person's.
     Unread,
 }
 

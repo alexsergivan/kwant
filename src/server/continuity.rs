@@ -709,7 +709,8 @@ impl SelfToolsApprover {
                     return self.inner.decide(req).await;
                 }
                 // Nobody said no, so it isn't noted as denied: the turn's record has it as an error
-                (ActCheck::Unread, Some((state, _))) => return step_not_done(state, &req).await,
+                (ActCheck::Unread, Some((state, _))) => return step_not_done(state, &req, None).await,
+                (ActCheck::NotOpened(refusal), Some((state, _))) => return step_not_done(state, &req, Some(refusal)).await,
                 _ => {}
             }
         }
@@ -811,6 +812,8 @@ pub enum ActCheck {
     Pays(String),
     /// A click or key whose page couldn't be read: the step isn't done.
     Unread,
+    /// A click or key whose page is there but couldn't be opened, and why: the step isn't done.
+    NotOpened(super::routes::PageRefusal),
 }
 
 impl From<Option<String>> for ActCheck {
@@ -819,32 +822,40 @@ impl From<Option<String>> for ActCheck {
     }
 }
 
-/// Ends a step that never started, as its page couldn't be read ([`ActCheck::Unread`]). It says
-/// nothing about the steps before it ([`Ended::NeverRan`]). The turn's repeat guard counts it like
-/// any other failed call, so the same step over and over is told to stop.
-async fn step_not_done(state: &AppState, req: &ToolApprovalRequest) -> crate::mcp::ApprovalOutcome {
+/// Ends a step that never started, as its page couldn't be read ([`ActCheck::Unread`]) or opened
+/// (`refusal`, [`ActCheck::NotOpened`]). Unread, it says nothing about the steps before it
+/// ([`Ended::NeverRan`]); not opened, it ends as the step itself does then ([`use_browser`]), in the
+/// same words. The turn's repeat guard counts it like any other failed call, so the same step over
+/// and over is told to stop.
+async fn step_not_done(state: &AppState, req: &ToolApprovalRequest, refusal: Option<super::routes::PageRefusal>) -> crate::mcp::ApprovalOutcome {
     let step = super::busy_retry::Step::of(&req.tool, &req.arguments);
-    super::busy_retry::step_ended(&state.db, &req.turn_id, &step, Ended::NeverRan).await;
+    let ended = refusal.map_or(Ended::NeverRan, |refusal| refused_step(state, &req.tool, refusal));
+    super::busy_retry::step_ended(&state.db, &req.turn_id, &step, ended).await;
+    if let Some(refusal) = refusal {
+        note_browser_down(state, Some(&req.turn_id), &Err::<(), _>(refusal));
+    }
+    let mut said = refusal.map(|refusal| page_refusal_text(state, refusal));
     let turn = Some(req.turn_id.as_str()).filter(|t| !t.is_empty());
     let repeats = state.self_tools.lock().await.values().find(|s| turn.is_some() && s.turn_id.as_deref() == turn).map(|s| s.repeats.clone());
     if let Some(repeats) = repeats {
         let key = crate::mcp::repeat_guard::RepeatGuard::key(&req.tool, &req.arguments);
         match repeats.check(&key) {
-            Some(stopped) => {
-                crate::mcp::tell_deny_reason(stopped.text);
-            }
-            None => repeats.after(&key, "error", crate::mcp::UNREAD_TEXT),
+            Some(stopped) => said = Some(stopped.text),
+            None => repeats.after(&key, "error", said.as_deref().unwrap_or(crate::mcp::UNREAD_TEXT)),
         }
+    }
+    if let Some(said) = said {
+        crate::mcp::tell_deny_reason(said);
     }
     crate::mcp::ApprovalOutcome::Unread
 }
 
 /// Why a `browser_act` on `target`'s browser is a payment (D8), or `None`. Whoever acts on it asks
-/// [`browser_act_check`], which also says when the page couldn't be read.
+/// [`browser_act_check`], which also says when the page couldn't be opened or read.
 pub async fn browser_act_payment(state: &AppState, target: &str, args: &Value) -> Option<String> {
     match browser_act_check(state, target, args, false).await.0 {
         ActCheck::Pays(why) => Some(why),
-        ActCheck::Clear | ActCheck::Unread => None,
+        ActCheck::Clear | ActCheck::Unread | ActCheck::NotOpened(_) => None,
     }
 }
 
@@ -913,8 +924,9 @@ async fn look(
 /// and the page's host and path. First the label the bot wrote and the address the browser shows;
 /// then the page itself: the element the click really hits, a form that posts to a checkout, card
 /// fields and payment frames (`page_reason`). Uses only a page that is already open ([`page_of`]). A
-/// click, Enter or Space on one that can't be opened or read is [`ActCheck::Unread`]. The page is read no more
-/// than that takes, except once for a click by ref when the label or address rule fired first.
+/// click, Enter or Space on one that can't be opened is [`ActCheck::NotOpened`], on one that can't be
+/// read [`ActCheck::Unread`]. The page is read no more than that takes, except once for a click by ref
+/// when the label or address rule fired first.
 pub async fn browser_act_check(state: &AppState, target: &str, args: &Value, want_click: bool) -> (ActCheck, Option<crate::mcp::ClickSeen>) {
     use crate::mcp::payment_floor::{browser_act_reason, page_reason, types_enter, typing_reason, PageSignals};
     use crate::sandbox::ClickTarget;
@@ -922,7 +934,7 @@ pub async fn browser_act_check(state: &AppState, target: &str, args: &Value, wan
         Ok(ctrl) => ctrl,
         Err(refusal) => {
             tracing::warn!(?refusal, "couldn't open the page a step would land on");
-            return (ActCheck::Unread, None);
+            return (ActCheck::NotOpened(refusal), None);
         }
     };
     let url = match &ctrl {
@@ -1454,7 +1466,7 @@ async fn screenshot_of(state: &AppState, scope: &SelfScope, target: &str, args: 
         _ => return (text("share must be true or false"), true),
     };
     let opened = super::routes::open_page_steady(state, target, state.job_pages.wait()).await;
-    note_browser_down(state, scope, &opened);
+    note_browser_down(state, scope.turn_id.as_deref(), &opened);
     let ctrl = match opened {
         Ok(ctrl) => ctrl,
         Err(refusal) => return (text(&page_refusal_text(state, refusal)), true),
@@ -1519,8 +1531,8 @@ pub fn screenshot_name(url: &str) -> String {
 /// browser-outage-cause: how the turn's browser call found the browser, for the run it works for
 /// ([`super::browser_down`]): down when its page was refused as unavailable while nothing answers
 /// at the browser's address (the error, never the text); any other answer means it is there.
-fn note_browser_down<T>(state: &AppState, scope: &SelfScope, opened: &Result<T, super::routes::PageRefusal>) {
-    let Some(turn) = scope.turn_id.as_deref() else { return };
+fn note_browser_down<T>(state: &AppState, turn: Option<&str>, opened: &Result<T, super::routes::PageRefusal>) {
+    let Some(turn) = turn else { return };
     let down = matches!(opened, Err(super::routes::PageRefusal::Unavailable)) && state.browser_service.down_since().is_some();
     super::browser_down::note(turn, down);
 }
@@ -1560,13 +1572,14 @@ async fn lands_where(
 }
 
 /// The page check for a `browser_act` that comes without a pass ([`super::step_pass`]): what the bot
-/// is told when the step isn't done, as the browser API does it (`routes::act_sandbox`). `None`: it
-/// goes on.
-async fn unchecked_step(state: &AppState, target: &str, args: &Value, ctrl: Option<&crate::sandbox::BrowserController>) -> Option<String> {
+/// is told when the step isn't done, as the browser API does it (`routes::act_sandbox`), and how it
+/// ended. `None`: it goes on.
+async fn unchecked_step(state: &AppState, target: &str, args: &Value, ctrl: Option<&crate::sandbox::BrowserController>) -> Option<(String, Ended)> {
     match browser_act_check(state, target, args, false).await.0 {
         ActCheck::Clear => None,
-        ActCheck::Unread => Some(crate::mcp::UNREAD_TEXT.into()),
-        ActCheck::Pays(why) => Some(super::routes::payment_not_done(ctrl, &why).await.to_string()),
+        ActCheck::Unread => Some((crate::mcp::UNREAD_TEXT.into(), Ended::NeverRan)),
+        ActCheck::NotOpened(refusal) => Some((page_refusal_text(state, refusal), refused_step(state, BROWSER_ACT, refusal))),
+        ActCheck::Pays(why) => Some((super::routes::payment_not_done(ctrl, &why).await.to_string(), Ended::NeverRan)),
     }
 }
 
@@ -1583,13 +1596,12 @@ async fn use_browser(state: &AppState, scope: &SelfScope, target: &str, name: &s
     // that's full is retried here too, for up to a few minutes, so the tool below doesn't wait
     // all over again and the bot is never told to ask the person to close anything itself
     let opened = super::routes::open_page_steady(state, target, state.job_pages.wait()).await;
-    note_browser_down(state, scope, &opened);
+    note_browser_down(state, scope.turn_id.as_deref(), &opened);
     // 0.9.5: a page still refused because the browser is busy (its answer's `code`, see
     // [`super::busy_retry`]) is a step kwnt retries by itself if the reply ends on it
     if let Err(refusal) = &opened {
-        let (status, Json(body)) = super::routes::page_refused(state, *refusal);
         let step = super::busy_retry::Step::of(name, args);
-        super::busy_retry::step_ended(&state.db, &reader, &step, Ended::refused(name, status, &body)).await;
+        super::busy_retry::step_ended(&state.db, &reader, &step, refused_step(state, name, *refusal)).await;
     }
     match &opened {
         Ok(ctrl) => ctrl.site_guard.set_driver(&scope.kwant_id),
@@ -1620,8 +1632,8 @@ async fn use_browser(state: &AppState, scope: &SelfScope, target: &str, name: &s
         step.hits(args["action"] == "type", lands_where(&opened, Some(&on)).await.as_ref());
     }
     if !checked {
-        if let Some(why) = Box::pin(unchecked_step(state, target, args, opened.as_ref().ok())).await {
-            super::busy_retry::step_ended(&state.db, &reader, &step, Ended::NeverRan).await;
+        if let Some((why, ended)) = Box::pin(unchecked_step(state, target, args, opened.as_ref().ok())).await {
+            super::busy_retry::step_ended(&state.db, &reader, &step, ended).await;
             return (why, true);
         }
     }
@@ -1667,6 +1679,12 @@ fn wall_check_helps(text: &str, page: Option<&Value>) -> bool {
         return false;
     }
     !(text.starts_with("The user has taken control") || text.ends_with(" is required") || text.starts_with("action is required"))
+}
+
+/// How a step ended whose page couldn't be had.
+fn refused_step(state: &AppState, tool: &str, refusal: super::routes::PageRefusal) -> Ended {
+    let (status, Json(body)) = super::routes::page_refused(state, refusal);
+    Ended::refused(tool, status, &body)
 }
 
 /// What a bot's browser tool says when its page couldn't be had.
