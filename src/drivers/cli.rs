@@ -3423,7 +3423,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
         assert!(!tools.iter().any(|t| t.starts_with("mcp__") || ["WebSearch", "WebFetch", "Read"].contains(t)));
 
         // grok's WebFetch would read kwnt's own API with no card, so it is removed
-        assert_eq!(grok_disallowed_args(), ["--disallowed-tools", "SchedulerCreate,SchedulerDelete,SchedulerList,WebFetch"]);
+        assert_eq!(grok_disallowed_args(), ["--disallowed-tools", "scheduler_create,scheduler_delete,scheduler_list,web_fetch"]);
 
         let codex = codex_feature_args();
         assert_eq!(codex, ["-c", "features.in_app_local_automation=false", "-c", "features.memories=false"]);

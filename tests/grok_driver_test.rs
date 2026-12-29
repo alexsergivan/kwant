@@ -415,7 +415,7 @@ async fn grok_without_tools_gets_no_gateway() {
     // grok's own WebFetch can't ask kwnt first, so it is off rather than pre-allowed: a Grok bot
     // could otherwise read kwnt's own API (http://localhost:<port>/api/...) in every approval mode
     assert!(!argv.contains("--allow\nWebFetch"), "{argv}");
-    assert!(argv.contains("--disallowed-tools\nSchedulerCreate,SchedulerDelete,SchedulerList,WebFetch\n"), "{argv}");
+    assert!(argv.contains("--disallowed-tools\nscheduler_create,scheduler_delete,scheduler_list,web_fetch\n"), "{argv}");
     assert!(argv.contains("--output-format\nstreaming-json\n"), "{argv}");
     assert_eq!(env_value(&grok.out("env"), "KWNT_MCP_GATEWAY_TOKEN"), None);
     assert!(!grok.out("config.toml").contains("mcp_servers"));
