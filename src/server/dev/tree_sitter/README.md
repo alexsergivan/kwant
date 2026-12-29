@@ -20,7 +20,8 @@ WebAssembly files from the package below. There is no `npm install`.
   `01627fc4b8409e648dc74d4941e0f2bb94012c7966334dbcd88656bddf0b5e12` (`reader::KEPT_SHA256`). kwant checks it before
   every run and fetches again if the folder changed on disk.
 - They are saved in `<data_dir>/tools/tree-sitter-01627fc4b840/`. A failed fetch is `not_run` and is tried again on the
-  next push, once.
+  next push, once. Pushes at the same time share one download, and none waits longer than the 120 seconds its own could
+  take. Both readers' downloads and runs together end within 5 minutes (`structure::FINISH_BUDGET`).
 
 A test (`the_pinned_tree_sitter_download_matches_its_pins`) fetches the package and checks all of this.
 
@@ -49,7 +50,9 @@ top of `measure.mjs` has the details. A file is too big from 1500 lines, tests i
 - **Left out:** test files and folders, generated files (by name, or by a comment at the top such as
   `Code generated … DO NOT EDIT.`), and Rust's `mod tests`, `#[cfg(test)]` and `#[test]` items.
 - **Not readable:** a function with a syntax error in it isn't measured. In C, C++ and C# that is mostly macros or `#if`
-  lines that cut through a block. When the push changed such a part, the row says how many files.
+  lines that cut through a block. When the push changed such a part, the row says how many files. The same goes for a
+  function whose old version couldn't be read, or went by another name because of such a line: nobody knows whether the
+  push made it worse, so it is never called new (`doubt` in `measure.mjs`).
 
 Checked by reading whole projects with it: all of kwant's own Rust (602 files, 15,291 functions, nothing unreadable), gin,
 Laravel and Rails' ActiveRecord (nothing unreadable), Newtonsoft.Json (39 of 500 files with an unreadable part), redis (38 of
@@ -58,6 +61,7 @@ Laravel and Rails' ActiveRecord (nothing unreadable), Newtonsoft.Json (39 of 500
 ## The caps
 
 At most 300 changed files and 8 MB for both versions together (`reader::MAX_FILES`, `MAX_BYTES`), each file at most 1 MB.
+A bigger file is counted on the row as one that couldn't be checked.
 All of kwant's own Rust, 41.6 MB for both versions, took 55 seconds and 434 MB of memory on its busy 4-core server;
 Ruby is the slowest to parse, about 8 seconds per MB there. The biggest of kwant's last 400 Rust changes touched 30 files.
 

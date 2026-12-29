@@ -13,6 +13,9 @@
 //!   within [`ARCHIFY_BUDGET`]. Archify's loops and hubs exist only for its own languages, so the
 //!   row's words say what was checked and what wasn't ([`row_words`]). When one part can't run, the
 //!   others still count. The rest of this comment is about Archify's part.
+//! - **It can't use up the card's time:** a card whose checks take too long fails, and that blocks
+//!   the push. So everything after the export ([`finish`]) shares [`FINISH_BUDGET`], and a download
+//!   has [`FETCH_TIMEOUT`] with the wait for another push's download in it ([`install`]).
 //! - **What it reads:** the
 //!   analysis root is the nearest folder above the changed files with that language's project
 //!   file (`package.json`, `pyproject.toml`, `pom.xml` …). Only the root's top folders that hold
@@ -68,7 +71,13 @@ pub const TIMEOUT: Duration = Duration::from_secs(90);
 /// How long Archify may take for all of a push's languages: what two versions of one could always
 /// take, so a push in three languages never waits longer than a push in one.
 pub const ARCHIFY_BUDGET: Duration = Duration::from_secs(180);
-/// How long the first-use download may take.
+/// How long one push may wait for everything after its export: both readers' downloads and runs.
+/// It is what the check could always take (one download and Archify's two runs), so a second
+/// reader never brings the card nearer to its own limit.
+pub const FINISH_BUDGET: Duration = Duration::from_secs(300);
+/// The longest the whole check may take. The card's limit is at least twice this (`prepush.rs`).
+pub const LONGEST: Duration = Duration::from_secs(EXPORT_TIMEOUT.as_secs() + FINISH_BUDGET.as_secs());
+/// How long the first-use download may take, the wait for another push's download included.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long kwant may spend writing both trees.
 const EXPORT_TIMEOUT: Duration = Duration::from_secs(60);
@@ -117,7 +126,7 @@ pub const NO_FETCH: &str = "couldn't fetch the structure checker (offline?)";
 /// The tile's reason when the download isn't the pinned one.
 pub const BAD_SHA: &str = "the structure checker's download didn't match its pinned checksum";
 /// The reason for a language the push's other languages left no time for ([`ARCHIFY_BUDGET`]).
-pub const NO_TIME: &str = "the push's other languages took all the time the structure check has";
+pub const NO_TIME: &str = "the structure check ran out of time on the other languages";
 /// The tile's reason for a GitHub tool's write.
 pub const MCP_WRITE: &str = "a GitHub tool's write sends whole files, so kwant can't compare the code before and after";
 
@@ -422,10 +431,15 @@ pub async fn ensure(tools_dir: &Path, src: &Source) -> Result<PathBuf, String> {
 }
 
 /// [`ensure`] for either reader: the download `src` pins, unpacked by `unpack` into
-/// `<tools_dir>/<name>-<digest>`.
+/// `<tools_dir>/<name>-<digest>`. Pushes at the same time share one download: the others wait for
+/// it, but never longer than their own download could take. Each reader has its own line, so a
+/// download that hangs doesn't hold up the reader that is already there.
 async fn install(tools_dir: &Path, src: &Source, name: &str, unpack: fn(&[u8], &Path) -> Result<(), String>) -> Result<PathBuf, String> {
-    static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let _one_at_a_time = LOCK.lock().await;
+    static ARCHIFY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    static PARSERS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let until = tokio::time::Instant::now() + src.fetch_timeout;
+    let line = if name == "archify" { &ARCHIFY } else { &PARSERS };
+    let _one_at_a_time = tokio::time::timeout_at(until, line.lock()).await.map_err(|_| NO_FETCH.to_string())?;
     let key: String = src.subset_sha256.chars().take(12).collect();
     let dir = tools_dir.join(format!("{name}-{key}"));
     if dir.exists() {
@@ -437,7 +451,11 @@ async fn install(tools_dir: &Path, src: &Source, name: &str, unpack: fn(&[u8], &
         tracing::warn!("dev structure: the cached {name} didn't match its checksum; fetching it again");
         let _ = tokio::fs::remove_dir_all(&dir).await;
     }
-    let zip = fetch(&src.url, src.fetch_timeout).await?;
+    let left = until.saturating_duration_since(tokio::time::Instant::now());
+    if left.is_zero() {
+        return Err(NO_FETCH.into());
+    }
+    let zip = fetch(&src.url, left).await?;
     if super::scan::gitleaks::sha256_hex(&zip) != src.zip_sha256 {
         return Err(BAD_SHA.into());
     }
@@ -885,8 +903,9 @@ pub struct Prepared {
 pub struct Work {
     /// Archify's languages, the most changed first.
     archify: Vec<(Lang, Result<Prepared, String>)>,
-    /// The second reader's languages, when the push changes any.
-    reader: Option<(Vec<&'static str>, Result<reader::Prepared, String>)>,
+    /// The second reader's languages, when the push changes any: those it reads, and those whose
+    /// files are all too big for it.
+    reader: Vec<(Vec<&'static str>, Result<reader::Prepared, String>)>,
 }
 
 /// Picks the languages and node, plans the exports and writes the code (`base_sha` and `head_sha`)
@@ -908,12 +927,20 @@ pub async fn prepare_with(repo: &Repo, base_sha: &str, head_sha: &str, files: &[
     let unread = || Tile::not_run(UNREAD);
     let head_tree = list(repo, head_sha, left()).await.ok_or_else(unread)?;
     let base_tree = list(repo, base_sha, left()).await.ok_or_else(unread)?;
-    let mut work = Work { archify: Vec::new(), reader: None };
+    let mut work = Work { archify: Vec::new(), reader: Vec::new() };
     if !mine.is_empty() {
-        let ready = reader::prepare(repo, &mine, &base_tree, &head_tree, (node.clone(), flag), deadline).await;
+        let names = |langs: &BTreeSet<reader::Grammar>| langs.iter().map(|g| g.name()).collect::<Vec<_>>();
+        let (kept, big) = reader::sized(&mine, &base_tree, &head_tree);
+        let all: BTreeSet<reader::Grammar> = kept.iter().map(reader::Sized::lang).collect();
+        let ready = reader::prepare(repo, kept, &big, (node.clone(), flag), deadline).await;
         // What was left out on the way (generated files) isn't named as checked
-        let langs: BTreeSet<reader::Grammar> = ready.as_ref().map_or_else(|_| mine.iter().map(|(g, _)| *g).collect(), |p| p.langs.clone());
-        work.reader = Some((langs.into_iter().map(reader::Grammar::name).collect(), ready));
+        let read = ready.as_ref().map_or(all, |p| p.langs.clone());
+        let none = ready.as_ref().err().map(String::as_str) == Some(ONLY_TESTS);
+        let only_big: BTreeSet<reader::Grammar> = big.into_keys().filter(|g| none || !read.contains(g)).collect();
+        work.reader.push((names(&read), ready));
+        if !only_big.is_empty() {
+            work.reader.push((names(&only_big), Err(reader::ONLY_BIG.into())));
+        }
     }
     for lang in langs {
         let ready = export(repo, lang, files, (&base_tree, &head_tree), (node.clone(), flag), deadline).await;
@@ -1065,15 +1092,34 @@ fn gather(mut parts: Vec<Part>) -> Outcome {
     Outcome { tile, found, covered }
 }
 
-/// Fetches the readers the push needs, runs them and keeps what the push introduces.
+/// Fetches the readers the push needs, runs them and keeps what the push introduces, all within
+/// [`FINISH_BUDGET`].
 pub async fn finish(work: Work, tools_dir: &Path, archify: &Source, parsers: &Source) -> Outcome {
+    finish_within(work, tools_dir, archify, parsers, FINISH_BUDGET).await
+}
+
+/// [`finish`] within `budget`. What was found by then stays; the rest says why it didn't run.
+async fn finish_within(work: Work, tools_dir: &Path, archify: &Source, parsers: &Source, budget: Duration) -> Outcome {
+    let end = tokio::time::Instant::now() + budget;
+    let left = || end.saturating_duration_since(tokio::time::Instant::now());
+    let within = |src: &Source| Source { fetch_timeout: src.fetch_timeout.min(left()), ..src.clone() };
+    let too_long = || format!("the structure check took longer than {} seconds", budget.as_secs());
     let mut parts = Vec::new();
-    if let Some((langs, ready)) = work.reader {
+    // Whether an earlier language took some of the time
+    let mut shared = false;
+    for (langs, ready) in work.reader {
         let result = match ready {
-            Ok(p) => match reader::ensure(tools_dir, parsers).await {
-                Ok(dir) => reader::check(&p, &dir).await.map(|(new, unread)| (findings_by(&new, &p.changed, "tree-sitter"), unread)),
-                Err(why) => Err(why),
-            },
+            Ok(mut p) => {
+                shared = true;
+                match reader::ensure(tools_dir, &within(parsers)).await {
+                    Ok(_) if left() < Duration::from_secs(1) => Err(too_long()),
+                    Ok(dir) => {
+                        p.timeout = p.timeout.min(left());
+                        reader::check(&p, &dir).await.map(|(new, unread)| (findings_by(&new, &p.changed, "tree-sitter"), unread))
+                    }
+                    Err(why) => Err(why),
+                }
+            }
             Err(why) => Err(why),
         };
         parts.push(Part { langs, loops: false, result });
@@ -1085,12 +1131,16 @@ pub async fn finish(work: Work, tools_dir: &Path, archify: &Source, parsers: &So
         let result = match ready {
             Ok(p) => {
                 if fetched.is_none() {
-                    fetched = Some(ensure(tools_dir, archify).await);
+                    fetched = Some(ensure(tools_dir, &within(archify)).await);
                 }
-                match fetched.clone().unwrap_or_else(|| Err(NO_FETCH.into())) {
-                    Ok(dir) => analyse(&p, &dir, *until.get_or_insert_with(|| tokio::time::Instant::now() + ARCHIFY_BUDGET)).await.map(|new| (findings(&new, &p.plan), 0)),
+                let ran = match fetched.clone().unwrap_or_else(|| Err(NO_FETCH.into())) {
+                    Ok(dir) => analyse(&p, &dir, *until.get_or_insert_with(|| end.min(tokio::time::Instant::now() + ARCHIFY_BUDGET))).await.map(|new| (findings(&new, &p.plan), 0)),
                     Err(why) => Err(why),
-                }
+                };
+                // There may be no other language: then the time went to the download and the first run
+                let ran = ran.map_err(|why| if why == NO_TIME && !shared { too_long() } else { why });
+                shared = true;
+                ran
             }
             Err(why) => Err(why),
         };
@@ -1228,16 +1278,18 @@ pub fn row_words(tile: &Value, count: u64) -> Option<(&'static str, String)> {
             said.push(format!("In {}, only functions and file size are checked", listed(&functions)));
         }
     }
-    for m in missed.into_iter().flatten() {
-        said.push(format!("{} not checked: {}", listed(&names(&m["langs"])), m["why"].as_str().unwrap_or("it didn't run")));
+    for (i, m) in missed.into_iter().flatten().enumerate() {
+        let line = format!("{} not checked: {}", listed(&names(&m["langs"])), m["why"].as_str().unwrap_or("it didn't run"));
+        // The grey light says "could not run", so what wasn't checked comes first; found problems stay first
+        if count > 0 { said.push(line) } else { said.insert(i, line) }
     }
     match covered["unread"].as_u64().unwrap_or(0) {
         0 => {}
-        1 => said.push("Part of 1 changed file couldn't be read".into()),
-        n => said.push(format!("Parts of {n} changed files couldn't be read")),
+        n => said.push(format!("Some changed code in {n} file{} couldn't be checked", if n == 1 { "" } else { "s" })),
     }
-    // One plain sentence has no full stop, like every other row
-    let text = if said.len() == 1 { said.remove(0) } else { format!("{}.", said.join(". ")) };
+    // One plain sentence has no full stop, like every other row, and neither has a row with
+    // problems: the card adds " · doesn't block" to it
+    let text = if said.len() == 1 || count > 0 { said.join(". ") } else { format!("{}.", said.join(". ")) };
     Some(match (count, missed.is_some()) {
         (0, true) => ("error", format!("{text} Optional, never blocks a push.")),
         (0, false) => ("pass", text),

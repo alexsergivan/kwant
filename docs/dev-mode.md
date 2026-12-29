@@ -626,8 +626,8 @@ When the check can't run, the row says why ("Didn't run: …") and the push goes
   touches. More than 1000 files or 16 MB in one version isn't checked, and the row gives the count.
 - **What is read, the others:** only the files the push changes, before and after, up to 300 files and
   8 MB. A function the parser can't read (in C, C++ and C# mostly because of macros or `#if` lines) is
-  skipped, never guessed; the row says how many files that touches. Code inside a macro call isn't
-  counted.
+  skipped, never guessed, and so is a file over 1 MB; the row says how many files that touches. Code
+  inside a macro call isn't counted.
 - kwant writes both versions itself with its own git into a private folder; nothing else is read.
 - **What it needs:** Node 22 or newer on the server. On first use kwant downloads each reader once, when
   a push needs it: Archify (5.8 MB, unpacked to 17 MB in kwant's data folder) and the tree-sitter
@@ -638,7 +638,8 @@ When the check can't run, the row says why ("Didn't run: …") and the push goes
 - **How it runs:** under Node's permission model, reading only the reader and the two versions and
   writing only its own output folder: no programs, no workers, no add-ons, no network, an empty
   environment. JS/TS, Python and Java add about 10 to 60 seconds to a card, at most 3 minutes for all of
-  them; the others a few seconds, at most 90. It runs alongside the review.
+  them; the others a few seconds, at most 90. The whole check, downloads and all, ends within 6 minutes,
+  half of what a card may take. It runs alongside the review.
 - **On the card:** at most 20 findings; the row counts them all. A GitHub tool's write isn't
   checked (it sends whole files).
 

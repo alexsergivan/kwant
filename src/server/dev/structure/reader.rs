@@ -11,7 +11,8 @@
 //! - **What it reads:** only the changed files of a [`Grammar`], both versions, up to
 //!   [`MAX_FILES`] files and [`MAX_BYTES`]. Tests and generated files are left out ([`left_out`],
 //!   [`generated`]); the script leaves out Rust's inline test modules.
-//! - **What the parser can't read** isn't measured and never guessed: the row counts the files.
+//! - **What the parser can't read** isn't measured and never guessed: the row counts the files. So
+//!   does a changed file over [`super::MAX_FILE`] ([`sized`]).
 //! - **The parsers** are fetched on first use and checked like Archify ([`super::install`]): the
 //!   package against [`TGZ_SHA256`], the [`KEPT`] files against [`KEPT_SHA256`] before every run.
 //! - **How it runs:** [`super::run`], the same sandbox and preload as Archify. The script sees
@@ -169,6 +170,42 @@ pub fn mine(files: &[FileDiff]) -> (Vec<(Grammar, &FileDiff)>, bool) {
     (all.into_iter().filter(|(g, f)| !left_out(*g, &f.path) && super::safe_path(&f.path)).collect(), any)
 }
 
+/// The reason for a language whose changed files are all over [`super::MAX_FILE`].
+pub const ONLY_BIG: &str = "the changed files are over 1 MB, more than the structure check reads";
+
+/// A changed file and its two versions in the push's trees, the old one when there is one.
+pub(super) struct Sized<'a> {
+    lang: Grammar,
+    file: &'a FileDiff,
+    now: Entry,
+    was: Option<Entry>,
+}
+
+impl Sized<'_> {
+    pub(super) fn lang(&self) -> Grammar {
+        self.lang
+    }
+}
+
+/// `files` with their versions in the push's trees, and how many of each language are left out
+/// because a version is over [`super::MAX_FILE`]: those are said on the row, never dropped. A
+/// symlink or submodule has no entry and is neither.
+pub(super) fn sized<'a>(files: &[(Grammar, &'a FileDiff)], base: &[Entry], head: &[Entry]) -> (Vec<Sized<'a>>, BTreeMap<Grammar, usize>) {
+    let by_path = |tree: &[Entry]| -> BTreeMap<String, Entry> { tree.iter().map(|e| (e.path.clone(), e.clone())).collect() };
+    let (base, head) = (by_path(base), by_path(head));
+    let (mut kept, mut big) = (Vec::new(), BTreeMap::new());
+    for (lang, file) in files {
+        let Some(now) = head.get(&file.path).cloned() else { continue };
+        let was = base.get(file.previous_path.as_ref().unwrap_or(&file.path)).cloned();
+        if now.size > MAX_FILE || was.as_ref().is_some_and(|e| e.size > MAX_FILE) {
+            *big.entry(*lang).or_default() += 1;
+        } else {
+            kept.push(Sized { lang: *lang, file, now, was });
+        }
+    }
+    (kept, big)
+}
+
 /// The job written and node picked: what [`check`] runs, without the repo.
 pub struct Prepared {
     pub(super) tmp: super::super::prepush::TempDir,
@@ -178,39 +215,33 @@ pub struct Prepared {
     pub(super) files: Vec<String>,
     pub(super) langs: BTreeSet<Grammar>,
     pub(super) changed: Changed,
+    /// Changed files of `langs` that are over [`super::MAX_FILE`].
+    pub(super) big: usize,
     pub(super) timeout: Duration,
 }
 
 /// Writes both versions of the push's files into a private folder as `<n>.before` and `<n>.after`,
 /// with the script's `job.json`. `Err` is the reason; [`ONLY_TESTS`] when nothing is left to read.
-pub(super) async fn prepare(repo: &Repo, files: &[(Grammar, &FileDiff)], base: &[Entry], head: &[Entry], node: (PathBuf, &'static str), deadline: tokio::time::Instant) -> Result<Prepared, String> {
+pub(super) async fn prepare(repo: &Repo, kept: Vec<Sized<'_>>, big: &BTreeMap<Grammar, usize>, node: (PathBuf, &'static str), deadline: tokio::time::Instant) -> Result<Prepared, String> {
     let left = || deadline.saturating_duration_since(tokio::time::Instant::now()).max(Duration::from_secs(1));
     let unread = || "kwant couldn't read the code for the structure check".to_string();
-    let by_path = |tree: &'_ [Entry]| -> BTreeMap<String, Entry> { tree.iter().map(|e| (e.path.clone(), e.clone())).collect() };
-    let (base, head) = (by_path(base), by_path(head));
-    // A symlink or submodule has no entry, and a file over MAX_FILE is generated, as in Archify's export
-    let kept: Vec<(Grammar, &FileDiff, &Entry, Option<&Entry>)> = files
-        .iter()
-        .filter_map(|(g, f)| Some((*g, *f, head.get(&f.path)?, base.get(f.previous_path.as_ref().unwrap_or(&f.path)))))
-        .filter(|(_, _, now, was)| now.size <= MAX_FILE && was.is_none_or(|e| e.size <= MAX_FILE))
-        .collect();
     if kept.len() > MAX_FILES {
         return Err(format!("the push changes {} files, more than the {MAX_FILES} the structure check reads", kept.len()));
     }
-    let bytes: u64 = kept.iter().map(|(_, _, now, was)| now.size + was.map_or(0, |e| e.size)).sum();
+    let bytes: u64 = kept.iter().map(|k| k.now.size + k.was.as_ref().map_or(0, |e| e.size)).sum();
     if bytes > MAX_BYTES {
         return Err(format!("the push changes {} MB of code, more than the {} MB the structure check reads", bytes.div_ceil(1 << 20), MAX_BYTES >> 20));
     }
     let tmp = super::super::prepush::TempDir::new().ok_or("kwant couldn't make a folder for the structure check")?;
     let (mut paths, mut job, mut langs, mut changed) = (Vec::new(), Vec::new(), BTreeSet::new(), Changed::new());
-    for (g, f, now, was) in kept {
+    for Sized { lang: g, file: f, now, was } in kept {
         let after = repo.blob(&now.blob, MAX_FILE as usize, left()).await.map_err(|_| unread())?;
         if generated(&after) {
             continue;
         }
         let n = paths.len();
         std::fs::write(tmp.path().join(format!("{n}.after")), after).map_err(|_| unread())?;
-        if let Some(was) = was {
+        if let Some(was) = &was {
             let before = repo.blob(&was.blob, MAX_FILE as usize, left()).await.map_err(|_| unread())?;
             std::fs::write(tmp.path().join(format!("{n}.before")), before).map_err(|_| unread())?;
         }
@@ -228,7 +259,8 @@ pub(super) async fn prepare(repo: &Repo, files: &[(Grammar, &FileDiff)], base: &
         return Err(ONLY_TESTS.into());
     }
     std::fs::write(tmp.path().join("job.json"), Value::Array(job).to_string()).map_err(|_| unread())?;
-    Ok(Prepared { tmp, node: node.0, flag: node.1, files: paths, langs, changed, timeout: super::TIMEOUT })
+    let big = big.iter().filter(|(g, _)| langs.contains(g)).map(|(_, n)| n).sum();
+    Ok(Prepared { tmp, node: node.0, flag: node.1, files: paths, langs, changed, big, timeout: super::TIMEOUT })
 }
 
 /// The pinned package, from `KWANT_DEV_TREE_SITTER_URL` when set (an http(s) npm mirror; the
@@ -271,7 +303,8 @@ pub fn unpack(tgz: &[u8], to: &Path) -> Result<(), String> {
     }
 }
 
-/// What the push adds, and how many of its files the parser couldn't read where the push changed them.
+/// What the push adds, and how many of its files couldn't be read where the push changed them: by
+/// the parser, or because they are too big.
 pub(super) async fn check(p: &Prepared, package: &Path) -> Result<(Vec<Diag>, usize), String> {
     let cant_write = || "kwant couldn't write the structure check's files".to_string();
     let (shim, script, out) = (p.tmp.path().join("no-spawn.mjs"), p.tmp.path().join("measure.mjs"), p.tmp.path().join("out"));
@@ -284,7 +317,7 @@ pub(super) async fn check(p: &Prepared, package: &Path) -> Result<(Vec<Diag>, us
     super::run(&p.node, p.flag, &script, Some(&shim), &[package, p.tmp.path()], &out, &args, p.timeout).await?;
     let text = super::read_answer(&out.join("measured.json"), MAX_ANSWER)?;
     let (base, head, unread) = parse(&text, &p.files, &p.changed).ok_or("the structure check's answer couldn't be read")?;
-    Ok((super::only_new(&base, &head, &p.changed, &BTreeMap::new()), unread))
+    Ok((super::only_new(&base, &head, &p.changed, &BTreeMap::new()), unread + p.big))
 }
 
 /// A function's name on the card: like Archify's, plus Ruby's `empty?` and `save!`.

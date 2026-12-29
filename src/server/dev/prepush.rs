@@ -46,6 +46,9 @@ use std::time::Duration;
 
 /// How long the checks may take before the card goes `failed`.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(12 * 60);
+/// Past that limit the card fails and holds the push, so the optional structure check may never
+/// come near it (structure-check-more-languages).
+const _: () = assert!(super::structure::LONGEST.as_secs() * 2 <= CHECK_TIMEOUT.as_secs());
 /// A card still `checking` after this (a restart mid-check) is dropped and the push checks again.
 const STUCK_MS: i64 = 15 * 60 * 1000;
 /// Semgrep's own time limit, and how much of its output kwant reads.
@@ -4896,7 +4899,7 @@ mod tests {
         let missed = json!([{"langs": ["JS/TS"], "why": "the structure check took longer than 90 seconds"}]);
         let (state, text) = row_of(json!({"state": "not_run", "count": 0, "reason": "the structure check took longer than 90 seconds", "covered": {"loops": [], "functions": ["Rust"], "missed": missed, "unread": 0}}));
         assert_eq!(state, "error");
-        assert_eq!(text, "No new tangled functions or oversized files in Rust. JS/TS not checked: the structure check took longer than 90 seconds. Optional, never blocks a push.");
+        assert_eq!(text, "JS/TS not checked: the structure check took longer than 90 seconds. No new tangled functions or oversized files in Rust. Optional, never blocks a push.");
     }
 
     /// The structure tile and findings land on a judged card without touching its blockers.
