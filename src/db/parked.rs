@@ -302,8 +302,10 @@ impl Database {
     /// The chats (channel, thread or bot ids) with work that is under way or goes on by itself or
     /// when the person answers: a running, parked or kept turn, a hand-off and the chat that waits
     /// for it, an open question, step, reminder, approval card or app suggestion, a mission's task
-    /// that is due and a task that waits for its check or its next try. A chat that such a chat
-    /// handed work to counts too when that ended after `handed_in_since`: its files are read next.
+    /// that is due and a task that waits for its check or its next try. A try that has begun is a
+    /// turn or a due task itself; it stays 'running' while its task lies in review, so it doesn't
+    /// count. A chat that such a chat handed work to counts too when that ended after
+    /// `handed_in_since`: its files are read next.
     pub async fn chats_with_open_work(&self, handed_in_since: DateTime<Utc>) -> Result<std::collections::HashSet<String>, DbError> {
         let ids: Vec<String> = sqlx::query_scalar(
             "WITH RECURSIVE open(a, b, c) AS (
@@ -322,7 +324,7 @@ impl Database {
                     FROM tasks t LEFT JOIN missions m ON m.id = t.mission_id
                     WHERE (m.status = 'active' AND t.state IN ('ready', 'working'))
                        OR (t.state = 'review' AND t.id IN (SELECT task_id FROM outcome_checks WHERE status IN ('running', 'waiting')))
-                       OR t.id IN (SELECT task_id FROM autofix_attempts WHERE status IN ('scheduled', 'running'))
+                       OR t.id IN (SELECT task_id FROM autofix_attempts WHERE status = 'scheduled')
              ),
              chats(id) AS (
                 SELECT a FROM open WHERE a IS NOT NULL UNION SELECT b FROM open WHERE b IS NOT NULL UNION SELECT c FROM open WHERE c IS NOT NULL

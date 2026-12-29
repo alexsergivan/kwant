@@ -110,6 +110,10 @@ impl WorkFolder {
     }
 
     pub(crate) fn take(root: &Path, chat: &str) -> std::io::Result<Self> {
+        Self::take_with(root, chat, &mount_list())
+    }
+
+    fn take_with(root: &Path, chat: &str, mounts: &str) -> std::io::Result<Self> {
         let name = short(chat, 8);
         let path = root.join(&name);
         let mut held = held();
@@ -118,6 +122,11 @@ impl WorkFolder {
             return Err(std::io::Error::other("another chat has a folder of that name"));
         }
         note_turn(root, &name, chat)?;
+        // The person's drive: its rights aren't kwant's to change, and one that hangs would hold up
+        // every turn that waits for the lock
+        if mounted(mounts, &path, str::is_empty) {
+            return Err(std::io::Error::other("a drive is mounted on it"));
+        }
         private_dir(&path)?;
         *held.entry(path.clone()).or_default() += 1;
         Ok(Self { root: root.into(), name, chat: chat.into(), path })
@@ -188,26 +197,37 @@ fn disk(meta: &std::fs::Metadata) -> u64 {
 /// What is mounted on this computer, as Linux lists it. Read without touching the drives: one whose
 /// server is gone would hold the sweep up. Elsewhere [`disk`] alone tells.
 fn mount_list() -> String {
-    if cfg!(target_os = "linux") { std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default() } else { String::new() }
+    if cfg!(target_os = "linux") { read_mounts(Path::new("/proc/self/mountinfo")) } else { String::new() }
 }
 
-/// Whether `mounts` has something at or below `dir`, a folder in the root. Told by the last two
-/// names of `dir`, as the list may name the temp folder another way than `dir` does.
+/// One mount whose name isn't UTF-8 must not hide the others.
+fn read_mounts(list: &Path) -> String {
+    std::fs::read(list).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()
+}
+
+/// Whether `mounts` has something at or below `dir`, a folder in the root.
 fn listed(mounts: &str, dir: &Path) -> bool {
+    mounted(mounts, dir, |rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// Whether `mounts` has something whose path goes on after `dir` as `such` says. Told by the last
+/// two names of `dir`, as the list may name the temp folder another way than `dir` does.
+fn mounted(mounts: &str, dir: &Path, such: impl Fn(&str) -> bool) -> bool {
     let names: Vec<_> = dir.iter().rev().take(2).map(|n| n.to_string_lossy()).collect();
     let [name, root] = names.as_slice() else { return true };
     let tail = format!("/{root}/{name}");
-    mounts.lines().filter_map(|l| l.split(' ').nth(4)).any(|at| at.split_once(&tail).is_some_and(|(_, rest)| rest.is_empty() || rest.starts_with('/')))
+    mounts.lines().filter_map(|l| l.split(' ').nth(4)).any(|at| at.split_once(&tail).is_some_and(|(_, rest)| such(rest)))
 }
 
 /// Whether `dir` or anything in it is `such`, or can't be looked at. Links are looked at, never
-/// followed, and nothing below what is `such` is.
+/// followed, and nothing below what is `such` is. What lies in a folder nobody may enter is passed
+/// over: it can't be deleted either before [`delete`] opens that folder up and looks again.
 fn any_in(dir: &Path, such: impl Fn(&std::fs::Metadata) -> bool) -> bool {
     let mut left = vec![dir.to_path_buf()];
     while let Some(path) = left.pop() {
         let meta = match std::fs::symlink_metadata(&path) {
             Ok(meta) => meta,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied) => continue,
             Err(_) => return true,
         };
         if such(&meta) {
@@ -278,11 +298,14 @@ fn sweep_with(root: &Path, now: SystemTime, busy: impl Fn(&str) -> bool, mounts:
         let resting = || last_turn(root, name).filter(|(_, at)| rested(*at, now));
         let Some((chat, _)) = resting() else { continue };
         let path = root.join(name);
+        // The list of mounts first: a folder with a drive on it or in it isn't looked at at all
+        if busy(&chat) || listed(&mounts(), &path) {
+            continue;
+        }
         let there = std::fs::symlink_metadata(&path).is_ok();
         // Something else in the folder's place isn't kwant's
-        // The list of mounts first: nothing is looked at in a folder with a drive in it
-        let stays = || listed(&mounts(), &path) || !own_dir(&path) || any_in(&path, |m| disk(m) != home || written(m).is_none_or(|at| !rested(at, now)));
-        if busy(&chat) || (there && stays()) {
+        let stays = || !own_dir(&path) || any_in(&path, |m| disk(m) != home || written(m).is_none_or(|at| !rested(at, now)));
+        if there && stays() {
             continue;
         }
         let gone = root.join(format!("{name}{GONE}{}", uuid::Uuid::new_v4().simple()));
@@ -458,6 +481,7 @@ mod tests {
     }
 
     /// The person's files on a drive a bot mounted there (sshfs, rclone) are not kwant's to delete.
+    #[cfg(unix)]
     #[test]
     fn a_folder_with_a_drive_mounted_in_it_stays() {
         let (_tmp, root) = temp();
@@ -479,6 +503,32 @@ mod tests {
         // Unmounted: it goes
         sweep_with(&root, later(48), |_| false, String::new);
         assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_turn_leaves_a_drive_on_its_folder_alone() {
+        let (_tmp, root) = temp();
+        let path = after_a_turn(&root, "chat-a", "a");
+        crate::fsx::set_mode(&path, 0o755).unwrap();
+        let at = |place: &Path| format!("36 35 98:0 / {} rw - fuse.sshfs host:/site rw\n", place.display());
+        assert!(WorkFolder::take_with(&root, "chat-a", &at(&path)).is_err(), "that turn uses the usual temp folder");
+        assert_eq!(crate::fsx::mode_of(&path.metadata().unwrap()), 0o755, "the drive's rights stay");
+        // One in the folder is no reason, nor is one on another chat's
+        for place in [path.join("www"), root.join("fedcba9876543210")] {
+            assert!(WorkFolder::take_with(&root, "chat-a", &at(&place)).is_ok(), "{}", place.display());
+        }
+    }
+
+    #[test]
+    fn a_mount_with_an_odd_name_hides_no_other() {
+        let (tmp, root) = temp();
+        let list = tmp.path().join("mountinfo");
+        let dir = root.join("0123456789abcdef");
+        let mut lines = b"35 1 98:0 / /srv/caf\xe9 rw - ext4 /dev/sdb rw\n".to_vec();
+        lines.extend(b"36 35 98:0 / /tmp/kwnt-work-1a2b3c4d/0123456789abcdef/www rw - fuse x rw\n");
+        std::fs::write(&list, lines).unwrap();
+        assert!(listed(&read_mounts(&list), &dir));
     }
 
     /// Where there is no list, a mount shows by its disk's number.
@@ -569,5 +619,20 @@ mod tests {
         }
         assert_eq!(sweep(&root, later(48), |_| false), 1);
         assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+    }
+
+    /// `chmod -R 600` leaves folders nobody can look into: they go as well.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_with_a_part_nobody_may_enter_goes_too() {
+        for mode in [0o000, 0o400, 0o600] {
+            let (_tmp, root) = temp();
+            let path = after_a_turn(&root, "chat-a", "a");
+            std::fs::create_dir(path.join("shut")).unwrap();
+            std::fs::write(path.join("shut/b"), "x").unwrap();
+            crate::fsx::set_mode(&path.join("shut"), mode).unwrap();
+            assert_eq!(sweep(&root, later(48), |_| false), 1, "{mode:o}");
+            assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0, "{mode:o}");
+        }
     }
 }

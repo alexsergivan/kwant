@@ -114,6 +114,11 @@ mod tests {
              VALUES ('a', 'again', 'f', 'wait_and_retry', 'x', 'scheduled', 'x', '2026-01-01')",
             "INSERT INTO tasks (id, space_id, title, state, budget_tokens, source_kind, thread_id, created_by, created_at, updated_at) \
              VALUES ('lies', 'default', 'x', 'review', 1, 'chat', 'for-review', 'person', '2026-01-01', '2026-01-01')",
+            "INSERT INTO tasks (id, space_id, title, state, budget_tokens, source_kind, thread_id, created_by, created_at, updated_at) \
+             VALUES ('tried', 'default', 'x', 'review', 1, 'chat', 'tried-again', 'person', '2026-01-01', '2026-01-01')",
+            "INSERT INTO task_failures (id, task_id, attempt, source, class, summary, created_at) VALUES ('i', 'tried', 1, 'turn', 'transient', 'x', '2026-01-01')",
+            "INSERT INTO autofix_attempts (id, task_id, failure_id, strategy, idempotency_key, status, reason, created_at) \
+             VALUES ('b', 'tried', 'i', 'wait_and_retry', 'y', 'running', 'x', '2026-01-01')",
             "INSERT INTO delegations (id, thread_id, lead_kwant_id, specialist_kwant_id, origin_thread_id, task, title, status, created_at) \
              VALUES ('e', 'handed-in', 'k', 's', 'lead-2', 'x', 'x', 'completed', '2026-12-29 10:00:00')",
         ] {
@@ -122,7 +127,7 @@ mod tests {
         let in_line = state.turns.start_job(["in-line"]);
         let root = tmp.path().join("kwnt-work-1a2b3c4d");
         let busy = ["parked", "cut-off", "direct", "asked", "card", "hand-off", "lead", "for-parked", "its-helper", "app", "mission", "check-waits", "tries-again", "in-line"];
-        let rest = ["retried", "answered", "handed-in", "lead-2", "long-ago", "for-review", "quiet"];
+        let rest = ["retried", "answered", "handed-in", "lead-2", "long-ago", "for-review", "tried-again", "quiet"];
         let folder = |chat: &str| WorkFolder::take(&root, chat).unwrap().path().to_path_buf();
         let (busy, rest) = (busy.map(folder), rest.map(folder));
         let later = SystemTime::now() + Duration::from_secs(48 * 3600);
