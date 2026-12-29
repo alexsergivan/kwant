@@ -35,7 +35,12 @@ async fn asks_in(env: &Env, by: &str, chat: &str, question: &str) -> String {
 
 /// Bot A hands bot B the task `title` from `chat`. The run takes a moment and ends with "answer `tag`".
 async fn hand_on(env: &Env, chat: &str, title: &str, tag: &str) -> Delegation {
-    let task = format!("Make it ready. HANGONCE:{tag}:2500 REPLYTAG:{tag}");
+    hand_on_for(env, chat, title, tag, 2500).await
+}
+
+/// [`hand_on`], with a run that takes `ms` milliseconds.
+async fn hand_on_for(env: &Env, chat: &str, title: &str, tag: &str, ms: u32) -> Delegation {
+    let task = format!("Make it ready. HANGONCE:{tag}:{ms} REPLYTAG:{tag}");
     let body = json!({"lead_kwant_id": env.a, "specialist_kwant_id": env.b, "channel_id": chat, "task": task, "title": title});
     let (s, d) = call(&env.app, "POST", "/api/delegations", Some(body)).await;
     assert_eq!(s, StatusCode::ACCEPTED, "{d}");
@@ -73,6 +78,28 @@ fn told_again(title: &str) -> Vec<String> {
 async fn answer(app: &axum::Router, question: &str, text: &str) {
     let (s, v) = call(app, "POST", &format!("/api/questions/{question}/answer"), Some(json!({"text": text}))).await;
     assert_eq!((s, v["resumed"].as_str()), (StatusCode::OK, Some("new_turn")), "{v}");
+}
+
+/// The replies from the chat that are kept in the hand-off's thread.
+async fn kept(env: &Env, d: &Delegation) -> Vec<String> {
+    let from_chat = |m: &kwnt::db::models::Message| m.meta.as_deref().is_some_and(|meta| meta.contains("reply_from_chat"));
+    messages(env, &d.thread_id).await.into_iter().filter(from_chat).map(|m| m.text).collect()
+}
+
+/// A text answer that makes the bot ask `question` and then reply "answer `tag`".
+fn yes_and_ask(question: &str, tag: &str) -> String {
+    let ask = json!({"question": question, "choices": ["yes", "no"], "why_you": "outside", "checked": "Read the notes."});
+    format!("yes {} REPLYTAG:{tag}", call_tool_marker("ask_user", ask))
+}
+
+/// The open question `text` in `chat`, once it is asked.
+async fn open_question(env: &Env, chat: &str, text: &str) -> String {
+    let find = || async {
+        let open = env.state.db.list_questions(Some("open"), Some(chat), None).await.unwrap();
+        open.into_iter().find(|q| q.question == text).map(|q| q.id)
+    };
+    wait_for("the question", || async { find().await.is_some() }).await;
+    find().await.unwrap()
 }
 
 async fn status_of(env: &Env, question: &str) -> String {
@@ -176,6 +203,129 @@ async fn a_second_question_after_the_answer_holds_it_too() {
     answer(&env.app, &second.id, "red REPLYTAG:qcscarfdone").await;
     reviewed_once(&env, &d, "answer qcscarfdone").await;
     assert_eq!(told_again(&d.title).len(), 1);
+    let result = result_on_card(&env, &d).await;
+    assert!(result.contains("answer qcscarfasks") && result.contains("answer qcscarfready"), "with all it said before: {result}");
+}
+
+/// The upload is done and only an extra question is dismissed: the review sees the upload, and so does
+/// the bot when the task is sent back, or it would upload again.
+#[tokio::test]
+async fn what_was_done_before_a_dismissed_second_question_still_counts() {
+    let env = setup().await;
+    board(&env).await;
+    env.state.questions.set_wait(Wait::from_millis(300));
+    let chat = team_chat(&env, "enamellers").await;
+    let (d, q) = handed(&env, &chat, "Upload the plate", "qcplateready", "May I upload the plate?").await;
+    answer(&env.app, &q, &yes_and_ask("Announce the plate too?", "qcplateup")).await;
+    wait_for("the reply to be kept", || async { kept(&env, &d).await.len() == 1 }).await;
+    waits_for_the_person(&env, &d).await;
+
+    let second = open_question(&env, &chat, "Announce the plate too?").await;
+    let (s, v) = call(&env.app, "POST", &format!("/api/questions/{second}/cancel"), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    listener::reconcile(&env.state).await;
+    listener::sweep_unreviewed(&env.state, Wait::ZERO).await;
+    reviewed_once(&env, &d, "answer qcplateup").await;
+    let review = invocations_with("Review each one now").into_iter().find(|p| p.contains(&d.title)).expect("the review");
+    assert!(review.contains("answer qcplateup") && review.contains("answer qcplateready"), "{review}");
+
+    assert!(delegation::send_back(&env.state, &stored(&env, &d.id).await, "The rim is missing").await);
+    settled(&env, &d).await;
+    let runs = invocations_with("you went on in the chat the task came from");
+    let run = runs.iter().find(|p| p.contains("The rim is missing")).expect("the run after it was sent back");
+    assert!(run.contains("answer qcplateup"), "it knows that it uploaded: {run}");
+}
+
+/// The run after the first answer asks again and still waits when the person answers: both answers end
+/// with that one run, and the lead hears its reply once.
+#[tokio::test]
+async fn a_second_question_answered_in_the_same_run_is_told_once() {
+    let env = setup().await;
+    board(&env).await;
+    let chat = team_chat(&env, "engravers").await;
+    let (d, q) = handed(&env, &chat, "Upload the ring", "qcringready", "May I upload the ring?").await;
+    waits_for_the_person(&env, &d).await;
+    answer(&env.app, &q, &yes_and_ask("Announce the ring too?", "qcringdone")).await;
+    let second = open_question(&env, &chat, "Announce the ring too?").await;
+    wait_for("the card to need the person again", || async { card(&env, &d).await.state == "needs_you" }).await;
+    let (s, v) = call(&env.app, "POST", &format!("/api/questions/{second}/answer"), Some(json!({"choice": 0}))).await;
+    assert_eq!((s, v["resumed"].as_str()), (StatusCode::OK, Some("turn")), "{v}");
+    reviewed_once(&env, &d, "answer qcringdone").await;
+    time_passes(&env, &d).await;
+    assert_eq!((told_again(&d.title).len(), kept(&env, &d).await.len()), (1, 1));
+}
+
+/// Two open questions answered one right after the other: two runs, told in one turn with both replies.
+#[tokio::test]
+async fn two_answers_in_a_row_are_told_once_with_both_replies() {
+    let env = setup().await;
+    board(&env).await;
+    let chat = team_chat(&env, "binders").await;
+    let d = hand_on(&env, &chat, "Upload the book", "qcbookready").await;
+    let first = asks_in(&env, &env.b, &chat, "May I upload the book?").await;
+    let second = asks_in(&env, &env.b, &chat, "May I name the author?").await;
+    let d = has_ended(&env, &d).await;
+    waits_for_the_person(&env, &d).await;
+    answer(&env.app, &first, "yes REPLYTAG:qcbookup").await;
+    answer(&env.app, &second, "yes REPLYTAG:qcbooknamed").await;
+    reviewed_once(&env, &d, "answer qcbookup").await;
+    time_passes(&env, &d).await;
+    let result = result_on_card(&env, &d).await;
+    assert!(result.contains("answer qcbooknamed") && result.contains("answer qcbookready"), "{result}");
+    assert_eq!((told_again(&d.title).len(), kept(&env, &d).await.len()), (1, 2));
+}
+
+// --- Answered while the hand-off still runs ---
+
+/// The run with the answer ends first: the hand-off's own end tells its reply too.
+#[tokio::test]
+async fn a_reply_from_before_the_hand_off_ends_is_part_of_its_result() {
+    let env = setup().await;
+    board(&env).await;
+    let chat = team_chat(&env, "coopers").await;
+    let d = hand_on_for(&env, &chat, "Upload the barrel", "qcbarrelready", 9000).await;
+    let q = asks_in(&env, &env.b, &chat, "May I upload the barrel?").await;
+    answer(&env.app, &q, "yes REPLYTAG:qcbarrelup").await;
+    wait_for("the reply to be kept", || async { kept(&env, &d).await.len() == 1 }).await;
+    assert!(stored(&env, &d.id).await.is_open(), "the hand-off still runs");
+    let d = has_ended(&env, &d).await;
+    reviewed_once(&env, &d, "answer qcbarrelup").await;
+    assert!(told(&d.title)[0].contains("answer qcbarrelup"), "the lead hears both at once: {}", told(&d.title)[0]);
+    assert_eq!(told_again(&d.title).len(), 0);
+}
+
+/// The hand-off ends first: the lead knows that the answer is being used, and the review comes after it.
+#[tokio::test]
+async fn an_answer_still_at_work_when_the_hand_off_ends_holds_the_review() {
+    let env = setup().await;
+    board(&env).await;
+    let chat = team_chat(&env, "tilers").await;
+    let d = hand_on(&env, &chat, "Upload the tile", "qctileready").await;
+    let q = asks_in(&env, &env.b, &chat, "May I upload the tile?").await;
+    answer(&env.app, &q, "yes HANGONCE:qctileup:9000 REPLYTAG:qctileup").await;
+    wait_for("the lead's turn", || async { !told(&d.title).is_empty() }).await;
+    assert!(told(&d.title)[0].contains("is going on with it here"), "{}", told(&d.title)[0]);
+    assert_eq!(reviews(&d.title), 0);
+    let d = stored(&env, &d.id).await;
+    reviewed_once(&env, &d, "answer qctileup").await;
+    assert_eq!(told_again(&d.title).len(), 1);
+}
+
+/// And what waits behind it starts with the new reply, not with the hand-off's first end.
+#[tokio::test]
+async fn a_task_behind_it_waits_for_an_answer_still_at_work() {
+    let env = setup().await;
+    let chat = team_chat(&env, "saddlers").await;
+    let d = hand_on(&env, &chat, "Upload the saddle", "qcsaddleready").await;
+    let next = parked_behind(&env, &chat, &d, "Saddle news", "Write the news QCSADDLENEXT").await;
+    let q = asks_in(&env, &env.b, &chat, "May I upload the saddle?").await;
+    answer(&env.app, &q, "yes HANGONCE:qcsaddleup:9000 REPLYTAG:qcsaddleup").await;
+    wait_for("the lead's turn", || async { !told(&d.title).is_empty() }).await;
+    assert_eq!(stored(&env, &next).await.status, "queued", "the first end doesn't start it");
+    completed(&env, &stored(&env, &next).await).await;
+    let runs = runs_of("QCSADDLENEXT");
+    assert_eq!(runs.len(), 1, "it starts once: {runs:?}");
+    assert!(runs[0].contains("answer qcsaddleup") && runs[0].contains("answer qcsaddleready"), "{}", runs[0]);
 }
 
 // --- However the answer comes ---
@@ -334,4 +484,27 @@ async fn other_questions_hold_nothing() {
     wait_reply(&env, &chat, "answer qcchairoak").await;
     settled(&env, &d).await;
     assert_eq!(told_again(&d.title).len(), 0, "its answer is no result of the hand-off");
+}
+
+/// Guard, green before the change too: a card that stays blocked after its hand-off ended isn't picked up
+/// by what the bot asks there later.
+#[tokio::test]
+async fn a_later_question_doesnt_touch_a_blocked_card() {
+    let env = setup().await;
+    board(&env).await;
+    let chat = team_chat(&env, "thatchers").await;
+    let d = hand_on(&env, &chat, "Upload the roof", "qcroofready").await;
+    wait_for("the card", || async { env.state.db.task_by_source("delegation", &d.id).await.unwrap().is_some_and(|t| t.state == "working") }).await;
+    let (s, v) = call(&env.app, "POST", &format!("/api/tasks/{}/block", card(&env, &d).await.id), Some(json!({"reason": "Wait for spring"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let d = has_ended(&env, &d).await;
+    assert_eq!(card(&env, &d).await.state, "blocked");
+
+    let q = asks_in(&env, &env.b, &chat, "Which straw for the barn?").await;
+    answer(&env.app, &q, "rye REPLYTAG:qcroofbarn").await;
+    wait_reply(&env, &chat, "answer qcroofbarn").await;
+    tokio::time::sleep(Wait::from_secs(2)).await;
+    settled(&env, &d).await;
+    assert_eq!((told_again(&d.title).len(), kept(&env, &d).await.len()), (0, 0), "that answer is no result of the old task");
+    assert_eq!(card(&env, &d).await.state, "blocked");
 }
