@@ -30,8 +30,16 @@
     {
       "id": "email",
       "label": "Connect email",
-      "why": "So FrontDesk can read enquiries, booking requests and review alerts. Connect Gmail or Outlook; drafts are saved there, still unsent.",
+      "why": "So FrontDesk can read enquiries, booking requests and review alerts. Read-only (IMAP).",
       "required": true,
+      "opens": "loose_ends_imap",
+      "done_when": "An IMAP source in Loose ends checks OK"
+    },
+    {
+      "id": "mail_app",
+      "label": "Connect Gmail or Outlook",
+      "why": "Drafts are saved in your mail app, still unsent.",
+      "required": false,
       "opens": "connections",
       "done_when": "A Gmail or Outlook app connection is active"
     },

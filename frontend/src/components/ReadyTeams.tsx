@@ -18,13 +18,11 @@ import { useDevMode } from './DevModeSwitch';
 import { askAbout } from './results/SmartResult';
 import { botActionsApi } from '../botActions';
 import { looseApi, type LooseSource } from '../looseEnds';
-import { connectionsApi, type ConnectionsList } from '../connections';
+import { connectionsApi } from '../connections';
 import { devApi, devStore } from '../devMode';
 import {
   SELL_STARTER,
   TeamsError,
-  botApps,
-  composioGap,
   plural,
   teamsApi,
   undoWindowOver,
@@ -111,8 +109,6 @@ export interface ReadyTeam {
   created_at?: string | null;
   created_from_template?: CreatedFrom;
   template_action_id?: string | null;
-  lead_kwant_id?: string;
-  member_kwants?: string[];
 }
 
 interface OpenOpts {
@@ -494,7 +490,6 @@ const imapOf = (sources: LooseSource[]): NeedsContext['imap'] => {
 };
 
 /** `personPosts`: how many messages the person has in this chat; a change re-reads `needs_done` (it never ticks by itself). */
-/** `bots`: the team's bots; an app counts only when one of them can use it. */
 /** `wantsInfo`: read `GET /api/teams/:id/template` (for `needs_done`, and for the made record when this
  * browser has none). `info` is undefined until it answers, null when the team isn't a template team. */
 export function useNeedsContext(
@@ -504,10 +499,9 @@ export function useNeedsContext(
   personPosts: number,
   refreshKey: unknown,
   wantsInfo = true,
-  bots?: string[],
 ): NeedsContext & { info: TeamTemplateInfo | null | undefined } {
   const [imap, setImap] = useState<NeedsContext['imap']>({ state: 'none' });
-  const [conns, setConns] = useState<Partial<ConnectionsList>>({});
+  const [apps, setApps] = useState<string[]>([]);
   const [haServers, setHaServers] = useState<McpServer[] | null>(null);
   const [read, setRead] = useState<{ teamId: string; info: TeamTemplateInfo | null } | null>(null);
   const info = read && read.teamId === teamId ? read.info : undefined;
@@ -527,7 +521,7 @@ export function useNeedsContext(
     let live = true;
     looseApi.sources().then((r) => live && setImap(imapOf(r.sources ?? [])), () => undefined);
     connectionsApi.list().then(
-      (r) => live && setConns(r),
+      (r) => live && setApps((r.connections ?? []).filter((c) => c.status === 'connected').flatMap((c) => [c.name, String(c.kind)].map((s) => s.toLowerCase()))),
       () => undefined,
     );
     if (space) devApi.get(space).then((st) => devStore.set(space, st), () => undefined);
@@ -560,7 +554,7 @@ export function useNeedsContext(
         ? { state: 'failed', detail: row.poll_error }
         : { state: 'checking', detail: row.repo };
   const homeAssistant = haServers === null ? { state: 'none' as const } : haNeedState(haServers, loadStatuses());
-  return { canRun, imap, apps: botApps(conns, bots), gap: composioGap(conns, bots), repo, needsDone, homeAssistant, info };
+  return { canRun, imap, apps, repo, needsDone, homeAssistant, info };
 }
 
 export interface TeamNeedsTopProps {
@@ -581,7 +575,7 @@ export const TeamNeedsTop: React.FC<TeamNeedsTopProps> = ({ team, canRun, person
   const localT = local?.templateId ? rt?.templates?.find((x) => x.id === local.templateId) : undefined;
   // Read the server when this browser didn't make the team (team rows don't say, api.md §6), or for A5.
   const wantsInfo = !local || !!localT?.needs.some((n) => n.opens === 'composer_prompt');
-  const ctx = useNeedsContext(rt?.space ?? '', team.id, canRun, personPosts, refreshKey, wantsInfo, team.member_kwants && [...team.member_kwants, team.lead_kwant_id ?? '']);
+  const ctx = useNeedsContext(rt?.space ?? '', team.id, canRun, personPosts, refreshKey, wantsInfo);
   const m = local ?? (ctx.info ? madeFromInfo(ctx.info, team.name) : null);
   const t = m?.templateId ? rt?.templates?.find((x) => x.id === m.templateId) : undefined;
   if (!rt || !m || !t) return null;

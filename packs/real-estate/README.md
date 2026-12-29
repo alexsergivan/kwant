@@ -20,7 +20,8 @@ You can skip these. The team then asks you once in its chat.
 
 ## Starts with
 
-- Connect email: so Leads can read enquiries, portal alerts and website forms. Connect Gmail or Outlook; drafts are saved there, still unsent. Done when a Gmail or Outlook app connection is active.
+- Connect email: so Leads can read enquiries, portal alerts and website forms. Read-only (IMAP). Done when an IMAP source in Loose ends checks OK.
+- Connect Gmail or Outlook (optional): drafts are saved in your mail app, still unsent. Done when a Gmail or Outlook app connection is active.
 - Connect your calendar (optional): so Viewings can see free times and the viewings booked for tomorrow. Done when a Google Calendar or Outlook calendar connection is active.
 
 ## Routines (off until you turn them on)

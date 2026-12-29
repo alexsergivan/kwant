@@ -35,8 +35,16 @@
     {
       "id": "email",
       "label": "Connect email",
-      "why": "So Comments can read comment notifications, mentions, messages and brand mail in your inbox. Turn on email notifications on each platform first. Connect Gmail or Outlook; replies to direct emails are saved there as drafts, still unsent. Replies to comments stay in the chat for you to post.",
+      "why": "So Comments can read the comment and mention notifications, messages and brand or sponsor mail that reach your inbox. Turn on email notifications for comments on each platform. Read-only (IMAP).",
       "required": true,
+      "opens": "loose_ends_imap",
+      "done_when": "An IMAP source in Loose ends checks OK"
+    },
+    {
+      "id": "mail_app",
+      "label": "Connect Gmail or Outlook",
+      "why": "Replies to emails people send you directly are saved as drafts in your mail app, still unsent. Comment replies stay in the chat for you to post.",
+      "required": false,
       "opens": "connections",
       "done_when": "A Gmail or Outlook app connection is active"
     }

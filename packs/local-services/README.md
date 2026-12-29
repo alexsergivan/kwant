@@ -20,7 +20,8 @@ You can skip these. The team then asks you once in its chat.
 
 ## Starts with
 
-- Connect email: so FrontDesk can read enquiries, booking requests and review alerts. Connect Gmail or Outlook; drafts are saved there, still unsent. Done when a Gmail or Outlook app connection is active.
+- Connect email: so FrontDesk can read enquiries, booking requests and review alerts. Read-only (IMAP). Done when an IMAP source in Loose ends checks OK.
+- Connect Gmail or Outlook (optional): drafts are saved in your mail app, still unsent. Done when a Gmail or Outlook app connection is active.
 - Connect your calendar (optional): so Bookings can see free times and the jobs booked for tomorrow. Done when a Google Calendar or Outlook calendar connection is active.
 
 ## Routines (off until you turn them on)
