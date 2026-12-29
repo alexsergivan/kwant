@@ -263,7 +263,7 @@ export const FrameworkSheet: React.FC<{
         className="kw-dialog-panel kw-sheet !pb-0 outline-none w-full max-w-[680px] max-h-[90vh] overflow-y-auto rounded-2xl border border-zinc-800 bg-zinc-900 text-zinc-100 shadow-2xl"
       >
         <form onSubmit={submit}>
-          <div {...slide} className="px-6 pt-5 max-md:px-4 max-md:pt-2 max-sm:-mt-4 max-sm:pt-6">
+          <div {...slide} className="px-6 pt-5 max-md:px-4 max-sm:-mt-4 max-sm:pt-6">
             {phone && <SheetHandle slide={slide} className="pb-3" />}
             <div className="flex items-start gap-3">
               <div className="flex-1 min-w-0">

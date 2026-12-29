@@ -1,8 +1,9 @@
 // A phone sheet with a handle closes when it is slid down. The result goes to its SheetHandle and is spread on its
 // header, never on what scrolls: a slide inside the list only scrolls it.
-// A slide never closes what Escape would keep open: something typed or changed in the sheet stays.
+// A slide never closes what Escape would keep open, nor a sheet with text typed into any of its fields: people also
+// slide down to put the keyboard away.
 import { type PointerEvent as ReactPointerEvent, type RefObject, useCallback, useEffect, useRef } from 'react';
-import { escapeKeeps } from './escape';
+import { slideKeeps } from './escape';
 
 /** Let go this far down, or a quarter of the sheet if that is less, and it closes. */
 const FAR = 96;
@@ -110,7 +111,7 @@ export function useSheetSlide(sheetRef: RefObject<HTMLElement | null>, on: boole
         if (u.pointerId !== id) return;
         const speed = speedAt(path, u.timeStamp);
         const far = down > Math.min(FAR, sheet.offsetHeight / 4) || (down >= FLICK_FAR && speed >= FLICK_SPEED);
-        if (far && speed > -FLICK_SPEED && !escapeKeeps(sheet) && latest.current.canClose?.() !== false) leave();
+        if (far && speed > -FLICK_SPEED && !slideKeeps(sheet) && latest.current.canClose?.() !== false) leave();
         else back();
       }, listen);
       // A second finger, a pointer that is taken away, a phone that is turned: back in its place, never stuck halfway.

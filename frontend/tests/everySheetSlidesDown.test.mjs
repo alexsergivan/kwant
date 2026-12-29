@@ -111,6 +111,25 @@ describe('every phone sheet with a handle', { skip, timeout: 240000, concurrency
     assert.equal(await field.inputValue(), 'example.atlassian.net');
   });
 
+  test('Connect GitHub keeps a typed token after a tap into the next field; a saved one, or none, lets it close', async (t) => {
+    const s = await open(t, 'Connect GitHub');
+    const [token, name] = [0, 1].map((i) => s.page.locator('[data-github-connect-sheet] input').nth(i));
+    await token.fill('made-up-token');
+    await name.tap();
+    await stays(s);
+    assert.equal(await token.inputValue(), 'made-up-token');
+    await name.fill('Work');
+    await token.tap();
+    await stays(s);
+    assert.deepEqual([await token.inputValue(), await name.inputValue()], ['made-up-token', 'Work']);
+    // What a sheet does with a saved key: it stays in its field, read-only.
+    await token.evaluate((e) => { e.readOnly = true; });
+    await name.fill('');
+    await s.finger.slide((await s.settled()).handle, 180);
+    await s.finger.lift();
+    await s.page.waitForFunction(() => window.shown === null);
+  });
+
   test('a note on a line with text stays; without text it closes', async (t) => {
     const s = await open(t, 'A note on a line');
     await s.page.locator('[data-ln-text]').fill('Use the shared one.');
