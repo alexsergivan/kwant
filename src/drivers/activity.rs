@@ -1784,6 +1784,8 @@ mod tests {
                 assert_eq!(relayed(&mut used, &pieces).concat(), want, "{pieces:?}");
             }
         }
+        // an empty line comes with the text behind it
+        assert_eq!(relayed(&mut used, &["Trying again.\n", "\n", "Now ", "it works.\n"]), ["Trying again.\n", "\nNow it works.\n"]);
     }
 
     /// However long it is.
@@ -1817,6 +1819,17 @@ mod tests {
                 let pieces: Vec<&str> = (0..text.len()).step_by(size).map(|i| &text[i..text.len().min(i + size)]).collect();
                 assert_eq!(relayed(&mut used, &pieces).concat(), want, "{pieces:?}");
             }
+        }
+    }
+
+    /// A long text in one piece doesn't keep the others waiting: this takes well under a second.
+    #[test]
+    fn a_long_text_in_one_piece_goes_out_live_in_time() {
+        let text = "--token Bearer ".repeat(2_700);
+        for mut log in [ActivityLog::default(), all_steps_used()] {
+            let start = std::time::Instant::now();
+            assert!(!relayed(&mut log, &[&text]).is_empty());
+            assert!(start.elapsed().as_secs() < 15, "{:?}", start.elapsed());
         }
     }
 
