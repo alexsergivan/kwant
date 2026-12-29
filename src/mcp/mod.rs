@@ -459,6 +459,12 @@ pub trait ToolApprover: Send + Sync {
         false
     }
 
+    /// Every call that starts another agent (`builtin_tools::SUBAGENT_TOOLS`) is refused this
+    /// turn, so the prompt must not send the bot to one. Default: they may run.
+    fn refuses_subagents(&self) -> bool {
+        false
+    }
+
     /// The person switched approvals off for this call's bot, so whatever runs is kept on record
     /// as `auto_allowed` by [`decide`](Self::decide). Default: not off.
     async fn approvals_off(&self, _request: &ToolApprovalRequest) -> bool {

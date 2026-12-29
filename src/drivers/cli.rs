@@ -769,7 +769,8 @@ fn codex_server_names(json: &[u8]) -> Result<Vec<String>, String> {
 pub(crate) fn claude_system_prompt(system_prompt: &str, input: &TurnInput) -> String {
     let folder = input.workspace_dir.as_deref().filter(|d| d.exists());
     let tools_block = match &input.mcp {
-        Some(ctx) => crate::mcp::builtin_tools::prompt_block(folder, ctx.approvals),
+        // A customer's turn has none of claude's own tools; other turns may refuse its Agent tool
+        Some(ctx) => crate::mcp::builtin_tools::prompt_block(folder, ctx.approvals, !ctx.kwnt_only && !ctx.approver.refuses_subagents()),
         None => String::new(),
     };
     format!("{system_prompt}{tools_block}{}", linked_block(input))
