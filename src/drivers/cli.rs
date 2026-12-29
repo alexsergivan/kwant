@@ -3402,7 +3402,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
         let [flag, list] = claude_disallowed_args();
         assert_eq!(flag, "--disallowedTools");
         let tools: Vec<&str> = list.split(',').collect();
-        for tool in ["CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "RemoteTrigger", "PushNotification", "Skill(schedule)", "Skill(loop)"] {
+        for tool in ["CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "RemoteTrigger", "Monitor", "PushNotification", "Skill(schedule)", "Skill(loop)"] {
             assert!(tools.contains(&tool), "{tool} missing from {list}");
         }
         // kwnt's own tools and claude's lookups stay usable
