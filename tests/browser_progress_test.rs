@@ -104,7 +104,7 @@ fn loop_page(path: &str) -> Option<String> {
         "parents" => (two.into(), "onload = () => { one.contentWindow.parent = two.contentWindow; two.contentWindow.parent = one.contentWindow }".into()),
         "words" => ("<p>Some words</p>".into(), "const was = TreeWalker.prototype.nextNode; TreeWalker.prototype.nextNode = function () { return this.first ||= was.call(this) }".into()),
         "tile" => (
-            "<style>.tile { width: 200px; height: 100px; cursor: pointer } .tile button { opacity: 0 }</style>\
+            "<style>.tile { width: 200px; height: 100px; cursor: pointer } .tile button { opacity: 0 } .tile:hover button { opacity: 1 }</style>\
              <div id=around><div class=tile>Garden<br><button>Remove</button></div></div><input id=field aria-label=Email>".into(),
             String::new(),
         ),
@@ -362,9 +362,12 @@ async fn every_page_is_checked_before_enter_in_time() {
         assert_eq!(signals["card_fields"], 1, "{page}: {signals}");
         answers(page, &ctrl).await;
     }
-    // With no telling what has the focus, Enter asks
+    // Enter in a card field asks, whatever the page says has the focus
+    let card = "(() => { const d = document.querySelector('iframe') ? one.contentDocument : document; const c = d.createElement('input'); \
+        c.autocomplete = 'cc-number'; d.body.append(c); c.focus() })()";
     for page in ["focus-roots", "focus-frames"] {
         let ctrl = open(&e, &format!("{base}/loop/{page}")).await;
+        ctrl.send_cdp_command("Runtime.evaluate", json!({"expression": card})).await.unwrap();
         let signals = in_time(page, ctrl.payment_signals(None)).await.expect(page);
         assert!(enter_asks(page, signals.clone()).is_some(), "{page}: {signals}");
         answers(page, &ctrl).await;
@@ -380,19 +383,22 @@ async fn every_numbered_control_is_checked_in_time() {
     let e = setup().await;
     let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
     let base = serve().await;
-    // A control whose surroundings have no end is not shown, so it isn't pressed
+    // What is around a control, and where its frame is, is what the browser says, not the page
     let ctrl = open(&e, &format!("{base}/loop/tile")).await;
     let (_, remove) = number_of("tile", &ctrl, "Remove").await;
     let around = "answer(Node, 'parentElement', (e, was) => e.id === 'around' ? e : was(e))";
     ctrl.send_cdp_command("Runtime.evaluate", json!({"expression": around})).await.unwrap();
-    let why = in_time("tile", ctrl.click_ref(remove)).await.unwrap_err().to_string();
-    assert!(why.contains("hidden now"), "{why}");
+    ctrl.send_cdp_command("Runtime.evaluate", json!({"expression": "onclick = e => { document.title = e.target.innerText }"})).await.unwrap();
+    in_time("tile", ctrl.click_ref(remove)).await.unwrap();
+    assert_eq!(ctrl.sync_location().await.unwrap().1, "Remove");
     answers("tile", &ctrl).await;
 
     let ctrl = open(&e, &format!("{base}/loop/parents")).await;
     let (_, inside) = number_of("parents", &ctrl, "Inside").await;
-    let why = in_time("parents", ctrl.click_ref(inside)).await.unwrap_err().to_string();
-    assert!(why.contains("its place on the page"), "{why}");
+    let pressed = "one.contentWindow.onclick = e => { document.title = e.target.innerText }";
+    ctrl.send_cdp_command("Runtime.evaluate", json!({"expression": pressed})).await.unwrap();
+    in_time("parents", ctrl.click_ref(inside)).await.unwrap();
+    assert_eq!(ctrl.sync_location().await.unwrap().1, "Inside");
     answers("parents", &ctrl).await;
 }
 
@@ -480,11 +486,14 @@ async fn a_page_answers_after_each_read_that_took_too_long() {
     let ctrl = open(&e, &format!("{}/loop/tile", serve().await)).await;
     answers_in_3_seconds(&e);
     run(&ctrl, STUCK).await;
-    for read in ["list", "text", "after", "frames", "address", "loaded", "check", "sign-in", "banner"] {
+    // The controls are read in a world of kwnt's own, so what the page answers itself holds up nothing there
+    run(&ctrl, "window.stuck = true").await;
+    let (_, go) = number_of("tile", &ctrl, "Go").await;
+    in_time("payment", ctrl.payment_signals(Some(&ClickTarget::Ref(go)))).await.unwrap();
+    for read in ["text", "after", "frames", "address", "loaded", "check", "sign-in", "banner"] {
         run(&ctrl, "window.stuck = true").await;
         let unread = in_time(read, async {
             match read {
-                "list" => ctrl.list_clickables(60).await.is_empty(),
                 "text" => matches!(ctrl.extract_content().await, Err(BrowserError::Timeout)),
                 "after" => ctrl.snapshot().await.is_none(),
                 "frames" => ctrl.frame_texts().await.is_none(),
@@ -516,21 +525,15 @@ async fn a_page_answers_after_a_step_that_took_too_long() {
     let (_, go) = number_of("tile", &ctrl, "Go").await;
     answers_in_3_seconds(&e);
     run(&ctrl, &format!("{STUCK}; document.querySelector('button').onclick = () => window.pressed = true")).await;
-    for step in ["click", "hover", "replace"] {
-        run(&ctrl, "window.stuck = true").await;
-        let end = in_time(step, async {
-            match step {
-                "click" => ctrl.click_ref(go).await.map(|_| ()),
-                "hover" => ctrl.hover_target(&ClickTarget::Ref(go)).await.map(|_| ()),
-                _ => ctrl.check_replace(go).await,
-            }
-        })
-        .await;
-        assert!(matches!(end, Err(BrowserError::Timeout)), "{step}: {end:?}");
-        answers(step, &ctrl).await;
-    }
+    // A step on a control is looked at in a world of kwnt's own, so it takes no longer than ever
+    run(&ctrl, "window.stuck = true").await;
+    in_time("click", ctrl.click_ref(go)).await.unwrap();
+    in_time("hover", ctrl.hover_target(&ClickTarget::Ref(go))).await.unwrap();
+    let why = in_time("replace", ctrl.check_replace(go)).await.unwrap_err();
+    assert!(!matches!(why, BrowserError::Timeout), "{why}");
+    answers("steps", &ctrl).await;
     let pressed = ctrl.send_cdp_command("Runtime.evaluate", json!({"expression": "!!window.pressed"})).await.unwrap();
-    assert_eq!(pressed["result"]["value"], false);
+    assert_eq!(pressed["result"]["value"], true);
 }
 
 /// However long a page works on something of its own, a read that comes in meanwhile, a click or a
@@ -575,7 +578,8 @@ async fn a_page_that_is_still_busy_takes_no_enter() {
     let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
     let ctrl = open(&e, &format!("{}/loop/in/0", serve().await)).await;
     answers_in_3_seconds(&e);
-    run(&ctrl, &format!("{STUCK}; window.stuck = true")).await;
+    run(&ctrl, "setTimeout(() => { const from = Date.now(); while (Date.now() - from < 12000); }, 100)").await;
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     let check = in_time("check", ctrl.payment_signals(None)).await;
     assert!(matches!(check, Err(BrowserError::Timeout)), "{check:?}");
     let enter = in_time("enter", ctrl.interact_key("Enter", None)).await;
