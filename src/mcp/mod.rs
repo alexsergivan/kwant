@@ -1007,6 +1007,7 @@ If what they said points to another way, you may try that; it will ask them agai
         assert_eq!(ApprovalOutcome::DeclinedBefore.refusal_text(), DECLINED_BEFORE_TEXT);
         assert_eq!(ApprovalOutcome::DeclinedBefore.record_status(), "denied");
         assert!(!ApprovalOutcome::DeclinedBefore.allowed());
+        assert!(missed_status("denied") && !reminds("denied"));
     }
 
     /// A step on a page that couldn't be read ends like one on a tab that doesn't answer: a failed
@@ -1023,7 +1024,6 @@ If what they said points to another way, you may try that; it will ask them agai
         })
         .await;
         assert_eq!(outcome.refusal(text.as_deref()), "stopped");
-        assert!(missed_status("denied") && !reminds("denied"));
     }
 
     fn input(json: Value) -> McpServerInput {

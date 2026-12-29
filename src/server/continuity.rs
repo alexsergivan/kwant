@@ -708,10 +708,8 @@ impl SelfToolsApprover {
                     req.payment = Some(why);
                     return self.inner.decide(req).await;
                 }
-                (ActCheck::Unread, Some((state, _))) => {
-                    self.inner.note(&req, "denied", None).await;
-                    return step_not_done(state, &req).await;
-                }
+                // Nobody said no, so it isn't noted as denied: the turn's record has it as an error
+                (ActCheck::Unread, Some((state, _))) => return step_not_done(state, &req).await,
                 _ => {}
             }
         }
@@ -850,6 +848,36 @@ pub async fn browser_act_payment(state: &AppState, target: &str, args: &Value) -
     }
 }
 
+/// Whether a `browser_act` presses something on the page: a click, Enter or Space, a typed line break,
+/// or typing by number, which clicks first.
+fn presses(args: &Value) -> bool {
+    use crate::mcp::payment_floor::{submit_key, types_enter};
+    use crate::sandbox::ClickTarget;
+    match args["action"].as_str().unwrap_or("") {
+        "click_text" | "click" => ClickTarget::from_args(args).is_some(),
+        "key" => submit_key(args["key"].as_str()).is_some(),
+        "type" => types_enter(args) || ClickTarget::from_args(&json!({ "ref": args["ref"] })).is_some(),
+        _ => false,
+    }
+}
+
+/// The page [`browser_act_check`] looks at. kwnt may hold no connection to a page that is still open:
+/// after a restart, once it rested, or after it hung. The step would open that page again, so for one
+/// that presses something it is opened here already, the same way. `None`: no page is open, or the
+/// step needs no look at it. An error: it is there and can't be opened.
+async fn page_of(state: &AppState, target: &str, args: &Value) -> Result<Option<crate::sandbox::BrowserController>, super::routes::PageRefusal> {
+    let ctrl = state.browser_controllers.lock().await.get(target).cloned();
+    if ctrl.is_some() || !presses(args) || crate::mcp::payment_floor::browser_act_reason(args, None).is_some() {
+        return Ok(ctrl);
+    }
+    // Each mode keeps its own pages, and a new run follows the saved mode only once a page is opened
+    super::computer::apply_mode(state).await;
+    if !state.browser_service.has_page(target).await {
+        return Ok(None);
+    }
+    Box::pin(super::routes::open_page_steady(state, target, state.job_pages.wait())).await.map(Some)
+}
+
 /// The check's look at the page: the address it shows and what is on it. `Ok(None)` when it can't
 /// be read, an error when the page is gone. A look that fails at once is taken once more: that is
 /// what Chrome answers while the page is loading the next one. One that got no answer has waited
@@ -884,13 +912,19 @@ async fn look(
 /// click hits (`click_seen`): the label of the element the page check found (a click by ref too)
 /// and the page's host and path. First the label the bot wrote and the address the browser shows;
 /// then the page itself: the element the click really hits, a form that posts to a checkout, card
-/// fields and payment frames (`page_reason`). Uses only a browser that is already open. A click,
-/// Enter or Space on a page that can't be read is [`ActCheck::Unread`]. The page is read no more
+/// fields and payment frames (`page_reason`). Uses only a page that is already open ([`page_of`]). A
+/// click, Enter or Space on one that can't be opened or read is [`ActCheck::Unread`]. The page is read no more
 /// than that takes, except once for a click by ref when the label or address rule fired first.
 pub async fn browser_act_check(state: &AppState, target: &str, args: &Value, want_click: bool) -> (ActCheck, Option<crate::mcp::ClickSeen>) {
-    use crate::mcp::payment_floor::{browser_act_reason, page_reason, submit_key, types_enter, typing_reason, PageSignals};
+    use crate::mcp::payment_floor::{browser_act_reason, page_reason, types_enter, typing_reason, PageSignals};
     use crate::sandbox::ClickTarget;
-    let ctrl = state.browser_controllers.lock().await.get(target).cloned();
+    let ctrl = match page_of(state, target, args).await {
+        Ok(ctrl) => ctrl,
+        Err(refusal) => {
+            tracing::warn!(?refusal, "couldn't open the page a step would land on");
+            return (ActCheck::Unread, None);
+        }
+    };
     let url = match &ctrl {
         Some(ctrl) => ctrl.current_url.lock().await.clone(),
         None => None,
@@ -940,7 +974,7 @@ pub async fn browser_act_check(state: &AppState, target: &str, args: &Value, wan
                 }
             }
             // No other key presses anything, whatever the page shows
-            if action == "key" && submit_key(args["key"].as_str()).is_none() {
+            if !presses(args) {
                 return (ActCheck::Clear, None);
             }
             return (ActCheck::Unread, None);
