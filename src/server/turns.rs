@@ -43,6 +43,8 @@ struct Job {
     /// The person pressed Stop ([`TurnRegistry::stop`]). An archive, a move or the sweep cancels
     /// without this.
     stopped: bool,
+    /// Its space's archive ended it ([`TurnRegistry::cancel_archived`]): it was still running then.
+    archived: bool,
 }
 
 /// A turn the UI can show: running, or waiting for a slot.
@@ -231,7 +233,7 @@ impl TurnRegistry {
         keys.push(id.clone());
         self.lock().jobs.insert(
             id.clone(),
-            Job { keys, token: token.clone(), fresh_tokens: 0, decided: false, by_choice: false, lost: false, stopped: false },
+            Job { keys, token: token.clone(), fresh_tokens: 0, decided: false, by_choice: false, lost: false, stopped: false, archived: false },
         );
         JobGuard { registry: self.clone(), id, token, _awake: self.awake.hold() }
     }
@@ -352,6 +354,27 @@ impl TurnRegistry {
             }
         }
         n
+    }
+
+    /// [`Self::cancel`] for a space's archive: remembers which jobs it ended. One that something else
+    /// had already cancelled isn't its doing. Returns how many it holds.
+    pub fn cancel_archived(&self, key: &str) -> usize {
+        let mut inner = self.lock();
+        let mut n = 0;
+        for job in inner.jobs.values_mut() {
+            if job.keys.iter().any(|j| j == key) {
+                job.archived |= !job.token.is_cancelled();
+                job.by_choice = true;
+                job.token.cancel();
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// Whether its space's archive ended the job ([`Self::cancel_archived`]).
+    pub fn ended_by_archive(&self, job_id: &str) -> bool {
+        self.lock().jobs.get(job_id).is_some_and(|j| j.archived)
     }
 
     /// [`Self::cancel`] for the silent-turn sweep: marks every job holding `key` as cancelled by
@@ -1509,6 +1532,20 @@ mod tests {
         // A send that ends without a turn leaves nothing behind
         drop(r.arriving("m1"));
         assert!(!r.on_its_way("m1"));
+    }
+
+    /// archived-space-loses-nothing: the archive ended only what was still running when it came.
+    #[test]
+    fn the_archive_marks_only_the_jobs_it_ended_itself() {
+        let r = TurnRegistry::default();
+        let [running, stopped, silent, other] = ["running", "stopped", "silent", "other"].map(|k| r.start_job([k, "bot"]));
+        r.stop("stopped");
+        r.cancel_lost("silent");
+        assert_eq!(["running", "running", "stopped", "silent"].map(|k| r.cancel_archived(k)), [1; 4], "twice is once");
+        assert!(running.token.is_cancelled() && r.ended_by_archive(&running.id));
+        assert!(!r.ended_by_archive(&stopped.id) && !r.ended_by_archive(&silent.id), "something else had ended them");
+        assert!(!r.stopped_by_person(&running.id) && !r.failed_as_lost(&running.id));
+        assert!(!other.token.is_cancelled() && !r.ended_by_archive(&other.id));
     }
 
     /// stuck-work-says-check-first: the sweep's cancel is a failure, unless the person stopped it too.

@@ -16,6 +16,7 @@ use super::{landed, notes, review};
 use super::map::cards as map_cards;
 use crate::db::dev_mode::{DevCardRow, FAILED, LANDED, READY, RELEASE_NOTES, REVIEW};
 use crate::db::models::Kwant;
+use crate::drivers::api::{error_line, is_declined};
 use crate::server::routes::{scope_for, turn_once, TurnOpts};
 use crate::server::AppState;
 use serde_json::Value;
@@ -51,13 +52,39 @@ pub async fn generate_with_cap(state: AppState, card_id: String, cap: i64) {
             return;
         }
     };
+    // No turn runs in an archived space, and the archive ends one that does. The card stays pending and
+    // is written after the restore: nobody can ask for a failed one again
+    if after_restore(&state, &row, cap).await {
+        return;
+    }
     let (status, card) = build(&state, &row, cap).await;
+    if status == FAILED && after_restore(&state, &row, cap).await {
+        return;
+    }
     let card = card.to_string();
     match state.db.set_dev_card(&card_id, status, Some(&card)).await {
         Ok(Some(row)) => super::notify_card(&state, &row),
         Ok(None) => {}
         Err(e) => tracing::warn!(card = %card_id, "dev: could not save the card: {e}"),
     }
+}
+
+/// Whether the card's space is archived: then it is generated once the space is restored, in the
+/// background (a restart's own pass must not wait for it). A failed read counts as active.
+async fn after_restore(state: &AppState, row: &DevCardRow, cap: i64) -> bool {
+    if crate::server::spaces::read_archived(state, &row.space_id).await != Some(true) {
+        return false;
+    }
+    tokio::spawn(generate_later(state.clone(), row.space_id.clone(), row.id.clone(), cap));
+    true
+}
+
+/// [`generate_with_cap`] once `space` is restored. Boxed: that function is what starts this one.
+fn generate_later(state: AppState, space: String, card_id: String, cap: i64) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+    Box::pin(async move {
+        crate::server::spaces::restored(&state, &space).await;
+        generate_with_cap(state, card_id, cap).await;
+    })
 }
 
 /// The card's status and JSON. A failed card still carries everything rules could work out,
@@ -317,7 +344,8 @@ pub(super) struct Job {
 pub(super) const CARD: Job = Job { what: "write the card's text", turn: "card", stop_on_spend: false };
 
 /// Asks `model` for `prompt`'s JSON and reads it with `parse`; a reply that doesn't read (or a
-/// failed turn) is asked for once more, saying what was wrong. The error is the card's reason.
+/// failed turn) is asked for once more, saying what was wrong; one the model declined isn't. The
+/// error is the card's reason.
 pub(super) async fn ask_json<M: Model, T>(model: &mut M, prompt: &str, parse: impl Fn(&str) -> Result<T, String>) -> Result<T, String> {
     ask_json_as(model, prompt, parse, CARD).await
 }
@@ -351,6 +379,8 @@ async fn ask_json_in<M: Model, T>(model: &mut M, prompts: [&str; 2], parse: impl
             format!("{prompt}\n\nYour last reply couldn't be used: {last}\nReply again with only the JSON object, nothing before or after it.")
         };
         match model.ask(p, NO_TOOLS).await {
+            // The model declined: the same prompt again would only be declined again
+            Ok(said) | Err(said) if is_declined(&said) => return Err(error_line(&said).unwrap_or_default().to_string()),
             Ok(reply) => match parse(&reply) {
                 Ok(t) => return Ok((t, attempt)),
                 Err(e) => last = e,
@@ -635,6 +665,17 @@ mod tests {
         assert_eq!(read(json!("a".repeat(201))), Err("`text` is longer than 200 characters".into()));
         for v in [json!(""), json!("  "), json!(null), json!(7)] {
             assert_eq!(read(v), Err("`text` is missing or empty".into()));
+        }
+    }
+
+    /// no-second-ask-after-a-refusal: as the turn's text (a card turn reads it) and as its error.
+    #[tokio::test]
+    async fn a_declined_card_is_not_asked_for_again() {
+        let line = "This request was declined by Claude Opus 5.5, so there's no answer. Word it differently, or pick another model for this bot.";
+        for said in [Ok(format!("⚠️ {line}")), Err(line.to_string())] {
+            let mut m = Stub::new(vec![said, Ok("{\"headline\": \"ok\"}".into())]);
+            assert_eq!(ask_json(&mut m, "P", parse).await, Err(line.to_string()));
+            assert_eq!(m.prompts.len(), 1, "one refusal is one attempt");
         }
     }
 

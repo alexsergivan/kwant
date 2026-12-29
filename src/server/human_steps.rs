@@ -1670,7 +1670,7 @@ fn is_step_reply(m: &crate::db::models::Message) -> bool {
 /// never the card's own "Done", which would become the teammate's task ("The user asked in the
 /// team channel: Done") and its title, so the teammate wouldn't know what was asked. `None` when
 /// nothing else was asked there.
-fn asked_besides_steps(msgs: &[crate::db::models::Message]) -> Option<String> {
+pub(super) fn asked_besides_steps(msgs: &[crate::db::models::Message]) -> Option<String> {
     let asked: Vec<crate::db::models::Message> = msgs.iter().filter(|m| !is_step_reply(m)).cloned().collect();
     super::delegation::asked_text(&asked)
 }
@@ -1679,7 +1679,7 @@ fn asked_besides_steps(msgs: &[crate::db::models::Message]) -> Option<String> {
 /// said in its chat (human-step-no-ask-no-prompt-leak): a plain, true line. Never the turn's own
 /// prompt, whose "[Nobody solved the CAPTCHA in time, so the step was closed]" stage direction
 /// became the teammate's task title and body.
-fn nothing_else_asked(name: &str) -> String {
+pub(super) fn nothing_else_asked(name: &str) -> String {
     format!("{name} carried on after a step it needed the person for\nNothing else was asked in this chat besides that step.")
 }
 

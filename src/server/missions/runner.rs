@@ -3,6 +3,7 @@
 //! At most one runner turn per mission and [`MAX_RUNNING`] server-wide.
 
 use super::{lease_ms, transition, Actor};
+use crate::db::channel_archive::SPACE_ARCHIVED;
 use crate::db::missions::{ClaimRefused, Mission, Task, TaskChange};
 use crate::server::busy_retry::{self, Slot as BusySlot};
 use crate::server::routes::{scope_for, turn_once, TurnOpts};
@@ -90,6 +91,10 @@ pub async fn run_mission(state: &AppState, mission: &Mission, max: usize) -> (Ve
     // Its chat is archived: nothing is claimed either, so restoring the channel carries on
     if crate::server::channel_archive::is_archived(state, mission.channel_id.as_deref()).await {
         return (Vec::new(), Some(crate::db::channel_archive::CHANNEL_ARCHIVED.into()));
+    }
+    // ...or its space is
+    if crate::server::spaces::is_archived(state, &mission.space_id).await {
+        return (Vec::new(), Some(SPACE_ARCHIVED.into()));
     }
     let slot = match Slot::take(&state.mission_runs, &mission.id) {
         Ok(s) => s,
@@ -286,6 +291,12 @@ async fn run_one(state: &AppState, m: &Mission, task: &Task, bot: &crate::db::mo
     if state.turns.stopped_by_person(&job.id) && after_stop(state, &task.id, started).await {
         return;
     }
+    // The archive of its space ended it, nothing else: it goes on after the restore. An error of its
+    // own, which it can still end on in that moment, counts as ever
+    let cut_off = err.as_deref().is_some_and(|e| matches!(e, super::autofix::STOPPED | "stopped"));
+    if cut_off && state.turns.ended_by_archive(&job.id) && after_archive(state, &task.id).await {
+        return;
+    }
     after_turn(state, &task.id, err.as_deref(), started).await;
     notify_outcome(state, &task.id, &bot.id, &context, err.as_deref(), job.token.is_cancelled()).await;
 }
@@ -383,6 +394,19 @@ async fn after_stop(state: &AppState, task_id: &str, started: chrono::DateTime<c
     true
 }
 
+/// After a runner turn of `task_id` that only the archive of its space ended: back to ready with no
+/// attempt used and no failure, so the restore finds it with the tries it had. `false`, and the turn
+/// counts as any other ([`after_turn`]), when the task isn't being worked on any more, or when its run
+/// left a browser step open that may have reached outside: running it again could send it twice.
+async fn after_archive(state: &AppState, task_id: &str) -> bool {
+    let Some(t) = super::listener::settle_needs_you(state, task_id).await else { return false };
+    if t.state != "working" || !matches!(super::autofix::open_step(state, &t.id).await, Ok(None)) {
+        return false;
+    }
+    let change = TaskChange { kind: "released".into(), reason: Some(SPACE_ARCHIVED.into()), ..Default::default() };
+    transition(state, &t.id, "working", "ready", Actor::Kwant, "kwant", change).await.is_ok()
+}
+
 /// Longest reason the chat line of a stopped task gives.
 const REASON_MAX: usize = 160;
 
@@ -438,6 +462,12 @@ pub async fn after_turn(state: &AppState, task_id: &str, err: Option<&str>, star
         return;
     }
     if t.state != "working" {
+        return;
+    }
+    // Its space was archived before the turn started: back to ready the same way, for the restore
+    if err == Some(SPACE_ARCHIVED) {
+        let change = TaskChange { kind: "released".into(), reason: Some(SPACE_ARCHIVED.into()), ..Default::default() };
+        let _ = transition(state, &t.id, "working", "ready", Actor::Kwant, "kwant", change).await;
         return;
     }
     // Today's spending stop held the turn before it started: back to ready, no attempt used and
