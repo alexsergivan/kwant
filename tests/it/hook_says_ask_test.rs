@@ -140,12 +140,11 @@ async fn the_hook_says_ask_for_kwnts_own_files_and_other_servers() {
     let data = std::fs::canonicalize(&turn.env.state.config.data_dir).unwrap();
     std::fs::write(data.join("api-token"), "a").unwrap();
     let there = data.join("api-token").display().to_string();
-    let mut calls = vec![bash(&format!("cat {there}")), bash(&format!("sed -n 1p {there}")), bash("cat ../data/api-token"), bash("cd ../data && cat api-token")];
     #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(&data, turn.env.tmp.path().join("folder/side")).unwrap();
-        calls.extend([bash("cat side/api-token"), bash("cd side && head -1 api-token"), bash("find side/api-token")]);
-    }
+    std::os::unix::fs::symlink(&data, turn.env.tmp.path().join("folder/side")).unwrap();
+    let by_link: &[&str] = if cfg!(unix) { &["cat side/api-token", "cd side && head -1 api-token", "find side/api-token"] } else { &[] };
+    let by_name = [bash(&format!("cat {there}")), bash(&format!("sed -n 1p {there}")), bash("cat ../data/api-token"), bash("cd ../data && cat api-token")];
+    let calls: Vec<_> = by_name.into_iter().chain(by_link.iter().map(|c| bash(c))).collect();
     turn.all_ask(&calls).await;
     turn.link("engine-core").await;
     turn.all_ask(&calls).await;
