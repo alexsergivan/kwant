@@ -199,6 +199,13 @@ const WISHES: &[&str] = &["want", "wants", "wanted", "prefer", "preference", "ra
 const WISH_PHRASES: &[&str] = &["you like", "you need"];
 /// Ways to ask the person to report back.
 const REPORT_LEADS: &[&str] = &["tell me", "let me know", "send me"];
+/// An if-part that asks for a go-ahead ("if this looks good, let me know and I'll start")…
+const APPROVALS: &[&str] = &[
+    "look good", "looks good", "look right", "looks right", "look fine", "looks fine", "sounds good", "sounds right", "work for you",
+    "works for you", "you're happy", "you are happy", "you agree", "you approve", "that's fine", "okay with", "ok with", "fine with",
+];
+/// …unless it names what is wrong ("if it doesn't look right", "if it looks good but the lid sticks").
+const BUTS: &[&str] = &["not", "nothing", "never", "but", "except"];
 /// Verbs that ask the person to try the result…
 const TRIES: &[&str] = &["try", "play", "playtest", "play-test", "test", "listen"];
 /// …at the start of a clause or after one of these ("the test passed" doesn't ask for anything).
@@ -335,10 +342,15 @@ fn wishes(s: &str) -> bool {
     words(s).iter().any(|w| WISHES.contains(&w.as_str())) || WISH_PHRASES.iter().chain(PICK_PHRASES).any(|p| s.contains(p))
 }
 
+/// Whether `found` (lower case, straight quotes), an if-part, asks for a go-ahead (see [`APPROVALS`]).
+fn asks_for_a_yes(found: &str) -> bool {
+    APPROVALS.iter().any(|p| found.contains(p)) && !words(found).iter().any(|w| BUTS.contains(&w.as_str()) || w.ends_with("n't"))
+}
+
 /// Whether `sentence` (lower case) is "if <what they see or do>, tell me …": a report, whatever it
-/// names. Not when the if-part, or what they should tell, is about what they want, and not when it
-/// asks where something is ("tell me the path"). What the bot does then ("and I'll pick another")
-/// doesn't count.
+/// names. Not when the if-part is about what they want or asks for a go-ahead, and not when they
+/// should tell what they want, which thing to do something to, or where something is ("tell me the
+/// path"). What the bot does then ("and I'll pick another") doesn't count.
 fn tells_what_they_find(sentence: &str) -> bool {
     let s = sentence.replace('’', "'");
     let s = s.trim_start_matches(|c: char| !c.is_alphanumeric());
@@ -352,6 +364,9 @@ fn tells_what_they_find(sentence: &str) -> bool {
         && !told.contains("the path")
         && !wishes(found)
         && !wishes(told)
+        && !which_to(&words(told))
+        && !words(told).iter().any(|w| ["should", "better", "best", "keep"].contains(&w.as_str()))
+        && !asks_for_a_yes(found)
         && !words(found).iter().any(|w| w == "should")
 }
 
@@ -401,7 +416,9 @@ fn test_list(above: &str) -> Under {
 fn asks_how_it_is(sentence: &str, under: Under) -> bool {
     let s = sentence.replace('’', "'");
     let ws = words(&s);
-    let states = || s.split([',', ':', '.', '–', '—']).any(|part| words(part).first().is_some_and(|w| STATES.contains(&w.as_str())));
+    // A list's "-" is an empty word
+    let first = |part: &str| words(part).into_iter().find(|w| !w.is_empty());
+    let states = || s.split([',', ':', '.', '–', '—']).any(|part| first(part).is_some_and(|w| STATES.contains(&w.as_str())));
     under != Under::Nothing
         && s.contains('?')
         && !CHOICE_PHRASES.iter().chain(CHOICE_WORDS).any(|p| s.contains(p))
@@ -1414,6 +1431,8 @@ mod tests {
             "Open the demo. If the arrows are backwards, tell me which one and your phone model.",
             "If you print it yourself, let me know. I'll then check the margins.",
             "If fewer than three sound better to you, tell me what's off and I'll retune it.",
+            "If something doesn't look right, tell me and I'll fix it.",
+            "If it looks good but the lid sticks, tell me and I'll oil it.",
             "If the bell stays silent, send me the page name, tell me which phone and I'll pick another sound.",
         ] {
             assert_eq!(gate(&format!("The new version is ready.\n\n{reply}")), None, "{reply}");
@@ -1425,6 +1444,11 @@ mod tests {
             "If it should be bigger, tell me and I'll change it.",
             "If your fonts live somewhere else, tell me the path and I'll move them.",
             "If both open, tell me which one you prefer and I'll use it.",
+            "If both open, tell me which one to use.",
+            "If some links are broken, tell me which ones to remove.",
+            "If both open, tell me which one I should keep.",
+            "If this looks good, let me know and I'll start building.",
+            "If you're happy with it, tell me and I'll add it to the menu.",
             "If the lid opens too slowly, tell me. Round or square?",
             "If the lid opens too slowly, tell me and I'll fix it.\nDo you want it round or square?",
             "Tell me if you want one.",
@@ -1439,6 +1463,8 @@ mod tests {
         for reply in [
             "When you try it, open the menu and look at:\n- **Colour:** is any page too pale or too busy?\n- **Sound:** louder or quieter than before?",
             "Open the first page, then tell me:\n\n1. Is the bell clear, or just a click?\n\n2. Were the steps too short or too long?",
+            "Open the first page, then tell me:\n- Is the bell too loud or too quiet?\n- **Were the steps too short or too long?**",
+            "Play a round and tell me how it feels.\n- Does the lid creak or click?",
             "**Play two rounds and let me know:**\n* Too easy or too hard?",
             "Try it on your phone. Look at:\n- When the lid opens, does it creak or click?",
             "Listen to both songs, then send me:\n- Is the start or the end too long?\nI'll fix what you find.",
