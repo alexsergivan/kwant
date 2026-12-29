@@ -4,6 +4,7 @@
 // tests and shots run against the wire-format fixtures in templateFixtures.ts and suggestFixtures.ts.
 import { personFetch } from '../auth';
 import { timeText } from '../clock';
+import type { ConnectionsList } from '../connections';
 
 // ---------------------------------------------------------------------------------------------------
 // Types. The internal shapes the sheet uses; `Wire*` are api.md's, turned into these by the client.
@@ -476,7 +477,7 @@ export interface NeedsContext {
   canRun: boolean;
   /** The IMAP source in Loose ends for this team's email, if any. */
   imap: { state: 'none' | 'checking' | 'ok' | 'failed'; detail?: string | null };
-  /** Active app connections, by name or kind (lower case). */
+  /** The apps this team's bots can use, by name (`botApps`). */
   apps: string[];
   /** Dev mode for this team's repo. */
   repo: { state: 'none' | 'checking' | 'watching' | 'failed'; detail?: string | null };
@@ -493,8 +494,19 @@ export interface NeedView {
   text: string;
 }
 
-const MAIL_APPS = /gmail|outlook|microsoft|office ?365/i;
+const MAIL_APPS = /gmail|outlook|(microsoft|office) ?365/i;
+const CALENDARS = /calendar|outlook|(microsoft|office) ?365/i;
 const CRMS = /hubspot|pipedrive|salesforce|crm|zoho|attio|close\.com|copper/i;
+
+/** The apps `bots` can use: the ones signed in on Composio while it is on for one of them, and MCP servers
+ *  by their name. A Loose ends mailbox or a saved website login is not one, whatever it is called: bots can't
+ *  read mail with it. Without `bots`, any bot counts. */
+export function botApps(list: Partial<Pick<ConnectionsList, 'connections' | 'catalog'>>, bots?: string[]): string[] {
+  const mcp = (list.connections ?? []).filter((c) => c.kind === 'mcp' && (!bots || (c.used_by ?? []).some((u) => bots.includes(u.id))));
+  const composio = (list.catalog ?? []).find((c) => c.id === 'composio');
+  const on = !!composio?.enabled && mcp.some((c) => c.id === composio.connection_id);
+  return [...(on ? composio.apps_connected ?? [] : []), ...mcp.filter((c) => c.status === 'connected')].map((a) => a.name);
+}
 
 export function needView(n: TemplateNeed, ctx: NeedsContext): NeedView {
   const idle: NeedView = { state: n.required ? 'req' : 'opt', text: n.why };
@@ -505,9 +517,13 @@ export function needView(n: TemplateNeed, ctx: NeedsContext): NeedView {
       if (ctx.imap.state === 'failed') return { state: 'bad', text: ctx.imap.detail || 'Couldn’t sign in. Check the app password.' };
       return idle;
     case 'connections': {
-      const re = n.id === 'crm' ? CRMS : MAIL_APPS;
+      const re = n.id === 'crm' ? CRMS : n.id === 'calendar' ? CALENDARS : MAIL_APPS;
       const hit = ctx.apps.find((a) => re.test(a));
-      return hit ? { state: 'done', text: `Connected · ${hit}` } : idle;
+      if (hit) return { state: 'done', text: `Connected · ${hit}` };
+      // This step used to take a mailbox for Loose ends: say why it is open again.
+      if (n.id === 'email' && ctx.imap.state === 'ok')
+        return { ...idle, text: `${n.why} ${ctx.imap.detail ?? 'Your mailbox'} is connected to Loose ends only; bots can’t read it.` };
+      return idle;
     }
     case 'dev_mode_setup':
       if (ctx.repo.state === 'watching') return { state: 'done', text: ctx.repo.detail ? `Watching ${ctx.repo.detail}` : 'Watching' };

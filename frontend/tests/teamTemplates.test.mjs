@@ -204,13 +204,86 @@ test('needs: each opener reads its own state; open count adds "Add an account" w
   const ctx = { canRun: true, imap: { state: 'none' }, apps: [], repo: { state: 'none' }, needsDone: [] };
   const email = inbox.needs.find((n) => n.id === 'email');
   assert.equal(m.needView(email, ctx).state, 'req');
-  assert.equal(m.needView(email, { ...ctx, imap: { state: 'checking', detail: 'mail.example.com' } }).text, 'Checking mail.example.com…');
-  assert.equal(m.needView(email, { ...ctx, imap: { state: 'ok', detail: 'ops@mail.example.com' } }).state, 'done');
-  assert.equal(m.needView(email, { ...ctx, imap: { state: 'failed' } }).state, 'bad');
-  assert.equal(m.needView(inbox.needs.find((n) => n.id === 'mail_app'), { ...ctx, apps: ['gmail'] }).state, 'done');
+  // A pack somebody saved may still ask for a Loose ends mailbox
+  const imap = { ...email, opens: 'loose_ends_imap' };
+  assert.equal(m.needView(imap, { ...ctx, imap: { state: 'checking', detail: 'mail.example.com' } }).text, 'Checking mail.example.com…');
+  assert.equal(m.needView(imap, { ...ctx, imap: { state: 'ok', detail: 'ops@mail.example.com' } }).state, 'done');
+  assert.equal(m.needView(imap, { ...ctx, imap: { state: 'failed' } }).state, 'bad');
+  assert.deepEqual(m.needView(email, { ...ctx, apps: ['Gmail'] }), { state: 'done', text: 'Connected · Gmail' });
   assert.equal(m.openCount(inbox, ctx), 1);
   assert.equal(m.openCount(inbox, { ...ctx, canRun: false }), 2);
-  assert.match(m.needsSub(inbox, { ...ctx, imap: { state: 'ok' } }), /It has what it needs\.$/);
+  assert.match(m.needsSub(inbox, { ...ctx, apps: ['Outlook'] }), /It has what it needs\.$/);
+});
+
+test('Connect email: a Loose ends mailbox never ticks it, and it says why it is open again', () => {
+  const inbox = m.TEMPLATES_FIXTURE.find((t) => t.id === 'inbox');
+  const email = inbox.needs.find((n) => n.id === 'email');
+  const ctx = { canRun: true, imap: { state: 'ok', detail: 'ops@gmail.com' }, apps: [], repo: { state: 'none' }, needsDone: [] };
+  assert.deepEqual(m.needView(email, ctx), { state: 'req', text: `${email.why} ops@gmail.com is connected to Loose ends only; bots can’t read it.` });
+  assert.equal(m.openCount(inbox, ctx), 1);
+  // With the app connected the mailbox is not mentioned
+  assert.equal(m.needView(email, { ...ctx, apps: ['Gmail'] }).text, 'Connected · Gmail');
+  // Other apps of the same company aren't mail, and Gmail is no calendar
+  assert.equal(m.needView(email, { ...ctx, apps: ['Microsoft Teams', 'Google Calendar'] }).state, 'req');
+  const calendar = { ...email, id: 'calendar', required: false };
+  assert.equal(m.needView(calendar, { ...ctx, apps: ['Gmail'] }).state, 'opt');
+  assert.equal(m.needView(calendar, { ...ctx, apps: ['Gmail', 'Google Calendar'] }).text, 'Connected · Google Calendar');
+});
+
+// What `GET /api/connections` answers: an app signed in on Composio is only in the catalog, and a Loose ends
+// mailbox is a connection named after its address.
+const connectionsList = (over = {}) => ({
+  connections: [
+    { id: 'source:s1', kind: 'email', name: 'shop@gmail.com', status: 'connected', used_by: [{ id: 'b_lead', name: 'InboxManager' }] },
+    { id: 'login:b_lead:1', kind: 'browser_login', name: 'outlook.live.com', status: 'connected', used_by: [{ id: 'b_lead', name: 'InboxManager' }] },
+    { id: 'mcp:c1', kind: 'mcp', name: 'composio', status: 'unknown', used_by: [{ id: 'b_lead', name: 'InboxManager' }] },
+  ],
+  catalog: [{ id: 'composio', enabled: true, connection_id: 'mcp:c1', apps_connected: [{ slug: 'gmail', name: 'Gmail' }], ...over }],
+});
+
+test('botApps: apps on Composio and MCP servers the team can use, never a mailbox or a saved login', () => {
+  assert.deepEqual(m.botApps(connectionsList(), ['b_lead']), ['Gmail']);
+  assert.deepEqual(m.botApps(connectionsList({ apps_connected: [] }), ['b_lead']), [], 'a mailbox called shop@gmail.com is not Gmail');
+  assert.deepEqual(m.botApps(connectionsList({ enabled: false }), ['b_lead']), [], 'Composio is off');
+  assert.deepEqual(m.botApps(connectionsList(), ['b_other']), [], 'none of the team’s bots may use it');
+  assert.deepEqual(m.botApps(connectionsList()), ['Gmail'], 'a team whose bots we don’t know');
+  const own = { connections: [{ id: 'mcp:g', kind: 'mcp', name: 'Gmail MCP', status: 'connected', used_by: [{ id: 'b_lead', name: 'x' }] }], catalog: [] };
+  assert.deepEqual(m.botApps(own, ['b_lead']), ['Gmail MCP']);
+  own.connections[0].status = 'error';
+  assert.deepEqual(m.botApps(own, ['b_lead']), []);
+  assert.deepEqual(m.botApps({}), []);
+});
+
+test('The card reads the live list: a mailbox alone leaves Connect email open, Gmail on Composio ticks it', async () => {
+  let apps = [];
+  const before = g.fetch;
+  g.fetch = g.window.fetch = async (url) => {
+    const u = String(url);
+    const body = u.includes('/api/connections')
+      ? connectionsList({ apps_connected: apps })
+      : u.includes('/api/zombie/sources')
+        ? { sources: [{ id: 's1', kind: 'imap', label: 'shop@gmail.com', enabled: true, last_scan_at: '2026-12-29T10:00:00Z', last_status: 'ok', last_error: null, config: { host: 'imap.gmail.com', username: 'shop@gmail.com' } }] }
+        : {};
+    return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+  const info = { template_id: 'inbox', action_id: 'act_m', created_at: new Date(Date.now() - 60_000).toISOString(), undo_until: new Date(Date.now() + 3_600_000).toISOString(), can_undo: true, blocked: [], removes: { bots: [], skills: 1, routines: 0, handle: 'inbox' }, chat_messages: 0, archived_chat: null, also_in: [], edited_skills: [], needs_done: [] };
+  m.setTeamsTransport(async (url) => (url.startsWith('/api/team-templates?') ? { status: 200, body: { templates: m.TEMPLATES_WIRE } } : { status: 200, body: info }));
+  const team = { id: 'team_mail', name: 'inbox', lead_kwant_id: 'b_lead', member_kwants: [] };
+  const v = await mount(h(m.ReadyTeamsProvider, { space: 'spc_demo', bots: [], teams: [team], onChanged() {}, onOpenTeam() {} }, h(m.TeamNeedsTop, { team, canRun: true, personPosts: 0, onAddAccount() {}, onOpenNeed() {} })));
+  try {
+    await settle(40);
+    const row = () => document.querySelector('[data-need="email"]');
+    assert.equal(row().dataset.s, 'req');
+    assert.match(row().textContent, /shop@gmail\.com is connected to Loose ends only; bots can’t read it\./);
+    apps = [{ slug: 'gmail', name: 'Gmail' }];
+    window.dispatchEvent(new window.Event('focus'));
+    await settle(40);
+    assert.equal(row().dataset.s, 'done');
+    assert.match(row().textContent, /Connected · Gmail/);
+  } finally {
+    v.unmount();
+    g.fetch = g.window.fetch = before;
+  }
 });
 
 // ---------------------------------------------------------------------------------------------------
@@ -716,19 +789,22 @@ test('T5: the Needs card lists what is open, opens each, and offers Undo for a d
   const ctx = { canRun: true, imap: { state: 'none' }, apps: [], repo: { state: 'none' }, needsDone: [] };
   const props = { template: inbox, handle: 'inbox', teamId: 'team_new', createdAt: now - 60_000, ctx, now, onOpen: (n) => opened.push(n.id), onAddAccount() {}, onFill() {}, onUndo: () => undone++ };
   const v = await mount(h(m.TeamNeedsCard, props));
-  const card = document.querySelector('[data-needs-card="team_new"]');
-  assert.ok(card);
-  assert.equal(card.querySelector('[data-need="email"]').dataset.s, 'req');
-  assert.equal(card.querySelector('[data-need="mail_app"]').dataset.s, 'opt');
-  await click(card.querySelector('[data-need="email"] button'));
-  assert.deepEqual(opened, ['email']);
-  await click(card.querySelector('[aria-label="Undo team @inbox"]'));
-  assert.equal(undone, 1);
-  await v.rerender(h(m.TeamNeedsCard, { ...props, ctx: { ...ctx, imap: { state: 'checking', detail: 'mail.example.com' } } }));
-  assert.equal(document.querySelector('[data-need="email"]').dataset.s, 'checking');
-  await v.rerender(h(m.TeamNeedsCard, { ...props, createdAt: now - 2 * 86_400_000 }));
-  assert.equal(document.querySelector('[aria-label="Undo team @inbox"]'), null);
-  v.unmount();
+  try {
+    const card = document.querySelector('[data-needs-card="team_new"]');
+    assert.ok(card);
+    assert.equal(card.querySelector('[data-need="email"]').dataset.s, 'req');
+    assert.equal(card.querySelectorAll('[data-need]').length, 1, 'one step for mail');
+    await click(card.querySelector('[data-need="email"] button'));
+    assert.deepEqual(opened, ['email']);
+    await click(card.querySelector('[aria-label="Undo team @inbox"]'));
+    assert.equal(undone, 1);
+    await v.rerender(h(m.TeamNeedsCard, { ...props, ctx: { ...ctx, apps: ['Gmail'] } }));
+    assert.equal(document.querySelector('[data-need="email"]').dataset.s, 'done');
+    await v.rerender(h(m.TeamNeedsCard, { ...props, createdAt: now - 2 * 86_400_000 }));
+    assert.equal(document.querySelector('[aria-label="Undo team @inbox"]'), null);
+  } finally {
+    v.unmount();
+  }
 });
 
 test('the created toast shows counts and Undo', async () => {

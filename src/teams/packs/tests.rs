@@ -125,9 +125,14 @@ const SKILLS_AFTER_09: &[(&str, &str)] = &[
     ("coding", "Build screens that look made"),
 ];
 
-/// The template as 0.9 knew it: the skills in `SKILLS_AFTER_09` left out.
+/// The template as 0.9 knew it: the skills in `SKILLS_AFTER_09` left out, and the Inbox team's Needs
+/// from before its mail step asked for the Gmail or Outlook app instead of a Loose ends mailbox.
 fn as_of_09(t: &Template) -> Template {
     let mut t = t.clone();
+    if t.id == "inbox" {
+        let old: Vec<Value> = serde_json::from_str(TEMPLATES_09).unwrap();
+        t.needs = serde_json::from_value(old.iter().find(|o| o["id"] == "inbox").unwrap()["needs"].clone()).unwrap();
+    }
     t.skills.retain(|s| !SKILLS_AFTER_09.contains(&(t.id.as_str(), s.name.as_str())));
     t
 }
@@ -188,6 +193,32 @@ fn catalogue_is_the_09_catalogue_for_the_first_five() {
         }
         assert_eq!(serde_json::to_value(as_of_09(t).catalogue()).unwrap(), want, "{}", t.id);
     }
+}
+
+/// A mailbox in Loose ends (`loose_ends_imap`) is read by Loose ends and Life, never by a bot. So a
+/// built-in pack never asks for one, and its mail step asks for the app the bots do read mail with.
+#[test]
+fn no_builtin_pack_asks_for_a_mailbox_its_bots_cannot_read() {
+    let mut mail = Vec::new();
+    for t in templates::all() {
+        for n in &t.needs {
+            assert_ne!(n.opens, "loose_ends_imap", "{}: {} opens a mailbox bots can't read", t.id, n.id);
+            assert!(!n.why.contains("IMAP") && !n.why.contains("Read-only"), "{}: {}", t.id, n.why);
+        }
+        assert!(!t.readme.contains("IMAP"), "{}: the README asks for IMAP", t.id);
+        if let Some(n) = t.needs.iter().find(|n| n.id == "email") {
+            assert_eq!((n.label.as_str(), n.opens.as_str(), n.required), ("Connect email", "connections", true), "{}", t.id);
+            assert!(n.why.contains("Gmail or Outlook") && n.done_when == "A Gmail or Outlook app connection is active", "{}: {n:?}", t.id);
+            mail.push(t.id.as_str());
+        }
+        // The same app is asked for once
+        assert!(t.needs.iter().all(|n| n.id != "mail_app"), "{}: asks for the mail app twice", t.id);
+    }
+    assert_eq!(mail, ["inbox", "local-services", "real-estate", "recruiting", "online-shop", "agency", "content-creator"]);
+    // A pack somebody saved with the old step still loads
+    let mut saved = builtin("inbox");
+    edit_json(&mut saved, |v| v["needs"][0]["opens"] = json!("loose_ends_imap"));
+    assert!(check_files(&saved).is_ok());
 }
 
 /// The Local services pack (34l): asks fill their lines; a create without answers leaves those
@@ -251,7 +282,7 @@ fn real_estate_answers_fill_their_lines_and_never_rules_are_everywhere() {
         }
     }
     let needs: Vec<_> = t.needs.iter().map(|n| (n.id.as_str(), n.opens.as_str(), n.required)).collect();
-    assert_eq!(needs, [("email", "loose_ends_imap", true), ("mail_app", "connections", false), ("calendar", "connections", false)]);
+    assert_eq!(needs, [("email", "connections", true), ("calendar", "connections", false)]);
     assert!(t.needs.iter().all(|n| !n.done_when.trim().is_empty()));
 
     let answers = HashMap::from([
@@ -327,7 +358,7 @@ fn recruiting_answers_fill_their_lines_and_never_rules_are_everywhere() {
         }
     }
     let needs: Vec<_> = t.needs.iter().map(|n| (n.id.as_str(), n.opens.as_str(), n.required)).collect();
-    assert_eq!(needs, [("email", "loose_ends_imap", true), ("mail_app", "connections", false), ("calendar", "connections", false)]);
+    assert_eq!(needs, [("email", "connections", true), ("calendar", "connections", false)]);
     assert!(t.needs.iter().all(|n| !n.done_when.trim().is_empty()));
 
     let answers = HashMap::from([
@@ -416,7 +447,7 @@ fn online_shop_answers_fill_their_lines_and_never_rules_are_everywhere() {
     }
     // Email only: no calendar for a shop
     let needs: Vec<_> = t.needs.iter().map(|n| (n.id.as_str(), n.opens.as_str(), n.required)).collect();
-    assert_eq!(needs, [("email", "loose_ends_imap", true), ("mail_app", "connections", false)]);
+    assert_eq!(needs, [("email", "connections", true)]);
     assert!(t.needs.iter().all(|n| !n.done_when.trim().is_empty()));
 
     let policy = "Returns within 30 days if unused. The customer pays return postage.";
@@ -525,7 +556,7 @@ fn agency_answers_fill_their_lines_and_never_rules_are_everywhere() {
     }
     // Email only: no calendar, invoicing, accounting or time tracking
     let needs: Vec<_> = t.needs.iter().map(|n| (n.id.as_str(), n.opens.as_str(), n.required)).collect();
-    assert_eq!(needs, [("email", "loose_ends_imap", true), ("mail_app", "connections", false)]);
+    assert_eq!(needs, [("email", "connections", true)]);
     assert!(t.needs.iter().all(|n| !n.done_when.trim().is_empty()));
 
     let terms = "Invoices are due within 14 days. New projects pay half up front.";
@@ -660,7 +691,7 @@ fn content_creator_answers_fill_their_lines_and_never_rules_are_everywhere() {
     }
     // Email only: no social network, scheduler or analytics app
     let needs: Vec<_> = t.needs.iter().map(|n| (n.id.as_str(), n.opens.as_str(), n.required)).collect();
-    assert_eq!(needs, [("email", "loose_ends_imap", true), ("mail_app", "connections", false)]);
+    assert_eq!(needs, [("email", "connections", true)]);
     assert!(t.needs.iter().all(|n| !n.done_when.trim().is_empty()));
 
     let answers = HashMap::from([
@@ -745,9 +776,7 @@ fn content_creator_answers_fill_their_lines_and_never_rules_are_everywhere() {
     // A mail draft only answers an email a person sent; a platform's notification goes nowhere
     assert!(reply.body.contains("only if a mail app is connected and the message is an email a person sent directly, not a notification from a platform"), "{}", reply.body);
     assert!(!reply.body.contains("came by email"), "{}", reply.body);
-    let mail = t.needs.iter().find(|n| n.id == "mail_app").unwrap();
-    assert!(mail.why.contains("emails people send you directly") && mail.why.contains("Comment replies stay in the chat"), "{}", mail.why);
-    assert!(t.readme.contains(&format!("- Connect Gmail or Outlook (optional): {}{}", mail.why[..1].to_lowercase(), &mail.why[1..])), "README mail line");
+    assert!(email.why.contains("emails people send you directly") && email.why.contains("Comment replies stay in the chat"), "{}", email.why);
     // A post plan uses only the person's facts and never copies another creator
     let plan = t.skills.iter().find(|s| s.name == "Draft a week's post plan").unwrap();
     for w in ["Mark any fact you aren't sure of with \"check\"", "Never copy another creator's post, image or words", "nothing is posted or scheduled"] {
