@@ -39,6 +39,9 @@ struct Browser {
     looks: Arc<Mutex<VecDeque<Look>>>,
     /// Clicks, keys and typed text that reached the page.
     steps: Arc<AtomicUsize>,
+    /// All of them so far: the page reads differently after each, so kwnt doesn't take a few steps
+    /// in a row for a loop.
+    reached: Arc<AtomicUsize>,
 }
 
 impl Browser {
@@ -83,7 +86,10 @@ impl Browser {
                 json!({"result": {"value": {"match": {"label": "Continue", "x": 10, "y": 10, "clicked": false}, "items": []}}})
             }
             "Runtime.evaluate" if script.ends_with("(3, false)") => json!({"result": {"value": {"ok": true, "x": 10, "y": 10, "label": "Continue"}}}),
-            "Runtime.evaluate" => json!({"result": {"value": ["https://example.com/", "Example", "A form", "0,0|", ""]}}),
+            "Runtime.evaluate" => {
+                let text = format!("A form, step {}", self.reached.load(Ordering::SeqCst));
+                json!({"result": {"value": ["https://example.com/", "Example", text, "0,0|", ""]}})
+            }
             "Input.dispatchMouseEvent" if cmd["params"]["type"] == "mousePressed" => self.step(),
             "Input.dispatchKeyEvent" if cmd["params"]["type"] != "keyUp" => self.step(),
             "Input.insertText" => self.step(),
@@ -94,6 +100,7 @@ impl Browser {
 
     fn step(&self) -> Value {
         self.steps.fetch_add(1, Ordering::SeqCst);
+        self.reached.fetch_add(1, Ordering::SeqCst);
         json!({})
     }
 
