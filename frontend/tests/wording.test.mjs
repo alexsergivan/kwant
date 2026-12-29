@@ -115,6 +115,10 @@ const RULED_START = /^kwant isn’t answering\./g;
 // 15 seconds without an answer to a sign-in (Mira's autonomy/sign-in-link-says-no-answer/design-check.md, A, B and C): the same.
 const RULED_UNANSWERED = /^kwant hasn’t answered (?:this sign-in link yet\. (?:It may be used up|Open it again),|yet\. Press Continue to send the access token again\.$)/g;
 
+// A yes that holds for the next updates (Mira's yes-once-for-the-same-update/design-check-ui.md, must-fix 1): kwant is the
+// one that can't check, so the card can't sound as if it had.
+const RULED_STANDING = /\bkwant can’t check that, or the address\b/g;
+
 export function findBareWording() {
   const hits = [];
   for (const file of files(src)) {
@@ -125,7 +129,7 @@ export function findBareWording() {
       else if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) s = node.text;
       else if (ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) s = node.text;
       if (s !== null) {
-        const stripped = s.replace(MAESTRO, '').replace(RULED, '').replace(RULED_HA, '').replace(RULED_PW, '').replace(RULED_GUIDE, '').replace(RULED_RRE, '').replace(RULED_DEPLOY, '').replace(RULED_MOVE, '').replace(RULED_MSG, '').replace(RULED_OUTAGE, '').replace(RULED_LIFE, '').replace(RULED_CLOUD, '').replace(RULED_PLUGINS, '').replace(RULED_WORK, '').replace(RULED_START, '').replace(RULED_UNANSWERED, '').replace(ALLOWED, '');
+        const stripped = s.replace(MAESTRO, '').replace(RULED, '').replace(RULED_HA, '').replace(RULED_PW, '').replace(RULED_GUIDE, '').replace(RULED_RRE, '').replace(RULED_DEPLOY, '').replace(RULED_MOVE, '').replace(RULED_MSG, '').replace(RULED_OUTAGE, '').replace(RULED_LIFE, '').replace(RULED_CLOUD, '').replace(RULED_PLUGINS, '').replace(RULED_WORK, '').replace(RULED_START, '').replace(RULED_UNANSWERED, '').replace(ALLOWED, '').replace(RULED_STANDING, '');
         // URLs, paths, event names and storage keys (kwnt:..., kwant.x) are not prose.
         // Example paths a person reads (~/dev/x) stay in.
         const prose = stripped.replace(/(?<!\S)(?!~)\S*(?:[:./_#=]\w)\S*/g, (w) => (/^[A-Za-z]+[.,;:!?)]?$/.test(w) ? w : ''));
