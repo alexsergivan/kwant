@@ -472,13 +472,19 @@ export const SELL_STARTER = 'What we sell: \nWho our best customer is: \nWhat th
 
 export type NeedState = 'req' | 'opt' | 'checking' | 'done' | 'bad';
 
+/** An app bots can use: one signed in on Composio has its slug, a tool server the person added only its name. */
+export interface BotApp {
+  slug?: string;
+  name: string;
+}
+
 export interface NeedsContext {
   /** The space has a working account (model). */
   canRun: boolean;
   /** The IMAP source in Loose ends for this team's email, if any. */
   imap: { state: 'none' | 'checking' | 'ok' | 'failed'; detail?: string | null };
-  /** The apps this team's bots can use, by name (`botApps`). */
-  apps: string[];
+  /** The apps this team's bots can use (`botApps`). */
+  apps: BotApp[];
   /** Dev mode for this team's repo. */
   repo: { state: 'none' | 'checking' | 'watching' | 'failed'; detail?: string | null };
   /** `needs_done` from GET /api/teams/:id/template (A5): Need ids the server sees are done. Sales'
@@ -494,18 +500,25 @@ export interface NeedView {
   text: string;
 }
 
-const MAIL_APPS = /gmail|outlook|(microsoft|office) ?365/i;
-const CALENDARS = /calendar|outlook|(microsoft|office) ?365/i;
-const CRMS = /hubspot|pipedrive|salesforce|crm|zoho|attio|close\.com|copper/i;
+/** Which app does a `connections` step: Composio's by exact slug where we list them (`microsoft_teams` is no mail
+ *  app), others by name. */
+const APPS_FOR: Record<'mail' | 'calendar' | 'crm', { slugs?: string[]; named: RegExp }> = {
+  mail: { slugs: ['gmail', 'outlook'], named: /gmail|outlook|(microsoft|office) ?365/i },
+  calendar: { slugs: ['googlecalendar', 'outlook'], named: /calendar|outlook|(microsoft|office) ?365/i },
+  crm: { named: /hubspot|pipedrive|salesforce|crm|zoho|attio|close\.com|copper/i },
+};
 
-/** The apps `bots` can use: the ones signed in on Composio while it is on for one of them, and MCP servers
- *  by their name. A Loose ends mailbox or a saved website login is not one, whatever it is called: bots can't
- *  read mail with it. Without `bots`, any bot counts. */
-export function botApps(list: Partial<Pick<ConnectionsList, 'connections' | 'catalog'>>, bots?: string[]): string[] {
+/** The apps `bots` can use: the ones signed in on Composio while it is on for one of them (none when kwant can't
+ *  know them, `apps_known: false`), and the tool servers the person added. A Loose ends mailbox or a saved website
+ *  login is not one, whatever it is called: bots can't read mail with it. Without `bots`, any bot counts. */
+export function botApps(list: Partial<Pick<ConnectionsList, 'connections' | 'catalog'>>, bots?: string[]): BotApp[] {
   const mcp = (list.connections ?? []).filter((c) => c.kind === 'mcp' && (!bots || (c.used_by ?? []).some((u) => bots.includes(u.id))));
   const composio = (list.catalog ?? []).find((c) => c.id === 'composio');
-  const on = !!composio?.enabled && mcp.some((c) => c.id === composio.connection_id);
-  return [...(on ? composio.apps_connected ?? [] : []), ...mcp.filter((c) => c.status === 'connected')].map((a) => a.name);
+  const on = !!composio?.enabled && composio.apps_known !== false && mcp.some((c) => c.id === composio.connection_id);
+  return [
+    ...(on ? composio.apps_connected ?? [] : []).map(({ slug, name }) => ({ slug, name })),
+    ...mcp.filter((c) => c.status === 'connected').map(({ name }) => ({ name })),
+  ];
 }
 
 export function needView(n: TemplateNeed, ctx: NeedsContext): NeedView {
@@ -517,9 +530,9 @@ export function needView(n: TemplateNeed, ctx: NeedsContext): NeedView {
       if (ctx.imap.state === 'failed') return { state: 'bad', text: ctx.imap.detail || 'Couldn’t sign in. Check the app password.' };
       return idle;
     case 'connections': {
-      const re = n.id === 'crm' ? CRMS : n.id === 'calendar' ? CALENDARS : MAIL_APPS;
-      const hit = ctx.apps.find((a) => re.test(a));
-      if (hit) return { state: 'done', text: `Connected · ${hit}` };
+      const { slugs, named } = APPS_FOR[n.id === 'crm' || n.id === 'calendar' ? n.id : 'mail'];
+      const hit = ctx.apps.find((a) => (a.slug && slugs ? slugs.includes(a.slug) : named.test(a.name)));
+      if (hit) return { state: 'done', text: `Connected · ${hit.name}` };
       // This step used to take a mailbox for Loose ends: say why it is open again.
       if (n.id === 'email' && ctx.imap.state === 'ok')
         return { ...idle, text: `${n.why} ${ctx.imap.detail ?? 'Your mailbox'} is connected to Loose ends only; bots can’t read it.` };

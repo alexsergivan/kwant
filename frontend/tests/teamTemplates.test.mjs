@@ -209,11 +209,15 @@ test('needs: each opener reads its own state; open count adds "Add an account" w
   assert.equal(m.needView(imap, { ...ctx, imap: { state: 'checking', detail: 'mail.example.com' } }).text, 'Checking mail.example.com…');
   assert.equal(m.needView(imap, { ...ctx, imap: { state: 'ok', detail: 'ops@mail.example.com' } }).state, 'done');
   assert.equal(m.needView(imap, { ...ctx, imap: { state: 'failed' } }).state, 'bad');
-  assert.deepEqual(m.needView(email, { ...ctx, apps: ['Gmail'] }), { state: 'done', text: 'Connected · Gmail' });
+  assert.deepEqual(m.needView(email, { ...ctx, apps: [GMAIL] }), { state: 'done', text: 'Connected · Gmail' });
   assert.equal(m.openCount(inbox, ctx), 1);
   assert.equal(m.openCount(inbox, { ...ctx, canRun: false }), 2);
-  assert.match(m.needsSub(inbox, { ...ctx, apps: ['Outlook'] }), /It has what it needs\.$/);
+  assert.match(m.needsSub(inbox, { ...ctx, apps: [OUTLOOK] }), /It has what it needs\.$/);
 });
+
+const GMAIL = { slug: 'gmail', name: 'Gmail' };
+const OUTLOOK = { slug: 'outlook', name: 'Outlook' };
+const GCAL = { slug: 'googlecalendar', name: 'Google Calendar' };
 
 test('Connect email: a Loose ends mailbox never ticks it, and it says why it is open again', () => {
   const inbox = m.TEMPLATES_FIXTURE.find((t) => t.id === 'inbox');
@@ -222,12 +226,17 @@ test('Connect email: a Loose ends mailbox never ticks it, and it says why it is 
   assert.deepEqual(m.needView(email, ctx), { state: 'req', text: `${email.why} ops@gmail.com is connected to Loose ends only; bots can’t read it.` });
   assert.equal(m.openCount(inbox, ctx), 1);
   // With the app connected the mailbox is not mentioned
-  assert.equal(m.needView(email, { ...ctx, apps: ['Gmail'] }).text, 'Connected · Gmail');
+  assert.equal(m.needView(email, { ...ctx, apps: [GMAIL] }).text, 'Connected · Gmail');
   // Other apps of the same company aren't mail, and Gmail is no calendar
-  assert.equal(m.needView(email, { ...ctx, apps: ['Microsoft Teams', 'Google Calendar'] }).state, 'req');
+  assert.equal(m.needView(email, { ...ctx, apps: [{ slug: 'microsoft_teams', name: 'Microsoft Teams' }, GCAL] }).state, 'req');
   const calendar = { ...email, id: 'calendar', required: false };
-  assert.equal(m.needView(calendar, { ...ctx, apps: ['Gmail'] }).state, 'opt');
-  assert.equal(m.needView(calendar, { ...ctx, apps: ['Gmail', 'Google Calendar'] }).text, 'Connected · Google Calendar');
+  assert.equal(m.needView(calendar, { ...ctx, apps: [GMAIL] }).state, 'opt');
+  assert.equal(m.needView(calendar, { ...ctx, apps: [GMAIL, GCAL] }).text, 'Connected · Google Calendar');
+  assert.equal(m.needView(calendar, { ...ctx, apps: [OUTLOOK] }).state, 'done', 'Outlook has a calendar');
+  // A tool server the person added has only its name, and a CRM is found by name either way
+  assert.equal(m.needView(email, { ...ctx, apps: [{ name: 'My Outlook server' }] }).state, 'done');
+  assert.equal(m.needView(email, { ...ctx, apps: [{ name: 'Microsoft Teams' }] }).state, 'req');
+  assert.equal(m.needView({ ...email, id: 'crm' }, { ...ctx, apps: [GMAIL, { slug: 'hubspot', name: 'HubSpot' }] }).text, 'Connected · HubSpot');
 });
 
 // What `GET /api/connections` answers: an app signed in on Composio is only in the catalog, and a Loose ends
@@ -241,14 +250,15 @@ const connectionsList = (over = {}) => ({
   catalog: [{ id: 'composio', enabled: true, connection_id: 'mcp:c1', apps_connected: [{ slug: 'gmail', name: 'Gmail' }], ...over }],
 });
 
-test('botApps: apps on Composio and MCP servers the team can use, never a mailbox or a saved login', () => {
-  assert.deepEqual(m.botApps(connectionsList(), ['b_lead']), ['Gmail']);
-  assert.deepEqual(m.botApps(connectionsList({ apps_connected: [] }), ['b_lead']), [], 'a mailbox called shop@gmail.com is not Gmail');
+test('botApps: apps on Composio and tool servers the team can use, never a mailbox or a saved login', () => {
+  assert.deepEqual(m.botApps(connectionsList(), ['b_lead']), [GMAIL]);
+  assert.deepEqual(m.botApps(connectionsList({ apps_connected: [] }), ['b_lead']), [], 'a mailbox called shop@gmail.com or a login for outlook.live.com is no app');
   assert.deepEqual(m.botApps(connectionsList({ enabled: false }), ['b_lead']), [], 'Composio is off');
+  assert.deepEqual(m.botApps(connectionsList({ apps_known: false }), ['b_lead']), [], 'kwant can’t know');
   assert.deepEqual(m.botApps(connectionsList(), ['b_other']), [], 'none of the team’s bots may use it');
-  assert.deepEqual(m.botApps(connectionsList()), ['Gmail'], 'a team whose bots we don’t know');
+  assert.deepEqual(m.botApps(connectionsList()), [GMAIL], 'a team whose bots we don’t know');
   const own = { connections: [{ id: 'mcp:g', kind: 'mcp', name: 'Gmail MCP', status: 'connected', used_by: [{ id: 'b_lead', name: 'x' }] }], catalog: [] };
-  assert.deepEqual(m.botApps(own, ['b_lead']), ['Gmail MCP']);
+  assert.deepEqual(m.botApps(own, ['b_lead']), [{ name: 'Gmail MCP' }]);
   own.connections[0].status = 'error';
   assert.deepEqual(m.botApps(own, ['b_lead']), []);
   assert.deepEqual(m.botApps({}), []);
@@ -798,7 +808,7 @@ test('T5: the Needs card lists what is open, opens each, and offers Undo for a d
     assert.deepEqual(opened, ['email']);
     await click(card.querySelector('[aria-label="Undo team @inbox"]'));
     assert.equal(undone, 1);
-    await v.rerender(h(m.TeamNeedsCard, { ...props, ctx: { ...ctx, apps: ['Gmail'] } }));
+    await v.rerender(h(m.TeamNeedsCard, { ...props, ctx: { ...ctx, apps: [GMAIL] } }));
     assert.equal(document.querySelector('[data-need="email"]').dataset.s, 'done');
     await v.rerender(h(m.TeamNeedsCard, { ...props, createdAt: now - 2 * 86_400_000 }));
     assert.equal(document.querySelector('[aria-label="Undo team @inbox"]'), null);
