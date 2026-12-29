@@ -878,10 +878,12 @@ async fn a_customer_of_an_archived_space_hears_once_that_a_person_will_reply() {
     let (s, v) = call(&env.app, "PATCH", &format!("{BASE}?space={space}"), Some(json!({"kwant_id": lena["id"]}))).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     tg.wait_call(&bot, "getUpdates", |_| true).await;
+    // The restore asks once about the token saved above, as for any password kept on this server:
+    // the person keeps it there
     let archive = |archived: bool| {
         let (app, uri) = (&env.app, format!("/api/spaces/{space}"));
         async move {
-            let (s, v) = call(app, "PATCH", &uri, Some(json!({"archived": archived}))).await;
+            let (s, v) = call(app, "PATCH", &uri, Some(json!({"archived": archived, "accept_risk": !archived}))).await;
             assert!(s.is_success(), "{v}");
         }
     };
