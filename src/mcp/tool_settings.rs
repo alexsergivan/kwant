@@ -1384,7 +1384,7 @@ impl<'a> Shell<'a> {
             "ls" if !args.iter().any(|a| !a.option()) => self.inside(),
             "ls" | "fd" | "echo" | "printf" | "realpath" | "readlink" => args.iter().any(|a| self.names(a, true)),
             "grep" | "rg" | "egrep" if flag('l') || has("--files") || has("--files-with-matches") => args.iter().any(|a| self.names(a, true)),
-            "git" if has("ls-files") || has("--name-only") => args.iter().any(|a| self.names(a, true)),
+            "git" => (has("ls-files") || has("--name-only")) && args.iter().any(|a| self.names(a, true)),
             _ => false,
         }
     }
