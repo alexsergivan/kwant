@@ -991,7 +991,7 @@ fn primary_api_key(path: &Path) -> Option<String> {
 
 /// Environment the CLI keeps inside the container; everything else kwnt set is dropped.
 const PASS_ENV: &[&str] = &[
-    "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR",
+    crate::drivers::cli::CLAUDE_STAY_IN_FOLDER_ENV,
     // work transparency: claude's task tools, so an isolated turn shows its plan too
     crate::drivers::cli::CLAUDE_TASK_TOOLS_ENV,
     "MCP_TOOL_TIMEOUT",

@@ -1478,6 +1478,8 @@ const CLAUDE_PLAIN_MAX: usize = 8 * 1024 * 1024;
 const CLAUDE_SHOWN_ARGS_MAX: usize = 2000;
 /// Turns on claude's task tools (Claude Code 2.1): checked in its 2.1.353 build, Dec 19 2026.
 pub const CLAUDE_TASK_TOOLS_ENV: &str = "CLAUDE_CODE_ENABLE_TODO_TOOLS";
+/// Each of claude's Bash calls starts in the bot's folder, wherever the last one went.
+pub const CLAUDE_STAY_IN_FOLDER_ENV: &str = "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR";
 /// Longest input kept on a plan tool's call (`TodoWrite`), so a long to-do list reaches the plan
 /// whole: 50 items of a 160-character text and active form, with room to spare.
 const CLAUDE_PLAN_ARGS_MAX: usize = 24_000;
@@ -2315,7 +2317,7 @@ impl Driver for CliDriver {
                 cmd.arg("--permission-mode").arg(if held { CLAUDE_HELD_PERMISSION_MODE } else { "default" });
                 // Each Bash call starts in the bot's folder, so a `cd` kwnt approved once doesn't
                 // carry later commands somewhere "Ask only when risky" never judged
-                cmd.env("CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR", "1");
+                cmd.env(CLAUDE_STAY_IN_FOLDER_ENV, "1");
                 // Work transparency: claude's task tools (TaskCreate, TaskUpdate, TaskList,
                 // TaskGet) keep its plan one task per call, and kwnt shows it (`task_tools`).
                 // Tracking only, like TodoWrite; deferred, so the tool list grows ~26 tokens
@@ -2427,6 +2429,8 @@ impl Driver for CliDriver {
                 // and any prompt after it (QA 21d round 3)
                 if isolated.is_none() {
                     let mut settings = self.local_settings_args(cfg!(target_os = "macos"));
+                    // Here too: the `env` in the person's own claude settings beats the environment
+                    super::mac_local::merge_settings_arg(&mut settings, serde_json::json!({ "env": { CLAUDE_STAY_IN_FOLDER_ENV: "1" } }));
                     if let Some(hook) = &repeat_hook {
                         // 21d: in the same one `--settings`, joined with any hooks already there
                         super::mac_local::merge_settings_arg(&mut settings, crate::mcp::cli_hooks::settings(&hook.path, builtins_hook, media_hook));
@@ -3970,19 +3974,60 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             assert_eq!(one("grok", false, true), Vec::<String>::new());
         }
 
-        /// The flag reaches the CLI: on macOS the fake claude sees one `--settings` with the deny
-        /// rules; elsewhere it sees none (no profile)
+        /// The flag reaches the CLI: the fake claude sees one `--settings`, on macOS with the deny
+        /// rules
         #[tokio::test]
         async fn the_hardening_reaches_claudes_command_line_on_a_mac_only() {
             let fake = Fake::new("claude", &format!("{RECORD}\necho '{CLAUDE_RESULT}'"));
             fake.run(turn(false)).await.unwrap();
             let argv = fake.argv();
             let settings: Vec<&String> = argv.windows(2).filter(|w| w[0] == "--settings").map(|w| &w[1]).collect();
+            assert_eq!(settings.len(), 1, "{argv:?}");
             if cfg!(target_os = "macos") {
-                assert_eq!(settings.len(), 1, "{argv:?}");
                 assert!(settings[0].contains("\"deny\"") && settings[0].contains(".claude/**"), "{argv:?}");
             } else {
-                assert!(settings.is_empty(), "{argv:?}");
+                assert!(!settings[0].contains("\"deny\""), "{argv:?}");
+            }
+        }
+
+        /// Every claude turn on this computer hands over the folder switch in its one `--settings`,
+        /// with or without hooks and tools; a profile's overrides and the hooks stay in it.
+        #[tokio::test]
+        async fn every_claude_turn_here_stays_in_the_bots_folder() {
+            let (cfg, profile) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let with_mcp = |kwnt_only: bool| TurnInput {
+                mcp: Some(crate::mcp::McpTurnContext {
+                    permission_url: Some("http://127.0.0.1:8790/api/mcp/permission/tokTOK123".into()),
+                    kwnt_only,
+                    ..mcp_context(cfg.path())
+                }),
+                ..turn(false)
+            };
+            for (name, input, hooks) in [
+                ("with hooks", with_mcp(false), true),
+                ("no MCP", turn(false), false),
+                ("a customer's", with_mcp(true), false),
+                ("no tools", turn(true), false),
+            ] {
+                for with_profile in [false, true] {
+                    let fake = Fake::new("claude", &format!("{RECORD}\necho '{CLAUDE_INIT_EMPTY}'\necho '{CLAUDE_RESULT}'"));
+                    let mut driver = fake.driver();
+                    if with_profile {
+                        driver = driver.with_profile_home(crate::profiles::Engine::Claude, profile.path().to_path_buf());
+                    }
+                    let (tx, mut rx) = mpsc::channel(256);
+                    let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
+                    // Only the command line counts here, not what each kind of turn makes of the reply
+                    let _ = driver.stream_turn(input.clone(), tx).await;
+                    drain.await.unwrap();
+                    let argv = fake.argv();
+                    let settings: Vec<&String> = argv.windows(2).filter(|w| w[0] == "--settings").map(|w| &w[1]).collect();
+                    assert_eq!(settings.len(), 1, "{name}: {argv:?}");
+                    let v: serde_json::Value = serde_json::from_str(settings[0]).unwrap();
+                    assert_eq!(v["env"][CLAUDE_STAY_IN_FOLDER_ENV], "1", "{name}: {v}");
+                    assert_eq!(v["env"].get("ANTHROPIC_BASE_URL").is_some(), with_profile, "{name}, the profile's overrides: {v}");
+                    assert_eq!(v["hooks"]["PreToolUse"].is_array(), hooks, "{name}: {v}");
+                }
             }
         }
 
