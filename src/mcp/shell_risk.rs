@@ -462,7 +462,21 @@ const GIT_READS: &[&str] = &[
 /// that writes a file or runs a program, there are no `VAR=` assignments, and output goes nowhere
 /// but `/dev/null`. Anything else is `false` (and goes on to ask).
 pub fn reads_only(command: &str, folder: &Path) -> bool {
-    if check(command, folder, cfg!(windows)).is_err() {
+    every_command(command, folder, folder, simple_reads_only)
+}
+
+/// Whether `command`, run in `cwd`, only looks at things inside `folder` (both canonical):
+/// [`reads_only`] and a few more commands claude runs without a question of its own (`sed -n 1,80p a.rs`,
+/// `find . -name x`, `git branch`; seen with claude 2.1.358). For claude's hook alone, so it brings no
+/// question about those.
+pub fn looks_only(command: &str, folder: &Path, cwd: &Path) -> bool {
+    every_command(command, folder, cwd, |words| simple_reads_only(words) || simple_looks_only(words))
+}
+
+/// Whether `command`, run in `cwd`, passes [`check`], sends its output nowhere but `/dev/null`, and each of its simple
+/// commands is `fine`.
+fn every_command(command: &str, folder: &Path, cwd: &Path, fine: impl Fn(&[Word]) -> bool) -> bool {
+    if check_from(command, folder, cwd, cfg!(windows)).is_err() {
         return false;
     }
     let Ok(toks) = lex(command) else { return false };
@@ -477,13 +491,32 @@ pub fn reads_only(command: &str, folder: &Path) -> bool {
                 _ => return false,
             },
             Tok::Sep => {
-                if !simple_reads_only(&std::mem::take(&mut simple)) {
+                if !fine(&std::mem::take(&mut simple)) {
                     return false;
                 }
             }
         }
     }
-    simple_reads_only(&simple)
+    fine(&simple)
+}
+
+/// One command of [`looks_only`] that [`simple_reads_only`] leaves out.
+fn simple_looks_only(words: &[Word]) -> bool {
+    let Some(first) = words.first() else { return true };
+    let args: Vec<&str> = words[1..].iter().map(|w| w.text.as_str()).collect();
+    match first.text.as_str() {
+        // `check` refused what runs, deletes or writes (`-exec`, `-delete`, `-fprint`, a script's `w`)
+        "find" => true,
+        "sed" => light_reads(words),
+        "sort" => !args.iter().any(|a| a.starts_with("--o") || (a.starts_with('-') && !a.starts_with("--") && a.contains('o'))),
+        "uniq" => args.iter().all(|a| a.starts_with('-')),
+        "sleep" | "seq" | "expr" | "uname" | "whoami" | "id" | "base64" => true,
+        "git" => matches!(
+            args.as_slice(),
+            ["branch"] | ["branch", "-a" | "-r" | "-v" | "-vv" | "--show-current"] | ["remote"] | ["remote", "-v"] | ["stash" | "worktree", "list"] | ["tag"]
+        ),
+        _ => false,
+    }
 }
 
 /// One command of [`reads_only`]; an empty one (after a trailing `;`) reads nothing.
@@ -506,12 +539,17 @@ fn simple_reads_only(words: &[Word]) -> bool {
 }
 
 fn check(command: &str, folder: &Path, windows: bool) -> Verdict {
+    check_from(command, folder, folder, windows)
+}
+
+/// [`check`] of a command that starts in `cwd`.
+fn check_from(command: &str, folder: &Path, cwd: &Path, windows: bool) -> Verdict {
     if command.trim().is_empty() {
         return Err("the command is empty".into());
     }
     let toks = lex(command)?;
     let no_lookup = |_: &str, _: u16| None;
-    let ctx = Ctx { folder, cwd: folder.to_path_buf(), light: None, reading: false, resolve: &no_lookup, depth: 0, windows };
+    let ctx = Ctx { folder, cwd: cwd.to_path_buf(), light: None, reading: false, resolve: &no_lookup, depth: 0, windows };
     walk(toks, ctx)
 }
 
@@ -3290,6 +3328,24 @@ mod tests {
             "uv run x.py left-pad@1.2.3",
         ] {
             assert!(classify(cmd, &ws).is_allowed(), "should run: {cmd:?} → {:?}", classify(cmd, &ws));
+        }
+    }
+
+    #[test]
+    fn looks_only_adds_the_looks_claude_makes_by_itself() {
+        let (_tmp, ws) = folder();
+        for cmd in [
+            "ls -la", "sed -n 1,80p src/a.rs", "cd src && sed -n '/a/,/b/p' a.rs | head -5", "find . -name '*.rs' | sort | uniq -c", "git branch -a",
+            "git stash list; git remote -v", "sleep 5; tail -3 a.log",
+        ] {
+            assert!(looks_only(cmd, &ws, &ws), "{cmd} only looks");
+        }
+        for cmd in [
+            "sed -i s/a/b/ a.rs", "sed -n 'w out.txt' a.rs", "find . -name a -delete", "find . -exec rm {} +", "sort -o a.txt b.txt", "sort -uo a.txt b.txt",
+            "sort --output=a.txt b.txt", "uniq a.txt b.txt", "git branch new", "git branch -D a", "git tag v1", "git remote add a b", "git stash",
+            "ls > out.txt", "sed -n 1p /etc/hostname", "find / -name a", "./find .", "npm test", "ls; touch a",
+        ] {
+            assert!(!looks_only(cmd, &ws, &ws), "{cmd} is more than a look");
         }
     }
 

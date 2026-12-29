@@ -59,6 +59,15 @@ impl Turn {
         Turn { env, token }
     }
 
+    /// Links the folder `name`, next to the bot's own, to the turn.
+    async fn link(&self, name: &str) -> String {
+        let folder = self.env.tmp.path().join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        let folder = std::fs::canonicalize(folder).unwrap();
+        self.env.state.mcp_sessions.lock().await.get_mut(&self.token).unwrap().linked = vec![folder.clone()];
+        folder.display().to_string()
+    }
+
     async fn posts(&self, event: &str, tool: &str, input: &Value, error: &str) -> Value {
         let body = json!({"hook_event_name": event, "tool_name": tool, "tool_input": input, "tool_use_id": "tu_1", "error": error, "is_interrupt": false});
         let (status, v) = call(&self.env.app, "POST", &format!("/api/mcp/permission/{}/hook", self.token), Some(body)).await;
@@ -126,12 +135,30 @@ async fn the_hook_says_ask_for_a_door() {
 async fn the_hook_says_ask_for_kwnts_own_files_and_other_servers() {
     let turn = Turn::start(false, Default::default()).await;
     turn.all_ask(&[bash("kwnt token"), ("mcp__elsewhere__list", json!({}))]).await;
+
+    // The real file, however it is named, also through a link and with another folder linked
+    let data = std::fs::canonicalize(&turn.env.state.config.data_dir).unwrap();
+    std::fs::write(data.join("api-token"), "a").unwrap();
+    let there = data.join("api-token").display().to_string();
+    let mut calls = vec![bash(&format!("cat {there}")), bash(&format!("sed -n 1p {there}")), bash("cat ../data/api-token"), bash("cd ../data && cat api-token")];
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&data, turn.env.tmp.path().join("folder/side")).unwrap();
+        calls.extend([bash("cat side/api-token"), bash("cd side && head -1 api-token"), bash("find side/api-token")]);
+    }
+    turn.all_ask(&calls).await;
+    turn.link("engine-core").await;
+    turn.all_ask(&calls).await;
+    // A bot whose folder has kwnt's own files in it: there the words count, whatever the command does
+    let above = std::fs::canonicalize(turn.env.tmp.path()).unwrap();
+    turn.env.state.mcp_sessions.lock().await.get_mut(&turn.token).unwrap().cwd = Some(above);
+    turn.all_ask(&[bash("cat data/api-token"), bash("cd data && cat api-token"), bash("grep -rn api-token .")]).await;
 }
 
 #[tokio::test]
 async fn the_hook_says_ask_for_every_step_for_a_customer() {
     let turn = Turn::start(false, TurnApprovalOpts { every_call: true, ..Default::default() }).await;
-    turn.all_ask(&[bash("ls")]).await;
+    turn.all_ask(&[bash("ls"), bash("cat src/api-token.ts")]).await;
 }
 
 // Guards, green before the change too
@@ -156,6 +183,40 @@ async fn the_hook_says_nothing_for_any_other_call() {
         }
         if !dev_mode {
             assert_eq!(turn.hook("Bash", &bash("git push origin side").1).await, Value::Null, "no card for a push there");
+        }
+    }
+}
+
+/// A word in a command that only looks is no question: claude runs those by itself.
+#[tokio::test]
+async fn a_word_in_a_search_is_no_question() {
+    let looks = [
+        r#"grep -rn "api-token" ."#,
+        r#"rg -n "api-token" ."#,
+        "cat src/api-token.ts",
+        "head -50 docs/api-token.md",
+        "sed -n 1,40p src/api-token.ts",
+        r#"find . -name "api-token*""#,
+        r#"git log --oneline -5 --grep "api-token""#,
+        r#"git log --grep "api-token""#,
+        "git show HEAD:docs/api-token.md",
+        r#"grep -rn "/api/signin" ."#,
+        r#"grep -rn "kwnt token" docs"#,
+        r#"grep -rn "stripe.com" src | cut -d: -f1"#,
+        r#"grep -rn "api.stripe.com" . | cut -d: -f1 | sort -u"#,
+        r#"grep -F -rn "api.stripe.com" ."#,
+        r#"grep -rn "POST https://api.stripe.com/v1/charges" ."#,
+        r#"cat docs/stripe.md | grep -F "stripe.com""#,
+        "cd src && grep -n api-token *.ts 2>/dev/null | head -5",
+    ];
+    for dev_mode in [false, true] {
+        let turn = Turn::start(dev_mode, Default::default()).await;
+        std::fs::create_dir_all(turn.env.tmp.path().join("folder/src")).unwrap();
+        let there = turn.link("engine-core").await;
+        let own_work = [("Skill", json!({"skill": "a", "args": "api-token"})), ("ReportFindings", json!({"findings": [{"summary": "api-token"}]}))];
+        let linked = [bash(&format!("grep -rn api-token {there}")), bash("sed -n 1,9p ../engine-core/api-token.ts"), bash(&format!("cd {there} && cat api-token.ts"))];
+        for (tool, input) in looks.iter().map(|c| bash(c)).chain(linked).chain(own_work) {
+            assert_eq!(turn.hook(tool, &input).await, Value::Null, "Dev mode {dev_mode}: {tool} {input}");
         }
     }
 }

@@ -2036,16 +2036,26 @@ pub async fn permission_endpoint(
 
 /// Whether kwnt has a question about the call in this PreToolUse payload
 /// ([`ToolApprover::always_asks`]). kwnt's own tools check theirs themselves. A server that isn't the
-/// turn's asks too: the question refuses it.
-async fn kwnt_asks_about(session: &PermissionSession, msg: &Value) -> bool {
+/// turn's asks too: the question refuses it. A call that only looks ([`mcp::builtin_tools::only_looks`])
+/// has no question, except in an [`every_call`] turn.
+async fn kwnt_asks_about(session: &PermissionSession, msg: &Value, data_dir: &FsPath) -> bool {
     let name = msg["tool_name"].as_str().unwrap_or("");
     let (server, tool, builtin) = match mcp::split_tool_name(name) {
         Some((mcp::SELF_SERVER_NAME | mcp::RESERVED_SERVER_NAME, _)) => return false,
         Some((server, tool)) if session.ctx.servers.iter().any(|s| s.name == server) => (server, tool, None),
         _ if name.starts_with("mcp__") => return true,
         _ => {
-            let folder = mcp::builtin_tools::canonical_folder(session.cwd.as_deref()).or_else(|| session.cwd.clone());
-            ("", name, Some(mcp::BuiltinCall { cwd: folder.map(|f| f.display().to_string()), outside_folder: false }))
+            let folder = mcp::builtin_tools::canonical_folder(session.cwd.as_deref());
+            let looks = {
+                let (tool, input, folder, linked, data_dir) =
+                    (name.to_string(), msg["tool_input"].clone(), folder.clone(), session.linked.clone(), data_dir.to_path_buf());
+                tokio::task::spawn_blocking(move || mcp::builtin_tools::only_looks(&tool, &input, folder.as_deref(), &linked, &data_dir)).await
+            };
+            if looks.unwrap_or(false) && !every_call(&session.turn_id) {
+                return false;
+            }
+            let cwd = folder.or_else(|| session.cwd.clone()).map(|f| f.display().to_string());
+            ("", name, Some(mcp::BuiltinCall { cwd, outside_folder: false }))
         }
     };
     let req = noted_request(session, name, server, tool, &msg["tool_input"], builtin);
@@ -2108,7 +2118,7 @@ pub async fn permission_hook_endpoint(State(state): State<AppState>, Path(token)
         }
     }
     let out = match mcp::cli_hooks::on_event(&session.repeats, &msg) {
-        None if msg["hook_event_name"] == "PreToolUse" && Box::pin(kwnt_asks_about(&session, &msg)).await => Some(mcp::cli_hooks::asks()),
+        None if msg["hook_event_name"] == "PreToolUse" && Box::pin(kwnt_asks_about(&session, &msg, &state.config.data_dir)).await => Some(mcp::cli_hooks::asks()),
         out => out,
     };
     // 0.11: a push claude ran with design findings on its card: the model reads them after its output
