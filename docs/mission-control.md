@@ -902,7 +902,9 @@ turn: its hand-offs, a keep-going turn, the next step. Only the person's own Sto
 went silent still gets its review from the sweep, which starts nothing in an archived chat or space. No
 other turn starts in an archived space either (`routes::archive_gate`): a hand-off, its lead's results, a
 late answer or a usage limit's retry waits in `parked_turns` (reason `space_archived`) and goes on once
-after the restore, and a mission's task stays Ready with no attempt used. Cards
+after the restore, and a mission's task stays Ready with no attempt used. So does one whose turn the
+archive ended (`runner::after_archive`), unless its run left open a browser step that may reach outside:
+that one waits for the person as after any other end. Cards
 from before this change (no result evidence) and cards whose lead was deleted are left for the person.
 
 ### One card per hand-off line

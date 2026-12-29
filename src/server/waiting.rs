@@ -356,6 +356,13 @@ async fn remind(state: &AppState, w: &WaitingItem) -> bool {
         }
         None => return false,
     }
+    // Nor about an archived space, then or after the restore. Unlike a channel's, its questions stay
+    // open: the space comes back whole
+    match state.db.get_kwant(&w.kwant_id).await {
+        Ok(Some(k)) if super::spaces::read_archived(state, &k.space_id).await != Some(false) => return false,
+        Err(_) => return false,
+        Ok(_) => {}
+    }
     // A question closed without its entry following (an older kwnt): nothing to remind of
     let mut card = None;
     if let Some(qid) = &w.question_id {

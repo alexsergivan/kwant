@@ -291,6 +291,12 @@ async fn run_one(state: &AppState, m: &Mission, task: &Task, bot: &crate::db::mo
     if state.turns.stopped_by_person(&job.id) && after_stop(state, &task.id, started).await {
         return;
     }
+    // The archive of its space ended it, nothing else: it goes on after the restore. An error of its
+    // own, which it can still end on in that moment, counts as ever
+    let cut_off = err.as_deref().is_some_and(|e| matches!(e, super::autofix::STOPPED | "stopped"));
+    if cut_off && state.turns.ended_by_archive(&job.id) && after_archive(state, &task.id).await {
+        return;
+    }
     after_turn(state, &task.id, err.as_deref(), started).await;
     notify_outcome(state, &task.id, &bot.id, &context, err.as_deref(), job.token.is_cancelled()).await;
 }
@@ -386,6 +392,19 @@ async fn after_stop(state: &AppState, task_id: &str, started: chrono::DateTime<c
     super::lessons::note_self_check(state, task_id, started).await;
     super::autofix::record(state, task_id, "turn", "stopped", "", super::autofix::STOPPED).await;
     true
+}
+
+/// After a runner turn of `task_id` that only the archive of its space ended: back to ready with no
+/// attempt used and no failure, so the restore finds it with the tries it had. `false`, and the turn
+/// counts as any other ([`after_turn`]), when the task isn't being worked on any more, or when its run
+/// left a browser step open that may have reached outside: running it again could send it twice.
+async fn after_archive(state: &AppState, task_id: &str) -> bool {
+    let Some(t) = super::listener::settle_needs_you(state, task_id).await else { return false };
+    if t.state != "working" || !matches!(super::autofix::open_step(state, &t.id).await, Ok(None)) {
+        return false;
+    }
+    let change = TaskChange { kind: "released".into(), reason: Some(SPACE_ARCHIVED.into()), ..Default::default() };
+    transition(state, &t.id, "working", "ready", Actor::Kwant, "kwant", change).await.is_ok()
 }
 
 /// Longest reason the chat line of a stopped task gives.

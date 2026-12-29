@@ -521,7 +521,8 @@ pub async fn update(
                 Err(e @ DbError::Conflict(_)) => return error(StatusCode::CONFLICT, e.to_string()),
                 Err(_) => return internal(),
             };
-            let stopped = stop_turns(&state, &id).await;
+            // Marked as the archive's, so a mission's task that ran doesn't pay for it with a try
+            let stopped: usize = turn_keys(&state, &id).await.iter().map(|k| state.turns.cancel_archived(k)).sum();
             state.scheduler_wake.notify_one();
             tracing::info!(space = %id, paused, stopped, "space archived");
         }
