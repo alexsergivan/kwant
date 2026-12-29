@@ -451,7 +451,8 @@ pub const CLAUDE_DISALLOWED_TOOLS: &[&str] = &[
 /// grok's own scheduler, for the same reason. Its subagents are already off (`--no-subagents`).
 /// Its WebFetch too: grok can't ask kwnt before fetching, so a fetch of kwnt's own API
 /// (`http://localhost:<port>/api/...`) would run without a card (see [`grok_builtin_rules`]).
-pub const GROK_DISALLOWED_TOOLS: &[&str] = &["SchedulerCreate", "SchedulerDelete", "SchedulerList", "WebFetch"];
+/// By tool id: that is what grok removes tools by. Checked on grok 1.0.62.
+pub const GROK_DISALLOWED_TOOLS: &[&str] = &["scheduler_create", "scheduler_delete", "scheduler_list", "web_fetch"];
 
 /// codex features kept off for the same reason: its local automations and its cross-session
 /// memories. `-c features.<name>=false` rather than `--disable`, which refuses names a later codex
@@ -585,8 +586,15 @@ pub const GROK_NO_TOOLS: &[&str] = &[
 
 /// grok's arguments for a no-tools turn, in place of [`grok_disallowed_args`].
 pub fn grok_no_tools_args() -> Vec<String> {
-    let all: Vec<&str> = GROK_DISALLOWED_TOOLS.iter().chain(GROK_NO_TOOLS).copied().collect();
-    vec!["--disallowed-tools".into(), all.join(","), "--disable-web-search".into()]
+    vec!["--disallowed-tools".into(), GROK_NO_TOOLS.join(","), "--disable-web-search".into()]
+}
+
+/// What a grok run shows of a name in `--disallowed-tools` that removed nothing, for the log:
+/// grok's own warning, or a tool of [`GROK_DISALLOWED_TOOLS`] that it `offered` all the same.
+fn grok_kept_tools(stderr: &str, offered: &[String]) -> Option<String> {
+    let warning = stderr.lines().find(|l| l.contains("--disallowed-tools") && l.contains("no tool"));
+    let kept = || GROK_DISALLOWED_TOOLS.iter().find(|t| offered.iter().any(|o| o == *t)).map(|t| format!("{t} is still offered"));
+    warning.map(|l| l.trim().to_string()).or_else(kept)
 }
 
 /// Why this driver won't run a no-tools turn, or `None` when it runs it with no tools. Only
@@ -1257,6 +1265,9 @@ impl CliDriver {
         group.disarm();
         drop(home);
         run.stderr = stderr;
+        if let Some(what) = grok_kept_tools(&run.stderr, run.offered_tools.as_deref().unwrap_or_default()) {
+            tracing::warn!(cli = "grok", %what, "a tool kwnt removes wasn't removed");
+        }
         Ok(run)
     }
 
@@ -3412,6 +3423,18 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
     }
 
     #[test]
+    fn a_grok_name_that_removed_nothing_is_noticed() {
+        let offered = |tools: &[&str]| tools.iter().map(|t| t.to_string()).collect::<Vec<_>>();
+        let warning = "warning: --disallowed-tools \"OldName\" names no tool, so it removes nothing";
+        assert_eq!(grok_kept_tools(&format!("starting\n{warning}\n"), &[]).as_deref(), Some(warning));
+        let several = "warning: --disallowed-tools \"OldName\", \"Older\" name no tool, so they remove nothing";
+        assert_eq!(grok_kept_tools(several, &offered(&["read_file"])).as_deref(), Some(several));
+        let kept = grok_kept_tools("", &offered(&["read_file", "web_fetch"]));
+        assert_eq!(kept.as_deref(), Some("web_fetch is still offered"), "also when grok says nothing");
+        assert_eq!(grok_kept_tools("error: no tool answered", &offered(&["read_file", "grep"])), None);
+    }
+
+    #[test]
     fn engine_schedulers_and_sessions_are_switched_off() {
         let [flag, list] = claude_disallowed_args();
         assert_eq!(flag, "--disallowedTools");
@@ -3423,7 +3446,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
         assert!(!tools.iter().any(|t| t.starts_with("mcp__") || ["WebSearch", "WebFetch", "Read"].contains(t)));
 
         // grok's WebFetch would read kwnt's own API with no card, so it is removed
-        assert_eq!(grok_disallowed_args(), ["--disallowed-tools", "SchedulerCreate,SchedulerDelete,SchedulerList,WebFetch"]);
+        assert_eq!(grok_disallowed_args(), ["--disallowed-tools", "scheduler_create,scheduler_delete,scheduler_list,web_fetch"]);
 
         let codex = codex_feature_args();
         assert_eq!(codex, ["-c", "features.in_app_local_automation=false", "-c", "features.memories=false"]);
