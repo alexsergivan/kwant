@@ -1054,6 +1054,7 @@ async fn let_waiting_go_on(state: &AppState, now: DateTime<Utc>) {
         let busy = thread.as_deref().is_some_and(|t| state.questions.is_being_answered(t))
             || Releasing::holds(&after)
             || state.turns.has_job(&after)
+            || state.turns.has_job(&late_result_job(&after))
             || thread.is_some_and(|t| state.turns.has_job(&t));
         if !state.waiting_tries.take(&after, now, busy) {
             continue;
@@ -1247,6 +1248,14 @@ async fn run(state: AppState, job: super::turns::JobGuard, d: Delegation, lead: 
             and the chat it came from, so make it a complete, self-contained answer.",
             lead = lead.name,
         ),
+    };
+    // What it did in the chat after the person's answer isn't in its own session there
+    let opening = match from_the_chat(&state, &d).await.filter(|_| carry_on.is_some() || sent_back.is_some()) {
+        Some((reply, _)) => format!(
+            "{opening}\n\nAfter the person's answer you went on in the chat the task came from, and replied there:\n{}",
+            crate::drivers::peer_message(&specialist.name, &clip_noted(&reply, 2000, "The whole reply is in this thread.")),
+        ),
+        None => opening,
     };
     let prompt = match answer {
         // The task is above in the thread: the bot goes on from there with the person's answer
@@ -1482,7 +1491,8 @@ async fn finish(
         let _ = state.db.set_delegation_result_message(&done.id, id).await;
     }
     // The specialist asked the person something and ended its turn waiting: say where to answer or do it
-    if let Ok(Some(waiting)) = read_waiting(state, &done).await {
+    // (one it asked in this chat has its card here)
+    if let Some(waiting) = read_waiting(state, &done).await.ok().flatten().filter(|w| !w.in_chat(&done)) {
         post_to_origin(
             state,
             &done,
@@ -1706,6 +1716,10 @@ pub async fn release_cut_short(state: &AppState, turns: &[crate::db::continuity:
 /// of its turns. The answer, or Done or Skip, starts a turn that brings the hand-off's new result
 /// ([`resume_after_answer`]), so until then the result it has isn't the last word.
 ///
+/// question-in-the-chat-holds-the-review: one the specialist asked in the chat the hand-off came from
+/// counts too ([`Database::waits_in_chat`](crate::db::Database::waits_in_chat) says which). Its answer
+/// runs in that chat, and [`follow_in_chat`] brings the reply back as the new result.
+///
 /// Every kind of step counts: each has a card with Done and Skip. Only a CAPTCHA counts for as long as
 /// it can be solved ([`captchas_since`]), as nobody has to act on it after that.
 enum Waiting {
@@ -1719,6 +1733,15 @@ fn step_text(s: &HumanStep) -> String {
 }
 
 impl Waiting {
+    /// Whether it was asked in the chat `d` came from, not in its own thread.
+    fn in_chat(&self, d: &Delegation) -> bool {
+        let thread = match self {
+            Self::Question(q) => &q.thread_id,
+            Self::Step(s) => &s.thread_id,
+        };
+        thread.as_deref() != Some(d.thread_id.as_str())
+    }
+
     /// The line in the lead's chat when `who`'s run on `title` ended waiting.
     fn waiting_line(&self, who: &str, title: &str) -> String {
         match self {
@@ -1742,12 +1765,25 @@ impl Waiting {
         format!("{name} hasn't started “{title}”: it waits for {who}'s result, and {who} {asked}. Once you {once}, {who} continues and {name} starts.")
     }
 
-    /// What the lead's turn is told about it.
-    fn note_for_lead(&self, who: &str) -> String {
+    /// What the lead's turn is told about it. `d`: the hand-off that waits.
+    fn note_for_lead(&self, who: &str, d: &Delegation) -> String {
         match self {
+            Self::Question(q) if self.in_chat(d) => format!(
+                "(Waiting: {who} asked the person “{}” in this chat, and its card is still open here. Don't redo this task, \
+                don't hand it on again and don't ask the person the same thing yourself: that card is enough. When they answer \
+                it, {who} continues here and you get its result.)\n",
+                clip(&q.question, 200)
+            ),
+            Self::Step(s) if self.in_chat(d) => format!(
+                "(Waiting: {who} needs the person to do a step, “{}”, and its card is open in this chat. Don't redo this task, \
+                don't hand it on again and don't ask for the same step yourself: that card is enough. When they press Done or \
+                Skip on it, {who} continues here and you get its result.)\n",
+                step_text(s)
+            ),
             Self::Question(q) => format!(
-                "(Waiting: {who} asked the person “{}” in its thread and has no answer yet. Don't redo this task: tell the \
-                person the question is waiting in that thread. When they answer, {who} continues and you get its result.)\n",
+                "(Waiting: {who} asked the person “{}” in its thread and has no answer yet. Don't redo this task and don't ask \
+                the person the same thing yourself: tell them the question is waiting in that thread. When they answer, {who} \
+                continues and you get its result.)\n",
                 clip(&q.question, 200)
             ),
             Self::Step(s) => format!(
@@ -1778,7 +1814,33 @@ async fn read_waiting(state: &AppState, d: &Delegation) -> Result<Option<Waiting
     let since = captchas_since(state).await;
     let steps = state.db.list_human_steps(Some("open"), thread, None).await?;
     let counts = |s: &HumanStep| s.kwant_id == d.specialist_kwant_id && s.thread_id.as_deref() == thread && (s.kind != "captcha" || s.created_at >= since);
-    Ok(steps.into_iter().find(counts).map(Waiting::Step))
+    if let Some(s) = steps.into_iter().find(counts) {
+        return Ok(Some(Waiting::Step(s)));
+    }
+    let (questions, steps) = state.db.waits_in_chat(&d.id, since, false).await?;
+    for id in questions {
+        // Answered since it was listed: then it is on its way ([`goes_on`])
+        if let Some(q) = state.db.get_question(&id).await?.filter(|q| q.status == "open") {
+            return Ok(Some(Waiting::Question(q)));
+        }
+    }
+    for id in steps {
+        if let Some(s) = state.db.get_human_step(&id).await?.filter(|s| s.status == "open") {
+            return Ok(Some(Waiting::Step(s)));
+        }
+    }
+    Ok(None)
+}
+
+/// The cards completed hand-off `id` waits for in the chat it came from, by id: its board card needs
+/// the person for them, as for one in its own thread.
+pub(super) async fn cards_in_chat(state: &AppState, id: &str) -> Vec<String> {
+    if !state.db.get_delegation(id).await.ok().flatten().is_some_and(|d| d.status == "completed") {
+        return Vec::new();
+    }
+    let (mut cards, steps) = state.db.waits_in_chat(id, captchas_since(state).await, false).await.unwrap_or_default();
+    cards.extend(steps);
+    cards
 }
 
 /// Whether `d` waits for the person ([`Waiting`]). One that can't be read counts as waiting: nothing
@@ -1809,8 +1871,197 @@ pub(super) async fn goes_on(state: &AppState, d: &Delegation) -> bool {
         || state.turns.has_job(&late_result_job(&d.id))
 }
 
+/// Hand-offs held for what a bot asked the person in the chat they came from, from just before the card
+/// closes until the turn with the answer has ended (see [`follow_in_chat`]). Dropped, it holds nothing.
+pub(super) struct HeldInChat {
+    kwant_id: String,
+    chat: String,
+    /// The bot's newest reply in the chat before the answer: what it writes after that is new.
+    before: Option<String>,
+    /// Each hand-off's id, and the job that keeps it going meanwhile ([`goes_on`]).
+    held: Vec<(String, super::turns::JobGuard)>,
+}
+
+/// Holds the hand-offs that wait for what `kwant_id` asked in `chat` at `asked_at`, before that card
+/// closes. `None` when none does: then nothing changes.
+pub(super) async fn hold_in_chat(state: &AppState, kwant_id: &str, chat: &str, asked_at: DateTime<Utc>) -> Option<HeldInChat> {
+    let ids = match state.db.held_by_chat_card(kwant_id, chat, asked_at).await {
+        Ok(ids) => ids,
+        Err(e) => {
+            tracing::warn!(kwant = kwant_id, chat, error = %e, "could not read which hand-offs wait for an answer in the chat");
+            return None;
+        }
+    };
+    if ids.is_empty() {
+        return None;
+    }
+    let held = ids.into_iter().map(|id| (id.clone(), state.turns.start_job([late_result_job(&id)]))).collect();
+    let before = newest_reply_in(state, kwant_id, chat).await.map(|m| m.id);
+    Some(HeldInChat { kwant_id: kwant_id.into(), chat: chat.into(), before, held })
+}
+
+/// The newest reply bot `kwant_id` wrote in `chat`: no card, no shared file and no hand-off's result.
+async fn newest_reply_in(state: &AppState, kwant_id: &str, chat: &str) -> Option<Message> {
+    let name = state.db.get_kwant(kwant_id).await.ok().flatten()?.name;
+    let mut messages = state.db.list_messages(chat, 100).await.ok()?;
+    let own = |m: &Message| super::routes::is_reply_by(m, &name) && meta_of(m)["kind"].is_null() && !m.text.trim().is_empty();
+    messages.iter().rposition(own).map(|i| messages.swap_remove(i))
+}
+
+fn meta_of(m: &Message) -> Value {
+    m.meta.as_deref().and_then(|meta| serde_json::from_str(meta).ok()).unwrap_or(Value::Null)
+}
+
+/// How often [`follow_in_chat`] looks whether the turn with the answer still runs.
+const FOLLOW_EVERY: std::time::Duration = std::time::Duration::from_millis(400);
+/// How long that turn may take to begin: the person's typed answer goes through the router first.
+const FOLLOW_START: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// The person answered card `card_id` (asked in turn `asked_in`), which `held` waits for. The answer
+/// runs in the chat, in the turn that asked or a new one. In the background: once the bot has nothing
+/// running there any more, what it replied is the hand-offs' new result ([`went_on_in_chat`]). Not
+/// `async`, as [`super::human_steps::spawn_turn`]: a step can close from inside a turn.
+pub(super) fn follow_in_chat(state: &AppState, held: Option<HeldInChat>, card_id: &str, asked_in: Option<&str>) {
+    let Some(held) = held else { return };
+    let (state, card_id, asked_in) = (state.clone(), card_id.to_string(), asked_in.map(str::to_string));
+    tokio::spawn(async move {
+        let at_work = || {
+            let here = |t: &super::turns::ActiveTurn| t.kwant_id == held.kwant_id && t.context_id == held.chat && t.purpose.is_none();
+            state.turns.on_its_way(&card_id)
+                || asked_in.as_deref().is_some_and(|t| state.turns.has_turn(t))
+                || state.turns.active_turns().iter().any(here)
+        };
+        let answered = std::time::Instant::now();
+        let (mut began, mut quiet) = (false, 0);
+        // Quiet twice in a row: a turn that goes on in another one isn't seen for a moment
+        while quiet < 2 {
+            if at_work() {
+                (began, quiet) = (true, 0);
+            } else if began || answered.elapsed() >= FOLLOW_START {
+                quiet += 1;
+            }
+            tokio::time::sleep(FOLLOW_EVERY).await;
+        }
+        went_on_in_chat(&state, held).await;
+    });
+}
+
+/// The turn with the person's answer ended in the chat: its reply is the new result of the hand-offs
+/// that waited for it, and their lead gets one turn with it, as after an answer in the thread
+/// ([`resume_after_answer`]). Nothing when the bot wrote nothing (the turn failed, was stopped or never
+/// began): the result they have counts and the review comes as usual. Nor for one that went on or is
+/// over meanwhile, or that waits for the next thing its bot asked.
+async fn went_on_in_chat(state: &AppState, held: HeldInChat) {
+    let HeldInChat { kwant_id, chat, before, held } = held;
+    let reply = newest_reply_in(state, &kwant_id, &chat).await.filter(|m| Some(&m.id) != before.as_ref());
+    let mut batches: Vec<Vec<Delegation>> = Vec::new();
+    let mut reporting = Vec::new();
+    for (id, holding) in held {
+        let Ok(Some(d)) = state.db.get_delegation(&id).await else { continue };
+        if d.status != "completed" || waits_for_the_person(state, &d).await {
+            continue;
+        }
+        let card = state.db.task_by_source("delegation", &id).await.ok().flatten();
+        if card.is_some_and(|t| matches!(t.state.as_str(), "verified" | "failed" | "cancelled")) {
+            continue;
+        }
+        let Some(reply) = &reply else {
+            drop(holding);
+            emit_delegation(state, &d);
+            continue;
+        };
+        if !keep_chat_reply(state, &d, reply).await {
+            continue;
+        }
+        // Busy until the lead's own job took over, as in `run`
+        reporting.push(state.turns.start_job([id.clone(), chat.clone()]));
+        drop(holding);
+        let d = state.db.get_delegation(&id).await.ok().flatten().unwrap_or(d);
+        emit_delegation(state, &d);
+        tracing::info!(delegation = %id, message = %reply.id, "a hand-off has the reply after the person's answer in its chat");
+        // A teammate waited for this result: it starts now, and the lead hears from both when it ends
+        if release_dependents(state, &id).await.started > 0 || !d.continue_lead {
+            continue;
+        }
+        match batches.iter_mut().find(|b| b[0].lead_kwant_id == d.lead_kwant_id) {
+            Some(batch) => batch.push(d),
+            None => batches.push(vec![d]),
+        }
+    }
+    let who = name_of(state, &kwant_id).await;
+    for batch in batches {
+        for part in super::outsider_turns::split_batch(state, batch).await {
+            let titles: Vec<String> = part.iter().map(|d| format!("“{}”", d.title)).collect();
+            let opening = match part.len() {
+                1 => late_opening(&who, &part[0].title, false, false),
+                _ => format!("{who} got the person's reply and continued the tasks you delegated ({}).", titles.join(", ")),
+            };
+            // A Stop on the chat meanwhile: the lead isn't resumed
+            let stop = reporting.iter().find(|j| j.token.is_cancelled()).or(reporting.first()).map(|j| &j.token);
+            continue_lead(state, &part[0], &part, Some(opening), stop).await;
+        }
+    }
+}
+
+/// `meta.kind` of a reply from the chat, kept in a hand-off's thread as its result.
+const CHAT_REPLY: &str = "reply_from_chat";
+
+/// Keeps `reply`, which the specialist of `d` wrote in the chat after the person's answer there, in the
+/// hand-off's own thread, where its result is read from: for its lead, for what waits for it, and for
+/// the specialist itself if the task is sent back.
+async fn keep_chat_reply(state: &AppState, d: &Delegation, reply: &Message) -> bool {
+    let copy = NewMessage {
+        channel_id: None,
+        direct_kwant_id: None,
+        sender_role: reply.sender_role.clone(),
+        sender_id: reply.sender_id.clone(),
+        text: reply.text.clone(),
+        reasoning_content: None,
+        tool_calls: None,
+        tokens_used: 0,
+    };
+    let extra = MessageExtra { thread_id: Some(d.thread_id.clone()), meta: Some(json!({"kind": CHAT_REPLY, "message_id": reply.id})) };
+    let saved = match state.db.insert_message_with(&copy, &extra).await {
+        Ok(saved) => saved,
+        Err(e) => {
+            tracing::warn!(delegation = %d.id, error = %e, "could not keep the reply from the chat as a hand-off's result");
+            return false;
+        }
+    };
+    let _ = state.db.touch_thread(&d.thread_id).await;
+    let _ = state.event_sender.send(RuntimeEvent::MessageAdded { message: serde_json::to_value(&saved).unwrap_or(Value::Null) });
+    if let Err(e) = state.db.set_delegation_result_message(&d.id, &reply.id).await {
+        tracing::warn!(delegation = %d.id, error = %e, "could not save which reply is a hand-off's result");
+    }
+    true
+}
+
+/// The reply from the chat that is `d`'s result now ([`keep_chat_reply`]), and what `d` had reported
+/// before the person's answer.
+async fn from_the_chat(state: &AppState, d: &Delegation) -> Option<(String, Option<String>)> {
+    let lead = name_of(state, &d.lead_kwant_id).await;
+    let replies: Vec<Message> = state.db.list_messages(&d.thread_id, 100).await.ok()?;
+    let mut replies = replies.into_iter().rev().filter(|m| m.sender_role == "kwant" && m.sender_id != lead);
+    let newest = replies.next().filter(|m| meta_of(m)["kind"] == CHAT_REPLY)?;
+    let earlier = replies.find(|m| meta_of(m)["kind"].is_null()).map(|m| m.text);
+    Some((newest.text, earlier))
+}
+
+/// The whole result of a hand-off that went on in the chat: its reply there first, then what it had
+/// reported before the person's answer. The reply alone may only say that the last step is done.
+/// `None` for any other hand-off.
+pub(super) async fn result_with_chat(state: &AppState, d: &Delegation) -> Option<String> {
+    let (reply, earlier) = from_the_chat(state, d).await?;
+    Some(match earlier {
+        Some(earlier) => format!("{reply}\n\n[Before the answer in the chat:]\n{earlier}"),
+        None => reply,
+    })
+}
+
 /// Closes what the specialist of `d` still has open for the person in its thread, with why: `d` goes on
 /// or ends without it, and a Done on a card left behind would do the same work again. Starts no turn.
+/// What it asked in the chat `d` came from stays: another turn asked it, for that chat, and it may
+/// still need the answer.
 async fn close_left(state: &AppState, d: &Delegation, why: &str) {
     super::human_steps::close_left(state, &d.specialist_kwant_id, &d.thread_id, why).await;
     super::questions::close_left(state, &d.specialist_kwant_id, &d.thread_id, why).await;
@@ -1821,7 +2072,12 @@ async fn close_left(state: &AppState, d: &Delegation, why: &str) {
 /// stopped first: closing would let them start with a result the person didn't want.
 pub(super) async fn card_closed(state: &AppState, id: &str, cancelled: bool) {
     let Ok(Some(d)) = state.db.get_delegation(id).await else { return };
-    if d.status != "completed" || !matches!(read_waiting(state, &d).await, Ok(Some(_))) {
+    if d.status != "completed" {
+        return;
+    }
+    // Its card is over, so what was asked in the chat holds it no more; it did until now
+    let in_chat = state.db.waits_in_chat(&d.id, captchas_since(state).await, true).await;
+    if !matches!(read_waiting(state, &d).await, Ok(Some(_))) && in_chat.is_ok_and(|(q, s)| q.is_empty() && s.is_empty()) {
         return;
     }
     if cancelled {
@@ -2191,6 +2447,9 @@ const NO_REPLY: &str = "(The result is in the chat above.)";
 /// The specialist's last reply in a delegation thread. One that can't be read counts as none;
 /// [`left_behind`] tells the two apart.
 async fn result_of(state: &AppState, d: &Delegation) -> String {
+    if let Some(result) = result_with_chat(state, d).await {
+        return result;
+    }
     let lead = name_of(state, &d.lead_kwant_id).await;
     last_reply(state, d, &lead).await.ok().flatten().map_or_else(|| NO_REPLY.into(), |(reply, _)| reply.text)
 }
@@ -2321,7 +2580,7 @@ async fn continue_lead(
         }
         let asked = read_waiting(state, b).await;
         if let Ok(Some(waiting)) = &asked {
-            results.push_str(&waiting.note_for_lead(&who));
+            results.push_str(&waiting.note_for_lead(&who, b));
         }
         // The board review of the card is not asked here: this turn has the whole chat, so it
         // runs as its own fresh-eyes turn right after (B1, see `review_turn`)

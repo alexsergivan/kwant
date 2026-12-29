@@ -241,10 +241,45 @@ pub fn clean_title(text: &str) -> String {
 /// the hand-off's own thread. Binds one value: when a CAPTCHA step was asked at the earliest to still
 /// count. Older ones are over, also when nothing could close them (see
 /// [`crate::server::delegation::captchas_since`]).
-const WAITS_FOR_THE_PERSON: &str = "(EXISTS (SELECT 1 FROM questions q WHERE q.status = 'open' \
-     AND q.kwant_id = p.specialist_kwant_id AND q.thread_id = p.thread_id) \
-     OR EXISTS (SELECT 1 FROM human_steps h WHERE h.status = 'open' \
-     AND h.kwant_id = p.specialist_kwant_id AND h.thread_id = p.thread_id AND (h.kind != 'captcha' OR h.created_at >= ?)))";
+///
+/// question-in-the-chat-holds-the-review: or in the chat the hand-off came from ([`asked_in_chat`]).
+fn waits_for_the_person() -> String {
+    format!(
+        "(EXISTS (SELECT 1 FROM questions q WHERE q.status = 'open' AND q.kwant_id = p.specialist_kwant_id \
+         AND (q.thread_id = p.thread_id OR {})) \
+         OR EXISTS (SELECT 1 FROM human_steps h WHERE h.status = 'open' AND h.kwant_id = p.specialist_kwant_id \
+         AND (h.kind != 'captcha' OR h.created_at >= ?) AND (h.thread_id = p.thread_id OR {})))",
+        asked_in_chat("q"),
+        asked_in_chat("h"),
+    )
+}
+
+/// Whether hand-off `p` waits for card `card` (a question or a step of its teammate) in the chat `p`
+/// came from.
+fn asked_in_chat(card: &str) -> String {
+    format!(
+        "(COALESCE({card}.channel_id, {card}.thread_id, {card}.direct_kwant_id, {card}.kwant_id) = {CAME_FROM} AND {})",
+        asked_for_it(&format!("{card}.created_at"))
+    )
+}
+
+/// The chat hand-off `p` came from, as [`Delegation::origin_context`].
+const CAME_FROM: &str = "COALESCE(p.origin_channel_id, p.origin_thread_id, p.origin_kwant_id)";
+
+/// Whether what its teammate asked in that chat at `asked_at` holds hand-off `p`: asked after `p` was
+/// made and before it ended, or later while its board card is still at work (what it goes on with
+/// after an answer can ask again). Not once the card is over: then nothing waits for the answer.
+/// A question carries no word of what it is for, so another one the teammate asks there in that time
+/// holds it too.
+fn asked_for_it(asked_at: &str) -> String {
+    format!(
+        "{asked_at} >= p.created_at AND CASE (SELECT t.state FROM tasks t WHERE t.source_kind = 'delegation' AND t.source_id = p.id \
+         ORDER BY t.created_at DESC LIMIT 1) \
+         WHEN 'verified' THEN 0 WHEN 'failed' THEN 0 WHEN 'cancelled' THEN 0 \
+         WHEN 'ready' THEN 1 WHEN 'working' THEN 1 WHEN 'needs_you' THEN 1 WHEN 'blocked' THEN 1 \
+         ELSE p.ended_at IS NULL OR {asked_at} <= p.ended_at END"
+    )
+}
 
 impl Database {
     /// Additive: thread and meta columns on messages, and the two tables. An old binary never
@@ -910,15 +945,60 @@ impl Database {
 
     /// What parked delegations still wait for although it has ended or is gone: its id, and its thread
     /// unless it is gone. Without a completed one whose teammate has a question or a step open there: that
-    /// waits for the person ([`WAITS_FOR_THE_PERSON`]). Reads no more than it needs, so a row that can't
+    /// waits for the person ([`waits_for_the_person`]). Reads no more than it needs, so a row that can't
     /// be read is listed too.
     pub async fn list_ended_waits(&self, captchas_since: DateTime<Utc>) -> Result<Vec<(String, Option<String>)>, DbError> {
         Ok(sqlx::query_as(&format!(
             "SELECT DISTINCT d.after_delegation_id, p.thread_id FROM delegations d LEFT JOIN delegations p ON p.id = d.after_delegation_id \
              WHERE d.status = 'queued' AND d.after_delegation_id IS NOT NULL AND (p.id IS NULL OR (p.status NOT IN ('queued', 'running') \
-               AND NOT (p.status = 'completed' AND {WAITS_FOR_THE_PERSON})))",
+               AND NOT (p.status = 'completed' AND {})))",
+            waits_for_the_person()
         ))
         .bind(captchas_since)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// The questions, then the steps, that hand-off `id`'s teammate has open for the person in the chat
+    /// it came from, by id ([`asked_in_chat`]). `any`: also once its card is over.
+    pub async fn waits_in_chat(&self, id: &str, captchas_since: DateTime<Utc>, any: bool) -> Result<(Vec<String>, Vec<String>), DbError> {
+        let counts = |card: &str| match any {
+            true => format!(
+                "COALESCE({card}.channel_id, {card}.thread_id, {card}.direct_kwant_id, {card}.kwant_id) = {CAME_FROM} AND {card}.created_at >= p.created_at"
+            ),
+            false => asked_in_chat(card),
+        };
+        let questions = sqlx::query_scalar(&format!(
+            "SELECT q.id FROM delegations p JOIN questions q ON q.kwant_id = p.specialist_kwant_id \
+             WHERE p.id = ? AND q.status = 'open' AND {} ORDER BY q.created_at DESC",
+            counts("q")
+        ))
+        .bind(id)
+        .fetch_all(&self.pool)
+        .await?;
+        let steps = sqlx::query_scalar(&format!(
+            "SELECT h.id FROM delegations p JOIN human_steps h ON h.kwant_id = p.specialist_kwant_id \
+             WHERE p.id = ? AND h.status = 'open' AND (h.kind != 'captcha' OR h.created_at >= ?) AND {} ORDER BY h.created_at DESC",
+            counts("h")
+        ))
+        .bind(id)
+        .bind(captchas_since)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok((questions, steps))
+    }
+
+    /// The hand-offs to `kwant_id` from chat `chat` that wait, or will once they end, for what it asked
+    /// the person there at `asked_at` ([`asked_for_it`]). Oldest first.
+    pub async fn held_by_chat_card(&self, kwant_id: &str, chat: &str, asked_at: DateTime<Utc>) -> Result<Vec<String>, DbError> {
+        Ok(sqlx::query_scalar(&format!(
+            "SELECT p.id FROM delegations p WHERE p.specialist_kwant_id = ?1 AND {CAME_FROM} = ?2 \
+             AND p.status IN ('queued', 'running', 'completed') AND {} ORDER BY p.created_at, p.rowid",
+            asked_for_it("?3")
+        ))
+        .bind(kwant_id)
+        .bind(chat)
+        .bind(asked_at)
         .fetch_all(&self.pool)
         .await?)
     }
@@ -1056,7 +1136,7 @@ impl Database {
 
     /// The parked delegations from `new`'s lead and chat that wait for the person's answer to `new`'s
     /// specialist, or for a step it asked them for: what they are parked behind is an earlier hand-off to
-    /// it that completed with that still open in its thread ([`WAITS_FOR_THE_PERSON`]). Oldest first,
+    /// it that completed with that still open in its thread ([`waits_for_the_person`]). Oldest first,
     /// without `new` itself.
     pub async fn list_waiting_for_an_answer_to(&self, new: &Delegation, captchas_since: DateTime<Utc>) -> Result<Vec<Delegation>, DbError> {
         Ok(sqlx::query_as::<_, Delegation>(&format!(
@@ -1064,7 +1144,8 @@ impl Database {
              WHERE d.status = 'queued' AND d.id != ? AND d.lead_kwant_id = ? \
              AND COALESCE(d.origin_channel_id, d.origin_thread_id, d.origin_kwant_id) = ? \
              AND p.id != ? AND p.specialist_kwant_id = ? AND p.status = 'completed' \
-             AND {WAITS_FOR_THE_PERSON} ORDER BY d.created_at, d.rowid",
+             AND {} ORDER BY d.created_at, d.rowid",
+            waits_for_the_person()
         ))
         .bind(&new.id)
         .bind(&new.lead_kwant_id)

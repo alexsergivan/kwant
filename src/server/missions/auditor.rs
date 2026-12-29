@@ -681,7 +681,16 @@ async fn source_result(state: &AppState, task: &Task) -> Option<Message> {
     if task.source_kind == "work_ahead" && !only_posted(state, task).await {
         return None;
     }
-    state.db.source_result(&task.source_kind, id).await.ok().flatten().filter(|m| !m.text.trim().is_empty())
+    let mut result = state.db.source_result(&task.source_kind, id).await.ok().flatten().filter(|m| !m.text.trim().is_empty())?;
+    // One that went on in the chat after the person's answer: with what it had reported before
+    if task.source_kind == "delegation" {
+        if let Ok(Some(d)) = state.db.get_delegation(id).await {
+            if let Some(both) = crate::server::delegation::result_with_chat(state, &d).await {
+                result.text = both;
+            }
+        }
+    }
+    Some(result)
 }
 
 /// Whether the mission runner ran `task`: its turn saves no reply, so whatever its owner said in

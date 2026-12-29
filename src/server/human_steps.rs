@@ -493,11 +493,23 @@ async fn close_with(state: &AppState, id: &str, status: &'static str, reason: Op
     Some(s)
 }
 
+/// What waits for a step while it closes and its bot hears of it (see [`hold_answer`]).
+struct Held<'a> {
+    _thread: Option<super::questions::Answering<'a>>,
+    in_chat: Option<super::delegation::HeldInChat>,
+}
+
 /// Holds step `s`'s thread as being answered, from before it closes until the turn with its outcome
 /// has its own job (see [`super::questions::Answering`]). In between nothing else shows that its
-/// hand-off goes on.
-fn hold_answer<'a>(state: &'a AppState, s: &HumanStep) -> Option<super::questions::Answering<'a>> {
-    s.thread_id.as_deref().map(|t| state.questions.hold_answer(t))
+/// hand-off goes on. The same for the hand-offs that wait for it in the chat they came from: hand them
+/// to [`super::delegation::follow_in_chat`] once its bot has heard.
+async fn hold_answer<'a>(state: &'a AppState, s: &HumanStep) -> Held<'a> {
+    let _thread = s.thread_id.as_deref().map(|t| state.questions.hold_answer(t));
+    let in_chat = match s.status.as_str() {
+        "open" => super::delegation::hold_in_chat(state, &s.kwant_id, &s.context_id(), s.created_at).await,
+        _ => None,
+    };
+    Held { _thread, in_chat }
 }
 
 /// Closes the steps bot `kwant_id` still has open in `thread_id`, with why, because its hand-off there
@@ -1202,12 +1214,13 @@ async fn watch_captcha(state: AppState, id: String, mut seen: bool) {
 /// at once, or a new turn in the chat if it already ended.
 async fn settle(state: &AppState, id: &str, outcome: Outcome) {
     let Ok(Some(open)) = state.db.get_human_step(id).await else { return };
-    let _answering = hold_answer(state, &open);
+    let mut held = hold_answer(state, &open).await;
     let Some(s) = close(state, id, outcome.status()).await else { return };
     tracing::info!(human_step_id = %s.id, status = %s.status, "CAPTCHA step closed by kwnt");
     if !state.human_steps.wake(&s.id, outcome) {
         resume(state, &s, outcome).await;
     }
+    super::delegation::follow_in_chat(state, held.in_chat.take(), &s.id, s.turn_id.as_deref());
 }
 
 // Routes
@@ -1276,7 +1289,7 @@ async fn finish(state: &AppState, id: &str, outcome: Outcome) -> Response {
     if s.status != "open" {
         return error(StatusCode::CONFLICT, format!("the step is already {}", s.status));
     }
-    let answering = hold_answer(state, &s);
+    let mut held = hold_answer(state, &s).await;
     let Some(s) = close(state, id, outcome.status()).await else {
         return error(StatusCode::CONFLICT, "the step was just closed");
     };
@@ -1296,7 +1309,8 @@ async fn finish(state: &AppState, id: &str, outcome: Outcome) -> Response {
     if !live {
         resume(state, &s, outcome).await;
     }
-    drop(answering);
+    super::delegation::follow_in_chat(state, held.in_chat.take(), &s.id, s.turn_id.as_deref());
+    drop(held);
     let siblings = match outcome {
         Outcome::Done => close_signed_in_siblings(state, &s).await,
         _ => Vec::new(),
@@ -1359,11 +1373,14 @@ async fn bot_name(state: &AppState, kwant_id: &str) -> String {
 /// tells its bot when `carry_on`: the waiting turn, or a new one. `false` when it wasn't open.
 async fn close_sibling(state: &AppState, id: &str, by: &HumanStep, reason: &str, carry_on: bool) -> bool {
     let Ok(Some(open)) = state.db.get_human_step(id).await else { return false };
-    let _answering = hold_answer(state, &open);
+    let mut held = hold_answer(state, &open).await;
     let Some(s) = close_with(state, id, Outcome::Done.status(), Some(reason)).await else { return false };
     say_closed(state, &s, reason, Some(by)).await;
-    if carry_on && !state.human_steps.wake(&s.id, Outcome::Done) {
-        resume(state, &s, Outcome::Done).await;
+    if carry_on {
+        if !state.human_steps.wake(&s.id, Outcome::Done) {
+            resume(state, &s, Outcome::Done).await;
+        }
+        super::delegation::follow_in_chat(state, held.in_chat.take(), &s.id, s.turn_id.as_deref());
     }
     true
 }
@@ -1500,14 +1517,15 @@ pub async fn close_gone_sign_ins(state: &AppState, shown: &str) -> Vec<String> {
             continue;
         }
         let reason = page_gone_reason(&bot_name(state, &step.kwant_id).await);
-        let answering = hold_answer(state, &step);
+        let mut held = hold_answer(state, &step).await;
         let Some(s) = close_with(state, &step.id, Outcome::ResolvedAuto.status(), Some(&reason)).await else { continue };
         tracing::info!(human_step_id = %s.id, sandbox_target = %target, "the sign-in page is gone from the step's page: closed it");
         say_closed(state, &s, &reason, None).await;
         if !state.human_steps.wake(&s.id, Outcome::ResolvedAuto) {
             resume(state, &s, Outcome::ResolvedAuto).await;
         }
-        drop(answering);
+        super::delegation::follow_in_chat(state, held.in_chat.take(), &s.id, s.turn_id.as_deref());
+        drop(held);
         closed.push(s.id.clone());
         closed.extend(close_signed_in_siblings(state, &s).await);
     }
