@@ -293,7 +293,7 @@ pub async fn night_tick(state: &AppState) -> Vec<String> {
         return Vec::new();
     }
     let mut done = Vec::new();
-    for space in state.db.list_spaces().await.unwrap_or_default().into_iter().filter(|s| s.archived_at.is_none()) {
+    for space in state.db.list_spaces().await.unwrap_or_default() {
         for kwant in state.db.list_kwants(&SpaceId::new(&space.id)).await.unwrap_or_default() {
             if state.db.memory_tidy_last_started(&kwant.id).await.ok().flatten().is_some_and(|at| at >= opened) {
                 continue;

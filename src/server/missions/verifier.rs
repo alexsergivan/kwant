@@ -776,12 +776,6 @@ pub async fn resume_after_restart(state: &AppState) {
             let _ = state.db.release_verifier_hold(&check_id, "the task left review").await;
             continue;
         }
-        // One that waited for its archived space never ran: it waits on
-        if crate::server::spaces::read_archived(state, &task.space_id).await == Some(true) {
-            live_set(&check_id, Some(Live { task_id, ..Default::default() }));
-            tokio::spawn(drive_boxed(state.clone(), task, check_id));
-            continue;
-        }
         let round = round_for(state, &task_id, &check_id).await;
         let v = NewVerdict {
             task_id: task_id.clone(),
@@ -830,8 +824,6 @@ async fn wait_for_checks(state: &AppState, task_id: &str, check_id: &str) -> boo
 
 /// The verification of `task` under hold `check_id`, one at a time server-wide.
 async fn drive(state: &AppState, task: &Task, check_id: &str) {
-    // Nothing starts in an archived space: the hold waits, before the lock, so it holds up no other
-    crate::server::spaces::restored(state, &task.space_id).await;
     let _one = ONE.lock().await;
     if !wait_for_checks(state, &task.id, check_id).await {
         return;

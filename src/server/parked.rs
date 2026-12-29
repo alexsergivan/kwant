@@ -5,7 +5,7 @@
 use super::routes::{scope_for, try_kwant_turn, TurnOpts, TurnScope};
 use super::AppState;
 use crate::db::models::Kwant;
-use crate::db::parked::{NewParkedTurn, ParkedTurn, SPACE_ARCHIVED};
+use crate::db::parked::{NewParkedTurn, ParkedTurn};
 use chrono::{DateTime, Utc};
 
 /// The line added to the give-up notice when the turn was parked, with the time on the person's
@@ -85,8 +85,7 @@ pub(super) async fn can_park(scope: &TurnScope, kwant: &Kwant, no_park: bool, de
 }
 
 /// [`park`], with why it waits: "usage_limit" or "bot_budget" (G2, see
-/// [`super::bot_budget`]). Budget holds keep every message in the chat (appended, oldest first), and
-/// so does [`SPACE_ARCHIVED`], which nobody is told about: the person archived the space.
+/// [`super::bot_budget`]). Budget holds keep every message in the chat (appended, oldest first).
 pub(super) async fn park_for(
     scope: &TurnScope,
     kwant: &Kwant,
@@ -124,10 +123,6 @@ pub(super) async fn park_for(
             "⏳ A retry for this chat is already set for when the limit resets.".into()
         });
     };
-    if reason == SPACE_ARCHIVED {
-        tracing::info!(kwant = %kwant.id, parked = %row.id, "turn held until its space is restored");
-        return None;
-    }
     if budget {
         tracing::info!(kwant = %kwant.id, parked = %row.id, "turn held: the bot is paused at its monthly budget");
         scope.state.scheduler_wake.notify_one();
@@ -206,11 +201,7 @@ async fn retry(state: &AppState, p: &ParkedTurn) -> bool {
     if super::channel_archive::read_archived(state, p.channel_id.as_deref()).await == Some(true) {
         return false;
     }
-    let archived = p.reason == SPACE_ARCHIVED;
     if let Some(d) = &p.delegation_id {
-        if archived {
-            return super::delegation::go_on_after_restore(state, d, p).await;
-        }
         let budget = p.reason == "bot_budget";
         // The turn after the person's late answer: it goes on with that answer, not with the task
         let answer = p.late_answer().map(|a| if budget { budget_retry_prompt(a) } else { retry_prompt(a) });
@@ -238,9 +229,8 @@ async fn retry(state: &AppState, p: &ParkedTurn) -> bool {
     let restart = p.reason == RESTART;
     // 0.9.5: a busy-browser retry (see [`super::busy_retry`]); its count rides on the reason
     let busy = super::busy_retry::retries_of(&p.reason);
-    // A restart's continuation and a busy-browser retry said so in the chat when they were parked, and
-    // the person restored the space themselves
-    if !restart && !archived && busy.is_none() {
+    // A restart's continuation and a busy-browser retry said so in the chat when they were parked
+    if !restart && busy.is_none() {
         let text = if budget {
             format!("{} can start new work again: running the message it held.", kwant.name)
         } else {
@@ -251,7 +241,7 @@ async fn retry(state: &AppState, p: &ParkedTurn) -> bool {
     }
     let prompt = if budget {
         budget_retry_prompt(&p.prompt)
-    } else if restart || archived || busy.is_some() {
+    } else if restart || busy.is_some() {
         p.prompt.clone()
     } else {
         retry_prompt(&p.prompt)
@@ -260,19 +250,10 @@ async fn retry(state: &AppState, p: &ParkedTurn) -> bool {
     tokio::spawn(async move {
         let _job = job;
         let mut opts = TurnOpts::default();
-        // One refused by an archive never ran, so it isn't a retry: a limit it meets now parks it
-        opts.retried = !archived;
+        opts.retried = true;
         opts.resumed_after_restart = restart;
         opts.busy_retries = busy.unwrap_or(0);
-        let result = try_kwant_turn(&scope, &kwant, prompt, opts).await;
-        // It goes on like the turn it stands for: what a lead hands on in its reply starts
-        if let (true, None, Ok(reply)) = (archived, &scope.thread_id, result) {
-            let msgs = scope.state.db.list_messages(&scope.context_id(&kwant), 100).await.unwrap_or_default();
-            let asked = super::human_steps::asked_besides_steps(&msgs).unwrap_or_else(|| super::human_steps::nothing_else_asked(&kwant.name));
-            super::routes::run_handoffs_boxed(&scope, std::slice::from_ref(&kwant.id), &[(kwant.clone(), reply)], &asked).await;
-            super::asks::consolidate(&scope).await;
-            super::stage_engine::start_next(&scope, &kwant).await;
-        }
+        let _ = try_kwant_turn(&scope, &kwant, prompt, opts).await;
     });
     true
 }

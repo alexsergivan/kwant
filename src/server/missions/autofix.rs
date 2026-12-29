@@ -999,10 +999,6 @@ async fn execute(state: &AppState, a: &Attempt) {
         emit_task(state, &task).await;
         return;
     }
-    // Its space is archived: the attempt stays scheduled, for the restore
-    if crate::server::spaces::is_archived(state, &task.space_id).await {
-        return;
-    }
     // Today's spending stop: the attempt stays scheduled ([`run_due`] starts it once it lifts),
     // and the task's history says why once a day
     if let Some(why) = crate::server::spend_stop::held(state, &task.space_id).await {

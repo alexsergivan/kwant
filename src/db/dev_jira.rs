@@ -515,8 +515,7 @@ impl Database {
     /// Sites that are on, in spaces with Dev mode on: what pickup polls.
     pub async fn dev_jira_sites_on(&self) -> Result<Vec<JiraSiteRow>, DbError> {
         Ok(sqlx::query_as(
-            "SELECT s.* FROM dev_jira_sites s JOIN dev_mode_spaces d ON d.space_id = s.space_id WHERE s.on_ = 1 AND d.on_ = 1 \
-             AND s.space_id NOT IN (SELECT id FROM spaces WHERE archived_at IS NOT NULL) ORDER BY s.space_id",
+            "SELECT s.* FROM dev_jira_sites s JOIN dev_mode_spaces d ON d.space_id = s.space_id WHERE s.on_ = 1 AND d.on_ = 1 ORDER BY s.space_id",
         )
         .fetch_all(&self.pool)
         .await?)

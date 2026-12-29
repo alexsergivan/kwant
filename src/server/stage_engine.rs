@@ -2723,10 +2723,6 @@ async fn chat_busy(state: &AppState, c: &Change, runner: &Kwant, msgs: &[Message
     if from_here.iter().any(|d| d.is_open() || state.turns.has_job(&d.id)) {
         return true;
     }
-    // Nothing starts in an archived space, so no nudge is counted there
-    if super::spaces::is_archived(state, &runner.space_id).await {
-        return true;
-    }
     // 32h: the person stopped a hand-off of this request, so the team stops with it
     let last_person = msgs.iter().rev().find(|m| super::routes::is_persons(m)).and_then(|m| m.created_at);
     if from_here.iter().any(|d| d.status == "cancelled" && last_person.is_none_or(|t| d.created_at >= t)) {

@@ -1097,7 +1097,7 @@ pub(super) async fn pause_point(id: &str) {
 
 /// The background part: the specialist's turn in the thread, then the report in the origin chat.
 async fn run(state: AppState, job: super::turns::JobGuard, d: Delegation, lead: Kwant, specialist: Kwant, how: RunAs) {
-    let RunAs { retried, after_restart, carry_on, sent_back, answer, refused } = how;
+    let RunAs { retried, after_restart, carry_on, sent_back, answer } = how;
     let told = match &answer {
         _ if carry_on.is_some() || sent_back.is_some() => Told::SentBack,
         Some(_) => Told::LateAnswer,
@@ -1146,9 +1146,9 @@ async fn run(state: AppState, job: super::turns::JobGuard, d: Delegation, lead: 
             lead = lead.name,
         ),
     };
-    let prompt = match answer.or(refused) {
+    let prompt = match answer {
         // The task is above in the thread: the bot goes on from there with the person's answer
-        Some(prompt) => prompt,
+        Some(answer) => answer,
         None => format!(
             "{opening}\n\n{task}{origin}{again}",
             task = crate::drivers::peer_message(&lead.name, &format!("Task: {}\n\n{}", d.title, d.task)),
@@ -1188,8 +1188,8 @@ async fn run(state: AppState, job: super::turns::JobGuard, d: Delegation, lead: 
     // free from here, so it doesn't read busy while the lead's resume runs.
     let reporting = state.turns.start_job([d.id.clone(), d.origin_context().unwrap_or(&lead.id).to_string()]);
     drop(job);
-    // A usage limit stopped it before anything happened, or its space is archived: it stays open and
-    // runs again when the limit resets or the space is restored
+    // A usage limit stopped it before anything happened: it stays open and runs again when the
+    // limit resets
     if outcome.is_err() {
         if let Ok(Some(p)) = state.db.parked_for_delegation(&d.id).await {
             return say_waiting(&state, &d, &specialist, &p).await;
@@ -1203,11 +1203,8 @@ async fn run(state: AppState, job: super::turns::JobGuard, d: Delegation, lead: 
 }
 
 /// Says in the chat `d` came from that it waits as `p` (a usage limit, or the specialist's monthly
-/// budget) and goes on by itself. Nothing when it waits for its space: the person archived it.
+/// budget) and goes on by itself.
 async fn say_waiting(state: &AppState, d: &Delegation, specialist: &Kwant, p: &crate::db::parked::ParkedTurn) {
-    if p.reason == crate::db::parked::SPACE_ARCHIVED {
-        return;
-    }
     let text = if p.reason == "bot_budget" {
         format!("{} is paused at its monthly budget; the hand-off “{}” runs when it resumes.", specialist.name, d.title)
     } else {
@@ -1232,9 +1229,6 @@ struct RunAs {
     /// The turn after the person's late answer waited for a limit (see [`wait_late`]): its whole
     /// prompt, which has the answer.
     answer: Option<String>,
-    /// The whole prompt of the turn that was refused while the space was archived: it runs as it was,
-    /// with what it said of an earlier run, a restart or the lead's review.
-    refused: Option<String>,
 }
 
 /// How the lead hears that a run ended (see [`finish`]).
@@ -2013,10 +2007,7 @@ async fn continue_lead(
     // job that held the chat while the result was reported, so the person stopped the lead's
     // resume before it began. The results stay posted and the cards stay as they are.
     let follow = super::outsider_turns::follow_batch(state, batch).await;
-    // Archiving the space cancels that job too, and is no Stop: the turn below is refused, and the
-    // lead hears the results once the space is restored
-    let archived = super::spaces::read_archived(state, &lead.space_id).await == Some(true);
-    if !archived && stop.is_some_and(CancellationToken::is_cancelled) {
+    if stop.is_some_and(CancellationToken::is_cancelled) {
         stop_reviews(state, batch).await;
         follow.deliver(state, &lead, Err("stopped".into())).await;
         return tracing::info!(delegation = %d.id, "the chat was stopped while its hand-off reported: the lead isn't resumed");
@@ -2265,10 +2256,6 @@ async fn review_turn_as(state: &AppState, batch: &[Delegation], kind: ReviewKind
     let reminder = kind == ReviewKind::Reminder;
     let Some(d) = batch.first() else { return false };
     let Ok(Some(lead)) = state.db.get_kwant(&d.lead_kwant_id).await else { return false };
-    // Before the ask is logged, so none is used up: the sweep asks once the space is restored
-    if super::spaces::is_archived(state, &lead.space_id).await {
-        return false;
-    }
     let context = d.origin_context().unwrap_or(&lead.id).to_string();
     let job = state.turns.start_job(std::iter::once(context).chain(batch.iter().map(|b| b.id.clone())));
     let Ok(scope) = scope_for(state, &lead, d.origin_channel_id.clone(), d.origin_thread_id.clone(), &job, d.depth - 1).await else {
@@ -2555,12 +2542,6 @@ pub async fn cancel_thread_delegation(state: &AppState, thread_id: &str) {
 pub async fn follow_ups(state: &AppState, now: chrono::DateTime<Utc>) -> usize {
     let due = state.db.take_due_follow_ups(now).await.unwrap_or_default();
     for d in &due {
-        // Nobody is told about work in an archived space, then or after the restore
-        if let Ok(Some(k)) = state.db.get_kwant(&d.specialist_kwant_id).await {
-            if super::spaces::read_archived(state, &k.space_id).await == Some(true) {
-                continue;
-            }
-        }
         let specialist = name_of(state, &d.specialist_kwant_id).await;
         let minutes = (now - d.created_at).num_minutes().max(1);
         let queued = d.status == "queued";
@@ -2681,22 +2662,6 @@ pub async fn retry_parked_for(state: &AppState, delegation_id: &str, budget: boo
     )
     .await;
     restart(state, d, RunAs { retried: true, answer, ..Default::default() }).await
-}
-
-/// Runs the turn of a hand-off that was refused while its space was archived (`p`), with the prompt it
-/// had. Its lead hears the result also when it had heard of an earlier one (the hand-off was sent back
-/// just before the archive).
-pub async fn go_on_after_restore(state: &AppState, delegation_id: &str, p: &crate::db::parked::ParkedTurn) -> bool {
-    let Ok(Some(d)) = state.db.get_delegation(delegation_id).await else {
-        return false;
-    };
-    if !d.is_open() {
-        return false;
-    }
-    forget_batches(&d.id);
-    let answer = p.late_answer().map(str::to_string);
-    let refused = answer.is_none().then(|| p.prompt.clone());
-    restart(state, d, RunAs { answer, refused, ..Default::default() }).await
 }
 
 /// Runs an open delegation's task again in its thread, as `how` says: after kwnt restarted during

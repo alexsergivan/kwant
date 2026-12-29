@@ -828,10 +828,7 @@ async fn record_skip(state: &AppState, m: &Mission, w: &Watch, last: Option<&Wat
 pub async fn tick(state: &AppState) {
     for w in state.db.all_watches().await.unwrap_or_default() {
         let Ok(Some(m)) = state.db.get_mission(&w.mission_id).await else { continue };
-        if m.status != "active"
-            || crate::server::channel_archive::is_archived(state, m.channel_id.as_deref()).await
-            || crate::server::spaces::is_archived(state, &m.space_id).await
-        {
+        if m.status != "active" || crate::server::channel_archive::is_archived(state, m.channel_id.as_deref()).await {
             continue;
         }
         let last = state.db.latest_watch_check(&m.id).await.ok().flatten();

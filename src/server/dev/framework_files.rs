@@ -447,10 +447,7 @@ pub async fn dismiss(State(state): State<AppState>, headers: HeaderMap, Path(id)
 pub async fn resume_held(state: &AppState) {
     let Ok(rows) = state.db.framework_files_held().await else { return };
     for r in rows {
-        if spend_stop::held(state, &r.space_id).await.is_some()
-            || crate::server::spaces::is_archived(state, &r.space_id).await
-            || turn_running(state, &r.thread_id)
-        {
+        if spend_stop::held(state, &r.space_id).await.is_some() || turn_running(state, &r.thread_id) {
             continue;
         }
         match state.db.get_thread(&r.thread_id).await {
