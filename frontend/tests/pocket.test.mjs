@@ -609,7 +609,40 @@ test('results card: one player "wins" by name, and as "Player 1" once names are 
   assert.deepEqual(await says(row('Quizzly Bears', 7, ['Ana', 'Ben'], 2), row('Table 6', 3, ['Dev'])), ['Quizzly Bears win', 'Ana, Ben · 7 points · 4 ahead', 'Winners: Quizzly Bears']);
   assert.deepEqual(await says(row('Table 6', 7, ['Dev']), row('Quizzly Bears', 3, ['Ana', 'Ben'], 2)), ['Table 6 win', 'Dev · 7 points · 4 ahead', 'Winners: Table 6'], 'a team of one');
   assert.deepEqual((await says(row('Table 6', 7, ['Dev']), row('Quizzly Bears', 7, ['Ana', 'Ben'], 2))).slice(0, 2), ['Table 6 and Quizzly Bears win', '7 points each']);
-  assert.equal((await says(row('Player 1', 0), row('Player 2', 0)))[1], '0 points', 'nobody scored: nobody is ahead');
+});
+
+const scoreRow = (name, points, members = [], players = 1) => ({ name, players, points, palette: null, members });
+const resultsOf = (...teams) => card('results', { results: { teams, margin: teams[1] ? teams[0].points - teams[1].points : null, missed: [], near_misses: null, near_misses_accepted: null } });
+const strip = (v) => v.host.querySelector('[data-winner]');
+const marked = (v) => [...v.host.querySelectorAll('tbody tr')].map((tr) => tr.classList.contains('font-semibold'));
+
+for (const [who, teams] of [
+  ['players', [scoreRow('Player 1', 0, ['Maya']), scoreRow('Player 2', 0, ['Ben'])]],
+  ['teams', [scoreRow('Quizzly Bears', 0, ['Ana', 'Ben'], 2), scoreRow('Table 6', 0, ['Dev'])]],
+  ['one player only', [scoreRow('Player 1', 0, ['Maya'])]],
+])
+  test(`results card, nobody scored, ${who}: "Final scores", no winner, no sticker, no marked row`, async () => {
+    const v = await resultsOf(...teams);
+    assert.deepEqual([...strip(v).querySelectorAll('p')].map((p) => p.textContent), ['Final scores', 'Nobody scored a point.']);
+    assert.equal(strip(v).textContent, 'Final scoresNobody scored a point.', 'nothing else in the strip');
+    assert.equal(strip(v).querySelector('svg'), null, 'no creature');
+    assert.equal(holos(v), 0);
+    assert.deepEqual(marked(v), teams.map(() => false));
+    assert.deepEqual([...v.host.querySelectorAll('tbody tr')].map((tr) => tr.children[0].textContent), teams.map((_, i) => String(i + 1)), 'the places stay');
+  });
+
+test('results card: one point is "1 point", also when shared', async () => {
+  const under = async (...teams) => strip(await resultsOf(...teams)).querySelectorAll('p')[1].textContent;
+  assert.equal(await under(scoreRow('Player 1', 1, ['Maya']), scoreRow('Player 2', 0, ['Ben'])), 'Player 1 · 1 point · 1 ahead');
+  assert.equal(await under(scoreRow('Player 1', 1, ['Maya']), scoreRow('Player 2', 1, ['Ben'])), '1 point each');
+});
+
+test('results card: a tie above 0 keeps its names, creature, sticker and marked first row', async () => {
+  const v = await resultsOf(scoreRow('Player 1', 3, ['Maya']), scoreRow('Player 2', 3, ['Ben']), scoreRow('Player 3', 0, ['Theo']));
+  assert.deepEqual([...strip(v).querySelectorAll('p')].map((p) => p.textContent), ['Maya and Ben win', '3 points each']);
+  assert.ok(strip(v).querySelector('svg'));
+  assert.equal(holos(v), 1);
+  assert.deepEqual(marked(v), [true, false, false]);
 });
 
 test('End the quiz now?: a leader in a quiz without teams "wins", a team "win"', async () => {
@@ -620,4 +653,24 @@ test('End the quiz now?: a leader in a quiz without teams "wins", a team "win"',
   };
   assert.equal(await says({ teams: 0, leader: { name: 'Maya', points: 3 } }), 'Maya wins with 3');
   assert.equal(await says({}), 'Quizzly Bears win with 1,840');
+});
+
+/** The question's words and its red button. */
+const endAsks = async (live) => {
+  const v = await card('live', { live: { ...raw('live').live, ...live } });
+  await click(button(v, 'End quiz'));
+  const box = v.host.querySelector('[data-confirm="end"]');
+  return [box.querySelector('p').textContent, box.querySelector('button').textContent];
+};
+
+test('End the quiz now?: a leader at 0 is not named, and the question promises scores, not winners', async () => {
+  const none = ['End the quiz now? Scores so far become the final results. Everyone sees the final scores, the link closes, and the results go to your chat.', 'End and show scores'];
+  assert.deepEqual(await endAsks({ teams: 0, leader: { name: 'Maya', points: 0 } }), none);
+  assert.deepEqual(await endAsks({ leader: { name: 'Quizzly Bears', points: 0 } }), none);
+});
+
+test('End the quiz now?: above 0, or with no leader sent, it still says winners', async () => {
+  const says = (part) => [`End the quiz now? Scores so far become the final results${part}. Everyone sees the winners, the link closes, and the results go to your chat.`, 'End and show winners'];
+  assert.deepEqual(await endAsks({ teams: 0, leader: { name: 'Maya', points: 1 } }), says(': Maya wins with 1'));
+  assert.deepEqual(await endAsks({ leader: null }), says(''));
 });

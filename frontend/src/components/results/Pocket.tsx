@@ -684,6 +684,8 @@ const ConfirmBox: React.FC<{ block: PocketBlock; kind: 'stop' | 'end'; busy: boo
   const yes = useRef<HTMLButtonElement | null>(null);
   useEffect(() => yes.current?.focus(), []);
   const leader = block.live?.leader;
+  // Known, and at 0: nobody has won yet, so the question promises scores, not winners.
+  const noWinner = !!leader && !somebodyWon(leader.points);
   // pa12 P3 (Mira must-fix 1): a made app has no scores or winners, so its End follows Split's pattern.
   const made = block.kit === 'made';
   const endQ = made ? `End ${block.name}?` : 'End the quiz now?';
@@ -691,7 +693,7 @@ const ConfirmBox: React.FC<{ block: PocketBlock; kind: 'stop' | 'end'; busy: boo
     kind === 'end' && made
       ? "The link closes now, and guests can't open the app any more."
       : kind === 'end'
-      ? `Scores so far become the final results${leader ? `: ${leader.name} ${winVerb(1, (block.live?.teams ?? 0) > 0)} with ${num(leader.points)}` : ''}. Everyone sees the winners, the link closes, and the results go to your chat.`
+      ? `Scores so far become the final results${leader && !noWinner ? `: ${leader.name} ${winVerb(1, (block.live?.teams ?? 0) > 0)} with ${num(leader.points)}` : ''}. Everyone sees the ${noWinner ? 'final scores' : 'winners'}, the link closes, and the results go to your chat.`
       : `${block.name} stops here: nothing more gets written or checked, and nobody can join. You can ask Quizmaster for a new one any time.`;
   return (
     <div
@@ -713,7 +715,7 @@ const ConfirmBox: React.FC<{ block: PocketBlock; kind: 'stop' | 'end'; busy: boo
           className={`inline-flex items-center justify-center gap-1.5 rounded-xl bg-bad-soft px-3.5 font-semibold text-bad hover:bg-bad/25 disabled:opacity-60 kw-focus ${BTN}`}
         >
           {busy ? <Loader2 size={14} className="motion-safe:animate-spin" aria-hidden="true" /> : <Square size={14} aria-hidden="true" />}
-          {kind === 'end' ? (made ? 'End it' : 'End and show winners') : 'Stop the quiz'}
+          {kind === 'end' ? (made ? 'End it' : noWinner ? 'End and show scores' : 'End and show winners') : 'Stop the quiz'}
         </button>
         <button type="button" onClick={onNo} disabled={busy} className={GHOST}>
           {kind === 'end' && !made ? 'Keep playing' : 'Keep going'}
@@ -1190,12 +1192,16 @@ const ResultsDeleteConfirm: React.FC<{ block: PocketBlock; busy: boolean; onYes:
   );
 };
 
-/** Who won, as the card says it. A quiz without teams calls its rows "Player 1", "Player 2", … and keeps each name in
- * `members` until it is deleted (quiz_kit.rs results); a team, also a team of one, has a name of its own. Everyone at
- * the top is named, unless nobody scored. */
-export function winLine(teams: PocketTeam[]): { who: string; verb: 'win' | 'wins'; players: boolean; tied: boolean } {
+/** Somebody won only if the best score is above 0: the big screen's rule (guest/src/screen/app.ts winners). */
+const somebodyWon = (best: number) => best > 0;
+
+/** Who won, as the card says it, or null when nobody scored. A quiz without teams calls its rows "Player 1",
+ * "Player 2", … and keeps each name in `members` until it is deleted (quiz_kit.rs results); a team, also a team of
+ * one, has a name of its own. Everyone at the top is named. */
+export function winLine(teams: PocketTeam[]): { who: string; verb: 'win' | 'wins'; players: boolean; tied: boolean } | null {
+  if (!somebodyWon(teams[0].points)) return null;
   const players = teams.every((t, i) => t.players === 1 && t.name === `Player ${i + 1}`);
-  const top = teams.filter((t, i) => i === 0 || (t.points > 0 && t.points === teams[0].points));
+  const top = teams.filter((t) => t.points === teams[0].points);
   const names = top.map((t) => (players && t.members[0]) || t.name);
   const who = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0];
   return { who, verb: winVerb(names.length, !players), players, tied: names.length > 1 };
@@ -1247,25 +1253,34 @@ const ResultsCard: React.FC<{ block: PocketBlock; results: PocketResults; ask: (
         </div>
       </header>
       <div className="relative flex flex-wrap items-center gap-3 rounded-2xl border border-sky-700 bg-sky-500/[0.08] px-3.5 py-3" data-winner>
-        <span className="flex shrink-0 -space-x-0.5 [&>svg]:h-[22px] [&>svg]:w-[22px] sm:[&>svg]:h-[30px] sm:[&>svg]:w-[30px]" aria-hidden="true">
-          {Array.from({ length: faces }, (_, i) => (
-            <TeamCreature key={i} palette={TEAM_PALETTES[(startAt + i) % TEAM_PALETTES.length]} size={30} />
-          ))}
-        </span>
-        <div className="min-w-[10rem] flex-1">
-          <p className="text-body font-bold text-zinc-50">{line.who} {line.verb}</p>
-          <p className="text-ui text-zinc-400 sm:text-meta">
-            {/* One player by name keeps the table's "Player 1" here; a tie is all named above, and nobody is ahead. */}
-            {line.tied || win.members.length === 0 ? '' : `${line.players ? win.name : win.members.join(', ')} · `}
-            {num(win.points)} points{line.tied ? ' each' : results.margin ? ` · ${num(results.margin)} ahead` : ''}
-          </p>
-        </div>
-        {/* Phone: the sticker takes its own line, so the team name keeps the width. */}
-        <span className="basis-full sm:basis-auto">
-          <Sticker tone="holo" icon={<Trophy size={12} aria-hidden="true" />} ariaLabel={`Winners: ${line.who}`}>
-            Winners
-          </Sticker>
-        </span>
+        {line ? (
+          <>
+            <span className="flex shrink-0 -space-x-0.5 [&>svg]:h-[22px] [&>svg]:w-[22px] sm:[&>svg]:h-[30px] sm:[&>svg]:w-[30px]" aria-hidden="true">
+              {Array.from({ length: faces }, (_, i) => (
+                <TeamCreature key={i} palette={TEAM_PALETTES[(startAt + i) % TEAM_PALETTES.length]} size={30} />
+              ))}
+            </span>
+            <div className="min-w-[10rem] flex-1">
+              <p className="text-body font-bold text-zinc-50">{line.who} {line.verb}</p>
+              <p className="text-ui text-zinc-400 sm:text-meta">
+                {/* One player by name keeps the table's "Player 1" here; a tie is all named above, and nobody is ahead. */}
+                {line.tied || win.members.length === 0 ? '' : `${line.players ? win.name : win.members.join(', ')} · `}
+                {num(win.points)} {win.points === 1 ? 'point' : 'points'}{line.tied ? ' each' : results.margin ? ` · ${num(results.margin)} ahead` : ''}
+              </p>
+            </div>
+            {/* Phone: the sticker takes its own line, so the team name keeps the width. */}
+            <span className="basis-full sm:basis-auto">
+              <Sticker tone="holo" icon={<Trophy size={12} aria-hidden="true" />} ariaLabel={`Winners: ${line.who}`}>
+                Winners
+              </Sticker>
+            </span>
+          </>
+        ) : (
+          <div className="min-w-[10rem] flex-1">
+            <p className="text-body font-bold text-zinc-50">Final scores</p>
+            <p className="text-ui text-zinc-400 sm:text-meta">Nobody scored a point.</p>
+          </div>
+        )}
       </div>
       <div className="relative grid grid-cols-1 gap-5 sm:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
         <div className="min-w-0">
@@ -1283,7 +1298,7 @@ const ResultsCard: React.FC<{ block: PocketBlock; results: PocketResults; ask: (
             </thead>
             <tbody>
               {[win, ...rest].map((t, i) => (
-                <tr key={`${t.name}-${i}`} className={`border-b border-hairline ${i === 0 ? 'bg-sky-500/[0.10] font-semibold text-zinc-50' : 'text-zinc-200'}`}>
+                <tr key={`${t.name}-${i}`} className={`border-b border-hairline ${line && i === 0 ? 'bg-sky-500/[0.10] font-semibold text-zinc-50' : 'text-zinc-200'}`}>
                   <td className="py-2 pl-2 tabular-nums">{i + 1}</td>
                   <td className="py-2">
                     <span className="flex items-center gap-2">
