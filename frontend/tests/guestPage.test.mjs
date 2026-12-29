@@ -1309,3 +1309,10 @@ test("quiz on the engine's views: an answer in the old shape is refused by the b
   assert.equal(b.handle('action', { name: 'answer', body: { q: 0, value: 9 } }).status, 400);
   assert.equal(b.handle('action', { name: 'answer', body: { q: 0, value: 1 } }).status, 200);
 });
+
+test('the score at the top of a phone: 0 pts, 1 pt, 2 pts', async () => {
+  for (const [score, words] of [[0, '0 pts'], [1, '1 pt'], [2, '2 pts'], [1240, '1,240 pts']]) {
+    const t = await open('rejoin', { overrides: { state: { ...scenarios.rejoin.state, me: { ...scenarios.rejoin.state.me, score } } } });
+    assert.equal(t.root.querySelector('[data-bar]').textContent, words);
+  }
+});

@@ -410,6 +410,24 @@ test('sheets: Escape closes and gives focus back; Tab stays inside the sheet', a
   t.app.gone(401);
 });
 
+test('end: one player "wins"; a team, also a team of one, keeps "win"; two at the top share first', async () => {
+  const says = async (scene, edit) => {
+    const t = await open(scene);
+    t.push(edit);
+    await flush();
+    await t.click('[data-k="end"]');
+    const s = t.$('[data-sheet="end"] .sh-text').textContent;
+    t.app.gone(401);
+    return s.match(/final results: (.*?)\. Everyone/)?.[1];
+  };
+  const maya = (b) => (b.players = [{ ...b.players[0], name: 'Maya', score: 3 }, { ...b.players[1], name: 'Ben', score: 1 }]);
+  assert.equal(await says('solo', maya), 'Maya wins with 3');
+  assert.equal(await says('solo', (b) => (maya(b), (b.players[0].name = 'Tom and Jerry'))), 'Tom and Jerry wins with 3', 'one player, whatever the name');
+  assert.equal(await says('solo', (b) => (maya(b), (b.players[1].score = 3))), 'Maya and Ben share first with 3');
+  assert.equal(await says('question', () => {}), 'Quizzly Bears win with 1,960');
+  assert.equal(await says('question', (b) => (b.players = b.players.filter((p) => p.team !== 'Quizzly Bears' || p.id === 'p1'))), 'Quizzly Bears win with 1,960', 'a team of one');
+});
+
 test('end: asks first and names the leader; Keep playing sends nothing; End and show winners sends host/end', async () => {
   const t = await open('question');
   await t.click('[data-k="end"]');
