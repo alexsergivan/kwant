@@ -10,11 +10,15 @@ use std::time::{Duration, SystemTime};
 const FIRST_SWEEP: Duration = Duration::from_secs(5 * 60);
 const SWEEP_EVERY: Duration = Duration::from_secs(15 * 60);
 
+/// How long after it ended a hand-off's folder waits for a lead that still has work: the longest
+/// usage limits reset weekly.
+const HANDED_IN: chrono::Duration = chrono::Duration::days(7);
+
 /// One sweep of `root` as of `now`. A chat with a turn that runs, waits in line or is about to
 /// come, or with open work ([`crate::db::Database::chats_with_open_work`]), keeps its folder. When
 /// that can't be read, nothing is removed.
 pub async fn sweep(state: &AppState, root: PathBuf, now: SystemTime) -> usize {
-    let open = match state.db.chats_with_open_work().await {
+    let open = match state.db.chats_with_open_work(chrono::Utc::now() - HANDED_IN).await {
         Ok(open) => open,
         Err(e) => {
             tracing::warn!(error = %e, "couldn't tell which chats still have work; their temp folders stay");
@@ -57,8 +61,8 @@ mod tests {
     use crate::router::LayaRouter;
     use crate::tools::ToolRunner;
 
-    /// A parked turn, an open hand-off with the chat that waits for it, a turn a restart cut off, a
-    /// question the person hasn't answered and a job in line each keep their chat's folder.
+    /// Everything that goes on by itself or when the person answers keeps its chat's folder, and
+    /// what a waiting lead was handed keeps its own; what only lies there done or stuck doesn't.
     #[tokio::test]
     async fn only_a_chat_with_no_work_left_loses_its_folder() {
         let tmp = tempfile::tempdir().unwrap();
@@ -88,6 +92,28 @@ mod tests {
             "INSERT INTO approvals (id, turn_id, kwant_id, tool_name, parameters, status, resume) VALUES ('a', 't', 'k', 'Bash', '{}', 'waiting', '{\"channel_id\":\"card\"}')",
             "INSERT INTO delegations (id, thread_id, lead_kwant_id, specialist_kwant_id, origin_thread_id, task, title, status, created_at) \
              VALUES ('d', 'hand-off', 'k', 's', 'lead', 'x', 'x', 'running', '2026-12-29 10:00:00')",
+            "INSERT INTO delegations (id, thread_id, lead_kwant_id, specialist_kwant_id, origin_thread_id, task, title, status, created_at, ended_at) \
+             VALUES ('f', 'for-parked', 'k', 's', 'parked', 'x', 'x', 'completed', '2026-01-01', strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now', '-6 days'))",
+            "INSERT INTO delegations (id, thread_id, lead_kwant_id, specialist_kwant_id, origin_thread_id, task, title, status, created_at, ended_at) \
+             VALUES ('g', 'its-helper', 's', 'u', 'for-parked', 'x', 'x', 'completed', '2026-01-01', strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now', '-6 days'))",
+            "INSERT INTO delegations (id, thread_id, lead_kwant_id, specialist_kwant_id, origin_thread_id, task, title, status, created_at, ended_at) \
+             VALUES ('h', 'long-ago', 'k', 's', 'parked', 'x', 'x', 'completed', '2026-01-01', strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now', '-8 days'))",
+            "INSERT INTO mcp_suggestions (id, space_id, kwant_id, channel_id, registry_name, registry_version, title, description, reason, plan, status, created_at) \
+             VALUES ('s', 'default', 'k', 'app', 'x', '1', 'x', 'x', 'x', '{}', 'pending', '2026-01-01')",
+            "INSERT INTO missions (id, space_id, title, status, lead_kwant_id, channel_id, budget_tokens, created_by, created_at, updated_at) \
+             VALUES ('m', 'default', 'x', 'active', 'k', 'mission', 1, 'person', '2026-01-01', '2026-01-01')",
+            "INSERT INTO tasks (id, space_id, mission_id, title, state, budget_tokens, source_kind, created_by, created_at, updated_at) \
+             VALUES ('due', 'default', 'm', 'x', 'ready', 1, 'mission', 'person', '2026-01-01', '2026-01-01')",
+            "INSERT INTO tasks (id, space_id, title, state, budget_tokens, source_kind, thread_id, created_by, created_at, updated_at) \
+             VALUES ('checked', 'default', 'x', 'review', 1, 'chat', 'check-waits', 'person', '2026-01-01', '2026-01-01')",
+            "INSERT INTO outcome_checks (id, task_id, kind, spec, status, requested_by, created_at) VALUES ('c', 'checked', 'http', '{}', 'waiting', 'person', '2026-01-01')",
+            "INSERT INTO tasks (id, space_id, title, state, budget_tokens, source_kind, thread_id, created_by, created_at, updated_at) \
+             VALUES ('again', 'default', 'x', 'failed', 1, 'chat', 'tries-again', 'person', '2026-01-01', '2026-01-01')",
+            "INSERT INTO task_failures (id, task_id, attempt, source, class, summary, created_at) VALUES ('f', 'again', 1, 'turn', 'transient', 'x', '2026-01-01')",
+            "INSERT INTO autofix_attempts (id, task_id, failure_id, strategy, idempotency_key, status, reason, created_at) \
+             VALUES ('a', 'again', 'f', 'wait_and_retry', 'x', 'scheduled', 'x', '2026-01-01')",
+            "INSERT INTO tasks (id, space_id, title, state, budget_tokens, source_kind, thread_id, created_by, created_at, updated_at) \
+             VALUES ('lies', 'default', 'x', 'review', 1, 'chat', 'for-review', 'person', '2026-01-01', '2026-01-01')",
             "INSERT INTO delegations (id, thread_id, lead_kwant_id, specialist_kwant_id, origin_thread_id, task, title, status, created_at) \
              VALUES ('e', 'handed-in', 'k', 's', 'lead-2', 'x', 'x', 'completed', '2026-12-29 10:00:00')",
         ] {
@@ -95,8 +121,8 @@ mod tests {
         }
         let in_line = state.turns.start_job(["in-line"]);
         let root = tmp.path().join("kwnt-work-1a2b3c4d");
-        let busy = ["parked", "cut-off", "direct", "asked", "card", "hand-off", "lead", "in-line"];
-        let rest = ["retried", "answered", "handed-in", "lead-2", "quiet"];
+        let busy = ["parked", "cut-off", "direct", "asked", "card", "hand-off", "lead", "for-parked", "its-helper", "app", "mission", "check-waits", "tries-again", "in-line"];
+        let rest = ["retried", "answered", "handed-in", "lead-2", "long-ago", "for-review", "quiet"];
         let folder = |chat: &str| WorkFolder::take(&root, chat).unwrap().path().to_path_buf();
         let (busy, rest) = (busy.map(folder), rest.map(folder));
         let later = SystemTime::now() + Duration::from_secs(48 * 3600);

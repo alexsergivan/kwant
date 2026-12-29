@@ -100,13 +100,13 @@ pub struct WorkFolder {
 }
 
 impl WorkFolder {
-    /// The folder of `chat` for a turn that starts now. `None` when there is no chat or the folder
+    /// The folder of `chat` in `root` for a turn that starts now. `None` when there is no chat or the folder
     /// can't be made: the turn then runs with the computer's temp folder, as it always did.
-    pub fn for_turn(chat: &str) -> Option<Self> {
+    pub fn for_turn(root: &Path, chat: &str) -> Option<Self> {
         if chat.is_empty() {
             return None;
         }
-        Self::take(&root(), chat).map_err(|e| tracing::warn!(error = %e, "couldn't make a chat's temp folder; its turn uses the usual one")).ok()
+        Self::take(root, chat).map_err(|e| tracing::warn!(error = %e, "couldn't make a chat's temp folder; its turn uses the usual one")).ok()
     }
 
     pub(crate) fn take(root: &Path, chat: &str) -> std::io::Result<Self> {
@@ -173,13 +173,44 @@ fn written(meta: &std::fs::Metadata) -> Option<SystemTime> {
     }
 }
 
-/// Whether anything in `dir`, or `dir` itself, was written less than [`KEEP`] before `now`. Links
-/// are looked at, never followed.
-fn written_lately(dir: &Path, now: SystemTime) -> bool {
+/// The disk something is on. A folder on another one than the folder around it is a mount. On
+/// Windows a drive in a folder is a link of its own kind, which is never followed.
+fn disk(meta: &std::fs::Metadata) -> u64 {
+    #[cfg(unix)]
+    return std::os::unix::fs::MetadataExt::dev(meta);
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        0
+    }
+}
+
+/// What is mounted on this computer, as Linux lists it. Read without touching the drives: one whose
+/// server is gone would hold the sweep up. Elsewhere [`disk`] alone tells.
+fn mount_list() -> String {
+    if cfg!(target_os = "linux") { std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default() } else { String::new() }
+}
+
+/// Whether `mounts` has something at or below `dir`, a folder in the root. Told by the last two
+/// names of `dir`, as the list may name the temp folder another way than `dir` does.
+fn listed(mounts: &str, dir: &Path) -> bool {
+    let names: Vec<_> = dir.iter().rev().take(2).map(|n| n.to_string_lossy()).collect();
+    let [name, root] = names.as_slice() else { return true };
+    let tail = format!("/{root}/{name}");
+    mounts.lines().filter_map(|l| l.split(' ').nth(4)).any(|at| at.split_once(&tail).is_some_and(|(_, rest)| rest.is_empty() || rest.starts_with('/')))
+}
+
+/// Whether `dir` or anything in it is `such`, or can't be looked at. Links are looked at, never
+/// followed, and nothing below what is `such` is.
+fn any_in(dir: &Path, such: impl Fn(&std::fs::Metadata) -> bool) -> bool {
     let mut left = vec![dir.to_path_buf()];
     while let Some(path) = left.pop() {
-        let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
-        if written(&meta).is_some_and(|at| !rested(at, now)) {
+        let meta = match std::fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return true,
+        };
+        if such(&meta) {
             return true;
         }
         if meta.is_dir() {
@@ -194,19 +225,27 @@ fn rested(at: SystemTime, now: SystemTime) -> bool {
     now.duration_since(at).is_ok_and(|age| age >= KEEP)
 }
 
-/// Deletes a folder [`sweep`] took out of the way. Links in it go, what they point to stays. Some
-/// tools leave folders nobody may write in (Go's module cache): those are opened up first.
-fn delete(dir: &Path) -> std::io::Result<()> {
+/// Deletes a folder [`sweep`] took out of the way, unless a drive is mounted in it: what is on that
+/// isn't kwant's. `home` is the root's disk. Links in it go, what they point to stays. Some tools
+/// leave folders nobody may write in (Go's module cache): those are opened up first.
+fn delete(dir: &Path, home: u64, mounts: &impl Fn() -> String) -> std::io::Result<()> {
+    let no_drive = || match listed(&mounts(), dir) || any_in(dir, |m| disk(m) != home) {
+        true => Err(std::io::Error::other("a drive is mounted in it")),
+        false => Ok(()),
+    };
+    no_drive()?;
     if std::fs::remove_dir_all(dir).is_ok() {
         return Ok(());
     }
     let mut left = vec![dir.to_path_buf()];
     while let Some(path) = left.pop() {
-        if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
+        if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir() && disk(&m) == home) {
             let _ = crate::fsx::set_mode(&path, 0o700);
             left.extend(std::fs::read_dir(&path).into_iter().flatten().flatten().map(|e| e.path()));
         }
     }
+    // Again, now that every folder can be looked into
+    no_drive()?;
     std::fs::remove_dir_all(dir)
 }
 
@@ -216,17 +255,23 @@ fn is_name(name: &str) -> bool {
 }
 
 /// Removes the folders in `root` whose chat had its last turn, and which were last written to,
-/// [`KEEP`] or more before `now`. Never one a turn holds or whose chat is `busy`. Returns how many.
+/// [`KEEP`] or more before `now`. Never one a turn holds, whose chat is `busy` or with a drive
+/// mounted in it. Returns how many.
 pub fn sweep(root: &Path, now: SystemTime, busy: impl Fn(&str) -> bool) -> usize {
+    sweep_with(root, now, busy, mount_list)
+}
+
+fn sweep_with(root: &Path, now: SystemTime, busy: impl Fn(&str) -> bool, mounts: impl Fn() -> String) -> usize {
     if !own_dir(root) {
         return 0;
     }
+    let Ok(home) = std::fs::symlink_metadata(root).map(|m| disk(&m)) else { return 0 };
     let mut removed = 0;
     for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
         let Ok(name) = entry.file_name().into_string() else { continue };
         // What an earlier sweep couldn't finish
         if name.split_once(GONE).is_some_and(|(n, _)| is_name(n)) && own_dir(&entry.path()) {
-            let _ = delete(&entry.path());
+            let _ = delete(&entry.path(), home, &mounts);
             continue;
         }
         let Some(name) = name.strip_suffix(CHAT_FILE).and_then(|n| n.strip_suffix('.')).filter(|n| is_name(n)) else { continue };
@@ -235,7 +280,9 @@ pub fn sweep(root: &Path, now: SystemTime, busy: impl Fn(&str) -> bool) -> usize
         let path = root.join(name);
         let there = std::fs::symlink_metadata(&path).is_ok();
         // Something else in the folder's place isn't kwant's
-        if busy(&chat) || (there && (!own_dir(&path) || written_lately(&path, now))) {
+        // The list of mounts first: nothing is looked at in a folder with a drive in it
+        let stays = || listed(&mounts(), &path) || !own_dir(&path) || any_in(&path, |m| disk(m) != home || written(m).is_none_or(|at| !rested(at, now)));
+        if busy(&chat) || (there && stays()) {
             continue;
         }
         let gone = root.join(format!("{name}{GONE}{}", uuid::Uuid::new_v4().simple()));
@@ -247,7 +294,7 @@ pub fn sweep(root: &Path, now: SystemTime, busy: impl Fn(&str) -> bool) -> usize
             let _ = std::fs::remove_file(root.join(format!("{name}.{CHAT_FILE}")));
         }
         if there {
-            match delete(&gone) {
+            match delete(&gone, home, &mounts) {
                 Ok(()) => removed += 1,
                 Err(e) => tracing::warn!(error = %e, "couldn't remove all of a chat's temp folder; trying again later"),
             }
@@ -308,7 +355,8 @@ mod tests {
 
     #[test]
     fn a_turn_without_a_chat_gets_none() {
-        assert!(WorkFolder::for_turn("").is_none());
+        let (_tmp, root) = temp();
+        assert!(WorkFolder::for_turn(&root, "").is_none() && !root.exists());
     }
 
     /// Sockets go in it too, and a Mac allows a socket's path 104 characters.
@@ -407,6 +455,55 @@ mod tests {
         }
         assert!(tmp.path().join("wgr/render.png").exists());
         assert_eq!(sweep(&tmp.path().join("not-there"), later(48), |_| false), 0);
+    }
+
+    /// The person's files on a drive a bot mounted there (sshfs, rclone) are not kwant's to delete.
+    #[test]
+    fn a_folder_with_a_drive_mounted_in_it_stays() {
+        let (_tmp, root) = temp();
+        let path = after_a_turn(&root, "chat-a", "a");
+        after_a_turn(&root, "chat-b", "b");
+        std::fs::create_dir(path.join("www")).unwrap();
+        std::fs::write(path.join("www/site.html"), "the person's").unwrap();
+        // The list may know the temp folder by another path, as on a Mac
+        let line = |at: &Path| format!("36 35 98:0 / /real/kwnt-work-1a2b3c4d/{} rw shared:1 - fuse.sshfs host:/site rw\n", at.strip_prefix(&root).unwrap().display());
+        assert_eq!(sweep_with(&root, later(48), |_| false, || line(&path.join("www"))), 1, "only the other chat's folder goes");
+        assert!(path.join("www/site.html").exists() && path.join("a").exists());
+        // One an earlier sweep took out of the way before the drive was seen
+        let gone = root.join(format!("{}{GONE}1", short("chat-a", 8)));
+        std::fs::rename(&path, &gone).unwrap();
+        for _ in 0..2 {
+            sweep_with(&root, later(48), |_| false, || line(&gone.join("www")));
+            assert!(gone.join("www/site.html").exists());
+        }
+        // Unmounted: it goes
+        sweep_with(&root, later(48), |_| false, String::new);
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+    }
+
+    /// Where there is no list, a mount shows by its disk's number.
+    #[cfg(unix)]
+    #[test]
+    fn nothing_on_another_disk_is_deleted() {
+        let (_tmp, root) = temp();
+        let path = after_a_turn(&root, "chat-a", "a");
+        let home = disk(&root.metadata().unwrap());
+        assert!(delete(&path, home + 1, &String::new).is_err());
+        assert!(path.join("a").exists());
+        delete(&path, home, &String::new).unwrap();
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_mount_is_told_by_its_place() {
+        let dir = Path::new("/tmp/kwnt-work-1a2b3c4d/0123456789abcdef");
+        let at = |place: &str| listed(&format!("31 34 0:7 / / rw - ext4 /dev/sda1 rw\n36 35 98:0 /site {place} rw shared:1 - fuse x rw\n"), dir);
+        for inside in ["/tmp/kwnt-work-1a2b3c4d/0123456789abcdef", "/tmp/kwnt-work-1a2b3c4d/0123456789abcdef/a/b", "/private/tmp/kwnt-work-1a2b3c4d/0123456789abcdef/www"] {
+            assert!(at(inside), "{inside}");
+        }
+        for beside in ["/tmp", "/tmp/kwnt-work-1a2b3c4d", "/tmp/kwnt-work-1a2b3c4d/0123456789abcdef.gone-1/www", "/tmp/kwnt-work-1a2b3c4d/fedcba9876543210/www"] {
+            assert!(!at(beside), "{beside}");
+        }
     }
 
     #[test]
