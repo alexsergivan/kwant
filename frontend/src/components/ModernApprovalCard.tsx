@@ -507,7 +507,10 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
   const botName = name ?? mcp?.kwant ?? s(approval.details?.kwant_name);
   const payment = paymentReason(approval);
   const credits = payment ? paymentCredits(approval) : null;
-  const tier = payment ? null : tierReason(approval.details);
+  // A change to a bot's tool settings: allowing covers this one call. Its note says "even with approvals off" too, so
+  // it stands alone where the Flight School one would show as well (Mira, Dec 29).
+  const settings = settingsReason(approval);
+  const tier = payment || settings ? null : tierReason(approval.details);
   const startedBy = payment || tier ? null : startedByNote(approval);
   const time = localClock(approval.asked_at);
   // A session allow doesn't count in a turn kwant started on its own (the server asks again),
@@ -515,8 +518,6 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
   const alwaysAsk = approval.details?.always_ask === true;
   // 26f: a lock, door, garage door, gate or alarm call always asks; its own field, not `always_ask`.
   const homeAlwaysAsk = approval.details?.home_always_ask === true;
-  // A change to a bot's tool settings: allowing covers this one call.
-  const settings = settingsReason(approval);
   // Lighter approvals part 2: a card that names its risk saves "Always allow" for this bot in every chat, a command
   // on your computer too (the server keeps it now); without a grant, today's rules.
   const grant = grantOf(approval);

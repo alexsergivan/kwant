@@ -217,6 +217,10 @@ test('approval card: a change to a tool settings file says why, once, and offers
   assert.match(html, /Allow once/);
   const shell = card({ id: 's2', tool_name: 'execute_shell', details: { source: 'local_shell', tool: 'execute_shell', arguments: { command: 'mkdir .claude' }, settings_reason: why } });
   assert.match(shell, /data-settings-note/);
+  const both = file({ settings_reason: why, tier_reason: 'Trainee asks before it writes' });
+  assert.match(both, /data-settings-note/);
+  assert.doesNotMatch(both, /data-tier-reason/, 'one note, not two');
+  assert.match(file({ tier_reason: 'Trainee asks before it writes' }), /data-tier-reason/);
   const plain = file({});
   assert.doesNotMatch(plain, /data-settings-note/);
   assert.match(plain, /Always this session/);

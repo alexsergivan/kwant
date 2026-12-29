@@ -15,7 +15,7 @@ use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 
 /// The card's one-line reason. Product copy is Mira's.
-pub const REASON: &str = "This file can change what bots may do here without asking. Always allow isn’t offered for it.";
+pub const REASON: &str = "This can change what bots may do without asking you. Changes like this always ask, even with approvals off.";
 
 /// The folders that hold such files, with the files and folders in them that count. The folder
 /// itself counts too: making, moving or linking it puts them all in place at once.
