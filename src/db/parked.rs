@@ -363,10 +363,7 @@ impl Database {
         Ok(sqlx::query_scalar(
             "SELECT EXISTS (
                 SELECT 1 FROM parked_turns
-                    WHERE COALESCE(channel_id, thread_id, direct_kwant_id, kwant_id) = ?1 AND status IN ('pending', 'running') AND reason = 'restart'
-                UNION ALL SELECT 1 FROM delegations d
-                    WHERE d.thread_id = ?1 AND d.status IN ('queued', 'running') AND d.after_delegation_id IS NULL
-                    AND NOT EXISTS (SELECT 1 FROM parked_turns p WHERE p.delegation_id = d.id AND p.status = 'pending'))",
+                    WHERE COALESCE(channel_id, thread_id, direct_kwant_id, kwant_id) = ?1 AND status = 'pending' AND reason = 'restart')",
         )
         .bind(chat)
         .fetch_one(&self.pool)

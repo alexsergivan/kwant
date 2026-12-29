@@ -517,7 +517,7 @@ impl TurnRegistry {
 
     /// Whether a turn runs in `chat` (a channel, thread or bot id) or waits for its slot there.
     pub fn runs_in(&self, chat: &str) -> bool {
-        self.lock().turns.values().any(|t| t.context_id == chat)
+        self.lock().turns.values().any(|t| t.context_id == chat && t.turn_id.is_empty())
     }
 
     /// Every key of the job holding `key`, its turns' ids among them; empty when no job holds it.

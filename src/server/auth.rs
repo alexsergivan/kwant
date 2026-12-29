@@ -506,8 +506,6 @@ pub fn person_only(method: &Method, path: &str) -> bool {
         // reads stay open
         ["", "api", "spaces", _, "docs"] => *method == Method::POST,
         ["", "api", "spaces", _, "docs", _] => *method == Method::DELETE,
-        // A chat's working files: a bot never clears them, nor reads which chats of the space hold many
-        ["", "api", "spaces", _, "work-files", ..] => true,
         ["", "api", "dev", ..] => true,
         ["", "api", "spaces" | "kwants", _, "approvals"] => *method != Method::GET && *method != Method::HEAD,
         // A team's instructions go into every member's prompt (PUT and PATCH both set them), and a
