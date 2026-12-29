@@ -617,6 +617,12 @@ impl Env {
     fn calls_with(&self, words: &str) -> usize {
         self.asked.lock().unwrap().iter().filter(|p| p.contains(words)).count()
     }
+
+    /// How many turns asked the model with `words`. A turn's first request asks for its token counts;
+    /// when that one is refused, the driver sends it once more without them, in the same turn.
+    fn turns_with(&self, words: &str) -> usize {
+        self.asked.lock().unwrap().iter().filter(|p| p.contains(words) && p.contains("\"stream_options\":{")).count()
+    }
 }
 
 /// The hand-off fails with the line, and its thread shows that as a failed turn, not as the
@@ -1035,7 +1041,7 @@ impl Env {
     async fn review_and_look_again(&self) -> kwnt::db::missions::Task {
         let d = self.reports_back("Write the digest", REVIEW_IT).await;
         assert_eq!(d["status"], "completed", "{d}");
-        assert_eq!(self.calls_with(REVIEW_IT), 1, "no reminder straight after the review turn");
+        assert_eq!(self.turns_with(REVIEW_IT), 1, "no reminder straight after the review turn");
         let id = d["id"].as_str().unwrap();
         // It registers a reminder's job before it returns
         missions::listener::sweep_unreviewed(&self.state, Duration::ZERO).await;
@@ -1089,7 +1095,8 @@ async fn a_review_that_failed_otherwise_still_gets_its_reminder() {
     })
     .await;
     let card = env.review_and_look_again().await;
-    assert_eq!((env.calls_with(REVIEW_IT), card.state.as_str()), (2, "review"));
+    assert_eq!((env.turns_with(REVIEW_IT), card.state.as_str()), (2, "review"));
+    assert_eq!(env.calls_with(REVIEW_IT), 4, "each of the two turns sent its refused request once more, without the counts");
 }
 
 // stopped-review-card-says-so: a card nobody will review names no reviewer
