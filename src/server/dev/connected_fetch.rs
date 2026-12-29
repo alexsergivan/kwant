@@ -465,7 +465,7 @@ async fn fetch(state: &AppState, src: Source, dir: &Path, p: &PinnedFetch) -> Re
 
 /// The longest command [`lend`] reads.
 const MAX_READ: usize = 32 * 1024;
-/// The most pull requests one command may fetch by number.
+/// The most pull requests, or commits, one command may fetch by number or id.
 const MAX_PULLS: usize = 20;
 /// The folder in the system's temp folder each [`Lent`] has, before its id.
 const LENT_PREFIX: &str = "kwant-fetch-";
@@ -475,6 +475,8 @@ const LENT_PREFIX: &str = "kwant-fetch-";
 struct Wants {
     /// `refs/pull/<n>/head` or `/merge` for each pull request it names.
     pulls: Vec<String>,
+    /// The commits it fetches by their full id, which may be on no branch.
+    ids: Vec<String>,
     /// A `git pull` that doesn't say how it ends (`--ff-only`, `--rebase`): the repo's settings do.
     pull: bool,
 }
@@ -528,8 +530,7 @@ fn pull_ref(rest: &str) -> Option<String> {
 /// `pull/$n/head`, `refs/notes/x`): git would say they don't exist, which isn't so. What a refspec
 /// writes in the bot's own repo (after the `:`) may be any ref.
 fn pulls_in(command: &str, calls: &[Vec<&str>]) -> Option<Vec<String>> {
-    for word in calls.iter().filter(|c| fetches(c)).flat_map(|c| &c[1..]) {
-        let from = word.trim_start_matches(['+', '^']).split(':').next().unwrap_or_default();
+    for from in sources(calls) {
         let short = from.strip_prefix("refs/");
         let fine = match (short.unwrap_or(from).strip_prefix("pull/"), short) {
             (Some(rest), _) => pull_ref(rest).is_some(),
@@ -548,6 +549,23 @@ fn pulls_in(command: &str, calls: &[Vec<&str>]) -> Option<Vec<String>> {
             out.push(one);
         }
     }
+    (out.len() <= MAX_PULLS).then_some(out)
+}
+
+/// What each fetch in `calls` asks for: its words, without what a refspec writes in the bot's repo.
+fn sources<'a>(calls: &'a [Vec<&'a str>]) -> impl Iterator<Item = &'a str> {
+    calls.iter().filter(|c| fetches(c)).flat_map(|c| &c[1..]).map(|w| w.trim_start_matches(['+', '^']).split(':').next().unwrap_or_default())
+}
+
+/// The commits `command` fetches by their full id. With a variable in a fetch, every full id in the
+/// command may be the one. `None` when there are too many.
+fn ids_in(command: &str, calls: &[Vec<&str>]) -> Option<Vec<String>> {
+    let mut out: Vec<String> = sources(calls).filter(|w| git::is_sha(w)).map(str::to_string).collect();
+    if sources(calls).any(|w| w.contains('$')) {
+        out.extend(command.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| git::is_sha(w)).map(str::to_string));
+    }
+    out.sort();
+    out.dedup();
     (out.len() <= MAX_PULLS).then_some(out)
 }
 
@@ -577,7 +595,12 @@ fn wants(command: &str) -> Option<Wants> {
     if command.contains("FETCH_HEAD") && any(&|sub, _| matches!(sub, "merge" | "fmt-merge-msg")) {
         return None;
     }
-    if any(&|sub, a| sub == "pull" && a.iter().any(|a| matches!(*a, "--no-ff" | "--no-rebase" | "--rebase=false"))) {
+    if any(&|sub, a| sub == "pull" && a.iter().any(|a| matches!(*a, "--ff" | "--no-ff" | "--no-rebase" | "--rebase=false"))) {
+        return None;
+    }
+    // `git -c pull.rebase=false pull`, `git config pull.ff true; git pull`
+    let only = |key: &str, value: &str| command.match_indices(key).all(|(at, _)| command[at + key.len()..].trim_start_matches(['=', ' ']).starts_with(value));
+    if any(&|sub, _| sub == "pull") && !(only("pull.rebase", "true") && only("pull.ff", "only")) {
         return None;
     }
     let reads = any(&|sub, a| (sub == "remote" && matches!(a.first(), Some(&("-v" | "--verbose" | "get-url" | "show")))) || a.contains(&"--get-url"));
@@ -586,7 +609,7 @@ fn wants(command: &str) -> Option<Wants> {
         return None;
     }
     let says = |a: &&str| *a == "--ff-only" || *a == "-r" || a.starts_with("--rebase");
-    Some(Wants { pulls: pulls_in(command, &calls)?, pull: any(&|sub, a| sub == "pull" && !a.iter().any(says)) })
+    Some(Wants { pulls: pulls_in(command, &calls)?, ids: ids_in(command, &calls)?, pull: any(&|sub, a| sub == "pull" && !a.iter().any(says)) })
 }
 
 /// The remote of a repo with these `settings` ([`Repo::remote_settings`]) that [`lend`] stands in
@@ -612,7 +635,7 @@ fn remote_in(settings: &[(String, String)]) -> Option<(String, String)> {
 /// Whether a plain `git pull` may make a merge commit in a repo with these `settings`.
 fn pull_merges(settings: &[(String, String)]) -> bool {
     let off = |v: &str| matches!(v.to_ascii_lowercase().as_str(), "false" | "no" | "off" | "0");
-    settings.iter().any(|(k, v)| (k == "pull.rebase" || k == "pull.ff" || k == "merge.ff" || (k.starts_with("branch.") && k.ends_with(".rebase"))) && off(v))
+    settings.iter().any(|(k, v)| (k == "pull.ff" && !v.eq_ignore_ascii_case("only")) || (k == "pull.rebase" || k == "merge.ff" || (k.starts_with("branch.") && k.ends_with(".rebase"))) && off(v))
 }
 
 /// The settings that make git read `url`, a GitHub address, from the folder `copy`: written with
@@ -719,6 +742,7 @@ pub async fn lend(state: &AppState, kwant_id: &str, command: &str, folder: &Path
     let push_too = src.repo.push_url(&remote).await.is_ok_and(|p| p == src.raw);
     let mut more = vec!["+refs/tags/*:refs/tags/*".to_string(), git::head_spec()];
     more.extend(wants.pulls.iter().map(|r| format!("+{r}:{r}")));
+    more.extend(wants.ids.iter().map(|id| git::id_spec(id)));
     let lent = async {
         let Filled { scratch, mirror, .. } = fill(state, &src, &root, &more).await?;
         mirror.stand_in().await?;
@@ -1158,7 +1182,7 @@ mod tests {
     // ---- every-fetch-uses-the-connection ----
 
     fn wanted(pulls: &[&str], pull: bool) -> Option<Wants> {
-        Some(Wants { pulls: pulls.iter().map(|p| p.to_string()).collect(), pull })
+        Some(Wants { pulls: pulls.iter().map(|p| p.to_string()).collect(), ids: Vec::new(), pull })
     }
 
     #[test]
@@ -1181,6 +1205,7 @@ mod tests {
             "git merge origin/main; git fetch",
             "git pull --ff-only origin main; git log",
             "git pull --rebase",
+            "git -c pull.ff=only -c pull.rebase=true pull --rebase",
             "git fetch origin main:refs/qa/main; git show refs/qa/main:src/pull/mod.rs",
         ] {
             assert_eq!(wants(c), wanted(&[], false), "{c}");
@@ -1193,6 +1218,17 @@ mod tests {
         // Where it is written in the bot's repo is the bot's business, and a loop names them elsewhere
         let mine = "git fetch origin +pull/12/head:refs/qa/12; for r in pull/7/head; do git fetch origin $r; done";
         assert_eq!(wants(mine), wanted(&["refs/pull/12/head", "refs/pull/7/head"], false));
+    }
+
+    #[test]
+    fn a_commit_fetched_by_its_full_id_is_named_to_github() {
+        let (a, b) = ("a1".repeat(20), "b2".repeat(20));
+        let ids = |c: &str| wants(c).unwrap().ids;
+        assert_eq!(ids(&format!("git worktree list; git fetch origin {a} +{b}:refs/qa/b")), [a.clone(), b.clone()]);
+        assert_eq!(ids(&format!("S={a}; git fetch -q origin \"$S\" && git checkout -q $S")), [a.clone()]);
+        assert_eq!(ids(&format!("git fetch origin main; git show {a}")), Vec::<String>::new(), "only shown");
+        assert_eq!(ids(&format!("git fetch origin main:{a}")), Vec::<String>::new());
+        assert_eq!(ids("git fetch origin a1b2c3d"), Vec::<String>::new(), "GitHub takes full ids only");
     }
 
     #[test]
@@ -1214,6 +1250,9 @@ mod tests {
             "git fetch origin main; git merge FETCH_HEAD",
             "git pull --no-rebase origin main",
             "git pull --no-ff",
+            "git pull --ff origin main",
+            "git -c pull.rebase=false pull",
+            "git config pull.ff true && git pull",
             "git fetch; git remote add x $(git remote get-url origin)",
             "git fetch; git clone \"$(git remote get-url origin)\" /tmp/x",
             // Its own settings for git
@@ -1235,7 +1274,7 @@ mod tests {
         assert_eq!(remote_in(&set(&[("remote.origin.url", "u"), ("remote.origin.url", "v")])), None, "two addresses");
         assert_eq!(remote_in(&set(&[("remote.origin.url", "u"), ("remote.origin.fetch", rule), ("remote.origin.fetch", "+refs/pull/*/head:refs/pr/*")])), None);
         assert_eq!(remote_in(&[]), None);
-        assert!(pull_merges(&set(&[("pull.rebase", "false")])) && pull_merges(&set(&[("branch.main.rebase", "No")])) && pull_merges(&set(&[("pull.ff", "false")])));
+        assert!(pull_merges(&set(&[("pull.rebase", "false")])) && pull_merges(&set(&[("branch.main.rebase", "No")])) && pull_merges(&set(&[("pull.ff", "true")])));
         assert!(!pull_merges(&set(&[("pull.rebase", "true"), ("pull.ff", "only"), ("branch.main.remote", "origin")])));
     }
 

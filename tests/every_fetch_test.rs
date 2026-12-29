@@ -438,6 +438,16 @@ async fn ls_remote_a_plain_pull_and_a_pull_request_work_too() {
     let (_, code, out, err) = w.bash("l3", "git worktree list >/dev/null; git fetch -q origin pull/7/head:pr-7 && git rev-parse pr-7").await;
     assert_eq!((code, out), (0, format!("{feat}\n")), "{err}");
 
+    // A commit that is on no branch any more, by its id
+    git(&w.lead, &["checkout", "-q", "--detach"]);
+    let loose = commit(&w.lead, "src/loose.js", "export const l = 1;\n", "Loose");
+    git(&w.lead, &["push", "-q", w.origin.to_str().unwrap(), "HEAD:refs/heads/soon-gone"]);
+    git(&w.lead, &["push", "-q", w.origin.to_str().unwrap(), ":refs/heads/soon-gone"]);
+    git(&w.lead, &["checkout", "-q", "main"]);
+    let by_id = format!("git worktree list >/dev/null; git fetch -q origin {loose} && git log --format=%s -1 {loose}");
+    let (_, code, out, err) = w.bash("l3b", &by_id).await;
+    assert_eq!((code, out.as_str()), (0, "Loose\n"), "{err}");
+
     let (_, code, out, err) = w.bash("l4", "git pull -q; git rev-parse HEAD").await;
     assert_eq!((code, out), (0, format!("{tip}\n")), "{err}");
     let tip = w.lands(2);

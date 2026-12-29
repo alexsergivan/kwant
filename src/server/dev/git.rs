@@ -2284,6 +2284,12 @@ const MAX_KNOWN: usize = 5000;
 /// ([`Repo::stand_in`]).
 const OWN_REFS: &str = "refs/kwant";
 
+/// The refspec that brings one commit, by its full id, into a mirror for [`Repo::stand_in`]: it may
+/// be on no branch.
+pub fn id_spec(sha: &str) -> String {
+    format!("+{sha}:{OWN_REFS}/want/{sha}")
+}
+
 /// The refspec that brings GitHub's `HEAD` into a mirror for [`Repo::stand_in`].
 pub fn head_spec() -> String {
     format!("+HEAD:{OWN_REFS}/head")
