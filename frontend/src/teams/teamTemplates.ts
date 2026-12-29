@@ -4,7 +4,7 @@
 // tests and shots run against the wire-format fixtures in templateFixtures.ts and suggestFixtures.ts.
 import { personFetch } from '../auth';
 import { timeText } from '../clock';
-import type { ConnectionsList } from '../connections';
+import type { CatalogEntry, ConnectionsList } from '../connections';
 
 // ---------------------------------------------------------------------------------------------------
 // Types. The internal shapes the sheet uses; `Wire*` are api.md's, turned into these by the client.
@@ -519,6 +519,10 @@ const APPS_FOR: Record<'mail' | 'calendar' | 'crm', { slugs?: string[]; named: R
   crm: { named: /hubspot|pipedrive|salesforce|crm|zoho|attio|close\.com|copper/i },
 };
 
+/** The apps signed in on Composio. None while it refuses the key: the server still sends the last list it heard. */
+const composioApps = (c: CatalogEntry | undefined): BotApp[] =>
+  c?.problem?.action === 'replace_key' ? [] : (c?.apps_connected ?? []).map(({ slug, name }) => ({ slug, name }));
+
 /** The apps `bots` can use: the ones signed in on Composio while it is on for one of them (none when kwant can't
  *  know them, `apps_known: false`), and the tool servers the person added. A Loose ends mailbox or a saved website
  *  login is not one, whatever it is called: bots can't read mail with it. Without `bots`, any bot counts. */
@@ -527,7 +531,7 @@ export function botApps(list: Partial<Pick<ConnectionsList, 'connections' | 'cat
   const composio = (list.catalog ?? []).find((c) => c.id === 'composio');
   const on = !!composio?.enabled && composio.apps_known !== false && mcp.some((c) => c.id === composio.connection_id);
   return [
-    ...(on ? composio.apps_connected ?? [] : []).map(({ slug, name }) => ({ slug, name })),
+    ...(on ? composioApps(composio) : []),
     ...mcp.filter((c) => c.status === 'connected').map(({ name }) => ({ name })),
   ];
 }
@@ -536,7 +540,7 @@ export function composioGap(list: Partial<Pick<ConnectionsList, 'connections' | 
   const composio = (list.catalog ?? []).find((c) => c.id === 'composio');
   const usable = botApps(list, bots);
   return {
-    unused: (composio?.apps_connected ?? []).filter((a) => !usable.some((u) => u.slug === a.slug)).map(({ slug, name }) => ({ slug, name })),
+    unused: composioApps(composio).filter((a) => !usable.some((u) => u.slug === a.slug)),
     // Without `can_connect` the link names no Composio user; with it, `apps_known: false` only means no answer yet.
     unseen: composio?.mode === 'url' && composio.apps_known === false && !composio.can_connect,
   };

@@ -256,6 +256,8 @@ test('botApps: apps on Composio and tool servers the team can use, never a mailb
   assert.deepEqual(m.botApps(connectionsList({ apps_connected: [] }), ['b_lead']), [], 'a mailbox called shop@gmail.com or a login for outlook.live.com is no app');
   assert.deepEqual(m.botApps(connectionsList({ enabled: false }), ['b_lead']), [], 'Composio is off');
   assert.deepEqual(m.botApps(connectionsList({ apps_known: false }), ['b_lead']), [], 'kwant can’t know');
+  assert.deepEqual(m.botApps(connectionsList({ problem: { message: 'x', action: 'replace_key' } }), ['b_lead']), [], 'Composio refuses the key; the list is the last one heard');
+  assert.deepEqual(m.botApps(connectionsList({ problem: { message: 'x', action: 'try_again' } }), ['b_lead']), [GMAIL], 'Composio is only out of reach');
   assert.deepEqual(m.botApps(connectionsList(), ['b_other']), [], 'none of the team’s bots may use it');
   assert.deepEqual(m.botApps(connectionsList()), [GMAIL], 'a team whose bots we don’t know');
   const own = { connections: [{ id: 'mcp:g', kind: 'mcp', name: 'Gmail MCP', status: 'connected', used_by: [{ id: 'b_lead', name: 'x' }] }], catalog: [] };
@@ -278,6 +280,8 @@ test('Connect email says why a connected app doesn’t count: one sentence, the 
   // Composio just hasn't answered yet: nothing is claimed about the link
   assert.match(see(connectionsList({ ...link, can_connect: true }), ['b_lead']).note, /only for Loose ends/);
   assert.equal(see(connectionsList({ mode: 'connect', apps_known: false, apps_connected: [] }), ['b_lead'], { state: 'none' }).note, undefined);
+  // A refused key is not about which bots may use it
+  assert.deepEqual(see(connectionsList({ problem: { message: 'x', action: 'replace_key' } }), ['b_lead'], { state: 'none' }), { state: 'req', text: email.why });
   // Another app nobody can use is not this step's business
   assert.equal(see(connectionsList({ enabled: false, apps_connected: [{ slug: 'slack', name: 'Slack' }] }), ['b_lead'], { state: 'none' }).note, undefined);
   assert.deepEqual(see(connectionsList(), ['b_lead']), { state: 'done', text: 'Connected · Gmail' });
