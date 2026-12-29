@@ -99,13 +99,14 @@ async fn a_page_that_rested_asks_like_any_other() {
     }
 }
 
-/// It hung while the bot read it, and answers again when the next step comes.
+/// It hung while the bot read it, and answers again when the next step comes. A turn of its own for
+/// each step: a turn stops a read that failed three times the same way.
 #[tokio::test]
 async fn a_page_that_hung_asks_like_any_other_once_it_is_back() {
     let (browser, env) = open().await;
-    let token = start(&env, &running(&env, "hung")).await;
     browser.shows([checkout()]);
-    for args in steps() {
+    for (i, args) in steps().into_iter().enumerate() {
+        let token = start(&env, &running(&env, &format!("hung-{i}"))).await;
         browser.hangs.store(true, Ordering::SeqCst);
         let (text, failed) = soon(call_tool(env.app.clone(), token.clone(), "browser_page", json!({}))).await;
         assert!(failed, "{text}");
