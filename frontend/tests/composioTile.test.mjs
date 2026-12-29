@@ -18,8 +18,10 @@ g.window.HTMLElement.prototype.scrollIntoView ??= () => {};
 const m = await loadBundled(`
   export { ComposioTile, shortList, removeQuestion } from './src/components/ComposioTile';
   export { ConnectionsError } from './src/connections';
+  import * as connections from './src/connections';
+  export const COMPOSIO_ADDED_HERE = connections.COMPOSIO_ADDED_HERE;
   export { createRoot } from 'react-dom/client';
-  export { createElement } from 'react';
+  export { createElement, useState } from 'react';
 `);
 const h = m.createElement;
 const PLUMBING = /\b(MCP|header|user_id|toolkit|server URL|connector)\b/i;
@@ -153,6 +155,49 @@ test('the advanced link form is the only place that says MCP', async () => {
   await submit(form);
   assert.deepEqual(links, [['https://backend.composio.dev/v3/mcp/x', '', false]]);
   assert.equal(text(form.querySelector('[role="alert"]')), 'Composio already added.');
+});
+
+test('adding it when it is there already: the tile says what to do here, loads it, and keeps the words and the focus', async () => {
+  const HERE = 'Composio is already added, so nothing was saved. You can change it here.';
+  const already = () => { throw new m.ConnectionsError('Composio is already added. Replace its key on the Composio tile instead.', 409, 'replace_key'); };
+  const link = async (host) => {
+    await click(host.querySelector('[data-composio-link-toggle]'));
+    const url = host.querySelector('[data-composio-link-form] input[type="url"]');
+    await fill(url, 'https://backend.composio.dev/v3/mcp/x');
+    url.focus();
+    await submit(url.form);
+  };
+  const key = async (host) => {
+    const field = host.querySelector('[data-composio-key-field] input');
+    await fill(field, 'ck_abc');
+    field.focus();
+    await submit(field.form);
+  };
+  for (const [way, send] of [['a key', key], ['a link', link]]) {
+    let load, changed = 0;
+    const Page = () => {
+      const [now, set] = m.useState(entry());
+      load = () => set(added());
+      return h(m.ComposioTile, { entry: now, usedBy: [], initialOpen: 'add', api: stubApi({ addKey: async () => already() }).api, onAddLink: async () => m.COMPOSIO_ADDED_HERE ?? 'Composio is already added. Change it under Other things.', onChanged: () => changed++ });
+    };
+    const host = document.body.appendChild(document.createElement('ul')), root = m.createRoot(host);
+    const gone = () => mounted.delete(gone) && (root.unmount(), host.remove());
+    mounted.add(gone);
+    root.render(h(Page));
+    await settle();
+    await send(host);
+    assert.ok(text(host.querySelector('[role="alert"]')).startsWith(HERE), `${way}: ${text(host.querySelector('[role="alert"]'))}`);
+    assert.equal(changed, 1, `${way}: the page loads it`);
+    load();
+    await settle();
+    assert.equal(text(host.querySelector('[data-composio-notice]')), HERE, way);
+    assert.doesNotMatch(host.querySelector('[data-composio-notice]').className, /-ok/, `${way}: not green, nothing was saved`);
+    assert.ok(host.querySelector('[data-composio-replace]'), `${way}: its buttons are there`);
+    assert.ok(host.contains(document.activeElement), `${way}: the focus stays on the tile`);
+    await click(host.querySelector('[data-composio-replace]'));
+    assert.ok(!host.querySelector('[data-composio-notice]'), `${way}: the words go once you change it`);
+    gone();
+  }
 });
 
 test('on: chip, facts, and Choose bots · Replace key · Turn off · Remove', async () => {

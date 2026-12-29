@@ -571,7 +571,7 @@ impl InstallPlan {
         let mut out_headers = self.fixed_headers.clone();
         for (kind, given) in [("env", env), ("header", headers)] {
             if let Some(unknown) = given.keys().find(|k| !self.inputs.iter().any(|i| i.kind == kind && &i.name == *k)) {
-                return Err(format!("this server takes no {kind} value '{}'", clip(unknown, 60)));
+                return Err(format!("This tool has no field called '{}'.", clip(unknown, 60)));
             }
         }
         for input in &self.inputs {
@@ -585,6 +585,9 @@ impl InstallPlan {
             };
             if value.len() > MAX_INPUT_VALUE || !plain(value) {
                 return Err(format!("{} must be one line of at most {MAX_INPUT_VALUE} characters", input.name));
+            }
+            if value == super::SECRET_MASK {
+                return Err(format!("{} must be the real value, not the stars that hide it", input.name));
             }
             let value = match &input.template {
                 Some(t) => fill_template(t, value),

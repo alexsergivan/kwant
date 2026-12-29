@@ -6,7 +6,7 @@ import { AlertTriangle, Check, ChevronLeft, Info, Plus, RefreshCw, Terminal } fr
 import { keepCentred } from '../scrollInScroller';
 import { PERSON_SIGNED_IN_EVENT, requestPersonToken } from '../auth';
 import { APP_TILES, AppTile, appInitials, listNames, tileFor } from '../appsAccounts';
-import { Connection, ConnectionsError, ConnectionsList, canMarkProduction, composioErrorText, connectionsApi, isRawCommand, mcpServerId, statusBadge, usedByText } from '../connections';
+import { COMPOSIO_ADDED_HERE, Connection, ConnectionsError, ConnectionsList, canMarkProduction, composioAlreadyAdded, composioErrorText, connectionsApi, isRawCommand, mcpServerId, statusBadge, usedByText } from '../connections';
 import { devApi, devStore } from '../devMode';
 import { inDesktopApp } from '../externalLinks';
 import { useAfterRender } from '../focusAfterRender';
@@ -588,7 +588,7 @@ export const PluginsPage: React.FC<PluginsPageProps> = (p) => {
       void reload();
       return null;
     } catch (e) {
-      return composioErrorText(e);
+      return composioAlreadyAdded(e) ? COMPOSIO_ADDED_HERE : composioErrorText(e);
     }
   };
 

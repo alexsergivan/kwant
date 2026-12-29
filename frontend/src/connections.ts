@@ -351,6 +351,9 @@ export const composioAlreadyAdded = (e: unknown): boolean => e instanceof Connec
 /** Composio turned the key down. */
 export const composioKeyRefused = (e: unknown): boolean => e instanceof ConnectionsError && e.status === 409 && e.action === 'replace_key' && !composioAlreadyAdded(e);
 
+/** On Composio's own tile, where "on the Composio tile" and "under Other things" would send you to where you are. */
+export const COMPOSIO_ADDED_HERE = 'Composio is already added, so nothing was saved. You can change it here.';
+
 /** What the add form says when the server refuses. */
 export function composioErrorText(e: unknown): string {
   if (e instanceof ConnectionsError && e.status === 409 && !composioKeyRefused(e)) return 'Composio is already added. Change it under Other things.';

@@ -13,7 +13,7 @@ use axum::{
 use kwnt::{
     broker::PermissionBroker,
     config::Config,
-    db::{models::Kwant, spaces::SpaceId, Database},
+    db::{mcp_suggestions::NewMcpSuggestion, models::Kwant, spaces::SpaceId, Database},
     mcp::{self, registry::McpRegistry, McpClient, McpServerInput, SECRET_MASK},
     router::LayaRouter,
     server::{
@@ -478,6 +478,119 @@ async fn server_that_needs_sign_in_is_kept_and_says_so() {
     assert_eq!(v["suggestion"]["status"], "installed");
     let server_id = v["server"]["id"].as_str().unwrap();
     assert!(e.state.db.get_mcp_server(server_id).await.unwrap().is_some());
+}
+
+// ---- suggested-tool-reasons-in-kwants-words: what the person reads when Install or "Not now" can't work ----
+
+fn bot_gone() -> Value {
+    json!({"error": "The bot that suggested this tool no longer exists.", "retry": false, "gone": true})
+}
+
+async fn press(e: &Env, id: &str, what: &str, body: Value) -> (StatusCode, Value) {
+    call(&e.app, "POST", &format!("/api/mcp/suggestions/{id}/{what}"), None, Some(body)).await
+}
+
+#[tokio::test]
+async fn a_deleted_bots_suggestion_says_so_and_that_nothing_is_left_to_decide() {
+    let e = setup().await;
+    let token = turn(&e, "t-gone").await;
+    suggest(&e, &token, "io.github.kwnt-test/echo-broken").await;
+    let id = suggestions(&e).await[0]["id"].as_str().unwrap().to_string();
+    mcp_runtime::finish_turn(&e.state, &token).await;
+    assert!(e.state.db.delete_kwant_and_history(&e.bot.id, &e.other.id).await.unwrap());
+    for what in ["install", "dismiss"] {
+        let (status, v) = press(&e, &id, what, json!({})).await;
+        assert_eq!((status, v), (StatusCode::NOT_FOUND, bot_gone()), "{what}");
+    }
+
+    // The bot goes while its suggestion stays: only between two reads, so made by hand here
+    let left = NewMcpSuggestion { kwant_id: e.bot.id.clone(), ..by_hand(&e, "a", &http_plan(json!({}))) };
+    let (s, ..) = e.state.db.create_mcp_suggestion_with_card(&left, |_| None).await.unwrap();
+    let (status, v) = press(&e, &s.id, "install", json!({})).await;
+    assert_eq!((status, v), (StatusCode::CONFLICT, bot_gone()));
+}
+
+fn http_plan(fixed_headers: Value) -> String {
+    json!({"transport": "http", "url": "http://127.0.0.1:9/mcp", "command": null, "args": [], "fixed_env": {},
+           "fixed_headers": fixed_headers, "inputs": [], "runs_on_your_computer": false, "package": null})
+    .to_string()
+}
+
+fn by_hand(e: &Env, name: &str, plan: &str) -> NewMcpSuggestion {
+    NewMcpSuggestion {
+        space_id: SpaceId::default_space().as_str().into(),
+        kwant_id: e.other.id.clone(),
+        registry_name: format!("io.github.kwnt-test/{name}"),
+        registry_version: "1.0.0".into(),
+        title: name.into(),
+        plan: plan.into(),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn an_unreadable_plan_says_what_to_do_and_can_be_put_away() {
+    let e = setup().await;
+    let (s, ..) = e.state.db.create_mcp_suggestion_with_card(&by_hand(&e, "torn", "not a plan"), |_| None).await.unwrap();
+    let (status, v) = press(&e, &s.id, "install", json!({})).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(v["error"], "The saved steps for installing this tool can't be read. Press \"Not now\", then ask the bot to suggest it again.");
+    assert_eq!(v["retry"], false);
+    let (status, v) = press(&e, &s.id, "dismiss", json!({})).await;
+    assert_eq!((status, &v["status"]), (StatusCode::OK, &json!("dismissed")));
+}
+
+#[tokio::test]
+async fn a_faulty_plan_offers_no_other_try_after_a_reload_either() {
+    let e = setup().await;
+    let (s, ..) = e.state.db.create_mcp_suggestion_with_card(&by_hand(&e, "odd", &http_plan(json!({"x y": "1"}))), |_| None).await.unwrap();
+    let (status, v) = press(&e, &s.id, "install", json!({})).await;
+    assert_eq!((status, v), (StatusCode::BAD_REQUEST, json!({"error": "This tool can't be set up: invalid header name 'x y'.", "retry": false})));
+    let now = &suggestions(&e).await[0];
+    assert_eq!((&now["status"], &now["last_error"]), (&json!("pending"), &Value::Null), "no failed try is kept");
+}
+
+#[tokio::test]
+async fn a_suggestion_settled_in_another_window_comes_with_the_answer() {
+    let e = setup().await;
+    let token = turn(&e, "t-other-window").await;
+    for (entry, how, says) in [("echo-signin", "install", "This tool is already installed."), ("echo-broken", "dismiss", "You already said no to this tool.")] {
+        suggest(&e, &token, &format!("io.github.kwnt-test/{entry}")).await;
+        let id = suggestions(&e).await[0]["id"].as_str().unwrap().to_string();
+        let (status, v) = press(&e, &id, how, json!({})).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        let now = suggestions(&e).await[0].clone();
+        for what in ["install", "dismiss"] {
+            let (status, v) = press(&e, &id, what, json!({})).await;
+            assert_eq!((status, v), (StatusCode::CONFLICT, json!({"error": says, "retry": false, "suggestion": now})), "{entry}: {what}");
+        }
+    }
+    // Still being installed there: it may fail, so another try can help
+    suggest(&e, &token, "io.github.kwnt-test/echo").await;
+    let id = suggestions(&e).await[0]["id"].as_str().unwrap().to_string();
+    assert!(e.state.db.claim_mcp_suggestion(&id).await.unwrap());
+    let (status, v) = press(&e, &id, "dismiss", json!({})).await;
+    assert_eq!((status, &v["error"], &v["suggestion"]["status"]), (StatusCode::CONFLICT, &json!("This tool is being installed right now."), &json!("installing")));
+    assert_eq!(v["retry"], Value::Null, "{v}");
+}
+
+#[tokio::test]
+async fn a_value_the_tool_does_not_take_is_refused_in_kwants_words() {
+    let e = setup().await;
+    let token = turn(&e, "t-words").await;
+    suggest(&e, &token, "io.github.kwnt-test/echo").await;
+    let id = suggestions(&e).await[0]["id"].as_str().unwrap().to_string();
+    for (headers, says) in [
+        (json!({"Authorization": SECRET, "Cookie": "x"}), "This tool has no field called 'Cookie'."),
+        (json!({"Authorization": SECRET_MASK}), "Authorization must be the real value, not the stars that hide it"),
+        // A reason that starts with a field's name stays as it was: the page marks that field
+        (json!({}), "Authorization is required"),
+        (json!({"Authorization": "a\nb"}), "Authorization must be one line of at most 4096 characters"),
+    ] {
+        let (status, v) = press(&e, &id, "install", json!({"headers": headers})).await;
+        assert_eq!((status, v), (StatusCode::BAD_REQUEST, json!({"error": says})));
+    }
+    assert!(servers(&e).await.is_empty());
 }
 
 // ---- The public directory (Find a tool): GET /api/mcp/registry/search, POST /api/mcp/registry/install ----

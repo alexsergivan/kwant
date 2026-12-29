@@ -215,11 +215,15 @@ suggesting agent, then tests it.
 - 200 `{suggestion, server, test, oauth_required}`; `server` is the masked server object with `disabled_for_kwants`.
   When `oauth_required` is true the server is kept; continue with `POST /api/mcp/servers/:id/oauth/start`.
 - 422 `{error, suggestion, test}`: the test failed; the server is removed, the suggestion stays `pending` with `last_error`.
-- 404 unknown, 409 not pending (or the agent was deleted).
+- 404 unknown, 409 not pending (or the agent was deleted), 500 the stored plan can't be read.
+- An error the person can't fix by trying again has `retry: false` (installed or dismissed already, the agent was
+  deleted, an unreadable or faulty plan); without the field another try can help. When the agent was deleted, which
+  deletes its suggestions too (404), it also has `gone: true`: dismissing can't work either, so the card closes. A 409
+  because it isn't pending also has `suggestion`, as it is now.
 The agent's next turn has the tools; no restart.
 
 ### `POST /api/mcp/suggestions/:id/dismiss`
-Person only (as above). 200 with the suggestion, 409 if not pending.
+Person only (as above). 200 with the suggestion; 404 and 409 as for install.
 
 ### Card
 A message from the agent with `meta.kind = "mcp_suggestion"`: `suggestion_id, kwant_id, registry_name, version, title,

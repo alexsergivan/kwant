@@ -63,7 +63,7 @@ import { AUTO_CLOSE_DELAY_MS, PANE_EXIT_MS, PHONE_PANE_QUERY, type PaneOpener, s
 import { McpSuggestionCard, type SuggestionSignInResult } from './components/McpSuggestionCard';
 import { ConnectionSuggestionCard } from './components/ConnectionSuggestionCard';
 import { connectSheetFor, type ConnectionSuggestionMeta } from './connectionSuggestions';
-import { Suggestion, SuggestionMeta, applySuggestion, suggestionView, suggestionsApi } from './mcpSuggestions';
+import { Suggestion, SuggestionMeta, applySuggestion, sayNotNow, sendSuggestion, suggestionView, suggestionsApi } from './mcpSuggestions';
 import { type ServerStates, chatHasInstalledServer, fetchServerStates, suggestionServerState } from './suggestionServerState';
 import { removedBotOf, sendFoundBotGone, type RemovedBot } from './botRemoved';
 import { ApiError, BotActionMeta, HireMeta, applyBotAction, applyHire, botActionView, botActionsApi, changesBots, decisionError, hireView, hiresApi, parseBotActionMeta } from './botActions';
@@ -3602,25 +3602,16 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     );
   };
 
+  const showSuggestion = (sg: Suggestion) => setSuggestions((prev) => applySuggestion(prev, sg));
   const handleInstallSuggestion = async (id: string, body: { env?: Record<string, string>; headers?: Record<string, string> }) => {
-    try {
-      const res = await suggestionsApi.install(id, body);
-      setSuggestions((prev) => applySuggestion(prev, res.suggestion));
-      // 34i: false too, so the card says Ready right away instead of an older list's "Removed".
-      if (res.server?.id) setNeedsSignIn((prev) => ({ ...prev, [res.server.id]: !!res.oauth_required }));
-      return {};
-    } catch (err) {
-      return { error: errText(err) };
-    }
+    const { res, ...failed } = await sendSuggestion(suggestionsApi.install(id, body), showSuggestion);
+    if (!res) return failed;
+    showSuggestion(res.suggestion);
+    // 34i: false too, so the card says Ready right away instead of an older list's "Removed".
+    if (res.server?.id) setNeedsSignIn((prev) => ({ ...prev, [res.server.id]: !!res.oauth_required }));
+    return {};
   };
-  const handleDismissSuggestion = async (id: string): Promise<string | void> => {
-    try {
-      const sg = await suggestionsApi.dismiss(id);
-      setSuggestions((prev) => applySuggestion(prev, sg));
-    } catch (err) {
-      return `Couldn't dismiss it: ${errText(err)}`;
-    }
-  };
+  const handleDismissSuggestion = (id: string) => sayNotNow(id, showSuggestion);
   // 34h: the flow lives in mcp.ts (signInToServer), shared with the Connections row's "Sign in again".
   const handleSuggestionSignIn = async (serverId: string): Promise<SuggestionSignInResult> => {
     const result = await signInToServer(serverId);

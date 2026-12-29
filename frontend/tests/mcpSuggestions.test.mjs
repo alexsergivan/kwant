@@ -137,6 +137,33 @@ test('failure wording: a refused key is named; other errors keep their detail', 
   assert.equal(s.failureText("The server didn't start: connection refused", inputs), "The server didn't start: connection refused. Check what you typed and try again.");
 });
 
+test("the server's reasons are kwant's sentences, and only a reason that names a field starts with its name", () => {
+  const rust = (f) => readFileSync(new URL(`../../src/${f}`, import.meta.url), 'utf8').split('#[cfg(test)]')[0];
+  const suggest = rust('server/mcp_suggest.rs'), routes = suggest.slice(suggest.lastIndexOf('async fn load('));
+  const said = [...suggest.slice(suggest.indexOf('fn bot_gone('), suggest.indexOf('fn bot_gone(') + 250).matchAll(/"error": "([^"]+)"/g), ...routes.matchAll(/"((?:\\"|[^"\\\n])*[a-z] (?:\\"|[^"\\\n])*)"/g)].map((x) => x[1]).filter((t) => !/^(unknown error|suggested MCP server)/.test(t));
+  assert.ok(said.length >= 8, `${said.length}: the reasons are found`);
+  for (const t of said) assert.match(t, /^(The server didn't start: |(?!.*\b(?:server|agent|suggestion is)\b)[A-Z])/, t);
+  const resolve = rust('mcp/registry.rs').split('pub fn resolve(')[1].split('pub fn fill_template')[0];
+  const reasons = [...resolve.matchAll(/format!\("([^"]+)"/g)].map((x) => x[1]);
+  assert.equal(reasons.length, 4);
+  for (const t of reasons) assert.match(t, /^(\{\} |This tool )/, t);
+});
+
+test("when the server says another try can't help, the card doesn't offer one; without that it reads as before", async () => {
+  const gone = 'The bot that suggested this tool no longer exists.';
+  assert.equal(s.failureText(gone, [], false), gone);
+  assert.equal(s.failureText(gone, []), `${gone} You can try again.`);
+  const refused = (answer) => Promise.reject(Object.assign(new Error('no'), { answer }));
+  const shown = [], show = (now) => shown.push(now.status);
+  assert.deepEqual(await s.sendSuggestion(Promise.resolve(1), show), { res: 1 });
+  assert.deepEqual(await s.sendSuggestion(refused({ retry: false }), show), { error: 'no', retry: false });
+  assert.deepEqual(await s.sendSuggestion(refused({ retry: false, gone: true }), show), { gone: true });
+  for (const answer of [undefined, null, {}, { retry: true }, { suggestion: null }, { suggestion: { id: 's1', status: 'pending' } }]) assert.deepEqual(await s.sendSuggestion(refused(answer), show), { error: 'no' });
+  assert.deepEqual(shown, []);
+  for (const status of ['installed', 'dismissed', 'installing']) assert.deepEqual(await s.sendSuggestion(refused({ retry: false, suggestion: { id: 's1', status } }), show), {});
+  assert.deepEqual(shown, ['installed', 'dismissed', 'installing']);
+});
+
 test('installing, installed, needs sign-in and dismissed states', () => {
   const installing = ui.render(props(httpMeta({ status: 'installing' })));
   assert.match(installing, /Installing and testing…/);

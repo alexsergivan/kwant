@@ -200,7 +200,7 @@ export function installPayload(
   return { body, missing };
 }
 
-/** What a failed install says when there was no answer at all; `suggestionsApi.install` gives it, never the server. */
+/** What a failed install says when there was no answer at all; `suggestionsApi` gives it, never the server. */
 export const UNREACHABLE = 'Couldn’t reach the server. Check your connection and try again.';
 
 const didntStart = (raw: string) => /^The server didn.t start:/.test(raw);
@@ -216,25 +216,58 @@ export const valueRefused = (raw: string, input: SuggestionInput, all: Suggestio
 
 /**
  * A failed install in plain words: a refused key says so instead of the server's transport error. What was typed is
- * only worth a check when it can be the reason: the tool didn't start with it, or kwant names the field.
+ * only worth a check when it can be the reason: the tool didn't start with it, or kwant names the field. `retry` false:
+ * another try can't help, so nothing offers one.
  */
-export function failureText(raw: string, inputs: SuggestionInput[]): string {
+export function failureText(raw: string, inputs: SuggestionInput[], retry = true): string {
   if (raw === UNREACHABLE) return raw;
   if (inputs.length && keyRefused(raw)) return 'The server turned down the key. Check it and try again.';
+  const reason = raw.trim().replace(/\.?$/, '.');
+  if (!retry) return reason;
   const typed = inputs.some((i) => didntStart(raw) || names(raw, i));
-  return `${raw.trim().replace(/\.?$/, '.')} ${typed ? 'Check what you typed and try again.' : 'You can try again.'}`;
+  return `${reason} ${typed ? 'Check what you typed and try again.' : 'You can try again.'}`;
+}
+
+/**
+ * Sends Install or "Not now". A suggestion that was installed or put away meanwhile, say in another window, comes with
+ * the server's refusal: it goes to `show` and the card says how it is now, so there is no error. `retry` false: the
+ * server says another try can't help. `gone`: its bot was deleted, so nothing is left to decide.
+ */
+export async function sendSuggestion<T>(sent: Promise<T>, show: (now: Suggestion) => void): Promise<{ res?: T; error?: string; retry?: false; gone?: true }> {
+  try {
+    return { res: await sent };
+  } catch (e) {
+    const answer = (e as { answer?: { suggestion?: Suggestion | null; retry?: unknown; gone?: unknown } | null } | null)?.answer;
+    if (answer?.gone === true) return { gone: true };
+    const now = answer?.suggestion;
+    if (now?.id && now.status !== 'pending') {
+      show(now);
+      return {};
+    }
+    return { error: e instanceof Error ? e.message : 'Something went wrong.', ...(answer?.retry === false && { retry: false }) };
+  }
+}
+
+/** "Not now": nothing once it's saved, else what the card says, or `gone`. */
+export async function sayNotNow(id: string, show: (now: Suggestion) => void): Promise<string | { gone: true } | void> {
+  const { res, error, gone } = await sendSuggestion(suggestionsApi.dismiss(id), show);
+  if (res) show(res);
+  if (gone) return { gone };
+  if (error) return error === UNREACHABLE ? error : `“Not now” wasn’t saved. ${failureText(error, [])}`;
 }
 
 const enc = encodeURIComponent;
 
+/** fetch rejects with a TypeError when nothing answered; each browser words it differently. */
+const unreachable = (e: unknown): never => {
+  throw e instanceof TypeError ? new Error(UNREACHABLE) : e;
+};
+
 export const suggestionsApi = {
   list: (status?: SuggestionStatus) => request<Suggestion[]>('GET', `/api/mcp/suggestions${status ? `?status=${status}` : ''}`),
   install: (id: string, body: { env?: Record<string, string>; headers?: Record<string, string> }) =>
-    request<InstallResult>('POST', `/api/mcp/suggestions/${enc(id)}/install`, body).catch((e: unknown) => {
-      // fetch rejects with a TypeError when nothing answered; each browser words it differently.
-      throw e instanceof TypeError ? new Error(UNREACHABLE) : e;
-    }),
-  dismiss: (id: string) => request<Suggestion>('POST', `/api/mcp/suggestions/${enc(id)}/dismiss`),
+    request<InstallResult>('POST', `/api/mcp/suggestions/${enc(id)}/install`, body).catch(unreachable),
+  dismiss: (id: string) => request<Suggestion>('POST', `/api/mcp/suggestions/${enc(id)}/dismiss`).catch(unreachable),
   /** Re-checks an installed server, e.g. after its sign-in window closes. */
   testServer: (serverId: string) => request<McpTestResult>('POST', `/api/mcp/servers/${enc(serverId)}/test`),
 };
