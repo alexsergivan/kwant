@@ -324,6 +324,21 @@ impl ToolApprover for BrokerApprover {
         Box::pin(super::missions::flight_school::tier_gate(&self.db, &self.data_dir, req)).await
     }
 
+    async fn always_asks(&self, req: &ToolApprovalRequest) -> bool {
+        let cwd = req.builtin.as_ref().and_then(|b| b.cwd.as_deref()).map(std::path::Path::new);
+        if crate::sandbox::credentials::call_touches_kwnt_secrets(&req.arguments, cwd) {
+            return true;
+        }
+        // The bot's tier is about the task, not about this call
+        let floors = Box::pin(self.floors(req, self.turn_server(req).as_ref())).await;
+        if floors.payment.is_some() || floors.production.is_some() || floors.home || every_call(&req.turn_id) {
+            return true;
+        }
+        // A push in a Dev mode space waits for its pre-push card, which only the question makes
+        super::dev::prepush::call_has_push(&req.server, &req.tool, &req.arguments, cwd)
+            && super::dev::floor::ctx_for_kwant(&self.db, &req.kwant_id, None).await.is_some()
+    }
+
     async fn decide_granted(&self, req: ToolApprovalRequest, grant: &mcp::PrepushGrant) -> ApprovalOutcome {
         match Box::pin(self.granted(&req, grant)).await {
             Some(approval_id) => {
@@ -406,7 +421,49 @@ fn plain_read(req: &ToolApprovalRequest) -> bool {
     req.builtin.is_some() && matches!(req.tool.as_str(), "Read" | "Glob" | "Grep")
 }
 
+/// What makes a call ask whatever the bot's approvals say ([`BrokerApprover::floors`]).
+struct Floors {
+    /// Why it is a payment.
+    payment: Option<String>,
+    /// Why the bot's tier for this task asks, or that it is a customer's turn.
+    tier: Option<String>,
+    production: Option<(mcp::prod_floor::Floor, Value)>,
+    /// A lock, a door or an alarm.
+    home: bool,
+}
+
+impl Floors {
+    fn any(&self) -> bool {
+        self.payment.is_some() || self.tier.is_some() || self.production.is_some() || self.home
+    }
+}
+
 impl BrokerApprover {
+    /// The floors a call hits. Only looks.
+    async fn floors(&self, req: &ToolApprovalRequest, server: Option<&TurnServer>) -> Floors {
+        // The payment floor (D8): a call that pays always gets a card, whatever the approvals,
+        // "Ask only when risky" or "always allow" say. Allowing it covers this one call.
+        let payment = match req.payment.clone().or_else(|| mcp::payment_floor::reason(req, None)) {
+            Some(why) => Some(why),
+            None => credit_floor(&self.db, req, server).await,
+        };
+        // Flight School (C3): the bot's tier for this task can add a card, never remove one. It
+        // skips approvals off and smart Allow; a session "always allow" still counts (D9).
+        let tier = match payment {
+            Some(_) => None,
+            None => self.tier_gate(req).await,
+        };
+        // The production floor (plan §3.5): in a Dev mode space, a step that can reach production
+        // (a deploy, a push to the watched branch, a migration, a marked connection) asks, unless
+        // the person chose Always allow for that kind of step from this bot in this space
+        // (0.12.14, `floor_grant` in [`Self::classified`]).
+        let production = super::dev::floor::for_turn_call(&self.db, req, server.map(|s| s.id.as_str())).await;
+        // 26f: on a Home Assistant server, a lock, a door, a garage door, a gate or an alarm
+        // always asks, in every mode, and "always allow" covers just that call
+        let home = home_floor(&self.db, req, server).await;
+        Floors { payment, tier, production, home }
+    }
+
     /// The turn's server a call goes to. `None` for claude's built-in tools and for an approver
     /// that wasn't given its turn's servers: the rules then look the name up.
     fn turn_server(&self, req: &ToolApprovalRequest) -> Option<TurnServer> {
@@ -464,27 +521,9 @@ impl BrokerApprover {
         let mode = self.db.kwant_approvals(&req.kwant_id).await.ok();
         let server = self.turn_server(&req);
         let server = server.as_ref();
-        // The payment floor (D8): a call that pays always gets a card, whatever the approvals,
-        // "Ask only when risky" or "always allow" say. Allowing it covers this one call.
-        let payment = match req.payment.clone().or_else(|| mcp::payment_floor::reason(&req, None)) {
-            Some(why) => Some(why),
-            None => credit_floor(&self.db, &req, server).await,
-        };
-        // Flight School (C3): the bot's tier for this task can add a card, never remove one. It
-        // skips approvals off and smart Allow; a session "always allow" still counts (D9).
-        let tier = match payment {
-            Some(_) => None,
-            None => self.tier_gate(&req).await,
-        };
-        // The production floor (plan §3.5): in a Dev mode space, a step that can reach production
-        // (a deploy, a push to the watched branch, a migration, a marked connection) asks, unless
-        // the person chose Always allow for that kind of step from this bot in this space
-        // (0.12.14, `floor_grant` below).
-        let floor = super::dev::floor::for_turn_call(&self.db, &req, server.map(|s| s.id.as_str())).await;
-        // 26f: on a Home Assistant server, a lock, a door, a garage door, a gate or an alarm
-        // always asks, in every mode, and "always allow" covers just that call
-        let home = home_floor(&self.db, &req, server).await;
-        let forced = payment.is_some() || tier.is_some() || floor.is_some() || home;
+        let floors = self.floors(&req, server).await;
+        let forced = floors.any();
+        let Floors { payment, tier, production: floor, home } = floors;
         // The two audit calls only record the audit in kwnt (risks the person closes), so they
         // follow approvals off even in an always-asking audit turn; its other tools still ask
         let audit_call = req.server == mcp::SELF_SERVER_NAME
@@ -1444,6 +1483,10 @@ impl ToolApprover for PrepushApprover {
         self.inner.tier_gate(req).await
     }
 
+    async fn always_asks(&self, req: &ToolApprovalRequest) -> bool {
+        self.inner.always_asks(req).await
+    }
+
     async fn prepush_gate(&self, req: &ToolApprovalRequest) -> Result<mcp::PrepushPass, String> {
         Box::pin(super::dev::prepush::check_mcp(&self.state, &req.kwant_id, &req.server, &req.tool, &req.arguments))
             .await
@@ -1991,6 +2034,24 @@ pub async fn permission_endpoint(
     }
 }
 
+/// Whether kwnt has a question about the call in this PreToolUse payload
+/// ([`ToolApprover::always_asks`]). kwnt's own tools check theirs themselves. A server that isn't the
+/// turn's asks too: the question refuses it.
+async fn kwnt_asks_about(session: &PermissionSession, msg: &Value) -> bool {
+    let name = msg["tool_name"].as_str().unwrap_or("");
+    let (server, tool, builtin) = match mcp::split_tool_name(name) {
+        Some((mcp::SELF_SERVER_NAME | mcp::RESERVED_SERVER_NAME, _)) => return false,
+        Some((server, tool)) if session.ctx.servers.iter().any(|s| s.name == server) => (server, tool, None),
+        _ if name.starts_with("mcp__") => return true,
+        _ => {
+            let folder = mcp::builtin_tools::canonical_folder(session.cwd.as_deref()).or_else(|| session.cwd.clone());
+            ("", name, Some(mcp::BuiltinCall { cwd: folder.map(|f| f.display().to_string()), outside_folder: false }))
+        }
+    };
+    let req = noted_request(session, name, server, tool, &msg["tool_input"], builtin);
+    session.ctx.approver.always_asks(&req).await
+}
+
 /// 26h D3: the largest hook payload kwnt reads. A claude PostToolUse for an MCP tool carries the
 /// pictures it returned as base64 (a 20 MB image is ~27 MB); past this the hook gets a 413, which
 /// its `curl -f` turns into no output, and claude keeps its own output (nothing is saved).
@@ -1999,7 +2060,8 @@ pub const HOOK_BODY_LIMIT: usize = 64 * 1024 * 1024;
 /// `POST /api/mcp/permission/:token/hook`: claude's PreToolUse, PostToolUse and
 /// PostToolUseFailure hooks for this turn's built-in tools ([`mcp::cli_hooks`]). Answers a
 /// PreToolUse deny when the same call already failed 3 times the same way, and nothing otherwise
-/// (204). An unknown token is a 404, which the hook's `curl -f` turns into no output: the call runs.
+/// (204). A PreToolUse for a call kwnt always asks about is answered `ask` ([`kwnt_asks_about`]), never
+/// `allow`. An unknown token is a 404, which the hook takes for no answer ([`mcp::cli_hooks`]).
 /// 26h D3: a PostToolUse for one of the bot's MCP tools saves the files in its result in the
 /// turn's chat ([`mcp::media::finish_claude`]) and answers the text the model reads instead.
 pub async fn permission_hook_endpoint(State(state): State<AppState>, Path(token): Path<String>, Json(msg): Json<Value>) -> Response {
@@ -2045,7 +2107,10 @@ pub async fn permission_hook_endpoint(State(state): State<AppState>, Path(token)
             .into_response();
         }
     }
-    let out = mcp::cli_hooks::on_event(&session.repeats, &msg);
+    let out = match mcp::cli_hooks::on_event(&session.repeats, &msg) {
+        None if msg["hook_event_name"] == "PreToolUse" && Box::pin(kwnt_asks_about(&session, &msg)).await => Some(mcp::cli_hooks::asks()),
+        out => out,
+    };
     // 0.11: a push claude ran with design findings on its card: the model reads them after its output
     if let Some(note) = msg["tool_use_id"].as_str().filter(|_| msg["tool_name"] == "Bash").and_then(|id| match msg["hook_event_name"].as_str() {
         Some("PostToolUse" | "PostToolUseFailure") => session.take_note(id),
@@ -2059,7 +2124,7 @@ pub async fn permission_hook_endpoint(State(state): State<AppState>, Path(token)
     }
     match out {
         Some(out) => {
-            tracing::info!(kwant = %session.kwant_id, turn = %session.turn_id, "repeat guard: a claude tool call was denied");
+            tracing::info!(kwant = %session.kwant_id, turn = %session.turn_id, tool = %msg["tool_name"], decision = %out["hookSpecificOutput"]["permissionDecision"], "answered claude's hook");
             Json(out).into_response()
         }
         None => StatusCode::NO_CONTENT.into_response(),

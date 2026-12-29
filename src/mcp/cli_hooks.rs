@@ -21,7 +21,11 @@
 //! model reads "Image saved in this chat as …" instead of the base64. That hook waits longer
 //! ([`MEDIA_HOOK_SECS`]): a delivery download may take up to a minute.
 //!
-//! The hook never blocks a turn on its own error: `curl -sf -m 2 … || true` exits 0 with no output
+//! Before Bash and before the bot's own MCP servers' tools the hook also answers `ask` ([`asks`]) for a
+//! call kwnt has a question about (a payment, a production step, a lock), and when kwnt gives no answer
+//! in time it says `ask` by itself ([`asking_command`]). It never says `allow`.
+//!
+//! Every other hook never blocks a turn on its own error: `curl -sf -m 2 … || true` exits 0 with no output
 //! when kwnt is unreachable, slow, or answers with an error, and claude then runs the call as usual.
 //! The URL (it carries the turn's token) sits in a 0600 curl config file, never in argv.
 
@@ -38,6 +42,19 @@ pub const HOOK_EVENTS: [&str; 3] = ["PreToolUse", "PostToolUse", "PostToolUseFai
 /// Only claude's own tools: MCP tools (`mcp__…`) are left to their own guards (kwnt's own tools
 /// have 18a's). claude's matcher is a JavaScript regular expression.
 pub const BUILTIN_MATCHER: &str = "^(?!mcp__)";
+
+/// What the hooks for every other tool match before a call: claude's own tools but Bash.
+pub const OTHERS_MATCHER: &str = "^(?!mcp__|Bash$)";
+
+/// Bash, and with `servers` the bot's MCP servers' tools too (not kwnt's own, [`MCP_MATCHER`]): the
+/// calls the asking hook is for.
+fn asking_matcher(servers: bool) -> &'static str {
+    if servers { "^(?:Bash$|mcp__(?!kwnt(?:_tools)?__))" } else { "^Bash$" }
+}
+
+/// Seconds the asking hook waits for kwnt. Longer than the others: past it claude asks about a call
+/// that may need no question.
+pub const ASK_HOOK_SECS: u64 = 10;
 
 /// Seconds claude waits for the hook before it runs the call anyway (curl itself gives up after 2).
 const HOOK_TIMEOUT_SECS: u64 = 5;
@@ -76,9 +93,22 @@ pub fn hook_command_for(curl_config: &Path, secs: u64) -> String {
     )
 }
 
+/// The PreToolUse answer for a call kwnt has a question about (tried with claude 2.1.358).
+pub fn asks() -> Value {
+    json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask"}})
+}
+
+/// [`hook_command`] for the asking hook: kwnt's answer, or [`asks`] when there is none (kwnt is slow,
+/// gone or answers with an error, or the answer was cut off).
+pub fn asking_command(curl_config: &Path) -> String {
+    let curl = format!("curl -sf -m {ASK_HOOK_SECS} -H 'Content-Type: application/json' --data-binary @- -K {}", sh_quote(&curl_config.to_string_lossy()));
+    format!("if out=$({curl}); then printf '%s' \"$out\"; else echo {}; fi", sh_quote(&asks().to_string()))
+}
+
 /// The `hooks` object merged into the turn's one `--settings`: the repeat guard's hooks for
-/// claude's own tools (`builtins`), and 26h's media hook for the bot's MCP tools (`media`).
-pub fn settings(curl_config: &Path, builtins: bool, media: bool) -> Value {
+/// claude's own tools (`builtins`), the asking hook for Bash and, with `servers`, the bot's MCP tools,
+/// and 26h's media hook for those (`media`). With any of them the settings also say hooks are on.
+pub fn settings(curl_config: &Path, builtins: bool, servers: bool, media: bool) -> Value {
     let entry = json!({
         "matcher": BUILTIN_MATCHER,
         "hooks": [{"type": "command", "command": hook_command(curl_config), "timeout": HOOK_TIMEOUT_SECS}],
@@ -88,6 +118,13 @@ pub fn settings(curl_config: &Path, builtins: bool, media: bool) -> Value {
         for event in HOOK_EVENTS {
             hooks.insert(event.to_string(), json!([entry.clone()]));
         }
+        let mut others = entry.clone();
+        others["matcher"] = json!(OTHERS_MATCHER);
+        let asking = json!({
+            "matcher": asking_matcher(servers),
+            "hooks": [{"type": "command", "command": asking_command(curl_config), "timeout": ASK_HOOK_SECS + 5}],
+        });
+        hooks.insert("PreToolUse".to_string(), json!([others, asking]));
     }
     if media {
         let media_entry = json!({
@@ -101,7 +138,7 @@ pub fn settings(curl_config: &Path, builtins: bool, media: bool) -> Value {
             }
         }
     }
-    json!({ "hooks": hooks })
+    if hooks.is_empty() { json!({ "hooks": hooks }) } else { json!({ "hooks": hooks, "disableAllHooks": false }) }
 }
 
 /// 26h D3: the server and tool of a PostToolUse payload for one of the bot's MCP tools
@@ -575,12 +612,12 @@ mod tests {
     #[test]
     fn settings_post_three_events_for_builtin_tools_and_fail_open() {
         let path = Path::new("/Users/o/Library/Application Support/kwnt/mcp/claude-hook-1.curl");
-        let v = settings(path, true, false);
+        let v = settings(path, true, false, false);
         let hooks = v["hooks"].as_object().unwrap();
         assert_eq!(hooks.len(), 3);
         for event in HOOK_EVENTS {
             let e = &hooks[event][0];
-            assert_eq!(e["matcher"], BUILTIN_MATCHER);
+            assert_eq!(e["matcher"], if event == "PreToolUse" { OTHERS_MATCHER } else { BUILTIN_MATCHER });
             let h = &e["hooks"][0];
             assert_eq!(h["type"], "command");
             assert_eq!(h["timeout"], 5);
@@ -613,7 +650,7 @@ mod tests {
     #[test]
     fn the_media_hook_posts_mcp_results_and_waits_longer() {
         let path = Path::new("/d/mcp/claude-hook-1.curl");
-        let both = settings(path, true, true);
+        let both = settings(path, true, true, true);
         let post = both["hooks"]["PostToolUse"].as_array().unwrap();
         assert_eq!(post.len(), 2, "the repeat guard's entry and the media entry: {post:?}");
         assert_eq!(post[0]["matcher"], BUILTIN_MATCHER);
@@ -623,12 +660,32 @@ mod tests {
         let cmd = h["command"].as_str().unwrap();
         assert!(cmd.starts_with(&format!("curl -sf -m {MEDIA_HOOK_SECS} ")), "{cmd}");
         assert!(cmd.ends_with(" || true"), "{cmd}");
-        assert_eq!(both["hooks"]["PreToolUse"].as_array().unwrap().len(), 1, "media only after the call");
+        assert!(!both["hooks"]["PreToolUse"].to_string().contains(&format!("-m {MEDIA_HOOK_SECS} ")), "media only after the call");
         // A turn whose builtins aren't guarded still gets the media hook alone
-        let media = settings(path, false, true);
+        let media = settings(path, false, true, true);
         assert_eq!(media["hooks"].as_object().unwrap().len(), 1);
         assert_eq!(media["hooks"]["PostToolUse"][0]["matcher"], MCP_MATCHER);
-        assert_eq!(settings(path, false, false)["hooks"], json!({}));
+        assert_eq!(settings(path, false, false, false)["hooks"], json!({}));
+    }
+
+    #[test]
+    fn the_asking_hook_takes_bash_and_the_bots_servers() {
+        let path = Path::new("/d/it's/claude-hook-1.curl");
+        for (servers, matcher) in [(false, "^Bash$"), (true, "^(?:Bash$|mcp__(?!kwnt(?:_tools)?__))")] {
+            let v = settings(path, true, servers, false);
+            let pre = v["hooks"]["PreToolUse"].as_array().unwrap();
+            assert_eq!(pre.len(), 2, "{pre:?}");
+            assert_eq!(pre[1]["matcher"], matcher);
+            assert_eq!(v["disableAllHooks"], false);
+            let h = &pre[1]["hooks"][0];
+            assert!(h["timeout"].as_u64().unwrap() > ASK_HOOK_SECS, "claude waits longer than the hook: {h}");
+            assert_eq!(h["command"], asking_command(path));
+        }
+        assert_eq!(
+            asking_command(path),
+            "if out=$(curl -sf -m 10 -H 'Content-Type: application/json' --data-binary @- -K '/d/it'\\''s/claude-hook-1.curl'); then printf '%s' \"$out\"; else echo \
+'{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"ask\"}}'; fi"
+        );
     }
 
     #[test]
