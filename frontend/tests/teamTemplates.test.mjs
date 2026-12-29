@@ -747,7 +747,7 @@ test('a template team this browser did not make: the Needs card comes from GET /
 });
 
 test('the Undo confirm names edited skills and other teams, and skips the archive line for an empty chat', async () => {
-  const v = await mount(h(m.UndoTeamConfirm, { label: 'Inbox', handle: 'inbox', botNames: ['InboxManager', 'Drafter'], skills: 2, routine: true, messages: 0, teamName: 'inbox', alsoIn: [{ bot: 'Drafter', team: 'support' }], editedSkills: ['Draft a reply'], onKeep() {}, onUndo() {} }));
+  const v = await mount(h(m.UndoTeamConfirm, { label: 'Inbox', handle: 'inbox', botNames: ['InboxManager', 'Drafter'], skills: 2, routines: 1, messages: 0, teamName: 'inbox', alsoIn: [{ bot: 'Drafter', team: 'support' }], editedSkills: ['Draft a reply'], onKeep() {}, onUndo() {} }));
   const d = document.querySelector('[data-undo-confirm]');
   assert.match(d.textContent, /Drafter is also in @support; it will leave that team\./);
   assert.match(d.textContent, /You edited Draft a reply\. It’s removed too\./);
@@ -848,6 +848,112 @@ test('the created toast shows counts and Undo', async () => {
   await click(byText(t, 'button', /Undo/));
   assert.equal(undo, 1);
   v.unmount();
+});
+
+// ---------------------------------------------------------------------------------------------------
+// team-card-counts-its-routines: a team with three routines says three, everywhere
+
+const INBOX_WIRE = m.TEMPLATES_WIRE.find((t) => t.id === 'inbox');
+const THREE = [
+  { name: 'Morning orders', when: 'Weekdays at 8:00', bot: 'InboxManager', enabled: false },
+  { name: 'Review requests', when: 'Every day at 11:00', bot: 'Drafter', enabled: false },
+  { name: 'Weekly waiting', when: 'Mondays at 9:00', bot: 'InboxManager', enabled: false },
+];
+// As the server sends it (docs/teams-api.md §1): `routines` only for two or more, `routine` is always the first.
+const withRoutines = (list) => ({ ...INBOX_WIRE, routine: list[0] ?? null, ...(list.length > 1 ? { routines: list } : {}) });
+const COUNTS = [
+  [0, withRoutines([]), null],
+  [1, withRoutines(THREE.slice(0, 1)), '1 routine'],
+  [3, withRoutines(THREE), '3 routines'],
+  ['an older server', { ...INBOX_WIRE, routine: THREE[0] }, '1 routine'],
+];
+
+test('routines: the preview line and the Needs card count every one', () => {
+  const ctx = { canRun: true, imap: { state: 'none' }, apps: [], repo: { state: 'none' }, needsDone: [] };
+  for (const [what, wire, words] of COUNTS) {
+    const t = m.normTemplate(wire);
+    assert.equal(m.summaryLine(t), words ? `3 bots · 2 skills · ${words}, off` : '3 bots · 2 skills', `line: ${what}`);
+    const prose = words ? `3 bots, 2 skills and ${words} (off)` : '3 bots and 2 skills';
+    assert.equal(m.summaryProse(t), prose, `prose: ${what}`);
+    assert.ok(m.needsSub(t, ctx).startsWith(`${prose}. `), `Needs card: ${what}`);
+  }
+});
+
+test('routines: the preview lists each with its time and its bot, and says once how to turn them on', async () => {
+  for (const [what, wire, words] of COUNTS) {
+    use({ create: 'ok' });
+    const v = await mount(sheet({ kind: 'template', templateId: 'inbox' }, { templates: [m.normTemplate(wire)] }).el);
+    try {
+      const comes = document.querySelector('[data-team-sheet="inbox"] section[aria-labelledby$="-comes"]');
+      const rows = [...comes.querySelectorAll('li')].slice(INBOX_WIRE.skills.length).map((li) => li.textContent);
+      if (what === 3) {
+        assert.deepEqual(rows, ['Morning ordersOffWeekdays at 8:00 · InboxManager', 'Review requestsOffEvery day at 11:00 · Drafter', 'Weekly waitingOffMondays at 9:00 · InboxManager']);
+        assert.equal(comes.textContent.match(/Turn (it|them) on/g).length, 1);
+        assert.match(comes.textContent, /Turn them on in Routines when you want them\.$/);
+      } else {
+        assert.deepEqual(rows, words ? ['Morning ordersOffWeekdays at 8:00 · InboxManager. Turn it on in Routines when you want it.'] : [], String(what));
+        assert.doesNotMatch(comes.textContent, /Turn them on/);
+      }
+    } finally {
+      v.unmount();
+    }
+  }
+});
+
+test('routines: the line after creating counts every one the server made', async () => {
+  for (const [what, wire, words] of COUNTS) {
+    const made = (r, i) => ({ id: `rt_${i}`, name: r.name, enabled: false });
+    m.setTeamsTransport(async (url) => {
+      if (url.startsWith('/api/team-templates?')) return { status: 200, body: { templates: [wire] } };
+      if (url.startsWith('/api/teams/from-template?')) {
+        const body = {
+          team: { id: 'team_r', name: 'inbox' }, channel_id: 'ch', action_id: 'act', template_id: 'inbox',
+          bots: wire.bots.map((b, i) => ({ slot: b.slot, id: `kw_${i}`, name: b.name, preset: b.preset, lead: b.lead, existing: false })),
+          skills: wire.skills.map((s, i) => ({ id: `sk_${i}`, name: s.name, owner_id: 'kw_0' })),
+          routine: wire.routine && made(wire.routine, 0),
+          ...(wire.routines ? { routines: wire.routines.map(made) } : {}),
+          undo_until: new Date(Date.now() + 86_400_000).toISOString(),
+        };
+        return { status: 201, body };
+      }
+      return { status: 404, body: { error: 'no' } };
+    });
+    // A space of its own each time: the provider keeps the templates per space.
+    const v = await mount(h(m.ReadyTeamsProvider, { space: `spc_made_${what}`, bots: [], teams: [], onChanged() {}, onOpenTeam() {} }, h(m.ReadyTeamsTiles, { source: {}, onHide() {}, onShow() {}, onDone() {} })));
+    try {
+      await settle(30);
+      await click(document.querySelector('[data-template="inbox"]'));
+      await click(primary(document.querySelector('[data-team-sheet="inbox"]')));
+      await settle(30);
+      const toast = document.querySelector('[data-team-toast]');
+      assert.ok(toast, `the line after creating: ${what}`);
+      assert.ok(toast.textContent.includes(`Created @inbox: 3 bots, 2 skills${words ? `, ${words} (off)` : ''}.`), `${what}: ${toast.textContent}`);
+    } finally {
+      v.unmount();
+    }
+  }
+});
+
+test('routines: Undo counts what goes, and never says off: it can’t know', async () => {
+  const team = { id: 'team_u', name: 'inbox' };
+  for (const [n, words] of [[0, null], [1, '1 routine'], [3, '3 routines']]) {
+    const info = { template_id: 'inbox', action_id: 'act_u', created_at: new Date(Date.now() - 60_000).toISOString(), undo_until: new Date(Date.now() + 3_600_000).toISOString(), can_undo: true, blocked: [], removes: { bots: ['Drafter'], skills: 2, routines: n, handle: 'inbox' }, chat_messages: 3, archived_chat: null, also_in: [], edited_skills: [], needs_done: [] };
+    m.setTeamsTransport(async (url) => {
+      if (url.startsWith('/api/team-templates?')) return { status: 200, body: { templates: m.TEMPLATES_WIRE } };
+      if (url.startsWith('/api/teams/team_u/template')) return { status: 200, body: info };
+      return { status: 404, body: { error: 'no' } };
+    });
+    const v = await mount(h(m.ReadyTeamsProvider, { space: 'spc_demo', bots: [], teams: [team], onChanged() {}, onOpenTeam() {} }, h(m.TeamNeedsTop, { team, canRun: true, personPosts: 0, onAddAccount() {}, onOpenNeed() {} })));
+    try {
+      await settle(30);
+      await click(document.querySelector('[aria-label="Undo team @inbox"]'));
+      await settle(30);
+      const rows = [...document.querySelectorAll('[data-undo-confirm] li')].map((li) => li.textContent);
+      assert.deepEqual(rows, ['1 bot: Drafter', '2 skills', ...(words ? [words] : []), 'the @inbox handle']);
+    } finally {
+      v.unmount();
+    }
+  }
 });
 
 // ---------------------------------------------------------------------------------------------------
