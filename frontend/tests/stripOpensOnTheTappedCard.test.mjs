@@ -228,6 +228,63 @@ describe('the Needs you strip opens on the tapped card', { skip }, () => {
     await on('check', '1 of 3');
   });
 
+  /**
+   * Taps the only card, from another chat, on a slow line: the app has asked for the messages around the tapped one too.
+   * `own` and `around` let those two answers through.
+   */
+  const slowTap = async (own, around) => {
+    const chatter = (id, from) => Array.from({ length: 30 }, (_, i) => ({ ...message(stop(`${id}${i}`, from - i)), text: `Note ${i + 1} about the coin shop, the map and the prices we picked for it.` }));
+    const asked = message(stop('oldest', 60)), before = chatter('old', 200), later = chatter('new', 50);
+    await open([stop('oldest', 60)], { chat: 'economy' });
+    const go = {}, wait = { own: new Promise((r) => { go.own = r; }), around: new Promise((r) => { go.around = r; }) };
+    await page.route('**/api/channels/art/messages*', async (route) => {
+      const which = new URL(route.request().url()).searchParams.has('around') ? 'around' : 'own';
+      await wait[which];
+      await route.fulfill({ contentType: 'application/json', body: JSON.stringify((which === 'own' ? own : around)({ asked, before, later })) });
+    });
+    const second = page.waitForRequest(/art\/messages\?around=/);
+    await tap('oldest');
+    await second;
+    return { own: () => go.own(), around: async () => {
+      const read = page.waitForResponse(/art\/messages\?around=/);
+      go.around();
+      await (await read).finished();
+    } };
+  };
+  const all = ({ asked, before, later }) => [...before, asked, ...later];
+  const OLDER = 'Showing older messages around the search result.';
+
+  test('the chat’s own messages come before the ones around the tapped message: one ring, and a reader stays where they scrolled', async () => {
+    const answer = await slowTap(all, ({ asked, before }) => [...before.slice(20), asked]);
+    answer.own();
+    await landedOn('oldest');
+    const place = () => page.evaluate(() => document.querySelector('.kw-chat-log').scrollTop);
+    await page.evaluate(() => {
+      window.ringed = [];
+      const log = document.querySelector('.kw-chat-log');
+      log.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, bubbles: true }));
+      log.scrollTop = 200;
+    });
+    await page.waitForTimeout(400);
+    const [from, rows] = [await place(), await page.locator('[data-message-id]').count()];
+    await page.evaluate(() => { window.ringed = []; });
+    await answer.around();
+    await page.waitForTimeout(600);
+    assert.equal(await page.getByText(OLDER).count(), 0, 'the chat is not swapped for its older messages');
+    assert.equal(await page.locator('[data-message-id]').count(), rows);
+    assert.equal(await place(), from, 'the reader is not pulled back');
+    assert.deepEqual(await page.evaluate(() => window.ringed), [], 'no second ring');
+  });
+
+  test('guard: a tapped message older than the chat’s latest page is still loaded and ringed', async () => {
+    const answer = await slowTap(({ later }) => later, ({ asked, before }) => [...before.slice(20), asked]);
+    answer.own();
+    await page.locator('[data-message-id="m-new29"]').waitFor();
+    await answer.around();
+    await landedOn('oldest');
+    await page.getByText(OLDER).waitFor();
+  });
+
   for (const [where, size] of [['a desktop', {}], ['a phone', PHONE]]) test(`guard: one question only is as before on ${where}`, async () => {
     await open([stop('oldest', 60)], { chat: 'economy', ...size });
     await tap('oldest');
