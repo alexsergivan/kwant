@@ -804,7 +804,9 @@ async fn a_summary_you_didnt_stop_gets_its_review(n: &str, end: fn(&Env, &str, &
         assert_eq!(prompts_of(&ld, "review").len(), asks);
     }
     let reviews = prompts_of(&ld, "review");
-    assert!(reviews[0].starts_with("A task you handed out") && reviews[1].starts_with("Reminder:"), "{reviews:?}");
+    // The date stands above the request in every prompt
+    let reminds = |prompt: &str| prompt.contains("Reminder: the result on");
+    assert!(reviews[0].contains("A task you handed out") && !reminds(&reviews[0]) && reminds(&reviews[1]), "{reviews:?}");
     nothing_restarted(&env, &channel, &ld).await;
 }
 
