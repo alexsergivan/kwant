@@ -64,7 +64,10 @@ import { parseList } from './src/dev/worktrees';
 import * as trees from './src/dev/worktreeFixtures';
 import { TokenForm } from './src/components/AuthGate';
 import { IdeaJarRow } from './src/components/IdeaJarRow';
-import { FieldRow } from './src/components/LetterView';
+import { FieldRow, ListField } from './src/components/LetterView';
+import MoveSpaceDialog from './src/components/MoveSpaceDialog';
+import { LifeSettings } from './src/components/life/LifeSettings';
+import { LifeApiError, lifeSettingsSource } from './src/life/settings';
 import { NoteEditor } from './src/components/ToolNotesSection';
 import { ProdFloorCard } from './src/components/dev/ProdFloorCard';
 import { FLOOR_NO_COMMAND } from './src/dev/fixtures';
@@ -91,6 +94,7 @@ const HOME = { id: 'spc', name: 'Home', icon: '', color: null, is_default: true,
 const Settings = ({ scope }) => <div className="flex h-full"><SpaceSettings space={HOME} spaces={[HOME]} scope={scope} onScope={noop} tab="general" onTab={noop} onClose={noop} onOpenPlugins={noop} pluginCounts={null} kwants={[]} channels={[]} teams={[]} isPhone={innerWidth < 640}
   appSettings={() => <SettingsModal embedded isOpen onClose={noop} page={null} />} onOpenArchived={noop} onSpaceSaved={noop} onArchived={noop} onNewBot={noop} onEditBot={noop} onOpenSkills={noop} onNewTeam={noop} onManageTeam={noop} onOpenTools={noop} /></div>;
 const BOTS = [{ id: 'k1', name: 'Ann' }];
+const LIFE = { on: true, quiet_max: 3, quiet_from: '22:00', quiet_to: '07:00', geo_on: true, prep_bot: null, kinds: { trip: true, birthday_mine: true, birthday_theirs: true, appointment: true, renewal: true, return_by: true, parked: true }, my_birthday: null, hosted: false, forward_address: null };
 const PAGES = {
   space: () => <NewSpaceModal spaces={[]} onClose={noop} onCreated={noop} />,
   tools: () => <McpServersModal isOpen onClose={noop} kwants={[{ id: 'k1', name: 'Ann' }]} />,
@@ -143,6 +147,10 @@ const PAGES = {
   token: () => <div className="p-6 max-w-md"><TokenForm notice={null} onSignedIn={noop} signinHint="Your token is in the app's settings." /></div>,
   jar: () => <div className="p-4 w-[280px]"><IdeaJarRow active={false} count={0} onOpen={noop} onDrop={async () => { throw new Error('Couldn’t drop it in the jar. Try again.'); }} className="w-full flex items-center gap-2 px-2 h-9" /></div>,
   'letter-date': () => <div className="p-4 max-w-md"><FieldRow fkey="deadline" label="Deadline" hint="2026-11-14" field={null} disabled={false} initialEditing onSave={async () => 'Couldn’t save it.'} /></div>,
+  'letter-amounts': () => <div className="p-4 max-w-md"><ListField fkey="amounts" label="Amounts" hint="GBP 142.60" empty="None" items={['GBP 142.60', '99'].map((value) => ({ value, confirmed: false }))} disabled={false} initialEditing onSave={async () => 'Couldn’t save it.'} /></div>,
+  // more-wrong-values-are-red: the link in "Move" and the calendar link, on their real screens.
+  move: () => <MoveSpaceDialog space={HOME} kwants={[{ id: 'k1', name: 'Ann' }]} onClose={noop} onMoved={noop} />,
+  calendar: () => { useState(() => Object.assign(lifeSettingsSource, { get: async () => LIFE, sources: async () => [], addSource: async (_, { url }) => { throw url.includes('private') ? new LifeApiError('That link points at a private address.', 422, 'url_refused') : new LifeApiError("That's already one of your Life sources.", 409, 'already_added'); } })); return <div className="p-4"><LifeSettings spaceId="spc" phone={innerWidth < 640} /></div>; },
   'letter-request': () => <div className="p-4 max-w-md"><FieldRow fkey="request" label="What they ask" hint="Pay the bill" field={null} disabled={false} initialEditing onSave={async () => 'Couldn’t save it.'} /></div>,
   'tool-note': () => <div className="p-4 max-w-xl"><NoteEditor phone={innerWidth < 640} onCancel={noop} onSave={async () => 'Couldn’t save the note. Try again.'} /></div>,
   floor: () => <div className="p-4"><ProdFloorCard id="ap_6" floor={FLOOR_NO_COMMAND.details.prod_floor} bot="Lin" command="psql" cwd={null} onResolve={noop} onSetCommand={async () => { throw new Error('Couldn’t save the command.'); }} onLoadBackup={async () => null} /></div>,
@@ -168,11 +176,12 @@ const API = {
   '/api/sandbox/t1/screenshot': { image_base64: 'R0lGODlhAQABAIAAAMLCwgAAACH5BAAAAAAALAAAAAABAAEAAAICRAEAOw==', url: 'https://example.com', title: 'Example' },
   '/api/system/directories': { current_path: '/home/ann/shop', parent_path: '/home/ann', directories: ['orders', 'prices'], quick_paths: [{ name: 'Home', path: '/home/ann' }] },
 };
-const VIEW_API = { branches: { '/api/spaces/sp1/dev/worktrees/branches': { branches: ['main', 'lin/worktree-routes'].map((name) => ({ name, remote: false, checked_out_at: null })) } },
+const VIEW_API = { move: { '/api/move/servers': { servers: [] }, '/api/spaces/spc/move/status': { state: 'none', move_id: null, server: null, started_at: null, waiting_for: [], rows_sent: false, files_done_bytes: 0, files_total_bytes: 0, counts: null, server_space_id: null, error: null } },
+  branches: { '/api/spaces/sp1/dev/worktrees/branches': { branches: ['main', 'lin/worktree-routes'].map((name) => ({ name, remote: false, checked_out_at: null })) } },
    'app-settings': { '/api/settings': { notify_webhook_url: '', notify_on: ['approval'], max_turns_per_agent: 2, max_turns_global: 6, delegation_follow_up_minutes: 10, agent_tools: true, timezone: 'UTC', chain_token_budget: 300000, daily_spend_stop_tokens: 0, daily_spend_stop_usd: 0, work_ahead: true, work_ahead_daily_cap: 3, idea_jar_daily_cap: 0, mission_board: true, auditor_model: 'sonnet' }, '/api/agent-connections': { connections: [], max: 20 } },
   budget: { '/api/kwants/k1/budget': { kwant_id: 'k1', kwant_name: 'Ann', budget_tokens: null, budget_usd: null, used_tokens: 0, used_usd: 0, month: '2026-12', state: 'off', percent: null, resets_at: '2027-01-01T00:00:00Z', timezone: 'UTC' } }, parallel: { '/api/parallel/scenarios': { scenarios: [] }, '/api/parallel/prices': { prices: [], stale_after_days: 30 } } };
 const READY = { 'space-settings': '#space-rename', 'app-settings': '#notify-webhook', goal: '[data-goal-form]', describe: '[data-goal-describe]', parallel: 'button', connect: 'input[aria-invalid="true"]', budget: 'button', instructions: 'textarea', import: '[role="dialog"] button', channel: '[role="dialog"] input', telegram: '[data-tg-token]', idea: 'input',
-  'repo-team': '[data-dv-norepo-action]', 'composio-link': '[data-composio-link-toggle]', 'dev-repo': '#dv-set-repo', 'dev-setup': '#dv-repo', limit: '[data-limit-custom]', trip: 'button:text-is("People")', branch: '[data-wt-new]', branches: '[data-wt-new]', token: '#kwnt-token', jar: '[data-jar-add]', 'letter-date': 'input', 'letter-request': 'textarea', 'tool-note': 'textarea', floor: '[data-floor-main]', tags: 'input', jira: 'button', house: '[data-ha-address]', 'find-key': '[data-find-input]',
+  'repo-team': '[data-dv-norepo-action]', 'composio-link': '[data-composio-link-toggle]', 'dev-repo': '#dv-set-repo', 'dev-setup': '#dv-repo', limit: '[data-limit-custom]', trip: 'button:text-is("People")', branch: '[data-wt-new]', branches: '[data-wt-new]', token: '#kwnt-token', jar: '[data-jar-add]', 'letter-date': 'input', 'letter-request': 'textarea', 'letter-amounts': 'input', move: '#move-link', calendar: '[data-life-row="calendar"] input', 'tool-note': 'textarea', floor: '[data-floor-main]', tags: 'input', jira: 'button', house: '[data-ha-address]', 'find-key': '[data-find-input]',
   space: '#space-name', tools: '[data-server-card="calendar"]', picker: '#agent-more-options li [role="switch"]', folder: '[title="/home/ann/shop"]', loose: '[role="tablist"]', letter: 'a[href="/bill.pdf"]', computer: 'button', review: 'figure pre', kit: '#own',
   search: '[role="combobox"]', names: '[aria-label="Add a name"]', plus: '[aria-label="Add"]', switcher: '[data-browser-switcher]', rename: '[data-bot]', charts: 'svg rect[tabindex]', popup: '[role="listbox"]', sandbox: 'main [tabindex]',
   need: 'textarea', note: '[data-ln-point] button', later: '[aria-haspopup="menu"]', steps: '.so-rv', repo: 'button', 'repo-kept': '[aria-label^="Stop watching"]', 'repos-kept': '[aria-label^="Stop watching"]' };

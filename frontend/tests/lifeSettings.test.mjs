@@ -678,14 +678,14 @@ test('after Forget: the off line no longer says anything is kept, and focus land
   fresh.root.unmount();
 });
 
-test('calendar link: a bad link turns the field ring bad (not hairline); the help sheet keeps focus inside from its title', async () => {
+test('calendar link: a bad link gives the field a red border (and no edge drawn as a ring); the help sheet keeps focus inside from its title', async () => {
   const v = await mount(stubServer());
   const input = v.q('[data-life-row="calendar"] input');
-  assert.ok(input.className.includes('ring-hairline-strong') && !input.className.includes('ring-bad'));
+  assert.ok(input.className.includes('ring-hairline-strong') && !input.className.includes('border-bad'));
   type(input, 'not a link');
   v.q('[data-life-row="calendar"] form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
   await settle();
-  assert.ok(input.className.includes('ring-bad') && !input.className.includes('ring-hairline-strong'));
+  assert.ok(input.className.includes('border-bad') && !input.className.includes('ring-hairline-strong'));
   click(v.qa('button').find((b) => /Where do I find/.test(b.textContent)));
   await settle();
   const dlg = document.querySelector('[data-calendar-help] [role=dialog]');

@@ -23,6 +23,8 @@ const look = ([at, box]) => {
 /** In the page: the two colours kwant's rings come in, the same violet from two names. */
 const violets = () => ['var(--kw-focus)', 'rgb(var(--kw-sky-400))'].map((c) => { const e = document.body.appendChild(document.createElement('i')); e.style.color = c; const { color } = getComputedStyle(e); e.remove(); return color; });
 
+const CSS_ID = (id) => id.replace(/[^\w-]/g, '\\$&');
+
 describe('a wrong value has a red border', { skip, concurrency: 3 }, () => {
   let browser, app;
   before(async () => {
@@ -73,6 +75,58 @@ describe('a wrong value has a red border', { skip, concurrency: 3 }, () => {
       });
     });
   }
+
+  test('the base branch stays marked until it is changed itself, and Create waits for that', async () => {
+    const base = WRONG.find((p) => p.place === "the base branch's name");
+    await on(base.view, 1440, async (page) => {
+      await base.open(page);
+      await base.wrong(page);
+      const marked = () => page.locator(`${base.at}[aria-invalid="true"]`).count(), create = page.locator('[data-wt-dialog="create"] [type="submit"]');
+      assert.equal(await page.locator(`#${CSS_ID(await page.locator(base.at).getAttribute('aria-describedby'))}`).textContent(), 'That base branch doesn’t exist here.');
+      await page.locator('[data-wt-branch-input]').fill('ann/prices-2');
+      assert.deepEqual([await marked(), await create.isDisabled()], [1, true], 'another name for the new branch');
+      await page.locator(base.at).fill('develop');
+      assert.deepEqual([await marked(), await page.locator('[data-wt-base-error]').count(), await create.isDisabled()], [0, 0, false], 'another base');
+    });
+  });
+
+  test('a default branch that is not on this computer: "From" says "Pick a branch", Create waits, and the branch picked is sent', async () => {
+    await Promise.all([390, 1440].map((width) => on('branches', width, async (page) => {
+      const sent = [];
+      await page.route('**/dev/worktrees/branches*', (route) => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ branches: [{ name: 'lin/worktree-routes', remote: false, checked_out_at: null }, { name: 'origin/main', remote: true, checked_out_at: null }] }) }));
+      await page.route('**/api/spaces/sp1/dev/worktrees', (route) => { sent.push(route.request().postDataJSON()); return route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"no","code":"git_failed"}' }); });
+      await WRONG.find((p) => p.place === 'the base branch from the list').open(page);
+      const from = page.locator('select[data-wt-base]'), create = page.locator('[data-wt-dialog="create"] [type="submit"]'), preview = page.locator('[data-wt-preview]');
+      const now = async () => [await from.evaluate((e) => e.selectedOptions[0].text), await from.getAttribute('aria-invalid'), await create.isDisabled()];
+      await from.waitFor();
+      assert.deepEqual(await now(), ['Pick a branch', null, true]);
+      const [words, room] = await from.evaluate((e) => {
+        const s = getComputedStyle(e), c = document.createElement('canvas').getContext('2d');
+        c.font = `${s.fontWeight} ${s.fontSize} ${s.fontFamily}`;
+        return [c.measureText('Pick a branch').width, e.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight) - 20]; // 20: the arrow
+      });
+      assert.ok(words <= room, `${width} px: the words are whole, ${words} in ${room}`);
+      assert.match(await preview.textContent(), /from …\)/);
+      await page.locator('[data-wt-branch-input]').press('Enter');
+      assert.deepEqual(sent, [], 'nothing is sent before a branch is picked');
+      await from.selectOption('lin/worktree-routes');
+      assert.deepEqual(await now(), ['lin/worktree-routes', null, false]);
+      assert.match(await preview.textContent(), /from lin\/worktree-routes\)/);
+      assert.deepEqual(await from.locator('option').allTextContents(), ['lin/worktree-routes']);
+      await create.click();
+      await page.locator('[data-wt-dialog-error]').waitFor();
+      assert.deepEqual(sent, [{ team_id: 't-shop', branch: 'ann/prices', base: 'lin/worktree-routes' }]);
+    })));
+  });
+
+  test('a letter\'s entry stays marked when another one is removed', async () => {
+    await on('letter-amounts', 390, async (page) => {
+      await page.locator('[aria-label="Amounts 2"]').press('Enter');
+      await page.locator('[aria-label="Amounts 2"][aria-invalid="true"]').waitFor();
+      await page.locator('[aria-label="Remove amounts 1"]').click();
+      assert.deepEqual(await page.locator('[data-list] input').evaluateAll((all) => all.map((e) => [e.value, e.getAttribute('aria-invalid')])), [['99', 'true']]);
+    });
+  });
 
   test('the "Team" picker above "Repo to watch" on a phone is 44 px high, like the field under it; on a desktop it keeps its 34 px', async () => {
     await Promise.all([320, 390, 1440].map((width) => on('repo-team', width, async (page) => {

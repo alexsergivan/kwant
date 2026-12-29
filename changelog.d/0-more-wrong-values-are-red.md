@@ -1,0 +1,2 @@
+### Fixed
+- More fields show clearly which value is wrong: the link of your server in "Move", your calendar link, an amount in a letter's list and the branch a new worktree starts from have a red border that stays until you fix them. If a repo's default branch isn't on this computer, a new worktree asks you to pick a branch instead of sending one the list doesn't show. When Jira couldn't be checked, or a link is fine but adding it failed, the field stays as it was (#0)
