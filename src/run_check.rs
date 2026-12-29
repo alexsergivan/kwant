@@ -1359,6 +1359,13 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_comment_above_a_find_ends_with_its_line() {
+        assert!(reads_only_for_claude("# Look\nfind . -name x\nls"));
+        assert!(!reads_only_for_claude("# Look\nfind . -name x\ntouch y"));
+    }
+
     #[test]
     fn titles_are_redacted_and_cut() {
         let title = format!("Running `curl -H 'Authorization: Bearer sk-{}' {}`", "a".repeat(30), "x".repeat(200));

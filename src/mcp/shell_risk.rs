@@ -3293,6 +3293,80 @@ mod tests {
         }
     }
 
+    /// A comment changes nothing about the command below it.
+    #[test]
+    fn a_comment_above_a_command_changes_no_answer() {
+        let (_tmp, ws) = folder();
+        let places = Places::around(&ws);
+        let no_lookup = |_: &str, _: u16| None;
+        for cmd in ALLOWED.iter().chain(ASKED).filter(|c| !c.is_empty()) {
+            for above in ["# A look\n", "#\n\n  # Two of them\n", "# A Windows line\r\n"] {
+                let with = format!("{above}{cmd}");
+                assert_eq!(classify(&with, &ws), classify(cmd, &ws), "{with:?}");
+                assert_eq!(reads_only(&with, &ws), reads_only(cmd, &ws), "{with:?}");
+                assert_eq!(simple_commands(&with), simple_commands(cmd), "{with:?}");
+                assert_eq!(plain_commands(&with), plain_commands(cmd), "{with:?}");
+                // A command kwnt can't fully read is judged word by word, the comment's words too
+                if lex(cmd).is_ok() {
+                    assert_eq!(classify_in_with(&with, &places, &no_lookup), classify_in_with(cmd, &places, &no_lookup), "{with:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_comment_ends_with_its_line() {
+        let (_tmp, ws) = folder();
+        let places = Places::around(&ws);
+        for cmd in [
+            "ls # all\ntouch ../a",
+            "ls;# all\ntouch ../a",
+            "ls | # all\ntouch ../a",
+            "ls && # all\ntouch ../a",
+            "# all \\\ntouch ../a",
+            "# all\r\ntouch ../a",
+            "# all\rtouch ../a",
+            "ls # it's all\n# 'more'\ntouch ../a",
+        ] {
+            assert!(!reads_only(cmd, &ws), "{cmd:?} is more than a read");
+            assert!(!classify(cmd, &ws).is_allowed(), "{cmd:?} asks");
+            assert!(!classify_in(cmd, &places).is_allowed(), "{cmd:?} asks");
+        }
+        for cmd in ["ls # all of it", "ls #", "# The list\nls -la", "ls # all\ncat src/a.rs", "# a\nls\n\n# b\ncat src/a.rs\n", "cd src\nls"] {
+            assert!(reads_only(cmd, &ws), "{cmd:?} only reads");
+        }
+        for cmd in ["ls\ntouch a", "ls # a\ntouch a", "# a\n# b\ntouch a", "ls >\na", ""] {
+            assert!(!reads_only(cmd, &ws), "{cmd:?} isn't only a read");
+        }
+        for cmd in ["# Run the tests\nnpm test", "# Build\nnpm run build && ls dist\n", "ls # a\nnpm test"] {
+            assert!(classify_in(cmd, &places).is_allowed(), "{cmd:?} runs");
+        }
+    }
+
+    #[test]
+    fn a_hash_inside_a_word_is_no_comment() {
+        let (_tmp, ws) = folder();
+        for cmd in ["ls a#b; touch ../a", "ls ''#; touch ../a", "ls '#'; touch ../a", "ls \\#; touch ../a", "ls >&1#a; touch ../a", "ls 2>&1#a; touch ../a"] {
+            assert!(!reads_only(cmd, &ws), "{cmd} is more than a read");
+            assert!(!classify(cmd, &ws).is_allowed(), "{cmd} asks");
+        }
+        for cmd in ["ls 2>&1 # all", "ls 2>&1; pwd", "ls 2>&1|head", "ls 2>&1\npwd", "ls >/dev/null 2>&1", "ls 2>&-"] {
+            assert!(reads_only(cmd, &ws), "{cmd:?} only reads");
+        }
+    }
+
+    #[test]
+    fn options_that_do_more_than_look_ask() {
+        let (_tmp, ws) = folder();
+        for cmd in ["git grep --open=less a", "git grep --op less a", "printf -v a b", "printf -va b", "test -v a", "[ ! -v a ]"] {
+            assert!(!reads_only(cmd, &ws), "{cmd} is more than a read");
+            assert!(!classify(cmd, &ws).is_allowed(), "{cmd} asks");
+        }
+        for cmd in ["git grep --only-matching a", "git grep -n a", "git log --oneline", "printf '%s' -v", "test -f a", "test -n a"] {
+            assert!(reads_only(cmd, &ws), "{cmd} only reads");
+        }
+    }
+
     /// 0.9.7: what a turn kwnt started on its own may run under "Ask only when risky" without a
     /// card. Oleks's command (Nov 13) is the first one.
     #[test]
