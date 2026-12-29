@@ -460,7 +460,10 @@ impl Database {
 
     /// Every space with Dev mode on, for the poller.
     pub async fn dev_mode_on_spaces(&self) -> Result<Vec<DevModeRow>, DbError> {
-        Ok(sqlx::query_as("SELECT * FROM dev_mode_spaces WHERE on_ = 1 ORDER BY space_id").fetch_all(&self.pool).await?)
+        // Not an archived one: a poll starts reviews and Fix-it turns there
+        const OPEN: &str = "SELECT * FROM dev_mode_spaces WHERE on_ = 1 \
+             AND space_id NOT IN (SELECT id FROM spaces WHERE archived_at IS NOT NULL) ORDER BY space_id";
+        Ok(sqlx::query_as(OPEN).fetch_all(&self.pool).await?)
     }
 
     /// Saves the person's settings: the switch and the backup command. A new row gets no 0.7.1

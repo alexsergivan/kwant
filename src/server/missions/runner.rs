@@ -3,6 +3,7 @@
 //! At most one runner turn per mission and [`MAX_RUNNING`] server-wide.
 
 use super::{lease_ms, transition, Actor};
+use crate::db::channel_archive::SPACE_ARCHIVED;
 use crate::db::missions::{ClaimRefused, Mission, Task, TaskChange};
 use crate::server::busy_retry::{self, Slot as BusySlot};
 use crate::server::routes::{scope_for, turn_once, TurnOpts};
@@ -90,6 +91,10 @@ pub async fn run_mission(state: &AppState, mission: &Mission, max: usize) -> (Ve
     // Its chat is archived: nothing is claimed either, so restoring the channel carries on
     if crate::server::channel_archive::is_archived(state, mission.channel_id.as_deref()).await {
         return (Vec::new(), Some(crate::db::channel_archive::CHANNEL_ARCHIVED.into()));
+    }
+    // ...or its space is
+    if crate::server::spaces::is_archived(state, &mission.space_id).await {
+        return (Vec::new(), Some(SPACE_ARCHIVED.into()));
     }
     let slot = match Slot::take(&state.mission_runs, &mission.id) {
         Ok(s) => s,
@@ -438,6 +443,12 @@ pub async fn after_turn(state: &AppState, task_id: &str, err: Option<&str>, star
         return;
     }
     if t.state != "working" {
+        return;
+    }
+    // Its space was archived before the turn started: back to ready the same way, for the restore
+    if err == Some(SPACE_ARCHIVED) {
+        let change = TaskChange { kind: "released".into(), reason: Some(SPACE_ARCHIVED.into()), ..Default::default() };
+        let _ = transition(state, &t.id, "working", "ready", Actor::Kwant, "kwant", change).await;
         return;
     }
     // Today's spending stop held the turn before it started: back to ready, no attempt used and

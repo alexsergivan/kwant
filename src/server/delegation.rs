@@ -1097,7 +1097,7 @@ pub(super) async fn pause_point(id: &str) {
 
 /// The background part: the specialist's turn in the thread, then the report in the origin chat.
 async fn run(state: AppState, job: super::turns::JobGuard, d: Delegation, lead: Kwant, specialist: Kwant, how: RunAs) {
-    let RunAs { retried, after_restart, carry_on, sent_back, answer } = how;
+    let RunAs { retried, after_restart, carry_on, sent_back, answer, refused } = how;
     let told = match &answer {
         _ if carry_on.is_some() || sent_back.is_some() => Told::SentBack,
         Some(_) => Told::LateAnswer,
@@ -1146,9 +1146,9 @@ async fn run(state: AppState, job: super::turns::JobGuard, d: Delegation, lead: 
             lead = lead.name,
         ),
     };
-    let prompt = match answer {
+    let prompt = match answer.or(refused) {
         // The task is above in the thread: the bot goes on from there with the person's answer
-        Some(answer) => answer,
+        Some(prompt) => prompt,
         None => format!(
             "{opening}\n\n{task}{origin}{again}",
             task = crate::drivers::peer_message(&lead.name, &format!("Task: {}\n\n{}", d.title, d.task)),
@@ -1188,8 +1188,8 @@ async fn run(state: AppState, job: super::turns::JobGuard, d: Delegation, lead: 
     // free from here, so it doesn't read busy while the lead's resume runs.
     let reporting = state.turns.start_job([d.id.clone(), d.origin_context().unwrap_or(&lead.id).to_string()]);
     drop(job);
-    // A usage limit stopped it before anything happened: it stays open and runs again when the
-    // limit resets
+    // A usage limit stopped it before anything happened, or its space is archived: it stays open and
+    // runs again when the limit resets or the space is restored
     if outcome.is_err() {
         if let Ok(Some(p)) = state.db.parked_for_delegation(&d.id).await {
             return say_waiting(&state, &d, &specialist, &p).await;
@@ -1203,8 +1203,11 @@ async fn run(state: AppState, job: super::turns::JobGuard, d: Delegation, lead: 
 }
 
 /// Says in the chat `d` came from that it waits as `p` (a usage limit, or the specialist's monthly
-/// budget) and goes on by itself.
+/// budget) and goes on by itself. Nothing when it waits for its space: the person archived it.
 async fn say_waiting(state: &AppState, d: &Delegation, specialist: &Kwant, p: &crate::db::parked::ParkedTurn) {
+    if p.reason == crate::db::parked::SPACE_ARCHIVED {
+        return;
+    }
     let text = if p.reason == "bot_budget" {
         format!("{} is paused at its monthly budget; the hand-off “{}” runs when it resumes.", specialist.name, d.title)
     } else {
@@ -1229,6 +1232,9 @@ struct RunAs {
     /// The turn after the person's late answer waited for a limit (see [`wait_late`]): its whole
     /// prompt, which has the answer.
     answer: Option<String>,
+    /// The whole prompt of the turn that was refused while the space was archived: it runs as it was,
+    /// with what it said of an earlier run, a restart or the lead's review.
+    refused: Option<String>,
 }
 
 /// How the lead hears that a run ended (see [`finish`]).
@@ -1805,9 +1811,9 @@ async fn end_late(state: &AppState, d: &Delegation, outcome: &Result<String, Str
     (changed || (now.status == status && now.ended_at == d.ended_at)).then_some((now, changed))
 }
 
-/// Hand-offs whose lead's results turn the person stopped (or whose resume a Stop skipped), so
-/// [`super::missions::listener::sweep_unreviewed`] doesn't ask the lead to review their cards
-/// later (32h): the cards wait in Review for the person. The fast path, in memory like
+/// Hand-offs whose lead's results or review turn the person stopped (or whose resume a Stop
+/// skipped), so [`super::missions::listener::sweep_unreviewed`] doesn't ask the lead to review their
+/// cards later (32h): the cards wait in Review for the person. The fast path, in memory like
 /// [`RESUMED_BATCHES`]; the Stop is also logged on each card (32o, see
 /// [`super::missions::listener::note_review_stopped`]), so it still holds after a restart.
 static STOPPED_REVIEWS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
@@ -1833,7 +1839,7 @@ pub fn forget_stopped_reviews() {
     }
 }
 
-/// Whether the person stopped the lead's turn on hand-off `id`'s result (see [`STOPPED_REVIEWS`]).
+/// Whether the person stopped the lead's results or review turn on hand-off `id` (see [`STOPPED_REVIEWS`]).
 pub fn review_stopped(id: &str) -> bool {
     STOPPED_REVIEWS.get().is_some_and(|s| s.lock().unwrap_or_else(|e| e.into_inner()).contains(id))
 }
@@ -2007,7 +2013,10 @@ async fn continue_lead(
     // job that held the chat while the result was reported, so the person stopped the lead's
     // resume before it began. The results stay posted and the cards stay as they are.
     let follow = super::outsider_turns::follow_batch(state, batch).await;
-    if stop.is_some_and(CancellationToken::is_cancelled) {
+    // Archiving the space cancels that job too, and is no Stop: the turn below is refused, and the
+    // lead hears the results once the space is restored
+    let archived = super::spaces::read_archived(state, &lead.space_id).await == Some(true);
+    if !archived && stop.is_some_and(CancellationToken::is_cancelled) {
         stop_reviews(state, batch).await;
         follow.deliver(state, &lead, Err("stopped".into())).await;
         return tracing::info!(delegation = %d.id, "the chat was stopped while its hand-off reported: the lead isn't resumed");
@@ -2068,7 +2077,7 @@ async fn continue_lead(
         }
         // The board review of the card is not asked here: this turn has the whole chat, so it
         // runs as its own fresh-eyes turn right after (B1, see `review_turn`)
-        if let Some(next) = status_guidance(&b.status) {
+        if let Some(next) = status_guidance(&b.status, b.error.as_deref()) {
             results.push_str(next);
             results.push('\n');
         }
@@ -2147,11 +2156,15 @@ async fn continue_lead(
         let result = std::mem::replace(&mut outcome, Err("answered outside".into()));
         follow.deliver(state, &lead, result).await;
     }
-    // 32h: the person stopped the lead's turn: nothing runs after it, no review turn either (it
-    // posted "Both pass: …" under the stopped summary). The cards wait in Review for the person
+    // 32h: the lead's turn was stopped: nothing runs after it, no review turn either (it posted
+    // "Both pass: …" under the stopped summary). Only the person's own Stop leaves the cards to
+    // them: after a turn that went silent, or that something else ended, the sweep asks the lead
     if scope.cancel_token.is_cancelled() {
-        stop_reviews(state, batch).await;
-        return tracing::info!(delegation = %d.id, "the person stopped the lead's results turn: no review turn after it");
+        let by_person = state.turns.stopped_by_person(&job.id);
+        if by_person {
+            stop_reviews(state, batch).await;
+        }
+        return tracing::info!(delegation = %d.id, by_person, "the lead's results turn was stopped: no review turn after it");
     }
     // The cards of the batch are reviewed in a turn of their own that sees only each brief and
     // result (fresh eyes). A card still waiting after it gets its one reminder from the sweep, after
@@ -2159,7 +2172,13 @@ async fn continue_lead(
     // the reminder ran straight after and the lead posted the same reply twice or three times).
     // A results turn that failed left no summary in the chat, so its review line is the only word
     // there and is kept whole, as for a missed card (#2440 QA F2)
-    review_turn_as(state, batch, reviewed_as).await;
+    let stopped = review_turn_as(state, batch, reviewed_as).await;
+    // The person's Stop on that review counts like one on the summary: no hand-off, keep-going turn
+    // or next step follows. A direct chat's Stop names only the review's turn, which has a job of
+    // its own; a team chat's ends this job too, which the hand-offs below don't look at
+    if stopped || scope.cancel_token.is_cancelled() {
+        return tracing::info!(delegation = %d.id, "the review after the lead's results turn was stopped: nothing follows");
+    }
     if let Ok(reply) = outcome {
         let mut spoken = vec![lead.id.clone()];
         spoken.extend(batch.iter().map(|b| b.specialist_kwant_id.clone()));
@@ -2224,7 +2243,7 @@ fn lead_turn_runs<'a>(state: &AppState, batch: impl Iterator<Item = &'a Delegati
 /// turn), and as the one reminder, which the sweep sends after its grace time. Cards no longer waiting in Review are left out; nothing runs
 /// when none is.
 pub async fn review_turn(state: &AppState, batch: &[Delegation], reminder: bool) {
-    review_turn_as(state, batch, if reminder { ReviewKind::Reminder } else { ReviewKind::Missed }).await
+    review_turn_as(state, batch, if reminder { ReviewKind::Reminder } else { ReviewKind::Missed }).await;
 }
 
 /// Which review turn runs (see [`review_turn`]).
@@ -2241,14 +2260,19 @@ enum ReviewKind {
     Reminder,
 }
 
-async fn review_turn_as(state: &AppState, batch: &[Delegation], kind: ReviewKind) {
+/// Runs the review turn of `kind` (see [`review_turn`]); whether the person stopped it.
+async fn review_turn_as(state: &AppState, batch: &[Delegation], kind: ReviewKind) -> bool {
     let reminder = kind == ReviewKind::Reminder;
-    let Some(d) = batch.first() else { return };
-    let Ok(Some(lead)) = state.db.get_kwant(&d.lead_kwant_id).await else { return };
+    let Some(d) = batch.first() else { return false };
+    let Ok(Some(lead)) = state.db.get_kwant(&d.lead_kwant_id).await else { return false };
+    // Before the ask is logged, so none is used up: the sweep asks once the space is restored
+    if super::spaces::is_archived(state, &lead.space_id).await {
+        return false;
+    }
     let context = d.origin_context().unwrap_or(&lead.id).to_string();
     let job = state.turns.start_job(std::iter::once(context).chain(batch.iter().map(|b| b.id.clone())));
     let Ok(scope) = scope_for(state, &lead, d.origin_channel_id.clone(), d.origin_thread_id.clone(), &job, d.depth - 1).await else {
-        return;
+        return false;
     };
     let mut cards = String::new();
     let mut titles = Vec::new();
@@ -2268,7 +2292,7 @@ async fn review_turn_as(state: &AppState, batch: &[Delegation], kind: ReviewKind
         asked.push(b.id.clone());
     }
     if titles.is_empty() {
-        return;
+        return false;
     }
     let opening = match (reminder, titles.len()) {
         (true, 1) => format!("Reminder: the result on {} is still waiting for your review on the board.", titles[0]),
@@ -2300,11 +2324,34 @@ async fn review_turn_as(state: &AppState, batch: &[Delegation], kind: ReviewKind
     let from_outside = super::outsider_turns::follow_batch(state, batch).await;
     from_outside.asking().apply(&mut opts);
     if kind == ReviewKind::AfterResults {
-        opts.after_results_review = Some(AfterResults { delegation_ids: asked, since: Utc::now() });
+        opts.after_results_review = Some(AfterResults { delegation_ids: asked.clone(), since: Utc::now() });
     }
-    if let Err(e) = try_kwant_turn(&scope, &lead, prompt, opts).await {
-        tracing::info!(delegation = %d.id, error = %e, "a lead review turn failed");
+    let outcome = try_kwant_turn(&scope, &lead, prompt, opts).await;
+    // The person stopped the review: the sweep doesn't start it again, and the cards still in Review
+    // wait for them. Only their own Stop counts: a turn that went silent, or that something else
+    // ended, still gets its reminder
+    if state.turns.stopped_by_person(&job.id) {
+        let mut waiting = Vec::new();
+        for b in batch.iter().filter(|b| asked.contains(&b.id)) {
+            if super::missions::listener::waits_in_review(state, b).await {
+                waiting.push(b.clone());
+            }
+        }
+        stop_reviews(state, &waiting).await;
+        tracing::info!(delegation = %d.id, "the person stopped the lead's review turn: no reminder after it");
+        return true;
     }
+    match outcome {
+        // The reminder would send the declined request once more: the cards wait for the person
+        Ok(reply) if crate::drivers::api::is_declined(&reply) => {
+            for b in batch.iter().filter(|b| asked.contains(&b.id)) {
+                super::missions::listener::note_review_declined(state, b, &lead.name).await;
+            }
+        }
+        Ok(_) => {}
+        Err(e) => tracing::info!(delegation = %d.id, error = %e, "a lead review turn failed"),
+    }
+    false
 }
 
 /// The review turn right after a lead's results turn (review-verdict-on-card, Dec 20 2026: after
@@ -2429,7 +2476,7 @@ pub fn handoff_rules() -> String {
     a teammate who just reported, too. Only say you're handing off, asking or waiting for someone when you @mention them \
     with a task in this reply; to merely refer to a teammate, write the name without @. Keep handing on as the work needs. \
     kwnt skips a mention, and tells you why under your reply, when it repeats exactly a task that teammate already finished \
-    or was cancelled on for this user message (a failed task may be retried as it was), or when that teammate failed its last {streak} tasks in a row here: then do it yourself or give it \
+    or was cancelled on for this user message (a failed task may be retried as it was, but not one its model declined), or when that teammate failed its last {streak} tasks in a row here: then do it yourself or give it \
     to someone else. Only after {ceiling} hand-offs for one user message does the person press Continue; then tell them \
     what's waiting instead of claiming a handoff.\n\n\
     End every reply in one of four ways: (1) hand the next step on by @mention, or do it yourself in this reply; \
@@ -2443,9 +2490,15 @@ pub fn handoff_rules() -> String {
     )
 }
 
-/// What the lead should do about a task that ended without a result.
-fn status_guidance(status: &str) -> Option<&'static str> {
+/// What the lead should do about a task that ended without a result. One the teammate's model
+/// declined isn't sent round again: its line, quoted above this, tells the person to word it
+/// differently, which is theirs to do.
+fn status_guidance(status: &str, error: Option<&str>) -> Option<&'static str> {
     match status {
+        "failed" if error.is_some_and(crate::drivers::api::is_declined) => Some(
+            "(Its model declined this task. Don't send the same task again, to anyone, also not in other words. Tell the person \
+            what was declined: they decide how to go on. Go on only with parts that don't need it.)",
+        ),
         "failed" => Some("(It failed. Decide whether to retry it, give it to someone else or do it yourself, and tell the person which.)"),
         "cancelled" => Some("(It was stopped. Don't restart it unless the person asks.)"),
         "interrupted" => Some("(kwnt restarted twice while it ran, so it may be partly done. Tell the person and offer to run it again.)"),
@@ -2502,6 +2555,12 @@ pub async fn cancel_thread_delegation(state: &AppState, thread_id: &str) {
 pub async fn follow_ups(state: &AppState, now: chrono::DateTime<Utc>) -> usize {
     let due = state.db.take_due_follow_ups(now).await.unwrap_or_default();
     for d in &due {
+        // Nobody is told about work in an archived space, then or after the restore
+        if let Ok(Some(k)) = state.db.get_kwant(&d.specialist_kwant_id).await {
+            if super::spaces::read_archived(state, &k.space_id).await == Some(true) {
+                continue;
+            }
+        }
         let specialist = name_of(state, &d.specialist_kwant_id).await;
         let minutes = (now - d.created_at).num_minutes().max(1);
         let queued = d.status == "queued";
@@ -2622,6 +2681,22 @@ pub async fn retry_parked_for(state: &AppState, delegation_id: &str, budget: boo
     )
     .await;
     restart(state, d, RunAs { retried: true, answer, ..Default::default() }).await
+}
+
+/// Runs the turn of a hand-off that was refused while its space was archived (`p`), with the prompt it
+/// had. Its lead hears the result also when it had heard of an earlier one (the hand-off was sent back
+/// just before the archive).
+pub async fn go_on_after_restore(state: &AppState, delegation_id: &str, p: &crate::db::parked::ParkedTurn) -> bool {
+    let Ok(Some(d)) = state.db.get_delegation(delegation_id).await else {
+        return false;
+    };
+    if !d.is_open() {
+        return false;
+    }
+    forget_batches(&d.id);
+    let answer = p.late_answer().map(str::to_string);
+    let refused = answer.is_none().then(|| p.prompt.clone());
+    restart(state, d, RunAs { answer, refused, ..Default::default() }).await
 }
 
 /// Runs an open delegation's task again in its thread, as `how` says: after kwnt restarted during

@@ -157,6 +157,9 @@ pub async fn tick(state: &AppState) -> Vec<FoundryRun> {
     let now = Utc::now();
     let mut started = Vec::new();
     for c in state.db.foundry_clusters(None, now).await.unwrap_or_default() {
+        if crate::server::spaces::is_archived(state, &c.space_id).await {
+            continue;
+        }
         if !matches!(state.db.foundry_block(&c.kwant_id, &c.task_class, now).await, Ok(None)) {
             continue;
         }

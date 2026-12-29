@@ -401,6 +401,10 @@ pub async fn start(state: &AppState, task: &Task, trigger: &str) -> Result<Audit
 /// task. Each stage that ends without its tool call ends the audit with a reason.
 pub async fn drive(state: &AppState, audit: &Audit) {
     let _unstick = Unstick(state.clone(), audit.id.clone());
+    // Nothing starts in an archived space: the audit stays `queued`, which a restart picks up again
+    if let Ok(Some(t)) = state.db.get_task(&audit.task_id).await {
+        crate::server::spaces::restored(state, &t.space_id).await;
+    }
     // Before the lock, and still `queued`: a check that waits holds up no other
     match state.db.get_task(&audit.task_id).await {
         Ok(Some(t)) if matches!(t.state.as_str(), "review" | "verified") => reply_saved(state, &t).await,

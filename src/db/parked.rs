@@ -24,10 +24,18 @@ pub struct ParkedTurn {
     pub created_at: DateTime<Utc>,
     /// Why it waits: "usage_limit" (the engine's limit) or "bot_budget" (G2: the bot is paused
     /// at its monthly budget; released early by Continue or a raise). "signed_out" rows wait for a
-    /// sign-in with a status of their own (see [`super::kept_messages`]).
+    /// sign-in with a status of their own (see [`super::kept_messages`]). [`SPACE_ARCHIVED`]: its
+    /// space is archived, and it is due as soon as that is restored.
     #[sqlx(default)]
     pub reason: String,
 }
+
+/// The reason of a turn that was refused because its bot's space is archived.
+pub const SPACE_ARCHIVED: &str = "space_archived";
+
+/// Whatever a row waits for, it waits on while its bot's space is archived.
+const SPACE_IS_OPEN: &str =
+    "kwant_id NOT IN (SELECT k.id FROM kwants k JOIN spaces s ON s.id = k.space_id WHERE s.archived_at IS NOT NULL)";
 
 /// A held prompt never grows past this; the oldest part goes first.
 const MAX_HELD_PROMPT: usize = 64 * 1024;
@@ -41,7 +49,7 @@ pub struct NewParkedTurn {
     pub depth: i64,
     pub prompt: String,
     pub retry_at: DateTime<Utc>,
-    /// "usage_limit" or "bot_budget" (see [`ParkedTurn::reason`]).
+    /// "usage_limit", "bot_budget" or [`SPACE_ARCHIVED`] (see [`ParkedTurn::reason`]).
     pub reason: &'static str,
 }
 
@@ -152,6 +160,10 @@ impl Database {
                     .execute(&mut *tx)
                     .await?;
                 tx.commit().await?;
+            } else if t.reason == SPACE_ARCHIVED {
+                // Two refused in one chat while its space was archived: one turn answers both
+                sqlx::query("UPDATE parked_turns SET prompt = ? WHERE id = ?").bind(appended(&prompt, &t.prompt)).bind(&id).execute(&mut *tx).await?;
+                tx.commit().await?;
             } else {
                 tx.rollback().await?;
             }
@@ -178,12 +190,15 @@ impl Database {
         Ok(Some(row))
     }
 
-    /// The parked turns due by `now`, each claimed (`running`) so it runs once.
+    /// The parked turns due by `now`, each claimed (`running`) so it runs once. One of an archived
+    /// space isn't due until the space is restored.
     pub async fn take_due_parked(&self, now: DateTime<Utc>) -> Result<Vec<ParkedTurn>, DbError> {
-        let due = sqlx::query_as::<_, ParkedTurn>("SELECT * FROM parked_turns WHERE status = 'pending' AND retry_at <= ? ORDER BY retry_at, created_at")
-            .bind(now)
-            .fetch_all(&self.pool)
-            .await?;
+        let due = sqlx::query_as::<_, ParkedTurn>(&format!(
+            "SELECT * FROM parked_turns WHERE status = 'pending' AND retry_at <= ? AND {SPACE_IS_OPEN} ORDER BY retry_at, created_at"
+        ))
+        .bind(now)
+        .fetch_all(&self.pool)
+        .await?;
         let mut claimed = Vec::new();
         for p in due {
             let res = sqlx::query("UPDATE parked_turns SET status = 'running' WHERE id = ? AND status = 'pending'")
@@ -199,7 +214,7 @@ impl Database {
 
     pub async fn next_parked_due(&self) -> Result<Option<DateTime<Utc>>, DbError> {
         let row: Option<(DateTime<Utc>,)> =
-            sqlx::query_as("SELECT retry_at FROM parked_turns WHERE status = 'pending' ORDER BY retry_at LIMIT 1")
+            sqlx::query_as(&format!("SELECT retry_at FROM parked_turns WHERE status = 'pending' AND {SPACE_IS_OPEN} ORDER BY retry_at LIMIT 1"))
                 .fetch_optional(&self.pool)
                 .await?;
         Ok(row.map(|(at,)| at))
