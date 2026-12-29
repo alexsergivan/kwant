@@ -291,7 +291,7 @@ impl World {
     }
 
     fn went(&self, sha: &str, branch: &str) -> String {
-        format!("Pushed {} to {branch} on demo-org/demo-app with the GitHub account connected in Apps & accounts.\n", &sha[..9])
+        format!("Pushed {sha} to {branch} on demo-org/demo-app with the GitHub account connected in Apps & accounts.\n")
     }
 
     /// Whether kwant asked GitHub anything with the connection's token.

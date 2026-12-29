@@ -812,13 +812,13 @@ fn pushed_again_text(row: &PrepushRow) -> String {
 }
 
 /// prepush-friction d: what the bot is told when it pushes a commit the override's one push sent
-/// already (the remote has it): nothing more to send, and nothing to ask anyone.
+/// already (the remote has it): nothing more to send, and nothing to ask anyone. The commit id is
+/// whole, as in [`super::connected_push::pushed`]: the bot merges with it next.
 fn already_pushed_text(row: &PrepushRow) -> String {
-    let short = row.head_sha.get(..9).unwrap_or(&row.head_sha);
     format!(
-        "{short} is already on {} (the person let pre-push card {} go, and that push went), so there's nothing more to push. \
+        "{} is already on {} (the person let pre-push card {} go, and that push went), so there's nothing more to push. \
          Don't push this commit again; a new commit gets a new check.",
-        row.branch, row.id
+        row.head_sha, row.branch, row.id
     )
 }
 

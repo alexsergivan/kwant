@@ -200,10 +200,10 @@ pub async fn try_send(state: &AppState, kwant_id: &str, push: &PinnedPush) -> Re
     }
 }
 
-/// What the bot reads when the push went.
+/// What the bot reads when the push went. The commit id is whole: the bot hands it to GitHub's merge
+/// tool (`expectedHeadSha`), which refuses anything shorter than 40 characters.
 pub fn pushed(slug: &str, branch: &str, sha: &str) -> String {
-    let short = sha.get(..9).unwrap_or(sha);
-    format!("Pushed {short} to {branch} on {slug} with the GitHub account connected in Apps & accounts.")
+    format!("Pushed {sha} to {branch} on {slug} with the GitHub account connected in Apps & accounts.")
 }
 
 /// What the bot reads when it didn't.
