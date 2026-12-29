@@ -6,6 +6,7 @@ use crate::common::*;
 use axum::http::StatusCode;
 use kwnt::db::channel_archive::SPACE_ARCHIVED;
 use kwnt::db::human_steps::{HumanStepPlace, ToolsFix};
+use kwnt::db::missions::NewCheck;
 use kwnt::db::parked::ParkedTurn;
 use kwnt::db::threads::{Delegation, NewDelegation};
 use kwnt::server::{delegation, missions, parked};
@@ -106,6 +107,27 @@ async fn row(env: &Env, id: &str) -> Delegation {
 fn heard(title: &str) -> usize {
     let results = invocations_with("Check each result against what the user asked");
     results.iter().filter(|p| p.contains(&format!("“{title}”\n"))).count()
+}
+
+/// A mission of the side's space with one task, both the lead's: (mission, task).
+async fn mission(env: &Env, side: &Side, title: &str) -> (String, String) {
+    ok(env, "POST", "/api/settings", Some(json!({"mission_board": true}))).await;
+    let body = json!({"title": title, "goal": "a release", "lead_kwant_id": side.lead, "tasks": [{"title": "Tag it", "owner": side.lead}]});
+    let m = id(&ok(env, "POST", &format!("/api/missions?space={}", side.space), Some(body)).await);
+    let detail = ok(env, "GET", &format!("/api/missions/{m}?space={}", side.space), None).await;
+    let row = env.state.db.get_mission(&m).await.unwrap().unwrap();
+    std::fs::create_dir_all(&row.workspace_path).unwrap();
+    (m, id(&detail["tasks"][0]))
+}
+
+/// Puts `task` in `state` as if it had been there for five minutes.
+async fn long_in(env: &Env, task: &str, state: &str) {
+    let old = "strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now', '-5 minutes')";
+    let db = &env.state.db;
+    // The event log is append-only; this test's own database lifts that to age it
+    db.exec_raw_for_test("DROP TRIGGER IF EXISTS task_events_append_only_update").await.unwrap();
+    db.exec_raw_for_test(&format!("UPDATE tasks SET state = '{state}', updated_at = {old} WHERE id = '{task}'")).await.unwrap();
+    db.exec_raw_for_test(&format!("UPDATE task_events SET created_at = {old} WHERE task_id = '{task}'")).await.unwrap();
 }
 
 /// The lines in `chat` that say `text`.
@@ -295,13 +317,7 @@ async fn a_late_answer_to_an_ended_hand_off_goes_on_after_the_restore() {
 async fn a_missions_task_stays_ready_until_the_restore() {
     let env = setup().await;
     let side = side(&env).await;
-    ok(&env, "POST", "/api/settings", Some(json!({"mission_board": true}))).await;
-    let body = json!({"title": "ARCHMISSION", "goal": "a release", "lead_kwant_id": side.lead, "tasks": [{"title": "Tag it", "owner": side.lead}]});
-    let m = id(&ok(&env, "POST", &format!("/api/missions?space={}", side.space), Some(body)).await);
-    let detail = ok(&env, "GET", &format!("/api/missions/{m}?space={}", side.space), None).await;
-    let task = id(&detail["tasks"][0]);
-    let row = env.state.db.get_mission(&m).await.unwrap().unwrap();
-    std::fs::create_dir_all(&row.workspace_path).unwrap();
+    let (_, task) = mission(&env, &side, "ARCHMISSION").await;
     archive(&env, &side, true).await;
 
     // One the runner had just taken when the space was archived: its turn is refused
@@ -334,4 +350,99 @@ async fn dev_mode_polls_no_archived_space() {
     assert!(polled().await.is_empty(), "a poll starts reviews and Fix-it turns");
     archive(&env, &side, false).await;
     assert_eq!(polled().await, std::slice::from_ref(&side.space));
+}
+
+#[tokio::test]
+async fn an_autofix_retry_stays_scheduled_until_the_restore() {
+    let env = setup().await;
+    let side = side(&env).await;
+    let (_, task) = mission(&env, &side, "ARCHFIX").await;
+    ok(&env, "POST", "/api/settings", Some(json!({"autofix": "on"}))).await;
+    long_in(&env, &task, "failed").await;
+    let db = &env.state.db;
+    let text = "API Error: 429 rate_limit_error: This request would exceed your rate limit";
+    missions::autofix::record(&env.state, &task, "turn", "error", text, "rate limited").await.expect("a failure");
+    let tries = || async { db.attempts_of(&task).await.unwrap().into_iter().map(|a| a.status).collect::<Vec<_>>() };
+    assert_eq!(tries().await, ["scheduled"]);
+    db.exec_raw_for_test(&format!("UPDATE autofix_attempts SET not_before = '2026-01-01T00:00:00Z' WHERE task_id = '{task}'")).await.unwrap();
+    archive(&env, &side, true).await;
+
+    missions::autofix::run_due(&env.state).await;
+    quiet(&env).await;
+    assert_eq!(tries().await, ["scheduled"], "it is due, and waits");
+    let t = db.get_task(&task).await.unwrap().unwrap();
+    assert_eq!((t.state.as_str(), t.attempts), ("failed", 0), "with no attempt used up");
+    assert!(invocations_with("ARCHFIX").is_empty(), "nothing starts there");
+
+    archive(&env, &side, false).await;
+    missions::autofix::run_due(&env.state).await;
+    wait_for("the retry's turn", || async { !invocations_with("ARCHFIX").is_empty() }).await;
+    quiet(&env).await;
+}
+
+#[tokio::test]
+async fn a_verification_waits_for_the_restore_also_over_a_restart() {
+    let env = setup().await;
+    let side = side(&env).await;
+    let (_, task) = mission(&env, &side, "ARCHVERIFY").await;
+    long_in(&env, &task, "review").await;
+    let db = &env.state.db;
+    // What the move to review leaves when kwant stops before the verifier starts
+    let hold = NewCheck {
+        task_id: task.clone(),
+        kind: "peer_review".into(),
+        spec: json!({"verifier": true}),
+        required: true,
+        approved: true,
+        requested_by: "verifier".into(),
+        approved_by: Some("kwant".into()),
+    };
+    let hold = db.add_check(&hold).await.unwrap().id;
+    archive(&env, &side, true).await;
+
+    missions::verifier::resume_after_restart(&env.state).await;
+    quiet(&env).await;
+    assert!(db.latest_verdict(&task).await.unwrap().is_none(), "nothing is said of a check that never ran");
+    assert_eq!(db.pending_verifier_holds(&task).await.unwrap(), std::slice::from_ref(&hold), "it still waits");
+
+    archive(&env, &side, false).await;
+    // It looks every 30 seconds
+    let verdict = tokio::time::timeout(Duration::from_secs(90), async {
+        loop {
+            if let Some(v) = db.latest_verdict(&task).await.unwrap() {
+                return v;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    });
+    let verdict = verdict.await.expect("the verifier goes on after the restore");
+    assert_eq!(verdict.check_id.as_deref(), Some(hold.as_str()));
+    assert!(!verdict.summary.contains("restarted"), "it ran: {}", verdict.summary);
+    quiet(&env).await;
+    assert_eq!(db.verdicts_of(&task).await.unwrap().len(), 1, "once");
+}
+
+#[tokio::test]
+async fn a_watched_mission_is_checked_only_after_the_restore() {
+    let env = setup().await;
+    let side = side(&env).await;
+    let (m, task) = mission(&env, &side, "ARCHWATCH").await;
+    let watch = format!("/api/missions/{m}/watch?space={}", side.space);
+    ok(&env, "PUT", &watch, Some(json!({"kwant_id": side.mate}))).await;
+    long_in(&env, &task, "review").await;
+    let v = ok(&env, "GET", &watch, None).await;
+    assert_eq!(v["watch"]["stopped"], true, "it is due a check: {v}");
+    let checks = || async { env.state.db.watch_checks(&m, 10).await.unwrap().len() };
+    archive(&env, &side, true).await;
+
+    missions::watch::tick(&env.state).await;
+    quiet(&env).await;
+    assert_eq!(checks().await, 0, "no check starts there");
+    assert!(invocations_with("ARCHWATCH").is_empty());
+
+    archive(&env, &side, false).await;
+    missions::watch::tick(&env.state).await;
+    wait_for("the watcher's turn", || async { !invocations_with("ARCHWATCH").is_empty() }).await;
+    quiet(&env).await;
+    assert_eq!(checks().await, 1, "once");
 }

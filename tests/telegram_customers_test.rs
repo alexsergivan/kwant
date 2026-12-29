@@ -859,3 +859,44 @@ async fn a_customers_turn_an_older_kwant_left_waiting_is_over() {
     assert_eq!(ten_minutes_on(&env, &thread, "REPLYTAG:row162").await, (0, 0, 0, 0), "it isn't run again by itself");
     wait_for("the second hand-off", || async { handed_off() == 2 }).await;
 }
+
+/// archived-space-starts-nothing: a customer who writes to a space the person archived hears once
+/// that a person will reply, no bot starts, and that message isn't answered after the restore.
+#[tokio::test]
+async fn a_customer_of_an_archived_space_hears_once_that_a_person_will_reply() {
+    let env = setup().await;
+    let (s, v) = call(&env.app, "POST", "/api/spaces", Some(json!({"name": "Side", "this_machine_enabled": true}))).await;
+    assert!(s.is_success(), "{v}");
+    let space = v["id"].as_str().unwrap().to_string();
+    let lena = json!({"name": "Lena", "title": "Support", "persona_prompt": "", "avatar_sprite": "default", "driver_type": "cli", "preferred_model": "claude"});
+    let (s, lena) = call(&env.app, "POST", &format!("/api/kwants?space={space}"), Some(lena)).await;
+    assert!(s.is_success(), "{lena}");
+    let tg = mock_telegram::shared();
+    let bot = tg.bot(161);
+    let (s, v) = call(&env.app, "PUT", &format!("{BASE}/token?space={space}"), Some(json!({"token": bot.token}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = call(&env.app, "PATCH", &format!("{BASE}?space={space}"), Some(json!({"kwant_id": lena["id"]}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    tg.wait_call(&bot, "getUpdates", |_| true).await;
+    let archive = |archived: bool| {
+        let (app, uri) = (&env.app, format!("/api/spaces/{space}"));
+        async move {
+            let (s, v) = call(app, "PATCH", &uri, Some(json!({"archived": archived}))).await;
+            assert!(s.is_success(), "{v}");
+        }
+    };
+    archive(true).await;
+
+    tg.text(&bot, &ANN, "Are you open on Sunday? REPLYTAG:custarch1");
+    let first = tg.wait_send(&bot, |_| true).await;
+    assert_eq!((first.chat(), first.text()), (ANN.id, copy::HANDED_OFF));
+    assert!(invocations_with("REPLYTAG:custarch1").is_empty(), "no bot starts there");
+
+    archive(false).await;
+    let later = chrono::Utc::now() + chrono::Duration::seconds(30);
+    assert_eq!(kwnt::server::parked::run_due(&env.state, later).await, 0, "nothing of it was held");
+    tg.text(&bot, &ANN, "And on Monday? REPLYTAG:custarch2");
+    tg.wait_send(&bot, |c| c.text().contains("answer custarch2")).await;
+    let sent: Vec<String> = tg.sent(&bot).iter().map(|c| c.text().to_string()).collect();
+    assert_eq!(sent.len(), 2, "one line, then the answer to the message after the restore: {sent:?}");
+}
