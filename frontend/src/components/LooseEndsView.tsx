@@ -89,7 +89,7 @@ const SOURCE_ICON: Record<string, React.ReactNode> = {
 
 const btnShape = 'inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[30px] px-3 py-1 rounded-lg text-meta font-medium transition-colors disabled:opacity-50';
 const actionBtn = `${btnShape} focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500`;
-/** The first button of a save card. It gets the focus when the card comes up, so it has kwant's ring, 2 px away: actionBtn's own ring is this violet and touches the button. */
+/** The violet button. It has kwant's ring, 2 px away: actionBtn's own ring is this violet and touches the button. */
 const firstBtn = `${btnShape} kw-focus bg-sky-500 hover:bg-sky-400 text-zinc-950 font-semibold`;
 /** The way on beside it. */
 const besideBtn = `${actionBtn} ${BESIDE_LOOK}`;
@@ -213,7 +213,7 @@ export const LooseCaseCard: React.FC<LooseCaseCardProps> = ({ c, busy, now = Dat
         )}
 
         {c.source === 'document' && onOpenLetter && (
-          <button type="button" onClick={() => onOpenLetter(c.id)} className={`${actionBtn} bg-sky-500 hover:bg-sky-400 text-zinc-950 font-semibold`} data-open-letter>
+          <button type="button" onClick={() => onOpenLetter(c.id)} className={firstBtn} data-open-letter>
             <FileText size={13} aria-hidden="true" /> Open letter
           </button>
         )}
@@ -788,7 +788,7 @@ export const GitHubConnectForm: React.FC<{
         <button type="button" onClick={onCancel} className={quietBtn}>
           Cancel
         </button>
-        <button type="submit" disabled={busy || gate !== 'open'} className={`${actionBtn} bg-sky-500 hover:bg-sky-400 text-zinc-950 font-semibold disabled:opacity-50`}>
+        <button type="submit" disabled={busy || gate !== 'open'} className={firstBtn}>
           {busy ? <Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <Plus size={13} aria-hidden="true" />}
           {busy ? 'Testing…' : 'Test and add'}
         </button>
@@ -926,7 +926,7 @@ const ImapSourceForm: React.FC<{ picker: React.ReactNode; onAdded: (s: LooseSour
         <button type="button" onClick={onCancel} className={quietBtn}>
           Cancel
         </button>
-        <button type="submit" disabled={busy} className={`${actionBtn} bg-sky-500 hover:bg-sky-400 text-zinc-950 font-semibold disabled:opacity-50`}>
+        <button type="submit" disabled={busy} className={firstBtn}>
           {busy ? <Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <Plus size={13} aria-hidden="true" />}
           {busy ? 'Testing…' : 'Test and add'}
         </button>
@@ -1327,7 +1327,7 @@ export const LooseEndsView: React.FC<LooseEndsViewProps> = ({
 
 export const AddLetterButton: React.FC<{ onClick: () => void }> = ({ onClick }) => (
   <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-dashed border-zinc-700 p-3">
-    <button type="button" onClick={onClick} className={`${actionBtn} bg-sky-500 hover:bg-sky-400 text-zinc-950 font-semibold`} data-add-letter-button>
+    <button type="button" onClick={onClick} className={firstBtn} data-add-letter-button>
       <FileText size={13} aria-hidden="true" /> Add a letter
     </button>
     <p className="text-meta text-zinc-500 min-w-0 flex-1">Photograph or upload a bill or form to get its deadline and a reply draft. Nothing is sent.</p>

@@ -678,8 +678,8 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
           touch();
           setPointing((p) => !p);
         }}
-        className={`${narrow ? 'h-11 flex-1 justify-center' : 'h-8'} px-3 rounded-[10px] inline-flex items-center gap-1.5 text-ui font-semibold whitespace-nowrap cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 border ${
-          pointOn ? 'bg-sky-600 border-sky-400 text-white ring-[3px] ring-sky-500/25' : 'border-zinc-700 text-zinc-200 hover:bg-ink/5'
+        className={`${narrow ? 'h-11 flex-1 justify-center' : 'h-8'} px-3 rounded-[10px] inline-flex items-center gap-1.5 text-ui font-semibold whitespace-nowrap cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 border ${
+          pointOn ? 'kw-focus bg-sky-600 border-sky-400 text-white ring-[3px] ring-sky-500/25 focus-visible:ring-0' : 'focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 border-zinc-700 text-zinc-200 hover:bg-ink/5'
         }`}
       >
         <Crosshair size={14} aria-hidden="true" />
