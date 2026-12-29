@@ -278,10 +278,6 @@ pub fn merge_settings_arg(args: &mut Vec<String>, extra: Value) {
                         }
                         continue;
                     }
-                    if let (true, Some(Value::Object(old)), Value::Object(new)) = (k == "env", have.get_mut("env"), &v) {
-                        old.extend(new.clone());
-                        continue;
-                    }
                     have.insert(k, v);
                 }
             }

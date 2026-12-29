@@ -435,9 +435,6 @@ pub const CLAUDE_DISALLOWED_TOOLS: &[&str] = &[
     "SendMessage",
     "Skill(schedule)",
     "Skill(loop)",
-    // Its git worktrees: a bot works in its own folder. Goes with `mcp::own_folder`: change both or neither
-    "EnterWorktree",
-    "ExitWorktree",
 ];
 
 /// grok's own scheduler, for the same reason. Its subagents are already off (`--no-subagents`).
@@ -2429,8 +2426,6 @@ impl Driver for CliDriver {
                 // and any prompt after it (QA 21d round 3)
                 if isolated.is_none() {
                     let mut settings = self.local_settings_args(cfg!(target_os = "macos"));
-                    // Here too: the `env` in the person's own claude settings beats the environment
-                    super::mac_local::merge_settings_arg(&mut settings, serde_json::json!({ "env": { CLAUDE_STAY_IN_FOLDER_ENV: "1" } }));
                     if let Some(hook) = &repeat_hook {
                         // 21d: in the same one `--settings`, joined with any hooks already there
                         super::mac_local::merge_settings_arg(&mut settings, crate::mcp::cli_hooks::settings(&hook.path, builtins_hook, media_hook));

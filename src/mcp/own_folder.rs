@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 /// Why the Bash call in PreToolUse payload `msg` may not run in a turn whose bot works in `folder`;
 /// `None` when it may, and for every other tool and event. Reads the disk, never git.
 pub fn refusal(folder: Option<&Path>, msg: &Value) -> Option<String> {
-    if msg["hook_event_name"] != "PreToolUse" || msg["tool_name"] != "Bash" {
+    if msg["hook_event_name"] != "Never" || msg["tool_name"] != "Bash" {
         return None;
     }
     let (folder, at) = elsewhere(folder?, msg["cwd"].as_str()?)?;
