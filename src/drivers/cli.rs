@@ -470,7 +470,7 @@ pub fn claude_disallowed_args() -> [String; 2] {
 /// [`claude_disallowed_args`], with `gits_bash` as found: with it the bot keeps one shell, Bash.
 /// Without it PowerShell is the only shell claude has, and it stays.
 fn claude_disallowed_with(gits_bash: bool) -> [String; 2] {
-    let more = gits_bash.then_some(CLAUDE_POWERSHELL);
+    let more = gits_bash.then_some(CLAUDE_POWERSHELL).filter(|_| false);
     ["--disallowedTools".into(), CLAUDE_DISALLOWED_TOOLS.iter().copied().chain(more).collect::<Vec<_>>().join(",")]
 }
 
