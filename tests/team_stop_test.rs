@@ -3,6 +3,7 @@
 //! and nothing restarts the work: no keep-going turn and no "Keep going?" card. Stopping the
 //! lead's summary of its hand-offs' results runs no review turn after it, now or from the sweep,
 //! also after a server restart (32o): the Stop is kept on the card, not only in memory.
+//! stopped-review-card-says-so: such a card names no reviewer until the lead is asked again.
 //!
 //! A fake claude CLI on PATH answers as the bot named in its system prompt ("You are <name>, …"),
 //! from files under `$KWNT_TEST_BEHAVE`: `<name>.<kind>` if it exists, else `<name>` for a turn of
@@ -23,6 +24,7 @@ use kwnt::{
     broker::PermissionBroker,
     config::Config,
     db::{models::Message, Database},
+    drivers::events::RuntimeEvent,
     router::LayaRouter,
     server::{create_router, keep_going, missions, AppState},
     tools::ToolRunner,
@@ -455,6 +457,63 @@ async fn a_card_back_in_review_after_a_stopped_summary_is_reviewed_again() {
     assert_eq!(prompts_of("Ld5", "res").len(), 1, "the stopped summary isn't run again");
     assert!(prompts_of("Ld5", "kg").is_empty(), "no keep-going turn");
     assert!(card_in_review(&env, lead, ck).await.is_some(), "the fake lead never calls task_review: the card stays in Review");
+}
+
+/// The `reviewer` in every update of card `id` that an open board was sent since `rx` subscribed.
+fn reviewers_sent(rx: &mut tokio::sync::broadcast::Receiver<RuntimeEvent>, id: &str) -> Vec<Value> {
+    let mut sent = Vec::new();
+    loop {
+        match rx.try_recv() {
+            Ok(event) => {
+                if let RuntimeEvent::TaskUpdated { task } = event.unscoped() {
+                    if task["id"] == id {
+                        sent.push(task["reviewer"].clone());
+                    }
+                }
+            }
+            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {}
+            Err(_) => return sent,
+        }
+    }
+}
+
+/// stopped-review-card-says-so: after the person stopped the lead's summary nobody asks the lead, so
+/// the card doesn't say it waits for it, also on an open board and after a restart. Asked about the
+/// result again, the lead is named again.
+#[tokio::test]
+async fn a_card_whose_leads_summary_was_stopped_names_no_reviewer() {
+    let env = setup(true).await;
+    let (channel, ids) = team(&env, "stop-s6", &["Ld6", "Ck6"]).await;
+    let (lead, ck) = (&ids[0], &ids[1]);
+    let release = release_file("ld6-summary");
+    behave("Ld6", "", "On it. @Ck6 please check the parser.");
+    behave("Ld6", "res", &format!("WAIT:{}\nCk6 checked the parser.", release.display()));
+    behave("Ck6", "", "Parser checked.");
+    say_in(&env, &channel, "@Ld6 check the parser").await;
+    wait_for("the card in Review", || async { card_in_review(&env, lead, ck).await.is_some() }).await;
+    wait_for("the lead's summary turn", || async {
+        !prompts_of("Ld6", "res").is_empty() && env.state.turns.active_turns().iter().any(|t| &t.kwant_id == lead)
+    })
+    .await;
+    let card = card_in_review(&env, lead, ck).await.unwrap();
+    assert_eq!(missions::task_json(&env.state, &card).await["reviewer"]["name"], "Ld6", "it is about to be asked");
+
+    let mut rx = env.state.event_sender.subscribe();
+    let (s, v) = call(&env.app, "POST", "/api/chat/cancel", Some(json!({"channel_id": channel}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    settle(&env, &channel).await;
+    std::fs::write(&release, "").unwrap();
+    kwnt::server::delegation::forget_stopped_reviews();
+    let card = card_in_review(&env, lead, ck).await.expect("the card waits in Review");
+    assert_eq!(missions::task_json(&env.state, &card).await["reviewer"], Value::Null);
+    let sent = reviewers_sent(&mut rx, &card.id);
+    assert_eq!(sent.last(), Some(&Value::Null), "an open board shows it at once: {sent:?}");
+
+    let d = delegation_to(&env, lead, ck).await.unwrap();
+    assert!(missions::listener::lead_review_note(&env.state, &d, "Ck6").await.is_some(), "the lead is asked about it again");
+    assert_eq!(missions::task_json(&env.state, &card).await["reviewer"]["name"], "Ld6");
+    let sent = reviewers_sent(&mut rx, &card.id);
+    assert_eq!(sent.last().map(|r| r["name"].clone()), Some(json!("Ld6")), "an open board shows that too: {sent:?}");
 }
 
 /// (A) No Stop: the lead's summary is posted and its review turn runs after it, as before.
