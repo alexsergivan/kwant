@@ -892,7 +892,9 @@ event is logged; per stay in Review it's asked at most `listener::MAX_REVIEW_ASK
 | kwnt restarted before or during the lead's turn, or a turn was lost | `listener::sweep_unreviewed` (from reconcile): a card quiet for `REVIEW_GRACE` (2 min) with no turn or batch running gets a review turn |
 | `continue_lead: false` (a one-way notice; nobody is resumed with its result) | never put in Review: the card is closed (`cancelled`, never `verified`) with reason `listener::NOTICE_CLOSED` ("Notice, no review needed"); `task_json` gives it as `closed_note`, and the board labels it "Closed" |
 
-After both asks the card waits, "Waiting for <lead> to review", for the lead or the person. Cards
+After both asks the card waits, "Waiting for <lead> to review", for the lead or the person. A review
+the lead's model declined gets no reminder, which would be the same request again: a `note` on the
+card says so (`listener::note_review_declined`). Cards
 from before this change (no result evidence) and cards whose lead was deleted are left for the person.
 
 ### One card per hand-off line

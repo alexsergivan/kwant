@@ -8,7 +8,7 @@ mod exe;
 use kwnt::{
     db::models::Kwant,
     db::models::McpServer,
-    drivers::{events::RuntimeEvent, CliDriver, Driver, TurnInput},
+    drivers::{events::RuntimeEvent, CliDriver, Driver, TurnInput, TurnOutput},
     mcp::{FixedApprover, GatewayAccess, McpTurnContext},
 };
 use std::collections::BTreeMap;
@@ -125,6 +125,22 @@ impl FakeGrok {
 
     fn homes(&self) -> Vec<PathBuf> {
         self.out("homes").lines().map(PathBuf::from).collect()
+    }
+
+    /// What a turn ended with, and the text it put on screen.
+    async fn ends(&self) -> (TurnOutput, String) {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+        let drain = tokio::spawn(async move {
+            let mut shown = String::new();
+            while let Some(ev) = rx.recv().await {
+                if let RuntimeEvent::TextDelta(t) = ev {
+                    shown.push_str(&t);
+                }
+            }
+            shown
+        });
+        let out = self.driver().stream_turn(turn(None), tx).await.unwrap();
+        (out, drain.await.unwrap())
     }
 
     async fn run(&self, mcp: Option<McpTurnContext>) -> (String, Vec<String>) {
@@ -426,6 +442,40 @@ async fn grok_refusing_a_tool_explains_instead_of_replying_empty() {
         reply.contains("needed approval for “run_terminal_cmd”"),
         "{reply}"
     );
+}
+
+/// A fake grok that prints `events` and ends with `why`.
+fn grok_ending(events: &str, why: &str) -> FakeGrok {
+    FakeGrok::new(&format!(r#"printf '%s\n' {events} '{{"type":"end","stopReason":"{why}"}}'"#))
+}
+
+/// declined-task-isnt-sent-round-again: an error with kwant's own line, as from any other model, so a
+/// hand-off or a routine fails. A part of an answer that came first isn't kept.
+#[tokio::test]
+async fn a_request_grok_declined_is_an_error_and_not_a_reply() {
+    const LINE: &str = "⚠️ This request was declined by Grok, so there's no answer.";
+    let half = r#"'{"type":"text","data":"Half of it"}'"#;
+    let step = r#"'{"type":"tool_call","toolCallId":"c1"}'"#;
+    for (events, before, ran_tools) in [("", "", false), (half, "Half of it\n\n", false), (step, "", true)] {
+        let (out, shown) = grok_ending(events, "refusal").ends().await;
+        assert!(out.is_error, "a declined request passed for a reply: {:?}", out.text);
+        assert!(out.text.starts_with(LINE) && out.text.lines().count() == 1, "{}", out.text);
+        assert_eq!(out.text.contains("Steps already run weren't undone"), ran_tools, "{}", out.text);
+        assert_eq!(shown, format!("{before}{}", out.text));
+        assert!(out.failure.is_none(), "a declined request must not move the turn to another account");
+    }
+}
+
+/// A guard, green before the change too.
+#[tokio::test]
+async fn a_grok_run_that_ended_empty_for_another_reason_is_as_it_was() {
+    for (why, says) in [
+        ("end_turn", "grok finished without a reply (stop reason: end_turn)."),
+        ("cancelled", "grok's turn was cancelled before it replied."),
+    ] {
+        let (out, _) = grok_ending("", why).ends().await;
+        assert_eq!((out.text, out.is_error), (format!("⚠️ [Ada] {says}"), false), "{why}");
+    }
 }
 
 #[tokio::test]

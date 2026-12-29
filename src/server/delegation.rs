@@ -2068,7 +2068,7 @@ async fn continue_lead(
         }
         // The board review of the card is not asked here: this turn has the whole chat, so it
         // runs as its own fresh-eyes turn right after (B1, see `review_turn`)
-        if let Some(next) = status_guidance(&b.status) {
+        if let Some(next) = status_guidance(&b.status, b.error.as_deref()) {
             results.push_str(next);
             results.push('\n');
         }
@@ -2300,10 +2300,17 @@ async fn review_turn_as(state: &AppState, batch: &[Delegation], kind: ReviewKind
     let from_outside = super::outsider_turns::follow_batch(state, batch).await;
     from_outside.asking().apply(&mut opts);
     if kind == ReviewKind::AfterResults {
-        opts.after_results_review = Some(AfterResults { delegation_ids: asked, since: Utc::now() });
+        opts.after_results_review = Some(AfterResults { delegation_ids: asked.clone(), since: Utc::now() });
     }
-    if let Err(e) = try_kwant_turn(&scope, &lead, prompt, opts).await {
-        tracing::info!(delegation = %d.id, error = %e, "a lead review turn failed");
+    match try_kwant_turn(&scope, &lead, prompt, opts).await {
+        // The reminder would send the declined request once more: the cards wait for the person
+        Ok(reply) if crate::drivers::api::is_declined(&reply) => {
+            for b in batch.iter().filter(|b| asked.contains(&b.id)) {
+                super::missions::listener::note_review_declined(state, b, &lead.name).await;
+            }
+        }
+        Ok(_) => {}
+        Err(e) => tracing::info!(delegation = %d.id, error = %e, "a lead review turn failed"),
     }
 }
 
@@ -2429,7 +2436,7 @@ pub fn handoff_rules() -> String {
     a teammate who just reported, too. Only say you're handing off, asking or waiting for someone when you @mention them \
     with a task in this reply; to merely refer to a teammate, write the name without @. Keep handing on as the work needs. \
     kwnt skips a mention, and tells you why under your reply, when it repeats exactly a task that teammate already finished \
-    or was cancelled on for this user message (a failed task may be retried as it was), or when that teammate failed its last {streak} tasks in a row here: then do it yourself or give it \
+    or was cancelled on for this user message (a failed task may be retried as it was, but not one its model declined), or when that teammate failed its last {streak} tasks in a row here: then do it yourself or give it \
     to someone else. Only after {ceiling} hand-offs for one user message does the person press Continue; then tell them \
     what's waiting instead of claiming a handoff.\n\n\
     End every reply in one of four ways: (1) hand the next step on by @mention, or do it yourself in this reply; \
@@ -2443,9 +2450,15 @@ pub fn handoff_rules() -> String {
     )
 }
 
-/// What the lead should do about a task that ended without a result.
-fn status_guidance(status: &str) -> Option<&'static str> {
+/// What the lead should do about a task that ended without a result. One the teammate's model
+/// declined isn't sent round again: its line, quoted above this, tells the person to word it
+/// differently, which is theirs to do.
+fn status_guidance(status: &str, error: Option<&str>) -> Option<&'static str> {
     match status {
+        "failed" if error.is_some_and(crate::drivers::api::is_declined) => Some(
+            "(Its model declined this task. Don't send the same task again, to anyone, also not in other words. Tell the person \
+            what was declined: they decide how to go on. Go on only with parts that don't need it.)",
+        ),
         "failed" => Some("(It failed. Decide whether to retry it, give it to someone else or do it yourself, and tell the person which.)"),
         "cancelled" => Some("(It was stopped. Don't restart it unless the person asks.)"),
         "interrupted" => Some("(kwnt restarted twice while it ran, so it may be partly done. Tell the person and offer to run it again.)"),

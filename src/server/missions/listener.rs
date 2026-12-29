@@ -491,13 +491,30 @@ pub async fn note_review_stopped(state: &AppState, d: &crate::db::threads::Deleg
     }
 }
 
-/// Whether the person's Stop on the lead's turn still holds for card `task_id`: its latest
-/// [`REVIEW_STOPPED`] has no later [`REVIEW_ASKED`] (the lead heard the result again) and no later
+/// In the detail of the note that a card's review was declined, as it is stored.
+const REVIEW_DECLINED: &str = "\"review_declined\":true";
+
+/// Notes on the card of hand-off `d` that `lead`'s model declined to review it, when it still waits
+/// in Review: [`sweep_unreviewed`] then sends no reminder, which would be the same request again.
+pub async fn note_review_declined(state: &AppState, d: &crate::db::threads::Delegation, lead: &str) {
+    let Ok(Some(t)) = state.db.task_by_source("delegation", &d.id).await else { return };
+    if t.state != "review" {
+        return;
+    }
+    let note = format!("{lead}'s model declined to review this, so it waits for you.");
+    if let Err(e) = state.db.log_task_event(&t.id, "note", "kwant", &serde_json::json!({"note": note, "review_declined": true})).await {
+        tracing::warn!(error = %e, task_id = %t.id, "could not note a declined lead review");
+    }
+}
+
+/// Whether the lead isn't to be reminded of card `task_id`, because the person stopped its turn
+/// ([`REVIEW_STOPPED`]) or its model declined the review ([`note_review_declined`]): the latest of these has no later [`REVIEW_ASKED`] (the lead heard the result again) and no later
 /// move to a state other than Review (sent back, blocked, closed). A move into Review after it
 /// doesn't end it: the Stop can land before the board moves the card to Review.
 pub async fn review_stopped_on_card(state: &AppState, task_id: &str) -> bool {
     let events = state.db.task_events(task_id, 500).await.unwrap_or_default();
-    let Some(at) = events.iter().rposition(|e| e.kind == REVIEW_STOPPED) else { return false };
+    let held = |e: &crate::db::missions::TaskEvent| e.kind == REVIEW_STOPPED || (e.kind == "note" && e.detail.contains(REVIEW_DECLINED));
+    let Some(at) = events.iter().rposition(held) else { return false };
     !events[at + 1..].iter().any(|e| e.kind == REVIEW_ASKED || e.to_state.as_deref().is_some_and(|s| s != "review"))
 }
 
@@ -550,7 +567,7 @@ pub async fn sweep_unreviewed(state: &AppState, grace: std::time::Duration) {
         if d.status != "completed" || !d.continue_lead || state.turns.has_job(&d.id) || crate::server::delegation::review_stopped(&d.id) {
             continue;
         }
-        // 32o: the same Stop, read from the card, so it holds after a restart
+        // 32o: the same Stop, read from the card, so it holds after a restart; so does a declined review
         if !wants_lead_review(state, &t).await || review_stopped_on_card(state, &t.id).await || crate::server::delegation::batch_running(state, &d).await {
             continue;
         }
