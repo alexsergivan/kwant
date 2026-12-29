@@ -57,6 +57,7 @@ mod settings_save_failure_test;
 mod team_repo_link_test;
 
 // Group 7: hand-offs between bots
+mod archived_space_starts_nothing_test;
 mod waiting_hand_off_keeps_its_place_test;
 
 // Group 4: signing in

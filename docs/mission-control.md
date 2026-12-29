@@ -899,7 +899,10 @@ results or review turn, nobody is asked, so `task_json` gives no `reviewer` and 
 checked yet"; both the note and the Stop are sent to an open board at once. The name comes back when the
 lead is asked again. A Stop on the review right after the results turn also ends what would follow that
 turn: its hand-offs, a keep-going turn, the next step. Only the person's own Stop counts: a turn that
-went silent still gets its review from the sweep, which starts nothing in an archived chat or space. Cards
+went silent still gets its review from the sweep, which starts nothing in an archived chat or space. No
+other turn starts in an archived space either (`routes::archive_gate`): a hand-off, its lead's results, a
+late answer or a usage limit's retry waits in `parked_turns` (reason `space_archived`) and goes on once
+after the restore, and a mission's task stays Ready with no attempt used. Cards
 from before this change (no result evidence) and cards whose lead was deleted are left for the person.
 
 ### One card per hand-off line

@@ -2911,13 +2911,31 @@ impl TurnOpts {
     /// gets the "out until" failure and says so, or retries itself. A hand-off's turn does park:
     /// its retry starts from the hand-off, which works its options out again.
     pub(super) fn no_park(&self) -> bool {
-        self.retried
-            || self.discussion.is_some()
+        self.retried || self.needs_its_options()
+    }
+
+    /// The part of [`TurnOpts::no_park`] that is about the turn's options, not about a first retry.
+    fn needs_its_options(&self) -> bool {
+        self.discussion.is_some()
             || self.no_tools
             || self.fresh_eyes
             || (self.asks_its_own_way() && self.delegation_id.is_none())
             || self.purpose.as_deref() == Some(super::work_ahead::PURPOSE)
             || super::dev::reading_purpose(self.purpose.as_deref())
+    }
+
+    /// A turn refused because its bot's space is archived waits for the restore (see [`archive_gate`]):
+    /// one that default options can run again, a limit's retry included. Not one whose caller keeps
+    /// the work itself: unsaved and purpose turns (missions, checks, Dev mode), a routine run (its
+    /// next slot comes), a kept message, and the second half of a reply that is already in the chat.
+    fn waits_for_restore(&self) -> bool {
+        !self.needs_its_options()
+            && !self.unsaved
+            && self.purpose.is_none()
+            && self.goes_ahead.is_none()
+            && self.error_result.is_none()
+            && !self.delivery_continued
+            && !self.extra_meta.as_ref().is_some_and(|m| m.get(super::scheduler::ROUTINE_RUN_KEY).is_some())
     }
 
     /// The turn was started by the person's own message or answer, also when the chat's newest line is
@@ -3299,14 +3317,29 @@ async fn try_kwant_turn_once(
     }
 }
 
-/// No turn runs in an archived channel, whatever asked for it. Boxed: turn_once's future is part
-/// of every turn's.
-fn channel_gate(scope: &TurnScope) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
+/// No turn runs in an archived channel, nor one of a bot whose space is archived, whatever asked for
+/// it. A turn refused for its space waits in the database until the space is restored, when it can
+/// (`waits`: with the hand-off it works on, see [`TurnOpts::waits_for_restore`]); the others' callers
+/// know what to do with [`SPACE_ARCHIVED`](crate::db::channel_archive::SPACE_ARCHIVED). Boxed:
+/// turn_once's future is part of every turn's.
+fn archive_gate<'a>(
+    scope: &'a TurnScope,
+    kwant: &'a Kwant,
+    prompt: &'a str,
+    waits: Option<Option<String>>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
     Box::pin(async move {
-        match super::channel_archive::is_archived(&scope.state, scope.channel_id.as_deref()).await {
-            true => Err(crate::db::channel_archive::CHANNEL_ARCHIVED.into()),
-            false => Ok(()),
+        if super::channel_archive::is_archived(&scope.state, scope.channel_id.as_deref()).await {
+            return Err(crate::db::channel_archive::CHANNEL_ARCHIVED.into());
         }
+        if !super::spaces::is_archived(&scope.state, &kwant.space_id).await {
+            return Ok(());
+        }
+        if let Some(delegation_id) = waits {
+            let now = Some(chrono::Utc::now());
+            super::parked::park_for(scope, kwant, prompt, false, delegation_id, now, crate::db::parked::SPACE_ARCHIVED).await;
+        }
+        Err(crate::db::channel_archive::SPACE_ARCHIVED.into())
     })
 }
 
@@ -3334,7 +3367,8 @@ pub(super) async fn turn_once(
     if person_turn {
         super::mcp_runtime::person_wrote(&scope.state.broker, &target_kwant.id, tag.thread_id.clone(), tag.context_id.clone());
     }
-    channel_gate(scope).await?;
+    let waits = opts.waits_for_restore().then(|| opts.delegation_id.clone());
+    archive_gate(scope, target_kwant, &prompt, waits.clone()).await?;
     super::spend_stop::gate(scope, target_kwant, quiet_stop, person_turn).await?;
     // Then the bot's own monthly budget (G2): daily stop, mission budget (checked by the mission
     // runner before it asks for a turn), bot budget; the first one hit holds the turn. A turn that
@@ -3390,7 +3424,7 @@ pub(super) async fn turn_once(
             None => return Err("stopped by the user".into()),
         }
     }
-    channel_gate(scope).await?;
+    archive_gate(scope, target_kwant, &prompt, waits).await?;
     super::spend_stop::gate(scope, target_kwant, quiet_stop, person_turn).await?;
     super::bot_budget::gate(scope, target_kwant, &prompt, quiet_stop, budget_parkable, opts.delegation_id.clone()).await?;
     if let Some(goes_ahead) = opts.goes_ahead.take() {

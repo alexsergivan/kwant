@@ -84,6 +84,39 @@ pub async fn ensure_active(state: &AppState, space: &SpaceId) -> Result<(), Resp
     }
 }
 
+/// Whether `space` is archived, or `None` when that can't be read: for a caller that ends or drops
+/// something because of it. Default can't be archived, so it isn't read.
+pub async fn read_archived(state: &AppState, space: &str) -> Option<bool> {
+    let space = SpaceId::new(space);
+    if space.is_default() {
+        return Some(false);
+    }
+    match state.db.space_archived(&space).await {
+        Ok(archived) => Some(archived),
+        Err(e) => {
+            tracing::warn!(error = %e, space = %space, "could not read whether a space is archived");
+            None
+        }
+    }
+}
+
+/// Whether `space` is archived, for a caller that would start something there: a failed read counts
+/// as archived, so nothing starts on a guess.
+pub async fn is_archived(state: &AppState, space: &str) -> bool {
+    read_archived(state, space).await.unwrap_or(true)
+}
+
+/// How often [`restored`] looks.
+const RESTORE_POLL: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Returns once `space` isn't archived: at once for an active one. For background work that keeps
+/// its place in the database meanwhile, so a restart loses nothing.
+pub async fn restored(state: &AppState, space: &str) {
+    while read_archived(state, space).await == Some(true) {
+        tokio::time::sleep(RESTORE_POLL).await;
+    }
+}
+
 /// The kinds of row an item route names, by the path segments before its id.
 const ITEM_ROUTES: &[(&[&str], RowKind)] = &[
     (&["kwants"], RowKind::Kwant),
@@ -426,8 +459,10 @@ pub struct PatchBody {
 }
 
 /// `PATCH /api/spaces/:id`: rename, restyle, reorder, archive or restore. Archiving pauses the
-/// space's routines and stops its running turns; restoring brings back only the routines the
-/// archive paused. The Default space can be renamed but not archived (409). No hard delete.
+/// space's routines and stops its running turns, and no turn starts there until it is restored (see
+/// `routes::archive_gate`): what was under way waits, and goes on after the restore. Restoring brings
+/// back only the routines the archive paused. The Default space can be renamed but not archived (409).
+/// No hard delete.
 /// Restoring a space that is on approvals off or "Ask only when risky" (or holds a bot that is)
 /// answers the same 409 as switching approvals off while passwords are saved on this server,
 /// unless the person accepts the risk (`accept_risk: true`, see `passwords`): archived spaces
