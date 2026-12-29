@@ -488,7 +488,8 @@ pub fn checks_summary(task: &Task, checks: &[OutcomeCheck]) -> Value {
     let holding = required_waiting > 0;
     let gating = |c: &&&OutcomeCheck| c.required;
     let passed = live.iter().filter(|c| c.status == "passed").count();
-    let failed = live.iter().filter(gating).filter(|c| matches!(c.status.as_str(), "failed" | "error") && !timed_out(c)).count();
+    let bad = |c: &&&OutcomeCheck| matches!(c.status.as_str(), "failed" | "error") && !timed_out(c);
+    let failed = live.iter().filter(gating).filter(bad).count();
     // Waiting on an outside service (or stopped at its deadline): the summary stays pending
     let waiting_n = live.iter().filter(|c| waits(c)).count();
     let required = live.iter().filter(gating).count();
@@ -511,6 +512,15 @@ pub fn checks_summary(task: &Task, checks: &[OutcomeCheck]) -> Value {
         "required": required,
         "total": checks.len(),
     })
+}
+
+/// The two sentences as they were before the change.
+pub fn held_by(task: &Task, checks: &[OutcomeCheck]) -> &'static str {
+    if checks_summary(task, checks)["status"] == "not_checked" {
+        "No checks: it stays in review (not checked) until a teammate reviews it or the person verifies it."
+    } else {
+        "Waiting on checks that need the person's approval."
+    }
 }
 
 // Budget
@@ -1610,6 +1620,70 @@ mod tests {
         assert_eq!(of(&[own, check("command", "passed", Some("kwant"), false)]), ("pending".into(), Some(0)));
         // The person's Verify counts, and settles one that waits on an outside service
         assert_eq!(of(&[check("command", "waiting", None, true), check("person", "passed", Some("person"), true)]), ("passed".into(), Some(1)));
+    }
+
+    #[test]
+    fn summary_counts_the_optional_checks_that_failed() {
+        let t = task("bot-a");
+        let optional = |status: &str| check("command", status, Some("kwant"), false);
+        let of = |checks: &[OutcomeCheck]| {
+            let s = checks_summary(&t, checks);
+            (s["status"].as_str().unwrap_or("").to_string(), s["optional_failed"].as_u64(), s["failed"].as_u64(), s["passed"].as_u64())
+        };
+        assert_eq!(of(&[]), ("not_checked".into(), Some(0), Some(0), Some(0)));
+        for (status, n) in [("pending", 0), ("running", 0), ("waiting", 0), ("failed", 1), ("error", 1)] {
+            assert_eq!(of(&[optional(status)]), ("pending".into(), Some(n), Some(0), Some(0)), "optional and {status}");
+        }
+        assert_eq!(of(&[optional("failed"), optional("passed")]), ("pending".into(), Some(1), Some(0), Some(1)));
+        assert_eq!(of(&[optional("failed"), optional("error")]), ("pending".into(), Some(2), Some(0), Some(0)));
+        // One that waited too long didn't fail
+        let mut late = optional("error");
+        late.timed_out_at = Some(Utc::now());
+        assert_eq!(of(&[late]), ("pending".into(), Some(0), Some(0), Some(0)));
+        // The owner's own doesn't count, so it isn't named either
+        let mut own = optional("failed");
+        (own.requested_by, own.approved_by) = ("bot-a".into(), Some("auto".into()));
+        assert_eq!(of(&[own, optional("passed")]), ("pending".into(), Some(0), Some(0), Some(1)));
+        // Next to a required one, `status` and `failed` keep their rule
+        for (status, want, failed, passed) in [("running", "pending", 0, 0), ("passed", "passed", 0, 1), ("failed", "failed", 1, 0)] {
+            let checks = [check("command", status, Some("kwant"), true), optional("failed")];
+            assert_eq!(of(&checks), (want.into(), Some(1), Some(failed), Some(passed)), "required and {status}");
+        }
+    }
+
+    #[test]
+    fn a_task_held_in_review_says_what_holds_it() {
+        let t = task("bot-a");
+        let of = |checks: &[OutcomeCheck]| held_by(&t, checks);
+        let required = |status: &str| check("command", status, Some("kwant"), true);
+        let optional = |status: &str| check("command", status, Some("kwant"), false);
+        let mut ok = check("http", "needs_approval", None, true);
+        (ok.approved, ok.approved_by) = (false, None);
+        let mut optional_ok = ok.clone();
+        optional_ok.required = false;
+        let mut late = required("error");
+        late.timed_out_at = Some(Utc::now());
+        // The person's OK comes first, whatever else waits
+        for checks in [vec![ok.clone()], vec![ok.clone(), required("waiting")], vec![ok.clone(), late.clone()], vec![ok, optional("failed")]] {
+            assert_eq!(of(&checks), "Waiting on checks that need the person's approval.");
+        }
+        // An outside service: kwant looks again until the deadline, then the person decides
+        for checks in [vec![required("waiting")], vec![required("waiting"), optional_ok.clone()], vec![required("waiting"), required("passed")]] {
+            assert_eq!(of(&checks), "A check is waiting on an outside service: it stays in review, and kwant looks again by itself.");
+        }
+        for checks in [vec![late.clone()], vec![required("waiting"), late.clone()]] {
+            assert_eq!(of(&checks), "A check stopped waiting for an outside service: it stays in review until the person lets it wait longer or verifies it.");
+        }
+        // Only optional ones, whatever they say
+        late.required = false;
+        for checks in [vec![optional("passed")], vec![optional("failed")], vec![optional("waiting")], vec![late], vec![optional_ok.clone()], vec![optional("failed"), optional("passed")]] {
+            assert_eq!(of(&checks), "No required checks that count: it stays in review (not checked) until a teammate reviews it or the person verifies it.");
+        }
+        // A required one that still runs, such as the verifier's look, isn't on the person
+        for checks in [vec![required("running")], vec![required("pending"), optional_ok], vec![required("running"), optional("waiting")]] {
+            assert_eq!(of(&checks), "Its required checks haven't all passed yet: it stays in review until they do.");
+        }
+        assert_eq!(of(&[]), "No checks: it stays in review (not checked) until a teammate reviews it or the person verifies it.");
     }
 
     #[test]
