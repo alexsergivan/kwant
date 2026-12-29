@@ -470,6 +470,10 @@ pub enum RuntimeEvent {
     /// open tabs of its space read `GET /api/kwants` again.
     #[serde(rename = "bot_updated", alias = "BotUpdated")]
     BotUpdated { space_id: String, kwant_id: String, name: String },
+    /// mac-link: a linked Mac came, went, or shares something else now; refetch
+    /// `GET /api/device-link/devices` and the MCP servers. A Mac can share with every space.
+    #[serde(rename = "device_link_changed", alias = "DeviceLinkChanged")]
+    DeviceLinkChanged { device_id: String },
     /// Something the user asked to be told about. `kind` is one of `continuity::NOTIFY_KINDS`
     /// ("turn_finished", "approval_needed", "human_step", …). `body` never holds chat text, tool arguments or secrets,
     /// except a reply's own closing `Blocked:` / `Done:` line (33e) and the bot's one-line description of a

@@ -29,7 +29,7 @@ All endpoints are JSON. Errors use the status code plus `{"error": "<message>"}`
 |---|---|---|
 | `id` | string | Server-generated UUID. |
 | `name` | string | Unique. 1–48 chars, `[A-Za-z0-9_-]`, starts with a letter or digit, no `__`. `kwnt` is reserved. Used in tool names (`mcp__<name>__<tool>`), so renaming changes tool names. |
-| `transport` | `"stdio"` \| `"http"` | `stdio`: kwnt (or the agent CLI) starts `command` as a child process. `http`: streamable HTTP MCP endpoint at `url`. |
+| `transport` | `"stdio"` \| `"http"` | `stdio`: kwnt (or the agent CLI) starts `command` as a child process. `http`: streamable HTTP MCP endpoint at `url`. `"device"` is read-only: a server [shared from a Mac](device-link.md), see below. |
 | `command` | string \| null | Required for `stdio`, must be null/absent for `http`. Resolved via `PATH`; no shell is involved. |
 | `args` | string[] | `stdio` only. Default `[]`. |
 | `url` | string \| null | Required for `http` (`http://` or `https://`), null for `stdio`. |
@@ -39,6 +39,16 @@ All endpoints are JSON. Errors use the status code plus `{"error": "<message>"}`
 | `timeout_secs` | int | Per-request timeout (initialize, list, call), 1–1800 (30 minutes). Default `30`. |
 | `created_at` | string \| null | RFC 3339. |
 | `oauth` | object | Read-only sign-in status (see [Sign-in](#sign-in-oauth)): `connected` bool, `expires_at` RFC 3339 or null. Never contains tokens. Always `{"connected": false, …}` for stdio servers. |
+| `device` | object \| null | Read-only, `device` servers only: `{id, label, online, last_seen, approval, shared}` of the Mac that shares it. `online`: the Mac is connected and says the server is ready. |
+
+### Servers shared from a Mac
+
+A `device` server is made by linking a Mac ([device-link.md](device-link.md)), never through these routes, and
+bots don't get its tools yet. `PUT` can change its `name`, `enabled` and `timeout_secs`. Creating one, changing
+its transport or sending a `command`, `args`, `url`, `env` or `headers` for it is a `400`: "Shared from a Mac. Change
+it there." Renaming it takes back every "Always allow" for its tools. `DELETE` also switches it off on the
+Mac, now or when it next connects. `POST /test` answers with the tools the Mac last sent while it is connected and
+starts nothing.
 
 ### Secrets
 
