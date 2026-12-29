@@ -278,7 +278,7 @@ describe('in the real app', { skip }, () => {
       // The server wrote "today"; it was yesterday.
       const words = (who) => `${who} went ahead with updating Sky Harbor (${ADDRESS}) without asking, and says the tests passed. You allowed that yesterday.`;
       assert.deepEqual([await textOf(line(page, 'u1')), await textOf(line(page, 'u2'))], [words('Robin'), words('Finn')]);
-      await line(page, 'u2').getByRole('button').click();
+      await line(page, 'u2').getByRole('button', { name: /^Take back/ }).click();
       await line(page, 'u2').locator('[data-standing-yes="off"]').waitFor();
       assert.equal(await textOf(line(page, 'u2')), `${TAKEN} This update had already gone ahead.`);
       assert.equal(await textOf(line(page, 'u1')), words('Robin'), 'the older line keeps its words');

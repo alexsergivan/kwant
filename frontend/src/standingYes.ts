@@ -37,6 +37,8 @@ export interface StandingYes {
 export interface StandingYesUsed {
   kind: 'standing_yes_used';
   bot: string;
+  /** The question kwant answered; null when the line doesn't say. */
+  question_id: string | null;
   standing: StandingYes;
 }
 
@@ -70,7 +72,7 @@ export function parseStanding(raw: unknown): StandingYes | null {
 export function parseStandingYesUsed(raw: unknown): StandingYesUsed | null {
   const m = parseMetaObject(raw);
   const standing = m?.kind === 'standing_yes_used' ? parseStanding(m.standing) : null;
-  return standing ? { kind: 'standing_yes_used', bot: words(m?.bot), standing } : null;
+  return standing ? { kind: 'standing_yes_used', bot: words(m?.bot), question_id: words(m?.question_id) || null, standing } : null;
 }
 
 /** Past its 30 days: it covers nothing any more, so there is nothing to take back. */
@@ -116,3 +118,8 @@ export function dayWords(since: string, now: number): string {
 /** The server's line as it is, with its last word made true again: it says "today" on the day it was written. */
 export const usedText = (text: string, yes: Pick<StandingYes, 'since'>, now: number): string =>
   text.replace(/(You allowed that )(?:today|yesterday|on [^.]+)\.$/, (_, lead: string) => `${lead}${dayWords(yes.since, now)}.`);
+
+/** Under the line: whose words the question is. The bot wrote it and its choices, so nothing here says kwant checked them. */
+export const askedText = (bot: string): string => `${bot || 'The bot'} asked:`;
+/** What the "See the question" button is for, to a screen reader: a chat can have several of these lines. */
+export const seeQuestionLabel = (bot: string, y: Pick<StandingYes, 'name'>): string => `See the question: ${bot || 'the bot'}, updating ${y.name}`;

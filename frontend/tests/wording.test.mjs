@@ -117,7 +117,8 @@ const RULED_UNANSWERED = /^kwant hasn’t answered (?:this sign-in link yet\. (?
 
 // A yes that holds for the next updates (Mira's yes-once-for-the-same-update/design-check-ui.md, must-fix 1): kwant is the
 // one that can't check, so the card can't sound as if it had.
-const RULED_STANDING = /\bkwant can’t check that, or the address\b/g;
+// Under the bot's question (Mira's update-line-shows-the-question/design-check.md, must-fix 1): kwant is the one that answered.
+const RULED_STANDING = /\bkwant can’t check that, or the address\b|^\s*kwant answered:\s*$/g;
 
 export function findBareWording() {
   const hits = [];
