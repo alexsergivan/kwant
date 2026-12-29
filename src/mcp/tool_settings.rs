@@ -5,6 +5,7 @@
 //!
 //! This module only recognises such a call: [`file_call`] for claude's file tools and
 //! [`shell_call`] for a shell command. `server::mcp_runtime` and `server::computer` show the card.
+//! grok can't ask kwnt, so its runs get the same list as deny rules ([`deny_globs`]).
 //! A command is read the way the shell would (quotes, `cd`, simple variables, `bash -c`,
 //! heredocs), once and up to a limit. One that names such a file with a program not known to only
 //! read counts as a write; what can't be read for sure counts only when it writes to a name that
@@ -241,6 +242,40 @@ impl Places {
         let dir = super::builtin_tools::expand_home(dir).unwrap_or_else(|| cwd.join(dir));
         SETTINGS.iter().any(|(name, _)| !left_out.iter().any(|l| l == name) && dir.join(name).symlink_metadata().is_ok())
     }
+}
+
+/// Globs for these files at any depth, for a CLI that writes files itself and takes deny rules
+/// (grok): the list above, and where the folder's own settings really are when something there is
+/// a link. Reading `**` and `/` the way grok does; anything else in a real path stands for itself.
+pub fn deny_globs(folder: Option<&Path>) -> Vec<String> {
+    let mut globs = vec![format!("**/{HOME_FILE}")];
+    let mut add = |place: String| globs.extend([format!("{place}/**"), place]);
+    for (dir, inside) in SETTINGS {
+        for name in *inside {
+            add(format!("**/{dir}/{name}"));
+        }
+    }
+    let folder = folder.and_then(|f| f.canonicalize().ok());
+    for real in Places::of(folder.as_deref()).real {
+        let real = real.to_string_lossy();
+        if !names_settings(&parts(&real), false) {
+            add(literal(&real));
+        }
+    }
+    globs.extend(SETTINGS.iter().map(|(dir, _)| format!("**/{dir}")));
+    globs
+}
+
+/// A path as a glob that matches only itself.
+fn literal(path: &str) -> String {
+    let mut glob = String::new();
+    for c in path.chars() {
+        match c {
+            '*' | '?' | '[' | '{' | '}' => glob.extend(['[', c, ']']),
+            c => glob.push(c),
+        }
+    }
+    glob
 }
 
 /// Whether text that is code, or part of it, names one of the files.
@@ -1557,6 +1592,45 @@ mod tests {
         }
         assert!(reason("NotebookEdit", &json!({"notebook_path": ".claude/skills/a/b.ipynb"}), Some(&ws)).is_some());
         assert!(reason("Write", &json!({"file_path": ".claude/settings.json"}), None).is_some(), "with no folder");
+    }
+
+    #[test]
+    fn deny_globs_hold_the_whole_list_at_any_depth() {
+        let (_tmp, ws) = folder();
+        let globs = deny_globs(Some(&ws));
+        assert_eq!(globs, deny_globs(None), "nothing there is a link");
+        assert!(globs.iter().all(|g| g.starts_with("**/")), "{globs:?}");
+        let has = |g: &str| globs.iter().any(|x| x == g);
+        assert!(has("**/.claude.json") && has("**/.claude") && has("**/.codex"), "{globs:?}");
+        for (dir, inside) in SETTINGS {
+            for name in *inside {
+                assert!(has(&format!("**/{dir}/{name}")) && has(&format!("**/{dir}/{name}/**")), "{dir}/{name}: {globs:?}");
+            }
+        }
+        std::fs::create_dir(ws.join(".claude")).unwrap();
+        assert_eq!(deny_globs(Some(&ws)), globs, "a settings folder that is no link adds nothing");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn deny_globs_hold_the_real_place_of_a_linked_settings_folder() {
+        let (_tmp, ws) = folder();
+        std::fs::create_dir_all(ws.join("own [a]{b}")).unwrap();
+        std::os::unix::fs::symlink("own [a]{b}", ws.join(".claude")).unwrap();
+        let globs = deny_globs(Some(&ws));
+        let real = format!("{}/own [[]a][{{]b[}}]", ws.display());
+        for place in [format!("{real}/skills"), format!("{real}/skills/**"), format!("{real}/settings.json")] {
+            assert!(globs.contains(&place), "{place}: {globs:?}");
+        }
+        assert!(!globs.contains(&real) && !globs.contains(&format!("{real}/**")), "its other files stay free: {globs:?}");
+        // One skill that is a link, and one that leads to the bot's whole folder
+        std::fs::create_dir_all(ws.join("own [a]{b}/skills")).unwrap();
+        std::fs::create_dir_all(ws.join("shared/shop")).unwrap();
+        std::os::unix::fs::symlink("../../shared/shop", ws.join("own [a]{b}/skills/shop")).unwrap();
+        std::os::unix::fs::symlink("../..", ws.join("own [a]{b}/skills/self")).unwrap();
+        let (globs, ws) = (deny_globs(Some(&ws)), ws.display());
+        assert!(globs.contains(&format!("{ws}/shared/shop/**")) && globs.contains(&format!("{ws}/SKILL.md")), "{globs:?}");
+        assert!(!globs.contains(&format!("{ws}/**")) && !globs.contains(&format!("{ws}/shared/**")), "{globs:?}");
     }
 
     #[test]
