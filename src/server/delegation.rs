@@ -1805,9 +1805,9 @@ async fn end_late(state: &AppState, d: &Delegation, outcome: &Result<String, Str
     (changed || (now.status == status && now.ended_at == d.ended_at)).then_some((now, changed))
 }
 
-/// Hand-offs whose lead's results turn the person stopped (or whose resume a Stop skipped), so
-/// [`super::missions::listener::sweep_unreviewed`] doesn't ask the lead to review their cards
-/// later (32h): the cards wait in Review for the person. The fast path, in memory like
+/// Hand-offs whose lead's results or review turn the person stopped (or whose resume a Stop
+/// skipped), so [`super::missions::listener::sweep_unreviewed`] doesn't ask the lead to review their
+/// cards later (32h): the cards wait in Review for the person. The fast path, in memory like
 /// [`RESUMED_BATCHES`]; the Stop is also logged on each card (32o, see
 /// [`super::missions::listener::note_review_stopped`]), so it still holds after a restart.
 static STOPPED_REVIEWS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
@@ -1833,7 +1833,7 @@ pub fn forget_stopped_reviews() {
     }
 }
 
-/// Whether the person stopped the lead's turn on hand-off `id`'s result (see [`STOPPED_REVIEWS`]).
+/// Whether the person stopped the lead's results or review turn on hand-off `id` (see [`STOPPED_REVIEWS`]).
 pub fn review_stopped(id: &str) -> bool {
     STOPPED_REVIEWS.get().is_some_and(|s| s.lock().unwrap_or_else(|e| e.into_inner()).contains(id))
 }
@@ -2302,7 +2302,21 @@ async fn review_turn_as(state: &AppState, batch: &[Delegation], kind: ReviewKind
     if kind == ReviewKind::AfterResults {
         opts.after_results_review = Some(AfterResults { delegation_ids: asked.clone(), since: Utc::now() });
     }
-    match try_kwant_turn(&scope, &lead, prompt, opts).await {
+    let outcome = try_kwant_turn(&scope, &lead, prompt, opts).await;
+    // The person stopped the review: the sweep doesn't start it again, and the cards still in Review
+    // wait for them. Only their own Stop counts: a turn that went silent, or that something else
+    // ended, still gets its reminder
+    if state.turns.stopped_by_person(&job.id) {
+        let mut waiting = Vec::new();
+        for b in batch.iter().filter(|b| asked.contains(&b.id)) {
+            if super::missions::listener::waits_in_review(state, b).await {
+                waiting.push(b.clone());
+            }
+        }
+        stop_reviews(state, &waiting).await;
+        return tracing::info!(delegation = %d.id, "the person stopped the lead's review turn: no reminder after it");
+    }
+    match outcome {
         // The reminder would send the declined request once more: the cards wait for the person
         Ok(reply) if crate::drivers::api::is_declined(&reply) => {
             for b in batch.iter().filter(|b| asked.contains(&b.id)) {

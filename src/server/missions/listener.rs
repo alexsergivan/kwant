@@ -473,9 +473,9 @@ pub async fn lead_review_note(state: &AppState, d: &crate::db::threads::Delegati
 /// a review turn or the reminder).
 pub const REVIEW_ASKED: &str = "lead_review_asked";
 
-/// Task event logged on a hand-off card when the person stopped its lead's results turn (or the
-/// lead's resume) on it (32h, 32o): [`sweep_unreviewed`] then leaves the card for the person, also
-/// after a restart, until the lead is asked about it again or the card moves on.
+/// Task event logged on a hand-off card when the person stopped its lead's results turn, the lead's
+/// resume (32h, 32o) or its review turn on it: [`sweep_unreviewed`] then leaves the card for the
+/// person, also after a restart, until the lead is asked about it again or the card moves on.
 pub const REVIEW_STOPPED: &str = "lead_review_stopped";
 
 /// Logs [`REVIEW_STOPPED`] on the card of finished hand-off `d`, when it is still open.
@@ -492,6 +492,14 @@ pub async fn note_review_stopped(state: &AppState, d: &crate::db::threads::Deleg
         tracing::warn!(error = %e, task_id = %t.id, "could not log a stopped lead review");
     }
     super::emit_task_id(state, &t.id).await;
+}
+
+/// Whether the result `d` ended with still waits in Review. Not one its lead already passed or sent
+/// back, also when the fix has ended since: that is a new result, which gets a review of its own.
+pub async fn waits_in_review(state: &AppState, d: &crate::db::threads::Delegation) -> bool {
+    let now = state.db.get_delegation(&d.id).await.ok().flatten();
+    let card = state.db.task_by_source("delegation", &d.id).await.ok().flatten();
+    now.is_some_and(|now| now.status == "completed" && now.ended_at == d.ended_at) && card.is_some_and(|t| t.state == "review")
 }
 
 /// In the detail of the note that a card's review was declined, as it is stored.

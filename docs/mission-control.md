@@ -895,7 +895,7 @@ event is logged; per stay in Review it's asked at most `listener::MAX_REVIEW_ASK
 After both asks the card waits, "Waiting for <lead> to review", for the lead or the person. A review
 the lead's model declined gets no reminder, which would be the same request again: a `note` on the
 card says so (`listener::note_review_declined`). After that, or after the person's Stop on the lead's
-results turn, nobody is asked, so `task_json` gives no `reviewer` and the board shows "Bot says done. Not
+results or review turn, nobody is asked, so `task_json` gives no `reviewer` and the board shows "Bot says done. Not
 checked yet"; both the note and the Stop are sent to an open board at once. The name comes back when the
 lead is asked again. Cards
 from before this change (no result evidence) and cards whose lead was deleted are left for the person.
