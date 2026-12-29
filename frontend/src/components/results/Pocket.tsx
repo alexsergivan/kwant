@@ -1255,9 +1255,9 @@ const ResultsCard: React.FC<{ block: PocketBlock; results: PocketResults; ask: (
         <div className="min-w-[10rem] flex-1">
           <p className="text-body font-bold text-zinc-50">{line.who} {line.verb}</p>
           <p className="text-ui text-zinc-400 sm:text-meta">
-            {/* The line above already names one player, or everyone at the top. */}
-            {win.members.length > 0 && !line.players && !line.tied ? `${win.members.join(', ')} · ` : ''}
-            {num(win.points)} points{results.margin !== null ? ` · ${num(results.margin)} ahead` : ''}
+            {/* One player by name keeps the table's "Player 1" here; a tie is all named above, and nobody is ahead. */}
+            {line.tied || win.members.length === 0 ? '' : `${line.players ? win.name : win.members.join(', ')} · `}
+            {num(win.points)} points{line.tied ? ' each' : results.margin ? ` · ${num(results.margin)} ahead` : ''}
           </p>
         </div>
         {/* Phone: the sticker takes its own line, so the team name keeps the width. */}

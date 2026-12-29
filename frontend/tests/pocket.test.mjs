@@ -602,13 +602,14 @@ test('results card: one player "wins" by name, and as "Player 1" once names are 
     const [line, under] = [...v.host.querySelectorAll('[data-winner] p')].map((p) => p.textContent);
     return [line, under, v.host.querySelector('[data-winner] [aria-label^="Winners"]').getAttribute('aria-label')];
   };
-  assert.deepEqual(await says(row('Player 1', 3, ['Maya']), row('Player 2', 1, ['Ben'])), ['Maya wins', '3 points · 2 ahead', 'Winners: Maya']);
+  assert.deepEqual(await says(row('Player 1', 3, ['Maya']), row('Player 2', 1, ['Ben'])), ['Maya wins', 'Player 1 · 3 points · 2 ahead', 'Winners: Maya']);
   assert.deepEqual(await says(row('Player 1', 3), row('Player 2', 1)), ['Player 1 wins', '3 points · 2 ahead', 'Winners: Player 1']);
-  assert.equal((await says(row('Player 1', 3, ['Maya']), row('Player 2', 3, ['Ben']), row('Player 3', 1, ['Theo'])))[0], 'Maya and Ben win');
-  assert.equal((await says(row('Player 1', 3), row('Player 2', 3)))[0], 'Player 1 and Player 2 win');
+  assert.deepEqual(await says(row('Player 1', 3, ['Maya']), row('Player 2', 3, ['Ben']), row('Player 3', 1, ['Theo'])), ['Maya and Ben win', '3 points each', 'Winners: Maya and Ben']);
+  assert.deepEqual((await says(row('Player 1', 3), row('Player 2', 3))).slice(0, 2), ['Player 1 and Player 2 win', '3 points each']);
   assert.deepEqual(await says(row('Quizzly Bears', 7, ['Ana', 'Ben'], 2), row('Table 6', 3, ['Dev'])), ['Quizzly Bears win', 'Ana, Ben · 7 points · 4 ahead', 'Winners: Quizzly Bears']);
   assert.deepEqual(await says(row('Table 6', 7, ['Dev']), row('Quizzly Bears', 3, ['Ana', 'Ben'], 2)), ['Table 6 win', 'Dev · 7 points · 4 ahead', 'Winners: Table 6'], 'a team of one');
-  assert.equal((await says(row('Table 6', 7), row('Quizzly Bears', 7)))[0], 'Table 6 and Quizzly Bears win');
+  assert.deepEqual((await says(row('Table 6', 7, ['Dev']), row('Quizzly Bears', 7, ['Ana', 'Ben'], 2))).slice(0, 2), ['Table 6 and Quizzly Bears win', '7 points each']);
+  assert.equal((await says(row('Player 1', 0), row('Player 2', 0)))[1], '0 points', 'nobody scored: nobody is ahead');
 });
 
 test('End the quiz now?: a leader in a quiz without teams "wins", a team "win"', async () => {
