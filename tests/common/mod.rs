@@ -168,8 +168,11 @@ if l5 and not os.path.exists(l5_flag):
         "result": "You've hit your 5-hour limit \u00b7 resets %d%s (UTC)" % (h % 12 or 12, "am" if h < 12 else "pm")}))
     sys.exit(0)
 # CAPPED:<tag>: end like an API turn that ran out of model calls; the automatic continuation
-# answers "continued <tag>" (CAPALWAYS: and runs out again)
-cap = re.findall(r"CAP(?:PED|ALWAYS):([A-Za-z0-9_]+)", prompt)
+# answers "continued <tag>" (CAPALWAYS: and runs out again; CAPFAILS: ends with claude's error result)
+cap = re.findall(r"CAP(?:PED|ALWAYS|FAILS):([A-Za-z0-9_]+)", prompt)
+if cap and "CAPFAILS" in prompt and "[kwnt: your last turn stopped at the limit" in prompt:
+    print(json.dumps({"type": "result", "is_error": True, "num_turns": 1, "result": "API Error: the model stopped early"}))
+    sys.exit(1)
 if cap:
     note = "\n\n(Stopped: reached the limit of 25 model calls for MCP tools this turn.)"
     if "[kwnt: your last turn stopped at the limit" in prompt:

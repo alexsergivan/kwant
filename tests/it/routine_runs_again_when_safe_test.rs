@@ -177,3 +177,120 @@ async fn a_run_cut_off_by_a_restart_goes_by_the_same_rule() {
         }
     }
 }
+
+// A turn that ends in an engine's error is a failed run
+
+const OVERLOADED: &str = "API Error: 529 Overloaded. This is a server-side issue, usually temporary — try again in a moment.";
+/// An error kwant doesn't know, so AutoFix doesn't wait before it runs the routine again.
+const EARLY: &str = "API Error: the model stopped early";
+
+/// The bot's failed lines in its direct chat.
+async fn failed_lines(env: &Env) -> Vec<String> {
+    let all = messages(env, &env.a).await;
+    all.into_iter().filter(|m| m.meta.as_deref().is_some_and(|x| x.contains("\"turn_failed\""))).map(|m| m.text).collect()
+}
+
+#[tokio::test]
+async fn an_overloaded_model_fails_the_run_and_the_next_one_is_planned() {
+    let env = with_autofix().await;
+    let rx = env.state.event_sender.subscribe();
+    let id = start(&env, &format!("Write the digest RASBUSY {}", late_error_marker(OVERLOADED))).await;
+    let runs = runs(&env, &id, 1).await;
+    assert_eq!(statuses(&runs), ["error"], "{runs:?}");
+    assert_eq!(runs[0].error, Some(format!("the bot's turn failed: {OVERLOADED}")));
+    let task = env.state.db.task_by_source("routine", &runs[0].id).await.unwrap().expect("the run's task");
+    let next = env.state.db.attempts_of(&task.id).await.unwrap();
+    let next: Vec<_> = next.iter().map(|a| (a.strategy.as_str(), a.status.as_str())).collect();
+    assert_eq!(next, [("wait_and_retry", "scheduled")], "it runs again in a minute");
+    let told = told(rx);
+    assert!(told.is_empty(), "no notice while it will run again: {told:?}");
+    let lines = failed_lines(&env).await;
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains(OVERLOADED), "{lines:?}");
+}
+
+#[tokio::test]
+async fn an_engines_error_after_reading_is_run_again_and_can_end_well() {
+    let env = with_autofix().await;
+    let first = format!("Write the digest RASEARLY {} HANGONCE:rasearly:2000 {}", stream_lines_marker(&reads("rasearly")), late_error_marker(EARLY));
+    let id = start(&env, &first).await;
+    wait_for("the first run's turn", || async { !invocations_with("RASEARLY").is_empty() }).await;
+    let next = json!({"instructions": "Write the digest RASWELL REPLYTAG:raswell"});
+    let (s, r) = call(&env.app, "PATCH", &format!("/api/routines/{id}"), Some(next)).await;
+    assert!(s.is_success(), "{r}");
+    let runs = runs(&env, &id, 2).await;
+    assert_eq!(statuses(&runs), ["error", "ok"], "{runs:?}");
+    assert_eq!(runs[1].trigger, "retry");
+    // The run that worked isn't told to build on the error
+    let sent = invocations_with("RASWELL");
+    assert_eq!(sent.len(), 1, "{sent:#?}");
+    assert!(!sent[0].contains("This routine last ran"), "{}", sent[0]);
+}
+
+#[tokio::test]
+async fn an_engines_error_after_a_script_ran_says_what_to_check() {
+    let env = with_autofix().await;
+    let rx = env.state.event_sender.subscribe();
+    let steps = stream_lines_marker(&script("raserr"));
+    let id = start(&env, &format!("Write the digest RASERR {steps} {}", late_error_marker(OVERLOADED))).await;
+    let runs = runs(&env, &id, 1).await;
+    assert_eq!(statuses(&runs), ["error"], "{runs:?}");
+    assert_eq!(runs[0].error, Some(check_first(Some(&format!("the bot's turn failed: {OVERLOADED}")))));
+    let task = env.state.db.task_by_source("routine", &runs[0].id).await.unwrap().expect("the run's task");
+    let next = env.state.db.attempts_of(&task.id).await.unwrap();
+    assert!(next.iter().all(|a| a.status == "skipped"), "nothing is planned: {next:?}");
+    let told = told(rx);
+    assert_eq!(told.len(), 1, "one notice: {told:?}");
+    assert!(told[0].starts_with(CHECK_FIRST) && told[0].contains("529 Overloaded"), "{}", told[0]);
+}
+
+#[tokio::test]
+async fn an_engines_error_with_a_card_open_waits_for_the_person() {
+    let env = with_autofix().await;
+    env.state.db.set_space_approvals(&SpaceId::default_space(), "ask").await.unwrap();
+    env.state.approval_wait_ms.store(400, Ordering::Relaxed);
+    let ask = call_tool_marker("bash", json!({"command": "touch RASASK_MARK", "description": "make the file"}));
+    let id = start(&env, &format!("Write the digest RASASK {ask} ASKFIRST ASKAS:Bash {}", end_error_marker(EARLY))).await;
+    let runs = runs(&env, &id, 1).await;
+    assert_eq!(statuses(&runs), ["needs_you"], "{runs:?}");
+    let lines = failed_lines(&env).await;
+    assert_eq!(lines.len(), 1, "the chat says why it stopped: {lines:?}");
+}
+
+/// The first half ran out of model calls; its one continuation ends in an error.
+#[tokio::test]
+async fn a_continuation_that_ends_in_an_error_fails_the_run() {
+    let env = with_autofix().await;
+    env.state.db.set_setting(kwnt::server::missions::autofix::SETTING, "off").await.unwrap();
+    let id = start(&env, "Write the digest RASCONT CAPFAILS:rascont").await;
+    let runs = runs(&env, &id, 1).await;
+    assert_eq!(statuses(&runs), ["error"], "{runs:?}");
+    assert_eq!(runs[0].error, Some(format!("the bot's turn failed: {EARLY}")));
+    let all = messages(&env, &env.a).await;
+    assert!(all.iter().any(|m| m.text.contains("partial rascont")), "the first half stays in the chat: {all:#?}");
+}
+
+#[tokio::test]
+async fn with_autofix_off_an_engines_error_is_told_once_and_needs_you() {
+    let env = with_autofix().await;
+    env.state.db.set_setting(kwnt::server::missions::autofix::SETTING, "off").await.unwrap();
+    let rx = env.state.event_sender.subscribe();
+    let id = start(&env, &format!("Write the digest RASOFF {}", late_error_marker(OVERLOADED))).await;
+    let runs = runs(&env, &id, 1).await;
+    assert_eq!(statuses(&runs), ["error"], "{runs:?}");
+    let told = told(rx);
+    assert_eq!(told.len(), 1, "one notice: {told:?}");
+    assert!(told[0].contains("529 Overloaded") && !told[0].contains("retried"), "{}", told[0]);
+    assert_eq!(needs_you(&env, &runs[0].id).await.len(), 1);
+}
+
+/// A guard, green before the change too.
+#[tokio::test]
+async fn a_run_that_ran_a_script_and_answered_is_ok() {
+    let env = with_autofix().await;
+    let steps = stream_lines_marker(&script("rasok"));
+    let id = start(&env, &format!("Write the digest RASOK {steps} REPLYTAG:rasok")).await;
+    let runs = runs(&env, &id, 1).await;
+    assert_eq!(statuses(&runs), ["ok"], "{runs:?}");
+    assert!(runs[0].error.is_none(), "{runs:?}");
+}

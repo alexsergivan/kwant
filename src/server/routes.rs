@@ -1424,6 +1424,9 @@ pub(super) async fn run_routine_turn(
         // Its failed line says which run it was too, so a card left open in it is found
         failure_meta: Some(serde_json::json!({ key: run_id })),
         extra_meta: Some(serde_json::json!({ key: run_id })),
+        // declined-is-not-done: an error the engine returned as its reply is no result. Nobody
+        // reads it as it lands, so the run ends as failed, not "ok"
+        error_result_fails: true,
         ..TurnOpts::default()
     };
     run_turn_with(state, kwant, channel_id, thread_id, prompt, told, opts, true, Vec::new(), Some(run_id)).await
@@ -1581,7 +1584,8 @@ pub(super) async fn continue_once_if_capped(
 /// [`continue_once_if_capped`] for an unwatched turn: the continuation, when there is one, is the
 /// turn that ended last, so only its busy step (if any) is left in `busy_slot`. There is none after
 /// a busy step that may have gone out: it stays in the slot, for the caller to report. `extra_meta` is
-/// the first turn's [`TurnOpts::extra_meta`], saved on the continuation's reply too.
+/// the first turn's [`TurnOpts::extra_meta`], saved on the continuation's reply too. A routine run's
+/// continuation that fails, on an engine's error too, fails the run.
 pub(super) async fn continue_once_if_capped_into(
     scope: &TurnScope,
     kwant: &Kwant,
@@ -1590,7 +1594,11 @@ pub(super) async fn continue_once_if_capped_into(
     busy_slot: Option<&super::busy_retry::Slot>,
     extra_meta: Option<serde_json::Value>,
 ) -> Result<String, String> {
-    let opts = TurnOpts { always_ask: started_by.is_some(), started_by: started_by.map(str::to_string), extra_meta, ..Default::default() };
+    let mut opts = TurnOpts { always_ask: started_by.is_some(), started_by: started_by.map(str::to_string), extra_meta, ..Default::default() };
+    if let Some(run) = opts.routine_run().map(str::to_string) {
+        opts.error_result_fails = true;
+        opts.failure_meta = Some(serde_json::json!({ super::scheduler::ROUTINE_RUN_KEY: run }));
+    }
     continue_capped(scope, kwant, first, busy_slot, opts).await
 }
 
@@ -1634,6 +1642,7 @@ async fn continue_capped(
     if let Some(slot) = busy_slot {
         let _ = slot.take();
     }
+    let fails = opts.error_result_fails;
     let opts = TurnOpts {
         label: Some("Automatic continuation (once): the last turn ran out of model calls".into()),
         busy_slot: busy_slot.cloned(),
@@ -1643,6 +1652,8 @@ async fn continue_capped(
         Ok(more) => Ok(format!("{}\n\n{more}", text.trim_end())),
         // It failed after a busy step that may have reached outside: the run fails, and says why
         Err(why) if busy_slot.is_some_and(super::busy_retry::Slot::is_left) => Err(why),
+        // A routine's run isn't done with half its work. A spending hold is no failure of it
+        Err(why) if fails && !super::spend_stop::is_stop_error(&why) => Err(why),
         Err(_) => first,
     }
 }
@@ -5304,7 +5315,8 @@ async fn run_kwant_turn_inner(
             }
             // (its spend is booked above either way)
             if opts.error_result_fails && output.is_error {
-                let first = output.text.lines().map(str::trim).find(|l| !l.is_empty());
+                // Its own ⚠️ goes: what shows it (the failed line, the run's history) has one
+                let first = output.text.lines().map(|l| l.trim().trim_start_matches("⚠️").trim_start()).find(|l| !l.is_empty());
                 let why = first.map_or_else(|| format!("the {target_model} turn ended with an error"), String::from);
                 // #1480: saved as a failed turn, as a driver error is (a hand-off's thread shows it)
                 if !opts.quiet_failure && !opts.unsaved {
@@ -5314,6 +5326,9 @@ async fn run_kwant_turn_inner(
                     };
                     let meta = with_failure_meta(Some(json!({"kind": "turn_failed"})), &opts.failure_meta);
                     scope.save(&msg, super::activity::with_activity(meta, activity)).await;
+                }
+                if let Some(run) = opts.routine_run().filter(|_| output.ends_the_same) {
+                    super::run_again::ends_the_same(run);
                 }
                 return Err(returned_failure(why, &opts, &event_broadcast.activity));
             }

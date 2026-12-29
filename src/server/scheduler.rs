@@ -786,6 +786,7 @@ async fn start(
         } else {
             None
         };
+        super::run_again::decided(&run_id);
         state.turns.forget_stopped_run(&run_id);
         if let Some(retries) = retries.filter(|_| !stopped) {
             // A routine that posts in a thread opens it (routine-inbox-tidy), while it still exists

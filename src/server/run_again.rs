@@ -24,6 +24,9 @@ use std::sync::{LazyLock, Mutex};
 pub const CHECK_FIRST: &str =
     "It may have sent, posted, paid for or changed something before it failed. Check what it did before you run it again.";
 
+/// AutoFix's reason for leaving a run alone whose engine would only say the same again.
+pub const SAME_AGAIN: &str = "not_retryable: running it again would end the same way";
+
 /// The start of AutoFix's reason for leaving such a run alone.
 pub const NOT_AGAIN: &str = "not_retryable: a step of this run may have changed something, so check that first";
 
@@ -115,6 +118,32 @@ static UNSAVED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::defaul
 
 fn unsaved() -> std::sync::MutexGuard<'static, HashSet<String>> {
     UNSAVED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Runs whose turn ended on an error that asking again won't change
+/// ([`crate::drivers::TurnOutput::ends_the_same`]), until AutoFix has decided about them.
+static SAME: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+
+fn same() -> std::sync::MutexGuard<'static, HashSet<String>> {
+    SAME.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Run `run_id` would end the same way if it were started again.
+pub fn ends_the_same(run_id: &str) {
+    same().insert(run_id.to_string());
+}
+
+/// Why kwant doesn't start run `run_id` again by itself, as AutoFix's reason; `None` when it may.
+pub async fn left_alone(state: &AppState, run_id: &str) -> Option<&'static str> {
+    if acted(state, run_id).await {
+        return Some(NOT_AGAIN);
+    }
+    same().contains(run_id).then_some(SAME_AGAIN)
+}
+
+/// AutoFix has decided about the run: what was kept in memory for that goes.
+pub(super) fn decided(run_id: &str) {
+    same().remove(run_id);
 }
 
 /// Notes with run `run_id` that `step` of turn `by` did something. The first note stays.

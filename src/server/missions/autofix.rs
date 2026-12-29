@@ -270,11 +270,11 @@ pub fn runs_again_after(error: &str) -> bool {
     busy_retry::gave_up(error).is_none() && strategy_for(classify("routine", "error", error)) != "none"
 }
 
-/// Why AutoFix leaves a failed routine run alone whatever its error, if it does: a step of it may
-/// have done something ([`run_again::acted`]).
+/// Why AutoFix leaves a failed routine run alone whatever its error, if it does
+/// ([`run_again::left_alone`]).
 async fn left_alone(state: &AppState, task: &Task) -> Option<&'static str> {
     let run = task.source_id.as_deref().filter(|_| task.source_kind == "routine")?;
-    run_again::acted(state, run).await.then_some(run_again::NOT_AGAIN)
+    run_again::left_alone(state, run).await
 }
 
 /// What the person must do for `failure` when AutoFix never retries it: the busy browser's fix,
