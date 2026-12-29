@@ -317,7 +317,9 @@ export const NeedsBitwarden: React.FC<{
   onReady: (acceptRisk?: boolean) => void;
   onCancel: () => void;
   canAccept?: boolean;
-}> = ({ message, locked, onReady, onCancel, canAccept = false }) => {
+  /** The second line, for a form that holds something else than a login. */
+  stays?: string;
+}> = ({ message, locked, onReady, onCancel, canAccept = false, stays = 'Your login stays in this form until it’s saved. Nothing was saved yet.' }) => {
   const store = usePasswordStore(true);
   const [step, setStep] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -337,7 +339,7 @@ export const NeedsBitwarden: React.FC<{
   return (
     <div role="alert" className="rounded-xl border border-warn/40 bg-warn/10 p-3 space-y-2" data-needs-bitwarden>
       <p className="text-meta text-warn">{locked ? 'Bitwarden is locked. Unlock it to save this login there.' : message}</p>
-      <p className="text-meta text-warn/80">Your login stays in this form until it’s saved. Nothing was saved yet.</p>
+      <p className="text-meta text-warn/80">{stays}</p>
       {!step ? (
         <div className="flex flex-wrap gap-2">
           {canAccept && !locked && (

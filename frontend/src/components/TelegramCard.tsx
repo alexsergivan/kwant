@@ -28,6 +28,8 @@ import {
 } from '../telegram';
 import { useFocusAfterRender } from '../focusAfterRender';
 import { copyText } from '../copyText';
+import { useFocusOnCard, useSaveGate } from '../useSaveGate';
+import { NeedsBitwarden, SaveFirst } from './LooseEndsView';
 
 export type TelegramApi = typeof telegramApi;
 
@@ -156,8 +158,16 @@ export const SetupSheet: React.FC<SetupSheetProps> = ({ status, api, start, onSt
   const [kindBusy, setKindBusy] = useState<KindKey | null>(null);
   const [kindError, setKindError] = useState<string | null>(null);
   const checking = step.kind === 'token' && step.checking;
+  // The token field shows once this server may keep the token, or the person said so (as GitHub's and Jira's).
+  const [gate, setGate] = useSaveGate(step.kind === 'token');
+  const acceptRisk = useRef(false);
+  const [ready, setReady] = useState<string | null>(null);
+  // The 409 or 423 that comes although the field was open: what was pasted stays, and the same save goes again.
+  const [vault, setVault] = useState<{ locked: boolean; canAccept: boolean } | null>(null);
 
   useEscapeLayer(rootRef, true, onClose, { modal: true, unsaved: step.kind === 'token' && (token !== '' || checking) });
+
+  useFocusOnCard(rootRef, step.kind !== 'token' ? null : gate === 'store' || gate === 'locked' ? '[data-save-first]' : vault ? '[data-needs-bitwarden]' : null);
 
   const makeLink = useCallback(async () => {
     setMaking(true);
@@ -229,20 +239,28 @@ export const SetupSheet: React.FC<SetupSheetProps> = ({ status, api, start, onSt
     return () => window.clearTimeout(t);
   }, [toast]);
 
-  const check = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const focusAfterRender = useFocusAfterRender();
+  const check = async (e?: React.FormEvent) => {
+    e?.preventDefault();
     const t = token.trim();
-    if (!t || checking) return;
+    if (!t || checking || gate !== 'open') return;
+    setVault(null);
     setStep({ kind: 'token', error: null, checking: true });
     try {
       const url = appUrl.trim().replace(/\/+$/, '');
-      const s = await api.saveToken(t, url || undefined);
+      const s = await api.saveToken(t, url || undefined, acceptRisk.current);
       setToken('');
       onStatus(s);
       setLink(null);
       setLinkError(null);
       setStep(s.state === 'paired' ? { kind: 'paired' } : { kind: 'pair' });
     } catch (err) {
+      if (err instanceof TelegramError && (err.code === 'needs_bitwarden' || err.code === 'vault_locked')) {
+        setReady(null);
+        setVault({ locked: err.code === 'vault_locked', canAccept: err.canAccept });
+        setStep({ kind: 'token', error: null, checking: false });
+        return;
+      }
       if (err instanceof TelegramError && err.code === 'app_url_not_https') {
         setStep({ kind: 'token', error: { text: err.message, net: false }, checking: false });
         return;
@@ -252,9 +270,9 @@ export const SetupSheet: React.FC<SetupSheetProps> = ({ status, api, start, onSt
     }
   };
 
-  const focusAfterRender = useFocusAfterRender();
   const change = () => {
     setToken('');
+    setReady(null);
     setLink(null);
     setStep({ kind: 'token', error: null, checking: false });
     focusAfterRender(() => tokenRef.current);
@@ -337,63 +355,102 @@ export const SetupSheet: React.FC<SetupSheetProps> = ({ status, api, start, onSt
                   </li>
                   <li>BotFather replies with a token. Paste it here.</li>
                 </ol>
-                <div className="space-y-1">
-                  <label htmlFor={`${id}-tok`} className="block text-meta font-medium text-zinc-200">
-                    Bot token
-                  </label>
-                  <input
-                    ref={tokenRef}
-                    id={`${id}-tok`}
-                    type="password"
-                    autoComplete="off"
-                    spellCheck={false}
-                    autoCapitalize="off"
-                    autoCorrect="off"
-                    autoFocus
-                    value={token}
-                    onChange={(e) => {
-                      setToken(e.target.value);
-                      if (tokenError) setStep({ kind: 'token', error: null, checking: false });
-                    }}
-                    placeholder="Paste the token from BotFather"
-                    disabled={checking}
-                    aria-invalid={!!tokenError && !tokenError.net}
-                    aria-describedby={tokenError ? errId : `${id}-help`}
-                    className={`tg-field ${tokenError && !tokenError.net ? 'bad' : ''}`}
-                    data-tg-token
-                  />
-                  {tokenError ? (
-                    <p id={errId} role="alert" className="tg-err" data-tg-error={tokenError.net ? 'net' : 'bad'}>
-                      {tokenError.net ? <WifiOff size={13} aria-hidden="true" /> : <X size={13} aria-hidden="true" />}
-                      <span>{tokenError.text}</span>
-                    </p>
-                  ) : (
-                    <p id={`${id}-help`} className="text-meta text-zinc-400">
-                      Saved in the vault. The app never shows it again, not even to you.
-                    </p>
-                  )}
-                </div>
-                <div className="space-y-1">
-                  <label htmlFor={`${id}-url`} className="block text-meta font-medium text-zinc-200">
-                    This app's web address <span className="font-normal text-zinc-500">(optional)</span>
-                  </label>
-                  <input
-                    id={`${id}-url`}
-                    type="url"
-                    inputMode="url"
-                    autoComplete="off"
-                    spellCheck={false}
-                    value={appUrl}
-                    onChange={(e) => setAppUrl(e.target.value)}
-                    placeholder="https://kwant.example.com"
-                    disabled={checking}
-                    aria-describedby={`${id}-url-h`}
-                    className="tg-field"
-                  />
-                  <p id={`${id}-url-h`} className="text-meta text-zinc-400">
-                    With an https address, Telegram messages get an Open button that comes back here.
+                {gate === 'checking' ? (
+                  <p className="flex items-center gap-2 text-meta text-zinc-400" data-save-checking>
+                    <Loader2 size={13} className={spin} aria-hidden="true" /> Checking where the token goes…
                   </p>
-                </div>
+                ) : gate !== 'open' ? (
+                  <SaveFirst
+                    gate={gate}
+                    why={COPY.saveFirstWhy}
+                    onReady={(note, accept) => {
+                      if (accept) acceptRisk.current = true;
+                      setReady(note);
+                      setGate('open');
+                    }}
+                  />
+                ) : (
+                  <>
+                    {ready && (
+                      <p role="status" className="text-meta text-ok" data-save-ready>
+                        {ready}
+                      </p>
+                    )}
+                    <div className="space-y-1">
+                      <label htmlFor={`${id}-tok`} className="block text-meta font-medium text-zinc-200">
+                        Bot token
+                      </label>
+                      <input
+                        ref={tokenRef}
+                        id={`${id}-tok`}
+                        type="password"
+                        autoComplete="off"
+                        spellCheck={false}
+                        autoCapitalize="off"
+                        autoCorrect="off"
+                        autoFocus
+                        value={token}
+                        onChange={(e) => {
+                          setToken(e.target.value);
+                          if (tokenError) setStep({ kind: 'token', error: null, checking: false });
+                        }}
+                        placeholder="Paste the token from BotFather"
+                        disabled={checking}
+                        aria-invalid={!!tokenError && !tokenError.net}
+                        aria-describedby={tokenError ? errId : `${id}-help`}
+                        className={`tg-field ${tokenError && !tokenError.net ? 'bad' : ''}`}
+                        data-tg-token
+                      />
+                      {tokenError ? (
+                        <p id={errId} role="alert" className="tg-err" data-tg-error={tokenError.net ? 'net' : 'bad'}>
+                          {tokenError.net ? <WifiOff size={13} aria-hidden="true" /> : <X size={13} aria-hidden="true" />}
+                          <span>{tokenError.text}</span>
+                        </p>
+                      ) : (
+                        <p id={`${id}-help`} className="text-meta text-zinc-400">
+                          Saved in the vault. The app never shows it again, not even to you.
+                        </p>
+                      )}
+                    </div>
+                    {vault && (
+                      <NeedsBitwarden
+                        message={COPY.saveFirstWhy}
+                        stays={COPY.tokenStays}
+                        locked={vault.locked}
+                        canAccept={vault.canAccept}
+                        onReady={(accept) => {
+                          if (accept) acceptRisk.current = true;
+                          void check();
+                        }}
+                        onCancel={() => {
+                          setVault(null);
+                          focusAfterRender(() => tokenRef.current);
+                        }}
+                      />
+                    )}
+                    <div className="space-y-1">
+                      <label htmlFor={`${id}-url`} className="block text-meta font-medium text-zinc-200">
+                        This app's web address <span className="font-normal text-zinc-500">(optional)</span>
+                      </label>
+                      <input
+                        id={`${id}-url`}
+                        type="url"
+                        inputMode="url"
+                        autoComplete="off"
+                        spellCheck={false}
+                        value={appUrl}
+                        onChange={(e) => setAppUrl(e.target.value)}
+                        placeholder="https://kwant.example.com"
+                        disabled={checking}
+                        aria-describedby={`${id}-url-h`}
+                        className="tg-field"
+                      />
+                      <p id={`${id}-url-h`} className="text-meta text-zinc-400">
+                        With an https address, Telegram messages get an Open button that comes back here.
+                      </p>
+                    </div>
+                  </>
+                )}
                 <PrivacyNote />
               </form>
               <section className="tg-step off" aria-label="Step 2, Pair your Telegram account, after step 1">
@@ -543,7 +600,7 @@ export const SetupSheet: React.FC<SetupSheetProps> = ({ status, api, start, onSt
               <button type="button" className={quietBtn} onClick={onClose}>
                 Cancel
               </button>
-              <button type="submit" form={`${id}-f`} className={primaryBtn} disabled={!token.trim() || checking} data-tg-check>
+              <button type="submit" form={`${id}-f`} className={primaryBtn} disabled={!token.trim() || checking || gate !== 'open'} data-tg-check>
                 {checking ? (
                   <>
                     <Loader2 size={14} className={spin} aria-hidden="true" />
