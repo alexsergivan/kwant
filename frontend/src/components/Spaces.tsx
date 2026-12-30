@@ -23,7 +23,7 @@ import {
 import { useEscapeLayer } from '../escape';
 import { READ_LIMIT_MS, readWithin } from '../readWithin';
 import { NeedsBitwardenError } from '../approvalMode';
-import { SAVE_FIRST, acceptRiskText } from '../passwordStore';
+import { SAVE_FIRST, acceptRiskText, restoreRiskLabel } from '../passwordStore';
 import { MoveToBitwardenFirst, usePasswordStore } from './PasswordStorePanel';
 import { devApi, devStore } from '../devMode';
 import { DevBadge } from './DevModeSwitch';
@@ -759,7 +759,7 @@ export const ArchivedSpacesModal: React.FC<{ onClose: () => void; onRestored: (s
                     className="px-2.5 py-1.5 rounded-lg text-meta font-semibold text-zinc-950 bg-sky-500 hover:bg-sky-400 disabled:opacity-50"
                     data-restore-save
                   >
-                    {SAVE_FIRST.save}
+                    {restoreRiskLabel(risk.count)}
                   </button>
                   <MoveToBitwardenFirst store={passwords} label={SAVE_FIRST.bitwarden} onMoved={() => restore(s)} />
                   <button type="button" onClick={() => setRisk(null)} className="px-2.5 py-1.5 rounded-lg text-meta font-medium text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800">

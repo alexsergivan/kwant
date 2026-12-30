@@ -151,6 +151,8 @@ async fn facts_of(e: &Env, out: &mail::MailOutcome) -> Vec<kwnt::db::life::LifeF
 #[tokio::test]
 async fn a_loopback_calendar_link_is_refused_before_anything_is_saved() {
     let e = env().await;
+    // Every bot asks before commands, so the password store takes a link without a question
+    e.state.db.set_space_approvals(&SpaceId::default_space(), "ask").await.unwrap();
     for url in [
         "https://127.0.0.1/x.ics",
         "webcal://127.0.0.1:8799/x.ics",
@@ -187,6 +189,62 @@ async fn a_link_with_a_password_in_it_or_an_unknown_kind_is_refused() {
     let (s, v) = call(&e.app, "POST", "/api/life/sources", Some(json!({"kind": "telepathy"}))).await;
     assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
     assert_eq!(v["error"], "bad_kind");
+}
+
+/// What the vault holds for Life.
+async fn secrets(e: &Env) -> usize {
+    let store: &dyn CredentialStore = e.state.credentials.as_ref();
+    store.list(sources::VAULT_OWNER).await.unwrap().len()
+}
+
+#[tokio::test]
+async fn a_link_or_a_mailbox_waits_for_the_persons_yes() {
+    let e = env().await;
+    let uri = "/api/life/sources";
+    // Only this computer's own address: a lookup or a fetch would answer 422 instead
+    let calendar = json!({"kind": "ics", "url": "https://127.0.0.1/private-DUMMY.ics"});
+    let contacts = json!({"kind": "vcard", "url": "https://127.0.0.1/private-DUMMY.vcf"});
+    let mailbox = json!({"kind": "mailbox", "mailbox": {"host": "imap.mail.example", "username": "ana@mail.example"}, "password": "private-DUMMY"});
+    for body in [&calendar, &contacts, &mailbox] {
+        let (s, v) = call(&e.app, "POST", uri, Some(body.clone())).await;
+        assert_eq!(s, StatusCode::CONFLICT, "{}: {v}", body["kind"]);
+        assert!(v["error"].as_str().is_some_and(|x| x.contains("Ask only when risky")), "a plain sentence: {v}");
+        assert_eq!((&v["needs_bitwarden"], &v["can_accept"]), (&json!(true), &json!(true)), "{v}");
+        assert!(!v.to_string().contains("DUMMY"), "{v}");
+    }
+    assert_eq!(secrets(&e).await, 0);
+
+    // The yes goes with the next save, and is asked once
+    let mut yes = mailbox.clone();
+    yes["accept_risk"] = json!(true);
+    let (s, v) = call(&e.app, "POST", uri, Some(yes)).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    assert!(!v.to_string().contains("DUMMY"), "{v}");
+    assert_eq!(secrets(&e).await, 1);
+    let (s, v) = call(&e.app, "POST", uri, Some(calendar)).await;
+    assert_eq!((s, v["error"].as_str()), (StatusCode::UNPROCESSABLE_ENTITY, Some("url_refused")), "{v}");
+}
+
+#[tokio::test]
+async fn a_source_without_a_secret_asks_nothing() {
+    let e = env().await;
+    let uri = "/api/life/sources";
+    let (s, v) = call(&e.app, "POST", uri, Some(json!({"kind": "letters"}))).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    for body in [
+        // A contacts file, as the page sends it
+        json!({"kind": "vcard", "text": "BEGIN:VCARD\nEND:VCARD", "name": "contacts.vcf"}),
+        // Refused by their shape: no question first
+        json!({"kind": "ics", "url": "http://calendar.example/x.ics"}),
+        json!({"kind": "ics"}),
+        json!({"kind": "mailbox", "mailbox": {"host": "imap.mail.example", "username": "ana@mail.example"}}),
+        json!({"kind": "mailbox", "password": "private-DUMMY"}),
+    ] {
+        let (s, v) = call(&e.app, "POST", uri, Some(body.clone())).await;
+        assert_ne!(s, StatusCode::CONFLICT, "{body}: {v}");
+        assert!(v["needs_bitwarden"].is_null(), "{body}: {v}");
+    }
+    assert_eq!(secrets(&e).await, 0);
 }
 
 // ---- 2. A DMARC fail makes facts uncertain ----
