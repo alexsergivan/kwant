@@ -8,8 +8,10 @@ use crate::common::*;
 use crate::parked_task_moves_on_test::*;
 use crate::waiting_hand_off_keeps_its_place_test::*;
 use axum::http::StatusCode;
+use chrono::Utc;
 use kwnt::db::models::{MessageExtra, NewMessage};
 use kwnt::db::questions::{QuestionPlace, QuestionReason};
+use kwnt::db::threads::NewDelegation;
 use kwnt::server::{keep_going, questions, routes};
 use serde_json::{json, Value};
 
@@ -124,6 +126,40 @@ async fn an_answer_that_cant_be_read_is_told_at_the_next_start() {
     assert!(not_begun(&env, &bot).await.is_empty());
     run_sql(&env, &format!("UPDATE questions SET question = 'Which region?' WHERE id = '{question}'")).await;
     said_once(&env, &bot, &["Numbers couldn't start on your answer. Please write it here again."]).await;
+}
+
+// --- Told already, before kwant stopped: no start says it again ---
+
+/// In the team chat a hand-off came from, which waits for the answer (question-in-the-chat-holds-the-review).
+/// The bot that asked can't begin, and the chat says so at once.
+#[tokio::test]
+async fn an_answer_told_as_not_started_in_the_team_chat_is_not_told_again_at_a_start() {
+    let env = setup().await;
+    let asker = add_bot(&env, "Numbers").await;
+    let space = bot(&env, &asker).await.space_id;
+    let team = json!({"name": "desk", "lead_kwant_id": env.a, "member_kwants": [env.a, asker]});
+    let (s, v) = call(&env.app, "POST", "/api/channels", Some(team)).await;
+    assert!(s.is_success(), "{s} {v}");
+    let chat = v["id"].as_str().or(v["channel"]["id"].as_str()).unwrap().to_string();
+    let new = NewDelegation {
+        specialist_kwant_id: asker.clone(),
+        origin_channel_id: Some(chat.clone()),
+        origin_kwant_id: None,
+        ..saved(&env, "Astold cup", "Upload the cup")
+    };
+    let d = save(&env, new).await;
+    let place = QuestionPlace { kwant_id: asker.clone(), channel_id: Some(chat.clone()), ..Default::default() };
+    let question = env.state.db.create_question(&place, "May I upload the cup?", &[]).await.unwrap().id;
+    end_with(&env, &d, "The cup is ready.").await;
+    let (waits_for, _) = env.state.db.waits_in_chat(&d.id, Utc::now(), false).await.unwrap();
+    assert_eq!(waits_for, [question.clone()], "the hand-off waits for it");
+
+    garble_bot(&env, &asker).await;
+    assert!(questions::answer_with(&env.state, &question, "Yes").await.is_some(), "it was open");
+    let said = ["Numbers couldn't start on your answer. Please write it here again, starting with @Numbers."];
+    assert_eq!(not_begun(&env, &chat).await, said, "told at once");
+    run_sql(&env, &format!("UPDATE kwants SET title = 'Growth Marketer', space_id = '{space}' WHERE id = '{asker}'")).await;
+    said_once(&env, &chat, &said).await;
 }
 
 // --- Every other answer: nothing is said ---
