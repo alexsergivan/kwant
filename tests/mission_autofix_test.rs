@@ -1312,7 +1312,7 @@ async fn a_mission_task_turn_that_ends_on_a_busy_browser_step_is_retried_and_the
     let said = said.expect("the retry is said in the mission's chat");
     let meta: Value = serde_json::from_str(said.meta.as_deref().unwrap()).unwrap();
     assert_eq!(meta["attempt"], 1, "{meta}");
-    assert!(said.text.contains("`browser_act`") && said.text.contains("retry 1 of 2"), "{}", said.text);
+    assert!(!said.text.contains("browser_act") && said.text.contains("(try 1 of 2)"), "{}", said.text);
     assert_eq!(said.sender_role, "system");
 
     // ...while the task is still Ann's to work on: not failed, no failure recorded, no AutoFix run
