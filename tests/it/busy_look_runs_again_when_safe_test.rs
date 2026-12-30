@@ -134,6 +134,53 @@ async fn a_routine_that_got_no_page_is_still_tried_again() {
     assert!(!browser.addressed.load(Ordering::SeqCst), "no address was sent");
 }
 
+/// Bot A's page is open in `channel` and kwnt holds no connection to it, as once it rested. Then the
+/// browser gets too busy to give it back.
+async fn page_out_of_reach(browser: &FakeBrowser, env: &Env, channel: &str, tag: &str) {
+    let open = call_tool_marker("browser_open", json!({"url": "https://example.com/"}));
+    let id = start_in(env, &format!("Open the page {open} REPLYTAG:{tag}"), Some(channel)).await;
+    assert_eq!(statuses(&runs(env, &id, 1).await), ["ok"]);
+    let mut held = env.state.browser_controllers.lock().await;
+    let page = held.keys().find(|key| key.ends_with(channel)).cloned().expect("its page is open");
+    held.clear();
+    drop(held);
+    assert!(env.state.browser_service.has_page(&page).await);
+    browser.busy.store(true, Ordering::SeqCst);
+}
+
+/// The bot's click on `text`, as its engine makes it: it asks kwnt first, is told that the browser is
+/// busy, and never calls the tool.
+fn refused_when_asked(tag: &str, text: &str) -> String {
+    format!("ASKFIRST {}", really_calls(tag, "browser_act", json!({"action": "click", "text": text})))
+}
+
+#[tokio::test]
+async fn a_routine_whose_click_was_refused_before_it_began_is_still_tried_again() {
+    let browser = FakeBrowser::default();
+    let env = autofix_with(&browser).await;
+    let channel = quick_channel(&env).await;
+    page_out_of_reach(&browser, &env, &channel, "blrnextopen").await;
+    let click = refused_when_asked("blrnext", "Next");
+    start_in(&env, &format!("Turn the page BLRNEXT {click} REPLYTAG:blrnext"), Some(&channel)).await;
+    let again = || async { invocations_with("BLRNEXT").iter().any(|p| p.contains(AGAIN)) };
+    wait_for("the retry", again).await;
+}
+
+/// A guard, green before the change too: "Send" is never clicked again by itself.
+#[tokio::test]
+async fn a_routine_whose_send_was_refused_before_it_began_runs_once() {
+    let browser = FakeBrowser::default();
+    let env = autofix_with(&browser).await;
+    let channel = quick_channel(&env).await;
+    page_out_of_reach(&browser, &env, &channel, "blrsendopen").await;
+    let click = refused_when_asked("blrsend", "Send");
+    let id = start_in(&env, &format!("Send the form BLRSEND {click} REPLYTAG:blrsend"), Some(&channel)).await;
+    let runs = runs(&env, &id, 1).await;
+    assert_eq!(statuses(&runs), ["error"], "{runs:?}");
+    assert_eq!(invocations_with("BLRSEND").iter().filter(|p| p.contains(AGAIN)).count(), 0, "it isn't tried again");
+    assert!(!browser.clicked.load(Ordering::SeqCst), "nothing was clicked");
+}
+
 #[tokio::test]
 async fn a_hand_off_that_ran_a_script_and_then_met_a_busy_browser_fails_once() {
     let env = setup().await;

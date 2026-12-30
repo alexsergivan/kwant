@@ -831,6 +831,9 @@ impl From<Option<String>> for ActCheck {
 async fn step_not_done(state: &AppState, req: &ToolApprovalRequest, refusal: Option<super::routes::PageRefusal>) -> crate::mcp::ApprovalOutcome {
     let step = super::busy_retry::Step::of(&req.tool, &req.arguments);
     let ended = refusal.map_or(Ended::NeverRan, |refusal| refused_step(state, &req.tool, refusal));
+    if ended == Ended::Busy {
+        super::busy_retry::note_not_taken(&req.turn_id, &step);
+    }
     super::busy_retry::step_ended(&state.db, &req.turn_id, &step, ended).await;
     if let Some(refusal) = refusal {
         note_browser_down(state, Some(&req.turn_id), &Err::<(), _>(refusal));
@@ -1639,6 +1642,10 @@ async fn use_browser(state: &AppState, scope: &SelfScope, target: &str, name: &s
     }
     if !checked {
         if let Some((why, ended)) = Box::pin(unchecked_step(state, target, args, opened.as_ref().ok())).await {
+            // Refused before it began, as above
+            if ended == Ended::Busy {
+                super::busy_retry::note_not_taken(&reader, &step);
+            }
             super::busy_retry::step_ended(&state.db, &reader, &step, ended).await;
             return (why, true);
         }
