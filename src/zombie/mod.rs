@@ -260,6 +260,11 @@ pub trait MissionSource: Send + Sync {
     /// Conversations with activity since `since`. `Err` is a short reason for the person, never
     /// message text.
     async fn conversations(&self, since: DateTime<Utc>) -> Result<Vec<Conversation>, String>;
+    /// The conversations of stored `cases` the last [`MissionSource::conversations`] didn't
+    /// return, read one by one. One that can't be read is left out.
+    async fn lookup(&self, _cases: &[crate::db::zombie::CaseRow]) -> Vec<Conversation> {
+        Vec::new()
+    }
 }
 
 /// Cuts `s` to at most `max` characters on a character boundary.

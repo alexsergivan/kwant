@@ -475,7 +475,8 @@ pub struct TurnWatch {
     kwant_name: String,
     turn_id: String,
     servers: Vec<Server>,
-    secrets: Vec<String>,
+    /// The turn's secrets to mask; a sign-in renewed during the turn adds its new token.
+    secrets: Mutex<Vec<String>>,
     inner: Mutex<Inner>,
 }
 
@@ -527,7 +528,7 @@ impl TurnWatch {
             kwant_name: kwant_name.to_string(),
             turn_id: turn_id.to_string(),
             servers: servers.iter().map(Server::of).collect(),
-            secrets,
+            secrets: Mutex::new(secrets),
             inner: Mutex::new(Inner::default()),
         });
         registry().lock().unwrap_or_else(|e| e.into_inner()).insert(turn_id.to_string(), watch.clone());
@@ -536,6 +537,15 @@ impl TurnWatch {
 
     pub fn find(turn_id: &str) -> Option<Arc<TurnWatch>> {
         registry().lock().unwrap_or_else(|e| e.into_inner()).get(turn_id).cloned()
+    }
+
+    /// One more value to mask from now on.
+    pub fn add_secret(&self, secret: String) {
+        self.secrets.lock().unwrap_or_else(|e| e.into_inner()).push(secret);
+    }
+
+    fn redact(&self, text: &str) -> String {
+        crate::drivers::activity::redact(text, &self.secrets.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -597,7 +607,7 @@ impl TurnWatch {
                 }
             }
             Some(why) => {
-                let why = crate::drivers::activity::redact(why, &self.secrets);
+                let why = self.redact(why);
                 if let Some(f) = classify(name, args, &why, &self.servers) {
                     self.failed(f).await;
                 }
@@ -607,7 +617,7 @@ impl TurnWatch {
 
     /// A server the turn couldn't reach (`"<server>: <why>"`).
     pub async fn server_problem(self: &Arc<Self>, problem: &str) {
-        let problem = crate::drivers::activity::redact(problem, &self.secrets);
+        let problem = self.redact(problem);
         if let Some(f) = not_started(&problem, &self.servers) {
             self.failed(f).await;
         }

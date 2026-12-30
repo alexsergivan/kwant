@@ -8,6 +8,110 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.12.47] - 2026-12-30
+
+kwant 0.12.47: quick follow-ups that go to the bot still answering you, Claude keeping its reasoning from step to step, switches that are easy to tap on a phone and deleting that clears up more.
+
+### Changed
+- kwant's libraries are updated to their newest compatible versions (#3320)
+- In Routines, a routine that waits for a sign-in or a new key now says Waiting, and a one-time one says when it will run (#3290)
+- When a bot asks you to check something, its row can now say what to look for, such as a Slack message or an email (#3286)
+- When the browser is busy, the chat tells you in plain words, and in your own time, when your bot tries again (#3305)
+- When a second bot checks a task, the evidence it reads is tidied up the same way as the reply (#3323)
+- Deleting a guest's chat stays quick with many saved approvals. On a very large database, the first start after this update can take longer, once (#3380)
+- On Telegram, a question without choices now says how to answer it: reply to its message. "kwant couldn't save your answer" is now a reply to the question, so one tap takes you to it (#3385)
+- The install page on kwant.si explains how kwant gets HTTPS by itself on a Linux server, how much disk and memory the images need, and how to see what setup would do without installing anything (#3395)
+- Claude's own background watches are off in kwant, like its own scheduler: a bot uses kwant's routines and follow-ups instead (#3452)
+- On Windows, Claude runs its commands in Git's bash, as kwant itself does. Without Git for Windows, Claude can read and write files again, and the bot can tell you how to install Git when a step needs a command. On Windows this needs Claude Code 2.1.139 or later (#3460)
+
+### Fixed
+- Ask a bot to just write instructions or a summary in the chat, and you get that, without a code change; and a bot that has checked that something is live can keep saying so (#3296)
+- If a sign-in to an MCP server runs out while a bot works, kwant can often renew it right away and repeat the call. With Claude Code, this doesn't work yet in the Mac app or on Windows (#3264)
+- A routine that ends in an error now counts as failed instead of done, and kwant runs it again by itself only when that is safe (#3516)
+- When a model on an API key declines a request, the bot says so in one line that names the model and what you can do next. A reply cut off at its output limit now says so too (#3341)
+- A bot on an Anthropic API key now keeps Claude's reasoning while it works through several tool steps, instead of starting to think again after each one (#3343)
+- The chat says so when a bot can't start on your answer, and asks you to write it again (#3202)
+- A task held up by a bot's question to you can start once that bot finishes newer work from the same lead, and gets both results (#3258)
+- When a newer message in a chat replaces one that kwant promised to retry after a usage limit, the chat says so once, so you know to ask again if you still need it (#3262)
+- When a bot goes back to an earlier message and a newer one isn't tried again by itself, the chat says so once, so you know to ask again if you still need it (#3338)
+- While your message waits for a sign-in, its card also says if today's spending stop, the bot's budget or a move of the space holds it, and the notification says what the bot waits for. A message that met a rejected API key can wait too, until you replace the key. After 24 hours without an answer, Needs you asks you to send it again (#3284)
+- When you send a second message within a minute, it goes to the bot still answering your first, unless you name another bot (#3294)
+- A bot that hands work to teammates now carries on more reliably once they finish (#3233)
+- When an item above the message box was already handled, Retry says so and sends nothing (#3225)
+- When a bot's Claude reply ends, Claude Code's own copy of the chat on disk is deleted, after Stop or an error too. Your own Claude Code sessions stay (#3367)
+- Deleting a guest's chat also deletes what kwant kept from it: its summary, the bot's questions and prompts held for a retry. What earlier deletions left is removed at the first start (#3361)
+- Deleting a bot also deletes what kwant kept about its chats: browser steps it asked you for, its to-do lists, notes on your answers and warnings about it. A browser it was holding for you is free again (#3383)
+- On a phone held sideways, the heading and buttons of the box that says a bot needs you stay in view (#3248)
+- When a bot needs you, one quick scroll down now takes you all the way to its chat's newest message (#3260)
+- The line that says a bot also needs you somewhere else stays in view while you look at its question here (#3220)
+- When a push waits for your OK, one scroll down reaches the chat's newest message more reliably (#3307)
+- If Mark handled, Retry or another button in the box that says a bot needs you fails, someone using the keyboard stays on that button (#3311)
+- "Now", "After" and the new value in a proposed change to a task are easier to read (#3332)
+- On a phone, the switch that turns an AI account on or off is at the right edge and easier to hit (#3365)
+- On a phone, the last small switches are easy to hit: in Settings, in a new space, for skills and tool servers, and for a bot's tools. A tap just beside one counts too (#3374)
+- Approval cards can now list each step a command takes, so you see more before you allow it (#3309)
+- A goal's timeline can now tell you why no new fix starts, and it names the other goal when it waits for that goal's fix or was broken by it (#3376)
+- When a bot asks you to do a step, the task another bot gave it can wait for your Done or Skip (#3277)
+- In Apps & accounts, a bot that picks its AI automatically is listed under an account that can run it, not under one that has no key (#3270)
+- The list of buttons and fields a bot gets is complete on more pages (#3387)
+- Ordinary words in chats and records are hidden by mistake less often (#3390)
+- In the dark theme, a bot's status icon in the selected sidebar row has the same color as its word, like amber for "Waiting for you" and green for "Done" (#3392)
+- Loose ends now closes a GitHub case by itself once its issue or pull request is closed or merged, and keeps quiet ones up to date (#3401)
+- When a team's change is stuck, its chat now says "Stuck" and why, instead of "Approval", and "Mark handled" is the only button. The same goes for a hand-off that has been running for over 30 minutes. In Needs you, the reason has room for two lines (#3397)
+- On a Linux server with your own domain, running the one-line installer again with the same version keeps kwnt's right to use ports 80 and 443, so you don't run `setcap` again. When kwant can't use those ports yet, the installer says what is enough: with a service you run `setcap` and kwant starts by itself, otherwise you run the installer again (#3409)
+- Secrets are hidden in more cases, and the text you see while a bot works hides them where the saved text does (#3419)
+- When a bot finishes something and asks you to try it and say what is still wrong, you get its answer right away (#3454)
+- A comment in a command ends with its line (#3467)
+
+## [Mac 0.12.46] - 2026-12-28
+
+kwant 0.12.46: chats that stay at the newest message when you turn your phone, answers that come one after the other and checks that can read the answer they judge.
+
+### Changed
+- When a routine has to wait because its AI account is signed out or its key no longer works, its notice says it will run when you sign in again or update the key, and its History says what that run waited for (#3242)
+- When a model's account has no key, the chat's model picker links straight to that account in Settings (#3269)
+- Internal (docs only, no change in the app): the README on GitHub is about half as long, with new pictures and a new demo loop from 0.12.44; the long self-hosting details have a guide of their own (#3231)
+
+### Fixed
+- Turning your phone keeps a chat at its newest message. With Reduce motion on, kwant follows at once when you resize the window, turn your phone or open its keyboard (#3192)
+- When a second bot checks a task that was done in a chat, it can now read what the first bot answered there, not only its notes (#3187)
+- When you rename a bot, only its own past messages get the new name. Messages from a bot with the same name in another space keep theirs (#3211)
+- When a bot makes a choice itself before it answers you, a message you send meanwhile waits for that answer first (#3217)
+- When a bot can't start a task it was handed, the chat says so more clearly, with less repetition (#3190)
+- A goal that needs fixing keeps your other goals waiting less often (#3193)
+- When a bot hands work to its teammates, it keeps better track of who is still busy in that chat (#3197)
+- When a bot asks you to check something, Needs you makes it easier to see what to do (#3199)
+- When a bot stops a chat, a message of yours that waits there for a sign-in keeps waiting for its answer. Your own Stop still ends it (#3222)
+- A team that works on by itself is clearer about which earlier browser step to check first (#3213)
+- Secrets in chats and records are hidden in a few more cases (#3173)
+- Secrets in the commands that kwant shows after a failure are hidden in a few more rare cases (#3227)
+- Bots skip an OpenRouter or NVIDIA account without an API key when they can use another one. If kwant can't read your saved keys for a moment, an open accounts page keeps its list (#3204)
+- After you press Stop, a team on a Framework doesn't start its next step until you write again (#3236)
+- After the last review round, a bot can answer a question or a "wait" from you first, while the card waits for your choice (#3183)
+- When an AI account needs an API key and has none, Add key is the main button on its card. When no account is ready, the page says each one shows what it needs (#3229)
+- A bot can look around first and then fetch from GitHub in the same command with your connected GitHub account (#3215)
+- Changing a bot's MCP servers while it works is now handled more reliably (#3207)
+- Point at a bot that waits for you in the sidebar, or Tab to it, and you can read its whole sentence on top of the chat. The tooltip closes when you scroll the list or open a menu, and phones don't show it (#3241)
+- If kwant can't save your answer in Telegram, by email or on the question card, it says so and the question stays open (#3239)
+- A bot set to a model by name also runs on that model when it uses a space's own API key, if the provider lists it (#3250)
+- After the pause at 64 hand-offs, you can press Continue again if kwant restarts before all the waiting ones were sent (#3256)
+- When a line in a code review or on a What landed card is a bit too long, kwant shortens it and keeps the rest (#3254)
+- A few lines you can see after a restart or a stop now spell kwant's name right (#3267)
+- When the only API key your bots can use was rejected, kwant tells you to replace that key (#3252)
+- An error above the message box now stays with the question it belongs to when you step to another (#3167)
+- In a team chat, a longer request that matches a bot by only one everyday word, such as "do research, then build it", now goes to the team's lead (#3274)
+- Saving changes to an MCP server while a bot or a test uses it is now handled more reliably (#3288)
+- On the Routines page, what you type in the add box stays when you turn your phone or resize the window (#3299)
+- When a second bot checks something a bot worked ahead on, it can read the post the bot made about it (#3301)
+- If the browser stops answering while a bot presses Enter, kwant can ask you to check what happened (#3275)
+- When you write in a task's thread, the bot that handed the task out can read your words and the answer in its next reply (#3279, #3336)
+- The fainter text in a stopped reply, a paused budget and a proposed change is now easier to read, above all in the light theme (#3315)
+- kwant hides secrets in chats and in its own records in one more rare case (#3313)
+- kwant asks you before a bot pays on a website in one more case (#3334)
+- When the browser stops answering while a bot clicks, kwant can ask you to check what happened in a few more cases (#3327)
+- On a phone, an AI account's name has the full width in Settings, with its status and switch below it. An account with a rejected key has one main button, Replace key (#3348)
+- kwant checks payment pages more carefully before a bot acts on them (#3358)
+
 ## [Mac 0.12.45] - 2026-12-27
 
 kwant 0.12.45: a line that says what waits in another chat, replies that catch up after a stall, goals that say what happened to their fix and reviews that read more of big pushes.

@@ -32,10 +32,18 @@
 //! number says nothing by its arguments, so the control is read from the page before the click
 //! ([`Step::reads`]).
 //!
+//! Enter says nothing by its arguments either, so what has focus is read before it is pressed, and
+//! so is Space, which presses a focused button ([`Step::lands_on`]).
+//!
+//! A click by words that don't say it sends ("newsletter") may still land on "Send newsletter", and
+//! typing by number clicks its control first, so the control they hit is read the same way
+//! ([`Step::hits`]).
+//!
 //! A step that may reach outside and whose answer got lost (a timeout, a dropped connection) is
 //! kept like a busy one: nobody knows whether it went out. Only a later step the browser really
 //! answered, with the page read after it, settles it. See [`Ended`] for every way a step ends.
 
+use crate::mcp::payment_floor::{submit_key, PageSignals, TargetSignals};
 use crate::sandbox::{BrowserError, ClickTarget};
 use axum::http::StatusCode;
 use serde_json::Value;
@@ -58,6 +66,11 @@ pub const REASON_2: &str = "browser_busy_2";
 
 /// The header the retry's prompt starts with (stripped again if that retry ends busy too).
 const PROMPT_HEAD: &str = "[kwnt: the browser was busy";
+
+/// The request in a busy retry's [`prompt`]; `None` for any other prompt.
+pub(super) fn request(prompt: &str) -> Option<&str> {
+    prompt.strip_prefix(PROMPT_HEAD)?.split_once("]\n\n").map(|(_, request)| request)
+}
 
 /// Longest step arguments kept, in characters (as the restart record does).
 const MAX_ARGS_CHARS: usize = 200;
@@ -177,8 +190,9 @@ pub struct Step {
     pub tool: String,
     pub args: String,
     /// A browser click on a control that says it sends
-    /// ([`super::restart_resume::says_it_sends`]): it may reach outside, whatever its arguments
-    /// say. Only this yes or no is kept, never what the page wrote on the control.
+    /// ([`super::restart_resume::says_it_sends`]), typing that clicks one first, or an Enter that
+    /// may send ([`key_sends`]): it may reach outside, whatever its arguments say. Only this yes
+    /// or no is kept, never what the page wrote on the control.
     pub sends: bool,
 }
 
@@ -191,7 +205,20 @@ impl Step {
     /// Takes in what the control clicked by number ([`clicked_number`]) reads. One that can't be
     /// read may be sending: the person is asked if the click then gets no answer.
     pub(super) fn reads(&mut self, label: Option<&str>) {
-        self.sends = label.is_none_or(super::restart_resume::says_it_sends);
+        self.sends = label.is_none_or(|names| names.split(" / ").any(super::restart_resume::says_it_sends));
+    }
+
+    /// Takes in what the page showed right before a key that can send ([`sending_key`]). A page
+    /// that can't be read may be sending, as for a click by number.
+    pub(super) fn lands_on(&mut self, key: &str, page: Option<&PageSignals>) {
+        self.sends = page.is_none_or(|page| key_sends(key, page));
+    }
+
+    /// Takes in the control a click by words or typing by number hits ([`hit_unsaid`]). Nothing
+    /// there: nothing gets clicked. A page that can't be read may be sending, as for a click by
+    /// number. What was found out before stays: this only adds.
+    pub(super) fn hits(&mut self, typing: bool, page: Option<&PageSignals>) {
+        self.sends |= page.is_none_or(|page| page.target.as_ref().is_some_and(|on| (!typing || typing_presses(on)) && names_send(on)));
     }
 
     fn is_outward(&self) -> bool {
@@ -225,6 +252,62 @@ pub(super) fn clicked_number(tool: &str, args: &Value) -> Option<u32> {
     match clicked(tool, args)? {
         ClickTarget::Ref(n) => Some(n),
         ClickTarget::Text(_) => None,
+    }
+}
+
+/// What a `browser_act` clicks when only the page says whether that sends: a click by words that
+/// don't say so themselves, or the control that typing by number clicks first. Not with `replace`,
+/// which clicks nothing but text fields.
+pub(super) fn hit_unsaid(tool: &str, args: &Value) -> Option<ClickTarget> {
+    if let Some(on) = clicked(tool, args) {
+        return Some(on).filter(|on| matches!(on, ClickTarget::Text(text) if !super::restart_resume::says_it_sends(text)));
+    }
+    let replaces = args["replace"] == true || args["replace"] == "true";
+    let types = tool == super::continuity::BROWSER_ACT && args["action"] == "type" && !replaces;
+    types.then(|| ClickTarget::from_args(&serde_json::json!({"ref": args["ref"]}))).flatten()
+}
+
+/// Whether typing by number presses `on` rather than putting the cursor in it: the payment check's
+/// rule (`continuity::browser_act_check`).
+fn typing_presses(on: &TargetSignals) -> bool {
+    on.kind != "field" && (!on.takes_text || on.made_name && on.kind == "button")
+}
+
+/// Whether any name of a control says it sends.
+fn names_send(on: &TargetSignals) -> bool {
+    std::iter::once(&on.label).chain(&on.also_reads).any(|name| super::restart_resume::says_it_sends(name))
+}
+
+/// The key a `browser_act` presses, when it can send something: Enter or Space. Chrome takes a lone
+/// line break typed into a one-line field for Enter; a line break in or after other text sends nothing.
+pub(super) fn sending_key(tool: &str, args: &Value) -> Option<&'static str> {
+    if tool != super::continuity::BROWSER_ACT {
+        return None;
+    }
+    match args["action"].as_str()? {
+        "key" => submit_key(args["key"].as_str()),
+        "type" if crate::mcp::payment_floor::types_enter(args) => Some("Enter"),
+        _ => None,
+    }
+}
+
+/// Whether `key` (Enter or Space) may send something, by what has focus. On a button or a link it
+/// is a click, so what that reads decides. Enter in a one-line field of a form presses the form's
+/// button, so its name decides too. In any other text box or editor Enter may send, except where it
+/// searches, filters or picks from a list. A name nobody can read may be a sending one.
+fn key_sends(key: &str, page: &PageSignals) -> bool {
+    let Some(on) = &page.target else { return false };
+    let says = |name: &String| super::restart_resume::says_it_sends(name);
+    let unreadable = |name: &String| !name.chars().any(char::is_alphanumeric);
+    if !on.takes_text && (on.kind == "button" || on.kind == "link") {
+        return unreadable(&on.label) || says(&on.label);
+    }
+    if key != "Enter" || on.enter_looks_up {
+        return false;
+    }
+    match on.enter_presses.first() {
+        Some(pressed) => unreadable(pressed) || on.enter_presses.iter().any(says),
+        None => on.takes_text,
     }
 }
 
@@ -397,10 +480,7 @@ fn step_line(step: &Step) -> String {
 /// The retry's prompt: the same step again, then the original request. A request that is
 /// already a busy retry keeps only its original part.
 pub fn prompt(step: &Step, original: &str) -> String {
-    let original = match original.strip_prefix(PROMPT_HEAD) {
-        Some(rest) => rest.split_once("]\n\n").map_or(original, |(_, o)| o),
-        None => original,
-    };
+    let original = request(original).unwrap_or(original);
     format!(
         "{PROMPT_HEAD} (overloaded, not gone) when you ran {step}, so that step didn't happen. \
          Run that same step again now, then carry on with the request below. If the browser is \
@@ -409,13 +489,11 @@ pub fn prompt(step: &Step, original: &str) -> String {
     )
 }
 
-/// The chat note when a retry is set.
-pub fn retry_note(name: &str, step: &Step, attempt: u8, at: chrono::DateTime<chrono::Utc>) -> String {
-    format!(
-        "The browser was busy when {name} ran `{tool}` (it is overloaded, not gone), so {name} tries that same step again at {at} UTC (retry {attempt} of {MAX_RETRIES}).",
-        tool = step.tool,
-        at = at.format("%H:%M"),
-    )
+/// The chat note when a retry is set. `at` is the time on the person's clock
+/// (`profile_turn::clock_text`), written like the line about a usage limit. The bot's own prompt
+/// names the tool ([`prompt`]), this doesn't.
+pub fn retry_note(name: &str, attempt: u8, at: &str) -> String {
+    format!("The browser is busy, so {name} tries that step again at {at} (try {attempt} of {MAX_RETRIES}).")
 }
 
 /// The chat line when a newer turn dropped the retry [`retry_note`] promised.
@@ -424,16 +502,14 @@ pub fn dropped_note(name: &str) -> String {
 }
 
 /// The one ask (chat note and Needs-you line) when kwnt doesn't retry by itself.
-pub fn ask_line(name: &str, step: &Step, exit: &Exit) -> String {
+pub fn ask_line(name: &str, exit: &Exit) -> String {
     match exit {
         Exit::Outward => format!(
-            "{name}'s browser step `{tool}` failed because the browser was busy, and it may reach outside (a send, a post, a payment), \
-             so kwant won't run it again by itself. Check whether it went through, then tell {name} in the chat whether to do it again.",
-            tool = step.tool,
+            "{name}'s browser step failed because the browser was busy, and it may reach outside (a send, a post, a payment), \
+             so kwant won't run it again by itself. Check whether it went through, then tell {name} in the chat whether to do it again."
         ),
         _ => format!(
-            "{name} couldn't finish: the browser stayed busy after {MAX_RETRIES} automatic retries of `{tool}`. Retry in the chat sends your message again.",
-            tool = step.tool,
+            "{name} couldn't finish: the browser stayed busy after {MAX_RETRIES} automatic retries. Retry in the chat sends your message again."
         ),
     }
 }
@@ -478,7 +554,8 @@ pub(super) async fn after_turn(
                 // A continuation that gets through drops this retry, but not once it is due: a longer
                 // one would be followed by the retry, so there is none
                 state.turns.mark_followed_up(&scope.job_id, &kwant.id);
-                let note = scope.message("system", "kwnt", retry_note(&kwant.name, step, *attempt, at));
+                let clock = super::profile_turn::clock_text(state, at).await;
+                let note = scope.message("system", "kwnt", retry_note(&kwant.name, *attempt, &clock));
                 scope.save(&note, Some(serde_json::json!({"kind": "browser_busy_retry", "attempt": attempt}))).await;
                 tracing::info!(kwant = %kwant.id, attempt, tool = %step.tool, "the browser was busy: retrying the step by itself");
                 state.scheduler_wake.notify_one();
@@ -496,16 +573,27 @@ pub(super) async fn after_turn(
     }
 }
 
-/// A turn of `kwant` got through and dropped what waited in its chat (`reasons`). For a busy retry,
-/// which the chat was promised, it says so once, and the job's reply may be continued again.
-pub(super) async fn after_drop(scope: &super::routes::TurnScope, kwant: &crate::db::models::Kwant, reasons: &[String]) {
-    if !reasons.iter().any(|r| retries_of(r).is_some()) {
+/// A turn of `kwant` got through and dropped what waited in its chat. For a busy retry, which the
+/// chat was promised, it says so once, and the job's reply may be continued again. For a usage
+/// limit's, see [`super::parked::after_drop`], also for `prompt` and `older`.
+pub(super) async fn after_drop(
+    scope: &super::routes::TurnScope,
+    kwant: &crate::db::models::Kwant,
+    dropped: &[crate::db::parked::ParkedTurn],
+    prompt: &str,
+    older: bool,
+) {
+    let Some(p) = dropped.iter().find(|p| retries_of(&p.reason).is_some()) else {
+        return super::parked::after_drop(scope, kwant, dropped, prompt, older).await;
+    };
+    scope.state.turns.retry_dropped(&scope.job_id, &kwant.id);
+    if older && super::parked::answers_it(prompt, &p.prompt) {
         return;
     }
-    scope.state.turns.retry_dropped(&scope.job_id, &kwant.id);
-    let note = scope.message("system", "kwnt", dropped_note(&kwant.name));
+    let text = if older { super::parked::went_back_note(&kwant.name) } else { dropped_note(&kwant.name) };
+    let note = scope.message("system", "kwnt", text);
     scope.save(&note, Some(serde_json::json!({"kind": "browser_busy_dropped"}))).await;
-    tracing::info!(kwant = %kwant.id, "a newer turn dropped the busy browser step's retry");
+    tracing::info!(kwant = %kwant.id, older, "another turn dropped the busy browser step's retry");
 }
 
 /// The `kind` in the meta of the note that asks the person to check a step.
@@ -522,9 +610,11 @@ async fn ask_person(
 ) -> Option<crate::db::waiting::WaitingItem> {
     let state = &scope.state;
     state.turns.mark_asked_to_check(&scope.job_id, &kwant.id);
-    let line = ask_line(&kwant.name, step, exit);
+    let line = ask_line(&kwant.name, exit);
     let note = scope.message("system", "kwnt", line.clone());
-    let saved = scope.save(&note, Some(serde_json::json!({"kind": STOPPED_NOTE, "outward": *exit == Exit::Outward}))).await;
+    // `tool` isn't shown: it keeps questions about two different steps apart (`Database::add_stopped`)
+    let meta = serde_json::json!({"kind": STOPPED_NOTE, "outward": *exit == Exit::Outward, "tool": step.tool});
+    let saved = scope.save(&note, Some(meta)).await;
     if scope.delegation_depth > 0 {
         return None;
     }
@@ -734,7 +824,8 @@ where
         let quick = scope.channel_id.as_deref().and_then(|c| quick_chats().lock().unwrap_or_else(|e| e.into_inner()).get(c).copied());
         let after = quick.unwrap_or(after);
         let at = chrono::Utc::now() + chrono::Duration::from_std(after).unwrap_or_else(|_| chrono::Duration::seconds(60));
-        let note = scope.message("system", "kwnt", retry_note(name, &step, attempt, at));
+        let clock = super::profile_turn::clock_text(&scope.state, at).await;
+        let note = scope.message("system", "kwnt", retry_note(name, attempt, &clock));
         scope.save(&note, Some(serde_json::json!({"kind": "browser_busy_retry", "attempt": attempt}))).await;
         tracing::info!(bot = name, attempt, tool = %step.tool, "the browser was busy in an unwatched run: retrying the step by itself");
         tokio::select! {
@@ -778,7 +869,7 @@ mod tests {
         let mut step = act(by_number.clone());
         step.reads(Some("Next page"));
         assert!(matches!(decide(&step, 0), Exit::Retry { .. }));
-        for label in [Some("Send"), None] {
+        for label in [Some("Send"), Some("Check out / Check out / Basket"), Some("Go / Go / Submit order"), None] {
             step.reads(label);
             assert_eq!(decide(&step, 0), Exit::Outward, "{label:?}");
         }
@@ -791,6 +882,137 @@ mod tests {
         ] {
             assert_eq!(clicked_number("browser_act", &args), number, "{args}");
         }
+    }
+
+    /// A page where the control a step hits is `target`.
+    fn hitting(target: Value) -> PageSignals {
+        serde_json::from_value(json!({"target": target})).unwrap()
+    }
+
+    #[test]
+    fn a_click_by_other_words_goes_by_the_control_it_hits() {
+        let by_words = json!({"action": "click", "text": "newsletter"});
+        let page = |label: &str| hitting(json!({"kind": "other", "label": label}));
+        let read_out = hitting(json!({"kind": "button", "label": "Go", "also_reads": ["Go", "Submit order"]}));
+        for (page, asks) in [
+            (Some(page("Send newsletter")), true),
+            (Some(read_out), true),
+            (Some(page("Open newsletter")), false),
+            (Some(PageSignals::default()), false), // nothing there: nothing is clicked
+            (None, true),
+        ] {
+            let mut step = act(by_words.clone());
+            step.hits(false, page.as_ref());
+            assert_eq!(decide(&step, 0) == Exit::Outward, asks, "{page:?}");
+            assert_eq!(step.args, by_words.to_string(), "nothing of the page is kept");
+        }
+        let mut step = act(json!({"action": "click", "text": "Send"}));
+        step.hits(false, Some(&page("Next page")));
+        assert_eq!(decide(&step, 0), Exit::Outward, "its own words say it sends");
+    }
+
+    #[test]
+    fn typing_by_number_sends_only_when_it_presses_a_sending_control() {
+        for (what, on, asks) in [
+            ("a sending button", json!({"kind": "button", "label": "Send"}), true),
+            ("another button", json!({"kind": "button", "label": "Next page"}), false),
+            ("a field", json!({"kind": "field", "label": "Reply (field)", "takes_text": true}), false),
+            ("a checkbox", json!({"kind": "field", "label": "Send me news (checkbox)"}), false),
+            ("an editor", json!({"kind": "other", "label": "Post a reply", "takes_text": true}), false),
+            ("a box named by the words next to it", json!({"kind": "button", "label": "Post", "takes_text": true, "made_name": true}), true),
+        ] {
+            let mut step = act(json!({"action": "type", "ref": 3, "text": "hi"}));
+            step.hits(true, Some(&hitting(on)));
+            assert_eq!(decide(&step, 0) == Exit::Outward, asks, "{what}");
+        }
+    }
+
+    #[test]
+    fn the_page_is_asked_only_where_the_step_does_not_say_what_it_clicks() {
+        for (args, on) in [
+            (json!({"action": "click", "text": "newsletter"}), Some(ClickTarget::Text("newsletter".into()))),
+            (json!({"action": "click_text", "text": "Next page"}), Some(ClickTarget::Text("Next page".into()))),
+            (json!({"action": "type", "ref": 3, "text": "hi"}), Some(ClickTarget::Ref(3))),
+            (json!({"action": "type", "ref": 3, "text": "\n"}), Some(ClickTarget::Ref(3))),
+            (json!({"action": "click", "text": "Send newsletter"}), None), // says so itself
+            (json!({"action": "click", "ref": 3}), None),                  // read by its number
+            (json!({"action": "type", "ref": 3, "text": "hi", "replace": true}), None),
+            (json!({"action": "type", "ref": 3, "text": "hi", "replace": "true"}), None),
+            (json!({"action": "type", "text": "hi"}), None),
+            (json!({"action": "scroll", "ref": 3}), None),
+        ] {
+            assert_eq!(hit_unsaid("browser_act", &args), on, "{args}");
+        }
+        assert_eq!(hit_unsaid("browser_open", &json!({"action": "click", "text": "newsletter"})), None);
+    }
+
+    /// What has focus: a text box unless `kind` says otherwise.
+    fn focus(kind: &str, label: &str, looks_up: bool, presses: &[&str]) -> PageSignals {
+        let on = json!({"kind": kind, "label": label, "takes_text": kind == "field", "enter_looks_up": looks_up, "enter_presses": presses});
+        serde_json::from_value(json!({"target": on})).unwrap()
+    }
+
+    #[test]
+    fn enter_may_send_by_what_has_focus_and_space_only_on_a_button_or_link() {
+        // what has focus, whether Enter may send, whether Space may
+        for (what, on, enter, space) in [
+            ("a sending button", focus("button", "Send", false, &[]), true, true),
+            ("a sending link", focus("link", "Post reply", false, &[]), true, true),
+            ("another button", focus("button", "Next page", false, &["Send"]), false, false),
+            ("a button without a name", focus("button", "", false, &[]), true, true),
+            ("a button that is only a sign", focus("button", "\u{27a4}", false, &[]), true, true),
+            ("a message box", focus("field", "Message", false, &[]), true, false),
+            ("a one-line field whose button sends", focus("field", "Subject", false, &["Attach", "Send"]), true, false),
+            ("a one-line field whose button has no name", focus("field", "Reply", false, &[""]), true, false),
+            ("a sign-in field", focus("field", "Password", false, &["Sign in"]), false, false),
+            ("a search field", focus("field", "Search", true, &[]), false, false),
+            ("a search field in a form that also sends", focus("field", "Search", true, &["Send"]), false, false),
+            ("a checkbox", focus("other", "Remember me", false, &[]), false, false),
+            ("another site's frame", focus("other", "", false, &[""]), true, false),
+            ("nothing", PageSignals::default(), false, false),
+        ] {
+            assert_eq!(key_sends("Enter", &on), enter, "Enter on {what}");
+            assert_eq!(key_sends("Space", &on), space, "Space on {what}");
+        }
+    }
+
+    #[test]
+    fn a_key_goes_by_what_has_focus_and_a_page_nobody_could_read_may_be_sending() {
+        let enter = json!({"action": "key", "key": "Enter"});
+        let mut step = act(enter.clone());
+        assert!(matches!(decide(&step, 0), Exit::Retry { .. }), "its arguments say nothing");
+        for (page, asks) in [(Some(focus("field", "Message", false, &[])), true), (Some(focus("field", "Search", true, &[])), false), (None, true)] {
+            step.lands_on("Enter", page.as_ref());
+            assert_eq!(decide(&step, 0) == Exit::Outward, asks, "{page:?}");
+        }
+        assert_eq!(step.args, enter.to_string(), "nothing of the page is kept");
+    }
+
+    #[test]
+    fn only_enter_space_and_a_lone_line_break_are_looked_at() {
+        for (args, key) in [
+            (enter_like("Enter"), Some("Enter")),
+            (enter_like("Return"), Some("Enter")),
+            (json!({"action": "key"}), Some("Enter")),
+            (enter_like(" "), Some("Space")),
+            (enter_like("Tab"), None),
+            (enter_like("Escape"), None),
+            (enter_like("ArrowDown"), None),
+            (enter_like("a"), None),
+            (json!({"action": "type", "text": "\n"}), Some("Enter")),
+            (json!({"action": "type", "text": "hello\n"}), None),
+            (json!({"action": "type", "text": "one\ntwo"}), None),
+            (json!({"action": "type"}), None),
+            (json!({"action": "click", "text": "Enter"}), None),
+            (json!({}), None),
+        ] {
+            assert_eq!(sending_key("browser_act", &args), key, "{args}");
+        }
+        assert_eq!(sending_key("browser_page", &enter_like("Enter")), None);
+    }
+
+    fn enter_like(key: &str) -> Value {
+        json!({"action": "key", "key": key})
     }
 
     #[test]
@@ -843,8 +1065,8 @@ mod tests {
         assert_eq!(decide(&pay, 0), Exit::Outward);
         // ...even with retries left, and before the cap
         assert_eq!(decide(&pay, 1), Exit::Outward);
-        assert!(ask_line("Ben", &pay, &Exit::Outward).contains("won't run it again by itself"));
-        assert!(ask_line("Ben", &pay, &Exit::Exhausted).contains("Retry in the chat"));
+        assert!(ask_line("Ben", &Exit::Outward).contains("won't run it again by itself"));
+        assert!(ask_line("Ben", &Exit::Exhausted).contains("Retry in the chat"));
     }
 
     #[test]
@@ -887,6 +1109,39 @@ mod tests {
         assert!(!may_have_sent(&turn), "taken once");
     }
 
+    /// The promise as the chat shows it to a person whose saved zone is `tz`.
+    fn promised(tz: &str, at: &str) -> String {
+        let at = chrono::DateTime::parse_from_rfc3339(at).unwrap().with_timezone(&chrono::Utc);
+        retry_note("Ben", 1, &crate::server::profile_turn::clock_text_in(tz, at))
+    }
+
+    #[test]
+    fn the_promise_names_the_time_on_the_persons_clock() {
+        for (tz, at, clock) in [
+            ("Europe/Ljubljana", "2026-11-12T21:30:00Z", "22:30 CET"),
+            ("America/New_York", "2026-11-12T21:30:00Z", "16:30 EST"),
+            // the next day there, and the day before
+            ("Asia/Tokyo", "2026-11-12T15:05:00Z", "00:05 JST"),
+            ("America/New_York", "2026-11-12T04:55:00Z", "23:55 EST"),
+            // a zone nobody can read
+            ("Not/AZone", "2026-11-12T21:30:00Z", "21:30 UTC"),
+        ] {
+            assert_eq!(promised(tz, at), format!("The browser is busy, so Ben tries that step again at {clock} (try 1 of 2)."), "{tz}");
+        }
+    }
+
+    #[test]
+    fn the_lines_a_person_reads_have_no_tool_name() {
+        let outward = ask_line("Ben", &Exit::Outward);
+        assert!(outward.starts_with("Ben's browser step failed because the browser was busy, and it may reach outside"), "{outward}");
+        assert!(outward.ends_with(". Check whether it went through, then tell Ben in the chat whether to do it again."), "{outward}");
+        let spent = ask_line("Ben", &Exit::Exhausted);
+        assert_eq!(spent, "Ben couldn't finish: the browser stayed busy after 2 automatic retries. Retry in the chat sends your message again.");
+        for line in [promised("Europe/Ljubljana", "2026-11-12T21:30:00Z"), outward, spent] {
+            assert!(!line.contains('`') && !line.contains("browser_") && !line.contains("UTC"), "{line}");
+        }
+    }
+
     #[test]
     fn the_retry_prompt_names_the_step_and_keeps_one_copy_of_the_request() {
         let step = act(json!({"action": "click", "ref": "e9"}));
@@ -898,11 +1153,6 @@ mod tests {
         assert_eq!(second.matches(PROMPT_HEAD).count(), 1);
         assert!(second.contains("`browser_open`"));
         assert!(second.ends_with("\n\nFind the price on example.com"));
-        let at = chrono::DateTime::parse_from_rfc3339("2026-11-12T22:30:00Z").unwrap().with_timezone(&chrono::Utc);
-        assert_eq!(
-            retry_note("Ben", &step, 1, at),
-            "The browser was busy when Ben ran `browser_act` (it is overloaded, not gone), so Ben tries that same step again at 22:30 UTC (retry 1 of 2)."
-        );
         assert_eq!(
             dropped_note("Ben"),
             "Ben went on with something newer here, so the busy browser step isn't tried again by itself. Ask Ben if you still need it."

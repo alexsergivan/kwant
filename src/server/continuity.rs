@@ -6,6 +6,7 @@
 #![allow(clippy::result_large_err)]
 
 use super::busy_retry::Ended;
+use super::kept_messages::Fix;
 use super::AppState;
 use crate::db::continuity::{
     self as store, Memory, MemoryError, SearchFilter, SearchHit, MAX_INSTRUCTIONS_CHARS,
@@ -797,7 +798,7 @@ pub async fn browser_act_payment(state: &AppState, target: &str, args: &Value) -
 /// the page no more than the payment check does, except once for a click by ref when the label or
 /// address rule fired first; a page that can't be read only leaves the label out.
 pub async fn browser_act_check(state: &AppState, target: &str, args: &Value, want_click: bool) -> (Option<String>, Option<crate::mcp::ClickSeen>) {
-    use crate::mcp::payment_floor::{browser_act_reason, page_reason, PageSignals};
+    use crate::mcp::payment_floor::{browser_act_reason, page_reason, types_enter, typing_reason, PageSignals};
     use crate::sandbox::ClickTarget;
     let ctrl = state.browser_controllers.lock().await.get(target).cloned();
     let url = match &ctrl {
@@ -829,6 +830,8 @@ pub async fn browser_act_check(state: &AppState, target: &str, args: &Value, wan
         // `type` with a ref clicks that element first
         "type" => match ClickTarget::from_args(&serde_json::json!({ "ref": args["ref"] })) {
             Some(needle) => Some(needle),
+            // A line break alone goes to what has focus, as Enter does
+            None if types_enter(args) => None,
             None => return (None, None),
         },
         _ => return (None, None),
@@ -858,17 +861,7 @@ pub async fn browser_act_check(state: &AppState, target: &str, args: &Value, wan
         }
     }
     if action == "type" {
-        // The click that comes before the typing is judged like any other click. Not on a field or
-        // on what typing fills in: a text box labelled "Pay to" is not a pay button. A box listed
-        // by the words next to it may be a button in all but name, so it is judged either way
-        let clicked = signals.target.as_ref().is_some_and(|t| t.kind != "field" && (!t.takes_text || t.made_name && t.kind == "button"));
-        if !clicked {
-            return (None, None);
-        }
-        // The address rule, then the page's, as for a click. Only the action goes in: the typed
-        // words are not the label of the click
-        let as_click = serde_json::json!({ "action": "click" });
-        return (browser_act_reason(&as_click, shown).or_else(|| page_reason("click", None, &signals)), None);
+        return (typing_reason(args, needle.is_some(), shown, &signals), None);
     }
     (page_reason(action, args["key"].as_str(), &signals), click)
 }
@@ -1420,8 +1413,19 @@ async fn call_browser_tool(state: &AppState, scope: &SelfScope, target: &str, na
     }
 }
 
-/// How long the control of a click by number is read for, before the click.
+/// How long the control a step clicks, or what a key lands on, is read for before the step.
 const LABEL_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// What a step will land on (`on`, or what has focus), read the way the payment check reads it.
+/// `None` when the page can't be read in time.
+async fn lands_where(
+    opened: &Result<crate::sandbox::BrowserController, super::routes::PageRefusal>,
+    on: Option<&crate::sandbox::ClickTarget>,
+) -> Option<crate::mcp::payment_floor::PageSignals> {
+    let ctrl = opened.as_ref().ok()?;
+    let page = tokio::time::timeout(LABEL_WAIT, ctrl.payment_signals(on)).await.ok()?.ok()?;
+    serde_json::from_value(page).ok()
+}
 
 /// [`call_browser_tool`] once no step holds the page.
 async fn use_browser(state: &AppState, scope: &SelfScope, target: &str, name: &str, args: &Value) -> (String, bool) {
@@ -1459,6 +1463,17 @@ async fn use_browser(state: &AppState, scope: &SelfScope, target: &str, name: &s
             Err(_) => None,
         };
         step.reads(label.as_deref());
+    }
+    // Nor does Enter: what has focus, or the field that typing clicks first, is read the way the
+    // payment check reads it
+    if let Some(key) = super::busy_retry::sending_key(name, args).filter(|_| !reader.is_empty()) {
+        let field = crate::sandbox::ClickTarget::from_args(&json!({"ref": args["ref"]})).filter(|_| args["action"] == "type");
+        step.lands_on(key, lands_where(&opened, field.as_ref()).await.as_ref());
+    }
+    // Nor do words that leave the sending one out ("newsletter"), or typing by number, which clicks
+    // its control first
+    if let Some(on) = super::busy_retry::hit_unsaid(name, args).filter(|_| !reader.is_empty()) {
+        step.hits(args["action"] == "type", lands_where(&opened, Some(&on)).await.as_ref());
     }
     drop(opened);
     super::busy_retry::step_starts(&state.db, &reader, &step).await;
@@ -2718,16 +2733,32 @@ pub async fn notify_in(state: &AppState, n: Notification, space: Option<&crate::
 /// [`notify_in`], marking a `spend_stopped` notification whose held turn was the person's own
 /// message (see [`super::spend_stop`]).
 pub async fn notify_held(state: &AppState, n: Notification, space: Option<&crate::db::spaces::SpaceId>, held_message: bool) {
-    send_notification(state, n, space, held_message, None).await
+    send_notification(state, n, space, held_message, About::default()).await
 }
 
 /// [`notify`] for a goal notice (34d): the push and the app's event name the goal, so a tap opens it on
 /// the Mission board instead of the bot's chat.
 pub async fn notify_goal(state: &AppState, n: Notification, goal_id: &str) {
-    send_notification(state, n, None, false, Some(goal_id.to_string())).await
+    send_notification(state, n, None, false, About { goal_id: Some(goal_id.to_string()), ..About::default() }).await
 }
 
-async fn send_notification(state: &AppState, n: Notification, space: Option<&crate::db::spaces::SpaceId>, held_message: bool, goal_id: Option<String>) {
+/// [`notify`] for a notice about a routine: the app's event names it, as the title is clipped and two
+/// routines can share a name. `waiting_for`: what it waits for (see [`super::sign_in_hold`]).
+pub async fn notify_routine(state: &AppState, n: Notification, routine_id: &str, waiting_for: Option<&str>) {
+    let about = About { routine_id: Some(routine_id.to_string()), waiting_for: waiting_for.map(String::from), ..About::default() };
+    send_notification(state, n, None, false, about).await
+}
+
+/// What a notification is about besides its bot and chat, for the app's event.
+#[derive(Default)]
+struct About {
+    /// Also in the push.
+    goal_id: Option<String>,
+    routine_id: Option<String>,
+    waiting_for: Option<String>,
+}
+
+async fn send_notification(state: &AppState, n: Notification, space: Option<&crate::db::spaces::SpaceId>, held_message: bool, about: About) {
     // A copy of a running kwant would tell the person everything twice
     if super::scheduler::off() {
         return;
@@ -2756,7 +2787,7 @@ async fn send_notification(state: &AppState, n: Notification, space: Option<&cra
     if !state.push.subscriptions().is_empty() {
         let payload = super::push::Payload::new(n.kind, &title, &body, space_id.clone(), n.channel_id.clone(), n.kwant_id.clone())
             .at(n.thread_id.clone(), n.card_id.clone())
-            .about_goal(goal_id.clone());
+            .about_goal(about.goal_id.clone());
         let push = state.push.clone();
         tokio::spawn(async move { push.send_all(&payload).await });
     }
@@ -2772,7 +2803,9 @@ async fn send_notification(state: &AppState, n: Notification, space: Option<&cra
         held_message,
         thread_id: n.thread_id,
         card_id: n.card_id,
-        goal_id,
+        goal_id: about.goal_id,
+        routine_id: about.routine_id,
+        waiting_for: about.waiting_for,
     });
     let Some(url) = state
         .db
@@ -3108,7 +3141,8 @@ async fn saved_blocked(state: &AppState, kwant_id: &str, context: &str, reply: &
 }
 
 /// What a turn of `kwant_id` in `context_id` that ended with `outcome` tells the person (33e):
-/// a failed turn "<bot> stopped"; a completed one "<bot> is blocked" when its reply ends Blocked,
+/// a failed turn "<bot> stopped", or what the bot waits for when the person's message is kept until
+/// an account works again; a completed one "<bot> is blocked" when its reply ends Blocked,
 /// else "<bot> replied" (with its `Done:` line as the body when it has one). A completed turn
 /// `turn_id` whose plain reply only handed work on (with the `delegate` tool, or a team lead's
 /// @mentions) says so: "<bot> handed “<task>” to <teammate>" (pushes-say-what,
@@ -3123,6 +3157,18 @@ pub async fn turn_ended(
     turn_id: Option<&str>,
 ) -> Option<Notification> {
     if outcome == "failed" {
+        if let Some(fix) = turn_id.and_then(super::kept_messages::waits_for) {
+            let (what, how) = match fix {
+                Fix::SignIn => ("a sign-in", "sign in again"),
+                Fix::NewKey => ("a new key", "update the key"),
+            };
+            return Some(
+                turn_note(state, "turn_stopped", kwant_id, context_id, |name, _| {
+                    (format!("{name} is waiting for {what}"), format!("Open kwant and {how}. {name} answers your message after that."))
+                })
+                .await,
+            );
+        }
         return Some(
             turn_note(state, "turn_stopped", kwant_id, context_id, |name, where_| {
                 (format!("{name} stopped"), format!("{name} couldn't finish in {where_}. Open kwant to retry."))

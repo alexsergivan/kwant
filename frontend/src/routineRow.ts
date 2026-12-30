@@ -90,6 +90,24 @@ export function runRowState(run: { status: string; error?: string | null; answer
   return known ? { ...known, cardId } : { label: run.status, tone: 'skipped', cardId: null };
 }
 
+// waiting-routine-says-waiting: a run that came due while its account was signed out is held, and starts after that.
+
+export type WaitsFor = 'sign_in' | 'key' | 'unknown';
+
+/** What a routine (or a notice about one) waits for; null when it isn't waiting. A value this app doesn't know is `unknown`. */
+export function waitsFor(it: { waiting_for?: unknown }): WaitsFor | null {
+  const v = it.waiting_for;
+  if (typeof v !== 'string' || !v) return null;
+  return v === 'sign_in' || v === 'key' ? v : 'unknown';
+}
+
+/** When a waiting one-time routine runs, where a repeating one says "Next <time>". */
+export const WAITS_LINE: Record<WaitsFor, string> = {
+  sign_in: 'Runs when you sign in again',
+  key: 'Runs when you update the key',
+  unknown: 'Runs when its account works again',
+};
+
 /** Folds a `routine_run` event into the waits by run id. The card id outlives the wait (needs_you links to it). */
 export function applyRunWait(
   prev: Record<string, RunWait>,

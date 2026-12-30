@@ -7,7 +7,7 @@ import { ModernAvatar, AVATAR_STYLES } from './ModernAvatar';
 import { AGENT_PRESETS, AgentPreset, PRESET_GROUPS, PresetGroup, uniqueAgentName } from '../agentPresets';
 import { playSfx } from '../audio/chiptune';
 import { KwantToolsPicker } from './KwantToolsPicker';
-import { ModelPicker } from './ModelPicker';
+import { ModelPicker, accountNeedsKey } from './ModelPicker';
 import { preloadCatalog } from '../modelPick';
 import { getCurrentSpace } from '../spaces';
 import { useEngines } from '../useEngines';
@@ -203,6 +203,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
     if (hosted && tab === 'usage') setTab('profile');
   }, [hosted, tab]);
   const engineProfiles = profilesForEngine(profiles, engine);
+  const keyMissing = accountNeedsKey(model, engines.engines, profiles, profileId);
   const avatar = avatarPinned ? roleStyle : avatarForJob(prompt, name);
   // The quiet hint shows only while the switch is off and the bot runs on Ollama or a Custom (OpenAI-compatible) API.
   const localTip = promptMode !== 'lean' && runsOnLocalModel(model);
@@ -678,6 +679,7 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
                 profiles={profiles}
                 profileId={profileId}
                 onPickAccount={setProfileId}
+                hintId="agent-model-hint"
               />
 
               {engine && (
@@ -700,7 +702,9 @@ export const NewAgentModal: React.FC<NewAgentModalProps> = ({
                     id="agent-profile"
                     value={profileId ?? ''}
                     onChange={(e) => setProfileId(e.target.value || null)}
-                    className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-meta text-zinc-100 focus:border-sky-500 focus:outline-none transition-colors"
+                    aria-describedby={keyMissing ? 'agent-model-hint' : undefined}
+                    aria-invalid={keyMissing || undefined}
+                    className={`w-full bg-zinc-950 border ${keyMissing ? 'border-warn/60' : 'border-zinc-800'} rounded-lg px-3 py-2 text-meta text-zinc-100 focus:border-sky-500 focus:outline-none transition-colors`}
                   >
                     <option value="">
                       {`${ENGINES.find((e) => e.id === engine)?.label} default${
