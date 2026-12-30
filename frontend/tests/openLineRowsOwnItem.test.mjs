@@ -1,4 +1,4 @@
-// The quiet "Ann needs you in its thread · Open" line in a bot's own chat goes with the item the bot's sidebar row is
+// The quiet "Check whether the newsletter went out · Open" line in a bot's own chat goes with the item the bot's sidebar row is
 // about. It is left out only when that same item is in this chat's strip, not when any other item of the bot is.
 // These tests run App.tsx's own line, so they show what the chat does and not only what the helper returns.
 import assert from 'node:assert/strict';
@@ -38,7 +38,7 @@ test('the row’s question is in a thread and an older stop is in this chat’s 
   assert.equal(row.line, 'Check whether the newsletter went out');
   assert.deepEqual(strip, ['stop']);
   assert.equal(wait?.kind, 'attention');
-  assert.equal(m.chats.waitsText(wait.row), 'Ann needs you in its thread');
+  assert.equal(m.chats.waitsText(wait.row), 'Check whether the newsletter went out');
   const to = m.openTarget(wait.row.needs.item);
   assert.deepEqual([to.thread_id, to.focus], ['t1', 'm-check']);
 });
@@ -47,7 +47,7 @@ test('the other way round: in the thread with the older stop, the line leads to 
   const { strip, wait } = chat({ waiting: [check(5, IN_CHAT), stop(600, IN_THREAD)], here: { thread: 't1', kwant: 'ann' } });
   assert.deepEqual(strip, ['stop']);
   assert.equal(wait?.kind, 'attention');
-  assert.equal(m.chats.waitsText(wait.row), 'Ann needs you in its chat');
+  assert.equal(m.chats.waitsText(wait.row), 'Check whether the newsletter went out');
   assert.equal(m.openTarget(wait.row.needs.item).thread_id, null);
 });
 
@@ -66,7 +66,7 @@ test('a review that waits for you and a failed hand-off in the strip: the line l
   assert.deepEqual(strip, ['new']);
   assert.equal(wait?.kind, 'attention');
   assert.equal(wait.row.review.id, 'rev');
-  assert.equal(m.chats.waitsText(wait.row), 'Ann’s work waits for your review');
+  assert.equal(m.chats.waitsText(wait.row), 'Needs you: rev');
 });
 
 test('guard: the row’s own item is in this strip: no line, also with a finished item', () => {

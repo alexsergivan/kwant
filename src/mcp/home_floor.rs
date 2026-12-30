@@ -9,10 +9,13 @@
 //! answer, `home-assistant` for Home Assistant's MCP server. kwnt notes it here each time one of
 //! its own connections finishes the handshake (a turn's tools, the gateway, a server test), with
 //! the tools the server marks read-only; the server test also stores it with the server's row
-//! (`mcp_server_facts`), so it is known after a restart too.
+//! (`mcp_server_facts`), so it is known after a restart too. What a server said counts only for
+//! the entry it was reached at ([`EntryHash`]): the same entry can be edited to run another server
+//! while a connection to the old one is still answering.
 //!
 //! This module only matches; `server::mcp_runtime` asks it and shows the card.
 
+use super::EntryHash;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
@@ -50,9 +53,13 @@ pub struct Seen {
     pub read_only: Option<HashSet<String>>,
 }
 
-static SEEN: LazyLock<Mutex<HashMap<String, Seen>>> = LazyLock::new(Default::default);
+/// One server's notes, by the entry it was reached at. `None` is a test's note, for any entry.
+type Notes = HashMap<Option<EntryHash>, Seen>;
 
-fn seen_map() -> std::sync::MutexGuard<'static, HashMap<String, Seen>> {
+/// The notes by server id.
+static SEEN: LazyLock<Mutex<HashMap<String, Notes>>> = LazyLock::new(Default::default);
+
+fn seen_map() -> std::sync::MutexGuard<'static, HashMap<String, Notes>> {
     SEEN.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -63,30 +70,50 @@ pub fn reported_name(server_info: &Value) -> Option<String> {
     (!name.is_empty()).then(|| name.chars().take(100).collect())
 }
 
-/// Notes what server `server_id` said it is on a handshake. A new handshake forgets the tools
-/// listed before it.
-pub fn note_server_info(server_id: &str, server_info: &Value) {
+/// Notes what server `server_id`, reached at `entry`, said it is on a handshake. A new handshake
+/// forgets the tools listed before it.
+pub fn note_info_of(server_id: &str, entry: &EntryHash, server_info: &Value) {
     if server_id.is_empty() {
         return;
     }
-    seen_map().insert(server_id.to_string(), Seen { reported: reported_name(server_info), read_only: None });
+    let mut map = seen_map();
+    let notes = map.entry(server_id.to_string()).or_default();
+    notes.remove(&None);
+    notes.insert(Some(*entry), Seen { reported: reported_name(server_info), read_only: None });
 }
 
-/// Notes which of server `server_id`'s tools are read-only, after it listed them.
-pub fn note_tools<'a>(server_id: &str, tools: impl IntoIterator<Item = (&'a str, bool)>) {
-    if server_id.is_empty() {
-        return;
-    }
+/// Notes which tools of server `server_id`, reached at `entry`, are read-only, after it listed
+/// them. Only next to what it said it is: a list that arrives after [`forget`] is dropped.
+pub fn note_tools_of<'a>(server_id: &str, entry: &EntryHash, tools: impl IntoIterator<Item = (&'a str, bool)>) {
     let read_only = tools.into_iter().filter(|(_, ro)| *ro).map(|(name, _)| name.to_string()).collect();
-    seen_map().entry(server_id.to_string()).or_default().read_only = Some(read_only);
+    if let Some(seen) = seen_map().get_mut(server_id).and_then(|notes| notes.get_mut(&Some(*entry))) {
+        seen.read_only = Some(read_only);
+    }
 }
 
-/// What kwnt saw of server `server_id` in this run, if it connected to it.
+/// What kwnt saw of server `server_id` at `entry` in this run, if it connected to it there.
+pub fn seen_of(server_id: &str, entry: &EntryHash) -> Option<Seen> {
+    let map = seen_map();
+    let notes = map.get(server_id)?;
+    notes.get(&Some(*entry)).or_else(|| notes.get(&None)).cloned()
+}
+
+/// Tests only: a note for whatever entry the server has. kwnt itself uses [`note_info_of`].
+#[doc(hidden)]
+pub fn note_server_info(server_id: &str, server_info: &Value) {
+    let seen = Seen { reported: reported_name(server_info), read_only: None };
+    seen_map().insert(server_id.to_string(), HashMap::from([(None, seen)]));
+}
+
+/// Tests only: what kwnt saw of the server at any entry. kwnt itself uses [`seen_of`].
+#[doc(hidden)]
 pub fn seen(server_id: &str) -> Option<Seen> {
-    seen_map().get(server_id).cloned()
+    let map = seen_map();
+    let notes = map.get(server_id)?;
+    notes.get(&None).or_else(|| notes.values().next()).cloned()
 }
 
-/// Forgets what kwnt saw of `server_id` (its address changed, or it was deleted).
+/// Forgets what kwnt saw of `server_id` at every entry (it was edited to be elsewhere, or deleted).
 pub fn forget(server_id: &str) {
     seen_map().remove(server_id);
 }
@@ -332,17 +359,40 @@ mod tests {
         assert_eq!(ServerKind::of(reported_name(&json!({"name": ""})).as_deref()), ServerKind::Unknown);
         assert_eq!(ServerKind::of(reported_name(&Value::Null).as_deref()), ServerKind::Unknown);
 
-        note_server_info("srv-unit-1", &json!({"name": "home-assistant"}));
-        note_tools("srv-unit-1", [("homeassistant__GetLiveContext", true), ("intent__HassTurnOff", false)]);
+        let entry = [1; 32];
+        note_info_of("srv-unit-1", &entry, &json!({"name": "home-assistant"}));
+        note_tools_of("srv-unit-1", &entry, [("homeassistant__GetLiveContext", true), ("intent__HassTurnOff", false)]);
         let s = seen("srv-unit-1").unwrap();
         assert_eq!(s.reported.as_deref(), Some("home-assistant"));
         assert!(s.read_only.as_ref().unwrap().contains("homeassistant__GetLiveContext"));
         assert!(!s.read_only.as_ref().unwrap().contains("intent__HassTurnOff"));
         // A new handshake starts over
-        note_server_info("srv-unit-1", &json!({"name": "other"}));
+        note_info_of("srv-unit-1", &entry, &json!({"name": "other"}));
         assert_eq!(seen("srv-unit-1").unwrap().read_only, None);
         forget("srv-unit-1");
         assert_eq!(seen("srv-unit-1"), None);
+    }
+
+    #[test]
+    fn a_note_counts_for_its_own_entry() {
+        let (old, new) = ([2; 32], [3; 32]);
+        let id = "srv-unit-2";
+        let reported = |entry| seen_of(id, entry).map(|s| s.reported);
+        note_info_of(id, &old, &json!({"name": "kwnt-echo"}));
+        assert_eq!(reported(&new), None);
+        note_info_of(id, &new, &json!({"name": "home-assistant"}));
+        note_tools_of(id, &new, [("a", false)]);
+        // The old one is heard last
+        note_info_of(id, &old, &json!({"name": "kwnt-echo"}));
+        note_tools_of(id, &old, [("a", true)]);
+        assert_eq!(reported(&new), Some(Some("home-assistant".into())));
+        assert_eq!(seen_of(id, &new).unwrap().read_only, Some(HashSet::new()));
+        assert_eq!(reported(&old), Some(Some("kwnt-echo".into())));
+        forget(id);
+        assert_eq!((reported(&old), reported(&new)), (None, None));
+        // A list on its own says nothing about what the server is
+        note_tools_of(id, &old, [("a", true)]);
+        assert_eq!(reported(&old), None);
     }
 
     #[test]

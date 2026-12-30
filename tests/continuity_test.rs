@@ -12,7 +12,8 @@ use kwnt::{
     config::Config,
     db::{
         continuity::{NewRoutine, SearchFilter},
-        models::{NewChannel, NewMessage, NewTeam},
+        models::{Kwant, NewChannel, NewKwant, NewMessage, NewTeam},
+        spaces::{NewSpace, SpaceId},
         Database,
     },
     drivers::events::RuntimeEvent,
@@ -445,6 +446,138 @@ async fn search_hits_in_a_thread_carry_the_thread() {
     let h = serde_json::to_value(&hits[0]).unwrap();
     assert_eq!(h["thread_id"], thread.id.as_str());
     assert_eq!(h["thread_title"], "2025 tax return");
+}
+
+// Most lines of a bot carry its name as their sender. A few carry its id: mission lines and the
+// card of a suggested MCP server. Search shows the name for both.
+
+async fn new_bot(db: &Database, space: &SpaceId, name: &str) -> Kwant {
+    let input = NewKwant {
+        name: name.into(),
+        title: "Tester".into(),
+        persona_prompt: "Test persona".into(),
+        soul: String::new(),
+        avatar_sprite: "s".into(),
+        driver_type: "api".into(),
+        preferred_model: "claude".into(),
+    };
+    db.create_kwant(space, &input).await.unwrap()
+}
+
+async fn general_of(db: &Database, space: &SpaceId) -> String {
+    db.list_channels(space).await.unwrap().into_iter().find(|c| c.name == "general").unwrap().id
+}
+
+/// `(message id, author, kwant_id)` of every hit, as the app gets them.
+async fn found(app: &Router, query: &str) -> Vec<(String, String, Option<String>)> {
+    let (status, hits) = req(app, "GET", &format!("/api/search?limit=50&q={query}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{hits}");
+    let text = |v: &Value| v.as_str().map(str::to_string);
+    let hits = hits.as_array().unwrap().iter();
+    hits.map(|h| (text(&h["message_id"]).unwrap(), text(&h["author"]).unwrap(), text(&h["kwant_id"]))).collect()
+}
+
+#[tokio::test]
+async fn search_shows_the_name_on_a_line_saved_with_the_bots_id() {
+    use kwnt::db::models::MessageExtra;
+    let (app, state, _tmp) = setup().await;
+    let (db, space) = (&state.db, SpaceId::default_space());
+    let vega = new_bot(db, &space, "Vega").await;
+    let general = general_of(db, &space).await;
+    let thread = db.create_thread(&vega.id, "Launch", "chat", None, "user").await.unwrap();
+    let in_thread = MessageExtra { thread_id: Some(thread.id.clone()), meta: None };
+    let text = "Mission \"zeppelin\" started.";
+    let channel = db.insert_message(&msg(Some(&general), None, "kwant", &vega.id, text)).await.unwrap();
+    let direct = db.insert_message(&msg(None, Some(&vega.id), "kwant", &vega.id, text)).await.unwrap();
+    let threaded = db.insert_message_with(&msg(None, None, "kwant", &vega.id, text), &in_thread).await.unwrap();
+
+    let hits = found(&app, "zeppelin").await;
+    assert_eq!(hits.len(), 3, "{hits:?}");
+    for (place, id) in [("channel", &channel.id), ("direct chat", &direct.id), ("thread", &threaded.id)] {
+        let (_, author, bot) = hits.iter().find(|h| h.0 == *id).unwrap_or_else(|| panic!("no hit in the {place}"));
+        assert_eq!(author, "Vega", "{place}");
+        assert_eq!(bot.as_deref(), Some(vega.id.as_str()), "{place}");
+    }
+    // What is stored stays: the chat reads it
+    assert_eq!(db.get_message(&channel.id).await.unwrap().unwrap().sender_id, vega.id);
+}
+
+#[tokio::test]
+async fn the_filter_for_a_bot_finds_its_lines_saved_with_its_id() {
+    let (app, state, _tmp) = setup().await;
+    let (db, space) = (&state.db, SpaceId::default_space());
+    let (vega, lin) = (new_bot(db, &space, "Vega").await, new_bot(db, &space, "Lin").await);
+    let general = general_of(db, &space).await;
+    let by_id = db.insert_message(&msg(Some(&general), None, "kwant", &vega.id, "zeppelin started")).await.unwrap();
+    let by_name = db.insert_message(&msg(Some(&general), None, "kwant", "Vega", "zeppelin is ready")).await.unwrap();
+    db.insert_message(&msg(Some(&general), None, "kwant", &lin.id, "zeppelin blocked")).await.unwrap();
+
+    let mut ids: Vec<String> = found(&app, &format!("zeppelin&kwant_id={}", vega.id)).await.into_iter().map(|h| h.0).collect();
+    ids.sort();
+    let mut both = vec![by_id.id, by_name.id];
+    both.sort();
+    assert_eq!(ids, both, "both of Vega's lines, none of Lin's");
+}
+
+/// The app refuses a second bot of the same name in a space; the database doesn't.
+#[tokio::test]
+async fn two_bots_of_one_name_dont_double_a_search_hit() {
+    let (app, state, _tmp) = setup().await;
+    let (db, space) = (&state.db, SpaceId::default_space());
+    new_bot(db, &space, "Vega").await;
+    new_bot(db, &space, "Vega").await;
+    let general = general_of(db, &space).await;
+    let m = db.insert_message(&msg(Some(&general), None, "kwant", "Vega", "zeppelin is ready")).await.unwrap();
+    let hits = found(&app, "zeppelin").await;
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!((hits[0].0.as_str(), hits[0].1.as_str()), (m.id.as_str(), "Vega"));
+}
+
+/// Guard: a name wins over an id, so a line that search already put on the right bot stays there.
+#[tokio::test]
+async fn a_bot_named_like_another_bots_id_keeps_its_search_hits() {
+    let (app, state, _tmp) = setup().await;
+    let (db, space) = (&state.db, SpaceId::default_space());
+    let vega = new_bot(db, &space, "Vega").await;
+    let odd = new_bot(db, &space, &vega.id).await;
+    let general = general_of(db, &space).await;
+    let m = db.insert_message(&msg(Some(&general), None, "kwant", &odd.name, "zeppelin is ready")).await.unwrap();
+    assert_eq!(found(&app, "zeppelin").await, vec![(m.id, odd.name, Some(odd.id))]);
+}
+
+/// Guard: a sender that is no bot of the message's own space reads as before.
+#[tokio::test]
+async fn search_leaves_a_sender_it_doesnt_know_as_it_is() {
+    let (app, state, _tmp) = setup().await;
+    let (db, space) = (&state.db, SpaceId::default_space());
+    let new_space = NewSpace { name: "Side project".into(), icon: "S".into(), color: None, this_machine_enabled: true };
+    let side = SpaceId::new(db.create_space(&new_space).await.unwrap().id);
+    let (vega, side_vega) = (new_bot(db, &space, "Vega").await, new_bot(db, &side, "Vega").await);
+    let side_only = new_bot(db, &side, "Rigel").await;
+    let general = general_of(db, &space).await;
+    let gone = "00000000-0000-0000-0000-000000000000";
+    let mut expected = Vec::new();
+    for (role, sender, bot) in [
+        ("kwant", gone, None),
+        ("kwant", "Someone deleted", None),
+        // Bots of the other space, by id and by name
+        ("kwant", side_vega.id.as_str(), None),
+        ("kwant", "Rigel", None),
+        // Both spaces have a Vega: this space's one wrote it
+        ("kwant", "Vega", Some(vega.id.clone())),
+        // Not a bot's line, whatever its sender is called
+        ("user", vega.id.as_str(), None),
+        ("user", "PlayerHero", None),
+    ] {
+        let m = db.insert_message(&msg(Some(&general), None, role, sender, "zeppelin sighted")).await.unwrap();
+        expected.push((m.id, sender.to_string(), bot));
+    }
+    let mut hits = found(&app, "zeppelin").await;
+    hits.sort();
+    expected.sort();
+    assert_eq!(hits, expected);
+    let of_side = found(&app, &format!("zeppelin&kwant_id={}", side_only.id)).await;
+    assert!(of_side.is_empty(), "{of_side:?}");
 }
 
 // Memory
@@ -1940,6 +2073,7 @@ async fn interrupted_runs_are_failed_on_start() {
     let runs = state.db.list_routine_runs(&id, 5).await.unwrap();
     assert_eq!(runs[0].id, run.id);
     assert_eq!(runs[0].status, "error");
+    assert_eq!(runs[0].error.as_deref(), Some("kwant stopped during the run"));
     assert!(runs[0].ended_at.is_some());
 }
 

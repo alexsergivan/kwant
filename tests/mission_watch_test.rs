@@ -336,6 +336,7 @@ async fn a_turn_without_a_report_fails_the_check_and_moves_nothing() {
     watch::resume_after_restart(&e.state).await;
     let c2 = e.state.db.get_watch_check(&check2.id).await.unwrap().unwrap();
     assert_eq!((c2.status.as_str(), c2.reason_code.as_deref()), ("failed", Some("restarted")));
+    assert_eq!(c2.reason_text.as_deref(), Some("kwant restarted during the check"));
 }
 
 #[tokio::test]

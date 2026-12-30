@@ -432,8 +432,10 @@ Every item in `waiting`, `finished` and `failed` carries:
 
 ### `POST /api/waiting/:id/dismiss` (the person only)
 
-Optional body `{"kind": "<the item's kind>"}`. Clears one item without resuming it, records
-why (`attention_closed`, reason `dismissed`) and sends `waiting_updated`.
+Optional body `{"kind": "<the item's kind>"}`. Clears one item, records why
+(`attention_closed`, reason `dismissed`) and sends `waiting_updated`. It resumes nothing itself, but a
+team that waited only for that check goes on once its chat has been quiet for 10 minutes, unless the
+person pressed Stop there and hasn't written since.
 
 | Status | `code` | When |
 |---|---|---|

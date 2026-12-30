@@ -1295,6 +1295,10 @@ pub trait Driver: Send + Sync {
     fn hold_tools(&mut self) -> bool {
         false
     }
+
+    /// The bot's own model, for a turn whose `TurnInput::model` is `None` because the server has no model list
+    /// for this account. Only the API driver loads the provider's list itself, so only it takes the wish.
+    fn wish_model(&mut self, _wish: engines::ModelWish) {}
 }
 
 /// The driver for a turn on `target_model` without a profile, and the engine it runs on: the

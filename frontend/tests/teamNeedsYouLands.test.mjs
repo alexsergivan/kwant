@@ -49,7 +49,7 @@ const m = await loadBundled(`
   export { Sidebar } from './src/components/Sidebar';
   export { NeedsYouStrip } from './src/components/NeedsYouStrip';
   export { VirtualMachinePane } from './src/components/VirtualMachinePane';
-  export { needsYouRows, attentionRows, waitingMembers, needsElsewhere, elsewhereText } from './src/chatsTab';
+  export { needsYouRows, attentionRows, waitingMembers, needsElsewhere, elsewhereWords } from './src/chatsTab';
   export { sandboxTeamOfThread } from './src/threads';
   export { openStepFor } from './src/humanSteps';
 `);
@@ -178,18 +178,19 @@ test('rollup: a browser step with no card opens that bot\'s step (row without it
 
 // ── 2. The team chat's strip ──
 const elsewhereFor = (asks, here = []) => {
-  const e = m.needsElsewhere(m.waitingMembers(attention(asks), team.member_kwants), new Set(here));
-  return e && { kwantId: e.row.kwant.id, name: e.row.kwant.name, avatar: 'mouse', text: m.elsewhereText(e.row.kwant.name, e), onOpen: () => opened.push(e.row.kwant.id) };
+  const e = m.needsElsewhere(m.waitingMembers(attention(asks), team.member_kwants), here);
+  return e && { kwantId: e.row.kwant.id, name: e.row.kwant.name, avatar: 'mouse', ...m.elsewhereWords(e), onOpen: () => opened.push(e.row.kwant.id) };
 };
 let opened = [];
 
-test('needsElsewhere: where the member waits, in words; members asking here are left out', () => {
-  const e = m.needsElsewhere(m.waitingMembers(attention([pubAsk, linAsk]), team.member_kwants), new Set());
-  assert.equal(m.elsewhereText('PublishPrep', e), 'PublishPrep needs you in its thread, and 1 more elsewhere');
-  const one = m.needsElsewhere(m.waitingMembers(attention([linAsk]), team.member_kwants), new Set());
-  assert.equal(m.elsewhereText('Lin', one), 'Lin needs you in its chat');
-  assert.equal(m.needsElsewhere(m.waitingMembers(attention([linAsk]), team.member_kwants), new Set(['lin'])), null, 'Lin asks in this chat: no line');
-  const step = m.needsElsewhere(m.waitingMembers(attention([]).map((a) => a), team.member_kwants), new Set());
+test('needsElsewhere: who waits and on what; a member whose row’s item is here is left out', () => {
+  const e = m.needsElsewhere(m.waitingMembers(attention([pubAsk, linAsk]), team.member_kwants), []);
+  assert.deepEqual(m.elsewhereWords(e), { who: 'PublishPrep', text: 'Asked you a question', more: 1, openLabel: 'Open: PublishPrep · Asked you a question' });
+  const one = m.needsElsewhere(m.waitingMembers(attention([linAsk]), team.member_kwants), []);
+  assert.deepEqual(m.elsewhereWords(one), { who: 'Lin', text: 'Asked you a question', more: 0, openLabel: 'Open: Lin · Asked you a question' });
+  assert.deepEqual(m.elsewhereWords({ ...one, row: { ...one.row, needs: undefined, line: undefined } }), { text: 'Lin needs you in its chat', more: 0 }, 'no text of its own');
+  assert.equal(m.needsElsewhere(m.waitingMembers(attention([linAsk]), team.member_kwants), [linAsk]), null, 'Lin asks in this chat: no line');
+  const step = m.needsElsewhere(m.waitingMembers(attention([]).map((a) => a), team.member_kwants), []);
   assert.equal(step, null);
 });
 
@@ -209,12 +210,12 @@ test('strip: the quiet line shows while PublishPrep waits in its thread, and goe
     s.render([], elsewhereFor([pubAsk]));
     const l = s.line();
     assert.ok(l, 'the line shows with no ask in the team chat itself');
-    assert.equal(l.querySelector('[data-elsewhere-line]').textContent, 'PublishPrep needs you in its thread');
+    assert.equal(l.querySelector('[data-elsewhere-line]').textContent, 'PublishPrep · Asked you a question');
     assert.ok(l.querySelector('[data-modern-avatar], svg, img, canvas'), 'the bot\'s avatar, since a bot is the subject');
     assert.equal(l.firstElementChild.getAttribute('aria-hidden'), 'true', 'the face is decoration; the line says the name');
     const open = l.querySelector('[data-elsewhere-open]');
     assert.equal(open.tagName, 'BUTTON');
-    assert.equal(open.getAttribute('aria-label'), 'Open PublishPrep’s ask');
+    assert.equal(open.getAttribute('aria-label'), 'Open: PublishPrep · Asked you a question');
     click(open);
     assert.deepEqual(opened, ['pub']);
     assert.doesNotMatch(l.className, /warn|bad|amber/, 'quiet, not a second alarm');
@@ -228,7 +229,7 @@ test('strip: with asks of its own, the line sits under them', () => {
   const here = { kind: 'approval', id: 'ap1', kwant_id: 'ada', kwant_name: 'Ada', title: 'Run a command', summary: 'git push', status: 'pending',
     timestamp: at(1), link: { thread_id: null, channel_id: 'c1', direct_kwant_id: null }, action: 'decide', dismissable: false };
   try {
-    s.render([here], elsewhereFor([pubAsk], ['ada']));
+    s.render([here], elsewhereFor([pubAsk], [here]));
     assert.ok(s.host.querySelector('[data-needs-you-strip]'));
     assert.ok(s.line());
   } finally { s.done(); }
