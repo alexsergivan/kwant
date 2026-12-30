@@ -6,14 +6,16 @@
 
 use super::routes::TurnScope;
 use super::AppState;
-use crate::db::models::{Kwant, MessageExtra, NewMessage};
+use crate::db::models::{Kwant, Message, MessageExtra, NewMessage};
 use axum::{
     extract::{Path, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
 };
+use chrono::{DateTime, Utc};
 use serde_json::json;
+use std::collections::HashMap;
 
 /// Setting key: fresh tokens one chain may use before hand-offs pause; 0 turns the guard off.
 pub const SETTING: &str = "chain_token_budget";
@@ -103,10 +105,69 @@ pub(super) async fn pause_if_over(scope: &TurnScope, spoken: &[String], replies:
     true
 }
 
+/// The teammates a capped-hand-offs notice held back, as saved in its meta.
+pub(super) struct HeldBack {
+    pub(super) waiting: Vec<String>,
+    /// `None` on a notice an older version saved.
+    waits_for: Option<HashMap<String, String>>,
+    /// The notice, and the number of this try to carry it on.
+    notice_id: String,
+    this_try: i64,
+    /// When the notice was saved, if a restart cut an earlier try short: that one may have sent some.
+    cut_short_since: Option<DateTime<Utc>>,
+}
+
+impl HeldBack {
+    fn read(meta: &serde_json::Value) -> Self {
+        let text = |v: &serde_json::Value| v.as_str().map(str::to_string);
+        Self {
+            waiting: meta["waiting_ids"].as_array().into_iter().flatten().filter_map(text).collect(),
+            waits_for: meta["waits_for"].as_object().map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), text(v)?))).collect()),
+            notice_id: String::new(),
+            this_try: 1,
+            cut_short_since: None,
+        }
+    }
+
+    /// Whether an earlier Continue on this notice, which a restart cut short, may have sent `d`.
+    pub(super) fn sent_before(&self, d: &crate::db::threads::Delegation) -> bool {
+        self.cut_short_since.is_some_and(|t| d.created_at >= t)
+    }
+
+    /// Everything it held back is saved: a restart finds it there from here on, so the notice is
+    /// done. If that can't be saved, Continue stays, and pressed again it sends none of it twice.
+    pub(super) async fn handed_on(&self, state: &AppState) {
+        match state.db.claim_pause(&self.notice_id, Some(self.this_try), &json!({"resumed": true})).await {
+            Ok(true) => answered(state, &self.notice_id).await,
+            Ok(false) => {}
+            Err(why) => tracing::warn!(notice = %self.notice_id, "a carried-on notice can't be marked as done: {why}"),
+        }
+    }
+
+    /// The hand-off whose result teammate `id` is to wait for, when it was sent before the pause.
+    pub(super) fn waits_for(&self, id: &str) -> Option<&str> {
+        self.waits_for.as_ref()?.get(id).map(String::as_str)
+    }
+
+    /// Whether the notice tells that `awaited`, whom teammate `id` is to wait for, was refused before
+    /// the pause: it neither has a hand-off to wait for nor gets one now.
+    pub(super) fn wasnt_sent(&self, awaited: &str, id: &str) -> bool {
+        self.waits_for.as_ref().is_some_and(|w| !w.contains_key(id)) && !self.waiting.iter().any(|w| w == awaited)
+    }
+}
+
 /// A lead's @mentions went past the hard ceiling on hand-offs for one message: saves one notice
 /// naming the teammates `capped` (`sent` hand-offs so far for this request), which the person
-/// carries on with one press.
-pub(super) async fn pause_capped(scope: &TurnScope, lead: &Kwant, capped: &[&Kwant], sent: usize, text: &str, user_prompt: &str) {
+/// carries on with one press. `waits_for`: see [`HeldBack::waits_for`].
+pub(super) async fn pause_capped(
+    scope: &TurnScope,
+    lead: &Kwant,
+    capped: &[&Kwant],
+    waits_for: &HashMap<String, String>,
+    sent: usize,
+    text: &str,
+    user_prompt: &str,
+) {
     let names: Vec<String> = capped.iter().map(|k| k.name.clone()).collect();
     tracing::info!(lead = %lead.id, sent, waiting = ?names, "hand-off ceiling reached: waiting for Continue");
     let line = format!(
@@ -119,6 +180,7 @@ pub(super) async fn pause_capped(scope: &TurnScope, lead: &Kwant, capped: &[&Kwa
         "lead": lead.id,
         "waiting": names,
         "waiting_ids": capped.iter().map(|k| k.id.clone()).collect::<Vec<_>>(),
+        "waits_for": waits_for,
         "sent": sent,
         "text": text,
         "user_prompt": user_prompt,
@@ -135,32 +197,67 @@ pub(super) async fn pause_capped(scope: &TurnScope, lead: &Kwant, capped: &[&Kwa
 /// The newest notice in a channel that can be carried on (a paused chain or capped hand-offs) and
 /// hasn't been, if it's the newest message from a bot or kwant (a later reply means the chat
 /// moved on).
-async fn open_pause(state: &AppState, channel_id: &str) -> Option<crate::db::models::Message> {
+async fn open_pause(state: &AppState, channel_id: &str) -> Option<Message> {
     let recent = state.db.list_messages(channel_id, 10).await.ok()?;
     let last = recent.into_iter().rev().find(|m| m.sender_role != "user")?;
     let meta: serde_json::Value = serde_json::from_str(last.meta.as_deref()?).ok()?;
     ((meta["kind"] == KIND || meta["kind"] == CAPPED_KIND) && meta["resumed"] != true).then_some(last)
 }
 
-/// Carries a paused chain on from its notice: marks it resumed and hands the turn to the bots
-/// that were waiting, as a new dispatch with its own budget. `Err` says why it can't.
+const ALREADY_CONTINUED: (StatusCode, &str) = (StatusCode::CONFLICT, "this chain was already continued");
+
+/// The notice's Needs-you item is answered.
+async fn answered(state: &AppState, notice_id: &str) {
+    let rows = state.db.close_waiting_for_message(notice_id).await.unwrap_or_default();
+    super::waiting::closed(state, &rows, super::waiting::REASON_RESUMED);
+}
+
+/// Of two presses at the same moment one gets the notice, and the other changes nothing. When that
+/// can't be saved nothing starts, and the person can press again.
+async fn claim(state: &AppState, notice_id: &str, tries: Option<i64>, patch: serde_json::Value) -> Result<(), (StatusCode, &'static str)> {
+    super::delegation::pause_point(notice_id).await;
+    match state.db.claim_pause(notice_id, tries, &patch).await {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(ALREADY_CONTINUED),
+        Err(why) => {
+            tracing::warn!(notice = %notice_id, "Continue can't be saved, so nothing is carried on: {why}");
+            Err((StatusCode::INTERNAL_SERVER_ERROR, "could not save that you pressed Continue"))
+        }
+    }
+}
+
+/// Carries a paused chain on from its notice, once: hands the turn to the bots that were waiting, as
+/// a new dispatch with its own budget. `Err` says why it can't.
+///
+/// Capped hand-offs count their `tries` first and are `resumed` once every hand-off is saved. So
+/// after a restart in between, Continue is still there and sends what is missing. A paused chain
+/// saves no hand-offs to compare with, so it is `resumed` at once.
 async fn resume(state: &AppState, notice_id: &str) -> Result<(), (StatusCode, &'static str)> {
     let notice = state.db.get_message(notice_id).await.ok().flatten().ok_or((StatusCode::NOT_FOUND, "no such message"))?;
-    let mut meta: serde_json::Value =
+    let meta: serde_json::Value =
         notice.meta.as_deref().and_then(|m| serde_json::from_str(m).ok()).ok_or((StatusCode::BAD_REQUEST, "not a paused chain"))?;
     if meta["kind"] != KIND && meta["kind"] != CAPPED_KIND {
         return Err((StatusCode::BAD_REQUEST, "not a paused chain"));
     }
-    if meta["resumed"] == true {
-        return Err((StatusCode::CONFLICT, "this chain was already continued"));
+    // A try that is still at it, or one a restart cut short?
+    if meta["resumed"] == true || (meta["tries"].is_i64() && state.turns.has_job(notice_id)) {
+        return Err(ALREADY_CONTINUED);
     }
-    // Its Needs-you item is answered either way
-    let rows = state.db.close_waiting_for_message(notice_id).await.unwrap_or_default();
-    super::waiting::closed(state, &rows, super::waiting::REASON_RESUMED);
     let channel_id = notice.channel_id.clone().ok_or((StatusCode::BAD_REQUEST, "not a channel message"))?;
-    if meta["kind"] == CAPPED_KIND {
-        return resume_capped(state, notice_id, meta, channel_id).await;
+    let done = if meta["kind"] == CAPPED_KIND {
+        resume_capped(state, &notice, &meta, channel_id).await
+    } else {
+        resume_paused(state, notice_id, &meta, channel_id).await
+    };
+    // Nothing is left to press when its bots are gone
+    if matches!(done, Err((StatusCode::GONE | StatusCode::NOT_FOUND, _))) {
+        answered(state, notice_id).await;
     }
+    done
+}
+
+/// Carries a chain paused at its token budget on.
+async fn resume_paused(state: &AppState, notice_id: &str, meta: &serde_json::Value, channel_id: String) -> Result<(), (StatusCode, &'static str)> {
     let channel = state.db.get_channel(&channel_id).await.ok().flatten().ok_or((StatusCode::NOT_FOUND, "the channel is gone"))?;
     let space = crate::db::spaces::SpaceId::new(&channel.space_id);
     let all: Vec<Kwant> = state.db.list_kwants(&space).await.map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "could not load the bots"))?;
@@ -178,13 +275,13 @@ async fn resume(state: &AppState, notice_id: &str) -> Result<(), (StatusCode, &'
     };
     let spoken: Vec<String> = meta["spoken"].as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_string)).collect();
     let user_prompt = meta["user_prompt"].as_str().unwrap_or_default().to_string();
-    meta["resumed"] = json!(true);
-    let _ = state.db.set_message_meta(notice_id, &meta).await;
 
     let job = state.turns.start_job([channel_id.clone(), notice_id.to_string()]);
     let scope = super::routes::scope_for(state, &first, Some(channel_id), None, &job, 0)
         .await
         .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "could not set up the chat"))?;
+    claim(state, notice_id, None, json!({"resumed": true})).await?;
+    answered(state, notice_id).await;
     tokio::spawn(async move {
         let _job = job;
         super::routes::run_handoffs_boxed(&scope, &spoken, &replies, &user_prompt).await;
@@ -194,35 +291,45 @@ async fn resume(state: &AppState, notice_id: &str) -> Result<(), (StatusCode, &'
 
 /// Carries capped hand-offs on: the lead hands the waiting teammates their work, with a fresh
 /// allowance of hand-offs.
-async fn resume_capped(state: &AppState, notice_id: &str, mut meta: serde_json::Value, channel_id: String) -> Result<(), (StatusCode, &'static str)> {
+async fn resume_capped(state: &AppState, notice: &Message, meta: &serde_json::Value, channel_id: String) -> Result<(), (StatusCode, &'static str)> {
     let lead_id = meta["lead"].as_str().unwrap_or_default().to_string();
     let lead = state.db.get_kwant(&lead_id).await.ok().flatten().ok_or((StatusCode::GONE, "the lead of this chat is gone"))?;
-    let waiting: Vec<String> = meta["waiting_ids"].as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_string)).collect();
+    let tries = meta["tries"].as_i64();
+    let held_back = HeldBack {
+        notice_id: notice.id.clone(),
+        this_try: tries.unwrap_or(0) + 1,
+        cut_short_since: tries.map(|_| notice.created_at.unwrap_or_default()),
+        ..HeldBack::read(meta)
+    };
     let text = meta["text"].as_str().unwrap_or_default().to_string();
     let user_prompt = meta["user_prompt"].as_str().unwrap_or_default().to_string();
-    meta["resumed"] = json!(true);
-    let _ = state.db.set_message_meta(notice_id, &meta).await;
 
-    let job = state.turns.start_job([channel_id.clone(), notice_id.to_string()]);
+    let job = state.turns.start_job([channel_id.clone(), notice.id.clone()]);
     let scope = super::routes::scope_for(state, &lead, Some(channel_id), None, &job, 0)
         .await
         .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "could not set up the chat"))?;
+    claim(state, &notice.id, tries, json!({"tries": held_back.this_try})).await?;
     tokio::spawn(async move {
         let _job = job;
-        super::routes::delegate_mentions(&scope, &lead, &text, &user_prompt, &[], Some(&waiting), None).await;
+        super::routes::delegate_mentions(&scope, &lead, &text, &user_prompt, &[], Some(&held_back), None).await;
+        // Also when there was nobody left to hand it to
+        held_back.handed_on(&scope.state).await;
     });
     Ok(())
 }
 
 /// For `send_chat`: the person's "continue" right after a paused chain carries it on. Returns the
-/// notice's id when it did. Bots' tokens never get here (`from_person` false).
+/// notice's id when it did, or when a press at the same moment does. Bots' tokens never get here
+/// (`from_person` false).
 pub async fn resume_if_continue(state: &AppState, channel_id: &str, prompt: &str, from_person: bool) -> Option<String> {
     if !from_person || !is_continue(prompt) {
         return None;
     }
     let notice = open_pause(state, channel_id).await?;
-    resume(state, &notice.id).await.ok()?;
-    Some(notice.id)
+    match resume(state, &notice.id).await {
+        Ok(()) | Err(ALREADY_CONTINUED) => Some(notice.id),
+        Err(_) => None,
+    }
 }
 
 /// `POST /api/chains/:message_id/continue` (person only): the Continue button on the notice.
@@ -258,6 +365,22 @@ mod tests {
         for t in ["continue with the plan but shorter", "don't continue", "stop", ""] {
             assert!(!is_continue(t), "{t}");
         }
+    }
+
+    #[test]
+    fn a_notice_tells_who_waits_for_what() {
+        let read = |v: serde_json::Value| HeldBack::read(&v);
+        let new = read(json!({"waiting_ids": ["cy", "di", "ed"], "waits_for": {"cy": "task-of-ben", "di": 7}}));
+        assert_eq!(new.waiting, ["cy", "di", "ed"]);
+        assert_eq!((new.waits_for("cy"), new.waits_for("di")), (Some("task-of-ben"), None));
+        assert!(!new.wasnt_sent("ben", "cy"), "Ben was sent it");
+        assert!(new.wasnt_sent("ben", "di"), "Ben was refused");
+        assert!(!new.wasnt_sent("cy", "di"), "Cy gets it now");
+        // An older version's notice doesn't say
+        let old = read(json!({"waiting_ids": ["cy"]}));
+        assert_eq!((old.waiting.as_slice(), old.waits_for("cy")), (["cy".to_string()].as_slice(), None));
+        assert!(!old.wasnt_sent("ben", "cy"));
+        assert!(read(json!({})).waiting.is_empty());
     }
 
     #[test]

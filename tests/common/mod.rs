@@ -13,6 +13,8 @@
 //!   own tools never get a card in a person's turn; Bash always asks).
 //! - `REPLYTAG:<tag>`: reply "answer <tag>" (after any tool call).
 //! - `REPLYTEXT:<base64 text>`: reply exactly that text (say, a markdown table), and nothing else.
+//! - `REPLYONCE:<base64 text>`: the same, once per marker, so a text with markers of its own drives
+//!   the turn that quotes it (a held reply's second go) and isn't repeated from the history.
 //! - `REPLYSEQ:<tag>`: reply the test's planned answers in turn: the files `seq-<tag>-1`, `seq-<tag>-2`, …
 //!   next to the prompts folder ([`plan_replies`]); the last one repeats.
 //! - `QUOTAONCE:<tag>` / `QUOTAALWAYS`: fail with Claude's usage-limit error, once / every time;
@@ -48,6 +50,10 @@
 //!   (a turn stopped mid-step).
 //! - `LATEERROR:<base64 text>`: after any `STREAMLINES` and `HANGONCE`, end with that text as claude's
 //!   error result ([`late_error_marker`]); an empty text dies with no result at all.
+//!   `LATEERRONCE:<base64 text>`: once per marker ([`late_error_once_marker`]), so a later turn that has it
+//!   in its history answers.
+//! - `ENDERROR:<base64 text>`: `LATEERROR`, but after any `CALLTOOL`, in place of the reply
+//!   ([`end_error_marker`]).
 //!
 //! Each "once" above is once per kwant instance (the test's own `setup()`), never shared with
 //! another test in the binary. `REPLYSEQ`'s planned answers stay one set per binary: the test
@@ -164,8 +170,11 @@ if l5 and not os.path.exists(l5_flag):
         "result": "You've hit your 5-hour limit \u00b7 resets %d%s (UTC)" % (h % 12 or 12, "am" if h < 12 else "pm")}))
     sys.exit(0)
 # CAPPED:<tag>: end like an API turn that ran out of model calls; the automatic continuation
-# answers "continued <tag>" (CAPALWAYS: and runs out again)
-cap = re.findall(r"CAP(?:PED|ALWAYS):([A-Za-z0-9_]+)", prompt)
+# answers "continued <tag>" (CAPALWAYS: and runs out again; CAPFAILS: ends with claude's error result)
+cap = re.findall(r"CAP(?:PED|ALWAYS|FAILS):([A-Za-z0-9_]+)", prompt)
+if cap and "CAPFAILS" in prompt and "[kwnt: your last turn stopped at the limit" in prompt:
+    print(json.dumps({"type": "result", "is_error": True, "num_turns": 1, "result": "API Error: the model stopped early"}))
+    sys.exit(1)
 if cap:
     note = "\n\n(Stopped: reached the limit of 25 model calls for MCP tools this turn.)"
     if "[kwnt: your last turn stopped at the limit" in prompt:
@@ -214,6 +223,16 @@ if le:
         print(json.dumps({"type": "result", "is_error": True, "num_turns": 1,
             "result": base64.b64decode(le[-1]).decode()}))
     sys.exit(1)
+# LATEERRONCE:<base64>: the same with a text, once per marker (a later turn sees it in its history)
+lo = re.findall(r"LATEERRONCE:([A-Za-z0-9+/=]+)", prompt)
+if lo:
+    import hashlib
+    lo_flag = os.path.join(flags, "erred-" + hashlib.sha1(lo[-1].encode()).hexdigest())
+    if not os.path.exists(lo_flag):
+        open(lo_flag, "w").close()
+        print(json.dumps({"type": "result", "is_error": True, "num_turns": 1,
+            "result": base64.b64decode(lo[-1]).decode()}))
+        sys.exit(1)
 # REPLYSEQ:<tag>: the next planned answer, seq-<tag>-1, seq-<tag>-2, ... (the last one repeats)
 sq = re.findall(r"REPLYSEQ:([A-Za-z0-9_]+)", prompt)
 if sq:
@@ -225,6 +244,16 @@ if sq:
     print(json.dumps({"type": "result", "is_error": False, "num_turns": 1,
         "result": open("%s-%d" % (base, n)).read()}))
     sys.exit(0)
+# REPLYONCE:<base64>: reply exactly that text, once per marker
+ro = re.findall(r"REPLYONCE:([A-Za-z0-9+/=]+)", prompt)
+if ro:
+    import hashlib
+    ro_flag = os.path.join(flags, "replied-" + hashlib.sha1(ro[-1].encode()).hexdigest())
+    if not os.path.exists(ro_flag):
+        open(ro_flag, "w").close()
+        print(json.dumps({"type": "result", "is_error": False, "num_turns": 1,
+            "result": base64.b64decode(ro[-1]).decode()}))
+        sys.exit(0)
 # REPLYTEXT:<base64>: reply exactly that text
 rt = re.findall(r"REPLYTEXT:([A-Za-z0-9+/=]+)", prompt)
 if rt:
@@ -326,6 +355,13 @@ if m and "--mcp-config" in args:
             reply.append("TOOLERROR")
     except Exception as e:
         reply.append("TOOLFAILED " + type(e).__name__)
+# ENDERROR:<base64>: LATEERROR, but after the tool call
+ee = re.findall(r"ENDERROR:([A-Za-z0-9+/=]*)", prompt)
+if ee:
+    if ee[-1]:
+        print(json.dumps({"type": "result", "is_error": True, "num_turns": 2,
+            "result": base64.b64decode(ee[-1]).decode()}))
+    sys.exit(1)
 t = re.findall(r"REPLYTAG:([A-Za-z0-9_]+)", prompt)
 reply.append("answer " + (t[-1] if t else "none"))
 res = {"type": "result", "is_error": False, "num_turns": 1, "result": " ".join(reply)}
@@ -387,6 +423,12 @@ pub fn call_tool_marker(tool: &str, args: Value) -> String {
     format!("CALLTOOL:{tool}:{}", base64::engine::general_purpose::STANDARD.encode(args.to_string()))
 }
 
+/// A prompt marker that makes the fake CLI reply exactly `text`, once.
+pub fn reply_once_marker(text: &str) -> String {
+    use base64::Engine;
+    format!("REPLYONCE:{}", base64::engine::general_purpose::STANDARD.encode(text))
+}
+
 /// A prompt marker that makes the fake CLI run its `PostToolUse` hooks for `mcp__<server>__<tool>`
 /// with claude's `tool_response` `response` (26h D3).
 pub fn mcp_hook_marker(server: &str, tool: &str, response: Value) -> String {
@@ -407,6 +449,16 @@ pub fn stream_lines_marker(lines: &[Value]) -> String {
 pub fn late_error_marker(text: &str) -> String {
     use base64::Engine;
     format!("LATEERROR:{}", base64::engine::general_purpose::STANDARD.encode(text))
+}
+
+/// [`late_error_marker`] for one turn only: a later one, which reads the marker in its history, answers.
+pub fn late_error_once_marker(text: &str) -> String {
+    late_error_marker(text).replacen("LATEERROR", "LATEERRONCE", 1)
+}
+
+/// [`late_error_marker`], but after the prompt's `CALLTOOL`.
+pub fn end_error_marker(text: &str) -> String {
+    late_error_marker(text).replacen("LATEERROR", "ENDERROR", 1)
 }
 
 pub async fn call(app: &Router, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {

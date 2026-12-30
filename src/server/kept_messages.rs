@@ -5,21 +5,54 @@
 //!
 //! Only the person's own message or answer is kept, and only before its turn did anything. The card
 //! in the chat says so only while it is true: it names its row (`parked_id`) and what became of it
-//! (`parked`: "waiting", then "ran"; no `parked` when nothing answers it by itself).
+//! (`parked`: "waiting", then "ran"; no `parked` when nothing answers it by itself). While something
+//! else holds it too, `parked_for` says what: the space moved, its spending stop, the bot's budget.
+//!
+//! A message nothing answered within [`KEEP_HOURS`] asks the person to send it again, in Needs you.
 
 use super::routes::{is_persons, run_handoffs_boxed, scope_for, try_kwant_turn, TurnOpts, TurnScope};
+use super::stopped::{self, Resume};
 use super::{mention_push, profile_turn, AppState};
-use crate::db::kept_messages::{CARD_ROW, CARD_STATE, RAN, SIGNED_OUT, WAITING};
-use crate::db::models::Kwant;
+use crate::db::kept_messages::{CARD_ROW, CARD_STATE, HOLD_BUDGET, HOLD_MOVED, HOLD_MOVING, HOLD_SPENDING, RAN, SIGNED_OUT, WAITING};
+use crate::db::models::{Kwant, Message};
 use crate::db::parked::{NewParkedTurn, ParkedTurn};
 use crate::db::spaces::SpaceId;
 use crate::drivers::events::RuntimeEvent;
 use chrono::{DateTime, Duration, Utc};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
+use std::sync::{LazyLock, Mutex};
+use std::time::Instant;
+use tokio_util::sync::CancellationToken;
 
 /// A message waits this long for a sign-in; after that its card offers to send it again.
 pub const KEEP_HOURS: i64 = 24;
+
+/// A stopped turn whose notification never asked what it waits for is forgotten after this.
+const NOTE_FOR: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// What puts the account right that stopped a kept message's turn.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Fix {
+    SignIn,
+    NewKey,
+}
+
+impl Fix {
+    /// From the card's `account.fix`.
+    pub(super) fn of(meta: &Value) -> Self {
+        if meta["account"]["fix"] == "update_key" { Fix::NewKey } else { Fix::SignIn }
+    }
+}
+
+/// Turn id → what its kept message waits for. The turn's end says only that it failed, so its
+/// notification reads here that the message isn't lost.
+static STOPPED: LazyLock<Mutex<HashMap<String, (Instant, Fix)>>> = LazyLock::new(Default::default);
+
+/// What the kept message of the ended turn `turn_id` waits for; `None` when none was kept.
+pub(super) fn waits_for(turn_id: &str) -> Option<Fix> {
+    STOPPED.lock().ok()?.remove(turn_id).map(|(_, fix)| fix)
+}
 
 /// The prompt of the turn that answers a kept message.
 pub fn answer_prompt(kept: &str) -> String {
@@ -63,34 +96,89 @@ pub(super) fn on_card(mut meta: Value, id: &str) -> Value {
     meta
 }
 
-/// After the card of row `id` is saved: the row may have been answered or given up in between, and
-/// then the card must not say that its message waits.
-pub(super) async fn card_saved(state: &AppState, id: &str) {
+/// After the card of row `id` is saved, by the turn `turn_id` that `fix` would have let run: the row
+/// may have been answered or given up in between, and then neither the card nor the turn's
+/// notification must say that its message waits.
+pub(super) async fn card_saved(state: &AppState, id: &str, turn_id: &str, fix: Fix) {
     match state.db.kept_message_status(id).await.ok().flatten().as_deref() {
-        Some("done") => mark(state, id, Some(RAN)).await,
-        Some("dropped") => mark(state, id, None).await,
-        _ => {}
+        Some("done") => {
+            mark(state, id, Some(RAN)).await;
+        }
+        Some("dropped") => {
+            mark(state, id, None).await;
+        }
+        _ => {
+            if let Ok(mut stopped) = STOPPED.lock() {
+                stopped.retain(|_, (at, _)| at.elapsed() < NOTE_FOR);
+                stopped.insert(turn_id.to_string(), (Instant::now(), fix));
+            }
+        }
     }
 }
 
-/// Writes what became of kept turn `id` on its cards, here and on every open screen.
-async fn mark(state: &AppState, id: &str, what: Option<&str>) {
-    let mut cards = match state.db.mark_kept_cards(id, what).await {
-        Ok(cards) => cards,
-        Err(e) => return tracing::warn!(error = %e, parked = %id, "could not update a sign-in card"),
-    };
+/// Writes what became of kept turn `id` on its cards, here and on every open screen. Returns the
+/// cards it changed.
+async fn mark(state: &AppState, id: &str, what: Option<&str>) -> Vec<Message> {
+    show(state, id, state.db.mark_kept_cards(id, what).await).await
+}
+
+/// Shows the changed `cards` of kept turn `id` on every open screen.
+async fn show(state: &AppState, id: &str, cards: Result<Vec<Message>, crate::db::DbError>) -> Vec<Message> {
+    let mut cards = cards.unwrap_or_else(|e| {
+        tracing::warn!(error = %e, parked = %id, "could not update a sign-in card");
+        Vec::new()
+    });
     state.db.attach_chat_fields(&mut cards).await;
     for card in &cards {
         let _ = state.event_sender.send(RuntimeEvent::MessageAdded { message: serde_json::to_value(card).unwrap_or_default() });
     }
+    cards
 }
 
-/// Kept turn `p`, in status `from`, won't run by itself.
-async fn give_up(state: &AppState, id: &str, from: &str, why: &str) {
-    if state.db.move_kept_message(id, from, "dropped").await.unwrap_or(false) {
-        tracing::info!(parked = %id, why, "a kept message isn't answered by itself");
-        mark(state, id, None).await;
+/// Kept turn `p`, in status `from`, won't run by itself. Returns its cards, which say so now.
+async fn give_up(state: &AppState, id: &str, from: &str, why: &str) -> Vec<Message> {
+    if !state.db.move_kept_message(id, from, "dropped").await.unwrap_or(false) {
+        return Vec::new();
     }
+    tracing::info!(parked = %id, why, "a kept message isn't answered by itself");
+    mark(state, id, None).await
+}
+
+/// Kept turn `p` waited too long: it is given up, and the person is asked to send it again when
+/// they still can and haven't moved on.
+async fn too_late(state: &AppState, p: &ParkedTurn) {
+    // Read before the card changes: `moved_on` finds what came since by what the card says
+    let ask = match state.db.get_kwant(&p.kwant_id).await {
+        Ok(Some(kwant)) => {
+            matches!(place_gone(state, p, Some(&kwant)).await, Ok(false))
+                && matches!(moved_on(state, p).await, Ok(None))
+                && matches!(state.db.space_moved_to(&SpaceId::new(&kwant.space_id)).await, Ok(None))
+        }
+        _ => false,
+    };
+    let cards = give_up(state, &p.id, SIGNED_OUT, "it waited too long").await;
+    let Some(card) = cards.iter().max_by_key(|m| m.created_at).filter(|_| ask) else { return };
+    let place = stopped::Place {
+        kwant_id: p.kwant_id.clone(),
+        channel_id: p.channel_id.clone(),
+        direct_kwant_id: p.direct_kwant_id.clone(),
+        thread_id: p.thread_id.clone(),
+    };
+    // Names no button, unlike `stopped::reply_line`: the card may say Send again, Retry or Sign in again
+    let line = format!("Your message waited {KEEP_HOURS} hours without an answer. Send it again in the chat.");
+    stopped::ask(state, &place, Some(&card.id), &line, Resume::ResendMessage).await;
+}
+
+/// What would refuse a turn of `kwant` now, whatever its accounts do. `Err` when the database can't
+/// be read.
+async fn held_by(state: &AppState, kwant: &Kwant) -> Result<Option<&'static str>, ()> {
+    if let Some(to) = state.db.space_moved_to(&SpaceId::new(&kwant.space_id)).await.map_err(|_| ())? {
+        return Ok(Some(if to.is_moving() { HOLD_MOVING } else { HOLD_MOVED }));
+    }
+    if super::spend_stop::held(state, &kwant.space_id).await.is_some() {
+        return Ok(Some(HOLD_SPENDING));
+    }
+    Ok(super::bot_budget::held(state, &kwant.id).await.map(|_| HOLD_BUDGET))
 }
 
 /// The chat of `p`, as its messages are listed.
@@ -98,16 +186,33 @@ fn chat_of(p: &ParkedTurn) -> &str {
     p.channel_id.as_deref().or(p.thread_id.as_deref()).unwrap_or(&p.kwant_id)
 }
 
+/// Whether the turn of the person's message `m` is still to come or running: it has no answer and no
+/// card yet. The turn that takes an answer to a question is known by the question.
+fn on_its_way(state: &AppState, m: &Message) -> bool {
+    let meta = m.meta.as_deref().and_then(|meta| serde_json::from_str::<Value>(meta).ok()).unwrap_or_default();
+    state.turns.on_its_way(&m.id) || meta["question_id"].as_str().is_some_and(|q| state.turns.on_its_way(q))
+}
+
 /// Why nothing should answer `p` any more; `None` when it still waits for its answer. `Err` when
-/// that can't be told now: the database can't be read, or its card isn't saved yet.
+/// that can't be told now: the database can't be read, its card isn't saved yet, or the person's
+/// next message is still on its way. That one may be answered, and then `p` is over, or meet the
+/// same signed-out account, and then both wait.
 async fn moved_on(state: &AppState, p: &ParkedTurn) -> Result<Option<&'static str>, ()> {
-    match state.db.since_kept_card(&p.id, chat_of(p)).await.map_err(|_| ())? {
-        Some(since) if since.iter().any(|m| m.sender_role == "user" && is_persons(m)) => Ok(Some("the person wrote again")),
-        Some(since) if since.iter().any(|m| m.sender_role != "user") => Ok(Some("the bot worked ahead on it")),
-        Some(_) => Ok(None),
-        None if Utc::now() - p.created_at < Duration::minutes(2) => Err(()),
-        None => Ok(Some("its card is gone from the chat")),
+    let since = || async { state.db.since_kept_card(&p.id, chat_of(p)).await.map_err(|_| ()) };
+    let Some(first) = since().await? else {
+        return if Utc::now() - p.created_at < Duration::minutes(2) { Err(()) } else { Ok(Some("its card is gone from the chat")) };
+    };
+    let theirs: Vec<&Message> = first.iter().filter(|m| m.sender_role == "user" && is_persons(m)).collect();
+    let over: Vec<&str> = theirs.iter().filter(|m| !on_its_way(state, m)).map(|m| m.id.as_str()).collect();
+    if !over.is_empty() {
+        // Read again: its card may have been saved, and its turn ended, since the first read
+        let still = since().await?.is_some_and(|now| now.iter().any(|m| over.contains(&m.id.as_str())));
+        return if still { Ok(Some("the person wrote again")) } else { Err(()) };
     }
+    if first.iter().any(|m| m.sender_role != "user") {
+        return Ok(Some("the bot worked ahead on it"));
+    }
+    if theirs.is_empty() { Ok(None) } else { Err(()) }
 }
 
 /// Whether the place `p` runs in is gone: its bot, space, channel or thread was deleted or archived,
@@ -140,10 +245,10 @@ pub async fn release_due(state: &AppState, now: DateTime<Utc>) {
         return;
     }
     let mut checked = HashSet::new();
-    let mut can_run: HashMap<(String, String), bool> = HashMap::new();
+    let mut can_answer: HashMap<(String, String), bool> = HashMap::new();
     for p in kept {
         if p.retry_at <= now {
-            give_up(state, &p.id, SIGNED_OUT, "it waited too long").await;
+            too_late(state, &p).await;
             continue;
         }
         // A database that can't be read decides nothing: the message waits for the next pass
@@ -165,23 +270,22 @@ pub async fn release_due(state: &AppState, now: DateTime<Utc>) {
             }
             Err(()) => continue,
         }
-        // Would only be refused now: it keeps waiting
-        let space = SpaceId::new(&kwant.space_id);
-        if !matches!(state.db.space_moved_to(&space).await, Ok(None))
-            || super::spend_stop::held(state, &kwant.space_id).await.is_some()
-            || super::bot_budget::held(state, &kwant.id).await.is_some()
-        {
+        // Would only be refused now: it keeps waiting, and its card says for what
+        let Ok(hold) = held_by(state, &kwant).await else { continue };
+        show(state, &p.id, state.db.hold_kept_cards(&p.id, hold).await).await;
+        if hold.is_some() {
             continue;
         }
+        let space = SpaceId::new(&kwant.space_id);
         if checked.insert(kwant.space_id.clone()) {
             profile_turn::finish_first_checks(state, &space).await;
         }
         let key = (kwant.space_id.clone(), kwant.preferred_model.clone());
-        let ready = match can_run.get(&key) {
+        let ready = match can_answer.get(&key) {
             Some(ready) => *ready,
             None => {
-                let ready = profile_turn::can_run(state, &space, &kwant.preferred_model).await.is_ok();
-                can_run.insert(key, ready);
+                let ready = profile_turn::can_answer(state, &space, &kwant.preferred_model).await.is_ok();
+                can_answer.insert(key, ready);
                 ready
             }
         };
@@ -212,12 +316,13 @@ async fn start(state: &AppState, kwant: Kwant, p: ParkedTurn) {
         opts.retried = true;
         opts.source = Some(super::bot_status::TurnSource::person());
         opts.mention_push = gate.as_ref().map(mention_push::Gate::slot);
-        opts.goes_ahead = Some(Box::pin(goes_ahead(scope.state.clone(), p.clone())));
+        opts.goes_ahead = Some(Box::pin(goes_ahead(scope.state.clone(), p.clone(), scope.cancel_token.clone())));
         let result = try_kwant_turn(&scope, &kwant, answer_prompt(&p.prompt), opts).await;
         let Ok(reply) = result else {
-            // Stopped by the person while it waited for its place: over. Refused before it started
-            // (a spending stop since the pass looked): it waits on
-            if scope.cancel_token.is_cancelled() {
+            // Stopped by the person while it waited for its place: over. Ended by anything else (a
+            // bot's Stop, the silent-turn sweep, a spending stop since the pass looked): it waits
+            // on, and the next pass gives it up if its chat is gone
+            if scope.state.turns.stopped_by_person(&scope.job_id) {
                 give_up(&scope.state, &p.id, "running", "the person stopped it").await;
             } else {
                 let _ = scope.state.db.move_kept_message(&p.id, "running", SIGNED_OUT).await;
@@ -239,18 +344,23 @@ async fn start(state: &AppState, kwant: Kwant, p: ParkedTurn) {
 }
 
 /// [`TurnOpts::goes_ahead`] of a kept message's turn: whether it still wants its answer. If so, it
-/// counts as answered from here on, whatever happens to the turn or to kwant.
-async fn goes_ahead(state: AppState, p: ParkedTurn) -> bool {
+/// counts as answered from here on, whatever happens to the turn or to kwant. Not once `cancel` is
+/// cancelled: that turn would end without an answer, so [`start`] decides what becomes of `p`.
+async fn goes_ahead(state: AppState, p: ParkedTurn, cancel: CancellationToken) -> bool {
     match moved_on(&state, &p).await {
         Ok(None) => {}
         Ok(Some(why)) => {
             give_up(&state, &p.id, "running", why).await;
             return false;
         }
-        // Not now; its caller lets it wait again
-        Err(()) => return false,
+        // Not now. It waits again before this turn gives up its place in the chat: the message that
+        // has the place next joins it there if it is refused too, so one turn answers both
+        Err(()) => {
+            let _ = state.db.move_kept_message(&p.id, "running", SIGNED_OUT).await;
+            return false;
+        }
     }
-    if !state.db.move_kept_message(&p.id, "running", "done").await.unwrap_or(false) {
+    if cancel.is_cancelled() || !state.db.move_kept_message(&p.id, "running", "done").await.unwrap_or(false) {
         return false;
     }
     mark(&state, &p.id, Some(RAN)).await;

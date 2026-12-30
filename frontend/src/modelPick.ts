@@ -36,6 +36,8 @@ export interface PickerRow {
   speed: number | null;
   abilities: CatalogAbilities;
   ready: boolean;
+  /** The bot's own pick, when only the key is missing: what noKeySaid says of the account that lacks it. */
+  noKey?: string;
   isDefault: boolean;
   source: string | null;
   checkedOn: string | null;
@@ -87,20 +89,34 @@ export function rowFor(rows: PickerRow[], value: string, profileId?: string | nu
   return same.find((r) => !r.accountId || r.accountId === profileId) ?? same[0];
 }
 
+/** An account that is on and only lacks its key: it offers no models until it has one. */
+export const isKeyless = (p: Profile): boolean => p.kind === 'custom_api' && p.enabled && lacksKey(p);
+
+/** Why a bot can't use its model when only the key is missing: the same words in its settings and in the chat's picker. */
+export const noKeyLine = (said: string, model: string): string =>
+  `${said}, so this bot can’t use “${model}”. Add a key, or pick another model.`;
+
+/** What is missing on an account without its key; also that its server is down, as the key alone won't bring it back. */
+export const noKeySaid = (p: Profile): string => `${p.name} has no key${p.custom?.status === 'unreachable' ? ' and nothing is answering at its address' : ''}`;
+
 /**
  * The rows to offer. The server lists an account's models whether or not it has its key; here an account without its
  * key offers none. The bot's own pick stays in the list as one that can't run now, so the picker shows what is chosen.
  * `fallback`: the rows are engineRows, which left those accounts out already.
  */
 export function offeredRows(rows: PickerRow[], profiles: Profile[] | null | undefined, value: string, profileId?: string | null, fallback = false): PickerRow[] {
-  const keyless = (profiles ?? []).filter((p) => p.kind === 'custom_api' && p.enabled && lacksKey(p));
+  const keyless = (profiles ?? []).filter(isKeyless);
   if (!keyless.length) return rows;
   const all = fallback ? [...rows, ...rowsFromEngines([], keyless.map((p) => ({ id: p.id, name: p.name, models: customModels(p) })))] : rows;
   const lacks = (r: PickerRow) => keyless.some((p) => p.id === r.accountId);
   const offered = all.filter((r) => !lacks(r));
   const mine = rowFor(all, value, profileId);
   const kept = mine && lacks(mine) && (mine.accountId === profileId || !rowFor(offered, value, profileId)) ? mine : null;
-  return all.flatMap((r) => (!lacks(r) ? [r] : r === kept ? [{ ...r, ready: false }] : []));
+  // Pinned to another account, a key here wouldn't help: no reason then, as in the bot's settings.
+  const pinned = profiles?.some((p) => p.id === profileId);
+  const account = kept && (!pinned || kept.accountId === profileId) ? keyless.find((p) => p.id === kept.accountId) : undefined;
+  const noKey = account && noKeySaid(account);
+  return all.flatMap((r) => (!lacks(r) ? [r] : r === kept ? [{ ...r, ready: false, noKey }] : []));
 }
 
 /**

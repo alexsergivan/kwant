@@ -598,6 +598,8 @@ async fn a_reply_cut_off_mid_send_by_a_restart_asks_the_person_instead_of_contin
     assert_eq!(items[0]["message_id"], notes[0]["id"]);
     assert_eq!(items[0]["retry"], Value::Null, "its action opens the chat");
     assert!(items[0]["title"].as_str().unwrap().ends_with("whether to do it again."), "{away}");
+    assert_eq!(items[0]["check_question"], true, "{away}");
+    assert_eq!(items[0]["check_noun"], "Slack message", "row-names-the-step-to-check: {away}");
 
     // The person answers in the chat: the bot runs with that, and the ask is gone
     let events = env.turn_with(&kid, "it didn't go out, send it", Duration::from_secs(30)).await;

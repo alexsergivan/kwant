@@ -710,6 +710,19 @@ impl Database {
         .await?)
     }
 
+    /// `lead`'s hand-offs from the channel `channel_id`, newest first. One from another chat isn't read,
+    /// so a row there that can't be read is no error here.
+    pub async fn list_delegations_from_channel(&self, lead: &str, channel_id: &str, limit: i64) -> Result<Vec<Delegation>, DbError> {
+        Ok(sqlx::query_as::<_, Delegation>(
+            "SELECT * FROM delegations WHERE lead_kwant_id = ? AND origin_channel_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+        )
+        .bind(lead)
+        .bind(channel_id)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
     /// The same task from the same lead to the same specialist, from the same chat, since `since`,
     /// that is still open or finished with a result. One that failed, was cancelled or was
     /// interrupted doesn't count, so retrying it right away is allowed.
@@ -868,6 +881,33 @@ impl Database {
             .await?)
     }
 
+    /// The ended hand-offs [`Self::list_delegations_for_turn`] lists. Ids only: a row that can't be read
+    /// doesn't hide the others.
+    pub async fn list_ended_ids_for_turn(&self, turn_id: &str) -> Result<Vec<String>, DbError> {
+        Ok(sqlx::query_scalar(
+            "SELECT id FROM delegations WHERE lead_turn_id = ? AND status NOT IN ('queued', 'running') ORDER BY created_at, rowid",
+        )
+        .bind(turn_id)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// The hand-offs whose results go back to the chat `context` (see [`Delegation::origin_context`];
+    /// one that names no chat goes to its lead's own), newest first; `lead` narrows it down. Only that
+    /// chat's rows are read: one elsewhere that can't be read doesn't matter here.
+    pub async fn list_delegations_from(&self, context: &str, lead: Option<&str>, limit: i64) -> Result<Vec<Delegation>, DbError> {
+        Ok(sqlx::query_as::<_, Delegation>(&format!(
+            "{WITH_RETRY} WHERE COALESCE(d.origin_channel_id, d.origin_thread_id, d.origin_kwant_id, d.lead_kwant_id) = ? \
+             AND (? IS NULL OR d.lead_kwant_id = ?) ORDER BY d.created_at DESC, d.rowid DESC LIMIT ?"
+        ))
+        .bind(context)
+        .bind(lead)
+        .bind(lead)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
     /// Every parked delegation, whatever it waits for.
     pub async fn list_parked_delegations(&self) -> Result<Vec<Delegation>, DbError> {
         Ok(sqlx::query_as::<_, Delegation>(
@@ -927,6 +967,19 @@ impl Database {
         Ok(sqlx::query_scalar(sql).bind(chat).bind(mark).fetch_one(&self.pool).await?)
     }
 
+    /// Whether hand-off `id` waited for `after` when it was handed on, as its line in the chat says.
+    pub async fn first_waited_for(&self, id: &str, after: &str) -> Result<bool, DbError> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM messages WHERE meta IS NOT NULL AND json_valid(meta) \
+               AND json_extract(meta, '$.kind') = 'delegation_started' AND json_extract(meta, '$.delegation_id') = ? \
+               AND json_extract(meta, '$.after_delegation_id') = ?)",
+        )
+        .bind(id)
+        .bind(after)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
     /// Ends a delegation that is still parked behind `after`; `false` when it isn't any more (it
     /// started, it ended, or it was opened again).
     pub async fn end_parked_delegation(&self, id: &str, after: &str, status: &str, error: &str) -> Result<bool, DbError> {
@@ -955,6 +1008,36 @@ impl Database {
         .execute(&self.pool)
         .await?;
         Ok(res.rows_affected() > 0)
+    }
+
+    /// Parks a delegation that waited for `after` behind `next` instead, with that one's result added to
+    /// its `task`; `false` when it doesn't wait for `after` any more.
+    pub async fn park_delegation_on(&self, id: &str, after: &str, task: &str, next: &str) -> Result<bool, DbError> {
+        let res = sqlx::query("UPDATE delegations SET task = ?, after_delegation_id = ? WHERE id = ? AND status = 'queued' AND after_delegation_id = ?")
+            .bind(task)
+            .bind(next)
+            .bind(id)
+            .bind(after)
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// The older delegations from `d`'s lead to `d`'s specialist in the same channel that were open
+    /// when `d` was created, newest first. None for one from a direct chat or a thread.
+    pub async fn list_own_open_at(&self, d: &Delegation) -> Result<Vec<Delegation>, DbError> {
+        Ok(sqlx::query_as::<_, Delegation>(
+            "SELECT * FROM delegations WHERE lead_kwant_id = ? AND specialist_kwant_id = ? AND origin_channel_id = ? AND id != ? \
+             AND created_at < ? AND (status IN ('queued', 'running') OR ended_at > ?) ORDER BY created_at DESC, rowid DESC",
+        )
+        .bind(&d.lead_kwant_id)
+        .bind(&d.specialist_kwant_id)
+        .bind(&d.origin_channel_id)
+        .bind(&d.id)
+        .bind(d.created_at)
+        .bind(d.created_at)
+        .fetch_all(&self.pool)
+        .await?)
     }
 
     /// Stores the lead's review of `id`, about the result card it has now (`result_message_id`).
@@ -1035,7 +1118,7 @@ impl Database {
                 again.push(d);
             } else {
                 sqlx::query(
-                    "UPDATE delegations SET status = 'interrupted', error = 'kwnt stopped before the task finished', ended_at = ? WHERE id = ?",
+                    "UPDATE delegations SET status = 'interrupted', error = 'kwant stopped before the task finished', ended_at = ? WHERE id = ?",
                 )
                 .bind(Utc::now())
                 .bind(&d.id)
@@ -1086,6 +1169,47 @@ mod tests {
             sqlx::query("UPDATE messages SET reply_to_message_id = ? WHERE id = ?").bind(r).bind(&id).execute(&db.pool).await.unwrap();
         }
         id
+    }
+
+    /// Only what the same lead gave the same bot in the same channel before, and that wasn't over yet.
+    #[tokio::test]
+    async fn an_older_task_counts_if_it_was_open_when_the_newer_one_came() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let task = |lead: &str, bot: &str, channel: Option<&str>| NewDelegation {
+            lead_kwant_id: lead.into(),
+            specialist_kwant_id: bot.into(),
+            origin_channel_id: channel.map(Into::into),
+            origin_kwant_id: None,
+            origin_thread_id: None,
+            team_id: None,
+            task: "a task".into(),
+            title: "A task".into(),
+            continue_lead: true,
+            depth: 1,
+            follow_up_at: None,
+        };
+        let mut ids = Vec::new();
+        for t in [
+            task("lead", "wr", Some("c1")), // over before the new one
+            task("lead", "wr", Some("c1")), // over after it
+            task("lead", "wr", Some("c1")), // still open
+            task("lead", "an", Some("c1")),
+            task("other", "wr", Some("c1")),
+            task("lead", "wr", Some("c2")),
+            task("lead", "wr", None),
+        ] {
+            ids.push(db.create_delegation(&t).await.unwrap().1.id);
+        }
+        db.finish_delegation(&ids[0], "completed", None, None).await.unwrap();
+        let new = db.create_delegation(&task("lead", "wr", Some("c1"))).await.unwrap().1;
+        db.finish_delegation(&ids[1], "completed", None, None).await.unwrap();
+        db.create_delegation(&task("lead", "wr", Some("c1"))).await.unwrap();
+
+        let found: Vec<String> = db.list_own_open_at(&new).await.unwrap().into_iter().map(|d| d.id).collect();
+        assert_eq!(found, [ids[2].clone(), ids[1].clone()], "newest first");
+        let elsewhere = db.create_delegation(&task("lead", "wr", None)).await.unwrap().1;
+        assert!(db.list_own_open_at(&elsewhere).await.unwrap().is_empty(), "no channel, none");
     }
 
     #[tokio::test]

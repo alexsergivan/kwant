@@ -23,7 +23,8 @@ name: mac
 # Own server: a tag also builds the standalone kwnt for Linux x86_64 and arm64 (kwnt-linux.yml) that
 # site/install.sh downloads; the release carries kwnt-linux-<arch>.tar.gz with a .sha256 each (and
 # kwant_universal.app.tar.gz.sha256 for the installer's Mac path), and once the release exists the
-# image job pushes the same binaries as ghcr.io/<owner>/kwnt:<version> (and :latest for a full release).
+# image job pushes the same binaries as ghcr.io/<owner>/kwnt:<version> (and :latest for a full release,
+# unless a newer one is out: an old version's job run again never moves "latest" back).
 # After the image: it is mirrored to Docker Hub (dockerhub-mirror.yml, skipped without its secrets), and
 # a full release publishes the Helm chart at its own version (helm-chart-oci.yml).
 on:
@@ -167,7 +168,7 @@ jobs:
         run: |
           set -euo pipefail
           openssl rand -hex 16 > "$RUNNER_TEMP/ci-updater.password"
-          npx --yes @tauri-apps/cli@2.12.4 signer generate --ci -w "$RUNNER_TEMP/ci-updater.key" -p "$(cat "$RUNNER_TEMP/ci-updater.password")" > /dev/null
+          npx --yes @tauri-apps/cli@2.13.1 signer generate --ci -w "$RUNNER_TEMP/ci-updater.key" -p "$(cat "$RUNNER_TEMP/ci-updater.password")" > /dev/null
           cp "$RUNNER_TEMP/ci-updater.key.pub" "$RUNNER_TEMP/updater.pub"
       - name: Release updater key
         if: startsWith(github.ref, 'refs/tags/mac-v')
@@ -194,7 +195,7 @@ jobs:
             TAURI_SIGNING_PRIVATE_KEY_PASSWORD=$(cat "$RUNNER_TEMP/ci-updater.password")
             export TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
           fi
-          npx --yes @tauri-apps/cli@2.12.4 build --ci --target universal-apple-darwin --bundles app,dmg \
+          npx --yes @tauri-apps/cli@2.13.1 build --ci --target universal-apple-darwin --bundles app,dmg \
             --config '{"bundle":{"createUpdaterArtifacts":true}}' -- --locked
       # The installed app only accepts an update whose signature matches the key built into it and
       # whose signed version matches latest.json (requireSignedVersion). Checked here with the same
@@ -604,12 +605,15 @@ jobs:
     needs: [version, dmg, linux, kwnt-linux]
     if: startsWith(github.ref, 'refs/tags/mac-v')
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # Usually under a minute (0.12.30 to 0.12.44: 23-63 s), but 0.12.45's checkout alone took 9.7 min and the old
+    # 10-min limit cut the job off right after it published. Twice that; more wouldn't fit in the 200 min that
+    # windows-release.yml waits for this release (version 5 + dmg 175 + this 20).
+    timeout-minutes: 20
     # the only job that can write: it creates the release and uploads the .dmg
     permissions:
       contents: write
     steps:
-      # for scripts/mac_latest_json.py and the CHANGELOG section it reads
+      # for scripts/mac_latest_json.py, the CHANGELOG section it reads, and scripts/publish_release.py
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
@@ -708,7 +712,8 @@ jobs:
           sed -i 's/^          //' notes.md
           flags=()
           if [ "$PRERELEASE" = "true" ]; then flags+=(--prerelease); else flags+=(--latest); fi
-          gh release create "$TAG" -R "$GITHUB_REPOSITORY" --verify-tag \
+          # Makes the release, or finishes the one a cut-off attempt left, so this job can be re-run
+          python3 scripts/publish_release.py --repo "$GITHUB_REPOSITORY" --tag "$TAG" \
             --title "kwant $VERSION for Mac and Linux" --notes-file notes.md "${flags[@]}" \
             "${assets[@]}"
 
@@ -723,6 +728,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+    outputs:
+      latest: ${{ steps.tags.outputs.latest }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -741,15 +748,22 @@ jobs:
       - name: Tags
         id: tags
         env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
           VERSION: ${{ needs.version.outputs.version }}
           PRERELEASE: ${{ needs.version.outputs.prerelease }}
         run: |
           set -euo pipefail
           image="ghcr.io/$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')/kwnt"
           tags="$image:$VERSION"
-          # a prerelease never moves :latest, as it never becomes the latest release
-          if [ "$PRERELEASE" != "true" ]; then tags="$tags,$image:latest"; fi
+          # :latest follows the rule of GitHub's latest release: never a prerelease, never back to an older version
+          latest=false
+          if [ "$PRERELEASE" != "true" ]; then
+            latest=$(python3 scripts/takes_latest.py --repo "$GITHUB_REPOSITORY" --tag "$TAG")
+          fi
+          if [ "$latest" = "true" ]; then tags="$tags,$image:latest"; fi
           echo "tags=$tags" >> "$GITHUB_OUTPUT"
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -776,7 +790,7 @@ jobs:
     uses: ./.github/workflows/dockerhub-mirror.yml
     with:
       tag: ${{ needs.version.outputs.version }}
-      latest: ${{ needs.version.outputs.prerelease != 'true' }}
+      latest: ${{ needs.image.outputs.latest == 'true' }}
     secrets:
       DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
       DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}

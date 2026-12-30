@@ -7,6 +7,7 @@ import { otherSenderLabel } from './agentConnections';
 import { parseAttachments } from './attachments';
 import type { ChatMessage } from './components/ChatView';
 import { parseInterruption, retryTargets, type RetryTarget } from './interruptions';
+import { isolationCard, parseIsolationFailed } from './isolationNotice';
 import { parseMetaObject } from './questions';
 import { runAgainId } from './routineRunAgain';
 import { phaseOf, type PrepushCard } from './dev/prepush';
@@ -227,6 +228,9 @@ export function actionName(action: AskAction, bot: string): string {
   }
 }
 
+/** A Retry that stopped on purpose, so nothing went out twice. Not a failure: pressing it again isn't the way on. */
+export class RetryStopped extends Error {}
+
 /**
  * A failed press in plain words (errors-once IR-04/IR-18): plainError() picks the headline, a server sentence written
  * for people stays as the reason, and raw text ("database is locked", HTTP codes) goes behind Show details. The
@@ -236,7 +240,7 @@ export function failPlain(what: AskAction | 'dismiss', err: unknown, bot: string
   const verb =
     what === 'dismiss' ? 'mark it handled' : what === 'continue' ? 'continue' : what === 'ask_again' ? 'ask again' : what === 'run_again' ? 'run it again' : 'retry';
   const p = plainError(err ?? '', { what: verb });
-  if (what === 'dismiss' || p.tone !== 'bad') return p;
+  if (what === 'dismiss' || p.tone !== 'bad' || err instanceof RetryStopped) return p;
   const tail = `If it keeps failing, write to ${bot}.`;
   return { ...p, why: p.why ? `${p.why} ${tail}` : tail };
 }
@@ -268,8 +272,8 @@ export function askLine(item: Pick<AwayItem, 'kind' | 'title' | 'summary' | 'que
   return bare(title);
 }
 
-/** The advice a stopped notice ends with (`src/server/stopped.rs`), which the band's hint already gives by its button. */
-const RETRY_IN_CHAT = /\s*Retry in the chat sends your message again\.\s*$/;
+/** The advice a stopped notice ends with (`src/server/stopped.rs`, `too_late` in `kept_messages.rs`), which the band's hint already gives by its button. */
+const RETRY_IN_CHAT = /\s*(?:Retry in the chat sends your message again|Send it again in the chat)\.\s*$/;
 
 /**
  * The band's line: the whole line, minus a trailing "Retry in the chat…" when the band has its own Retry (33h, minor d).
@@ -508,6 +512,25 @@ export const stripOnlyGaveUpNotice = (
   const notice = messages.find((m) => m.id === asks[0].message_id);
   return !!notice && !!parseInterruption(notice)?.account;
 };
+
+/**
+ * isolation-notice-once: the messages behind the strip's stopped asks whose "Claude's sealed box couldn't start" card in
+ * this chat says it all and is the place to retry. ChatView leaves such an ask out of the strip while its card is on
+ * screen. A card without a Retry of its own (`hasRetry`) doesn't count: the strip has the only one. Once the person has
+ * written after the card it does count again, since its Retry goes because it was used.
+ */
+export const isolationCardAsks = (
+  asks: Array<Pick<AwayItem, 'kind'> & { message_id?: string | null }>,
+  messages: ChatMessage[],
+  hasRetry: (messageId: string) => boolean,
+): string[] =>
+  asks.flatMap((a) => {
+    const at = a.kind === 'stopped' && a.message_id ? messages.findIndex((m) => m.id === a.message_id) : -1;
+    const meta = at < 0 ? null : parseIsolationFailed(messages[at]);
+    if (!meta) return [];
+    const retries = isolationCard(meta, messages[at].text).actions.includes('retry') && hasRetry(messages[at].id);
+    return retries || messages.slice(at + 1).some((m) => m.sender_role === 'user') ? [messages[at].id] : [];
+  });
 
 
 /**

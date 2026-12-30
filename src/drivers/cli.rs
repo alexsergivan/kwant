@@ -2301,6 +2301,13 @@ impl Driver for CliDriver {
                 if let Some(ctx) = &input.mcp {
                     // Isolated: the config lives where the container sees it, and lists only
                     // kwnt's own endpoints (through the broker); the bot's other servers stay off
+                    // A sign-in kwnt added is asked for by a helper, so it can be renewed while the turn
+                    // runs. Where that can't work, the header is written as it is now
+                    let mut helper = crate::mcp::sign_in::helper_binary()
+                        .filter(|_| isolated.is_none() && ctx.sign_ins.is_some() && self.tool_kind == "claude");
+                    if helper.is_some() && !super::engines::claude_takes_header_helper(&bin_path).await {
+                        helper = None;
+                    }
                     let written = match isolated.as_mut() {
                         Some(t) => t.write_mcp_config(ctx).map(|(path, dropped)| {
                             if !dropped.is_empty() {
@@ -2308,7 +2315,7 @@ impl Driver for CliDriver {
                             }
                             (std::ffi::OsString::from(path), None, dropped)
                         }),
-                        None => crate::mcp::cli_config::write_claude_config(ctx)
+                        None => crate::mcp::cli_config::write_claude_config_with(ctx, helper)
                             .map(|file| (file.path.clone().into_os_string(), Some(file), Vec::new())),
                     };
                     match written {
@@ -3750,6 +3757,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
                 records: Default::default(),
                 kwnt_only: false,
                 media: None,
+                sign_ins: None,
             }
         }
 
