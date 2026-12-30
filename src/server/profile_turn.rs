@@ -457,12 +457,20 @@ fn own_accounts<'a>(
 /// the lenient bar (an unchecked profile counts) so turns right after startup, before any
 /// sign-in check, still reach a profile that is in fact signed in.
 pub async fn profile_engines(state: &AppState, space: &SpaceId) -> HashSet<Engine> {
+    engines_with_accounts(state, space, true).await
+}
+
+/// [`profile_engines`]. `refused_keys`: an account whose key was refused ([`key_refused`]) counts too.
+async fn engines_with_accounts(state: &AppState, space: &SpaceId, refused_keys: bool) -> HashSet<Engine> {
     let Some((profiles, avail)) = accounts(state, space).await else {
         return HashSet::new();
     };
     [Engine::Claude, Engine::Codex, Engine::Grok, Engine::Custom, Engine::Mistral]
         .into_iter()
-        .filter(|f| !own_accounts(state, &profiles, *f, &avail, SignInBar::NotSignedOut).is_empty())
+        .filter(|f| {
+            let own = own_accounts(state, &profiles, *f, &avail, SignInBar::NotSignedOut);
+            own.into_iter().any(|p| refused_keys || !key_refused(p, &avail))
+        })
         .collect()
 }
 
@@ -546,8 +554,9 @@ pub async fn ready_accounts(state: &AppState, space: &SpaceId) -> usize {
 }
 
 /// Whether the provider refused this account's key and nothing has worked on it since. Only for what
-/// the person is shown as ready: a turn still tries the account, as nothing else would find out that
-/// its key works again. So this isn't part of [`is_ready`], which also decides what may run.
+/// the person is shown as ready and for how long a kept message waits ([`can_answer`]): a turn still
+/// tries the account, as nothing else would find out that its key works again. So this isn't part of
+/// [`is_ready`], which also decides what may run.
 fn key_refused(p: &LlmProfile, avail: &Availability) -> bool {
     p.kind == "api_key" && avail.states.get(&p.id).is_some_and(|s| s.last_error.as_deref() == Some("auth"))
 }
@@ -889,12 +898,29 @@ impl Stuck {
 /// one check a turn and a routine that is about to start share. Empty only for a bot pinned to Custom
 /// API, which runs on its account even when that account's last check failed.
 pub async fn can_run(state: &AppState, space: &SpaceId, pin: &str) -> Result<Vec<crate::drivers::ModelDescriptor>, Stuck> {
+    models_for(state, space, pin, true).await
+}
+
+/// [`can_run`] for a message kwant keeps until an account works again: a key the provider refused
+/// doesn't count until it is replaced or a turn is answered on it. With [`can_run`] the message would
+/// only be refused again.
+pub async fn can_answer(state: &AppState, space: &SpaceId, pin: &str) -> Result<(), Stuck> {
+    models_for(state, space, pin, false).await.map(|_| ())
+}
+
+/// [`can_run`], or with `refused_keys` false [`can_answer`].
+async fn models_for(
+    state: &AppState,
+    space: &SpaceId,
+    pin: &str,
+    refused_keys: bool,
+) -> Result<Vec<crate::drivers::ModelDescriptor>, Stuck> {
     use crate::drivers::engines::SECOND_LOOK;
     // A space made or moved in since the start gets its "kwant AI" account now (hosted only)
     if state.config.hosted {
         super::hosted_ai::seed_space(state, space).await;
     }
-    let profile_engines = profile_engines(state, space).await;
+    let profile_engines = engines_with_accounts(state, space, refused_keys).await;
     let host_off = host_off(state, space).await;
     let models = crate::drivers::detect_available_models(&state.db, &state.engines, &profile_engines, &host_off).await;
     if !models.is_empty() || pinned_to_custom(state, pin) {
