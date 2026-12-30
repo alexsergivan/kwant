@@ -561,6 +561,46 @@ fn address_page(path: &str) -> Option<&'static str> {
             <button formaction='/search'>Continue</button></form>",
         "/same/button-checkout" => "<!doctype html><title>same</title><form action='/search'>\
             <input type=hidden name=action value=x><button formaction='/shop/checkout/confirm'>Continue</button></form>",
+        // forms where Enter in the first field sends to a checkout
+        "/enter/inside" => "<!doctype html><title>enter</title><form action='/save'><input aria-label=Email>\
+            <button formaction='/shop/checkout/confirm'>Continue</button></form>",
+        "/enter/input" => "<!doctype html><title>enter</title><form action='/save'><input aria-label=Email>\
+            <input type=submit value=Continue formaction='/shop/checkout/confirm'></form>",
+        "/enter/outside" => "<!doctype html><title>enter</title><button form=order formaction='/shop/checkout/confirm'>Continue</button>\
+            <form id=order action='/save'><input aria-label=Email><button>Save</button></form>",
+        "/enter/image" => "<!doctype html><title>enter</title><form action='/save'><input aria-label=Email>\
+            <input type=image alt=Continue formaction='/shop/checkout/confirm'><button>Save</button></form>",
+        "/enter/relative" => "<!doctype html><base href='/shop/checkout/'><title>enter</title><form action='/save'>\
+            <input aria-label=Email><button formaction=confirm>Continue</button></form>",
+        "/enter/named" => "<!doctype html><title>enter</title><form action='/save'><input aria-label=Email>\
+            <input type=hidden name=action value=x><input type=hidden name=elements value=x>\
+            <input type=hidden name=getRootNode value=x><button formaction='/shop/checkout/confirm'>Continue</button></form>",
+        "/enter/after-others" => "<!doctype html><title>enter</title><form action='/save'><input aria-label=Email>\
+            <button type=button>Show</button><button type=reset>Clear</button>\
+            <button formaction='/shop/checkout/confirm'>Continue</button></form>",
+        // Chrome goes on to the next button from a date, not from a text box
+        "/enter/date" => "<!doctype html><title>enter</title><form action='/save'><input type=date aria-label=Email>\
+            <button disabled>Save</button><button formaction='/shop/checkout/confirm'>Continue</button></form>",
+        "/enter/component" => "<!doctype html><title>enter</title><div id=host></div><script>\
+            host.attachShadow({mode: 'open', delegatesFocus: true}).innerHTML = `<form action='/save'>\
+            <input aria-label=Email><button formaction='/shop/checkout/confirm'>Continue</button></form>`</script>",
+        // what Enter does in a box of many lines is up to the page
+        "/notes" => "<!doctype html><title>notes</title><form action='/save'><textarea aria-label=Email></textarea>\
+            <button>Save</button><button formaction='/shop/checkout/confirm'>Continue</button></form>",
+        // forms where Enter in the first field doesn't
+        "/other/second" => "<!doctype html><title>other</title><form action='/save'><input aria-label=Email>\
+            <button>Save</button><button formaction='/shop/checkout/confirm'>Continue</button></form>",
+        "/other/disabled" => "<!doctype html><title>other</title><form action='/save'><input aria-label=Email>\
+            <button disabled>Save</button><button formaction='/shop/checkout/confirm'>Continue</button></form>",
+        "/other/search" => "<!doctype html><title>other</title><form action='/search'><input name=q aria-label=Email>\
+            <button formaction='/search/all'>Search</button></form>\
+            <form action='/save'><button formaction='/shop/checkout/confirm'>Continue</button></form>",
+        "/other/newsletter" => "<!doctype html><title>other</title><form id=news action='/newsletter'>\
+            <input type=email aria-label=Email><button>Join</button></form>\
+            <form action='/shop/checkout/confirm'><button>Continue</button></form>",
+        "/other/login" => "<!doctype html><title>other</title><form action='/login'><input aria-label=Email>\
+            <input type=password name=p><button formaction='/login/two'>Sign in</button></form>\
+            <button formaction='/shop/checkout/confirm'>Continue</button>",
         // the page's own change to a built-in stops kwnt's script from reading it
         "/unread" | "/checkout/unread" => "<!doctype html><title>unread</title><button>Continue</button>\
             <script>Array.prototype.slice = function () { throw new Error('unreadable') }</script>",
@@ -764,4 +804,237 @@ async fn typing_by_number_on_an_unread_page_follows_the_click_address_rule() {
     let (status, page) = post_act(&e.app, &e.bot.id, typing).await;
     assert_eq!(status, StatusCode::OK);
     assert!(page["error"].as_str().unwrap_or("").starts_with("Not done: this looks like a payment"), "{page}");
+}
+
+/// Gives the first element that matches `selector` the focus.
+async fn focus(ctrl: &kwnt::sandbox::BrowserController, selector: &str) {
+    let js = format!("document.querySelector({}).focus()", json!(selector));
+    ctrl.send_cdp_command("Runtime.evaluate", json!({ "expression": js })).await.unwrap();
+}
+
+/// What a line break typed without a number says in the element `selector` finds on `/{path}`:
+/// the same as the Enter key.
+async fn line_break_and_enter(e: &Env, base: &str, path: &str, selector: &str) -> Option<String> {
+    let ctrl = open(e, &format!("{base}/{path}")).await;
+    focus(&ctrl, selector).await;
+    let enter = pay(e, json!({"action": "key", "key": "Enter"})).await;
+    assert_eq!(pay(e, json!({"action": "type", "text": "\n"})).await, enter, "{selector} on /{path}");
+    enter
+}
+
+#[tokio::test]
+async fn a_line_break_typed_alone_asks_like_enter() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    for (path, selector, says) in [
+        ("card", "[name=name]", "card fields"),
+        ("card", "[name=cvc]", "card fields"),
+        ("text", "textarea", "card fields"),
+        ("form", "[name=email]", "sends to a checkout"),
+        ("checkout", "[aria-label='Full name']", "Enter on a checkout page"),
+    ] {
+        let why = line_break_and_enter(&e, &base, path, selector).await;
+        assert!(why.as_deref().is_some_and(|w| w.contains(says)), "{selector} on /{path}: {why:?}");
+    }
+    // A page that can't be read still goes by its address
+    let ctrl = open(&e, &format!("{base}/checkout/unread")).await;
+    assert!(ctrl.payment_signals(None).await.is_err(), "the page can't be read");
+    assert!(pay(&e, json!({"action": "type", "text": "\n"})).await.is_some());
+}
+
+#[tokio::test]
+async fn a_line_break_typed_alone_by_number_asks_like_enter_there() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    for (path, line, says) in [
+        ("text", r#""CVC""#, "card fields"),
+        ("text", r#""Amount""#, "card fields"),
+        ("form", r#""Email""#, "sends to a checkout"),
+        ("checkout", r#""Full name""#, "Enter on a checkout page"),
+    ] {
+        open(&e, &format!("{base}/{path}")).await;
+        let typing = json!({"action": "type", "ref": ref_of(&listed(&e).await, line), "text": "\n"});
+        let why = pay(&e, typing).await;
+        assert!(why.as_deref().is_some_and(|w| w.contains(says)), "{line} on /{path}: {why:?}");
+    }
+}
+
+/// The forms of [`address_page`] where Enter in the first field sends to a checkout.
+const PAY_FORMS: &[&str] = &[
+    "enter/inside", "enter/input", "enter/outside", "enter/image", "enter/relative", "enter/named", "enter/after-others", "enter/date", "enter/component",
+];
+/// The ones where it doesn't.
+const OTHER_FORMS: &[&str] = &["other/second", "other/disabled", "other/search", "other/newsletter", "other/login"];
+
+/// What Enter in the first field on `/{path}` says. A line break typed alone, also by the field's
+/// number, says the same.
+async fn enter_in_the_first_field(e: &Env, base: &str, path: &str) -> Option<String> {
+    let enter = line_break_and_enter(e, base, path, "form > input, form > textarea, #host").await;
+    let typing = json!({"action": "type", "ref": ref_of(&listed(e).await, r#""Email""#), "text": "\n"});
+    assert_eq!(pay(e, typing).await, enter, "by number on /{path}");
+    enter
+}
+
+#[tokio::test]
+async fn enter_on_payment_forms_is_checked() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    let mut missed = Vec::new();
+    for path in PAY_FORMS.iter().chain(&["notes"]) {
+        let why = enter_in_the_first_field(&e, &base, path).await;
+        if !why.as_deref().is_some_and(|w| w.contains("sends to a checkout") && w.contains("/shop/checkout/confirm")) {
+            missed.push((path, why));
+        }
+    }
+    assert!(missed.is_empty(), "{missed:?}");
+    // The shell bots' API can't ask, so it leaves the form alone
+    let ctrl = open(&e, &format!("{base}/enter/inside")).await;
+    for args in [json!({"action": "key", "key": "Enter"}), json!({"action": "type", "text": "\n"})] {
+        focus(&ctrl, "input").await;
+        let (status, page) = post_act(&e.app, &e.bot.id, args.clone()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(page["error"].as_str().unwrap_or("").starts_with("Not done: this looks like a payment"), "{args}: {page}");
+        assert_eq!(title(&ctrl).await, "enter", "{args}: the form was not sent");
+    }
+}
+
+#[tokio::test]
+async fn enter_on_ordinary_forms_is_left_alone() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    for path in OTHER_FORMS {
+        assert_eq!(enter_in_the_first_field(&e, &base, path).await, None, "/{path}");
+    }
+    // Nor do other keys and other text on a payment form
+    let ctrl = open(&e, &format!("{base}/enter/inside")).await;
+    focus(&ctrl, "input").await;
+    for args in [json!({"action": "key", "key": " "}), json!({"action": "key", "key": "Tab"}), json!({"action": "type", "text": "hello\n"})] {
+        assert_eq!(pay(&e, args.clone()).await, None, "{args}");
+    }
+}
+
+/// The forms do what the two tests above take them to do, in the Chrome that runs them.
+#[tokio::test]
+async fn enter_sends_the_test_forms_where_they_say() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    let enter = json!({"type": "keyDown", "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13, "text": "\r"});
+    for (path, pays) in PAY_FORMS.iter().map(|p| (p, true)).chain(OTHER_FORMS.iter().map(|p| (p, false))) {
+        let ctrl = open(&e, &format!("{base}/{path}")).await;
+        focus(&ctrl, "form > input, #host").await;
+        ctrl.send_cdp_command("Input.dispatchKeyEvent", enter.clone()).await.unwrap();
+        let mut at = String::new();
+        let looks = if pays { 100 } else { 10 };
+        for _ in 0..looks {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            at = ctrl.sync_location().await.map(|(url, _)| url).unwrap_or_default();
+            if at.contains("/checkout/") {
+                break;
+            }
+        }
+        assert_eq!(at.contains("/shop/checkout/confirm"), pays, "/{path} went to {at}");
+    }
+}
+
+/// The line break really sends the made-up card form, so it waits for a yes, and the shell bots'
+/// API, which can't ask, leaves it.
+#[tokio::test]
+async fn a_card_form_is_not_sent_by_a_typed_line_break_without_a_yes() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    let inner = mcp_runtime::BrokerApprover {
+        db: e.state.db.clone(),
+        data_dir: e.state.config.data_dir.clone(),
+        broker: e.state.broker.clone(),
+        events: e.state.event_sender.clone(),
+        timeout: Duration::from_millis(300),
+        conversation: "c-pay".into(),
+        chat: None,
+        always_ask: false,
+        strict_ask: false,
+        started_by: None,
+        steps: Default::default(),
+    };
+    let approver = SelfToolsApprover {
+        inner: Arc::new(inner),
+        always_ask: false,
+        browser: Some((e.state.clone(), e.bot.id.clone())),
+    };
+    let ctrl = open(&e, &format!("{base}/card")).await;
+    let by_number = json!({"action": "type", "ref": ref_of(&listed(&e).await, r#""CVC""#), "text": "\n"});
+    for typing in [json!({"action": "type", "text": "\n"}), by_number] {
+        focus(&ctrl, "[name=cvc]").await;
+        assert_eq!(approver.decide(act_request(&e, typing.clone())).await, ApprovalOutcome::Unanswered, "{typing}");
+        let (status, page) = post_act(&e.app, &e.bot.id, typing.clone()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(page["error"].as_str().unwrap_or("").starts_with("Not done: this looks like a payment"), "{typing}: {page}");
+        assert!(page["payment"].as_str().unwrap_or("").contains("card fields"), "{typing}: {page}");
+        assert_eq!(title(&ctrl).await, "card", "{typing}: the form was not sent");
+    }
+    // Typed past the check, the same line break sends the form
+    focus(&ctrl, "[name=cvc]").await;
+    ctrl.send_cdp_command("Input.insertText", json!({"text": "\n"})).await.unwrap();
+    assert_eq!(title(&ctrl).await, "sent");
+}
+
+#[tokio::test]
+async fn a_line_break_asks_nothing_new_where_enter_does_not_or_with_other_text() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    // A plain search box, with and without a number
+    for path in ["form", "plain"] {
+        assert_eq!(line_break_and_enter(&e, &base, path, "[name=q]").await, None, "/{path}");
+        let r = ref_of(&listed(&e).await, r#""Search""#);
+        assert_eq!(pay(&e, json!({"action": "type", "ref": r, "text": "\n"})).await, None, "/{path}");
+    }
+    // Text that ends in a line break doesn't send the card form, so it doesn't ask
+    let ctrl = open(&e, &format!("{base}/card")).await;
+    focus(&ctrl, "[name=name]").await;
+    let hello = json!({"action": "type", "text": "hello\n"});
+    assert_eq!(pay(&e, hello.clone()).await, None);
+    let (_, page) = post_act(&e.app, &e.bot.id, hello).await;
+    assert!(page.get("error").is_none(), "{page}");
+    assert_eq!(title(&ctrl).await, "card");
+    // By number on a page that can't be read: the click's address rule, as today
+    for path in ["unread", "checkout/unread"] {
+        let ctrl = open(&e, &format!("{base}/{path}")).await;
+        assert!(ctrl.payment_signals(None).await.is_err(), "the page can't be read");
+        let typing = json!({"action": "type", "ref": 1, "text": "\n"});
+        assert_eq!(pay(&e, typing).await.is_some(), path.starts_with("checkout"), "/{path}");
+    }
 }

@@ -1257,6 +1257,26 @@ pub fn choose_model_near(models: &[EngineModel], pinned: Option<&str>, tier: Tie
     choose_model(models, pinned, tier)
 }
 
+/// The model a bot's settings ask for, on an account whose models the server has no list of. The driver matches
+/// it against the provider's own list, so the bot gets the model it would get if the server had that list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModelWish {
+    /// The model named in the settings: a full id, or a short name like "sonnet".
+    Named(String),
+    /// The turn moved here from another engine, so only the tier of the bot's model counts.
+    Tier(Tier),
+}
+
+impl ModelWish {
+    /// The wished model among `listed`. `tier` is the turn's own.
+    pub fn choose(&self, listed: &[EngineModel], tier: Tier) -> Option<ModelChoice> {
+        match self {
+            ModelWish::Named(name) => choose_model(listed, Some(name), tier),
+            ModelWish::Tier(own) => choose_model_near(listed, None, *own),
+        }
+    }
+}
+
 /// The models a turn on `id` can pick from: the last check's, or for Claude Code (whose aliases
 /// never change) its aliases even when the host's own login is out and an account runs it.
 pub fn known_models(engines: &EngineRegistry, id: EngineId) -> Vec<EngineModel> {
