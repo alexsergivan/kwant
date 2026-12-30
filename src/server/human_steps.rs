@@ -504,6 +504,28 @@ async fn close_with(state: &AppState, id: &str, status: &'static str, reason: Op
     Some(s)
 }
 
+/// Holds step `s`'s thread as being answered, from before it closes until the turn with its outcome
+/// has its own job (see [`super::questions::Answering`]). In between nothing else shows that its
+/// hand-off goes on.
+fn hold_answer<'a>(state: &'a AppState, s: &HumanStep) -> Option<super::questions::Answering<'a>> {
+    s.thread_id.as_deref().map(|t| state.questions.hold_answer(t))
+}
+
+/// Closes the steps bot `kwant_id` still has open in `thread_id`, with why, because its hand-off there
+/// goes on or ends without them, so no card is left that would start the same work again. One that a
+/// running turn waits on stays. Starts no turn.
+pub(super) async fn close_left(state: &AppState, kwant_id: &str, thread_id: &str, why: &str) {
+    for s in state.db.list_human_steps(Some("open"), Some(thread_id), None).await.unwrap_or_default() {
+        if s.kwant_id != kwant_id || state.human_steps.is_waiting(&s.id) {
+            continue;
+        }
+        if let Some(s) = close_with(state, &s.id, "cancelled", Some(why)).await {
+            say_closed(state, &s, why, None).await;
+            tracing::info!(human_step_id = %s.id, thread_id, why, "closed a step its hand-off doesn't need any more");
+        }
+    }
+}
+
 /// Whether a human step holds this browser page (a job's page, or the team page): bot actions
 /// on it wait until it closes. Other pages of the team are not held.
 pub async fn browser_is_held(state: &AppState, page: &str) -> bool {
@@ -1190,6 +1212,8 @@ async fn watch_captcha(state: AppState, id: String, mut seen: bool) {
 /// Closes a CAPTCHA step kwnt decided on (gone or timed out) and tells the bot: the waiting turn
 /// at once, or a new turn in the chat if it already ended.
 async fn settle(state: &AppState, id: &str, outcome: Outcome) {
+    let Ok(Some(open)) = state.db.get_human_step(id).await else { return };
+    let _answering = hold_answer(state, &open);
     let Some(s) = close(state, id, outcome.status()).await else { return };
     tracing::info!(human_step_id = %s.id, status = %s.status, "CAPTCHA step closed by kwnt");
     if !state.human_steps.wake(&s.id, outcome) {
@@ -1263,6 +1287,7 @@ async fn finish(state: &AppState, id: &str, outcome: Outcome) -> Response {
     if s.status != "open" {
         return error(StatusCode::CONFLICT, format!("the step is already {}", s.status));
     }
+    let answering = hold_answer(state, &s);
     let Some(s) = close(state, id, outcome.status()).await else {
         return error(StatusCode::CONFLICT, "the step was just closed");
     };
@@ -1282,6 +1307,7 @@ async fn finish(state: &AppState, id: &str, outcome: Outcome) -> Response {
     if !live {
         resume(state, &s, outcome).await;
     }
+    drop(answering);
     let siblings = match outcome {
         Outcome::Done => close_signed_in_siblings(state, &s).await,
         _ => Vec::new(),
@@ -1343,6 +1369,8 @@ async fn bot_name(state: &AppState, kwant_id: &str) -> String {
 /// `closed_reason`, so it reads like the person's Done and is never passed on as a request), and
 /// tells its bot when `carry_on`: the waiting turn, or a new one. `false` when it wasn't open.
 async fn close_sibling(state: &AppState, id: &str, by: &HumanStep, reason: &str, carry_on: bool) -> bool {
+    let Ok(Some(open)) = state.db.get_human_step(id).await else { return false };
+    let _answering = hold_answer(state, &open);
     let Some(s) = close_with(state, id, Outcome::Done.status(), Some(reason)).await else { return false };
     say_closed(state, &s, reason, Some(by)).await;
     if carry_on && !state.human_steps.wake(&s.id, Outcome::Done) {
@@ -1483,12 +1511,14 @@ pub async fn close_gone_sign_ins(state: &AppState, shown: &str) -> Vec<String> {
             continue;
         }
         let reason = page_gone_reason(&bot_name(state, &step.kwant_id).await);
+        let answering = hold_answer(state, &step);
         let Some(s) = close_with(state, &step.id, Outcome::ResolvedAuto.status(), Some(&reason)).await else { continue };
         tracing::info!(human_step_id = %s.id, sandbox_target = %target, "the sign-in page is gone from the step's page: closed it");
         say_closed(state, &s, &reason, None).await;
         if !state.human_steps.wake(&s.id, Outcome::ResolvedAuto) {
             resume(state, &s, Outcome::ResolvedAuto).await;
         }
+        drop(answering);
         closed.push(s.id.clone());
         closed.extend(close_signed_in_siblings(state, &s).await);
     }

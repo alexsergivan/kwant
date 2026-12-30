@@ -349,7 +349,8 @@ async fn verdict(scope: &TurnScope, lead: &Kwant, snap: &Snapshot, reply: &str) 
     if delegations.iter().any(|d| !before.contains(&d.id) || d.is_open()) {
         return Verdict::Moving;
     }
-    // A question card waits on the person here, or in a thread of this request's hand-offs
+    // A question card waits on the person here, or in a thread of this request's hand-offs (there also
+    // a step they were asked to do)
     if question_open(state, lead, &snap.context).await {
         return Verdict::Moving;
     }
@@ -360,7 +361,7 @@ async fn verdict(scope: &TurnScope, lead: &Kwant, snap: &Snapshot, reply: &str) 
         return Verdict::Moving;
     }
     for d in delegations.iter().filter(|d| since.is_none_or(|s| d.created_at >= s)) {
-        if question_open(state, lead, &d.thread_id).await {
+        if question_open(state, lead, &d.thread_id).await || super::delegation::waits_for_the_person(state, d).await {
             return Verdict::Moving;
         }
     }

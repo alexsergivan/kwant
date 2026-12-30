@@ -81,13 +81,14 @@ impl QuestionHub {
         self.answering.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn hold_answer(&self, thread_id: &str) -> Answering<'_> {
+    /// Holds `thread_id` as being answered (see [`Answering`]). Also for a step the person did there.
+    pub(super) fn hold_answer(&self, thread_id: &str) -> Answering<'_> {
         *self.answering().entry(thread_id.to_string()).or_default() += 1;
         Answering { hub: self, thread_id: thread_id.to_string() }
     }
 
-    /// Whether an answer to a question asked in this thread is on its way to its bot: the question
-    /// may be closed already, but the turn with the answer hasn't begun.
+    /// Whether an answer to a question (or a Done or Skip on a step) asked in this thread is on its way
+    /// to its bot: it may be closed already, but the turn with the answer hasn't begun.
     pub fn is_being_answered(&self, thread_id: &str) -> bool {
         self.answering().contains_key(thread_id)
     }
@@ -99,7 +100,7 @@ impl QuestionHub {
 /// this, nothing of the hand-off would seem to run, and a task that waits for its result would start
 /// with the old one (see [`super::delegation::follow_ups`]). Not a job of the thread: a Stop would
 /// count it as stopped, and the turn would begin all the same.
-struct Answering<'a> {
+pub(super) struct Answering<'a> {
     hub: &'a QuestionHub,
     thread_id: String,
 }
@@ -230,6 +231,16 @@ async fn close_via(
         super::decide::note_answer(state, &q).await;
     }
     Ok(Some(q))
+}
+
+/// Closes the questions bot `kwant_id` still has open in `thread_id`, with why, because its hand-off
+/// there goes on or ends without the answer. One that a running turn waits on stays. Starts no turn.
+pub(super) async fn close_left(state: &AppState, kwant_id: &str, thread_id: &str, why: &str) {
+    for q in state.db.list_questions(Some("open"), Some(thread_id), None).await.unwrap_or_default() {
+        if q.kwant_id == kwant_id && !state.questions.is_waiting(&q.id) {
+            let _ = close_via(state, &q.id, Some(q.clone()), "cancelled", None, None, Some(why)).await;
+        }
+    }
 }
 
 // Agent tool
