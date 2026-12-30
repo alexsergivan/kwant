@@ -6,7 +6,7 @@
 import { Api, Env, Live, backoff, screenSignIn } from '../api';
 import { AVATARS, Kid, creature, fmt, h, icon, quizmaster, svg } from '../dom';
 import { Rects } from '../art';
-import { winVerb } from '../../../src/winVerb';
+import { pointWord, winVerb } from '../../../src/winVerb';
 import { qrPath } from './qr';
 import { ScreenView, screenFrom } from './view';
 
@@ -480,7 +480,7 @@ export class ScreenApp {
             { class: `pod p${place}`, value: String(r.rank) },
             h('div', { class: 'crew', 'aria-hidden': 'true' }, crew.map((n) => this.crew(n, 'cc'))),
             h('p', { class: 'tn' }, r.name),
-            h('p', { class: 'ts tab' }, `${fmt(r.score)} points`),
+            h('p', { class: 'ts tab' }, `${fmt(r.score)} ${pointWord(r.score)}`),
             h('div', { class: `blk t${c}`, 'aria-hidden': 'true' }, String(r.rank)),
           );
         }),

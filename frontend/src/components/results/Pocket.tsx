@@ -55,7 +55,7 @@ import { DeskCard, validDesk } from './PocketDesk';
 import { QueueCard, validQueue } from './PocketQueue';
 import { SplitCard, validSplit } from './PocketSplit';
 import { MadeChips, MadeSection, madeView, useMadeApp } from './PocketMade';
-import { winVerb } from '../../winVerb';
+import { endedWinner, pointWord, somebodyWon, winVerb } from '../../winVerb';
 import type { RendererProps } from './registry';
 
 // ---------------------------------------------------------------------------------------------------
@@ -896,18 +896,19 @@ const Body: React.FC<{ block: PocketBlock; mode: PocketJoinMode; setMode: (m: Po
     }
     case 'ended': {
       const e = block.ended;
+      const winner = endedWinner(block);
       return (
         <ul className="flex flex-col gap-2">
-          {e?.winner && (
+          {winner && (
             <Row
               icon={<Trophy size={15} />}
               aside={
-                <Sticker tone="holo" size="sm" icon={<Trophy size={10} aria-hidden="true" />} ariaLabel={`Winners: ${e.winner.name}`}>
+                <Sticker tone="holo" size="sm" icon={<Trophy size={10} aria-hidden="true" />} ariaLabel={`Winners: ${winner.name}`}>
                   Winners
                 </Sticker>
               }
             >
-              Winners: <strong className="font-semibold text-zinc-50">{e.winner.name}</strong>, {num(e.winner.points)} points
+              Winners: <strong className="font-semibold text-zinc-50">{winner.name}</strong>, {num(winner.points)} {pointWord(winner.points)}
             </Row>
           )}
           {e?.stats && <Row icon={<Users size={15} />}>{e.stats}</Row>}
@@ -1192,9 +1193,6 @@ const ResultsDeleteConfirm: React.FC<{ block: PocketBlock; busy: boolean; onYes:
   );
 };
 
-/** Somebody won only if the best score is above 0: the big screen's rule (guest/src/screen/app.ts winners). */
-const somebodyWon = (best: number) => best > 0;
-
 /** Who won, as the card says it, or null when nobody scored. A quiz without teams calls its rows "Player 1",
  * "Player 2", … and keeps each name in `members` until it is deleted (quiz_kit.rs results); a team, also a team of
  * one, has a name of its own. Everyone at the top is named. */
@@ -1240,7 +1238,9 @@ const ResultsCard: React.FC<{ block: PocketBlock; results: PocketResults; ask: (
   const line = winLine(results.teams);
   const winPalette = teamPalette(win, 0);
   const startAt = Math.max(0, TEAM_PALETTES.indexOf(winPalette as (typeof TEAM_PALETTES)[number]));
-  const faces = Math.max(1, Math.min(4, win.members.length || win.players || 1));
+  // One winner: a creature per member of the team. A tie: one per winner, each in its own row's colour. At most four.
+  const top = results.teams.flatMap((t, i) => (t.points === win.points ? [teamPalette(t, i)] : []));
+  const faces = line?.tied ? top.slice(0, 4) : Array.from({ length: Math.max(1, Math.min(4, win.members.length || win.players || 1)) }, (_, i) => TEAM_PALETTES[(startAt + i) % TEAM_PALETTES.length]);
   return (
     <section className="pocket-card relative flex max-w-[680px] flex-col gap-4 overflow-hidden rounded-2xl border border-sky-800 bg-surface-raised p-4 shadow-card sm:p-[18px]" data-pocket="results" aria-label={`${block.name} results`}>
       <div className="pointer-events-none absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-sky-500/[0.07] to-transparent" aria-hidden="true" />
@@ -1256,8 +1256,8 @@ const ResultsCard: React.FC<{ block: PocketBlock; results: PocketResults; ask: (
         {line ? (
           <>
             <span className="flex shrink-0 -space-x-0.5 [&>svg]:h-[22px] [&>svg]:w-[22px] sm:[&>svg]:h-[30px] sm:[&>svg]:w-[30px]" aria-hidden="true">
-              {Array.from({ length: faces }, (_, i) => (
-                <TeamCreature key={i} palette={TEAM_PALETTES[(startAt + i) % TEAM_PALETTES.length]} size={30} />
+              {faces.map((p, i) => (
+                <TeamCreature key={i} palette={p} size={30} />
               ))}
             </span>
             <div className="min-w-[10rem] flex-1">
@@ -1265,7 +1265,7 @@ const ResultsCard: React.FC<{ block: PocketBlock; results: PocketResults; ask: (
               <p className="text-ui text-zinc-400 sm:text-meta">
                 {/* One player by name keeps the table's "Player 1" here; a tie is all named above, and nobody is ahead. */}
                 {line.tied || win.members.length === 0 ? '' : `${line.players ? win.name : win.members.join(', ')} · `}
-                {num(win.points)} {win.points === 1 ? 'point' : 'points'}{line.tied ? ' each' : results.margin ? ` · ${num(results.margin)} ahead` : ''}
+                {num(win.points)} {pointWord(win.points)}{line.tied ? ' each' : results.margin ? ` · ${num(results.margin)} ahead` : ''}
               </p>
             </div>
             {/* Phone: the sticker takes its own line, so the team name keeps the width. */}
@@ -1298,7 +1298,7 @@ const ResultsCard: React.FC<{ block: PocketBlock; results: PocketResults; ask: (
             </thead>
             <tbody>
               {[win, ...rest].map((t, i) => (
-                <tr key={`${t.name}-${i}`} className={`border-b border-hairline ${line && i === 0 ? 'bg-sky-500/[0.10] font-semibold text-zinc-50' : 'text-zinc-200'}`}>
+                <tr key={`${t.name}-${i}`} className={`border-b border-hairline ${line && t.points === win.points ? 'bg-sky-500/[0.10] font-semibold text-zinc-50' : 'text-zinc-200'}`}>
                   <td className="py-2 pl-2 tabular-nums">{i + 1}</td>
                   <td className="py-2">
                     <span className="flex items-center gap-2">
