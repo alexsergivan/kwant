@@ -438,6 +438,18 @@ impl ActivityLog {
         })
     }
 
+    /// Whether the call with the engine's id `call` ended without running, by its card: the person
+    /// said no, or it stopped waiting with no answer. Never by what the tool or the bot said.
+    pub fn never_ran(&self, call: &str) -> bool {
+        let step = self.steps.iter().rev().find(|s| s.kind == "tool" && s.call_id.as_deref() == Some(call));
+        let card_stopped = |tool: &Option<String>| self.steps.iter().any(|s| s.kind == "approval" && s.status == "stopped" && s.tool == *tool);
+        step.is_some_and(|s| match s.status {
+            "declined" => true,
+            "failed" => s.detail.as_deref() == Some(crate::mcp::NOBODY_ANSWERED_STEP_DETAIL) && card_stopped(&s.tool),
+            _ => false,
+        })
+    }
+
     /// A note from kwnt itself, such as which engine can't show its thinking.
     pub fn note(&mut self, title: &str) -> Option<Step> {
         let i = self.push("note", "ok", title.to_string())?;
