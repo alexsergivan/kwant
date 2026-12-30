@@ -190,6 +190,11 @@ macro_rules! page_reads {
 }
 pub(crate) use page_reads;
 
+/// The page's address and title.
+pub(crate) const LOCATION_JS: &str = concat!("(function () {", page_reads!(), "
+  return { url: location.href, title: get(document, 'title') };
+})()");
+
 /// `function(needle, probe)` evaluated in the page. Collects visible interactive elements (incl.
 /// open shadow roots and same-origin iframes), topmost first. After them it lists, at most 40 of
 /// each, controls that show only on hover (opacity 0 or visibility hidden inside a shown card: a
@@ -2258,7 +2263,7 @@ impl BrowserController {
 
     pub async fn refresh_location(&self) -> Result<(), BrowserError> {
         let result = self.send_cdp_command("Runtime.evaluate", json!({
-            "expression": "({url: location.href, title: document.title})", "returnByValue": true
+            "expression": LOCATION_JS, "returnByValue": true
         })).await?;
         if let Some(url) = result["result"]["value"]["url"].as_str() {
             *self.current_url.lock().await = Some(url.to_string());
@@ -2934,20 +2939,21 @@ impl BrowserController {
     /// The page as one [`Snapshot`](super::progress::Snapshot) (url, title, the rendered text in
     /// lines, scroll and field state, and focus), in one read. Also updates the stored location.
     pub async fn snapshot(&self) -> Option<super::progress::Snapshot> {
-        let expression = r#"
-            (function() {
+        let expression = concat!(r#"
+            (function() {"#, page_reads!(), r#"
                 // The rendered text, laid out in lines (hidden parts, scripts and styles left out)
-                var text = document.body ? document.body.innerText.substring(0, 10000) : '';
+                var body = get(document, 'body');
+                var text = body ? body.innerText.substring(0, 10000) : '';
                 // Lengths and checks only: a field's value never leaves the page
                 var fields = [];
-                document.querySelectorAll('input,textarea,select').forEach(function (el) {
+                run(document, 'querySelectorAll', 'input,textarea,select').forEach(function (el) {
                     fields.push((el.value || '').length + (el.checked ? 'c' : ''));
                 });
-                var a = document.activeElement;
-                var focus = a ? a.tagName + '#' + (a.id || a.name || '') : '';
-                return [location.href, document.title, text, Math.round(scrollX) + ',' + Math.round(scrollY) + '|' + fields.join(','), focus];
+                var a = get(document, 'activeElement');
+                var focus = a ? get(a, 'tagName') + '#' + (get(a, 'id') || get(a, 'name') || '') : '';
+                return [location.href, get(document, 'title'), text, Math.round(scrollX) + ',' + Math.round(scrollY) + '|' + fields.join(','), focus];
             })()
-        "#;
+        "#);
         let res = self
             .send_cdp_command("Runtime.evaluate", json!({ "expression": expression, "returnByValue": true }))
             .await
@@ -2967,8 +2973,8 @@ impl BrowserController {
     /// first), for citing what a bot read ([`super::cite`]). Frames from other sites can't be read
     /// from the page, so they are left out.
     pub async fn frame_texts(&self) -> Option<Vec<super::cite::FrameText>> {
-        let expression = r#"
-            (function() {
+        let expression = concat!(r#"
+            (function() {"#, page_reads!(), r#"
                 var out = [];
                 function walk(win, depth) {
                     var doc;
@@ -2976,7 +2982,8 @@ impl BrowserController {
                     // A frame without an address of its own (about:blank, srcdoc) can't be linked to
                     var href = String(win.location.href);
                     if (depth === 0 || !/^about:/.test(href)) {
-                        out.push([href, doc.body ? doc.body.innerText.substring(0, 200000) : '']);
+                        var body = get(doc, 'body');
+                        out.push([href, body ? body.innerText.substring(0, 200000) : '']);
                     }
                     if (depth > 3 || out.length > 20) return;
                     for (var i = 0; i < win.frames.length; i++) {
@@ -2986,7 +2993,7 @@ impl BrowserController {
                 walk(window, 0);
                 return out;
             })()
-        "#;
+        "#);
         let res = self
             .send_cdp_command("Runtime.evaluate", json!({ "expression": expression, "returnByValue": true }))
             .await
@@ -3004,17 +3011,16 @@ impl BrowserController {
     }
 
     pub async fn extract_content(&self) -> Result<String, BrowserError> {
-        let expression = r#"
-            (function() {
-                if (!document.body) return '';
-                var clone = document.body.cloneNode(true);
-                var scripts = clone.getElementsByTagName('script');
-                while(scripts.length > 0) { scripts[0].parentNode.removeChild(scripts[0]); }
-                var styles = clone.getElementsByTagName('style');
-                while(styles.length > 0) { styles[0].parentNode.removeChild(styles[0]); }
+        let expression = concat!(r#"
+            (function() {"#, page_reads!(), r#"
+                var body = get(document, 'body');
+                if (!body) return '';
+                var clone = body.cloneNode(true);
+                // One pass: a page's own remove() may leave the element where it is
+                clone.querySelectorAll('script,style').forEach(function (e) { try { e.remove(); } catch (x) {} });
                 return clone.innerText.substring(0, 10000);
             })()
-        "#;
+        "#);
         let res = self
             .send_cdp_command(
                 "Runtime.evaluate",
@@ -3095,6 +3101,13 @@ impl BrowserController {
         Ok(CaptchaHit::parse(&res["result"]["value"]))
     }
 
+    /// Whether the page has finished loading; `false` also when it can't be read.
+    pub async fn has_loaded(&self) -> bool {
+        let expression = concat!("(function () {", page_reads!(), " return get(document, 'readyState'); })()");
+        let read = self.send_cdp_command("Runtime.evaluate", json!({ "expression": expression, "returnByValue": true })).await;
+        read.is_ok_and(|v| v["result"]["value"] == "complete")
+    }
+
     /// The sign-in wall the page shows, if any (see [`SIGN_IN_PROBE_JS`]).
     pub async fn probe_sign_in(&self) -> Result<Option<&'static str>, BrowserError> {
         let res = self.send_cdp_command("Runtime.evaluate", json!({
@@ -3165,10 +3178,11 @@ impl BrowserController {
     /// Re-reads the page's real URL and title, since user clicks/keys can navigate
     /// without going through `navigate()`.
     pub async fn sync_location(&self) -> Option<(String, String)> {
+        let expression = concat!("(function () {", page_reads!(), " return [location.href, get(document, 'title')]; })()");
         let res = self
             .send_cdp_command(
                 "Runtime.evaluate",
-                json!({ "expression": "[location.href, document.title]", "returnByValue": true }),
+                json!({ "expression": expression, "returnByValue": true }),
             )
             .await
             .ok()?;

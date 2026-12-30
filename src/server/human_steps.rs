@@ -1440,11 +1440,7 @@ const SIGN_IN_LOOK_GAP: Duration = Duration::from_millis(500);
 /// One look at a page for [`past_sign_in`]: its address and the wall it shows. `None` when it
 /// couldn't be read or hasn't finished loading: unknown, never "gone".
 async fn sign_in_look(ctrl: &BrowserController) -> Option<(String, Option<&'static str>)> {
-    let ready = ctrl
-        .send_cdp_command("Runtime.evaluate", json!({"expression": "document.readyState", "returnByValue": true}))
-        .await
-        .ok()?;
-    if ready["result"]["value"].as_str() != Some("complete") {
+    if !ctrl.has_loaded().await {
         return None;
     }
     let wall = ctrl.probe_sign_in().await.ok()?;
