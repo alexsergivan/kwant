@@ -1386,19 +1386,27 @@ fn execute_single_turn(
         let reply = run_kwant_turn(&scope, &target_kwant, turn_prompt, opts).await;
         scope.state.turns.answered(&scope.job_id);
         let answered = reply.is_some();
+        // The lead's reply and the chat's "Not sent to …" line, when none of its work went out
+        let mut unsent = None;
         if let Some(reply) = reply {
             // The person's @names nobody has. One the reply repeats gets its line from the hand-offs below
             let repeated = crate::router::handoff_mentions(&reply, &[]).unknown;
             nobody.retain(|(name, _)| !repeated.iter().any(|r| same_name(r, name)));
             report_skipped(&scope, nobody).await;
-            let handed = run_handoffs(&scope, std::slice::from_ref(&target_kwant.id), &[(target_kwant.clone(), reply)], &prompt).await;
+            let handed = run_handoffs(&scope, std::slice::from_ref(&target_kwant.id), &[(target_kwant.clone(), reply.clone())], &prompt).await;
             if let Some(gate) = gate {
-                gate.handed(handed);
+                gate.handed(handed.ids);
             }
+            unsent = handed.unsent.map(|line| (reply, line));
             // Several bots asked the person something: one list of it all (when the chain is over)
             super::asks::consolidate(&scope).await;
         }
         super::delivery_plan::forget(&scope.job_id);
+        // Nobody works on what the reply says a teammate does: the lead hears it now, not whenever
+        // the person writes again (after the plan is gone: that turn isn't an answer to the message)
+        if let Some((reply, line)) = unsent {
+            Box::pin(super::keep_going::after_unsent(&scope, &target_kwant, &reply, &line)).await;
+        }
         // #1784: a step this chain ended lets the next one start without the person's nudge (after
         // the plan for the person's message is gone: that turn isn't an answer to it)
         if answered {
@@ -1686,7 +1694,17 @@ pub(super) fn run_handoffs_boxed<'a>(
     replies: &'a [(Kwant, String)],
     user_prompt: &'a str,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<String>> + Send + 'a>> {
-    Box::pin(run_handoffs(scope, already_spoken, replies, user_prompt))
+    Box::pin(async move { run_handoffs(scope, already_spoken, replies, user_prompt).await.ids })
+}
+
+/// What a reply's @mentions came to (see [`delegate_mentions`]).
+#[derive(Default)]
+pub(super) struct HandedOn {
+    /// The hand-offs they started, for the lead's push (see [`super::mention_push`]).
+    pub ids: Vec<String>,
+    /// The chat's "Not sent to …" line, when they started nothing and the lead has to know: at
+    /// least one teammate was asked for something nobody does now (see [`needs_the_lead`]).
+    pub unsent: Option<String>,
 }
 
 /// The prompt of a hand-off turn: `from` mentioned this bot in its reply `from_text` to the
@@ -1736,16 +1754,16 @@ pub(crate) fn only_greets(user_prompt: &str) -> bool {
         && !words.iter().any(|w| GO_AHEAD.contains(w))
 }
 
-/// Returns the hand-offs a team lead's @mentions started (see [`delegate_mentions`]); none for
+/// Returns what a team lead's @mentions came to (see [`delegate_mentions`]); nothing for
 /// a handoff chain, whose teammates take turns here instead.
-async fn run_handoffs(scope: &TurnScope, already_spoken: &[String], replies: &[(Kwant, String)], user_prompt: &str) -> Vec<String> {
+async fn run_handoffs(scope: &TurnScope, already_spoken: &[String], replies: &[(Kwant, String)], user_prompt: &str) -> HandedOn {
     // "Hi! @Writer and @Analyst are here too" to a "hi team!" names them; it doesn't start two more turns
     if only_greets(user_prompt) {
-        return Vec::new();
+        return HandedOn::default();
     }
     let named: Vec<(String, String)> = replies.iter().map(|(k, t)| (k.name.clone(), t.clone())).collect();
     if super::budget::pause_if_over(scope, already_spoken, &named, user_prompt).await {
-        return Vec::new();
+        return HandedOn::default();
     }
     if let [(from, text)] = replies {
         if is_team_channel_lead(scope, from).await {
@@ -1753,7 +1771,7 @@ async fn run_handoffs(scope: &TurnScope, already_spoken: &[String], replies: &[(
         }
     }
     if scope.teammates.is_empty() {
-        return Vec::new();
+        return HandedOn::default();
     }
     // (teammate, asked by, asker's text, the teammate whose result it waits for)
     type Queued = (Kwant, String, String, Option<String>);
@@ -1782,7 +1800,7 @@ async fn run_handoffs(scope: &TurnScope, already_spoken: &[String], replies: &[(
     if queue.is_empty() {
         drop(enqueue);
         report_skipped(scope, skipped).await;
-        return Vec::new();
+        return HandedOn::default();
     }
 
     let events = scope.state.event_sender.clone();
@@ -1874,7 +1892,7 @@ async fn run_handoffs(scope: &TurnScope, already_spoken: &[String], replies: &[(
 
     let _ = events.send(RuntimeEvent::DiscussionCompleted { total_turns: done + 1, context_id: Some(context_id.clone()) });
     report_skipped(scope, skipped).await;
-    Vec::new()
+    HandedOn::default()
 }
 
 /// How one bot's turn in a handoff chain ended, for a teammate that waits on its result.
@@ -1938,7 +1956,7 @@ const IN_CODE_BLOCK: &str = "the mention was inside code. Write the name as plai
 /// Why a teammate's result (a relay) doesn't hand work to a teammate still on an earlier task from
 /// this chat, and why the lead's same line to it again isn't sent. A lead's other mention of it
 /// waits for that task instead (see [`delegate_mentions`]).
-const STILL_ON_IT: &str = "still working on an earlier task from this chat";
+pub(super) const STILL_ON_IT: &str = "still working on an earlier task from this chat";
 /// What a hand-off needs couldn't be read, or it couldn't be saved: asked again it may work, so a
 /// Continue that ran into it can be pressed again (see [`super::budget::HeldBack::keep_open`]).
 const DATABASE_ERROR: &str = "database error";
@@ -1948,13 +1966,29 @@ pub const REPEATED_TASK: &str = "already asked {name} exactly this in this reque
 pub const FAILURE_STREAK: &str = "{name} failed its last 3 tasks here: do it yourself or give it to someone else";
 /// A follow-up that only credited a teammate who just reported ("As @SEO found, …").
 const CREDIT_ONLY: &str = "the mention only credited their result. To hand them more work, @mention them with the task";
+/// A bot of this space that isn't in the team.
+const OUTSIDE: &str = "not in this chat";
+/// No bot of this space has the name.
+const NOBODY: &str = "no teammate has that name here";
+
+/// lead-hears-who-wasnt-sent: whether `name`, refused with `why` in the lead's reply `text`, was asked
+/// for something nobody does now, so the lead has to know. Not when nobody was asked (no such name, a
+/// mention in code or one that only credits them), nor when they have that task already, nor about a
+/// bot outside the team when the reply ends with a `Done: …` that doesn't name it: the work is
+/// finished. What waits for the person or for an earlier step is kept apart in [`delegate_mentions`].
+fn needs_the_lead(text: &str, name: &str, why: &str) -> bool {
+    ![NOBODY, IN_CODE_BLOCK, CREDIT_ONLY, STILL_ON_IT].contains(&why)
+        && why != REPEATED_TASK.replace("{name}", name)
+        && !(why == OUTSIDE && super::keep_going::done_line(text).is_some_and(|done| !done.contains(name)))
+        && !crate::router::only_credited(text, name)
+}
 
 /// Says in the chat, and logs, the @mentions of one reply that handed nothing on, as ONE line
 /// under it: "Not sent to Social, Writer: <why>", or "Not sent to Social: <why>; Writer: <why>"
 /// when the reasons differ. The note is in the chat's history, so the speaker reads it on its next
 /// turn. Reasons don't repeat the name. An empty reason means no teammate has that name; it's
-/// worked out here.
-async fn report_skipped(scope: &TurnScope, skipped: Vec<(String, String)>) {
+/// worked out here. Returns what the line says: each reason with its names.
+async fn report_skipped(scope: &TurnScope, skipped: Vec<(String, String)>) -> Vec<(String, Vec<String>)> {
     let mut said: Vec<String> = Vec::new();
     // (reason, names), in order of first mention
     let mut groups: Vec<(String, Vec<String>)> = Vec::new();
@@ -1970,7 +2004,7 @@ async fn report_skipped(scope: &TurnScope, skipped: Vec<(String, String)>) {
             None => groups.push((why, vec![name])),
         }
     }
-    let Some(text) = refusal_line(&groups) else { return };
+    let Some(text) = refusal_line(&groups) else { return groups };
     let meta = serde_json::json!({"kind": "handoff_refused", "mention": said[0], "mentions": said});
     if let Some(saved) = scope.save(&scope.message("system", "kwnt", text), Some(meta)).await {
         let _ = scope
@@ -1978,6 +2012,7 @@ async fn report_skipped(scope: &TurnScope, skipped: Vec<(String, String)>) {
             .event_sender
             .send(RuntimeEvent::MessageAdded { message: serde_json::to_value(&saved).unwrap_or_default() });
     }
+    groups
 }
 
 /// `@name`s that match no teammate, for [`report_skipped`] (an empty reason), less the accounts the
@@ -2002,9 +2037,9 @@ async fn unknown_mention(scope: &TurnScope, name: &str) -> String {
         None => false,
     };
     if in_space {
-        "not in this chat".to_string()
+        OUTSIDE.to_string()
     } else {
-        "no teammate has that name here".to_string()
+        NOBODY.to_string()
     }
 }
 
@@ -2051,8 +2086,8 @@ pub(super) struct Relay<'a> {
 /// the channel says "database error" for each teammate asked.
 /// `resumed`: the person pressed Continue on such a notice: only the teammates it held back are
 /// handed the work, with a fresh allowance, and the notice stays open when a database error kept one
-/// of them from getting it. Returns the ids of the hand-offs it started (for the lead's push,
-/// see [`super::mention_push`]).
+/// of them from getting it. Returns the ids of the hand-offs it started and, when there are none, the
+/// line about who wasn't sent if the lead has to hear it ([`HandedOn`]).
 pub(super) async fn delegate_mentions(
     scope: &TurnScope,
     lead: &Kwant,
@@ -2061,8 +2096,8 @@ pub(super) async fn delegate_mentions(
     just_reported: &[String],
     resumed: Option<&super::budget::HeldBack>,
     relay: Option<&Relay<'_>>,
-) -> Vec<String> {
-    let Some(cid) = scope.channel_id.clone() else { return Vec::new() };
+) -> HandedOn {
+    let Some(cid) = scope.channel_id.clone() else { return HandedOn::default() };
     let names: Vec<&str> = scope.teammates.iter().map(|k| k.name.as_str()).collect();
     let found = crate::router::handoff_mentions(text, &names);
     // "@Writer, once @Analyst has the numbers…": the Writer's task waits for the Analyst's result
@@ -2080,8 +2115,8 @@ pub(super) async fn delegate_mentions(
             // Nobody is left to hand it to
             r.handed_on(&scope.state).await;
         }
-        report_skipped(scope, skipped).await;
-        return Vec::new();
+        let said = report_skipped(scope, skipped).await;
+        return HandedOn { ids: Vec::new(), unsent: unsent_line(&said, text, &[]) };
     }
     let earlier = scope.state.db.list_delegations_from_channel(&lead.id, &cid, 4 * MAX_DELEGATIONS_PER_REQUEST as i64).await;
     // When the request started; a Continue has a fresh allowance, so it counts nothing
@@ -2146,6 +2181,9 @@ pub(super) async fn delegate_mentions(
     crate::router::waited_for_first(&mut targets, |k, other| after_of.get(&k.id) == Some(&other.id));
     let mut started: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     let mut created = Vec::new();
+    // Refused by a Framework step that waits for the person or comes first, an archived chat or the
+    // same task sent a moment ago, and who was to wait for one of those: another turn changes nothing
+    let mut on_hold: Vec<String> = Vec::new();
     let mut sent = 0;
     let user = truncate_chars(user_prompt.trim(), 3000);
     let task = match relay {
@@ -2259,6 +2297,9 @@ pub(super) async fn delegate_mentions(
             }
             if awaited.is_none() && asked && own.is_none() {
                 let name = scope.teammates.iter().find(|k| &k.id == p).map(|k| k.name.clone()).unwrap_or_default();
+                if on_hold.contains(&name) {
+                    on_hold.push(specialist.name.clone());
+                }
                 skipped.push((specialist.name.clone(), format!("it was to wait for {name}'s result, and {name} wasn't sent the task")));
                 continue;
             }
@@ -2282,7 +2323,11 @@ pub(super) async fn delegate_mentions(
             relayed_from: relay.map(|r| r.source.id.clone()),
             lead_turn: None,
         };
-        match super::delegation::create_after(&scope.state, req, ended_counts).await {
+        let made = super::delegation::create_after(&scope.state, req, ended_counts).await;
+        if matches!(&made, Err((StatusCode::CONFLICT, _))) {
+            on_hold.push(specialist.name.clone());
+        }
+        match made {
             Ok(c) => {
                 started.insert(specialist.id.clone(), c.delegation.id.clone());
                 asked_now.push((specialist.id.clone(), key));
@@ -2329,12 +2374,21 @@ pub(super) async fn delegate_mentions(
             waits_for.insert(c.id.clone(), id);
         }
     }
-    report_skipped(scope, skipped).await;
+    let said = report_skipped(scope, skipped).await;
     // A notice that stays open still holds these back
     if !capped.is_empty() && !kept_open {
         super::budget::pause_capped(scope, lead, &capped, &waits_for, this_request.len() + sent, text, user_prompt).await;
     }
-    ids
+    // When some went out, the lead reads the line with their results; at the ceiling, Continue goes on
+    let nothing_sent = ids.is_empty() && capped.is_empty();
+    HandedOn { ids, unsent: if nothing_sent { unsent_line(&said, text, &on_hold) } else { None } }
+}
+
+/// The line `said` makes (see [`report_skipped`]) when the lead has to hear about at least one of the
+/// teammates its reply `text` asked ([`needs_the_lead`]), those `on_hold` aside.
+fn unsent_line(said: &[(String, Vec<String>)], text: &str, on_hold: &[String]) -> Option<String> {
+    let real = said.iter().any(|(why, names)| names.iter().any(|n| !on_hold.contains(n) && needs_the_lead(text, n, why)));
+    if real { refusal_line(said) } else { None }
 }
 
 /// Whether teammate `id`, asked in this message, was refused: an older task it is still on isn't the
@@ -10443,6 +10497,48 @@ mod tests {
         assert!(!keyed.contains("sk-path-secret"));
         assert_eq!(scrub_urls("down: https://llm.example"), "down: https://llm.example");
         assert_eq!(scrub_urls("not logged in; run `codex login`"), "not logged in; run `codex login`");
+    }
+
+    /// lead-hears-who-wasnt-sent: which reasons give the lead a turn of its own. The turn starts with
+    /// the whole line, also the part about others.
+    #[test]
+    fn a_lead_hears_only_of_work_nobody_does() {
+        use super::{unsent_line, CREDIT_ONLY, FAILURE_STREAK, IN_CODE_BLOCK, NOBODY, OUTSIDE, REPEATED_TASK, STILL_ON_IT};
+        let said = |name: &str, why: &str| vec![(why.to_string(), vec![name.to_string()])];
+        let asks = "On it. @Ben please draw the chart. @Cleo, once @Ben is done, add it to the page.";
+        let failed = FAILURE_STREAK.replace("{name}", "Ben");
+        for why in [
+            "database error",
+            failed.as_str(),
+            "a message hands work to at most 4 teammates",
+            "not in this chat",
+            "Lead already has 10 unfinished delegations; wait for one to finish",
+            "it was to wait for Cleo's result, and Cleo wasn't sent the task",
+        ] {
+            assert_eq!(unsent_line(&said("Ben", why), asks, &[]), Some(format!("Not sent to Ben: {why}")));
+        }
+        let repeated = REPEATED_TASK.replace("{name}", "Ben");
+        for why in [NOBODY, IN_CODE_BLOCK, CREDIT_ONLY, STILL_ON_IT, repeated.as_str()] {
+            assert_eq!(unsent_line(&said("Ben", why), asks, &[]), None, "{why}");
+        }
+        // Nothing was refused, or it was only credited
+        assert_eq!(unsent_line(&[], asks, &[]), None);
+        assert_eq!(unsent_line(&said("Ben", "database error"), "As @Ben found, the chart is right.", &[]), None);
+        // The reply says the work is finished and only names a bot outside the team. Not when its Done
+        // is the hand-off itself, or when a teammate was asked
+        let done = "I checked the numbers. @Ben has the raw file.\nDone: checked the numbers.";
+        assert_eq!(unsent_line(&said("Ben", OUTSIDE), done, &[]), None);
+        assert_eq!(unsent_line(&said("Ben", "database error"), done, &[]).as_deref(), Some("Not sent to Ben: database error"));
+        assert!(unsent_line(&said("Ben", OUTSIDE), "Done: handed the numbers to @Ben.", &[]).is_some());
+        // Held by a Framework step, and so is who was to wait for that one
+        let held = [
+            ("the Plan waits for approval first".to_string(), vec!["Ben".to_string()]),
+            ("it was to wait for Ben's result, and Ben wasn't sent the task".to_string(), vec!["Cleo".to_string()]),
+        ];
+        assert_eq!(unsent_line(&held, asks, &["Ben".into(), "Cleo".into()]), None);
+        // One real task among them is enough
+        let mixed = [(NOBODY.to_string(), vec!["Dot".to_string()]), ("database error".to_string(), vec!["Ben".to_string(), "Cleo".to_string()])];
+        assert_eq!(unsent_line(&mixed, asks, &["Ben".into()]).as_deref(), Some("Not sent to Dot: no teammate has that name here; Ben, Cleo: database error"));
     }
 
     /// 0.9.53 greeting-no-handoffs: a greeting, a thank-you or a goodbye hands nothing on; a request,
