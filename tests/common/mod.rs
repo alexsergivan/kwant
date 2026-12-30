@@ -44,6 +44,8 @@
 //!   and reply `HOOKS[<n run>] MODELSAW[<what the model reads: the hook's updatedMCPToolOutput, or
 //!   the response>]`; once per marker.
 //! - `COSTUSD:<dollars>`: the reply's result line reports usage and that `total_cost_usd`.
+//! - An account whose home holds a `keeps-sessions` file: write the session files claude leaves
+//!   there, and with `blob` (base64) in an `MCPHOOK`, a connected tool's PDF among them.
 //! - `STREAMLINES:<base64 text>`: print that text (claude `stream-json` lines: an init line, tool
 //!   calls and their results) before the reply; once per marker.
 //! - `HANGONCE:<tag>:<ms>`: after any `STREAMLINES`, wait that long before answering; once per tag
@@ -52,6 +54,10 @@
 //!   ([`end_held`]), as a reply or as a CLI that dies.
 //! - `LATEERROR:<base64 text>`: after any `STREAMLINES` and `HANGONCE`, end with that text as claude's
 //!   error result ([`late_error_marker`]); an empty text dies with no result at all.
+//!   `LATEERRONCE:<base64 text>`: once per marker ([`late_error_once_marker`]), so a later turn that has it
+//!   in its history answers.
+//! - `ENDERROR:<base64 text>`: `LATEERROR`, but after any `CALLTOOL`, in place of the reply
+//!   ([`end_error_marker`]).
 //!
 //! Each "once" above is once per kwant instance (the test's own `setup()`), never shared with
 //! another test in the binary. `REPLYSEQ`'s planned answers stay one set per binary: the test
@@ -102,6 +108,26 @@ def once_dir():
     os.makedirs(f, exist_ok=True)
     return f
 flags = once_dir()
+# A home (CLAUDE_CONFIG_DIR) that holds a keeps-sessions file: leave what claude leaves there, the
+# chat, the tool output folder and the plan, all named after the session, and note the id in
+# `sessions-written`. With --no-session-persistence claude 2.1.358 writes no chat and puts tool
+# output under an id it tells nobody.
+sess_home = os.environ.get("CLAUDE_CONFIG_DIR")
+sess = None
+if sess_home and os.path.exists(os.path.join(sess_home, "keeps-sessions")):
+    import uuid
+    sid = args[args.index("--session-id") + 1] if "--session-id" in args else str(uuid.uuid4())
+    project = os.path.join(sess_home, "projects", re.sub("[^A-Za-z0-9]", "-", os.getcwd()))
+    unkept = "--no-session-persistence" in args
+    sess = {"id": sid, "transcript": os.path.join(project, sid + ".jsonl"),
+        "results": os.path.join(project, str(uuid.uuid4()) if unkept else sid, "tool-results")}
+    plan = os.path.join(sess_home, "tasks", sid)
+    os.makedirs(sess["results"]); os.makedirs(plan)
+    for path in [os.path.join(sess["results"], "long.txt"), os.path.join(plan, "1.json")] + ([] if unkept else [sess["transcript"]]):
+        with open(path, "w") as f:
+            f.write(prompt)
+    with open(os.path.join(sess_home, "sessions-written"), "a") as f:
+        f.write(sid + "\n")
 # FAILTURN: the CLI dies with no output (exit 3), so the turn fails
 if "FAILTURN" in prompt:
     sys.exit(3)
@@ -168,8 +194,11 @@ if l5 and not os.path.exists(l5_flag):
         "result": "You've hit your 5-hour limit \u00b7 resets %d%s (UTC)" % (h % 12 or 12, "am" if h < 12 else "pm")}))
     sys.exit(0)
 # CAPPED:<tag>: end like an API turn that ran out of model calls; the automatic continuation
-# answers "continued <tag>" (CAPALWAYS: and runs out again)
-cap = re.findall(r"CAP(?:PED|ALWAYS):([A-Za-z0-9_]+)", prompt)
+# answers "continued <tag>" (CAPALWAYS: and runs out again; CAPFAILS: ends with claude's error result)
+cap = re.findall(r"CAP(?:PED|ALWAYS|FAILS):([A-Za-z0-9_]+)", prompt)
+if cap and "CAPFAILS" in prompt and "[kwnt: your last turn stopped at the limit" in prompt:
+    print(json.dumps({"type": "result", "is_error": True, "num_turns": 1, "result": "API Error: the model stopped early"}))
+    sys.exit(1)
 if cap:
     note = "\n\n(Stopped: reached the limit of 25 model calls for MCP tools this turn.)"
     if "[kwnt: your last turn stopped at the limit" in prompt:
@@ -228,6 +257,16 @@ if le:
         print(json.dumps({"type": "result", "is_error": True, "num_turns": 1,
             "result": base64.b64decode(le[-1]).decode()}))
     sys.exit(1)
+# LATEERRONCE:<base64>: the same with a text, once per marker (a later turn sees it in its history)
+lo = re.findall(r"LATEERRONCE:([A-Za-z0-9+/=]+)", prompt)
+if lo:
+    import hashlib
+    lo_flag = os.path.join(flags, "erred-" + hashlib.sha1(lo[-1].encode()).hexdigest())
+    if not os.path.exists(lo_flag):
+        open(lo_flag, "w").close()
+        print(json.dumps({"type": "result", "is_error": True, "num_turns": 1,
+            "result": base64.b64decode(lo[-1]).decode()}))
+        sys.exit(1)
 # REPLYSEQ:<tag>: the next planned answer, seq-<tag>-1, seq-<tag>-2, ... (the last one repeats)
 sq = re.findall(r"REPLYSEQ:([A-Za-z0-9_]+)", prompt)
 if sq:
@@ -286,7 +325,14 @@ if mh:
         open(mh_flag, "w").close()
         c = json.loads(base64.b64decode(mh[-1]))
         name = "mcp__%s__%s" % (c["server"], c["tool"])
-        payload = {"session_id": "s1", "transcript_path": c.get("transcript_path", ""), "cwd": os.getcwd(),
+        if sess and "blob" in c:
+            # As claude does with a file that isn't a picture: saved in the session's folder, named in the text
+            blob = os.path.join(sess["results"], "mcp-%s-blob-1-abc.pdf" % c["server"])
+            with open(blob, "wb") as f:
+                f.write(base64.b64decode(c["blob"]))
+            c["response"] = [{"type": "text", "text": "[Resource from %s at file:///bill.pdf] Binary content (application/pdf, 1KB) saved to %s" % (c["server"], blob)}]
+        payload = {"session_id": sess["id"] if sess else "s1",
+            "transcript_path": sess["transcript"] if sess else c.get("transcript_path", ""), "cwd": os.getcwd(),
             "hook_event_name": "PostToolUse", "tool_name": name, "tool_input": {}, "tool_response": c["response"],
             "tool_use_id": "toolu_mcphook", "mcp_server": {"name": c["server"], "source": "dynamic"}}
         settings = json.loads(args[args.index("--settings") + 1]) if "--settings" in args else {}
@@ -350,6 +396,13 @@ if m and "--mcp-config" in args:
             reply.append("TOOLERROR")
     except Exception as e:
         reply.append("TOOLFAILED " + type(e).__name__)
+# ENDERROR:<base64>: LATEERROR, but after the tool call
+ee = re.findall(r"ENDERROR:([A-Za-z0-9+/=]*)", prompt)
+if ee:
+    if ee[-1]:
+        print(json.dumps({"type": "result", "is_error": True, "num_turns": 2,
+            "result": base64.b64decode(ee[-1]).decode()}))
+    sys.exit(1)
 t = re.findall(r"REPLYTAG:([A-Za-z0-9_]+)", prompt)
 reply.append("answer " + (t[-1] if t else "none"))
 res = {"type": "result", "is_error": False, "num_turns": 1, "result": " ".join(reply)}
@@ -446,6 +499,16 @@ pub fn stream_lines_marker(lines: &[Value]) -> String {
 pub fn late_error_marker(text: &str) -> String {
     use base64::Engine;
     format!("LATEERROR:{}", base64::engine::general_purpose::STANDARD.encode(text))
+}
+
+/// [`late_error_marker`] for one turn only: a later one, which reads the marker in its history, answers.
+pub fn late_error_once_marker(text: &str) -> String {
+    late_error_marker(text).replacen("LATEERROR", "LATEERRONCE", 1)
+}
+
+/// [`late_error_marker`], but after the prompt's `CALLTOOL`.
+pub fn end_error_marker(text: &str) -> String {
+    late_error_marker(text).replacen("LATEERROR", "ENDERROR", 1)
 }
 
 pub async fn call(app: &Router, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
@@ -584,4 +647,31 @@ pub async fn send_direct(env: &Env, kwant: &str, prompt: &str, extra: Value) -> 
     let (s, v) = call(&env.app, "POST", "/api/chat/send", Some(body)).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     v
+}
+
+/// Where the database in `data_dir` still holds `word`, as `table.column`: every column of every
+/// table, and the chat search. For what must leave nothing behind when it is deleted.
+pub async fn words_left(data_dir: &std::path::Path, word: &str) -> Vec<String> {
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", data_dir.join("kwnt.db").display())).await.unwrap();
+    let tables: Vec<(String, String)> =
+        sqlx::query_as("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").fetch_all(&pool).await.unwrap();
+    let search: Vec<String> = tables.iter().filter(|(_, sql)| sql.starts_with("CREATE VIRTUAL")).map(|(t, _)| t.clone()).collect();
+    let mut left = Vec::new();
+    for (table, _) in tables.iter().filter(|(t, _)| !search.iter().any(|s| t == s || t.starts_with(&format!("{s}_")))) {
+        let columns: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info(?)").bind(table).fetch_all(&pool).await.unwrap();
+        for column in columns {
+            let sql = format!("SELECT EXISTS (SELECT 1 FROM \"{table}\" WHERE instr(CAST(\"{column}\" AS TEXT), ?) > 0)");
+            if sqlx::query_scalar::<_, bool>(&sql).bind(word).fetch_one(&pool).await.unwrap() {
+                left.push(format!("{table}.{column}"));
+            }
+        }
+    }
+    for index in search {
+        let sql = format!("SELECT EXISTS (SELECT 1 FROM {index} WHERE {index} MATCH ?)");
+        if sqlx::query_scalar::<_, bool>(&sql).bind(word).fetch_one(&pool).await.unwrap() {
+            left.push(index);
+        }
+    }
+    pool.close().await;
+    left
 }

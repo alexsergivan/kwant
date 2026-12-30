@@ -193,7 +193,8 @@
   color: rgb(var(--kw-ink-rgb));
   font-weight: 600;
 }
-.kw-raise.kw-raise-on .lucide {
+/* Not the status icon: it has its word's colour. :where() adds no weight, so this still beats and loses to what it did. */
+.kw-raise.kw-raise-on .lucide:not(:where(.kw-sl-icon)) {
   color: rgb(var(--kw-accent-ink-rgb));
 }
 .kw-raise:not(.kw-raise-on):hover {

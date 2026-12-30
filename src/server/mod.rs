@@ -123,6 +123,7 @@ pub mod push;
 pub mod waiting;
 pub mod stopped;
 pub mod restart_resume;
+pub mod run_again;
 pub mod browser_down;
 pub mod busy_retry;
 pub mod decide;
@@ -621,6 +622,7 @@ pub fn create_router(state: AppState) -> Router {
             "/api/mcp/permission/:token/hook",
             post(mcp_runtime::permission_hook_endpoint).layer(axum::extract::DefaultBodyLimit::max(mcp_runtime::HOOK_BODY_LIMIT)),
         )
+        .route("/api/mcp/permission/:token/sign-in", post(mcp_runtime::sign_in_endpoint))
         .route("/api/mcp/gateway", post(mcp_runtime::gateway_endpoint))
         .route("/api/mcp/gateway/grok", post(mcp_runtime::gateway_grok_endpoint))
         .route("/api/mcp/self", post(continuity::self_endpoint))
