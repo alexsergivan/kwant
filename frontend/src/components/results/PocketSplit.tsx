@@ -852,7 +852,7 @@ const SplitConfirm: React.FC<{ name: string; kind: ConfirmKind; busy: boolean; o
           type="button"
           onClick={onYes}
           disabled={busy}
-          className={c.danger ? `inline-flex items-center justify-center gap-1.5 rounded-xl bg-bad-soft px-3.5 font-semibold text-bad hover:bg-bad/25 disabled:opacity-60 kw-focus ${BTN}` : `${PRIMARY} disabled:opacity-60`}
+          className={c.danger ? `inline-flex items-center justify-center gap-1.5 rounded-xl bg-bad-soft px-3.5 font-semibold text-bad kw-hover-bad disabled:opacity-60 kw-focus ${BTN}` : `${PRIMARY} disabled:opacity-60`}
           data-action={`${kind}-yes`}
         >
           {busy && <Loader2 size={14} className="motion-safe:animate-spin" aria-hidden="true" />}

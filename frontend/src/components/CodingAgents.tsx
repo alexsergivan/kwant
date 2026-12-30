@@ -373,7 +373,7 @@ export const ConnectionRow: React.FC<{
           <button type="button" onClick={onKeep} className={quiet} data-agent-keep>
             Keep
           </button>
-          <button type="button" onClick={onRevoke} disabled={revoking} aria-busy={revoking} className={`${btn} text-bad bg-bad-soft hover:bg-bad/25`} data-agent-revoke>
+          <button type="button" onClick={onRevoke} disabled={revoking} aria-busy={revoking} className={`${btn} text-bad bg-bad-soft kw-hover-bad`} data-agent-revoke>
             {revoking && <Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />}
             Revoke
           </button>

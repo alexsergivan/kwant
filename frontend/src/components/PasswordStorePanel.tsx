@@ -448,7 +448,7 @@ const DisconnectConfirm: React.FC<{ onCancel: () => void; onDone: (s: StoreStatu
         <button type="button" onClick={onCancel} className={btnQuiet}>
           Keep Bitwarden
         </button>
-        <button type="submit" disabled={busy} className="px-2.5 py-1.5 rounded-lg text-meta font-semibold bg-bad-soft hover:bg-bad/25 text-bad disabled:opacity-50">
+        <button type="submit" disabled={busy} className="px-2.5 py-1.5 rounded-lg text-meta font-semibold bg-bad-soft kw-hover-bad text-bad disabled:opacity-50">
           {busy ? 'Disconnecting…' : 'Disconnect'}
         </button>
       </div>

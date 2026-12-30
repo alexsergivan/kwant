@@ -978,7 +978,7 @@ export const McpServersModal: React.FC<McpServersModalProps> = ({ isOpen, onClos
               <button
                 type="button"
                 onClick={() => disconnect(server)}
-                className="px-2.5 py-1 rounded-md font-medium text-bad bg-bad-soft hover:bg-bad/25 transition-colors"
+                className="px-2.5 py-1 rounded-md font-medium text-bad bg-bad-soft kw-hover-bad transition-colors"
               >
                 Disconnect
               </button>
@@ -996,7 +996,7 @@ export const McpServersModal: React.FC<McpServersModalProps> = ({ isOpen, onClos
               <button
                 type="button"
                 onClick={() => handleDelete(server)}
-                className="px-2.5 py-1 rounded-md font-medium text-bad bg-bad-soft hover:bg-bad/25 transition-colors"
+                className="px-2.5 py-1 rounded-md font-medium text-bad bg-bad-soft kw-hover-bad transition-colors"
               >
                 Delete
               </button>
