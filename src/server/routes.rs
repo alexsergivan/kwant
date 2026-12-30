@@ -1612,7 +1612,7 @@ pub(super) async fn continue_once_if_capped_into(
 }
 
 /// [`continue_once_if_capped_into`] for a teammate's turn on a hand-off: the continuation has the
-/// options of the chat the task came from, as the first turn had.
+/// options of the chat the task came from, as the first turn had, and an error result fails it too.
 pub(super) async fn continue_once_if_capped_as(
     scope: &TurnScope,
     kwant: &Kwant,
@@ -1620,13 +1620,17 @@ pub(super) async fn continue_once_if_capped_as(
     busy_slot: Option<&super::busy_retry::Slot>,
     follow: &super::outsider_turns::Follow,
 ) -> Result<String, String> {
-    let mut opts = TurnOpts::default();
+    let mut opts = TurnOpts { error_result_fails: true, ..TurnOpts::default() };
     follow.apply(&mut opts);
     continue_capped(scope, kwant, first, busy_slot, opts).await
 }
 
 /// The one continuation all of them run; `opts` are its options besides the label and the busy slot.
 /// A caller says nothing about the last browser step: it is in the slot, or the job knows it.
+/// A routine run's continuation that fails, for any reason but a spending hold, fails the whole run.
+/// A hand-off's does so only when the engine ended it with an error (a declined request, a failed
+/// model call; [`TurnOpts::error_result_fails`]): one that didn't run or was stopped leaves `first`.
+/// What the first turn wrote is saved in the chat already.
 async fn continue_capped(
     scope: &TurnScope,
     kwant: &Kwant,
@@ -1651,18 +1655,23 @@ async fn continue_capped(
     if let Some(slot) = busy_slot {
         let _ = slot.take();
     }
-    let fails = opts.error_result_fails;
+    // Any failure of a routine run's continuation fails it, a hand-off's only an engine's error
+    let routine = opts.routine_run().is_some();
+    let error_result = ErrorResult::default();
     let opts = TurnOpts {
         label: Some("Automatic continuation (once): the last turn ran out of model calls".into()),
         busy_slot: busy_slot.cloned(),
+        error_result: Some(error_result.clone()),
         ..opts
     };
     match try_kwant_turn(scope, kwant, CONTINUE_PROMPT.to_string(), opts).await {
         Ok(more) => Ok(format!("{}\n\n{more}", text.trim_end())),
         // It failed after a busy step that may have reached outside: the run fails, and says why
         Err(why) if busy_slot.is_some_and(super::busy_retry::Slot::is_left) => Err(why),
-        // A routine's run isn't done with half its work. A spending hold is no failure of it
-        Err(why) if fails && !super::spend_stop::is_stop_error(&why) => Err(why),
+        // A routine's run isn't done with half its work. A spending hold is no failure of it, and
+        // after a Stop the caller goes by who stopped it, not by this
+        Err(why) if routine && !super::spend_stop::is_stop_error(&why) => Err(why),
+        Err(why) if error_result.load(std::sync::atomic::Ordering::Relaxed) => Err(why),
         Err(_) => first,
     }
 }
@@ -1930,6 +1939,9 @@ const IN_CODE_BLOCK: &str = "the mention was inside code. Write the name as plai
 /// this chat, and why the lead's same line to it again isn't sent. A lead's other mention of it
 /// waits for that task instead (see [`delegate_mentions`]).
 const STILL_ON_IT: &str = "still working on an earlier task from this chat";
+/// What a hand-off needs couldn't be read, or it couldn't be saved: asked again it may work, so a
+/// Continue that ran into it can be pressed again (see [`super::budget::HeldBack::keep_open`]).
+const DATABASE_ERROR: &str = "database error";
 /// The same task, normalised, already went to this teammate for this user message.
 pub const REPEATED_TASK: &str = "already asked {name} exactly this in this request";
 /// The teammate's last [`FAILURE_STREAK_LEN`] delegations for this user message all failed.
@@ -2038,7 +2050,8 @@ pub(super) struct Relay<'a> {
 /// When the lead's earlier hand-offs or the chat's messages can't be read, nothing is handed on and
 /// the channel says "database error" for each teammate asked.
 /// `resumed`: the person pressed Continue on such a notice: only the teammates it held back are
-/// handed the work, with a fresh allowance. Returns the ids of the hand-offs it started (for the lead's push,
+/// handed the work, with a fresh allowance, and the notice stays open when a database error kept one
+/// of them from getting it. Returns the ids of the hand-offs it started (for the lead's push,
 /// see [`super::mention_push`]).
 pub(super) async fn delegate_mentions(
     scope: &TurnScope,
@@ -2063,6 +2076,10 @@ pub(super) async fn delegate_mentions(
     let speaker = relay.map_or(lead.id.as_str(), |r| r.from.id.as_str());
     let not_a_handoff = |id: &str| id == lead.id || id == speaker;
     if found.targets.iter().all(|&i| not_a_handoff(&scope.teammates[i].id)) {
+        if let Some(r) = resumed {
+            // Nobody is left to hand it to
+            r.handed_on(&scope.state).await;
+        }
         report_skipped(scope, skipped).await;
         return Vec::new();
     }
@@ -2113,7 +2130,7 @@ pub(super) async fn delegate_mentions(
         } else if just_reported.contains(&k.id) && crate::router::only_credited(text, &k.name) {
             skipped.push((k.name.clone(), CREDIT_ONLY.to_string()));
         } else if unread.is_some() {
-            skipped.push((k.name.clone(), "database error".to_string()));
+            skipped.push((k.name.clone(), DATABASE_ERROR.to_string()));
         } else if relay.is_some() && open.contains(&k.id.as_str()) {
             skipped.push((k.name.clone(), STILL_ON_IT.to_string()));
         } else if failure_streak(this_request.iter().copied(), &k.id) {
@@ -2229,7 +2246,7 @@ pub(super) async fn delegate_mentions(
                     Ok(d) => awaited = d.map(|d| d.id),
                     Err(why) => {
                         tracing::warn!(delegation = %id, specialist = %specialist.id, "what a held-back task waits for can't be read, so it isn't sent: {why}");
-                        skipped.push((specialist.name.clone(), "database error".to_string()));
+                        skipped.push((specialist.name.clone(), DATABASE_ERROR.to_string()));
                         continue;
                     }
                 }
@@ -2274,15 +2291,22 @@ pub(super) async fn delegate_mentions(
                 created.push(c);
             }
             // Its longer text is for a bot or program that can try again; the chat keeps its one line
-            Err((StatusCode::INTERNAL_SERVER_ERROR, _)) => skipped.push((specialist.name.clone(), "database error".to_string())),
+            Err((StatusCode::INTERNAL_SERVER_ERROR, _)) => skipped.push((specialist.name.clone(), DATABASE_ERROR.to_string())),
             Err((_, why)) => skipped.push((specialist.name.clone(), why.trim_end_matches('.').to_string())),
         }
     }
     // Only now, with the whole round created: a teammate that finished while the next one was
     // being created resumed the lead without it (CI on 8f41657: the Continue notice left out SEO)
     let ids: Vec<String> = created.iter().map(|c| c.delegation.id.clone()).collect();
+    let mut kept_open = false;
     if let Some(r) = resumed {
-        r.handed_on(&scope.state).await;
+        // Any other reason would be the same on the next press
+        kept_open = skipped.iter().any(|(_, why)| why == DATABASE_ERROR);
+        if kept_open {
+            r.keep_open();
+        } else {
+            r.handed_on(&scope.state).await;
+        }
     }
     for c in created {
         c.start(&scope.state).await;
@@ -2306,7 +2330,8 @@ pub(super) async fn delegate_mentions(
         }
     }
     report_skipped(scope, skipped).await;
-    if !capped.is_empty() {
+    // A notice that stays open still holds these back
+    if !capped.is_empty() && !kept_open {
         super::budget::pause_capped(scope, lead, &capped, &waits_for, this_request.len() + sent, text, user_prompt).await;
     }
     ids
@@ -2643,8 +2668,11 @@ pub(super) struct TurnOpts {
     /// A failed turn saves no `turn_failed` note (the caller posts something else).
     pub(super) quiet_failure: bool,
     /// A result the engine flagged as an error (`TurnOutput::is_error`) ends the turn with `Err`
-    /// (its first line) instead of being the reply. Off for chats, which show it as the reply.
+    /// (the line that says why) instead of being the reply. Off for chats, which show it as the reply.
     pub(super) error_result_fails: bool,
+    /// Set when `error_result_fails` ended the turn, for a caller that must tell that `Err` from a
+    /// turn that didn't run or was stopped. `None`: not asked.
+    error_result: Option<ErrorResult>,
     /// A kwnt draft (a goal, a skill, a routine): the error it fails with is shown on its own, so
     /// it reads like a failed chat reply (see [`clean_failure`]).
     pub(super) clean_error: bool,
@@ -2759,6 +2787,9 @@ pub(super) struct TurnOpts {
     /// shows: `false` ends it there, quietly (see [`super::kept_messages`]).
     pub(super) goes_ahead: Option<futures::future::BoxFuture<'static, bool>>,
 }
+
+/// See [`TurnOpts::error_result`].
+type ErrorResult = std::sync::Arc<std::sync::atomic::AtomicBool>;
 
 /// See [`TurnOpts::chat_handover`].
 pub(super) type ChatHandover = std::sync::Arc<std::sync::Mutex<Option<super::turns::Slot>>>;
@@ -5334,9 +5365,12 @@ async fn run_kwant_turn_inner(
             }
             // (its spend is booked above either way)
             if opts.error_result_fails && output.is_error {
+                if let Some(ended) = &opts.error_result {
+                    ended.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
                 // Its own ⚠️ goes: what shows it (the failed line, the run's history) has one
-                let first = output.text.lines().map(|l| l.trim().trim_start_matches("⚠️").trim_start()).find(|l| !l.is_empty());
-                let why = first.map_or_else(|| format!("the {target_model} turn ended with an error"), String::from);
+                let line = crate::drivers::api::error_line(&output.text);
+                let why = line.map_or_else(|| format!("the {target_model} turn ended with an error"), String::from);
                 // #1480: saved as a failed turn, as a driver error is (a hand-off's thread shows it)
                 if !opts.quiet_failure && !opts.unsaved {
                     let msg = NewMessage {
@@ -5391,7 +5425,9 @@ async fn run_kwant_turn_inner(
                 let pictures = state.turns.take_pictures(&tag.turn_id);
                 // ...against the same plan the prompt's "[What to deliver]" hint came from
                 let expect = plan.as_ref().and_then(super::delivery_check::Expect::from_plan);
-                let checked = opts.delivery_checked();
+                // An error result says itself what happened: nothing is missing from it, and the same
+                // model isn't asked again for it
+                let checked = opts.delivery_checked() && !output.is_error;
                 // What the bot's own tools did: kwnt's link open before the turn counts only as `page_failed` (28g)
                 let own_steps = super::activity::without_link_open(activity.as_ref());
                 let mut verdict = if checked {
@@ -5539,7 +5575,8 @@ async fn run_kwant_turn_inner(
                         Err(why) => tracing::warn!(kwant = %target_kwant.id, %why, "couldn't share the turn's screenshot with its reply"),
                     }
                 }
-                let hold = opts.hook.as_ref().and_then(|h| {
+                // (an error result offers no choice: a hidden round would only ask the model again)
+                let hold = opts.hook.as_ref().filter(|_| !output.is_error).and_then(|h| {
                     let h = h.lock().ok()?;
                     let names: Vec<&str> = h.teammates.iter().map(String::as_str).collect();
                     if !h.hold_choices || super::decide::hands_on(&asst_msg.text, &names) {
@@ -5607,7 +5644,10 @@ async fn run_kwant_turn_inner(
             let continues = opts.delivery_next.as_ref().is_some_and(|n| n.lock().is_ok_and(|n| n.is_some()));
             // 0.9.5: the reply ended with its last browser step refused because the browser was
             // busy (by code): kwnt runs that step again by itself, bounded, or asks once
-            let busy_step = super::busy_retry::take(&tag.turn_id);
+            // (not after the model declined: the retry sends it the same message. A step that may have
+            // gone out is still asked about)
+            let declined = output.is_error && crate::drivers::api::is_declined(&output.text);
+            let busy_step = super::busy_retry::take(&tag.turn_id).filter(|step| !declined || super::busy_retry::may_reach_outside(step));
             let check_step = says_to_check(&opts) && busy_step.as_ref().is_some_and(super::busy_retry::may_reach_outside);
             if let (Some(step), false, false, Some(slot)) = (&busy_step, continues, opts.no_tools, &opts.busy_slot) {
                 slot.put(step.clone());
@@ -9105,8 +9145,8 @@ pub fn unchanged_read(page: &serde_json::Value) -> serde_json::Value {
 /// Agent-facing action endpoint (`POST /api/sandbox/:id/act`, the shell bots' browser API):
 /// performs one action and returns the resulting page state, so an agent can act and answer
 /// without extra round-trips. This path has no approval card to show, so an action that looks
-/// like a payment (D8, `continuity::browser_act_payment`) is not done here: the bot is told to
-/// leave that step to the person. `browser_act` asks with a card and then runs [`act_sandbox_allowed`].
+/// like a payment (D8, `continuity::browser_act_check`) is not done here: the bot is told to
+/// leave that step to the person. Nor is a click or key on a page that couldn't be opened or read first. `browser_act` asks with a card and then runs [`act_sandbox_allowed`].
 pub async fn act_sandbox(
     State(state): State<AppState>,
     Path(team_id): Path<String>,
@@ -9115,16 +9155,34 @@ pub async fn act_sandbox(
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     let ctrl = page_controller(&state, &team_id).await?;
     let args = json!({"action": payload.action, "text": payload.text, "key": payload.key, "ref": payload.ref_});
-    if let Some(why) = super::continuity::browser_act_payment(&state, &team_id, &args).await {
+    let (check, _) = super::continuity::browser_act_check(&state, &team_id, &args, false).await;
+    if check == super::continuity::ActCheck::Unread {
         let mut page = sandbox_page_state(&ctrl).await;
-        page["payment"] = json!(why);
-        page["error"] = json!(format!(
-            "Not done: this looks like a payment ({why}). Payments always need the person's OK, and this browser API can't ask for it. \
-             Tell the person what you were about to do and ask them to finish this step themselves in the live browser panel (Take Control)."
-        ));
+        page["error"] = json!(crate::mcp::UNREAD_TEXT);
         return Ok(Json(page));
     }
+    if let super::continuity::ActCheck::NotOpened(refusal) = check {
+        return Err(page_refused(&state, refusal));
+    }
+    if let super::continuity::ActCheck::Pays(why) = check {
+        return Ok(Json(payment_not_done(Some(&ctrl), &why).await));
+    }
     act_sandbox_allowed(State(state), Path(team_id), Json(payload), caller, &Default::default()).await
+}
+
+/// What a bot gets for a step that looks like a payment (`why`) where no card can be shown: the page
+/// as it is (when one is open), and who finishes the step.
+pub(super) async fn payment_not_done(ctrl: Option<&crate::sandbox::BrowserController>, why: &str) -> serde_json::Value {
+    let mut page = match ctrl {
+        Some(ctrl) => sandbox_page_state(ctrl).await,
+        None => json!({}),
+    };
+    page["payment"] = json!(why);
+    page["error"] = json!(format!(
+        "Not done: this looks like a payment ({why}). Payments always need the person's OK, and this browser API can't ask for it. \
+         Tell the person what you were about to do and ask them to finish this step themselves in the live browser panel (Take Control)."
+    ));
+    page
 }
 
 /// Turns `browser_upload`'s file list into what [`crate::sandbox::browser_downloads`] needs to
@@ -9289,7 +9347,7 @@ async fn type_over(
     Ok((done, changed))
 }
 
-/// [`act_sandbox`] without the payment check: for `browser_act`, whose approver already asked.
+/// [`act_sandbox`] without the payment check: for `browser_act`, which had it (`super::step_pass`).
 /// `end` hears how the browser took the step when it failed; the answer says it only in words.
 pub async fn act_sandbox_allowed(
     State(state): State<AppState>,

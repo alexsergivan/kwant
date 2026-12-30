@@ -427,6 +427,8 @@ bot's approvals are `off`, or `smart` and the server marks the tool `readOnlyHin
    `"home_always_ask": true` (not `always_ask`, which means a turn kwnt started) and
    `"home_reason": "Locks, doors, garage doors, gates and alarms always ask. Always allow isn’t offered for them."`; the card offers no `always_allow`, and
    one sent anyway, like `allow_once`, runs that call only and stores nothing.
+   A change to a file that sets what a bot's tools may do (see [approvals.md](approvals.md)) gets a
+   card the same way, with the reason in `details.settings_reason` and no `always_allow`.
    With Flight School on (`flight_school`), a bot below `act` for the task it works gets a card for calls
    its tier doesn't allow even with approvals `off` or a smart Allow, with `details.tier_reason`; see
    [mission-control.md](mission-control.md) §14.

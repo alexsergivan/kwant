@@ -357,9 +357,14 @@ pub async fn on_delegation(state: &AppState, delegation_id: &str) {
         }
         // hand-off-waits-for-your-step: its turn ended, but it waits for the person's answer or step in
         // its thread, or the turn with it is on its way. That one brings the result, so there is nothing
-        // to review yet. The card stays held; [`refresh_needs_you`] shows it as "needs you" meanwhile
+        // to review yet. The card stays held; [`refresh_needs_you`] shows it as "needs you" meanwhile.
+        // A question in the chat was asked before this end, so its own event came too early for that
         (Some(t), "completed") if goes_on => {
             let _ = state.db.refresh_claim(&t.id, lease_ms(state).await).await;
+            if t.state == "working" && !super::needs_you(state, &t).await.is_empty() {
+                let change = TaskChange { reason: Some("waiting on the person".into()), ..Default::default() };
+                let _ = transition(state, &t.id, "working", "needs_you", Actor::Kwant, "kwant", change).await;
+            }
         }
         // A one-way hand-off: nobody is resumed with its result, so nobody would review it
         (Some(t), "completed") if !d.continue_lead => {
@@ -404,9 +409,10 @@ async fn attach_result(state: &AppState, task: &Task, d: &crate::db::threads::De
     if on_task.iter().any(|e| e.run_id.as_deref() == Some(run.as_str())) {
         return;
     }
-    let text = match &d.result_message_id {
-        Some(m) => state.db.get_message(m).await.ok().flatten().map(|m| m.text),
-        None => None,
+    let text = match (crate::server::delegation::result_with_chat(state, d).await, &d.result_message_id) {
+        (Some(both), _) => Some(both),
+        (None, Some(m)) => state.db.get_message(m).await.ok().flatten().map(|m| m.text),
+        (None, None) => None,
     };
     let e = crate::db::missions::NewEvidence {
         task_id: task.id.clone(),

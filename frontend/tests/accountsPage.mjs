@@ -21,9 +21,14 @@ const q = new URLSearchParams(location.search), noop = () => {}, nope = async ()
 localStorage.setItem('kwant_theme', q.get('theme'));
 applyAppearance(); document.documentElement.dataset.theme = q.get('theme');
 const { profiles, engines, now } = window.PAGE;
-const api = { engines, error: null, rechecking: false, recheck: nope, reload: nope, setEnabled: nope, apply: noop };
-const Accounts = () => <AppsAccounts spaceName="Home" spaceMode="ask" kwants={[]} phone={innerWidth < 640} focusClaudeSignIn={1} data={{ connections: [], counts: {}, vault: { status: 'ok' }, catalog: [] }}
+// An AI's switch flips and is sent to the server, like useEngines does it.
+const Accounts = () => {
+  const [list, setList] = useState(engines);
+  const setEnabled = async (id, enabled) => { setList((l) => l.map((e) => (e.id === id ? { ...e, enabled } : e))); await fetch('/api/engines/' + id, { method: 'PUT', body: JSON.stringify({ enabled }) }); return true; };
+  const api = { engines: list, error: null, rechecking: false, recheck: nope, reload: nope, setEnabled, apply: noop };
+  return <AppsAccounts spaceName="Home" spaceMode="ask" kwants={[]} phone={innerWidth < 640} focusClaudeSignIn={1} data={{ connections: [], counts: {}, vault: { status: 'ok' }, catalog: [] }}
   profiles={profiles} engines={engines} advanced={() => null} manageAccounts={() => <EnginesPanel api={api} accounts={{ profiles, error: null, reload: nope }} now={now} hideRoutes />} />;
+};
 const Bot = ({ value }) => { const [v, set] = useState(value); return <div data-bot={value} className="max-w-xl"><ModelPicker value={v} profileId={null} profiles={profiles} engines={engines} onChange={set} onPickAccount={noop} onOpenSettings={noop} /></div>; };
 createRoot(document.getElementById('root')).render(<div className="kw-canvas h-screen w-screen text-zinc-100 overflow-y-auto font-sans"><div className="p-4 sm:p-6 max-w-3xl space-y-4">
   {q.get('view') === 'bot' ? <><Bot value="auto" /><Bot value="claude" /></> : <Accounts />}
@@ -83,6 +88,23 @@ export const MANY = {
   ],
   engines: ENGINES,
 };
+const ai = (id, name, over = {}) => engine(id, name, { kind: 'cli', status: 'ready', detail: 'Ready', ready: true, ...over });
+/** One AI of each kind: ready, not signed in (Claude's button on its own card), ready without accounts, off with and without
+ *  accounts, and not installed (its link, no switch). */
+export const AIS = {
+  profiles: [
+    account('codex', 'This machine', { engine: 'codex', kind: 'system', has_key: false, signed_in: true, account_label: 'ann@example.test', is_default: true }),
+    account('openai', 'Work', { engine: 'codex' }), account('grok', 'Home', { engine: 'grok', kind: 'cli_home', has_key: false, signed_in: true }),
+  ],
+  engines: [
+    ai('codex', 'Codex', { version: '0.98', models: ['GPT-5 Codex', 'GPT-5', 'GPT-5 mini'].map((label) => ({ id: label, label })), uses: { profile_id: 'codex', label: 'This machine' } }),
+    ai('claude', 'Claude Code', { status: 'signed_out', detail: 'Not signed in: run `claude login`', ready: false }),
+    ai('ollama', 'Ollama', { kind: 'local', models: [{ id: 'llama', label: 'Llama 3.3' }] }), ai('openai_api', 'OpenAI API', { kind: 'api', enabled: false }), engine('mistral_api', 'Mistral API', { enabled: false }),
+    ai('grok', 'Grok', { status: 'not_installed', detail: "Grok isn't installed", ready: false }),
+  ],
+};
+/** Claude Code signed in, without a "This machine" row: Sign out is on its own card. */
+export const SIGNED_IN = { profiles: [ACCOUNTS[0]], engines: [ENGINES[0]] };
 /** For the bot's settings: Claude Code isn't installed and the only key was refused, so nothing can run. */
 const STOPPED = { profiles: [ACCOUNTS[1]], engines: [engine('claude', 'Claude Code', { kind: 'cli', detail: "Claude Code isn't installed" }), engine('anthropic_api', 'Anthropic API')] };
 

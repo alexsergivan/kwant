@@ -9,15 +9,15 @@ const chrome = findChrome();
 const skip = !chrome && !process.env.CI && 'needs Chrome or Chromium: set CHROMIUM to its path';
 const LONG = 'GameArt’s reply was cut off when kwant restarted, in the middle of sending a message on Slack, which may already have gone out. kwant won’t run it again by itself. Check whether it went out, then tell GameArt in the chat whether to do it again. '.repeat(2).trim();
 const STEP = 'GameArt needs you to sign in to the shop in the browser. The page asks for a code that was sent to your phone, and GameArt can’t read it. Open the browser, type the code there, then press Done.';
-/** GameArt's questions, by the button each one has. */
+/** GameArt's questions, by the button each one has, in the order the strip has them. */
 const ASKS = {
+  long: { summary: LONG, check_question: true },
   browser: { summary: STEP, human_step_id: 'h1' },
   retry: {},
   continue: { retry: { type: 'continue' } },
   ask_again: { retry: { type: 'approval', approval_id: 'a1' } },
-  run_again: { kind: 'routine_run', status: 'error', routine_id: 'r1' },
   reply: { summary: 'Blocked: which price should the coin shop use?' },
-  long: { summary: LONG, check_question: true },
+  run_again: { kind: 'routine_run', status: 'error', routine_id: 'r1' },
 };
 const waiting = Object.entries(ASKS).map(([id, over], i) => ({ kind: 'stopped', id, kwant_id: 'art', kwant_name: 'GameArt', title: 'GameArt stopped.', summary: 'GameArt stopped.', status: 'open',
   timestamp: new Date(NOW - (60 - i) * 60_000).toISOString(), message_id: null, retry: null, link: { thread_id: null, channel_id: null, direct_kwant_id: 'art' }, ...over }));

@@ -426,7 +426,7 @@ impl BrokerApprover {
         if req.payment.is_some() || mcp::payment_floor::reason(req, None).is_some() || credit_floor(&self.db, req, server).await.is_some() {
             return None;
         }
-        if home_floor(&self.db, req, server).await {
+        if home_floor(&self.db, req, server).await || settings_floor(req).is_some() {
             return None;
         }
         if self.tier_gate(req).await.is_some() || super::dev::floor::for_turn_call(&self.db, req, server.map(|s| s.id.as_str())).await.is_some() {
@@ -484,7 +484,10 @@ impl BrokerApprover {
         // 26f: on a Home Assistant server, a lock, a door, a garage door, a gate or an alarm
         // always asks, in every mode, and "always allow" covers just that call
         let home = home_floor(&self.db, &req, server).await;
-        let forced = payment.is_some() || tier.is_some() || floor.is_some() || home;
+        // A write to a file that sets what a bot's tools may do in its folder always asks, in every
+        // mode, and "always allow" covers just that call
+        let settings = settings_floor(&req);
+        let forced = payment.is_some() || tier.is_some() || floor.is_some() || home || settings.is_some();
         // The two audit calls only record the audit in kwnt (risks the person closes), so they
         // follow approvals off even in an always-asking audit turn; its other tools still ask
         let audit_call = req.server == mcp::SELF_SERVER_NAME
@@ -563,6 +566,9 @@ impl BrokerApprover {
             details["home_always_ask"] = json!(true);
             details["home_reason"] = json!(mcp::home_floor::REASON);
         }
+        if let Some(why) = settings {
+            details["settings_reason"] = json!(why);
+        }
         // Telegram keeps these cards link-only (Q-G6), each with its own line: a turn that read
         // outside text (an injected request is likeliest there), and a turn kwant started on its
         // own rather than from the person's message.
@@ -598,7 +604,7 @@ impl BrokerApprover {
         // Never with a payment, a tier, a lock, or in a strict or customer turn: those stay once
         let grantable = floor
             .as_ref()
-            .filter(|_| payment.is_none() && tier.is_none() && !home && !strict && !every_call(&req.turn_id))
+            .filter(|_| payment.is_none() && tier.is_none() && !home && settings.is_none() && !strict && !every_call(&req.turn_id))
             .map(|(_, card)| card);
         let floor_grant = grantable.and_then(super::dev::floor::grant_key);
         if let Some(key) = &floor_grant {
@@ -674,6 +680,8 @@ impl BrokerApprover {
             tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, kind = ?f.kind, "can reach production: asking whatever the approvals say");
         } else if home {
             tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, "a lock, a door or an alarm: asking whatever the approvals say");
+        } else if settings.is_some() {
+            tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, "changes a bot's tool settings: asking whatever the approvals say");
         } else if !off && !self.always_ask && self.broker.is_allowed_for_session(&req.kwant_id, &self.conversation, &req.tool_name).await {
             return (ApprovalOutcome::Allowed, "allowed", None);
         } else if let Some(key) = bot_wide.as_ref() {
@@ -782,6 +790,8 @@ impl BrokerApprover {
             }
             // And a lock's, a door's or an alarm's (26f)
             Ok(Ok(ApprovalDecision::AlwaysAllowSession)) if home => ApprovalOutcome::Allowed,
+            // And a change to a bot's tool settings
+            Ok(Ok(ApprovalDecision::AlwaysAllowSession)) if settings.is_some() => ApprovalOutcome::Allowed,
             Ok(Ok(ApprovalDecision::AlwaysAllowSession)) => {
                 match bot_wide.as_ref() {
                     Some(key) => {
@@ -983,6 +993,13 @@ pub async fn home_floor(db: &Database, req: &ToolApprovalRequest, server: Option
     mcp::home_floor::decide(kind, &req.tool, &req.arguments, read_only)
 }
 
+/// Why a call to one of claude's own tools changes a file that sets what a bot's tools may do
+/// ([`mcp::tool_settings`]), or `None`.
+fn settings_floor(req: &ToolApprovalRequest) -> Option<&'static str> {
+    let call = req.builtin.as_ref()?;
+    mcp::tool_settings::reason(&req.tool, &req.arguments, call.cwd.as_deref().map(std::path::Path::new))
+}
+
 fn max_tool_iterations(setting: Option<String>) -> usize {
     setting
         .or_else(|| std::env::var("KWNT_MCP_MAX_TOOL_ITERATIONS").ok())
@@ -1098,7 +1115,7 @@ pub async fn resume_late_approval(state: &AppState, ticket_id: &str, decision: A
     let mut grant_saved: Option<Value> = None;
     // A payment's "always allow" covers the one call (the payment floor, D8). So does a production
     // step's (plan §3.5) unless its card offered the floor's own grant (0.12.14)
-    if decision == ApprovalDecision::AlwaysAllowSession && details.get("payment_reason").is_none() && details.get("home_always_ask").is_none() {
+    if decision == ApprovalDecision::AlwaysAllowSession && !covers_one_call(&details) {
         // lighter-approvals: bot-wide for what the card said was risky, else that tool in this chat
         match card_grant(&details) {
             Some(key) => {
@@ -1162,11 +1179,17 @@ pub(crate) async fn save_card_grant(state: &AppState, kwant_id: &str, key: &crat
     saved
 }
 
-/// lighter-approvals: the bot-wide grant a card offered (`details.grant`), never at the payment
-/// or home floors (their "always allow" covers the one call). A production step's card may offer
+/// Whether a card's "always allow" covers its one call whatever it offers: a payment, a lock or a
+/// door, and a change to a bot's tool settings.
+fn covers_one_call(details: &Value) -> bool {
+    ["payment_reason", "home_always_ask", "settings_reason"].iter().any(|k| details.get(*k).is_some())
+}
+
+/// lighter-approvals: the bot-wide grant a card offered (`details.grant`), never at the payment,
+/// home or tool settings floors (their "always allow" covers the one call). A production step's card may offer
 /// the floor's own grant ([`super::dev::floor::grant_key`]).
 pub(crate) fn card_grant(details: &Value) -> Option<crate::mcp::risk_key::RiskKey> {
-    if details.get("payment_reason").is_some() || details.get("home_always_ask").is_some() {
+    if covers_one_call(details) {
         return None;
     }
     let offered = details.get("grant").and_then(crate::mcp::risk_key::RiskKey::from_details);
@@ -1411,6 +1434,10 @@ impl ToolApprover for RehearseApprover {
         ApprovalOutcome::Rehearsed
     }
 
+    fn refuses_subagents(&self) -> bool {
+        true
+    }
+
     /// Subagents are refused too: their own calls aren't held to the scratch folder.
     async fn tier_gate(&self, req: &ToolApprovalRequest) -> Option<String> {
         mcp::builtin_tools::SUBAGENT_TOOLS.contains(&req.tool_name.as_str()).then(|| "a replay starts no subagents".into())
@@ -1440,6 +1467,10 @@ impl ToolApprover for PrepushApprover {
 
     async fn tier_gate(&self, req: &ToolApprovalRequest) -> Option<String> {
         self.inner.tier_gate(req).await
+    }
+
+    fn refuses_subagents(&self) -> bool {
+        self.inner.refuses_subagents()
     }
 
     async fn prepush_gate(&self, req: &ToolApprovalRequest) -> Result<mcp::PrepushPass, String> {
@@ -1620,6 +1651,7 @@ pub async fn finish_turn(state: &AppState, token: &str) {
     if let Some(session) = session {
         mark_every_call(&session.turn_id, false);
         super::plan_lock::release(&session.turn_id);
+        super::step_pass::end_turn(&session.turn_id);
         super::missions::truth_ledger::end_turn(&session.turn_id);
         session.close().await;
     }
@@ -2000,6 +2032,7 @@ pub const HOOK_BODY_LIMIT: usize = 64 * 1024 * 1024;
 /// (204). An unknown token is a 404, which the hook's `curl -f` turns into no output: the call runs.
 /// 26h D3: a PostToolUse for one of the bot's MCP tools saves the files in its result in the
 /// turn's chat ([`mcp::media::finish_claude`]) and answers the text the model reads instead.
+/// A command that would start outside the bot's own folder is denied too ([`mcp::own_folder`]).
 pub async fn permission_hook_endpoint(State(state): State<AppState>, Path(token): Path<String>, Json(msg): Json<Value>) -> Response {
     let session = state.mcp_sessions.lock().await.get(&token).cloned();
     let Some(session) = session else {
@@ -2024,6 +2057,23 @@ pub async fn permission_hook_endpoint(State(state): State<AppState>, Path(token)
             }
             None => StatusCode::NO_CONTENT.into_response(),
         };
+    }
+    // A command that would start outside the bot's own folder doesn't run, whatever its rules say
+    if msg["hook_event_name"] == "PreToolUse" && msg["tool_name"] == "Bash" {
+        let (folder, asked) = (session.cwd.clone(), msg.clone());
+        let why = tokio::task::spawn_blocking(move || mcp::own_folder::refusal(folder.as_deref(), &asked)).await.unwrap_or_default();
+        if let Some(why) = why {
+            tracing::info!(kwant = %session.kwant_id, turn = %session.turn_id, cwd = %msg["cwd"], "refused a claude command outside the bot's folder");
+            super::activity::refused(&session.turn_id, "Bash", msg["tool_use_id"].as_str(), &msg["tool_input"], mcp::BLOCKED_STEP_DETAIL);
+            return Json(json!({
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": why,
+                }
+            }))
+            .into_response();
+        }
     }
     // #1782: the plan waits for the person, so no code edit or commit yet. The hook runs before
     // claude's own permission check, so this also beats allow rules in the person's settings
