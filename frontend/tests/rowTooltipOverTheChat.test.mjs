@@ -28,7 +28,8 @@ describe('a sidebar row’s tooltip', { skip }, () => {
   let browser, app, page, moving, phone, tablet;
   before(async () => {
     assert.ok(chrome, 'no Chrome or Chromium on this computer: set CHROMIUM to its path');
-    [app, browser] = await Promise.all([buildApp(), chromium.launch({ executablePath: chrome, args: ['--no-sandbox'] })]);
+    browser = await chromium.launch({ executablePath: chrome, args: ['--no-sandbox'] }); // first, so that it is closed when the build fails
+    app = await buildApp();
     const touch = { newContext: (o) => browser.newContext({ ...o, hasTouch: true }) };
     [page, moving, phone, tablet] = await Promise.all([[browser, { width: 1440 }], [browser, { width: 1440, motion: true }], [touch, { width: 390, height: 844 }], [touch, { width: 1366, height: 1024 }]]
       .map(([b, o]) => openApp(b, app, { chat: 'ann', api, ...o })));
