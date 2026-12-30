@@ -10,7 +10,7 @@ Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Set up
 
-You need **Rust** (stable, from [rustup](https://rustup.rs)) and **Node.js 20 or newer**. Docker is only needed for VM mode, the shared browser and a few tests that skip themselves without it.
+You need **Rust** (stable, from [rustup](https://rustup.rs)) and **Node.js 22.22 or newer**. Docker is only needed for VM mode, the shared browser and a few tests that skip themselves without it.
 
 ```bash
 git clone --filter=blob:none --no-checkout https://github.com/alexsergivan/kwant.git

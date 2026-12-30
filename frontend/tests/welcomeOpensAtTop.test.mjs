@@ -14,7 +14,7 @@ const store = new Map();
 const ls = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => void store.set(k, String(v)), removeItem: (k) => void store.delete(k) };
 Object.defineProperty(globalThis, 'localStorage', { value: ls, configurable: true, writable: true });
 Object.defineProperty(dom.window, 'localStorage', { value: ls, configurable: true });
-dom.window.matchMedia ??= () => ({ matches: false, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
+dom.window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
 globalThis.matchMedia = dom.window.matchMedia;
 globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} };
 dom.window.ResizeObserver ??= globalThis.ResizeObserver;

@@ -1,0 +1,85 @@
+{
+  "version": "0.12.39",
+  "date": "2026-12-24",
+  "highlights": [
+    {
+      "id": "helm-chart",
+      "title": "Run kwant on Kubernetes",
+      "icon": "space",
+      "text": "A new Helm chart installs kwant on your own cluster with one command and keeps its data on a volume. The install page shows how to put it on your own address.",
+      "image": "helm-chart.webp",
+      "open": null
+    },
+    {
+      "id": "always-allow-merging",
+      "title": "Approve merging just once",
+      "icon": "approval",
+      "text": "Press Always allow when a bot asks to merge, and it may merge its own finished pull requests in chats and routines too, once checks pass. A merge rule you wrote yourself still comes first.",
+      "image": "always-allow-merging.webp",
+      "open": null
+    }
+  ],
+  "fixes": [
+    {
+      "text": "In #general, your answers go to the bot that asked, and questions about kwant go to Pip.",
+      "area": "bots"
+    },
+    {
+      "text": "After you let a push go, its card no longer links to a deploy, deletion or payment by the same bot.",
+      "area": "chat"
+    },
+    {
+      "text": "A bot's new question in a plain message now gets its reminder, even when an older one is unanswered.",
+      "area": "chat"
+    },
+    {
+      "text": "Connecting a coding agent: if a space's bots can't be loaded, the form says so and offers Retry.",
+      "area": "spaces"
+    },
+    {
+      "text": "A Claude reply's details name the model that really wrote it, also after an upgrade or a model switch.",
+      "area": "models"
+    },
+    {
+      "text": "Pip's help: tapping a suggestion shows your question at the bottom at once, and a failed send keeps the box in view.",
+      "area": "chat"
+    },
+    {
+      "text": "When the model fails during a board task, goal draft or skill draft, you now see its error as the reason.",
+      "area": "bots"
+    },
+    {
+      "text": "When Claude, Codex or Grok can't be started, the reply is marked as failed and says so in plain words.",
+      "area": "chat"
+    },
+    {
+      "text": "Coding agents: while your spaces load, a connection shows how many it reaches, then their names.",
+      "area": "spaces"
+    },
+    {
+      "text": "Bots can use their browser again when a sign-in card has gone unanswered for 30 minutes or more.",
+      "area": "bots"
+    },
+    {
+      "text": "Very long chats with a Grok bot work again on Linux, and Grok now gets the whole chat.",
+      "area": "chat"
+    },
+    {
+      "text": "An @ in a message now reaches Claude and Grok as plain text.",
+      "area": "chat"
+    },
+    {
+      "text": "If a full disk keeps a setting from being saved, kwant now says so and names the setting.",
+      "area": "bots"
+    },
+    {
+      "text": "After a full disk, saving works again as soon as there is space, without restarting kwant.",
+      "area": "bots"
+    },
+    {
+      "text": "A reply that kwant runs again keeps the options it started with.",
+      "area": "chat"
+    }
+  ],
+  "more": 5
+}

@@ -105,7 +105,6 @@ test('watching (plain git): "Watching {repo} · {branch} · landed changes only"
   assert.equal(l.action, null);
   assert.ok(m.gitOnlyRepo(s, 'gitlab.example.test/demo/lab'));
   assert.ok(m.gitOnlyRepo(s, 'GitLab.example.test/demo/lab'), 'keys match case-blind');
-  assert.deepEqual(texts(m.devSubLine(s).parts), ['Watching ', 'https://gitlab.example.test/demo/lab', ' · ', 'trunk']);
   assert.deepEqual(texts(m.onToast(s).body), ['Watching ', 'https://gitlab.example.test/demo/lab', ' on ', 'trunk', '. Landed changes only for now.']);
   assert.equal(m.onToast(s).title, 'Dev mode on');
   const out = html(m.DevStatusLine, { spaceId: 'spc_demo', state: s });
@@ -115,7 +114,6 @@ test('watching (plain git): "Watching {repo} · {branch} · landed changes only"
   // No branch name (the remote's default): no branch anywhere, never "main".
   const bare = state({ repos: [{ ...LAB, branch: '' }] });
   assert.deepEqual(texts(m.statusLine(bare).parts), ['Watching ', 'https://gitlab.example.test/demo/lab', ' · landed changes only']);
-  assert.deepEqual(texts(m.devSubLine(bare).parts), ['Watching ', 'https://gitlab.example.test/demo/lab']);
   assert.deepEqual(texts(m.onToast(bare).body), ['Watching ', 'https://gitlab.example.test/demo/lab', '. Landed changes only for now.']);
   assert.match(m.statusLine(bare).note, /shows what lands on its default branch\./);
 });
@@ -141,7 +139,6 @@ test('watching (a folder with no remote): read with git, "Landed changes only", 
   assert.equal(rows[0].note, null);
   assert.equal(m.repoRows(state({ repos: [APP, { ...NOTES, polled_at: null }] }))[1].state, 'Landed changes only');
   assert.equal(m.reposSummary(s), 'Watching 2 repos');
-  assert.equal(m.devSubLine(s).state, 'several');
   assert.deepEqual(m.repoFilters(s).map((f) => f.label), ['app', 'notes']);
   const out = html(m.DevStatusLine, { spaceId: 'spc_demo', state: s });
   assert.match(out, /data-dv-repo-note="true">Read from Notes’s folder on the server/);
@@ -162,7 +159,6 @@ test('no_git: "Needs git on the server", the install_hint tooltip line, needs yo
   assert.equal(l.note, NO_GIT_TIP);
   assert.equal(l.action, null);
   assert.equal(m.needsYouCount(s), 1);
-  assert.deepEqual([m.devSubLine(s).state, m.devSubLine(s).led, m.devSubLine(s).parts[0].text], ['no_git', 'warn', 'Needs git on the server']);
   const t = m.onToast(s);
   assert.equal(t.title, 'Dev mode on · guards are up');
   assert.deepEqual(texts(t.body), ['Needs git on the server to read ', 'https://gitea.example.test/demo/wiki', '. The floor works now.']);
@@ -193,14 +189,9 @@ test('no_repo row (a refused address): "Can’t use this repo address", needs yo
   const l = m.statusLine(s);
   assert.deepEqual([texts(l.parts), l.action, l.led], [['file:///srv/ops.git', ' · Can’t use this repo address'], 'link', 'warn']);
   assert.equal(m.needsYouCount(s), 1);
-  assert.deepEqual([m.devSubLine(s).state, m.devSubLine(s).led, m.devSubLine(s).parts[0].text], ['no_address', 'warn', 'Can’t use the repo address']);
   const t = m.onToast(s);
   assert.deepEqual([t.title, texts(t.body), t.action], ['Dev mode on · guards are up', ['Can’t use ', 'file:///srv/ops.git', '’s address. The floor works now.'], 'open']);
-  // The true "no repo anywhere" keeps the 0.7.2 copy.
-  assert.equal(m.devSubLine(state({ status: 'no_repo', repos: [] })).parts[0].text, 'No repo yet');
   assert.match(texts(m.onToast(state({ status: 'no_repo', repos: [] })).body).join(''), /No git repo in this space’s folders yet/);
-  // Sidebar order: no_git wins over a refused address.
-  assert.equal(m.devSubLine(state({ status: 'no_git', repos: [NO_FETCH, NO_GIT] })).state, 'no_git');
   const out = html(m.DevStatusLine, { spaceId: 'spc_demo', state: s, teams: [{ id: 'tm_ops', name: 'Ops' }] });
   assert.match(out, /Can’t use this repo address/);
   assert.match(out, /Dev mode only reads https, ssh or git addresses/);
@@ -241,17 +232,14 @@ test('too big (error): the row always reads "Too big to read"; the quiet line is
   assert.equal(m.repoRows(state({ repos: [APP, { ...LAB, poll_code: 'too_big' }] }))[1].state, 'Landed changes only · checked 9:00\u00a0AM');
   // Any other error keeps "Can't read it right now".
   assert.equal(m.repoRows(state({ repos: [APP, { ...LAB, status: 'error', poll_error: 'Couldn’t reach the repo’s host.' }] }))[1].state, 'Can’t read it right now. Trying again.');
-  assert.equal(m.devSubLine(state({ repos: [cap] })).parts[0].text, 'Can’t read a repo');
 });
 
 test('other_host from an older server shows as before: "{host} isn’t read yet", a folder "Local folder, no remote"', () => {
   const s = state({ status: 'other_host', repos: [OLD_LAB] });
   assert.deepEqual(m.statusLine(s).parts.map((p) => p.text), ['https://gitlab.example.test/demo/lab', ' · gitlab.example.test isn’t read yet']);
-  assert.equal(m.devSubLine(s).state, 'other_host');
   assert.equal(m.onToast(s).title, 'Dev mode on · guards are up');
   const local = state({ status: 'other_host', repos: [OLD_LOCAL] });
   assert.match(m.statusLine(local).parts.map((p) => p.text).join(''), /Local folder, no remote/);
-  assert.equal(m.devSubLine(local).parts[0].text, 'Local folder, no remote');
   assert.equal(m.statusLine(local).note, null, 'no plain-git line: the older server isn’t reading it');
 });
 

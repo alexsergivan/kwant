@@ -1,10 +1,11 @@
-import React, { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
-import { routineRunNote } from '../spendStop';
+import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { checkFirstNote, routineRunNote } from '../spendStop';
+import { CHECK_LINE } from '../askHere';
 import { MoveTip } from './SpaceMoveBits';
 import { useHosted } from '../hosted';
 import { dismissTip, moveDialog, shouldShowTip, tipRunId } from '../spaceMove';
 import type { Space } from '../spaces';
-import { liveWaitOf, runRowState, runWaitsNow, subscribeRunWaits, type RunTone, type RunWait } from '../routineRow';
+import { liveWaitOf, runRowState, runWaitsNow, subscribeRunWaits, waitsFor, WAITS_LINE, type RunTone, type RunWait } from '../routineRow';
 import type { NotifiedChat } from '../chatTarget';
 import { useUndoableDelete } from '../undoDelete';
 import { UndoNotice } from './UndoNotice';
@@ -506,8 +507,13 @@ export const RoutineForm: React.FC<{
   );
 };
 
-/** Phone: 44 px, centred, one line each, so the four buttons share one row at 390 px. */
-const rowBtn = 'min-h-11 sm:min-h-0 justify-center whitespace-nowrap';
+/**
+ * Phone: 44 px, centred, one line each, so the four buttons share one row. An icon never shrinks: where four icons and
+ * four words don't fit (a row under 17.5rem, on a 320 px phone or with large text), all four icons go and the words stay.
+ * The words keep 4 px to each edge, until even that doesn't fit (under 12.75rem: Edit bot on a 320 px phone, large text).
+ */
+const rowBtn =
+  'min-h-11 sm:min-h-0 justify-center whitespace-nowrap max-sm:px-[4px] max-sm:[@container(max-width:12.75rem)]:px-0 max-sm:[&>svg]:shrink-0 max-sm:[@container(max-width:17.5rem)]:[&>svg]:hidden';
 
 /** "Mon, Nov 9": the card's last run, date only; the time is in History. */
 const lastRanDate = (iso: string | null | undefined): string | null => {
@@ -689,6 +695,7 @@ export const RoutineRow: React.FC<{
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const historyId = useId();
+  const checkLineId = useId();
   const removal = useUndoableDelete(onChanged, initialPending);
 
   const act = async (fn: () => Promise<unknown>) => {
@@ -713,7 +720,10 @@ export const RoutineRow: React.FC<{
     });
 
   const what = firstLine(routine.instructions);
-  const lastRan = lastRanDate(routine.last_run_at);
+  // waiting-routine-says-waiting: held until its account works again. The held time counts as its last run on the
+  // server, but nothing ran then, so the row leaves "last ran" out.
+  const heldFor = waitsFor(routine);
+  const lastRan = heldFor && routine.last_status === 'skipped' ? null : lastRanDate(routine.last_run_at);
   // Mira's 0945 pass Minor k: paused reads as paused. The pill says plain "Paused" and the last result joins the
   // "last ran" line in the existing status words. A run still going on a paused routine keeps its live badge.
   const liveWait = liveWaitOf(waits, routine.id);
@@ -723,9 +733,19 @@ export const RoutineRow: React.FC<{
   // Mira D1 (#1846): back, and its newest run is the one the outage stopped: the strip's amber "Stopped", not Failed.
   const browserStopped = !browserWait && !liveWait?.waiting && waitsNow.stopped.has(routine.id) && routine.last_status !== 'ok' && routine.last_status !== 'running';
   const lastState = routine.last_status ? runRowState({ status: routine.last_status, error: routine.last_error ?? null, answered_later: routine.last_answered_later }, liveWait) : null;
-  const pausedPill = !routine.enabled && !!lastState && lastState.tone !== 'running' && lastState.tone !== 'waiting';
-  const lastWord = pausedPill && browserStopped ? 'stopped' : pausedPill && lastState ? (lastState.label === 'OK' ? 'OK' : lastState.label.charAt(0).toLowerCase() + lastState.label.slice(1)) : null;
+  const goingNow = lastState?.tone === 'running' || lastState?.tone === 'waiting';
+  // A held one-time routine is already switched off, so "Waiting" comes before "Paused". A run that is going now, or
+  // waits for an approval, keeps its own badge.
+  const waitingPill = !!heldFor && !goingNow;
+  const waitLine = heldFor && routine.schedule?.type === 'once' ? WAITS_LINE[heldFor] : null;
+  const pausedPill = !routine.enabled && !!lastState && !goingNow && !waitingPill;
+  const pill = pausedPill || waitingPill;
+  const lastWord = pill && browserStopped ? 'stopped' : pill && lastState ? (lastState.label === 'OK' ? 'OK' : lastState.label.charAt(0).toLowerCase() + lastState.label.slice(1)) : null;
   const lastResult = lastWord ? `, ${lastWord}` : '';
+  // run-now-says-check-first: the last run stopped at a step to check first. The row says so with History closed too,
+  // paused or not, and Run now is described by it.
+  const lastFailed = routine.last_status === 'error' || routine.last_status === 'incomplete';
+  const checkId = lastFailed && checkFirstNote(routine.last_error ?? '') ? checkLineId : undefined;
 
   if (removal.pending) return <UndoNotice as="li" text={`Deleted “${routine.name}”. It won’t run again.`} onUndo={removal.undo} />;
 
@@ -754,7 +774,11 @@ export const RoutineRow: React.FC<{
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <span className={`text-meta font-medium break-words ${routine.enabled ? 'text-zinc-100' : 'text-zinc-400'}`}>{routine.name}</span>
             {routine.origin === 'discovery' && <SuggestedBadge />}
-            {pausedPill ? (
+            {waitingPill ? (
+              <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-meta font-medium border ${TONE.waiting}`} data-routine-waiting={heldFor}>
+                Waiting
+              </span>
+            ) : pausedPill ? (
               <span className="inline-flex items-center px-1.5 py-0.5 rounded text-meta font-medium border bg-zinc-700/30 text-zinc-300 border-zinc-500/40" data-routine-paused>
                 Paused
               </span>
@@ -781,7 +805,9 @@ export const RoutineRow: React.FC<{
             </p>
           )}
           <p className="text-meta text-zinc-400" data-routine-next>
-            {routine.enabled ? (
+            {waitLine ? (
+              <span className="text-zinc-100 font-medium">{waitLine}</span>
+            ) : routine.enabled ? (
               <>
                 Next <span className="text-zinc-100 font-medium">{formatWhen(routine.next_run_at)}</span>
               </>
@@ -795,11 +821,17 @@ export const RoutineRow: React.FC<{
             {kwantName ? ` · ${kwantName}` : ''} · {placeLabel}
             {lastRan && <span className="sm:hidden"> · last ran {lastRan}{lastResult}</span>}
           </p>
+          {checkId && (
+            <p id={checkId} className="mt-1 text-meta text-warn break-words" data-routine-check>
+              {CHECK_LINE}
+            </p>
+          )}
         </div>
       </div>
-      {/* Phone: four 44 px buttons in one row, no indent, so Delete never wraps. Desktop is as before. */}
-      <div className="grid grid-cols-4 gap-1.5 sm:flex sm:flex-wrap sm:items-center sm:pl-9">
-        <button ref={runRef} type="button" onClick={runNow} disabled={busy} data-routine-run={routine.id} className={`${rowSmallBtn} ${rowBtn} border-sky-500/40 bg-sky-500/10 text-sky-200 hover:bg-sky-500/20`}>
+      {/* Phone: four 44 px buttons in one row, no indent, so Delete never wraps. Each is as wide as its words need, plus
+          an equal share of what is left; a line under them has no say in that. Desktop is as before. */}
+      <div className="grid grid-cols-[repeat(4,auto)] max-sm:[container-type:inline-size] gap-1.5 sm:flex sm:flex-wrap sm:items-center sm:pl-9 max-sm:gap-x-1 max-sm:[&>span]:[contain:inline-size]">
+        <button ref={runRef} type="button" onClick={runNow} disabled={busy} data-routine-run={routine.id} aria-describedby={checkId} className={`${rowSmallBtn} ${rowBtn} border-sky-500/40 bg-sky-500/10 text-sky-200 hover:bg-sky-500/20`}>
           <Play size={11} aria-hidden="true" /> Run now
         </button>
         <button ref={historyRef} type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} aria-controls={historyId} className={`${rowQuietBtn} ${rowBtn}`}>
@@ -831,6 +863,13 @@ export const RoutineRow: React.FC<{
   );
 };
 
+/** What the add box holds while the page is drawn anew: its words, and the selection if it had the focus. */
+export interface AddBoxKept {
+  text: string;
+  selection: [number, number] | null;
+}
+export const emptyAddBox = (): AddBoxKept => ({ text: '', selection: null });
+
 /**
  * Routines for one kwant (`kwantId`) or for everyone. Live: refetches on `routine_run`. The
  * everyone list also shows the routines kwant suggests (Automation Discovery) on top.
@@ -846,17 +885,36 @@ export const RoutinesPanel: React.FC<{
   onOpenRunResult?: (t: MessageTarget) => void;
   /** 26d: a waiting run's "Open the card": the routine's chat at its approval card. */
   onOpenRunCard?: (t: NotifiedChat) => void;
-  /** new-look 4b: the Routines page shows the add row ("Add a routine, like …, press Enter"); 'short' on the phone. */
+  /** new-look 4b: the Routines page shows the add row ("Add a routine, like …, press Enter"); 'short' on the phone:
+   *  just "Add a routine", which fits at every width and text size. The Enter button beside it says the rest. */
   addRow?: boolean | 'short';
+  /** The add box's words, held by the app: crossing 768 px (a turned phone) draws this page in another place. */
+  addBoxKept?: React.RefObject<AddBoxKept>;
   /** away-p1b-move-ui: the open space, for History's one-time move tip. */
   space?: Space | null;
-}> = ({ kwantId, kwants, channels, focus, onOpenSettings, onOpenRunResult, onOpenRunCard, addRow = false, space }) => {
+}> = ({ kwantId, kwants, channels, focus, onOpenSettings, onOpenRunResult, onOpenRunCard, addBoxKept, addRow = false, space }) => {
   const [routines, setRoutines] = useState<Routine[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [editing, setEditing] = useState<Routine | 'new' | null>(null);
   // new-look 4b: the add row's words. Until a sentence can become a draft (PR 6c), Enter opens New routine with them
   // in Instructions; `addSeed` changes per Enter so the form starts fresh with the new words.
-  const [addText, setAddText] = useState('');
+  const [addText, setAddText] = useState(() => addBoxKept?.current.text ?? '');
+  const addBoxRef = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    if (addBoxKept) addBoxKept.current.text = addText;
+  }, [addBoxKept, addText]);
+  useLayoutEffect(() => {
+    if (!addBoxKept) return;
+    const was = addBoxKept.current.selection;
+    if (was) {
+      addBoxRef.current?.focus({ preventScroll: true });
+      addBoxRef.current?.setSelectionRange(...was);
+    }
+    return () => {
+      const box = addBoxRef.current;
+      addBoxKept.current.selection = box && box === document.activeElement ? [box.selectionStart ?? 0, box.selectionEnd ?? 0] : null;
+    };
+  }, [addBoxKept]);
   const [addSeed, setAddSeed] = useState<{ text: string; n: number } | null>(null);
   // Which control opened New routine, so a closing form gives focus back to it (the add row or the New routine button).
   const newFrom = useRef<'add' | 'button'>('button');
@@ -961,11 +1019,12 @@ export const RoutinesPanel: React.FC<{
         >
           <Plus size={15} className="shrink-0 text-zinc-500" aria-hidden="true" />
           <input
+            ref={addBoxRef}
             value={addText}
             onChange={(e) => setAddText(e.target.value)}
             disabled={kwants.length === 0}
             aria-label="Add a routine"
-            placeholder={addRow === 'short' ? 'Add a routine, press Enter' : 'Add a routine, like "every Monday at 9 sum up the week", press Enter'}
+            placeholder={addRow === 'short' ? 'Add a routine' : 'Add a routine, like "every Monday at 9 sum up the week", press Enter'}
             className="min-w-0 flex-1 bg-transparent py-2 text-ui text-zinc-100 placeholder-zinc-500 focus:outline-none disabled:opacity-50"
           />
           {/* The keycap is the tap target on a phone: 44 px tall, the chip drawn inside. */}

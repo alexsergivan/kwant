@@ -28,6 +28,7 @@ use crate::server::continuity::SelfScope;
 use crate::server::dev::git::Repo;
 use crate::server::dev::routes::{coded, first_repo, guard, internal};
 use crate::server::dev::tickets::tools::READ_BUILTINS;
+use crate::server::profile_turn::CantRun;
 use crate::server::routes::{scope_for, turn_once, TurnOpts};
 use crate::server::AppState;
 use async_trait::async_trait;
@@ -84,9 +85,14 @@ fn walk_time(_folder: &Path) -> Duration {
     WALK_TIME
 }
 
+/// The limit of a linked repo whose files git couldn't list (it failed, or took longer than
+/// [`GIT_TIMEOUT`]), so nothing of it was read.
+const TREE_LIMIT: &str = "tree";
+
 /// Why a linked folder was read only partly, in team discovery's words (discover.rs `analyze`):
 /// "time" when its listing ran out of time, "paths" when it had more files than were listed or
-/// matched against parts. Empty when it was read in full.
+/// matched against parts. Empty when it was read in full. A third limit, [`TREE_LIMIT`], doesn't
+/// come from here: [`read_linked`] gives it alone when git couldn't list the folder at all.
 pub fn read_limits(time: bool, cut: bool, listed: usize) -> Vec<&'static str> {
     let mut limits = Vec::new();
     if time {
@@ -98,9 +104,12 @@ pub fn read_limits(time: bool, cut: bool, listed: usize) -> Vec<&'static str> {
     limits
 }
 
-/// The line `project_map_save`'s reply adds for a linked folder read only partly, so the drawing
-/// bot can tell the person.
+/// The line `project_map_save`'s reply adds for a linked folder read only partly, or not at all
+/// ([`TREE_LIMIT`], which never comes with the other two), so the drawing bot can tell the person.
 pub fn read_partly_line(folder: &str, limits: &[&str]) -> String {
+    if limits.contains(&TREE_LIMIT) {
+        return format!("{folder}: git couldn't list its files, so kwant read none of it; its files and links are missing from the map.");
+    }
     let mut why = Vec::new();
     if limits.contains(&"time") {
         why.push(format!("it stops listing after {} seconds", WALK_TIME.as_secs()));
@@ -143,6 +152,8 @@ pub struct Session {
     /// The project's linked folders (id, canonical path) still there when the drawing started:
     /// the bot reads them and may put parts in them (project-map-linked B2a).
     pub linked: Vec<(String, PathBuf)>,
+    /// kwant's own sentence when no account could run the drawing, never an engine's words.
+    pub cant_run: Option<String>,
 }
 
 static SESSIONS: LazyLock<Mutex<HashMap<String, Session>>> = LazyLock::new(Default::default);
@@ -388,6 +399,7 @@ pub async fn start(state: &AppState, space: &SpaceId, row: &DevRepoRow, after_ch
         saves: 0,
         saved: false,
         linked: linked_now.clone(),
+        cant_run: None,
     });
     // A press re-reads the answer it gets; an automatic redraw tells the Map tab itself
     if auto {
@@ -459,8 +471,16 @@ async fn run_turn(state: &AppState, lead: &Kwant, thread_id: &str, prompt: Strin
     opts.quiet_finish = true;
     // A failed drawing says so on the map (`after_turn`), and the Map tab offers Try again
     opts.quiet_failure = true;
+    let cant_run = CantRun::default();
+    opts.cant_run = Some(cant_run.clone());
     tracing::info!(kwant_id = %lead.id, "dev: drawing a project map");
-    tokio::time::timeout(TURN_TIMEOUT, turn_once(&scope, lead, prompt, opts)).await.unwrap_or_else(|_| Err("the drawing took longer than 15 minutes".into()))
+    let result = tokio::time::timeout(TURN_TIMEOUT, turn_once(&scope, lead, prompt, opts)).await.unwrap_or_else(|_| Err("the drawing took longer than 15 minutes".into()));
+    if let (Err(_), Some(why)) = (&result, cant_run.take()) {
+        if let Some(s) = sessions().get_mut(thread_id) {
+            s.cant_run = Some(why);
+        }
+    }
+    result
 }
 
 /// The drawing turn ended: without a saved map, `stale` says why it couldn't draw.
@@ -469,11 +489,13 @@ pub async fn after_turn(state: &AppState, thread_id: &str, error: Option<String>
     if s.saved {
         return;
     }
-    let why = match error.as_deref() {
-        Some(e) if e.ends_with(ENGINE_REFUSED) => "The map is drawn only on Claude or Codex; put the team's lead on one of them, then try again.",
-        Some(e) if e.contains("15 minutes") => "The drawing took longer than 15 minutes.",
-        Some(_) => "The bot couldn't finish the drawing.",
-        None => "The bot ended without saving a map.",
+    let why = match (error.as_deref(), s.cant_run.as_deref()) {
+        // No account could run it: which one, and where to fix it
+        (Some(_), Some(line)) => line,
+        (Some(e), _) if e.ends_with(ENGINE_REFUSED) => "The map is drawn only on Claude or Codex; put the team's lead on one of them, then try again.",
+        (Some(e), _) if e.contains("15 minutes") => "The drawing took longer than 15 minutes.",
+        (Some(_), _) => "The bot couldn't finish the drawing.",
+        (None, _) => "The bot ended without saving a map.",
     };
     match state.db.fail_project_map_draw(&s.space_id, &s.repo_key, &s.draw_id, why, Utc::now()).await {
         Ok(true) => notify(state, &s.space_id, &s.repo_key, "failed"),
@@ -617,14 +639,15 @@ async fn blobs(repo: &Repo, picked: Vec<(String, String)>, left: &mut Left) -> M
 /// what `left` allows of the map's caps, its manifests (paths from its top). Its own git at HEAD
 /// when it is a repo; else the folder on disk, listed and read like a team folder without git
 /// (no symlink followed, [`deps::SKIP_DIRS`] never read). A folder no longer there as it was
-/// linked gives nothing. The third value is [`read_limits`]: why it was read only partly.
+/// linked gives nothing, and neither does a repo with no commits. The third value is why it was
+/// read only partly: [`read_limits`], or [`TREE_LIMIT`] when git couldn't list the repo's files.
 async fn read_linked(state: &AppState, folder: &Path, left: &mut Left) -> (Vec<String>, Manifests, Vec<&'static str>) {
     if std::fs::canonicalize(folder).ok().filter(|real| real == folder && real.is_dir()).is_none() {
         return (Vec::new(), Vec::new(), Vec::new());
     }
     if let Ok(repo) = Repo::local(folder, &state.config.data_dir).await {
         let Ok(sha) = repo.head().await else { return (Vec::new(), Vec::new(), Vec::new()) };
-        let Ok((listing, more)) = repo.tree(&sha, MAX_TREE_BYTES, GIT_TIMEOUT).await else { return (Vec::new(), Vec::new(), Vec::new()) };
+        let Ok((listing, more)) = repo.tree(&sha, MAX_TREE_BYTES, GIT_TIMEOUT).await else { return (Vec::new(), Vec::new(), vec![TREE_LIMIT]) };
         let entries = crate::teams::discover::parse_tree(&listing);
         let limits = read_limits(false, more, entries.len());
         let picked: Vec<(String, String)> = deps::pick(entries.iter().map(|e| (e.path.as_str(), e.size)))
@@ -829,6 +852,15 @@ mod tests {
         assert_eq!(
             read_partly_line("web-ui", &["time", "paths"]),
             "web-ui is large, so kwant read only part of it (it stops listing after 5 seconds and it has more files than kwant lists); some of its files and links may be missing."
+        );
+    }
+
+    #[test]
+    fn a_linked_repo_git_cant_list_says_so_and_not_that_it_is_large() {
+        // linked-git-read-fails-silently: nothing was read, so it isn't "large" and "part of it" would be untrue
+        assert_eq!(
+            read_partly_line("engine-core", &["tree"]),
+            "engine-core: git couldn't list its files, so kwant read none of it; its files and links are missing from the map."
         );
     }
 

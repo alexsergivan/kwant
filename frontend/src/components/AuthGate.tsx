@@ -3,23 +3,35 @@ import { Check, ChevronRight, Copy, KeyRound, Loader2, RefreshCw, Terminal, X } 
 import { ModernAvatar } from './ModernAvatar';
 import { DeviceRequestPrompt, DeviceWait } from './DeviceSignIn';
 import {
+  SIGNED_OUT_EVENT,
   PERSON_PROMPT_CLOSED_EVENT,
   PERSON_SIGNED_IN_EVENT,
   PERSON_TOKEN_EVENT,
   UNAUTHORIZED_EVENT,
+  AuthStatusRefused,
   LINK_SPENT,
+  LINK_UNANSWERED,
+  type OpenedLink,
+  TOKEN_UNANSWERED,
   consumeTokenLink,
   endSession,
   extractHashToken,
+  failureText,
   fetchAuthStatus,
   installUnauthorizedListener,
+  isLinkCode,
   redeemSignIn,
   signinHintOf,
 } from '../auth';
+import { clearComposerDrafts } from '../composerDrafts';
 import { fillTimeZone } from '../continuity';
+import { copyText } from '../copyText';
+import { READ_LIMIT_MS } from '../readWithin';
 import { AuthContext, useAuth } from '../authContext';
 
 export { useAuth };
+
+const SESSION_ENDED = 'Your session ended. Sign in again to continue.';
 
 type GateState =
   | { kind: 'checking' }
@@ -29,11 +41,11 @@ type GateState =
 
 installUnauthorizedListener();
 
-/** What the start screen says when the server didn't answer. */
+/** What the start screen says when the sign-in check failed. It doesn't try again by itself, so it doesn't say so. */
 export function offlineMessage(e: unknown, online: boolean): string {
-  if (!online) return "You're offline. kwant opens once your phone is connected again.";
-  if (e instanceof Error && e.message !== 'Failed to fetch' && e.message !== 'Load failed') return e.message;
-  return "Can't reach the kwant server. Check that it's running and that this device can reach it.";
+  if (!online) return 'You’re offline. kwant opens once this device is connected again.';
+  if (e instanceof AuthStatusRefused) return e.message;
+  return 'kwant isn’t answering. Check that it’s running and that this device can reach it.';
 }
 
 let zoneFilled = false;
@@ -44,6 +56,13 @@ export const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) 
   // A person-only action (passwords, approvals) answered 401: ask for the token over the app.
   const [personPrompt, setPersonPrompt] = useState(false);
   const checking = useRef(false);
+  // A sign-in on this page went through and no check asked after it has answered yet.
+  const signedIn = useRef(false);
+  // The opened link that had no answer after 15 seconds, and what the form says about it when it opens.
+  const late = useRef<{ unanswered: string; says: string } | null>(null);
+  // Goes up when Continue is pressed or a sign-in works: a link opened before that no longer says it has no answer.
+  const triedSince = useRef(0);
+  const left = useRef(new AbortController());
 
   useEffect(() => {
     const onPerson = () => setPersonPrompt(true);
@@ -54,31 +73,103 @@ export const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const check = useCallback(async (notice: string | null = null) => {
     if (checking.current) return;
     checking.current = true;
+    const askedAfterSignIn = signedIn.current;
+    let askAgain = false;
     try {
-      const s = await fetchAuthStatus();
+      const s = await fetchAuthStatus(left.current.signal);
+      const locked = s.auth_required && !s.authenticated;
+      // A "not signed in" to a check from before the sign-in says nothing about it: ask once more. That check knows of
+      // the sign-in, so its answer counts.
+      askAgain = locked && signedIn.current && !askedAfterSignIn;
+      if (askAgain) return;
+      signedIn.current = false;
+      if (!locked) late.current = null;
+      const linkSays = late.current?.says ?? null;
       const deviceLogin = s.device_login === true;
       const signinHint = signinHintOf(s);
-      setState(
-        s.auth_required && !s.authenticated
-          ? { kind: 'locked', notice, deviceLogin, signinHint }
+      setState((prev) =>
+        locked
+          ? { kind: 'locked', notice: notice ?? (prev.kind === 'locked' ? prev.notice : linkSays), deviceLogin, signinHint }
           : { kind: 'ready', authRequired: s.auth_required, deviceLogin, signinHint },
       );
     } catch (e) {
-      setState({ kind: 'offline', message: offlineMessage(e, navigator.onLine) });
+      const message = offlineMessage(e, navigator.onLine);
+      // Once open, the app stays open when a check fails. Only a refusal (a 403) right after a "signed out" closes it:
+      // the live updates have stopped for good then, and nothing else asks again.
+      const refused = notice === SESSION_ENDED && e instanceof AuthStatusRefused;
+      // The sign-in form stays too, with what was typed and a waiting device code. After a sign-in it would be an
+      // emptied form that says nothing, so there the start screen comes, with "Try again".
+      const keepForm = !signedIn.current;
+      setState((prev) => ((prev.kind === 'ready' && !refused) || (prev.kind === 'locked' && keepForm) ? prev : { kind: 'offline', message }));
     } finally {
       checking.current = false;
+      if (askAgain) void check(notice);
     }
   }, []);
 
+  // Continue was pressed or a sign-in worked: "hasn't answered this link yet" goes, or never comes when the link's 15
+  // seconds still run, and a late no to it says nothing.
+  const dropLate = useCallback(() => {
+    triedSince.current++;
+    const link = late.current;
+    late.current = null;
+    if (link) setState((prev) => (prev.kind === 'locked' && prev.notice === link.unanswered ? { ...prev, notice: null } : prev));
+  }, []);
+
+  const onSignedIn = useCallback(() => {
+    signedIn.current = true;
+    dropLate();
+    void check();
+  }, [check, dropLate]);
+
   useEffect(() => {
     let cancelled = false;
-    consumeTokenLink().then((linkError) => {
-      if (!cancelled) check(linkError);
-    });
-    const onUnauthorized = () => check('Your session ended. Sign in again to continue.');
+    const page = new AbortController();
+    left.current = page;
+    const timers = new Set<ReturnType<typeof setTimeout>>();
+    const follow = (link: OpenedLink) => {
+      const mine = { unanswered: link.unanswered, says: link.unanswered };
+      const sayOnForm = (says: string, instead?: string) =>
+        setState((prev) => (prev.kind === 'locked' && (!instead || prev.notice === instead) ? { ...prev, notice: says } : prev));
+      const tried = triedSince.current;
+      let isLate = false;
+      // The request goes on: a late yes still opens the app. Only the check is asked, never the link a second time.
+      const timer = setTimeout(() => {
+        isLate = true;
+        if (tried === triedSince.current) {
+          late.current = mine;
+          sayOnForm(mine.says);
+        }
+        void check();
+      }, READ_LIMIT_MS);
+      timers.add(timer);
+      void link.answer.then(({ says, refused }) => {
+        clearTimeout(timer);
+        if (cancelled) return;
+        if (says === null) return onSignedIn();
+        if (!isLate) {
+          // On the form at once: the check after it may fail, or not start because one is running.
+          sayOnForm(says);
+          void check(says);
+        } else if (refused && late.current === mine) {
+          mine.says = says;
+          sayOnForm(says, mine.unanswered);
+        }
+      });
+    };
+    const opened = consumeTokenLink();
+    if (opened) follow(opened);
+    // Not at once: React's second effect run in development would ask twice.
+    else
+      queueMicrotask(() => {
+        if (!cancelled) void check();
+      });
+    const onUnauthorized = () => check(SESSION_ENDED);
     // A token link opened in a tab that already shows kwnt only changes the hash.
     const onHash = () => {
-      if (window.location.hash.includes('kwnt_token=')) consumeTokenLink().then((linkError) => check(linkError));
+      if (!window.location.hash.includes('kwnt_token=')) return;
+      const link = consumeTokenLink();
+      if (link) follow(link);
     };
     // Back on the network (the installed app opened offline): try again without a tap.
     const onOnline = () => check();
@@ -87,11 +178,25 @@ export const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) 
     window.addEventListener('online', onOnline);
     return () => {
       cancelled = true;
+      timers.forEach(clearTimeout);
+      page.abort();
+      checking.current = false;
       window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
       window.removeEventListener('hashchange', onHash);
       window.removeEventListener('online', onOnline);
     };
-  }, [check]);
+  }, [check, onSignedIn]);
+
+  // The live connection's own check said so: no second one, which could hang and leave the app open without live updates.
+  useEffect(() => {
+    const onSignedOut = () => {
+      // While a check runs, a sign-in may be newer than this "signed out": that check's answer decides.
+      if (!checking.current) signedIn.current = false;
+      setState((prev) => (prev.kind === 'ready' ? { kind: 'locked', notice: SESSION_ENDED, deviceLogin: prev.deviceLogin, signinHint: prev.signinHint } : prev));
+    };
+    window.addEventListener(SIGNED_OUT_EVENT, onSignedOut);
+    return () => window.removeEventListener(SIGNED_OUT_EVENT, onSignedOut);
+  }, []);
 
   // Once per page load, after sign-in: the person's time zone from this browser, if none is set
   const ready = state.kind === 'ready';
@@ -105,6 +210,8 @@ export const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) 
     try {
       await endSession();
     } finally {
+      clearComposerDrafts();
+      signedIn.current = false;
       setState((prev) => ({
         kind: 'locked',
         notice: 'Signed out.',
@@ -139,7 +246,7 @@ export const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) 
   }
 
   return (
-    <div className="min-h-[100dvh] w-screen flex items-center justify-center bg-zinc-950 text-zinc-100 p-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] font-sans">
+    <div className="min-h-[100dvh] w-screen flex items-center justify-center transition-none bg-zinc-950 text-zinc-100 p-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] font-sans">
       <div className="w-full max-w-md bg-zinc-900 border border-zinc-800 rounded-2xl p-6 shadow-2xl space-y-5">
         <div className="flex items-center gap-3">
           <ModernAvatar role="brand" name="kwant" size={36} />
@@ -168,7 +275,7 @@ export const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) 
             </button>
           </div>
         )}
-        {state.kind === 'locked' && <TokenForm notice={state.notice} deviceLogin={state.deviceLogin} signinHint={state.signinHint} onSignedIn={() => check()} />}
+        {state.kind === 'locked' && <TokenForm notice={state.notice} deviceLogin={state.deviceLogin} signinHint={state.signinHint} onSignedIn={onSignedIn} onSend={dropLate} />}
       </div>
     </div>
   );
@@ -244,25 +351,10 @@ export function tokenFromPaste(value: string): string {
 const Command: React.FC<{ children: string }> = ({ children }) => {
   const [copied, setCopied] = useState(false);
   const copy = async () => {
-    try {
-      // Plain http on an IP isn't a secure context, so the Clipboard API may be missing
-      if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(children);
-      else {
-        const area = document.createElement('textarea');
-        area.value = children;
-        area.style.position = 'fixed';
-        area.style.opacity = '0';
-        document.body.appendChild(area);
-        area.select();
-        const ok = document.execCommand('copy');
-        area.remove();
-        if (!ok) return;
-      }
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      // Nothing to do: the command stays selectable
-    }
+    // When it can't, nothing to do: the command stays selectable
+    if (!(await copyText(children))) return;
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
   };
   return (
     <div className="flex items-start gap-1.5 bg-zinc-950 border border-zinc-800 rounded-md pl-2 pr-1 py-1">
@@ -342,6 +434,8 @@ export const wrongTokenError = (signinHint: string | null) => (signinHint ? HINT
 export const TokenForm: React.FC<{
   notice: string | null;
   onSignedIn: () => void;
+  /** Continue was pressed. */
+  onSend?: () => void;
   personOnly?: boolean;
   onCancel?: () => void;
   /** The server can let this browser in from a signed-in device: that comes first. */
@@ -351,10 +445,14 @@ export const TokenForm: React.FC<{
    * the hint and the token box then lead, open, since its users have no shell for the link commands.
    */
   signinHint?: string | null;
-}> = ({ notice, onSignedIn, personOnly = false, onCancel, deviceLogin = false, signinHint = null }) => {
+}> = ({ notice, onSignedIn, onSend, personOnly = false, onCancel, deviceLogin = false, signinHint = null }) => {
   const [token, setToken] = useState('');
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  // Under the box: why the value was refused, or that nobody knows yet (`waiting`, not an error).
+  const [said, setSaid] = useState<{ text: string; waiting?: boolean; late?: boolean } | null>(null);
+  const error = said && !said.waiting ? said.text : null;
+  // "Confirm it's you" is over: closed, or signed in.
+  const over = useRef(false);
   const [othersOpen, setOthersOpen] = useState(false);
   const loc = typeof window === 'undefined' ? { protocol: 'https:', hostname: '', port: '' } : window.location;
   // A locked page on loopback is Docker, so its command comes first there
@@ -362,30 +460,48 @@ export const TokenForm: React.FC<{
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (error && !busy) {
-      if (!signinHint) setOthersOpen(true);
-      selectForRetry(inputRef.current);
-    }
-  }, [error, busy, signinHint]);
+    if (!said || busy) return;
+    if (!signinHint) setOthersOpen(true);
+    // Not while nobody knows, or for a late no: the person may be typing or somewhere else by then.
+    if (!said.waiting && !said.late) selectForRetry(inputRef.current);
+  }, [said, busy, signinHint]);
+
+  useEffect(() => {
+    over.current = false;
+    return () => void (over.current = true);
+  }, []);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     const value = tokenFromPaste(token);
     if (!value) return;
     setBusy(true);
-    setError(null);
+    setSaid(null);
+    onSend?.();
+    const waiting = { text: isLinkCode(value) ? LINK_UNANSWERED : TOKEN_UNANSWERED, waiting: true };
+    let isLate = false;
+    // The request goes on, and Continue can be pressed again. From here on it only speaks where its own sentence still is.
+    const timer = setTimeout(() => {
+      isLate = true;
+      setBusy(false);
+      if (inputRef.current?.value === token) setSaid(waiting);
+    }, READ_LIMIT_MS);
     try {
       const result = await redeemSignIn(value);
       if (result === 'ok') {
+        if (personOnly && over.current) return;
+        over.current = true;
         setToken('');
         onSignedIn();
         return;
       }
-      setError(result === 'link_used_or_expired' ? LINK_SPENT : wrongTokenError(signinHint));
+      const text = result === 'link_used_or_expired' ? LINK_SPENT : wrongTokenError(signinHint);
+      setSaid((prev) => (!isLate ? { text } : prev === waiting ? { text, late: true } : prev));
     } catch (err) {
-      setError(err instanceof Error && err.message !== 'Failed to fetch' ? err.message : 'Could not reach the server.');
+      if (!isLate) setSaid({ text: failureText(err) });
     } finally {
-      setBusy(false);
+      clearTimeout(timer);
+      if (!isLate) setBusy(false);
     }
   };
 
@@ -402,9 +518,12 @@ export const TokenForm: React.FC<{
           autoComplete="off"
           spellCheck={false}
           value={token}
-          onChange={(e) => setToken(e.target.value)}
+          onChange={(e) => {
+            setToken(e.target.value);
+            setSaid((prev) => (prev?.waiting ? null : prev));
+          }}
           aria-invalid={!!error}
-          aria-describedby={error ? 'kwnt-token-error' : undefined}
+          aria-describedby={said ? 'kwnt-token-error' : undefined}
           className="flex-1 min-w-0 min-h-[44px] sm:min-h-0 bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-meta font-mono text-zinc-100 placeholder-zinc-600 focus:border-sky-500 focus:outline-none transition-colors"
           placeholder="Link or token"
         />
@@ -416,9 +535,9 @@ export const TokenForm: React.FC<{
           {busy && <Loader2 size={13} className="animate-spin motion-reduce:animate-none" />} Continue
         </button>
       </div>
-      {error && (
-        <p id="kwnt-token-error" className="text-meta text-bad leading-snug" role="alert">
-          {error}
+      {said && (
+        <p id="kwnt-token-error" className={`text-meta leading-snug ${said.waiting ? 'text-warn' : 'text-bad'}`} role="alert">
+          {said.text}
           {error === WRONG_TOKEN && ` ${OWN_TOKEN_HINT}`}
         </p>
       )}
@@ -450,7 +569,8 @@ export const TokenForm: React.FC<{
           </p>
         )}
       </div>
-      {notice && (
+      {/* The same "hasn't answered" is already under the box */}
+      {notice && !(said?.waiting && said.text === notice) && (
         <p className={`text-meta leading-relaxed ${notice === LINK_SPENT ? 'text-bad' : 'text-warn'}`} role="status">
           {notice}
         </p>

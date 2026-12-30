@@ -11,7 +11,8 @@ files pin it, and nothing else moves them, so a release that skips them leaves n
   deploy/umbrel/kwant/umbrel-app.yml       Umbrel app version
   deploy/coolify/kwnt.yaml                 Coolify (a tag only: Coolify's service templates carry no digest)
 
-docker-compose.yml (VPS in 5 minutes) pulls :latest, which kwnt-linux.yml moves on every release, so it needs nothing.
+docker-compose.yml (VPS in 5 minutes) and deploy/zeabur/kwant.yaml pull :latest, which kwnt-linux.yml moves on every
+release, so they need nothing. Nor does deploy/helm/kwant: each release packages the chart with its own version.
 
   python3 scripts/deploy_pins.py check [VERSION]
       Exit 1 with one line per stale pin. VERSION defaults to the newest `## [Mac X.Y.Z]` release in CHANGELOG.md.

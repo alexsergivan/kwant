@@ -3,13 +3,16 @@
 // strip above the composer). Pure, so the node tests cover them without a DOM.
 import { awayTarget, type AwayItem } from './away';
 import { OUTAGE_STOPPED_HINT, stoppedByOutage } from './browserOutage';
+import { otherSenderLabel } from './agentConnections';
 import { parseAttachments } from './attachments';
 import type { ChatMessage } from './components/ChatView';
 import { parseInterruption, retryTargets, type RetryTarget } from './interruptions';
+import { isolationCard, parseIsolationFailed } from './isolationNotice';
+import { parseMetaObject } from './questions';
 import { runAgainId } from './routineRunAgain';
 import { phaseOf, type PrepushCard } from './dev/prepush';
 import { plainError, plainLine, type PlainError } from './plainWords';
-import { needsYouRows } from './chatsTab';
+import { checkLine, needsYouRows } from './chatsTab';
 
 /** What resolves an item. Servers with Lin's 22i part send it as `action`; older ones get it inferred. */
 export type AskAction = 'retry' | 'continue' | 'ask_again' | 'answer' | 'decide' | 'browser' | 'tools' | 'run_again' | 'reply' | 'check';
@@ -63,6 +66,8 @@ export function askAction(
   if (item.kind === 'stopped' && item.human_step_id && item.fix_in === 'tools') return 'tools';
   // routine-run-again: a failed routine run that names its routine starts it again, whatever the server's `action`.
   if (typeof item.status === 'string' && runAgainId({ kind: item.kind, status: item.status, routine_id: item.routine_id })) return 'run_again';
+  // Stuck work has no card to go to, though the server says `decide`: the strip says why, and Mark handled clears it.
+  if (isStuck(item)) return null;
   // A failed hand-off or run retries only through its board task (#700, Ada): no task_id, no Retry,
   // whatever the server says; the person asks the bot again in the thread.
   if (isHandOff(item) && !item.task_id && (item.action === 'retry' || item.action === undefined)) return null;
@@ -90,6 +95,12 @@ export function askAction(
 /** A hand-off or routine run (a failed one is pinned as a rank-2 row and shown on its thread's strip). */
 export const isHandOff = (item: Pick<AwayItem, 'kind'>): boolean => item.kind === 'delegation' || item.kind === 'routine_run';
 
+/** A hand-off, or a team's change, that is stuck (never an approval, whatever the server's `action`). */
+export const isStuck = (item: Pick<AwayItem, 'kind'> & { status?: string }): boolean => isHandOff(item) && item.status === 'stuck';
+
+/** The server's words for a hand-off that is only taking long (`fallback_summary`, src/server/away.rs). A stuck change has a line of its own. */
+export const STILL_RUNNING = 'Still running with no result yet';
+
 /** The action's button words (design.md §2, final copy). */
 export const ACTION_LABEL: Record<AskAction, string> = {
   retry: 'Retry',
@@ -112,6 +123,16 @@ export const BUSY_LABEL: Partial<Record<AskAction, string>> = { retry: 'Retrying
 export const RESOLVES: ReadonlySet<AskAction> = new Set(['retry', 'continue', 'ask_again', 'run_again']);
 
 const failed = (item: Pick<AwayItem, 'status'>) => item.status === 'failed' || item.status === 'interrupted' || item.status === 'error';
+
+/** The short line, also under a routine's row in Routines (RoutinesPanel's `RoutineRow`). */
+export const CHECK_LINE = 'Check whether it went through before you run it again.';
+const CHECK_WHY = 'It may have sent, posted or paid for something.';
+/** The server's sentence for a routine run to check before running it again (`CHECK_FIRST`, src/server/away.rs). */
+export const CHECK_FIRST = `${CHECK_LINE} ${CHECK_WHY}`;
+
+/** Whether an item is that run: the person checks first, then runs it again (Mira's words). `incomplete` is the server's other failed status. */
+export const checkFirst = (item: Pick<AwayItem, 'kind' | 'status'> & Partial<Pick<AwayItem, 'summary'>>): boolean =>
+  item.kind === 'routine_run' && (failed(item) || item.status === 'incomplete') && item.summary === CHECK_FIRST;
 
 /** The strip's kind word, the same words as the sidebar tooltip (design.md §2, §4). */
 export function askKind(item: Pick<AwayItem, 'kind' | 'status'> & Partial<Pick<AwayItem, 'cause'>>, action: AskAction | null): string {
@@ -140,12 +161,28 @@ export function askKind(item: Pick<AwayItem, 'kind' | 'status'> & Partial<Pick<A
   return failed(item) ? 'Failed' : 'Stuck';
 }
 
+/** Whether Retry waits for the person's own check: a step may already have gone out, and Retry would send it twice. */
+export const checkBeforeRetry = (item: Partial<Pick<AwayItem, 'check_question'>>, action: AskAction | null): boolean => action === 'retry' && item.check_question === true;
+
 /** The strip's hint under the line: what the button does, so pressing it is never a guess. */
-export function askHint(item: Pick<AwayItem, 'kind' | 'status'> & Partial<Pick<AwayItem, 'cause' | 'prepush_hold'>>, action: AskAction | null, bot: string, clearable = true): string {
+export function askHint(item: Pick<AwayItem, 'kind' | 'status'> & Partial<Pick<AwayItem, 'cause' | 'prepush_hold' | 'summary' | 'check_question'>>, action: AskAction | null, bot: string, clearable = true): string {
+  // The check comes before every other hint for a failed run, also when the browser outage stopped it.
+  if (checkFirst(item)) {
+    if (action === 'run_again') return `${CHECK_WHY} ${clearable ? 'If it went through, mark it handled. If not, run it again here.' : 'If it didn’t go through, run it again here.'}`;
+    if (!action && clearable) return `${CHECK_WHY} If it went through, mark it handled. If not, press Run now on it in Routines.`;
+  }
+  if (checkBeforeRetry(item, action)) {
+    return clearable ? `If it went through, mark it handled. If not, Retry sends your last message to ${bot} again.` : `If it didn’t go through, Retry sends your last message to ${bot} again.`;
+  }
   // BR-03 (design 02): the browser is back and kwant didn't resume the run; Run again can work now.
   if (action === 'run_again' && stoppedByOutage(item)) return OUTAGE_STOPPED_HINT;
   // No button and nothing to clear it with: it clears on its own once handled (Mira's fix 4).
   if (!action && !clearable) return `Write to ${bot} in the chat. This clears once it’s handled.`;
+  if (!action && isStuck(item) && item.summary) {
+    if (item.summary === STILL_RUNNING) return `This clears by itself once ${bot} finishes. Write here to ask how it’s going.`;
+    // The line may already say to write in the chat; the hint doesn't say it twice.
+    return `${/\bwrite in the chat\b/i.test(item.summary) ? '' : `Write to ${bot} here to go on. `}Mark handled only hides this.`;
+  }
   // design.md §2 "no action", for a hand-off: the bot is asked again where the strip shows (its thread, else its chat).
   // A failed routine run never lives in a thread, and asking the bot again doesn't re-run it (Mira, round 2).
   if (!action && item.kind === 'routine_run' && failed(item)) return 'There’s no button for this one. Press Run now on it in Routines, or mark it handled once it’s done.';
@@ -204,6 +241,9 @@ export function actionName(action: AskAction, bot: string): string {
   }
 }
 
+/** A Retry that stopped on purpose, so nothing went out twice. Not a failure: pressing it again isn't the way on. */
+export class RetryStopped extends Error {}
+
 /**
  * A failed press in plain words (errors-once IR-04/IR-18): plainError() picks the headline, a server sentence written
  * for people stays as the reason, and raw text ("database is locked", HTTP codes) goes behind Show details. The
@@ -213,7 +253,7 @@ export function failPlain(what: AskAction | 'dismiss', err: unknown, bot: string
   const verb =
     what === 'dismiss' ? 'mark it handled' : what === 'continue' ? 'continue' : what === 'ask_again' ? 'ask again' : what === 'run_again' ? 'run it again' : 'retry';
   const p = plainError(err ?? '', { what: verb });
-  if (what === 'dismiss' || p.tone !== 'bad') return p;
+  if (what === 'dismiss' || p.tone !== 'bad' || err instanceof RetryStopped) return p;
   const tail = `If it keeps failing, write to ${bot}.`;
   return { ...p, why: p.why ? `${p.why} ${tail}` : tail };
 }
@@ -224,7 +264,7 @@ export function failLine(what: AskAction | 'dismiss', err: unknown, bot: string)
 }
 
 /** The ask's full line: the item's own title, whole; its summary when the title is empty or was cut for a row. */
-export function askLine(item: Pick<AwayItem, 'kind' | 'title' | 'summary' | 'question' | 'prepush_hold' | 'kwant_name'>): string {
+export function askLine(item: Pick<AwayItem, 'kind' | 'title' | 'summary' | 'question' | 'prepush_hold' | 'kwant_name' | 'check_question' | 'check_noun'>): string {
   // errors-said-once B3: the card says what holds the push; this only points there (no card id, no engine text).
   if (item.prepush_hold) return holdLine(item.kwant_name, item.prepush_hold.branch);
   const t = (s?: string | null) => (s ?? '').trim();
@@ -237,17 +277,32 @@ export function askLine(item: Pick<AwayItem, 'kind' | 'title' | 'summary' | 'que
     return rest === x || !rest ? x : rest.charAt(0).toUpperCase() + rest.slice(1);
   };
   if (!title) return bare(summary);
+  // Something to check first: the title is cut in its middle, and the row says only the question, so this says it all.
+  if (checkLine(item)) return summary;
   // A title cut for one row ("The model sent nothing for 120 s, so…") gives way to the whole sentence.
   const cut = /(…|\.\.\.)$/.test(title);
   if (cut && summary && summary.length > title.length) return bare(summary);
   return bare(title);
 }
 
-/** The advice a stopped notice ends with (`src/server/stopped.rs`), which the band's hint already gives by its button. */
-const RETRY_IN_CHAT = /\s*Retry in the chat sends your message again\.\s*$/;
+/** The advice a stopped notice ends with (`src/server/stopped.rs`, `too_late` in `kept_messages.rs`), which the band's hint already gives by its button. */
+const RETRY_IN_CHAT = /\s*(?:Retry in the chat sends your message again|Send it again in the chat)\.\s*$/;
 
-/** The band's line: the whole line, minus a trailing "Retry in the chat…" when the band has its own Retry (33h, minor d). */
-export function bandLine(item: Pick<AwayItem, 'kind' | 'title' | 'summary' | 'question' | 'prepush_hold' | 'kwant_name'>, action: AskAction | null): string {
+/**
+ * The band's line: the whole line, minus a trailing "Retry in the chat…" when the band has its own Retry (33h, minor d).
+ * A run to check first says so after the routine's name; `askLine` keeps the short name for the sidebar's tooltip.
+ * Stuck work says why: a change's own line names the change, a long hand-off's doesn't, so its title goes first.
+ */
+export function bandLine(item: Pick<AwayItem, 'kind' | 'status' | 'title' | 'summary' | 'question' | 'prepush_hold' | 'kwant_name' | 'check_question' | 'check_noun'>, action: AskAction | null): string {
+  if (checkFirst(item)) {
+    const name = (item.title ?? '').trim();
+    return name ? `${name}: ${CHECK_LINE.charAt(0).toLowerCase()}${CHECK_LINE.slice(1)}` : CHECK_LINE;
+  }
+  const why = isStuck(item) ? (item.summary ?? '').trim() : '';
+  if (why) {
+    const name = (item.title ?? '').trim();
+    return why === STILL_RUNNING && name ? `${name}: ${why.charAt(0).toLowerCase()}${why.slice(1)}` : why;
+  }
   const line = askLine(item);
   if (action !== 'retry') return line;
   const cut = line.replace(RETRY_IN_CHAT, '');
@@ -420,12 +475,18 @@ export function dropClosed<T extends { id: string }>(list: T[], id: string | nul
  * What the strip's Retry sends again for a stopped turn or a reply: the notice's
  * own Retry target when the notice is loaded (none when a step may already have gone out), else the
  * person's newest message in this chat, which is what Retry in the chat resends.
+ *
+ * `asksFirst`: the item asks the person to check a step (`check_question`), so the server asks before it sends
+ * anything. Its notice never has a target of its own; the person's newest message before it goes again. None once they
+ * wrote after it: that closed the item, so nothing would ask. A bot's message there doesn't close it.
  */
-export function resendTarget(messages: ChatMessage[], noticeId: string | null | undefined): RetryTarget | null {
-  if (noticeId && messages.some((m) => m.id === noticeId)) return retryTargets(messages).get(noticeId) ?? null;
-  for (let i = messages.length - 1; i >= 0; i--) {
+export function resendTarget(messages: ChatMessage[], noticeId: string | null | undefined, asksFirst = false): RetryTarget | null {
+  const at = noticeId ? messages.findIndex((m) => m.id === noticeId) : -1;
+  if (at >= 0 && !asksFirst) return retryTargets(messages).get(messages[at].id) ?? null;
+  if (at >= 0 && messages.slice(at + 1).some((m) => m.sender_role === 'user' && parseMetaObject(m.meta)?.sent_by_bot !== true)) return null;
+  for (let i = (at >= 0 ? at : messages.length) - 1; i >= 0; i--) {
     const m = messages[i];
-    if (m.sender_role !== 'user') continue;
+    if (m.sender_role !== 'user' || (at >= 0 && otherSenderLabel(m.meta))) continue;
     const attachments = parseAttachments(m.meta);
     if (m.text.trim() || attachments.length) return { text: m.text, attachments };
   }
@@ -471,6 +532,25 @@ export const stripOnlyGaveUpNotice = (
   return !!notice && !!parseInterruption(notice)?.account;
 };
 
+/**
+ * isolation-notice-once: the messages behind the strip's stopped asks whose "Claude's sealed box couldn't start" card in
+ * this chat says it all and is the place to retry. ChatView leaves such an ask out of the strip while its card is on
+ * screen. A card without a Retry of its own (`hasRetry`) doesn't count: the strip has the only one. Once the person has
+ * written after the card it does count again, since its Retry goes because it was used.
+ */
+export const isolationCardAsks = (
+  asks: Array<Pick<AwayItem, 'kind'> & { message_id?: string | null }>,
+  messages: ChatMessage[],
+  hasRetry: (messageId: string) => boolean,
+): string[] =>
+  asks.flatMap((a) => {
+    const at = a.kind === 'stopped' && a.message_id ? messages.findIndex((m) => m.id === a.message_id) : -1;
+    const meta = at < 0 ? null : parseIsolationFailed(messages[at]);
+    if (!meta) return [];
+    const retries = isolationCard(meta, messages[at].text).actions.includes('retry') && hasRetry(messages[at].id);
+    return retries || messages.slice(at + 1).some((m) => m.sender_role === 'user') ? [messages[at].id] : [];
+  });
+
 
 /**
  * 30a (Mira's 29w design check, small thing b): the strip offers "Go to the approval" for a live approval of this
@@ -504,17 +584,17 @@ export const markHandledHint = (bot: string, push = false): string => `Hides thi
  */
 export const stripOwnsRetry = (asks: readonly AwayItem[]): boolean => asks.some((a) => askAction(a) === 'run_again');
 
-type HoldCard = Pick<PrepushCard, 'id' | 'kwant_id' | 'branch' | 'status' | 'updated_at' | 'needs_you' | 'no_change'> & Partial<Pick<PrepushCard, 'fixing'>>;
+type HoldCard = Pick<PrepushCard, 'id' | 'kwant_id' | 'branch' | 'status' | 'updated_at' | 'needs_you' | 'no_change'> & Partial<Pick<PrepushCard, 'fixing' | 'stopped_without_push'>>;
 
 /**
  * What the held card is doing, from its phase. prepush-bots-fix (Oleks, Dec 14): the card has no "try again" or "run the
  * checks again" any more. `fixing`: the bot owns it (P3, or P7 while kwant re-runs a check); `stuck`: kwant handed it
- * to the person (P4). The hint never asks the person to push anyway or to have the bot try again.
+ * to the person (P4); `stopped`: handed over because the bot stopped without pushing a fix. The hint never asks the person to push anyway or to have the bot try again.
  */
-export type HoldChoices = 'fixing' | 'stuck' | null;
+export type HoldChoices = 'fixing' | 'stuck' | 'stopped' | null;
 export const holdChoices = (c: HoldCard): HoldChoices => {
   const p = phaseOf(c as PrepushCard);
-  if (p === 'P4') return 'stuck';
+  if (p === 'P4') return c.stopped_without_push ? 'stopped' : 'stuck';
   if (p === 'P3' || p === 'P7') return 'fixing';
   return null;
 };
@@ -525,7 +605,9 @@ export const holdHint = (choices: HoldChoices, bot: string): string =>
     ? `${bot.trim() || 'The bot'} is fixing it, and the checks run again by themselves. Nothing to do here.`
     : choices === 'stuck'
       ? 'The bots couldn’t clear it. Its check card says what is stuck.'
-      : 'See it on its check card.';
+      : choices === 'stopped'
+        ? `${bot.trim() || 'The bot'} stopped without pushing a fix. Its check card says what’s still open.`
+        : 'See it on its check card.';
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 

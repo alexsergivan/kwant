@@ -19,6 +19,7 @@ import {
   unlockProblemText,
 } from '../passwordStore';
 import { useEscapeLayer } from '../escape';
+import { leaveToIme } from '../ime';
 
 export interface PasswordStoreState {
   status: StoreStatus | null;
@@ -134,8 +135,9 @@ export const BitwardenLoginForm: React.FC<{
   const noUsableTwoFactor = step?.kind === 'two-factor' && !step.providers.some((p) => p.usable);
   // Enter in a field connects, and never reaches a form this one sits in.
   const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (leaveToIme(e)) return;
     const t = e.target as HTMLElement;
-    if (e.key !== 'Enter' || e.nativeEvent.isComposing || t.tagName !== 'INPUT') return;
+    if (e.key !== 'Enter' || t.tagName !== 'INPUT') return;
     e.preventDefault();
     e.stopPropagation();
     void submit();

@@ -30,6 +30,7 @@ import { lifeApi } from '../life/settings';
 import { playSfx } from '../audio/chiptune';
 import { SPACE_COLORS, SPACE_ICONS, Space, spaceColor, spaceNameError, spacesApi } from '../spaces';
 import type { EnginesApi } from '../useEngines';
+import type { SignInAgain } from '../signInEnds';
 import type { ProfilesState } from '../useProfiles';
 import type { Profile } from '../profiles';
 import { EnginesPanel } from './EnginesPanel';
@@ -699,10 +700,10 @@ const GeneralTab: React.FC<Props> = ({ space, spaces, kwants, teams, onSpaceSave
 
 // Apps & accounts › Sign-ins and settings: each AI's sign-in, install and API keys. The order lives in the
 // AI accounts list above (AccountPriority), so it isn't repeated here.
-const AccountsTab: React.FC<Props & { engines: EnginesApi; accounts: ProfilesState }> = ({ focusClaudeSignIn, engines, accounts }) => {
+const AccountsTab: React.FC<Props & { engines: EnginesApi; accounts: ProfilesState; signInEnds: SignInAgain }> = ({ focusClaudeSignIn, engines, accounts, signInEnds }) => {
   return (
     <div className="space-y-3">
-      <EnginesPanel api={engines} accounts={accounts} focusClaudeSignIn={focusClaudeSignIn} hideRoutes />
+      <EnginesPanel api={engines} accounts={accounts} focusClaudeSignIn={focusClaudeSignIn} signInEnds={signInEnds} hideRoutes />
       <ApiKeysPanel
         onSaved={() => {
           // Saving a key or the Ollama address re-checks engines on the server; show the result.

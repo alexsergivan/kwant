@@ -255,6 +255,9 @@ test('failed card shows the row\'s error message word for word, and the fallback
   assert.doesNotMatch(out, /Jira didn’t answer/);
   const brief = html(m.TicketCard, { ...N, ticket: T('failed', { error: { code: 'brief_failed', message: 'Couldn’t turn this ticket into a brief.' } }), onRetry: () => {} });
   assert.match(brief, /Couldn’t turn this ticket into a brief\./);
+  // A code this page doesn't know, as an app older than the server sees it
+  const cantRun = html(m.TicketCard, { ...N, ticket: T('failed', { error: { code: 'cant_run', message: 'Every model is out until 11:44 UTC.' } }), onRetry: () => {} });
+  assert.match(cantRun, /Ann couldn’t read TRAIL-142[^]*Every model is out until 11:44 UTC\./);
   for (const code of ['work_failed', 'failed']) {
     const work = html(m.TicketCard, { ...N, ticket: T('failed', { error: { code, message: 'The work on this ticket stopped with an error.' } }), onRetry: () => {} });
     assert.match(work, /Work on TRAIL-142 stopped/, `${code} keeps "Work on TRAIL-142 stopped"`);

@@ -1,13 +1,11 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import ts from 'typescript';
+import { transpile } from './transpile.mjs';
 
 const load = async (path) => {
   const source = await readFile(new URL(path, import.meta.url), 'utf8');
-  const { outputText } = ts.transpileModule(source, {
-    compilerOptions: { module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.ReactJSX },
-  });
+  const outputText = await transpile(source);
   return outputText;
 };
 
@@ -20,7 +18,7 @@ test('picks a free name when the preset name is taken', () => {
 });
 
 test('presets have mentionable names, distinct ids and real avatar styles', async () => {
-  const avatarSource = await load('../src/components/ModernAvatar.tsx');
+  const avatarSource = await readFile(new URL('../src/components/ModernAvatar.tsx', import.meta.url), 'utf8');
   const styleIds = Array.from(avatarSource.matchAll(/\{ id: '([a-z_]+)', label:/g), (m) => m[1]);
   assert.ok(styleIds.length >= 22);
   assert.equal(new Set(styleIds).size, styleIds.length);

@@ -1215,7 +1215,8 @@ async fn read_mail(state: &AppState, r: &Ready, open: &[MailTag], routines: &[cr
                 if tag.kind == "test" {
                     reply_check_answer(state, r, tag, &from, &text).await;
                 } else {
-                    answer(state, r, tag, &from, &text).await;
+                    let theirs = m.parsed.as_ref().map_or("", |p| p.mail.subject.as_str());
+                    answer(state, r, tag, &from, theirs, &text).await;
                 }
             }
         }
@@ -1277,15 +1278,25 @@ async fn reply_check_answer(state: &AppState, r: &Ready, tag: &MailTag, from: &s
     .await;
 }
 
-async fn answer(state: &AppState, r: &Ready, tag: &MailTag, from: &str, text: &str) {
+/// The most bytes of an email answer a bot gets. A late answer is in its new turn's prompt twice
+/// (the chat's history and the answer itself), and codex gets that prompt and the bot's
+/// instructions as one argument, which Linux refuses from 131,072 bytes on.
+const MAX_ANSWER_BYTES: usize = 16 * 1024;
+
+/// `text`, or when it is over [`MAX_ANSWER_BYTES`] its first part and a line that says so.
+fn first_part(text: &str) -> String {
+    if text.len() <= MAX_ANSWER_BYTES {
+        return text.to_string();
+    }
+    let kept = text[..text.floor_char_boundary(MAX_ANSWER_BYTES)].trim_end();
+    format!("{kept}\n[This email was longer. kwant kept the first part.]")
+}
+
+/// `theirs`: the subject of the person's mail, for a reply when the question can't be read.
+async fn answer(state: &AppState, r: &Ready, tag: &MailTag, from: &str, theirs: &str, text: &str) {
     let Some(qid) = tag.question_id.as_deref() else {
         return;
     };
-    let Ok(Some(q)) = state.db.get_question(qid).await else {
-        return;
-    };
-    let subject = outgoing::ask_subject(&q.question);
-    let link = link_of(state, &r.space, &q);
     let log = |outcome: &'static str, reason: Option<&'static str>| async move {
         let _ = state
             .db
@@ -1301,6 +1312,19 @@ async fn answer(state: &AppState, r: &Ready, tag: &MailTag, from: &str, text: &s
             )
             .await;
     };
+    let q = match state.db.get_question(qid).await {
+        Ok(Some(q)) => q,
+        Ok(None) => return,
+        // Not taken: the address stays open for another reply
+        Err(_) => {
+            log("answer", Some("not_saved")).await;
+            let subject = outgoing::own_subject(theirs);
+            reply_to(state, r, tag, from, &subject, outgoing::not_saved_text(None), "not_saved").await;
+            return;
+        }
+    };
+    let subject = outgoing::ask_subject(&q.question);
+    let link = link_of(state, &r.space, &q);
     if q.status != "open" {
         log("late", None).await;
         let _ = state.db.bot_email_use_tag(&tag.tag).await;
@@ -1345,10 +1369,25 @@ async fn answer(state: &AppState, r: &Ready, tag: &MailTag, from: &str, text: &s
             .await;
             return;
         }
-        None => text.trim().to_string(),
+        None => first_part(text.trim()),
     };
-    match super::questions::answer_via(state, qid, &picked, Some("email")).await {
-        Some(_) => {
+    match super::questions::try_answer_via(state, qid, &picked, Some("email")).await {
+        // They asked something or wait: the question stays open, and so does this address
+        Ok(Some((q, _))) if q.status == "open" => {
+            log("answer", Some("still_open")).await;
+            let bot = bot_name(state, &q.kwant_id).await;
+            reply_to(
+                state,
+                r,
+                tag,
+                from,
+                &subject,
+                outgoing::still_open_text(&bot, &choices, link.as_deref()),
+                "still_open",
+            )
+            .await;
+        }
+        Ok(Some(_)) => {
             log("answer", None).await;
             let _ = state.db.bot_email_use_tag(&tag.tag).await;
             let bot = bot_name(state, &q.kwant_id).await;
@@ -1364,7 +1403,16 @@ async fn answer(state: &AppState, r: &Ready, tag: &MailTag, from: &str, text: &s
             .await;
         }
         // Answered in the app a moment ago
-        None => log("late", None).await,
+        Ok(None) => log("late", None).await,
+        Err(super::questions::NotSaved) => {
+            // The same, while this one wasn't saved
+            if matches!(state.db.get_question(qid).await, Ok(Some(q)) if q.status != "open") {
+                log("late", None).await;
+                return;
+            }
+            log("answer", Some("not_saved")).await;
+            reply_to(state, r, tag, from, &subject, outgoing::not_saved_text(link.as_deref()), "not_saved").await;
+        }
     }
 }
 

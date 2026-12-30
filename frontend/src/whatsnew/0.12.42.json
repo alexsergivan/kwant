@@ -1,0 +1,84 @@
+{
+  "version": "0.12.42",
+  "date": "2026-12-26",
+  "highlights": [
+    {
+      "id": "know-before-sign-in-ends",
+      "title": "Know before a sign-in ends",
+      "icon": "model",
+      "text": "kwant tells you some days before a Claude sign-in ends, in Settings and in Needs you, so you can sign in again before your bots stop.",
+      "image": "know-before-sign-in-ends.webp",
+      "open": null
+    },
+    {
+      "id": "what-a-bot-waits-for",
+      "title": "See what a bot waits for",
+      "icon": "waiting",
+      "text": "In the sidebar, a bot that waits for you now says what for on a line of its own. You know what it needs before you open the chat.",
+      "image": "what-a-bot-waits-for.webp",
+      "open": null
+    },
+    {
+      "id": "keep-what-you-typed",
+      "title": "Keep what you typed",
+      "icon": "draft",
+      "text": "When kwant doesn't answer for a moment, for example right after you change networks, the app stays open with what you typed.",
+      "image": "keep-what-you-typed.webp",
+      "open": null
+    }
+  ],
+  "fixes": [
+    {
+      "text": "When something holds back live updates, you can still send messages.",
+      "area": "chat"
+    },
+    {
+      "text": "When a bot has several things waiting for you, its row shows the question to check first.",
+      "area": "chat"
+    },
+    {
+      "text": "When a newer message replaces a browser step kwant promised to try again, the chat says so.",
+      "area": "chat"
+    },
+    {
+      "text": "A routine that comes due while your AI account is signed out runs after you sign in again.",
+      "area": "bots"
+    },
+    {
+      "text": "Board tasks and routines that stop after a browser step now say what to check first.",
+      "area": "bots"
+    },
+    {
+      "text": "When kwant runs a failed routine again, the bot knows why the last run failed.",
+      "area": "bots"
+    },
+    {
+      "text": "A routine stays stopped when you press Stop in a thread, or in the bot's chat after it went quiet.",
+      "area": "bots"
+    },
+    {
+      "text": "With two or more spaces, webhook notice titles can use \"-\" instead of \"·\", so check your filters.",
+      "area": "chat"
+    },
+    {
+      "text": "On a Framework team, the next step goes on when you check a browser step up to a week later.",
+      "area": "bots"
+    },
+    {
+      "text": "A Framework bot is reminded to check its earlier browser step before it carries on.",
+      "area": "bots"
+    },
+    {
+      "text": "When your bots can't work because an account is signed out, the chat and the sidebar say which one.",
+      "area": "models"
+    },
+    {
+      "text": "If kwant can't look up a team's earlier tasks, the chat says who wasn't sent new work.",
+      "area": "bots"
+    },
+    {
+      "text": "On your own server, Node and Codex start again in a Docker image built with KWNT_CLIS.",
+      "area": "models"
+    }
+  ]
+}

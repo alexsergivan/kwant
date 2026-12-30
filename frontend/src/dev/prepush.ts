@@ -126,6 +126,12 @@ export interface PrepushCard {
    * and the server's plain sentence when it couldn't use the merge base. Absent on an older server or a card without it.
    */
   compared_with?: { how?: string; note?: string };
+  /**
+   * What the review didn't read, when the push was too long to show the reviewer whole: how many of its files it read,
+   * the first one it didn't, and whether all of those are data, lock, picture or generated files. Absent when it read
+   * them all, and on an older card.
+   */
+  unread?: { files: number; read: number; first: string; onlyData: boolean };
   checks: PrepushCheck[];
   blockers: PrepushFinding[];
   override: { by: string | null; reason: string; at: number | null } | null;
@@ -138,6 +144,11 @@ export interface PrepushCard {
    * on its own. The server's `couldnt_check`; false on an older server.
    */
   couldnt_check: boolean;
+  /**
+   * held-push-card-stays-current: the bot stopped without pushing a fix, though kwant resumed it, so the push waits for
+   * the person. Absent when it didn't, or on an older server.
+   */
+  stopped_without_push?: boolean;
   /** The checks ran past their time limit (the inner card's `timed_out`): that commit is never checked again. */
   timed_out: boolean;
   /** Every reviewer kwant tried, when the server sends them (review-runs-elsewhere A2). */
@@ -256,6 +267,28 @@ export function comparedNote(c: PrepushCard): { how: string; note: string } | nu
   return cw?.how && cw.how !== 'merge_base' && cw.note ? { how: cw.how, note: cw.note } : null;
 }
 
+function unreadFiles(v: unknown): PrepushCard['unread'] {
+  if (!isObj(v)) return undefined;
+  const files = num(v.files);
+  const read = num(v.read);
+  const first = str(arr(v.names)[0], 300);
+  if (files === null || read === null || read < 0 || read >= files || !first) return undefined;
+  return { files, read, first, onlyData: ['code', 'tests', 'docs'].every((k) => v[k] === 0) };
+}
+
+/**
+ * The card's one line on files the review didn't read. `file` is drawn as code between `before` and `after`; `calm` when
+ * nobody needs to read what was left out. Null when the review read everything, or didn't run.
+ */
+export function unreadNote(c: PrepushCard): { before: string; file: string | null; after: string; calm: boolean } | null {
+  const u = c.unread;
+  if (!u || c.review_failed) return null;
+  const left = u.files - u.read;
+  const lead = `The review read ${u.read} of ${plural(u.files, 'file')}.`;
+  if (u.onlyData) return { before: `${lead} The other ${left === 1 ? 'one is a data, lock, picture or generated file' : `${left} are data, lock, picture or generated files`}.`, file: null, after: '', calm: true };
+  return { before: `${lead} Not read: `, file: u.first, after: left > 1 ? ` and ${left - 1} more.` : '.', calm: false };
+}
+
 function grant(v: unknown): PrepushGrant | null {
   if (!isObj(v)) return null;
   const kind = v.kind === 'retry' || v.kind === 'override' ? v.kind : null;
@@ -302,6 +335,7 @@ export function parsePrepush(raw: unknown): PrepushCard | null {
   const fixing = typeof pick('fixing') === 'boolean' ? (pick('fixing') as boolean) : null;
   const held = status === 'blocked' || status === 'failed';
   const compared = comparedWith(pick('compared_with'));
+  const unread = unreadFiles(pick('unread'));
   return {
     id,
     space_id: str(raw.space_id, 120),
@@ -320,6 +354,7 @@ export function parsePrepush(raw: unknown): PrepushCard | null {
     no_change: raw.no_change === true,
     diffstat: diffstat(raw.diffstat),
     ...(compared ? { compared_with: compared } : {}),
+    ...(unread ? { unread } : {}),
     checks,
     blockers: arr(raw.blockers).map(pfinding).filter((f): f is PrepushFinding => !!f),
     override: ov ? { by: str(ov.by, 80), reason: str(ov.reason, MAX_REASON) ?? '', at: num(ov.at) } : null,
@@ -327,6 +362,7 @@ export function parsePrepush(raw: unknown): PrepushCard | null {
     reviewer: rv && str(rv.name, 80) ? { name: str(rv.name, 80)!, engine: str(rv.engine, 40), model: str(rv.model, 80) } : null,
     review_failed: inner?.review_failed === true,
     couldnt_check: raw.couldnt_check === true,
+    ...(raw.stopped_without_push === true && held ? { stopped_without_push: true } : {}),
     timed_out: inner?.timed_out === true,
     review_tried: inner ? arr(inner.review_tried).map(reviewTry).filter((t): t is ReviewTry => !!t) : [],
     review_reason: inner ? noRerunAsk(str(inner.review_reason, 160)) : null,
@@ -355,7 +391,7 @@ export type Phase =
   | 'P2' // all clear
   | 'P3' // blocked on findings, the bot is fixing them (prepush-bots-fix: always, until kwant hands off)
   | 'P4' // needs you: only after kwant handed the push off
-  | 'P6' // pushed anyway (overridden, or pushed: its one push went)
+  | 'P6' // let go anyway (overridden: the push hasn't gone yet; pushed: its one push went)
   | 'P7' // a check couldn't run (failed, or blocked with nothing to fix), before needs_you: kwant re-runs it itself
   | 'RT' // the person asked for a re-check (retried)
   | 'SS' // superseded: a newer push of the branch replaced it
@@ -486,7 +522,23 @@ export interface StatusChip {
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-export function statusChip(c: PrepushCard): StatusChip | null {
+/**
+ * chip-says-pushed-only-when-pushed: `overridden` means the person let the push go, not that it went, so the chip
+ * follows the card's own story step and says "Pushed" only for `pushed`. Without a story the card reads its own step
+ * (it can't see an approval then), and any step it doesn't know reads as not pushed yet.
+ */
+function letGoChip(c: PrepushCard, story: Story | null): StatusChip {
+  const plain = (text: string): StatusChip => ({ tone: 'plain', text, led: null });
+  if (c.status === 'pushed') return plain('Pushed');
+  // The step doesn't depend on the bot's name
+  const step = (story ?? storyOf(c, [c], ''))?.step;
+  if (step === 'asks') return { tone: 'warn', text: 'Needs you', led: null };
+  // A push GitHub didn't answer in time may have gone, also after the 2 hours ran out: claim neither
+  if (c.push_failed?.kind === 'timeout') return plain('Maybe pushed');
+  return plain(step === 'not_pushed' || step === 'expired' ? 'Not pushed' : 'Not pushed yet');
+}
+
+export function statusChip(c: PrepushCard, story: Story | null = null): StatusChip | null {
   switch (phaseOf(c)) {
     case 'P0':
       return null;
@@ -501,7 +553,7 @@ export function statusChip(c: PrepushCard): StatusChip | null {
     case 'P4':
       return { tone: 'warn', text: 'Needs you', led: null };
     case 'P6':
-      return { tone: 'plain', text: c.status === 'pushed' ? 'Pushed' : 'Pushed anyway', led: null };
+      return letGoChip(c, story);
     case 'P7':
       return c.fixing === true ? { tone: 'plain', text: 'Checking again', led: 'run' } : { tone: 'plain', text: "Couldn't check", led: null };
     case 'RT':
@@ -681,6 +733,8 @@ export function footer(c: PrepushCard, bot: string): string {
       // prepush-no-history M1 (Mira's copy.md): no bot tried anything on a push kwant couldn't check, so it says who
       // starts the re-check instead of "the bots stopped trying".
       if (c.couldnt_check) return couldntCheckLine(c, bot);
+      // held-push-card-stays-current: nobody is on it, so it says how to get it going again. It never asks for the override.
+      if (c.stopped_without_push) return `The push waits for you: tell ${bot} here to fix it and push again. It’s also in your Inbox.`;
       // prepush-bots-fix: only after kwant handed it off. No "try again": the lines above say what is stuck.
       return `The bots stopped trying, so the push is waiting for you. It’s also in your Inbox.`;
     case 'P6':
@@ -704,6 +758,7 @@ export function footer(c: PrepushCard, bot: string): string {
 }
 
 export function needsYouLead(c: PrepushCard, bot: string): string {
+  if (c.stopped_without_push) return `${bot} stopped without pushing a fix.`;
   const n = openCount(c);
   const t = c.try_no ?? c.tries;
   if (n === 0)
@@ -836,8 +891,10 @@ export function pressedBefore(c: PrepushCard, cards: PrepushCard[]): PrepushCard
 /** An approval still waiting for this push (production floor, payment): the card links to it. */
 export interface PushApproval {
   id: string;
-  /** Why this kind of push always asks (the floor's why, or the payment reason); null when neither says. */
+  /** Why this push asks (the floor's why, or the payment reason); null when neither says. */
   reason: string | null;
+  /** The floor card offers Always allow for this kind of push, so "always ask" isn't true of it. Left out when it doesn't. */
+  always?: true;
 }
 
 export type StoryStep =
@@ -972,9 +1029,16 @@ export const pushedLine = (at: number | null, now: number = Date.now()): string 
   const t = at === null ? null : localClock(at, now);
   return t ? `Pushed · ${t}` : 'Pushed';
 };
-/** Mira FIX 3: "still" and "always ask" say the press covered the usual OK, not this kind. */
+/**
+ * Mira FIX 3: "still" and "always ask" say the press covered the usual OK, not this kind. "Always ask" only where it's
+ * true (a payment, a strict or customer turn, an older server): an approval with Always allow leaves that sentence out.
+ */
 export const asksLine = (bot: string, a: PushApproval): string =>
-  a.reason ? `${bot}'s push still needs your OK. ${a.reason.charAt(0).toUpperCase()}${a.reason.slice(1)}. Pushes like this always ask, every time.` : `${bot}'s push still needs your OK. Pushes like this always ask, every time.`;
+  [
+    `${bot}'s push still needs your OK.`,
+    a.reason && `${a.reason.charAt(0).toUpperCase()}${a.reason.slice(1)}.`,
+    !a.always && 'Pushes like this always ask, every time.',
+  ].filter(Boolean).join(' ');
 
 /** A follow-up card's own lead line, so the two cards read as one story. */
 export const afterRetryLine = (c: PrepushCard, now: number = Date.now(), from: PrepushCard | null = null): string => {
@@ -1080,7 +1144,8 @@ export const elsewhereDetails = (c: PrepushCard): string[] =>
 
 /**
  * The approval a push the person already let go still has to get (floor or payment), from the chat's
- * pending approvals: the same bot, asked after the press, and one the floor raised. Never the ordinary
+ * pending approvals: the same bot, asked after the press, and one the floor raised for a call with a
+ * push in it (`details.has_push`), not for the bot's next deploy or payment. Never the ordinary
  * approval: the grant replaces that one, so if one shows up it isn't this push's.
  */
 export function pushApproval(
@@ -1094,11 +1159,17 @@ export function pushApproval(
     if (kw !== c.kwant_id) continue;
     const asked = a.asked_at ? Date.parse(a.asked_at) : NaN;
     if (Number.isFinite(asked) && asked + 5_000 < after) continue;
+    // The server says whether the call has a push in it; an approval from before it did says nothing
+    if (a.details.has_push === false) continue;
     const floor = isObj(a.details.prod_floor) ? a.details.prod_floor : null;
     const pay = str(a.details.payment_reason, 300);
     if (!floor && !pay) continue;
     const reason = ((floor && str(floor.why, 300)) || pay || '').replace(/[.\s]+$/, '');
-    return { id: a.id, reason: reason || null };
+    // The floor card's own test for its Always allow (ModernApprovalCard's grantOf; read here so this file stays free
+    // of components, and a test keeps the two the same). A payment never has one.
+    const g = isObj(a.details.grant) ? a.details.grant : null;
+    const always = !!floor && !pay && g?.kind === 'prod_floor' && !!(str(g.target) ?? str(g.value));
+    return { id: a.id, reason: reason || null, ...(always ? { always: true as const } : {}) };
   }
   return null;
 }

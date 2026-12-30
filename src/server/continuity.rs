@@ -5,6 +5,8 @@
 // Handler helpers return the ready-made error `Response`
 #![allow(clippy::result_large_err)]
 
+use super::busy_retry::Ended;
+use super::kept_messages::Fix;
 use super::AppState;
 use crate::db::continuity::{
     self as store, Memory, MemoryError, SearchFilter, SearchHit, MAX_INSTRUCTIONS_CHARS,
@@ -306,7 +308,7 @@ pub fn browser_sign_in_rule(composio: super::connection_suggest::ComposioReady) 
         sign-in page with `{BROWSER_OPEN}`; if the page shows they're already signed in, carry on. Otherwise call `{step}` \
         with kind sign_in and a one-line reason. They sign in themselves in the live browser (a password they saved in kwant for \
         that exact site is filled in by the browser, never shown to you), and the sign-in is kept for next time. After Done, \
-        look at the page again and carry on with the task; after Decline, say what you couldn't do. {extra}\n",
+        look at the page again and carry on with the task; after Skip, say what you couldn't do. {extra}\n",
         step = super::human_steps::TOOL,
     )
 }
@@ -569,6 +571,12 @@ pub struct SelfScope {
     /// `guide_screen`), set only for a turn of the space's Pip ([`super::guide::turn_screen`]).
     /// `kwant_help` reads it as its `screen` when the bot passes none.
     pub guide_screen: Option<crate::kwant_manual::Screen>,
+    /// old-sign-in-ask-lets-go: the turn runs under tighter rules than an ordinary one (it asks
+    /// about every call, or has only some tools), or kwnt works ahead in it while the person is away.
+    /// kwnt never starts its job again as an ordinary turn
+    /// ([`super::human_steps::remember_blocked_job`]), and it never closes a card that waits for the
+    /// person ([`super::human_steps::make_way`]).
+    pub guarded: bool,
 }
 
 impl SelfScope {
@@ -790,7 +798,7 @@ pub async fn browser_act_payment(state: &AppState, target: &str, args: &Value) -
 /// the page no more than the payment check does, except once for a click by ref when the label or
 /// address rule fired first; a page that can't be read only leaves the label out.
 pub async fn browser_act_check(state: &AppState, target: &str, args: &Value, want_click: bool) -> (Option<String>, Option<crate::mcp::ClickSeen>) {
-    use crate::mcp::payment_floor::{browser_act_reason, page_reason, PageSignals};
+    use crate::mcp::payment_floor::{browser_act_reason, page_reason, types_enter, typing_reason, PageSignals};
     use crate::sandbox::ClickTarget;
     let ctrl = state.browser_controllers.lock().await.get(target).cloned();
     let url = match &ctrl {
@@ -819,12 +827,25 @@ pub async fn browser_act_check(state: &AppState, target: &str, args: &Value, wan
             None => return (None, None),
         },
         "key" => None,
+        // `type` with a ref clicks that element first
+        "type" => match ClickTarget::from_args(&serde_json::json!({ "ref": args["ref"] })) {
+            Some(needle) => Some(needle),
+            // A line break alone goes to what has focus, as Enter does
+            None if types_enter(args) => None,
+            None => return (None, None),
+        },
         _ => return (None, None),
     };
     let page = match ctrl.payment_signals(needle.as_ref()).await {
         Ok(page) => page,
         Err(e) => {
             tracing::warn!(error = %e, "payment floor could not read the page");
+            // Typing by number clicks first, and an unread page can't show a box from a button,
+            // so it is judged as a click on the stored address. The typed words stay out
+            if action == "type" {
+                let as_click = serde_json::json!({ "action": "click" });
+                return (browser_act_reason(&as_click, url.as_deref()), None);
+            }
             return (None, seen(url.as_deref(), None));
         }
     };
@@ -838,6 +859,9 @@ pub async fn browser_act_check(state: &AppState, target: &str, args: &Value, wan
         if let Some(why) = browser_act_reason(args, Some(now)) {
             return (Some(why), click);
         }
+    }
+    if action == "type" {
+        return (typing_reason(args, needle.is_some(), shown, &signals), None);
     }
     (page_reason(action, args["key"].as_str(), &signals), click)
 }
@@ -1221,13 +1245,14 @@ fn browser_tools() -> Vec<Value> {
         }),
         json!({
             "name": BROWSER_ACT,
-            "description": "Do one thing on the current page and get the page back. click clicks a control by its ref, the number in the page's clickable list ([3] button \"Add to cart\"), or by its visible label in text; a line starting with * (*[12] option \"Large\") is a control that appeared since your last look, e.g. the options a click opened; if the ref is gone, hidden or covered nothing is clicked and you get a fresh list. A control marked (on hover) ([7] button \"More\" (on hover) · Clip 1) shows only when the mouse is over its card; click it as usual and the card is hovered first. hover puts the mouse over a ref or label and says what appeared, without clicking. type types into the field with that ref, or the focused field; key presses a key (Enter, Tab, Escape, ArrowDown…); scroll scrolls by delta_y pixels (negative is up).",
+            "description": "Do one thing on the current page and get the page back. click clicks a control by its ref, the number in the page's clickable list ([3] button \"Add to cart\"), or by its visible label in text; a line starting with * (*[12] option \"Large\") is a control that appeared since your last look, e.g. the options a click opened; if the ref is gone, hidden or covered nothing is clicked and you get a fresh list. A control marked (on hover) ([7] button \"More\" (on hover) · Clip 1) shows only when the mouse is over its card; click it as usual and the card is hovered first. hover puts the mouse over a ref or label and says what appeared, without clicking. type types into the field with that ref, or the focused field, adding to what is there (replace: true types over a text field's text instead); key presses a key (Enter, Tab, Escape, ArrowDown…); scroll scrolls by delta_y pixels (negative is up).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": {"type": "string", "enum": ["click", "click_text", "hover", "type", "key", "scroll"]},
                     "ref": {"type": "integer", "description": "click, hover or type: the control's number from the clickable list"},
                     "text": {"type": "string", "description": "click or hover: a visible label, when there's no ref; type: the text to type"},
+                    "replace": {"type": "boolean", "description": "type: replace what the text field holds (\"\" empties it); not for page editors"},
                     "key": {"type": "string", "description": "key: the key to press"},
                     "delta_y": {"type": "number", "description": "scroll: pixels to scroll, default 600"},
                 },
@@ -1259,21 +1284,33 @@ pub const BROWSER_SCREENSHOT: &str = "browser_screenshot";
 pub const BROWSER_CITE: &str = "browser_cite";
 pub const BROWSER_UPLOAD: &str = "browser_upload";
 
+/// One text block, as MCP content.
+fn text_content(t: &str) -> Value {
+    json!([{"type": "text", "text": t}])
+}
+
 /// `browser_screenshot`: MCP content blocks (a text line and the JPEG), and whether it is an error.
 /// Same holds as the other browser tools: the person's sign-in/CAPTCHA step or their control.
 pub(crate) async fn browser_screenshot_tool(state: &AppState, scope: &SelfScope, args: &Value) -> (Value, bool) {
-    let text = |t: &str| json!([{"type": "text", "text": t}]);
+    let text = text_content;
     // the turn's own page: its job page in a chat, else the team page
     let Some(target) = super::browser_pages::scope_page(scope) else {
         return (text(&format!("Unknown tool {BROWSER_SCREENSHOT}.")), true);
     };
-    let target = &target;
-    if super::human_steps::browser_is_held(state, target).await {
-        return (
-            text("The browser is waiting on the person (a sign-in or CAPTCHA step). Stop browser actions until they finish it."),
-            true,
-        );
+    let note = match super::human_steps::make_way(state, &target, &scope.kwant_id, Some(scope)).await {
+        Ok(note) => note,
+        Err(held) => return (text(&held), true),
+    };
+    let (mut content, is_error) = screenshot_of(state, scope, &target, args).await;
+    if let (Some(note), Some(blocks)) = (note, content.as_array_mut()) {
+        blocks.push(json!({"type": "text", "text": note}));
     }
+    (content, is_error)
+}
+
+/// [`browser_screenshot_tool`] on the turn's page `target`, once no step holds it.
+async fn screenshot_of(state: &AppState, scope: &SelfScope, target: &str, args: &Value) -> (Value, bool) {
+    let text = text_content;
     let width = match &args["width"] {
         Value::Null => None,
         w => match w.as_f64().filter(|n| n.is_finite() && *n >= 1.0) {
@@ -1321,10 +1358,11 @@ pub(crate) async fn browser_screenshot_tool(state: &AppState, scope: &SelfScope,
                 false,
             )
         }
-        Err(crate::sandbox::BrowserError::HumanControl) if ctrl.is_held_for_person() => (
-            text("The browser is waiting on the person (a sign-in or CAPTCHA step). Stop browser actions until they finish it."),
-            true,
-        ),
+        Err(crate::sandbox::BrowserError::HumanControl) if ctrl.is_held_for_person() => {
+            // a step was raised on the page while this ran
+            let open = state.db.open_human_steps_on(target).await.unwrap_or_default();
+            (text(&super::human_steps::held_text(&open, &scope.kwant_id, chrono::Utc::now())), true)
+        }
         Err(crate::sandbox::BrowserError::HumanControl) => (
             text("The user has taken control of the browser. Stop browser actions and wait until they hand it back."),
             true,
@@ -1360,12 +1398,37 @@ fn note_browser_down<T>(state: &AppState, scope: &SelfScope, opened: &Result<T, 
 /// Runs one `browser_*` tool on the turn's own sandbox through the same handlers as the HTTP
 /// browser API, so control (409), CAPTCHA notices and panel updates behave the same.
 async fn call_browser_tool(state: &AppState, scope: &SelfScope, target: &str, name: &str, args: &Value) -> (String, bool) {
-    if super::human_steps::browser_is_held(state, target).await {
-        return (
-            "The browser is waiting on the person (a sign-in or CAPTCHA step). Stop browser actions until they finish it.".into(),
-            true,
-        );
+    match super::human_steps::make_way(state, target, &scope.kwant_id, Some(scope)).await {
+        Err(held) => {
+            let turn = scope.turn_id.as_deref().unwrap_or_default();
+            super::busy_retry::step_ended(&state.db, turn, &super::busy_retry::Step::of(name, args), Ended::NeverRan).await;
+            (held, true)
+        }
+        Ok(None) => use_browser(state, scope, target, name, args).await,
+        // its old sign-in ask was closed for this call: it hears so with the result, once
+        Ok(Some(note)) => {
+            let (text, is_error) = use_browser(state, scope, target, name, args).await;
+            (format!("{text}\n\n{note}"), is_error)
+        }
     }
+}
+
+/// How long the control a step clicks, or what a key lands on, is read for before the step.
+const LABEL_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// What a step will land on (`on`, or what has focus), read the way the payment check reads it.
+/// `None` when the page can't be read in time.
+async fn lands_where(
+    opened: &Result<crate::sandbox::BrowserController, super::routes::PageRefusal>,
+    on: Option<&crate::sandbox::ClickTarget>,
+) -> Option<crate::mcp::payment_floor::PageSignals> {
+    let ctrl = opened.as_ref().ok()?;
+    let page = tokio::time::timeout(LABEL_WAIT, ctrl.payment_signals(on)).await.ok()?.ok()?;
+    serde_json::from_value(page).ok()
+}
+
+/// [`call_browser_tool`] once no step holds the page.
+async fn use_browser(state: &AppState, scope: &SelfScope, target: &str, name: &str, args: &Value) -> (String, bool) {
     // Each turn is its own reader: a new turn gets the whole page on its first read. A turn
     // without an id always gets the whole page
     let reader = scope.turn_id.clone().unwrap_or_default();
@@ -1380,18 +1443,42 @@ async fn call_browser_tool(state: &AppState, scope: &SelfScope, target: &str, na
     // 0.9.5: a page still refused because the browser is busy (its answer's `code`, see
     // [`super::busy_retry`]) is a step kwnt retries by itself if the reply ends on it
     if let Err(refusal) = &opened {
-        let (_, Json(body)) = super::routes::page_refused(state, *refusal);
-        super::busy_retry::note(&reader, name, args, super::busy_retry::is_busy(&body));
+        let (status, Json(body)) = super::routes::page_refused(state, *refusal);
+        let step = super::busy_retry::Step::of(name, args);
+        super::busy_retry::step_ended(&state.db, &reader, &step, Ended::refused(name, status, &body)).await;
     }
-    match opened {
+    match &opened {
         Ok(ctrl) => ctrl.site_guard.set_driver(&scope.kwant_id),
         Err(refusal @ (super::routes::PageRefusal::PagesFull | super::routes::PageRefusal::BrowserFull | super::routes::PageRefusal::Busy)) => {
-            return (page_refusal_text(state, refusal), true)
+            return (page_refusal_text(state, *refusal), true)
         }
         Err(super::routes::PageRefusal::Unavailable) => {}
     }
-    let (text, is_error, busy) = run_browser_tool_coded(state, target, &reader, name, args, Some(scope)).await;
-    super::busy_retry::note(&reader, name, args, busy);
+    let mut step = super::busy_retry::Step::of(name, args);
+    // A click by number says nothing by its arguments, so what the control reads is taken from the
+    // page before the click: afterwards the page may be gone or busy
+    if let Some(n) = super::busy_retry::clicked_number(name, args).filter(|_| !reader.is_empty()) {
+        let label = match &opened {
+            Ok(ctrl) => tokio::time::timeout(LABEL_WAIT, ctrl.ref_label(n)).await.ok().and_then(Result::ok).flatten(),
+            Err(_) => None,
+        };
+        step.reads(label.as_deref());
+    }
+    // Nor does Enter: what has focus, or the field that typing clicks first, is read the way the
+    // payment check reads it
+    if let Some(key) = super::busy_retry::sending_key(name, args).filter(|_| !reader.is_empty()) {
+        let field = crate::sandbox::ClickTarget::from_args(&json!({"ref": args["ref"]})).filter(|_| args["action"] == "type");
+        step.lands_on(key, lands_where(&opened, field.as_ref()).await.as_ref());
+    }
+    // Nor do words that leave the sending one out ("newsletter"), or typing by number, which clicks
+    // its control first
+    if let Some(on) = super::busy_retry::hit_unsaid(name, args).filter(|_| !reader.is_empty()) {
+        step.hits(args["action"] == "type", lands_where(&opened, Some(&on)).await.as_ref());
+    }
+    drop(opened);
+    super::busy_retry::step_starts(&state.db, &reader, &step).await;
+    let (text, is_error, ended) = run_browser_tool_coded(state, target, &reader, name, args, Some(scope)).await;
+    super::busy_retry::step_ended(&state.db, &reader, &step, ended).await;
     // A CAPTCHA wall: ask the person to solve it, then show the agent the page they left. Also
     // when the call itself failed: a click that stalled, was covered or timed out because a
     // check slid over the page is still a check for the person
@@ -1449,8 +1536,8 @@ async fn run_browser_tool(state: &AppState, target: &str, reader: &str, name: &s
     (text, is_error)
 }
 
-/// [`run_browser_tool`], plus whether the handler answered that the browser is busy (matched on
-/// the answer's `code`, see [`super::busy_retry::is_busy`]). `scope`: the calling turn, when one
+/// [`run_browser_tool`], plus how the step ended ([`Ended`]): from the answer's `code` and status
+/// and the error's type, never from its text. `scope`: the calling turn, when one
 /// is driving this call (always `browser_upload`'s caller, since it alone touches attachments);
 /// `None` for the scope-less re-reads this module does on its own (see [`run_browser_tool`]).
 async fn run_browser_tool_coded(
@@ -1460,9 +1547,9 @@ async fn run_browser_tool_coded(
     name: &str,
     args: &Value,
     scope: Option<&SelfScope>,
-) -> (String, bool, bool) {
+) -> (String, bool, Ended) {
     use super::routes::{
-        act_sandbox_allowed, cite_sandbox, get_sandbox_page, navigate_sandbox, unchanged_read, CitePayload, InteractPayload, NavigatePayload,
+        act_sandbox_allowed, cite_page, open_address, read_page, unchanged_read, CitePayload, InteractPayload, NavigatePayload,
         PageQuery, UploadCaller,
     };
     let caller = match scope {
@@ -1475,26 +1562,27 @@ async fn run_browser_tool_coded(
     };
     let state = State(state.clone());
     let target = Path(target.to_string());
+    let end = super::busy_retry::StepEnd::default();
     let result = match name {
         BROWSER_OPEN => {
             let Some(url) = args["url"].as_str().map(str::trim).filter(|u| !u.is_empty()) else {
-                return ("url is required".into(), true, false);
+                return ("url is required".into(), true, Ended::NeverRan);
             };
-            navigate_sandbox(state, target, Json(NavigatePayload { url: url.to_string() })).await
+            open_address(state, target, Json(NavigatePayload { url: url.to_string() }), &end).await
         }
         BROWSER_PAGE => {
             let find = args["find"].as_str().map(str::to_string);
             let blocks = (args["blocks"].as_bool() == Some(true)).then(|| "1".to_string());
-            get_sandbox_page(state, target, Query(PageQuery { find, since: None, blocks })).await
+            read_page(state, target, Query(PageQuery { find, since: None, blocks }), &end).await
         }
         BROWSER_CITE => {
             let payload = CitePayload { text: args["text"].as_str().map(str::to_string), block: args["block"].as_str().map(str::to_string) };
-            cite_sandbox(state, target, Json(payload)).await
+            cite_page(state, target, Json(payload), &end).await
         }
         BROWSER_UPLOAD => {
             let files: Vec<String> = args["files"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(str::to_string)).collect();
             if files.is_empty() {
-                return ("files is required: a path in your folder or a chat attachment id, one or more".into(), true, false);
+                return ("files is required: a path in your folder or a chat attachment id, one or more".into(), true, Ended::NeverRan);
             }
             let payload = InteractPayload {
                 action: "upload".to_string(),
@@ -1506,13 +1594,14 @@ async fn run_browser_tool_coded(
                 delta_x: None,
                 delta_y: None,
                 ref_: None,
+                replace: None,
                 files: Some(files),
             };
-            act_sandbox_allowed(state, target, Json(payload), caller).await
+            act_sandbox_allowed(state, target, Json(payload), caller, &end).await
         }
         _ => {
             let Some(action) = args["action"].as_str() else {
-                return ("action is required: click, type, key or scroll".into(), true, false);
+                return ("action is required: click, type, key or scroll".into(), true, Ended::NeverRan);
             };
             let payload = InteractPayload {
                 action: action.to_string(),
@@ -1524,10 +1613,12 @@ async fn run_browser_tool_coded(
                 delta_x: None,
                 delta_y: args["delta_y"].as_f64(),
                 ref_: Some(args["ref"].clone()).filter(|r| !r.is_null()),
+                // "true" as text too: replace must never turn into adding
+                replace: Some(args["replace"] == true || args["replace"] == "true"),
                 files: None,
             };
             // SelfToolsApprover already gave a payment its card (browser_act_payment)
-            act_sandbox_allowed(state, target, Json(payload), caller).await
+            act_sandbox_allowed(state, target, Json(payload), caller, &end).await
         }
     };
     match result {
@@ -1541,18 +1632,18 @@ async fn run_browser_tool_coded(
                 }
             }
             let is_error = page.get("error").is_some();
-            let busy = super::busy_retry::is_busy(&page);
-            (page.to_string(), is_error, busy)
+            let ended = if super::busy_retry::is_busy(&page) { Ended::Busy } else { end.ended() };
+            (page.to_string(), is_error, ended)
         }
         Err((StatusCode::CONFLICT, _)) => (
             "The user has taken control of the browser. Stop browser actions and wait until they hand it back.".into(),
             true,
-            false,
+            Ended::NeverRan,
         ),
         Err((status, Json(body))) => (
             body["error"].as_str().map(str::to_string).unwrap_or_else(|| format!("Browser error (HTTP {}).", status.as_u16())),
             true,
-            super::busy_retry::is_busy(&body),
+            end.told().unwrap_or_else(|| Ended::refused(name, status, &body)),
         ),
     }
 }
@@ -2539,29 +2630,30 @@ pub fn check_webhook_url(raw: &str) -> Result<(), String> {
 }
 
 /// Applies the notification fields of `POST /api/settings`. A masked value keeps the stored
-/// webhook, `""` removes it. Unknown kinds in `notify_on` are rejected.
+/// webhook, `""` removes it. Unknown kinds in `notify_on` are rejected (400). A failed write is a
+/// 500 and leaves all of them as they were: `notify_on` without its `notify_known` would turn a
+/// kind the person switched off back on, and the other way round would silence new kinds.
 pub async fn save_notify_settings(
     state: &AppState,
     webhook: Option<String>,
     on: Option<Vec<String>>,
-) -> Result<(), String> {
+) -> Result<(), (StatusCode, Json<Value>)> {
+    let bad_input = |e: String| (StatusCode::BAD_REQUEST, Json(json!({ "error": e })));
     if let Some(list) = &on {
         if let Some(bad) = list.iter().find(|k| !NOTIFY_KINDS.contains(&k.as_str())) {
-            return Err(format!("unknown notify_on kind '{bad}'"));
+            return Err(bad_input(format!("unknown notify_on kind '{bad}'")));
         }
     }
     let webhook = webhook
         .map(|w| w.trim().to_string())
         .filter(|w| !w.starts_with('•'));
     if let Some(url) = webhook.as_deref().filter(|u| !u.is_empty()) {
-        check_webhook_url(url)?;
+        check_webhook_url(url).map_err(bad_input)?;
     }
-    let db = &state.db;
+    let mut writes = Vec::new();
     // "" clears: notify() treats an empty URL as unset
-    if let Some(url) = webhook.as_deref() {
-        db.set_setting("notify_webhook_url", url)
-            .await
-            .map_err(|_| "could not save settings".to_string())?;
+    if let Some(url) = webhook {
+        writes.push(("notify_webhook_url", url));
     }
     if let Some(mut list) = on {
         // Kinds this server doesn't offer keep the person's earlier choice
@@ -2573,16 +2665,13 @@ pub async fn save_notify_settings(
             }
         }
         let list = effective_kinds(&list, &all_kinds());
-        let value = serde_json::to_string(&list).unwrap_or_else(|_| "[]".into());
-        db.set_setting("notify_on", &value)
-            .await
-            .map_err(|_| "could not save settings".to_string())?;
-        let known = serde_json::to_string(&all_kinds()).unwrap_or_else(|_| "[]".into());
-        db.set_setting(NOTIFY_KNOWN_SETTING, &known)
-            .await
-            .map_err(|_| "could not save settings".to_string())?;
+        writes.push(("notify_on", serde_json::to_string(&list).unwrap_or_else(|_| "[]".into())));
+        writes.push((NOTIFY_KNOWN_SETTING, serde_json::to_string(&all_kinds()).unwrap_or_else(|_| "[]".into())));
     }
-    Ok(())
+    if writes.is_empty() {
+        return Ok(());
+    }
+    super::routes::keep_settings_together(state, &writes, "your notification settings").await
 }
 
 /// A URL for logs: scheme, host and non-default port only. The path is the secret on ntfy
@@ -2644,16 +2733,32 @@ pub async fn notify_in(state: &AppState, n: Notification, space: Option<&crate::
 /// [`notify_in`], marking a `spend_stopped` notification whose held turn was the person's own
 /// message (see [`super::spend_stop`]).
 pub async fn notify_held(state: &AppState, n: Notification, space: Option<&crate::db::spaces::SpaceId>, held_message: bool) {
-    send_notification(state, n, space, held_message, None).await
+    send_notification(state, n, space, held_message, About::default()).await
 }
 
 /// [`notify`] for a goal notice (34d): the push and the app's event name the goal, so a tap opens it on
 /// the Mission board instead of the bot's chat.
 pub async fn notify_goal(state: &AppState, n: Notification, goal_id: &str) {
-    send_notification(state, n, None, false, Some(goal_id.to_string())).await
+    send_notification(state, n, None, false, About { goal_id: Some(goal_id.to_string()), ..About::default() }).await
 }
 
-async fn send_notification(state: &AppState, n: Notification, space: Option<&crate::db::spaces::SpaceId>, held_message: bool, goal_id: Option<String>) {
+/// [`notify`] for a notice about a routine: the app's event names it, as the title is clipped and two
+/// routines can share a name. `waiting_for`: what it waits for (see [`super::sign_in_hold`]).
+pub async fn notify_routine(state: &AppState, n: Notification, routine_id: &str, waiting_for: Option<&str>) {
+    let about = About { routine_id: Some(routine_id.to_string()), waiting_for: waiting_for.map(String::from), ..About::default() };
+    send_notification(state, n, None, false, about).await
+}
+
+/// What a notification is about besides its bot and chat, for the app's event.
+#[derive(Default)]
+struct About {
+    /// Also in the push.
+    goal_id: Option<String>,
+    routine_id: Option<String>,
+    waiting_for: Option<String>,
+}
+
+async fn send_notification(state: &AppState, n: Notification, space: Option<&crate::db::spaces::SpaceId>, held_message: bool, about: About) {
     // A copy of a running kwant would tell the person everything twice
     if super::scheduler::off() {
         return;
@@ -2682,7 +2787,7 @@ async fn send_notification(state: &AppState, n: Notification, space: Option<&cra
     if !state.push.subscriptions().is_empty() {
         let payload = super::push::Payload::new(n.kind, &title, &body, space_id.clone(), n.channel_id.clone(), n.kwant_id.clone())
             .at(n.thread_id.clone(), n.card_id.clone())
-            .about_goal(goal_id.clone());
+            .about_goal(about.goal_id.clone());
         let push = state.push.clone();
         tokio::spawn(async move { push.send_all(&payload).await });
     }
@@ -2698,7 +2803,9 @@ async fn send_notification(state: &AppState, n: Notification, space: Option<&cra
         held_message,
         thread_id: n.thread_id,
         card_id: n.card_id,
-        goal_id,
+        goal_id: about.goal_id,
+        routine_id: about.routine_id,
+        waiting_for: about.waiting_for,
     });
     let Some(url) = state
         .db
@@ -2731,21 +2838,47 @@ async fn space_named(state: &AppState, id: &crate::db::spaces::SpaceId) -> Optio
     Some((space.id.as_str().to_string(), space.name, several))
 }
 
+/// The most UTF-8 bytes one RFC 2047 word holds: 60 characters of base64, and 12 for `=?UTF-8?B?` and
+/// `?=`. A word may have 75.
+const TITLE_WORD_BYTES: usize = 45;
+
+/// `title` as the webhook's `Title` header. A header holds plain ASCII only, and not every receiver decodes
+/// anything else, so the signs kwant itself puts in a title ("·", "…", "“ ”") go as "-", "..." and `"`, and
+/// those people type, often without knowing ("’", "‘", "–", "—"), as "'" and "-", when that makes the whole
+/// title plain. Any other title keeps its signs and goes as RFC 2047 words, which ntfy decodes and joins
+/// (<https://docs.ntfy.sh/publish/#message-title>). So does one with `=?` in it, which the receiver would
+/// decode. Line breaks and other control characters become a space.
+fn webhook_title(title: &str) -> String {
+    let plain = title.replace(['·', '–', '—'], "-").replace('…', "...").replace(['“', '”'], "\"").replace(['’', '‘'], "'");
+    if plain.chars().all(|c| c == ' ' || c.is_ascii_graphic()) && !plain.contains("=?") {
+        return plain;
+    }
+    let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    let line = title.split(breaks).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ");
+    let mut words: Vec<String> = Vec::new();
+    for c in line.chars() {
+        match words.last_mut() {
+            Some(word) if word.len() + c.len_utf8() <= TITLE_WORD_BYTES => word.push(c),
+            _ => words.push(c.to_string()),
+        }
+    }
+    let encode = |word: &String| format!("=?UTF-8?B?{}?=", base64::Engine::encode(&base64::engine::general_purpose::STANDARD, word));
+    words.iter().map(encode).collect::<Vec<_>>().join(" ")
+}
+
+/// The request [`post_webhook`] sends.
+fn webhook_request(client: &reqwest::Client, url: &str, title: &str, body: String) -> reqwest::RequestBuilder {
+    client
+        .post(url)
+        .header("Title", webhook_title(title))
+        .header(reqwest::header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .body(body)
+}
+
 pub async fn post_webhook(url: String, title: String, body: String) {
     if check_webhook_url(&url).is_err() {
         return tracing::warn!(url = %loggable_url(&url), "notify webhook is not an https URL; skipped");
     }
-    // Header values can't hold line breaks or most non-ASCII; ntfy accepts RFC 2047 too, keep it simple
-    let header_title: String = title
-        .chars()
-        .map(|c| {
-            if c.is_ascii() && !c.is_ascii_control() {
-                c
-            } else {
-                '?'
-            }
-        })
-        .collect();
     let client = match reqwest::Client::builder()
         .timeout(WEBHOOK_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
@@ -2754,14 +2887,7 @@ pub async fn post_webhook(url: String, title: String, body: String) {
         Ok(c) => c,
         Err(_) => return,
     };
-    match client
-        .post(&url)
-        .header("Title", header_title)
-        .header(reqwest::header::CONTENT_TYPE, "text/plain; charset=utf-8")
-        .body(body)
-        .send()
-        .await
-    {
+    match webhook_request(&client, &url, &title, body).send().await {
         Ok(res) if res.status().is_success() => {}
         Ok(res) => {
             tracing::warn!(url = %loggable_url(&url), status = %res.status(), "notify webhook refused the notification")
@@ -3015,7 +3141,8 @@ async fn saved_blocked(state: &AppState, kwant_id: &str, context: &str, reply: &
 }
 
 /// What a turn of `kwant_id` in `context_id` that ended with `outcome` tells the person (33e):
-/// a failed turn "<bot> stopped"; a completed one "<bot> is blocked" when its reply ends Blocked,
+/// a failed turn "<bot> stopped", or what the bot waits for when the person's message is kept until
+/// an account works again; a completed one "<bot> is blocked" when its reply ends Blocked,
 /// else "<bot> replied" (with its `Done:` line as the body when it has one). A completed turn
 /// `turn_id` whose plain reply only handed work on (with the `delegate` tool, or a team lead's
 /// @mentions) says so: "<bot> handed “<task>” to <teammate>" (pushes-say-what,
@@ -3030,6 +3157,18 @@ pub async fn turn_ended(
     turn_id: Option<&str>,
 ) -> Option<Notification> {
     if outcome == "failed" {
+        if let Some(fix) = turn_id.and_then(super::kept_messages::waits_for) {
+            let (what, how) = match fix {
+                Fix::SignIn => ("a sign-in", "sign in again"),
+                Fix::NewKey => ("a new key", "update the key"),
+            };
+            return Some(
+                turn_note(state, "turn_stopped", kwant_id, context_id, |name, _| {
+                    (format!("{name} is waiting for {what}"), format!("Open kwant and {how}. {name} answers your message after that."))
+                })
+                .await,
+            );
+        }
         return Some(
             turn_note(state, "turn_stopped", kwant_id, context_id, |name, where_| {
                 (format!("{name} stopped"), format!("{name} couldn't finish in {where_}. Open kwant to retry."))
@@ -3743,6 +3882,188 @@ mod tests {
         assert_eq!(loggable_url("not a url"), "<invalid url>");
     }
 
+    /// What a receiver that knows RFC 2047 shows for the `Title` header `value`, read by the mail parser.
+    fn title_read_back(value: &str) -> String {
+        let mail = format!("Subject: {value}\r\n\r\n");
+        let mail = mail_parser::MessageParser::default().parse(mail.as_bytes()).expect("a mail");
+        mail.subject().expect("a subject").to_string()
+    }
+
+    #[test]
+    fn a_plain_webhook_title_is_sent_as_it_is() {
+        for title in ["Routine \"Daily report\" failed", "Writer needs your approval", "100% = done? (yes) ~ #1_a\\b", ""] {
+            assert_eq!(webhook_title(title), title);
+        }
+    }
+
+    #[test]
+    fn a_webhook_title_keeps_letters_and_emoji() {
+        for title in [
+            "Routine \"Щоденний звіт\" failed",
+            "Routine \"Tägliche Grüße\" failed",
+            "Routine \"🌻 Garden 👩‍🌾\" failed",
+        ] {
+            let sent = webhook_title(title);
+            assert!(sent.starts_with("=?UTF-8?B?") && sent.is_ascii(), "{sent}");
+            assert_eq!(title_read_back(&sent), title);
+        }
+    }
+
+    /// webhook-title-in-plain-signs: with two spaces every title has kwant's own " · " in it.
+    #[test]
+    fn a_webhook_title_with_a_space_name_is_plain() {
+        for (title, sent) in [
+            ("Home · Writer needs your approval", "Home - Writer needs your approval"),
+            ("Home · Ann asked for a time · Bakery", "Home - Ann asked for a time - Bakery"),
+            // Typed by a person: the same plain signs
+            ("Home · Routine \"News · daily…\" failed", "Home - Routine \"News - daily...\" failed"),
+        ] {
+            let request = webhook_request(&reqwest::Client::new(), "https://ntfy.sh/my-topic", title, String::new()).build().unwrap();
+            assert_eq!(request.headers()["Title"], sent);
+        }
+    }
+
+    #[test]
+    fn a_cut_webhook_title_is_plain() {
+        let title = clip(&format!("Home · Routine \"{}\" failed", "Daily report ".repeat(20)), 120);
+        assert!(title.ends_with('…'), "{title}");
+        let sent = webhook_title(&title);
+        assert!(sent.starts_with("Home - Routine \"Daily report ") && sent.ends_with("..."), "{sent}");
+        assert_eq!(sent.len(), 122);
+    }
+
+    #[test]
+    fn a_webhook_title_that_quotes_a_task_is_plain() {
+        assert_eq!(webhook_title("Writer handed “Draft the post” to Ann"), "Writer handed \"Draft the post\" to Ann");
+        assert_eq!(webhook_title("Home · Writer handed “Draft the…” to Ann"), "Home - Writer handed \"Draft the...\" to Ann");
+    }
+
+    /// webhook-title-plain-quotes: phones and Macs type these by themselves.
+    #[test]
+    fn a_webhook_title_with_a_curly_apostrophe_or_a_long_dash_is_plain() {
+        for (title, sent) in [
+            ("Home · Ann’s list needs you", "Home - Ann's list needs you"),
+            ("Routine \"it — works\" failed", "Routine \"it - works\" failed"),
+            ("Mon–Fri report", "Mon-Fri report"),
+            ("‘Draft’ is done", "'Draft' is done"),
+        ] {
+            assert_eq!(webhook_title(title), sent);
+        }
+    }
+
+    /// The swap puts a "-" between "=" and "?", never nothing, so it can't make a "=?" the receiver would decode.
+    #[test]
+    fn a_dash_in_a_webhook_title_makes_no_encoded_word() {
+        assert_eq!(webhook_title("=—?"), "=-?");
+        assert_eq!(webhook_title("=–?UTF-8?B?SGVsbG8?–="), "=-?UTF-8?B?SGVsbG8?-=");
+    }
+
+    /// Plain signs wouldn't make these plain, so they keep the app's own.
+    #[test]
+    fn a_webhook_title_that_stays_encoded_keeps_its_signs() {
+        for (title, shown) in [
+            ("Home · Routine \"Щоденний звіт\" failed", "Home · Routine \"Щоденний звіт\" failed"),
+            ("Дім · Writer handed “Draft the…” to Ann", "Дім · Writer handed “Draft the…” to Ann"),
+            ("Home · 🌻 Garden needs you", "Home · 🌻 Garden needs you"),
+            ("Home · Routine \"=?UTF-8?B?SGVsbG8=?=\" failed", "Home · Routine \"=?UTF-8?B?SGVsbG8=?=\" failed"),
+            ("Home · Daily\r\nX-Extra: 1", "Home · Daily X-Extra: 1"),
+            ("Список Ann’s — готово", "Список Ann’s — готово"),
+            ("Ann’s Grüße — ‘Mon–Fri’", "Ann’s Grüße — ‘Mon–Fri’"),
+            ("Ann’s 🌻 — done", "Ann’s 🌻 — done"),
+            ("Ann’s \"=?UTF-8?B?SGVsbG8=?=\" — done", "Ann’s \"=?UTF-8?B?SGVsbG8=?=\" — done"),
+        ] {
+            let sent = webhook_title(title);
+            assert!(sent.starts_with("=?UTF-8?B?") && sent.chars().all(|c| c == ' ' || c.is_ascii_graphic()), "{sent:?}");
+            assert_eq!(title_read_back(&sent), shown);
+        }
+    }
+
+    /// Only the webhook's title changes. No webhook is set here, so nothing is sent.
+    #[tokio::test]
+    async fn the_apps_own_notice_keeps_its_signs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = crate::config::Config { data_dir: tmp.path().to_path_buf(), ..Default::default() };
+        let state = AppState::new(
+            config.clone(),
+            crate::db::Database::init(tmp.path()).await.unwrap(),
+            crate::tools::ToolRunner::new(tmp.path().join("workspace")),
+            crate::broker::PermissionBroker::new(),
+            crate::router::LayaRouter::new(config.laya_url.clone()),
+        );
+        let home = crate::db::spaces::SpaceId::default_space();
+        let lab = crate::db::spaces::NewSpace { name: "Lab".into(), icon: "box".into(), color: None, this_machine_enabled: true };
+        state.db.create_space(&lab).await.unwrap();
+        let space = state.db.get_space(&home).await.unwrap().unwrap().name;
+        let bot = state.db.list_kwants(&home).await.unwrap()[0].id.clone();
+        let mut events = state.event_sender.subscribe();
+        for title in ["Writer needs your approval".to_string(), "Daily report ".repeat(20), "Ann’s list — done".to_string()] {
+            notify(&state, Notification { kind: "approval_needed", kwant_id: bot.clone(), title, ..Default::default() }).await;
+        }
+        let mut titles = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if let RuntimeEvent::Notify { title, .. } = event.unscoped() {
+                titles.push(title.clone());
+            }
+        }
+        assert_eq!(titles.len(), 3, "{titles:?}");
+        assert_eq!(titles[0], format!("{space} · Writer needs your approval"));
+        assert!(titles[1].starts_with(&format!("{space} · Daily report ")) && titles[1].ends_with('…'), "{}", titles[1]);
+        assert_eq!(titles[2], format!("{space} · Ann’s list — done"));
+    }
+
+    #[test]
+    fn a_long_webhook_title_is_split_between_characters() {
+        let long = format!("Routine \"{}\" failed", "Щоденний звіт про сад і город ".repeat(4).chars().take(100).collect::<String>());
+        // One to four plain letters first, so the four-byte emoji meet the end of a word at every offset
+        let shifted = (1..=4).map(|n| format!("{}{}", "a".repeat(n), "🌻".repeat(40)));
+        for title in std::iter::once(long).chain(shifted) {
+            let sent = webhook_title(&title);
+            let words: Vec<&str> = sent.split(' ').collect();
+            assert!(words.len() > 1, "{sent}");
+            for word in words {
+                assert!(word.len() <= 75, "{} characters: {word}", word.len());
+                // Each word is whole characters by itself
+                let bytes = word.strip_prefix("=?UTF-8?B?").and_then(|w| w.strip_suffix("?=")).expect(word);
+                let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, bytes).expect(word);
+                assert!(std::str::from_utf8(&bytes).is_ok(), "{word}");
+            }
+            assert_eq!(title_read_back(&sent), title);
+        }
+    }
+
+    #[test]
+    fn a_line_break_in_a_webhook_title_becomes_a_space() {
+        for (title, shown) in [
+            ("Routine \"Daily\r\nX-Extra: 1\" failed", "Routine \"Daily X-Extra: 1\" failed"),
+            ("Routine \"Щоденний\nзвіт\" failed", "Routine \"Щоденний звіт\" failed"),
+            ("Tägliche\u{2028}Grüße\u{85}\t\u{7}!", "Tägliche Grüße !"),
+        ] {
+            let sent = webhook_title(title);
+            assert!(sent.chars().all(|c| c == ' ' || c.is_ascii_graphic()), "{sent:?}");
+            assert_eq!(title_read_back(&sent), shown);
+        }
+    }
+
+    #[test]
+    fn a_webhook_title_that_looks_encoded_is_read_as_typed() {
+        for title in ["Routine \"=?UTF-8?B?SGVsbG8=?=\" failed", "=?UTF-8?Q?Hello?="] {
+            assert_eq!(title_read_back(&webhook_title(title)), title);
+        }
+    }
+
+    /// The request itself; it isn't sent, since a webhook must be https.
+    #[test]
+    fn the_webhook_request_carries_the_encoded_title() {
+        let title = "Routine \"Щоденний звіт\" failed";
+        let request = webhook_request(&reqwest::Client::new(), "https://ntfy.sh/my-topic", title, "Сад: 1 ✓".into()).build().unwrap();
+        assert_eq!(request.method(), reqwest::Method::POST);
+        assert_eq!(request.url().as_str(), "https://ntfy.sh/my-topic");
+        assert_eq!(request.headers()[reqwest::header::CONTENT_TYPE], "text/plain; charset=utf-8");
+        assert_eq!(request.body().and_then(|b| b.as_bytes()), Some("Сад: 1 ✓".as_bytes()));
+        assert_eq!(request.headers().get_all("Title").iter().count(), 1);
+        assert_eq!(title_read_back(request.headers()["Title"].to_str().unwrap()), title);
+    }
+
     #[test]
     fn clip_flattens_and_limits() {
         assert_eq!(clip("a\n b", 10), "a b");
@@ -3772,6 +4093,7 @@ mod tests {
             repeats: Default::default(),
             folder_tools: Default::default(),
             guide_screen: None,
+            guarded: false,
         }
     }
 

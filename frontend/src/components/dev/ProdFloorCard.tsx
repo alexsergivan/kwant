@@ -303,7 +303,7 @@ export const ProdFloorCard: React.FC<ProdFloorCardProps> = ({
         <h3 id={headingId} className="min-w-0 text-meta text-zinc-400 [overflow-wrap:anywhere]">
           <span className="font-mono text-meta font-bold text-warn">Production floor</span>
           <span className="sr-only">: </span>
-          <span className="before:content-['·_'] before:text-zinc-500" data-floor-who>
+          <span className="before:content-['_·_'] before:text-zinc-500" data-floor-who>
             {' '}
             {floorWho(floor, bot ?? 'A bot')}
           </span>
@@ -326,7 +326,11 @@ export const ProdFloorCard: React.FC<ProdFloorCardProps> = ({
         </pre>
       </div>
 
-      {floor.blast.length > 0 && <BlastRadius rows={floor.blast.map(([label, value]) => ({ key: label, label, value: <BlastValue label={label} value={value} /> }))} />}
+      {floor.blast.length > 0 && <BlastRadius rows={floor.blast.map(([label, value], i) => {
+        // A command with several other steps has several "Also" rows: Also, Also 2, …
+        const before = floor.blast.slice(0, i).filter(([l]) => l === label).length;
+        return { key: before ? `${label} ${before + 1}` : label, label, value: <BlastValue label={label} value={value} /> };
+      })} />}
 
       <div data-backup-row={view.case} aria-live="polite" className={`mb-3 flex items-start gap-2 rounded-lg border px-3 py-2 text-meta ${ROW[view.tone]}`}>
         <span className="dv-led mt-[5px]" data-s={floorLed(view.tone, view.case)} data-backup-led aria-hidden="true" />

@@ -4,10 +4,11 @@
 use super::AppState;
 use crate::db::models::LlmProfile;
 use crate::db::spaces::SpaceId;
-use crate::drivers::engines::{EngineAccount, EngineId, EngineReport, EngineStatus};
+use crate::drivers::engines::{EngineAccount, EngineId, EngineReport, EngineStatus, ModelWish, Tier};
 use crate::drivers::{find_cli_binary, ApiDriver, CliDriver, Driver};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use crate::profiles::{
     failover_order, global_order, preference_order, Availability, Engine, FailClass, GlobalPlan,
     OrderRules, ProfileStatus, ProviderFailure, SignInBar,
@@ -24,13 +25,50 @@ async fn accounts(state: &AppState, space: &SpaceId) -> Option<(Vec<LlmProfile>,
     ) else {
         return None;
     };
+    // Unread, no Custom API account counts as missing its key: each is still tried
+    let endpoints = db.list_profile_endpoints().await.unwrap_or_default();
+    let needs_key = endpoints.into_iter().filter(|(_, e)| crate::drivers::custom::needs_key(&e.base_url)).map(|(id, _)| id).collect();
     let avail = Availability {
         states,
         with_key,
+        needs_key,
         signed_out: state.profiles.signed_out(),
         signed_in: state.profiles.signed_in(),
     };
     Some((profiles, avail))
+}
+
+/// Which accounts "Used by" passes over for a bot on automatic, and which it may name instead.
+pub(super) struct Starts {
+    /// Can't run without a key, have none, and aren't out of usage: those still show their limit.
+    pub keyless: HashSet<String>,
+    /// Nothing but a usage limit keeps a turn from running there.
+    pub ready: HashSet<String>,
+}
+
+/// [`Starts`] of `profiles`, judged by what turns go by. `None` when the db can't be read.
+pub(super) async fn starts(state: &AppState, space: &SpaceId, profiles: &[LlmProfile]) -> Option<Starts> {
+    let (_, avail) = accounts(state, space).await?;
+    let now = chrono::Utc::now();
+    let last = |p: &LlmProfile| avail.states.get(&p.id);
+    let lacks_key = |p: &LlmProfile| p.kind == "api_key" && !avail.with_key.contains(&p.id);
+    let limited = |p: &LlmProfile| last(p).and_then(|s| s.limited_until).is_some_and(|t| t > now);
+    let refused = |p: &LlmProfile| last(p).is_some_and(|s| s.last_error.as_deref() == Some("auth"));
+    let runs = |p: &LlmProfile| {
+        let Some((cli, api)) = Engine::parse(&p.engine).map(EngineId::of_family) else { return false };
+        let ready = |e: EngineId| state.engines.status(e) == EngineStatus::Ready;
+        match p.kind.as_str() {
+            // This machine is judged by its engine check, as in `plan_global`
+            "system" => ready(cli) || ready(api) || state.engines.quota_until(cli).is_some(),
+            "cli_home" => !avail.signed_out.contains(&p.id) && state.engines.status(cli) != EngineStatus::NotInstalled,
+            _ => !avail.signed_out.contains(&p.id),
+        }
+    };
+    let ids = |keep: &dyn Fn(&LlmProfile) -> bool| profiles.iter().filter(|p| keep(p)).map(|p| p.id.clone()).collect();
+    Some(Starts {
+        keyless: ids(&|p| lacks_key(p) && !limited(p)),
+        ready: ids(&|p| !lacks_key(p) && !refused(p) && profile_engine_on(state, p) && runs(p)),
+    })
 }
 
 /// Profiles of the kwant's space to try for a turn on `engine`, in order. Empty when the model
@@ -84,11 +122,12 @@ async fn plan_global_with(state: &AppState, engine: Option<Engine>, kwant_id: &s
         return GlobalPlan { attempts: vec![None], ..Default::default() };
     };
     let host_off = host_off(state, &space).await.contains(&engine);
-    let (Some((profiles, mut avail)), Ok(binding)) =
+    let (Some((mut profiles, mut avail)), Ok(binding)) =
         (accounts(state, &space).await, state.db.get_kwant_binding(kwant_id).await)
     else {
         return GlobalPlan { attempts: if host_off { Vec::new() } else { vec![None] }, ..Default::default() };
     };
+    super::hosted_ai::only_hosted(state, &mut profiles);
     let (bound, failover) = if every_account { (None, true) } else { binding.unwrap_or((None, true)) };
     let reports = state.engines.snapshot();
     // Another engine's own login (This machine) only counts when that CLI is ready here
@@ -148,6 +187,72 @@ pub async fn unusable_engines(state: &AppState, space: &SpaceId) -> HashSet<Engi
         .collect()
 }
 
+/// Why a turn that only Claude or Codex may run (a project map drawing, a ticket's brief) was left
+/// with neither: the notice naming the account its bot would have used, out of usage until a known
+/// time or refused as signed out or with a bad key. The bot's own account comes first, then the
+/// Accounts list order. `pin`: the engine the turn is held to, if any; a bot kept on one account is
+/// told about no other. `None` when no account is the reason: the bot is on another engine, one of
+/// these accounts works, or none ever did.
+pub async fn brief_account_out(state: &AppState, bot: &crate::db::models::Kwant, pin: &str) -> Option<String> {
+    use crate::server::dev::tickets::brief_engine;
+    let pinned = match crate::router::parse_pin(pin).family {
+        Some(f) => Some(Engine::parse(&f).filter(|e| brief_engine(*e))?),
+        None => None,
+    };
+    let space = state.db.space_of_kwant(&bot.id).await.ok()??;
+    let (profiles, avail) = accounts(state, &space).await?;
+    let (bound, failover) = state.db.get_kwant_binding(&bot.id).await.ok()?.unwrap_or((None, true));
+    let with_key = super::profile_routes::keyed_ids(state, &profiles).await;
+    let ready = |e: EngineId| state.engines.status(e) == EngineStatus::Ready;
+    let now = chrono::Utc::now();
+    let limited = |p: &LlmProfile| avail.states.get(&p.id).and_then(|s| s.limited_until).filter(|t| *t > now);
+    let refused = |p: &LlmProfile| avail.states.get(&p.id).is_some_and(|s| s.last_error.as_deref() == Some("auth"));
+    // Each with whether it runs on a key, and whether it works now. An engine turned off or not
+    // installed is a setup matter, as in [`lost_sign_in`]
+    let mut mine: Vec<(&LlmProfile, bool, bool)> = Vec::new();
+    for p in profiles.iter().filter(|p| p.enabled) {
+        let Some(family) = Engine::parse(&p.engine).filter(|e| brief_engine(*e) && pinned.is_none_or(|f| f == *e)) else { continue };
+        let (cli, api) = EngineId::of_family(family);
+        let keyed = p.kind == "api_key" || with_key.contains(&p.id);
+        let gone = !keyed && state.engines.status(cli) == EngineStatus::NotInstalled;
+        if gone || !state.engines.is_enabled(if keyed { api } else { cli }) {
+            continue;
+        }
+        // This machine is judged by its engine check, a key by its last answer
+        let works = match p.kind.as_str() {
+            "system" => limited(p).is_none() && (ready(cli) || ready(api)),
+            kind => avail.usable(p, now) && !(kind == "api_key" && refused(p)),
+        };
+        mine.push((p, keyed, works));
+    }
+    let other = |p: &LlmProfile| bound.as_deref() != Some(p.id.as_str());
+    mine.sort_by(|(a, ..), (b, ..)| (other(a), a.priority, a.created_at, &a.id).cmp(&(other(b), b.priority, b.created_at, &b.id)));
+    if !failover {
+        // Kept on one account: only that one. Else a turn uses the first of whichever engine it gets
+        let mut seen = HashSet::new();
+        mine.retain(|(p, ..)| if bound.is_some() { !other(p) } else { seen.insert(p.engine.as_str()) });
+    }
+    if mine.iter().any(|(.., works)| *works) {
+        return None;
+    }
+    let refusals = state.db.refused_sign_ins().await.unwrap_or_default();
+    for (p, keyed, _) in mine {
+        // This machine is one login for every space: out of usage in one, it is out here too
+        let host_limit = || {
+            let (cli, api) = EngineId::of_family(Engine::parse(&p.engine)?);
+            state.engines.quota_until(if keyed { api } else { cli }).filter(|_| p.kind == "system")
+        };
+        if let Some(until) = limited(p).or_else(host_limit) {
+            let failure = ProviderFailure { class: FailClass::Quota, retry_at: Some(until), detail: String::new() };
+            return Some(give_up_notice(&bot.name, p, &failure, 1, &crate::zombie::settings::local_tz(&state.db).await));
+        }
+        if sign_in_lost(state, p, keyed, &refusals, true).await.is_some() {
+            return Some(signed_out_notice(&bot.name, p, keyed).0);
+        }
+    }
+    None
+}
+
 /// Engines whose This machine profile is off in `space`. A turn on one of them never falls back
 /// to the host's own login or Settings key there; it needs one of the space's own accounts.
 pub async fn host_off(state: &AppState, space: &SpaceId) -> HashSet<Engine> {
@@ -185,6 +290,17 @@ pub fn account_name(profile: Option<&LlmProfile>, engine: EngineId) -> Option<St
 /// An engine turned off in Settings is off for every account on it too.
 fn profile_engine_on(state: &AppState, p: &LlmProfile) -> bool {
     profile_engine(p).is_none_or(|e| state.engines.is_enabled(e))
+}
+
+/// Tells `driver` the bot's own model, on an account whose models the server has no list of: the one it names, or
+/// after a move to another engine (`named` is `None`) that model's `tier`. Out of line: the turn loop's frame is
+/// near the debug stack's limit.
+#[inline(never)]
+pub fn wish_model(driver: &mut dyn Driver, named: Option<&str>, tier: Tier) {
+    driver.wish_model(match named {
+        Some(name) => ModelWish::Named(name.to_string()),
+        None => ModelWish::Tier(tier),
+    });
 }
 
 /// The driver for one attempt, and the engine it runs on when it's the host's own (no profile
@@ -252,20 +368,24 @@ pub async fn needs_folder_tools(
         .is_ok_and(|(d, _)| d.needs_folder_tools())
 }
 
-/// Set when a Claude sign-in turn runs in the bot's agent container: "Run Claude inside the VM"
-/// is on, the computer is in vm mode and this OS has isolation (D1: outside vm mode the switch
-/// does nothing). API-key and Custom accounts never get here.
+/// Whether Claude sign-in turns run in the bot's agent container, on its own Claude Code
+/// ([`crate::sandbox::agent_vm::CLAUDE_VERSION`]) and not this computer's: "Run Claude inside the
+/// VM" is on, the computer is in vm mode and this OS has isolation (D1: outside vm mode the switch
+/// does nothing).
+pub async fn claude_runs_in_vm(state: &AppState) -> bool {
+    crate::sandbox::agent_vm::supported_os().is_ok()
+        && super::computer::isolate_claude_setting(state).await
+        && super::computer::current_mode(state).await == crate::sandbox::computer::ComputerMode::Vm
+}
+
+/// Set when a Claude sign-in turn runs in the bot's agent container ([`claude_runs_in_vm`]).
+/// API-key and Custom accounts never get here.
 pub async fn isolation_for(
     state: &AppState,
     engine: Engine,
     profile_home: Option<std::path::PathBuf>,
 ) -> Option<crate::drivers::cli::Isolation> {
-    if engine != Engine::Claude || crate::sandbox::agent_vm::supported_os().is_err() {
-        return None;
-    }
-    if !super::computer::isolate_claude_setting(state).await
-        || super::computer::current_mode(state).await != crate::sandbox::computer::ComputerMode::Vm
-    {
+    if engine != Engine::Claude || !claude_runs_in_vm(state).await {
         return None;
     }
     Some(crate::drivers::cli::Isolation {
@@ -292,7 +412,7 @@ pub async fn custom_endpoint(
 }
 
 /// Checks a Custom API account against its server (GET {base}/models) and caches the result.
-/// Reuses a fresh check unless `force`.
+/// Reuses a fresh check unless `force`, and the last one while the account's key can't be read.
 pub async fn refresh_custom(
     state: &AppState,
     p: &LlmProfile,
@@ -306,6 +426,10 @@ pub async fn refresh_custom(
         if let Some(c) = state.profiles.custom_check(&p.id) {
             return Some(c);
         }
+    }
+    // Asking without the key it has would keep a refusal that isn't one
+    if state.db.get_profile_key(&p.id).await.is_err() {
+        return state.profiles.last_custom_check(&p.id);
     }
     let result = match custom_endpoint(state, p).await {
         Ok((endpoint, key)) => match Protocol::parse(&endpoint.protocol) {
@@ -366,19 +490,28 @@ fn own_accounts<'a>(
 /// the lenient bar (an unchecked profile counts) so turns right after startup, before any
 /// sign-in check, still reach a profile that is in fact signed in.
 pub async fn profile_engines(state: &AppState, space: &SpaceId) -> HashSet<Engine> {
+    engines_with_accounts(state, space, true).await
+}
+
+/// [`profile_engines`]. `refused_keys`: an account whose key was refused ([`key_refused`]) counts too.
+async fn engines_with_accounts(state: &AppState, space: &SpaceId, refused_keys: bool) -> HashSet<Engine> {
     let Some((profiles, avail)) = accounts(state, space).await else {
         return HashSet::new();
     };
     [Engine::Claude, Engine::Codex, Engine::Grok, Engine::Custom, Engine::Mistral]
         .into_iter()
-        .filter(|f| !own_accounts(state, &profiles, *f, &avail, SignInBar::NotSignedOut).is_empty())
+        .filter(|f| {
+            let own = own_accounts(state, &profiles, *f, &avail, SignInBar::NotSignedOut);
+            own.into_iter().any(|p| refused_keys || !key_refused(p, &avail))
+        })
         .collect()
 }
 
 /// Whether `report`'s engine is ready and the account a kwant on it uses: the first of the
 /// engine's accounts in failover order (the default first) that can take a turn, the system
 /// profile ("This machine") counting when the engine's own login is ready. Off ⇒ not ready, and
-/// This machine turned off means the host's own login doesn't count either.
+/// This machine turned off means the host's own login doesn't count either. An account whose key was
+/// refused isn't ready ([`key_refused`]).
 pub fn readiness(
     report: &EngineReport,
     profiles: &[LlmProfile],
@@ -399,6 +532,7 @@ pub fn readiness(
     let candidates: Vec<&LlmProfile> = preference_order(profiles, family, None)
         .into_iter()
         .filter(|p| system(p) || profile_engine(p) == Some(report.id))
+        .filter(|p| !key_refused(p, avail))
         .collect();
     // A signed-in account that is only waiting for its usage limit to reset still counts, so a
     // short limit never looks like "no account yet". A free account is named first, as it is
@@ -435,16 +569,29 @@ pub async fn with_accounts(state: &AppState, space: &SpaceId, mut reports: Vec<E
 }
 
 /// How many of `space`'s enabled accounts could take a turn now: This machine when its
-/// engine's own login is ready and the engine is on, any other account when it is signed in
-/// and its engine is on, plus each engine that runs with no account at all (Ollama) when it is
-/// on and ready, so the space never says "no account yet" while the sidebar says Ollama is ready.
+/// engine's own login is ready and the engine is on, any other account when it is signed in, its
+/// key wasn't refused ([`key_refused`]) and its engine is on, plus each engine that runs with no
+/// account at all (Ollama) when it is on and ready, so the space never says "no account yet" while the sidebar says Ollama is ready.
+/// On a hosted kwant only "kwant AI" takes turns, so it is the one that counts.
 pub async fn ready_accounts(state: &AppState, space: &SpaceId) -> usize {
+    if state.config.hosted {
+        let accounts = call_accounts(state, space).await;
+        return accounts.ready.len() + usize::from(accounts.limited.is_some());
+    }
     let reports = state.engines.snapshot();
     let accountless = reports.iter().filter(|r| runs_without_account(r)).count();
     let Some((profiles, avail)) = accounts(state, space).await else {
         return accountless;
     };
-    accountless + profiles.iter().filter(|p| p.enabled && is_ready(state, p, &avail, &reports)).count()
+    accountless + profiles.iter().filter(|p| p.enabled && !key_refused(p, &avail) && is_ready(state, p, &avail, &reports)).count()
+}
+
+/// Whether the provider refused this account's key and nothing has worked on it since. Only for what
+/// the person is shown as ready and for how long a kept message waits ([`can_answer`]): a turn still
+/// tries the account, as nothing else would find out that its key works again. So this isn't part of
+/// [`is_ready`], which also decides what may run.
+fn key_refused(p: &LlmProfile, avail: &Availability) -> bool {
+    p.kind == "api_key" && avail.states.get(&p.id).is_some_and(|s| s.last_error.as_deref() == Some("auth"))
 }
 
 /// An engine with no accounts (no model family: Ollama) that is on and passed its check.
@@ -479,11 +626,17 @@ pub struct CallAccounts {
     pub limited: Option<(String, chrono::DateTime<chrono::Utc>)>,
 }
 
-/// [`CallAccounts`] for `space`.
+/// [`CallAccounts`] for `space`. On a hosted kwant that is "kwant AI" alone, made now when the
+/// space has none yet, as for a bot's turn.
 pub async fn call_accounts(state: &AppState, space: &SpaceId) -> CallAccounts {
+    super::hosted_ai::seed_space(state, space).await;
     let Some((mut profiles, avail)) = accounts(state, space).await else {
         return CallAccounts::default();
     };
+    super::hosted_ai::only_hosted(state, &mut profiles);
+    // Nobody signs "kwant AI" in: it is set up without a passed check (seeding runs none, and a
+    // restart forgets them), as a bot's turn takes it
+    let hosted = |p: &LlmProfile| super::hosted_ai::is_hosted_account(state, p) && profile_engine_on(state, p);
     profiles.sort_by(|a, b| (a.priority, a.created_at, &a.id).cmp(&(b.priority, b.created_at, &b.id)));
     let reports = state.engines.snapshot();
     let now = chrono::Utc::now();
@@ -494,15 +647,15 @@ pub async fn call_accounts(state: &AppState, space: &SpaceId) -> CallAccounts {
         if let Some(until) = limited_until(p) {
             let signed_in = match p.kind.as_str() {
                 "system" => is_ready(state, p, &avail, &reports),
-                "api_key" => avail.with_key.contains(&p.id),
-                _ => avail.signed_in.contains(&p.id),
+                "api_key" => !avail.lacks_key(p),
+                _ => hosted(p) || (avail.signed_in.contains(&p.id) && !avail.lacks_key(p)),
             };
             if signed_in && profile_engine_on(state, p) && out.limited.as_ref().is_none_or(|(_, t)| until < *t) {
                 out.limited = Some((p.name.clone(), until));
             }
             continue;
         }
-        if is_ready(state, p, &avail, &reports) {
+        if hosted(p) || is_ready(state, p, &avail, &reports) {
             out.ready.push(p.clone());
         }
     }
@@ -571,7 +724,7 @@ pub async fn record_failure(state: &AppState, profile: &LlmProfile, failure: &Pr
             &profile.id,
             ProfileStatus {
                 signed_in: Some(false),
-                account_label: None,
+                ..Default::default()
             },
         );
     }
@@ -647,6 +800,326 @@ pub fn gave_up_account(last: &LlmProfile, failure: &ProviderFailure, keyed: bool
         "gave_up": true,
         "account": { "profile_id": last.id, "name": last.name, "engine": engine_label(last), "fix": fix },
     }))
+}
+
+/// How an account's sign-in was lost.
+enum SignInLost {
+    /// A turn was refused as signed out or with a bad key: the place in the list of refusals, 0 the newest.
+    Refused(usize),
+    /// It worked before, and kwnt's own check now finds it signed out.
+    Found,
+}
+
+/// Whether the sign-in (or, `keyed`, the key) of the account `p` was lost. `None` when it wasn't: it
+/// never worked, it is signed in again, or its engine was turned off or uninstalled since, which
+/// signing in wouldn't fix. `refused`: [`crate::db::Database::refused_sign_ins`]. `find`: also tell
+/// one that only the check found; that can read through the saved messages, so ask only when it matters.
+async fn sign_in_lost(state: &AppState, p: &LlmProfile, keyed: bool, refused: &[String], find: bool) -> Option<SignInLost> {
+    let (cli, api) = EngineId::of_family(Engine::parse(&p.engine)?);
+    if !state.engines.is_enabled(if keyed { api } else { cli }) {
+        return None;
+    }
+    let refused_at = |ids: &[String]| refused.iter().position(|id| ids.contains(id)).map(SignInLost::Refused);
+    let mut own = vec![p.id.clone()];
+    if keyed {
+        return refused_at(&own);
+    }
+    let system = p.kind == "system";
+    // The computer's own sign-in is judged by the engine's check, newer than the account's
+    // right after a sign-in
+    let signed_in = match state.engines.status(cli) {
+        EngineStatus::NotInstalled => return None,
+        EngineStatus::Ready if system => Some(true),
+        EngineStatus::SignedOut if system => Some(false),
+        _ if system => None,
+        _ => state.profiles.clear_answer(&p.id),
+    };
+    match signed_in {
+        Some(true) => return None,
+        // No clear answer: only this account's own refusal counts
+        None => return refused_at(&own),
+        Some(false) => {}
+    }
+    if system {
+        own = state.db.system_profile_ids(&p.engine).await.unwrap_or(own);
+    }
+    if let Some(lost) = refused_at(&own) {
+        return Some(lost);
+    }
+    let seen = || if system { state.engines.was_ready(cli) } else { state.profiles.was_signed_in(&p.id) };
+    let worked = find && (seen() || state.db.sign_in_worked(&own, cli.as_str()).await.unwrap_or(false));
+    worked.then_some(SignInLost::Found)
+}
+
+/// The account to name when nothing in `space` can run a turn because a sign-in was lost: an
+/// enabled account whose last turn was refused as signed out or with a bad key, the newest first,
+/// else one that worked before and that kwnt's own check now finds signed out. With it, whether it
+/// runs on a key. `None` when there is none: the space never had one that worked, it is signed in
+/// again, or its engine was turned off or uninstalled since, which signing in wouldn't fix.
+///
+/// Worked out here from what is stored and the last check, so it ends by itself. This machine is one
+/// sign-in for every space: what happened to it in one counts in each where that account is on.
+pub async fn lost_sign_in(state: &AppState, space: &SpaceId) -> Option<(LlmProfile, bool)> {
+    let refused = state.db.refused_sign_ins().await.ok()?;
+    let profiles = state.db.list_profiles(space).await.ok()?;
+    let with_key = super::profile_routes::keyed_ids(state, &profiles).await;
+    // The newest refusal, and the first sign-in only the check found gone
+    let mut newest: Option<(usize, (LlmProfile, bool))> = None;
+    let mut found = None;
+    for p in profiles.into_iter().filter(|p| p.enabled) {
+        let keyed = matches!(p.kind.as_str(), "api_key" | "custom_api") || with_key.contains(&p.id);
+        match sign_in_lost(state, &p, keyed, &refused, found.is_none()).await {
+            Some(SignInLost::Refused(at)) if newest.as_ref().is_none_or(|(n, _)| at < *n) => newest = Some((at, (p, keyed))),
+            Some(SignInLost::Found) => found = Some((p, keyed)),
+            _ => {}
+        }
+    }
+    newest.map(|(_, account)| account).or(found)
+}
+
+/// Forgets, in every space, what This machine was refused on the old key of `engines`, whose key was
+/// just replaced. Call it after the check of the new key: one that is refused too keeps the refusal.
+///
+/// A refusal doesn't say whether it was the key or the computer's own sign-in. Where that sign-in
+/// worked before and isn't known to work now it can be either, so it stays until a turn is answered.
+pub async fn forget_replaced_keys(state: &AppState, engines: &[Engine]) {
+    let mut ids = Vec::new();
+    for engine in engines {
+        let (cli, api) = EngineId::of_family(*engine);
+        if state.engines.status(api) == EngineStatus::SignedOut {
+            continue;
+        }
+        let Ok(own) = state.db.system_profile_ids(engine.as_str()).await else { continue };
+        let sign_in_lost = cli != api
+            && !matches!(state.engines.status(cli), EngineStatus::Ready | EngineStatus::NotInstalled | EngineStatus::Disabled)
+            && (state.engines.was_ready(cli) || state.db.sign_in_worked(&own, cli.as_str()).await.unwrap_or(true));
+        if !sign_in_lost {
+            ids.extend(own);
+        }
+    }
+    if let Err(e) = state.db.forget_refusals(&ids).await {
+        tracing::warn!(error = %e, "could not forget what a replaced key was refused for");
+    }
+}
+
+/// Why nothing in a space can run a bot's turn, for the notice in its chat.
+pub enum Stuck {
+    /// The bot is pinned to Ollama, which isn't answering at this address.
+    OllamaDown(String),
+    /// This account worked until its sign-in (or, `true`, its key) was lost.
+    SignedOut(Box<LlmProfile>, bool),
+    /// No account here ever worked, or its engine is off or gone.
+    NoAccount,
+    /// The space's own switch keeps its turns off this computer's accounts.
+    HostOff,
+}
+
+impl Stuck {
+    /// The chat message `bot` leaves, and its `meta`.
+    pub fn notice(&self, bot: &str) -> (String, serde_json::Value) {
+        use crate::drivers::engines::{no_engine_notice, ollama_down_notice};
+        match self {
+            Stuck::OllamaDown(root) => ollama_down_notice(bot, root),
+            Stuck::SignedOut(account, keyed) => signed_out_notice(bot, account, *keyed),
+            Stuck::NoAccount => no_engine_notice(bot, false),
+            Stuck::HostOff => no_engine_notice(bot, true),
+        }
+    }
+}
+
+/// The models a turn of a bot pinned to `pin` can run on in `space` now, or why there are none: the
+/// one check a turn and a routine that is about to start share. Empty only for a bot pinned to Custom
+/// API, which runs on its account even when that account's last check failed.
+pub async fn can_run(state: &AppState, space: &SpaceId, pin: &str) -> Result<Vec<crate::drivers::ModelDescriptor>, Stuck> {
+    models_for(state, space, pin, true).await
+}
+
+/// [`can_run`] for a message kwant keeps until an account works again: a key the provider refused
+/// doesn't count until it is replaced or a turn is answered on it. With [`can_run`] the message would
+/// only be refused again.
+pub async fn can_answer(state: &AppState, space: &SpaceId, pin: &str) -> Result<(), Stuck> {
+    models_for(state, space, pin, false).await.map(|_| ())
+}
+
+/// [`can_run`], or with `refused_keys` false [`can_answer`].
+async fn models_for(
+    state: &AppState,
+    space: &SpaceId,
+    pin: &str,
+    refused_keys: bool,
+) -> Result<Vec<crate::drivers::ModelDescriptor>, Stuck> {
+    use crate::drivers::engines::SECOND_LOOK;
+    // A space made or moved in since the start gets its "kwant AI" account now (hosted only)
+    if state.config.hosted {
+        super::hosted_ai::seed_space(state, space).await;
+    }
+    let profile_engines = engines_with_accounts(state, space, refused_keys).await;
+    let host_off = host_off(state, space).await;
+    let models = crate::drivers::detect_available_models(&state.db, &state.engines, &profile_engines, &host_off).await;
+    if !models.is_empty() || pinned_to_custom(state, pin) {
+        return Ok(models);
+    }
+    // Ollama may have come up after its last check (a restart): look once more, joining a check
+    // already running, before saying nothing can run (26c)
+    let pinned_ollama = crate::router::parse_pin(pin).family.as_deref() == Some("local_ollama");
+    let env = super::engine_routes::probe_env(state).await;
+    if (pinned_ollama || env.ollama_configured)
+        && !matches!(state.engines.status(EngineId::Ollama), EngineStatus::Ready | EngineStatus::Disabled)
+        && state.engines.recheck_joined(EngineId::Ollama, &env, SECOND_LOOK).await == EngineStatus::Ready
+    {
+        let models = crate::drivers::detect_available_models(&state.db, &state.engines, &profile_engines, &host_off).await;
+        if !models.is_empty() {
+            return Ok(models);
+        }
+    }
+    // Say why when it's this space's own switch, so nobody hunts for a broken engine; a bot pinned
+    // to Ollama says Ollama isn't answering, never "add an account"
+    if pinned_ollama && state.engines.is_enabled(EngineId::Ollama) {
+        return Err(Stuck::OllamaDown(env.ollama_root));
+    }
+    if !host_off.is_empty() {
+        return Err(Stuck::HostOff);
+    }
+    // An account that worked until its sign-in was lost is named, never "add one"
+    Err(match lost_sign_in(state, space).await {
+        Some((account, keyed)) => Stuck::SignedOut(Box::new(account), keyed),
+        None => Stuck::NoAccount,
+    })
+}
+
+/// Whether a bot pinned to `pin` runs on Custom API: always on a hosted kwant. [`can_run`] never
+/// refuses one, whatever its account's last check said.
+pub fn pinned_to_custom(state: &AppState, pin: &str) -> bool {
+    crate::router::parse_pin(super::hosted_ai::turn_pin(state, pin)).family.as_deref() == Some(Engine::Custom.as_str())
+}
+
+/// Runs the sign-in checks a restart forgot, unless an account in `space` is already known to work:
+/// then nothing is checked. Returns whether one is known to work now. Until its first check an account
+/// counts as one that works, so a turn right after the start isn't refused; a routine can wait for the
+/// answer instead.
+pub async fn finish_first_checks(state: &AppState, space: &SpaceId) -> bool {
+    super::engine_routes::load_disabled(state).await;
+    if known_to_work(state, space).await {
+        return true;
+    }
+    if EngineId::ALL.into_iter().any(|id| state.engines.status(id) == EngineStatus::Checking) {
+        let env = super::engine_routes::probe_env(state).await;
+        state.engines.recheck(&env).await;
+        if known_to_work(state, space).await {
+            return true;
+        }
+    }
+    let Some((mut profiles, avail)) = accounts(state, space).await else { return false };
+    profiles.retain(|p| {
+        let known = avail.signed_in.contains(&p.id) || avail.signed_out.contains(&p.id);
+        p.enabled && !known && !matches!(p.kind.as_str(), "system" | "api_key")
+    });
+    if profiles.is_empty() {
+        return false;
+    }
+    state.profiles.statuses(&profiles, &avail.with_key).await;
+    for p in &profiles {
+        refresh_custom(state, p, false).await;
+    }
+    known_to_work(state, space).await
+}
+
+/// Whether something in `space` can take a turn now, by the checks already made: it starts none.
+async fn known_to_work(state: &AppState, space: &SpaceId) -> bool {
+    let reports = state.engines.snapshot();
+    if reports.iter().any(runs_without_account) {
+        return true;
+    }
+    let Some((profiles, mut avail)) = accounts(state, space).await else { return false };
+    let now = chrono::Utc::now();
+    // This machine's sign-in is judged by its engine's check, in `is_ready`: its account's own answer
+    // is reused for a minute, so right after a sign-in it can still say signed out
+    for p in profiles.iter().filter(|p| p.kind == "system") {
+        avail.signed_out.remove(&p.id);
+    }
+    let takes_turns = |p: &LlmProfile| match p.kind.as_str() {
+        "system" => avail.usable(p, now),
+        _ => avail.admits(p, now, SignInBar::SignedIn),
+    };
+    profiles.iter().any(|p| p.enabled && takes_turns(p) && is_ready(state, p, &avail, &reports))
+}
+
+/// Where a turn that no account could run leaves why, for a caller that shows it somewhere else
+/// than the chat (the project map). Only sentences kwant wrote are ever left here, by the code that
+/// wrote them: a turn's `Err` can also carry an engine's own text, and no reading of that text
+/// could tell the two apart for sure.
+#[derive(Debug, Clone, Default)]
+pub struct CantRun(Arc<Mutex<Option<String>>>);
+
+impl CantRun {
+    /// Keeps `notice` (a chat notice of `bot`) without its "⚠️ [bot] " front.
+    pub fn leave(&self, bot: &str, notice: &str) {
+        let line = notice.strip_prefix(&format!("⚠️ [{bot}] ")).unwrap_or(notice);
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(super::routes::scrub_urls(line.trim()));
+    }
+
+    pub fn take(&self) -> Option<String> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+}
+
+/// Why a turn that shows its failure outside a chat gave no reply.
+#[derive(Debug, Clone, Default)]
+pub struct TurnFailed {
+    /// The turn's error. It can carry an engine's own words, so it's never shown to the person.
+    pub error: String,
+    /// kwant's own sentence when no account could run the turn (see [`CantRun`]): safe to show.
+    pub cant_run: Option<String>,
+}
+
+impl From<String> for TurnFailed {
+    fn from(error: String) -> Self {
+        TurnFailed { error, cant_run: None }
+    }
+}
+
+/// One turn for a caller that shows a failure outside the chat, at most `limit` long (then its
+/// error is `timed_out`). The sentence slot is this turn's own, so an earlier try's never carries
+/// over, and it only counts when the turn itself ended.
+pub(super) async fn turn_or_why(
+    scope: &super::routes::TurnScope,
+    bot: &crate::db::models::Kwant,
+    prompt: String,
+    mut opts: super::routes::TurnOpts,
+    limit: std::time::Duration,
+    timed_out: &str,
+) -> Result<String, TurnFailed> {
+    let slot = CantRun::default();
+    opts.cant_run = Some(slot.clone());
+    match tokio::time::timeout(limit, super::routes::turn_once(scope, bot, prompt, opts)).await {
+        Ok(Ok(reply)) => Ok(reply),
+        Ok(Err(error)) => Err(TurnFailed { error, cant_run: slot.take() }),
+        Err(_) => Err(timed_out.to_string().into()),
+    }
+}
+
+/// The chat message `bot` leaves when nothing can run its turn because the sign-in (or key,
+/// `keyed`) of account `p` was refused, and its `meta`: kind `setup_needed`, reason `signed_out`,
+/// with the card's own line and the account its button opens (as in [`gave_up_account`]).
+pub fn signed_out_notice(bot: &str, p: &LlmProfile, keyed: bool) -> (String, serde_json::Value) {
+    let what = if keyed { "key" } else { "sign-in" };
+    let label = engine_label(p);
+    let which = match p.kind.as_str() {
+        "system" => format!("The {label} {what} on this computer"),
+        "custom_api" => format!("The {what} for the Custom API account \"{}\"", p.name),
+        _ => format!("The {what} for the {label} account \"{}\"", p.name),
+    };
+    let line = format!("{which} no longer works.");
+    let (fix, act) = if keyed { ("update_key", "Update it") } else { ("sign_in", "Sign in again") };
+    (
+        format!("⚠️ [{bot}] {line} {act} in {ACCOUNTS_PAGE}."),
+        serde_json::json!({
+            "kind": "setup_needed",
+            "reason": "signed_out",
+            "line": line,
+            "account": { "profile_id": p.id, "name": p.name, "engine": label, "fix": fix },
+        }),
+    )
 }
 
 /// How a person names an account's engine: "Claude", "Codex", "Grok", "Mistral", or a Custom API
@@ -809,6 +1282,47 @@ mod tests {
         assert_eq!(gave_up_account(&host, &auth, true).unwrap()["account"]["fix"], "update_key");
         let quota = ProviderFailure { class: FailClass::Quota, retry_at: None, detail: String::new() };
         assert_eq!(gave_up_account(&work, &quota, false), None);
+    }
+
+    #[test]
+    fn signed_out_notice_names_the_account_and_what_fixes_it() {
+        let host = profile("h", "This machine", "system", 0, false);
+        let work = profile("p1", "Work", "subscription", 0, true);
+        let page = "Settings › This space › Apps & accounts";
+        for (p, keyed, line, act) in [
+            (&host, false, "The Claude sign-in on this computer no longer works.", "Sign in again"),
+            (&host, true, "The Claude key on this computer no longer works.", "Update it"),
+            (&work, false, "The sign-in for the Claude account \"Work\" no longer works.", "Sign in again"),
+            (&profile("p2", "Work", "api_key", 0, true), true, "The key for the Claude account \"Work\" no longer works.", "Update it"),
+            (&profile("p3", "Maestro", "custom_api", 0, true), true, "The key for the Custom API account \"Maestro\" no longer works.", "Update it"),
+        ] {
+            let (text, meta) = signed_out_notice("Ann", p, keyed);
+            assert_eq!(text, format!("⚠️ [Ann] {line} {act} in {page}."));
+            assert_eq!(meta["kind"], "setup_needed");
+            assert_eq!(meta["reason"], "signed_out");
+            assert_eq!(meta["line"], line);
+            assert_eq!(meta["account"]["profile_id"], p.id.as_str());
+            assert_eq!(meta["account"]["fix"], if keyed { "update_key" } else { "sign_in" });
+        }
+        assert_eq!(signed_out_notice("Ann", &host, false).1["account"]["engine"], "Claude");
+    }
+
+    #[test]
+    fn cant_run_keeps_the_sentence_without_the_bot() {
+        let why = CantRun::default();
+        assert_eq!(why.take(), None);
+        why.clone().leave("Ann", &signed_out_notice("Ann", &profile("p1", "Work", "subscription", 0, true), false).0);
+        let line = "The sign-in for the Claude account \"Work\" no longer works. Sign in again in Settings › This space › Apps & accounts.";
+        assert_eq!(why.take().as_deref(), Some(line));
+        assert_eq!(why.take(), None, "taken once");
+        // A bot's name with brackets of its own, and a sentence that never had the front
+        why.leave("Ann] [x", "⚠️ [Ann] [x] This machine is off.");
+        assert_eq!(why.take().as_deref(), Some("This machine is off."));
+        why.leave("Ann", "Every model is out until 09:00 CET.");
+        assert_eq!(why.take().as_deref(), Some("Every model is out until 09:00 CET."));
+        // An address keeps no path, as in the error the turn returns
+        why.leave("Ann", "⚠️ [Ann] Ollama isn't answering at http://me:pw@127.0.0.1:1/x?k=1 now.");
+        assert_eq!(why.take().as_deref(), Some("Ollama isn't answering at http://127.0.0.1:1/… now."));
     }
 
     #[test]
@@ -990,6 +1504,90 @@ mod tests {
         };
         let keyed = limited(keyed, &["p_key"], later);
         assert_eq!(uses(readiness(&api, &profiles, &keyed, now())), (true, Some("Team key".into())));
+    }
+
+    /// `base` with `id`'s last turn stored as `error`, limited until `until`.
+    fn last_error(mut base: Availability, id: &str, error: &str, until: Option<DateTime<Utc>>) -> Availability {
+        let state = LlmProfileState { profile_id: id.into(), limited_until: until, last_error: Some(error.into()) };
+        base.states.insert(id.into(), state);
+        base
+    }
+
+    /// This machine without a key of its own and two accounts with one each, "Work" before "Spare".
+    fn two_keys() -> (EngineReport, Vec<LlmProfile>) {
+        let api = report(EngineId::AnthropicApi, true, EngineStatus::NotInstalled);
+        let profiles = vec![
+            profile("prf_system_claude", "This machine", "system", 0, false),
+            profile("p_work", "Work", "api_key", 10, true),
+            profile("p_spare", "Spare", "api_key", 20, false),
+        ];
+        (api, profiles)
+    }
+
+    fn keyed() -> Availability {
+        Availability { with_key: HashSet::from(["p_work".to_string(), "p_spare".to_string()]), ..Default::default() }
+    }
+
+    #[test]
+    fn an_account_whose_key_was_refused_is_not_ready() {
+        let (api, profiles) = two_keys();
+        let alone = &profiles[..2];
+        assert_eq!(uses(readiness(&api, alone, &keyed(), now())), (true, Some("Work".into())));
+        let refused = last_error(keyed(), "p_work", "auth", None);
+        assert_eq!(readiness(&api, alone, &refused, now()), (false, None));
+        // Out of usage too, before and after the reset
+        for until in [now() + Duration::hours(1), now() - Duration::minutes(1)] {
+            let both = last_error(keyed(), "p_work", "auth", Some(until));
+            assert_eq!(readiness(&api, alone, &both, now()), (false, None), "{until}");
+        }
+    }
+
+    #[test]
+    fn a_working_account_is_named_instead_of_one_whose_key_was_refused() {
+        let (api, profiles) = two_keys();
+        let refused = last_error(keyed(), "p_work", "auth", None);
+        assert_eq!(uses(readiness(&api, &profiles, &refused, now())), (true, Some("Spare".into())));
+        // This machine's own key
+        let host = report(EngineId::AnthropicApi, true, EngineStatus::Ready);
+        assert_eq!(uses(readiness(&host, &profiles[..2], &refused, now())), (true, Some("This machine".into())));
+    }
+
+    #[test]
+    fn a_key_that_was_not_refused_is_as_ready_as_before() {
+        let (api, profiles) = two_keys();
+        let later = Some(now() + Duration::hours(1));
+        for (error, until) in [("quota", None), ("quota", later), ("unchecked", None), ("transient", None)] {
+            let avail = last_error(keyed(), "p_work", error, until);
+            assert_eq!(uses(readiness(&api, &profiles[..2], &avail, now())), (true, Some("Work".into())), "{error} {until:?}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_counts_only_for_an_account_that_runs_on_a_key() {
+        // This machine is judged by its engine's check, a sign-in or a Custom API account by its own
+        let host = report(EngineId::Claude, true, EngineStatus::Ready);
+        let refused = last_error(Availability::default(), "prf_system_claude", "auth", None);
+        assert_eq!(uses(readiness(&host, &alex()[..1], &refused, now())), (true, Some("This machine".into())));
+        let r = report(EngineId::Claude, true, EngineStatus::SignedOut);
+        let refused = last_error(signed_in(&["p_personal"]), "p_personal", "auth", None);
+        assert_eq!(uses(readiness(&r, &alex(), &refused, now())), (true, Some("Personal".into())));
+        let mut custom = profile("p_custom", "My gateway", "custom_api", 10, true);
+        custom.engine = "custom".into();
+        let r = report(EngineId::CustomApi, true, EngineStatus::NotInstalled);
+        let refused = last_error(signed_in(&["p_custom"]), "p_custom", "auth", None);
+        assert_eq!(uses(readiness(&r, &[custom], &refused, now())), (true, Some("My gateway".into())));
+    }
+
+    #[test]
+    fn a_turn_still_tries_a_key_that_was_refused() {
+        // Only what the person sees changes: nothing but a turn finds out that the key works again
+        let (_, profiles) = two_keys();
+        let refused = last_error(keyed(), "p_work", "auth", None);
+        let work = &profiles[1];
+        assert!(refused.usable(work, now()) && refused.signed_in_ignoring_limit(work));
+        assert!(refused.admits(work, now(), SignInBar::NotSignedOut) && refused.admits(work, now(), SignInBar::SignedIn));
+        let order = failover_order(&profiles[1..], Engine::Claude, None, true, &refused, now());
+        assert_eq!(order.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Work", "Spare"]);
     }
 
     #[test]

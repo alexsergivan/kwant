@@ -9,10 +9,12 @@ import { loadBundled } from './bundle.mjs';
 
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/', pretendToBeVisual: true });
 const g = globalThis;
-for (const k of ['window', 'document', 'navigator', 'HTMLElement', 'Node', 'DOMParser', 'localStorage', 'sessionStorage', 'getComputedStyle']) {
+for (const k of ['window', 'document', 'navigator', 'HTMLElement', 'Node', 'DOMParser', 'localStorage', 'sessionStorage', 'getComputedStyle', 'requestAnimationFrame', 'cancelAnimationFrame', 'MutationObserver']) {
   if (k in dom.window) Object.defineProperty(g, k, { value: dom.window[k], configurable: true, writable: true });
 }
 g.IS_REACT_ACT_ENVIRONMENT = false;
+// Reduced motion: the strip goes at once, without its 120 ms fade
+g.window.matchMedia = (q) => ({ matches: q.includes('prefers-reduced-motion'), media: q, addEventListener() {}, removeEventListener() {} });
 
 const m = await loadBundled(`
   export { default as React } from 'react';
@@ -160,6 +162,8 @@ const mount = (props) => {
 };
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+// For a test that holds the clock: React and promises run on setImmediate and microtasks, which a held setTimeout leaves alone.
+const drain = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
 const parse = (el) => new DOMParser().parseFromString(m.renderToStaticMarkup(el), 'text/html');
 const NOW = Date.parse('2026-11-15T17:45:00Z');
 
@@ -244,7 +248,9 @@ test('strip: steps through several asks (M1, M2), rings each one shown, and goes
   unmount();
 });
 
-test('strip: Retry sends once, waits for the close (busy), and comes back with a note when it stays open', async () => {
+test('strip: Retry sends once, waits for the close (busy), and comes back with a note when it stays open', async (t) => {
+  // The test moves the clock itself, so a slow machine can't end the wait early.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const calls = [];
   const { host, unmount } = mount({
     asks: [stopped],
@@ -255,16 +261,17 @@ test('strip: Retry sends once, waits for the close (busy), and comes back with a
   const q = (s) => host.querySelector(s);
   q('[data-strip-action]').click();
   q('[data-strip-action]').click(); // a double press sends once
-  await tick();
-  await tick();
+  await drain();
+  t.mock.timers.tick(29); // 1 ms before the wait is over
+  await drain();
   assert.deepEqual(calls, ['retry:w1']);
   // A1b: busy until the close event, Done, clear it still pressable
   assert.equal(q('[data-strip-action]').textContent, 'Retrying…');
   assert.equal(q('[data-strip-action]').getAttribute('aria-busy'), 'true');
   assert.ok(q('[data-strip-action]').disabled);
   assert.ok(!q('[data-strip-dismiss]').disabled);
-  await wait(60);
-  await tick();
+  t.mock.timers.tick(1);
+  await drain();
   assert.equal(q('[data-strip-action]').textContent, 'Retry', 'still open after the wait: the button comes back');
   assert.equal(q('[data-strip-hint]').textContent, 'Sent. This clears once Quant answers.');
   unmount();
@@ -401,15 +408,43 @@ test('bot row (was the pinned row) tooltip: shows at once on keyboard focus, aft
     attention: m.attentionRows({ kwants, needs, now: Date.parse('2026-11-15T17:45:00Z') }),
   })));
   const row = host.querySelector('[data-bot-row="quant"]');
-  const tip = () => host.querySelector('#pin-tip-none-quant');
+  // row-tooltip-over-the-chat: the drawn tooltip stands in <body>; the row keeps the hidden words its button is described by
+  const tip = () => document.querySelector('body > [data-row-tip]');
   row.dispatchEvent(new window.MouseEvent('mouseover', { bubbles: true, relatedTarget: document.body }));
   await tick();
-  assert.ok(tip().hidden, 'not yet: hover waits 300 ms');
+  assert.equal(tip(), null, 'not yet: hover waits 300 ms');
   await wait(330);
-  assert.ok(!tip().hidden, 'shown after hover');
+  assert.equal(tip()?.textContent, host.querySelector('#pin-tip-none-quant').textContent, 'shown after hover');
   row.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   await tick();
-  assert.ok(tip().hidden, 'Esc hides it');
+  assert.equal(tip(), null, 'Esc hides it');
+  m.flushSync(() => root.unmount());
+  host.remove();
+});
+
+test('bot row tooltip: a row that loses its sentence takes its tooltip with it, and the next sentence opens none by itself', async () => {
+  const kwants = [bot('quant', 'Quant')];
+  const needs = m.needsYouRows([stopped], {}, new Set(['quant']));
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = m.createRoot(host);
+  const draw = (attention) => m.flushSync(() => root.render(h(m.Sidebar, {
+    space, spaces: [space], onSwitchSpace: noop, onCreateSpace: noop, onOpenSpaceSettings: noop, onOpenArchived: noop, onOpenSearch: noop,
+    kwants, channels: [], teams: [], selectedId: null, isChannel: false, onSelectKwant: noop, onSelectChannel: noop, onSelectTeam: noop,
+    onSummonKwant: noop, onCreateTeam: noop, onOpenInbox: noop, onOpenNeedsYou: noop, busyKwants: {}, botStatus: {}, attention,
+  })));
+  const waits = m.attentionRows({ kwants, needs, now: Date.parse('2026-11-15T17:45:00Z') });
+  const open = () => document.querySelectorAll('body > [data-row-tip], [data-pin-tip]:not([hidden])').length;
+  draw(waits);
+  host.querySelector('[data-bot-row="quant"]').dispatchEvent(new window.MouseEvent('mouseover', { bubbles: true, relatedTarget: document.body }));
+  await wait(330);
+  assert.equal(open(), 1);
+  draw([]);
+  await tick();
+  assert.equal(open(), 0, 'nothing left to say');
+  draw(waits);
+  await tick();
+  assert.equal(open(), 0, 'it came back by itself');
   m.flushSync(() => root.unmount());
   host.remove();
 });
@@ -490,6 +525,26 @@ test('strip: Done hidden when not dismissable; a 409 use_* switches the button a
   await tick();
   assert.deepEqual(shown, ['w5']);
   unmount();
+});
+
+// browser-step-leftovers-say-skip: the card in the chat has Done and Skip; nothing has a "decline", and Skip isn't in the browser
+test('strip: a browser step the server won’t clear names the buttons on its card, Done and Skip, as a Tools step does', async () => {
+  const hints = [];
+  for (const fix_in of [undefined, 'tools']) {
+    const step = item('stopped', { id: 'hs3', human_step_id: 'hs3', action: 'browser', dismissable: true, title: 'Sign in to the exchange', fix_in });
+    const { host, unmount } = mount({ asks: [step], onDismiss: async (it) => ({ use: m.switchFor('use_step_decline', it) }) });
+    const q = (s) => host.querySelector(s);
+    q('[data-strip-dismiss]').click();
+    await tick();
+    await tick();
+    assert.equal(q('[data-strip-dismiss]'), null, 'Done goes');
+    assert.equal(q('[data-strip-action]').getAttribute('data-strip-action'), fix_in ?? 'browser');
+    assert.equal(q('[data-strip-error]'), null, 'not an error');
+    hints.push(q('[data-strip-hint]').textContent);
+    unmount();
+  }
+  const words = 'This one clears when you press Done or Skip on its card in the chat.';
+  assert.deepEqual(hints, [words, words]);
 });
 
 // ---- round 2 addition (Ada, #700 decision): failed hand-off rows ----
@@ -645,7 +700,8 @@ test('29w: App passes stripOnlyApproval; ChatView keeps approvalCardInView from 
   // Round 3 (Rigel): followingCard comes from the same measurement, after onScroll has updated stickRef.
   assert.match(check, /setFollowingCard\(stickRef\.current && rows\.length > 0\)/);
   // Kept mounted (no re-enter animation, its state stays) and hidden at once: no new motion.
-  assert.match(chat, /className=\{stripAside \? 'hidden' : 'contents'\}.*\n\s*\{stripNode\}\n\s*<\/div>/);
+  // open-line-stays-without-the-strip: all but its line to another place, which nothing else in the chat repeats.
+  assert.match(chat, /className=\{lineAside \? 'hidden' : stripAside \? 'contents \[&>:not\(\[data-needs-elsewhere\]\)\]:hidden' : 'contents'\}.*\n\s*\{stripNode\}\n\s*<\/div>/);
   assert.doesNotMatch(chat, /\n\s*\{(?:needsYouStrip|stripNode)\}\n\n\s*<form/);
   // Round 2 (Mira): only keyboard focus hands off to the composer; a tap (Android focuses the button) must not
   // raise the soft keyboard over Allow / Deny.
@@ -793,4 +849,93 @@ test('33h: a stopped ask with Retry says the Retry advice once in the band; the 
   assert.equal(m.bandLine(crash, null), m.askLine(crash));
   // A line that is nothing but the advice keeps it.
   assert.equal(m.bandLine(item('stopped', { title: RETRY_IN_CHAT }), 'retry'), RETRY_IN_CHAT);
+});
+
+// kept-message-loose-ends: a message nothing answered in a day names no button, as its card may have another one
+test('the band with its own Retry drops "Send it again in the chat." too', () => {
+  const late = item('stopped', { title: 'Your message waited 24 hours without an answer. Send it again in the chat.', retry: null });
+  assert.equal(m.bandLine(late, 'retry'), 'Your message waited 24 hours without an answer.');
+  assert.equal(m.bandLine(late, null), m.askLine(late));
+  assert.match(m.askLine(late), /Send it again in the chat\.$/);
+});
+
+// strip-says-check-first: the strip says what to check before Run again, like the Inbox row.
+const CHECK = 'Check whether it went through before you run it again. It may have sent, posted or paid for something.';
+const checkRun = (over = {}) => item('routine_run', { id: 'rr1', status: 'error', title: 'Daily post', summary: CHECK, routine_id: 'rt1', dismissable: true, ...over });
+const CHECK_HINT = 'It may have sent, posted or paid for something. If it went through, mark it handled. If not, run it again here.';
+const stripText = (it) => {
+  const d = parse(h(m.NeedsYouStrip, { asks: [it], onAction: noop, onDismiss: async () => {}, onShow: noop, now: NOW }));
+  const t = (x) => d.querySelector(x)?.textContent ?? null;
+  return { kind: t('[data-strip-kind] span'), line: t('[data-strip-line]'), hint: t('[data-strip-hint]'), action: t('[data-strip-action]'), handled: t('[data-strip-dismiss]') };
+};
+
+test('check first: the sentence is the server’s own, word for word (src/server/away.rs)', () => {
+  const rs = readFileSync(new URL('../../src/server/away.rs', import.meta.url), 'utf8');
+  const sentence = rs.match(/^const CHECK_FIRST: &str = "([^"]+)";$/m)?.[1];
+  assert.ok(sentence, 'CHECK_FIRST is in away.rs');
+  assert.equal(m.CHECK_FIRST, sentence);
+});
+
+test('check first: the strip’s line names the routine and says to check, with and without a name', () => {
+  assert.deepEqual(stripText(checkRun()), {
+    kind: 'Failed',
+    line: 'Daily post: check whether it went through before you run it again.',
+    hint: CHECK_HINT,
+    action: 'Run again',
+    handled: 'Mark handled',
+  });
+  for (const title of ['', '  ']) assert.equal(stripText(checkRun({ title })).line, 'Check whether it went through before you run it again.');
+  // A name the server cut keeps its place: the line never turns into the summary.
+  assert.equal(stripText(checkRun({ title: 'A very long name…' })).line, 'A very long name…: check whether it went through before you run it again.');
+});
+
+test('check first: the hint fits the buttons the strip has', () => {
+  assert.equal(stripText(checkRun()).hint, CHECK_HINT);
+  // The server's other failed status, which can't be marked handled.
+  const only = stripText(checkRun({ status: 'incomplete', dismissable: false }));
+  assert.equal(only.hint, 'It may have sent, posted or paid for something. If it didn’t go through, run it again here.');
+  assert.deepEqual([only.action, only.handled], ['Run again', null]);
+  const noRun = stripText(checkRun({ routine_id: null }));
+  assert.equal(noRun.hint, 'It may have sent, posted or paid for something. If it went through, mark it handled. If not, press Run now on it in Routines.');
+  assert.deepEqual([noRun.action, noRun.handled], [null, 'Mark handled']);
+});
+
+test('check first: a browser outage as the cause keeps the check', () => {
+  const s = stripText(checkRun({ cause: 'browser_down', browser_down_since: null }));
+  assert.equal(s.line, 'Daily post: check whether it went through before you run it again.');
+  assert.equal(s.hint, CHECK_HINT);
+});
+
+test('check first, guard: other failed runs, a failed hand-off and other kinds keep their line and hint', () => {
+  const plain = stripText(checkRun({ summary: 'the provider timed out' }));
+  assert.equal(plain.line, 'Daily post');
+  assert.equal(plain.hint, 'Run it again here, or mark it handled once it’s done.');
+  const quoted = stripText(checkRun({ summary: `The bot said: ${CHECK}` }));
+  assert.equal(quoted.line, 'Daily post', 'only the exact sentence counts');
+  const hand = stripText(item('delegation', { status: 'failed', title: 'The hand-off to Quant failed', summary: CHECK, action: null, dismissable: true }));
+  assert.equal(hand.line, 'The hand-off to Quant failed');
+  assert.equal(hand.hint, 'There’s no button for this one. Ask Quant again here, or mark it handled once it’s done.');
+  assert.equal(m.checkFirst?.(checkRun({ status: 'ok' })) ?? false, false, 'a finished run has nothing to check');
+});
+
+test('check first, guard: the sidebar tooltip’s line stays the routine’s name', () => {
+  assert.equal(m.askLine(checkRun()), 'Daily post');
+});
+
+// routine-history-says-check-first: going straight to the strip's button reads what to check with it.
+const describedBy = (it, sel = '[data-strip-action]') => {
+  const d = parse(h(m.NeedsYouStrip, { asks: [it], onAction: noop, onDismiss: async () => {}, onShow: noop, now: NOW }));
+  const ids = d.querySelector(sel).getAttribute('aria-describedby')?.split(' ') ?? [];
+  return ids.map((id) => d.getElementById(id)?.textContent ?? null);
+};
+
+test('check first: Run again is described by the strip’s line and hint', () => {
+  assert.deepEqual(describedBy(checkRun()), ['Daily post: check whether it went through before you run it again.', CHECK_HINT]);
+});
+
+test('strip: every action button is described by its line and hint', () => {
+  for (const it of [stopped, checkRun({ summary: 'the provider timed out' }), item('question', { title: 'Now or later?' })]) {
+    const s = stripText(it);
+    assert.deepEqual(describedBy(it), [s.line, s.hint]);
+  }
 });

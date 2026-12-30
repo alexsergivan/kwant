@@ -180,9 +180,9 @@ async fn turns_skip_engines_that_cannot_run() {
     assert_eq!(by_id(&v, "claude")["status"], "signed_out");
     assert_eq!(by_id(&v, "claude")["models"], json!([]));
 
-    // 4. Nothing can run now: a clear message, and no CLI is started
+    // 4. Nothing can run now: the message names the sign-in lost in step 3, and no CLI is started
     let text = turn_text(&app, &state, &kid).await;
-    assert!(text.contains("No account can run bots here yet. Add one in Settings › This space › Apps & accounts."), "{text}");
+    assert!(text.contains("The Claude sign-in on this computer no longer works. Sign in again in Settings › This space › Apps & accounts."), "{text}");
     assert_eq!(turns_run(tmp.path()), 2);
 
     // 5. Signed in again and re-checked: claude is back. A kwant pinned to codex (not installed)

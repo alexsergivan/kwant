@@ -125,6 +125,11 @@ impl TurnActivity {
         });
     }
 
+    /// Whether the call with the engine's id `call` never ran (see [`ActivityLog::never_ran`]).
+    pub fn never_ran(&self, call: &str) -> bool {
+        self.with_log(|log| log.never_ran(call))
+    }
+
     /// Masks these values on every step from now on (the turn's MCP secrets).
     pub fn add_secrets(&self, secrets: Vec<String>) {
         self.with_log(|log| log.add_secrets(secrets));
@@ -291,7 +296,7 @@ impl LinkOpen {
         match navigated {
             Ok(nav) => Self::Opened(nav.title.clone()),
             Err(BrowserError::Navigation(reason)) => Self::Failed(reason.clone()),
-            Err(BrowserError::SiteRule(refusal)) => Self::Failed(refusal.message.clone()),
+            Err(BrowserError::SiteRule(refusal) | BrowserError::SiteRuleBeforeOpening(refusal)) => Self::Failed(refusal.message.clone()),
             Err(other) => Self::Failed(other.to_string()),
         }
     }

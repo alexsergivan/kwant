@@ -141,7 +141,8 @@ pub fn tools() -> Vec<Value> {
             "name": "follow_up_create",
             "description": "Schedule a one-off check-in by you, in this same chat (or thread), at `at`. At that time you get \
                 `check` plus the exchange it follows up on, and you write to the person. Use it when you promised to check back, \
-                or the task has a natural later moment (after a first workout, before a deadline). The person sees a card with Undo.",
+                or the task has a natural later moment (after a first workout, before a deadline). Don't schedule one only to ask \
+                again what the person hasn't answered yet: kwant already sends one reminder. The person sees a card with Undo.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -303,7 +304,7 @@ const SECRETS: &str = "Keys, tokens, passwords and webhook addresses are secrets
     themselves: API keys and engine accounts in Settings › This space › Apps & accounts, the notification webhook in Settings › All spaces › Notifications.";
 const ENGINES: &str = "Engines and their sign-in are the person's. Ask them to sign in, sign out or point to Ollama in Settings › This space › Apps & accounts \
     or Settings › All spaces.";
-const AUTH: &str = "How people sign in to kwnt is the person's alone; ask them to change it on the computer kwnt runs on.";
+const AUTH: &str = "How people sign in to kwant is the person's alone; ask them to change it on the computer kwant runs on.";
 const APPROVALS: &str = "Approvals and questions are answered by the person, never by a bot: ask them to answer the card in the chat.";
 const APPROVALS_MODE: &str = "Whether bots ask before their tools run is the person's choice alone: only they can change it, in the app.";
 const COMPUTER: &str = "Where bots browse and run commands is the person's choice: ask them in Settings › All spaces › Computer for browsing and commands.";
@@ -572,8 +573,8 @@ impl Ctx<'_> {
         }
         let r = r.trim_start_matches('@');
         let all = self.db().list_kwants(&self.space).await.unwrap_or_default();
-        if let Some(k) = all.into_iter().find(|k| crate::router::tags::answers_to(&k.name, r)) {
-            return Ok(k);
+        if let Some(k) = crate::router::tags::bot_called(&all, r) {
+            return Ok(k.clone());
         }
         // A bot an earlier step of the plan creates: checked as if it were there
         if let Some(name) = self.planned().and_then(|p| p.bots.iter().find(|b| crate::router::tags::answers_to(b, r))) {
@@ -691,7 +692,7 @@ impl Ctx<'_> {
         let origin = self.scope.origin.as_ref()?;
         let chat = origin.thread_id.clone().or_else(|| origin.channel_id.clone()).or_else(|| origin.direct_kwant_id.clone())?;
         let recent = self.db().list_messages(&chat, 10).await.ok()?;
-        recent.into_iter().rev().find(|m| m.sender_role == "user" && !m.sender_id.starts_with("Routine: ")).map(|m| m.id)
+        recent.into_iter().rev().find(|m| m.sender_role == "user" && !super::scheduler::from_routine(m)).map(|m| m.id)
     }
 
     /// Where a routine delivers: `Some(None)` for the bot's direct chat; `None` when not given.
@@ -1582,7 +1583,7 @@ impl Ctx<'_> {
         };
         if let Ok(Some(why)) = self.db().kwant_in_use(&target.id).await {
             return fail(format!(
-                "{} can't be deleted: {why}, and deleting would lose it. kwnt only deletes bots with no history yet.",
+                "{} can't be deleted: {why}, and deleting would lose it. kwant only deletes bots with no history yet.",
                 target.name
             ));
         }
@@ -1593,7 +1594,15 @@ impl Ctx<'_> {
 
     // Settings
 
+    /// The settings bots may see. An error when one can't be read: `get_settings` shows its default
+    /// then, which would read as a change next to the real value.
     async fn settings_values(&self) -> Result<Map<String, Value>, String> {
+        for k in SETTINGS.into_iter().chain([super::continuity::NOTIFY_KNOWN_SETTING]) {
+            if let Err(e) = self.db().get_setting(k).await {
+                tracing::warn!("reading the setting {k} for a bot failed: {e}");
+                return Err("The settings could not be read.".into());
+            }
+        }
         let all = read(super::routes::get_settings(State(self.state.clone())).await.into_response()).await?;
         let mut out = Map::new();
         for k in SETTINGS {
@@ -1636,12 +1645,12 @@ impl Ctx<'_> {
         if let Some(r) = self.checked(format!("change settings: {}", words.join(", "))) {
             return r;
         }
-        if let Err(e) = save_settings(self.state, Value::Object(payload.clone())).await {
-            return fail(format!("Nothing was changed: {e}"));
-        }
-        let after_all = match self.settings_values().await {
-            Ok(v) => v,
-            Err(e) => return fail(e),
+        // The settings before the one that failed stay saved, so what changed is looked up either way
+        let failed = save_settings(self.state, Value::Object(payload.clone())).await.err();
+        let after_all = match (self.settings_values().await, &failed) {
+            (Ok(v), _) => v,
+            (Err(_), Some(e)) => return fail(format!("It could not be checked whether any of this was saved: {e}")),
+            (Err(e), None) => return fail(format!("This was saved, but there is no card with Undo for it: {e}")),
         };
         let mut before_changed = Map::new();
         let mut after_changed = Map::new();
@@ -1652,13 +1661,21 @@ impl Ctx<'_> {
             }
         }
         if after_changed.is_empty() {
-            return ("Those settings already had those values.".into(), false);
+            return match failed {
+                Some(e) => fail(format!("Nothing was changed: {e}")),
+                None => ("Those settings already had those values.".into(), false),
+            };
         }
         let words: Vec<String> = after_changed.iter().map(|(k, v)| format!("{k} = {v}")).collect();
         let summary = format!("changed settings: {}", words.join(", "));
         let reply = format!("Saved {} (for every space).", words.join(", "));
-        self.applied("settings_update", "settings", None, summary, Some(Value::Object(before_changed)), Value::Object(after_changed), reply)
-            .await
+        let done = self
+            .applied("settings_update", "settings", None, summary, Some(Value::Object(before_changed)), Value::Object(after_changed), reply)
+            .await;
+        match failed {
+            Some(e) => fail(format!("{} Not everything was saved: {e}", done.0)),
+            None => done,
+        }
     }
 
     // Spaces
@@ -2343,8 +2360,15 @@ async fn undo_template(state: &AppState, a: &BotAction) -> Result<(), Response> 
                 }
                 (StatusCode::CONFLICT, Json(body)).into_response()
             };
+            let mut steps = Vec::new();
+            if let Ok(Some(c)) = state.db.team_creation_by_action(&a.id).await {
+                for b in c.created.bots.iter().filter(|b| !b.existing) {
+                    steps.extend(state.db.open_human_steps_in_chats_of(&b.id).await.unwrap_or_default());
+                }
+            }
             match state.db.undo_team_creation(&a.id).await {
                 Ok(created) => {
+                    super::human_steps::chats_deleted(state, steps).await;
                     let mut gone: Vec<&str> = created.bots.iter().filter(|b| !b.existing).map(|b| b.id.as_str()).collect();
                     if created.new_team {
                         gone.push(&created.team_id);
@@ -2415,7 +2439,7 @@ mod tests {
         assert!(refused_setting("notify_webhook_url").unwrap().contains("Notifications"));
         assert!(refused_setting("ollama_url").unwrap().contains("Apps & accounts"));
         assert!(refused_setting("auth_token").unwrap().contains("secret"));
-        assert!(refused_setting("auth_mode").unwrap().contains("sign in to kwnt"));
+        assert!(refused_setting("auth_mode").unwrap().contains("sign in to kwant is the person's alone; ask them to change it on the computer kwant runs on"));
         assert!(refused_setting("auto_approve").unwrap().contains("Approvals"));
         assert!(refused_setting("computer_mode").unwrap().contains("Computer"));
         assert!(refused_setting("agent_tools").unwrap().contains("own tools"));

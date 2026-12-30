@@ -193,7 +193,7 @@ async fn a_bmad_folder_is_offered_used_with_undo_and_dismissed_by_the_person_onl
             path: "all".into(),
             path_by: "person".into(),
             fallback_reason: None,
-            steps: vec![StepState { id: "plan".into(), status: "now".into(), file_path: None }],
+            steps: vec![StepState { id: "plan".into(), status: "now".into(), file_path: None, since: None }],
         })
         .await
         .unwrap();

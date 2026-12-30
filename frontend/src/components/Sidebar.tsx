@@ -4,13 +4,16 @@ import { Archive, Hash, Plus, CheckCircle2, ShieldCheck, KeyRound, Loader2, User
 import { channelUnread, countText, useSidebarCounts } from '../sidebarCounts';
 import { NewTag } from './NewTag';
 import { markNewSeen } from '../whatsNew';
-import { ModernAvatar, modelBadgeSnapshot, useModelBadge } from './ModernAvatar';
+import { ModernAvatar, modelBadgeNames, modelBadgeSnapshot, useModelBadge } from './ModernAvatar';
 import { playSfx } from '../audio/chiptune';
 import { badgeText } from '../away';
 import { canRunNow, engineTip, isUsable, pinnedCantRun, type RunsOn } from '../engines';
+import { fixAccountLabel } from '../interruptions';
+import { lostAccountWhat, type LostAccount } from '../lostAccount';
 import { statusOf, type BotStatus } from '../botStatus';
 import { attentionRowInput, listRowAttention, rowLabelText, rowStatus, statusLineText } from '../statusLine';
 import { StatusLine } from './StatusLine';
+import { RowTip, useRowTip } from './RowTip';
 import { EnginesApi, useEngines } from '../useEngines';
 import { claudeNeedsSignIn } from '../claudeLogin';
 import { Space } from '../spaces';
@@ -27,7 +30,7 @@ import { isArchivedChannel, layaRoutes, liveChannels } from '../channels';
 import { PhoneAppTip } from './PhoneAppTip';
 import { useMoreBelow } from './ScrollRow';
 import { trapFocusTarget } from '../imports';
-import { type AttentionRow, type NeedsYouRow, PINNED_RANK, NEEDS_YOU_LABEL, workingIds, directIds, rollupLabel, waitingMembers } from '../chatsTab';
+import { type AttentionRow, type NeedsYouRow, PINNED_RANK, NEEDS_YOU_LABEL, checkLine, workingIds, directIds, rollupLabel, waitingMembers } from '../chatsTab';
 import { askAction, askKind, askLine, isAsk } from '../askHere';
 import { approvalLine } from '../approvals';
 import { localClock } from '../clock';
@@ -300,8 +303,10 @@ export interface SidebarProps {
   onOpenPlugins?: () => void;
   pluginsActive?: boolean;
   pluginCounts?: PluginCounts | null;
-  /** Opens Space settings → Accounts from the footer. */
-  onOpenAccounts?: () => void;
+  /** Opens Space settings → Accounts from the footer, at `profileId` when the line names an account. */
+  onOpenAccounts?: (profileId?: string) => void;
+  /** The account whose sign-in or key was refused, when that is why nothing can run (lostAccount.ts). */
+  lostAccount?: LostAccount | null;
   /** Opens Accounts at "Sign in with Claude", when Claude being signed out is why nothing runs. */
   onSignInClaude?: () => void;
   /** Changes when Space settings closes, so the footer reads account status again. */
@@ -469,6 +474,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   pluginsActive = false,
   pluginCounts = null,
   onOpenAccounts,
+  lostAccount = null,
   onSignInClaude,
   enginesRefreshKey = 0,
   engines: sharedEngines,
@@ -485,6 +491,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   // Nothing can run and Claude only needs signing in: the footer goes straight to that.
   const offerClaude = readyCount === 0 && !!onSignInClaude && claudeNeedsSignIn(engines.engines);
   const canRun = canRunNow(engines.engines);
+  // One worked until its sign-in or key was refused: the footer names it and opens it, as the chat's card does.
+  const lost = canRun === false ? lostAccount : null;
   // H2: on kwant Cloud there are no AI accounts, so no "signed in" footer.
   const { hosted } = useHosted();
   const [collapsedTeams, setCollapsedTeams] = useState<Set<string>>(new Set());
@@ -667,30 +675,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   // team the lead is marked and others can be removed; on phones those sit in a sheet.
   // On the phone's Chats tab a row is a plain launcher (`chat`): taller, no actions, and a
   // Needs-you row says in amber what the bot is waiting for and opens the chat on that card.
-  // 22i: the pinned row's tooltip (design.md §4): 300 ms after hover, at once on keyboard focus; to the
-  // right of the row, or below it when the window has less than 328 px there.
   // BR-03: bots whose run waits for the browser to answer again (their stop is held out of Needs you meanwhile)
   const browserWaitsNow = useBrowserWaits();
-  const [rowTip, setRowTip] = useState<{ id: string; top: number; left: number } | null>(null);
-  const rowTipTimer = useRef<number | null>(null);
-  const showRowTip = (id: string, el: HTMLElement, delay: number) => {
-    if (rowTipTimer.current) window.clearTimeout(rowTipTimer.current);
-    const place = () => {
-      const r = el.getBoundingClientRect();
-      const below = window.innerWidth - r.right < 328;
-      setRowTip({ id, top: below ? r.bottom + 8 : r.top, left: below ? r.left : r.right + 8 });
-    };
-    if (delay) rowTipTimer.current = window.setTimeout(place, delay);
-    else place();
-  };
-  const hideRowTip = () => {
-    if (rowTipTimer.current) window.clearTimeout(rowTipTimer.current);
-    rowTipTimer.current = null;
-    setRowTip(null);
-  };
-  useEffect(() => () => {
-    if (rowTipTimer.current) window.clearTimeout(rowTipTimer.current);
-  }, []);
+  // 22i: the row's tooltip with the whole sentence
+  const rowTip = useRowTip(phone);
   const botRow = (k: Kwant, team?: Team, chat?: { needs?: NeedsYouRow; att?: AttentionRow<Kwant> }, pin?: { att: AttentionRow<Kwant>; alsoIn?: string }) => {
     // Phones never light a row: the list is a launcher, and coming back to it shows no stale selection
     const active = !phone && onChat && !isChannel && selectedId === k.id;
@@ -705,7 +693,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     const asked = chat?.needs ?? fromAtt.asked;
     const attLine = fromAtt.attLine;
     // Pinned to an engine that can't run, with failover off: its turn would fail, so no green dot
-    const pinnedTip = pinnedCantRun(k, engines.engines);
+    const pinnedTip = pinnedCantRun(k, engines.engines, modelBadgeNames());
     const status = asked ? 'needs_you' : statusOf(k.id, botStatus, pinnedTip ? false : canRun);
     const isLead = !!team && k.id === team.lead_kwant_id;
     const canRemove = !!team && !isLead && !!onUpdateTeamMembers;
@@ -762,7 +750,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 : undefined;
     const tipHead = fullLine ? [k.name, tipKind, rowItem ? localClock(rowItem.timestamp) : null].filter(Boolean).join(' · ') : undefined;
     const tipId = fullLine ? `pin-tip-${rowKey.replace(':', '-')}` : undefined;
-    const tipOpen = !!tipId && rowTip?.id === rowKey;
     // bot-row-opens-chat (Oleks, Dec 16: "why when i click on StudioLead it opens Needs you?"): a row with a bot's
     // name and face always opens that bot's chat, whatever its status says. What it waits on is one click away at the
     // top of that chat (App's waitsHere line). Items keep opening the item: the Needs you page, the team rollup's
@@ -785,9 +772,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
     // BR-03: an idle bot whose run stopped on the browser outage says so in a calm word, not Stuck or Waiting for you.
     // Anything live (an ask, a turn running, a browser step) keeps its own line.
     const sl = browserWaitsNow.bots.has(k.id) && !asked && !warn && !busyKwants[k.id] && (rowSl.kind === 'standing' || rowSl.kind === 'done') ? { kind: 'resting' as const } : rowSl;
+    // waiting-row-says-what: a list row that waits for the person says what for on a line of its own; at the default
+    // 256 px, "Waiting for you · " left it about four letters. Pinned and phone Chats rows wrap instead.
+    const stacked = !pin && !chat && sl.kind === 'waiting' && !!sl.detail;
     // Rigel S2: the avatar's tooltip says the same five words as the row's StatusLine, never the old dot labels.
     const avatarStatusTitle = status === 'cant_run' ? pinnedTip ?? "Can't run yet: no account works here" : `${k.name} · ${statusLineText(sl)}`;
-    const busyTitle = busyLine ? (fullLine ? undefined : busyLine === busyKwants[k.id] ? busyTitles?.[k.id] ?? busyLine : busyLine) : doneLine;
+    // A phone Chats row has no tooltip of its own, so its title has the whole sentence of an item to check first.
+    const busyTitle = busyLine ? (fullLine ? undefined : asked?.item && checkLine(asked.item) ? askLine(asked.item) : busyLine === busyKwants[k.id] ? busyTitles?.[k.id] ?? busyLine : busyLine) : doneLine;
     const needsLabel = needs > 0 && !asked ? `Needs you (${needs})` : undefined;
     const leadLabel = isLead ? `Leads @${team!.name}` : undefined;
     const approvalsLabel = approvalsDiffers(k, space.approvals) ? (approvalsOff(k) ? 'Approvals off' : 'Asks before acting') : undefined;
@@ -805,9 +796,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     return (
       <div
         key={rowKey}
-        onKeyDown={tipId ? (e) => e.key === 'Escape' && hideRowTip() : undefined}
-        onMouseEnter={tipId ? (e) => showRowTip(rowKey, e.currentTarget, 300) : undefined}
-        onMouseLeave={tipId ? hideRowTip : undefined}
+        {...rowTip.hover(tipId && rowKey)}
         // The pinned copy is not the bot's row: focus returns to the one in its team
         data-bot-row={pin ? undefined : k.id}
         data-pin-row={pin ? k.id : undefined}
@@ -822,8 +811,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <button
           type="button"
           onClick={open}
-          onFocus={tipId ? (e) => e.currentTarget.matches?.(':focus-visible') && showRowTip(rowKey, e.currentTarget, 0) : undefined}
-          onBlur={tipId ? hideRowTip : undefined}
+          {...rowTip.focus(tipId && rowKey)}
           // The pinned copy lights with it but isn't "here"; the bot's own row is
           aria-current={active && !pin ? 'page' : undefined}
           aria-label={rowLabel}
@@ -866,9 +854,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {onWatchBrowser && <GlobeSlot browsing={botBrowsing} name={k.name} phone={phone} className="ml-auto mt-1" onWatch={onWatchBrowser} />}
             {/* Edit and Remove sit at the right end of the one-line status below the name, which makes room
                 for them on hover: the name keeps its width and the row its height. a11y-pass (#1817): each is
-                24×24 (WCAG 2.5.8) around the same 11px icon. Touch tablets have no hover, so they get the ⋯ below. */}
+                24×24 (WCAG 2.5.8) around the same 11px icon. Touch tablets have no hover, so they get the ⋯ below.
+                In a stacked row they sit lower, on the detail's line, so they never cover "Waiting for you". */}
             {!phone && (
-              <span data-bot-row-actions className="absolute right-1.5 bottom-2 flex items-center gap-0.5 rounded-md bg-zinc-800/95 opacity-0 group-hover/fleet:opacity-100 group-focus-within/fleet:opacity-100 empty:hidden [@media(min-width:768px)_and_(pointer:coarse)]:hidden">
+              <span data-bot-row-actions className={`absolute right-1.5 ${stacked ? 'bottom-0.5' : 'bottom-2'} flex items-center gap-0.5 rounded-md bg-zinc-800/95 opacity-0 group-hover/fleet:opacity-100 group-focus-within/fleet:opacity-100 empty:hidden [@media(min-width:768px)_and_(pointer:coarse)]:hidden`}>
                 {onEditKwant && (
                   <button
                     type="button"
@@ -904,18 +893,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
             )}
           </div>
           {tipId && (
-            <div
-              role="tooltip"
-              id={tipId}
-              data-pin-tip={k.id}
-              hidden={!tipOpen}
-              style={tipOpen ? { top: rowTip!.top, left: rowTip!.left } : undefined}
-              className="fixed z-50 max-w-[320px] rounded-lg border border-hairline-strong bg-surface-overlay px-2.5 py-2 text-meta shadow-float pointer-events-none"
-            >
-              <span className="block text-zinc-400">{tipHead}</span>
-              <span className="block text-zinc-100 break-words whitespace-normal">{fullLine}</span>
+            // The words the button is described by, never drawn here: RowTip draws them over the chat
+            <div role="tooltip" id={tipId} data-pin-tip={k.id} hidden>
+              <span className="block">{tipHead}</span>
+              <span className="block">{fullLine}</span>
             </div>
           )}
+          {tipId && rowTip.open?.id === rowKey && <RowTip row={rowTip.open.row} head={tipHead} line={fullLine} overDrawer={drawer} onClose={rowTip.hide} />}
           {pin?.alsoIn && (
             <span id={`pin-also-${k.id}`} className="sr-only">
               Also listed in @{pin.alsoIn}
@@ -926,7 +910,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <StatusLine
             {...sl}
             wrap={!!((chat || pin) && (asked || attLine))}
-            className={`${actionRoom}${!phone && hasRowActions ? ' min-h-[1.125rem]' : ''}`}
+            stacked={stacked}
+            className={`${stacked ? '' : actionRoom}${!phone && hasRowActions ? ' min-h-[1.125rem]' : ''}`}
+            detailClassName={stacked ? actionRoom : undefined}
             title={busyLine ? busyTitle ?? null : doneLine ?? k.title ?? null}
             data={busyLine ? { 'data-bot-busy': '' } : doneLine ? { 'data-bot-done': '' } : undefined}
           />
@@ -1714,8 +1700,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
           {accountsLine && (
             <button
               type="button"
-              onClick={offerClaude ? onSignInClaude : onOpenAccounts}
-              disabled={!onOpenAccounts && !offerClaude}
+              onClick={lost ? () => onOpenAccounts?.(lost.profileId) : offerClaude ? onSignInClaude : () => onOpenAccounts?.()}
+              disabled={!onOpenAccounts && (!!lost || !offerClaude)}
               className="plg-acct min-w-0 text-meta text-zinc-400 transition-colors hover:text-zinc-300 disabled:hover:text-zinc-400 motion-reduce:transition-none kw-focus"
               title={runsOn.length > 1 ? `Runs on ${runsOn.join(', ')}` : undefined}
               data-accounts-line
@@ -1734,7 +1720,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 {readyCount === null
                   ? 'Checking accounts…'
                   : readyCount === 0
-                    ? 'No account yet · Getting started'
+                    ? lost
+                      ? <>{lostAccountWhat(lost)} · <span className="whitespace-nowrap">{fixAccountLabel(lost)}</span></>
+                      : 'No account yet · Getting started'
                     : `${runsOn[0]} · signed in${runsOn.length > 1 ? ` +${runsOn.length - 1}` : ''}`}
               </span>
             </button>

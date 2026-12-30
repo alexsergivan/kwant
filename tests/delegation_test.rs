@@ -27,7 +27,8 @@ use tower::ServiceExt;
 
 /// Replies "answer <tag>" for a prompt with "REPLYTAG:<tag>", followed by "@<name>" for one with
 /// "MENTION:<name>", and by "`@<name>` please revise your part." (inline code, as models write it)
-/// for a lead's results follow-up with "FOLLOWUP:<name>"; several names go as "<a>+<b>". A
+/// for a lead's results follow-up with "FOLLOWUP:<name>"; several names go as "<a>+<b>", and a
+/// "MENTION:" name may be a package ("types/node") or have an é. A
 /// follow-up with "CREDIT:<name>" adds "As @<name> found, it's done." (a mention that asks nothing);
 /// a "LONGTASK:<file>" prompt waits (up to 60 s) for that file first, and a "FAILTASK" prompt fails.
 /// "HOLDTURN:<file>" waits the same way, but only in the request itself (not the chat history
@@ -56,7 +57,7 @@ if [ -n "$turn" ]; then
   case "$request" in *HOLDFAIL*) echo "boom" >&2; exit 1 ;; esac
 fi
 tag=$(printf '%s\n' "$last" | sed -n 's/.*REPLYTAG:\([A-Za-z0-9_]*\).*/\1/p' | tail -n 1)
-mention=$(printf '%s\n' "$last" | sed -n 's/.*MENTION:\([A-Za-z0-9_+]*\).*/\1/p' | head -n 1)
+mention=$(printf '%s\n' "$last" | sed -n 's|.*MENTION:\([A-Za-z0-9_+/é]*\).*|\1|p' | head -n 1)
 followup=$(printf '%s\n' "$last" | sed -n 's/.*FOLLOWUP:\([A-Za-z0-9_+]*\).*/\1/p' | head -n 1)
 credit=$(printf '%s\n' "$last" | sed -n 's/.*CREDIT:\([A-Za-z0-9_]*\).*/\1/p' | head -n 1)
 case "$last" in *"finished the task you delegated"*|*"tasks you delegated have ended"*) ;; *) followup=""; credit="" ;; esac
@@ -64,6 +65,8 @@ lines=$(printf '%s\n' "$last" | sed -n 's/.*LINES:\([A-Za-z0-9_]*:[0-9]*\).*/\1/
 case "$last" in *"finished the task you delegated"*|*"tasks you delegated have ended"*|*"mentioned you"*) lines="" ;; esac
 # A hand-off turn that works a while (for a test to see it running)
 case "$last" in *SLOWHANDOFF*) case "$last" in *"delegated this task to you"*|*"handed this conversation to you"*) sleep 3 ;; esac ;; esac
+# ...and one whose program dies after that work
+case "$last" in *DIESBUSY*) case "$last" in *"delegated this task to you"*) echo "boom" >&2; exit 1 ;; esac ;; esac
 out="answer ${tag:-none}"
 for n in $(printf '%s' "$mention" | tr '+' ' '); do out="$out @$n"; done
 for n in $(printf '%s' "$followup" | tr '+' ' '); do out="$out \`@$n\` please revise your part."; done
@@ -599,6 +602,42 @@ async fn delegated_tasks_are_framed_and_repeats_are_refused() {
     delegate(&env, "Another task REPLYTAG:other").await;
 }
 
+/// The same task again within the minute while the first one can't be read: it isn't sent a second
+/// time, and the answer says it wasn't sent, not that it was already given. Once the first can be
+/// read, the repeat is refused as one.
+#[tokio::test]
+async fn a_repeat_isnt_sent_when_the_first_cant_be_read() {
+    let env = setup().await;
+    let release = env.release_file("unread");
+    let task = format!("Slow LONGTASK:{} REPLYTAG:unread", release.display());
+    let id = delegate(&env, &task).await["id"].as_str().unwrap().to_string();
+    wait_for("the delegated turn to run", || async { delegation_status(&env, &id).await == "running" }).await;
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", env.tmp.path().join("data/kwnt.db").display())).await.unwrap();
+    sqlx::query("UPDATE delegations SET error = x'ff' WHERE id = ?").bind(&id).execute(&pool).await.unwrap();
+    let body = json!({
+        "lead_kwant_id": env.lead,
+        "specialist_kwant_id": env.specialist,
+        "task": task,
+        "kwant_id": env.lead,
+        "continue_lead": false,
+    });
+    let (s, d) = call(&env.app, "POST", "/api/delegations", Some(body.clone())).await;
+    let (sent,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM delegations WHERE lead_kwant_id = ?").bind(&env.lead).fetch_one(&pool).await.unwrap();
+    assert_eq!(sent, 1, "the task was sent once: {s} {d}");
+    assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "{d}");
+    let why = d["error"].as_str().unwrap();
+    assert!(why.contains("wasn't sent this task") && why.contains("You can try again"), "{why}");
+    assert!(!why.contains("already given"), "{why}");
+
+    sqlx::query("UPDATE delegations SET error = NULL WHERE id = ?").bind(&id).execute(&pool).await.unwrap();
+    pool.close().await;
+    let (s, d) = call(&env.app, "POST", "/api/delegations", Some(body)).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{d}");
+    assert!(d["error"].as_str().unwrap().contains("already given this exact task"), "{d}");
+    std::fs::write(&release, "go").unwrap();
+    wait_for("the first to finish", || async { delegation_status(&env, &id).await == "completed" }).await;
+}
+
 /// Dedupe only covers a repeat of a task that is still open or already answered: a task that was
 /// cancelled (or failed, or interrupted) can be sent again straight away.
 #[tokio::test]
@@ -780,7 +819,7 @@ async fn follow_ups_and_restarts_report_in_the_origin_chat() {
     })
     .await;
     let lead_chat = env.state.db.list_messages(&env.lead, 30).await.unwrap();
-    assert!(lead_chat.iter().any(|m| m.text.contains("Cut short") && m.text.contains("retrying it once now")));
+    assert!(lead_chat.iter().any(|m| m.text.contains("kwant restarted before ") && m.text.contains("“Cut short”: retrying it once now.")));
     // Its prompt warns that the cut-short run may have done part of the work; a first run's doesn't
     let rerun = prompts_with("Task: Cut short");
     assert!(!rerun.is_empty() && rerun.iter().all(|p| p.contains(delegation::RESTARTED_NOTE)), "{rerun:?}");
@@ -794,8 +833,10 @@ async fn follow_ups_and_restarts_report_in_the_origin_chat() {
     assert_eq!(delegation_status(&env, &twice.id).await, "queued");
     delegation::interrupt_open(&env.state).await;
     assert_eq!(delegation_status(&env, &twice.id).await, "interrupted");
+    let ended = env.state.db.get_delegation(&twice.id).await.unwrap().unwrap();
+    assert_eq!(ended.error.as_deref(), Some("kwant stopped before the task finished"));
     let lead_chat = env.state.db.list_messages(&env.lead, 40).await.unwrap();
-    assert!(lead_chat.iter().any(|m| m.text.contains("Cut twice") && m.text.contains("after one retry")));
+    assert!(lead_chat.iter().any(|m| m.text.contains("kwant restarted again before ") && m.text.contains("“Cut twice”, after one retry.")));
 }
 
 /// restart-release-dependents (n8n #44762's shape): the Undo of a hire that made a team removes
@@ -943,6 +984,12 @@ async fn a_parked_task_whose_specialist_is_gone_ends_when_its_hand_off_completes
     assert_eq!(c.status, "failed", "the chain behind B ends too: {:?}", c.error);
     assert!(c.error.as_deref().unwrap_or("").contains("task was failed"), "{:?}", c.error);
     assert!(prompts_with("Task: RLG2 second").is_empty() && prompts_with("Task: RLG2 third").is_empty(), "neither started");
+    // A task is saved as ended before its line is written in the chat, so wait for both lines
+    wait_for("the chat says B and C didn't start", || async {
+        let chat = env.state.db.list_messages(&env.lead, 60).await.unwrap();
+        ["didn't start “RLG2 second”", "didn't start “RLG2 third”"].iter().all(|line| chat.iter().any(|m| m.text.contains(line)))
+    })
+    .await;
     let chat = env.state.db.list_messages(&env.lead, 60).await.unwrap();
     assert!(chat.iter().any(|m| m.text.contains("didn't start “RLG2 second”: a bot it needed no longer exists.")), "the chat says why");
     assert!(chat.iter().any(|m| m.text.contains("didn't start “RLG2 third”")));
@@ -1210,6 +1257,11 @@ async fn running_turn_of(env: &Env, kwant: &str) -> String {
     panic!("no running turn of {kwant}");
 }
 
+/// Its last browser step may have sent something, and the browser was busy.
+fn ends_on_a_busy_send(turn_id: &str) {
+    kwnt::server::busy_retry::note(turn_id, "browser_act", &json!({"action": "click", "name": "Send"}), true);
+}
+
 /// Its last browser step was refused because the browser was busy (by code, as a browser tool
 /// call notes it).
 fn ends_busy(turn_id: &str) {
@@ -1239,7 +1291,7 @@ async fn a_leads_mention_that_ends_on_a_busy_browser_step_is_retried_as_a_hand_o
     })
     .await;
     let note = channel_messages(&env, &d.thread_id).await.into_iter().find(|m| meta_kind(m).as_deref() == Some("browser_busy_retry")).unwrap();
-    assert!(note.text.contains(&specialist) && note.text.contains("retry 1 of 2"), "{}", note.text);
+    assert!(note.text.contains(&specialist) && note.text.contains("(try 1 of 2)"), "{}", note.text);
     // It waits its cooldown, still running: no result, nothing failed back to the lead
     assert_eq!(delegation_status(&env, &d.id).await, "running");
     let d = env.state.db.get_delegation(&d.id).await.unwrap().unwrap();
@@ -1252,6 +1304,36 @@ async fn a_leads_mention_that_ends_on_a_busy_browser_step_is_retried_as_a_hand_o
         env.state.db.list_parked().await.unwrap().iter().all(|p| p.kwant_id != env.specialist),
         "a hand-off retries in its own run, nothing is parked in a chat"
     );
+}
+
+/// failed-runs-remember-a-busy-send: a delegated turn whose model dies after a busy step that may
+/// have sent something fails once, back to its lead: check the send first, then why it died.
+#[tokio::test]
+async fn a_hand_off_whose_model_dies_after_a_busy_send_says_to_check_it_and_is_not_run_again() {
+    let env = setup().await;
+    let d = delegate(&env, "Post it SLOWHANDOFF DIESBUSY SENDMARK").await;
+    let id = d["id"].as_str().unwrap().to_string();
+    ends_on_a_busy_send(&running_turn_of(&env, &env.specialist).await);
+    wait_for("the hand-off to fail", || async { delegation_status(&env, &id).await == "failed" }).await;
+    let error = env.state.db.get_delegation(&id).await.unwrap().unwrap().error.unwrap_or_default();
+    let (check, why) = (error.find("Check whether it went through"), error.find("its model stopped without an answer"));
+    assert!(check.is_some() && check < why, "what to check, then the model's reason: {error}");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let runs = prompts_with("SENDMARK").into_iter().filter(|p| p.contains("delegated this task to you")).count();
+    assert_eq!(runs, 1, "it isn't run again by itself");
+}
+
+/// A guard, green before the change too: after a busy step that can't reach outside, the hand-off
+/// fails with the model's reason alone, as ever.
+#[tokio::test]
+async fn a_hand_off_whose_model_dies_after_a_harmless_busy_step_fails_as_before() {
+    let env = setup().await;
+    let d = delegate(&env, "Read it SLOWHANDOFF DIESBUSY READMARK").await;
+    let id = d["id"].as_str().unwrap().to_string();
+    ends_busy(&running_turn_of(&env, &env.specialist).await);
+    wait_for("the hand-off to fail", || async { delegation_status(&env, &id).await == "failed" }).await;
+    let error = env.state.db.get_delegation(&id).await.unwrap().unwrap().error.unwrap_or_default();
+    assert!(error.starts_with("its model stopped without an answer") && !error.contains("busy"), "{error}");
 }
 
 /// ...and a teammate's @mention (not the lead's) is a direct hand-off turn in the person's chat,
@@ -1282,7 +1364,7 @@ async fn a_teammates_mention_that_ends_on_a_busy_browser_step_parks_a_retry_in_t
     })
     .await;
     let note = channel_messages(&env, &channel).await.into_iter().find(|m| meta_kind(m).as_deref() == Some("browser_busy_retry")).unwrap();
-    assert!(note.text.contains(&lead) && note.text.contains("retry 1 of 2"), "the retry is said in the chat: {}", note.text);
+    assert!(note.text.contains(&lead) && note.text.contains("(try 1 of 2)"), "the retry is said in the chat: {}", note.text);
     assert!(env.state.db.list_delegations(Some(&env.specialist), None, 10).await.unwrap().is_empty(), "not a delegation");
 }
 
@@ -1449,6 +1531,108 @@ async fn an_account_the_person_linked_is_not_said_as_an_unknown_teammate() {
     }
     let notes = refusals(&channel_messages(&env, &channel).await);
     assert_eq!(notes, vec!["Not sent to Marketer: no teammate has that name here".to_string(); 2]);
+}
+
+const NO_MARKETER: &str = "Not sent to Marketer: no teammate has that name here";
+
+/// bot-package-name-is-not-a-handoff: "@types/node" in a bot's plain text got "Not sent to types: no
+/// teammate has that name here". It gets no line; a wrong name in a later reply still does.
+#[tokio::test]
+async fn a_bots_package_name_in_a_room_gets_no_line() {
+    let env = setup().await;
+    let who = name(&env, &env.specialist).await;
+    let room = json!({"name": "package-room", "lead_kwant_id": env.lead, "member_kwants": [env.lead, env.specialist]});
+    let (s, room) = call(&env.app, "POST", "/api/channels", Some(room)).await;
+    assert!(s.is_success(), "{s} {room}");
+    let room = room["id"].as_str().unwrap().to_string();
+    let replied = |text: &'static str| {
+        let (env, room, who) = (&env, &room, &who);
+        move || async move { channel_messages(env, room).await.iter().any(|m| &m.sender_id == who && m.text.contains(text)) }
+    };
+    say_in(&env, &room, &format!("@{who} How do I add the types? REPLYTAG:pkg MENTION:types/node")).await;
+    wait_for("the reply with the package", replied("answer pkg @types/node")).await;
+
+    // No fixed sleep: this reply names a Marketer, whose line comes after any line of the first reply
+    say_in(&env, &room, &format!("@{who} Who else? REPLYTAG:later LINES:Marketer:1")).await;
+    wait_for("the second reply", replied("answer later")).await;
+    wait_for("the unknown-name notice", || async {
+        refusals(&channel_messages(&env, &room).await).iter().any(|n| n.contains("Marketer"))
+    })
+    .await;
+    assert_eq!(refusals(&channel_messages(&env, &room).await), [NO_MARKETER]);
+}
+
+/// The same for a team channel's lead, whose @mentions are delegations: the teammate named next to
+/// the package gets the work, and no line says the package wasn't sent.
+#[tokio::test]
+async fn a_leads_package_name_gets_no_line_and_the_teammate_gets_the_work() {
+    let env = setup().await;
+    let lead = name(&env, &env.lead).await;
+    let growth = add_bot(&env, "Growth").await;
+    let channel = team_channel_with(&env, "package-squad", &[&env.lead, &env.specialist, &growth]).await;
+    say_in(&env, &channel, &format!("@{lead} Add the types REPLYTAG:pkglead MENTION:types/node+Growth")).await;
+
+    let to_growth = || async { handoffs_from(&env, &channel).await.into_iter().find(|d| d.specialist_kwant_id == growth) };
+    wait_for("the hand-off to Growth", || async { to_growth().await.is_some() }).await;
+    let d = to_growth().await.unwrap();
+    assert!(d.task.contains("@types/node @Growth"), "Growth gets the lead's words: {}", d.task);
+    wait_for("Growth's result", || async { delegation_status(&env, &d.id).await == "completed" }).await;
+    // The lead's final answer comes after any line of the reply that handed the work on
+    wait_for("the lead's final answer", || async {
+        channel_messages(&env, &channel).await.iter().filter(|m| m.sender_role == "kwant" && m.sender_id == lead).count() >= 2
+    })
+    .await;
+    let notes = refusals(&channel_messages(&env, &channel).await);
+    assert!(notes.iter().all(|n| !n.contains("no teammate has that name here")), "{notes:?}");
+}
+
+/// accented-name-reaches-its-bot: a lead that writes "@José" hands José the work.
+#[tokio::test]
+async fn a_leads_mention_with_accents_hands_the_work_to_that_bot() {
+    let env = setup().await;
+    let lead = name(&env, &env.lead).await;
+    let jose = add_bot(&env, "José").await;
+    let channel = team_channel_with(&env, "accent-squad", &[&env.lead, &env.specialist, &jose]).await;
+    say_in(&env, &channel, &format!("@{lead} Who can look? REPLYTAG:accent MENTION:José")).await;
+
+    // Either the hand-off or the line that says nobody has the name
+    wait_for("what the mention did", || async {
+        !handoffs_from(&env, &channel).await.is_empty() || !refusals(&channel_messages(&env, &channel).await).is_empty()
+    })
+    .await;
+    assert_eq!(refusals(&channel_messages(&env, &channel).await), Vec::<String>::new());
+    let ds = handoffs_from(&env, &channel).await;
+    assert_eq!(ds.iter().map(|d| d.specialist_kwant_id.as_str()).collect::<Vec<_>>(), [jose.as_str()], "{ds:?}");
+    assert!(ds[0].task.contains("answer accent @José"), "José gets the lead's words: {}", ds[0].task);
+}
+
+/// Guard: the person asks for "@types", which nobody has, and the bot's reply has "@types/node". The
+/// person's name still gets its line, once, whichever of the two messages it is said for.
+#[tokio::test]
+async fn a_wrong_name_of_the_persons_is_still_said_when_the_reply_has_its_package() {
+    let env = setup().await;
+    let who = name(&env, &env.specialist).await;
+    let channel = team_channel_with(&env, "package-asked", &[&env.lead, &env.specialist]).await;
+    say_in(&env, &channel, &format!("@{who} can @types look? REPLYTAG:asked MENTION:types/node")).await;
+    wait_for("the unknown-name notice", || async { !refusals(&channel_messages(&env, &channel).await).is_empty() }).await;
+    let msgs = channel_messages(&env, &channel).await;
+    assert!(msgs.iter().any(|m| m.sender_id == who && m.text.contains("answer asked @types/node")), "{who} answered");
+    assert_eq!(refusals(&msgs), ["Not sent to types: no teammate has that name here"]);
+}
+
+/// team-names-with-accents: the person types "@RENÉE", which nobody has, and the bot's reply says
+/// "@Renée". That is one name, so it gets one line.
+#[tokio::test]
+async fn a_wrong_name_the_reply_repeats_in_another_case_is_said_once() {
+    let env = setup().await;
+    let who = name(&env, &env.specialist).await;
+    let channel = team_channel_with(&env, "accent-asked", &[&env.lead, &env.specialist]).await;
+    say_in(&env, &channel, &format!("@{who} can @RENÉE look? REPLYTAG:twice MENTION:Renée")).await;
+    // The person's name is said before the reply's, so a second line for it would be here already
+    wait_for("the unknown-name notice", || async { !refusals(&channel_messages(&env, &channel).await).is_empty() }).await;
+    let msgs = channel_messages(&env, &channel).await;
+    assert!(msgs.iter().any(|m| m.sender_id == who && m.text.contains("answer twice @Renée")), "{who} answered");
+    assert_eq!(refusals(&msgs), ["Not sent to Renée: no teammate has that name here"]);
 }
 
 /// Ada's release-0.9.1 brief (2026-11-11): a lead stopped at "Continue?" after 4 hand-offs to one
@@ -2351,6 +2535,10 @@ async fn a_stop_on_the_chat_while_its_hand_off_reports_skips_the_lead() {
     wait_for("the hand-off to run", || async { delegation_status(&env, &id).await == "running" }).await;
     assert!(!env.state.turns.has_job(&channel), "nothing holds the chat while the teammate works in its own thread");
 
+    // `finish` waits between the posted result and the lead's resume until the Stop has landed, so
+    // the lead can't take over first, however long a busy runner pauses the watching thread
+    let (_, go_on) = delegation::pause_release(&id);
+
     // The person presses Stop on the chat (by its key, as the chat's Stop does) the moment the
     // hand-off reports: watched from a plain thread, so no await sits between the look and the Stop
     let turns = env.state.turns.clone();
@@ -2367,6 +2555,7 @@ async fn a_stop_on_the_chat_while_its_hand_off_reports_skips_the_lead() {
     });
     std::fs::write(&release, "").unwrap();
     let stopped = tokio::task::spawn_blocking(move || stopper.join().unwrap()).await.unwrap();
+    go_on.notify_one();
     assert_eq!(stopped, Some(1), "the Stop lands while only the reporting job holds the chat (None: it never reported)");
 
     // Once nothing holds the hand-off or its chat, `finish` is over (it awaits the lead's resume)
@@ -2394,6 +2583,10 @@ async fn a_stop_on_the_hand_off_while_it_reports_skips_the_lead() {
     let thread = env.state.db.get_delegation(&id).await.unwrap().unwrap().thread_id;
     wait_for("the hand-off to run", || async { delegation_status(&env, &id).await == "running" }).await;
     assert!(!env.state.turns.has_job(&channel), "nothing holds the chat while the teammate works in its own thread");
+
+    // `finish` waits between the posted result and the lead's resume until the Stop has landed, so
+    // the lead can't take over first, however long a busy runner pauses the watching thread
+    let (_, go_on) = delegation::pause_release(&id);
 
     // `cancel`'s Stop (by the hand-off's id) lands the moment the result is posted while only the
     // reporting job holds the hand-off and its chat: watched from a plain thread, so no await sits
@@ -2427,6 +2620,7 @@ async fn a_stop_on_the_hand_off_while_it_reports_skips_the_lead() {
     });
     std::fs::write(&release, "").unwrap();
     let stopped = tokio::task::spawn_blocking(move || stopper.join().unwrap()).await.unwrap();
+    go_on.notify_one();
     assert_eq!(stopped, Some(1), "the Stop lands while only the reporting job holds the hand-off (None: it never reported; 2: the lead had taken over)");
 
     // Once nothing holds the hand-off or its chat, `finish` is over (it awaits the lead's resume).

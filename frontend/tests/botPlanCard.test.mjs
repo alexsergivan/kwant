@@ -255,6 +255,45 @@ test('Set it all up posts apply and reads as applying while it runs', async () =
   await settle();
 });
 
+// A step of `raw` with one change to the settings, and the reply of a route that left `reason` on it.
+const settingsPlan = (raw, summary, status) => ({
+  ...raw,
+  steps: [{ ...raw.steps[0], action: 'settings_update', target_kind: 'settings', summary, status, can_undo: status === 'applied' }],
+  done: status === 'applied' ? 1 : 0,
+  total: 1,
+});
+const settingsReply = (summary, reason) => ({ results: p.planResults({ results: [{ id: 'a1', step: 1, action: 'settings_update', summary, status: 'applied', reason }] }) });
+const alerts = (host) => [...host.querySelectorAll('[role="alert"]')].map((a) => a.textContent);
+
+test('Set it all up that saved only some settings says what it couldn’t save, and nothing about putting back', async () => {
+  // What settings_update tells the bot; only the last two sentences are for the person
+  const reason =
+    'Saved timezone = "Europe/Berlin" (for every space). The person sees a card with Undo. Tell them in one sentence what will happen. Not everything was saved: Could not save your city. Check free disk space, then save again.';
+  const saved = 'changed settings: timezone = "Europe/Berlin"';
+  let pr;
+  const { host, draw } = await mount(
+    (pr = props(settingsPlan(fx.proposed(), 'change settings: timezone = "Europe/Berlin", location = "Berlin"', 'pending'), {
+      onAct: async () => {
+        draw({ ...pr, live: p.parseBotPlanMeta(settingsPlan(fx.applied(), saved, 'applied')) });
+        return settingsReply(saved, reason);
+      },
+    })),
+  );
+  await click(btn(host, 'Set it all up'));
+  assert.deepEqual(alerts(host), ['Not everything was saved: Could not save your city. Check free disk space, then save again.']);
+  assert.doesNotMatch(host.textContent, /put back|The person sees|Tell them/);
+  assert.ok(btn(host, 'Undo'), 'what was saved can be undone');
+});
+
+test('Undo that couldn’t put a step back still says so', async () => {
+  const saved = 'changed settings: timezone = "Europe/Berlin"';
+  const { host } = await mount(
+    props(settingsPlan(fx.applied(), saved, 'applied'), { onAct: async () => settingsReply(saved, 'Could not save your time zone. Check free disk space, then save again.') }),
+  );
+  await click(btn(host, 'Undo'));
+  assert.deepEqual(alerts(host), [`Couldn’t put back ${saved}: Could not save your time zone. Check free disk space, then save again.`]);
+});
+
 test('a 409 on Undo all keeps the button and shows the server line as a plain err chip', async () => {
   const line = 'Something changed after this. Undo that first, or undo these one by one.';
   const calls = [];

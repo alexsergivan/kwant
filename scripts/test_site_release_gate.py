@@ -184,6 +184,41 @@ class WhatsNew(unittest.TestCase):
                 self.assertEqual(len(found), 1, found)
                 self.assertIn(want, found[0])
 
+    def test_icons_areas_and_more(self):
+        h = whatsnew()["highlights"][0]
+        fix = {"text": "A fix.", "area": "chat"}
+        good = [whatsnew(highlights=[dict(h, icon="keyboard")], fixes=[fix]), whatsnew(fixes=[fix] * 15, more=9)]
+        for entry in good:
+            self.write(entry)
+            self.assertEqual(gate.whatsnew_gaps("0.7.2", self.root), [])
+        cases = [
+            (whatsnew(highlights=[dict(h, icon="foo")]), "highlights[0].icon 'foo' isn't one of: keyboard, answer, "),
+            (whatsnew(fixes=[fix, dict(fix, area="nope")]), "fixes[1].area 'nope' isn't one of: chat, bots, "),
+            (whatsnew(fixes=["A fix.", fix]), "fixes must be all plain text or all {text, area}"),
+            (whatsnew(fixes=[dict(fix, text="x" * 141)]), "fixes[0] is 141 characters, max 140"),
+            (whatsnew(fixes=[fix] * 14, more=1), "more needs a full list: 14 fixes, not 15"),
+            (whatsnew(fixes=[fix] * 15, more=0), "more must be a whole number, 1 or higher"),
+            (whatsnew(fixes=[fix] * 15, more=True), "more must be a whole number, 1 or higher"),
+        ]
+        for entry, want in cases:
+            with self.subTest(want=want):
+                self.write(entry)
+                found = gate.whatsnew_gaps("0.7.2", self.root)
+                self.assertEqual(len(found), 1, found)
+                self.assertIn(want, found[0])
+
+    def test_icons_and_areas_are_required_from_0_12_36(self):
+        folder = self.root / "frontend" / "src" / "whatsnew"
+        for version in ("0.12.35", "0.12.36", "0.13.0"):
+            (folder / f"{version}.json").write_text(json.dumps(whatsnew(version=version)))
+        self.assertEqual(gate.whatsnew_gaps("0.12.35", self.root), [])
+        for version in ("0.12.36", "0.13.0"):
+            found = gate.whatsnew_gaps(version, self.root)
+            self.assertEqual(len(found), 3, found)
+            self.assertIn("highlights[0].icon is missing, use one of: keyboard, ", found[0])
+            self.assertIn("highlights[1].icon is missing", found[1])
+            self.assertIn("fixes[0].area is missing, use one of: chat, ", found[2])
+
     def test_one_highlight_is_enough(self):
         # A release whose only change people see is one fix ships with that one highlight (never a made-up second).
         h = whatsnew()["highlights"][0]

@@ -1337,6 +1337,122 @@ mod tests {
         }
     }
 
+    /// bearer-in-a-sentence: a pull request that says how a call signs in raises nothing.
+    #[test]
+    fn a_sentence_about_a_bearer_header_is_quiet() {
+        for text in [
+            "## Notes\n\nThe lamp list is now sent with a Bearer header.\n\nNo new setting.",
+            "It takes a Bearer header, a cookie or nothing (never a bearer scheme).",
+        ] {
+            assert_eq!(mask(text), text);
+            assert!(!crate::drivers::activity::looks_secret(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_key_in_a_sentence_about_a_bearer_header_raises() {
+        let key = format!("ghp_{}", "Zq7RxW2mKp9LtV4nB8cY3hJ6fD1sG5aE0uTo");
+        for text in [
+            format!("## Notes\n\nThe lamp list is now sent with a Bearer {key}.\n\nNo new setting."),
+            format!("The lamp list is now sent with a Bearer header. It is {key}."),
+            "The lamp list is now sent with a Bearer tulip7.".to_string(),
+        ] {
+            let (shown, _) = real_secret(&text, &mask(&text), &mask).expect("a real key");
+            assert!(!shown.contains(&key) && !shown.contains("tulip7") && shown.contains("[redacted]"), "{shown}");
+        }
+        // after a colon comes a value: it still raises
+        let text = "The lamp list is now sent with a Bearer value: tulip7.";
+        assert!(real_secret(text, &mask(text), &mask).is_some());
+    }
+
+    /// bearer-label-hides-its-value: a value behind a label raises like one right after `Bearer`.
+    #[test]
+    fn a_key_behind_a_label_after_bearer_raises() {
+        for text in [
+            "The lamp list is now sent with a Bearer token: tulip7.",
+            "The lamp list is now sent with a Bearer value: tulip7.",
+            "The lamp list is now sent with a Bearer value = tulip7.",
+            "The lamp list is now sent with a Bearer token: Bearer tulip7.",
+            "The lamp list is now sent with a Bearer token:\n\ntulip7",
+        ] {
+            let (shown, _) = real_secret(text, &mask(text), &mask).expect("a real key");
+            assert!(!shown.contains("tulip7") && shown.contains("[redacted]"), "{shown}");
+        }
+        let text = "Send it with a Bearer token: <token>";
+        assert!(real_secret(text, &mask(text), &mask).is_none(), "a placeholder is no key");
+    }
+
+    /// authorization-label-hides-its-value: the same after the scheme word of an `Authorization` value.
+    #[test]
+    fn a_key_behind_a_label_after_an_authorization_scheme_raises() {
+        for text in [
+            "The lamp list is now sent with Authorization: Bearer token: tulip7.",
+            "The lamp list is now sent with Authorization: Bearer value : tulip7.",
+            "The lamp list is now sent with Authorization: Basic password: tulip7.",
+            "The lamp list is now sent with Authorization: Bearer token:\n\ntulip7",
+        ] {
+            let (shown, _) = real_secret(text, &mask(text), &mask).expect("a real key");
+            assert!(!shown.contains("tulip7") && shown.contains("[redacted]"), "{shown}");
+        }
+        let text = "Send it with Authorization: Bearer token: <token>";
+        assert!(real_secret(text, &mask(text), &mask).is_none(), "a placeholder is no key");
+    }
+
+    /// label-without-a-scheme-word: the same for a label with a key's name right after `Authorization:`.
+    #[test]
+    fn a_key_behind_a_label_right_after_authorization_raises() {
+        for text in [
+            "The lamp list is now sent with Authorization: token: tulip7.",
+            "The lamp list is now sent with Authorization: api_key: tulip7.",
+            "The lamp list is now sent with Authorization: \"token\": \"tulip7\".",
+            "The lamp list is now sent with Authorization: token:\n\ntulip7",
+        ] {
+            let (shown, _) = real_secret(text, &mask(text), &mask).expect("a real key");
+            assert!(!shown.contains("tulip7") && shown.contains("[redacted]"), "{shown}");
+        }
+    }
+
+    /// label-without-a-scheme-word: a placeholder there raises nothing, before or behind the colon.
+    #[test]
+    fn a_placeholder_right_after_authorization_stays_quiet() {
+        for text in [
+            "Send it with Authorization: token: <token>",
+            "Send it with `Authorization: token: $TOKEN` and go on.",
+            "Set `Authorization: $TOKEN`: then restart the app.",
+            "Set Authorization: YOUR_API_KEY: then restart the app.",
+        ] {
+            assert!(real_secret(text, &mask(text), &mask).is_none(), "{text}");
+        }
+    }
+
+    /// authorization-label-hides-its-value: a placeholder before a colon raises nothing.
+    #[test]
+    fn a_placeholder_after_an_authorization_scheme_stays_quiet() {
+        for text in [
+            "Set the header `Authorization: Bearer $TOKEN`:\nrestart the app after that.",
+            "Send it as `Authorization: Bearer <token>`:\n\n```bash\ncurl https://api.example.com\n```",
+            "Every call needs `Authorization: Bearer <key>`:\n- **Lists** come back as JSON",
+            "With `Authorization: Basic <base64>`: the server answers 200.",
+        ] {
+            assert!(real_secret(text, &mask(text), &mask).is_none(), "{text}");
+        }
+    }
+
+    /// The same in more cases, and a key there still raises.
+    #[test]
+    fn ordinary_words_stay_quiet_in_more_cases() {
+        for text in [
+            "Use `Bearer <token>`: restart the app",
+            "Set the header to `Bearer $TOKEN`:\nrestart the app after that.",
+        ] {
+            assert!(real_secret(text, &mask(text), &mask).is_none(), "{text}");
+        }
+        for text in ["Use `Bearer <token>`: tulip7 is the key", "Use Bearer dHVsaXA6dHVsaXA3OTE= and restart"] {
+            let (shown, _) = real_secret(text, &mask(text), &mask).expect("a real key");
+            assert!(!shown.contains("tulip7") && !shown.contains("dHVs") && shown.contains("[redacted]"), "{shown}");
+        }
+    }
+
     #[test]
     fn short_numbers_are_not_keys() {
         for p in ["40", "40ms", "512kb", "123456", "7s", "40,", "30sec"] {

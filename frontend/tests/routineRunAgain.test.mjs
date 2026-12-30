@@ -263,3 +263,31 @@ test('Inbox row: a skipped Run again is an info notice in Mira’s words', async
     g.fetch = prev;
   }
 });
+
+// strip-says-check-first: the check gets its own two lines on the row, so it isn't cut away next to Run again.
+const CHECK = 'Check whether it went through before you run it again. It may have sent, posted or paid for something.';
+
+test('Inbox row: a run to check first shows the sentence under Routine failed, up to two lines', async () => {
+  const v = await mountInbox([failedRun({ summary: CHECK })]);
+  const row = v.q('[data-row-status]');
+  assert.equal(row.querySelector('[data-status-word]').textContent, 'Routine failed');
+  const line = row.querySelector('[data-check-first]');
+  assert.ok(line, 'its own line');
+  assert.equal(line.textContent, CHECK);
+  assert.match(line.className, /\bline-clamp-2\b/);
+  assert.doesNotMatch(line.className, /\btruncate\b/);
+  assert.equal(line.closest('.flex'), row.closest('.flex'), 'not beside the status word');
+  assert.ok(v.q('[data-run-again="run-5b0c"]'), 'Run again stays');
+  v.unmount();
+});
+
+test('Inbox row, guard: an ordinary failed run is still one cut line next to Routine failed', async () => {
+  const v = await mountInbox([failedRun()]);
+  const row = v.q('[data-row-status]');
+  assert.equal(row.querySelector('[data-check-first]'), null);
+  const line = row.querySelector('[data-status-word]').nextElementSibling;
+  assert.equal(line.textContent, 'the provider timed out');
+  assert.match(line.className, /\btruncate\b/);
+  assert.match(line.parentElement.className, /\bflex\b/);
+  v.unmount();
+});

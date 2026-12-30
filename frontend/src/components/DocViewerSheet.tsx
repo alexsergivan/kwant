@@ -4,6 +4,7 @@ import { AlertTriangle, ChevronLeft, ChevronRight, CircleCheck, Copy, RotateCw, 
 import { CiteState, DocPage, copyQuote, docKind, formatSize, spaceDocsApi, updatedWhen } from '../spaceDocs';
 import { DocMark } from './DocMark';
 import { sheetShown } from '../pwa';
+import { copyText } from '../copyText';
 
 const focusRing = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400';
 const secondaryBtn = `inline-flex items-center justify-center gap-1.5 px-3 rounded-lg text-meta font-medium text-zinc-200 border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 disabled:opacity-40 disabled:pointer-events-none ${focusRing}`;
@@ -35,7 +36,7 @@ export const DocViewerSheet: React.FC<{ open: DocViewerOpen; onClose: () => void
   const [page, setPage] = useState(open.page);
   const [data, setData] = useState<DocPage | 'gone' | 'no_route' | 'failed' | null>(null);
   const [seq, setSeq] = useState(0);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<'ok' | 'failed' | null>(null);
   const [shown, setShown] = useState(false);
   const closeRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -100,11 +101,10 @@ export const DocViewerSheet: React.FC<{ open: DocViewerOpen; onClose: () => void
   const quotePage = open.page;
   const sub = pdf ? `Page ${page} of ${pages}` : [open.size != null ? formatSize(open.size) : '', open.modified ? `updated ${updatedWhen(open.modified)}` : ''].filter(Boolean).join(' · ');
 
-  const copy = () => {
+  const copy = async () => {
     if (!quote) return;
-    navigator.clipboard?.writeText(copyQuote(quote, file, pdf ? quotePage : null)).catch(() => {});
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1500);
+    setCopied((await copyText(copyQuote(quote, file, pdf ? quotePage : null))) ? 'ok' : 'failed');
+    window.setTimeout(() => setCopied(null), 1500);
   };
 
   const body = (() => {
@@ -243,7 +243,7 @@ export const DocViewerSheet: React.FC<{ open: DocViewerOpen; onClose: () => void
             )}
             {quote && (
               <button type="button" className={`${secondaryBtn} h-11 sm:h-8 col-span-2 sm:col-span-1 sm:ml-auto`} onClick={copy} data-copy-quote>
-                <Copy size={13} aria-hidden="true" /> {copied ? 'Copied' : 'Copy quote'}
+                <Copy size={13} className={copied === 'failed' ? 'text-bad' : undefined} aria-hidden="true" /> {copied === 'ok' ? 'Copied' : copied === 'failed' ? 'Couldn’t copy' : 'Copy quote'}
               </button>
             )}
           </div>

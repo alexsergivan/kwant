@@ -45,7 +45,7 @@ Transitions (enforced in Rust and by SQLite triggers; anything else is refused w
 | backlog → ready | kwant: mission is active and every dependency is `verified` |
 | ready → working | a claim: bot `task_claim`, the mission runner, or a hand-off starting. Needs remaining budget. |
 | working → review | the owner (`task_update {status:"review"}`), or kwant when a hand-off / routine run / work-ahead run finishes |
-| working → ready | the owner releases it, or its lease expires (`attempts` +1) |
+| working → ready | the owner releases it, or its lease expires (`attempts` +1); `failed` instead when its run left a browser step open that may reach outside (§13) |
 | working ↔ needs_you | kwant only: the owner opened / closed a question, approval or human step |
 | backlog, ready, working, needs_you → blocked | the owner or the person, with a reason; kwant with `budget` |
 | blocked → backlog | the owner or the person (then promoted to ready if it can be) |
@@ -72,7 +72,7 @@ tasks(id, space_id, mission_id?, title, acceptance, state, priority, owner_kwant
 task_dependencies(task_id, depends_on_id)              -- same mission, no cycles
 task_events(id INTEGER, task_id, mission_id?, kind, actor, from_state?, to_state?, detail JSON,
             created_at)                                -- append-only: UPDATE/DELETE abort
-agent_claims(id, task_id, kwant_id, turn_id?, claimed_at, expires_at, released_at?, release_reason?)
+agent_claims(id, task_id, kwant_id, turn_id?, claimed_at, expires_at, released_at?, release_reason?, browser_step?)
 evidence(id, task_id, kind, label, uri?, path?, sha256?, bytes?, excerpt?, captured_by, run_id?,
          captured_at)
 outcome_checks(id, task_id, kind, spec JSON, required, approved, status, output_excerpt?, checked_by?,
@@ -247,7 +247,8 @@ PATCH  /api/tasks/:id      {title?, acceptance?, priority?, owner_kwant_id?, bud
                             `suggested_kwant_id`; the task's `owner_kwant_id` stays empty until that bot claims it)
 POST   /api/tasks/:id/verify  {note?}          -> Task  (review -> verified, a `person` check)
                                  {verdict_id?}: 404 not_found; 409 superseded {message, paths: [], rechecking: false,
-                                 verdict_id} when a newer verdict exists (verdict_id is the newest one's); or 409
+                                 verdict_id} when a newer verdict exists (verdict_id is the newest one's), also
+                                 when a re-check's verdict lands during this request; or 409
                                  stale {paths, message, rechecking} when the files that verdict judged changed
                                  since. The task isn't verified and no overturn is recorded. `rechecking: true`:
                                  kwant released any pending verifier hold, added a re-check hold, took a fresh
@@ -259,10 +260,15 @@ POST   /api/tasks/:id/reject  {reason}         -> Task  (review -> ready)
 POST   /api/tasks/:id/block   {reason}         -> Task
 POST   /api/tasks/:id/unblock                  -> Task
 POST   /api/tasks/:id/retry                    -> Task  (failed -> ready)
+                                 both take ?ask_first=1: 409 {error, code: "check_first", question} when only the
+                                 person can tell whether the task's last step went through (§13), or when that
+                                 can't be read now; the task stays as it is. The app shows `question` and sends
+                                 again without ask_first. An app that can't ask leaves it out.
 POST   /api/tasks/:id/cancel                   -> Task
 POST   /api/tasks/:id/checks  {kind, spec, required?}  -> Check   (approved, runs if the task is in review)
 POST   /api/tasks/:id/checks/run               -> {checks: [Check], task: Task, rechecking}  (rechecking as for
-                                 verify: the latest verdict's work changed since, so kwant re-checks it)
+                                 verify: the latest verdict's work changed since, so kwant re-checks it;
+                                 false when a newer verdict landed during this request)
 POST   /api/checks/:id/approve                 -> Check   (needs_approval -> runs)
 POST   /api/checks/:id/wait-more               -> Check   (person only; a waiting or timed-out check of a
                                                      task in review waits 24 h more; 409 otherwise)
@@ -357,6 +363,9 @@ Sent on every change. The board can patch its list from `data` or refetch. The c
 kwant line (`meta.kind = "mission"`) in the mission's chat when a mission is proposed, approved or done,
 and when a task is verified or failed.
 
+After 15 seconds without an event the stream sends `event: alive`, a named event whose data is the plain word `alive`,
+not JSON. `onmessage` doesn't hear it; `addEventListener('alive', …)` does.
+
 ## 8. Where tasks come from (one task universe, only while `mission_board` is on)
 
 | source | created when | state |
@@ -380,7 +389,7 @@ one hidden turn in the mission's chat with the task, its acceptance criteria and
 of every turn its fresh tokens go to the task and the mission: the task the bot holds, or the one it
 claimed or let go of during that turn (`task_update review` releases the claim before the turn ends,
 and the turn still pays for itself). When the turn ends and the task is still `working`, the
-lease is released (`ready`, attempt +1).
+lease is released (`ready`, attempt +1; `failed` after a browser step that may have reached outside, §13).
 
 Budget: `budget_tokens` 0 means no limit, on missions and tasks alike, and is what new ones get
 unless a budget or a Settings default is given (§15). A mission with no limit never refuses a claim.
@@ -399,8 +408,11 @@ because kwant counts tokens when a model call returns.
 - `working`/`needs_you` → `failed`: kwant, when a hand-off or routine run fails. `working`/`needs_you`
   → `cancelled`: also kwant, when a hand-off is cancelled.
 - Event kind `released` is used when a runner turn ends with the task still `working` (`attempts` +1).
-  If that was the last attempt, kwant then moves it `ready` → `blocked`.
-- `POST /api/tasks/:id/retry` resets `attempts` to 0.
+  If that was the last attempt, kwant then moves it `ready` → `blocked`. `blocked_reason`, which the
+  chat line quotes, is the turn's error (its first line, plus the next one when it ends in ":") or the
+  denied action (the tool named once), masked, on one line and at most 160 characters; after a stall or
+  a usage limit it is "no review after its last attempt".
+- `POST /api/tasks/:id/retry` resets `attempts` to 0. On a task blocked on a step that may have gone through it does what unblock does; any other blocked task is 409.
 - `POST /api/missions` also takes `tasks` (same shape as `mission_plan` tasks) and `lead_kwant_id`,
   `channel_id`, `thread_id`. A command check in a person-created mission is approved at once.
 - Not in Phase A: a plain @mention hand-off creates a task only when it goes through the delegation
@@ -494,6 +506,7 @@ What else happens:
 ### Idempotency-Key
 
 The header works on `POST /api/tasks/:id/fork`, `POST /api/tasks/:id/retry` and `POST /api/tasks/:id/flags/:flag_id/resolve` (so two Redo clicks from two tabs make one fork; the route includes the flag id). Keys are 1–200 characters.
+- Only a success is stored: a Retry answered 409 `check_first` goes through when the same key is sent again without `ask_first`.
 - The same key on the same route (method plus path, task id included) returns the stored response with `idempotent-replayed: true`, and nothing runs again.
 - The same key on another route gets 422.
 - Only successful responses are stored. Keyed requests run one at a time.
@@ -583,20 +596,22 @@ acceptance, a routine) is only ever proposed; it applies when the person approve
 ### Failures
 
 - `task_failures` (append-only): `id`, `task_id`, `attempt`, `source` (`check`, `turn`, `lease`, `budget`, `routine`, `handoff`), `class`, `summary`, `excerpt`, `checkpoint_id` (the last good `after_run`), `created_at`, and server-only `diagnostics_path`.
-- `classify(source, status, text)` is deterministic. A check that failed is `check_failed`, or `bad_spec` when its command can't run (exit 127, "command not found"). A check that errored is `transient` for a timeout or 429/5xx (an `http` check whose connection was refused, dropped or timed out says "network error" by reqwest's error kind, not its wording), else `bad_spec`. A lease that ran out or a turn that ended without a review is `stalled`; over budget is `budget`; a denied action is `denied`; a task waiting on the person is `needs_input`; a waiting check past its `wait_hours` is `waited_too_long`. Other errors are `quota` (a usage limit or empty balance: Claude's "usage limit reached" / "hit your limit" / "5-hour limit reached", credit too low, insufficient_quota, 402, and kwant's own "is out of usage" / "Quota exceeded"), then `auth` (not logged in, 401, expired token, and kwant's own "signed out or its key was rejected" / "No account can run bots" / no other account on), then `transient` (rate limit, overloaded, timeouts, connection errors, 429/500/502/503/504/529 as whole numbers), else `unknown`.
+- `classify(source, status, text)` is deterministic. A check that failed is `check_failed`, or `bad_spec` when its command can't run (exit 127, "command not found"). A check that errored is `transient` for a timeout or 429/5xx (an `http` check whose connection was refused, dropped or timed out says "network error" by reqwest's error kind, not its wording), else `bad_spec`. A lease that ran out or a turn that ended without a review is `stalled`; over budget is `budget`; a denied action is `denied`; a task waiting on the person is `needs_input`; a waiting check past its `wait_hours` is `waited_too_long`. Other errors are `quota` (a usage limit or empty balance: Claude's "usage limit reached" / "hit your limit" / "5-hour limit reached", credit too low, insufficient_quota, 402, and kwant's own "is out of usage" / "Quota exceeded"), then `auth` (not logged in, 401, expired token, and kwant's own "signed out or its key was rejected" / "No account can run bots" / no other account on), then `transient` (rate limit, overloaded, timeouts, connection errors, 429/500/502/503/504/529 as whole numbers), else `unknown`. An error that ends with kwant's own sentence for a Claude, Codex or Grok that couldn't be started ("kwant couldn't start Claude on this computer. …") is `transient` too, whatever is in front of it; a failed hand-off with it still stays in Needs you until its own work is done. An error that opens with kwant's own line for a request the model declined ("This request was declined by <model>, so there's no answer. …") is `needs_input`: only the person can put it another way or pick another model, so it gets no attempt, and its `fix_needed` Needs-you item says what to do.
 - The text is redacted before it is stored. Labelled values are masked however short they are: `password=`/`token=`/`secret=`/`key=` and their `--flag value` / `--flag=value` forms (including `--…-key`), `"key": "…"`, `Authorization:` (the scheme is kept), the password in `user:pass@host`, and `-p`/`-a` only on a line that runs `mysql`, `mysqldump`, `mysqladmin`, `mariadb`, `sshpass` or `redis-cli`. A bare word is masked when it has a known key prefix (`sk-`, `xai-`, `ghp_`…) or reads as generated: 20+ letters and digits that break into short pieces (a hex or mixed-case key). Names built from words and a number, paths, URLs and UUIDs stay readable, and only the secret word itself is replaced. Masking is idempotent, so text masked twice is unchanged. A short bare password with no label can't be told from a word and is not masked. A check's spec is masked the same way wherever it is shown (task JSON, Needs-you text, failure excerpt, retry prompt, workflow changes); the stored spec keeps the real values, and a `workflow_propose` whose spec still holds `[redacted]` is refused. The excerpt is at most 2,000 characters. The full redacted output goes to `<data_dir>/autofix/<task_id>/<uuid>.log` (folder 0700, file 0600, 256 KB). No route returns that path.
 
 ### Attempts
 
 - `autofix_attempts`: `id`, `task_id`, `failure_id`, `strategy`, `status` (`suggested`, `scheduled`, `running`, `succeeded`, `failed`, `skipped`), `not_before`, `reason`, `retry_task_id`, `tokens_spent`, `created_at`, `finished_at`, and server-only `idempotency_key` (unique: sha256 of task, failure and strategy, so a failure is never planned twice). At most one `scheduled`/`running` attempt per task (`autofix_one_live`), and a trigger refuses one past the task's `max_attempts`.
-- Strategies: `transient` → `wait_and_retry` after 1, 5, then 25 minutes; `stalled` → `retry_from_checkpoint` (the folder is as the run left it) or `retry_same`; `check_failed` → `retry_with_diagnostics`; `bad_spec` → `propose_change` (a `check_spec` proposal making the check optional; the attempt stays `suggested` and never runs); `unknown` → `retry_same`, once per task. `auth`, `quota`, `budget`, `denied` and `waited_too_long` are never retried: a `skipped` attempt (reason `not_retryable: <what to do>`) and a `fix_needed` Needs-you item saying what to do (for `waited_too_long`, whose task stays in `review`, the `check_timed_out` item instead). Neither repeats the failure's summary, which the task already shows. `needs_input` and hand-off tasks get no attempt.
+- Strategies: `transient` → `wait_and_retry` after 1, 5, then 25 minutes; `stalled` → `retry_from_checkpoint` (the folder is as the run left it) or `retry_same`; `check_failed` → `retry_with_diagnostics`; `bad_spec` → `propose_change` (a `check_spec` proposal making the check optional; the attempt stays `suggested` and never runs); `unknown` → `retry_same`, once per task. `auth`, `quota`, `budget`, `denied` and `waited_too_long` are never retried: a `skipped` attempt (reason `not_retryable: <what to do>`) and a `fix_needed` Needs-you item saying what to do (for `waited_too_long`, whose task stays in `review`, the `check_timed_out` item instead). Neither repeats the failure's summary, which the task already shows. `needs_input`, `stopped` and hand-off tasks get no attempt.
+- A task whose turn the person stopped ends `failed` with class `stopped` (read from their Stop, never from the text; the row stores `needs_input` with the summary "stopped by the user" and every reader gets `stopped`), whatever the setting and the attempts left, with no Needs-you item, notification or "failed" chat line. The one exception: when its run left open a browser step that may reach outside (below), it has the `fix_needed` item that says to check whether the step went through, since the person can't know that from their Stop. Only the person starts it again (`POST /api/tasks/:id/retry`); mission watch doesn't. A task already handed in stays handed in. A routine run they stopped isn't retried and sends no `routine_failed`; the routine's next scheduled run is unchanged. An archive, a space move, a restart or the silent-turn sweep isn't the person's Stop.
 - Limits, checked when planning and again when starting: a `blocked` task is never moved (`not_retryable`); no attempts left (`no_attempts_left`); `recovery_spent_tokens` plus the average spend per attempt over the recovery budget (`over_recovery_budget`). A limit makes the attempt `skipped` with that reason; a skip for `over_recovery_budget` also gives the failed task a `fix_needed` Needs-you item ("Retry budget used up: raise it or retry by hand.").
 - While attempts are left and AutoFix isn't off, a failure parks the task in `failed` instead of `ready` (no "failed" chat line). The retry moves it `failed → ready` as `Actor::AutoFix`, the only move that actor may make, with a task event of kind `autofix`. A routine run is retried as a new routine run; its task gets `forked_from` = the failed task and counts on from its attempts, and the failed task stays `failed`. That run's trigger is `retry` (History: "Retried automatically"), never `manual`. The person hears about the failure once: no `routine_failed` notice while AutoFix will run it again (`autofix::routine_run_failed`), and the last attempt's says "It was retried once/twice." A routine's task posts no board chat line ("Failed: … Retry it on the board"); its notice and Inbox item already tell the person.
+- One failure parks with AutoFix off too: a runner turn that ended on a busy browser step that may reach outside, while attempts are left. Its "failed" chat line and its `fix_needed` Needs-you item say to check whether the step went through, and the board doesn't start it again by itself. A run that ends any other way after such a step stops in `failed` the same way, on its last attempt too: its lease ran out (a restart in the middle of it, or a card answered since, ends there), the bot let the task go with `ready`, or a check sent back what it handed in. A task the bot blocked, or that went over its budget, stays `blocked` with the same `fix_needed` item. The step is kept with the run's claim (`agent_claims.browser_step`), only for a run of a board task and not for a hand-off or a routine, until the browser answers a later step of that turn, the task goes back to `backlog` or `ready`, or a new run claims it. While it can't be read, the task isn't moved. A mission's watching bot can't send such a task back either, failed or blocked, until the person has put it back; it can still bring it to the person.
 - Recovery spend: a claim taken while an attempt runs carries its `autofix_id`, and that claim's spend (at hand-in and at turn end) also adds to `tasks.recovery_spent_tokens` and the attempt's `tokens_spent`. Plain runs never count as recovery. Token budgets (the task's and the recovery budget) count fresh input, cache writes and output, as Phase A spend does; cached input that is read again (`cache_read`) is left out. `model_usage.cost_usd` is the real-money figure.
 - The retry prompt (runner and `task_claim`) says which attempt it is and why, the failing check and its redacted output, `KWANT_IDEMPOTENCY_KEY=<key>`, and the external tool calls earlier attempts already made. Calls in an attempt's turns record the key in `turn_tool_calls.idempotency_key`.
 - An attempt ends `succeeded` when its task is verified, `skipped` when it is cancelled, `failed` at the next failure.
 - Scheduled attempts live in the table; the scheduler tick runs the due ones, so a restart loses nothing.
-- Notifications: a mission runner turn sends no `turn_finished` of its own (`turn_ended` carries `quiet: true`). After the turn the runner sends one, unless an AutoFix attempt of the task is `scheduled`, so a failing task notifies once, for its final outcome, and a passing one once as before. A runner turn that errored notifies only when its task ended `failed` or `blocked`. Routine retries are new routine runs and notify as routines do.
+- Notifications: a mission runner turn sends no `turn_finished` of its own (`turn_ended` carries `quiet: true`). After the turn the runner sends one, unless an AutoFix attempt of the task is `scheduled`, so a failing task notifies once, for its final outcome, and a passing one once as before. A runner turn that errored (an engine result flagged as an error counts) notifies only when its task ended `failed` or `blocked`, or was handed in (`review` or `verified`) before the error; not for a hand-in when the person stopped the turn. Routine retries are new routine runs and notify as routines do.
 
 ### Workflow changes (person only)
 
@@ -922,14 +937,20 @@ message in the channel with meta
 
 ```json
 {"kind": "handoff_capped", "lead": "<lead id>", "waiting": ["<name>"], "waiting_ids": ["<id>"],
+ "waits_for": {"<id>": "<hand-off id>"},
  "sent": 64, "text": "<the lead's reply>", "user_prompt": "<the person's message>", "resumed": false}
 ```
 
 and text "Paused after 64 hand-offs for one message: A, B not sent yet. Press Continue or say
 "continue" to carry on." It works like the `budget_paused` notice: `POST
 /api/chains/:message_id/continue` (person only; 409 once continued, 410 if the lead is gone), or the
-person typing "continue" while it's the newest bot message. Continuing sets `resumed` true and hands
-only the waiting teammates the lead's reply, with a fresh allowance.
+person typing "continue" while it's the newest bot message. Of two presses at the same moment one
+carries it on. Continuing hands only the waiting teammates the lead's reply, with a fresh allowance.
+It counts `tries` in the meta first and sets `resumed` true once every hand-off is saved, so when a
+restart comes in between, Continue works again and sends only what is missing. `waits_for` says which hand-off
+from before the pause a waiting teammate waits for ("once @A has…"), also when that has ended by
+then: the teammate then gets its result, or doesn't start when it failed or was stopped, as after any
+wait. A notice from an older version has no `waits_for`.
 
 ## 17. Performance Market (Phase D1, report-only)
 
@@ -1021,10 +1042,20 @@ shows as a message in the challenger's or the owner's chat; what the person need
 task's audit.
 
 The challenger's prompt has the task's acceptance, **the owner's result**, its evidence and checks.
-The result is the routine run's reply or the hand-off's result message; otherwise the owner's latest
-reply in the task's chat since the task began. The owner's last two `task_update` notes are added.
-It is quoted as data, secrets masked, at most 3000 characters. With none, the prompt says no result
-was saved.
+The result is the routine run's reply, the hand-off's result message or, for a "worked ahead" task still in
+review as it was posted, that post (never a later reply in the chat); otherwise the reply of the turn
+that handed the task in: the owner's first one in the task's chat since the hand-in, never a later one
+or one from before. Only a real reply counts: a turn waiting for a usage limit, a shared file's line, a
+mission line and a card are passed over, and a turn that was stopped, failed, went silent, hit a limit
+or said nothing leaves none. A mission task its runner did never uses the chat: that turn saves no reply there.
+With no reply, it is the owner's last two `task_update` notes. It is quoted as data, secrets masked, at
+most 3000 characters. With none, the prompt says no result was saved.
+
+**Waiting for the reply.** A turn's reply is saved when the turn ends, after the hand-in. So a check that
+would use a chat reply first waits for the owner's running turn in the task's chat, at most 2 minutes
+(`REPLY_WAIT`); then it goes on with the notes. A turn that is stopped or fails lets it go on at once.
+Meanwhile the audit stays `queued`, holds up no other audit and never moves the task; a task that left
+review by then is skipped.
 
 1. The challenger calls `audit_challenge {audit_id, risks: [{risk, evidence, evidence_ids?}]}` once:
    at most 5 risks, each with evidence (≤1000 chars); `evidence_ids` must be ids of the task's evidence. An empty list
@@ -1459,6 +1490,12 @@ A goal that stops being met opens a **remediation mission** on the Mission Contr
 
 At most 2 attempts per incident (`MAX_ATTEMPTS`), a 10 minute cooldown between them (`COOLDOWN_MS`), `max_fixes_per_day` (default 3; an Investigate plus its Fix counts as one) and the goal's token budget. Past any bound the goal goes `needs_you` with a reason: `budget`, `max_fixes`, `max_attempts`, `fix_failed`, `conflict`, `declined` or `fix_ready` (diagnosis ready, Fix held). A replan logs `replanned`.
 
+When the person stops the Investigate or the Fix, the goal goes `needs_you` with the reason `stopped`. This is no failed attempt: no other one opens in this incident, nothing is sent and the goal reads as Failing, not as a request. The remediation stays open with the stopped task on the board. "Try again" on that task starts it again and the goal follows the same attempt; Fix it isn't offered (`run_task_id` is null), Always fix only sets the mode, and Check now only checks. If the checks pass again, the goal is met and the stopped mission is withdrawn, so the next incident starts fresh. If the person cancels the stopped task or its mission, the link closes with the outcome `stopped` and the goal stays that way for this incident. That is read from the task's own history, so it holds when they cancel before the next tick or over a pause. An Investigate or Fix they cancel without stopping it first closes the link as `cancelled` (reason `declined`), and no other attempt opens in this incident either. If that history can't be read, the tick closes and opens nothing for the goal or its folder and looks again on the next one. The same goes for the rest of what a goal goes by: its incident's start, its earlier attempts and when the last one ended, what it spent, and a re-check still to come. An open attempt that can't be read holds only its own folder, or its space when its goal can't be read either; a goal that can't be read and has no open attempt holds no other. The log names each once until it could be read in between. A goal that would get a fix but was held by such an attempt for an hour logs `no_new_fix` in its timeline, once per incident and never sent; a restart starts the hour again. `goal_title` in it is the goal with that attempt, only when it is the folder's only one and can be deleted now, which lets fixes start there again. Only when the list of open attempts itself can't be read does no goal open one in that tick. If it can't be read who shares a mission, that mission isn't cancelled. Deleting a goal then, or while its own attempts can't be read, fails and changes nothing. A task is withdrawn only from the state the tick read; one tried again meanwhile goes on. Goals that share the mission are all `stopped`; other goals of the folder don't wait for a stopped remediation.
+
+When the Investigate or the Fix ends on a browser step that may have reached outside (§13), `failed` or, on its last attempt, `blocked`, only the person can tell whether it went through. The goal goes `needs_you` with the reason `check_first`. No other attempt opens and kwant doesn't cancel that task; its own Needs you item asks, so the goal sends no notice. The remediation stays open, also over a pause, until the person acts: once they put the task back (Retry, or the backlog for a blocked one) the goal follows the same attempt, and a task or mission they cancel closes the link as `cancelled`. If the checks pass again, the link closes as `not_needed`, but the task stays as it is and its mission stays active and on the board. Goals that share the mission wait with it; other goals of the folder don't. While the goal, its mission, its tasks or how their last run ended can't be read, the tick closes and opens nothing for it.
+
+A goal that breaks again while such a task of an earlier incident still waits goes back to `needs_you` with `check_first`: no attempt opens, and no notice goes out. Once the person puts the task back, the goal is `not_met` and nothing opens beside it while it is queued, running or under review. When it has ended, whichever way, or they cancel it, the new incident gets its own attempts within the usual bounds. An earlier mission with nothing left that waits or runs is cancelled; one with another unfinished task, one added later for example, stays. Always fix on a goal that waits this way only saves the mode and lifts the hold; the status stays until the person has acted. Deleting the goal withdraws everything, an earlier incident's task too, except a mission another goal still has: its task to check stays until that goal is deleted as well.
+
 ### Priority and conflicts
 
 Priority 1/2/3. One remediation per folder runs at a time; a goal that waits is `waiting` with `status_reason` set to the other goal's id. After a verified fix, the folder's other approved goals are re-checked; a goal that flips met to not_met logs `conflict`, goes `needs_you` and gets no automatic fix (so two goals cannot undo each other).
@@ -1479,11 +1516,11 @@ List rows and `GET /api/goals/:id` carry `open_mission {id,title,status,attempt,
 
 ### Timeline events
 
-`investigated`, `fix_approved`, `replanned`, `conflict`, `waiting`, `grouped`, `notice_capped`.
+`investigated`, `fix_approved`, `stopped` (`what`: `look` or `fix`), `replanned`, `conflict`, `waiting`, `no_new_fix`, `grouped`, `notice_capped`.
 
 ### Known limits
 
-Read-only Investigate is enforced by the brief only. A failed Investigate or Fix replans while attempts remain. Typed predicates are not evaluated by a task's own checks: the goal's re-check decides. `from_task` defaults: interval 60 minutes, confirm_failures 2, budget 0, max_fixes 3, priority 2, mode `suggest`.
+Read-only Investigate is enforced by the brief only. An Investigate or Fix that fails by itself replans while attempts remain. A stopped one, or one to check first, tried again may run beside a remediation another goal of the folder opened meanwhile. Typed predicates are not evaluated by a task's own checks: the goal's re-check decides. `from_task` defaults: interval 60 minutes, confirm_failures 2, budget 0, max_fixes 3, priority 2, mode `suggest`.
 
 ## 23. Lessons (0.6.8, self-improving bots round 1)
 
@@ -1500,7 +1537,7 @@ A bot's earlier tasks teach its next ones. Lessons are derived on read from kwan
 | `review` | the person's send-back with a reason | `rejected:<hash of the reason's content words>`; alike reasons (`router::team::alike`) share the first one's key |
 | `goal` | a "Keep this true" goal made from a task the bot finished verified, confirmed not met after that (`goal_lapses_of_bot`) and still `not_met` now | `goal:<goal id>` (one per goal, its newest lapse) |
 
-`quota`, `auth`, `budget`, `transient`, `bad_spec`, `needs_input` and `waited_too_long` are not the bot's doing and never become a lesson. The window is the last 30 days.
+`quota`, `auth`, `budget`, `transient`, `bad_spec`, `needs_input`, `stopped` and `waited_too_long` are not the bot's doing and never become a lesson. The window is the last 30 days.
 
 ### Lines
 

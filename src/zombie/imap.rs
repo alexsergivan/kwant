@@ -7,10 +7,11 @@
 //! error, or written anywhere else. Message text is never logged either: errors name the
 //! folder and the IMAP step, nothing more.
 
+use crate::mail::parse::{field_name, parser};
 use super::{clip, squash, ConvKind, Conversation, MissionSource, Msg, SourceKind, MAX_MESSAGE_CHARS};
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use futures::StreamExt;
-use mail_parser::{Address, HeaderValue, MessageParser};
+use mail_parser::{AddressList, TextList};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -377,15 +378,11 @@ struct Mail {
     bulk: bool,
 }
 
-fn ids(v: &HeaderValue) -> Vec<String> {
-    match v {
-        HeaderValue::Text(t) => vec![t.to_string()],
-        HeaderValue::TextList(l) => l.iter().map(|t| t.to_string()).collect(),
-        _ => Vec::new(),
-    }
+fn ids(v: Option<TextList>) -> Vec<String> {
+    v.map(|l| l.iter().map(str::to_string).collect()).unwrap_or_default()
 }
 
-fn first_addr(a: Option<&Address>) -> (Option<String>, Option<String>) {
+fn first_addr(a: Option<AddressList>) -> (Option<String>, Option<String>) {
     match a.and_then(|a| a.first()) {
         Some(addr) => (addr.address().map(|s| s.trim().to_lowercase()), addr.name().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())),
         None => (None, None),
@@ -401,8 +398,12 @@ pub fn is_noreply(addr: &str) -> bool {
 }
 
 fn parse(raw: &RawMail, me: &[String]) -> Option<Mail> {
-    let m = MessageParser::default().parse(&raw.bytes)?;
-    let header_text = |name: &str| m.header_raw(name).map(|v| v.trim().to_ascii_lowercase());
+    let m = parser().parse(&raw.bytes)?;
+    let header_raw = |name: &str| {
+        let last = m.headers().iter().rfind(|h| field_name(h.name().as_str()).eq_ignore_ascii_case(name))?;
+        std::str::from_utf8(last.raw_value()).ok()
+    };
+    let header_text = |name: &str| header_raw(name).map(|v| v.trim().to_ascii_lowercase());
     let (from, from_name) = first_addr(m.from());
     let from = from.unwrap_or_default();
     let (to, to_name) = first_addr(m.to());
@@ -411,16 +412,16 @@ fn parse(raw: &RawMail, me: &[String]) -> Option<Mail> {
     let auto_submitted = header_text("Auto-Submitted").is_some_and(|v| v != "no");
     let precedence = header_text("Precedence").unwrap_or_default();
     let auto = auto_submitted
-        || m.header_raw("X-Autoreply").is_some()
-        || m.header_raw("X-Autorespond").is_some()
+        || header_raw("X-Autoreply").is_some()
+        || header_raw("X-Autorespond").is_some()
         || precedence == "auto_reply"
         || from.starts_with("mailer-daemon@")
         || from.starts_with("postmaster@")
         || ["out of office", "automatic reply", "auto:", "autoreply", "auto-reply", "abwesenheitsnotiz", "undeliverable", "delivery status notification"]
             .iter()
             .any(|p| lower_subject.starts_with(p) || lower_subject.contains(&format!(" {p}")));
-    let bulk = m.header_raw("List-Id").is_some()
-        || m.header_raw("List-Unsubscribe").is_some()
+    let bulk = header_raw("List-Id").is_some()
+        || header_raw("List-Unsubscribe").is_some()
         || matches!(precedence.as_str(), "bulk" | "list" | "junk")
         || is_noreply(&from);
     let outbound = raw.in_sent || (!from.is_empty() && me.contains(&from));

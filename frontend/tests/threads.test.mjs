@@ -2,13 +2,13 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import ts from 'typescript';
 import { build } from 'esbuild';
 import { serverBrowserLegacy } from './bundle.mjs';
+import { transpile } from './transpile.mjs';
 
 const load = async (path) => {
   const source = await readFile(new URL(path, import.meta.url), 'utf8');
-  const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext } });
+  const outputText = await transpile(source);
   return import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`);
 };
 

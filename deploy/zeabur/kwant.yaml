@@ -1,0 +1,80 @@
+# yaml-language-server: $schema=https://schema.zeabur.app/template.json
+# Prebuilt Zeabur template for kwant: an open-source, self-hosted alternative
+# to Grok Bot, Claude Duet and OpenAI Dots.
+apiVersion: zeabur.com/v1
+kind: Template
+metadata:
+  name: kwant
+spec:
+  description: >-
+    Open-source, self-hosted alternative to Grok Bot, Claude Duet and OpenAI Dots.
+    A team of AI bots on a server you control, on accounts you already pay for.
+  icon: https://kwant.si/favicon.svg
+  tags:
+    - AI
+    - Self-Hosted
+  variables:
+    - key: PUBLIC_DOMAIN
+      type: DOMAIN
+      name: Domain
+      description: HTTPS domain Zeabur binds to kwant.
+  readme: |-
+    # kwant
+
+    kwant is an open-source, self-hosted alternative to Grok Bot, Claude Duet and OpenAI Dots.
+    You get a team of AI bots on your own server: they share chats, hand work to each other,
+    and a task counts as done only when a check passes.
+
+    This template runs the newest released `ghcr.io/alexsergivan/kwnt` image. Data lives on
+    the `/data` volume. Sign in with `KWNT_API_TOKEN` (Zeabur generates it). The public HTTPS
+    address is allowed through `KWNT_ALLOWED_ORIGINS`.
+
+    After deploy, open the service URL and paste the token on the sign-in screen. Then add an
+    AI account you already have (an API key, or a Claude, Codex or Grok sign-in).
+
+    Source: https://github.com/alexsergivan/kwant
+    Site: https://kwant.si
+  services:
+    - name: kwant
+      icon: https://kwant.si/favicon.svg
+      template: PREBUILT_V2
+      domainKey: PUBLIC_DOMAIN
+      spec:
+        source:
+          # :latest on purpose: a template published on Zeabur is a copy of this file, so a version
+          # pinned here would never reach it. Each full release moves :latest; a prerelease doesn't.
+          image: ghcr.io/alexsergivan/kwnt:latest
+        ports:
+          - id: web
+            port: 8799
+            type: HTTP
+        volumes:
+          - id: data
+            dir: /data
+        healthCheck:
+          type: HTTP
+          port: web
+          http:
+            path: /api/health
+        init:
+          - id: chown-data
+            command:
+              - /bin/sh
+              - -c
+              - chown -R 10001:10001 /data
+        env:
+          KWNT_API_TOKEN:
+            default: ${PASSWORD}
+            expose: true
+          KWNT_ALLOWED_ORIGINS:
+            default: https://${PUBLIC_DOMAIN}
+          KWNT_SIGNIN_HINT:
+            default: "Use the token Zeabur made for kwant: open this service's Variables tab and copy KWNT_API_TOKEN."
+        instructions:
+          - type: PASSWORD
+            title: Sign-in token
+            content: ${KWNT_API_TOKEN}
+            category: Credentials
+          - type: TEXT
+            title: Health check
+            content: /api/health

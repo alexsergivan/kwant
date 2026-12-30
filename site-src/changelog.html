@@ -27,6 +27,433 @@ card_art: team
   </div>
 </nav>
 
+<section id="new-01246" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.46</p>
+      <h2>Chats that stay at the newest message when you turn your phone, and answers that come one after the other</h2>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="newest-message-stays-in-view">The newest message stays in view</h3>
+        <p>Turn your phone while a chat shows its newest message, and the chat stays there. With Reduce motion on, kwant also fits its new size at once.</p>
+      </div>
+      <div class="frame">{{shot:v01246-newest-message-stays-in-view|A kwant chat with the bot Ann on a phone held sideways. Ann's newest message, "Every second morning is enough for now", is in view, with the message box below it.}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="checks-that-read-the-answer">Checks that read the answer</h3>
+        <p>When a second bot checks a task that was done in a chat, it can read what the first bot answered there, not only its notes. That gives it more to go on.</p>
+      </div>
+      <div class="frame">{{shot:v01246-checks-that-read-the-answer|The task "Write the shopping list for the picnic", open in kwant. Ann double-checked Cody's task and raised one open risk: "The list is for ten people, not twelve." Cody accepts it. Resolve and Dismiss buttons are below.}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="one-answer-after-the-other">One answer after the other</h3>
+        <p>Send a message while a bot is still making a choice for its last answer, and your message waits for that answer first. So its next reply can build on it.</p>
+      </div>
+      <div class="frame">{{shot:v01246-one-answer-after-the-other|A chat with the bot Ben in kwant. Asked for a picnic poster, Ben picks meadow green, shown as "Decided: Meadow green" with a Change button. Asked for a small basket in the corner, Ben says it's done.}}</div>
+    </div>
+    <div class="rel-also" id="fixes-01246">
+      <h3>Also improved</h3>
+      <div class="rel-areas">
+        <div class="rel-area"><h4>Chat and Inbox</h4><ul><li>When a bot can't start a task it was handed, the chat says so more clearly, with less repetition.</li><li>An error above the message box now stays with the question it belongs to when you step to another.</li><li>The fainter text in a stopped reply, a paused budget and a proposed change is now easier to read.</li><li>When a bot asks you to check something, Needs you makes it easier to see what to do.</li><li>kwant hides keys and passwords in chats and in its own records in a few more cases.</li><li>When a bot stops a chat, a message of yours that waits for a sign-in keeps waiting for its answer.</li><li>Point at a bot that waits for you in the sidebar, and you can read in full what it needs.</li></ul></div>
+        <div class="rel-area"><h4>Bots and teams</h4><ul><li>After the last review round, a bot can answer your question first while the card waits for your choice.</li><li>When a line in a code review is a bit too long, kwant shortens it and keeps the review.</li><li>If kwant can't save your answer, it says so and the question stays open, in Telegram and by email too.</li><li>When a routine has to wait for a sign-in or a new key, its notice and its History say so more clearly.</li><li>On the Routines page, what you type in the add box stays when you turn your phone.</li><li>If the browser stops answering while a bot presses Enter, kwant can ask you to check what happened.</li><li>kwant asks you before a bot pays on a website in one more case.</li><li>kwant checks payment pages more carefully before a bot acts on them.</li><li>After you press Stop, a team on a Framework doesn't start its next step until you write again.</li><li>When a bot hands work to its teammates, it keeps better track of who is still busy in that chat.</li><li>When you write in a task's thread, the bot that handed the task out can read it in its next reply.</li><li>In a team chat, a longer request that matches a bot by only one everyday word now goes to the team's lead.</li><li>If kwant restarts before Continue has sent all the waiting hand-offs, you can press it again.</li><li>A goal that needs fixing keeps your other goals waiting less often.</li><li>When you rename a bot, only its own past messages get the new name, not those of a namesake.</li><li>A bot can look around first and still fetch from GitHub with your connected GitHub account.</li><li>Changing a bot's MCP servers while it works is now handled more reliably.</li><li>A team that works on by itself is clearer about which earlier browser step to check first.</li><li>A few lines about a restart or a stop now spell kwant's name right.</li></ul></div>
+        <div class="rel-area"><h4>Models and usage</h4><ul><li>Bots skip an OpenRouter or NVIDIA account without an API key when they can use another one.</li><li>A bot set to a model by name also runs on that model with a space's own API key, if the provider lists it.</li><li>When an AI account needs an API key and has none, Add key is the main button on its card in Settings.</li><li>When the only API key your bots can use was rejected, kwant tells you to replace that key.</li><li>On a phone, an AI account's name now has the full width in Settings, with its status and switch below it.</li><li>When a model's account has no key, the chat's model picker links straight to that account in Settings.</li></ul></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="new-01245" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.45</p>
+      <h2>A line that says what waits in another chat, and replies that catch up after a stall</h2>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="see-what-waits-in-another-chat">See what waits in another chat</h3>
+        <p>When a bot waits for you in another chat, the line above the message box says what it's waiting for. So you know what it is before you open it.</p>
+      </div>
+      <div class="frame">{{shot:v01245-see-what-waits-in-another-chat|A chat with the bot Ben in kwant. A line above the message box says "Blocked: Pick the day the spring window opens", which waits in another chat, and has an Open button at its end.}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="replies-catch-up-after-a-stall">Replies catch up after a stall</h3>
+        <p>When live updates stall during a long reply, the chat usually catches up by itself. You don't have to reload the page.</p>
+      </div>
+      <div class="frame">{{shot:v01245-replies-catch-up-after-a-stall|A long, finished reply from the bot Cody in kwant: a weekend camping plan with a packing list and a part each for Friday, Saturday and Sunday. It ends with "That’s everything. Have a lovely weekend!"}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="goals-say-what-happened">Goals say what happened</h3>
+        <p>When a goal's fix is cancelled, stopped or put off, the goal says which it was. Open the goal, and its current work reads Cancelled, Stopped or Not now.</p>
+      </div>
+      <div class="frame">{{shot:v01245-goals-say-what-happened|The goal "The shop page opens" in kwant, marked Failing. A box says "The fix was cancelled. Nothing is waiting. If this recovers and breaks again, a bot looks into it." Its current work reads Cancelled.}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="reviews-read-more-of-big-pushes">Reviews read more of big pushes</h3>
+        <p>The review before a push reads up to four times as much of a big push, if its model has room for it. More of your code gets a second look before it goes out.</p>
+      </div>
+      <div class="frame">{{shot:v01245-reviews-read-more-of-big-pushes|A chat with the bot Ann in kwant, with a card named "Before Ann pushes", marked Clear. It says "The review read 57 of 60 files. The other 3 are data, lock, picture or generated files." A list of checks is under it.}}</div>
+    </div>
+    <div class="rel-also" id="fixes-01245">
+      <h3>Also improved</h3>
+      <div class="rel-areas">
+        <div class="rel-area"><h4>Chat and Inbox</h4><ul><li>When Claude's sealed box can't start, the notice in the chat says so once, with one Retry.</li><li>If you send two messages in a chat while signed out, one answer covers both once you sign in again.</li><li>Search shows the bot's name on mission lines, and the filter for one bot finds those lines too.</li><li>When a bot replies in Telegram, the message starts with that bot's name.</li></ul></div>
+        <div class="rel-area"><h4>Models and usage</h4><ul><li>An AI whose API key was rejected says "Key rejected" on its card in Settings and asks for a new key.</li><li>When a bot can't use its model because an API key is missing, the chat's model picker says so.</li><li>When a project map or Jira ticket can't run, kwant more often tells you the right thing to fix.</li></ul></div>
+        <div class="rel-area"><h4>Bots and teams</h4><ul><li>On a small phone, the box for adding a routine shows its whole text, and Run now keeps its room.</li><li>In Dev mode, kwant asks less often about deleting data when a bot clears its own test files.</li><li>In Dev mode, kwant is better at telling which branch a push goes to when a bot works in another folder.</li><li>When you press Continue after a long run of hand-offs, bots pick up results that came in meanwhile.</li><li>A goal that fails again waits for you if its last task still needs your check.</li></ul></div>
+        <div class="rel-area"><h4>Spaces and projects</h4><ul><li>Your other chats keep going while kwant packs a large space for its move to another computer.</li></ul></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="new-01244" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.44</p>
+      <h2>Buttons that stay in view while you read a long question, and accounts without a key under Not used</h2>
+    </div>
+    <div class="row phone-grid">
+      <div class="row-copy">
+        <h3 id="buttons-stay-in-view">Buttons that stay in view</h3>
+        <p>When a bot's question above the message box is long, only its text scrolls. Who it's from and the buttons stay in view, on a small phone too.</p>
+      </div>
+      <div class="phone"><a class="zoom" href="{{root}}assets/media/phone-v01244-buttons-stay-in-view-780.webp" data-caption="A chat with the bot Ben on a small phone. Above the message box a strip says &quot;Ben needs you&quot;, with a long question about a shop window whose text fades out at the bottom. The buttons Mark handled and Answer Ben are in view under it."><img src="{{root}}assets/media/phone-v01244-buttons-stay-in-view-390.webp" srcset="{{root}}assets/media/phone-v01244-buttons-stay-in-view-390.webp 390w, {{root}}assets/media/phone-v01244-buttons-stay-in-view-780.webp 780w" sizes="300px" width="390" height="675" loading="lazy" decoding="async" alt="A chat with the bot Ben on a small phone. Above the message box a strip says &quot;Ben needs you&quot;, with a long question about a shop window whose text fades out at the bottom. The buttons Mark handled and Answer Ben are in view under it."></a></div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="spot-accounts-without-a-key">Spot accounts without a key</h3>
+        <p>In Settings, an account that needs an API key and has none sits under Not used, with Add key right on it. With a key it goes back to its old place.</p>
+      </div>
+      <div class="frame">{{shot:v01244-spot-accounts-without-a-key|The Apps & accounts page in kwant's Settings. Claude, under Used first, and Codex, under If it runs out, both say Ready. Under Not used, the Claude API key account "Workshop" says "No key" and has an Add key button.}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="waiting-tasks-go-on">Waiting tasks go on by themselves</h3>
+        <p>A task that waits for a teammate's result goes on once everything it needs can be read again, without a restart. If that takes more than a few minutes, the chat says so.</p>
+      </div>
+      <div class="frame">{{shot:v01244-waiting-tasks-go-on|A team chat in kwant. Ben finished counting the tents, and under Ann's reply a line says "Cody hasn't started “Write the sale page” yet: it waits for Ben's result, and kwant couldn't read everything it needs to start it. kwant keeps trying by itself."}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="critical-findings-reach-you">Critical findings reach you</h3>
+        <p>On a Framework team that never stops for you, kwant asks you about a critical finding left after the last review, also when it's written like "critical: 1".</p>
+      </div>
+      <div class="frame">{{shot:v01244-critical-findings-reach-you|A team chat in kwant with a card from Ann: "Code review still found 1 critical and 1 important thing to fix in “add a gift notes page”". It says the build went back 3 times already, and has the buttons Fix it and Don’t fix it.}}</div>
+    </div>
+    <div class="rel-also" id="fixes-01244">
+      <h3>Also improved</h3>
+      <div class="rel-areas">
+        <div class="rel-area"><h4>Chat and Inbox</h4><ul><li>The Running now list opens inside the chat, also next to the sidebar and when the Panel is open.</li><li>A chat's name gets more room at the top when the window is narrow or the Panel is open.</li><li>Retry in a chat or on a task asks you to check first when a bot stopped in the middle of a step.</li><li>When a bot asks you to check a step first, the line under the question says when to retry.</li><li>When an old session ends just as you sign in again, kwant opens or offers Try again, not an empty form.</li><li>Webhook notice titles can use plain ' and - for curly apostrophes and long dashes, so check your filters.</li><li>kwant is more thorough about hiding secrets in chats and in its own records.</li></ul></div>
+        <div class="rel-area"><h4>Models and usage</h4><ul><li>When you pick a model, an account that needs an API key and has none is left out until you add the key.</li></ul></div>
+        <div class="rel-area"><h4>Bots and teams</h4><ul><li>In Settings, a coding agent's Last used time is right once you open its Recent activity.</li><li>When you approve a bot's git push origin main, kwant sends it with your connected GitHub account.</li><li>When a bot stops without fixing a push kwant held, the card says so and the push waits for you.</li><li>When a push is too long to review whole, kwant reads the code first and says how many files it read.</li><li>A routine that comes due while your AI account is signed out waits, and runs after you sign in.</li><li>On a phone, the play icon on a routine's Run now button is its full size again.</li><li>A team lead isn't pushed on while kwant can't check whether its team is still working.</li><li>Only your own Stop in a chat keeps a routine or a goal's step from being tried again.</li></ul></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="new-01243" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.43</p>
+      <h2>A sign-in form that keeps your place, and a sign-in page that says when it gets no answer</h2>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="keep-your-place-at-sign-in">Keep your place at sign-in</h3>
+        <p>When kwant doesn't answer for a moment while you sign in, the form stays open with what you pasted and the code you're waiting on.</p>
+      </div>
+      <div class="frame">{{shot:v01243-keep-your-place-at-sign-in|kwant's sign-in form, still open while kwant doesn't answer. The pasted sign-in link is still in the box, shown as dots, and a red line below it says "Could not reach the server."}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="know-when-sign-in-is-stuck">Know when sign-in is stuck</h3>
+        <p>When kwant doesn't answer a sign-in link for 15 seconds, the page says so. You can try again or sign in another way, and a late answer still signs you in.</p>
+      </div>
+      <div class="frame">{{shot:v01243-know-when-sign-in-is-stuck|kwant's sign-in form. Under the pasted sign-in link, shown as dots, an amber line says "kwant hasn’t answered this sign-in link yet. It may be used up, because each link works once. Make a new one, or sign in another way."}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="which-account-needs-you">See which account needs you</h3>
+        <p>Press Draw again on a project map, or Start again on a Jira ticket, and kwant names the account that is signed out or out of usage.</p>
+      </div>
+      <div class="frame">{{shot:v01243-which-account-needs-you|The Map tab of a space's Dev desk. A red banner says "Couldn’t draw the map: The sign-in for the Claude account "Studio" no longer works. Sign in again in Settings › This space › Apps & accounts. The last map is shown." beside a Try again button. The last map of demo-app is below it.}}</div>
+    </div>
+    <div class="rel-also" id="fixes-01243">
+      <h3>Also improved</h3>
+      <div class="rel-areas">
+        <div class="rel-area"><h4>Chat and Inbox</h4><ul><li>A message you send while signed out is kept for a day, and its bot answers once you sign in again.</li><li>In light mode, the words on amber buttons and notes are easier to read, also under the mouse.</li><li>When a bot needs you in another chat, the line that takes you there also shows if something else waits here.</li><li>Retry shows a bot's open question first when it asked you to check something before going on.</li><li>When a bot was cut off while sending something, its row in the sidebar starts with what to check.</li><li>With Reduce motion on, a bot's row in the sidebar stays readable when it starts to wait for you.</li></ul></div>
+        <div class="rel-area"><h4>Models and usage</h4><ul><li>An account whose API key was refused now says Key rejected, with a Replace key button.</li><li>When you remove your last API key, the chat asks you to add an account instead of blaming the old key.</li></ul></div>
+        <div class="rel-area"><h4>Bots and teams</h4><ul><li>When one message asks four teammates who wait for each other, all four start in the right order.</li><li>When a code review still finds something after three rounds, the team fixes it or asks you.</li><li>A routine that waits for you to sign in isn't shown in red as failed, and Open routine takes you to it.</li><li>When a routine stops after a browser step, its row in Routines says what to check first.</li><li>A routine you stop by hand now says when there is something to check before you run it again.</li><li>Bots are more careful after a browser click that didn't get an answer.</li><li>Tidier hiding of passwords and keys in the line that says why a bot's task stopped.</li><li>Fewer false key warnings when a bot writes an ordinary sentence with the word Bearer in it.</li></ul></div>
+        <div class="rel-area"><h4>Spaces and projects</h4><ul><li>When a space moves to another computer, its budget notices and tool lists keep their details.</li></ul></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="new-01242" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.42</p>
+      <h2>A heads-up before a Claude sign-in ends, and a sidebar that says what a bot waits for</h2>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="know-before-sign-in-ends">Know before a sign-in ends</h3>
+        <p>kwant tells you some days before a Claude sign-in ends, in Settings and in Needs you, so you can sign in again before your bots stop.</p>
+      </div>
+      <div class="frame">{{shot:v01242-know-before-sign-in-ends|Apps & accounts in kwant's settings. The Claude account Studio, used first, says in amber "This sign-in ends by Tue, Dec 29. After that, bots can't use it." with a Sign in again button below.}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="what-a-bot-waits-for">See what a bot waits for</h3>
+        <p>In the sidebar, a bot that waits for you now says what for on a line of its own. You know what it needs before you open the chat.</p>
+      </div>
+      <div class="frame">{{shot:v01242-what-a-bot-waits-for|Three bots in kwant's sidebar beside an open chat with Ben. Ann's row says "Waiting for you" and, on the line below, "Wants to send an email". Ben and Cody are standing by.}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="keep-what-you-typed">Keep what you typed</h3>
+        <p>When kwant doesn't answer for a moment, for example right after you change networks, the app stays open with what you typed.</p>
+      </div>
+      <div class="frame">{{shot:v01242-keep-what-you-typed|A chat with the bot Ben. A small sign under the chat's name says "Offline · reconnecting…", and the half-written message "Yes, please send the order. And can you check if the" is still in the message box.}}</div>
+    </div>
+    <div class="rel-also" id="fixes-01242">
+      <h3>Also improved</h3>
+      <div class="rel-areas">
+        <div class="rel-area"><h4>Chat and Inbox</h4><ul><li>When something holds back live updates, you can still send messages.</li><li>When a bot has several things waiting for you, its row shows the question to check first.</li><li>When a newer message replaces a browser step kwant promised to try again, the chat says so.</li><li>With two or more spaces, webhook notice titles can use "-" instead of "·", so check your filters.</li></ul></div>
+        <div class="rel-area"><h4>Bots and teams</h4><ul><li>A routine that comes due while your AI account is signed out runs after you sign in again.</li><li>Board tasks and routines that stop after a browser step now say what to check first.</li><li>When kwant runs a failed routine again, the bot knows why the last run failed.</li><li>A routine stays stopped when you press Stop in a thread, or in the bot's chat after it went quiet.</li><li>On a Framework team, the next step goes on when you check a browser step up to a week later.</li><li>A Framework bot is reminded to check its earlier browser step before it carries on.</li><li>If kwant can't look up a team's earlier tasks, the chat says who wasn't sent new work.</li></ul></div>
+        <div class="rel-area"><h4>Models and usage</h4><ul><li>When your bots can't work because an account is signed out, the chat and the sidebar say which one.</li><li>On your own server, Node and Codex start again in a Docker image built with KWNT_CLIS.</li></ul></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="new-01241" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.41</p>
+      <h2>Bots that can change filled-in fields</h2>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="change-filled-fields">Bots can change filled-in fields</h3>
+        <p>When a field on a website is already filled in, your bots can now replace its text. Before, they could only add to it.</p>
+      </div>
+      <div class="frame">{{shot:v01241-change-filled-fields|A chat with the bot Ann beside Ann's browser. Asked to change a trail guide's title, Ann says the old title, "Lake walk", is replaced with "Fox Hollow loop" and nothing is saved yet. The Title field on the page says Fox Hollow loop.}}</div>
+    </div>
+    <ul class="rel-hi">
+      <li id="connect-github-in-place">{{icon:wn-space}}<h3>Connect GitHub where you paste</h3><p>Paste a repo before GitHub is connected, and kwant shows a Connect GitHub button right there. Connect from the Dev mode card, and it starts watching the repo you pasted.</p></li>
+      <li id="next-account-steps-in">{{icon:wn-model}}<h3>Sign in again from the chat</h3><p>When your Claude sign-in runs out, your next account answers. With no other account, the chat can now say so and show a Sign in again button.</p></li>
+    </ul>
+    <div class="rel-also" id="fixes-01241">
+      <h3>Also improved</h3>
+      <div class="rel-areas">
+        <div class="rel-area"><h4>Chat and Inbox</h4><ul><li>In the bot list, a bot with several things waiting for you shows the one that has waited longest.</li><li>After the connection drops, chats start updating again by themselves, even when kwant is slow to answer.</li><li>When live updates can't connect, kwant says it's reconnecting and tries again by itself.</li><li>The start screen says after 15 seconds that kwant isn't answering and offers Try again.</li><li>Live updates connect right away when kwant runs behind an nginx proxy with its default settings.</li><li>When a routine stops after a browser step, the Inbox and Needs you say what to check first.</li></ul></div>
+        <div class="rel-area"><h4>Bots and teams</h4><ul><li>When a teammate's work gets stuck, the hand-off now says so and shows as failed.</li><li>When a routine gets stuck, its run now says so instead of saying that you stopped it.</li></ul></div>
+        <div class="rel-area"><h4>Spaces and projects</h4><ul><li>When kwant can't draw a project map, look at an idea or read a Jira ticket, it can now tell you why.</li></ul></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="new-01240" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.40</p>
+      <h2>More web forms your bots can fill in, and what you stop stays stopped</h2>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="more-web-forms">Bots fill in more web forms</h3>
+        <p>Bots can now fill in text editors, tag boxes and dropdowns that a website left without a name.</p>
+      </div>
+      <div class="frame">{{shot:v01240-more-web-forms|A chat with the bot Ann beside Ann's browser. Asked to fill in a new trail guide form, Ann has filled in the title, two tags, a difficulty dropdown and a description, and says it isn't saved yet.}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="stays-stopped">What you stop stays stopped</h3>
+        <p>Stop a board task, a routine run or a goal's fix and it stays stopped until you start it again, with no new attempts and no questions about it.</p>
+      </div>
+      <div class="frame">{{shot:v01240-stays-stopped|The Mission board. The task Sort the summer photos by trail is in Review, marked Failed and Stopped (try 1 of 3), with a Try again button under it.}}</div>
+    </div>
+    <div class="rel-also" id="fixes-01240">
+      <h3>Also improved</h3>
+      <div class="rel-areas">
+        <div class="rel-area"><h4>Bots and teams</h4><ul><li>When work fails after a browser step that may already have sent something, kwant asks you to check first in more cases.</li><li>When a model fails while a bot works in the background, its error isn't posted as the bot's answer.</li><li>When a board task stops after its last attempt, the chat says what went wrong in one short line, for example that Claude couldn't be started.</li><li>In #general, a question about kwant goes to Pip even when it starts with words like "Actually", and your "yes" goes to the bot that offered to go on.</li><li>With Dev mode on, a bot can say an episode or a post is live without having to prove a deploy.</li></ul></div>
+        <div class="rel-area"><h4>Chat and Inbox</h4><ul><li>"While you were away" runs only in your own chats, not in a Telegram customer's or a front desk guest's. If you stop work handed over for one of them, they're told once that a person will reply.</li><li>On a phone, the menu behind + in the message box fits the screen, so nothing in it is cut off.</li><li>If kwant stops answering while the app opens, it says so after 15 seconds, keeps trying, and opens by itself where you left off once kwant is back.</li><li>After you let a bot's push go, its card says "Pushed" only once the push has really gone, and "Maybe pushed" when GitHub didn't answer in time.</li><li>In the light theme, labels on solid purple are white and easy to read: buttons, counts, and the day you choose when you book a time from a bot's page in Telegram.</li><li>Many icons are redrawn a little, from the latest Lucide set, and screen readers skip the ones that only decorate.</li><li>Notices sent to ntfy show Ukrainian and German letters and emoji in the title, not question marks.</li><li>Long HTML mails are read faster, so a bot can start working on them sooner.</li><li>Text after an @ now reaches Claude and Grok as plain text in two more cases.</li></ul></div>
+        <div class="rel-area"><h4>Spaces and projects</h4><ul><li>Archived spaces says when its list doesn't load and offers Retry, so it never loads forever.</li></ul></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="new-01239" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.39</p>
+      <h2>Kwant on Kubernetes, and one yes for merging</h2>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="helm-chart">Run kwant on Kubernetes</h3>
+        <p>A new Helm chart installs kwant on your own cluster with one command and keeps its data on a volume. It runs kwnt alone, so add an API key in the app. The install page shows how to put it on your own address.</p>
+      </div>
+      <div class="frame">{{shot:v01239-helm-install|The Kubernetes (Helm) section of kwant's install page. One helm install command, then a kubectl port-forward command that opens kwant at 127.0.0.1:8799. Below them are the command that prints the token and the start of an ingress example.}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="always-allow-merging">Approve merging just once</h3>
+        <p>Press Always allow when a bot asks to merge, and it may merge its own finished pull requests in chats and routines too, once checks pass. A merge rule you wrote yourself still comes first.</p>
+      </div>
+      <div class="frame">{{shot:v01239-allowed-without-asking|Ann's settings in kwant, with Allowed without asking open. It has one row: Pushing to the watched branch in Trailhead Outfitters, in every chat and routine, allowed just now, with a Take back button.}}</div>
+    </div>
+    <div class="rel-also" id="fixes-01239">
+      <h3>Also improved</h3>
+      <div class="rel-areas">
+        <div class="rel-area"><h4>Bots and teams</h4><ul><li>In #general, your answers go to the bot that asked, even when they mention kwant, and questions about kwant go to Pip. A "yes" after a routine's post goes to that routine's bot.</li><li>When the model fails during a board task, a goal draft or a skill draft, you now see its error as the reason. After an error that may pass, a board task waits about a minute before its first retry.</li><li>When a sign-in card has gone unanswered for 30 minutes or more and the bot needs its browser, kwant closes the card, says so in the chat and the bot carries on. Done or Skip on an old card now picks up the newest job it was blocking.</li><li>If the disk filled up while you saved your settings, kwant could say "saved" and keep the old value. Now it says so and names the setting it couldn't save.</li><li>After a full disk, saving works again as soon as there is space, without restarting kwant. New teams and bots could keep failing until a restart.</li><li>When a bot needs you to do a step in its browser, such as signing in, kwant and the bot now call the card's buttons by their real names, Done and Skip.</li><li>When a board task fails because Claude, Codex or Grok couldn't be started, AutoFix now waits 1 minute, then 5, before it tries again, and the board shows when. Before, it tried again at once, and only once.</li><li>Sign-in filling is more careful about which form it fills.</li></ul></div>
+        <div class="rel-area"><h4>Chat and Inbox</h4><ul><li>After you let a push go, its card no longer links to a deploy, deletion or payment by the same bot. It also stops saying pushes always ask when you can choose Always allow.</li><li>A bot's new question in a plain message now gets its reminder, even when an older one is unanswered.</li><li>Pip's help: tapping a suggestion shows your question at the bottom at once, and a failed send keeps the box in view.</li><li>When Claude, Codex or Grok can't be started, the reply is marked as failed and asks you to check that it's installed. A hand-off or a routine then counts as failed too, not as done.</li><li>Grok bots answer in very long chats again. On Linux, a long enough chat stopped Grok from starting. Grok also gets the whole chat now, where it could be given only parts of a long one.</li><li>An @ in a message now reaches Claude and Grok as plain text.</li><li>A reply that kwant runs again keeps the options it started with.</li></ul></div>
+        <div class="rel-area"><h4>Spaces and projects</h4><ul><li>Connecting a coding agent: if a space's bots can't be loaded, the form says so and offers Retry, instead of saying the space has no bots yet.</li><li>Settings › Coding agents: while your spaces load, or if they can't be loaded, a connection shows how many spaces it reaches. Once they are here, it shows their names.</li><li>Settings › Coding agents: a connection that reaches an archived space now shows its name, for example "Home (archived)".</li><li>Settings › Coding agents: if a list takes too long to load, it now says so and offers Retry, instead of loading forever.</li></ul></div>
+        <div class="rel-area"><h4>Models and usage</h4><ul><li>A Claude reply's details name the model that really wrote it, also after an upgrade or a model switch.</li></ul></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="new-01238" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.38</p>
+      <h2>Claude Opus 5.6 and Sonnet 5.6, and time limits that really stop the work</h2>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="claude-5-6-models">Claude Opus 5.6 and Sonnet 5.6</h3>
+        <p>Both are in the model picker, with price and context size. With Claude Code you need version 2.1.354 or later; an older one still runs 5.5, and kwant shows that.</p>
+      </div>
+      <div class="frame">{{shot:v01238-claude-models|The model picker for Ann. Claude Opus 5.6 is picked, at $4 in and $20 out per million tokens; Claude Sonnet 5.6 is below it at $2 and $10. Both have a 1M context.}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="cut-off-turn-stops-its-program">Time limits really stop the work</h3>
+        <p>When a job hits its time limit, its program now stops too. What it used counts toward your daily spending stop and the bot's budget, so you may reach either a little sooner.</p>
+      </div>
+      <div class="frame">{{shot:v01238-daily-stop|Settings, All spaces, Usage. The daily spending stop is set to 2,000,000 tokens and 5 dollars a day. Today's use is 1,284,600 tokens and $3.18, with the last 7 days in a chart below.}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="team-names-with-accents">Teams with accents get your message</h3>
+        <p>Type @équipe just as the team Équipe is written, accent and all, and your message goes to that team. Two bots called Zoe and Zoë are told apart too.</p>
+      </div>
+      <div class="frame">{{shot:v01238-team-accent|The channel #spring-sale. You wrote @équipe can you look? and Marie, from the team Équipe, answers. A new message to @équipe is being typed, and the line below it says Answers: Équipe.}}</div>
+    </div>
+    <div class="rel-also" id="fixes-01238">
+      <h3>Also improved</h3>
+      <div class="rel-areas">
+        <div class="rel-area"><h4>Bots and teams</h4><ul><li>Your answer in a channel goes to the bot that asked, even if its daily routine posted in between.</li><li>A bot's next question gets its own reminder, even if you never answered the card it reminded you of.</li><li>The "N working" count at the top of a chat leaves out bots that only wait for their usage limit.</li><li>A message that pretends to be from you now keeps its real writer's name in summaries and quoted replies.</li></ul></div>
+        <div class="rel-area"><h4>Chat and Inbox</h4><ul><li>Type @José and the list stays open, the whole name is coloured, and the line below says who will answer.</li></ul></div>
+        <div class="rel-area"><h4>Results</h4><ul><li>Pressing Approve just as kwant finishes a re-check no longer spends an extra AI turn on a second one.</li></ul></div>
+        <div class="rel-area"><h4>Spaces and projects</h4><ul><li>Connecting a coding agent works right after you open Settings, with your current space already ticked. If your spaces can't be loaded, the form says so and offers Retry.</li></ul></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="new-01237" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.37</p>
+      <h2>Honest status while a bot waits</h2>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="sidebar-parked-bot-standing-by">Honest status while a bot waits</h3>
+        <p>A bot paused for its usage limit, with nothing for you to see, now shows Standing by in the sidebar, with the time it's back.</p>
+      </div>
+      <div class="frame">{{shot:v01237-standing-by|The Mission board with the sidebar open: Ann is Working, and Ben is Standing by, back at 6:45 PM after a usage limit.}}</div>
+    </div>
+    <div class="rel-also" id="fixes-01237">
+      <h3>Also improved</h3>
+      <ul>
+        <li>When a bot replies to a message, the bot that answers is now told which bot replied, not that you did.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section id="new-01236" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.36</p>
+      <h2>Search that takes you to the answer, and names with accents that find their bot</h2>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="search-lands-on-the-answer-card">Search takes you to the answer</h3>
+        <p>Pick an answer in search, and the chat opens at the question card it was given on, lit up. Jumps to messages far up a chat no longer stop short.</p>
+      </div>
+      <div class="frame">{{shot:v01236-search-answer|A chat with Ben opened at the question card an answer was given on. The card is lit up with a gold outline and shows the answer: Friday, April 9, right after the newsletter.}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="whats-new-polish">What's new is easier to scan</h3>
+        <p>Each highlight has its own icon, and the smaller changes are grouped by area, so you quickly find what matters to you.</p>
+      </div>
+      <div class="frame">{{shot:v01236-whats-new-sheet|The What's new in kwant 0.12.36 sheet: four highlights, each with its own pixel icon, and below them Also improved, where smaller changes are grouped by area, starting with Results.}}</div>
+    </div>
+    <ul class="rel-hi">
+      <li id="accented-name-reaches-its-bot">{{icon:wn-bot}}<h3>Names with accents find their bot</h3><p>Type @José or @Zoë just as the name is written, accent and all, and your message goes to that bot.</p></li>
+      <li id="ollama-window-too-small">{{icon:wn-model}}<h3>Clearer help for Ollama models</h3><p>If your Ollama model reads less of the chat than your bot sends, kwant says so in the chat and names the setting to raise.</p></li>
+    </ul>
+    <div class="rel-also" id="fixes-01236">
+      <h3>Also improved</h3>
+      <div class="rel-areas">
+        <div class="rel-area"><h4>Results</h4><ul><li>Copying a result as Markdown or CSV keeps file names, paths and links exactly as shown.</li><li>Key-number tiles in replies show long labels in full, also on a phone.</li><li>Diagrams in replies look a little different: straighter arrows, two-sided mind maps and dated Gantt charts.</li></ul></div>
+        <div class="rel-area"><h4>Spaces and projects</h4><ul><li>Every Copy button now works when you open kwant at a plain http address on your home network.</li></ul></div>
+        <div class="rel-area"><h4>Chat and Inbox</h4><ul><li>Inbox: once Approve all finishes, its card leaves the list, so the same approvals can't be sent twice.</li><li>Bots can mention packages like @types/node without a "not sent to" line under the reply.</li><li>Japanese, Chinese and Korean input: confirming a word on a page you share no longer sends a guest's message.</li><li>In a restored channel, questions the archive closed say so, instead of saying you skipped them.</li></ul></div>
+        <div class="rel-area"><h4>Bots and teams</h4><ul><li>A bot waiting for its usage limit now shows when it's stuck, has something to review or has finished.</li><li>Bots now work ahead in a quiet chat only after you write there, so a daily routine sets off no extra runs.</li><li>When one bot messages another, summaries and quoted replies now name that bot as the writer, not you.</li><li>When a bot's tools fail to start, the bot reads kwant's note as a notice, not as its own words.</li></ul></div>
+        <div class="rel-area"><h4>Models and usage</h4><ul><li>Bots on a Custom API now record the real token counts your server reports.</li></ul></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="new-01235" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.35</p>
+      <h2>Typing in Japanese, Chinese and Korean, and long answers that arrive whole</h2>
+    </div>
+    <ul class="flist">
+      <li id="enter-waits-for-ime" class="span3"><h3>Type in Japanese, Chinese and Korean</h3><p>The Enter that confirms a word now only confirms it, so a half-typed message never goes out early, in your chats or in replies to guests.</p></li>
+      <li id="typed-answer-reaches-bot-whole" class="span3"><h3>Long answers arrive in full</h3><p>Answers you type in the chat or send from Telegram reach your bot whole. Past 2,000 characters, a question card shows the count and holds Send, so nothing is cut silently.</p></li>
+      <li id="draft-stays-in-its-chat" class="span3"><h3>Drafts stay in their own chat</h3><p>A half-typed message and its files now stay in the chat you wrote them in, ready when you come back to it.</p></li>
+      <li id="framework-approval-wrong-card" class="span3"><h3>Framework steps need the right yes</h3><p>On a Framework that never stops, saying yes to a different question, like deleting old migrations, no longer approves the step. Only its own card does.</p></li>
+      <li id="fixes-01235" class="span3"><h3>Smaller changes in 0.12.35</h3><p>Japanese, Chinese and Korean input: confirming a word no longer picks a search result or adds a half-typed tag. On a phone, the Running now list fits the screen, with every bot's face and name. Messages with an @name nobody has, like @types/node, now go through and get an answer. On Linux, bots on Claude or Codex now keep answering when a chat grows very long. Copy works in chats, result cards and Pip when you open kwant at a plain http address. Task checks read in plain words, like "File exists", on the card and when you copy them. Pages in a bot's browser open about a second faster when the browser is quiet. A long answer you send from Telegram or email now shows whole in the question card, folded with Show all. A very long email answer no longer stalls a bot: it gets the first part and a note that the rest was cut. If a hand-off's result can't be posted, the Inbox now says so and links to the hand-off. A bot's avatar tip names its model in full, like "Runs on Claude Haiku 5.5". In long chats on API-key models, a bot no longer mistakes its own guesses for your decisions. Moving a space to your server: Stop and Move show progress, and explain why when they fail. Moving a space to your server now names the bots it is still waiting for. When a linked repo can't be read, the project map and the Map tab now say so plainly. If an API key or usage limit can't be saved, for example when the disk is full, Settings now says so. Loose ends shows your own quiet pull requests and issues as having no activity, not as unanswered. You can add the next letter as soon as the last one shows as read. On a quiz's results card, Keep now clears an earlier delete error. An unopened quiz's From anywhere tab now explains that its link is made when you open the quiz. Saving a bot name over 40 characters now shows kwant's own clear message. A space's 60 daily minutes of video transcripts stay counted after a restart. Gathering reminders that start with the price no longer begin with a stray space. When a bot's Ollama model can't use tools, the reply now says so and tells you to pick a model that supports them in the bot's settings. Before, it showed only the raw error.</p></li>
+    </ul>
+  </div>
+</section>
+
+<section id="new-01234" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.34</p>
+      <h2>Smaller changes in 0.12.34</h2>
+    </div>
+    <div class="phone-grid">
+      <div class="row-copy">
+        <h3 id="fixes-01234">Smaller changes in 0.12.34</h3>
+        <p>When every browser page is in use, a job's live view now says so in one plain line: "The browser is full right now: every page is in use. Try again in a few minutes." Before, it showed the bots' own "kept retrying this step" text. If the tool directory's registry keeps sending empty pages, the background sync now stops after five in a row, instead of asking for up to 5,000 empty pages. A page with any entry still resets the count, so a normal sync reads every page as before. On a phone, a Pros or Cons cell that says "None.", "N/A." or "n/a." is now plain text, the same as "None" without the full stop. Before, it got a red or green mark as if it were a real point. A cell that starts with None but says more, like "None of the plans include email.", keeps its mark. After a page loads, the app warms up some panels in the background. In a browser it no longer downloads the Move space dialog (which only the desktop app shows), and it fetches the Dev desk Map only when Dev mode may be on. Hovering or focusing the Map tab still fetches it, so nothing opens slower.</p>
+      </div>
+      <div class="phone">{{shot:phone-v01234-comparison-none-plain|On a phone, a comparison shown as cards: Cons says None. and N/A. as plain text, and only the real con, Too small for family tents, has a red minus.|300px}}</div>
+    </div>
+  </div>
+</section>
+
 <section id="new-01233" class="fgroup">
   <div class="wrap">
     <div class="section-head">
@@ -1889,7 +2316,7 @@ card_art: team
         <h3 id="model-badge">Each bot's AI on its avatar</h3>
         <p>A small mark at the bottom left of a bot's avatar shows the AI it runs on: Anthropic, OpenAI, xAI, Ollama, a chip for a custom engine, or ✦ when Laya picks the model. While a bot works, the mark shows what it runs on right now and changes if the bot moves to another engine. A resting bot that Laya picks for shows its last reply's mark, faded, with a small ✦. A pinned bot whose engine is signed out, off or not set up is greyed, and the tooltip says why: <strong>Runs on Claude · Sonnet · signed out</strong>. Running out of usage doesn't grey it.</p>
       </div>
-      <div class="frame">{{shot:v097-model-badge|The Shop team chat in Trailhead Outfitters. Ann, Ben and Cody each answer with their avatar mark: Anthropic on Ann and Ben, OpenAI on Cody. Ben's reply chip reads "Claude · Sonnet · This machine". In the sidebar, the tooltip "Runs on Claude · Sonnet" is open next to Ben.}}</div>
+      <div class="frame">{{shot:v097-model-badge|The Shop team chat in Trailhead Outfitters. In the sidebar, each bot's avatar has a small AI mark: Anthropic on Ann and Ben, OpenAI on Cody. The tooltip "Runs on Claude · Sonnet" is open next to Ann.}}</div>
     </div>
     <div class="row">
       <div class="row-copy">
@@ -2139,7 +2566,7 @@ card_art: team
     </div>
     <div class="grid two">
       <article class="card" id="isolation-notice">
-        <span class="shot">{{shot:v077-isolation-notice-card|Close-up of a notice in a kwant chat: Ann didn't reply because Claude's sealed box couldn't start, and nothing ran on this computer while key protection is on. Retry and Computer settings buttons.|(max-width: 720px) 100vw, (max-width: 1024px) 50vw, 570px}}</span>
+        <span class="shot">{{shot:v077-isolation-notice-card-then|Close-up of a notice in a kwant chat: Ann didn't reply because Claude's sealed box couldn't start, and nothing ran on this computer while key protection is on. Retry and Computer settings buttons.|(max-width: 720px) 100vw, (max-width: 1024px) 50vw, 570px}}</span>
         <div class="card-body"><h3>Nothing runs unprotected</h3><p>With the setting on, a reply that can't run isolated stops with a card that says why, such as Docker not running or Claude's VM still setting up, and links to the setting. It never falls back to your computer. When Docker is down the switch is greyed out, but a switch that's already on can still be turned off. <a href="docs/agents-in-vm.html#cant-run">When it can't run</a></p></div>
       </article>
       <article class="card" id="bring-your-bots">
@@ -2224,7 +2651,7 @@ card_art: team
         <div class="card-body"><h3>Ready-made teams</h3><p>Create an Inbox, Sales or Coding team in one step. The preview shows who's in it and lets you rename them. It also lists the team's skills, its routine (off until you turn it on) and what the team will never do. One Undo removes all of it. <strong>Suggest members from the code</strong> reads a repo and suggests 2 to 6 bots, each with its reason, and says so when it can't tell. <a href="docs/bots-and-teams.html#ready-made">Start a team</a></p></div>
       </article>
       <article class="card" id="jira">
-        <span class="shot">{{shot:v075-jira-card|A Jira ticket in kwant marked Working, with the brief its bot wrote: a goal and four done-when checks, each linked back to the ticket.|(max-width: 720px) 100vw, (max-width: 1024px) 50vw, 570px}}</span>
+        <span class="shot">{{shot:v075-jira-card-then|A Jira ticket in kwant marked Working, with the brief its bot wrote: a goal and four done-when checks, each linked back to the ticket.|(max-width: 720px) 100vw, (max-width: 1024px) 50vw, 570px}}</span>
         <div class="card-body"><h3>Work from Jira tickets</h3><p>Connect Jira Cloud or Data Center in Dev mode, and the tickets you hand over appear on the Dev desk's <strong>Tickets</strong> tab. A bot reads each one, writes a brief with its sources, asks what's unclear, then builds. The card follows the ticket to landed and says <strong>Matches the ticket</strong> only when every done-when line is met. Your bots never move or close tickets. <a href="docs/dev-mode.html#jira">Connect Jira</a></p></div>
       </article>
       <article class="card" id="telegram">
@@ -2288,7 +2715,7 @@ card_art: team
         <h3>Connected in a minute</h3>
         <p>Name the connection, pick its spaces and bots, and copy the one-line setup for Claude Code, Codex or Cursor. Its first ask shows up under <strong>Recent activity</strong>, and the bot's thread is in kwant for you to read along. Each connection can make 60 asks an hour, and its work counts toward the spending stop.</p>
       </div>
-      <div class="frame">{{video:clip-v074-coding-agents|Demo: in Settings, All spaces, Coding agents, a new connection is created and named, its Claude Code setup line is copied, and Done is pressed. A moment later its first request comes in, and Recent activity on the connection shows Asked Ann.}}</div>
+      <div class="frame">{{video:clip-v074-coding-agents-then|Demo: in Settings, All spaces, Coding agents, a new connection is created and named, its Claude Code setup line is copied, and Done is pressed. A moment later its first request comes in, and Recent activity on the connection shows Asked Ann.}}</div>
     </div>
     <div class="grid two">
       <article class="card" id="spend-notice">
@@ -2364,7 +2791,7 @@ card_art: team
     </div>
     <div class="grid two">
       <article class="card" id="team-repos">
-        <span class="shot">{{shot:v072-dev-repos-card|The repo list on the Dev desk, under the line Watching 3 of 4 repos, 1 needs you. The Shop, Storefront and Payments teams' repos each read Watching, checked 19:00. The Ops team's demo-org/warehouse-ops says Needs your GitHub connection in amber.|(max-width: 720px) 100vw, (max-width: 1024px) 50vw, 570px}}</span>
+        <span class="shot">{{shot:v072-dev-repos-card-then|The repo list on the Dev desk, under the line Watching 3 of 4 repos, 1 needs you. The Shop, Storefront and Payments teams' repos each read Watching, checked 19:00. The Ops team's demo-org/warehouse-ops says Needs your GitHub connection in amber.|(max-width: 720px) 100vw, (max-width: 1024px) 50vw, 570px}}</span>
         <div class="card-body"><h3>Every team's repo</h3><p>Dev mode finds each team's repo: its repo link, or its folder when that folder is a git checkout. Each repo is checked on its own. One that loses its GitHub connection or can't be found shows on its own row with one fix, <strong>Connect GitHub</strong>, <strong>Link a repo</strong> or <strong>Remove</strong>, and the others keep going. <a href="docs/dev-mode.html#turn-on">How it finds repos</a></p></div>
       </article>
       <article class="card" id="dev-explainer">
@@ -2404,7 +2831,7 @@ card_art: team
     </div>
     <div class="grid two">
       <article class="card" id="post-to-github">
-        <span class="shot">{{shot:v071-post-github-card|The findings on review card #24 after posting, ending in a green line: Posted 13:42 as @demo-bot, 2 inline comments, with View on GitHub.|(max-width: 720px) 100vw, (max-width: 1024px) 50vw, 570px}}</span>
+        <span class="shot">{{shot:v071-post-github-card-then|The findings on review card #24 after posting, ending in a green line: Posted 13:42 as @demo-bot, 2 inline comments, with View on GitHub.|(max-width: 720px) 100vw, (max-width: 1024px) 50vw, 570px}}</span>
         <div class="card-body"><h3>Post to GitHub</h3><p>A review card goes onto its pull request as one review comment, posted as you and pinned to the commit that was reviewed. Findings go on their lines. kwant never approves, requests changes or merges, a bot can't post, and secrets are never posted. <a href="docs/dev-mode.html#post">How posting works</a></p></div>
       </article>
       <article class="card" id="dev-on">
@@ -2444,7 +2871,7 @@ card_art: team
     </div>
     <div class="grid two">
       <article class="card" id="dev-landed">
-        <span class="shot">{{shot:v07-dev-landed|The Dev desk watching 3 repos: demo-org/demo-app on GitHub, and trail-shop and trail-blog, which have no remote and show landed changes only. Below, the What landed (6), Reviews (8) and Worktrees (6) tabs, a chip for each repo, and today's landed cards, each with its commit, Direct push, a Low risk badge, What changes for you and Under the hood.|(max-width: 720px) 100vw, (max-width: 1024px) 50vw, 570px}}</span>
+        <span class="shot">{{shot:v07-dev-landed-then|The Dev desk watching 3 repos: demo-org/demo-app on GitHub, and trail-shop and trail-blog, which have no remote and show landed changes only. Below, the What landed (6), Reviews (8) and Worktrees (6) tabs, a chip for each repo, and today's landed cards, each with its commit, Direct push, a Low risk badge, What changes for you and Under the hood.|(max-width: 720px) 100vw, (max-width: 1024px) 50vw, 570px}}</span>
         <div class="card-body"><h3>What landed, in plain words</h3><p>One card per merge to the watched branch: what changed, how risky it is, and whether tests passed. <strong>Verified</strong> only when CI is green, another bot reviewed it and every finding was handled. <strong>Draft release notes</strong> writes them from the cards. <a href="docs/dev-mode.html">Dev mode</a></p></div>
       </article>
       <article class="card" id="dev-review">
@@ -2492,11 +2919,11 @@ card_art: team
         <div class="card-body"><h3>Reply to a message</h3><p>Reply puts the message in a "Replying to" chip in the box, and the bot is told which message you mean. Your message shows a one-line quote; click it to jump to the original. In a room, the reply goes to the bot that wrote it unless you @mention another.</p></div>
       </article>
       <article class="card" id="human-check">
-        <span class="shot">{{shot:v611-human-check|Researcher's chat after a link to a tent on gearhub.example: a Human check needed card, spotted automatically, says the site is showing a CAPTCHA to the bot browser, with Solve it, Done, I solved it and Skip.|(max-width: 720px) 100vw, (max-width: 1024px) 50vw, 570px}}</span>
+        <span class="shot">{{shot:v611-human-check-then|Researcher's chat after a link to a tent on gearhub.example: a Human check needed card, spotted automatically, says the site is showing a CAPTCHA to the bot browser, with Solve it, Done, I solved it and Skip.|(max-width: 720px) 100vw, (max-width: 1024px) 50vw, 570px}}</span>
         <div class="card-body"><h3>Every CAPTCHA comes to you</h3><p>A Human check needed card comes up in the chat (or thread) where the check stopped the bot: a page from a link you sent, the bot's own web tools or a browser step. You solve it, and the bot carries on by itself. kwant never solves or bypasses a check itself.</p></div>
       </article>
       <article class="card" id="human-check-browser">
-        <span class="shot">{{shot:v611-human-check-browser|The bot browser panel open on gearhub.example's Verify you are human page, next to the card's Done, I solved it button.|(max-width: 720px) 100vw, (max-width: 1024px) 50vw, 570px}}</span>
+        <span class="shot">{{shot:v611-human-check-browser-then|The bot browser panel open on gearhub.example's Verify you are human page, next to the card's Done, I solved it button.|(max-width: 720px) 100vw, (max-width: 1024px) 50vw, 570px}}</span>
         <div class="card-body"><h3>Solve it in the bot's browser</h3><p>Solve it opens the page in the browser panel. While you're solving it, the bot stays off that browser.</p></div>
       </article>
     </div>
@@ -2523,11 +2950,11 @@ card_art: team
         <div class="card-body"><h3>A pill when a bot needs you</h3><p>An approval, a question or a sign-in in another chat slides in at the top for a few seconds. Click it to go there. The tab title counts what's waiting, like (2).</p></div>
       </article>
       <article class="card" id="sign-in-card">
-        <span class="shot">{{shot:v69-signin-step|In #launch-waitlist, asked to check how the waitlist teaser did on TikTok, Designer posts a Sign in needed card for @trailhead.trips on tiktok.com, with Open browser, Done, I'm signed in and Skip, and the line Designer is paused and waiting for you.|(max-width: 720px) 100vw, (max-width: 1024px) 50vw, 570px}}</span>
+        <span class="shot">{{shot:v69-signin-step-then|In #launch-waitlist, asked to check how the waitlist teaser did on TikTok, Designer posts a Sign in needed card for @trailhead.trips on tiktok.com, with Open browser, Done, I'm signed in and Skip, and the line Designer is paused and waiting for you.|(max-width: 720px) 100vw, (max-width: 1024px) 50vw, 570px}}</span>
         <div class="card-body"><h3>Bots ask you to sign in</h3><p>Ask a bot to use one of your accounts and it posts a sign-in card. Open browser takes you to the page, and Done, I'm signed in lets the bot look again. It never asks for a password in chat.</p></div>
       </article>
       <article class="card" id="take-over">
-        <span class="shot">{{shot:v69-takeover-stage|The take-over stage for Rook's browser: You're in control, a Northwind sign-in page with sam@example.com and a hidden password typed in, and Hand back and Done, I'm signed in at the top.|(max-width: 720px) 100vw, (max-width: 1024px) 50vw, 570px}}</span>
+        <span class="shot">{{shot:v69-takeover-stage-then|The take-over stage for Rook's browser: You're in control, a Northwind sign-in page with sam@example.com and a hidden password typed in, and Hand back and Done, I'm signed in at the top.|(max-width: 720px) 100vw, (max-width: 1024px) 50vw, 570px}}</span>
         <div class="card-body"><h3>Take over the page</h3><p>The bot's page opens on a large stage at its real size. Click, type and scroll as in your own browser, then Hand back. The bot waits while you're in control.</p></div>
       </article>
       <article class="card" id="working-strip">
@@ -2614,7 +3041,7 @@ card_art: team
         <div class="card-body"><h3>Good for and Not for</h3><p>List what a bot should take and what it shouldn't, on the New kwant bot form or in its settings. Good for counts like its title when kwant picks. Not for keeps it out of picks by words, by what you taught and by small talk. Naming or @mentioning a bot still reaches it.</p></div>
       </article>
       <article class="card" id="browser-sites">
-        <span class="shot">{{shot:v64-browser-sites|The Researcher's settings with Browser sites open: allowed sites outdoorgearlab.com, rei.com and wikipedia.org; blocked sites facebook.com and tiktok.com; and "Block local and private network addresses" ticked. The summary line reads "Only 3 sites, never 2 sites, no local network".|(max-width: 720px) 100vw, (max-width: 1024px) 50vw, 570px}}</span>
+        <span class="shot">{{shot:v64-browser-sites-then|The Researcher's settings with Browser sites open: allowed sites outdoorgearlab.com, rei.com and wikipedia.org; blocked sites facebook.com and tiktok.com; and "Block local and private network addresses" ticked. The summary line reads "Only 3 sites, never 2 sites, no local network".|(max-width: 720px) 100vw, (max-width: 1024px) 50vw, 570px}}</span>
         <div class="card-body"><h3>Browser sites for each bot</h3><p>Allow only some sites, block others, or keep a bot's browser off your local network. kwant checks each page the bot opens, follows or is sent to, and blocked wins over allowed. Only you set them: a change sent with a bot's key is refused.</p></div>
       </article>
     </div>
@@ -2636,11 +3063,11 @@ card_art: team
     </div>
     <div class="grid two">
       <article class="card" id="tier-requests">
-        <span class="shot">{{shot:v6-tier-request|The Mission board's Needs you section: QA asks for Act on release notes, Sandbox to Act. Its reason says 12 release-note drafts were verified in the last month, 10 on the first try. The scorecard shows 12 of 13 settled verified, 10 of 12 on the first try, none denied in its last 10, and "Qualifies to ask for Act. Only you can grant it." Below are Grant Act and Decline buttons.|(max-width: 720px) 100vw, (max-width: 1024px) 50vw, 570px}}</span>
+        <span class="shot">{{shot:v6-tier-request-then|The Mission board's Needs you section: QA asks for Act on release notes, Sandbox to Act. Its reason says 12 release-note drafts were verified in the last month, 10 on the first try. The scorecard shows 12 of 13 settled verified, 10 of 12 on the first try, none denied in its last 10, and "Qualifies to ask for Act. Only you can grant it." Below are Grant Act and Decline buttons.|(max-width: 720px) 100vw, (max-width: 1024px) 50vw, 570px}}</span>
         <div class="card-body"><h3>Bots ask, only you grant</h3><p>A bot whose scorecard qualifies can ask for a higher tier for one kind of work. The request waits under Needs you with its scorecard, and you Grant or Decline it. A bot can never grant itself, revoking is still one tap, and payments always ask.</p></div>
       </article>
       <article class="card" id="scorecards">
-        <span class="shot">{{shot:v6-scorecard-panel|QA's settings, Flight School tier section: Sandbox for all work with a Revoke to Observe button, a request from QA for Act on release notes with Grant Act and Decline buttons, and rows for General and Release notes, each with a Scorecard link.|(max-width: 720px) 100vw, (max-width: 1024px) 50vw, 570px}}</span>
+        <span class="shot">{{shot:v6-scorecard-panel-then|QA's settings, Flight School tier section: Sandbox for all work with a Revoke to Observe button, a request from QA for Act on release notes with Grant Act and Decline buttons, and rows for General and Release notes, each with a Scorecard link.|(max-width: 720px) 100vw, (max-width: 1024px) 50vw, 570px}}</span>
         <div class="card-body"><h3>A scorecard per kind of work</h3><p>Verified tasks, first-try rate and what a bot still needs for the next tier, over the last 30 days. The same request and scorecards show in the bot's settings.</p></div>
       </article>
       <article class="card" id="truth-ledger-on">
@@ -2648,7 +3075,7 @@ card_art: team
         <div class="card-body"><h3>Truth Ledger: conflicts wait for you</h3><p>When two facts disagree, both are flagged Disputed until you pick Keep this one or Not a conflict. Facts show their evidence and the tasks that rely on them. On from 0.6.5, and with it off bots see exactly what they saw in 0.5.</p></div>
       </article>
       <article class="card" id="insights-06">
-        <span class="shot">{{shot:v6-board|The top of the Mission board: Live now, then the week's numbers (7 verified, 0 false successes, 0 board tasks waiting on you, 1 h blocked, 578 tokens per verified, 0 fixed by AutoFix), verified per active week as a bar chart, and cost per verified result, Not reported because none of the 6 settled tasks reported a cost. Below, Facts and Goals, then the task columns.|(max-width: 720px) 100vw, (max-width: 1024px) 50vw, 570px}}</span>
+        <span class="shot">{{shot:v6-board-then|The top of the Mission board: Live now, then the week's numbers (7 verified, 0 false successes, 0 board tasks waiting on you, 1 h blocked, 578 tokens per verified, 0 fixed by AutoFix), verified per active week as a bar chart, and cost per verified result, Not reported because none of the 6 settled tasks reported a cost. Below, Facts and Goals, then the task columns.|(max-width: 720px) 100vw, (max-width: 1024px) 50vw, 570px}}</span>
         <div class="card-body"><h3>Insights: verified per week, and the cost</h3><p>Verified results per active week over the last 8 weeks, and the cost of each one, failed runs included. A missing cost is said plainly, never shown as $0.</p></div>
       </article>
     </div>

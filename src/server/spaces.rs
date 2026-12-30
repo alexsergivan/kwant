@@ -506,11 +506,16 @@ pub async fn update(
 
 /// Cancels every running turn of the space's bots, channels and teams. Returns how many jobs.
 pub async fn stop_turns(state: &AppState, space: &SpaceId) -> usize {
+    turn_keys(state, space).await.iter().map(|k| state.turns.cancel(Some(k.as_str()))).sum()
+}
+
+/// The turn keys of the space's bots, channels and teams.
+pub(super) async fn turn_keys(state: &AppState, space: &SpaceId) -> Vec<String> {
     let mut keys: Vec<String> = Vec::new();
     keys.extend(state.db.list_kwants(space).await.unwrap_or_default().into_iter().map(|k| k.id));
     keys.extend(state.db.list_channels(space).await.unwrap_or_default().into_iter().map(|c| c.id));
     keys.extend(state.db.list_teams(space).await.unwrap_or_default().into_iter().map(|t| t.id));
-    keys.iter().map(|k| state.turns.cancel(Some(k.as_str()))).sum()
+    keys
 }
 
 /// Where a space's own files live, for the overlap check: Default's work folders in the data dir

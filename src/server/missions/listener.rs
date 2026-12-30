@@ -203,7 +203,10 @@ async fn hold(state: &AppState, task: &Task, owner: &str, context_id: &str) {
 /// the task moved.
 async fn finish(state: &AppState, task: &Task, to: &str, why: &str) -> bool {
     let mut from = task.state.clone();
-    if !matches!(from.as_str(), "working" | "needs_you") {
+    // A hand-off whose turn after a late answer failed or was stopped: its card went to review with
+    // the first result, and nobody is asked to review that one any more
+    let late = from == "review" && matches!(to, "failed" | "cancelled") && task.source_kind == "delegation";
+    if !late && !matches!(from.as_str(), "working" | "needs_you") {
         return false;
     }
     if to == "review" && from == "needs_you" {
@@ -235,6 +238,17 @@ pub fn kick_handoff(state: &AppState, task: &Task) {
     tokio::spawn(async move { on_delegation(&state, &id).await });
 }
 
+/// A hand-off's card is done or cancelled: what its teammate still has open for the person in the
+/// hand-off's thread closes with it. In the background, as [`kick_handoff`].
+pub fn close_what_it_asked(state: &AppState, task: &Task, to: &str) {
+    if task.source_kind != "delegation" {
+        return;
+    }
+    let Some(id) = task.source_id.clone() else { return };
+    let (state, cancelled) = (state.clone(), to == "cancelled");
+    tokio::spawn(async move { crate::server::delegation::card_closed(&state, &id, cancelled).await });
+}
+
 /// [`on_delegation`] boxed, for [`lead_review_note`]: a send-back runs the hand-off, whose end
 /// resumes the lead, whose turn comes back to [`lead_review_note`].
 fn on_delegation_boxed<'a>(state: &'a AppState, delegation_id: &'a str) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
@@ -246,7 +260,13 @@ pub async fn on_delegation(state: &AppState, delegation_id: &str) {
         return;
     }
     let _serial = SERIAL.lock().await;
-    let Ok(Some(d)) = state.db.get_delegation(delegation_id).await else { return };
+    let Ok(Some(mut d)) = state.db.get_delegation(delegation_id).await else { return };
+    let goes_on = d.status == "completed" && crate::server::delegation::goes_on(state, &d).await;
+    if d.status == "completed" && !goes_on {
+        // Read again: a turn with the person's answer may have saved its result just before
+        let Ok(Some(now)) = state.db.get_delegation(delegation_id).await else { return };
+        d = now;
+    }
     let mut task = state.db.task_by_source("delegation", &d.id).await.ok().flatten();
     let live = matches!(d.status.as_str(), "queued" | "running");
     if task.is_none() {
@@ -267,6 +287,13 @@ pub async fn on_delegation(state: &AppState, delegation_id: &str) {
     match (task, d.status.as_str()) {
         (None, _) => {}
         (Some(t), _) if live && t.state == "ready" => hold(state, &t, &d.specialist_kwant_id, &d.thread_id).await,
+        // Open again: the turn after a late answer waits for a limit. Nobody reviews the first
+        // result any more, so its card is at work until the retry has run
+        (Some(t), _) if live && t.state == "review" => {
+            if let Ok(t) = transition(state, &t.id, "review", "ready", Actor::Kwant, "kwant", TaskChange::default()).await {
+                hold(state, &t, &d.specialist_kwant_id, &d.thread_id).await;
+            }
+        }
         // Sent back to Ready after the hand-off ended (the person unblocked or retried the card,
         // or AutoFix retried it): the board never runs hand-offs itself, so it goes on here
         (Some(t), status) if t.state == "ready" => {
@@ -296,6 +323,9 @@ pub async fn on_delegation(state: &AppState, delegation_id: &str) {
                 }
                 // It finished while the card was blocked: its result is in, so it goes to review
                 hold(state, &t, &d.specialist_kwant_id, &d.thread_id).await;
+                if goes_on {
+                    return;
+                }
                 if let Ok(Some(t)) = state.db.get_task(&t.id).await {
                     if !d.continue_lead {
                         finish(state, &t, "cancelled", NOTICE_CLOSED).await;
@@ -325,6 +355,12 @@ pub async fn on_delegation(state: &AppState, delegation_id: &str) {
                 super::emit_task(state, &t).await;
             }
         }
+        // hand-off-waits-for-your-step: its turn ended, but it waits for the person's answer or step in
+        // its thread, or the turn with it is on its way. That one brings the result, so there is nothing
+        // to review yet. The card stays held; [`refresh_needs_you`] shows it as "needs you" meanwhile
+        (Some(t), "completed") if goes_on => {
+            let _ = state.db.refresh_claim(&t.id, lease_ms(state).await).await;
+        }
         // A one-way hand-off: nobody is resumed with its result, so nobody would review it
         (Some(t), "completed") if !d.continue_lead => {
             finish(state, &t, "cancelled", NOTICE_CLOSED).await;
@@ -345,7 +381,7 @@ pub async fn on_delegation(state: &AppState, delegation_id: &str) {
         // Cut short by two restarts: failed, so the card offers Retry (a Ready card would wait for
         // nobody)
         (Some(t), "interrupted") => {
-            let why = "kwnt restarted twice while the hand-off ran";
+            let why = "kwant restarted twice while the hand-off ran";
             if finish(state, &t, "failed", why).await {
                 super::autofix::record(state, &t.id, "handoff", "error", why, why).await;
             }
@@ -404,7 +440,8 @@ pub async fn sent_back_by_review(state: &AppState, task: &Task) -> Option<String
 }
 
 /// For the lead's results turn: the board card of a finished hand-off `d` waiting in review, and
-/// how the lead reviews it. `None` when the board is off or the card isn't in review.
+/// how the lead reviews it. `None` when the board is off, the card isn't in review, or the hand-off
+/// still waits for the person ([`crate::server::delegation::goes_on`]).
 pub async fn lead_review_note(state: &AppState, d: &crate::db::threads::Delegation, who: &str) -> Option<String> {
     if !super::enabled(state).await || d.status != "completed" {
         return None;
@@ -418,6 +455,9 @@ pub async fn lead_review_note(state: &AppState, d: &crate::db::threads::Delegati
     // [`on_delegation`], whose send-back runs the hand-off, whose end comes back here.
     let t = {
         let _serial = SERIAL.lock().await;
+        if crate::server::delegation::goes_on(state, d).await {
+            return None;
+        }
         // `d` is from when the batch ended; a review may have sent it back since. Only the end
         // that is still current puts the card in review, or a late turn would push the card of a
         // fix still running to review, and the fix's own result would then never be attached.
@@ -540,6 +580,10 @@ pub async fn sweep_unreviewed(state: &AppState, grace: std::time::Duration) {
         if d.status != "completed" || !d.continue_lead || state.turns.has_job(&d.id) || crate::server::delegation::review_stopped(&d.id) {
             continue;
         }
+        // It waits for the person, not for its lead
+        if crate::server::delegation::goes_on(state, &d).await {
+            continue;
+        }
         // 32o: the same Stop, read from the card, so it holds after a restart
         if !wants_lead_review(state, &t).await || review_stopped_on_card(state, &t.id).await || crate::server::delegation::batch_running(state, &d).await {
             continue;
@@ -611,7 +655,9 @@ pub async fn on_routine_run(state: &AppState, routine_id: &str, run_id: &str, st
         }
         (Some(t), "error" | "incomplete") => {
             let failed = finish(state, &t, "failed", "the routine run failed").await;
-            if failed {
+            if failed && state.turns.run_stopped(run_id) {
+                super::autofix::record(state, &t.id, "routine", "stopped", "", super::autofix::STOPPED).await;
+            } else if failed {
                 let err = state.db.routine_run_error(run_id).await.ok().flatten().unwrap_or_else(|| "the routine run failed".into());
                 super::autofix::record(state, &t.id, "routine", "error", &err, err.lines().next().unwrap_or("the routine run failed")).await;
             }

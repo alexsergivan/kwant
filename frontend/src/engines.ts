@@ -1,6 +1,8 @@
 // Engines: whether each way of running a model (a CLI, an API key, Ollama) can run right now, from
 // GET /api/engines, and the shared Engine → Model choice stored in a kwant's preferred_model.
-import { hasUsageLimits, isMistralModel, usageSummary, type Profile } from './profiles';
+import { claudeNeedsSignIn } from './claudeLogin';
+import { aiNameHere } from './hosted';
+import { accountState, accountsForCard, hasUsageLimits, isMistralModel, lacksKey, readyCustomAccounts, usageSummary, type Profile } from './profiles';
 
 export type EngineId = 'claude' | 'codex' | 'grok' | 'anthropic_api' | 'openai_api' | 'xai_api' | 'mistral_api' | 'ollama' | 'custom_api';
 export type EngineKind = 'cli' | 'api' | 'local';
@@ -30,6 +32,12 @@ export interface EngineInfo {
   ready?: boolean;
   /** The account kwants run on now; null when not ready or the engine has no accounts. */
   uses?: { profile_id: string; label: string } | null;
+  /** Never sent: set by withoutKeylessAccount when only an account without its key made it ready. */
+  needs_key?: boolean;
+  /** Never sent: set by withRefusedKey, the name of the account whose key was refused. */
+  rejected_key?: string;
+  /** Never sent: set with it, how many of this AI's accounts had their key refused. */
+  rejected_count?: number;
 }
 
 /** What a kwant picks: the model family, whichever of its engines (CLI or key) can run it. */
@@ -72,9 +80,49 @@ export function canRunNow(engines: EngineInfo[] | null | undefined): boolean | n
   return engines.some((e) => e.enabled !== false && e.status === 'checking') ? null : false;
 }
 
-export function statusView(e: Pick<EngineInfo, 'status' | 'enabled' | 'ready'> & { kind?: EngineKind; id?: EngineId }): { label: string; tone: Tone } {
+/**
+ * The engines as a person can use them. The server counts a Custom API account as ready once its address answers, and
+ * OpenRouter answers without a key. When the account it names lacks its key, Custom API isn't ready through it: another
+ * ready account keeps it ready (unnamed, as turns still try the keyless one first), else it says the key is missing.
+ */
+export function withoutKeylessAccount(engines: EngineInfo[], profiles: Profile[] | null | undefined, now = Date.now()): EngineInfo[] {
+  return engines.map((e) => {
+    const account = e.id === 'custom_api' && isUsable(e) ? profiles?.find((p) => p.id === e.uses?.profile_id) : undefined;
+    if (!account || !lacksKey(account)) return e;
+    if (readyCustomAccounts(profiles).length) return { ...e, uses: null };
+    return { ...e, status: 'not_installed', ready: false, uses: null, needs_key: true, detail: accountState(account, now).detail };
+  });
+}
+
+/**
+ * The engines, with the account whose key was refused named on each API one that can't run. The server says "No API key"
+ * for it, as if there were none. `pinnedId`: the bot's own account, named first when several were refused. Custom API has
+ * its own check and words.
+ */
+export function withRefusedKey(engines: EngineInfo[], profiles: Profile[] | null | undefined, pinnedId: string | null = null, now = Date.now()): EngineInfo[] {
+  return engines.map((e) => {
+    if (e.kind !== 'api' || e.id === 'custom_api' || e.enabled === false || e.status === 'disabled' || e.status === 'checking' || isUsable(e)) return e;
+    const refused = accountsForCard(profiles ?? [], e.id).filter((p) => accountState(p, now).label === 'Key rejected');
+    const account = refused.find((p) => p.id === pinnedId) ?? refused[0];
+    return account ? { ...e, rejected_key: account.name, rejected_count: refused.length } : e;
+  });
+}
+
+/**
+ * The AIs whose refused key is why nothing can run, in the order given (engines from withRefusedKey). None while one is
+ * still being checked, and none when turning an AI on or signing in to Claude Code is the shorter way back.
+ */
+export function stoppedByRefusedKey(engines: EngineInfo[]): EngineInfo[] {
+  if (canRunNow(engines) !== false || engines.some((e) => e.enabled === false) || claudeNeedsSignIn(engines)) return [];
+  return engines.filter((e) => e.rejected_key);
+}
+
+const keyRejectedLine = (e: EngineInfo) => `The key for ${e.rejected_key} was rejected. Replace it in Settings.`;
+
+export function statusView(e: Pick<EngineInfo, 'status' | 'enabled' | 'ready' | 'needs_key' | 'rejected_key'> & { kind?: EngineKind; id?: EngineId }): { label: string; tone: Tone } {
   if (e.enabled === false || e.status === 'disabled') return { label: 'Off', tone: 'muted' };
   if (isUsable(e)) return { label: 'Ready', tone: 'ok' };
+  if (e.rejected_key) return { label: 'Key rejected', tone: 'error' };
   switch (e.status) {
     case 'ready':
       return { label: 'Ready', tone: 'ok' };
@@ -82,7 +130,7 @@ export function statusView(e: Pick<EngineInfo, 'status' | 'enabled' | 'ready'> &
       return { label: 'Not signed in', tone: 'warn' };
     case 'not_installed':
       // An API engine without a key, or Ollama that isn't running, isn't "installed" either way.
-      return { label: e.id === 'custom_api' ? 'No server' : e.kind === 'api' ? 'No key' : e.kind === 'local' ? 'Not running' : 'Not installed', tone: 'muted' };
+      return { label: e.id === 'custom_api' && !e.needs_key ? 'No server' : e.kind === 'api' ? 'No key' : e.kind === 'local' ? 'Not running' : 'Not installed', tone: 'muted' };
     case 'error':
       return { label: 'Error', tone: 'error' };
     default:
@@ -94,7 +142,7 @@ const RANK: Record<EngineStatus, number> = { ready: 0, checking: 1, error: 2, si
 
 /** Ready first, then ones that need attention, switched-off ones, and not installed last. Stable. */
 export function sortEngines(list: EngineInfo[]): EngineInfo[] {
-  const rank = (e: EngineInfo) => (e.enabled === false ? 4 : isUsable(e) ? 0 : RANK[e.status] === 0 ? 3 : RANK[e.status] ?? 1);
+  const rank = (e: EngineInfo) => (e.enabled === false ? 4 : isUsable(e) ? 0 : e.rejected_key ? RANK.error : RANK[e.status] === 0 ? 3 : RANK[e.status] ?? 1);
   return list
     .map((e, i) => ({ e, i }))
     .sort((a, b) => rank(a.e) - rank(b.e) || a.i - b.i)
@@ -232,7 +280,8 @@ export function familyOptions(engines: EngineInfo[], custom: CustomSource[] = []
 export type PickHealth =
   | { kind: 'ok' }
   | { kind: 'loading' }
-  | { kind: 'none_ready' }
+  /** Nothing can run; `reason` names the refused key when that is why. */
+  | { kind: 'none_ready'; reason?: string }
   /** The saved engine can't run now; `reason` is the first engine's explanation. */
   | { kind: 'engine_unavailable'; family: Family; reason: string | null }
   /** The engine can run but no longer offers this model. */
@@ -244,7 +293,11 @@ export function pickHealth(value: string, engines: EngineInfo[] | null, custom: 
   if (!engines) return { kind: 'loading' };
   const options = familyOptions(engines, custom);
   const pick = parsePick(value);
-  if (pick.family === 'auto') return options.length ? { kind: 'ok' } : { kind: 'none_ready' };
+  if (pick.family === 'auto') {
+    if (options.length) return { kind: 'ok' };
+    const [refused] = stoppedByRefusedKey(engines);
+    return refused ? { kind: 'none_ready', reason: keyRejectedLine(refused) } : { kind: 'none_ready' };
+  }
   if (pick.family === null) return { kind: 'unknown', value };
   const family = pick.family;
   const opt = options.find((o) => o.id === family);
@@ -254,9 +307,13 @@ export function pickHealth(value: string, engines: EngineInfo[] | null, custom: 
     if (mine.some((e) => e.status === 'checking' && e.enabled !== false)) return { kind: 'loading' };
     // The CLI that's installed but off says more than "No API key" on its API sibling.
     const installed = mine.filter((e) => e.status !== 'not_installed');
+    // A refused key says more than a CLI that isn't installed or isn't used; a signed-out or failing CLI keeps its words.
+    const refused = mine.find((e) => e.rejected_key);
     const reason = installed.some((e) => e.enabled === false) || (mine.length > 0 && mine.every((e) => e.enabled === false))
       ? 'Switched off in Settings'
-      : (installed.find((e) => e.detail) ?? mine.find((e) => e.enabled !== false && e.detail))?.detail ?? null;
+      : refused
+        ? installed.find((e) => e.detail && e !== refused && e.status !== 'ready')?.detail ?? keyRejectedLine(refused)
+        : (installed.find((e) => e.detail) ?? mine.find((e) => e.enabled !== false && e.detail))?.detail ?? null;
     return { kind: 'engine_unavailable', family, reason };
   }
   // A model list we can't see (a CLI that lists none) can't prove a model is gone.
@@ -279,8 +336,8 @@ export function pickLabel(value: string, engines: EngineInfo[] | null = null): s
 }
 
 /** A bot's engine in words, for its tooltip in the bot list: "Laya picks the model", "Runs on Claude · Sonnet". */
-export function engineTip(value: string, engines: EngineInfo[] | null = null): string {
-  return parsePick(value).family === 'auto' ? 'kwant picks the AI' : `Runs on ${pickLabel(value, engines)}`;
+export function engineTip(value: string, engines: EngineInfo[] | null = null, here: string | null = aiNameHere()): string {
+  return parsePick(value).family === 'auto' ? 'kwant picks the AI' : `Runs on ${here ?? pickLabel(value, engines)}`;
 }
 
 /** "Claude Haiku (latest)" → "Haiku" when shown after the family name. */
@@ -298,6 +355,8 @@ export function ranOnLabel(meta: string | null | undefined, engines: EngineInfo[
     const engine = ran.engine as EngineId;
     const family: Family | undefined = FAMILIES.some((f) => f.id === ran.family) ? ran.family : FAMILY_OF[engine];
     const name = family ? familyLabel(family).replace(/ \(.*\)$/, '') : engine;
+    const reported = [ran.reported_name, ran.reported_model].find((x) => typeof x === 'string' && x);
+    if (reported) return `${name} · ${shortModelLabel(reported, name)}`;
     if (typeof ran.model !== 'string' || !ran.model) return name;
     const label = typeof ran.model_label === 'string' && ran.model_label
       ? ran.model_label
@@ -358,15 +417,16 @@ export function engineSummary(e: EngineInfo, accounts: SummaryAccount[] = []): {
     return { text: e.kind === 'local' || accounts.length === 0 ? 'Off · Turn on to use it' : 'Off · Turn on, then sign in to an account', tone: 'muted' };
   }
   if (isUsable(e)) return e.uses ? { text: `Bots use ${e.uses.label === 'This machine' ? 'the sign-in on this computer' : e.uses.label}`, tone: 'ok' } : { text: 'Bots can use it', tone: 'ok' };
+  if (e.rejected_key) return { text: 'Replace the key below to use it', tone: 'error' };
   switch (e.status) {
     case 'checking':
       return { text: 'Checking…', tone: 'busy' };
     case 'not_installed':
-      if (e.id === 'custom_api')
+      if (e.id === 'custom_api' && !e.needs_key)
         return accounts.length
           ? { text: 'None of its servers answered · Check them below', tone: 'warn' }
           : { text: 'Add a server below: Agent Maestro (GitHub Copilot), OpenRouter, NVIDIA, llama.cpp, vLLM, LM Studio or any OpenAI- or Anthropic-compatible one', tone: 'muted' };
-      if (e.kind === 'api') return { text: 'No key yet · Add a key below to use it', tone: 'muted' };
+      if (e.kind === 'api') return { text: 'Add a key below to use it', tone: 'muted' };
       return { text: e.detail ?? (e.kind === 'local' ? 'Not running on this computer' : 'Not installed on this computer'), tone: 'muted' };
     case 'error':
       return { text: `${e.detail ?? 'The check failed'} · Try Re-check`, tone: 'error' };
@@ -387,6 +447,12 @@ export interface RunsOn {
   family?: string | null;
   model?: string | null;
   model_label?: string | null;
+  /** The model id the engine said wrote the reply, and its catalog name then ("Claude Opus 5.5"): `model` is only the
+   *  pick, and an alias such as `opus` moves to newer models. Missing on old replies and engines that don't say. */
+  reported_model?: string | null;
+  reported_name?: string | null;
+  /** From this window's own `turn_runs_on` events: its alias means what the catalog says now. */
+  live?: boolean;
   tier?: string | null;
   /** "laya", "pinned" or "fallback" (the turn moved off the bot's first-choice account). */
   picked_by?: string | null;
@@ -456,14 +522,28 @@ function shortPickLabel(value: string, engines: EngineInfo[] | null): string {
 }
 
 /**
+ * badge-tip-uses-chips-words: how the badge's tip names a model, in the Model chip's words ("Claude Haiku 5.5").
+ * modelPick.ts builds it (badgeNames) from the catalog and engine rows; without it the tip keeps the ran-on line's words.
+ */
+export interface BadgeNames {
+  /** What a turn ran (or runs) on: runModelName. */
+  run: (r: RunsOn) => string;
+  /** A bot's pick: modelChipLabel. */
+  pick: (bot: { preferred_model?: string | null; profile_id?: string | null }) => string;
+}
+
+/**
  * The badge for a bot: its pinned engine, or (auto) Laya's pick for the reply it's working on, else
  * the engine of its last reply. `liveTurn` is the running turn's `turn_runs_on`, null when resting.
  * null when there's nothing to show (no bot, or a pick this app can't read).
+ * `here`: the one name the AI has on kwant Cloud (hosted.ts aiNameHere); the tip then never names a model.
  */
 export function modelBadgeFor(
-  kwant: { preferred_model?: string | null; last_ran_on?: RunsOn | null } | null | undefined,
+  kwant: { preferred_model?: string | null; profile_id?: string | null; last_ran_on?: RunsOn | null } | null | undefined,
   liveTurn: RunsOn | null | undefined,
   engines: EngineInfo[] | null = null,
+  names: BadgeNames | null = null,
+  here: string | null = aiNameHere(),
 ): ModelBadge | null {
   if (!kwant) return null;
   const pick = parsePick(kwant.preferred_model);
@@ -471,12 +551,14 @@ export function modelBadgeFor(
   if (liveTurn) {
     const family = familyOfRun(liveTurn);
     if (!family) return null;
-    const what = runsOnLabel(liveTurn, engines);
-    const label = liveTurn.picked_by === 'fallback'
-      ? `Moved to ${what} for this reply`
-      : auto
-        ? `kwant picked ${what} for this reply`
-        : `Runs on ${what}`;
+    const what = names ? names.run({ ...liveTurn, live: true }) : runsOnLabel(liveTurn, engines);
+    const label = here
+      ? `Runs on ${here}`
+      : liveTurn.picked_by === 'fallback'
+        ? `Moved to ${what} for this reply`
+        : auto
+          ? `kwant picked ${what} for this reply`
+          : `Runs on ${what}`;
     return { mark: family, resting: false, auto, cantRun: null, label, key: `${family}:${liveTurn.model ?? ''}` };
   }
   if (auto) {
@@ -488,7 +570,7 @@ export function modelBadgeFor(
       resting: true,
       auto,
       cantRun: null,
-      label: `kwant picks the AI. Last reply: ${runsOnLabel(last, engines)}`,
+      label: here ? 'kwant picks the AI' : `kwant picks the AI. Last reply: ${names ? names.run(last) : runsOnLabel(last, engines)}`,
       key: `${family}:${last.model ?? ''}:rest`,
     };
   }
@@ -501,7 +583,8 @@ export function modelBadgeFor(
     resting: false,
     auto,
     cantRun,
-    label: `Runs on ${shortPickLabel(kwant.preferred_model ?? '', engines)}${suffix}`,
+    // On Cloud a saved engine isn't what runs, so whether it is signed in says nothing either.
+    label: here ? `Runs on ${here}` : `Runs on ${names ? names.pick(kwant) : shortPickLabel(kwant.preferred_model ?? '', engines)}${suffix}`,
     key: `${family}:${pick.model ?? ''}`,
   };
 }
@@ -510,13 +593,16 @@ export function modelBadgeFor(
  * Why a bot pinned to one engine can't run now, or null when it can (or it isn't pinned). Only with failover
  * off: with failover on, a signed-out engine's turn moves on and really runs, so the dot stays green.
  * The words are the badge's own tip, "Runs on Grok · signed out" (0.9.7 model-badge QA).
+ * Null on kwant Cloud (`here`): every bot runs on kwant AI there, whatever engine it has saved.
  */
 export function pinnedCantRun(
-  kwant: { preferred_model?: string | null; profile_failover?: boolean } | null | undefined,
+  kwant: { preferred_model?: string | null; profile_id?: string | null; profile_failover?: boolean } | null | undefined,
   engines: EngineInfo[] | null | undefined,
+  names: BadgeNames | null = null,
+  here: string | null = aiNameHere(),
 ): string | null {
-  if (!kwant || kwant.profile_failover !== false) return null;
-  const badge = modelBadgeFor({ preferred_model: kwant.preferred_model }, null, engines ?? null);
+  if (here || !kwant || kwant.profile_failover !== false) return null;
+  const badge = modelBadgeFor({ preferred_model: kwant.preferred_model, profile_id: kwant.profile_id }, null, engines ?? null, names, null);
   return badge && !badge.auto && badge.cantRun ? badge.label : null;
 }
 

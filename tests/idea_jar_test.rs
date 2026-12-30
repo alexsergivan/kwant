@@ -31,7 +31,8 @@ use tower::ServiceExt;
 
 /// Logs the prompt of every call; a prompt saying SLOWTURN takes three seconds. An idea jar
 /// prompt saying QUOTAIDEA:<tag> gets Claude's usage-limit error the first time (it resets in
-/// 2 s), then the take. An idea jar
+/// 2 s), then the take. One saying FAILIDEA:<tag> always gets the model's error after a few steps
+/// (three model calls: the turn's result, not a refusal). An idea jar
 /// prompt gets the take [`GOOD`] back and its run is logged to `idea_runs.log` with whether it
 /// was started with no tools (`--tools ""`) and whether it got an MCP config. Like claude with
 /// `--tools ""`, its init line then lists no tools; without it, it lists Bash.
@@ -53,7 +54,8 @@ case "$last" in
 esac
 if [ -n "$idea" ]; then
   tag=$(printf '%s' "$idea" | grep -o 'QUOTAIDEA:[a-z0-9]*' | head -n 1 | cut -d: -f2)
-  log=idea_runs; [ -n "$tag" ] && log="runs-$tag"
+  fails=$(printf '%s' "$idea" | grep -o 'FAILIDEA:[a-z0-9]*' | head -n 1 | cut -d: -f2)
+  log=idea_runs; [ -n "$tag$fails" ] && log="runs-$tag$fails"
   printf 'notools=%s mcp=%s\n' "$notools" "$mcp" >> "$dir/$log.log"
   if [ "$notools" = yes ]; then
     echo '{"type":"system","subtype":"init","tools":[],"mcp_servers":[],"skills":[],"slash_commands":[]}'
@@ -64,6 +66,10 @@ if [ -n "$idea" ]; then
     : > "$dir/quota-$tag"
     printf '{"type":"result","is_error":true,"num_turns":1,"result":"Claude AI usage limit reached|%s"}\n' "$(( $(date +%s) + 2 ))"
     exit 1
+  fi
+  if [ -n "$fails" ]; then
+    printf '%s\n' '{"type":"result","is_error":true,"num_turns":3,"result":"API Error: 500 Internal server error","usage":{"input_tokens":10,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":20}}'
+    exit 0
   fi
   printf '%s\n' '{"type":"result","is_error":false,"num_turns":1,"result":__TAKE__,"usage":{"input_tokens":10,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":20}}'
   exit 0
@@ -89,7 +95,7 @@ fn idea_runs() -> Vec<String> {
     std::fs::read_to_string(fake_cli().join("idea_runs.log")).unwrap_or_default().lines().map(String::from).collect()
 }
 
-/// How each run of an idea tagged `QUOTAIDEA:<tag>` was started (kept apart from [`idea_runs`],
+/// How each run of an idea tagged `QUOTAIDEA:<tag>` or `FAILIDEA:<tag>` was started (kept apart from [`idea_runs`],
 /// so tests running side by side don't see each other's runs).
 fn tagged_runs(tag: &str) -> Vec<String> {
     std::fs::read_to_string(fake_cli().join(format!("runs-{tag}.log"))).unwrap_or_default().lines().map(String::from).collect()
@@ -851,4 +857,23 @@ async fn the_take_row_is_finished_before_the_idea_leaves_peeking() {
     assert_eq!(after.status, "ready");
     assert_eq!(seen(big.id).await, [("ready".to_string(), None, true, true)], "an over-cap take");
     pool.close().await;
+}
+
+/// background-posts-skip-model-errors: a take whose model failed is failed at once with the
+/// model's own error, not asked again for JSON, and it counts like any other failed take.
+#[tokio::test]
+async fn a_take_whose_model_failed_says_the_models_error_after_one_turn() {
+    let e = setup().await;
+    let idea = e.drop_in("A dark mode FAILIDEA:err1").await;
+    ok(&e.app, "POST", &format!("/api/ideas/{}/look", idea.id), None).await;
+    let after = e.peeked(&idea.id).await;
+    let row = e.take_done(&idea.id).await;
+    e.settle().await;
+    assert_eq!((after.status.as_str(), after.error.as_deref()), ("failed", Some("API Error: 500 Internal server error")));
+    assert_eq!((row.status.as_str(), row.tries, row.cause.as_deref()), ("failed", 1, None));
+    assert_eq!(tagged_runs("err1"), ["notools=yes mcp=no".to_string()], "one turn, with no tools");
+    for k in [&e.ann, &e.bob] {
+        assert!(e.state.db.list_messages(&k.id, 50).await.unwrap().is_empty(), "nothing in {}'s chat", k.name);
+    }
+    assert_eq!(ok(&e.app, "GET", "/api/ideas", None).await["peeks_today"], 1);
 }

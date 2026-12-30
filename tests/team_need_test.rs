@@ -255,7 +255,7 @@ async fn work_then_personal(e: &Env) -> std::path::PathBuf {
         let body = json!({ "engine": "claude", "name": name, "kind": "cli_home", "priority": priority, "is_default": name == "Work" });
         let (s, p) = call(&e.app, "POST", "/api/profiles", Some(body)).await;
         assert!(s.is_success(), "{p}");
-        e.state.profiles.set_status(p["id"].as_str().unwrap(), ProfileStatus { signed_in: Some(true), account_label: None });
+        e.state.profiles.set_status(p["id"].as_str().unwrap(), ProfileStatus { signed_in: Some(true), ..Default::default() });
         if name == "Work" {
             work_home = Some(std::path::PathBuf::from(p["home_dir"].as_str().unwrap()));
         }

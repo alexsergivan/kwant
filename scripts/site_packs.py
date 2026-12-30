@@ -62,7 +62,7 @@ COPY = {
     "coding": ("kwant Coding: Self-Hosted AI Dev Agent Team",
                "A self-hosted AI coding agent team",
                "A self-hosted AI coding team for your repo: a tech lead plans, frontend and backend engineers build, "
-               "QA tests every change. It never merges; you merge."),
+               "QA tests every change. You merge."),
     "content-creator": ("kwant Content Creator: AI Agents for Posts & Comments",
                         "AI agents for content creators",
                         "AI agents for content creators: they keep your idea list, draft a weekly post plan, sort "
@@ -184,7 +184,7 @@ class Site:
         """A pack card for /packs and "Other packs": avatars, group, name, line, what each bot does, one never rule."""
         g = GROUP_OF[p["id"]]
         does = "".join(f'<li>{self.icon("tick")}<span>{E(x["line"])}</span></li>' for x in p["bots"][:3])
-        never = (f'<p class="never"><b>Never:</b> {E(p["never"][0][0].lower() + p["never"][0][1:])}</p>'
+        never = (f'<p class="never"><b>Never:</b> {E(self.b.lower1(self.b.merge_unless_allowed(p["never"][0])))}</p>'
                  if p.get("never") else "")
         return (f'<article class="pcard px"><div class="top">{self.avs(p)}<span class="chip">{g[2]}</span></div>'
                 f'<h3>{E(p["label"])}</h3><p class="line">{E(p["card_line"])}</p><ul class="ticks">{does}</ul>{never}'
@@ -200,7 +200,7 @@ class Site:
             q = {"coding": "Does it merge or push on its own?", "home": "Does it unlock doors on its own?",
                  "content-creator": "Does it post anything on its own?"}.get(
                 p["id"], "Does it send anything on its own?")
-            items.append((q, "No. It n" + never_line(sends[0])[1:]))
+            items.append((q, "No. It n" + never_line(self.b.merge_unless_allowed(sends[0]))[1:]))
         if p.get("needs"):
             parts = [f'{n["label"]} ({"needed" if n.get("required") else "optional"}): {n["why"]}' for n in p["needs"]]
             items.append(("What does it need?", " ".join(parts)))
@@ -312,7 +312,7 @@ class Site:
             rows = "".join(f'<li>{self.icon("shield")}<span>{E(never_line(r))}</span></li>' for r in rules)
             never = (f'<section class="sec band" aria-labelledby="nv-title"><div class="wrap"><div class="safe px">'
                      f'<div><h2 id="nv-title">{h}</h2>'
-                     f'<p class="safe-say">Word for word from the pack\'s rules. Anything on this list comes to you.</p></div>'
+                     f'<p class="safe-say">Word for word from the pack\'s rules.</p></div>'
                      f'<ul class="nos">{rows}</ul></div></div></section>')
         skills = ""
         if p["skills"]:

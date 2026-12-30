@@ -69,6 +69,7 @@ import {
   sourceStatusText,
   tabOf,
 } from '../looseEnds';
+import { copyText } from '../copyText';
 
 const TONES: Record<Tone, string> = {
   amber: 'border-warn/30 bg-warn/10 text-warn',
@@ -129,13 +130,9 @@ export const LooseCaseCard: React.FC<LooseCaseCardProps> = ({ c, busy, now = Dat
 
   const copy = async () => {
     if (!c.draft) return;
-    try {
-      await navigator.clipboard.writeText(draftCopyText(c.draft));
-      setCopied('ok');
-      playSfx('click');
-    } catch {
-      setCopied('failed');
-    }
+    const ok = await copyText(draftCopyText(c.draft));
+    setCopied(ok ? 'ok' : 'failed');
+    if (ok) playSfx('click');
   };
 
   const press = (a: CaseAction) => {

@@ -108,6 +108,12 @@ impl ApiToken {
         self
     }
 
+    /// A test server whose public address is `origin` (as the first `KWNT_ALLOWED_ORIGINS` entry).
+    pub fn with_public_base(mut self, origin: &str) -> Self {
+        self.extra_origins.insert(0, origin.trim_end_matches('/').to_string());
+        self
+    }
+
     /// The store's or host's words for where the token is, for the sign-in screen. Public: it is
     /// shown before anyone signs in.
     pub fn signin_hint(&self) -> Option<&str> {
@@ -764,7 +770,7 @@ fn is_https(headers: &HeaderMap) -> bool {
     header_str(headers, "x-forwarded-proto").is_some_and(|p| p.eq_ignore_ascii_case("https"))
 }
 
-fn peer_ip(peer: &Option<ConnectInfo<SocketAddr>>) -> Option<IpAddr> {
+pub(super) fn peer_ip(peer: &Option<ConnectInfo<SocketAddr>>) -> Option<IpAddr> {
     peer.as_ref().map(|c| c.0.ip())
 }
 

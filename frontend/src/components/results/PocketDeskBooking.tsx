@@ -10,6 +10,7 @@ import { AlertTriangle, BellRing, CalendarClock, CalendarPlus, Check, ChevronLef
 import type { DeskBooking, DeskInfo, DeskSlot } from '../../smartResults';
 import { ModernAvatar } from '../ModernAvatar';
 import { thisComputer } from '../../placeChip';
+import { leaveToIme } from '../../ime';
 import { pocketApi } from '../../pocketApi';
 import { parseSpacePath, spacePath } from '../../spaces';
 import { GuestCreature } from './PocketSanta';
@@ -729,6 +730,7 @@ export const BookingAllow: React.FC<{ code: string; req: BookingRequest; host: s
             value={text}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => {
+              if (leaveToIme(e)) return;
               if (e.key === 'Escape') setMode('idle');
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
@@ -902,6 +904,7 @@ export const OddAllow: React.FC<{
             value={text}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => {
+              if (leaveToIme(e)) return;
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
                 submit();

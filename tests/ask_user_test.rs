@@ -6,6 +6,7 @@ mod common;
 
 use axum::http::StatusCode;
 use common::*;
+use kwnt::db::models::NewMessage;
 use kwnt::db::questions::QuestionPlace;
 use kwnt::server::continuity::SelfScope;
 use kwnt::RuntimeEvent;
@@ -36,6 +37,11 @@ async fn question(env: &Env, id: &str) -> Value {
     let (s, v) = call(&env.app, "GET", &format!("/api/questions/{id}"), None).await;
     assert_eq!(s, StatusCode::OK);
     v
+}
+
+/// What a CLI invocation was asked to do now, without its instructions and the chat before it.
+fn request_of(invocation: &str) -> &str {
+    invocation.rsplit_once("### Current User Request:\n").map_or(invocation, |(_, r)| r)
 }
 
 #[tokio::test]
@@ -391,6 +397,51 @@ async fn a_typed_reply_answers_the_open_question_in_a_direct_chat() {
     assert!(invocations_with("TYPED_DIRECT").is_empty(), "no second turn");
 }
 
+/// second-go-keeps-the-chats-place: the same for a question asked in a held reply's second go,
+/// which keeps the chat: the answer reaches it and doesn't wait behind it.
+#[tokio::test]
+async fn a_typed_reply_answers_a_question_asked_in_a_second_go() {
+    let env = setup().await;
+    // The held reply ends by asking the person to pick; its second go reads it and asks with a card
+    let held = format!(
+        "Two offers are ready. {} REPLYTAG:tg1\n\nA decision for you:\n1. Which layout do you want, A or B?",
+        ask_marker("Which offer should the shop run this month?", &["15% off", "Free shipping"])
+    );
+    send_direct(&env, &env.a, &format!("Prepare the offers. {}", reply_once_marker(&held)), json!({})).await;
+    let q = open_question(&env, &env.a).await;
+    let id = q["id"].as_str().unwrap();
+    let asking = env.state.turns.active_turns().into_iter().find(|t| t.kwant_id == env.a).expect("the asking turn");
+    assert_eq!(asking.purpose.as_deref(), Some("decide"), "asked in the second go");
+
+    let v = send_direct(&env, &env.a, "TYPED_SECOND_GO free shipping, please", json!({})).await;
+    assert_eq!((v["status"].as_str(), v["question_id"].as_str()), (Some("answered"), Some(id)), "{v}");
+    let reply = wait_reply(&env, &env.a, "answer tg1").await;
+    assert!(reply.text.contains("The user answered: TYPED_SECOND_GO free shipping, please]"), "{}", reply.text);
+}
+
+/// unknown-at-name-still-sends: a package name in the answer isn't a mention of someone else, so
+/// the message still answers the open question.
+#[tokio::test]
+async fn a_typed_reply_with_a_package_name_answers_the_open_question() {
+    let env = setup().await;
+    for (kwant, ask, tag, text) in [
+        (&env.a, "Which types package should the build use?", "tp1", "TYPED_PACKAGE use @types/node"),
+        (&env.b, "Which devkit package should the build use?", "tp2", "TYPED_PACKAGE use @angular-devkit/core"),
+    ] {
+        send_direct(&env, kwant, &format!("{} REPLYTAG:{tag}", ask_marker(ask, &["none", "the usual"])), json!({})).await;
+        let q = open_question(&env, kwant).await;
+        let id = q["id"].as_str().unwrap();
+        let v = send_direct(&env, kwant, text, json!({})).await;
+        assert_eq!((v["status"].as_str(), v["question_id"].as_str()), (Some("answered"), Some(id)), "{text}: {v}");
+        wait_reply(&env, kwant, &format!("answer {tag}")).await;
+        assert_eq!(question(&env, id).await["question"]["answer"], text);
+    }
+    // The first answer is also a note on how the person decides, which every bot of the space reads
+    // in its instructions: a second turn is one with the text as its own request
+    let second: Vec<String> = invocations_with("TYPED_PACKAGE").into_iter().filter(|p| request_of(p).contains("TYPED_PACKAGE")).collect();
+    assert!(second.is_empty(), "no second turn: {second:?}");
+}
+
 /// The same in a team chat (`team_id` and the team's channel): the member's open question takes
 /// the typed message instead of the team router starting a new turn.
 #[tokio::test]
@@ -425,6 +476,150 @@ async fn a_typed_reply_answers_the_open_question_in_a_team_chat() {
     assert!(invocations_with("TYPED_TEAM").is_empty(), "the team router started no turn");
 }
 
+/// Moves everything saved in the channel so far a minute back. Messages are saved with whole
+/// seconds and questions with fractions, so within one second a card counts as newer than the
+/// message after it.
+async fn a_minute_passes(env: &Env, channel: &str) {
+    for sql in [
+        "UPDATE messages SET created_at = datetime(created_at, '-60 seconds')",
+        "UPDATE questions SET created_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', created_at, '-60 seconds')",
+    ] {
+        env.state.db.exec_raw_for_test(&format!("{sql} WHERE channel_id = '{channel}'")).await.unwrap();
+    }
+}
+
+/// answer-goes-to-the-asker: a routine of the asking bot that ran in the team chat in between (its
+/// text is saved as a "user" line) doesn't keep the typed reply from answering the open question.
+#[tokio::test]
+async fn a_typed_reply_in_a_team_chat_answers_after_the_askers_routine_ran() {
+    let env = setup().await;
+    let (s, v) = call(&env.app, "POST", "/api/teams", Some(json!({"name": "fair", "lead_kwant_id": env.a, "member_kwants": [env.a, env.b]}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let team = v["id"].as_str().or(v["team"]["id"].as_str()).unwrap().to_string();
+    let (_, channels) = call(&env.app, "GET", "/api/channels", None).await;
+    let channel = channels.as_array().unwrap().iter().find(|c| c["name"] == "team-fair").unwrap()["id"].as_str().unwrap().to_string();
+
+    let a_name = env.state.db.get_kwant(&env.a).await.unwrap().unwrap().name;
+    let ask = format!("@{a_name} {} REPLYTAG:tt2", ask_marker("Which colour should the fair poster be?", &["Blue", "Green"]));
+    let (s, v) = call(&env.app, "POST", "/api/chat/send", Some(json!({"channel_id": channel, "prompt": ask, "sender_id": "user"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let q = open_question(&env, &channel).await;
+    let id = q["id"].as_str().unwrap();
+    a_minute_passes(&env, &channel).await;
+    for (role, who, text) in [
+        ("user", "Routine: Poster check", "Check whether the poster can go on."),
+        ("kwant", a_name.as_str(), "Still waiting for the colour."),
+    ] {
+        let line = NewMessage {
+            channel_id: Some(channel.clone()),
+            direct_kwant_id: None,
+            sender_role: role.into(),
+            sender_id: who.into(),
+            text: text.into(),
+            reasoning_content: None,
+            tool_calls: None,
+            tokens_used: 0,
+        };
+        env.state.db.insert_message(&line).await.unwrap();
+    }
+
+    let body = json!({"channel_id": channel, "team_id": team, "prompt": "TYPED_AFTER_ROUTINE dark blue, please", "sender_id": "user"});
+    let (s, v) = call(&env.app, "POST", "/api/chat/send", Some(body)).await;
+    assert_eq!((s, v["status"].as_str(), v["question_id"].as_str()), (StatusCode::OK, Some("answered"), Some(id)), "{v}");
+    let reply = wait_reply(&env, &channel, "answer tt2").await;
+    assert!(reply.text.contains("The user answered: TYPED_AFTER_ROUTINE dark blue, please]"), "{}", reply.text);
+    assert_eq!(question(&env, id).await["question"]["status"], "answered");
+}
+
+/// `chars` characters that start with `head` and end in `last`, most of them more than one byte.
+fn long_text(head: &str, last: &str, chars: usize) -> String {
+    let fill = chars - head.chars().count() - last.chars().count() - 2;
+    let text = format!("{head} {} {last}", "Größe–".chars().cycle().take(fill).collect::<String>());
+    assert_eq!(text.chars().count(), chars);
+    text
+}
+
+/// What was typed, shortened for a failed assert: its length and its end.
+fn end_of(text: &str) -> String {
+    let n = text.chars().count();
+    format!("{n} chars ending {:?}", text.chars().skip(n.saturating_sub(60)).collect::<String>())
+}
+
+/// typed-answer-reaches-bot-whole: a long answer typed in the chat reaches the waiting turn to
+/// its last word. It used to be cut to 2,000 characters, and nobody was told.
+#[tokio::test]
+async fn a_long_typed_answer_reaches_the_waiting_bot_whole() {
+    let env = setup().await;
+    send_direct(&env, &env.a, &format!("{} REPLYTAG:lt1", ask_marker("What should the spec say?", &["Short", "Long"])), json!({})).await;
+    let q = open_question(&env, &env.a).await;
+    let id = q["id"].as_str().unwrap();
+
+    let long = long_text("TYPED_WHOLE", "LASTTYPEDWORD", 3000);
+    let v = send_direct(&env, &env.a, &long, json!({})).await;
+    assert_eq!((v["status"].as_str(), v["question_id"].as_str()), (Some("answered"), Some(id)), "{v}");
+    let reply = wait_reply(&env, &env.a, "answer lt1").await;
+    assert!(reply.text.contains(&format!("The user answered: {long}]")), "the bot got {}", end_of(&reply.text));
+    assert!(messages(&env, &env.a).await.iter().any(|m| m.sender_role == "user" && m.text == long), "the chat keeps it whole");
+}
+
+/// The same for a reply from Telegram (up to 4,096 characters there): the waiting turn and the
+/// chat message kwant saves for it both have the whole text.
+#[tokio::test]
+async fn a_long_telegram_answer_reaches_the_bot_and_the_chat_whole() {
+    let env = setup().await;
+    send_direct(&env, &env.a, &format!("{} REPLYTAG:lt2", ask_marker("What should the brief say?", &["Short", "Long"])), json!({})).await;
+    let q = open_question(&env, &env.a).await;
+    let id = q["id"].as_str().unwrap();
+
+    let long = long_text("TELEGRAM_WHOLE", "LASTTELEGRAMWORD", 3000);
+    let (_, live) = kwnt::server::questions::answer_via(&env.state, id, &long, Some("telegram")).await.expect("the question was open");
+    assert!(live, "the turn was waiting");
+    let reply = wait_reply(&env, &env.a, "answer lt2").await;
+    assert!(reply.text.contains(&format!("The user answered: {long}]")), "the bot got {}", end_of(&reply.text));
+    let msgs = messages(&env, &env.a).await;
+    let saved = msgs.iter().find(|m| m.meta.as_deref().is_some_and(|x| x.contains("question_answer"))).unwrap();
+    assert!(saved.text == long, "the chat has {}", end_of(&saved.text));
+}
+
+/// The same when the turn that asked is over: the new turn starts with the whole answer.
+#[tokio::test]
+async fn a_long_late_telegram_answer_starts_a_turn_with_all_of_it() {
+    let env = setup().await;
+    env.state.questions.set_wait(Duration::from_millis(300));
+    send_direct(&env, &env.a, &format!("{} REPLYTAG:lt3", ask_marker("What should the plan say?", &["Short", "Long"])), json!({})).await;
+    wait_reply(&env, &env.a, "answer lt3").await;
+    let q = open_question(&env, &env.a).await;
+
+    let long = long_text("LATE_WHOLE REPLYTAG:lt4", "LASTLATEWORD", 3000);
+    let (_, live) = kwnt::server::questions::answer_via(&env.state, q["id"].as_str().unwrap(), &long, Some("telegram")).await.expect("the question was open");
+    assert!(!live, "no turn was waiting");
+    wait_reply(&env, &env.a, "answer lt4").await;
+    let prompt = invocations_with("Answer: LATE_WHOLE").pop().expect("the resumed turn");
+    assert!(prompt.contains(&format!("Answer: {long}\n")), "the new turn's prompt lacks the end of the answer");
+}
+
+/// What stays as it was: the question itself (and so its card) keeps at most 2,000 characters of
+/// a typed answer, the card refuses a longer one, and a long answer that lets no held push go
+/// comes back with no note for the caller to add.
+#[tokio::test]
+async fn a_long_answer_is_still_kept_short_on_the_question() {
+    let env = setup().await;
+    let place = QuestionPlace { kwant_id: env.a.clone(), direct_kwant_id: Some(env.a.clone()), ..Default::default() };
+    let q = env.state.db.create_question(&place, "What should the notes say?", &["Short".into(), "Long".into()]).await.unwrap();
+
+    let over = long_text("CARD_LONG", "LASTCARDWORD", 2001);
+    let (s, v) = call(&env.app, "POST", &format!("/api/questions/{}/answer", q.id), Some(json!({"text": over}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(question(&env, &q.id).await["question"]["status"], "open");
+
+    let long = long_text("KEPT_SHORT", "LASTKEPTWORD", 3000);
+    let told = kwnt::server::questions::answer_typed(&env.state, &q.id, &long, true).await;
+    assert_eq!(told, (false, None), "no turn was waiting, and there is no note");
+    let q = &question(&env, &q.id).await["question"];
+    assert_eq!(q["status"], "answered");
+    assert_eq!(q["answer"].as_str().unwrap(), long.chars().take(2000).collect::<String>());
+}
+
 /// A direct chat only answers its own bot's question: another bot's open question (in its own
 /// chat, or one it left in this chat) stays open, and the message is an ordinary new turn.
 #[tokio::test]
@@ -445,4 +640,111 @@ async fn a_typed_reply_never_answers_another_bots_question() {
     let (s, _) = call(&env.app, "POST", &format!("/api/questions/{}/answer", theirs["id"].as_str().unwrap()), Some(json!({"choice": 0}))).await;
     assert_eq!(s, StatusCode::OK);
     wait_reply(&env, &env.b, "answer tn0").await;
+}
+
+/// Runs one statement on the test's database, past kwant.
+async fn run_sql(env: &Env, sql: &str) {
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", env.state.config.data_dir.join("kwnt.db").display())).await.unwrap();
+    sqlx::query(sql).execute(&pool).await.unwrap();
+    pool.close().await;
+}
+
+/// From the moment a question closes it can't be read any more.
+async fn unreadable_once_closed(env: &Env) {
+    let sql = "CREATE TRIGGER unreadable_once_closed AFTER UPDATE OF status ON questions \
+               BEGIN UPDATE questions SET checked = x'ff' WHERE id = NEW.id; END";
+    run_sql(env, sql).await;
+}
+
+/// telegram-says-when-an-answer-wasnt-taken: once the question is closed its answer goes on, also
+/// when the question can't be read again right after. It used to reach nobody.
+#[tokio::test]
+async fn an_answer_reaches_the_waiting_bot_when_the_question_cant_be_read_again() {
+    let env = setup().await;
+    let mut rx = env.state.event_sender.subscribe();
+    send_direct(&env, &env.a, &format!("{} REPLYTAG:ra1", ask_marker("Which photo goes on top?", &["Beach", "Forest"])), json!({})).await;
+    let q = open_question(&env, &env.a).await;
+    let id = q["id"].as_str().unwrap();
+    unreadable_once_closed(&env).await;
+
+    let (got, live) = kwnt::server::questions::answer_via(&env.state, id, "Forest", Some("telegram")).await.expect("the question was open");
+    assert!(env.state.db.get_question(id).await.is_err(), "it can't be read again");
+    assert!(live, "the turn was waiting");
+    assert_eq!((got.status.as_str(), got.answer.as_deref(), got.answered_via.as_deref()), ("answered", Some("Forest"), Some("telegram")));
+    assert!(got.answered_at.is_some());
+    let reply = wait_reply(&env, &env.a, "answer ra1").await;
+    assert!(reply.text.contains("The user answered: Forest]"), "{}", reply.text);
+
+    // The open apps hear that it's answered
+    let mut heard = false;
+    while let Ok(e) = rx.try_recv() {
+        if let RuntimeEvent::QuestionUpdated { question } = e.unscoped() {
+            heard |= question["id"] == id && question["status"] == "answered" && question["answer"] == "Forest";
+        }
+    }
+    assert!(heard);
+}
+
+/// The same when the turn that asked is over: the new turn starts with the answer.
+#[tokio::test]
+async fn a_late_answer_starts_a_turn_when_the_question_cant_be_read_again() {
+    let env = setup().await;
+    env.state.questions.set_wait(Duration::from_millis(300));
+    send_direct(&env, &env.a, &format!("{} REPLYTAG:ra2", ask_marker("Which photo goes last?", &["Beach", "Forest"])), json!({})).await;
+    wait_reply(&env, &env.a, "answer ra2").await;
+    let q = open_question(&env, &env.a).await;
+    unreadable_once_closed(&env).await;
+
+    let late = "LATE_UNREAD REPLYTAG:ra3";
+    let (_, live) = kwnt::server::questions::answer_with(&env.state, q["id"].as_str().unwrap(), late).await.expect("the question was open");
+    assert!(!live, "no turn was waiting");
+    wait_reply(&env, &env.a, "answer ra3").await;
+    assert!(!invocations_with(&format!("Answer: {late}\n")).is_empty(), "the new turn got it");
+}
+
+/// The card in kwant: an answer that wasn't saved says so and isn't "just closed", so the card
+/// stays; the next one counts.
+#[tokio::test]
+async fn an_answer_on_the_card_that_wasnt_saved_can_be_given_again() {
+    let env = setup().await;
+    let place = QuestionPlace { kwant_id: env.a.clone(), direct_kwant_id: Some(env.a.clone()), ..Default::default() };
+    let q = env.state.db.create_question(&place, "Which photo is the cover?", &["Beach".into(), "Forest".into()]).await.unwrap();
+    let uri = format!("/api/questions/{}/answer", q.id);
+    let line = "kwant couldn't save it. Try again";
+
+    run_sql(&env, &format!("UPDATE questions SET checked = x'ff' WHERE id = '{}'", q.id)).await;
+    let (s, v) = call(&env.app, "POST", &uri, Some(json!({"choice": 1}))).await;
+    assert_eq!((s, v["error"].as_str()), (StatusCode::SERVICE_UNAVAILABLE, Some(line)), "it can't be read");
+    run_sql(&env, &format!("UPDATE questions SET checked = NULL WHERE id = '{}'", q.id)).await;
+
+    run_sql(&env, "CREATE TRIGGER refuse_answers BEFORE UPDATE OF status ON questions BEGIN SELECT RAISE(ABORT, 'not saved'); END").await;
+    let (s, v) = call(&env.app, "POST", &uri, Some(json!({"choice": 1}))).await;
+    assert_eq!((s, v["error"].as_str()), (StatusCode::SERVICE_UNAVAILABLE, Some(line)), "it can't be saved");
+    run_sql(&env, "DROP TRIGGER refuse_answers").await;
+    assert_eq!(question(&env, &q.id).await["question"]["status"], "open");
+
+    let (s, v) = call(&env.app, "POST", &uri, Some(json!({"choice": 1}))).await;
+    assert_eq!((s, v["question"]["answer"].as_str()), (StatusCode::OK, Some("Forest")), "{v}");
+    // Really closed: that is still a 409
+    let (s, _) = call(&env.app, "POST", &uri, Some(json!({"choice": 0}))).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+}
+
+/// What stays as it was: of two answers at the same time one counts, and the other is told the
+/// question isn't open any more.
+#[tokio::test]
+async fn two_answers_at_once_count_as_one() {
+    let env = setup().await;
+    let place = QuestionPlace { kwant_id: env.a.clone(), direct_kwant_id: Some(env.a.clone()), ..Default::default() };
+    let q = env.state.db.create_question(&place, "Which photo is the last one?", &["Beach".into(), "Forest".into()]).await.unwrap();
+    let (one, two) = tokio::join!(
+        kwnt::server::questions::answer_via(&env.state, &q.id, "Beach", Some("telegram")),
+        kwnt::server::questions::answer_via(&env.state, &q.id, "Forest", None),
+    );
+    assert!(one.is_some() != two.is_some(), "one of them counts");
+    let won = if one.is_some() { "Beach" } else { "Forest" };
+    assert_eq!(question(&env, &q.id).await["question"]["answer"], won);
+    let msgs = messages(&env, &env.a).await;
+    let answers: Vec<&str> = msgs.iter().filter(|m| m.meta.as_deref().is_some_and(|x| x.contains("question_answer"))).map(|m| m.text.as_str()).collect();
+    assert_eq!(answers, [won]);
 }

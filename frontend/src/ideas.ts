@@ -43,6 +43,8 @@ export interface Idea {
   mission_id: string | null;
   /** Why the last take failed. For logs only: never shown to the person. */
   error: string | null;
+  /** kwant's own sentence when no bot could look at it (no account, out of usage). Missing on older servers. */
+  failed_why: string | null;
   created_at: string;
   updated_at: string;
   peeked_at: string | null;
@@ -133,6 +135,7 @@ export function parseIdea(raw: unknown): Idea | null {
     take,
     mission_id: str(o.mission_id) || null,
     error: str(o.error),
+    failed_why: str(o.failed_why)?.trim().slice(0, 300) || null,
     created_at: str(o.created_at) ?? '',
     updated_at: str(o.updated_at) ?? str(o.created_at) ?? '',
     peeked_at: str(o.peeked_at) || null,

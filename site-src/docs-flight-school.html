@@ -31,7 +31,7 @@ card_art: avatar:qa
 <h2 id="per-bot">A bot's tiers</h2>
 <p>Open a bot's settings to see its tier for all work, and per kind of work, such as <code>release-notes</code> or <code>deploys</code>. Each row says where its tier comes from, and the recent changes are listed underneath.</p>
 <figure>
-  <div class="frame">{{shot:v3-tier-panel|QA's Flight School settings: Sandbox for all work, Observe for deploys (already the lowest tier, so no Revoke), Act for release notes and Sandbox for releases, each with where it comes from and a Revoke button where one applies, plus a field to add another kind of work and the recent tier changes.|(max-width: 860px) 100vw, 760px}}</div>
+  <div class="frame">{{shot:v3-tier-panel|QA's Flight School settings: Sandbox for all work, then General (from that tier) at Sandbox, Act for release notes, Sandbox for releases and Observe for deploys (already the lowest tier, so no Revoke), each with where it comes from and a Revoke button where one applies, plus a field to add another kind of work and a closed list of recent tier changes.|(max-width: 860px) 100vw, 760px}}</div>
   <figcaption>Set a tier for all work, then make exceptions per kind of work.</figcaption>
 </figure>
 <ul>
@@ -72,8 +72,8 @@ card_art: avatar:qa
 <h2 id="sandbox">What Sandbox asks about</h2>
 <p>At Sandbox, a bot works on files in its task folder without asking, because kwant took a checkpoint first and you can <a href="mission-board.html#checkpoints">restore</a> it. Anything that can change something outside that folder asks first, and the card says why:</p>
 <figure>
-  <div class="frame">{{video:clip-sandbox|Demo: a bot at Sandbox wants to run npm run build for a release task. An approval card says "Sandbox: commands that can change things ask", the user clicks Allow Once, the bot finishes and the task ends Verified.}}</div>
-  <figcaption>A Sandbox bot asks before running a build. You allow it, and the task ends Verified.</figcaption>
+  <div class="frame">{{video:clip-sandbox|Demo: in Needs you, a bot at Sandbox wants to run npm run build for a release task. The approval card says "Sandbox: commands that can change things ask" and the user clicks Allow once. The finished task shows as partly checked, 1 of 2, and waits for the user. The Mission board shows it in Review, and its panel lists the evidence receipt.}}</div>
+  <figcaption>A Sandbox bot asks before running a build. You allow it once, and the finished task waits in Review.</figcaption>
 </figure>
 <p>Reading and searching files never asks. On Claude, read-only commands in the bot's own folder, such as <code>ls</code> or <code>cat</code>, run without asking; any other command asks below Act. A bot that works through an API key runs commands through kwant's own shell tool, and below Act every command it runs asks, even read-only ones. At Observe, file changes ask too, even inside the task folder.</p>
 <p>Tiers apply only while a bot works on a task. Ordinary chat follows your normal approval rules.</p>

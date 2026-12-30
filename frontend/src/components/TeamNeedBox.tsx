@@ -6,6 +6,7 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { Loader2, Sparkles } from 'lucide-react';
 import { useReadyTeams } from './ReadyTeams';
+import { leaveToIme } from '../ime';
 import { useMedia } from '../useMedia';
 import { PHONE_QUERY } from '../layout';
 import { NEED_PLACEHOLDER, needError, needProblem, teamsApi } from '../teams/teamTemplates';
@@ -175,7 +176,7 @@ export const TeamNeedBox: React.FC<TeamNeedBoxProps> = ({ label, register, autoF
           if (problem) setProblem(null);
         }}
         onKeyDown={(e) => {
-          if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return;
+          if (leaveToIme(e) || e.key !== 'Enter' || e.shiftKey) return;
           e.preventDefault();
           if (!noAccount) void submit();
         }}

@@ -1,9 +1,12 @@
 // API token handling: the `#kwnt_token=` link, the session cookie and 401s from any `/api` call.
 
+import { READ_LIMIT_MS, readWithin } from './readWithin';
 import { getCurrentSpace, withSpace } from './spaces';
 
 /** Fired on `window` when an `/api` call answers 401 (the token is missing or no longer valid). */
 export const UNAUTHORIZED_EVENT = 'kwnt:unauthorized';
+/** Fired on `window` when the sign-in check itself said this browser is signed out, so nobody has to ask again. */
+export const SIGNED_OUT_EVENT = 'kwnt:signed-out';
 /** Fired when a person-only route (saved passwords, answering approvals, the approvals switch)
  * answers 401 `{person_only:true}`: the rest of the app works, only this action needs the token. */
 export const PERSON_TOKEN_EVENT = 'kwnt:person-token';
@@ -127,11 +130,18 @@ export function installUnauthorizedListener(): void {
   };
 }
 
-export async function fetchAuthStatus(): Promise<AuthStatus> {
-  const res = await fetch('/api/auth/status', { cache: 'no-store' });
-  if (res.status === 403) throw new Error("This page's address isn't allowed to use the API (403). Open kwant at its own address.");
-  if (!res.ok) throw new Error(`The server answered ${res.status}.`);
-  return res.json();
+/** The sign-in check was refused, with a sentence for the person. Every other failure means kwant isn't answering. */
+export class AuthStatusRefused extends Error {}
+
+/** Whether this browser is signed in. Ends after 15 seconds, the answer's text included; `left` aborts when the page goes. */
+export function fetchAuthStatus(left: AbortSignal): Promise<AuthStatus> {
+  return readWithin((...a) => fetch(...a), READ_LIMIT_MS, left, async (send) => {
+    const res = await send('/api/auth/status', { cache: 'no-store' });
+    if (res.status === 403) throw new AuthStatusRefused("This page's address isn't allowed to use the API (403). Open kwant at its own address.");
+    if (res.status >= 400 && res.status < 500) throw new AuthStatusRefused(`The server answered ${res.status}.`);
+    if (!res.ok) throw new Error(`The server answered ${res.status}.`);
+    return res.json();
+  });
 }
 
 /** What the server said to a token or one-time link code. */
@@ -171,31 +181,53 @@ export async function endSession(): Promise<void> {
   await fetch('/api/auth/session', { method: 'DELETE' });
 }
 
-let linkSession: Promise<string | null> | null = null;
+/** What a request that failed says. A TypeError is fetch's own "no connection", worded differently in every browser. */
+export const failureText = (e: unknown): string => (e instanceof Error && !(e instanceof TypeError) ? e.message : 'Could not reach the server.');
 
 /** What the sign-in screen says when a one-time link was opened a second time or too late. */
 export const LINK_SPENT =
   'This sign-in link was already used or has expired. Each link works once, for 15 minutes. Sign in another way below.';
 
+// 15 seconds without an answer to a sign-in. Nobody knows then whether it worked, so none of these says it failed.
+/** For a one-time link, opened or pasted: it may be used up. */
+export const LINK_UNANSWERED =
+  'kwant hasn’t answered this sign-in link yet. It may be used up, because each link works once. Make a new one, or sign in another way.';
+/** For the access token, sent with Continue. */
+export const TOKEN_UNANSWERED = 'kwant hasn’t answered yet. Press Continue to send the access token again.';
+/** For an opened link that carries the access token, which can't be used up. */
+export const TOKEN_LINK_UNANSWERED = 'kwant hasn’t answered this sign-in link yet. Open it again, or sign in another way.';
+
+/** An opened sign-in link. */
+export interface OpenedLink {
+  /** What the form says while the link has no answer after 15 seconds. */
+  unanswered: string;
+  /** `says` is null once signed in, else the sentence for the person; `refused` when that is the server's own no. */
+  answer: Promise<{ says: string | null; refused: boolean }>;
+}
+
+let openedLink: OpenedLink | null = null;
+
 /**
  * Signs in with a `#kwnt_token=` link (a one-time code or the API token) and removes it from the
  * address bar (and history) before any network call, so React's second effect run finds no token
- * and shares the first one's result. Resolves to an error message when it was refused.
+ * and shares the first one's request. Null when this page was opened without a link.
  */
-export function consumeTokenLink(): Promise<string | null> {
+export function consumeTokenLink(): OpenedLink | null {
   const { token, rest } = extractHashToken(window.location.hash);
-  if (token === null) return linkSession ?? Promise.resolve(null);
+  if (token === null) return openedLink;
   window.history.replaceState(window.history.state, '', `${window.location.pathname}${window.location.search}${rest}`);
-  linkSession = !token
-    ? Promise.resolve('The link is incomplete. Copy the whole link, or sign in another way below.')
-    : redeemSignIn(token).then(
-        (result) =>
-          result === 'ok'
-            ? null
-            : result === 'link_used_or_expired'
-              ? LINK_SPENT
-              : "The link's token wasn't accepted. It may have been changed; sign in another way below.",
-        (e: unknown) => (e instanceof Error ? e.message : 'Could not reach the server.'),
-      );
-  return linkSession;
+  const refused = (says: string) => ({ says, refused: true });
+  openedLink = {
+    unanswered: isLinkCode(token) ? LINK_UNANSWERED : TOKEN_LINK_UNANSWERED,
+    answer: !token
+      ? Promise.resolve(refused('The link is incomplete. Copy the whole link, or sign in another way below.'))
+      : redeemSignIn(token).then(
+          (result) =>
+            result === 'ok'
+              ? { says: null, refused: false }
+              : refused(result === 'link_used_or_expired' ? LINK_SPENT : "The link's token wasn't accepted. It may have been changed; sign in another way below."),
+          (e: unknown) => ({ says: failureText(e), refused: false }),
+        ),
+  };
+  return openedLink;
 }

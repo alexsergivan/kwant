@@ -1,8 +1,9 @@
 //! Isolation for grok CLI runs. grok loads MCP servers, plugins and hooks from its own home
 //! (`$GROK_HOME`, default `~/.grok`) and imports Claude's and Cursor's servers and hooks, so
 //! headless runs would start the user's own servers with no approval card. Every run gets a
-//! fresh private `GROK_HOME` holding only the user's model settings; the login is read in place
-//! through `GROK_AUTH_PATH`. The directory is removed when the run ends, including on cancel.
+//! fresh private `GROK_HOME` holding only the user's model settings and the run's prompt; the
+//! login is read in place through `GROK_AUTH_PATH`. The directory is removed when the run ends,
+//! including on cancel.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -136,6 +137,14 @@ impl GrokHome {
     /// Fallback login: a 0600 copy of the user's `auth.json`, removed with the home.
     pub fn copy_auth(&self, auth: &Path) -> std::io::Result<()> {
         write_private(&self.path.join("auth.json"), &std::fs::read(auth)?)
+    }
+
+    /// The run's prompt as a 0600 file for `--prompt-file`, removed with the home. The path is
+    /// absolute because grok runs in the bot's own folder.
+    pub fn write_prompt(&self, prompt: &str) -> std::io::Result<PathBuf> {
+        let path = std::path::absolute(self.path.join("prompt.txt"))?;
+        write_private(&path, prompt.as_bytes())?;
+        Ok(path)
     }
 }
 

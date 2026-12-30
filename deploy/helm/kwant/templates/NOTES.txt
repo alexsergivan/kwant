@@ -1,0 +1,27 @@
+kwant is installed.
+
+1. Get the sign-in token:
+{{- if .Values.auth.existingSecret }}
+  kubectl get secret {{ .Values.auth.existingSecret }} -n {{ .Release.Namespace }} -o jsonpath="{.data['{{ .Values.auth.key }}']}" | base64 -d; echo
+{{- else }}
+  kubectl get secret {{ include "kwant.fullname" . }} -n {{ .Release.Namespace }} -o jsonpath="{.data['{{ .Values.auth.key }}']}" | base64 -d; echo
+{{- if not .Values.auth.token }}
+  The chart made this token and keeps it on upgrade. With `helm template` or Argo CD it can't read the
+  old Secret and makes a new one on each render: set auth.token or auth.existingSecret there.
+{{- end }}
+{{- end }}
+
+2. Reach the UI:
+{{- if .Values.ingress.enabled }}
+{{- range $host := .Values.ingress.hosts }}
+  http{{ if $.Values.ingress.tls }}s{{ end }}://{{ $host.host }}
+{{- end }}
+{{- else if eq .Values.service.type "ClusterIP" }}
+  kubectl port-forward svc/{{ include "kwant.fullname" . }} 8799:{{ .Values.service.port }} -n {{ .Release.Namespace }}
+  Then open http://127.0.0.1:8799. Through the port-forward kwant counts you as on its own machine,
+  so it asks for no token; any other address does.
+{{- else }}
+  kubectl get svc {{ include "kwant.fullname" . }} -n {{ .Release.Namespace }}
+{{- end }}
+
+Data is stored on the /data volume. Health checks use /api/health.

@@ -1,6 +1,7 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { CircleHelp, CirclePause, Info, Loader2, MoreHorizontal, ThumbsUp, TriangleAlert } from 'lucide-react';
 import { OwnerAvatar } from '../MissionBoardView';
+import { botsNamed } from '../../atNames';
 import { EFFORT_PIPS, EFFORT_WORD, IDEA_MAX, type IdeaEffort, type IdeaVerdict, VERDICT_WORD } from '../../ideas';
 
 export const focusRing = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 focus-visible:outline-offset-2';
@@ -110,12 +111,10 @@ export function splitMentions(text: string, names: string[]): { text: string; me
   const re = new RegExp(`@(?:${esc.join('|')})(?![\\p{L}\\p{N}_])`, 'giu');
   const out: { text: string; mention: boolean }[] = [];
   let last = 0;
-  for (const m of text.matchAll(re)) {
-    const at = m.index ?? 0;
-    if (at > 0 && /[\p{L}\p{N}_]/u.test(text[at - 1])) continue;
-    if (at > last) out.push({ text: text.slice(last, at), mention: false });
-    out.push({ text: m[0], mention: true });
-    last = at + m[0].length;
+  for (const { start, end } of botsNamed(text, ns, re, /[\p{L}\p{N}_]/u)) {
+    if (start > last) out.push({ text: text.slice(last, start), mention: false });
+    out.push({ text: text.slice(start, end), mention: true });
+    last = end;
   }
   if (last < text.length) out.push({ text: text.slice(last), mention: false });
   return out.length ? out : [{ text, mention: false }];

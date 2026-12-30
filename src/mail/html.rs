@@ -82,19 +82,24 @@ fn closing_tag(html: &str, name: &str, from: usize) -> Option<usize> {
     None
 }
 
-/// Whether the text so far ends in the middle of a line (after text that is not white space).
-fn in_line(out: &[String]) -> bool {
-    for piece in out.iter().rev() {
-        if piece.trim().is_empty() {
-            if piece.contains('\n') {
-                return false;
-            }
-            continue;
+/// The text so far. `in_line`: it ends in the middle of a line (after text that is not white
+/// space). Kept up to date at every push, so a tag never has to look back at what came before.
+#[derive(Default)]
+struct Out {
+    text: String,
+    in_line: bool,
+}
+
+impl Out {
+    fn push(&mut self, piece: &str) {
+        let words = piece.trim_end();
+        if piece[words.len()..].contains('\n') {
+            self.in_line = false;
+        } else if !words.is_empty() {
+            self.in_line = true;
         }
-        // !/\n\s*$/: the white space it ends with holds no line break
-        return !piece[piece.trim_end().len()..].contains('\n');
+        self.text.push_str(piece);
     }
-    false
 }
 
 fn code_point(n: u32, written: &str) -> String {
@@ -143,24 +148,24 @@ fn numeric_entities(s: &str) -> String {
 }
 
 pub fn html_to_text(html: &str) -> String {
-    let mut out: Vec<String> = Vec::new();
+    let mut out = Out::default();
     // Closing tags searched for once and not found: a later search wouldn't find them either
     let mut missing: HashSet<String> = HashSet::new();
     let mut href: Option<String> = None;
     let mut i = 0;
     while i < html.len() {
         let Some(lt) = html[i..].find('<').map(|k| i + k) else {
-            out.push(html[i..].to_string());
+            out.push(&html[i..]);
             break;
         };
-        out.push(html[i..lt].to_string());
+        out.push(&html[i..lt]);
         // No `>` anywhere after this: the rest is text
         let Some(gt) = html[lt + 1..].find('>').map(|k| lt + 1 + k) else {
-            out.push(html[lt..].to_string());
+            out.push(&html[lt..]);
             break;
         };
         if gt == lt + 1 {
-            out.push("<>".into());
+            out.push("<>");
             i = gt + 1;
             continue;
         }
@@ -174,7 +179,7 @@ pub fn html_to_text(html: &str) -> String {
                     missing.insert(name.clone());
                 }
                 Some(end) => {
-                    out.push(" ".into());
+                    out.push(" ");
                     i = end;
                     continue;
                 }
@@ -184,18 +189,18 @@ pub fn html_to_text(html: &str) -> String {
         if name == "a" && !closing && href.is_none() {
             href = href_of(tag);
         } else if name == "a" && closing && href.is_some() {
-            out.push(format!(" {} ", href.take().unwrap_or_default()));
+            out.push(&format!(" {} ", href.take().unwrap_or_default()));
         } else if name == "br" || (closing && block) {
-            out.push("\n".into());
+            out.push("\n");
         } else if !closing && name == "blockquote" {
-            out.push("\n> ".into());
-        } else if !closing && block && in_line(&out) {
+            out.push("\n> ");
+        } else if !closing && block && out.in_line {
             // A block that starts inside a line of text (`line 1<div>line 2</div>`) starts a new line
-            out.push("\n".into());
+            out.push("\n");
         }
     }
-    let joined = out.concat();
-    let s = joined
+    let s = out
+        .text
         .replace("&nbsp;", " ")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
@@ -277,5 +282,24 @@ mod tests {
         let _ = html_to_text(&"<".repeat(1_000_000));
         let _ = html_to_text(&"&#".repeat(500_000));
         assert!(t0.elapsed().as_secs() < 5, "{:?}", t0.elapsed());
+    }
+
+    #[test]
+    fn many_block_tags_are_read_in_one_pass() {
+        for tag in ["<div>", "<p>", "<blockquote>"] {
+            let page = tag.repeat(500_000 / tag.len());
+            let t0 = std::time::Instant::now();
+            let _ = html_to_text(&page);
+            assert!(t0.elapsed().as_secs() < 5, "{tag}: {:?}", t0.elapsed());
+        }
+    }
+
+    #[test]
+    fn a_block_starts_a_new_line_only_inside_a_line() {
+        // White space without a line break, and tags without text, don't end the line
+        assert_eq!(html_to_text("a <span> </span><div>b"), "a\nb");
+        assert_eq!(html_to_text("a\n<span> </span><div>b"), "a\n b");
+        assert_eq!(html_to_text("a<br><div><p>b"), "a\nb");
+        assert_eq!(html_to_text("<div><p>a"), "a");
     }
 }

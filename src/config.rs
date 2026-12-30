@@ -138,6 +138,11 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cloud_url: Option<String>,
 
+    /// The public key (32 bytes, base64url) that "Open my kwant" tickets are checked with
+    /// (`server::cloud_signin`). Unset: this kwant takes no such tickets. Env: `KWNT_CLOUD_HANDOFF_PUBKEY`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_handoff_pubkey: Option<String>,
+
     /// Env only: `KWNT_CLOUD_TOKEN`.
     #[serde(skip)]
     pub cloud_token: Option<CloudToken>,
@@ -194,6 +199,7 @@ impl Default for Config {
             hosted: false,
             ai_url: None,
             cloud_url: None,
+            cloud_handoff_pubkey: None,
             cloud_token: None,
             ai_key: None,
         }
@@ -332,6 +338,9 @@ impl Config {
         if let Some(url) = text("KWNT_CLOUD_URL") {
             self.cloud_url = Some(url);
         }
+        if let Some(key) = text("KWNT_CLOUD_HANDOFF_PUBKEY") {
+            self.cloud_handoff_pubkey = Some(key);
+        }
         if let Some(token) = text(CLOUD_TOKEN_ENV) {
             self.cloud_token = Some(CloudToken(token));
         }
@@ -383,6 +392,13 @@ mod cloud_tests {
         // A kwant you run yourself saves the same file as before
         let own = toml::to_string_pretty(&Config::default()).unwrap();
         assert!(!own.contains("hosted") && !own.contains("cloud"), "{own}");
+    }
+
+    #[test]
+    fn the_handoff_key_comes_from_the_environment() {
+        let set = with(&[("KWNT_CLOUD_HANDOFF_PUBKEY", " abc ")], Config::default());
+        assert_eq!(set.cloud_handoff_pubkey.as_deref(), Some("abc"));
+        assert_eq!(with(&[("KWNT_CLOUD_HANDOFF_PUBKEY", " ")], Config::default()).cloud_handoff_pubkey, None);
     }
 
     /// What kwant starts inherits its environment, so the token must be gone from it.

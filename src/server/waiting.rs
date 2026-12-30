@@ -2,14 +2,19 @@
 //! card, or a reply whose last line asks the person something), one reminder is scheduled
 //! `waiting_follow_up_hours` later (default 24, 0 = none). The person writing in that chat, or the
 //! question closing, cancels it. The scheduler sends it once: a short note in the same chat and a
-//! notification. A reminder isn't a turn and is never scheduled again, so it can't loop.
+//! notification. A reminder isn't a turn and is never scheduled again, so it can't loop. What a bot
+//! asks in a later reply replaces what the person was already reminded of, if it is a different
+//! question; the same question again changes nothing, and a `Blocked: …` line only gives way to
+//! another one. A bot that asked both in a reply and with a card in one chat sends one reminder,
+//! the card's.
 //! `GET /api/waiting` (person-only) lists everything waiting on the person.
 
 use super::continuity::{notify, Notification};
 use super::routes::TurnScope;
 use super::AppState;
-use crate::db::models::{Kwant, MessageExtra, NewMessage};
-use crate::db::waiting::{NewWaitingItem, WaitingItem};
+use crate::db::models::{Kwant, Message, MessageExtra, NewMessage};
+use crate::db::waiting::{NewWaitingItem, WaitingItem, BLOCKED_PREFIX};
+use crate::db::DbError;
 use crate::drivers::events::RuntimeEvent;
 use axum::{
     body::Bytes,
@@ -25,9 +30,6 @@ use std::collections::HashSet;
 pub const HOURS_SETTING: &str = "waiting_follow_up_hours";
 pub const DEFAULT_HOURS: i64 = 24;
 pub const MAX_HOURS: i64 = 30 * 24;
-/// How a plain item from a reply's `Blocked: …` line starts (33f). Needs you lists such an item
-/// as a stopped row (`away::stopped_items`), as other plain items (prose questions) are not.
-pub const BLOCKED_PREFIX: &str = "Blocked: ";
 
 /// A plain item (no question card, no kind) opened from a reply's `Blocked: …` line (33f).
 pub fn is_blocked_reply(w: &WaitingItem) -> bool {
@@ -60,10 +62,17 @@ fn last_line(text: &str) -> &str {
 /// (33f), without handing on to a teammate.
 pub(super) async fn turn_ended(scope: &TurnScope, kwant: &Kwant, turn_id: &str, reply: &str) {
     let state = &scope.state;
-    // A reply finished here: what stopped in this chat before has moved on (0.9.5)
-    super::stopped::recovered(state, &super::stopped::Place::of_turn(scope, &kwant.id)).await;
-    // Nobody is asked anything in an archived channel
-    if super::channel_archive::is_archived(state, scope.channel_id.as_deref()).await {
+    let archived = super::channel_archive::is_archived(state, scope.channel_id.as_deref()).await;
+    // A reply finished here: what stopped in this chat before has moved on (0.9.5), but not what
+    // this reply itself asks the person to check
+    let own_ask = state.turns.take_ask(&scope.job_id, &kwant.id).filter(|_| !archived);
+    super::stopped::recovered(state, &super::stopped::Place::of_turn(scope, &kwant.id), own_ask.as_deref()).await;
+    // Nobody is asked anything in an archived channel, nor to check a step the archive just missed
+    if archived {
+        if super::channel_archive::read_archived(state, scope.channel_id.as_deref()).await == Some(true) {
+            let rows = state.db.close_waiting_in_chat(scope.channel_id.as_deref(), None, None).await.unwrap_or_default();
+            closed(state, &rows, REASON_CHANNEL_ARCHIVED);
+        }
         return;
     }
     let hours = follow_up_hours(state).await;
@@ -89,7 +98,8 @@ pub(super) async fn turn_ended(scope: &TurnScope, kwant: &Kwant, turn_id: &str, 
         state.scheduler_wake.notify_one();
         return;
     }
-    if scope.delegation_depth > 0 {
+    // One ask per reply: the step to check says more than the reply's own last line
+    if scope.delegation_depth > 0 || own_ask.is_some() {
         return;
     }
     // 33f: a reply that ends `Blocked: …` waits on the person too, as a lead's becomes a card
@@ -113,16 +123,123 @@ pub(super) async fn turn_ended(scope: &TurnScope, kwant: &Kwant, turn_id: &str, 
         question: question.chars().take(crate::db::questions::MAX_QUESTION_CHARS).collect(),
         due_at,
     };
-    if let Ok(Some(w)) = state.db.add_waiting(&item).await {
+    if let Ok(Some((w, replaced))) = state.db.add_ask(&item).await {
+        closed(state, &replaced, REASON_REPLACED);
         opened(state, &w);
         state.scheduler_wake.notify_one();
     }
 }
 
-/// The person wrote in a chat: nothing there waits on them any more.
-pub async fn person_wrote(state: &AppState, channel_id: Option<&str>, direct_kwant_id: Option<&str>, thread_id: Option<&str>) {
-    let rows = state.db.close_waiting_in_chat(channel_id, direct_kwant_id, thread_id).await.unwrap_or_default();
-    closed(state, &rows, REASON_PERSON_WROTE);
+/// The person wrote in a chat: nothing there waits on them any more. A message a bot sent there
+/// (`from_person` false) leaves what asks the person to check a step first.
+pub async fn person_wrote(
+    state: &AppState,
+    channel_id: Option<&str>,
+    direct_kwant_id: Option<&str>,
+    thread_id: Option<&str>,
+    from_person: bool,
+) {
+    let rows = if from_person {
+        state.db.close_waiting_in_chat(channel_id, direct_kwant_id, thread_id).await
+    } else {
+        state.db.close_waiting_after_bot_message(channel_id, direct_kwant_id, thread_id).await
+    }
+    .unwrap_or_default();
+    closed_by_writing(state, &rows, from_person).await;
+}
+
+/// What follows once a message in their chat closed `rows`.
+async fn closed_by_writing(state: &AppState, rows: &[WaitingItem], from_person: bool) {
+    // The item keeps no time of its own: the Framework watchdog reads when they dealt with a check
+    for w in rows.iter().filter(|w| from_person && w.kind.as_deref() == Some(crate::db::waiting::STOPPED)) {
+        if let Err(e) = state.db.close_attention("waiting", &w.id, Some(&w.kwant_id), crate::db::away::CLOSED_PERSON_WROTE).await {
+            tracing::warn!(waiting_id = %w.id, "couldn't keep when the person answered a stopped item: {e}");
+        }
+    }
+    closed(state, rows, REASON_PERSON_WROTE);
+}
+
+/// Saves the message of a send to `/api/chat/send`. One that names the item it retries
+/// (`waiting_id`) is saved together with closing that item, or not at all: [`ITEM_CLOSED`] when
+/// something else closed it first. The chat's other items close in [`person_wrote`], as for any
+/// message.
+pub(super) async fn save_message(
+    state: &AppState,
+    payload: &super::routes::SendChatPayload,
+    msg: &NewMessage,
+    extra: &MessageExtra,
+) -> Result<Message, StatusCode> {
+    let id = payload.message_id.as_deref();
+    let failed = |e: DbError| match e {
+        // Archived after the send's own check: the insert refused it
+        DbError::Conflict(_) => StatusCode::CONFLICT,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    let Some(item) = payload.waiting_id.as_deref() else {
+        return state.db.insert_message_as(id, msg, extra).await.map_err(failed);
+    };
+    let (saved, item) = state.db.insert_message_closing(item, id, msg, extra).await.map_err(failed)?.ok_or(ITEM_CLOSED)?;
+    closed_by_writing(state, &[item], true).await;
+    Ok(saved)
+}
+
+/// How a send says that the item it retries was closed before its message was saved;
+/// [`super::routes::send_chat`] answers it with [`already_handled`].
+pub(super) const ITEM_CLOSED: StatusCode = StatusCode::GONE;
+
+/// The app's own sentence for it (`runAsk` in App.tsx).
+const ALREADY_HANDLED: &str = "This is already handled, so your message wasn’t sent again.";
+const NOT_THIS_CHAT: &str = "That item isn’t in this chat, so nothing was sent.";
+
+/// 409 `already_handled`: the item was closed, so nothing was saved or started.
+pub(super) fn already_handled() -> Response {
+    (StatusCode::CONFLICT, Json(json!({ "error": ALREADY_HANDLED, "code": "already_handled" }))).into_response()
+}
+
+/// Whether a send that names the item it retries may go on; `Some` is the refusal. An item of
+/// another chat, or one kwant doesn't have, is the caller's mistake and not "already handled"
+/// (nobody handled it), so 400. The last word on a closed one is [`save_message`]'s: this answers
+/// before any routing.
+pub(super) async fn check_item(state: &AppState, payload: &super::routes::SendChatPayload) -> Option<Response> {
+    let id = payload.waiting_id.as_deref()?;
+    let (channel, bot, thread) = (payload.channel_id.as_deref(), payload.kwant_id.as_deref(), payload.thread_id.as_deref());
+    match state.db.get_waiting(id).await {
+        // One with a `client_message_id` may be the same send again, which has its own answer
+        Ok(Some(w)) if w.is_in_chat(channel, bot, thread) => {
+            (w.status == "closed" && payload.client_message_id.is_none()).then(already_handled)
+        }
+        Ok(_) => {
+            let body = json!({ "error": NOT_THIS_CHAT, "code": "wrong_item" });
+            Some((StatusCode::BAD_REQUEST, Json(body)).into_response())
+        }
+        Err(e) => {
+            tracing::warn!(waiting_id = id, "a retry asks first: can't read its item: {e}");
+            Some(ask_first(CHECK_UNKNOWN))
+        }
+    }
+}
+
+/// Said instead of the question when kwant can't read whether one is open.
+const CHECK_UNKNOWN: &str = "Look back in this chat for a step that may already have gone out. kwant couldn't check that itself just now.";
+
+/// What the person's Retry gets while a question in that chat asks them to check a step first: 409
+/// `check_first` with the newest such question. The app asks, and sends again without `retry`.
+pub(super) async fn check_before_retry(state: &AppState, payload: &super::routes::SendChatPayload) -> Option<Response> {
+    let (channel, bot, thread) = (payload.channel_id.as_deref(), payload.kwant_id.as_deref(), payload.thread_id.as_deref());
+    let question = match state.db.check_question_in_chat(channel, bot, thread).await {
+        Ok(question) => question?,
+        Err(e) => {
+            tracing::warn!("a retry asks first: can't read the open questions: {e}");
+            CHECK_UNKNOWN.to_string()
+        }
+    };
+    Some(ask_first(&question))
+}
+
+/// 409 `check_first`: the app shows the person `question` and sends again only if they say so.
+pub(super) fn ask_first(question: &str) -> Response {
+    let body = json!({ "error": format!("Check this first: {question}"), "code": "check_first", "question": question });
+    (StatusCode::CONFLICT, Json(body)).into_response()
 }
 
 // ---- prepush-wait-closes-with-card (Dec 18 live watch) ----
@@ -315,6 +432,15 @@ async fn remind(state: &AppState, w: &WaitingItem) -> bool {
             return false;
         }
     }
+    // A question card of its bot waits in this chat too, and its reminder is still to come or went
+    // out after this was asked: the card is the one that is reminded of
+    // (A failed read sends this one: twice is better than never)
+    if card.is_none() && w.kind.is_none() && !is_blocked_reply(w) && state.db.card_waits_beside(w).await.unwrap_or(false) {
+        if let Ok(Some(row)) = state.db.close_waiting_item(&w.id).await {
+            closed(state, std::slice::from_ref(&row), REASON_REPLACED);
+        }
+        return false;
+    }
     let Ok(Some(kwant)) = state.db.get_kwant(&w.kwant_id).await else {
         return false;
     };
@@ -499,11 +625,11 @@ pub async fn dismiss(State(state): State<AppState>, headers: HeaderMap, Path(id)
     }
 }
 
-fn refused_text(code: &str) -> &'static str {
+pub(super) fn refused_text(code: &str) -> &'static str {
     match code {
         "use_question_answer" => "Answer or cancel the question instead, so the bot knows.",
         "use_approval_decide" => "Allow or deny the approval instead, so the bot knows.",
-        "use_step_decline" => "Do or decline the browser step instead, so the bot knows.",
+        "use_step_decline" => "Do or skip the browser step instead, so the bot knows.",
         _ => "Decide it in its own card instead, so the bot knows.",
     }
 }
@@ -562,6 +688,8 @@ mod tests {
             reminded_at: None,
             kind: kind.map(Into::into),
             retry: None,
+            check_question: false,
+            check_step: None,
         };
         let card = crate::db::questions::Question {
             id: "q".into(),
@@ -580,6 +708,7 @@ mod tests {
             why_you: None,
             checked: None,
             answered_via: None,
+            closed_reason: None,
         };
         assert_eq!(reminder_push_body(&item("Hotel budget?", None), Some(&card)), "€20 / €30 / No limit · Hotel budget?");
         assert_eq!(reminder_push_body(&item("Which city first?", None), None), "Which city first?");

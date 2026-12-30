@@ -1,0 +1,68 @@
+{
+  "version": "0.12.41",
+  "date": "2026-12-25",
+  "highlights": [
+    {
+      "id": "change-filled-fields",
+      "title": "Bots can change filled-in fields",
+      "icon": "browser",
+      "text": "When a field on a website is already filled in, your bots can now replace its text. Before, they could only add to it.",
+      "image": "change-filled-fields.webp",
+      "open": null
+    },
+    {
+      "id": "connect-github-in-place",
+      "title": "Connect GitHub where you paste",
+      "icon": "space",
+      "text": "Paste a repo before GitHub is connected, and kwant shows a Connect GitHub button right there. Connect from the Dev mode card, and it starts watching the repo you pasted.",
+      "image": "connect-github-in-place.webp",
+      "open": null
+    },
+    {
+      "id": "next-account-steps-in",
+      "title": "Sign in again from the chat",
+      "icon": "model",
+      "text": "When your Claude sign-in runs out, your next account answers. With no other account, the chat can now say so and show a Sign in again button.",
+      "image": "next-account-steps-in.webp",
+      "open": null
+    }
+  ],
+  "fixes": [
+    {
+      "text": "In the bot list, a bot with several things waiting for you shows the one that has waited longest.",
+      "area": "chat"
+    },
+    {
+      "text": "After the connection drops, chats start updating again by themselves, even when kwant is slow to answer.",
+      "area": "chat"
+    },
+    {
+      "text": "When live updates can't connect, kwant says it's reconnecting and tries again by itself.",
+      "area": "chat"
+    },
+    {
+      "text": "The start screen says after 15 seconds that kwant isn't answering and offers Try again.",
+      "area": "chat"
+    },
+    {
+      "text": "Live updates connect right away when kwant runs behind an nginx proxy with its default settings.",
+      "area": "chat"
+    },
+    {
+      "text": "When a teammate's work gets stuck, the hand-off now says so and shows as failed.",
+      "area": "bots"
+    },
+    {
+      "text": "When a routine gets stuck, its run now says so instead of saying that you stopped it.",
+      "area": "bots"
+    },
+    {
+      "text": "When a routine stops after a browser step, the Inbox and Needs you say what to check first.",
+      "area": "chat"
+    },
+    {
+      "text": "When kwant can't draw a project map, look at an idea or read a Jira ticket, it can now tell you why.",
+      "area": "spaces"
+    }
+  ]
+}

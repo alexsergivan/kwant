@@ -195,7 +195,7 @@ async fn run_one(state: &AppState, code: &str, guest: &str, texts: Vec<String>, 
         extra_meta: json!({ "pocket_code": code, "guest_reply": true }),
     };
     let mark = state.db.thread_mark(&thread_id).await.ok();
-    let Some(result) = outsider::run_outsider_turn(state, turn).await else {
+    let Some((_job, result)) = outsider::run_outsider_turn(state, turn).await else {
         let _ = pocket::server_event(state, code, "idle", &json!({ "guest": guest })).await;
         return false;
     };
@@ -214,7 +214,7 @@ async fn run_one(state: &AppState, code: &str, guest: &str, texts: Vec<String>, 
         Err(e) => {
             // The guest or the pocket went while the bot worked: their conversation goes too
             if matches!(e.code, "no_such_player" | "not_found") {
-                let _ = state.db.delete_thread_with_messages(&thread_id).await;
+                let _ = forget_thread(state, &thread_id).await;
             }
             false
         }
@@ -254,6 +254,12 @@ pub(in crate::server) async fn deliver_resumed(state: &AppState, kwant: &Kwant, 
     }
 }
 
+/// Whether this guest was handed to the host since `since` ([`outsider::card_closed`]).
+pub(in crate::server) async fn handed_over_since(state: &AppState, thread_id: &str, since: chrono::DateTime<chrono::Utc>) -> bool {
+    let Some((_, s, guest, _)) = guest_of_thread(state, thread_id).await else { return false };
+    desk::waiting_guests(&s.spec, &s.kit_state).iter().any(|w| w.guest == guest && w.booking.is_none() && w.at >= since)
+}
+
 /// late-approval-reaches-outsider: the note a resumed guest turn's prompt ends with, the one
 /// [`run_one`] would give this guest now ([`outsider::resumed_note`]). `None` when the guest,
 /// their thread or the desk is gone.
@@ -283,6 +289,13 @@ fn guest_note(s: &pocket::Snapshot, guest: &str, name: &str, maker: bool, never:
     }
 }
 
+/// Deletes a guest's thread with everything kwant kept from it. A browser step still open there is
+/// cancelled first, which hands the browser back; its row goes with the rest.
+pub async fn forget_thread(state: &AppState, thread_id: &str) -> Result<bool, crate::db::DbError> {
+    super::human_steps::cancel_in_channel(state, thread_id).await;
+    state.db.delete_thread_with_messages(thread_id).await
+}
+
 async fn open_thread(state: &AppState, code: &str, guest: &str, kwant: &Kwant, name: &str) -> Option<String> {
     let thread = state.db.create_thread(&kwant.id, name, "chat", None, SOURCE).await.ok()?;
     let _ = state.event_sender.send(RuntimeEvent::ThreadUpdated { thread: serde_json::to_value(&thread).unwrap_or(Value::Null) });
@@ -290,7 +303,7 @@ async fn open_thread(state: &AppState, code: &str, guest: &str, kwant: &Kwant, n
     let kept = kept.ok().and_then(|v| v["thread_id"].as_str().map(str::to_string));
     // Not kept (the guest or pocket went), or another thread for this guest came first
     if kept.as_deref() != Some(thread.id.as_str()) {
-        let _ = state.db.delete_thread_with_messages(&thread.id).await;
+        let _ = forget_thread(state, &thread.id).await;
     }
     kept
 }

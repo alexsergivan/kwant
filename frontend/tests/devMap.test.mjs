@@ -688,8 +688,60 @@ test('readPartlyLine says only part of the folder was read and what may be missi
   assert.equal(map.readPartlyLine(['time']), `Only part of this folder was read (listing stopped after a time limit)${tail}`);
   assert.equal(map.readPartlyLine(['paths']), `Only part of this folder was read (it has more files than can be listed)${tail}`);
   assert.equal(map.readPartlyLine(['time', 'paths']), `Only part of this folder was read (listing stopped after a time limit, and it has more files than can be listed)${tail}`);
-  // A limit this app doesn't know yet (Juno's "tree") still gets the plain line.
-  assert.equal(map.readPartlyLine(['tree']), `Only part of this folder was read${tail}`);
+  // A limit this app doesn't know yet still gets the plain line.
+  assert.equal(map.readPartlyLine(['soon']), `Only part of this folder was read${tail}`);
+});
+
+// map-tree-limit-says-why (Rigel F1 on #2562): "tree" means git couldn't list the linked repo's files at all, so none of it
+// was read. It gets its own sentence, not "Only part…", and no "after the next drawing" line under it.
+const TREE_LINE = 'kwant couldn’t list this folder’s files with git, so none of it was read.';
+const emptyLinked = (rp) => {
+  const j = withReadPartly(rp);
+  j.parts = j.parts.filter((p) => p.folder_id !== 'engine-core');
+  j.edges = j.edges.filter((e) => !['book', 'pos', 'client'].includes(e.from) && !['book', 'pos', 'client'].includes(e.to));
+  return j;
+};
+
+test('readPartlyLine: the "tree" limit says none of the folder was read, whatever other limits come with it', () => {
+  assert.equal(map.readPartlyLine(['tree']), TREE_LINE);
+  assert.equal(map.readPartlyLine(['time', 'tree']), TREE_LINE);
+  assert.equal(map.readPartlyLine(['tree', 'paths', 'tree']), TREE_LINE);
+  assert.doesNotMatch(map.readPartlyLine(['tree']), /Only part|after the next drawing/);
+});
+
+test('a linked folder git could not list shows one line: the "tree" sentence, no "next drawing" line, same height as an empty folder', async () => {
+  for (const phone of [false, true]) {
+    document.body.replaceChildren();
+    const host = await panel(emptyLinked([{ folder_id: 'engine-core', limits: ['tree'] }]), { phone });
+    const head = host.querySelector('[data-map-linked="engine-core"]');
+    const line = head.querySelector('[data-map-read-partly="engine-core"]');
+    assert.ok(line, `phone=${phone}: the line sits in the folder head`);
+    assert.equal(text(line), TREE_LINE, `phone=${phone}`);
+    assert.equal(head.querySelector('[data-map-linked-empty]'), null, `phone=${phone}: no "after the next drawing" line`);
+    assert.doesNotMatch(text(head), /Only part of this folder|after the next drawing/, `phone=${phone}`);
+    assert.ok(head.querySelector('[data-map-linked-draw="engine-core"]'), `phone=${phone}: Redraw the map stays`);
+    if (!phone) assert.equal(parseFloat(host.querySelector('.kw-dm-region[data-linked]').style.height), map.L.LINK_EMPTY_H, 'its line takes the next-drawing line\'s place');
+  }
+});
+
+test('every other linked folder reads as before: an empty one keeps its next-drawing line, time and paths keep theirs', async () => {
+  for (const phone of [false, true]) {
+    for (const limits of [null, ['time'], ['paths'], ['time', 'paths']]) {
+      document.body.replaceChildren();
+      const host = await panel(emptyLinked(limits ? [{ folder_id: 'engine-core', limits }] : []), { phone });
+      const head = host.querySelector('[data-map-linked="engine-core"]');
+      const what = `phone=${phone} limits=${JSON.stringify(limits)}`;
+      assert.equal(text(head.querySelector('[data-map-linked-empty]')), map.notDrawnLine('engine-core'), what);
+      const line = head.querySelector('[data-map-read-partly]');
+      if (limits) assert.equal(text(line), map.readPartlyLine(limits), what);
+      else assert.equal(line, null, what);
+      if (!phone) {
+        const region = host.querySelector('.kw-dm-region[data-linked]');
+        const w = parseFloat(region.style.width);
+        assert.equal(parseFloat(region.style.height), map.L.LINK_EMPTY_H + (limits ? map.readPartlyH(map.readPartlyLine(limits), w) : 0), what);
+      }
+    }
+  }
 });
 
 test('a linked folder read only in part shows one muted line under its head, and its parts move down to make room', async () => {

@@ -5,7 +5,7 @@
 import { Api, Env, Fail, Live } from '../api';
 import type { Tg } from '../tg/launch';
 import { clock } from '../app';
-import { h, Kid } from '../dom';
+import { h, Kid, leaveToIme } from '../dom';
 import { Buzz, BuzzWin, useBuzz } from './buzz';
 import {
   backLine, barRight, BUZZ_HEAD, BUZZ_HINT, closeQuote, eta, facts, GIVE_UP, GONE, HONEST, HONEST_IOS, hostOf, keepLine, LEAVE,
@@ -456,6 +456,7 @@ export class QueueApp {
               this.name = (e.target as HTMLInputElement).value;
             },
             onkeydown: (e: Event) => {
+              if (leaveToIme(e as KeyboardEvent)) return;
               if ((e as KeyboardEvent).key === 'Enter') void this.take();
             },
           }),

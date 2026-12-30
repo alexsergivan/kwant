@@ -6,6 +6,8 @@
 
 #[path = "common/exe.rs"]
 mod exe;
+#[path = "common/logs.rs"]
+mod logs;
 
 use axum::{
     body::{to_bytes, Body},
@@ -88,6 +90,7 @@ struct Env {
 }
 
 async fn setup() -> Env {
+    logs::install();
     fake_cli();
     let tmp = tempdir().unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -241,6 +244,29 @@ async fn an_engine_that_cannot_answer_is_a_503() {
     assert!(v["error"].as_str().is_some_and(|r| !r.is_empty()), "{v}");
     assert_eq!(v["kwant_id"], bot.id.as_str(), "{v}");
     assert_eq!(routine_rows(&e).await, 0);
+}
+
+// draft errors read like chat errors: the answer and the log read the way a failed chat reply does
+#[tokio::test]
+async fn an_engines_error_reads_like_a_chat_error() {
+    let e = setup().await;
+    let bot = cli_bot(&e, "Worded").await;
+    let logs = logs::capture();
+    plant("tok-worded", "ERROR: the engine fell over with sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUVWX at https://api.example.com/v1/messages?user=ann-private");
+    let (s, v) = draft(&e, json!({"sentence": "every morning say hi tok-worded", "kwant_id": bot.id})).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+    let error = v["error"].as_str().unwrap().to_string();
+    assert!(error.starts_with("the engine fell over with "), "{error}");
+    let logged = logs.lines_with("routine draft: the engine couldn't answer");
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    for said in [&error, &logged[0]] {
+        assert!(said.contains("https://api.example.com/…"), "{said}");
+        assert!(!said.contains("ABCDEFGH") && !said.contains("ann-private"), "{said}");
+    }
+    // An ordinary error reads exactly as the engine wrote it
+    plant("tok-plain", "ERROR: the engine fell over");
+    let (_, v) = draft(&e, json!({"sentence": "every morning say hi tok-plain", "kwant_id": bot.id})).await;
+    assert_eq!(v["error"], "the engine fell over", "{v}");
 }
 
 #[tokio::test]

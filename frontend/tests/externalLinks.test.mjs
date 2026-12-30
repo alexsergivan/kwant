@@ -1,12 +1,10 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import ts from 'typescript';
+import { transpile } from './transpile.mjs';
 
 const source = await readFile(new URL('../src/externalLinks.ts', import.meta.url), 'utf8');
-const { outputText } = ts.transpileModule(source, {
-  compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2020 },
-});
+const outputText = await transpile(source);
 const { OAUTH_RETURN_KEY, DESKTOP_APPS, inDesktopApp, desktopAppOs, leaveForSignIn, signInChanged, pollUntil, mcpSignIn } = await import(
   `data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`
 );

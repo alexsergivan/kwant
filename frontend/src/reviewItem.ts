@@ -8,6 +8,7 @@ import { VERDICT_WORD } from './api/inbox';
 import type { RestorePreview, RestoreResult } from './missions';
 import { TIER_LABELS } from './flightSchool';
 import { atClock, localClock } from './clock';
+import { aiNameHere } from './hosted';
 
 /** What the item view hands back when an action is done (Pixel's pane removes the item, opens the next). */
 export interface ReviewDone {
@@ -80,17 +81,23 @@ export function verdictLine(v: ReviewItem['verdict']): { text: string; ownWords:
   return { text: PLAIN_WHY[v.result](v.confidence), ownWords: false };
 }
 
+/** Our own AI on kwant Cloud ("kwant-ai/everyday"). The server sends a name it doesn't know as it is (inbox.rs `engine_of`). */
+const OUR_AI = /^kwant-ai\//;
+
 /**
  * The verdict box's meta line (Mira §3.2): who checked it, on what, when, and how many steps. Null with
- * no checker (Not checked yet).
+ * no checker (Not checked yet). `here`: what the AI is called on kwant Cloud (hosted.ts aiNameHere), said instead of
+ * our own model names. A check that came along from an own kwant ran on another AI, so it keeps that name.
  */
-export function checkerMeta(i: Pick<ReviewItem, 'verdict' | 'risk'>): string | null {
+export function checkerMeta(i: Pick<ReviewItem, 'verdict' | 'risk'>, here: string | null = aiNameHere()): string | null {
   const v = i.verdict;
   if (!v.checker || v.result === 'none') return null;
   const at = atClock(v.checked_at ?? null);
   const parts: string[] = [];
-  if (v.checker.tier_note === 'different_tier') parts.push(`Checked by a different size of ${v.checker.engine} (no other AI is set up)`);
-  else parts.push(`Checked by fresh eyes on ${v.checker.engine}${at ? ` ${at}` : ''}`);
+  const engine = here && OUR_AI.test(v.checker.engine) ? here : v.checker.engine;
+  // On Cloud there is no other AI for the person to set up, so the line doesn't say so there.
+  if (v.checker.tier_note === 'different_tier') parts.push(`Checked by a different size of ${engine}${here ? '' : ' (no other AI is set up)'}`);
+  else parts.push(`Checked by fresh eyes on ${engine}${at ? ` ${at}` : ''}`);
   if (isNum(v.steps_run) && isNum(v.steps_total) && v.steps_total > 0) {
     if (v.steps_run === v.steps_total) parts.push(i.risk.level === 'high' ? `all ${v.steps_total} steps, because it’s high risk` : `all ${v.steps_total} steps`);
     else parts.push(`${v.steps_run} of ${v.steps_total} steps`);

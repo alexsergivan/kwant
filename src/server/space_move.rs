@@ -294,7 +294,7 @@ fn folders_left(rows: &BTreeMap<String, Vec<RowMap>>) -> Vec<FolderLeft> {
         if let Some(p) = path {
             out.push(FolderLeft { team: name, path: p.to_string(), why: "a folder on this computer; the team uses its space's shared folder there".into() });
         } else if let Some(r) = repo {
-            out.push(FolderLeft { team: name, path: format!("workspaces/{}", t.get("name").and_then(Value::as_str).unwrap_or_default()), why: format!("a clone of {r}; it is cloned again there") });
+            out.push(FolderLeft { team: name, path: format!("workspaces/{}", t.get("name").and_then(Value::as_str).unwrap_or_default()), why: format!("a clone of {}; it is cloned again there", super::dev::git::shown_link(r)) });
         }
     }
     out

@@ -401,16 +401,21 @@ mod tests {
         assert!(routes.contains("super::profile_turn::plan_no_tools(state, engine, &target_kwant.id)"), "with every account here");
         assert!(routes.contains("crate::profiles::no_tools::next_after_refusal(&no_tools_ladder"), "and moves on a refusal");
         // Review, landed and parked cards (TurnModel), the idea jar, memory tidy and show-once
-        // drafts all run their no-tools turn through turn_once
-        for (path, sets) in [
-            ("src/server/dev/generate.rs", "opts.no_tools = true;"),
-            ("src/server/idea_jar.rs", "opts.no_tools = true;"),
-            ("src/server/memory_tidy.rs", "(opts.no_tools, opts.fresh_eyes, opts.error_result_fails) = (true, true, true);"),
-            ("src/server/show_once/draft.rs", "opts.no_tools = true;"),
+        // drafts all run their no-tools turn through turn_once: the idea jar and the drafts by way
+        // of turn_or_why, which is checked to call it
+        for (path, sets, runs) in [
+            ("src/server/dev/generate.rs", "opts.no_tools = true;", "turn_once("),
+            ("src/server/idea_jar.rs", "opts.no_tools = true;", "turn_or_why("),
+            ("src/server/memory_tidy.rs", "(opts.no_tools, opts.fresh_eyes, opts.error_result_fails) = (true, true, true);", "turn_once("),
+            ("src/server/show_once/draft.rs", "opts.no_tools = true;", "turn_or_why("),
         ] {
             let text = source(path);
-            assert!(text.contains(sets) && text.contains("turn_once("), "{path} runs its no-tools turn through turn_once");
+            assert!(text.contains(sets) && text.contains(runs), "{path} runs its no-tools turn through {runs}..)");
         }
+        let profile_turn = source("src/server/profile_turn.rs");
+        let (_, from) = profile_turn.split_once("async fn turn_or_why(").expect("turn_or_why is in profile_turn.rs");
+        let (body, _) = from.split_once("\n}\n").expect("turn_or_why ends");
+        assert!(body.contains("super::routes::turn_once(scope, bot, prompt, opts)"), "turn_or_why runs the caller's opts through turn_once");
         // The review card is told where it ran
         let generate = source("src/server/dev/generate.rs");
         assert!(generate.contains("opts.no_tools_ran = Some(self.ran.clone())"), "TurnModel collects ran_on");

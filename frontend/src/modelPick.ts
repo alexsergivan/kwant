@@ -1,8 +1,8 @@
 // new-look-pickers (F): the part of the picker's rows the composer needs up front: the Model chip's label (from
 // /api/engines, no catalog), the row a bot's model points at, and the account pin a pick keeps or drops (App).
 // The catalog, its formatting and the picker itself load on first open (modelCatalog.ts, BigModelPicker.tsx).
-import { readyCustomAccounts, type Engine, type Profile } from './profiles';
-import { encodePick, familyLabel, familyOfRun, familyOptions, parsePick, type CustomSource, type EngineInfo, type EngineModel, type Family, type RunsOn } from './engines';
+import { lacksKey, readyCustomAccounts, type Engine, type Profile } from './profiles';
+import { encodePick, familyLabel, type BadgeNames, familyOfRun, familyOptions, parsePick, type CustomSource, type EngineInfo, type EngineModel, type Family, type RunsOn } from './engines';
 import type { Catalog } from './modelCatalog';
 
 export interface CatalogAbilities {
@@ -36,6 +36,8 @@ export interface PickerRow {
   speed: number | null;
   abilities: CatalogAbilities;
   ready: boolean;
+  /** The bot's own pick, when only the key is missing: what noKeySaid says of the account that lacks it. */
+  noKey?: string;
   isDefault: boolean;
   source: string | null;
   checkedOn: string | null;
@@ -87,6 +89,36 @@ export function rowFor(rows: PickerRow[], value: string, profileId?: string | nu
   return same.find((r) => !r.accountId || r.accountId === profileId) ?? same[0];
 }
 
+/** An account that is on and only lacks its key: it offers no models until it has one. */
+export const isKeyless = (p: Profile): boolean => p.kind === 'custom_api' && p.enabled && lacksKey(p);
+
+/** Why a bot can't use its model when only the key is missing: the same words in its settings and in the chat's picker. */
+export const noKeyLine = (said: string, model: string): string =>
+  `${said}, so this bot can’t use “${model}”. Add a key, or pick another model.`;
+
+/** What is missing on an account without its key; also that its server is down, as the key alone won't bring it back. */
+export const noKeySaid = (p: Profile): string => `${p.name} has no key${p.custom?.status === 'unreachable' ? ' and nothing is answering at its address' : ''}`;
+
+/**
+ * The rows to offer. The server lists an account's models whether or not it has its key; here an account without its
+ * key offers none. The bot's own pick stays in the list as one that can't run now, so the picker shows what is chosen.
+ * `fallback`: the rows are engineRows, which left those accounts out already.
+ */
+export function offeredRows(rows: PickerRow[], profiles: Profile[] | null | undefined, value: string, profileId?: string | null, fallback = false): PickerRow[] {
+  const keyless = (profiles ?? []).filter(isKeyless);
+  if (!keyless.length) return rows;
+  const all = fallback ? [...rows, ...rowsFromEngines([], keyless.map((p) => ({ id: p.id, name: p.name, models: customModels(p) })))] : rows;
+  const lacks = (r: PickerRow) => keyless.some((p) => p.id === r.accountId);
+  const offered = all.filter((r) => !lacks(r));
+  const mine = rowFor(all, value, profileId);
+  const kept = mine && lacks(mine) && (mine.accountId === profileId || !rowFor(offered, value, profileId)) ? mine : null;
+  // Pinned to another account, a key here wouldn't help: no reason then, as in the bot's settings.
+  const pinned = profiles?.some((p) => p.id === profileId);
+  const account = kept && (!pinned || kept.accountId === profileId) ? keyless.find((p) => p.id === kept.accountId) : undefined;
+  const noKey = account && noKeySaid(account);
+  return all.flatMap((r) => (!lacks(r) ? [r] : r === kept ? [{ ...r, ready: false, noKey }] : []));
+}
+
 /**
  * The profile_id to send with a model pick: the picked account (Custom API), null to drop a pinned account that
  * belongs to another family, or undefined to leave the pin as it is. A profile's engine (claude, codex, grok,
@@ -131,6 +163,9 @@ export const engineRows = (engines: EngineInfo[] | null | undefined, profiles: P
 // Settings, the Model chip, the bar at rest and running, and the drawer's "Ran on" name a model with these words:
 // the catalog's name ("Claude Opus 5.5") once it is read, the engine's label without "(latest)" until then.
 
+/** Claude Code's aliases: each moves to newer models by itself. */
+const CLAUDE_ALIAS = /^(opus|sonnet|haiku|fable)$/;
+
 /** The family's short name: "Grok", not "Grok (xAI)". */
 const familyShort = (f: Family) => familyLabel(f).replace(/ \(.*\)$/, '');
 
@@ -143,14 +178,14 @@ export function plainModelName(family: Family | null | undefined, name: string):
   const out = name.replace(/\s*\(latest\)$/i, '').trim() || name;
   if (!family || family === 'custom' || family === 'ollama') return out;
   const fam = familyShort(family);
-  if (family === 'claude' && /^(opus|sonnet|haiku|fable)$/.test(out)) return `${fam} ${out[0].toUpperCase()}${out.slice(1)}`;
+  if (family === 'claude' && CLAUDE_ALIAS.test(out)) return `${fam} ${out[0].toUpperCase()}${out.slice(1)}`;
   if (!/\s/.test(out) && out.toLowerCase().startsWith(`${fam.toLowerCase()}-`)) return `${fam} · ${out}`;
   return out;
 }
 
 /** Whether a model follows new versions by itself: Claude Code's aliases, "(latest)" labels, "-latest" ids. */
 export const followsNewVersions = (m: { id: string; label?: string | null }): boolean =>
-  /\(latest\)\s*$/i.test(m.label ?? '') || /-latest$/i.test(m.id) || /^(opus|sonnet|haiku|fable)$/.test(m.id);
+  /\(latest\)\s*$/i.test(m.label ?? '') || /-latest$/i.test(m.id) || CLAUDE_ALIAS.test(m.id);
 
 /** The name of `family`'s model `modelId`: the catalog's row, else the engines' row, else the id itself. */
 export function modelName(family: Family, modelId: string, catalog: PickerRow[] | null, fallback: PickerRow[] | null, profileId?: string | null): string {
@@ -159,19 +194,27 @@ export function modelName(family: Family, modelId: string, catalog: PickerRow[] 
   return plainModelName(family, row?.name ?? modelId);
 }
 
-/** What a reply ran (or runs) on, in the same words as the chip: "Claude Haiku 5.5", "Grok · grok-4.7-build-fast". */
+/**
+ * What a reply ran (or runs) on, in the same words as the chip: "Claude Haiku 5.5", "Grok · grok-4.7-build-fast".
+ * The model the engine reported comes first. A saved run that only kept an alias reads "Claude Opus": which version
+ * the alias meant then isn't known, and today's would be a guess.
+ */
 export function runModelName(run: RunsOn, catalog: PickerRow[] | null, fallback: PickerRow[] | null): string {
   const family = familyOfRun(run);
   if (!family) return run.engine;
-  if (!run.model) return familyShort(family);
-  const value = encodePick(family, run.model);
+  if (run.reported_name) return plainModelName(family, run.reported_name);
+  const model = run.reported_model || run.model;
+  if (!model) return familyShort(family);
+  if (family === 'claude' && !run.live && CLAUDE_ALIAS.test(model)) return plainModelName(family, model);
+  const value = encodePick(family, model);
   const row = rowFor(catalog ?? [], value) ?? rowFor(fallback ?? [], value);
-  return plainModelName(family, row?.name ?? run.model_label ?? run.model);
+  return plainModelName(family, row?.name ?? (run.reported_model ? null : run.model_label) ?? model);
 }
 
 /**
  * reply-details-model-name: a saved reply's model from its meta `ran_on`, in the chip's words ("Claude Opus 5.5").
- * Null when there is no ran_on, or when neither the catalog nor the engines list the model (an old reply keeps today's words).
+ * The model the engine reported needs no list, nor does an alias. Null when there is no ran_on, or when neither the
+ * catalog nor the engines list the model (an old reply keeps today's words).
  * It reads only the rows it is given (the per-space store and the engines): no fetch of its own.
  */
 export function replyModelName(meta: string | null | undefined, catalog: PickerRow[] | null, fallback: PickerRow[] | null): string | null {
@@ -183,9 +226,11 @@ export function replyModelName(meta: string | null | undefined, catalog: PickerR
   } catch {
     return null;
   }
-  if (!run?.model) return null;
+  if (!run) return null;
   const family = familyOfRun(run);
   if (!family) return null;
+  if (run.reported_name || run.reported_model || (family === 'claude' && CLAUDE_ALIAS.test(run.model ?? ''))) return runModelName(run, catalog, fallback);
+  if (!run.model) return null;
   const value = encodePick(family, run.model);
   if (!rowFor(catalog ?? [], value) && !rowFor(fallback ?? [], value)) return null;
   return runModelName(run, catalog, fallback);
@@ -200,9 +245,17 @@ export function modelChipLabel(bot: { preferred_model?: string | null; profile_i
   return pick.model ? modelName(pick.family, pick.model, catalog, fallback, bot?.profile_id) : familyShort(pick.family);
 }
 
+/** badge-tip-uses-chips-words: the avatar badge's tip names a model with the chip's words, from the same rows. */
+export const badgeNames = (catalog: PickerRow[] | null, fallback: PickerRow[] | null): BadgeNames => ({
+  run: (r) => runModelName(r, catalog, fallback),
+  pick: (bot) => modelChipLabel(bot, catalog, fallback),
+});
+
 // ---- Reading the catalog ahead of the big picker (ui-perf budget: never on the path to first paint) ----
 
 const catalogReads = new Map<string, Promise<Catalog | null>>();
+/** The space last asked for: the open one. The server answers for that one only. */
+let askedSpace: string | null = null;
 
 /**
  * GET /api/models/catalog, read once per space and shared by everyone who asks (the chat once idle, Settings when
@@ -210,6 +263,7 @@ const catalogReads = new Map<string, Promise<Catalog | null>>();
  */
 export function catalogFor(spaceId: string | null | undefined): Promise<Catalog | null> {
   const key = spaceId ?? '';
+  askedSpace = key;
   const had = catalogReads.get(key);
   if (had) return had;
   const read = import('./modelCatalog')
@@ -225,6 +279,15 @@ export function catalogFor(spaceId: string | null | undefined): Promise<Catalog 
     });
   catalogReads.set(key, read);
   return read;
+}
+
+/**
+ * Reads the open space's catalog again (the others when they are next opened): moving Claude into or out of the VM
+ * changes which Claude Code runs, and with it what `opus` means. The names shown stay until the new ones arrive.
+ */
+export function rereadCatalog(): void {
+  catalogReads.clear();
+  if (askedSpace !== null) void catalogFor(askedSpace);
 }
 
 /** Reads the space's catalog into the shared rows; quiet when it can't. */

@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
 import { AlertTriangle, ArrowRight, ChevronDown, ChevronRight, Cpu, ExternalLink, Key, Loader2, RefreshCw, Route, Server } from 'lucide-react';
-import { EngineInfo, INSTALL_URL, checkedAgo, engineSummary, isAbsent, isUsable, onlyCliReady, sortEngines, statusView } from '../engines';
+import { EngineInfo, INSTALL_URL, checkedAgo, engineSummary, isAbsent, isUsable, onlyCliReady, sortEngines, statusView, stoppedByRefusedKey, withRefusedKey, withoutKeylessAccount } from '../engines';
 import { playSfx } from '../audio/chiptune';
 import type { EnginesApi } from '../useEngines';
 import { claudeNeedsSignIn } from '../claudeLogin';
 import { ClaudeSignIn, ClaudeSignOut } from './ClaudeSignIn';
 import { AccountList, StatusPill } from './EngineAccounts';
+import type { SignInAgain } from '../signInEnds';
 import { Profile, accountUsable, accountsForCard, activeLimit, formatUntil } from '../profiles';
 import type { ProfilesState } from '../useProfiles';
 import { RouteRow, routeSummary } from '../routing';
@@ -60,8 +61,10 @@ export const EngineCard: React.FC<{
   onInstalled?: () => void;
   /** Claude's install sits in "Pick one to start" above the cards. */
   installAbove?: boolean;
+  /** Added accounts whose sign-in ends soon. */
+  signInEnds?: SignInAgain;
   now?: number;
-}> = ({ engine, onToggle, accounts, onAccountsChanged, hostAction, signInAbove = false, onInstalled, installAbove = false, now = Date.now() }) => {
+}> = ({ engine, onToggle, accounts, onAccountsChanged, hostAction, signInAbove = false, onInstalled, installAbove = false, signInEnds, now = Date.now() }) => {
   const view = statusView(engine);
   const Icon = KIND_ICON[engine.kind] ?? Cpu;
   const off = engine.enabled === false;
@@ -143,7 +146,7 @@ export const EngineCard: React.FC<{
       </div>
       {showAccounts && (
         <div className="border-t border-zinc-800/80 px-3 pt-2 pb-3">
-          <AccountList engine={engine} accounts={accounts!} onChanged={onAccountsChanged!} hostAction={hostAction} />
+          <AccountList engine={engine} accounts={accounts!} onChanged={onAccountsChanged!} hostAction={hostAction} signInEnds={signInEnds} />
         </div>
       )}
     </li>
@@ -151,10 +154,19 @@ export const EngineCard: React.FC<{
 };
 
 /** "This machine"'s sign-in or sign-out: Claude's in the page, the other CLIs' as the command to run. */
-const hostAction = (e: EngineInfo, api: EnginesApi, onSignedIn: () => void, focusClaudeSignIn?: number) => {
+const hostAction = (e: EngineInfo, api: EnginesApi, onSignedIn: () => void, focusClaudeSignIn?: number, onSignedInAgain?: () => Promise<void>) => {
   if (e.enabled === false || e.kind !== 'cli') return null;
   if (e.id === 'claude') {
     if (e.status === 'signed_out') return <ClaudeSignIn onSignedIn={onSignedIn} focusRequest={focusClaudeSignIn} />;
+    // sign-in-ends-soon: a new sign-in while the old one still works, before it stops the bots.
+    if (onSignedInAgain) {
+      return (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <ClaudeSignIn again onSignedIn={onSignedInAgain} />
+          {e.status === 'ready' && <ClaudeSignOut beside onSignedOut={api.apply} />}
+        </div>
+      );
+    }
     if (e.status === 'ready') return <ClaudeSignOut onSignedOut={api.apply} />;
     return null;
   }
@@ -221,11 +233,14 @@ export const EnginesPanel: React.FC<{
   focusClaudeSignIn?: number;
   /** Apps & accounts: the AI accounts list above already says what runs the bots, so skip "What runs your kwant bots". */
   hideRoutes?: boolean;
-}> = ({ api, accounts, now = Date.now(), focusClaudeSignIn, hideRoutes = false }) => {
+  /** Claude sign-ins that end soon: their cards offer "Sign in again" as the main button. */
+  signInEnds?: SignInAgain;
+}> = ({ api, accounts, now = Date.now(), focusClaudeSignIn, hideRoutes = false, signInEnds }) => {
   const { engines, error, rechecking, recheck, setEnabled, reload } = api;
   const [showAbsent, setShowAbsent] = useState(false);
   const profiles = accounts?.profiles ?? null;
-  const sorted = engines ? sortEngines(engines) : [];
+  // The cards count no account without its key, and say when a key was refused; the routes below keep to what the server does.
+  const sorted = engines ? sortEngines(withRefusedKey(withoutKeylessAccount(engines, profiles, now), profiles, null, now)) : [];
   const cardAccounts = (e: EngineInfo) => (profiles ? accountsForCard(profiles, e.id) : undefined);
   // An engine missing here but with accounts of its own (an API key account, say) still gets a card;
   // its "This machine" row alone doesn't count.
@@ -247,7 +262,19 @@ export const EnginesPanel: React.FC<{
 
   // Nothing runs yet: "Pick one to start" leads, and holds Claude's sign-in so it isn't drawn twice.
   // An engine someone switched off isn't a first run: its card says how to turn it back on.
-  const picking = !!engines && engines.length > 0 && !engines.some(isUsable) && !engines.some((e) => e.enabled === false);
+  const nothingRuns = !!engines && engines.length > 0 && !engines.some(isUsable) && !engines.some((e) => e.enabled === false);
+  // Nor is a refused key: it is replaced on its card, and every card keeps its own buttons.
+  const refusedKeys = stoppedByRefusedKey(sorted).reduce((n, e) => n + (e.rejected_count ?? 0), 0);
+  const picking = nothingRuns && refusedKeys === 0;
+
+  /** This computer's Claude account, while its sign-in ends soon. */
+  const endingHere = profiles?.find((p) => p.engine === 'claude' && p.kind === 'system' && signInEnds?.hints[p.id])?.id;
+  const signedInAgain = endingHere
+    ? async () => {
+        await accountsChanged();
+        signInEnds?.onDone(endingHere);
+      }
+    : undefined;
 
   const card = (e: EngineInfo) => (
     <EngineCard
@@ -258,7 +285,8 @@ export const EnginesPanel: React.FC<{
       onToggle={isAbsent(e) || picking ? undefined : (on) => setEnabled(e.id, on)}
       accounts={cardAccounts(e)}
       onAccountsChanged={accounts ? accountsChanged : undefined}
-      hostAction={picking && e.id === 'claude' ? null : hostAction(e, api, signedIn, focusClaudeSignIn)}
+      hostAction={picking && e.id === 'claude' ? null : hostAction(e, api, signedIn, focusClaudeSignIn, signedInAgain)}
+      signInEnds={signInEnds}
       signInAbove={picking && e.id === 'claude' && claudeNeedsSignIn(engines)}
       // "Pick one to start" holds Claude's install, so it isn't offered twice.
       onInstalled={picking && e.id === 'claude' ? undefined : installed}
@@ -271,7 +299,8 @@ export const EnginesPanel: React.FC<{
       <div className="flex items-center gap-2">
         <Cpu size={15} className="shrink-0 text-sky-400" aria-hidden="true" />
         <h3 id="engines-title" className="text-meta font-semibold text-zinc-200 whitespace-nowrap">AIs &amp; accounts</h3>
-        {ago && <span className="ml-auto min-w-0 truncate text-meta text-zinc-500" title={`Checked ${ago}`}><span className="hidden sm:inline">Checked </span>{ago}</span>}
+        {/* Below 375 px "10 min ago" doesn't fit beside Re-check, so it's left out instead of cut. */}
+        {ago && <span className="ml-auto min-w-0 truncate text-meta text-zinc-500 max-[374px]:hidden" title={`Checked ${ago}`}><span className="hidden sm:inline">Checked </span>{ago}</span>}
         <button
           type="button"
           onClick={() => {
@@ -280,7 +309,7 @@ export const EnginesPanel: React.FC<{
             accounts?.reload();
           }}
           disabled={rechecking || engines === null}
-          className={`${ago ? '' : 'ml-auto '}shrink-0 whitespace-nowrap flex items-center gap-1.5 px-2 py-1 rounded-md text-meta font-medium text-zinc-300 border border-zinc-800 hover:text-sky-200 hover:border-sky-500/40 disabled:opacity-50 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400`}
+          className={`${ago ? 'max-[374px]:ml-auto ' : 'ml-auto '}shrink-0 whitespace-nowrap flex items-center gap-1.5 px-2 py-1 rounded-md text-meta font-medium text-zinc-300 border border-zinc-800 hover:text-sky-200 hover:border-sky-500/40 disabled:opacity-50 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400`}
         >
           {rechecking ? <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <RefreshCw size={12} aria-hidden="true" />}
           {rechecking ? 'Checking…' : 'Re-check'}
@@ -297,7 +326,9 @@ export const EnginesPanel: React.FC<{
               ? 'This server doesn’t report AI status yet.'
               : picking
                 ? 'Nothing can answer yet. Pick one way to start:'
-                : headline(engines, profiles, now)}
+                : refusedKeys > 0
+                  ? `No AI can run right now. Replace ${refusedKeys === 1 ? 'the' : 'a'} rejected key below, or add another account.`
+                  : headline(engines, profiles, now)}
         </p>
       )}
 

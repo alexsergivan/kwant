@@ -1,0 +1,7 @@
+# Artifact Hub repository metadata for the kwant Helm chart.
+# Place this file at the chart repository URL path when the chart is published
+# over HTTP. For the OCI registry, add the same owners when claiming the repo.
+# repositoryID is filled in after the repository is added on Artifact Hub.
+owners:
+  - name: alexsergivan
+    email: contact@kwant.si

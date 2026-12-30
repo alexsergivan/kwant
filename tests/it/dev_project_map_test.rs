@@ -758,6 +758,42 @@ async fn a_linked_folder_read_only_partly_is_named_on_the_map_and_in_the_reply()
     );
 }
 
+#[tokio::test]
+async fn a_linked_repo_git_cant_list_is_named_on_the_map_and_in_the_reply() {
+    let w = World::new("you/linked-unlisted").await;
+    drawn(&w).await;
+    let tmp = w.tmp();
+    // new-app: a repo with no commits yet; web-ui: a small git repo
+    let fresh = tmp.join("new-app");
+    std::fs::create_dir_all(&fresh).unwrap();
+    git(&fresh, &["init", "-q", "-b", "main"]);
+    let web = tmp.join("web-ui");
+    write(&web, "package.json", "{\"dependencies\": {\"react\": \"^18\"}}\n");
+    git(&web, &["init", "-q", "-b", "main"]);
+    git(&web, &["add", "-A"]);
+    git(&web, &["commit", "-q", "-m", "Start"]);
+    for f in [&fresh, &web] {
+        let (status, body) = w.add(json!({"path": f.display().to_string()}), None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    let args = map_args(json!([]));
+
+    // A repo with no commits is really empty: nothing to say
+    let line = saved(&w, &args).await;
+    assert!(line.starts_with("Saved the map: ") && !line.contains('\n'), "{line}");
+    assert_eq!(w.get().await["map"]["read_partly"], json!([]));
+
+    // web-ui's commit is still there but its tree isn't, so git finds HEAD and can't list the files
+    let tree = git(&web, &["rev-parse", "HEAD^{tree}"]);
+    std::fs::remove_file(web.join(".git/objects").join(&tree[..2]).join(&tree[2..])).unwrap();
+    let line = saved(&w, &args).await;
+    let map = w.get().await["map"].clone();
+    assert_eq!(map["read_partly"], json!([{"folder_id": "web-ui", "limits": ["tree"]}]), "new-app stays quiet");
+    let (first, rest) = line.split_once('\n').unwrap_or_else(|| panic!("no line names web-ui: {line}"));
+    assert!(first.starts_with("Saved the map: "), "{line}");
+    assert_eq!(rest, "web-ui: git couldn't list its files, so kwant read none of it; its files and links are missing from the map.");
+}
+
 /// What kwnt answers claude's permission prompt for `tool` in a turn whose linked folders are
 /// `linked`: `(allowed, message)`.
 async fn ask(w: &World, linked_dirs: Vec<std::path::PathBuf>, tool: &str, input: Value) -> (bool, String) {

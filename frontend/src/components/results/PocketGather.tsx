@@ -44,6 +44,7 @@ import { useFocusAfterRender } from '../../focusAfterRender';
 import { Bar, Callout, GHOST, HALF, ICON, LATER_CLS, LaterButton, LinkField, PRIMARY, Qr, Row, STOP } from './pocketParts';
 import { GuestCreature, HowTo, NoQuickLink, portOf, validSantaJoin } from './PocketSanta';
 import { KitSend } from '../PocketShareSheet';
+import { copyText } from '../../copyText';
 
 // ---------------------------------------------------------------------------------------------------
 // Times: the server sends RFC 3339; the card shows them in the person's own time zone. Text that isn't a
@@ -987,9 +988,7 @@ export const NudgesPanel: React.FC<{ block: PocketBlock; g: GatherInfo }> = ({ b
   };
   const copy = async (n: GatherNudge) => {
     setNote(null);
-    try {
-      await navigator.clipboard.writeText(textOf(n));
-    } catch {
+    if (!(await copyText(textOf(n)))) {
       setNote({ kind: 'error', text: `Couldn't copy ${n.name}'s note. Select the text and copy it yourself.` });
       return;
     }
@@ -1157,12 +1156,7 @@ const CopyNote: React.FC<{ text: string; label: string }> = ({ text, label }) =>
     return () => clearTimeout(t);
   }, [done]);
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setDone('yes');
-    } catch {
-      setDone('failed');
-    }
+    setDone((await copyText(text)) ? 'yes' : 'failed');
   };
   return (
     <button type="button" onClick={copy} className="kw-btn-ghost min-h-[44px] shrink-0 whitespace-nowrap px-2.5 text-ui sm:min-h-[32px] sm:px-3 sm:text-meta" data-action="copy-note">
@@ -1506,12 +1500,7 @@ const ShareLink: React.FC<{ g: GatherInfo; name: string }> = ({ g, name }) => {
         if ((e as Error)?.name === 'AbortError') return;
       }
     }
-    try {
-      await navigator.clipboard.writeText(url);
-      setState('copied');
-    } catch {
-      setState('failed');
-    }
+    setState((await copyText(url)) ? 'copied' : 'failed');
   };
   return (
     <button type="button" onClick={go} className={`${PRIMARY} ${FULL}`} data-action="share-link">
@@ -1529,13 +1518,9 @@ const CopyButton: React.FC<{ text: string; label: string; done: string; primary?
     return () => clearTimeout(t);
   }, [state]);
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setState('yes');
-      onCopied?.();
-    } catch {
-      setState('failed');
-    }
+    const ok = await copyText(text);
+    setState(ok ? 'yes' : 'failed');
+    if (ok) onCopied?.();
   };
   return (
     <button type="button" onClick={copy} className={primary ? `${PRIMARY} ${FULL}` : HALF_BTN} data-action={action}>

@@ -48,6 +48,10 @@ pub struct Question {
     /// Where it was answered: "telegram", or `None` (kwant).
     #[sqlx(default)]
     pub answered_via: Option<String>,
+    /// Why kwant closed it when the person didn't: "channel_archived", or `None` (answered,
+    /// skipped, its turn stopped, or closed before this was kept).
+    #[sqlx(default)]
+    pub closed_reason: Option<String>,
 }
 
 fn as_json<S: serde::Serializer>(raw: &str, s: S) -> Result<S::Ok, S::Error> {
@@ -162,7 +166,7 @@ impl Database {
             sqlx::query(stmt).execute(&self.pool).await?;
         }
         // Added later; fails harmlessly once the columns exist
-        for col in ["why_you", "checked"] {
+        for col in ["why_you", "checked", "closed_reason"] {
             let _ = sqlx::query(&format!("ALTER TABLE questions ADD COLUMN {col} TEXT")).execute(&self.pool).await;
         }
         // routine-answered-later: the routine run a question was left open on (see
@@ -293,14 +297,40 @@ impl Database {
         Ok(rows.into_iter().filter(|q| q.created_at <= at).collect())
     }
 
+    /// The question of `kwant_id` in the thread `thread_id` that was answered last: its id, its text and
+    /// when. Only what is said about it is read, so another column that can't be read is no error here.
+    pub async fn last_answered_in(&self, thread_id: &str, kwant_id: &str) -> Result<Option<(String, String, DateTime<Utc>)>, DbError> {
+        Ok(sqlx::query_as(
+            "SELECT id, question, answered_at FROM questions
+             WHERE thread_id = ? AND kwant_id = ? AND status = 'answered' AND answered_at IS NOT NULL
+             ORDER BY answered_at DESC LIMIT 1",
+        )
+        .bind(thread_id)
+        .bind(kwant_id)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    /// The name of the bot that asked, also when the rest of its row can't be read. `None` when the bot
+    /// is gone.
+    pub async fn asker_name(&self, kwant_id: &str) -> Result<Option<String>, DbError> {
+        Ok(sqlx::query_scalar("SELECT name FROM kwants WHERE id = ?").bind(kwant_id).fetch_optional(&self.pool).await?)
+    }
+
     /// Closes an open question; `false` when it wasn't open any more (someone else closed it).
     pub async fn close_question(&self, id: &str, status: &str, answer: Option<&str>) -> Result<bool, DbError> {
+        self.close_question_because(id, status, answer, None).await
+    }
+
+    /// [`Self::close_question`], saving why kwant closed it (`closed_reason`) in the same write.
+    pub async fn close_question_because(&self, id: &str, status: &str, answer: Option<&str>, reason: Option<&str>) -> Result<bool, DbError> {
         let done = sqlx::query(
-            "UPDATE questions SET status = ?, answer = ?, answered_at = ? WHERE id = ? AND status = 'open'",
+            "UPDATE questions SET status = ?, answer = ?, answered_at = ?, closed_reason = ? WHERE id = ? AND status = 'open'",
         )
         .bind(status)
         .bind(answer)
         .bind(Utc::now())
+        .bind(reason)
         .bind(id)
         .execute(&self.pool)
         .await?;
@@ -315,6 +345,22 @@ impl Database {
             .execute(&self.pool)
             .await?;
         Ok(())
+    }
+
+    /// Merges `patch` into a pause notice's `meta` if nobody carried the notice on yet and its last
+    /// try is still number `tries` (see [`crate::server::budget`]). One write, so of two at the same
+    /// moment one gets `true`.
+    pub async fn claim_pause(&self, message_id: &str, tries: Option<i64>, patch: &serde_json::Value) -> Result<bool, DbError> {
+        let done = sqlx::query(
+            "UPDATE messages SET meta = json_patch(meta, ?) \
+             WHERE id = ? AND COALESCE(json_extract(meta, '$.resumed'), 0) = 0 AND json_extract(meta, '$.tries') IS ?",
+        )
+        .bind(patch.to_string())
+        .bind(message_id)
+        .bind(tries)
+        .execute(&self.pool)
+        .await?;
+        Ok(done.rows_affected() == 1)
     }
 }
 

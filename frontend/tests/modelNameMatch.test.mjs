@@ -17,7 +17,7 @@ const m = await loadBundled(`
   export * from './src/modelPick';
   export { rowsFromCatalog } from './src/modelCatalog';
   export { turnRunsOn, turnStarted, turnEnded } from './src/kwantActivity';
-  export { resetUsage } from './src/statusBar';
+  export { resetUsage, noteRunsOnUsage, noteTurnStartedUsage } from './src/statusBar';
   export const picker = (p) => renderToStaticMarkup(React.createElement(ModelPicker, { onChange: () => {}, profiles: [], ...p }));
   export const bar = (p) => renderToStaticMarkup(React.createElement(StatusBar, { contextId: 'c1', turn: null, action: null, steps: null, profiles: [], ...p }));
 `);
@@ -121,14 +121,57 @@ for (const space of ['nm-none2', 'nm-cat2']) {
     const running = barModel({ bot: pinned, engines: ENGINES, spaceId: space, turn: { turn_id: `t-${space}` }, action: 'thinking' });
     assert.equal(running, chip, `running says "${running}", at rest "${chip}"`);
     m.turnEnded(pinned.id, `t-${space}`);
-    // Auto whose last reply ran on Haiku: "Auto · last reply: <same name>".
-    const auto = { id: `nm-a-${space}`, name: 'Fay', preferred_model: 'auto', last_ran_on: haiku };
+    // Auto whose last reply ran on Haiku: "Auto · last reply: <same name>", from the model the engine reported.
+    const saved = { ...haiku, reported_model: 'claude-haiku-5-5', reported_name: chip };
+    const auto = { id: `nm-a-${space}`, name: 'Fay', preferred_model: 'auto', last_ran_on: saved };
     assert.equal(barModel({ bot: auto, engines: ENGINES, spaceId: space }), `Auto · last reply: ${chip}`);
     // Set to Opus, last reply on Haiku: the drawer's "Ran on" uses the same name.
-    const moved = { id: `nm-m-${space}`, name: 'Fay', preferred_model: 'claude/opus', last_ran_on: haiku };
+    const moved = { id: `nm-m-${space}`, name: 'Fay', preferred_model: 'claude/opus', last_ran_on: saved };
     assert.match(drawer({ bot: moved, engines: ENGINES, spaceId: space }), new RegExp(`Ran on ${chip.replace(/[.()]/g, '\\$&')}\\.`));
   });
 }
+
+test('name match: at rest, a last reply names the version that wrote it, never the one its alias means now', () => {
+  const now = { ...CATALOG, models: CATALOG.models.map((x) => (x.id === 'opus' ? { ...x, name: 'Claude Opus 5.6' } : x)) };
+  m.setCatalogRows('nm-moved', m.rowsFromCatalog(now));
+  m.resetUsage();
+  const opus = { engine: 'claude', family: 'claude', model: 'opus', model_label: 'Claude Opus (latest)', picked_by: 'laya' };
+  const rest = (id, last_ran_on) => barModel({ bot: { id, name: 'Fay', preferred_model: 'auto', last_ran_on }, engines: ENGINES, spaceId: 'nm-moved' });
+  assert.equal(rest('nm-v1', { ...opus, reported_model: 'claude-opus-5-5', reported_name: 'Claude Opus 5.5' }), 'Auto · last reply: Claude Opus 5.5');
+  assert.equal(rest('nm-v2', { ...opus, reported_model: 'claude-opus-9' }), 'Auto · last reply: Claude · claude-opus-9', 'a model without a name: its id');
+  assert.equal(rest('nm-v3', opus), 'Auto · last reply: Claude Opus', 'an old reply: no version');
+  // This window saw the turn start (it knew only the pick); the saved reply knows more.
+  m.noteTurnStartedUsage({ kwant_id: 'nm-v4', turn_id: 't4', context_id: 'c1' });
+  m.noteRunsOnUsage({ kwant_id: 'nm-v4', turn_id: 't4', context_id: 'c1', ...opus });
+  assert.equal(rest('nm-v4', null), 'Auto · last reply: Claude Opus 5.6', 'just now: what the alias means now');
+  assert.equal(rest('nm-v4', { ...opus, reported_model: 'claude-opus-5-5', reported_name: 'Claude Opus 5.5' }), 'Auto · last reply: Claude Opus 5.5');
+  m.resetUsage();
+});
+
+test('name match: moving Claude into or out of the VM reads the open space\'s names again', async () => {
+  const was = globalThis.fetch;
+  let name = 'Claude Opus 5.6';
+  let calls = 0;
+  globalThis.fetch = async () => (calls++, { ok: true, status: 200, json: async () => ({ ...CATALOG, models: CATALOG.models.map((x) => (x.id === 'opus' ? { ...x, name } : x)) }) });
+  try {
+    await m.preloadCatalog('nm-left');
+    await m.preloadCatalog('nm-open');
+    assert.equal(chipOf(opusBot, 'nm-open'), 'Claude Opus 5.6');
+    name = 'Claude Opus 5.5';
+    m.rereadCatalog();
+    assert.equal(chipOf(opusBot, 'nm-open'), 'Claude Opus 5.6', 'the old name stays until the new one is read');
+    await m.preloadCatalog('nm-open');
+    assert.equal(calls, 3, 'one read for the open space, shared');
+    assert.equal(chipOf(opusBot, 'nm-open'), 'Claude Opus 5.5');
+    await m.preloadCatalog('nm-left');
+    assert.equal(calls, 4, 'another space is read again when it is next opened');
+  } finally {
+    globalThis.fetch = was;
+  }
+  const sw = src('components/ComputerModeSwitch.tsx');
+  assert.match(sw, /saveComputerMode\(mode\)\.then\(\(r\) => \{\s*if \(r\.ok\) \{\s*rereadCatalog\(\)/);
+  assert.match(sw, /saveIsolateClaude\(on\)[\s\S]*?if \(r\.ok\) \{\s*rereadCatalog\(\)/);
+});
 
 test('name match: a model without a name keeps its AI in front ("Ran on Grok · grok-4.7-build-fast.", Mira n1)', () => {
   m.setCatalogRows('nm-grok', m.rowsFromCatalog(CATALOG));

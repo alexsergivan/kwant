@@ -1,6 +1,7 @@
 // Laya's status, shown in App settings (it used to be the header's ROUTER pill).
 import React from 'react';
 import { Cpu } from 'lucide-react';
+import { READ_LIMIT_MS, readWithin } from '../readWithin';
 
 export const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 
@@ -13,30 +14,39 @@ interface LayaStatus {
   managed: boolean;
 }
 
-export const useLayaStatus = (): LayaStatus | null => {
+/** After this many checks in a row without an answer, the last known state may no longer be true: back to "Checking…". */
+const MISSED_MAX = 3;
+
+export const useLayaStatus = (readLimit = READ_LIMIT_MS): LayaStatus | null => {
   const [status, setStatus] = React.useState<LayaStatus | null>(null);
   React.useEffect(() => {
-    let cancelled = false;
+    const left = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
+    let missed = 0;
     const poll = async () => {
       let next: LayaStatus | null = null;
       try {
-        const res = await fetch('/api/laya/status');
-        if (res.ok) next = await res.json();
+        next = await readWithin((...a) => fetch(...a), readLimit, left.signal, async (send) => {
+          const res = await send('/api/laya/status');
+          return res.ok ? ((await res.json()) as LayaStatus) : null;
+        });
       } catch {
-        // server restarting; keep the last known status
+        // server restarting, or no answer in time
       }
-      if (cancelled) return;
+      if (left.signal.aborted) return;
+      missed = next ? 0 : missed + 1;
+      // A short restart keeps the last known status on screen.
       if (next) setStatus(next);
+      else if (missed >= MISSED_MAX) setStatus(null);
       const up = next?.state === 'online' || next?.state === 'external';
       timer = setTimeout(poll, up ? 20000 : 4000);
     };
     poll();
     return () => {
-      cancelled = true;
+      left.abort();
       clearTimeout(timer);
     };
-  }, []);
+  }, [readLimit]);
   return status;
 };
 
@@ -60,8 +70,8 @@ export const layaPill = (status: LayaStatus | null) => {
 
 
 /** Laya's state for App settings. */
-export const LayaStatusRow: React.FC = () => {
-  const laya = useLayaStatus();
+export const LayaStatusRow: React.FC<{ readLimit?: number }> = ({ readLimit }) => {
+  const laya = useLayaStatus(readLimit);
   const pill = layaPill(laya);
   return (
     <div className="flex items-start gap-3 bg-zinc-950/60 p-3 rounded-xl border border-zinc-800">

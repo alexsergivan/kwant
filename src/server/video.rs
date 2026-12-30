@@ -135,7 +135,7 @@ pub struct Info {
 fn ratio(s: &str) -> Option<f64> {
     let (n, d) = s.split_once('/')?;
     let (n, d) = (n.trim().parse::<f64>().ok()?, d.trim().parse::<f64>().ok()?);
-    (d > 0.0 && n > 0.0).then(|| n / d)
+    (d > 0.0 && n > 0.0).then_some(n / d)
 }
 
 /// The facts in ffprobe's JSON; `None` without a video stream.

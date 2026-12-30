@@ -568,6 +568,7 @@ async fn bot_email_end_to_end_against_a_fake_mail_server() {
         repeats: Default::default(),
         folder_tools: Default::default(),
         guide_screen: None,
+        guarded: false,
     };
     let (out, err) = bot_email::call(
         &env.state,
@@ -1050,6 +1051,12 @@ impl kwnt::mail::MailProvider for Assigning {
 }
 
 fn add_assigning_provider(st: Arc<Mutex<HostedState>>) {
+    add_assigning_provider_as(HOSTED_ID, st);
+}
+
+/// The same provider under its own id: tests in this file run side by side, and the provider list
+/// is one per process.
+fn add_assigning_provider_as(id: &'static str, st: Arc<Mutex<HostedState>>) {
     use kwnt::mail::config::{Backend, Field, ProviderInfo, SignIn};
     use kwnt::zombie::imap::Security;
     const FIELDS: &[Field] = &[
@@ -1059,7 +1066,7 @@ fn add_assigning_provider(st: Arc<Mutex<HostedState>>) {
     ];
     kwnt::mail::seams::add_provider(
         ProviderInfo {
-            id: HOSTED_ID,
+            id,
             label: "Assigning (test)",
             backend: Backend::Hosted,
             sign_in: SignIn::Token,
@@ -1192,6 +1199,7 @@ async fn an_assigning_provider_runs_the_same_server_path() {
         repeats: Default::default(),
         folder_tools: Default::default(),
         guide_screen: None,
+        guarded: false,
     };
     let (out, err) = bot_email::call(&env.state, &scope, "mail_address", &json!({"site": "tiktok.com"})).await;
     assert!(!err, "{out}");
@@ -1281,4 +1289,225 @@ async fn an_assigning_provider_runs_the_same_server_path() {
     assert_eq!((answered.status.as_str(), answered.answer.as_deref()), ("answered", Some("Wednesday")));
     let st = st.lock().unwrap();
     assert!(st.sent.iter().all(|m| !m.envelope_to.iter().any(|t| t.contains("other.test"))), "nothing ever went to bob");
+}
+
+// --- A very long email answer (long-email-answer-is-cut) ------------------------------------------
+
+/// The most bytes of an email answer a bot gets, and the line that says the rest was cut.
+const ANSWER_LIMIT: usize = 16_384;
+const CUT_LINE: &str = "[This email was longer. kwant kept the first part.]";
+/// Linux starts no program with a single argument of this many bytes or more.
+const ARG_LIMIT: usize = 131_072;
+
+/// A bot mailbox that is set up and may email the bots' questions.
+async fn asks_by_email(id: &'static str) -> (common::Env, Arc<Mutex<HostedState>>) {
+    let env = setup().await;
+    let st: Arc<Mutex<HostedState>> = Arc::default();
+    add_assigning_provider_as(id, st.clone());
+    let body = json!({
+        "provider": id,
+        "mailbox": "bots",
+        "address": HOSTED_ACCOUNT,
+        "password": TOKEN,
+        "send_to": [PERSON],
+        "accept_risk": true,
+    });
+    let (s, v) = call(&env.app, "POST", "/api/connections/bot-email/test", Some(body)).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{v}");
+    let app = env.app.clone();
+    wait_for("the saved test", || {
+        let app = app.clone();
+        async move { call(&app, "GET", "/api/connections/bot-email/test", None).await.1["test"]["state"] == "saved" }
+    })
+    .await;
+    let space = kwnt::db::spaces::default_space_id();
+    let tag = env.state.db.bot_email_open_tags(space.as_str(), "test").await.unwrap().remove(0);
+    let sent = sent_text(st.lock().unwrap().sent.last().unwrap());
+    let irt = format!("In-Reply-To: {}\r\n", header(&sent, "Message-ID").unwrap());
+    let ok = hosted_mail(true, PERSON, "person.test", &tag.address, "Re: kwant test", &irt, "ok");
+    st.lock().unwrap().deliver(&tag.address, ok);
+    bot_email::tick(&env.state).await;
+    let (s, v) = call(&env.app, "PATCH", "/api/connections/bot-email", Some(json!({"asks": true, "ask_delay_minutes": 0}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    (env, st)
+}
+
+/// Bot `a` asks `question` in a turn that is over, and the person answers the email with `text`.
+/// Returns the question's id.
+async fn answer_by_email(env: &common::Env, st: &Arc<Mutex<HostedState>>, question: &str, text: &str) -> String {
+    let place = QuestionPlace { kwant_id: env.a.clone(), direct_kwant_id: Some(env.a.clone()), ..Default::default() };
+    let q = env.state.db.create_question(&place, question, &["Monday".into(), "Wednesday".into()]).await.unwrap();
+    bot_email::tick(&env.state).await;
+    let ask = st.lock().unwrap().sent.iter().rev().map(sent_text).find(|m| m.contains("1. Monday") && m.contains(question)).expect("the question went out");
+    let to = header(&ask, "Reply-To").unwrap().to_string();
+    let irt = format!("In-Reply-To: {}\r\n", header(&ask, "Message-ID").unwrap());
+    let mail = hosted_mail(true, PERSON, "person.test", &to, "Re: a question", &irt, &text.replace('\n', "\r\n"));
+    st.lock().unwrap().deliver(&to, mail);
+    bot_email::tick(&env.state).await;
+    assert_eq!(env.state.db.get_question(&q.id).await.unwrap().unwrap().status, "answered");
+    q.id
+}
+
+/// The answer to question `id` as the chat keeps it.
+async fn saved_answer(env: &common::Env, id: &str) -> String {
+    let msgs = common::messages(env, &env.a).await;
+    let saved = msgs.iter().find(|m| m.meta.as_deref().is_some_and(|x| x.contains("question_answer") && x.contains(id)));
+    saved.expect("the answer is in the chat").text.clone()
+}
+
+/// The new turn that `question` (which ends in `REPLYTAG:<tag>`) went on with got `answer`, whole.
+async fn assert_turn_got(env: &common::Env, question: &str, tag: &str, answer: &str) {
+    common::wait_reply(env, &env.a, &format!("answer {tag}")).await;
+    let want = format!("Question: {question}\nAnswer: {answer}\n\nContinue the task with this answer.");
+    let run = common::invocations_with(&want).pop();
+    let run = run.unwrap_or_else(|| panic!("the new turn did not get exactly these {} bytes", answer.len()));
+    assert!(run.len() < ARG_LIMIT, "all its arguments together are {} bytes", run.len());
+}
+
+/// A 100 KB answer to a question whose turn is over used to be too big for the command line of
+/// the new turn, which never started. Now the bot gets the first part, and a line that says so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_very_long_email_answer_reaches_the_bot_cut_and_says_so() {
+    let (env, st) = asks_by_email("test_long_answer").await;
+    let long: String = (0..2_000).map(|i| format!("Point {i:04}: the launch post needs one more detail.\n")).collect();
+    let long = long.trim_end();
+    assert!(long.len() > 100_000);
+    let question = "What should the post say? REPLYTAG:longmail1";
+    let id = answer_by_email(&env, &st, question, long).await;
+
+    let want = format!("{}\n{CUT_LINE}", long[..ANSWER_LIMIT].trim_end());
+    let saved = saved_answer(&env, &id).await;
+    assert!(saved == want, "the chat has {} bytes, not {}", saved.len(), want.len());
+    assert_turn_got(&env, question, "longmail1", &want).await;
+}
+
+/// The same with letters of three bytes each: the limit counts bytes and falls inside a letter,
+/// so the cut goes before it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_very_long_email_answer_is_cut_between_letters() {
+    let (env, st) = asks_by_email("test_wide_answer").await;
+    let long = format!("Notes {}", "語".repeat(34_000));
+    assert!(long.len() > 100_000);
+    let cut = ANSWER_LIMIT - 1;
+    assert!(!long.is_char_boundary(ANSWER_LIMIT) && long.is_char_boundary(cut), "the limit is inside a letter");
+    let question = "What should the notes say? REPLYTAG:longmail2";
+    let id = answer_by_email(&env, &st, question, &long).await;
+
+    let want = format!("{}\n{CUT_LINE}", &long[..cut]);
+    let saved = saved_answer(&env, &id).await;
+    assert!(saved == want, "the chat has {} bytes, not {}", saved.len(), want.len());
+    assert_turn_got(&env, question, "longmail2", &want).await;
+}
+
+/// What stays as it was: a short answer, one of 5,000 letters and one of exactly the limit arrive
+/// as they were written, and a number still picks its option.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_email_answer_within_the_limit_arrives_as_written() {
+    let (env, st) = asks_by_email("test_whole_answer").await;
+    let wide = format!("Start {} end", "語".repeat(4_990));
+    assert_eq!(wide.chars().count(), 5_000);
+    let full = format!("{}end", "x".repeat(ANSWER_LIMIT - 3));
+    assert_eq!(full.len(), ANSWER_LIMIT);
+    let cases = [
+        ("Which day suits? REPLYTAG:wholemail1", "wholemail1", "Friday  suits, – not before 9:00.\n\nThe page is ready.", None),
+        ("What should the page say? REPLYTAG:wholemail2", "wholemail2", wide.as_str(), None),
+        ("What should the plan say? REPLYTAG:wholemail3", "wholemail3", full.as_str(), None),
+        ("Which day is the launch? REPLYTAG:wholemail4", "wholemail4", "2", Some("Wednesday")),
+    ];
+    for (question, tag, text, picked) in cases {
+        let id = answer_by_email(&env, &st, question, text).await;
+        let want = picked.unwrap_or(text);
+        let saved = saved_answer(&env, &id).await;
+        assert!(saved == want, "{tag}: the chat has {} bytes, not {}", saved.len(), want.len());
+        assert_turn_got(&env, question, tag, want).await;
+    }
+}
+
+// --- An email answer that wasn't saved (telegram-says-when-an-answer-wasnt-taken) ----------------
+
+/// Runs one statement on the test's database, past kwant.
+async fn run_sql(env: &common::Env, sql: &str) {
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", env.state.config.data_dir.join("kwnt.db").display())).await.unwrap();
+    sqlx::query(sql).execute(&pool).await.unwrap();
+    pool.close().await;
+}
+
+/// An emailed answer kwant can't save gets a short reply that says so, and the same address takes
+/// the next one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_email_answer_that_wasnt_saved_says_so_and_the_next_one_counts() {
+    let (env, st) = asks_by_email("test_answer_not_saved").await;
+    let place = QuestionPlace { kwant_id: env.a.clone(), direct_kwant_id: Some(env.a.clone()), ..Default::default() };
+    let question = "Which day is the workshop? REPLYTAG:notsaved1";
+    let q = env.state.db.create_question(&place, question, &["Monday".into(), "Wednesday".into()]).await.unwrap();
+    bot_email::tick(&env.state).await;
+    let ask = st.lock().unwrap().sent.iter().rev().map(sent_text).find(|m| m.contains("1. Monday")).expect("the question went out");
+    let to = header(&ask, "Reply-To").unwrap().to_string();
+    let irt = format!("In-Reply-To: {}\r\n", header(&ask, "Message-ID").unwrap());
+    let said = |line: &str| st.lock().unwrap().sent.iter().map(sent_text).filter(|m| m.contains(line)).count();
+    let reply = || {
+        let mail = hosted_mail(true, PERSON, "person.test", &to, "Re: a question", &irt, "2");
+        st.lock().unwrap().deliver(&to, mail);
+    };
+
+    // The question can't be read
+    run_sql(&env, &format!("UPDATE questions SET checked = x'ff' WHERE id = '{}'", q.id)).await;
+    reply();
+    bot_email::tick(&env.state).await;
+    assert_eq!(said("Your answer couldn't be saved."), 1);
+    run_sql(&env, &format!("UPDATE questions SET checked = NULL WHERE id = '{}'", q.id)).await;
+
+    // It can be read, and its answer can't be saved
+    run_sql(&env, "CREATE TRIGGER refuse_answers BEFORE UPDATE OF status ON questions BEGIN SELECT RAISE(ABORT, 'not saved'); END").await;
+    reply();
+    bot_email::tick(&env.state).await;
+    assert_eq!(said("Your answer couldn't be saved."), 2);
+    assert_eq!(said("Got it: Wednesday."), 0);
+    run_sql(&env, "DROP TRIGGER refuse_answers").await;
+    assert_eq!(env.state.db.get_question(&q.id).await.unwrap().unwrap().status, "open");
+
+    reply();
+    bot_email::tick(&env.state).await;
+    assert_eq!(said("Got it: Wednesday."), 1);
+    assert_eq!(said("Your answer couldn't be saved."), 2);
+    assert_eq!(saved_answer(&env, &q.id).await, "Wednesday");
+    assert_turn_got(&env, question, "notsaved1", "Wednesday").await;
+}
+
+/// telegram-question-says-how-to-answer: when the question can't be read, kwant's reply has the
+/// subject of the person's own mail, with one "Re:". That subject comes from outside: it stays one
+/// line of the header, cut like a question's own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reply_about_an_unreadable_question_keeps_the_persons_subject() {
+    let (env, st) = asks_by_email("test_own_subject").await;
+    let place = QuestionPlace { kwant_id: env.a.clone(), direct_kwant_id: Some(env.a.clone()), ..Default::default() };
+    let q = env.state.db.create_question(&place, "Which day is the fair?", &["Monday".into(), "Wednesday".into()]).await.unwrap();
+    bot_email::tick(&env.state).await;
+    let ask = st.lock().unwrap().sent.iter().rev().map(sent_text).find(|m| m.contains("1. Monday")).expect("the question went out");
+    let to = header(&ask, "Reply-To").unwrap().to_string();
+    let irt = format!("In-Reply-To: {}\r\n", header(&ask, "Message-ID").unwrap());
+    run_sql(&env, &format!("UPDATE questions SET checked = x'ff' WHERE id = '{}'", q.id)).await;
+
+    let long = format!("Re: Which day is the fair {}", "and the market ".repeat(40));
+    // "Re: Fair\r\nBcc: evil@evil.test", hidden in an encoded word
+    let hostile = "=?utf-8?B?UmU6IEZhaXINCkJjYzogZXZpbEBldmlsLnRlc3Q=?=";
+    for (theirs, ours) in [
+        ("RE: Re: Which day is the fair?", "Re: Which day is the fair?"),
+        ("My answer", "Re: My answer"),
+        ("", "Re: A question"),
+        (long.as_str(), "Re: Which day is the fair and the market and the market and the market…"),
+        (hostile, "Re: Fair Bcc: evil@evil.test"),
+    ] {
+        let before = st.lock().unwrap().sent.len();
+        let mail = hosted_mail(true, PERSON, "person.test", &to, theirs, &irt, "2");
+        st.lock().unwrap().deliver(&to, mail);
+        bot_email::tick(&env.state).await;
+        let sent = st.lock().unwrap().sent[before..].to_vec();
+        assert_eq!(sent.len(), 1, "{theirs:?}: one reply");
+        assert!(sent_text(&sent[0]).contains("Your answer couldn't be saved."), "{}", sent_text(&sent[0]));
+        assert_eq!(sent[0].envelope_to, [PERSON], "{theirs:?}");
+        assert!(header(&sent_text(&sent[0]), "Bcc").is_none(), "{theirs:?}");
+        let read = kwnt::mail::parse::parse(&sent[0].bytes, &[]).expect("a mail");
+        assert_eq!(read.mail.subject, ours, "{theirs:?}");
+    }
 }

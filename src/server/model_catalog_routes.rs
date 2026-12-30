@@ -3,7 +3,7 @@
 //! this server's past runs. Read-only; it never checks an engine or a server (it reads the cached
 //! checks `GET /api/engines` and `GET /api/profiles` read).
 
-use super::profile_turn::with_accounts;
+use super::profile_turn::{claude_runs_in_vm, with_accounts};
 use super::spaces::Scope;
 use super::AppState;
 use crate::db::usage::ModelSpeed;
@@ -68,7 +68,10 @@ pub struct CustomOffer {
 }
 
 pub async fn catalog(State(state): State<AppState>, Scope(space): Scope) -> Json<CatalogResponse> {
-    let engines = with_accounts(&state, &space, state.engines.snapshot()).await;
+    let mut engines = with_accounts(&state, &space, state.engines.snapshot()).await;
+    if claude_runs_in_vm(&state).await {
+        on_claude_code(&mut engines, crate::sandbox::agent_vm::CLAUDE_VERSION);
+    }
     let profiles = state.db.list_profiles(&space).await.unwrap_or_default();
     let endpoints = state.db.list_profile_endpoints().await.unwrap_or_default();
     let custom: Vec<CustomOffer> = profiles
@@ -94,12 +97,22 @@ pub async fn catalog(State(state): State<AppState>, Scope(space): Scope) -> Json
     Json(CatalogResponse { checked_on: model_catalog::CHECKED_ON, models: offered(&engines, &custom, &speeds), rows: model_catalog::ROWS })
 }
 
+/// Claude's turns run on Claude Code `version` (the VM's own), whatever this computer has: its
+/// aliases are named from that one.
+fn on_claude_code(engines: &mut [EngineReport], version: &str) {
+    for r in engines.iter_mut().filter(|r| r.id == EngineId::Claude) {
+        r.version = Some(version.into());
+    }
+}
+
 /// Every model `engines` and the `custom` accounts offer, as the picker lists them (a Custom API
 /// account's own model first when its server doesn't list it), each with its facts and speed.
 pub fn offered(engines: &[EngineReport], custom: &[CustomOffer], speeds: &[ModelSpeed]) -> Vec<OfferedModel> {
     let speed: HashMap<&str, &ModelSpeed> = speeds.iter().map(|s| (s.model.as_str(), s)).collect();
     let with_speed = |mut m: OfferedModel| {
-        if let Some(s) = speed.get(model_catalog::speed_key(&m.id).as_str()).filter(|s| s.runs >= SPEED_MIN_RUNS) {
+        // Under the row it was named from: `opus` on an older Claude Code has 5.5's speed
+        let key = m.facts.catalog_id.map_or_else(|| model_catalog::speed_key(&m.id), str::to_string);
+        if let Some(s) = speed.get(key.as_str()).filter(|s| s.runs >= SPEED_MIN_RUNS) {
             m.speed_tps = Some(s.tokens_per_s);
         }
         m
@@ -117,7 +130,7 @@ pub fn offered(engines: &[EngineReport], custom: &[CustomOffer], speeds: &[Model
                 label: m.label.clone(),
                 default: m.default,
                 tier: m.tier,
-                facts: model_catalog::facts(Some(r.id), &m.id),
+                facts: model_catalog::facts_on_version(r.id, r.version.as_deref(), &m.id),
                 speed_tps: None,
             }));
         }
@@ -221,10 +234,58 @@ mod tests {
     #[test]
     fn speed_comes_from_runs_under_the_catalog_id() {
         let engines = vec![engine(EngineId::Claude, vec![model("opus"), model("haiku")])];
-        let speeds = vec![ModelSpeed { model: "claude-opus-5-5".into(), tokens_per_s: 61.5, runs: 12 }];
+        let speeds = vec![ModelSpeed { model: "claude-opus-5-6".into(), tokens_per_s: 61.5, runs: 12 }];
         let all = offered(&engines, &[], &speeds);
-        assert_eq!(all[0].speed_tps, Some(61.5), "`opus` runs are claude-opus-5-5's");
+        assert_eq!(all[0].speed_tps, Some(61.5), "`opus` runs are claude-opus-5-6's");
         assert_eq!(all[1].speed_tps, None);
+    }
+
+    /// Claude Code before 2.1.354 still runs 5.5 under `opus` and `sonnet`: the picker says so.
+    #[test]
+    fn opus_and_sonnet_are_named_by_the_installed_claude_code() {
+        let named = |version: Option<&str>| {
+            let mut claude = engine(EngineId::Claude, claude_cli_models());
+            claude.version = version.map(str::to_string);
+            offered(&[claude], &[], &[]).iter().map(|m| m.facts.name.unwrap_or("unknown")).collect::<Vec<_>>()
+        };
+        let now = ["Claude Opus 5.6", "Claude Sonnet 5.6", "Claude Haiku 5.5", "Claude Fable 5.2"];
+        let before = ["Claude Opus 5.5", "Claude Sonnet 5.5", "Claude Haiku 5.5", "Claude Fable 5.2"];
+        for v in ["2.1.354", "2.1.360", "2.1.1000", "2.2.0", "3.0.1", "2.1.354-beta.1"] {
+            assert_eq!(named(Some(v)), now, "{v}");
+        }
+        for v in ["2.1.353", "2.1.99", "2.0.400", "1.9.999"] {
+            assert_eq!(named(Some(v)), before, "{v}");
+        }
+        for v in [None, Some("nightly"), Some("2.1")] {
+            assert_eq!(named(v), now, "{v:?}: an unread version counts as current");
+        }
+    }
+
+    /// "Run Claude inside the VM": the turns run on the VM's Claude Code, so its version names the
+    /// aliases, not this computer's.
+    #[test]
+    fn claude_in_the_vm_is_named_by_the_vms_claude_code() {
+        let mut claude = engine(EngineId::Claude, claude_cli_models());
+        claude.version = Some("2.1.357".into());
+        let mut codex = engine(EngineId::Codex, vec![model("gpt-6.2")]);
+        codex.version = Some("0.162.1".into());
+        let mut engines = vec![claude, codex];
+        let opus = |engines: &[EngineReport]| offered(engines, &[], &[]).iter().find(|m| m.id == "opus").unwrap().facts.name;
+        assert_eq!(opus(&engines), Some("Claude Opus 5.6"));
+        on_claude_code(&mut engines, "2.1.353");
+        assert_eq!(opus(&engines), Some("Claude Opus 5.5"));
+        assert_eq!(engines[1].version.as_deref(), Some("0.162.1"), "other engines keep theirs");
+    }
+
+    #[test]
+    fn an_older_claude_code_keeps_the_speed_of_the_model_it_runs() {
+        let mut claude = engine(EngineId::Claude, vec![model("opus")]);
+        claude.version = Some("2.1.353".into());
+        let speeds = vec![
+            ModelSpeed { model: "claude-opus-5-5".into(), tokens_per_s: 61.5, runs: 12 },
+            ModelSpeed { model: "claude-opus-5-6".into(), tokens_per_s: 88.0, runs: 12 },
+        ];
+        assert_eq!(offered(&[claude], &[], &speeds)[0].speed_tps, Some(61.5));
     }
 
     #[test]
@@ -232,8 +293,8 @@ mod tests {
         let engines = vec![engine(EngineId::Claude, vec![model("opus"), model("sonnet")])];
         let speeds = |opus: usize, sonnet: usize| {
             vec![
-                ModelSpeed { model: "claude-opus-5-5".into(), tokens_per_s: 61.5, runs: opus },
-                ModelSpeed { model: "claude-sonnet-5-5".into(), tokens_per_s: 88.0, runs: sonnet },
+                ModelSpeed { model: "claude-opus-5-6".into(), tokens_per_s: 61.5, runs: opus },
+                ModelSpeed { model: "claude-sonnet-5-6".into(), tokens_per_s: 88.0, runs: sonnet },
             ]
         };
         let four = offered(&engines, &[], &speeds(4, 1));

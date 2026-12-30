@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 /// `{engine, family, model, model_label, tier, picked_by, at}` from a reply's `meta.ran_on` and
 /// the time the reply was made. `picked_by` is "laya", "pinned" or "fallback" (the reply's own
 /// "pinned_model" / "pinned_engine" read as "pinned"; a reply that failed over is "fallback").
+/// `reported_model` and `reported_name` come along when the reply has them.
 pub fn last_ran_on(ran_on: &Value, failed_over: bool, at: DateTime<Utc>) -> Value {
     let picked_by = match ran_on["picked_by"].as_str() {
         _ if failed_over => Some("fallback"),
@@ -20,7 +21,7 @@ pub fn last_ran_on(ran_on: &Value, failed_over: bool, at: DateTime<Utc>) -> Valu
         Some("fallback") => Some("fallback"),
         _ => None,
     };
-    json!({
+    let mut last = json!({
         "engine": ran_on["engine"],
         "family": ran_on["family"],
         "model": ran_on["model"],
@@ -28,7 +29,13 @@ pub fn last_ran_on(ran_on: &Value, failed_over: bool, at: DateTime<Utc>) -> Valu
         "tier": ran_on["tier"],
         "picked_by": picked_by,
         "at": at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-    })
+    });
+    for key in ["reported_model", "reported_name"] {
+        if ran_on[key].is_string() {
+            last[key] = ran_on[key].clone();
+        }
+    }
+    last
 }
 
 /// A stored `created_at`: SQLite's "YYYY-MM-DD HH:MM:SS" (UTC) or RFC 3339.
@@ -132,6 +139,12 @@ mod tests {
                 "picked_by": "pinned", "at": "2026-11-13T02:00:00Z"})
         );
         assert_eq!(last_ran_on(&ran_on, true, at)["picked_by"], "fallback");
+        // The model that really wrote the reply comes along; the pick stays the pick
+        let mut reported = ran_on.clone();
+        reported["reported_model"] = json!("claude-sonnet-5-5");
+        reported["reported_name"] = json!("Claude Sonnet 5.5");
+        let last = last_ran_on(&reported, false, at);
+        assert_eq!((&last["model"], &last["reported_model"], &last["reported_name"]), (&json!("sonnet"), &json!("claude-sonnet-5-5"), &json!("Claude Sonnet 5.5")));
         assert_eq!(last_ran_on(&json!({"engine": "grok", "picked_by": "laya"}), false, at)["tier"], Value::Null);
     }
 

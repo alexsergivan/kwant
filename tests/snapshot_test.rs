@@ -13,13 +13,16 @@ use sqlx::{sqlite::SqliteConnectOptions, ConnectOptions, SqliteConnection};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    process::{Child, Command, Output, Stdio},
+    process::{Command, Output, Stdio},
     sync::{
         atomic::{AtomicBool, AtomicI64, Ordering},
         Arc,
     },
     time::{Duration, Instant},
 };
+
+#[path = "support/own_port.rs"]
+mod own_port;
 
 const MANIFEST: &str = "kwant-export.json";
 
@@ -466,19 +469,12 @@ async fn a_bad_file_is_refused_and_leaves_nothing() {
 // ---- KWNT_SCHEDULER=off ----
 
 struct Server {
-    child: Child,
+    // First, so kwnt is gone before its folder is
+    _kwnt: own_port::Kwnt,
     log: PathBuf,
     db: PathBuf,
-    port: u16,
     routine: String,
     _tmp: tempfile::TempDir,
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
 }
 
 impl Server {
@@ -492,22 +488,6 @@ impl Server {
         let runs = sqlx::query_scalar("SELECT COUNT(*) FROM routine_runs WHERE routine_id = ?").bind(&self.routine).fetch_one(&mut conn).await.unwrap();
         (runs, count(&mut conn, "messages").await)
     }
-
-    async fn healthy(&mut self) {
-        let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().unwrap();
-        let end = Instant::now() + Duration::from_secs(60);
-        loop {
-            if client.get(format!("http://127.0.0.1:{}/api/health", self.port)).send().await.is_ok_and(|r| r.status() == 200) {
-                return;
-            }
-            assert!(self.child.try_wait().unwrap().is_none() && Instant::now() < end, "kwnt didn't start\n{}", self.log());
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
-    }
-}
-
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
 
 /// A kwant with a routine that came due a minute ago and a reply a stop cut off.
@@ -544,33 +524,23 @@ async fn serve(scheduler: Option<&str>) -> Server {
         thread_id: None,
         started_at: due,
         asks: Some(true),
-        prompt: None,
-        steps: None,
-        resumed: None,
+        ..Default::default()
     })
     .await
     .unwrap();
     drop(db);
 
-    let (log, port) = (tmp.path().join("serve.log"), free_port());
-    let out = std::fs::File::create(&log).unwrap();
+    let log = tmp.path().join("serve.log");
     let mut cmd = kwnt(&dir);
     cmd.args(["serve", "--no-laya"])
         .env("HOME", tmp.path())
-        .env("KWNT_HOST", "127.0.0.1")
-        .env("KWNT_PORT", port.to_string())
-        .env("KWNT_POCKET_PORT", free_port().to_string())
         .env("KWNT_BROWSER_CDP_URL", "http://127.0.0.1:9")
         .env("KWNT_UPDATE_CHECK", "off")
-        .env_remove("KWNT_DOMAIN")
-        .stdout(out.try_clone().unwrap())
-        .stderr(out);
+        .env_remove("KWNT_DOMAIN");
     if let Some(v) = scheduler {
         cmd.env("KWNT_SCHEDULER", v);
     }
-    let mut server = Server { child: cmd.spawn().unwrap(), log, db: dir.join("kwnt.db"), port, routine, _tmp: tmp };
-    server.healthy().await;
-    server
+    Server { _kwnt: own_port::serve(&mut cmd, &log).await, log, db: dir.join("kwnt.db"), routine, _tmp: tmp }
 }
 
 #[tokio::test]

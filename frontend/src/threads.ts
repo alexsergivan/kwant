@@ -200,6 +200,11 @@ export class ChatLoads {
     (this.live[ctx] ??= []).push({ after: this.seq[ctx] ?? 0, message });
   }
 
+  /** A noted message that was never saved (its send failed): no load puts it back. */
+  forgetLive(ctx: string, id: string): void {
+    this.live[ctx] = (this.live[ctx] ?? []).filter((l) => l.message.id !== id);
+  }
+
   /**
    * `data`, the list load `n` of `ctx` got, plus the messages that came live after that load started and aren't in
    * it, in the order they came. A message the load also has is never added twice.
@@ -641,6 +646,25 @@ export function delegationWaiting(
   return null;
 }
 
+/** How kwnt starts the error of a hand-off that ended before its bot ever began. */
+const NOT_STARTED = 'not started: ';
+
+/**
+ * not-started-says-it-once: why a hand-off never began, read from its result message, whose whole text is then
+ * "{bot} didn't start “{task}”: {reason}." The card's status line says that reason, so the card doesn't draw the text
+ * under it as well. Null for any other result, and when the live record no longer tells the same (it ran again since).
+ */
+export function notStartedReason(
+  meta: Pick<DelegationMeta, 'kind' | 'specialist_name' | 'title' | 'status'>,
+  text: string,
+  live?: Pick<Delegation, 'status' | 'error'> | null,
+): string | null {
+  const head = `${meta.specialist_name} didn't start “${meta.title}”: `;
+  if (meta.kind !== 'delegation_result' || (live?.status ?? meta.status) !== 'failed' || !text.startsWith(head)) return null;
+  const why = text.slice(head.length).replace(/\.$/, '');
+  return why && (!live || live.error === NOT_STARTED + why) ? why : null;
+}
+
 /** The one-line status under a delegation card, from the live record when there is one. */
 export function delegationStatusLine(
   status: DelegationStatus,
@@ -652,6 +676,8 @@ export function delegationStatusLine(
     action?: string | null;
     /** For 'usage_limit': when it's back, on the person's clock ("16:42", "Wed 09:10"). */
     back?: string | null;
+    /** For a hand-off that never began: its result card, further down, gives the reason. */
+    reasonBelow?: boolean;
   } = {},
 ): string {
   switch (status) {
@@ -668,6 +694,7 @@ export function delegationStatusLine(
       if (opts.waiting === 'question') return `${specialist} needs your answer to finish`;
       return `${specialist} finished`;
     case 'failed':
+      if (opts.error?.startsWith(NOT_STARTED)) return `${specialist} didn't start${opts.reasonBelow ? '' : `: ${opts.error.slice(NOT_STARTED.length)}`}`;
       return opts.error ? `${specialist} couldn't finish: ${opts.error}` : `${specialist} couldn't finish`;
     case 'cancelled':
       return 'Stopped';

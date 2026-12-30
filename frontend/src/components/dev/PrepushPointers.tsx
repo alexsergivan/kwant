@@ -6,7 +6,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
 import { Led } from './parts';
-import { checkOf, hhmm, openCount, phaseOf, requiredPassed, type Phase, type PrepushCard as Card } from '../../dev/prepush';
+import { checkOf, hhmm, openCount, phaseOf, liveCard, requiredPassed, type Phase, type PrepushCard as Card } from '../../dev/prepush';
 
 /** How many lines a chat shows before "+{n} more in the Inbox". */
 export const POINTER_LINES = 3;
@@ -34,6 +34,11 @@ export function pointerLines(cards: Card[], memberIds: readonly string[], now: n
   for (const c of cards) {
     if (!members.has(c.kwant_id)) continue;
     if (c.created_at === null || now - c.created_at > POINTER_WINDOW_MS) continue;
+    // A replaced card changes last, just after its replacement is made: the line is about the bot's newer push.
+    if (c.status === 'superseded') {
+      const to = liveCard(c, cards);
+      if (to.status !== 'superseded' && to.kwant_id === c.kwant_id) continue;
+    }
     const cur = newest.get(c.kwant_id);
     if (!cur || (c.updated_at ?? 0) > (cur.updated_at ?? 0)) newest.set(c.kwant_id, c);
   }

@@ -2,6 +2,7 @@
 //! asking the person something. Each gets at most one reminder, `due_at` after the turn ended
 //! (none when reminders are off). The person writing in that chat, or the question closing, ends it.
 
+use super::models::{Message, MessageExtra, NewMessage};
 use super::{Database, DbError};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -28,17 +29,51 @@ pub struct WaitingItem {
     pub reminded_at: Option<DateTime<Utc>>,
     /// `None`: a question or a reply that asked. `"stopped"`: the bot's work stopped without
     /// finishing and `question` says what stopped, why and what resumes it (0.9.5, see
-    /// `server::stopped`). Never reminded (`due_at` is `None`).
+    /// `server::stopped`). Never reminded (`due_at` is `None`). `"replaced"`: a closed reply that
+    /// asked, was reminded of and gave way to a different question ([`Database::add_ask`]).
     #[sqlx(default)]
     pub kind: Option<String>,
     /// Stopped items only: what Retry does, as JSON (`{"type":"approval","approval_id":…}`);
     /// `None` when the chat's own Retry (resending the person's message) resumes it.
     #[sqlx(default)]
     pub retry: Option<String>,
+    /// The item asks the person to check whether a step went out ([`CHECK_FIRST`]). Not a column:
+    /// only [`Database::list_waiting`] works it out, everywhere else it is `false`.
+    #[sqlx(default)]
+    pub check_question: bool,
+    /// The tool of the step a restart cut off, as the notice of a `check_question` saved it. Not a
+    /// column, only from [`Database::list_waiting`]. Never shown or sent as it is: only
+    /// `tool_words::noun` reads it.
+    #[sqlx(default)]
+    #[serde(skip)]
+    pub check_step: Option<String>,
+}
+
+impl WaitingItem {
+    /// Whether it waits in that chat, matched as [`Database::close_waiting_in_chat`] matches it: a
+    /// thread, else a channel's main chat, else the direct chat with a bot.
+    pub fn is_in_chat(&self, channel_id: Option<&str>, direct_kwant_id: Option<&str>, thread_id: Option<&str>) -> bool {
+        match (thread_id, channel_id, direct_kwant_id) {
+            (Some(t), _, _) => self.thread_id.as_deref() == Some(t),
+            (None, Some(c), _) => self.thread_id.is_none() && self.channel_id.as_deref() == Some(c),
+            (None, None, Some(k)) => self.thread_id.is_none() && self.channel_id.is_none() && self.direct_kwant_id.as_deref() == Some(k),
+            (None, None, None) => false,
+        }
+    }
 }
 
 /// The `kind` of an item that says a bot's work stopped.
 pub const STOPPED: &str = "stopped";
+
+/// The `kind` of a closed plain ask that a different question replaced after its reminder.
+const REPLACED: &str = "replaced";
+
+/// How a plain item from a reply's `Blocked: …` line starts (33f). Needs you lists such an item
+/// as a stopped row (`away::stopped_items`), as other plain items (prose questions) are not.
+pub const BLOCKED_PREFIX: &str = "Blocked: ";
+
+/// How far back a chat's replaced questions are read, newest first.
+const REPLACED_LOOKBACK: i64 = 100;
 
 pub struct NewWaitingItem {
     pub kwant_id: String,
@@ -51,9 +86,46 @@ pub struct NewWaitingItem {
     pub due_at: Option<DateTime<Utc>>,
 }
 
+/// A stopped item the person settled: its notice, when it was asked and when they settled it.
+#[derive(FromRow)]
+struct Settled {
+    message_id: String,
+    asked: DateTime<Utc>,
+    closed: DateTime<Utc>,
+}
+
 /// The same bot in the same chat, matched with NULLs as "".
 const SAME_CHAT: &str = "kwant_id = ? AND COALESCE(channel_id, '') = ? AND COALESCE(direct_kwant_id, '') = ? \
      AND COALESCE(thread_id, '') = ?";
+
+/// The item asks the person to check whether a step went out: its notice in the chat says so
+/// (`busy_retry::ask_person`, `routes::interrupt_running_turns`). Only the person closes it.
+const CHECK_FIRST: &str = "EXISTS (SELECT 1 FROM messages m WHERE m.id = waiting_on_person.message_id AND CASE WHEN json_valid(m.meta) THEN \
+     (json_extract(m.meta, '$.kind') = 'browser_busy_stopped' AND json_extract(m.meta, '$.outward') = 1) \
+     OR (json_extract(m.meta, '$.kind') = 'turn_interrupted' AND json_extract(m.meta, '$.outward_step') IS NOT NULL) ELSE 0 END)";
+
+/// The tool a restart cut off, for a [`CHECK_FIRST`] item it left. NULL for any other item, and for
+/// a busy browser's step.
+const CHECK_STEP: &str = "(SELECT CASE WHEN json_valid(m.meta) THEN CASE json_extract(m.meta, '$.kind') WHEN 'turn_interrupted' \
+     THEN CAST(json_extract(m.meta, '$.outward_step') AS TEXT) END END FROM messages m WHERE m.id = waiting_on_person.message_id)";
+
+/// The words of a question without what changes from day to day: lower case, only letters (of any
+/// language), single spaces.
+fn asked_words(question: &str) -> String {
+    let letters: String = question.to_lowercase().chars().filter(|c| c.is_alphabetic() || c.is_whitespace()).collect();
+    letters.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Whether two plain asks are the same question, so a routine that asks about "Dec 23" and then
+/// "Dec 24" doesn't nag. With no letter in either, the texts themselves are compared.
+fn same_question(a: &str, b: &str) -> bool {
+    let (wa, wb) = (asked_words(a), asked_words(b));
+    if wa.is_empty() && wb.is_empty() {
+        a.trim() == b.trim()
+    } else {
+        wa == wb
+    }
+}
 
 impl Database {
     pub(super) async fn migrate_waiting(&self) -> Result<(), DbError> {
@@ -91,26 +163,58 @@ impl Database {
         Ok(())
     }
 
-    /// Records what a bot waits for. `None` when it is already recorded: the same question, or
-    /// for a plain ask, an earlier one of this bot in this chat still waiting (it keeps its time,
-    /// so asking again doesn't bring a second reminder).
+    /// [`Self::add_ask`] for a question card, which never replaces anything.
     pub async fn add_waiting(&self, w: &NewWaitingItem) -> Result<Option<WaitingItem>, DbError> {
+        Ok(self.add_ask(w).await?.map(|(row, _)| row))
+    }
+
+    /// Records what a bot waits for. `None` when there is nothing new: the card is already
+    /// recorded, or for a plain ask, an earlier one of this bot in this chat still waits and
+    /// - its reminder is still to come (it keeps its text and its time),
+    /// - the person was already reminded of this same question since they last ended the wait, or
+    /// - it is a `Blocked: …` line and this one isn't: its row stays in Needs you, which wouldn't
+    ///   list the question in its place.
+    ///
+    /// A plain ask that differs from the one reminded of closes it. Returns the new item and the
+    /// ones it replaced.
+    pub async fn add_ask(&self, w: &NewWaitingItem) -> Result<Option<(WaitingItem, Vec<WaitingItem>)>, DbError> {
         let mut tx = self.begin_write().await?;
-        let existing: Option<(String,)> = match &w.question_id {
-            Some(q) => sqlx::query_as("SELECT id FROM waiting_on_person WHERE question_id = ?").bind(q).fetch_optional(&mut *tx).await?,
+        let mut replaced = Vec::new();
+        let known = match &w.question_id {
+            Some(q) => sqlx::query("SELECT 1 FROM waiting_on_person WHERE question_id = ?").bind(q).fetch_optional(&mut *tx).await?.is_some(),
             None => {
-                sqlx::query_as(&format!(
-                    "SELECT id FROM waiting_on_person WHERE question_id IS NULL AND kind IS NULL AND status != 'closed' AND {SAME_CHAT}"
+                // The one still waiting first, then the closed ones, newest first
+                let asks = sqlx::query_as::<_, WaitingItem>(&format!(
+                    "SELECT * FROM waiting_on_person WHERE question_id IS NULL AND (kind IS NULL OR kind = '{REPLACED}') AND {SAME_CHAT} \
+                     ORDER BY status = 'closed', created_at DESC, rowid DESC LIMIT {REPLACED_LOOKBACK}"
                 ))
                 .bind(&w.kwant_id)
                 .bind(w.channel_id.as_deref().unwrap_or(""))
                 .bind(w.direct_kwant_id.as_deref().unwrap_or(""))
                 .bind(w.thread_id.as_deref().unwrap_or(""))
-                .fetch_optional(&mut *tx)
-                .await?
+                .fetch_all(&mut *tx)
+                .await?;
+                match asks.split_first() {
+                    Some((live, before)) if live.status != "closed" => {
+                        // What was replaced since the person last ended the wait was reminded of too
+                        let mut reminded = std::iter::once(live).chain(before.iter().take_while(|a| a.kind.as_deref() == Some(REPLACED)));
+                        let known = live.status == "open"
+                            || (live.question.starts_with(BLOCKED_PREFIX) && !w.question.starts_with(BLOCKED_PREFIX))
+                            || reminded.any(|a| same_question(&a.question, &w.question));
+                        if !known {
+                            replaced = sqlx::query_as::<_, WaitingItem>("UPDATE waiting_on_person SET status = 'closed', kind = ? WHERE id = ? RETURNING *")
+                                .bind(REPLACED)
+                                .bind(&live.id)
+                                .fetch_all(&mut *tx)
+                                .await?;
+                        }
+                        known
+                    }
+                    _ => false,
+                }
             }
         };
-        if existing.is_some() {
+        if known {
             tx.rollback().await?;
             return Ok(None);
         }
@@ -131,20 +235,21 @@ impl Database {
         .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;
-        Ok(Some(row))
+        Ok(Some((row, replaced)))
     }
 
     pub async fn get_waiting(&self, id: &str) -> Result<Option<WaitingItem>, DbError> {
         Ok(sqlx::query_as::<_, WaitingItem>("SELECT * FROM waiting_on_person WHERE id = ?").bind(id).fetch_optional(&self.pool).await?)
     }
 
-    /// Still waiting (open or reminded), oldest first; `space` keeps that space's bots.
+    /// Still waiting (open or reminded), oldest first, each with its `check_question`; `space` keeps
+    /// that space's bots.
     pub async fn list_waiting(&self, space: Option<&super::spaces::SpaceId>) -> Result<Vec<WaitingItem>, DbError> {
-        Ok(sqlx::query_as::<_, WaitingItem>(
-            "SELECT * FROM waiting_on_person WHERE status != 'closed'
+        Ok(sqlx::query_as::<_, WaitingItem>(&format!(
+            "SELECT *, {CHECK_FIRST} AS check_question, {CHECK_STEP} AS check_step FROM waiting_on_person WHERE status != 'closed'
                AND (?1 IS NULL OR COALESCE((SELECT k.space_id FROM kwants k WHERE k.id = waiting_on_person.kwant_id), 'spc_default') = ?1)
-             ORDER BY created_at LIMIT 200",
-        )
+             ORDER BY created_at LIMIT 200"
+        ))
         .bind(space.map(|s| s.as_str()))
         .fetch_all(&self.pool)
         .await?)
@@ -167,20 +272,86 @@ impl Database {
         direct_kwant_id: Option<&str>,
         thread_id: Option<&str>,
     ) -> Result<Vec<WaitingItem>, DbError> {
-        let (sql, id) = match (thread_id, channel_id, direct_kwant_id) {
-            (Some(t), _, _) => ("UPDATE waiting_on_person SET status = 'closed' WHERE status != 'closed' AND thread_id = ? RETURNING *", t),
-            (None, Some(c), _) => (
-                "UPDATE waiting_on_person SET status = 'closed' WHERE status != 'closed' AND channel_id = ? AND thread_id IS NULL RETURNING *",
-                c,
-            ),
-            (None, None, Some(k)) => (
-                "UPDATE waiting_on_person SET status = 'closed' WHERE status != 'closed' AND channel_id IS NULL \
-                 AND thread_id IS NULL AND direct_kwant_id = ? RETURNING *",
-                k,
-            ),
+        self.close_in_chat(channel_id, direct_kwant_id, thread_id, "").await
+    }
+
+    /// [`Self::close_waiting_in_chat`] for a message a bot sent there: what asks the person to
+    /// check a step first stays.
+    pub async fn close_waiting_after_bot_message(
+        &self,
+        channel_id: Option<&str>,
+        direct_kwant_id: Option<&str>,
+        thread_id: Option<&str>,
+    ) -> Result<Vec<WaitingItem>, DbError> {
+        self.close_in_chat(channel_id, direct_kwant_id, thread_id, &format!("AND NOT {CHECK_FIRST}")).await
+    }
+
+    /// The newest open question in one chat that asks the person to check a step first
+    /// ([`CHECK_FIRST`]). The chat is matched as [`Self::close_in_chat`] matches it.
+    pub async fn check_question_in_chat(
+        &self,
+        channel_id: Option<&str>,
+        direct_kwant_id: Option<&str>,
+        thread_id: Option<&str>,
+    ) -> Result<Option<String>, DbError> {
+        let (chat, id) = match (thread_id, channel_id, direct_kwant_id) {
+            (Some(t), _, _) => ("thread_id = ?", t),
+            (None, Some(c), _) => ("channel_id = ? AND thread_id IS NULL", c),
+            (None, None, Some(k)) => ("channel_id IS NULL AND thread_id IS NULL AND direct_kwant_id = ?", k),
+            (None, None, None) => return Ok(None),
+        };
+        let sql = format!(
+            "SELECT question FROM waiting_on_person WHERE status != 'closed' AND {chat} AND {CHECK_FIRST} ORDER BY created_at DESC, rowid DESC LIMIT 1"
+        );
+        Ok(sqlx::query_scalar(&sql).bind(id).fetch_optional(&self.pool).await?)
+    }
+
+    /// The person's Retry of item `item`: saves their message and closes the item in one
+    /// transaction. `None`: the item was closed already, and nothing is saved. A message that can't
+    /// be saved leaves the item open. The write lock is held from the start, so of two at once the
+    /// second finds the item closed. `id` is as in [`Database::insert_message_as`].
+    pub async fn insert_message_closing(
+        &self,
+        item: &str,
+        id: Option<&str>,
+        input: &NewMessage,
+        extra: &MessageExtra,
+    ) -> Result<Option<(Message, WaitingItem)>, DbError> {
+        let root = self.data_dir.join("attachments");
+        let mut tx = self.begin_write().await?;
+        let done = async {
+            let closed = sqlx::query_as::<_, WaitingItem>("UPDATE waiting_on_person SET status = 'closed' WHERE id = ? AND status != 'closed' RETURNING *")
+                .bind(item)
+                .fetch_optional(&mut *tx)
+                .await?;
+            let Some(closed) = closed else { return Ok(None) };
+            let saved = super::insert_message_core(&mut tx, id, input, extra, Some(&root)).await?;
+            Ok::<_, DbError>(Some((saved, closed)))
+        }
+        .await;
+        if matches!(done, Ok(Some(_))) {
+            tx.commit().await?;
+        } else if let Err(e) = tx.rollback().await {
+            tracing::warn!(waiting_id = item, "couldn't roll back a Retry that wasn't sent: {e}");
+        }
+        done
+    }
+
+    async fn close_in_chat(
+        &self,
+        channel_id: Option<&str>,
+        direct_kwant_id: Option<&str>,
+        thread_id: Option<&str>,
+        and: &str,
+    ) -> Result<Vec<WaitingItem>, DbError> {
+        let (chat, id) = match (thread_id, channel_id, direct_kwant_id) {
+            (Some(t), _, _) => ("thread_id = ?", t),
+            (None, Some(c), _) => ("channel_id = ? AND thread_id IS NULL", c),
+            (None, None, Some(k)) => ("channel_id IS NULL AND thread_id IS NULL AND direct_kwant_id = ?", k),
             (None, None, None) => return Ok(Vec::new()),
         };
-        Ok(sqlx::query_as::<_, WaitingItem>(sql).bind(id).fetch_all(&self.pool).await?)
+        let sql = format!("UPDATE waiting_on_person SET status = 'closed' WHERE status != 'closed' AND {chat} {and} RETURNING *");
+        Ok(sqlx::query_as::<_, WaitingItem>(&sql).bind(id).fetch_all(&self.pool).await?)
     }
 
     /// A bot's plain "waiting on a reply" entries in one chat (no question card) end: the ask
@@ -244,6 +415,26 @@ impl Database {
         Ok(closed)
     }
 
+    /// Whether a question card of the bot of `w` stands in for `w` (a plain ask) in its chat: the
+    /// question is open, and the card's own reminder is still to come or went out after `w` was
+    /// asked. A card reminded of before that says nothing about `w`, and one without a time
+    /// (reminders were off) is never reminded of. The entry of a card ends when the person writes
+    /// in the chat, though the card can stay open (they wrote to another bot, say).
+    pub async fn card_waits_beside(&self, w: &WaitingItem) -> Result<bool, DbError> {
+        Ok(sqlx::query_scalar(&format!(
+            "SELECT EXISTS (SELECT 1 FROM waiting_on_person \
+             WHERE ((status = 'open' AND due_at IS NOT NULL) OR (status = 'reminded' AND reminded_at >= ?)) \
+             AND question_id IN (SELECT id FROM questions WHERE status = 'open') AND {SAME_CHAT})"
+        ))
+        .bind(w.created_at)
+        .bind(&w.kwant_id)
+        .bind(w.channel_id.as_deref().unwrap_or(""))
+        .bind(w.direct_kwant_id.as_deref().unwrap_or(""))
+        .bind(w.thread_id.as_deref().unwrap_or(""))
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
     /// Closes one item; `None` when it was already closed (or isn't there).
     pub async fn close_waiting_item(&self, id: &str) -> Result<Option<WaitingItem>, DbError> {
         Ok(sqlx::query_as::<_, WaitingItem>("UPDATE waiting_on_person SET status = 'closed' WHERE id = ? AND status != 'closed' RETURNING *")
@@ -253,7 +444,9 @@ impl Database {
     }
 
     /// Records that a bot's work stopped in one chat: its earlier stopped item and its "waiting
-    /// on a reply" item there close (this says more), and one new item opens. Never reminded.
+    /// on a reply" item there close (this says more), and one new item opens. Never reminded. An
+    /// item that asks to check a step first stays, unless the new one says the same about the same
+    /// tool: the words don't name it, the notices' meta does (`busy_retry::ask_person`).
     /// Returns the new item and the ones it replaced.
     #[allow(clippy::too_many_arguments)]
     pub async fn add_stopped(
@@ -266,14 +459,20 @@ impl Database {
         line: &str,
         retry: Option<&str>,
     ) -> Result<(WaitingItem, Vec<WaitingItem>), DbError> {
+        // The tool a notice is about; NULL when its meta names none (or there is no notice)
+        let tool_of = |id: &str| format!("(SELECT CASE WHEN json_valid(n.meta) THEN json_extract(n.meta, '$.tool') END FROM messages n WHERE n.id = {id})");
+        let (old_tool, new_tool) = (tool_of("waiting_on_person.message_id"), tool_of("?"));
         let mut tx = self.begin_write().await?;
         let replaced = sqlx::query_as::<_, WaitingItem>(&format!(
-            "UPDATE waiting_on_person SET status = 'closed' WHERE question_id IS NULL AND status != 'closed' AND {SAME_CHAT} RETURNING *"
+            "UPDATE waiting_on_person SET status = 'closed' WHERE question_id IS NULL AND status != 'closed' AND {SAME_CHAT} \
+             AND ((question = ? AND {old_tool} IS {new_tool}) OR NOT {CHECK_FIRST}) RETURNING *"
         ))
         .bind(kwant_id)
         .bind(channel_id.unwrap_or(""))
         .bind(direct_kwant_id.unwrap_or(""))
         .bind(thread_id.unwrap_or(""))
+        .bind(line)
+        .bind(message_id)
         .fetch_all(&mut *tx)
         .await?;
         let row = sqlx::query_as::<_, WaitingItem>(
@@ -296,17 +495,21 @@ impl Database {
         Ok((row, replaced))
     }
 
-    /// The bot's work in that chat went on (a later reply finished): its stopped items there close.
+    /// The bot's work in that chat went on (a later reply finished): its stopped items there close,
+    /// all but `keep` (the one that reply opened itself) and any that asks to check a step first.
     pub async fn close_stopped(
         &self,
         kwant_id: &str,
         channel_id: Option<&str>,
         direct_kwant_id: Option<&str>,
         thread_id: Option<&str>,
+        keep: Option<&str>,
     ) -> Result<Vec<WaitingItem>, DbError> {
         Ok(sqlx::query_as::<_, WaitingItem>(&format!(
-            "UPDATE waiting_on_person SET status = 'closed' WHERE kind = 'stopped' AND status != 'closed' AND {SAME_CHAT} RETURNING *"
+            "UPDATE waiting_on_person SET status = 'closed' WHERE kind = 'stopped' AND status != 'closed' AND id != ? AND {SAME_CHAT} \
+             AND NOT {CHECK_FIRST} RETURNING *"
         ))
+        .bind(keep.unwrap_or(""))
         .bind(kwant_id)
         .bind(channel_id.unwrap_or(""))
         .bind(direct_kwant_id.unwrap_or(""))
@@ -322,6 +525,50 @@ impl Database {
             .bind(id)
             .fetch_optional(&self.pool)
             .await?)
+    }
+
+    /// dismissed-check-after-a-day: when the person last settled, with Dismiss or by writing there, a
+    /// stopped item of a channel's main chat that was open by `asked_by`: one that asks them to check
+    /// ([`CHECK_FIRST`]), or one whose message has this meta `kind`.
+    pub async fn last_settled(&self, channel_id: &str, note_kind: &str, asked_by: DateTime<Utc>) -> Result<Option<DateTime<Utc>>, DbError> {
+        let rows = self.settled(channel_id, Some(note_kind)).await?;
+        Ok(rows.into_iter().filter(|s| s.asked <= asked_by).map(|s| s.closed).max())
+    }
+
+    /// nudge-says-check-an-earlier-step: whether the person settled one of those items that was asked
+    /// at `since` or later. With no `note_kind` only what asks them to check counts.
+    pub async fn settled_since<'a>(
+        &self,
+        channel_id: &str,
+        note_kind: impl Into<Option<&'a str>>,
+        since: DateTime<Utc>,
+    ) -> Result<bool, DbError> {
+        Ok(self.settled(channel_id, note_kind.into()).await?.iter().any(|s| s.asked >= since))
+    }
+
+    /// nudge-counts-every-check-question: the notices in a channel's main chat that asked the person
+    /// to check ([`CHECK_FIRST`]) and that they settled.
+    pub async fn settled_checks(&self, channel_id: &str) -> Result<Vec<String>, DbError> {
+        Ok(self.settled(channel_id, None).await?.into_iter().map(|s| s.message_id).collect())
+    }
+
+    /// The items the person settled in a channel's main chat that asked them to check, and those
+    /// whose message has the meta kind `also`.
+    async fn settled(&self, channel_id: &str, also: Option<&str>) -> Result<Vec<Settled>, DbError> {
+        Ok(sqlx::query_as::<_, Settled>(&format!(
+            "SELECT note.id AS message_id, waiting_on_person.created_at AS asked, x.closed_at AS closed FROM waiting_on_person \
+             JOIN attention_closed x ON x.kind = 'waiting' AND x.ref_id = waiting_on_person.id \
+             JOIN messages note ON note.id = waiting_on_person.message_id \
+             WHERE waiting_on_person.channel_id = ? AND waiting_on_person.thread_id IS NULL AND waiting_on_person.kind = 'stopped' \
+             AND x.reason IN (?, ?) \
+             AND ({CHECK_FIRST} OR CASE WHEN json_valid(note.meta) THEN json_extract(note.meta, '$.kind') END = ?)"
+        ))
+        .bind(channel_id)
+        .bind(super::away::CLOSED_DISMISSED)
+        .bind(super::away::CLOSED_PERSON_WROTE)
+        .bind(also)
+        .fetch_all(&self.pool)
+        .await?)
     }
 
     /// Stopped items still open whose notice is `message_id` (a chain notice's Continue).
@@ -443,6 +690,74 @@ mod tests {
         assert!(db.add_waiting(&item("k", None, Some("k"), None, Some("q1"))).await.unwrap().is_none());
     }
 
+    #[test]
+    fn the_same_question_differs_only_in_digits_marks_case_and_spaces() {
+        for (a, b) in [
+            ("Post the draft for Dec 23?", "Post the draft for Dec 24?"),
+            ("Post the draft?", "**post**  the _draft_ ?!"),
+            ("Опубликовать черновик 23?", "опубликовать черновик 24?"),
+            ("12月23日の下書きを投稿しますか？", "12月24日の下書きを投稿しますか？"),
+            ("1 + 1?", " 1 + 1? "),
+        ] {
+            assert!(same_question(a, b), "{a} / {b}");
+        }
+        for (a, b) in [
+            ("Post the draft?", "Delete the draft?"),
+            ("Опубликовать черновик?", "Удалить черновик?"),
+            ("下書きを投稿しますか？", "下書きを削除しますか？"),
+            ("1 + 1?", "1 + 2?"),
+            ("Post it?", "12?"),
+        ] {
+            assert!(!same_question(a, b), "{a} / {b}");
+        }
+    }
+
+    /// a-new-question-replaces-the-reminded-one: the new item and what it replaced come back from
+    /// one write, and what was replaced counts as reminded of until the person writes.
+    #[tokio::test]
+    async fn a_different_ask_replaces_the_reminded_one_and_none_is_reminded_twice() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let ask = |q: &str| NewWaitingItem { question: q.into(), ..item("k", None, Some("k"), None, None) };
+        let (a, none) = db.add_ask(&ask("Which font?")).await.unwrap().unwrap();
+        assert!(none.is_empty());
+        // Still to be reminded of: it stays, whatever is asked
+        assert!(db.add_ask(&ask("Which color?")).await.unwrap().is_none());
+        assert_eq!(db.take_due_waiting(Utc::now()).await.unwrap().len(), 1);
+        let (b, replaced) = db.add_ask(&ask("Which color?")).await.unwrap().unwrap();
+        assert_eq!(replaced.iter().map(|w| (w.id.as_str(), w.status.as_str())).collect::<Vec<_>>(), [(a.id.as_str(), "closed")]);
+        assert_eq!(db.take_due_waiting(Utc::now()).await.unwrap().len(), 1);
+        for again in ["Which color?", "Which font?", "which font 2?"] {
+            assert!(db.add_ask(&ask(again)).await.unwrap().is_none(), "{again}");
+        }
+        assert_eq!(db.list_waiting(None).await.unwrap().iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), [b.id.as_str()]);
+        // The person wrote: both are questions like any other again
+        db.close_waiting_in_chat(None, Some("k"), None).await.unwrap();
+        for q in ["Which color?", "Which font?"] {
+            assert!(db.add_ask(&ask(q)).await.unwrap().is_some(), "{q}");
+            assert_eq!(db.take_due_waiting(Utc::now()).await.unwrap().len(), 1);
+        }
+    }
+
+    /// a-new-question-replaces-the-reminded-one: only another `Blocked: …` line takes the place of
+    /// one, and it takes the place of a question too.
+    #[tokio::test]
+    async fn only_another_blocked_line_replaces_a_blocked_line() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let ask = |q: &str| NewWaitingItem { question: q.into(), ..item("k", None, Some("k"), None, None) };
+        let mut live = db.add_ask(&ask("Which font?")).await.unwrap().unwrap().0;
+        for blocked in ["Blocked: no password. Send it.", "Blocked: the drive isn't mounted. Plug it in."] {
+            assert_eq!(db.take_due_waiting(Utc::now()).await.unwrap().len(), 1);
+            let (new, replaced) = db.add_ask(&ask(blocked)).await.unwrap().unwrap();
+            assert_eq!(replaced.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), [live.id.as_str()], "{blocked}");
+            live = new;
+        }
+        assert_eq!(db.take_due_waiting(Utc::now()).await.unwrap().len(), 1);
+        assert!(db.add_ask(&ask("Which color?")).await.unwrap().is_none());
+        assert_eq!(db.list_waiting(None).await.unwrap().iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), [live.id.as_str()]);
+    }
+
     #[tokio::test]
     async fn writing_closes_only_that_chat() {
         let tmp = tempfile::tempdir().unwrap();
@@ -479,7 +794,8 @@ mod tests {
         assert!(db.take_due_waiting(Utc::now() + Duration::days(30)).await.unwrap().is_empty());
         // A stop elsewhere is untouched; a later reply of the bot there closes only that chat's
         db.add_stopped("k", Some("c1"), None, None, None, "In the channel", None).await.unwrap();
-        assert_eq!(db.close_stopped("k", None, Some("k"), None).await.unwrap().len(), 1);
+        assert!(db.close_stopped("k", None, Some("k"), None, Some(&b.id)).await.unwrap().is_empty(), "its own reply leaves it");
+        assert_eq!(db.close_stopped("k", None, Some("k"), None, None).await.unwrap().len(), 1);
         assert_eq!(db.list_waiting(None).await.unwrap().len(), 1);
         // Plain closes don't take a stopped item with them, a write does
         db.add_waiting(&item("k", Some("c1"), None, None, None)).await.unwrap();
@@ -502,6 +818,114 @@ mod tests {
         let c = db.add_stopped("k", Some("c3"), None, None, None, "x", None).await.unwrap().0;
         assert!(db.claim_waiting(&c.id).await.unwrap().is_some());
         assert!(db.claim_waiting(&c.id).await.unwrap().is_none(), "a second Retry gets nothing");
+    }
+
+    /// dismissed-check-after-a-day: only the person's own answer to that kind of ask counts, in that
+    /// chat, and only for what was asked by then (a later turn's ask doesn't).
+    #[tokio::test]
+    async fn the_last_settled_ask_is_the_persons_and_from_that_chat() {
+        use crate::db::{away::CLOSED_PERSON_WROTE, models::{MessageExtra, NewMessage}};
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let mut items = Vec::new();
+        for (channel, kind) in [("c1", "check"), ("c1", "other"), ("c2", "check"), ("c1", "check")] {
+            let note = NewMessage {
+                channel_id: Some(channel.into()),
+                direct_kwant_id: None,
+                sender_role: "system".into(),
+                sender_id: "kwnt".into(),
+                text: "Check it".into(),
+                reasoning_content: None,
+                tool_calls: None,
+                tokens_used: 0,
+            };
+            let extra = MessageExtra { thread_id: None, meta: Some(serde_json::json!({ "kind": kind })) };
+            let note = db.insert_message_with(&note, &extra).await.unwrap();
+            // Each from another bot: a bot's new item replaces its earlier one
+            let bot = format!("k{}", items.len());
+            items.push(db.add_stopped(&bot, Some(channel), None, None, Some(&note.id), "Check it", None).await.unwrap().0);
+        }
+        let (first, last) = (&items[0], &items[3]);
+        let settled = |by: DateTime<Utc>| db.last_settled("c1", "check", by);
+        // Closed, but not by the person
+        db.claim_waiting(&first.id).await.unwrap();
+        assert_eq!(settled(Utc::now()).await.unwrap(), None);
+        // Another kind of ask, and another chat
+        for item in &items[1..3] {
+            db.dismiss_attention(&item.id, None).await.unwrap();
+        }
+        assert_eq!(settled(Utc::now()).await.unwrap(), None);
+        let since = |at: DateTime<Utc>| db.settled_since("c1", "check", at);
+        assert!(!since(first.created_at).await.unwrap());
+        db.close_attention("waiting", &first.id, None, CLOSED_PERSON_WROTE).await.unwrap();
+        assert!(since(first.created_at).await.unwrap(), "writing there counts");
+        assert!(!since(items[1].created_at).await.unwrap(), "asked before that");
+        let wrote = settled(first.created_at).await.unwrap().expect("they wrote");
+        assert!(wrote >= last.created_at);
+        // Asked later: counts only for who looks from then on
+        db.dismiss_attention(&last.id, None).await.unwrap();
+        assert_eq!(settled(first.created_at).await.unwrap(), Some(wrote));
+        assert!(settled(last.created_at).await.unwrap().is_some_and(|t| t > wrote));
+        assert!(since(last.created_at).await.unwrap(), "so does Dismiss");
+    }
+
+    /// A stopped item of `bot`'s in chat "c1" whose notice has this meta.
+    async fn stopped_with(db: &Database, bot: &str, meta: serde_json::Value) -> WaitingItem {
+        use crate::db::models::{MessageExtra, NewMessage};
+        let note = NewMessage {
+            channel_id: Some("c1".into()),
+            direct_kwant_id: None,
+            sender_role: "system".into(),
+            sender_id: "kwnt".into(),
+            text: "It stopped".into(),
+            reasoning_content: None,
+            tool_calls: None,
+            tokens_used: 0,
+        };
+        let note = db.insert_message_with(&note, &MessageExtra { thread_id: None, meta: Some(meta) }).await.unwrap();
+        db.add_stopped(bot, Some("c1"), None, None, Some(&note.id), "It stopped", None).await.unwrap().0
+    }
+
+    /// nudge-counts-every-check-question: a check a restart asked for counts as one a busy browser
+    /// did; a reply the restart cut off in a harmless step doesn't.
+    #[tokio::test]
+    async fn the_last_settled_check_may_be_a_restarts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let plain = stopped_with(&db, "k1", serde_json::json!({"kind": "turn_interrupted"})).await;
+        db.dismiss_attention(&plain.id, None).await.unwrap();
+        assert_eq!(db.last_settled("c1", "browser_busy_stopped", Utc::now()).await.unwrap(), None);
+        let check = stopped_with(&db, "k2", serde_json::json!({"kind": "turn_interrupted", "outward_step": "browser_act"})).await;
+        db.dismiss_attention(&check.id, None).await.unwrap();
+        assert!(db.last_settled("c1", "browser_busy_stopped", Utc::now()).await.unwrap().is_some());
+        assert_eq!(db.last_settled("c2", "browser_busy_stopped", Utc::now()).await.unwrap(), None, "another chat");
+    }
+
+    /// Without a kind only what asks the person to check counts, once they settled it.
+    #[tokio::test]
+    async fn settled_checks_are_only_what_asked_the_person_to_check() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let mut checks = Vec::new();
+        for (bot, meta, asks) in [
+            ("k1", serde_json::json!({"kind": "browser_busy_stopped", "outward": false}), false),
+            ("k2", serde_json::json!({"kind": "turn_interrupted"}), false),
+            ("k3", serde_json::json!({"kind": "browser_busy_stopped", "outward": true}), true),
+            ("k4", serde_json::json!({"kind": "turn_interrupted", "outward_step": "browser_act"}), true),
+        ] {
+            let item = stopped_with(&db, bot, meta).await;
+            assert!(!db.settled_since("c1", None::<&str>, item.created_at).await.unwrap(), "{bot}: still open");
+            db.dismiss_attention(&item.id, None).await.unwrap();
+            assert_eq!(db.settled_since("c1", None::<&str>, item.created_at).await.unwrap(), asks, "{bot}");
+            if asks {
+                checks.push(item.message_id.unwrap());
+            }
+            let mut found = db.settled_checks("c1").await.unwrap();
+            found.sort();
+            checks.sort();
+            assert_eq!(found, checks, "{bot}");
+        }
+        assert!(db.settled_checks("c2").await.unwrap().is_empty(), "another chat");
     }
 
     async fn bot(db: &Database, id: &str) {

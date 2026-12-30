@@ -6,6 +6,7 @@
 
 import { parseView, type SpaceView } from './nav';
 import type { KeyValueStore } from './whatsNew';
+import parts from './whatsNewParts.json';
 
 export interface WhatsNewHighlight {
   id: string;
@@ -15,6 +16,14 @@ export interface WhatsNewHighlight {
   image: string | null;
   /** An in-app place under /s/<space>/ (a view segment such as "settings/teams"), or null. */
   open: string | null;
+  /** Its pixel icon, a name in whatsNewParts.json. Files before 0.12.36 have none. */
+  icon?: string;
+}
+
+/** A smaller change with the area it belongs to, a key of `areas` in whatsNewParts.json. */
+export interface WhatsNewFix {
+  text: string;
+  area: string;
 }
 
 export interface WhatsNewEntry {
@@ -22,16 +31,22 @@ export interface WhatsNewEntry {
   /** YYYY-MM-DD */
   date: string;
   highlights: WhatsNewHighlight[];
-  fixes: string[];
+  /** All plain text (files before 0.12.36) or all with an area. */
+  fixes: string[] | WhatsNewFix[];
+  /** How many more fixes only All changes lists: set when `fixes` is full. */
+  more?: number;
 }
+
+/** The names a file may use, and how each icon is drawn: 9 rows of 9, `#` main, `o` soft. */
+export const ICONS: Readonly<Record<string, readonly string[]>> = parts.icons;
+export const AREAS: Readonly<Record<string, string>> = parts.areas;
 
 /** The limits a whatsnew file must keep. scripts/site_release_gate.py checks the same ones at release. */
 export const LIMITS = { highlightsMin: 1, highlightsMax: 6, title: 60, text: 200, fixesMax: 15, fix: 140 } as const;
 
 export const SEEN_KEY = 'kwant:whatsnew:seen';
-/** More fixes than this fold behind "Show N more"; folded, the first FIXES_SHOWN stay visible. */
-export const FIXES_FOLD_OVER = 4;
-export const FIXES_SHOWN = 3;
+/** Up to this many fixes are one plain list, without area names. */
+const FIXES_FLAT = 4;
 export const RELEASES_URL = 'https://github.com/alexsergivan/kwant/releases';
 export const releaseUrl = (version: string) => `${RELEASES_URL}/tag/mac-v${version}`;
 
@@ -40,6 +55,9 @@ const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const IMAGE = /^[a-z0-9][a-z0-9._-]*\.webp$/;
 
 const isStr = (v: unknown): v is string => typeof v === 'string';
+/** What's wrong with `v` as one of `names`' keys, or null. */
+const notOneOf = (at: string, v: unknown, names: object) =>
+  isStr(v) && Object.keys(names).includes(v) ? null : `${at} ${isStr(v) ? `'${v}'` : JSON.stringify(v)} isn't one of: ${Object.keys(names).join(', ')}`;
 
 /** Every way `raw` breaks the format or the limits; empty when it's good. */
 export function validateEntry(raw: unknown, fileVersion?: string): string[] {
@@ -71,16 +89,28 @@ export function validateEntry(raw: unknown, fileVersion?: string): string[] {
       if (x.open !== null && (!isStr(x.open) || !parseView(x.open) || parseView(x.open)!.legacy)) {
         out.push(`${at}.open must be null or an in-app place such as "settings/teams"`);
       }
+      const icon = x.icon === undefined ? null : notOneOf(`${at}.icon`, x.icon, ICONS);
+      if (icon) out.push(icon);
     });
   }
   const fx = e.fixes;
   if (!Array.isArray(fx)) out.push('fixes must be a list');
   else {
     if (fx.length > LIMITS.fixesMax) out.push(`fixes: ${fx.length}, max ${LIMITS.fixesMax}`);
+    const plain = fx.filter(isStr).length;
+    if (plain && plain < fx.length) out.push('fixes must be all plain text or all {text, area}');
     fx.forEach((f: unknown, i) => {
-      if (!isStr(f) || !f.trim()) out.push(`fixes[${i}] is empty`);
-      else if ([...f].length > LIMITS.fix) out.push(`fixes[${i}] is ${[...f].length} characters, max ${LIMITS.fix}`);
+      const withArea = !!f && typeof f === 'object';
+      const text = withArea ? (f as Record<string, unknown>).text : f;
+      if (!isStr(text) || !text.trim()) out.push(`fixes[${i}] is empty`);
+      else if ([...text].length > LIMITS.fix) out.push(`fixes[${i}] is ${[...text].length} characters, max ${LIMITS.fix}`);
+      const area = withArea ? notOneOf(`fixes[${i}].area`, (f as Record<string, unknown>).area, AREAS) : null;
+      if (area) out.push(area);
     });
+    if (e.more !== undefined) {
+      if (!Number.isInteger(e.more) || (e.more as number) < 1) out.push('more must be a whole number, 1 or higher');
+      else if (fx.length < LIMITS.fixesMax) out.push(`more needs a full list: ${fx.length} fixes, not ${LIMITS.fixesMax}`);
+    }
   }
   return out;
 }
@@ -122,8 +152,25 @@ export function shortDate(iso: string): string {
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 /** "6 new things, 4 fixes" */
-export const entrySummary = (e: WhatsNewEntry) =>
-  `${plural(e.highlights.length, 'new thing')}${e.fixes.length ? `, ${plural(e.fixes.length, 'fix', 'fixes')}` : ''}`;
+export const entrySummary = (e: WhatsNewEntry) => {
+  const fixes = e.fixes.length + (e.more ?? 0);
+  return `${plural(e.highlights.length, 'new thing')}${fixes ? `, ${plural(fixes, 'fix', 'fixes')}` : ''}`;
+};
+
+/**
+ * The fixes as the sheet lists them: by area, in the order the areas first appear. One group with no
+ * name when there are few, they all share an area, or they're plain text. None without fixes.
+ */
+export function fixGroups(e: WhatsNewEntry): { area: string | null; lines: string[] }[] {
+  if (!e.fixes.length) return [];
+  const groups = new Map<string | null, string[]>();
+  for (const f of e.fixes) {
+    const [area, line] = isStr(f) ? [null, f] : [AREAS[f.area], f.text];
+    groups.set(area, [...(groups.get(area) ?? []), line]);
+  }
+  if (e.fixes.length <= FIXES_FLAT || groups.size === 1) return [{ area: null, lines: e.fixes.map((f) => (isStr(f) ? f : f.text)) }];
+  return [...groups].map(([area, lines]) => ({ area, lines }));
+}
 
 /** The place a highlight's "Show me" opens, or null. */
 export function highlightView(h: WhatsNewHighlight): SpaceView | null {

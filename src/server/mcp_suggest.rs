@@ -153,8 +153,16 @@ pub async fn carry_on_connected(state: &AppState, server_id: &str) -> Vec<(Strin
             continue;
         }
         let context_id = s.context_id();
-        super::tool_failures::carry_on(state, &s.kwant_id, s.channel_id.clone(), s.thread_id.clone(), context_id.clone(), connected_prompt(&s.title))
-            .await;
+        super::tool_failures::carry_on(
+            state,
+            &s.kwant_id,
+            s.channel_id.clone(),
+            s.thread_id.clone(),
+            context_id.clone(),
+            connected_prompt(&s.title),
+            s.turn_id.clone().into_iter().collect(),
+        )
+        .await;
         out.push((s.kwant_id.clone(), context_id));
     }
     out

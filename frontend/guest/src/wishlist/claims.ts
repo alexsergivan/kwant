@@ -8,7 +8,7 @@ export type Store = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 const TOKEN = /^[0-9a-f]{32}$/;
 const ID = /^[A-Za-z0-9_-]{1,40}$/;
 
-export function newToken(random: (b: Uint8Array) => Uint8Array): string {
+export function newToken(random: (b: Uint8Array<ArrayBuffer>) => Uint8Array): string {
   const b = random(new Uint8Array(16));
   return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
 }
@@ -18,7 +18,7 @@ export class Claims {
   private ids: Set<string>;
   private key: string;
 
-  constructor(code: string, private store: Store | null | undefined, random: (b: Uint8Array) => Uint8Array) {
+  constructor(code: string, private store: Store | null | undefined, random: (b: Uint8Array<ArrayBuffer>) => Uint8Array) {
     this.key = `kp-wish:${code}`;
     let kept: { t?: unknown; ids?: unknown } = {};
     try {

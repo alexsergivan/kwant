@@ -343,3 +343,24 @@ async fn a_limited_no_tools_turn_is_never_parked_and_fails() {
     assert!(rows[0].prompt.contains("REPLYTAG:normal"));
     assert!(invocations_with("REPLYTAG:normal").is_empty(), "parked before any engine ran");
 }
+
+/// The person's own message whose reply ended on a busy browser step is still run again.
+#[tokio::test]
+async fn a_persons_own_message_that_ended_on_a_busy_browser_is_run_again() {
+    let env = setup().await;
+    send_direct(&env, &env.a, "Look at the page SLEEPONCE:ownbusy:4000 REPLYTAG:ownbusy", json!({})).await;
+    let mut turn = None;
+    for _ in 0..1200 {
+        turn = env.state.turns.active_turns().into_iter().find(|t| t.kwant_id == env.a && t.state == "running");
+        if turn.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let turn = turn.expect("bot A never started a turn");
+    kwnt::server::busy_retry::note(&turn.turn_id, "browser_act", &json!({"action": "scroll"}), true);
+    wait_for("the parked retry", || async { parked_rows(&env).await.iter().any(|p| p.reason == "browser_busy_1") }).await;
+    wait_for("the turn to end", || async { env.state.turns.active_turns().is_empty() }).await;
+    assert_eq!(parked::run_due(&env.state, chrono::Utc::now() + chrono::Duration::minutes(10)).await, 1);
+    wait_for("the second try", || async { invocations_with("REPLYTAG:ownbusy").len() == 2 }).await;
+}

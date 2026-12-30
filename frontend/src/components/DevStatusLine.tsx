@@ -18,6 +18,7 @@ import {
   LINK_HELP,
   LINK_HELP_HAND,
   LINK_PLACEHOLDER,
+  LinkRefusal,
   READY,
   READY_TITLE,
   UNDO_TOAST_MS,
@@ -36,7 +37,7 @@ import {
   typedRepo,
   undoBody,
 } from '../devMode';
-import { openForgeConnect, openGitHubConnect } from './GitHubConnect';
+import { GITHUB_CONNECTED_EVENT, openForgeConnect, openGitHubConnect } from './GitHubConnect';
 import type { ForgeFix } from '../devMode';
 
 const focusRing = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400';
@@ -154,7 +155,7 @@ export const DevStatusLine: React.FC<DevStatusLineProps> = ({ spaceId, state, te
     save(spaceId, { ...undoBody(removed), on: state?.on ?? null }).then(
       ({ state: s, refused }) => {
         devStore.set(spaceId, s);
-        setRemoved(refused ? { ...removed, busy: false, error: refused } : null);
+        setRemoved(refused ? { ...removed, busy: false, error: refused.text } : null);
       },
       (e: unknown) => setRemoved({ ...removed, busy: false, error: e instanceof Error ? e.message : 'Couldn’t add it back.' }),
     );
@@ -211,8 +212,10 @@ export const DevStatusLine: React.FC<DevStatusLineProps> = ({ spaceId, state, te
   const linkForm = (id: string, team: DevTeamRef | null, after: string, pick?: DevTeamRef[]) => (
     <LinkForm
       key={id}
+      spaceId={spaceId}
       team={team}
       pick={pick}
+      onConnect={onConnect}
       onCancel={() => {
         setLinking(null);
         focusAfter(after);
@@ -220,7 +223,7 @@ export const DevStatusLine: React.FC<DevStatusLineProps> = ({ spaceId, state, te
       onSubmit={async (repo, t) => {
         const { state: s, refused } = await save(spaceId, { repo, team: t?.id ?? null, on: state?.on ?? null });
         devStore.set(spaceId, s);
-        if (refused) return LINK_ERROR;
+        if (refused) return refused;
         setLinking(null);
         return null;
       }}
@@ -405,9 +408,19 @@ export const DevStatusLine: React.FC<DevStatusLineProps> = ({ spaceId, state, te
 // with several teams to choose from (the quiet "N teams have no repo" line) a team picker comes first;
 // with none it is added by hand (PUT {repo}).
 
-const LinkForm: React.FC<{ team: DevTeamRef | null; pick?: DevTeamRef[]; onSubmit: (repo: string, team: DevTeamRef | null) => Promise<string | null>; onCancel: () => void }> = ({
+const LinkForm: React.FC<{
+  spaceId: string;
+  team: DevTeamRef | null;
+  pick?: DevTeamRef[];
+  /** Why the repo wasn't taken, or null once it's linked. */
+  onSubmit: (repo: string, team: DevTeamRef | null) => Promise<LinkRefusal | null>;
+  onConnect: (anchor?: HTMLElement) => void;
+  onCancel: () => void;
+}> = ({
+  spaceId,
   team,
   pick,
+  onConnect,
   onSubmit,
   onCancel,
 }) => {
@@ -416,11 +429,26 @@ const LinkForm: React.FC<{ team: DevTeamRef | null; pick?: DevTeamRef[]; onSubmi
   const [picked, setPicked] = useState<DevTeamRef | null>(team ?? pick?.[0] ?? null);
   const [typed, setTyped] = useState('');
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<LinkRefusal | null>(null);
+  const submit = useRef<HTMLButtonElement>(null);
+  const focusAfterRender = useFocusAfterRender();
   useEffect(() => first.current?.focus(), []);
+  // GitHub is connected now, so "Connect GitHub" is out of date: the typed name stays, and Save is the next press.
+  const connect = !!error?.connect;
+  useEffect(() => {
+    if (!connect) return undefined;
+    const on = (e: Event) => {
+      const d = (e as CustomEvent<{ space?: string; kind?: string }>).detail;
+      if (d?.space !== spaceId || d.kind === 'forge') return;
+      setError(null);
+      focusAfterRender(() => submit.current);
+    };
+    window.addEventListener(GITHUB_CONNECTED_EVENT, on);
+    return () => window.removeEventListener(GITHUB_CONNECTED_EVENT, on);
+  }, [connect, spaceId, focusAfterRender]);
   const ok = typed.trim() ? typedRepo(typed) : null;
   const typedErr = typed.trim() && !ok ? LINK_ERROR : null;
-  const shown = error ?? typedErr;
+  const shown = error?.text ?? typedErr;
   return (
     <form
       className="kw-dv-repo-form"
@@ -439,11 +467,14 @@ const LinkForm: React.FC<{ team: DevTeamRef | null; pick?: DevTeamRef[]; onSubmi
         onSubmit(ok, picked).then(
           (refused) => {
             setBusy(false);
-            if (refused) setError(refused);
+            if (!refused) return;
+            // The name as it was sent: without a sign-in the pasted link carried.
+            setTyped(ok);
+            setError(refused);
           },
           (err: unknown) => {
             setBusy(false);
-            setError(linkError(err));
+            setError({ text: linkError(err), connect: false });
           },
         );
       }}
@@ -489,7 +520,7 @@ const LinkForm: React.FC<{ team: DevTeamRef | null; pick?: DevTeamRef[]; onSubmi
           aria-describedby={`${id}-help ${id}-err`}
           className="kw-dv-picker-input"
         />
-        <button type="submit" disabled={!ok || busy} className={`kw-button kw-button-primary ${focusRing}`}>
+        <button ref={submit} type="submit" disabled={!ok || busy} className={`kw-button kw-button-primary ${focusRing}`}>
           {busy ? 'Saving…' : 'Save'}
         </button>
         <button type="button" onClick={onCancel} className={`kw-button kw-button-quiet kw-button-edge ${focusRing}`}>
@@ -502,6 +533,11 @@ const LinkForm: React.FC<{ team: DevTeamRef | null; pick?: DevTeamRef[]; onSubmi
       <p id={`${id}-err`} className="kw-dv-repo-form-err" aria-live="polite">
         {shown}
       </p>
+      {connect && (
+        <button type="button" aria-haspopup="dialog" onClick={(e) => onConnect(e.currentTarget)} data-dv-link-connect className={`kw-button kw-button-quiet kw-button-edge mt-1.5 max-md:h-11 ${focusRing}`}>
+          Connect GitHub
+        </button>
+      )}
     </form>
   );
 };

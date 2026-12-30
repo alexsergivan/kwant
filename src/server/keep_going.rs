@@ -115,7 +115,8 @@ pub(super) fn solo_done_line(reply: &str, teammates: &[&str]) -> Option<String> 
 /// request on its own: in the person's chat (not inside a hand-off), with a `Done: …` last line,
 /// handing nothing on by @mention, and with no hand-off of its own from this chat that is open
 /// or was made since the person's last message here. A lead's request with hand-offs is left to
-/// [`after_lead_turn`], which marks its results turn as before. Same shape as [`mark_done`].
+/// [`after_lead_turn`], which marks its results turn as before. No mark when its hand-offs can't be
+/// read: one may still be open. Same shape as [`mark_done`].
 pub(super) async fn solo_done(scope: &TurnScope, bot: &Kwant, reply: &str) -> Option<Value> {
     if scope.delegation_depth != 0 {
         return None;
@@ -124,7 +125,8 @@ pub(super) async fn solo_done(scope: &TurnScope, bot: &Kwant, reply: &str) -> Op
     let text = solo_done_line(reply, &names)?;
     let context = scope.context_id(bot);
     let since = super::routes::last_user_message_at(scope, &context).await;
-    let handed_on = lead_delegations(&scope.state, &context, bot).await.iter().any(|d| d.is_open() || since.is_none_or(|s| d.created_at >= s));
+    let delegations = lead_delegations(&scope.state, &context, bot).await.map_err(|why| unread(bot, &context, "hand-offs", "no Done mark", &why)).ok()?;
+    let handed_on = delegations.iter().any(|d| d.is_open() || since.is_none_or(|s| d.created_at >= s));
     (!handed_on).then(|| json!({ "text": text, "at": Utc::now() }))
 }
 
@@ -132,30 +134,56 @@ pub(super) async fn solo_done(scope: &TurnScope, bot: &Kwant, reply: &str) -> Op
 pub(super) struct Snapshot {
     context: String,
     messages: HashSet<String>,
-    delegations: HashSet<String>,
+    /// `None` when they or the messages couldn't be read: nobody can say then what the turn handed on
+    /// or wrote, so no keep-going turn and no card follow it.
+    delegations: Option<HashSet<String>>,
     last_user: Option<String>,
 }
 
 /// The chat `context` and `lead`'s hand-offs from it, before a turn of `lead` there.
 pub(super) async fn snapshot(state: &AppState, context: &str, lead: &Kwant) -> Snapshot {
-    let msgs = state.db.list_messages(context, 100).await.unwrap_or_default();
+    let msgs = read_messages(state, context, lead, "no keep-going turn after this one").await;
+    let delegations = lead_delegations(state, context, lead)
+        .await
+        .map(|all| all.into_iter().map(|d| d.id).collect())
+        .map_err(|why| unread(lead, context, "hand-offs", "no keep-going turn after this one", &why))
+        .ok();
+    let delegations = delegations.filter(|_| msgs.is_some());
+    let msgs = msgs.unwrap_or_default();
     Snapshot {
         context: context.to_string(),
         messages: msgs.iter().map(|m| m.id.clone()).collect(),
-        delegations: lead_delegations(state, context, lead).await.into_iter().map(|d| d.id).collect(),
+        delegations,
         last_user: msgs.iter().rev().find(|m| m.sender_role == "user").map(|m| m.id.clone()),
     }
 }
 
-async fn lead_delegations(state: &AppState, context: &str, lead: &Kwant) -> Vec<crate::db::threads::Delegation> {
-    state
-        .db
-        .list_delegations(Some(&lead.id), None, 100)
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|d| d.origin_context().unwrap_or(&lead.id) == context)
-        .collect()
+/// `lead`'s hand-offs from the chat `context`. An error is not "none": each caller then leaves the
+/// chain as it is ([`unread`]).
+async fn lead_delegations(state: &AppState, context: &str, lead: &Kwant) -> Result<Vec<crate::db::threads::Delegation>, crate::db::DbError> {
+    state.db.list_delegations_from(context, Some(&lead.id), 100).await
+}
+
+/// The chat's last messages; `None` (and a line in the log) when they can't be read, which isn't "none".
+async fn read_messages(state: &AppState, context: &str, lead: &Kwant, so: &str) -> Option<Vec<Message>> {
+    state.db.list_messages(context, 100).await.map_err(|why| unread(lead, context, "messages", so, &why)).ok()
+}
+
+/// The log line for a list that couldn't be read, and what isn't done because of it.
+fn unread(lead: &Kwant, context: &str, what: &str, so: &str, why: &crate::db::DbError) {
+    tracing::warn!(lead = %lead.id, context = %context, "the {what} can't be read, so {so}: {why}");
+}
+
+/// Whether a question card is open in the chat or thread `context`; one that can't be read counts
+/// as open, so nothing goes ahead past a question the person may still have.
+async fn question_open(state: &AppState, lead: &Kwant, context: &str) -> bool {
+    match state.db.list_questions(Some("open"), Some(context), None).await {
+        Ok(open) => !open.is_empty(),
+        Err(why) => {
+            unread(lead, context, "open questions", "no keep-going turn", &why);
+            true
+        }
+    }
 }
 
 /// The `meta.blocked` text saved on `lead`'s `reply` (its newest message with that text that is new
@@ -290,7 +318,7 @@ async fn verdict(scope: &TurnScope, lead: &Kwant, snap: &Snapshot, reply: &str) 
     if scope.cancel_token.is_cancelled() {
         return Verdict::Moving;
     }
-    let msgs = state.db.list_messages(&snap.context, 100).await.unwrap_or_default();
+    let Some(msgs) = read_messages(state, &snap.context, lead, "no keep-going turn").await else { return Verdict::Moving };
     // The person (or a customer) wrote: their message has its own turn. Any "user" message
     // counts here on purpose: it only ever stops keep-going, never lets it go ahead (16d)
     if msgs.iter().rev().find(|m| m.sender_role == "user").map(|m| &m.id) != snap.last_user.as_ref() {
@@ -308,13 +336,22 @@ async fn verdict(scope: &TurnScope, lead: &Kwant, snap: &Snapshot, reply: &str) 
             return Verdict::Moving;
         }
     }
-    let delegations = lead_delegations(state, &snap.context, lead).await;
+    // Hand-offs that can't be read, before the turn or now, may be new or open: the chain isn't pushed
+    let Some(before) = &snap.delegations else { return Verdict::Moving };
+    let delegations = match lead_delegations(state, &snap.context, lead).await {
+        Ok(delegations) => delegations,
+        Err(why) => {
+            unread(lead, &snap.context, "hand-offs", "no keep-going turn", &why);
+            return Verdict::Moving;
+        }
+    };
     // Handed on, or a hand-off of this lead here is still open or parked
-    if delegations.iter().any(|d| !snap.delegations.contains(&d.id) || d.is_open()) {
+    if delegations.iter().any(|d| !before.contains(&d.id) || d.is_open()) {
         return Verdict::Moving;
     }
-    // A question card waits on the person here, or in a thread of this request's hand-offs
-    if !state.db.list_questions(Some("open"), Some(&snap.context), None).await.unwrap_or_default().is_empty() {
+    // A question card waits on the person here, or in a thread of this request's hand-offs (there also
+    // a step they were asked to do)
+    if question_open(state, lead, &snap.context).await {
         return Verdict::Moving;
     }
     let since = request_tail(&msgs).first().and_then(|m| m.created_at);
@@ -324,7 +361,7 @@ async fn verdict(scope: &TurnScope, lead: &Kwant, snap: &Snapshot, reply: &str) 
         return Verdict::Moving;
     }
     for d in delegations.iter().filter(|d| since.is_none_or(|s| d.created_at >= s)) {
-        if !state.db.list_questions(Some("open"), Some(&d.thread_id), None).await.unwrap_or_default().is_empty() {
+        if question_open(state, lead, &d.thread_id).await || super::delegation::waits_for_the_person(state, d).await {
             return Verdict::Moving;
         }
     }
@@ -368,13 +405,16 @@ pub(super) async fn after_lead_turn(scope: &TurnScope, lead: &Kwant, mut snap: S
                 ask_card(scope, lead, &q, &[], ASK_KEY).await;
                 return;
             }
+            // kwant asked the person to check whether this lead's last step went out: that comes
+            // first, or the next turn could do it again
+            Verdict::Stalled if state.turns.asked_to_check(&scope.job_id, &lead.id) => return,
             Verdict::Stalled => {}
         }
         let allowed = turns_allowed(state).await;
         if allowed == 0 {
             return;
         }
-        let msgs = state.db.list_messages(&snap.context, 100).await.unwrap_or_default();
+        let Some(msgs) = read_messages(state, &snap.context, lead, "no keep-going turn").await else { return };
         let tail = request_tail(&msgs);
         // 22j: this turn's step failed again and its reply repeats an earlier one (also one from
         // before a card the person answered): another turn would only say it again, so it is
@@ -478,11 +518,12 @@ fn keep_going_prompt_after(msgs: &[Message], failure: &str) -> String {
     )
 }
 
-/// One keep-going turn of `lead` in the chat, then its hand-offs. `None` when it failed.
+/// One keep-going turn of `lead` in the chat, then its hand-offs. `None` when it failed, or when the
+/// chat can't be read: it would quote nothing of what the person asked.
 async fn keep_going_turn(scope: &TurnScope, lead: &Kwant, n: usize) -> Option<String> {
     let state = &scope.state;
     let context = scope.context_id(lead);
-    let msgs = state.db.list_messages(&context, 100).await.unwrap_or_default();
+    let msgs = read_messages(state, &context, lead, "no keep-going turn").await?;
     // 22j: after a failed step the turn is told what failed, so it doesn't run it again
     let failure = last_failed_step(&msgs, lead).map(|step| format!(" {}", failure_note(&step))).unwrap_or_default();
     let prompt = keep_going_prompt_after(&msgs, &failure);
@@ -550,6 +591,9 @@ async fn ask_card(scope: &TurnScope, lead: &Kwant, question: &str, choices: &[St
     if let Some(m) = card_message(state, &q).await {
         super::asks::set_meta_key(state, &m, key, json!(true)).await;
     }
+    // Only the person's own chains get here ([`super::outsider_turns::Follow`]). No turn asked this
+    // card, so in a customer's or a guest's thread its own id says whose it is
+    super::outsider_turns::note_turn(state, &q.id, q.thread_id.as_deref(), None, false).await;
     let rows = state.db.close_plain_waiting(&lead.id, scope.channel_id.as_deref(), direct.as_deref(), scope.thread_id.as_deref()).await.unwrap_or_default();
     super::waiting::closed(state, &rows, super::waiting::REASON_REPLACED);
     let hours = super::waiting::follow_up_hours(state).await;
@@ -579,6 +623,11 @@ pub(super) async fn on_card_answer(state: &AppState, q: &Question, answer: &str)
     }
     if answer.trim().eq_ignore_ascii_case(ENOUGH) {
         return true;
+    }
+    // In a customer's or a guest's thread, a card nobody can say the start of is answered like any
+    // other question there: its turn asks about every call
+    if !super::outsider_turns::follow_up_of(state, q.thread_id.as_deref(), Some(&q.id)).await.is_own() {
+        return false;
     }
     let Ok(Some(lead)) = state.db.get_kwant(&q.kwant_id).await else {
         return true;

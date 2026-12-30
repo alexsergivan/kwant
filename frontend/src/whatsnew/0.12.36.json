@@ -1,0 +1,92 @@
+{
+  "version": "0.12.36",
+  "date": "2026-12-23",
+  "highlights": [
+    {
+      "id": "search-lands-on-the-answer-card",
+      "title": "Search takes you to the answer",
+      "icon": "answer",
+      "text": "Pick an answer in search, and the chat opens at the question card it was given on, lit up. Jumps to messages far up a chat no longer stop short.",
+      "image": "search-lands-on-the-answer-card.webp",
+      "open": null
+    },
+    {
+      "id": "accented-name-reaches-its-bot",
+      "title": "Names with accents find their bot",
+      "icon": "bot",
+      "text": "Type @José or @Zoë just as the name is written, accent and all, and your message goes to that bot.",
+      "image": "accented-name-reaches-its-bot.webp",
+      "open": null
+    },
+    {
+      "id": "whats-new-polish",
+      "title": "What's new is easier to scan",
+      "icon": "result",
+      "text": "Each highlight has its own icon, and the smaller changes are grouped by area, so you quickly find what matters to you.",
+      "image": "whats-new-polish.webp",
+      "open": null
+    },
+    {
+      "id": "ollama-window-too-small",
+      "title": "Clearer help for Ollama models",
+      "icon": "model",
+      "text": "If your Ollama model reads less of the chat than your bot sends, kwant says so in the chat and names the setting to raise.",
+      "image": "ollama-window-too-small.webp",
+      "open": null
+    }
+  ],
+  "fixes": [
+    {
+      "text": "Copying a result as Markdown or CSV keeps file names, paths and links exactly as shown.",
+      "area": "results"
+    },
+    {
+      "text": "Every Copy button now works when you open kwant at a plain http address on your home network.",
+      "area": "spaces"
+    },
+    {
+      "text": "Inbox: once Approve all finishes, its card leaves the list, so the same approvals can't be sent twice.",
+      "area": "chat"
+    },
+    {
+      "text": "Key-number tiles in replies show long labels in full, also on a phone.",
+      "area": "results"
+    },
+    {
+      "text": "Diagrams in replies look a little different: straighter arrows, two-sided mind maps and dated Gantt charts.",
+      "area": "results"
+    },
+    {
+      "text": "Bots can mention packages like @types/node without a \"not sent to\" line under the reply.",
+      "area": "chat"
+    },
+    {
+      "text": "Japanese, Chinese and Korean input: confirming a word on a page you share no longer sends a guest's message.",
+      "area": "chat"
+    },
+    {
+      "text": "In a restored channel, questions the archive closed say so, instead of saying you skipped them.",
+      "area": "chat"
+    },
+    {
+      "text": "A bot waiting for its usage limit now shows when it's stuck, has something to review or has finished.",
+      "area": "bots"
+    },
+    {
+      "text": "Bots now work ahead in a quiet chat only after you write there, so a daily routine sets off no extra runs.",
+      "area": "bots"
+    },
+    {
+      "text": "When one bot messages another, summaries and quoted replies now name that bot as the writer, not you.",
+      "area": "bots"
+    },
+    {
+      "text": "When a bot's tools fail to start, the bot reads kwant's note as a notice, not as its own words.",
+      "area": "bots"
+    },
+    {
+      "text": "Bots on a Custom API now record the real token counts your server reports.",
+      "area": "models"
+    }
+  ]
+}

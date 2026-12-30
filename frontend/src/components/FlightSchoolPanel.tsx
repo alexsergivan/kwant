@@ -26,6 +26,7 @@ import {
   toClass,
   validClass,
 } from '../flightSchool';
+import { leaveToIme } from '../ime';
 import { ago, capabilitiesApi, onMission } from '../missions';
 import { ProposalCard, ScorecardDisclosure, useProposalDecisions } from './TierProposals';
 
@@ -173,7 +174,7 @@ export const FlightSchoolPanel: React.FC<{
   // The panel sits inside the Edit bot form, so this row is no form of its own (forms can't nest):
   // Enter here adds the kind of work and must not submit the Edit form.
   const onNewClassKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
+    if (leaveToIme(e) || e.key !== 'Enter') return;
     e.preventDefault();
     void addClass();
   };

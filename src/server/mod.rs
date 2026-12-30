@@ -19,6 +19,7 @@ pub mod hosted;
 pub mod hosted_ai;
 pub mod auth;
 pub mod signin;
+pub mod cloud_signin;
 pub mod continuity;
 pub mod search_extra;
 pub mod mention_push;
@@ -29,14 +30,20 @@ pub mod routine_draft;
 pub mod fresh_eyes;
 pub mod goals_remediation;
 pub mod model_usage;
+mod ollama_window;
 pub mod budget;
 pub mod spend_stop;
 pub mod bot_budget;
+pub mod sign_in_hold;
+pub mod kept_messages;
+pub mod thread_words;
 pub mod run_cost;
 pub mod scheduler;
 pub mod scheduler_heartbeat;
 /// kwant Cloud O2: `GET /api/ready`
 pub mod ready;
+/// cut-off-turn-stops-its-program: ends a turn a time limit dropped
+mod cut_short;
 pub mod turns;
 pub mod lost_turns;
 pub mod delegation;
@@ -115,6 +122,7 @@ pub mod push;
 pub mod waiting;
 pub mod stopped;
 pub mod restart_resume;
+pub mod run_again;
 pub mod browser_down;
 pub mod busy_retry;
 pub mod decide;
@@ -130,6 +138,7 @@ pub mod smart_results;
 pub mod space_docs;
 pub mod method_doc;
 pub mod stage_engine;
+mod review_counts;
 pub mod plan_lock;
 pub mod kwant_help;
 pub mod dev;
@@ -192,6 +201,10 @@ pub struct AppState {
     /// How long a turn's tool call waits for its approval card, in ms: always
     /// [`crate::mcp::APPROVAL_CARD_WAIT_SECS`]; only tests shorten it (26b).
     pub approval_wait_ms: Arc<std::sync::atomic::AtomicU64>,
+    /// Hand-offs whose end the scheduler's pass tries again for the tasks still waiting for them.
+    pub waiting_tries: Arc<delegation::WaitingTries>,
+    /// What the last goal remediation tick couldn't read, so it is logged once and not every tick.
+    pub goals_unread: Arc<goals_remediation::Unread>,
     /// Wakes the scheduler early when routines change.
     pub scheduler_wake: Arc<tokio::sync::Notify>,
     /// When the scheduler's loop last started and finished a pass (`/api/health` → `scheduler`).
@@ -300,6 +313,8 @@ impl AppState {
             approval_wait_ms: Arc::new(std::sync::atomic::AtomicU64::new(
                 crate::mcp::APPROVAL_CARD_WAIT_SECS * 1000,
             )),
+            waiting_tries: Default::default(),
+            goals_unread: Arc::default(),
             scheduler_wake: Default::default(),
             scheduler_heartbeat: Default::default(),
             questions: Default::default(),
@@ -337,6 +352,7 @@ impl AppState {
 }
 
 pub fn create_router(state: AppState) -> Router {
+    cloud_signin::warn_if_unusable(&state);
     Router::new()
         .route("/api/health", get(routes::health))
         .route("/api/ready", get(ready::ready))
@@ -361,6 +377,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/spaces/:id/move/status", get(space_move_relay::status))
         .route("/api/auth/session", post(auth::create_session).delete(auth::delete_session))
         .route("/api/signin/links", post(auth::create_link))
+        .route("/api/auth/cloud", get(cloud_signin::open))
         .route("/api/auth/device", post(auth::device_start))
         .route("/api/auth/device/poll", post(auth::device_poll))
         .route("/api/signin/requests", get(auth::device_requests))
@@ -604,6 +621,7 @@ pub fn create_router(state: AppState) -> Router {
             "/api/mcp/permission/:token/hook",
             post(mcp_runtime::permission_hook_endpoint).layer(axum::extract::DefaultBodyLimit::max(mcp_runtime::HOOK_BODY_LIMIT)),
         )
+        .route("/api/mcp/permission/:token/sign-in", post(mcp_runtime::sign_in_endpoint))
         .route("/api/mcp/gateway", post(mcp_runtime::gateway_endpoint))
         .route("/api/mcp/gateway/grok", post(mcp_runtime::gateway_grok_endpoint))
         .route("/api/mcp/self", post(continuity::self_endpoint))

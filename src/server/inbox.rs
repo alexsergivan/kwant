@@ -278,13 +278,16 @@ pub fn needs_you(waiting_rows: i64, failed_rows: i64, review_rows: i64, batch_ca
 /// ([`super::missions::autofix::classify`] says `transient`: a busy browser through kwnt's own
 /// retries, a timeout, a 5xx), unless the busy step may have reached outside
 /// ([`super::busy_retry::Exit::Outward`]: only the person can check whether it went through).
-/// Quota, auth and unknown failures need their own thread or task to finish.
+/// Quota, auth and unknown failures need their own thread or task to finish. So does a hand-off
+/// whose Claude, Codex or Grok couldn't be started, though AutoFix waits and retries a board task
+/// for it: nothing of it ran, so another job's finish says nothing about this work.
 pub fn worked_later_any_run(status: &str, text: &str) -> bool {
     if status == "interrupted" {
         return true;
     }
     super::missions::autofix::classify("turn", "error", text) == "transient"
         && super::busy_retry::gave_up(text) != Some(super::busy_retry::Exit::Outward)
+        && !crate::drivers::cli::ends_with_start_failure(text)
 }
 
 /// needs-you-one-count R4: the later finish that answers failed or stuck row `row`, if any. Only a
@@ -1644,6 +1647,20 @@ mod tests {
         assert!(!worked_later_any_run("failed", "401 from the host"), "a login problem needs its own thread or task");
         assert!(!worked_later_any_run("failed", "429 usage limit reached"), "quota");
         assert!(!worked_later_any_run("failed", "The page said the episode title is missing"), "unknown");
+    }
+
+    /// failed-start-waits-before-retry: AutoFix waits and retries a board task whose program
+    /// couldn't be started, but a hand-off nothing ran of isn't answered by another job's finish.
+    #[test]
+    fn a_hand_off_that_couldnt_start_needs_its_own_work_done() {
+        for name in ["Claude", "Codex", "Grok"] {
+            for place in [" on this computer", ""] {
+                let s = format!("kwant couldn't start {name}{place}. Check that it's installed, then try again. If it still doesn't start, the reason is in kwant's log.");
+                assert!(crate::drivers::cli::is_start_failure(&s), "{s}");
+                assert!(!worked_later_any_run("failed", &s), "{s}");
+                assert!(!worked_later_any_run("failed", &format!("the bot's turn failed: {s}")), "{s}");
+            }
+        }
     }
 
     fn check(kind: &str, required: bool, by: &str, status: &str, spec: Value, at: DateTime<Utc>) -> OutcomeCheck {

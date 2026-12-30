@@ -153,6 +153,8 @@ where
     let reply = match call(prompt_for(sentence, &shown_zone, &now_local)).await {
         Ok(r) => r,
         Err(e) => {
+            // Reads like a failed chat reply; the whole text first, then its first line
+            let e = super::routes::clean_failure(&e, None);
             let reason = e.lines().next().unwrap_or_default().trim().to_string();
             tracing::info!(kwant = %bot.id, reason = %reason, "routine draft: the engine couldn't answer");
             let reason = if reason.is_empty() { "the engine didn't answer".to_string() } else { reason };
@@ -224,7 +226,7 @@ async fn ask_engine(state: AppState, kwant: Kwant, prompt: String) -> Result<Str
     let mut opts = TurnOpts::default();
     (opts.label, opts.purpose) = (Some(PURPOSE.into()), Some(PURPOSE.into()));
     (opts.unsaved, opts.quiet_failure, opts.quiet_finish) = (true, true, true);
-    (opts.no_tools, opts.fresh_eyes, opts.error_result_fails) = (true, true, true);
+    (opts.no_tools, opts.fresh_eyes, opts.error_result_fails, opts.clean_error) = (true, true, true, true);
     tokio::time::timeout(CALL_TIMEOUT, turn_once(&scope, &kwant, prompt, opts))
         .await
         .unwrap_or_else(|_| Err(format!("no answer within {} seconds", CALL_TIMEOUT.as_secs())))

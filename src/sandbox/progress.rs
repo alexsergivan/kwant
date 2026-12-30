@@ -96,6 +96,7 @@ pub fn action_key(action: &str, target: Option<&ClickTarget>, text: Option<&str>
     match action {
         "click" | "click_text" => Some(format!("click {}", at(target))),
         "type" => Some(format!("type {} into {}", text.unwrap_or_default(), at(target))),
+        "replace" => Some(format!("replace with {} in {}", text.unwrap_or_default(), at(target))),
         _ => None,
     }
 }

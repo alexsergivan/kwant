@@ -3,8 +3,9 @@
 /** How close to the bottom (px) still counts as "following the chat". */
 export const STICK_THRESHOLD = 80;
 
-export const isNearBottom = (el: { scrollHeight: number; scrollTop: number; clientHeight: number }) =>
-  el.scrollHeight - el.scrollTop - el.clientHeight < STICK_THRESHOLD;
+/** `leaving`: room (px) at the end of the chat that goes as soon as it follows its bottom (the "needs you" strip's). */
+export const isNearBottom = (el: { scrollHeight: number; scrollTop: number; clientHeight: number }, leaving = 0) =>
+  el.scrollHeight - el.scrollTop - el.clientHeight - leaving < STICK_THRESHOLD;
 
 /**
  * Whether the chat keeps following its bottom after a scroll event.
@@ -16,15 +17,17 @@ export const isNearBottom = (el: { scrollHeight: number; scrollTop: number; clie
  * - Reading, it follows again only at the very bottom, or when the person's own scroll (`user`) moves down into
  *   STICK_THRESHOLD. A move made by the page (the chat holding the reader's place, the browser's scroll anchoring)
  *   never starts following.
+ * - `resized`: the chat's box changed size since the last scroll event (a phone turned, a window resized). Its text wraps
+ *   anew and the browser moves the view up to hold a row in place: not reading. The person's own scroll still stops it.
  * `user` defaults to true (a scroll with no known source counts as the person's); `atBottom` to `gap <= 2`.
  */
 export const nextFollowing = (
   wasFollowing: boolean,
-  s: { nearBottom: boolean; scrollTop: number; lastScrollTop: number; user?: boolean; atBottom?: boolean },
+  s: { nearBottom: boolean; scrollTop: number; lastScrollTop: number; user?: boolean; atBottom?: boolean; resized?: boolean },
 ): boolean => {
   const user = s.user ?? true;
   const atBottom = s.atBottom ?? false;
-  if (s.scrollTop < s.lastScrollTop - 1) return wasFollowing && atBottom && !user;
+  if (s.scrollTop < s.lastScrollTop - 1) return wasFollowing && (atBottom || !!s.resized) && !user;
   if (wasFollowing || atBottom) return true;
   return user && s.nearBottom && s.scrollTop > s.lastScrollTop + 1;
 };
@@ -34,6 +37,18 @@ export const AT_BOTTOM = 2;
 
 export const isAtBottom = (el: { scrollHeight: number; scrollTop: number; clientHeight: number }) =>
   el.scrollHeight - el.scrollTop - el.clientHeight <= AT_BOTTOM;
+
+/**
+ * strip-holds-still: whether the view moved up only because the chat got shorter: a row settling below its estimate (the
+ * browser's scroll anchoring moves the view along), or the "needs you" strip leaving (the end of the chat comes up). The
+ * view then moves up by no more than the chat lost. Someone scrolling up moves it further, or loses nothing.
+ * strip-follows-its-last-room: `grown` is what rows gained in the same move (px). A row drawn at its estimate for a frame
+ * hides that much of what the chat lost: 177 px gone and a row 54 px too tall look like 123.
+ */
+export const movedByShrinking = (was: { scrollTop: number; scrollHeight: number }, now: { scrollTop: number; scrollHeight: number }, grown = 0): boolean => {
+  const up = was.scrollTop - now.scrollTop;
+  return up > 1 && up <= was.scrollHeight - now.scrollHeight + grown + 1;
+};
 
 /** Keys that scroll the chat when focus is in it or on the page, and which way: 1 up (towards older), -1 down. */
 const SCROLL_KEYS: Record<string, 1 | -1> = { PageUp: 1, ArrowUp: 1, Home: 1, PageDown: -1, ArrowDown: -1, End: -1, ' ': -1 };
@@ -112,4 +127,40 @@ export function approvalScrollAction(s: { waiting: number; following: boolean; b
   if (s.following) return 'follow';
   if (s.waiting === 0 || s.buttonsVisible) return 'none';
   return 'notify';
+}
+
+/**
+ * isolation-notice-once: which cards stand in for the "needs you" strip, and the room (px) the composer keeps under the
+ * chat. The strip comes and goes with a card's Retry while the person scrolls, so the room must not follow the strip:
+ * the chat would jump, and the card would move back out of (or into) view. The room is always the one the composer needs
+ * at the very bottom of the chat, wherever the reader is: without the strip when the card shows in full down there, with
+ * it when newer messages push the card off the top. Pure: the answer depends on the place in the chat alone.
+ * Tops and bottoms are from the top of the scroller; `composer` is its height without the strip.
+ */
+export function roomForCards(s: {
+  scroll: { scrollTop: number; scrollHeight: number; clientHeight: number };
+  /** The bottom padding the chat has now, and what of it stays clear above the composer. */
+  padding: number;
+  clear: number;
+  composer: number;
+  /** The strip's height at the bottom of the chat, when it has something to show there. */
+  strip: number;
+  /** Every ask in the strip is on one of `cards`, so without them there is no strip. */
+  onlyCards: boolean;
+  cards: Array<{ id: string; top: number; bottom: number }>;
+  following: boolean;
+}): { room: number; atBottom: string[]; onScreen: string[] } {
+  const { scrollTop, scrollHeight, clientHeight } = s.scroll;
+  const fit = (room: number, up: number) =>
+    s.cards.filter((c) => fullyVisible({ top: c.top - up, bottom: c.bottom - up }, { top: 0, bottom: clientHeight - room })).map((c) => c.id);
+  const fitAtBottom = (room: number) => fit(room, Math.max(0, scrollHeight - s.padding + room + s.clear - clientHeight) - scrollTop);
+  let room = s.composer + (s.onlyCards ? 0 : s.strip);
+  let atBottom = fitAtBottom(room);
+  if (s.onlyCards && atBottom.length < s.cards.length) {
+    room = s.composer + s.strip;
+    atBottom = fitAtBottom(room);
+  }
+  // Following the chat, the reader is at the bottom or on the way there.
+  const onScreen = fit(room, 0);
+  return { room, atBottom, onScreen: s.following ? s.cards.map((c) => c.id).filter((id) => atBottom.includes(id) || onScreen.includes(id)) : onScreen };
 }

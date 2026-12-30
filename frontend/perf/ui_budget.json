@@ -55,9 +55,9 @@
       "why": "re-baselined Dec 18 2026: main 571d48d06 (kwant 0.12.22 plus 0.12.23's four items) as built by ui-perf job 155381830608 (CI run 50363587541, push to main); max = floor(main x 1.05). The Dec 14 base had 109 B left on main, and the kwant 0.12.23 release commit e65d9cf, with its What's new file, came out 342 B over (1,633,689 > 1,633,347, ui-perf job 155386388542). Before: max 1,633,347 (Dec 14 base 1,532,329 x 1.05 + React 19.3 +24,402 B)."
     },
     "appRichGz": {
-      "max": 1045296,
+      "max": 1180852,
       "main": 995520,
-      "why": "cb4 diagrams-and-math-in-chat (Iris, Dec 7 2026): mermaid + KaTeX in dist/assets/rich/, fetched only the first time a reply has a diagram or math and left out of the service worker's shell; counted here instead of in appAllGz. PROVISIONAL: this PR's local build (58 files) x 1.05; set from the CI build once merged."
+      "why": "cb4 diagrams-and-math-in-chat (Iris, Dec 7 2026): mermaid + KaTeX in dist/assets/rich/, fetched only the first time a reply has a diagram or math and left out of the service worker's shell; counted here instead of in appAllGz. PROVISIONAL: this PR's local build (58 files) x 1.05; set from the CI build once merged. Raised Dec 21 2026 for katex 0.19.1 + mermaid 13.0.0 (katex-mermaid-latest, Iris): local build of main cd07c4d12 996,140 B (58 files) -> 1,131,696 B (201 files), +135,556 B; mermaid 13 splits into one lazy package per diagram and emits 35 text-mode (ascii) renderer chunks, 89,993 B, that kwant never fetches (it renders SVG only). Before: max 1,045,296; now 1,045,296 + 135,556."
     },
     "guestInitialGz": {
       "max": 52197,

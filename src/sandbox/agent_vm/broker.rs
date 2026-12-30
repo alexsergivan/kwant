@@ -48,7 +48,7 @@ pub const MAX_REQUEST_BYTES: usize = 32 << 20;
 /// Largest request head (request line and headers) the socket reads.
 pub const MAX_HEAD_BYTES: usize = 64 << 10;
 pub const ANTHROPIC_ORIGIN: &str = "https://api.anthropic.com";
-/// Claude Code's own OAuth refresh endpoint and client id (CLI 2.1.316).
+/// Claude Code's own OAuth refresh endpoint and client id (CLI 2.1.316, the same in 2.1.354).
 pub const OAUTH_TOKEN_URL: &str = "https://platform.claude.com/v1/oauth/token";
 pub const OAUTH_CLIENT_ID: &str = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
 /// Refresh this long before the access token runs out.
@@ -59,7 +59,8 @@ const LOG_ROTATE_BYTES: u64 = 5 << 20;
 /// (`proto/agents-in-vm/evidence/real-upstream.txt`). Each is `(method, path, allowed queries)`.
 pub const ANTHROPIC_ALLOWED: &[(&str, &str, &[&str])] = &[
     // Gate 0 (CLI 2.1.316, real API): every call of a normal, a `--resume` and a Bash-tool turn
-    // was this one, with `?beta=true`. Nothing else was sent; anything else is refused and logged
+    // was this one, with `?beta=true`. Nothing else was sent; anything else is refused and logged.
+    // CLI 2.1.354 sends the same calls and `anthropic-beta` values (checked on a local stand-in API)
     ("POST", "/v1/messages", &["", "beta=true"]),
 ];
 

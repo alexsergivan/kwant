@@ -40,6 +40,7 @@ import { isIndex, isObj, isText, optText } from '../../smartResults';
 import { ModernAvatar } from '../ModernAvatar';
 import { thisComputer } from '../../placeChip';
 import type { Mood } from '../../kwantMood';
+import { leaveToIme } from '../../ime';
 import { pocketApi, PocketApiError, type PocketRead } from '../../pocketApi';
 import { Bar, Callout, GHOST, HALF, ICON, LATER_CLS, LaterButton, LinkField, PRIMARY, Qr, Row, STOP } from './pocketParts';
 import { GuestCreature, HowTo, NoQuickLink, portOf, validSantaJoin } from './PocketSanta';
@@ -61,6 +62,7 @@ import {
   TimesEditor,
   UpcomingList,
 } from './PocketDeskBooking';
+import { copyText } from '../../copyText';
 
 // ---------------------------------------------------------------------------------------------------
 // Validation. A guest's words may hold anything a guest typed ("<b>hi</b>" included): they are kept as plain
@@ -921,12 +923,7 @@ const ShareLink: React.FC<{ d: DeskInfo; started?: boolean }> = ({ d, started = 
         if ((e as Error)?.name === 'AbortError') return;
       }
     }
-    try {
-      await navigator.clipboard.writeText(url);
-      setState('copied');
-    } catch {
-      setState('failed');
-    }
+    setState((await copyText(url)) ? 'copied' : 'failed');
   };
   return (
     <button type="button" onClick={go} className={`${PRIMARY} ${FULL}`} data-action="share-link">
@@ -1128,6 +1125,7 @@ const DeskReplyField: React.FC<{ k: string; name: string; onSend: (text: string)
         value={text}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
+          if (leaveToIme(e)) return;
           if (e.key === 'Enter' && !e.shiftKey) {
             e.preventDefault();
             submit();
@@ -1410,6 +1408,7 @@ const AllowWrite: React.FC<{ code: string; guest: string; name: string; onDone: 
         value={text}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
+          if (leaveToIme(e)) return;
           if (e.key === 'Enter' && !e.shiftKey) {
             e.preventDefault();
             submit();

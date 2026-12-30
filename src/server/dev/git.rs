@@ -784,6 +784,55 @@ pub fn fetch_url(raw: &str) -> Option<String> {
     }
 }
 
+/// A repo link as kwant shows it (to a bot, in the API, in a note): without its sign-in part. An ssh
+/// link keeps its user name (`git@host:path`), as [`fetch_url`] does. A link with nothing to leave
+/// out comes back exactly as typed, whether git can fetch it or not (`acme/web`, a local path).
+///
+/// Everything up to the last `@` counts as the sign-in part, also past a `/`, `?` or `#`, and a
+/// query or fragment is dropped, so an unusual link shows too little rather than too much: a link
+/// whose own path has an `@` loses what stands before it.
+pub fn shown_link(raw: &str) -> String {
+    let s = raw.trim();
+    if is_local_path(s) {
+        return raw.to_string();
+    }
+    let scheme = s.find("://").map(|i| &s[..i]).filter(|x| {
+        x.starts_with(|c: char| c.is_ascii_alphabetic()) && x.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+    });
+    let (head, rest) = s.split_at(scheme.map_or(0, |x| x.len() + 3));
+    let (login, place) = match rest.rfind('@') {
+        Some(at) => (Some(&rest[..at]), &rest[at + 1..]),
+        None => (None, rest),
+    };
+    let place = match scheme {
+        Some(_) => &place[..place.find(['?', '#']).unwrap_or(place.len())],
+        None => place,
+    };
+    let ssh = match scheme {
+        Some(x) => matches!(x.to_ascii_lowercase().as_str(), "ssh" | "git+ssh" | "ssh+git"),
+        // scp-like: a `:` before any `/`
+        None => place.find(':').is_some_and(|c| !place[..c].contains('/')),
+    };
+    let user = login.and_then(|l| l.split(':').next()).filter(|u| ssh && ok_user(u));
+    let shown = match user {
+        Some(u) => format!("{head}{u}@{place}"),
+        None => format!("{head}{place}"),
+    };
+    if shown == s {
+        raw.to_string()
+    } else {
+        shown
+    }
+}
+
+/// A path on this computer, where an `@` is part of a folder's name.
+fn is_local_path(s: &str) -> bool {
+    let b = s.as_bytes();
+    (s.starts_with('/') && !s.starts_with("//"))
+        || ["./", "../", "~/", "file:///"].iter().any(|p| s.starts_with(p))
+        || (b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'/' | b'\\') && b.get(3) != Some(&b'/'))
+}
+
 /// The web page of a commit on `host` (`base/<sha>`), for the hosts whose pages kwant knows.
 pub fn commit_base(host: &str, repo: &str) -> Option<String> {
     let h = host.to_ascii_lowercase();
@@ -2528,6 +2577,47 @@ mod tests {
         for raw in ["https://gitlab.example.com/group/ops.git", "http://192.168.1.20:3000/o/n.git", "git@10.0.0.5:o/n", "ssh://git@[2001:db8::1]/o/n"] {
             assert_eq!(remote_url(raw), fetch_url(raw), "{raw}");
             assert!(remote_url(raw).is_some(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn a_shown_link_has_no_sign_in_part_and_plain_ones_stay_as_typed() {
+        let changed = [
+            ("https://name:not-a-real-one@host.example/acme/web.git", "https://host.example/acme/web.git"),
+            ("https://not-a-real-one@host.example/acme/web", "https://host.example/acme/web"),
+            ("https://name:not/a@real-one@host.example:8443/acme/web", "https://host.example:8443/acme/web"),
+            ("https://name:not?a#real-one@host.example/acme/web", "https://host.example/acme/web"),
+            ("https://host.example/acme/web?key=not-a-real-one#not-a-real-one", "https://host.example/acme/web"),
+            ("  HTTPS://name:not-a-real-one@host.example/acme/web  ", "HTTPS://host.example/acme/web"),
+            ("git+https://name:not-a-real-one@host.example/acme/web", "git+https://host.example/acme/web"),
+            ("git://name:not-a-real-one@host.example/acme/web", "git://host.example/acme/web"),
+            ("ssh://git:not-a-real-one@host.example:2222/acme/web", "ssh://git@host.example:2222/acme/web"),
+            ("git:not-a-real-one@host.example:acme/web", "git@host.example:acme/web"),
+            ("name:not-a-real-one@host.example/acme/web.git", "host.example/acme/web.git"),
+            ("//name:not-a-real-one@host.example/acme/web", "host.example/acme/web"),
+            ("https:/name:not-a-real-one@host.example/acme/web", "host.example/acme/web"),
+        ];
+        for (typed, want) in changed {
+            assert_eq!(shown_link(typed), want, "{typed}");
+            assert_eq!(shown_link(want), want, "the shown form of {typed} is its own shown form");
+        }
+        for typed in [
+            "git@host.example:acme/web.git",
+            "ssh://git@host.example:2222/acme/web",
+            "ssh://dev@[::1]:2222/acme/web",
+            "host.example:acme/web",
+            "acme/web",
+            "https://host.example/acme/web.git",
+            " https://host.example/acme/web ",
+            "/srv/repos/web@2",
+            "file:///srv/repos/web@2",
+            "./web@2",
+            "~/web@2",
+            "C:\\repos\\web@2",
+            "D:/repos/web@2",
+            "",
+        ] {
+            assert_eq!(shown_link(typed), typed);
         }
     }
 

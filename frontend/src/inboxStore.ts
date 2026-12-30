@@ -462,9 +462,31 @@ export async function checkAgain(item: InboxItem): Promise<void> {
 
 /** Starts Approve all. One verify at a time, in queue order; keeps going if the page unmounts. */
 export async function approveAll(): Promise<void> {
-  if (state.batch?.running) return;
   const items = batchItems(state.data).filter(isReview);
-  if (items.length < 2) return;
+  if (items.length >= BATCH_MIN) await startBatch(items);
+}
+
+/** "Try again" in a finished run's summary: what failed or was left, even a single one (then it has its own row, no card). */
+export async function retryBatch(): Promise<void> {
+  if (state.batch?.running) return;
+  const again = new Set((state.batch?.rows ?? []).filter((r) => !isSettled(r)).map((r) => r.id));
+  const own = (state.data?.items ?? []).filter((i) => isReview(i) && i.batchable && !isBeingChecked(i) && !isRechecking(i));
+  const items = [...batchItems(state.data), ...own].filter(isReview).filter((i) => again.delete(i.id));
+  if (!items.length) return;
+  // A single one leaves its own row for the card while it runs, so the row's Approve can't send it as well.
+  const alone = own.filter((i) => items.includes(i as ReviewItem));
+  if (alone.length) {
+    set((s) => {
+      const d = s.data!;
+      const ids = [...(d.batch?.ids ?? []), ...alone.map((i) => i.id)];
+      return { data: { ...d, items: d.items.filter((i) => !alone.includes(i)), batch: { ids, count: ids.length }, batch_items: [...(d.batch_items ?? []), ...alone] } };
+    });
+  }
+  await startBatch(items);
+}
+
+async function startBatch(items: ReviewItem[]): Promise<void> {
+  if (state.batch?.running) return;
   const rows: BatchRow[] = items.map((i) => ({ id: i.id, task_id: i.task_id, title: i.title, kwant_id: i.kwant_id, kwant_name: i.kwant_name, status: 'waiting' }));
   set({ batch: { rows, current: 0, running: true, stopRequested: false, halted: null }, notice: null, selectedId: state.selectedId ?? 'batch' });
   await runBatch(items);
@@ -481,6 +503,37 @@ function patchRow(idx: number, patch: Partial<BatchRow>, run: Partial<BatchRun> 
     const rows = s.batch.rows.map((r, i) => (i === idx ? { ...r, ...patch } : r));
     return { batch: { ...s.batch, ...run, rows } };
   });
+}
+
+/** The fewest items the server draws as the Low risk card (BATCH_MIN in src/server/inbox.rs); fewer are plain rows. */
+const BATCH_MIN = 2;
+const isSettled = (r: BatchRow) => r.status === 'approved' || r.status === 'came_back';
+
+/**
+ * The list a finished run leaves until the server's next answer replaces it, in the shape the server would send:
+ * what the run settled is no longer offered, what failed or was left still is (one alone as its own row). An item
+ * that got a newer verdict while the run went on is the server's new offer, so it stays.
+ */
+function afterRun(data: InboxResponse, ran: ReviewItem[], rows: BatchRow[]): InboxResponse {
+  let items = data.items;
+  const left = new Map(batchItems(data).map((i) => [i.id, i]));
+  ran.forEach((item, n) => {
+    const listed = items.find((i) => i.id === item.id);
+    const now = left.get(item.id) ?? listed;
+    if (isReview(now) && now.verdict.id !== item.verdict.id) return;
+    if (!isSettled(rows[n])) {
+      left.set(item.id, now ?? item);
+      return;
+    }
+    left.delete(item.id);
+    if (rows[n].status === 'approved') items = items.filter((i) => i.id !== item.id);
+    // It came back: its own row, not approvable from the list.
+    else if (!listed) items = [...items, cameBack.get(item.id) ?? { ...item, one_tap: false, batchable: false }];
+  });
+  const rest = [...left.values()].sort(cmpSortKey);
+  const card = rest.length >= BATCH_MIN;
+  if (!card) items = [...items.filter((i) => !left.has(i.id)), ...rest];
+  return { ...data, items: [...items].sort(cmpSortKey), batch: card ? { ids: rest.map((i) => i.id), count: rest.length } : null, batch_items: card ? rest : [] };
 }
 
 async function runBatch(items: ReviewItem[]) {
@@ -537,7 +590,8 @@ async function runBatch(items: ReviewItem[]) {
     if (left) parts.push(`${left} left in To review`);
     // IN-08: a failure is said once, by the batch summary (BatchPane). No second notice, and never green for 0.
     const notice = failed || done.halted ? null : { text: `${parts.join(' · ')}.`, tone: back || ok === 0 ? ('info' as const) : ('ok' as const) };
-    set({ batch: { ...done, running: false, current: -1, stopRequested: false }, notice });
+    // One update: the card must not offer again what this run just approved while the new list is on its way.
+    set((s) => ({ batch: { ...done, running: false, current: -1, stopRequested: false }, notice, data: s.data && afterRun(s.data, items, done.rows) }));
   }
   await loadInbox();
 }

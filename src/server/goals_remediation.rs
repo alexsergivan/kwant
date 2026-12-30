@@ -21,13 +21,15 @@
 //! The tick runs from the scheduler loop and every step is safe to repeat: a restart in the middle
 //! of a remediation finds the rows and carries on.
 
-use crate::db::goal_missions::{GoalLink, NewLink};
+use crate::db::goal_missions::{read_error, BadRow, GoalLink, NewLink, OpenAttempt};
 use crate::db::goals::{Goal, GoalCheck};
-use crate::db::missions::{now_ms, NewCheck, Task, TaskChange};
-use crate::server::missions::{self, Actor, PlanBy, PlanCheck, PlanPlace, PlanTask};
+use crate::db::missions::{now_ms, Mission, NewCheck, Task, TaskChange};
+use crate::server::missions::{self, Actor, EndedByPerson, MoveError, PlanBy, PlanCheck, PlanPlace, PlanTask};
 use crate::db::spaces::SpaceId;
+use crate::db::DbError;
 use crate::server::AppState;
 use serde_json::json;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub const MAX_ATTEMPTS: i64 = 2;
 /// Goals that break within this of each other are one incident (one mission, one decision).
@@ -38,6 +40,9 @@ pub const DAY_MS: i64 = 24 * 60 * 60_000;
 pub const NOTICE_CAP: i64 = 3;
 /// A re-check asked after a fix that nobody answered (the goal paused, say) expires after this.
 pub const RECHECK_TTL_MS: i64 = 30 * 60_000;
+/// How long an attempt that can't be read holds a goal before the goal's timeline says so: a short
+/// database hiccup never shows.
+pub const HELD_MS: i64 = 60 * 60_000;
 /// The most of an Investigate report that is quoted in the timeline and the Fix brief.
 const REPORT_CHARS: usize = 2000;
 const REPORT_READ_BYTES: usize = 16_000;
@@ -206,9 +211,12 @@ pub fn folder_of(state: &AppState, goal: &Goal) -> String {
     crate::server::goals::runner::goal_folder(state, goal).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
+/// Space and resolved folder ([`incident_key`]).
+type IncidentKey = (String, String);
+
 /// What groups goals into one incident: space and resolved folder. A goal with no folder at all is
 /// its own incident, never grouped with unrelated goals.
-fn incident_key(state: &AppState, goal: &Goal) -> (String, String) {
+fn incident_key(state: &AppState, goal: &Goal) -> IncidentKey {
     let folder = folder_of(state, goal);
     (goal.space_id.clone(), if folder.is_empty() { format!("goal:{}", goal.id) } else { folder })
 }
@@ -253,6 +261,82 @@ async fn incident_of(state: &AppState, goal: &Goal) -> i64 {
 
 // -- the tick -----------------------------------------------------------------------------------
 
+/// What one tick couldn't read: a line per goal, or per list, that names the row and never quotes
+/// what is stored there.
+#[derive(Default)]
+struct Missed {
+    lines: BTreeMap<String, String>,
+    /// A whole list was among it, so what that list holds isn't known.
+    list: bool,
+}
+
+impl Missed {
+    /// The first reason of a goal is the one that is said.
+    fn say(&mut self, what: String, why: String) {
+        self.lines.entry(what).or_insert(why);
+    }
+
+    fn row(&mut self, bad: &BadRow) {
+        let goal = bad.goal_id.as_deref().unwrap_or("unknown");
+        match bad.attempt {
+            Some(id) => self.say(format!("goal {goal}"), format!("its attempt {id} can't be read now ({})", bad.why)),
+            None => self.say(format!("goal {goal}"), format!("it can't be read now ({})", bad.why)),
+        }
+    }
+
+    fn goal(&mut self, id: &str, what: &str, e: &DbError) {
+        self.say(format!("goal {id}"), format!("{what} can't be read now ({})", unread_why(e)));
+    }
+
+    fn list(&mut self, what: &str, e: &DbError) {
+        self.list = true;
+        self.say(what.to_string(), format!("the list can't be read now ({})", unread_why(e)));
+    }
+}
+
+/// Why something can't be read, without what is stored there.
+pub(crate) fn unread_why(e: &DbError) -> String {
+    match e {
+        DbError::Sqlx(e) => read_error(e),
+        DbError::Json(_) => "a stored value".into(),
+        e => e.to_string(),
+    }
+}
+
+/// What the last tick couldn't read ([`Missed`]). In memory: after a restart it is said once more.
+#[derive(Default)]
+pub struct Unread {
+    lines: std::sync::Mutex<BTreeMap<String, String>>,
+    /// Since when each goal is held by an attempt that can't be read ([`say_held`]). A restart starts
+    /// the hour again; that it was said is read from the goal's timeline.
+    held: std::sync::Mutex<HashMap<String, i64>>,
+}
+
+impl Unread {
+    /// Logs what this tick couldn't read and the last one could, or couldn't for another reason.
+    fn log(&self, missed: Missed) {
+        let mut seen = self.lines.lock().unwrap_or_else(|e| e.into_inner());
+        for (what, why) in &missed.lines {
+            if seen.get(what) != Some(why) {
+                tracing::warn!("goal remediation: {what}: {why}");
+            }
+        }
+        if missed.list {
+            seen.extend(missed.lines);
+        } else {
+            *seen = missed.lines;
+        }
+    }
+
+    /// The ones of `goals`, all that are held now, that have been for [`HELD_MS`]. One that isn't
+    /// among them any more starts again the next time.
+    fn held_long(&self, goals: Vec<(Goal, IncidentKey)>, now: i64) -> Vec<(Goal, IncidentKey)> {
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        *held = goals.iter().map(|(g, _)| (g.id.clone(), held.get(&g.id).copied().unwrap_or(now))).collect();
+        goals.into_iter().filter(|(g, _)| now - held[&g.id] >= HELD_MS).collect()
+    }
+}
+
 /// One pass: settle what open remediations did, answer the re-checks, tell about recoveries, then
 /// open what the caps allow.
 pub async fn tick(state: &AppState) {
@@ -261,10 +345,13 @@ pub async fn tick(state: &AppState) {
 
 /// [`tick`] at a given time, so the cooldown and the day windows can be tested.
 pub async fn tick_at(state: &AppState, now: i64) {
-    settle_links(state, now).await;
+    let mut missed = Missed::default();
+    settle_links(state, now, &mut missed).await;
+    settle_leftovers(state, &mut missed).await;
     settle_rechecks(state, now).await;
     sweep_orphans(state, now).await;
-    open_remediations(state, now).await;
+    open_remediations(state, now, &mut missed).await;
+    state.goals_unread.log(missed);
 }
 
 /// A restore mission with no link row (a crash between the plan and the link) would never be
@@ -280,37 +367,153 @@ async fn sweep_orphans(state: &AppState, now: i64) {
     }
 }
 
-async fn cancel_mission(state: &AppState, link: &GoalLink) {
-    let tasks = [&link.investigate_task_id, &link.fix_task_id];
-    for id in tasks {
+/// The task of a remediation the person stopped.
+struct Stopped {
+    task_id: String,
+    /// `look` (Investigate) or `fix`.
+    what: &'static str,
+    at: i64,
+}
+
+/// Why a remediation's look or fix is the person's now.
+enum Theirs {
+    /// Stopped one, and it is still stopped: nothing of the remediation runs until they try that
+    /// task again.
+    Stopped(Stopped),
+    /// Stopped one, then cancelled it.
+    StoppedThenCancelled(Stopped),
+    /// Cancelled one without stopping it first.
+    Cancelled,
+    /// They did nothing yet: one ended on a browser step that may have gone out, and only they can
+    /// tell. Nothing of the remediation runs until they try that task again or cancel it.
+    CheckFirst,
+}
+
+/// Whether the look or the fix of `link` is the person's now, from those tasks' own history, so it
+/// is the same over a pause and for every goal that shares the mission. What they did themselves
+/// comes before a step to check. An error when it can't be read.
+async fn theirs_of(state: &AppState, link: &GoalLink) -> Result<Option<Theirs>, DbError> {
+    let mut cancelled = None;
+    let mut check_first = false;
+    for (id, what) in [(&link.investigate_task_id, "look"), (&link.fix_task_id, "fix")] {
         if id.is_empty() {
             continue;
         }
-        if let Ok(Some(t)) = state.db.get_task(id).await {
-            if matches!(t.state.as_str(), "backlog" | "ready" | "working" | "needs_you" | "review" | "blocked" | "failed") {
-                let _ = missions::transition(state, &t.id, &t.state, "cancelled", Actor::Kwant, "kwant", TaskChange { reason: Some("the goal's remediation was withdrawn".into()), ..TaskChange::default() }).await;
+        let Some(t) = state.db.get_task(id).await? else { continue };
+        match missions::ended_by_person(state, &t).await? {
+            Some(EndedByPerson::Stopped(at)) => return Ok(Some(Theirs::Stopped(Stopped { task_id: t.id, what, at }))),
+            Some(EndedByPerson::StoppedThenCancelled(at)) => cancelled = Some(Theirs::StoppedThenCancelled(Stopped { task_id: t.id, what, at })),
+            Some(EndedByPerson::Cancelled) if cancelled.is_none() => cancelled = Some(Theirs::Cancelled),
+            Some(EndedByPerson::Cancelled) => {}
+            None => check_first |= missions::check_first(state, &t).await?,
+        }
+    }
+    Ok(cancelled.or(check_first.then_some(Theirs::CheckFirst)))
+}
+
+/// Whether `link` waits for the person: its look or fix is stopped, or its last step is theirs to
+/// check.
+async fn waits_for_person(state: &AppState, link: &GoalLink) -> Result<bool, DbError> {
+    Ok(matches!(theirs_of(state, link).await?, Some(Theirs::Stopped(_) | Theirs::CheckFirst)))
+}
+
+/// The goal says the person stopped its look or fix: once per stop, never sent.
+async fn say_stopped(state: &AppState, goal: &Goal, link: &GoalLink, s: &Stopped) {
+    if !(goal.status == "needs_you" && goal.status_reason == "stopped") {
+        let _ = state.db.set_goal_status(&goal.id, "needs_you", "stopped", &crate::server::goals::INCIDENT, None).await;
+    }
+    // Per stop, not per task: one tried again and stopped again is said again
+    if !state.db.goal_has_event(&goal.id, "stopped", &format!("\"stopped_at\":{}", s.at)).await.unwrap_or(true) {
+        let _ = state.db.add_goal_event(&goal.id, "stopped", "person", &json!({"task_id": s.task_id, "mission_id": link.mission_id, "what": s.what, "stopped_at": s.at, "attempt": link.attempt})).await;
+    }
+}
+
+/// Withdraws the link's mission; `tasks` are its look and fix as the caller read them, and `others`
+/// says whether another goal's open link shares it. A task whose last step may have gone out is left
+/// as it is, and its mission with it: only the person can tell, and cancel it. False when it isn't
+/// withdrawn, or only in part, since something changed or can't be read: the link stays open for the
+/// next tick.
+async fn cancel_mission(state: &AppState, link: &GoalLink, tasks: &[&Task], others: bool) -> bool {
+    // A mission shared by other goals' open links stays open
+    // Its tasks too while it waits for the person, or when that can't be read: those goals wait with it
+    if others && !matches!(waits_for_person(state, link).await, Ok(false)) {
+        return true;
+    }
+    withdraw(state, &link.mission_id, &link.goal_id, tasks, false).await.unwrap_or(false)
+}
+
+/// Cancels the unfinished ones of `tasks`, each only from the state it was read in, then the mission
+/// unless another goal has it open. With `unchecked`, a task whose last step may have
+/// gone out is cancelled too. False when a task moved meanwhile (tried again, say): it goes on, and
+/// nothing after it is touched.
+async fn withdraw(state: &AppState, mission_id: &str, goal_id: &str, tasks: &[&Task], unchecked: bool) -> Result<bool, DbError> {
+    let mut kept = false;
+    for t in tasks {
+        if !unchecked && missions::check_first(state, t).await.unwrap_or(true) {
+            kept = true;
+        } else if matches!(t.state.as_str(), "backlog" | "ready" | "working" | "needs_you" | "review" | "blocked" | "failed") {
+            let change = TaskChange { reason: Some("the goal's remediation was withdrawn".into()), ..TaskChange::default() };
+            if let Err(MoveError::Stale | MoveError::Missing) = missions::transition(state, &t.id, &t.state, "cancelled", Actor::Kwant, "kwant", change).await {
+                return Ok(false);
             }
         }
     }
-    // A mission shared by other goals' open links stays open
-    let others = state.db.links_of_mission(&link.mission_id).await.unwrap_or_default().into_iter().any(|l| l.id != link.id && l.closed_at.is_none());
-    if !others {
-        let _ = state.db.set_mission_status(&link.mission_id, "active", "cancelled", Some("kwant")).await;
+    // Asked now, not when the attempt was read: another goal may have let go of it, or joined it
+    if !kept && !state.db.mission_shared(mission_id, goal_id).await? {
+        let _ = state.db.set_mission_status(mission_id, "active", "cancelled", Some("kwant")).await;
     }
-    missions::emit_mission(state, &link.mission_id).await;
+    missions::emit_mission(state, mission_id).await;
+    Ok(true)
 }
 
+/// How often a delete looks again when a task moves under it.
+const WITHDRAW_TRIES: usize = 3;
+
 /// The goal is being deleted: its open restore mission and that mission's unfinished tasks are
-/// cancelled, so deleting a goal to stop the noise leaves nothing running or waiting. Nothing is
-/// removed: the mission, its tasks and their history stay on the board, as cancelled. A mission
-/// another open goal still shares is left for that goal. Call before the goal's rows go.
-pub async fn withdraw_for_delete(state: &AppState, goal_id: &str) {
-    for link in state.db.goal_links(goal_id, 50).await.unwrap_or_default().into_iter().filter(|l| l.closed_at.is_none()) {
-        let shared = state.db.links_of_mission(&link.mission_id).await.unwrap_or_default().into_iter().any(|l| l.goal_id != goal_id && l.closed_at.is_none());
-        if !shared {
-            cancel_mission(state, &link).await;
+/// cancelled, so deleting a goal to stop the noise leaves nothing running or waiting. So is what an
+/// earlier incident left waiting for the person ([`Leftovers`]). Nothing is removed: the mission,
+/// its tasks and their history stay on the board, as cancelled. A mission another open goal still
+/// shares is left for that goal, and a task the person is to check for any goal that shares it.
+/// An error, and nothing changed, when the goal's attempts or who shares their missions can't be
+/// read: the goal must stay then, since no later tick would withdraw what it leaves. Call before
+/// the goal's rows go.
+pub async fn withdraw_for_delete(state: &AppState, goal_id: &str) -> Result<(), DbError> {
+    for _ in 0..WITHDRAW_TRIES {
+        if withdraw_all(state, goal_id).await? {
+            return Ok(());
         }
     }
+    Err(DbError::Conflict("one of its tasks keeps changing".into()))
+}
+
+/// One try of [`withdraw_for_delete`]: reads everything first, then changes. False when a task moved
+/// in between.
+async fn withdraw_all(state: &AppState, goal_id: &str) -> Result<bool, DbError> {
+    let mut plan = Vec::new();
+    for w in state.db.goal_withdrawals(goal_id).await? {
+        let mates = state.db.mission_mates(&w.mission_id, goal_id).await?;
+        // An open attempt's mission stays for a goal that has it open too, an earlier incident's for any that had it
+        if mates.iter().any(|(open, _)| *open || !w.open) {
+            continue;
+        }
+        let unchecked = !mates.iter().any(|(_, outcome)| outcome.as_deref() == Some("not_needed"));
+        let mut tasks = Vec::new();
+        for id in [&w.investigate_task_id, &w.fix_task_id] {
+            if id.is_empty() {
+                continue;
+            }
+            if let Ok(Some(t)) = state.db.get_task(id).await {
+                tasks.push(t);
+            }
+        }
+        plan.push((w, tasks, unchecked));
+    }
+    for (w, tasks, unchecked) in &plan {
+        if !withdraw(state, &w.mission_id, goal_id, &tasks.iter().collect::<Vec<_>>(), *unchecked).await? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Reads the Investigate report, if the bot wrote one inside the goal's folder. Off the async
@@ -343,30 +546,204 @@ async fn report_rel(state: &AppState, task_id: &str) -> Option<String> {
     checks.iter().find(|c| c.kind == "file_exists").and_then(|c| c.spec_value()["path"].as_str().map(str::to_string))
 }
 
-async fn open_links_of_goal(state: &AppState) -> Vec<(GoalLink, String, String, i64)> {
-    state.db.open_goal_links().await.unwrap_or_default()
-}
-
 fn fix_running(t: &Task) -> bool {
     matches!(t.state.as_str(), "working" | "review" | "needs_you") || (t.state == "ready" && t.held_at.is_none())
 }
 
-async fn settle_links(state: &AppState, now: i64) {
-    for (link, _space, _folder, _prio) in open_links_of_goal(state).await {
-        let Ok(Some(goal)) = state.db.get_goal(&link.goal_id).await else {
-            let _ = state.db.close_goal_link(link.id, "cancelled", now).await;
+/// What the attempts of a goal's earlier incidents still do. The goal was met again, so they are
+/// closed, but a task whose last step the person is to check stays, and its mission with it.
+#[derive(Default)]
+struct Leftovers {
+    /// One still waits for the person's check.
+    asks: bool,
+    /// The missions of those the person put back: queued, running or under review.
+    running: Vec<String>,
+}
+
+/// What one such attempt still does. A task that ended in any other way, also one the person
+/// stopped, belongs to the incident that is over.
+enum Leftover {
+    Asks,
+    Runs,
+    Over,
+}
+
+async fn leftover_of(state: &AppState, link: &GoalLink) -> Result<Leftover, DbError> {
+    let mut runs = false;
+    for id in [&link.investigate_task_id, &link.fix_task_id] {
+        if id.is_empty() {
             continue;
+        }
+        let Some(t) = state.db.get_task(id).await? else { continue };
+        if missions::check_first(state, &t).await? {
+            return Ok(Leftover::Asks);
+        }
+        // One that ran before and is in the backlog was put back; a fix still there never started
+        runs |= fix_running(&t) || t.state == "backlog" && t.attempts > 0;
+    }
+    Ok(if runs { Leftover::Runs } else { Leftover::Over })
+}
+
+async fn leftovers(state: &AppState, goal_id: &str) -> Result<Leftovers, DbError> {
+    let mut left = Leftovers::default();
+    for link in state.db.leftover_goal_links(goal_id).await? {
+        match leftover_of(state, &link).await? {
+            Leftover::Asks => left.asks = true,
+            Leftover::Runs => left.running.push(link.mission_id),
+            Leftover::Over => {}
+        }
+    }
+    Ok(left)
+}
+
+/// Ends what earlier incidents left once it no longer waits for the person or runs, and takes back
+/// `check_first` from a goal that waited for it: with no open attempt, [`settle_links`] doesn't see
+/// that goal. What can't be read stays as it is for the next tick.
+async fn settle_leftovers(state: &AppState, missed: &mut Missed) {
+    let links = state.db.all_leftover_goal_links().await.unwrap_or_else(|e| {
+        missed.list("what earlier attempts left", &e);
+        Vec::new()
+    });
+    for link in links {
+        let link = match link {
+            Ok(l) => l,
+            Err(bad) => {
+                missed.row(&bad);
+                continue;
+            }
         };
-        let inv = if link.investigate_task_id.is_empty() { None } else { state.db.get_task(&link.investigate_task_id).await.ok().flatten() };
-        let fix = state.db.get_task(&link.fix_task_id).await.ok().flatten();
-        let Some(fix) = fix else {
-            let _ = state.db.close_goal_link(link.id, "cancelled", now).await;
+        if matches!(leftover_of(state, &link).await, Ok(Leftover::Over)) {
+            let _ = end_leftover(state, &link).await;
+        }
+    }
+    let goals = state.db.goals_checking_an_earlier_task().await.unwrap_or_else(|e| {
+        missed.list("the goals that wait for an earlier task", &e);
+        Vec::new()
+    });
+    for goal in goals {
+        let goal = match goal {
+            Ok(g) => g,
+            Err(bad) => {
+                missed.row(&bad);
+                continue;
+            }
+        };
+        match leftovers(state, &goal.id).await {
+            Ok(l) if l.asks => {}
+            Ok(_) => {
+                let _ = state.db.set_goal_status(&goal.id, "not_met", "", &["needs_you"], None).await;
+            }
+            Err(e) => missed.goal(&goal.id, "the task it waits for", &e),
+        }
+    }
+}
+
+/// Cancels what is unfinished of a leftover's look and fix, then its mission, unless that has a
+/// task that is neither verified nor cancelled (one added later, say). An open attempt on the same
+/// mission settles it itself.
+async fn end_leftover(state: &AppState, link: &GoalLink) -> Result<(), DbError> {
+    if state.db.links_of_mission(&link.mission_id).await?.iter().any(|l| l.closed_at.is_none()) {
+        return Ok(());
+    }
+    for id in [&link.investigate_task_id, &link.fix_task_id] {
+        if id.is_empty() {
             continue;
+        }
+        let Some(t) = state.db.get_task(id).await? else { continue };
+        // Moves only from the state just read: one put back meanwhile goes on
+        let unfinished = matches!(t.state.as_str(), "blocked" | "failed" | "backlog") || t.state == "ready" && t.held_at.is_some();
+        if unfinished && !missions::check_first(state, &t).await? {
+            let change = TaskChange { reason: Some("the goal's remediation was withdrawn".into()), ..TaskChange::default() };
+            let _ = missions::transition(state, &t.id, &t.state, "cancelled", Actor::Kwant, "kwant", change).await;
+        }
+    }
+    let over = state.db.mission_counts(&link.mission_id).await?.iter().all(|(s, _)| matches!(s.as_str(), "verified" | "cancelled"));
+    // Asked again: another goal may have joined it since
+    if over && !state.db.mission_shared(&link.mission_id, &link.goal_id).await? && state.db.set_mission_status(&link.mission_id, "active", "cancelled", Some("kwant")).await? {
+        missions::emit_mission(state, &link.mission_id).await;
+    }
+    Ok(())
+}
+
+const OPEN_ATTEMPTS: &str = "the open attempts";
+
+/// An open link's goal, tasks and mission, why they are the person's now, if they are, and whether
+/// another goal's open link shares the mission.
+struct Open {
+    goal: Goal,
+    inv: Option<Task>,
+    fix: Task,
+    mission: Option<Mission>,
+    theirs: Option<Theirs>,
+    others: bool,
+}
+
+/// What `link` stands for; None once its goal or its fix is gone.
+async fn read_open(state: &AppState, link: &GoalLink) -> Result<Option<Open>, DbError> {
+    let Some(goal) = state.db.get_goal(&link.goal_id).await? else { return Ok(None) };
+    let inv = if link.investigate_task_id.is_empty() { None } else { state.db.get_task(&link.investigate_task_id).await? };
+    let Some(fix) = state.db.get_task(&link.fix_task_id).await? else { return Ok(None) };
+    let mission = state.db.get_mission(&link.mission_id).await?;
+    let others = state.db.links_of_mission(&link.mission_id).await?.into_iter().any(|l| l.id != link.id && l.closed_at.is_none());
+    let theirs = theirs_of(state, link).await?;
+    // A task that moved meanwhile (tried again, say) and its history don't belong together
+    for t in inv.iter().chain([&fix]) {
+        if state.db.get_task(&t.id).await?.is_none_or(|n| n.state != t.state) {
+            return Err(DbError::Conflict("one of its tasks just changed".into()));
+        }
+    }
+    Ok(Some(Open { goal, inv, fix, mission, theirs, others }))
+}
+
+async fn settle_links(state: &AppState, now: i64, missed: &mut Missed) {
+    // A list that can't be read settles nothing
+    let open = state.db.open_attempts().await.unwrap_or_else(|e| {
+        missed.list(OPEN_ATTEMPTS, &e);
+        Vec::new()
+    });
+    for OpenAttempt { link, .. } in open {
+        // One that can't be read stays open for the next tick, and only its own folder waits for it
+        let link = match link {
+            Ok(l) => l,
+            Err(bad) => {
+                missed.row(&bad);
+                continue;
+            }
         };
-        let mission = state.db.get_mission(&link.mission_id).await.ok().flatten();
-        if goal.paused_at.is_some() || mission.as_ref().is_none_or(|m| m.status == "cancelled") {
-            cancel_mission(state, &link).await;
-            let _ = state.db.close_goal_link(link.id, "cancelled", now).await;
+        // What can't be read now decides nothing: the link stays open for the next tick
+        let Open { goal, inv, fix, mission, theirs, others } = match read_open(state, &link).await {
+            Ok(Some(o)) => o,
+            // The goal or its fix is gone
+            Ok(None) => {
+                let _ = state.db.close_goal_link(link.id, "cancelled", now).await;
+                continue;
+            }
+            Err(e) => {
+                missed.goal(&link.goal_id, "the goal, or its attempt's mission or tasks,", &e);
+                continue;
+            }
+        };
+        let tasks: Vec<&Task> = inv.iter().chain([&fix]).collect();
+        let was_stopped = goal.status == "needs_you" && goal.status_reason == "stopped";
+        let withdrawn = mission.as_ref().is_none_or(|m| m.status == "cancelled");
+        let waits = matches!(theirs, Some(Theirs::Stopped(_) | Theirs::CheckFirst));
+        // They tried the task again or cancelled it: the goal no longer waits for their check
+        if goal.status == "needs_you" && goal.status_reason == "check_first" && (withdrawn || !matches!(theirs, Some(Theirs::CheckFirst))) {
+            let _ = state.db.set_goal_status(&goal.id, "not_met", "", &["needs_you"], None).await;
+        }
+        // One that waits for the person stays as it is over a pause: nothing of it runs, and it still waits after
+        if goal.paused_at.is_some() && !waits || withdrawn {
+            let stop = match &theirs {
+                Some(Theirs::Stopped(s) | Theirs::StoppedThenCancelled(s)) => Some(s),
+                _ => None,
+            };
+            if let Some(s) = stop.filter(|_| goal.status != "met") {
+                say_stopped(state, &goal, &link, s).await;
+            }
+            if !cancel_mission(state, &link, &tasks, others).await {
+                continue;
+            }
+            let _ = state.db.close_goal_link(link.id, if stop.is_some() || was_stopped { "stopped" } else { "cancelled" }, now).await;
             continue;
         }
 
@@ -375,11 +752,60 @@ async fn settle_links(state: &AppState, now: i64) {
             if fix.state == "verified" {
                 finish_verified(state, &goal, &link, now).await;
             } else if !fix_running(&fix) || fix.held_at.is_some() {
-                cancel_mission(state, &link).await;
+                if !cancel_mission(state, &link, &tasks, others).await {
+                    continue;
+                }
                 let _ = state.db.close_goal_link(link.id, "not_needed", now).await;
-                let _ = state.db.add_goal_event(&goal.id, "withdrawn", "kwant", &json!({"mission_id": link.mission_id, "why": "the goal is met again"})).await;
+                // A fix that ended on a step to check did run, and stays on the board
+                if !(matches!(theirs, Some(Theirs::CheckFirst)) && matches!(fix.state.as_str(), "failed" | "blocked")) {
+                    let _ = state.db.add_goal_event(&goal.id, "withdrawn", "kwant", &json!({"mission_id": link.mission_id, "why": "the goal is met again"})).await;
+                }
             }
             continue;
+        }
+
+        match theirs {
+            // The person stopped the look or the fix: the attempt stays open and stopped until they
+            // try that task again, the goal passes or its mission is cancelled
+            Some(Theirs::Stopped(s)) => {
+                say_stopped(state, &goal, &link, &s).await;
+                continue;
+            }
+            // Then they cancelled it: this incident stays stopped, with nothing to try again
+            Some(Theirs::StoppedThenCancelled(s)) => {
+                say_stopped(state, &goal, &link, &s).await;
+                if cancel_mission(state, &link, &tasks, others).await {
+                    let _ = state.db.close_goal_link(link.id, "stopped", now).await;
+                }
+                continue;
+            }
+            // They cancelled it while it waited or ran: no failed attempt, so nothing reopens it
+            Some(Theirs::Cancelled) => {
+                if cancel_mission(state, &link, &tasks, others).await {
+                    let _ = state.db.close_goal_link(link.id, "cancelled", now).await;
+                }
+                continue;
+            }
+            // Its last step may have gone out: the attempt stays open until they tried the task
+            // again or cancelled it. The task itself already asks them, so no notice goes out
+            Some(Theirs::CheckFirst) => {
+                if !(goal.status == "needs_you" && goal.status_reason == "check_first") {
+                    let _ = state.db.set_goal_status(&goal.id, "needs_you", "check_first", &crate::server::goals::INCIDENT, None).await;
+                }
+                continue;
+            }
+            None => {}
+        }
+        if was_stopped {
+            // Something else cancelled the stopped task: this incident stays stopped too
+            if fix.state == "cancelled" || inv.as_ref().is_some_and(|i| i.state == "cancelled") {
+                if cancel_mission(state, &link, &tasks, others).await {
+                    let _ = state.db.close_goal_link(link.id, "stopped", now).await;
+                }
+                continue;
+            }
+            // They tried it again: the goal follows the same attempt from here
+            let _ = state.db.set_goal_status(&goal.id, "not_met", "", &["needs_you"], None).await;
         }
 
         // Investigate
@@ -393,9 +819,12 @@ async fn settle_links(state: &AppState, now: i64) {
                     }
                 }
                 "failed" | "blocked" | "cancelled" => {
+                    // Withdrawn first: one tried again meanwhile hasn't failed
+                    if !cancel_mission(state, &link, &tasks, others).await {
+                        continue;
+                    }
                     let why = inv.blocked_reason.clone().unwrap_or_else(|| format!("the investigation ended {}", inv.state));
                     let _ = state.db.add_goal_event(&goal.id, "investigated", "kwant", &json!({"task_id": inv.id, "mission_id": link.mission_id, "failed": true, "summary": untrusted(&why, 400), "attempt": link.attempt})).await;
-                    cancel_mission(state, &link).await;
                     let _ = state.db.close_goal_link(link.id, "failed", now).await;
                     continue;
                 }
@@ -410,13 +839,16 @@ async fn settle_links(state: &AppState, now: i64) {
                 let _ = state.db.set_goal_status(&goal.id, "fixing", "", &[], None).await;
             }
             "cancelled" => {
-                cancel_mission(state, &link).await;
-                let _ = state.db.close_goal_link(link.id, "cancelled", now).await;
+                if cancel_mission(state, &link, &tasks, others).await {
+                    let _ = state.db.close_goal_link(link.id, "cancelled", now).await;
+                }
             }
             "failed" => {
+                if !cancel_mission(state, &link, &tasks, others).await {
+                    continue;
+                }
                 let why = fix.blocked_reason.clone().unwrap_or_else(|| format!("the fix ended {}", fix.state));
                 let _ = state.db.add_goal_event(&goal.id, "fix_failed", "kwant", &json!({"task_id": fix.id, "mission_id": link.mission_id, "summary": untrusted(&why, 400), "attempt": link.attempt})).await;
-                cancel_mission(state, &link).await;
                 let _ = state.db.close_goal_link(link.id, "failed", now).await;
             }
             "verified" => {
@@ -517,69 +949,192 @@ struct Holder {
     joinable: bool,
 }
 
-async fn holder_of(state: &AppState, link: &GoalLink) -> Holder {
-    let fix = state.db.get_task(&link.fix_task_id).await.ok().flatten();
-    Holder {
+async fn holder_of(state: &AppState, link: &GoalLink) -> Result<Holder, DbError> {
+    let fix = state.db.get_task(&link.fix_task_id).await?;
+    Ok(Holder {
         goal_id: link.goal_id.clone(),
         mission_id: link.mission_id.clone(),
         incident_at: link.incident_at,
         investigate_task_id: link.investigate_task_id.clone(),
         fix_task_id: link.fix_task_id.clone(),
         joinable: fix.is_some_and(|t| matches!(t.state.as_str(), "backlog" | "ready")),
-    }
+    })
 }
 
-async fn open_remediations(state: &AppState, now: i64) {
-    let mut cands = state.db.remediation_candidates().await.unwrap_or_default();
+/// What decides whether a goal gets an attempt now.
+struct Due {
+    /// Another goal's fix broke it: the person's to settle.
+    conflict: bool,
+    /// A check after another goal's fix is still to come.
+    recheck: bool,
+    incident_at: i64,
+    /// Its newest attempt, of any incident.
+    last: Option<GoalLink>,
+    attempts: i64,
+    fixes_today: i64,
+    spent: i64,
+    last_closed: Option<i64>,
+    left: Leftovers,
+}
+
+/// Reads all of it or nothing: a failed read must never count as "no attempt yet" or "nothing spent".
+async fn read_due(state: &AppState, goal: &Goal, now: i64) -> Result<Due, DbError> {
+    let db = &state.db;
+    let incident_at = db.goal_incident_start(&goal.id).await?.unwrap_or(goal.updated_at);
+    Ok(Due {
+        conflict: db.last_goal_event_of(&goal.id, &["met", "conflict"]).await?.as_deref() == Some("conflict"),
+        recheck: db.goal_recheck_after(&goal.id, now - RECHECK_TTL_MS).await?.is_some(),
+        incident_at,
+        last: db.goal_links(&goal.id, 1).await?.into_iter().next(),
+        attempts: db.attempts_since(&goal.id, incident_at).await?,
+        fixes_today: db.attempts_since(&goal.id, now - DAY_MS).await?,
+        spent: db.goal_spent_tokens(&goal.id).await?,
+        last_closed: db.last_link_closed_at(&goal.id).await?,
+        left: leftovers(state, &goal.id).await?,
+    })
+}
+
+async fn open_remediations(state: &AppState, now: i64, missed: &mut Missed) {
+    let cands = state.db.remediation_candidates().await.unwrap_or_else(|e| {
+        missed.list("the goals to restore", &e);
+        Vec::new()
+    });
     let mut keyed = Vec::new();
-    for g in cands.drain(..) {
-        if state.db.last_goal_event_of(&g.id, &["met", "conflict"]).await.ok().flatten().as_deref() == Some("conflict") {
+    for g in cands {
+        // One that can't be read has no open attempt, so no other goal waits for it
+        let g = match g {
+            Ok(g) => g,
+            Err(bad) => {
+                missed.row(&bad);
+                continue;
+            }
+        };
+        // What can't be read now decides nothing: the goal stays as it is for the next tick
+        let due = match read_due(state, &g, now).await {
+            Ok(d) => d,
+            Err(e) => {
+                missed.goal(&g.id, "what it already tried", &e);
+                continue;
+            }
+        };
+        if due.conflict {
             // A conflict is the person's to settle; the goal stays needs_you, no fix
             let _ = state.db.set_goal_status(&g.id, "needs_you", "conflict", &[], None).await;
             continue;
         }
-        if state.db.goal_recheck_after(&g.id, now - RECHECK_TTL_MS).await.ok().flatten().is_some() {
+        if due.recheck {
             continue;
         }
-        let incident = incident_of(state, &g).await;
-        // The person cancelled this incident's mission: it is theirs now, nothing reopens it
-        let last = state.db.goal_links(&g.id, 1).await.ok().and_then(|l| l.into_iter().next());
-        if last.is_some_and(|l| l.outcome.as_deref() == Some("cancelled") && l.closed_at.is_some_and(|c| c >= incident)) {
-            let _ = state.db.set_goal_status(&g.id, "needs_you", "declined", &[], None).await;
+        // The person cancelled this incident's mission, or stopped its work and then cancelled it:
+        // it is theirs now, nothing reopens it
+        let reason = due.last.as_ref().filter(|l| l.closed_at.is_some_and(|c| c >= due.incident_at)).and_then(|l| match l.outcome.as_deref() {
+            Some("cancelled") => Some("declined"),
+            Some("stopped") => Some("stopped"),
+            _ => None,
+        });
+        if let Some(reason) = reason {
+            let _ = state.db.set_goal_status(&g.id, "needs_you", reason, &[], None).await;
             continue;
         }
-        keyed.push((g, incident));
+        // An earlier incident's task still waits for their check: the goal waits with it. The task
+        // itself already asks them, so no notice goes out
+        if due.left.asks {
+            let _ = state.db.set_goal_status(&g.id, "needs_you", "check_first", &crate::server::goals::INCIDENT, None).await;
+            continue;
+        }
+        keyed.push((g, due));
     }
-    keyed.sort_by(|a, b| (a.0.priority, a.1, &a.0.id).cmp(&(b.0.priority, b.1, &b.0.id)));
+    keyed.sort_by(|a, b| (a.0.priority, a.1.incident_at, &a.0.id).cmp(&(b.0.priority, b.1.incident_at, &b.0.id)));
 
-    let open = open_links_of_goal(state).await;
-    let mut holders: std::collections::HashMap<(String, String), Holder> = std::collections::HashMap::new();
-    for (link, _space, _folder, _) in &open {
-        let Ok(Some(holder)) = state.db.get_goal(&link.goal_id).await else { continue };
-        holders.entry(incident_key(state, &holder)).or_insert(holder_of(state, link).await);
+    let open = match state.db.open_attempts().await {
+        Ok(o) => o,
+        // Which folders already have an attempt can't be read now: none opens in this tick
+        Err(e) => {
+            missed.list(OPEN_ATTEMPTS, &e);
+            return;
+        }
+    };
+    let mut holders: HashMap<IncidentKey, Holder> = HashMap::new();
+    // Folders, with the goals whose open attempt can't be read now, and whole spaces with such an
+    // attempt ([`settle_links`] said so)
+    let mut unread: HashMap<IncidentKey, Vec<Goal>> = HashMap::new();
+    let mut unread_spaces = HashSet::new();
+    for OpenAttempt { link, space } in &open {
+        // Not even its space is known: it could be in any
+        let Some(space) = space else { return };
+        let waits = match link {
+            Ok(l) => waits_for_person(state, l).await.ok(),
+            Err(_) => None,
+        };
+        // One that waits for the person runs nothing: other goals of the folder neither wait for it nor join it
+        if waits == Some(true) {
+            continue;
+        }
+        let goal_id = match link {
+            Ok(l) => Some(&l.goal_id),
+            Err(bad) => bad.goal_id.as_ref(),
+        };
+        let goal = match goal_id {
+            Some(id) => state.db.get_goal(id).await.ok(),
+            None => None,
+        };
+        let goal = match goal {
+            Some(Some(g)) => g,
+            Some(None) => continue,
+            // Without its goal the folder isn't known, only the space
+            None => {
+                unread_spaces.insert(space.as_str());
+                continue;
+            }
+        };
+        let key = incident_key(state, &goal);
+        let holder = match link {
+            Ok(l) if waits.is_some() => holder_of(state, l).await.ok(),
+            _ => None,
+        };
+        match holder {
+            Some(h) => {
+                holders.entry(key).or_insert(h);
+            }
+            None => {
+                unread.entry(key).or_default().push(goal);
+            }
+        }
     }
 
-    for (goal, incident_at) in keyed {
-        let attempts = state.db.attempts_since(&goal.id, incident_at).await.unwrap_or(0);
-        let fixes_today = state.db.attempts_since(&goal.id, now - DAY_MS).await.unwrap_or(0);
-        let spent = state.db.goal_spent_tokens(&goal.id).await.unwrap_or(0);
-        let last_closed = state.db.last_link_closed_at(&goal.id).await.ok().flatten();
-        match gate(attempts, fixes_today, goal.max_fixes_per_day, goal.budget_tokens, spent, last_closed, now) {
+    let mut held = Vec::new();
+    for (goal, due) in keyed {
+        let Due { incident_at, attempts, spent, .. } = due;
+        let last_failed = due.last.is_some_and(|l| l.outcome.as_deref() == Some("failed"));
+        let key = incident_key(state, &goal);
+        // An earlier incident's task runs again: nothing opens beside it. Another goal's open
+        // attempt on that same mission is waited for or joined as any other
+        if !due.left.running.iter().all(|m| holders.get(&key).is_some_and(|h| h.mission_id == *m)) {
+            continue;
+        }
+        match gate(attempts, due.fixes_today, goal.max_fixes_per_day, goal.budget_tokens, spent, due.last_closed, now) {
             Gate::Wait => continue,
             Gate::Stop(reason) => {
-                stop(state, &goal, reason, incident_at).await;
+                stop(state, &goal, reason, last_failed, incident_at).await;
                 continue;
             }
             Gate::Go => {}
         }
-        let key = incident_key(state, &goal);
+        // The folder's open remediation can't be read now: look on the next tick
+        if unread.contains_key(&key) || unread_spaces.contains(goal.space_id.as_str()) {
+            // With one that can be read ahead of it, it would wait for that or join it
+            if !holders.contains_key(&key) {
+                held.push((goal, key));
+            }
+            continue;
+        }
         match holders.get(&key) {
-            None => match open_mission(state, &goal, incident_at, attempts, now).await {
+            None => match open_mission(state, &goal, incident_at, attempts, spent, now).await {
                 Ok(h) => {
                     holders.insert(key, h);
                 }
                 // None of its required checks is one a Fix can test: the person hears why, once
-                Err(NoMission::NoFixCheck) => stop(state, &goal, "no_fix_check", incident_at).await,
+                Err(NoMission::NoFixCheck) => stop(state, &goal, "no_fix_check", last_failed, incident_at).await,
                 Err(NoMission::NotNow) => {}
             },
             Some(h) if (incident_at - h.incident_at).abs() <= GROUP_MS && h.joinable => {
@@ -591,11 +1146,47 @@ async fn open_remediations(state: &AppState, now: i64) {
             }
         }
     }
+    for (goal, key) in state.goals_unread.held_long(held, now) {
+        // With one somewhere in the space too, letting go of the folder's own frees nothing
+        let blockers = unread.get(&key).filter(|_| !unread_spaces.contains(key.0.as_str())).map(Vec::as_slice).unwrap_or_default();
+        say_held(state, &goal, blockers).await;
+    }
 }
 
-async fn stop(state: &AppState, goal: &Goal, reason: &'static str, incident_at: i64) {
+/// The goal's timeline says that no fix starts for it, since an open attempt can't be read: once per
+/// incident, never sent. `blockers` are the goals of its folder with such an attempt, none when the
+/// folder isn't known. The one to delete is named only when that lets the folder go.
+async fn say_held(state: &AppState, goal: &Goal, blockers: &[Goal]) {
+    // As in `goal_incident_start`, a `met` ends the incident. What can't be read now is said on a later tick
+    match state.db.last_goal_event_of(&goal.id, &["met", "no_new_fix"]).await {
+        Ok(last) if last.as_deref() != Some("no_new_fix") => {}
+        _ => return,
+    }
+    // No fix would start for it anyway ([`NoMission::NoFixCheck`])
+    if !state.db.goal_checks(&goal.id).await.is_ok_and(|c| !plan_checks(&c).is_empty()) {
+        return;
+    }
+    let detail = match blockers {
+        [one] if can_withdraw(state, &one.id).await => json!({"goal_title": untrusted(&one.title, 200)}),
+        _ => json!({}),
+    };
+    let _ = state.db.add_goal_event(&goal.id, "no_new_fix", "kwant", &detail).await;
+}
+
+/// Whether [`withdraw_for_delete`] can read what it needs of the goal's attempts now: a goal is only
+/// deleted then.
+async fn can_withdraw(state: &AppState, goal_id: &str) -> bool {
+    let Ok(all) = state.db.goal_withdrawals(goal_id).await else { return false };
+    for w in all {
+        if state.db.mission_mates(&w.mission_id, goal_id).await.is_err() {
+            return false;
+        }
+    }
+    true
+}
+
+async fn stop(state: &AppState, goal: &Goal, reason: &'static str, last_failed: bool, incident_at: i64) {
     // Two attempts that both failed read as a failed fix; two that ran but didn't restore it as attempts used up
-    let last_failed = state.db.goal_links(&goal.id, 1).await.ok().and_then(|l| l.into_iter().next()).is_some_and(|l| l.outcome.as_deref() == Some("failed"));
     let reason = if reason == "max_attempts" && last_failed { "fix_failed" } else { reason };
     let _ = state.db.set_goal_status(&goal.id, "needs_you", reason, &[], None).await;
     if told_this_incident(state, goal, &["needs_you"], incident_at).await {
@@ -631,7 +1222,7 @@ enum NoMission {
     NotNow,
 }
 
-async fn open_mission(state: &AppState, goal: &Goal, incident_at: i64, attempts: i64, now: i64) -> Result<Holder, NoMission> {
+async fn open_mission(state: &AppState, goal: &Goal, incident_at: i64, attempts: i64, spent: i64, now: i64) -> Result<Holder, NoMission> {
     let space = SpaceId::new(goal.space_id.as_str());
     let lead = missions::bot_in_space(state, &space, &goal.kwant_id).await.ok_or(NoMission::NotNow)?;
     let checks = state.db.goal_checks(&goal.id).await.map_err(|_| NoMission::NotNow)?;
@@ -642,7 +1233,7 @@ async fn open_mission(state: &AppState, goal: &Goal, incident_at: i64, attempts:
     }
     let attempt = attempts + 1;
     let mission_budget = if goal.budget_tokens > 0 {
-        let left = goal.budget_tokens - state.db.goal_spent_tokens(&goal.id).await.unwrap_or(0);
+        let left = goal.budget_tokens - spent;
         Some(left.clamp(missions::BUDGET_RANGE.0, missions::BUDGET_RANGE.1))
     } else {
         None
@@ -752,8 +1343,11 @@ async fn join_mission(state: &AppState, goal: &Goal, incident_at: i64, attempts:
 // -- what the API adds to a goal ---------------------------------------------------------------
 
 /// The held Fix the person can start (`POST /api/tasks/:id/run`): never Investigate, and None
-/// once it has started or when none is held.
+/// once it has started, when none is held, or while the look it needs waits for the person.
 async fn run_task_of(state: &AppState, link: &GoalLink) -> Option<String> {
+    if matches!(waits_for_person(state, link).await, Ok(true)) {
+        return None;
+    }
     let fix = state.db.get_task(&link.fix_task_id).await.ok().flatten()?;
     (fix.held_at.is_some() && matches!(fix.state.as_str(), "ready" | "backlog")).then_some(fix.id)
 }
@@ -824,7 +1418,7 @@ pub async fn missions_of(state: &AppState, goal: &Goal) -> Vec<serde_json::Value
             "fix_task_id": l.fix_task_id,
             "run_task_id": if open { json!(run_task_of(state, &l).await) } else { serde_json::Value::Null },
             "declined_at": l.declined_at,
-            "archived": !open && matches!(l.outcome.as_deref(), Some("verified" | "not_needed")),
+            "archived": !open && matches!(l.outcome.as_deref(), Some("verified" | "not_needed")) && mission.as_ref().is_none_or(|m| m.status != "active"),
         }));
     }
     out
@@ -936,7 +1530,10 @@ async fn do_always_fix(state: &AppState, id: &str) -> Result<serde_json::Value, 
                 let _ = state.db.add_goal_event(id, "fix_approved", "person", &json!({"task_id": link.fix_task_id, "mission_id": link.mission_id, "via": "always_fix"})).await;
             }
             missions::emit_task_id(state, &link.fix_task_id).await;
-            let _ = state.db.set_goal_status(id, "fixing", "", &[], None).await;
+            // One that waits for the person starts nothing yet: the goal goes on saying so
+            if matches!(waits_for_person(state, &link).await, Ok(false)) {
+                let _ = state.db.set_goal_status(id, "fixing", "", &[], None).await;
+            }
             state.scheduler_wake.notify_one();
         }
     }
@@ -1153,7 +1750,8 @@ where
     let key = watch_key(state, space_id);
     DRAFT_WATCH.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone(), DraftWatch { kwant_id: kwant_id.into(), ..Default::default() });
     let guard = WatchGuard(key);
-    let reply = turn.await;
+    // Reads like a failed chat reply; the whole text first, then the limit
+    let reply = turn.await.map_err(|e| crate::server::routes::clean_failure(&e, None));
     let watch = DRAFT_WATCH.lock().unwrap_or_else(|e| e.into_inner()).remove(&guard.0).unwrap_or_default();
     drop(guard);
     if let Err(e) = &reply {
@@ -1230,6 +1828,8 @@ pub async fn draft(State(state): State<AppState>, Json(body): Json<DraftBody>) -
                 Ok(scope) => {
                     let mut opts = TurnOpts::always_asking("Goal draft");
                     (opts.unsaved, opts.quiet_failure, opts.purpose) = (true, true, Some(DRAFT_PURPOSE.into()));
+                    // An engine result flagged as an error is the reason, not "it didn’t propose any checks"
+                    (opts.error_result_fails, opts.clean_error) = (true, true);
                     tokio::time::timeout(DRAFT_TIMEOUT, turn_once(&scope, &bot, prompt, opts)).await.unwrap_or_else(|_| Err("the draft took longer than ten minutes".into()))
                 }
                 Err(e) => Err(e),

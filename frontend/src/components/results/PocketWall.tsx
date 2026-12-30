@@ -39,6 +39,7 @@ import { linkUrl, pocketApi, PocketApiError, wallPhotoUrl, wallZipUrl } from '..
 import { useMedia } from '../../useMedia';
 import { useFocusAfterRender } from '../../focusAfterRender';
 import { BTN, Bar, Callout, GHOST, HALF, ICON, LATER_CLS, LaterButton, PRIMARY, Row, STOP } from './pocketParts';
+import { copyText } from '../../copyText';
 
 // ---------------------------------------------------------------------------------------------------
 // Validator
@@ -661,12 +662,7 @@ const WallActions: React.FC<{
   const full = 'col-span-2 sm:col-span-1';
   const share = async () => {
     if (!joinUrl) return;
-    try {
-      await navigator.clipboard.writeText(`Add your photos to ${block.name}: ${joinUrl}`);
-      setCopied('yes');
-    } catch {
-      setCopied('failed');
-    }
+    setCopied((await copyText(`Add your photos to ${block.name}: ${joinUrl}`)) ? 'yes' : 'failed');
   };
   const bigScreen = async () => {
     if (!joinUrl) return;

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import ts from 'typescript';
+import { transpile } from './transpile.mjs';
 
 // 33c: the lead's hand-off card (and the add-on card) sometimes showed in the team chat only after a reload. A load of
 // the chat started just before the server saved the card and came back just after the card arrived live. It was still
@@ -9,7 +9,7 @@ import ts from 'typescript';
 
 const load = async (path) => {
   const source = await readFile(new URL(path, import.meta.url), 'utf8');
-  const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext } });
+  const outputText = await transpile(source);
   return import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`);
 };
 

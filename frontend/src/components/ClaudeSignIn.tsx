@@ -9,9 +9,9 @@ import { inDesktopApp } from '../externalLinks';
 const POLL_MS = 2000;
 
 const primaryBtn =
-  'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-meta font-medium text-white bg-sky-600 hover:bg-sky-700 disabled:opacity-50 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400';
+  'inline-flex items-center gap-1.5 px-2.5 py-1 max-sm:min-h-11 rounded-md text-meta font-medium text-white bg-sky-600 hover:bg-sky-700 disabled:opacity-50 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400';
 const quietBtn =
-  'inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-meta font-medium text-zinc-300 border border-zinc-700 hover:text-zinc-100 hover:border-zinc-500 disabled:opacity-50 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400';
+  'inline-flex items-center gap-1.5 px-2 py-1 max-sm:min-h-11 rounded-md text-meta font-medium text-zinc-300 border border-zinc-700 hover:text-zinc-100 hover:border-zinc-500 disabled:opacity-50 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400';
 const link = 'inline-flex items-center gap-1 font-medium text-sky-300 underline underline-offset-2 hover:text-sky-200';
 
 /** A blank tab opened while the click still counts as a user gesture, so popup blockers allow it.
@@ -32,8 +32,10 @@ function openBlankTab(): Window | null {
  * The Claude row's "Sign in with Claude": starts Claude Code's sign-in on the server, opens the
  * claude.ai link in a new tab and takes the code claude.ai shows back. `onSignedIn` runs once the
  * server has re-checked Claude, so reloading the engines shows it Ready.
+ *
+ * `again`: a new sign-in while the old one still works. The old one stays until the new one is finished.
  */
-export const ClaudeSignIn: React.FC<{ onSignedIn: () => void; focusRequest?: number }> = ({ onSignedIn, focusRequest }) => {
+export const ClaudeSignIn: React.FC<{ onSignedIn: () => void | Promise<void>; focusRequest?: number; again?: boolean }> = ({ onSignedIn, focusRequest, again = false }) => {
   const [session, setSession] = useState<ClaudeLoginSession | null>(null);
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState<'start' | 'code' | 'cancel' | null>(null);
@@ -182,9 +184,11 @@ export const ClaudeSignIn: React.FC<{ onSignedIn: () => void; focusRequest?: num
     if (session?.state === 'done' && doneFor.current !== session.session_id) {
       doneFor.current = session.session_id;
       playSfx('coin');
-      onSignedIn();
+      const updated = onSignedIn();
+      // Still here after the update (the new sign-in ends soon too): offer the button again.
+      if (again) void Promise.resolve(updated).then(() => alive.current && setSession(null), () => alive.current && setSession(null));
     }
-  }, [session, onSignedIn]);
+  }, [session, onSignedIn, again]);
 
   // Focus follows the step: the code box once the link is out, Try again after a failure.
   useEffect(() => {
@@ -206,14 +210,15 @@ export const ClaudeSignIn: React.FC<{ onSignedIn: () => void; focusRequest?: num
   const url = session && isClaudeSignInUrl(session.url) ? session.url : null;
 
   return (
-    <div className="mt-2 space-y-2" data-login-state={state ?? 'idle'}>
+    // Next to Sign out while idle; a step under way takes the whole line.
+    <div className={!again ? 'mt-2 space-y-2' : showStart && !error ? '' : 'w-full space-y-2'} data-login-state={state ?? 'idle'}>
       {showStart && (
         <div className="flex items-center gap-2 flex-wrap">
-          <button ref={startRef} type="button" onClick={start} disabled={busy === 'start'} className={primaryBtn}>
+          <button ref={startRef} type="button" onClick={start} disabled={busy === 'start'} className={primaryBtn} data-sign-in-again={again ? '' : undefined}>
             {busy === 'start' ? <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <LogIn size={12} aria-hidden="true" />}
-            {busy === 'start' ? 'Starting…' : 'Sign in with Claude'}
+            {busy === 'start' ? 'Starting…' : again ? 'Sign in again' : 'Sign in with Claude'}
           </button>
-          <span className="text-meta text-zinc-500">Opens claude.ai in a new tab, then you paste back a one-time code.</span>
+          {!again && <span className="text-meta text-zinc-500">Opens claude.ai in a new tab, then you paste back a one-time code.</span>}
         </div>
       )}
 
@@ -302,8 +307,8 @@ export const ClaudeSignIn: React.FC<{ onSignedIn: () => void; focusRequest?: num
   );
 };
 
-/** "Sign out" on a Ready Claude row, behind a confirm dialog. `onSignedOut` gets the new engine list. */
-export const ClaudeSignOut: React.FC<{ onSignedOut: (engines: EngineInfo[]) => void }> = ({ onSignedOut }) => {
+/** "Sign out" on a Ready Claude row, behind a confirm dialog. `onSignedOut` gets the new engine list. `beside`: next to another button, so no space above. */
+export const ClaudeSignOut: React.FC<{ onSignedOut: (engines: EngineInfo[]) => void; beside?: boolean }> = ({ onSignedOut, beside = false }) => {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -362,7 +367,7 @@ export const ClaudeSignOut: React.FC<{ onSignedOut: (engines: EngineInfo[]) => v
           playSfx('click');
           setOpen(true);
         }}
-        className="mt-1 inline-flex items-center gap-1 text-meta text-zinc-500 hover:text-bad underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 rounded"
+        className={`${beside ? '' : 'mt-1 '}inline-flex items-center gap-1 text-meta text-zinc-500 hover:text-bad underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 rounded`}
       >
         <LogOut size={10} aria-hidden="true" /> Sign out
       </button>

@@ -2,7 +2,7 @@
 // that the queue is the page and an item opens as a full page. The queue keeps H5's order and adds
 // To review between Failed or stuck and Finished. Questions, approvals and finished work behave as they
 // did on the old page; review items and the Low-risk card open in the item pane.
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -40,6 +40,8 @@ import { usePhoneLayout } from '../usePhoneLayout';
 import { approvalFromAway, awayTitle, lateAnswerText } from '../approvals';
 import { type HumanStep, toolsFixOf } from '../humanSteps';
 import { ApprovalDecision, AwayItem, awayApi, failureNotice, resolveFromList, awaySummary, itemLabel, questionJob, stoppedAction, windowLabel, handOffRetryTask, handOffRetryError, handOffRetryFinal, HAND_OFF_RETRY_HINT } from '../away';
+import { NOT_NOW } from '../checkFirst';
+import { useFocusAfterRender } from '../focusAfterRender';
 import { type FoldedHandoff, InboxItem, ReviewItem, isBeingChecked, isRechecking, isReview, pendingHeld, reviewWord, wallNext } from '../api/inbox';
 import { pocketApi, wallPhotoUrl } from '../pocketApi';
 import {
@@ -52,6 +54,7 @@ import {
   loadInbox,
   loadOlder,
   refreshInbox,
+  retryBatch,
   showMoreOlder,
   toggleOlder,
   leaveInbox, nextAfter,
@@ -68,6 +71,7 @@ import {
   inboxStore,
 } from '../inboxStore';
 import { atClock, localClock } from '../clock';
+import { checkFirst, isStuck } from '../askHere';
 import { runAgain, runAgainId } from '../routineRunAgain';
 import { fixLabel } from '../toolFailures';
 import { OlderResults } from './OlderResults';
@@ -263,12 +267,38 @@ const AwaySubline: React.FC<{ item: InboxItem }> = ({ item }) => {
   const asked = item.kind === 'approval' && typeof item.question === 'string' && !!item.question.trim();
   const use = asked ? awayTitle(item as AwayItem) : '';
   const Icon = tone === 'amber' ? Hand : tone === 'rose' ? AlertTriangle : tone === 'emerald' ? Check : tone === 'sky' ? Eye : CircleDashed;
+  const word = (
+    <span className={`shrink-0 inline-flex items-center gap-1 font-semibold ${toneText}`} data-status-word>
+      <Icon size={12} strokeWidth={2.25} aria-hidden="true" />
+      {label}
+    </span>
+  );
+  // A routine run to check first: the sentence gets its own two lines, so what to check isn't cut away next to Run again.
+  if (checkFirst(item as AwayItem)) {
+    return (
+      <>
+        {word}
+        <span className="mt-0.5 line-clamp-2 text-zinc-400" data-check-first>
+          {sum}
+        </span>
+      </>
+    );
+  }
+  // Stuck work: a line that doesn't fit beside the word gets two of its own below it, so the reason isn't cut away. A
+  // change's line names the change, which is the row's title right below, so the row leaves the name out.
+  if (showSum && isStuck(item as AwayItem)) {
+    return (
+      <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0">
+        {word}
+        <span className="min-w-0 line-clamp-2 text-zinc-400" data-stuck-why>
+          {sum.replace(` of “${item.title}”`, '')}
+        </span>
+      </span>
+    );
+  }
   return (
     <span className="flex items-center gap-1.5 min-w-0">
-      <span className={`shrink-0 inline-flex items-center gap-1 font-semibold ${toneText}`} data-status-word>
-        <Icon size={12} strokeWidth={2.25} aria-hidden="true" />
-        {label}
-      </span>
+      {word}
       {showSum && (
         <span className="min-w-0 truncate text-zinc-400" data-stopped-why={stoppedWhy ? '' : undefined}>
           {stoppedWhy ? `· ${sum}` : sum}
@@ -715,13 +745,29 @@ const ProgressBar: React.FC<{ rows: BatchRow[] }> = ({ rows }) => {
   );
 };
 
-const BatchCard: React.FC<{ items: InboxItem[]; selected: boolean; focusable: boolean; wide: boolean; onPick: () => void }> = ({ items, selected, focusable, wide, onPick }) => {
+const BatchCard: React.FC<{ items: InboxItem[]; selected: boolean; focusable: boolean; wide: boolean; onPick: () => void; hadFocus: React.MutableRefObject<boolean> }> = ({ items, selected, focusable, wide, onPick, hadFocus }) => {
   const { batch, busy } = useInbox();
+  const card = useRef<HTMLLIElement>(null);
+  // Tells the page when the card leaves with the focus in it. Chrome drops the focus as soon as the pressed button is
+  // disabled, so the last place that had it counts while nothing else has taken it.
+  useLayoutEffect(() => {
+    const el = card.current;
+    let last = false;
+    const onFocus = (e: FocusEvent) => {
+      last = !!el?.contains(e.target as Node);
+    };
+    document.addEventListener('focusin', onFocus);
+    return () => {
+      document.removeEventListener('focusin', onFocus);
+      const at = document.activeElement;
+      if (last && (!at || at === document.body || el?.contains(at))) hadFocus.current = true;
+    };
+  }, [hadFocus]);
   const running = !!batch?.running;
   const n = running ? batch!.rows.length : items.length;
   const people = running ? batch!.rows : items;
   return (
-    <li role="presentation" className={rowCard(selected)} data-batch-card>
+    <li ref={card} role="presentation" className={rowCard(selected)} data-batch-card>
       <div
         role="option"
         id="inbox-opt-batch"
@@ -823,7 +869,7 @@ export const BatchPane: React.FC<{ wide: boolean; onOpenItem: (id: string) => vo
             head={summary.head}
             why={summary.why}
             details={summary.details}
-            action={{ label: summary.retry === 1 ? 'Try again' : `Try all ${summary.retry} again`, busy: busy !== null, busyLabel: 'Approving…', onClick: () => void approveAll() }}
+            action={{ label: summary.retry === 1 ? 'Try again' : `Try all ${summary.retry} again`, busy: busy !== null, busyLabel: 'Approving…', onClick: () => void retryBatch() }}
           />
         ) : (
         <section className="rounded-xl border border-ok/25 bg-ok/5 p-3 space-y-2">
@@ -1101,6 +1147,8 @@ export const InboxNew: React.FC<InboxNewProps> = ({
   const data = useMemo(() => withoutDeskItems(inbox), [inbox]);
   const listRef = useRef<HTMLDivElement>(null);
   const paneRef = useRef<HTMLDivElement>(null);
+  const statusRef = useRef<HTMLDivElement>(null);
+  const cardHadFocus = useRef(false);
   const onCountsRef = useRef(onCounts);
   onCountsRef.current = onCounts;
 
@@ -1132,6 +1180,11 @@ export const InboxNew: React.FC<InboxNewProps> = ({
   const sections = data ? sectionItems(data) : null;
   const bItems = batchItems(data);
   const showBatch = !!data?.batch && (bItems.length >= 2 || !!st.batch?.running);
+  // The batch card left with the focus in it: the pane beside it takes it (or the status line), not the top of the page.
+  useLayoutEffect(() => {
+    if (cardHadFocus.current && !showBatch) (paneRef.current ?? statusRef.current)?.focus({ preventScroll: true });
+    cardHadFocus.current = false;
+  });
   const folded = new Set([...Object.values(sections?.runFor ?? {}), ...Object.values(sections?.handoffFor ?? {})].map((r) => r.id));
   const selectable = data ? [...data.items.filter((i) => opensInPane(i) && !folded.has(i.id)).map((i) => i.id), ...(showBatch ? ['batch'] : [])] : [];
   const selItem =
@@ -1215,6 +1268,7 @@ export const InboxNew: React.FC<InboxNewProps> = ({
   const onRetry = (item: InboxItem, approvalId: string) => act(item, () => awayApi.retryApproval(approvalId));
   // failed-handoff-retry: reruns the hand-off's board task, which sends the result back to the chat that asked.
   // The row says "Sent again" until it leaves the list; an error stays on the row, as well as in the notice.
+  const focusAfterRender = useFocusAfterRender();
   const [retried, setRetried] = useState<Record<string, { sent: true } | { error: string; final?: boolean }>>({});
   useEffect(() => {
     setRetried((was) => {
@@ -1227,9 +1281,16 @@ export const InboxNew: React.FC<InboxNewProps> = ({
   const onRetryTask = async (item: InboxItem, taskId: string) => {
     if (inboxStore.get().busy) return;
     const title = awayTitle(item as AwayItem);
+    const pressed = document.activeElement as HTMLElement | null;
+    const { notice: shown } = inboxStore.get();
     inboxStore.patch({ busy: item.id, notice: null });
     try {
-      await awayApi.retryTask(taskId);
+      if ((await awayApi.retryTask(taskId)) === NOT_NOW) {
+        // Nothing was sent: the row is as it was, and its button has focus again.
+        inboxStore.patch({ busy: null, notice: shown });
+        focusAfterRender(() => (document.activeElement === document.body ? pressed : null));
+        return;
+      }
       setRetried((was) => ({ ...was, [item.id]: { sent: true } }));
       inboxStore.patch({ busy: null, notice: { text: `Sent again: “${title}”. ${HAND_OFF_RETRY_HINT}`, tone: 'ok' } });
     } catch (err) {
@@ -1345,7 +1406,7 @@ export const InboxNew: React.FC<InboxNewProps> = ({
   );
 
   const status = (
-    <div role="status" aria-live="polite" data-inbox-status>
+    <div ref={statusRef} tabIndex={-1} role="status" aria-live="polite" className="outline-none" data-inbox-status>
       {notice && (
         <p
           className={`px-3 py-2 rounded-lg border text-meta ${
@@ -1452,6 +1513,7 @@ export const InboxNew: React.FC<InboxNewProps> = ({
                           focusable={firstFocusable === 'batch'}
                           wide={wide}
                           onPick={() => select('batch')}
+                          hadFocus={cardHadFocus}
                         />
                       )}
                     </ul>
@@ -1539,7 +1601,7 @@ export const InboxNew: React.FC<InboxNewProps> = ({
           {header}
           {queue}
         </div>
-        <div ref={paneRef} role="region" aria-label={paneLabel} className={`flex-1 min-w-0 overflow-y-auto px-6 pt-4 ${error ? 'opacity-60' : ''}`} data-item-pane>
+        <div ref={paneRef} tabIndex={-1} role="region" aria-label={paneLabel} className={`flex-1 min-w-0 overflow-y-auto px-6 pt-4 outline-none ${error ? 'opacity-60' : ''}`} data-item-pane>
           <div className="max-w-[640px] min-h-full flex flex-col pb-4">
             {crumbBar}
             <div className="flex-1">{paneBody}</div>

@@ -4,6 +4,7 @@ import { BudgetPausedMeta, HandoffCappedMeta, handoffCappedText, isAlreadyContin
 import { compactTokens } from '../modelUsage';
 import { ExpiredApproval, Interruption, RetryState, RetryTarget, fixAccountLabel, interruptionText, runRetryOnce } from '../interruptions';
 import { HAND_OFF_RETRY_HINT } from '../away';
+import { useRetryFocus } from '../focusAfterRender';
 
 /** A note kwnt itself wrote (e.g. "Growth wasn't asked: …"): a quiet line, not a bot's reply. */
 export const SystemNotice: React.FC<{ messageId: string; text: string; flash?: boolean }> = ({ messageId, text, flash }) => (
@@ -13,7 +14,7 @@ export const SystemNotice: React.FC<{ messageId: string; text: string; flash?: b
     role="note"
     className={`w-full max-w-5xl flex justify-center ${flash ? 'kw-flash rounded-xl' : ''}`}
   >
-    <p className="flex items-start gap-1.5 max-w-full px-3 py-1.5 rounded-full text-meta text-zinc-400 bg-zinc-900/60 border border-zinc-800 break-words">
+    <p className="flex items-start gap-1.5 max-w-full px-3 py-1.5 rounded-2xl text-meta text-zinc-400 bg-zinc-900/60 border border-zinc-800 break-words">
       <Info size={12} className="mt-0.5 shrink-0 text-zinc-500" aria-hidden="true" />
       <span className="min-w-0">
         <span className="sr-only">Notice: </span>
@@ -48,12 +49,15 @@ export const InterruptedNotice: React.FC<InterruptedNoticeProps> = ({ messageId,
   const [state, setState] = useState<RetryState>('idle');
   // Set synchronously, so a second click before the re-render can't send twice.
   const lock = useRef<RetryState>('idle');
+  const [button, focusBack] = useRetryFocus();
   const headingId = `intr-${messageId}`;
   const canRetry = !!retry && !!onRetry;
-  const account = onFixAccount ? interruption.account : undefined;
+  // The bot went on with the kept message: nothing is wrong or left to fix here any more
+  const done = interruption.kept === 'ran';
+  const account = onFixAccount && !done ? interruption.account : undefined;
 
   const run = () => {
-    if (retry && onRetry) void runRetryOnce(lock, retry, onRetry, setState);
+    if (retry && onRetry) void runRetryOnce(lock, retry, onRetry, setState).then(focusBack);
   };
 
   return (
@@ -61,14 +65,18 @@ export const InterruptedNotice: React.FC<InterruptedNoticeProps> = ({ messageId,
       data-message-id={messageId}
       data-interrupted={interruption.kind}
       aria-labelledby={headingId}
-      className={`w-full max-w-5xl rounded-xl border border-warn/30 bg-warn-soft/20 px-3.5 py-2.5 sm:px-4 ${flash ? 'kw-flash' : ''}`}
+      className={`w-full max-w-5xl rounded-xl border px-3.5 py-2.5 sm:px-4 ${done ? 'border-zinc-800 bg-zinc-900/40' : 'border-warn/30 bg-warn-soft/20'} ${flash ? 'kw-flash' : ''}`}
     >
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <p id={headingId} className="flex items-start gap-2 min-w-0 flex-1 basis-56 text-ui text-warn break-words">
-          <AlertTriangle size={15} className="mt-0.5 shrink-0 text-warn" aria-hidden="true" />
+        <p id={headingId} className={`flex items-start gap-2 min-w-0 flex-1 basis-56 text-ui break-words ${done ? 'text-zinc-400' : 'text-warn'}`}>
+          {done ? (
+            <Check size={15} className="mt-0.5 shrink-0 text-ok" aria-hidden="true" />
+          ) : (
+            <AlertTriangle size={15} className="mt-0.5 shrink-0 text-warn" aria-hidden="true" />
+          )}
           <span className="min-w-0 whitespace-pre-line">
             {interruptionText(interruption)}
-            {canRetry && !account && state !== 'sent' && <span className="text-warn/70" data-retry-line>{handOff ? ` Retry: ${HAND_OFF_RETRY_HINT.charAt(0).toLowerCase()}${HAND_OFF_RETRY_HINT.slice(1)}` : ' Retry sends your message again.'}</span>}
+            {canRetry && !account && state !== 'sent' && <span className="text-warn/80" data-retry-line>{handOff ? ` Retry: ${HAND_OFF_RETRY_HINT.charAt(0).toLowerCase()}${HAND_OFF_RETRY_HINT.slice(1)}` : ' Retry sends your message again.'}</span>}
           </span>
         </p>
         {account && (
@@ -79,6 +87,7 @@ export const InterruptedNotice: React.FC<InterruptedNoticeProps> = ({ messageId,
         )}
         {canRetry && (
           <button
+            ref={button}
             type="button"
             onClick={run}
             disabled={state !== 'idle'}
@@ -144,7 +153,7 @@ export const BudgetPausedNotice: React.FC<BudgetPausedNoticeProps> = ({ messageI
             <Gauge size={15} className="mt-0.5 shrink-0 text-warn" aria-hidden="true" />
             <span className="min-w-0">{text}</span>
           </p>
-          <p className="mt-1 pl-[23px] text-meta text-warn/60 font-mono">
+          <p className="mt-1 pl-[23px] text-meta text-warn/80 font-mono">
             {compactTokens(meta.used)} of {compactTokens(meta.budget)} tokens
           </p>
         </div>

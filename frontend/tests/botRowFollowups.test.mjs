@@ -118,19 +118,20 @@ test('the Finished line: a bot whose only item is Finished gets "Finished: <titl
 test('the App wires the Finished line from the chat it opened, and Open lands where the work finished', () => {
   const app = read('src/App.tsx');
   assert.match(app, /setChatOpenedFrom\(\{ kwantId: readChat, since: openedAtRef\.current\[readChat\] \?\? 0, until: Date\.now\(\) \}\)/);
-  assert.match(app, /chatWaits\(botWaits, \{ inStrip: [^}]*asks\.some\(\(x\) => x\.kwant_id === botWaits\.kwant\.id\), finished: openedFinished \}\)/);
+  assert.match(app, /chatWaits\(botWaits, \{ inStrip: rowInStrip\(botWaits, asks\), finished: openedFinished \}\)/);
   assert.match(app, /chatWait\.kind === 'finished'\s*\? finishedLine\(chatWait\.item\)/);
   assert.match(app, /openNeedsRow\(\{ kwant_id: botWaits\.kwant\.id, line: finishedLine\(chatWait\.item\), item: chatWait\.item \}\)/);
 });
 
-test('a stuck bot: its chat line says it got stuck, plain (not calm), with Open to the failed run', () => {
+test('a stuck bot: its chat line says what got stuck, in the row’s words, plain (not calm), with Open to the failed run', () => {
   const r = of(attn({ fails: [failed('yue', 'Render the stems')] }), 'yue');
   assert.equal(r.rank, 2);
   const w = m.chatWaits(r, { inStrip: false });
   assert.equal(w.kind, 'attention');
   assert.equal(w.calm, false);
   assert.equal(w.row.item.id, 'x-yue');
-  assert.equal(m.waitsText(w.row), 'YuEResearcher got stuck');
+  assert.equal(m.waitsText(w.row), r.line);
+  assert.match(r.line, /: Render the stems$/);
 });
 
 test('a question already in this chat\'s strip gets no second line; elsewhere it does', () => {

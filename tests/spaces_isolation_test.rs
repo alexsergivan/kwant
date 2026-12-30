@@ -328,6 +328,7 @@ async fn delegation_without_a_member_list_stays_in_the_leads_space() {
         repeats: Default::default(),
         folder_tools: Default::default(),
         guide_screen: None,
+        guarded: false,
     };
     let (text, is_error) = delegation::tool_delegate(&env.state, &scope, &json!({"to": "Remy", "task": "help"})).await;
     assert!(is_error, "{text}");
@@ -506,6 +507,7 @@ async fn the_search_tool_only_finds_messages_in_the_agents_space() {
             repeats: Default::default(),
             folder_tools: Default::default(),
             guide_screen: None,
+            guarded: false,
         },
     );
     let resp = env
@@ -611,8 +613,12 @@ where
     S: futures::Stream<Item = Result<axum::body::Bytes, E>> + Unpin,
     E: std::fmt::Debug,
 {
-    let chunk = tokio::time::timeout(Duration::from_secs(5), stream.next()).await.expect("an event").unwrap().unwrap();
-    let text = String::from_utf8_lossy(&chunk).to_string();
+    let mut text = String::from(":");
+    // A comment (the stream's opening line) isn't an event
+    while text.starts_with(':') {
+        let chunk = tokio::time::timeout(Duration::from_secs(5), stream.next()).await.expect("an event").unwrap().unwrap();
+        text = String::from_utf8_lossy(&chunk).to_string();
+    }
     let data = text.lines().find_map(|l| l.strip_prefix("data:")).expect("a data line").trim().to_string();
     serde_json::from_str(&data).unwrap()
 }

@@ -642,7 +642,8 @@ struct Nudge<'a> {
 
 /// A draft from the spec's template (else a plain default): `{name}`, `{title}`, `{when}`,
 /// `{place}`, `{host}`, `{slot}`, `{price}` are filled here; `{link}` stays for the card, which
-/// knows the join link it shows. With no price, a bracketed " ({price})" goes with its brackets.
+/// knows the join link it shows. With no price, a bracketed " ({price})" goes with its brackets,
+/// and a draft never starts with the space a dropped leading "({price}) " leaves behind.
 fn fill(spec: &Value, kind: &str, name: &str, slot: Option<usize>) -> String {
     let t = template(spec, kind).unwrap_or_else(|| default_template(face(spec), kind));
     let slot_name = slot.and_then(|i| slot_specs(spec).get(i).map(|s| s.0.clone())).unwrap_or_default();
@@ -656,6 +657,8 @@ fn fill(spec: &Value, kind: &str, name: &str, slot: Option<usize>) -> String {
         .replace("{place}", spec_str(spec, "place").unwrap_or(""))
         .replace("{host}", spec_str(spec, "host_name").unwrap_or("the host"))
         .replace("{slot}", &slot_name)
+        .trim_start()
+        .to_string()
 }
 
 /// signup-waiting-note m4: a time for the host to read, "Sun 1:37 AM", in the host's own zone:
@@ -2063,5 +2066,19 @@ mod tests {
         assert_eq!(fill(&spec, "not_paid", "Cleo", None), "Hi Cleo, a quick one: your share for Office party (EUR 15 each) is still open. Pay Nina whenever suits you before the day. Thanks!");
         let spec = json!({ "face": "rsvp", "title": "Office party", "host_name": "Nina" });
         assert_eq!(fill(&spec, "not_paid", "Cleo", None), "Hi Cleo, a quick one: your share for Office party is still open. Pay Nina whenever suits you before the day. Thanks!");
+    }
+
+    /// nudge-template-no-leading-space: a template that starts with "({price})" and has no price
+    /// drops the brackets and the space after them; a priced spec and a template without the
+    /// price token are unchanged.
+    #[test]
+    fn a_leading_price_with_no_price_leaves_no_leading_space() {
+        let t = json!({ "not_paid": "({price}) due for {title}" });
+        let spec = json!({ "face": "rsvp", "title": "Office party", "templates": t.clone() });
+        assert_eq!(fill(&spec, "not_paid", "Cleo", None), "due for Office party");
+        let spec = json!({ "face": "rsvp", "title": "Office party", "price": "EUR 15", "templates": t });
+        assert_eq!(fill(&spec, "not_paid", "Cleo", None), "(EUR 15) due for Office party");
+        let spec = json!({ "face": "rsvp", "title": "Office party", "templates": { "not_paid": "Hi {name}, {title} is still open." } });
+        assert_eq!(fill(&spec, "not_paid", "Cleo", None), "Hi Cleo, Office party is still open.");
     }
 }

@@ -9,10 +9,10 @@ pub mod sticky;
 pub mod tags;
 pub mod team;
 
-pub use depends::handoff_dependencies;
+pub use depends::{handoff_dependencies, waited_for_first};
 pub use fallback::heuristic_fallback;
 pub use laya::LayaRouter;
-pub use tags::{handoff_mentions, handoff_targets, links_handle, only_credited, HandoffMentions, parse_mentions, parse_mentions_with_lookup, TagMention};
+pub use tags::{handoff_mentions, handoff_targets, links_handle, only_credited, HandoffMentions, parse_mentions, parse_mentions_with_lookup, unknown_names, TagMention};
 pub use team::{
     heuristic_pick_kwant, heuristic_team_decision, matched_terms, parse_laya_kwant_choice,
     parse_laya_team_answers, ChannelRoute, TeamDecision,
@@ -121,15 +121,18 @@ pub fn apply_preferred_model(mut route: RouteDecision, preferred_model: &str) ->
     route
 }
 
+/// Whether a turn on a set `tier` still runs the pinned `model` (see [`with_tier`]).
+pub fn keeps_pin(model: &str, tier: crate::drivers::engines::Tier) -> bool {
+    crate::drivers::engines::tier_from_name(model).is_none_or(|t| t == tier)
+}
+
 /// A turn kwant runs on a set tier (an audit on the fast tier): the tier picks the engine's model.
 /// A pinned model gives way only when its own tier is known and differs, so a custom or Ollama
 /// model stays the bot's own. Below the deep tier, effort is capped at medium.
 pub fn with_tier(mut route: RouteDecision, tier: crate::drivers::engines::Tier) -> RouteDecision {
-    use crate::drivers::engines::{tier_from_name, Tier};
+    use crate::drivers::engines::Tier;
     route.tier = Some(tier);
-    if route.model.as_deref().and_then(tier_from_name).is_some_and(|t| t != tier) {
-        route.model = None;
-    }
+    route.model = route.model.filter(|m| keeps_pin(m, tier));
     if tier != Tier::Deep && !matches!(route.effort_level.as_str(), "low" | "medium") {
         route.effort_level = "medium".into();
     }

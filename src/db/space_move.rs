@@ -18,6 +18,7 @@
 
 use super::spaces::SpaceId;
 use super::{Database, DbError};
+use crate::import::scrub::{scrub_text, REDACTED};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -370,47 +371,215 @@ fn secret_key(k: &str) -> bool {
     WORDS.iter().any(|w| k.contains(w)) || k == "token" || k.ends_with("_token") || k.ends_with("-token")
 }
 
-/// Drops string values of 8+ characters under secret-named keys, at any depth. Narrower than
-/// [`crate::import::scrub::drop_secret_fields`], which would also drop counters such as
-/// `tokens_used` and whole `env` objects that a message's meta can carry harmlessly.
-fn drop_secret_strings(v: &mut Value) -> bool {
-    match v {
-        Value::Object(m) => {
-            let before = m.len();
-            m.retain(|k, val| !(secret_key(k) && val.as_str().is_some_and(|s| s.len() >= 8)));
-            let mut changed = m.len() != before;
-            for val in m.values_mut() {
-                changed |= drop_secret_strings(val);
+/// A name that says everything under it is secret: [`secret_key`], and the plurals and spellings
+/// that say so for a list or an object (`tokens`, `accessTokens`, `pwd`).
+fn secret_group(k: &str) -> bool {
+    let k = k.to_ascii_lowercase();
+    let one = k.strip_suffix('s').unwrap_or(&k);
+    secret_key(&k) || ["token", "pwd", "passphrase"].iter().any(|w| one.ends_with(w))
+}
+
+/// Fields that only say what an entry is. Under a secret name their text is looked at like any
+/// other, so an entry can still be recognised.
+fn describes(k: &str) -> bool {
+    ["name", "label", "title", "kind", "type", "description", "reason"].iter().any(|w| k.eq_ignore_ascii_case(w))
+}
+
+/// Shorter strings under a secret name stay: `on`, `Bearer`, `read`.
+const SECRET_MIN: usize = 8;
+
+/// Stands in for a removed key while a text is looked at twice, so the second look doesn't take
+/// `password: [removed key]` for another secret.
+const HELD: &str = "<\u{E000}>";
+
+/// The same for a key that held the letters `aws` or `secret`: they still count for what comes after it.
+const HELD_AWS: &str = "<\u{E000}aws";
+
+/// A name whose value is a password even as a bare number. Never a count: those end in `tokens`.
+fn numeric_password(k: &str) -> bool {
+    let k = k.to_ascii_lowercase();
+    ["password", "passwd", "pwd", "passphrase", "secret"].iter().any(|w| k.ends_with(w))
+}
+
+/// Whether a private key starts in `line` and goes on in the next one.
+fn key_block_opens(line: &str) -> bool {
+    line.rfind("-----BEGIN ").is_some_and(|i| line[i..].contains("PRIVATE KEY-----") && !line[i..].contains("-----END "))
+}
+
+/// Whether `text` can be lines of a private key, up to its END line: base64, a blank line, or one of
+/// the headers an encrypted key starts with.
+fn key_lines(text: &str) -> bool {
+    let body = text.split("-----END ").next().unwrap_or_default();
+    body.lines().map(str::trim).all(|l| {
+        l.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+            || l.starts_with("Proc-Type:")
+            || l.starts_with("DEK-Info:")
+            || l == REDACTED
+    })
+}
+
+/// How far back a mention of AWS still makes a bare 40-character key a secret.
+const AWS_NEAR: usize = 80;
+
+/// How often `text` mentions AWS or a secret.
+fn aws_mentions(text: &str) -> usize {
+    let t = text.to_ascii_lowercase();
+    t.matches("aws").count() + t.matches("secret").count()
+}
+
+/// Scrubs parsed JSON one string at a time, so what is removed never takes a number, a quote or the
+/// next field with it.
+#[derive(Default)]
+struct JsonScrub {
+    /// Bytes since AWS or a secret was last mentioned: a bare AWS key only shows by its neighbour.
+    /// Strings that were hidden aren't counted.
+    since_aws: Option<usize>,
+    /// The last few bytes before the current string: a mention may go on from one string to the next.
+    tail: String,
+    removed: usize,
+    /// Fields under a secret name were dropped, however many.
+    dropped: bool,
+    /// A private key has begun and its END line hasn't come yet. It may go on in the next field or row.
+    in_key: bool,
+}
+
+impl JsonScrub {
+    /// `name` is the key `v` sits under; a list's items sit under the list's key. `secret`: a name
+    /// above says that everything here is.
+    fn value(&mut self, name: Option<&str>, secret: bool, v: &mut Value) {
+        match v {
+            Value::String(s) => *s = self.string(name, secret, s),
+            Value::Array(items) => {
+                // A private key kept as a list of lines goes up to its END line, or to the end of the list
+                let mut in_list = false;
+                for x in items {
+                    let opens = x.as_str().is_some_and(key_block_opens);
+                    match x {
+                        Value::String(s) if in_list => {
+                            in_list = !s.contains("-----END ");
+                            self.in_key = in_list && key_lines(s);
+                            *s = self.hide(s);
+                        }
+                        _ => self.value(name, secret, x),
+                    }
+                    in_list |= opens;
+                }
             }
-            changed
-        }
-        Value::Array(items) => {
-            // Every item, not just up to the first change
-            let mut changed = false;
-            for x in items {
-                changed |= drop_secret_strings(x);
+            Value::Object(m) => {
+                for (k, mut val) in std::mem::take(m) {
+                    // Narrower than `import::scrub::drop_secret_fields`, which would also drop counters
+                    // such as `tokens_used` and whole `env` objects a message's meta can carry harmlessly
+                    if let Some(s) = val.as_str().filter(|s| secret_key(&k) && s.len() >= SECRET_MIN) {
+                        self.follow_key(Some(&k), s);
+                        self.dropped = true;
+                        continue;
+                    }
+                    let secret = secret_group(&k) || (secret && !(val.is_string() && describes(&k)));
+                    let k = self.text(None, &k);
+                    self.value(Some(&k), secret, &mut val);
+                    m.insert(k, val);
+                }
             }
-            changed
+            Value::Number(n) if name.is_some_and(numeric_password) && n.to_string().len() >= 8 => {
+                *v = Value::String(REDACTED.into());
+                self.removed += 1;
+            }
+            _ => {}
         }
-        _ => false,
+    }
+
+    fn string(&mut self, name: Option<&str>, secret: bool, s: &str) -> String {
+        let key_line = self.follow_key(name, s);
+        if key_line || (secret && s.len() >= SECRET_MIN) {
+            self.pass(s, true);
+            return self.hide(s);
+        }
+        self.text(name, s)
+    }
+
+    /// Keeps track of a private key split over strings. Whether `s` is one of its lines. A string that
+    /// can't be ends it, so a key without an END line never takes the rest along; only a field that
+    /// says what its row is may stand in between.
+    fn follow_key(&mut self, name: Option<&str>, s: &str) -> bool {
+        let line = self.in_key && key_lines(s);
+        if line {
+            self.in_key = !s.contains("-----END ");
+        } else if !name.is_some_and(|n| describes(n) || n.eq_ignore_ascii_case("id")) {
+            self.in_key = false;
+        }
+        self.in_key |= key_block_opens(s);
+        line && !s.trim().is_empty()
+    }
+
+    /// Hides a whole string.
+    fn hide(&mut self, s: &str) -> String {
+        if s != REDACTED {
+            self.removed += 1;
+        }
+        REDACTED.into()
+    }
+
+    /// Notes what `s` means for the strings after it: whether AWS was mentioned, and how far back.
+    fn pass(&mut self, s: &str, hidden: bool) {
+        let room = if hidden { 0 } else { s.len() };
+        let text = std::mem::take(&mut self.tail) + &s.to_ascii_lowercase();
+        let here = ["aws", "secret"].iter().filter_map(|w| text.rfind(w)).max();
+        let here = here.map(|at| if hidden { 0 } else { text.len() - at });
+        self.since_aws = here.into_iter().chain(self.since_aws.map(|n| n + room)).min();
+        // One byte less than "secret"
+        let mut cut = text.len().saturating_sub(5);
+        while !text.is_char_boundary(cut) {
+            cut += 1;
+        }
+        self.tail = text[cut..].to_string();
+    }
+
+    /// One string, looked at twice: as it is written in the JSON, after its own key (`"pwd":"…"`),
+    /// and then as what it says, which may be JSON itself.
+    fn text(&mut self, name: Option<&str>, s: &str) -> String {
+        let quoted = |s: &str| Value::from(s).to_string();
+        let written = quoted(&s.replace(REDACTED, HELD));
+        let near = if self.since_aws.is_some_and(|n| n <= AWS_NEAR) { "aws " } else { "" };
+
+        let head = format!("{near}{}\"", name.map(|n| quoted(n) + ":").unwrap_or_default());
+        // The space ends a value that has no quotes of its own; it may still take the closing quote
+        let (seen, n) = scrub_text(&format!("{head}{} ", &written[1..]));
+        let mut said = s.replace(REDACTED, HELD);
+        if n > 0 {
+            let body = seen.strip_prefix(&head).map(|b| b.strip_suffix("\" ").unwrap_or(b.trim_end()));
+            said = body
+                .and_then(|b| serde_json::from_str::<String>(&format!("\"{b}\"")).ok())
+                .unwrap_or_else(|| REDACTED.into());
+            let held = if aws_mentions(&said) < aws_mentions(s) { HELD_AWS } else { HELD };
+            said = said.replace(REDACTED, held);
+        }
+        let (said, more) = scrub_value(&said);
+        self.removed += n + more;
+        let clean = if n + more == 0 { s.to_string() } else { said.replace(HELD, REDACTED).replace(HELD_AWS, REDACTED) };
+        self.pass(s, n + more > 0);
+        clean
     }
 }
 
 /// `text` with secret JSON fields dropped and key-shaped words replaced. How many were removed.
+/// JSON stays JSON: only its strings are looked at, so a count such as `"budget_tokens":5000` stays.
 pub fn scrub_value(text: &str) -> (String, usize) {
-    let mut removed = 0;
-    let mut text = text.to_string();
+    let (raw, found) = scrub_text(text);
     let t = text.trim_start();
-    if t.starts_with('{') || t.starts_with('[') {
-        if let Ok(mut v) = serde_json::from_str::<Value>(&text) {
-            if drop_secret_strings(&mut v) {
-                removed += 1;
-                text = v.to_string();
-            }
-        }
+    if !(t.starts_with('{') || t.starts_with('[')) {
+        return (raw, found);
     }
-    let (clean, n) = crate::import::scrub::scrub_text(&text);
-    (clean, removed + n)
+    let Ok(mut v) = serde_json::from_str::<Value>(text) else {
+        return (raw, found);
+    };
+    let mut scrub = JsonScrub::default();
+    scrub.value(None, false, &mut v);
+    let removed = usize::from(scrub.dropped) + scrub.removed;
+    // `found` alone is a count, or a key in a field written twice: parsing kept only the last one
+    if removed == 0 && found == 0 {
+        return (text.to_string(), 0);
+    }
+    (v.to_string(), removed)
 }
 
 fn scrub_row(row: &mut RowMap) -> usize {
@@ -459,7 +628,8 @@ impl Database {
         Ok(cols.into_iter().map(|(c,)| c).collect())
     }
 
-    /// The space's rows in every moved table, scrubbed, and how many secrets were removed.
+    /// The space's rows in every moved table, scrubbed, and how many secrets were removed. The
+    /// scrubbing can take seconds in a large space, so it runs on a background thread, one table at a time.
     pub async fn move_rows(&self, space: &SpaceId) -> Result<(BTreeMap<String, Vec<RowMap>>, usize), DbError> {
         let mut out = BTreeMap::new();
         let mut removed = 0;
@@ -472,12 +642,15 @@ impl Database {
                 .bind(space.as_str())
                 .fetch_all(&self.pool)
                 .await?;
-            let mut list = Vec::with_capacity(rows.len());
-            for r in &rows {
-                let mut m = row_json(r)?;
-                removed += scrub_row(&mut m);
-                list.push(m);
-            }
+            let mut list = rows.iter().map(row_json).collect::<Result<Vec<_>, _>>()?;
+            drop(rows);
+            let (list, n) = tokio::task::spawn_blocking(move || {
+                let n = list.iter_mut().map(scrub_row).sum::<usize>();
+                (list, n)
+            })
+            .await
+            .map_err(|e| DbError::Io(e.into()))?;
+            removed += n;
             out.insert(table.to_string(), list);
         }
         Ok((out, removed))
@@ -840,6 +1013,11 @@ impl Database {
         for sql in &life {
             sqlx::query(sql).bind(s).execute(&mut *tx).await?;
         }
+        // What the hunt for loose ends wrote about its unanswered chats: it needs no new message, so
+        // the check above doesn't see it
+        for (k,) in &bots {
+            super::deleted_chats::forget_bots_chats(&mut tx, k).await?;
+        }
         for sql in [
             &format!("DELETE FROM messages WHERE {}", owned_where("messages").unwrap_or_default()),
             &format!("DELETE FROM threads WHERE {}", owned_where("threads").unwrap_or_default()),
@@ -1178,7 +1356,6 @@ fn refs(table: &str) -> &'static [(&'static str, Ref)] {
     }
 }
 
-/// `row` with its id, space and references moved to the plan's ids.
 /// The error a step that was mid-run on the other kwant arrives with.
 pub const STEP_STOPPED_BY_MOVE: &str = "Stopped when this space moved. Run it again here if it's still needed.";
 
@@ -1188,6 +1365,20 @@ const YES_BY: &str = "person";
 /// SQLite's extended code for a trigger's `RAISE(ABORT, …)`.
 const SQLITE_CONSTRAINT_TRIGGER: &str = "1811";
 
+/// Takes the id of the account a saved reply ran on out of its `meta.ran_on`. It names an account of
+/// the old kwant, and This machine has the same id on every computer, so here it would read as proof
+/// that this computer's sign-in worked (`Database::sign_in_worked`). The rest stays: the chat shows
+/// it, the account's name included. A meta that can't be read moves as it is.
+fn forget_account(message: &mut RowMap) {
+    let Some(Value::String(text)) = message.get_mut("meta") else { return };
+    let Ok(mut meta) = serde_json::from_str::<Value>(text) else { return };
+    let ran_on = meta.get_mut("ran_on").and_then(Value::as_object_mut);
+    if ran_on.is_some_and(|r| r.remove("profile_id").is_some()) {
+        *text = meta.to_string();
+    }
+}
+
+/// `row` with its id, space and references moved to the plan's ids.
 fn remap_row(table: &str, row: &RowMap, plan: &IdPlan) -> Result<RowMap, MoveInError> {
     let mut out = row.clone();
     if table != "kwant_scope" {
@@ -1216,6 +1407,7 @@ fn remap_row(table: &str, row: &RowMap, plan: &IdPlan) -> Result<RowMap, MoveInE
         out.insert((*col).to_string(), mapped);
     }
     match table {
+        "messages" => forget_account(&mut out),
         // Its secret stayed in the vault of the kwant it came from: off until the person reconnects it
         "life_sources" => {
             out.insert("enabled".into(), Value::from(0));
@@ -1281,6 +1473,186 @@ mod tests {
         assert_eq!(v["note"], "hi");
         let plain = "nothing secret here";
         assert_eq!(scrub_value(plain), (plain.to_string(), 0));
+    }
+
+    fn json_of(meta: &Value) -> (Value, usize) {
+        let (out, n) = scrub_value(&meta.to_string());
+        (serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e} in {out}")), n)
+    }
+
+    #[test]
+    fn counts_named_like_a_token_stay_and_json_stays_json() {
+        for meta in [
+            serde_json::json!({"kind": "bot_budget_stopped", "budget_tokens": 5000, "used_tokens": 5120, "used_usd": 0.42, "kwant_name": "Ana"}),
+            serde_json::json!({"kind": "spend_stopped", "stop_tokens": 10000, "used_tokens": 17400, "over": "tokens"}),
+            serde_json::json!({"inputs": [{"name": "Key", "required": true, "secret": true, "template": null}], "title": "Acme"}),
+            serde_json::json!([{"arguments": {"max_tokens": 4096, "path": "notes.md"}, "result": "{\"used_tokens\":12,\"left\":\"7 of 9\"}"}]),
+        ] {
+            assert_eq!(json_of(&meta), (meta.clone(), 0));
+        }
+    }
+
+    #[test]
+    fn what_is_removed_never_takes_the_next_field() {
+        let meta = serde_json::json!({"budget_tokens": 5000, "note": "password: hunter2abc", "steps": ["ran with api_key=[redacted]", "done"], "used_tokens": 12});
+        let want = serde_json::json!({"budget_tokens": 5000, "note": "password: [removed key]", "steps": ["ran with api_key=[removed key]", "done"], "used_tokens": 12});
+        assert_eq!(json_of(&meta), (want.clone(), 2));
+        assert_eq!(json_of(&want), (want, 0), "a second move finds nothing more");
+    }
+
+    #[test]
+    fn everything_secret_in_json_is_still_hidden() {
+        let aws = "wJalrXUtnFEMIK7MDENGbPxRfiCYEXAMPLEKEY12";
+        for (meta, secret, removed) in [
+            (serde_json::json!({"used_tokens": 1, "api_key": "abcd1234efgh"}), "abcd1234efgh", 1),
+            (serde_json::json!({"used_tokens": 1, "pwd": "hunter2abc"}), "hunter2abc", 1),
+            (serde_json::json!({"used_tokens": 1, "accessToken": "abcd1234efgh"}), "abcd1234efgh", 1),
+            (serde_json::json!({"used_tokens": 1, "tokens": ["abcd1234efgh", "ijkl5678mnop"]}), "ijkl5678mnop", 2),
+            (serde_json::json!({"used_tokens": 1, "password": 1234567890}), "1234567890", 1),
+            (serde_json::json!({"used_tokens": 1, "text": "use sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAA now"}), "sk-ant", 1),
+            (serde_json::json!({"used_tokens": 1, "text": "it is:\nsk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAA"}), "sk-ant", 1),
+            (serde_json::json!({"used_tokens": 1, "text": "{\"note\":\"password: hunter2abc\",\"n\":1}"}), "hunter2abc", 1),
+            (serde_json::json!({"used_tokens": 1, "sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAA": 1}), "sk-ant", 1),
+            (serde_json::json!({"used_tokens": 1, "a_from": "aws", "b_value": aws}), aws, 1),
+            (serde_json::json!({"used_tokens": 1, "a_from": "aws", "b_note": format!("pwd: {}", "a1".repeat(50)), "c_value": aws}), aws, 2),
+            (serde_json::json!({"lines": ["-----BEGIN PRIVATE KEY-----", "MIIabc", "-----END PRIVATE KEY-----", "after"]}), "MIIabc", 3),
+        ] {
+            let (got, n) = json_of(&meta);
+            assert!(!got.to_string().contains(secret), "{got}");
+            assert_eq!(n, removed, "{got}");
+            assert_eq!(got.get("used_tokens"), meta.get("used_tokens"), "{got}");
+        }
+        // Written twice: reading keeps the last one, so the first may not slip through as text
+        let (out, _) = scrub_value(r#"{"a":"sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAA","a":"x"}"#);
+        assert_eq!(out, r#"{"a":"x"}"#);
+    }
+
+    const HIDDEN: &str = "[removed key]";
+
+    /// Scrubs `meta`, wants exactly `want` with `removed` gone, and nothing more the second time.
+    fn becomes(meta: Value, want: Value, removed: usize) {
+        assert_eq!(json_of(&meta), (want.clone(), removed), "from {meta}");
+        assert_eq!(json_of(&want), (want, 0), "a second move finds nothing more");
+    }
+
+    #[test]
+    fn a_secret_name_counts_for_everything_under_it() {
+        let (a, b) = ("abcd1234efgh", "ijkl5678mnop");
+        becomes(
+            serde_json::json!({"secrets": [{"name": "my prod", "value": a}, {"name": "staging", "value": b}], "after": "stays as it is"}),
+            serde_json::json!({"secrets": [{"name": "my prod", "value": HIDDEN}, {"name": "staging", "value": HIDDEN}], "after": "stays as it is"}),
+            2,
+        );
+        becomes(serde_json::json!({"password": {"value": a}}), serde_json::json!({"password": {"value": HIDDEN}}), 1);
+        becomes(serde_json::json!({"tokens": {"a": a, "input": 5000}}), serde_json::json!({"tokens": {"a": HIDDEN, "input": 5000}}), 1);
+        becomes(serde_json::json!({"accessTokens": [[{"v": "only letters"}]]}), serde_json::json!({"accessTokens": [[{"v": HIDDEN}]]}), 1);
+        // The same in JSON kept inside a string, as a tool's result is
+        becomes(
+            serde_json::json!({"result": serde_json::json!({"credentials": {"prod": {"value": a}}}).to_string()}),
+            serde_json::json!({"result": serde_json::json!({"credentials": {"prod": {"value": HIDDEN}}}).to_string()}),
+            1,
+        );
+    }
+
+    #[test]
+    fn what_an_entry_is_and_counts_stay_under_a_secret_name() {
+        for meta in [
+            serde_json::json!({"tokens": {"input": 5000, "output": 120, "cached": null, "exact": true}}),
+            serde_json::json!({"inputs": [{"name": "Access key", "secret": true, "description": "Where to find it"}]}),
+            serde_json::json!({"secret": false, "note": "nothing to see here"}),
+            serde_json::json!({"secrets": [{"name": "production", "label": "Our main one", "title": "Main key", "kind": "deploy_key", "type": "read_only", "scope": "read"}]}),
+            serde_json::json!({"security": {"secrets": {"state": "not_run", "count": 0, "reason": "the check didn't finish in time"}}}),
+        ] {
+            becomes(meta.clone(), meta, 0);
+        }
+        // Looked at like any other text, and only the field itself: not a list or an object in its place
+        becomes(
+            serde_json::json!({"secrets": [{"name": "password: hunter2abc"}, {"type": ["abcd1234efgh"]}]}),
+            serde_json::json!({"secrets": [{"name": "password: [removed key]"}, {"type": [HIDDEN]}]}),
+            2,
+        );
+    }
+
+    #[test]
+    fn a_private_key_split_over_fields_or_rows_is_hidden_to_its_end() {
+        let (begin, end) = ("-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----");
+        becomes(
+            serde_json::json!({"rows": [{"id": "row-1", "t": begin}, {"id": "row-2", "t": "MIIabc+/9="}, {"id": "row-3", "t": end}, {"id": "row-4", "t": "after"}]}),
+            serde_json::json!({"rows": [{"id": "row-1", "t": HIDDEN}, {"id": "row-2", "t": HIDDEN}, {"id": "row-3", "t": HIDDEN}, {"id": "row-4", "t": "after"}]}),
+            3,
+        );
+        becomes(
+            serde_json::json!({"a": begin, "b": 1, "c": "MIIabc\nMIIdef", "d": {"e": ["MIIghi"]}, "f": end, "g": "after"}),
+            serde_json::json!({"a": HIDDEN, "b": 1, "c": HIDDEN, "d": {"e": [HIDDEN]}, "f": HIDDEN, "g": "after"}),
+            4,
+        );
+        becomes(
+            serde_json::json!([[begin, "Proc-Type: 4,ENCRYPTED", "DEK-Info: AES-128-CBC,00FF", ""], ["MIIabc", end], ["after"]]),
+            serde_json::json!([[HIDDEN, HIDDEN, HIDDEN, HIDDEN], [HIDDEN, HIDDEN], ["after"]]),
+            6,
+        );
+        // A first line that goes with its field still starts the key
+        becomes(serde_json::json!({"private_key": begin, "rest": "MIIabc"}), serde_json::json!({"rest": HIDDEN}), 2);
+    }
+
+    #[test]
+    fn a_private_key_without_an_end_stops_at_the_first_other_text() {
+        let begin = "-----BEGIN PRIVATE KEY-----";
+        becomes(
+            serde_json::json!({"rows": [{"t": begin}, {"t": "MIIabc"}, {"t": "That was the key."}, {"t": "Thanks"}], "status": "done"}),
+            serde_json::json!({"rows": [{"t": HIDDEN}, {"t": HIDDEN}, {"t": "That was the key."}, {"t": "Thanks"}], "status": "done"}),
+            2,
+        );
+        // In a plain list the rest of that list goes, and what comes after the list stays
+        becomes(
+            serde_json::json!({"lines": [begin, "MIIabc", "not a line"], "next": "Thanks", "text": "See you soon."}),
+            serde_json::json!({"lines": [HIDDEN, HIDDEN, HIDDEN], "next": "Thanks", "text": "See you soon."}),
+            3,
+        );
+        // A new value starts afresh
+        assert_eq!(json_of(&serde_json::json!({"t": "MIIabc"})), (serde_json::json!({"t": "MIIabc"}), 0));
+    }
+
+    #[test]
+    fn an_aws_key_after_a_hidden_text_that_names_aws_is_still_hidden() {
+        let aws = "wJalrXUtnFEMIK7MDENGbPxRfiCYEXAMPLEKEY12";
+        becomes(
+            serde_json::json!({"credentials": {"a": "for aws only", "name": aws}}),
+            serde_json::json!({"credentials": {"a": HIDDEN, "name": HIDDEN}}),
+            2,
+        );
+        // The mention may be up to 80 bytes back, however long or short what stands for hidden text is
+        let begin = "-----BEGIN PRIVATE KEY-----";
+        let line = format!("{:76}", "a line of plain words");
+        becomes(
+            serde_json::json!([{"t": begin}, {"t": "aws"}, {"t": line}, aws]),
+            serde_json::json!([{"t": HIDDEN}, {"t": HIDDEN}, {"t": line}, HIDDEN]),
+            3,
+        );
+        becomes(
+            serde_json::json!({"password": {"a": "what I saw", "s": 5000, "title": aws}}),
+            serde_json::json!({"password": {"a": HIDDEN, "s": 5000, "title": HIDDEN}}),
+            2,
+        );
+        // A key can hold the letters by chance, and what lies between may be dropped
+        let chance = "wJalrXUtnFEMIK7MDENGAwSRfiCYEXAMPLEKEY12";
+        let long = "words ".repeat(12);
+        becomes(
+            serde_json::json!(["aws", serde_json::json!([chance, {"password": long}, aws]).to_string()]),
+            serde_json::json!(["aws", serde_json::json!([HIDDEN, {}, HIDDEN]).to_string()]),
+            3,
+        );
+        let five = |w: &str| serde_json::json!({"tokens": [w, w, w, w, w]}).to_string();
+        becomes(serde_json::json!(["aws", five("only one"), aws]), serde_json::json!(["aws", five(HIDDEN), HIDDEN]), 6);
+    }
+
+    #[test]
+    fn text_that_is_not_json_is_scrubbed_as_before() {
+        for text in ["password: hunter2abc and more", "{not json} token=abcd1234efgh", "[link](https://a.example) secret: abcd1234", ""] {
+            assert_eq!(scrub_value(text), scrub_text(text));
+        }
+        let spaced = "{ \"b\": 1.50, \"a\": \"plain\" }";
+        assert_eq!(scrub_value(spaced), (spaced.to_string(), 0), "nothing to hide: byte for byte");
     }
 
     #[test]

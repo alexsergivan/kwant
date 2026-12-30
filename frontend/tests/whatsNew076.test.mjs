@@ -89,6 +89,60 @@ test('validator: names each broken limit', () => {
   assert.deepEqual(s.validateEntry([]), ['not a JSON object']);
 });
 
+// ---------- icons and areas (0.12.36) ----------
+
+const parts = JSON.parse(readFileSync(new URL('../src/whatsNewParts.json', import.meta.url), 'utf8'));
+const fix = (area, n) => ({ text: `Fix ${area} ${n}.`, area });
+/** Two chat, one results, one more chat, one bots: chat comes first and keeps its three together. */
+const grouped = [fix('chat', 1), fix('results', 1), fix('chat', 2), fix('bots', 1), fix('chat', 3)];
+
+test('whatsNewParts: every icon is 9 rows of 9, drawn with #, o and . only; every area has a name', () => {
+  assert.equal(Object.keys(parts.icons).length, 14);
+  for (const [name, rows] of Object.entries(parts.icons)) {
+    assert.equal(rows.length, 9, name);
+    for (const row of rows) assert.match(row, /^[#o.]{9}$/, name);
+  }
+  assert.deepEqual(Object.keys(parts.areas), ['chat', 'bots', 'results', 'spaces', 'models', 'life']);
+  for (const name of Object.values(parts.areas)) assert.ok(name.trim());
+});
+
+test('validator: icons, areas and "more" are optional, and refused when they are wrong', () => {
+  const ok = { version: '0.12.36', date: '2026-12-23', highlights: [hl('a', { icon: 'keyboard' })], fixes: grouped };
+  const bad = (over) => s.validateEntry({ ...ok, ...over });
+  assert.deepEqual(bad({}), []);
+  assert.deepEqual(bad({ highlights: [hl('a')], fixes: ['Plain.'] }), [], 'files from before 0.12.36');
+  assert.deepEqual(bad({ fixes: Array(15).fill(fix('chat', 1)), more: 9 }), []);
+
+  assert.match(bad({ highlights: [hl('a', { icon: 'foo' })] }).join(), /^highlights\[0\]\.icon 'foo' isn't one of: keyboard, answer, /);
+  assert.match(bad({ highlights: [hl('a', { icon: 'constructor' })] }).join(), /isn't one of/);
+  assert.match(bad({ fixes: [fix('chat', 1), fix('nope', 1)] }).join(), /^fixes\[1\]\.area 'nope' isn't one of: chat, bots, /);
+  assert.deepEqual(bad({ fixes: ['Plain.', fix('chat', 1)] }), ['fixes must be all plain text or all {text, area}']);
+  assert.deepEqual(bad({ fixes: [{ text: 'x'.repeat(141), area: 'chat' }] }), ['fixes[0] is 141 characters, max 140']);
+  assert.deepEqual(bad({ fixes: [{ text: ' ', area: 'chat' }] }), ['fixes[0] is empty']);
+  assert.deepEqual(bad({ fixes: Array(14).fill(fix('chat', 1)), more: 1 }), ['more needs a full list: 14 fixes, not 15']);
+  for (const more of [0, 1.5, '9', null]) {
+    assert.deepEqual(bad({ fixes: Array(15).fill(fix('chat', 1)), more }), ['more must be a whole number, 1 or higher'], String(more));
+  }
+});
+
+test('fixes group by area in the order the areas first appear; few, one area or plain text stay one list', () => {
+  assert.deepEqual(s.fixGroups({ ...v076, fixes: grouped }), [
+    { area: 'Chat and Inbox', lines: ['Fix chat 1.', 'Fix chat 2.', 'Fix chat 3.'] },
+    { area: 'Results', lines: ['Fix results 1.'] },
+    { area: 'Bots and teams', lines: ['Fix bots 1.'] },
+  ]);
+  assert.deepEqual(s.fixGroups({ ...v076, fixes: grouped.slice(0, 4) }), [{ area: null, lines: grouped.slice(0, 4).map((f) => f.text) }], '4 fixes');
+  const oneArea = [1, 2, 3, 4, 5].map((n) => fix('life', n));
+  assert.deepEqual(s.fixGroups({ ...v076, fixes: oneArea }), [{ area: null, lines: oneArea.map((f) => f.text) }], 'one area');
+  assert.deepEqual(s.fixGroups(v076), [{ area: null, lines: v076.fixes }], 'plain text');
+  assert.deepEqual(s.fixGroups({ ...v076, fixes: [] }), []);
+});
+
+test('the summary in Settings counts the fixes only All changes lists', () => {
+  assert.equal(s.entrySummary({ ...v076, fixes: Array(15).fill(fix('chat', 1)), more: 9 }), '3 new things, 24 fixes');
+  assert.equal(s.entrySummary({ ...v076, fixes: [] }), '3 new things');
+});
+
 test('the newest good file is the one shown; broken ones are left out', () => {
   const list = s.sortEntries([real['0.7.5'], { ...v076, version: '0.7.10' }, v076, { version: '9.9.9' }]);
   assert.deepEqual(list.map((e) => e.version), ['0.7.10', '0.7.6', '0.7.5']);
@@ -255,21 +309,42 @@ const view = (props) =>
     React.createElement(ui.WhatsNewSheetView, { entry: v076, changelog: content.changelog['0.7.6'], phone: false, updatedFrom: '0.7.5', onClose() {}, onOpen() {}, ...props }),
   );
 
-test('sheet: highlights, Show me only where there is a place, folded fixes, one main button', () => {
+test('sheet: highlights, Show me only where there is a place, every fix, one main button', () => {
   const html = view({});
   assert.match(html, /role="dialog" aria-modal="true"/);
   assert.equal((html.match(/data-highlight=/g) ?? []).length, 3);
   assert.equal((html.match(/>Show me /g) ?? []).length, 1);
-  assert.match(html, /Smaller changes and fixes: 6/);
-  assert.equal((html.match(/Fix (one|two|three|four|five|six)\./g) ?? []).length, 3, 'more than 4 fixes: 3 shown');
-  assert.match(html, /Show 3 more/);
+  assert.match(html, />Also improved<\/h3>/);
+  assert.equal((html.match(/Fix (one|two|three|four|five|six)\./g) ?? []).length, 6, 'nothing is folded away');
+  assert.doesNotMatch(html, /<h4|Show \d+ more|more in All changes/);
   assert.equal((html.match(/Got it/g) ?? []).length, 1);
   assert.match(html, /All changes/);
-  const four = view({ entry: { ...v076, fixes: v076.fixes.slice(0, 4) } });
-  assert.equal((four.match(/Fix (one|two|three|four)\./g) ?? []).length, 4, '4 fixes: not folded');
-  assert.doesNotMatch(four, /more/);
-  assert.doesNotMatch(view({ entry: { ...v076, fixes: [] } }), /Smaller changes/);
+  assert.doesNotMatch(view({ entry: { ...v076, fixes: [] } }), /Also improved/);
   assert.doesNotMatch(view({ changelog: null }), /All changes/, 'no CHANGELOG section: no All changes');
+});
+
+test('sheet: Also improved names each area once, in order, and says how many more All changes has', () => {
+  const entry = { ...v076, fixes: grouped };
+  assert.deepEqual([...view({ entry }).matchAll(/<h4[^>]*>([^<]*)<\/h4>/g)].map((m) => m[1]), ['Chat and Inbox', 'Results', 'Bots and teams']);
+  assert.doesNotMatch(view({ entry: { ...entry, fixes: grouped.slice(0, 4) } }), /<h4/, '4 fixes: no area names');
+  const full = { ...v076, fixes: [...grouped, ...grouped, ...grouped], more: 9 };
+  assert.match(view({ entry: full }), />And 9 more in All changes\.<\/p>/);
+  assert.doesNotMatch(view({ entry: full, changelog: null }), /more in All changes/, 'no All changes to point at');
+});
+
+test('sheet: a highlight with an icon shows it in a tile; one without keeps its square', () => {
+  const html = view({ entry: { ...v076, highlights: [hl('a', { icon: 'keyboard' }), hl('b')] } });
+  const [a, b] = html.split('data-highlight="b"');
+  const runs = parts.icons.keyboard.join('\n').match(/#+|o+/g);
+  assert.equal((a.split('data-highlight="a"')[1].match(/<rect /g) ?? []).length, runs.length, 'one rect per run');
+  assert.match(a, /--kw-sky-300/);
+  assert.doesNotMatch(a, /h-1\.5 w-1\.5/);
+  assert.match(b, /h-1\.5 w-1\.5 shrink-0 bg-sky-400/);
+  assert.doesNotMatch(b.split('</li>')[0], /<svg/);
+});
+
+test('sheet: the scrolling part takes the keyboard focus, with a name', () => {
+  assert.match(view({}), /<div tabindex="0" role="group" aria-label="What’s new"/);
 });
 
 test('sheet: All changes renders the CHANGELOG section as markdown, with the GitHub release link', () => {
@@ -289,10 +364,13 @@ test('sheet: phone is a bottom sheet with 44 px+ targets', () => {
   assert.match(html, /h-12 min-w-\[120px\][^"]*flex-1/, 'Got it fills the row');
 });
 
-test('sheet: the first picture leads, the others are thumbnails, all from /whatsnew/<version>/', () => {
-  const entry = { ...v076, highlights: [hl('a'), hl('b', { image: 'b.webp' }), hl('c', { image: 'c.webp' })] };
+test('sheet: the first picture sits above the list, the others beside their highlight, all from /whatsnew/<version>/', () => {
+  const entry = { ...v076, highlights: [hl('a'), hl('b', { image: 'b.webp', icon: 'inbox' }), hl('c', { image: 'c.webp' })] };
   const html = view({ entry });
-  assert.match(html, /src="\/whatsnew\/0\.7\.6\/b\.webp" alt="" class="mb-3 block aspect-\[2\/1\]/);
+  assert.match(html, /src="\/whatsnew\/0\.7\.6\/b\.webp" alt="" class="mb-2 block aspect-\[2\/1\][^"]*"\/><ul/);
+  assert.equal(html.split('src="/whatsnew/0.7.6/b.webp"').length, 2, 'shown once');
+  // Tailwind has no outline-hairline-strong here: that name draws a white line, so the token is spelled out.
+  assert.match(html, /outline-\[color:var\(--kw-hairline-strong\)\]"\/><ul/);
   assert.match(html, /src="\/whatsnew\/0\.7\.6\/c\.webp" alt="" class="mt-1 block aspect-\[16\/10\]/);
 });
 

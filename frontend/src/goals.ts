@@ -30,9 +30,11 @@ export type GoalEventKind =
   | 'mission_opened'
   | 'investigated'
   | 'fix_approved'
+  | 'stopped'
   | 'replanned'
   | 'conflict'
   | 'waiting'
+  | 'no_new_fix'
   | 'notified'
   | 'notice_capped';
 export type GoalOperator = 'eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte' | 'contains';
@@ -620,6 +622,7 @@ const NEEDS_YOU_REASONS: Record<string, string> = {
   max_attempts: 'the fixes so far didn’t bring it back',
   conflict: 'fixing another goal broke it, so nothing runs on its own',
   declined: 'you chose Not now',
+  stopped: 'you stopped it',
   fix_ready: 'a fix is ready for your OK',
   unknown_24h: 'it couldn’t be checked for a day',
   no_fix_check: 'no fix can be tested against its checks',
@@ -705,17 +708,28 @@ export function goalEventText(e: Pick<GoalEvent, 'kind' | 'actor' | 'detail'>, n
       return 'Fix verified: the checks pass again';
     case 'fix_failed':
       return 'The fix didn’t work';
+    case 'stopped':
+      return d.what === 'look' ? 'You stopped the look into it' : 'You stopped the fix';
     case 'replanned': {
       const n = typeof d.attempt === 'number' ? d.attempt : Number(txt(d.attempt));
       return Number.isFinite(n) && n > 1 ? `Trying another fix (attempt ${n})` : 'Trying another fix';
     }
     case 'conflict': {
-      const other = s(d.goal_title) ?? s(d.other_title);
+      // The server writes the other goal's name as `after_title`.
+      const other = s(d.after_title) ?? s(d.goal_title) ?? s(d.other_title);
       return other ? `Fixing “${other}” broke this goal` : 'Fixing another goal broke this one';
     }
     case 'waiting': {
-      const other = s(d.waiting_title) ?? s(d.goal_title);
+      // The server writes the other goal's name as `title`.
+      const other = s(d.waiting_title) ?? s(d.goal_title) ?? s(d.title);
       return other ? `Waiting for “${other}” to finish its fix` : 'Waiting for another fix in the same folder';
+    }
+    case 'no_new_fix': {
+      // The goal to delete is named only when the server checked that deleting it lets fixes start again.
+      const other = s(d.goal_title);
+      return other
+        ? `No new fix for now: kwant can’t read an earlier fix attempt for “${other}” in the same folder, but keeps trying. If that doesn’t help, delete that goal and fixes can start again.`
+        : 'No new fix for now: kwant can’t read an earlier fix attempt, but keeps trying';
     }
     case 'withdrawn':
     case 'not_needed':
@@ -1104,8 +1118,12 @@ export type GoalDecision =
   | { kind: 'approve' }
   /** One decision per incident. `taskId` is the held Fix; without a report (`looking`) there are no buttons yet. */
   | { kind: 'run'; taskId: string | null; phase: DiagnosisPhase; diagnosis: Diagnosis }
-  /** The person chose Not now: not a request, so nothing asks for them (B.0 rule 1). */
-  | { kind: 'declined'; taskId: string | null; at: string | null }
+  /**
+   * The person chose Not now, or stopped the look or the fix (`stopped`): not a request, so nothing asks for
+   * them (B.0 rule 1). A stopped one is tried again on its own task (`retry`) while its mission is open.
+   * `cancelled`: the server says `declined` for this too, but its attempt is closed, so nothing waits.
+   */
+  | { kind: 'declined'; taskId: string | null; at: string | null; stopped?: 'retry' | 'over'; cancelled?: true }
   | { kind: 'needs_you'; text: string }
   | null;
 
@@ -1130,11 +1148,18 @@ const lookFailed = (e: Pick<GoalEvent, 'detail'>): boolean => {
   return d.failed === true || d.failed === 'true' || d.status === 'failed';
 };
 
+/**
+ * The newest report or failed look of the open attempt. One that names another attempt's mission is history: a new
+ * look is on its way (the server skips it too, `diagnosis_of`). One that names none counts, as before.
+ */
+const lookEvent = (g: Pick<Goal, 'open_mission'>, events: GoalEvent[]): GoalEvent | undefined =>
+  [...events].reverse().find((e) => e.kind === 'investigated' && (!g.open_mission || !s(e.detail.mission_id) || s(e.detail.mission_id) === g.open_mission.id));
+
 export function goalDiagnosis(g: Goal, events: GoalEvent[] = [], now: number = Date.now()): Diagnosis {
   const c = brokenCheck(g, now);
   const m = g.open_mission;
   const own = g.diagnosis;
-  const inv = [...events].reverse().find((e) => e.kind === 'investigated');
+  const inv = lookEvent(g, events);
   // A failed look carries its raw reason, not a report (the server skips it too, goals_remediation.rs).
   const d = inv && !lookFailed(inv) ? inv.detail : {};
   const broke = [...events].reverse().find((e) => e.kind === 'not_met');
@@ -1156,7 +1181,7 @@ export function goalDiagnosis(g: Goal, events: GoalEvent[] = [], now: number = D
  * an event that says it failed, or 30 minutes since the mission opened with neither, means it couldn't finish.
  */
 export function diagnosisPhase(g: Goal, events: GoalEvent[] = [], now: number = Date.now()): DiagnosisPhase {
-  const inv = [...events].reverse().find((e) => e.kind === 'investigated');
+  const inv = lookEvent(g, events);
   if (inv && lookFailed(inv)) return 'failed';
   const d = goalDiagnosis(g, events, now);
   if (d.cause || d.proposed_fix || d.summary || inv) return 'ready';
@@ -1206,14 +1231,19 @@ export function goalDecision(g: Goal, events: GoalEvent[] = [], now: number = Da
   const status = serverStatus(g);
   if (status === 'draft') return { kind: 'approve' };
   const task = heldFixTask(g);
-  if (status === 'needs_you' && (g.status_reason ?? '').trim().toLowerCase() === 'declined') return { kind: 'declined', taskId: task, at: g.updated_at || null };
+  if (status === 'needs_you' && (g.status_reason ?? '').trim().toLowerCase() === 'declined') {
+    // After a real Not now the attempt stays open. A server that doesn't send the attempt can't say, so nothing claims it.
+    const cancelled = g.has_mission_info && !(g.open_mission && isOpenMission(g.open_mission)) && !g.open_fix_task;
+    return { kind: 'declined', taskId: task, at: g.updated_at || null, ...(cancelled ? { cancelled } : {}) };
+  }
+  if (status === 'needs_you' && (g.status_reason ?? '').trim().toLowerCase() === 'stopped') return { kind: 'declined', taskId: null, at: null, stopped: g.open_mission && isOpenMission(g.open_mission) ? 'retry' : 'over' };
   // The server reports a held fix as needs_you / fix_ready (suggest mode, the look is done): that is the
   // same decision as a failing goal with a held fix, so it gets Fix it / Not now / Always fix.
   if (status === 'needs_you' && (g.status_reason ?? '').trim().toLowerCase() === 'fix_ready' && task) {
     if (notNowTask === task) return { kind: 'declined', taskId: task, at: null };
     // The server says the look is over, so the 30-minute timeout doesn't apply; only an event that says it failed does.
-    const inv = [...events].reverse().find((e) => e.kind === 'investigated');
-    const failed = !!inv && (inv.detail.failed === true || inv.detail.failed === 'true' || inv.detail.status === 'failed');
+    const inv = lookEvent(g, events);
+    const failed = !!inv && lookFailed(inv);
     return { kind: 'run', taskId: task, phase: failed ? 'failed' : 'ready', diagnosis: goalDiagnosis(g, events, now) };
   }
   // fix_ready with the task no longer held: it was released (Fix it) and waits to be claimed. Nothing to ask.
@@ -1231,7 +1261,7 @@ export function goalDecision(g: Goal, events: GoalEvent[] = [], now: number = Da
 
 /**
  * The status the strip draws (D3, D6): everything `shownStatus` does, plus
- * - `needs_you` for `declined` reads Failing: the person chose it, so it isn't a request;
+ * - `needs_you` for `declined` or `stopped` reads Failing: the person chose it, so it isn't a request;
  * - in suggest mode with the Fix held, Failing while the bot looks and Needs you once the decision is ready;
  *   Fixing only while a fix actually runs (fix mode, or after Fix it).
  */

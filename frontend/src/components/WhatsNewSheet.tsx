@@ -1,17 +1,17 @@
 // "What's new in kwant X.Y.Z" (spec: next-076/whats-new, design: Mira's whatsnew.html).
 // WhatsNewSheetView draws one version; WhatsNewHost decides when it opens. Settings opens it from the kwant card (VersionCard).
 import React, { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { ArrowRight, ChevronDown, ChevronLeft, ExternalLink, List, X } from 'lucide-react';
+import { ArrowRight, ChevronLeft, ExternalLink, List, X } from 'lucide-react';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { useEscapeLayer } from '../escape';
 import { useMedia } from '../useMedia';
 import { PHONE_QUERY } from '../layout';
 import type { SpaceView } from '../nav';
 import {
-  FIXES_FOLD_OVER,
-  FIXES_SHOWN,
+  ICONS,
   type WhatsNewEntry,
   decideOnLoad,
+  fixGroups,
   highlightView,
   markSeen,
   openRequest,
@@ -43,6 +43,17 @@ export const WhatsNewMark: React.FC<{ size: number }> = ({ size }) => {
   );
 };
 
+/** A highlight's pixel icon: `#` pixels in the main lavender, `o` in the softer one. */
+const WhatsNewGlyph: React.FC<{ icon: string }> = ({ icon }) => (
+  <svg viewBox="0 0 9 9" width={27} height={27} aria-hidden="true" shapeRendering="crispEdges">
+    {(ICONS[icon] ?? []).flatMap((row, y) =>
+      [...row.matchAll(/#+|o+/g)].map((run) => (
+        <rect key={`${run.index}-${y}`} x={run.index} y={y} width={run[0].length} height={1} style={{ fill: `rgb(var(--kw-sky-${run[0][0] === '#' ? 300 : 500}))` }} />
+      )),
+    )}
+  </svg>
+);
+
 const focus = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400';
 
 export interface SheetProps {
@@ -64,7 +75,6 @@ export interface SheetProps {
 /** The sheet itself, without deciding when: what tests and screenshots render. */
 export const WhatsNewSheetView: React.FC<SheetProps> = ({ entry, changelog, phone, updatedFrom, onClose, onOpen, initialPage = 'main', notesOnly = false }) => {
   const [page, setPage] = useState<'main' | 'all'>(notesOnly || (initialPage === 'all' && changelog) ? 'all' : 'main');
-  const [fixesOpen, setFixesOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -81,9 +91,9 @@ export const WhatsNewSheetView: React.FC<SheetProps> = ({ entry, changelog, phon
   }, [page]);
 
   const date = shortDate(entry.date);
-  const folded = entry.fixes.length > FIXES_FOLD_OVER && !fixesOpen;
-  const fixes = folded ? entry.fixes.slice(0, FIXES_SHOWN) : entry.fixes;
-  const leadId = entry.highlights.find((h) => h.image)?.id;
+  const groups = fixGroups(entry);
+  // The first picture sits above the list; any other stays small beside its highlight.
+  const lead = entry.highlights.find((h) => h.image);
   const img = (name: string) => `/whatsnew/${entry.version}/${name}`;
 
   const btnH = phone ? 'h-12' : 'h-10';
@@ -128,75 +138,88 @@ export const WhatsNewSheetView: React.FC<SheetProps> = ({ entry, changelog, phon
         </div>
       </div>
       {close}
-      <div ref={bodyRef} className={`min-h-0 flex-1 overflow-y-auto overscroll-contain ${phone ? 'px-[18px] pb-4' : 'px-6 pb-[18px]'}`}>
+      {/* Focusable, so the arrow keys and Page Down scroll it. The ring is drawn inside, where nothing clips it. */}
+      <div
+        ref={bodyRef}
+        tabIndex={0}
+        role="group"
+        aria-label="What’s new"
+        className={`min-h-0 flex-1 overflow-y-auto overscroll-contain pb-7 outline-none focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-sky-400 ${phone ? 'px-[18px]' : 'px-6'}`}
+      >
+        {lead && (
+          <img
+            src={img(lead.image!)}
+            alt=""
+            className="mb-2 block aspect-[2/1] w-full rounded-2xl bg-sunken object-cover outline outline-1 -outline-offset-1 outline-[color:var(--kw-hairline-strong)]"
+          />
+        )}
         <ul className="m-0 list-none p-0">
           {entry.highlights.map((h, i) => {
             const view = highlightView(h);
-            const lead = h.image && h.id === leadId;
-            const text = (
-              <div className="min-w-0 flex-1">
-                <h3 className="m-0 flex items-baseline gap-2.5 text-body font-semibold leading-[22px] text-zinc-100">
-                  <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 -translate-y-0.5 bg-sky-400" />
-                  {h.title}
-                </h3>
-                <p className={`mb-0 ml-4 mt-0.5 text-ui text-zinc-300 ${phone ? 'leading-5' : 'leading-[21px]'}`}>{h.text}</p>
-                {view && (
-                  <button
-                    type="button"
-                    onClick={() => onOpen(view)}
-                    aria-label={`Show me: ${h.title}`}
-                    className={`-mb-1 ml-2.5 mt-1 inline-flex items-center gap-1.5 rounded-lg pl-1.5 text-ui font-semibold text-sky-300 hover:bg-sky-500/[0.14] hover:text-sky-200 ${phone ? 'h-11 pr-2.5' : 'h-8 pr-2'} ${focus}`}
-                  >
-                    Show me <ArrowRight size={14} aria-hidden="true" />
-                  </button>
-                )}
-              </div>
-            );
             return (
-              <li key={h.id} className={`border-t border-ink/[0.07] ${i === 0 ? 'border-t-0 pb-3 pt-1' : 'py-3'}`} data-highlight={h.id}>
-                {lead ? (
-                  <>
-                    <img src={img(h.image!)} alt="" className="mb-3 block aspect-[2/1] w-full rounded-[10px] bg-sunken object-cover ring-1 ring-inset ring-hairline" />
-                    {text}
-                  </>
+              <li
+                key={h.id}
+                className={`flex items-start ${h.icon ? (phone ? 'gap-3' : 'gap-3.5') : 'gap-2.5'} ${i > 0 ? 'border-t border-hairline py-3.5' : `pb-3.5 ${lead ? 'pt-2' : 'pt-1'}`}`}
+                data-highlight={h.id}
+              >
+                {h.icon ? (
+                  <span className={`mt-0.5 grid shrink-0 place-items-center rounded-2xl bg-surface-overlay ring-1 ring-inset ring-hairline ${phone ? 'h-10 w-10' : 'h-11 w-11'}`}>
+                    <WhatsNewGlyph icon={h.icon} />
+                  </span>
                 ) : (
-                  <div className={`flex items-start ${phone ? 'gap-3' : 'gap-4'}`}>
-                    {text}
-                    {h.image && (
-                      <img
-                        src={img(h.image)}
-                        alt=""
-                        className={`mt-1 block aspect-[16/10] shrink-0 rounded-[10px] bg-sunken object-cover ${phone ? 'w-[88px]' : 'w-[120px]'}`}
-                      />
-                    )}
-                  </div>
+                  <span aria-hidden="true" className="mt-2 h-1.5 w-1.5 shrink-0 bg-sky-400" />
+                )}
+                <div className="min-w-0 flex-1">
+                  <h3 className="m-0 text-body font-semibold leading-[22px] text-zinc-100">{h.title}</h3>
+                  <p className={`mb-0 mt-0.5 text-pretty text-ui text-zinc-300 ${phone ? 'leading-5' : 'leading-[21px]'}`}>{h.text}</p>
+                  {view && (
+                    <button
+                      type="button"
+                      onClick={() => onOpen(view)}
+                      aria-label={`Show me: ${h.title}`}
+                      className={`-mb-1 -ml-2 mt-1.5 inline-flex items-center gap-1.5 rounded-lg px-2 text-ui font-semibold text-accent-ink hover:bg-sky-500/[0.14] ${phone ? 'h-11' : 'h-8'} ${focus}`}
+                    >
+                      Show me <ArrowRight size={14} aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+                {h.image && h !== lead && (
+                  <img
+                    src={img(h.image)}
+                    alt=""
+                    className={`mt-1 block aspect-[16/10] shrink-0 rounded-[10px] bg-sunken object-cover ${phone ? 'w-[88px]' : 'w-[120px]'}`}
+                  />
                 )}
               </li>
             );
           })}
         </ul>
-        {entry.fixes.length > 0 && (
-          <section aria-labelledby={fixesId} className={`mt-1.5 rounded-xl bg-ink/[0.03] ring-1 ring-inset ring-hairline ${phone ? 'px-3.5 py-3' : 'px-4 pb-3.5 pt-3'}`}>
-            <h4 id={fixesId} className="m-0 mb-1.5 text-ui font-semibold leading-5 text-zinc-300">
-              Smaller changes and fixes: {entry.fixes.length}
-            </h4>
-            <ul className="m-0 grid list-none gap-1 p-0" data-whats-new-fixes>
-              {fixes.map((f, i) => (
-                <li key={i} className="relative pl-3.5 text-ui leading-5 text-zinc-400">
-                  <span aria-hidden="true" className="absolute left-0.5 top-2 h-1 w-1 rounded-[1px] bg-zinc-600" />
-                  {f}
-                </li>
-              ))}
-            </ul>
-            {folded && (
-              <button
-                type="button"
-                aria-expanded={false}
-                onClick={() => setFixesOpen(true)}
-                className={`-ml-1.5 mt-1.5 inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-ui font-medium text-sky-300 hover:bg-sky-500/[0.12] ${phone ? 'min-h-[44px]' : ''} ${focus}`}
-              >
-                Show {entry.fixes.length - FIXES_SHOWN} more <ChevronDown size={15} aria-hidden="true" />
-              </button>
+        {groups.length > 0 && (
+          <section aria-labelledby={fixesId} className="mt-2.5 border-t border-hairline-strong pt-5" data-whats-new-fixes>
+            <h3 id={fixesId} className="m-0 mb-1 text-body font-semibold leading-[22px] text-zinc-100">
+              Also improved
+            </h3>
+            {groups.map(({ area, lines }, i) => {
+              const list = (
+                <ul className="m-0 grid list-none gap-2 p-0">
+                  {lines.map((line, n) => (
+                    <li key={n} className="relative text-pretty pl-3.5 text-ui leading-5 text-zinc-300">
+                      <span aria-hidden="true" className="absolute left-0 top-2 h-1 w-1 bg-zinc-600" />
+                      {line}
+                    </li>
+                  ))}
+                </ul>
+              );
+              if (!area) return <div key="flat" className="pt-2">{list}</div>;
+              return (
+                <div key={area} className={`${i > 0 ? 'border-t border-hairline' : ''} ${phone ? 'py-3.5' : 'grid grid-cols-[144px_minmax(0,1fr)] gap-x-4 py-3'}`} data-area={area}>
+                  <h4 className={`m-0 text-ui font-medium leading-5 text-zinc-200 ${phone ? 'mb-2' : ''}`}>{area}</h4>
+                  {list}
+                </div>
+              );
+            })}
+            {!!entry.more && changelog && (
+              <p className={`mb-0 mt-1 text-ui leading-5 text-zinc-400 ${groups[0].area && !phone ? 'ml-[174px]' : 'ml-3.5'}`}>And {entry.more} more in All changes.</p>
             )}
           </section>
         )}
@@ -264,7 +287,7 @@ export const WhatsNewSheetView: React.FC<SheetProps> = ({ entry, changelog, phon
         className={
           phone
             ? 'relative flex max-h-[88vh] w-full flex-col overflow-hidden rounded-t-[20px] border border-b-0 border-ink/[0.14] bg-surface-raised outline-none animate-[t-sheet_200ms_ease-out] motion-reduce:animate-none'
-            : 'relative flex max-h-[min(760px,calc(100vh-80px))] w-[560px] max-w-[calc(100vw-32px)] flex-col overflow-hidden rounded-2xl border border-ink/[0.14] bg-surface-raised shadow-panel outline-none animate-[t-rise_180ms_ease-out] motion-reduce:animate-none'
+            : 'relative flex max-h-[min(760px,calc(100vh-80px))] w-[640px] max-w-[calc(100vw-32px)] flex-col overflow-hidden rounded-2xl border border-ink/[0.14] bg-surface-raised shadow-panel outline-none animate-[t-rise_180ms_ease-out] motion-reduce:animate-none'
         }
       >
         {phone && <span aria-hidden="true" className="mx-auto mt-2 block h-1 w-9 shrink-0 rounded bg-zinc-700" />}

@@ -105,6 +105,13 @@ test('the floor parser forces needs_backup for destructive and migration deploys
   assert.equal(m.parseProdFloor({ source: 'local_shell' }), null);
 });
 
+test('floor rows with the same label each have a key of their own', () => {
+  const d = m.parseProdFloor({ prod_floor: { kind: 'destructive', blast: [['Data', 'a'], ['Also', 'b.'], ['Also', 'c.'], ['Also', 'd.']], backup: {} } });
+  const out = html(m.ProdFloorCard, { id: 'a1', floor: d, bot: 'Pixel', command: 'x', cwd: null, onResolve() {} });
+  assert.deepEqual([...out.matchAll(/data-blast-row="([^"]*)"/g)].map((r) => r[1]), ['Data', 'Also', 'Also 2', 'Also 3']);
+  assert.equal(out.match(/<dt[^>]*>Also<\/dt>/g)?.length, 3, 'the label stays the same');
+});
+
 // ---------------------------------------------------------------------------------------------------
 // Verified sticker (§3.6 item 14)
 
@@ -362,6 +369,13 @@ test('22f round 2: a guessed migration deploy says "deploy to production"; a kno
   const out = html(m.ModernApprovalCard, { approval: fx.FLOOR_GUESS_NO_COMMAND, onResolve() {} });
   assert.equal(heading(out), 'Production floor: Builder wants to deploy to production');
   assert.match(out, /Might change it\. The app can(&#x27;|')t tell from the command\./);
+});
+
+test('floor card header: the dot between "Production floor" and the ask has a space on both sides', () => {
+  const out = html(m.ModernApprovalCard, { approval: fx.FLOOR_MIGRATION, onResolve() {} }).replaceAll('&#x27;', "'");
+  const cls = /<span class="([^"]*)" data-floor-who/.exec(out)?.[1] ?? '';
+  // Tailwind writes a space in content-[…] as an underscore
+  assert.equal(/before:content-\['([^']*)'\]/.exec(cls)?.[1].replaceAll('_', ' '), ' · ');
 });
 
 test('22f round 2: a backup taken in the last 5 s reads "just now"', () => {

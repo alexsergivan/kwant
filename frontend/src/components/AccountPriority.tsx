@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronRight, MoreHorizontal } from 'lucide-react';
+import { ChevronRight, LogIn, MoreHorizontal } from 'lucide-react';
 import { playSfx } from '../audio/chiptune';
 import type { EngineInfo } from '../engines';
 import { useEscapeLayer } from '../escape';
@@ -16,11 +16,13 @@ import {
 } from '../failover';
 import { Profile, activeLimit, cardOf, profilesApi } from '../profiles';
 import { listNames } from '../appsAccounts';
+import type { SignInHint } from '../signInEnds';
 import { StatusPill } from './EngineAccounts';
 
 const smallBtn =
   'inline-flex items-center justify-center gap-1 min-h-[44px] sm:min-h-[28px] px-2.5 rounded-md border text-meta font-medium transition-colors disabled:opacity-40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sky-400';
 const plainBtn = `${smallBtn} border-zinc-700/70 bg-zinc-800/70 text-zinc-100 hover:bg-zinc-700`;
+const mainBtn = `${smallBtn} border-sky-500/40 bg-sky-600 text-white hover:bg-sky-700`;
 const iconBtn =
   'inline-flex items-center justify-center w-11 h-11 sm:w-7 sm:h-7 rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sky-400';
 const linkBtn = 'inline-flex items-center min-h-[44px] sm:min-h-0 text-meta font-medium text-sky-300 hover:text-sky-200 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 rounded';
@@ -44,6 +46,10 @@ export interface AccountPriorityProps {
   onEngineOn?: (engine: EngineInfo['id']) => Promise<boolean | void>;
   /** Turns a whole engine off: "Turn off" on the only account its engine has on. */
   onEngineOff?: (engine: EngineInfo['id']) => Promise<boolean | void>;
+  /** sign-in-ends-soon: the Claude sign-ins that end soon, by account (signInEnds.ts). */
+  endHints?: Readonly<Record<string, SignInHint>>;
+  /** Opens that account's own "Sign in again"; not given while its card is already open below. */
+  onSignInAgain?: (p: Profile) => void;
   now?: number;
 }
 
@@ -64,6 +70,8 @@ export const AccountPriority: React.FC<AccountPriorityProps> = ({
   onAddAccount,
   onEngineOn,
   onEngineOff,
+  endHints,
+  onSignInAgain,
   now = Date.now(),
 }) => {
   // The order shown while a save is in flight; null means "what the server last said".
@@ -216,6 +224,7 @@ export const AccountPriority: React.FC<AccountPriorityProps> = ({
   const row = (p: Profile, i: number) => {
     const status = priorityStatus(p, engineOf(p), now);
     const line = usedLine(p, i > 0 ? 'backup' : 'first');
+    const ends = endHints?.[p.id];
     return (
       <li key={p.id} data-account={p.id} data-used-index={i} className="flex items-start gap-2 rounded-lg border border-zinc-800 bg-zinc-950/40 px-3 py-2.5">
         <div className="flex-1 min-w-0">
@@ -233,6 +242,17 @@ export const AccountPriority: React.FC<AccountPriorityProps> = ({
             <p className={`mt-0.5 text-meta ${stepIn ? 'text-zinc-300' : 'text-warn'}`} data-step-in>
               {stepIn ? `Bots use ${engineLabel(stepIn)} until then.` : 'Bots wait until then.'}
             </p>
+          )}
+          {ends && (
+            <p className={`mt-1.5 text-meta break-words ${ends.urgent ? 'text-warn' : 'text-zinc-300'}`} data-sign-in-ends={ends.urgent ? 'urgent' : 'calm'}>
+              {ends.text}
+            </p>
+          )}
+          {ends && onSignInAgain && (
+            <button type="button" className={`mt-1.5 ${ends.urgent ? mainBtn : plainBtn}`} data-row-sign-in-again onClick={() => onSignInAgain(p)}>
+              <LogIn size={12} aria-hidden="true" />
+              Sign in again<span className="sr-only"> to {nameOf(p)}</span>
+            </button>
           )}
         </div>
         <div className="flex shrink-0 items-center gap-1">
@@ -256,7 +276,7 @@ export const AccountPriority: React.FC<AccountPriorityProps> = ({
     );
   };
 
-  /** A Not used or Not set up row, with its one button: Turn on, Sign in or Set up. */
+  /** A Not used or Not set up row, with its one button: Turn on, Sign in, Replace key (Add key) or Set up. */
   const restRow = ({ p, reason, engineOff }: (typeof groups.notUsed)[number]) => (
     <li
       key={p.id}
@@ -270,7 +290,7 @@ export const AccountPriority: React.FC<AccountPriorityProps> = ({
         </p>
         <p className="mt-0.5 text-meta text-zinc-500 break-words">
           {p.kind === 'system' ? 'On this computer' : p.name} ·{' '}
-          {reason === 'off' ? 'Turned off' : reason === 'signed_out' ? 'Signed out' : 'Not installed'}
+          {reason === 'off' ? 'Turned off' : reason === 'signed_out' ? 'Signed out' : reason === 'needs_key' ? priorityStatus(p, engineOf(p), now).label : 'Not installed'}
           {usedLine(p, 'off') && <span> · {usedLine(p, 'off')}</span>}
         </p>
       </div>
@@ -285,7 +305,7 @@ export const AccountPriority: React.FC<AccountPriorityProps> = ({
         >
           Turn on<span className="sr-only"> {nameOf(p)}</span>
         </button>
-      ) : reason === 'signed_out' ? (
+      ) : reason === 'signed_out' || reason === 'needs_key' ? (
         <button
           type="button"
           className={usedLine(p, 'off') ? `${smallBtn} border-warn/40 bg-warn/10 text-warn hover:bg-warn/20` : linkBtn}
@@ -294,7 +314,8 @@ export const AccountPriority: React.FC<AccountPriorityProps> = ({
           onClick={() => onSignIn?.(p)}
           disabled={!onSignIn}
         >
-          Sign in<span className="sr-only"> to {nameOf(p)}</span>
+          {reason === 'signed_out' ? 'Sign in' : p.has_key ? 'Replace key' : 'Add key'}
+          <span className="sr-only"> {reason === 'signed_out' ? 'to' : 'for'} {nameOf(p)}</span>
         </button>
       ) : (
         <button type="button" className={plainBtn} data-set-up onClick={() => onSetUp?.(p)} disabled={!onSetUp}>
@@ -324,7 +345,7 @@ export const AccountPriority: React.FC<AccountPriorityProps> = ({
         </div>
       ) : (
         <p className="text-zinc-400" data-none-ready>
-          {groups.notUsed.length === 0 ? 'No AI accounts yet.' : 'No account is ready to use yet. Turn one on or sign in below.'}{' '}
+          {groups.notUsed.length === 0 ? 'No AI accounts yet.' : 'No account is ready to use yet. Each one below shows what it needs.'}{' '}
           {groups.notUsed.length === 0 && onAddAccount && (
             <button type="button" className={linkBtn} onClick={onAddAccount}>
               Add an account

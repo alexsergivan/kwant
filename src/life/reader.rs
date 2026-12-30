@@ -119,8 +119,11 @@ pub enum ReadError {
     DailyLimit,
     /// kwant Cloud is in `light`: background reads wait until `until` (the 1st, 00:00 UTC).
     Light { until: DateTime<Utc> },
-    /// kwant Cloud's 402: its own sentence; nothing retries before `resets_at`.
+    /// kwant Cloud's 402 `kwant_ai_paused`: its own sentence; nothing retries before `resets_at`.
+    /// Without one it is a pause for everyone: no day is promised or stored.
     Paused { message: String, resets_at: Option<DateTime<Utc>> },
+    /// kwant Cloud's 402 `kwant_ai_not_active`: this kwant's AI is off, in its own sentence.
+    NotActive(String),
     /// A 503 or no answer: try again later (the runner backs off 1 min, 10 min, 1 h).
     Unavailable,
     /// Today's spending stop.
@@ -140,7 +143,7 @@ impl ReadError {
             }
             ReadError::Paused { message, .. } => message.clone(),
             ReadError::Unavailable => "kwant's AI is busy right now, so I'll try again soon.".into(),
-            ReadError::SpendStop(m) | ReadError::NoReader(m) => m.clone(),
+            ReadError::NotActive(m) | ReadError::SpendStop(m) | ReadError::NoReader(m) => m.clone(),
             ReadError::Failed(m) => format!("I couldn't read this: {m}."),
         }
     }
@@ -151,10 +154,10 @@ impl ReadError {
         match self {
             ReadError::Unavailable => Some(now + chrono::Duration::minutes(1)),
             ReadError::Light { until } => Some(*until),
-            ReadError::Paused { resets_at, .. } => Some(resets_at.unwrap_or_else(|| first_of_next_month(now))),
+            ReadError::Paused { resets_at, .. } => Some(resets_at.unwrap_or_else(|| now + chrono::Duration::hours(1))),
             ReadError::DailyLimit => Some(Utc.from_utc_datetime(&(now.date_naive() + chrono::Duration::days(1)).and_hms_opt(0, 0, 0)?)),
             ReadError::SpendStop(_) => Some(now + chrono::Duration::hours(1)),
-            ReadError::TooLong | ReadError::NoReader(_) | ReadError::Failed(_) => None,
+            ReadError::TooLong | ReadError::NotActive(_) | ReadError::NoReader(_) | ReadError::Failed(_) => None,
         }
     }
 }
@@ -249,9 +252,10 @@ impl LifeReader for ServerLifeReader {
         let reply = match call.call(&system, &prompt, &[]).await {
             Ok(r) => r,
             Err(e) => {
-                let e = read_error(e, now);
-                if let ReadError::Paused { message, resets_at } = &e {
-                    save_ai_state(state, &AiState { state: "paused".into(), until: Some(resets_at.unwrap_or_else(|| first_of_next_month(now))), message: Some(message.clone()) }).await;
+                let e = read_error(e);
+                // Only a pause with a day is kept: one for everyone can end any minute
+                if let ReadError::Paused { message, resets_at: Some(until) } = &e {
+                    save_ai_state(state, &AiState { state: "paused".into(), until: Some(*until), message: Some(message.clone()) }).await;
                 }
                 return Err(e);
             }
@@ -271,7 +275,7 @@ impl LifeReader for ServerLifeReader {
 async fn route(state: &AppState) -> Result<Arc<dyn ModelCall>, ReadError> {
     use crate::drivers::engines::ServerReaderRoute;
     match crate::drivers::engines::server_reader_route(state, LIFE_MODEL).await {
-        Ok(ServerReaderRoute::Gateway { base, key, model }) => Ok(Arc::new(ApiReader::new(&base, key, &model).with_max_tokens(LIFE_MAX_TOKENS))),
+        Ok(ServerReaderRoute::Gateway { base, key, model }) => Ok(Arc::new(ApiReader::new(&base, key, &model).with_max_tokens(LIFE_MAX_TOKENS).for_gateway())),
         Ok(ServerReaderRoute::Api { key, model }) => {
             Ok(Arc::new(ApiReader::new("https://api.anthropic.com", key, &model).with_max_tokens(LIFE_MAX_TOKENS)))
         }
@@ -282,10 +286,11 @@ async fn route(state: &AppState) -> Result<Arc<dyn ModelCall>, ReadError> {
     }
 }
 
-fn read_error(e: CallError, now: DateTime<Utc>) -> ReadError {
+fn read_error(e: CallError) -> ReadError {
     match e {
         CallError::TooLong(_) => ReadError::TooLong,
-        CallError::Paused { message, resets_at } => ReadError::Paused { message, resets_at: Some(resets_at.unwrap_or_else(|| first_of_next_month(now))) },
+        CallError::Paused { message, resets_at } => ReadError::Paused { message, resets_at },
+        CallError::NotActive(m) => ReadError::NotActive(m),
         CallError::Unavailable(_) => ReadError::Unavailable,
         CallError::Other(m) => ReadError::Failed(m),
     }

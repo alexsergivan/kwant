@@ -387,9 +387,16 @@ test('the side pane is not a target, a modal keeps the layer away; Esc, a mouse 
 
     await fire(list, 'dragenter', dataTransfer([mkFile('a.png')]));
     assert.equal(phase(v.host), 'over');
-    ui.act(() => window.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape' })));
-    await tick();
-    assert.equal(phase(v.host), 'leaving', 'Esc hides it');
+    // Each fade's timer is held until the test has seen it, so a slow tick() can't end it first (22e).
+    const escFade = holdTimers((ms) => ms === 100 || ms === 120);
+    try {
+      ui.act(() => window.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape' })));
+      await tick();
+      assert.equal(phase(v.host), 'leaving', 'Esc hides it');
+    } finally {
+      escFade.run();
+      escFade.restore();
+    }
     await endDrag();
 
     // #478 M2: a hand held still (WebKit sends no dragover then) keeps the layer; the first mouse
@@ -398,14 +405,26 @@ test('the side pane is not a target, a modal keeps the layer away; Esc, a mouse 
     assert.equal(phase(v.host), 'over');
     await wait(1000);
     assert.equal(phase(v.host), 'over', 'no dragover for 1 s: still over');
-    ui.act(() => window.dispatchEvent(new dom.window.Event('mousemove')));
-    await tick();
-    assert.equal(phase(v.host), 'leaving', 'a mousemove ends it');
+    const moveFade = holdTimers((ms) => ms === 100 || ms === 120);
+    try {
+      ui.act(() => window.dispatchEvent(new dom.window.Event('mousemove')));
+      await tick();
+      assert.equal(phase(v.host), 'leaving', 'a mousemove ends it');
+    } finally {
+      moveFade.run();
+      moveFade.restore();
+    }
     await endDrag();
     await fire(list, 'dragenter', dataTransfer([mkFile('a.png')]));
     await fire(list, 'dragenter', dataTransfer([mkFile('a.png')]));
-    await fire(list, 'dragleave', dataTransfer([mkFile('a.png')]), OUT);
-    assert.equal(phase(v.host), 'leaving', 'a dragleave with no relatedTarget ends it, depth or not');
+    const outFade = holdTimers((ms) => ms === 100 || ms === 120);
+    try {
+      await fire(list, 'dragleave', dataTransfer([mkFile('a.png')]), OUT);
+      assert.equal(phase(v.host), 'leaving', 'a dragleave with no relatedTarget ends it, depth or not');
+    } finally {
+      outFade.run();
+      outFade.restore();
+    }
     await endDrag();
 
     const modal = document.createElement('div');

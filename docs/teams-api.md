@@ -276,7 +276,7 @@ One draft per space at a time. **`DELETE /api/teams/suggest?space=`** stops it a
 | 409 | `no_ready_account` | | no account is ready (none signed in, all off), or every one tried was signed out |
 | 422 | `need_too_short` / `need_too_long` | | under 10 or over 1000 characters after trimming |
 | 429 | `account_limited` | `account` (name), `until` (RFC 3339) | every account that could run it is out of usage; `error` says until when, in local time |
-| 502 | `draft_failed` | | two unusable answers, an engine error, or no answer within about 90 s |
+| 502 | `draft_failed` | | two unusable answers, an engine error, or no answer within about 90 s. On kwant Cloud, when "kwant AI" itself refuses (the month is used up, too long, unavailable, busy), `error` is its own sentence; any other failure keeps the general line and never carries an address or a raw error |
 
 ## 5. Errors from `from-template`
 

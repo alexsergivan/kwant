@@ -41,6 +41,7 @@ import {
 import { ModernAvatar } from '../ModernAvatar';
 import { threadsApi } from '../../threads';
 import { trapFocusTarget } from '../../imports';
+import { copyText } from '../../copyText';
 
 const ring = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300';
 const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), select:not([disabled]), a[href]';
@@ -104,10 +105,13 @@ export const WorktreesPanel: React.FC<WorktreesPanelProps> = ({ space, data, bot
     setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 7000);
   }, []);
 
-  const copyPath = useCallback((p: string) => {
-    const done = () => setAnnounce('Path copied');
-    navigator.clipboard?.writeText(p).then(done, done) ?? done();
-  }, []);
+  const copyPath = useCallback(
+    async (p: string) => {
+      if (await copyText(p)) setAnnounce('Path copied');
+      else toast('Couldn’t copy the path.');
+    },
+    [toast],
+  );
 
   const keep = useCallback(
     (w: Worktree, on: boolean) => {

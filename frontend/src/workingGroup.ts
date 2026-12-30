@@ -6,6 +6,7 @@ import type { LiveActivity } from './activity';
 import type { TrackedTurn, TurnMap } from './threads';
 import { turnsIn } from './threads';
 import { waitingOn, workingLabel } from './workingStrip';
+import { botsNamed } from './atNames';
 
 // ---------------------------------------------------------------------------
 // F1: one row per running bot
@@ -40,13 +41,15 @@ interface AskSource {
  */
 export function askOf(messages: readonly AskSource[], name: string, startedAt: number): string | null {
   if (!name) return null;
-  const tag = new RegExp(`(^|[^\\w])@${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`, 'i');
+  const tag = new RegExp(`@${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`, 'gi');
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i];
-    if (m.sender_role !== 'user' || !tag.test(m.text)) continue;
+    if (m.sender_role !== 'user') continue;
+    const [found] = botsNamed(m.text, [name], tag, /\w/);
+    if (!found) continue;
     const at = Date.parse(m.created_at ?? '');
     if (Number.isFinite(at) && at > startedAt + 5_000) continue;
-    const words = m.text.replace(tag, '$1').replace(/\s+/g, ' ').trim();
+    const words = (m.text.slice(0, found.start) + m.text.slice(found.end)).replace(/\s+/g, ' ').trim();
     return words || null;
   }
   return null;

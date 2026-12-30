@@ -17,7 +17,7 @@ Every source implements `MissionSource` (`src/zombie/mod.rs`) and only reads.
 |---|---|---|
 | `kwant` (built in) | kwant's own threads, open questions to the person, and failed delegations | Database reads only |
 | `imap` | INBOX and the Sent folder (or the configured `folders`), up to `lookback_days` back | `EXAMINE` (never `SELECT`), `BODY.PEEK[]`, and no `STORE`/`EXPUNGE`/`MOVE`. The e2e test compares every message's flags before and after a scan. |
-| `github` | Issues and PRs the token's user opened or is assigned to, with their comments | `GET` requests only |
+| `github` | Issues and PRs the token's user opened or is assigned to, with their comments. Then up to 30 stored cases missing from that list, one by one | `GET` requests only |
 
 Logins live in the password vault (`CredentialStore`, owner `kwnt-zombie-hunter`). They are
 never stored in config, env, argv or logs, and the API never echoes them. A source is tested
@@ -61,7 +61,11 @@ photographed letter, a bank statement) need no table rebuild.
    - `dismissed`: never comes back. With the `sender` scope, nothing from that address or login
      in that source comes back.
    - `waiting_reply`: you followed up. The case reopens if nobody answers within the stale days.
-   - `closed`: done, or resolved by a later message.
+   - `closed`: done, or resolved by a later message, or its issue or PR was closed on GitHub.
+
+   GitHub's list holds only open issues and PRs, newest activity first. An `open`, `snoozed` or
+   `waiting_reply` case missing from it is looked up by its own repo and number, the longest unseen
+   first, and then goes through the same rules. A lookup that fails changes nothing.
 4. **Draft** (`draft.rs`): a template reply that quotes the reference (a claim number, a date). It
    gives `mailto` for email, `open_url` for GitHub, and a thread id for kwant. "Rewrite"
    asks the model for a better draft, which is only kept when it still contains the reference and

@@ -18,8 +18,8 @@ use kwnt::{
     broker::PermissionBroker,
     config::Config,
     db::{
-        framework_changes::{NewChange, StepState},
-        models::Message,
+        framework_changes::{DriveState, NewChange, StepState},
+        models::{Message, MessageExtra, NewMessage},
         Database,
     },
     router::LayaRouter,
@@ -190,18 +190,27 @@ async fn messages(env: &Env, channel: &str) -> Vec<Message> {
     env.state.db.list_messages(channel, 200).await.unwrap()
 }
 
-async fn wait_for<F, Fut>(what: &str, mut check: F)
+async fn wait_for<F, Fut>(what: &str, check: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    assert!(came_true(check).await, "timed out waiting for {what}");
+}
+
+/// Whether `check` came true within [`wait_for`]'s 30 seconds.
+async fn came_true<F, Fut>(mut check: F) -> bool
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = bool>,
 {
     for _ in 0..300 {
         if check().await {
-            return;
+            return true;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    panic!("timed out waiting for {what}");
+    false
 }
 
 /// What still runs for `channel`: a turn, or a job holding the chat or one of its hand-offs.
@@ -555,7 +564,7 @@ async fn two_approvals_at_once_move_the_step_once() {
 async fn an_old_change_without_a_stop_choice_stops_before_the_build() {
     let env = setup().await;
     let (team_id, channel, ids) = coding_team(&env, "sg-old", "TLh", "Beh", "never").await;
-    let step = |id: &str, status: &str| StepState { id: id.into(), status: status.into(), file_path: None };
+    let step = |id: &str, status: &str| StepState { id: id.into(), status: status.into(), file_path: None, since: None };
     env.state
         .db
         .create_framework_change(&NewChange {
@@ -621,6 +630,40 @@ async fn approve_after_the_card_was_dismissed_still_resumes_the_lead() {
     let c = the_change(&env, &team_id).await;
     assert_eq!(statuses(&c), [pair("plan", "done"), pair("build", "done")]);
     assert!(!c["closed_at"].is_null(), "{c}");
+}
+
+/// The person pressed Stop on a reply, then approves a card they had dismissed. That writes nothing in
+/// the chat, but it is their word to go on: the next step starts once.
+#[tokio::test]
+async fn approve_after_a_stop_and_a_dismissed_card_starts_the_next_step() {
+    let env = setup().await;
+    let (team_id, channel, _) = coding_team(&env, "sg-stop", "TLs", "Bes", "").await;
+    let c = plan_and_hold(&env, &team_id, &channel, "TLs", "Bes", "fix the print view").await;
+    let change_id = c["change_id"].as_str().unwrap().to_string();
+    dismiss(&env, c["gate"]["gate_id"].as_str().unwrap()).await;
+    settle(&env, &channel).await;
+    let line = NewMessage {
+        channel_id: Some(channel.clone()),
+        direct_kwant_id: None,
+        sender_role: "kwant".into(),
+        sender_id: "TLs".into(),
+        text: "You stopped this reply.".into(),
+        reasoning_content: None,
+        tool_calls: None,
+        tokens_used: 0,
+    };
+    let meta = json!({"kind": "stopped_by_person", "pressed": true});
+    env.state.db.insert_message_with(&line, &MessageExtra { thread_id: None, meta: Some(meta) }).await.unwrap();
+
+    behave("TLs.answer", "Thanks.");
+    behave("TLs.next", "Bes builds it next.");
+    let (s, v) = gate(&env, &team_id, &change_id, json!({"action": "approve"})).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let next = || prompts_of("TLs").iter().filter(|p| p.contains("step is next")).count();
+    wait_for("the Build's turn", || async { next() > 0 }).await;
+    settle(&env, &channel).await;
+    assert_eq!(next(), 1, "the Build starts once");
+    assert_eq!(statuses(&the_change(&env, &team_id).await), [pair("plan", "done"), pair("build", "now")]);
 }
 
 /// Ada's decision 1, ask for changes: after a dismissed card the note still reaches the lead,
@@ -727,4 +770,89 @@ async fn after_approve_the_build_is_handed_on_even_when_the_answer_turn_forgets(
     let c = the_change(&env, &team_id).await;
     assert_eq!(statuses(&c), [pair("plan", "done"), pair("build", "done")]);
     assert!(!c["closed_at"].is_null(), "{c}");
+}
+
+/// Where a change with several bots stands, for a wait that ran out: its steps, gate and drive, the
+/// chat, the hand-offs and the refused ones, what still runs, and the prompts each of `bots` got.
+async fn where_it_stands(env: &Env, channel: &str, change_id: &str, bots: &[(&str, &str)]) -> String {
+    let c = env.state.db.framework_change(change_id).await.unwrap().expect("the change");
+    let steps: Vec<String> = c.steps.iter().map(|s| format!("{} {}", s.id, s.status)).collect();
+    let name = |id: &str| bots.iter().find(|(_, b)| *b == id).map_or(id.to_string(), |(n, _)| n.to_string());
+    let mut out = format!("steps: {}\nclosed: {:?}\ngate: {:?}\ndrive: {:?}\n", steps.join(", "), c.closed_at, c.gate, c.drive);
+    out += &format!("still runs: {:?}\nrefused: {:?}\nhand-offs:\n", running(env, channel).await, refusals(env, channel).await);
+    for d in env.state.db.list_delegations(None, None, 50).await.unwrap() {
+        out += &format!("  {} to {}: {} {:?} {:?}\n", name(&d.lead_kwant_id), name(&d.specialist_kwant_id), d.status, d.task, d.error);
+    }
+    out += "prompts:\n";
+    for (n, _) in bots {
+        let all = prompts_of(n);
+        let next = all.iter().filter(|p| p.contains("step is next")).count();
+        out += &format!("  {n}: {} in all, {} for a step, {next} to start the next step\n", all.len(), step_prompts(n).len());
+    }
+    out += "the chat:\n";
+    for m in messages(env, channel).await {
+        out += &format!("  {}: {:?}\n", name(&m.sender_id), m.text);
+    }
+    out
+}
+
+/// last-review-gets-its-fix, with three bots: the reviewer's third round still found something, in
+/// `never`. The lead hands the last fix to the builder, no review follows, and Finish says so.
+#[tokio::test]
+async fn the_last_fix_is_handed_to_the_builder_and_finish_follows() {
+    let env = setup().await;
+    // Roles go by a preset's exact title. With any other one Rvz has no role, the lead covers the
+    // review, and Rvz's reply ends no step
+    let (team_id, channel, ids) = team(&env, "sg-lastfix", &[("TLz", "Tech Lead"), ("Bez", "Backend Engineer"), ("Rvz", "QA & Test Engineer")]).await;
+    env.state.db.set_team_framework(&team_id, Some("superpowers"), Some("never")).await.unwrap();
+    let (_, t) = call(&env.app, "GET", &format!("/api/teams/{team_id}"), None).await;
+    assert_eq!(t["missing_roles"], json!([]), "a bot for every role: {}", t["hats"]);
+    let steps = [("brainstorm", "done"), ("plan", "done"), ("build", "done"), ("review", "now"), ("finish", "upcoming")];
+    let new = NewChange {
+        team_id: team_id.clone(),
+        lead_bot_id: ids[0].clone(),
+        context_id: channel.clone(),
+        message_id: None,
+        title: "fix the login button".into(),
+        framework_id: "superpowers".into(),
+        stop_mode: "never".into(),
+        path: "all".into(),
+        path_by: "person".into(),
+        fallback_reason: None,
+        steps: steps.iter().map(|(id, status)| StepState { id: id.to_string(), status: status.to_string(), file_path: None, since: None }).collect(),
+    };
+    let c = env.state.db.create_framework_change(&new).await.unwrap();
+    let drive = DriveState { review_rounds: 3, findings: Some("1 important".into()), ..Default::default() };
+    env.state.db.set_framework_change_drive(&c.change_id, &drive).await.unwrap();
+    let bots = [("TLz", ids[0].as_str()), ("Bez", ids[1].as_str()), ("Rvz", ids[2].as_str())];
+    let stands = || where_it_stands(&env, &channel, &c.change_id, &bots);
+    behave("Rvz", "The retry has no test.\nDone: reviewed lin-x, 0 critical, 1 important, 9 minor");
+    behave("TLz.next", "@Bez over to you.");
+    behave("TLz.resume", "Thanks, noted.");
+    // The last fix ends only once the lead has other words for Finish: the same line again is a
+    // repeat, which is refused
+    let release = env._tmp.path().join("last-fix-may-end");
+    behave("Bez", &format!("WAIT:{}\nIt works. test result: ok. 3 passed; 0 failed\nDone: on lin-x.", release.display()));
+    say_in(&env, &channel, "@Rvz go on with the review").await;
+    let reached = came_true(|| async { !step_prompts("Bez").is_empty() }).await;
+    assert!(reached, "timed out waiting for the last fix to reach the builder\n{}", stands().await);
+    behave("TLz.next", "@Bez please finish the branch.");
+    std::fs::write(&release, "").unwrap();
+    let ended = came_true(|| async { !the_change(&env, &team_id).await["closed_at"].is_null() }).await;
+    assert!(ended, "timed out waiting for the change to end\n{}", stands().await);
+    // The lead hears each hand-off's result: the last fix's, then Finish's
+    let heard = || prompts_of("TLz").iter().filter(|p| p.contains("finished the task you delegated") || p.contains("tasks you delegated have ended")).count();
+    let resumed = came_true(|| async { heard() >= 2 }).await;
+    assert!(resumed, "timed out waiting for the lead's second resume\n{}", stands().await);
+    let quiet = came_true(|| async { running(&env, &channel).await.is_empty() }).await;
+    assert!(quiet, "timed out waiting for the chat's dispatches to end\n{}", stands().await);
+    settle(&env, &channel).await;
+    assert!(statuses(&the_change(&env, &team_id).await).iter().all(|(_, s)| s == "done"));
+    assert_eq!(refusals(&env, &channel).await, Vec::<String>::new(), "both hand-offs went out");
+    assert!(env.state.db.list_questions(None, Some(&channel), None).await.unwrap().is_empty(), "nothing was asked");
+    let built = step_prompts("Bez");
+    assert_eq!(built.len(), 2, "the last fix, then Finish: {built:?}");
+    assert!(built[0].contains("step \"Build\"") && built[0].contains("This is the last fix") && built[0].contains("The retry has no test"), "{}", built[0]);
+    assert!(built[1].contains("step \"Finish\"") && built[1].contains("wasn't reviewed again. Say so in your reply"), "{}", built[1]);
+    assert_eq!(step_prompts("Rvz").len(), 1, "no further review");
 }

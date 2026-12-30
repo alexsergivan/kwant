@@ -47,6 +47,9 @@ export default {
         info: tok('info'),
         focus: tok('focus'),
       },
+      // Amber words are darker than amber fills in light mode, so they stay readable on an amber tint (the hover of an
+      // amber button). Only text-warn changes; bg-, border-, ring- and fill-warn keep the warn colour above.
+      textColor: { warn: { DEFAULT: tok('warn-text') } },
       // Layered surfaces, dark to light: rail < side < main < raised < overlay. Use these instead of
       // picking a zinc shade, so depth reads the same everywhere. Backed by CSS variables (look.css).
       backgroundColor: {

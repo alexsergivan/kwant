@@ -36,6 +36,8 @@ export interface Profile {
   has_key: boolean;
   /** null: couldn't tell (CLI missing). */
   signed_in: boolean | null;
+  /** When a Claude sign-in stops working: a UTC time or a plain date. Absent or null when it isn't known. */
+  sign_in_ends?: string | null;
   account_label: string | null;
   limited_until: string | null;
   /** 'unchecked': an API key saved while its provider couldn't be reached; kwant checks it again by itself. */
@@ -163,12 +165,13 @@ export function engineOfModel(model: string | null | undefined): Engine | null {
   return null;
 }
 
-/** An engine's profiles in the order turns try them: default first, then by priority. */
+/** An engine's profiles in the order turns try them: default first, then by priority. Equal ones keep the server's
+ *  order (oldest first), which is the one it tries. */
 export function profilesForEngine(profiles: Profile[], engine: Engine | null): Profile[] {
   if (!engine) return [];
   return profiles
     .filter((p) => p.engine === engine)
-    .sort((a, b) => Number(b.is_default) - Number(a.is_default) || a.priority - b.priority || a.name.localeCompare(b.name));
+    .sort((a, b) => Number(b.is_default) - Number(a.is_default) || a.priority - b.priority);
 }
 
 export const isLoginDone = (s: LoginStatus) => s !== 'starting' && s !== 'waiting';
@@ -324,15 +327,35 @@ export interface AccountState {
   detail: string | null;
 }
 
+/** An account with a key of its own to replace, not a sign-in. */
+export const runsOnOwnKey = (p: Pick<Profile, 'kind'>): boolean => p.kind === 'api_key' || p.kind === 'custom_api';
+
+/** It has no key and can't run without one: any API key account, and a custom server only when it is known to want one
+ * (its own check said so, or it's a service like OpenRouter). Many custom servers need no key. */
+export const lacksKey = (p: Profile): boolean =>
+  !p.has_key && (p.kind === 'api_key' || p.custom?.status === 'key_rejected' || customKeyRequired(p.custom?.base_url ?? ''));
+
+/** What's wrong with an own-key account's key, or null when nothing is known to be. A missing key counts with or without
+ * an old refusal: newer servers forget the refusal when the key is removed, older ones still send it. */
+function ownKeyState(p: Profile): AccountState | null {
+  // The server's own words when its check says the same: they tell a refused key from a missing one.
+  const said = p.custom?.status === 'key_rejected' ? p.custom.detail : null;
+  if (lacksKey(p)) return { label: 'No key', tone: 'warn', detail: said ?? 'Add a key to use it' };
+  if (p.last_error !== 'auth') return null;
+  if (p.has_key) return { label: 'Key rejected', tone: 'error', detail: said ?? 'The key no longer works. Replace it.' };
+  return { label: 'No key', tone: 'warn', detail: 'The server refused the last request. Add a key if it needs one.' };
+}
+
 /** The state of an added account (This machine's comes from its engine's check; see accountStatus). */
 export function accountState(p: Profile, now = Date.now()): AccountState {
   if (!p.enabled) return { label: 'Off', tone: 'muted', detail: 'Bots skip this account' };
   const limit = activeLimit(p.limited_until, now);
   if (limit) return { label: 'Out of usage', tone: 'warn', detail: `Back ${formatUntil(limit, now)}` };
+  const key = runsOnOwnKey(p) ? ownKeyState(p) : null;
+  if (key) return key;
   if (p.last_error === 'auth') return { label: 'Needs sign-in', tone: 'error', detail: 'Its login stopped working. Sign in again.' };
   if (p.kind === 'custom_api') return customState(p.custom ?? null);
   if (p.kind === 'api_key') {
-    if (!p.has_key) return { label: 'No key', tone: 'warn', detail: 'Add a key to use it' };
     // Saved while the provider couldn't be reached: not green, and nothing for the person to do yet.
     if (p.last_error === 'unchecked') return { label: 'Not checked', tone: 'muted', detail: 'Saved; the key couldn’t be checked yet' };
     return { label: 'Ready', tone: 'ok', detail: 'Key saved' };
@@ -351,10 +374,10 @@ export function accountState(p: Profile, now = Date.now()): AccountState {
 }
 
 /** The format and key note under a Custom API account's name; "key refused" once the server turned the key down. */
-export function customKindText(p: Pick<Profile, 'has_key' | 'custom'>): string {
+export function customKindText(p: Pick<Profile, 'has_key' | 'custom' | 'last_error'>): string {
   const format = protocolLabel(p.custom?.protocol ?? '');
   if (!p.has_key) return format;
-  return `${format} · ${p.custom?.status === 'key_rejected' ? 'key refused' : 'key saved'}`;
+  return `${format} · ${p.custom?.status === 'key_rejected' || p.last_error === 'auth' ? 'key refused' : 'key saved'}`;
 }
 
 /** The "Model:" line for a Custom API account, or null when it would say nothing true (the server isn't answering). */
@@ -383,7 +406,7 @@ function customState(c: CustomServer | null): AccountState {
 /** Short status for a profile, e.g. "Ready · me@x.io" or "Out of usage · Back in 45 min", for pickers. */
 export function profileStatus(p: Profile, now = Date.now()): { tone: AccountTone; text: string } {
   const s = accountState(p, now);
-  // The email tells two ready accounts apart; Off and Needs sign-in say enough on their own.
+  // The email tells two ready accounts apart; Off, Needs sign-in and Key rejected say enough on their own.
   const withDetail = s.label === 'Out of usage' || s.label === 'Other provider' || (s.label === 'Ready' && p.kind !== 'api_key' && p.kind !== 'custom_api');
   return { tone: s.tone, text: withDetail && s.detail ? `${s.label} · ${s.detail}` : s.label };
 }
@@ -494,9 +517,10 @@ export function newAccountFor(card: string): NewAccountSpec | null {
   return api ? { engine: api, kind: 'api_key' } : null;
 }
 
-/** The space's Custom API accounts that answered their last check and are on, default first. */
+/** The space's Custom API accounts whose models can be picked, default first: on, answered their last check, and not
+ * missing their key (OpenRouter answers without one). */
 export const readyCustomAccounts = (profiles: Profile[] | null | undefined): Profile[] =>
-  profilesForEngine(profiles ?? [], 'custom').filter((p) => p.enabled && p.custom?.status === 'ready');
+  profilesForEngine(profiles ?? [], 'custom').filter((p) => p.enabled && p.custom?.status === 'ready' && !lacksKey(p));
 
 /** A card's accounts: "This machine" first, then the order turns try them (default, then priority). */
 export function accountsForCard(profiles: Profile[], card: string): Profile[] {
@@ -511,15 +535,15 @@ export function accountsForCard(profiles: Profile[], card: string): Profile[] {
     );
 }
 
-/** What turn routing asks of an account (Availability::usable on the server): not out of usage, not an
- * API-key account without its key, and not signed out on its last check. Not checked yet still counts,
+/** What turn routing asks of an account (Availability::usable on the server): not out of usage, not
+ * without a key it needs (`lacksKey`), and not signed out on its last check. Not checked yet still counts,
  * so the server tries it; a refused turn's "auth" error doesn't matter until a check says signed out. */
 export const accountRoutable = (p: Profile, now = Date.now()) =>
-  !activeLimit(p.limited_until, now) && !(p.kind === 'api_key' && !p.has_key) && p.signed_in !== false && (p.kind !== 'custom_api' || !p.custom?.status || p.custom.status === 'ready');
+  !activeLimit(p.limited_until, now) && !lacksKey(p) && p.signed_in !== false && (p.kind !== 'custom_api' || !p.custom?.status || p.custom.status === 'ready');
 
 /** Could run a turn as last checked: on, signed in (or keyed), not out of usage. */
 export const accountUsable = (p: Profile, now = Date.now()) =>
   p.enabled &&
   !activeLimit(p.limited_until, now) &&
   p.last_error !== 'auth' &&
-  (p.kind === 'custom_api' ? p.custom?.status === 'ready' : p.kind === 'api_key' ? p.has_key : p.signed_in === true);
+  (p.kind === 'custom_api' ? p.custom?.status === 'ready' && !lacksKey(p) : p.kind === 'api_key' ? p.has_key : p.signed_in === true);

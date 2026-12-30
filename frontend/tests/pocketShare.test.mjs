@@ -489,6 +489,39 @@ test('no-link-yet-says-when: a quiz that already has a box keeps "as soon as it 
   assert.equal(v.host.querySelector('[data-join="full"] [data-no-link]').textContent, WAIT_LINE);
 });
 
+// anywhere-tab-no-box-line (Mira's design-check.md): the From anywhere tab on a quiz with no box yet said "isn't set up
+// on this box yet. Same Wi-Fi works now." There is no box, and Same Wi-Fi only works once the quiz is opened, so it says
+// when the link is made instead. A quiz that already has a box keeps the old line.
+const ANYWHERE_LINE = "The from-anywhere link isn't set up on this box yet. Same Wi-Fi works now.";
+const ANYWHERE_WHEN_LINE = 'The from-anywhere link is made when you open the quiz.';
+const pickAnywhere = async (v) => {
+  const radios = [...v.host.querySelectorAll('[data-join="full"] [role="radio"]')];
+  const any = radios.find((r) => r.textContent.includes('From anywhere'));
+  assert.ok(any, 'the From anywhere tab');
+  await click(any);
+  assert.equal(any.getAttribute('aria-checked'), 'true');
+};
+
+test('anywhere-tab-no-box-line: From anywhere on a Ready quiz with no box yet says the link is made when you open the quiz', async () => {
+  g.fetch = async () => ({ ok: false, status: 404, json: async () => ({ error: 'not_found' }) });
+  const v = await readyCard({ code: 'qd_fq7k2m', draft: 'qd_fq7k2m', join: null });
+  await pickAnywhere(v);
+  const line = v.host.querySelector('[data-join="full"] [data-no-link]');
+  assert.ok(line, 'the join box has a no-link line');
+  assert.equal(line.textContent, ANYWHERE_WHEN_LINE);
+  assert.doesNotMatch(v.host.textContent, /Same Wi-Fi works now/);
+  assert.doesNotMatch(line.textContent, /this box/);
+});
+
+test('anywhere-tab-no-box-line: From anywhere on a quiz that already has a box keeps the old line', async () => {
+  g.fetch = async () => {
+    throw new Error('offline');
+  };
+  const v = await readyCard({ code: 'fq7k2m', draft: 'qd_fq7k2m', join: null });
+  await pickAnywhere(v);
+  assert.equal(v.host.querySelector('[data-join="full"] [data-no-link]').textContent, ANYWHERE_LINE);
+});
+
 test('no-link-yet-says-when: the Share sheet with a box and no address keeps "as soon as it does"', async () => {
   await mount(sheet({ join: { mode: 'none', anywhere_url: null, wifi_url: null } }));
   assert.equal($('[data-share-no-link] [data-no-link]').textContent, WAIT_LINE);

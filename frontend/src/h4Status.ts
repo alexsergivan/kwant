@@ -116,14 +116,26 @@ export function h4StuckLine(s: H4Status): string {
   return `Stuck: ${s.waits_on?.label ?? 'the AI'} stopped answering`;
 }
 
+// The fixed words of the two lines below, shared with isQuietLine and isLimitLine, so a changed sentence keeps its rule.
+const QUIET_LEAD = 'No word from ';
+const LIMIT_LEAD = 'Back ';
+const LIMIT_TAIL = ' · usage limit';
+const LIMIT_NO_TIME = 'Waits for the usage limit';
+
+/** Whether a sidebar line is h4QuietLine's: the bot's model went silent, its turn still runs. */
+export const isQuietLine = (line: string): boolean => line.startsWith(QUIET_LEAD);
+
+/** Whether a sidebar line is h4LimitLine's: the bot is parked on a usage limit, with no turn running. */
+export const isLimitLine = (line: string): boolean => line === LIMIT_NO_TIME || (line.startsWith(LIMIT_LEAD) && line.endsWith(LIMIT_TAIL));
+
 /** m7: a bot whose model has sent nothing for 3 min (`quiet`/`model_silent`): "No word from Claude · 4:47 PM";
  *  `full` spells out "since" for the tooltip. Without a time: "No word from Claude yet". */
 export function h4QuietLine(s?: H4Status | null, full = false): string | null {
   if (s?.status !== 'quiet' || s.reason_code !== 'model_silent') return null;
   const who = s.waits_on?.label ?? 'the AI';
   const at = hhmm(s.since);
-  if (!at) return `No word from ${who} yet`;
-  return full ? `No word from ${who} since ${at}` : `No word from ${who} · ${at}`;
+  if (!at) return `${QUIET_LEAD}${who} yet`;
+  return full ? `${QUIET_LEAD}${who} since ${at}` : `${QUIET_LEAD}${who} · ${at}`;
 }
 
 /** The sidebar's busy lines with a silent model's line in place of "Working …"; the old line moves to its tooltip. */
@@ -147,7 +159,7 @@ export function withQuietLines(lines: Record<string, string>, status: Record<str
 export function h4LimitLine(s?: H4Status | null, now = Date.now()): string | null {
   if (s?.status !== 'queued' || s.reason_code !== 'usage_limit') return null;
   const at = s.back_at ? new Date(s.back_at) : null;
-  return at && Number.isFinite(at.getTime()) && at.getTime() > now ? `Back ${usageResetTime(at, now)} · usage limit` : 'Waits for the usage limit';
+  return at && Number.isFinite(at.getTime()) && at.getTime() > now ? `${LIMIT_LEAD}${usageResetTime(at, now)}${LIMIT_TAIL}` : LIMIT_NO_TIME;
 }
 
 /** The sidebar's busy lines plus a limit-waiting bot's line (it has no turn, so no line of its own yet). */

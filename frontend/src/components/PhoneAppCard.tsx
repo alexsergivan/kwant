@@ -19,6 +19,7 @@ import { AddDevice, QrImage } from './DeviceSignIn';
 import { InstallAppButton, useDesktopInstallKind } from './InstallAppButton';
 import { desktopAppOs, inDesktopApp } from '../externalLinks';
 import { PHONE_APP_ANCHOR, PHONE_APP_TITLE } from './PhoneAppTip';
+import { copyText } from '../copyText';
 
 // "Use kwant on your phone": Settings › All spaces, first card. On a computer it shows a QR code
 // (a one-time sign-in link when the server asks for sign-in) and three steps; on a phone it shows how
@@ -338,12 +339,7 @@ export const PhoneAppCard: React.FC<{ phone?: boolean }> = ({ phone: narrow = fa
 
   const phoneCase: PhoneInstallCase = !window.isSecureContext ? 'insecure' : prompt ? 'prompt' : isIos(navigator) ? 'ios' : 'android';
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(`${origin}/`);
-      setCopied('yes');
-    } catch {
-      setCopied('failed');
-    }
+    setCopied((await copyText(`${origin}/`)) ? 'yes' : 'failed');
   };
 
   return (

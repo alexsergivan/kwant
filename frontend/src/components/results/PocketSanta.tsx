@@ -48,6 +48,7 @@ import { useFocusAfterRender } from '../../focusAfterRender';
 import { telegramLink } from '../../pocketShare';
 import { KitSend } from '../PocketShareSheet';
 import { BTN, Bar, Callout, GHOST, HALF, ICON, LATER_CLS, LaterButton, LinkField, PRIMARY, Qr, Row, SANTA_STAYS_LINE, STOP, THIS_COMPUTER_ONLY, THIS_COMPUTER_WIFI_LINE } from './pocketParts';
+import { copyText } from '../../copyText';
 
 // ---------------------------------------------------------------------------------------------------
 // Validator
@@ -656,12 +657,7 @@ const CodeBox: React.FC<{ name: string; code: ResetCode; onDone: () => void }> =
   const done = useRef<HTMLButtonElement | null>(null);
   useEffect(() => done.current?.focus(), []);
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(code.code);
-      setCopied('yes');
-    } catch {
-      setCopied('failed');
-    }
+    setCopied((await copyText(code.code)) ? 'yes' : 'failed');
   };
   return (
     <div className="kw-fade-in flex flex-col gap-3 rounded-xl border border-sky-700 bg-sky-500/[0.06] p-3.5" role="group" aria-label={`${name}'s one-time code`} data-reset-code>
@@ -1165,12 +1161,7 @@ const SantaActions: React.FC<{
     case 'collecting': {
       const copy = async () => {
         if (!url) return;
-        try {
-          await navigator.clipboard.writeText(inviteText(block.name, block.when, url));
-          setCopied('yes');
-        } catch {
-          setCopied('failed');
-        }
+        setCopied((await copyText(inviteText(block.name, block.when, url))) ? 'yes' : 'failed');
       };
       const drawWhy = s.blocked ? "Santa can't draw with these rules yet" : s.joined < 3 ? 'A draw needs at least 3 people' : "The box hasn't said a draw can run yet";
       return (

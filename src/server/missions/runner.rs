@@ -259,6 +259,8 @@ async fn run_one(state: &AppState, m: &Mission, task: &Task, bot: &crate::db::mo
             busy_retry::unwatched(&scope, &bot.name, &p, |p, slot| {
                 let mut opts = TurnOpts::default();
                 (opts.unsaved, opts.quiet_failure, opts.purpose) = (true, true, Some(PURPOSE.into()));
+                // An engine result flagged as an error is the task's failure, not "ended without a review"
+                opts.error_result_fails = true;
                 // One notification per task outcome, sent below, not one per attempt
                 opts.quiet_finish = true;
                 opts.task = hint.clone();
@@ -280,8 +282,12 @@ async fn run_one(state: &AppState, m: &Mission, task: &Task, bot: &crate::db::mo
         tracing::info!(task_id = %task.id, error = %e, "mission runner turn ended without a reply");
     }
     let err = reply.as_ref().err().map(ToString::to_string);
+    // The person pressed Stop: they know, so nothing notifies and nothing runs it again
+    if state.turns.stopped_by_person(&job.id) && after_stop(state, &task.id, started).await {
+        return;
+    }
     after_turn(state, &task.id, err.as_deref(), started).await;
-    notify_outcome(state, &task.id, &bot.id, &context, reply.is_ok()).await;
+    notify_outcome(state, &task.id, &bot.id, &context, err.as_deref(), job.token.is_cancelled()).await;
 }
 
 /// Why a busy browser step's retry didn't run: the task stopped being the runner's while it
@@ -323,17 +329,29 @@ async fn still_held(state: &AppState, task_id: &str, bot_id: &str) -> bool {
 
 /// The runner turn's one `turn_finished` notification: none while AutoFix has a retry of the task
 /// scheduled (that retry's turn notifies, or the one after it), so a failing task gives one for
-/// its final outcome. A turn that failed notifies only when the task ended `failed` or `blocked`.
-async fn notify_outcome(state: &AppState, task_id: &str, kwant_id: &str, context: &str, replied: bool) {
+/// its final outcome. [`tells`] says when a turn that failed (`err`) still notifies.
+async fn notify_outcome(state: &AppState, task_id: &str, kwant_id: &str, context: &str, err: Option<&str>, stopped: bool) {
     let Ok(Some(t)) = state.db.get_task(task_id).await else { return };
     if retry_coming(state, task_id).await {
         return;
     }
-    if !replied && !matches!(t.state.as_str(), "failed" | "blocked") {
+    if !tells(&t.state, err, stopped) {
         return;
     }
     let n = crate::server::continuity::turn_finished(state, kwant_id, Some(context)).await;
     crate::server::continuity::notify(state, n).await;
+}
+
+/// Whether a runner turn that ended with `err` notifies, its task now in `task_state`: always
+/// without an error; with one, when the task ended `failed` or `blocked`, or was handed in before
+/// the error (the work is done, whatever the model hit afterwards). Not for a hand-in when the
+/// turn was `stopped`, or when the task moved on while a busy step waited ([`MOVED_ON`]).
+fn tells(task_state: &str, err: Option<&str>, stopped: bool) -> bool {
+    match (err, task_state) {
+        (None, _) | (_, "failed" | "blocked") => true,
+        (Some(why), "review" | "verified") => !stopped && why != MOVED_ON,
+        _ => false,
+    }
 }
 
 /// Whether an AutoFix attempt of the task is scheduled. It can't have started yet: it waits for
@@ -342,10 +360,75 @@ async fn retry_coming(state: &AppState, task_id: &str) -> bool {
     super::autofix::retry_scheduled(state, task_id).await
 }
 
+/// After a runner turn of `task_id` that the person stopped: the task ends `failed` with class
+/// `stopped`, whatever AutoFix's mode and the attempts left, so only the person starts it again
+/// (Retry). `false` when the task was already handed in or let go: that stands.
+async fn after_stop(state: &AppState, task_id: &str, started: chrono::DateTime<chrono::Utc>) -> bool {
+    let Ok(Some(t)) = state.db.get_task(task_id).await else { return false };
+    if !matches!(t.state.as_str(), "working" | "needs_you") {
+        return false;
+    }
+    let change = TaskChange {
+        kind: "released".into(),
+        reason: Some(super::autofix::STOPPED.into()),
+        attempt: true,
+        detail: Some(serde_json::json!({"stopped": true})),
+        ..Default::default()
+    };
+    if transition(state, &t.id, &t.state, "failed", Actor::Kwant, "kwant", change).await.is_err() {
+        return false;
+    }
+    super::lessons::note_self_check(state, task_id, started).await;
+    super::autofix::record(state, task_id, "turn", "stopped", "", super::autofix::STOPPED).await;
+    true
+}
+
+/// Longest reason the chat line of a stopped task gives.
+const REASON_MAX: usize = 160;
+
+/// The lines of `text` with anything on them: colour codes, control and invisible characters gone,
+/// other whitespace as single spaces.
+fn clean_lines(text: &str) -> impl Iterator<Item = String> + '_ {
+    text.lines()
+        .map(|line| {
+            let spaced: String = line.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).collect();
+            let visible: String = crate::profiles::login::strip_ansi(&spaced).chars().filter(|c| !crate::import::is_hidden(*c)).collect();
+            visible.split_whitespace().collect::<Vec<_>>().join(" ")
+        })
+        .filter(|line| !line.is_empty())
+}
+
+/// Why a task is blocked after its last attempt, for the chat line and its card: what
+/// [`after_turn`] records as the failure, on one line, masked and cut short. An error gives its
+/// first line, and the next one too when the first ends in ":". A stall has nothing more to say. Nor
+/// does a usage limit (nothing broke), or a turn that was cut off with [`super::autofix::STOPPED`]
+/// though the person didn't stop it: the line would blame them.
+fn last_attempt_reason(err: Option<&str>, denied: Option<&str>) -> String {
+    use super::autofix::{classify, cut, redact_failure, STOPPED};
+    let plain = "no review after its last attempt";
+    let said = match (err, denied) {
+        (Some(e), _) if e.trim() == STOPPED || classify("turn", "error", e) == "quota" => None,
+        (Some(e), _) => {
+            let mut lines = clean_lines(e);
+            lines.next().map(|first| match first.ends_with(':').then(|| lines.next()).flatten() {
+                Some(cause) => format!("{first}\n{cause}"),
+                None => first,
+            })
+        }
+        (None, Some(what)) => Some(clean_lines(&format!("denied: {what}")).collect::<Vec<_>>().join("\n")),
+        (None, None) => None,
+    };
+    // Masked line by line, then put on one, then cut
+    let said = said.map(|s| cut(&redact_failure(&s).replace('\n', " "), REASON_MAX).trim_end_matches(['.', ' ']).to_string()).filter(|s| !s.is_empty());
+    said.unwrap_or_else(|| plain.into())
+}
+
 /// After a runner turn of `task_id`: still `working` means the bot didn't finish or let go, so the
 /// lease is released (one attempt used). With AutoFix on, a task with attempts left parks in
 /// `failed` for it (§13), and the failure is recorded: the turn's error, a denied action since
-/// `started`, or a stall; a task left waiting on the person records `needs_input`.
+/// `started`, or a stall; a task left waiting on the person records `needs_input`. A turn that
+/// ended on a busy browser step that may have reached outside parks its task too, whatever
+/// AutoFix is set to: the person looks first, then retries it.
 pub async fn after_turn(state: &AppState, task_id: &str, err: Option<&str>, started: chrono::DateTime<chrono::Utc>) {
     super::lessons::note_self_check(state, task_id, started).await;
     // Waiting on nothing (its cards were answered or withdrawn) is still working: release it
@@ -373,26 +456,36 @@ pub async fn after_turn(state: &AppState, task_id: &str, err: Option<&str>, star
         }
         return;
     }
-    let park = super::autofix::parks(state, &t, true).await;
-    let change = TaskChange {
-        kind: "released".into(),
-        reason: Some("the runner turn ended without a review".into()),
-        attempt: true,
-        ..Default::default()
+    // A step its run left open counts as the way it ended, whatever the turn itself said. While
+    // that can't be read the task isn't let go: its lease runs out, and the sweep asks again
+    let open = match super::autofix::open_step(state, &t.id).await {
+        Ok(open) => open.filter(|_| err.and_then(busy_retry::gave_up) != Some(busy_retry::Exit::Outward)),
+        Err(e) => {
+            tracing::warn!(task_id = %t.id, error = %e, "couldn't read how a runner turn ended");
+            return;
+        }
     };
+    let open = open.map(|step| format!("{step}: {}", err.unwrap_or("the runner turn ended without a review")));
+    let err = open.as_deref().or(err);
+    let parks = super::autofix::parks(state, &t, true).await;
+    // AutoFix wouldn't park it, but only the person can tell whether its last step went through
+    let check_first = !parks && t.attempts + 1 < t.max_attempts && err.and_then(busy_retry::gave_up) == Some(busy_retry::Exit::Outward);
+    let park = parks || check_first;
+    let reason = if check_first { super::autofix::BUSY_OUTWARD_FIX } else { "the runner turn ended without a review" };
+    let change = TaskChange { kind: "released".into(), reason: Some(reason.into()), attempt: true, ..Default::default() };
     let to = if park { "failed" } else { "ready" };
     if transition(state, &t.id, "working", to, Actor::Kwant, "kwant", change).await.is_err() {
         return;
     }
+    let denied = state.db.denied_since(task_id, started).await.unwrap_or_default();
     if !park {
         if let Ok(Some(t)) = state.db.get_task(task_id).await {
             if t.attempts >= t.max_attempts && t.state == "ready" {
-                let change = TaskChange { reason: Some("no review after its last attempt".into()), ..Default::default() };
+                let change = TaskChange { reason: Some(last_attempt_reason(err, denied.as_deref())), ..Default::default() };
                 let _ = transition(state, &t.id, "ready", "blocked", Actor::Kwant, "kwant", change).await;
             }
         }
     }
-    let denied = state.db.denied_since(task_id, started).await.unwrap_or_default();
     match (err, denied) {
         (Some(e), _) => super::autofix::record(state, task_id, "turn", "error", e, e.lines().next().unwrap_or("the turn failed")).await,
         (None, Some(what)) => super::autofix::record(state, task_id, "turn", "denied", &what, &format!("denied: {what}")).await,
@@ -409,7 +502,7 @@ mod tests {
     use std::time::Duration;
 
     fn act(args: serde_json::Value) -> Step {
-        Step { tool: "browser_act".into(), args: args.to_string() }
+        Step { tool: "browser_act".into(), args: args.to_string(), sends: false }
     }
 
     /// What a fake runner task did: the outcome, the prompts its turns got and the waits
@@ -455,6 +548,21 @@ mod tests {
         Ran { outcome, prompts: prompts.into_inner().unwrap(), waits: waits.into_inner().unwrap() }
     }
 
+    #[test]
+    fn a_turn_that_failed_notifies_for_an_ended_or_handed_in_task_only() {
+        let error = Some("API Error: 500 Internal server error");
+        for state in ["ready", "working", "needs_you", "review", "verified", "failed", "blocked"] {
+            assert!(tells(state, None, false), "a turn that replied always notifies: {state}");
+        }
+        for (state, told) in [("failed", true), ("blocked", true), ("review", true), ("verified", true), ("ready", false), ("needs_you", false), ("cancelled", false)] {
+            assert_eq!(tells(state, error, false), told, "{state}");
+        }
+        // The person's Stop, and a task that moved on while a busy step waited, stay silent
+        assert!(!tells("review", Some("stopped by the user"), true));
+        assert!(!tells("review", Some(MOVED_ON), false));
+        assert!(tells("failed", Some("stopped by the user"), true), "as before");
+    }
+
     #[tokio::test]
     async fn a_task_turn_that_ends_busy_is_retried_twice_then_fails_as_today() {
         let step = act(json!({"action": "scroll", "delta_y": 400}));
@@ -485,7 +593,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_busy_task_step_that_may_reach_outside_is_never_run_again() {
-        let send = act(json!({"action": "click", "ref": "e4", "name": "Send"}));
+        let send = act(json!({"action": "click", "text": "Send"}));
         let ran = run_task(&send, &[true, true, true], &[]).await;
         assert_eq!((ran.prompts.len(), ran.waits.len()), (1, 0), "straight to the one failure");
         let err = ran.outcome.unwrap_err();

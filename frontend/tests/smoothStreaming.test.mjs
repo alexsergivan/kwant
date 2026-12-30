@@ -12,7 +12,7 @@ for (const k of ['window', 'document', 'navigator', 'HTMLElement', 'Element', 'N
   Object.defineProperty(g, k, { value: dom.window[k], configurable: true, writable: true });
 }
 if (!g.CSS) g.CSS = { escape: (s) => s };
-g.window.matchMedia = g.window.matchMedia || ((q) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }));
+g.window.matchMedia = (q) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
 g.ResizeObserver = g.window.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
 g.IntersectionObserver = g.window.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} };
 g.window.HTMLElement.prototype.scrollIntoView = function () {};

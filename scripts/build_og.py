@@ -130,6 +130,7 @@ def card(meta):
     kicker = (f"Docs · {group}" if group else "Every feature" if meta.get("active") == "features"
               else "Changelog" if meta.get("active") == "changelog"
               else "Download & deploy" if meta.get("active") == "deploy"
+              else "FAQ" if meta.get("active") == "faq"
               else "Who it’s for" if meta.get("active") in ("developers", "business", "everyone")
               else "Blog" if meta.get("active") == "blog" else "")
     if kicker:

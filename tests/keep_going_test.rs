@@ -271,6 +271,11 @@ async fn person_asks(env: &Env, text: &str) {
 /// A hand-off from the lead to Checker from the team channel (resuming the lead when it ends,
 /// unless `resumes` is false); returns its id.
 async fn hand_off(env: &Env, task: &str, resumes: bool) -> String {
+    hand_off_titled(env, task, &format!("Check {}", env.marker()), resumes).await
+}
+
+/// [`hand_off`] with the task's `title`.
+async fn hand_off_titled(env: &Env, task: &str, title: &str, resumes: bool) -> String {
     let (s, d) = call(
         &env.app,
         "POST",
@@ -279,7 +284,7 @@ async fn hand_off(env: &Env, task: &str, resumes: bool) -> String {
             "lead_kwant_id": env.lead,
             "specialist_kwant_id": env.checker,
             "task": task,
-            "title": format!("Check {}", env.marker()),
+            "title": title,
             "channel_id": env.channel,
             "continue_lead": resumes,
         })),
@@ -977,6 +982,221 @@ async fn another_open_hand_off_means_no_keep_going_turn() {
     assert!(open_questions(&env).await.is_empty());
     std::fs::write(&release, "go").unwrap();
     settled(&env).await;
+}
+
+// --- unread-list-isnt-an-empty-one: a list that can't be read isn't an empty one ---
+
+/// Runs `sql` on the test's database, beside the server.
+async fn on_db(env: &Env, sql: &str) {
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", env.file("data").join("kwnt.db").display())).await.unwrap();
+    sqlx::query(sql).execute(&pool).await.unwrap();
+    pool.close().await;
+}
+
+/// From the moment the chat has a message `reply`, reading `table`'s row `id` is an error (its
+/// `column` holds something that isn't text), until [`mend`]. So the lead's turn itself reads
+/// everything, and only what kwnt looks up after it fails.
+async fn unreadable_from(env: &Env, reply: &str, (table, column, id): (&str, &str, &str)) {
+    on_db(
+        env,
+        &format!(
+            "CREATE TRIGGER garble AFTER INSERT ON messages WHEN NEW.channel_id = '{}' AND NEW.text = '{reply}' \
+             BEGIN UPDATE {table} SET {column} = x'ff' WHERE id = '{id}'; END",
+            env.channel
+        ),
+    )
+    .await;
+}
+
+/// `table` can be read again.
+async fn mend(env: &Env, (table, column): (&str, &str)) {
+    on_db(env, "DROP TRIGGER IF EXISTS garble").await;
+    on_db(env, &format!("UPDATE {table} SET {column} = NULL WHERE {column} = x'ff'")).await;
+}
+
+/// The lead said `reply` in the chat and everything that follows from it there is over: its
+/// results turn holds the chat until its keep-going turns and their card are done (see [`running`]).
+async fn chain_rests_after(env: &Env, reply: &str) {
+    wait_for("the lead's reply", || async { messages(env).await.iter().any(|m| m.text == reply) }).await;
+    wait_for("the lead's chain to rest", || async { !env.state.turns.has_job(&env.channel) }).await;
+}
+
+/// Another hand-off still runs, but the lead's hand-offs can't be read after its results turn:
+/// that isn't "nothing open", so no keep-going turn and no card.
+#[tokio::test]
+async fn an_unread_list_of_hand_offs_means_no_keep_going_turn() {
+    let env = setup().await;
+    env.queue("res", &["Part 1 looks fine."]);
+    person_asks(&env, "Check both parts.").await;
+    let release = env.file("part2");
+    let part2 = hand_off(&env, &format!("Check part 2 SPECHOLD:{}", release.display()), false).await;
+    wait_for("part 2 to run", || async { env.state.db.get_delegation(&part2).await.unwrap().is_some_and(|d| d.status == "running") }).await;
+    unreadable_from(&env, "Part 1 looks fine.", ("delegations", "error", &part2)).await;
+    hand_off(&env, "Check part 1", true).await;
+    chain_rests_after(&env, "Part 1 looks fine.").await;
+    assert!(env.state.db.list_delegations(Some(&env.lead), None, 100).await.is_err(), "the list can't be read");
+    assert_eq!(env.prompts("kg").len(), 0, "keep-going turns while part 2 still runs");
+    assert!(open_questions(&env).await.is_empty(), "no card");
+
+    mend(&env, ("delegations", "error")).await;
+    std::fs::write(&release, "go").unwrap();
+    settled(&env).await;
+}
+
+/// A prose question's card, answered while the lead's hand-offs can't be read; with `mended` they
+/// can be again once the lead has replied to the answer. Returns the keep-going turns after it.
+async fn keep_going_after_an_answer_with_an_unread_list(mended: bool) -> usize {
+    let env = setup().await;
+    env.queue("res", &["Cover A is ready.\\nShould I publish cover A on the store now?"]);
+    person_asks(&env, "Make the cover.").await;
+    let id = hand_off(&env, "Draft two covers", true).await;
+    wait_for("the card", || async { !open_questions(&env).await.is_empty() }).await;
+    settled(&env).await;
+    let card = open_questions(&env).await.remove(0);
+    let replies = || async { messages(&env).await.iter().filter(|m| m.sender_role == "kwant" && m.text == "ok").count() };
+    let before = replies().await;
+
+    on_db(&env, &format!("UPDATE delegations SET error = x'ff' WHERE id = '{id}'")).await;
+    assert!(env.state.db.list_delegations(Some(&env.lead), None, 100).await.is_err(), "the list can't be read");
+    if mended {
+        on_db(
+            &env,
+            &format!(
+                "CREATE TRIGGER mended AFTER INSERT ON messages WHEN NEW.channel_id = '{}' AND NEW.text = 'ok' \
+                 BEGIN UPDATE delegations SET error = NULL WHERE error = x'ff'; END",
+                env.channel
+            ),
+        )
+        .await;
+    }
+    answer(&env, &card.id, "Yes, publish it").await;
+    wait_for("the lead's turn on the answer", || async { replies().await > before }).await;
+    wait_for("the lead's chain to rest", || async { !env.state.turns.has_job(&env.channel) }).await;
+    assert_eq!(env.state.db.list_delegations(Some(&env.lead), None, 100).await.is_ok(), mended, "whether the list can be read again");
+    let turns = env.prompts("kg").len();
+    mend(&env, ("delegations", "error")).await;
+    settled(&env).await;
+    turns
+}
+
+/// The hand-offs can't be read before the lead's turn on an answer nor after it: no extra turn.
+#[tokio::test]
+async fn a_list_unread_before_and_after_the_leads_turn_means_no_keep_going_turn() {
+    assert_eq!(keep_going_after_an_answer_with_an_unread_list(false).await, 0, "keep-going turns");
+}
+
+/// The hand-offs can't be read before the lead's turn, but can after it: nobody can say which of
+/// them are new, so no extra turn.
+#[tokio::test]
+async fn a_list_unread_only_before_the_leads_turn_means_no_keep_going_turn() {
+    assert_eq!(keep_going_after_an_answer_with_an_unread_list(true).await, 0, "keep-going turns");
+}
+
+/// The lead's question card is open in the chat but can't be read: no keep-going turn past it.
+#[tokio::test]
+async fn an_unread_question_card_in_the_chat_means_no_keep_going_turn() {
+    let env = setup().await;
+    let release = env.file("asked");
+    env.queue("res", &[&format!("HOLD:{} I asked you which cover to use.", release.display())]);
+    person_asks(&env, "Make the cover.").await;
+    hand_off(&env, "Draft two covers", true).await;
+    wait_for("the results turn", || async { !env.prompts("res").is_empty() }).await;
+    let place = kwnt::db::questions::QuestionPlace { kwant_id: env.lead.clone(), channel_id: Some(env.channel.clone()), ..Default::default() };
+    let card = env.state.db.create_question(&place, "Cover A or cover B?", &["A".into(), "B".into()]).await.unwrap();
+    unreadable_from(&env, "I asked you which cover to use.", ("questions", "answer", &card.id)).await;
+    std::fs::write(&release, "go").unwrap();
+    chain_rests_after(&env, "I asked you which cover to use.").await;
+    assert!(env.state.db.list_questions(Some("open"), Some(&env.channel), None).await.is_err(), "the questions can't be read");
+    assert_eq!(env.prompts("kg").len(), 0, "keep-going turns past an open question");
+
+    mend(&env, ("questions", "answer")).await;
+    settled(&env).await;
+    let open = open_questions(&env).await;
+    assert_eq!(open.iter().map(|q| q.id.as_str()).collect::<Vec<_>>(), [card.id.as_str()], "only the lead's own card: {open:?}");
+}
+
+/// A teammate's question is open in the thread of this request's hand-off but can't be read: no
+/// keep-going turn past it.
+#[tokio::test]
+async fn an_unread_question_in_a_hand_offs_thread_means_no_keep_going_turn() {
+    let env = setup().await;
+    let release = env.file("asked");
+    env.queue("res", &[&format!("HOLD:{} Checker has a question for you.", release.display())]);
+    person_asks(&env, "Make the cover.").await;
+    let id = hand_off(&env, "Draft two covers", true).await;
+    wait_for("the results turn", || async { !env.prompts("res").is_empty() }).await;
+    let thread = env.state.db.get_delegation(&id).await.unwrap().unwrap().thread_id;
+    let place = kwnt::db::questions::QuestionPlace { kwant_id: env.checker.clone(), thread_id: Some(thread.clone()), ..Default::default() };
+    let asked = env.state.db.create_question(&place, "Which size?", &[]).await.unwrap();
+    unreadable_from(&env, "Checker has a question for you.", ("questions", "answer", &asked.id)).await;
+    std::fs::write(&release, "go").unwrap();
+    chain_rests_after(&env, "Checker has a question for you.").await;
+    assert!(env.state.db.list_questions(Some("open"), Some(&thread), None).await.is_err(), "the thread's questions can't be read");
+    assert_eq!(env.prompts("kg").len(), 0, "keep-going turns past an open question");
+    assert!(open_questions(&env).await.is_empty(), "no card");
+
+    mend(&env, ("questions", "answer")).await;
+    settled(&env).await;
+}
+
+/// The chat's messages can't be read around the lead's results turn: that isn't "nothing written", so
+/// no keep-going turn (it would quote nothing of what the person asked) and no card.
+#[tokio::test]
+async fn unread_messages_mean_no_keep_going_turn() {
+    let env = setup().await;
+    let release = env.file("checked");
+    env.queue("res", &["Part 1 looks fine."]);
+    person_asks(&env, "Check part 1.").await;
+    // The results prompt then quotes nothing of the chat, so the marker is only in the title there. A
+    // word after it keeps the closing quote off the folder's name
+    let title = format!("Check {}now", env.marker());
+    let id = hand_off_titled(&env, &format!("Check part 1 SPECHOLD:{}", release.display()), &title, true).await;
+    wait_for("part 1 to run", || async { env.state.db.get_delegation(&id).await.unwrap().is_some_and(|d| d.status == "running") }).await;
+    let asked = messages(&env).await.iter().find(|m| m.sender_role == "user").unwrap().id.clone();
+    on_db(&env, &format!("UPDATE messages SET reasoning_content = x'ff' WHERE id = '{asked}'")).await;
+    assert!(env.state.db.list_messages(&env.channel, 100).await.is_err(), "the messages can't be read");
+    std::fs::write(&release, "go").unwrap();
+    wait_for("the results turn", || async { !env.prompts("res").is_empty() }).await;
+    wait_for("the lead's chain to rest", || async { !env.state.turns.has_job(&env.channel) }).await;
+    assert!(open_questions(&env).await.is_empty(), "no card");
+
+    mend(&env, ("messages", "reasoning_content")).await;
+    settled(&env).await;
+    // Such a turn's prompt would name no script, so it is counted by its reply
+    let msgs = messages(&env).await;
+    let replies: Vec<&str> = lead_replies(&env, &msgs).iter().map(|m| m.text.as_str()).collect();
+    assert_eq!(replies, ["ok", "Part 1 looks fine."], "no keep-going turn after the results turn");
+}
+
+/// A bot hands work on with the tool in its own chat and ends that turn with `Done: …`, and its
+/// hand-offs can't be read when the reply is saved: it gets no Done mark.
+#[tokio::test]
+async fn a_done_reply_gets_no_mark_when_the_hand_offs_cant_be_read() {
+    let env = setup().await;
+    let release = env.file("planned");
+    env.queue("other", &[&format!("HOLD:{} Saved the plan to trip.md.\\nDone: 3-day plan saved", release.display())]);
+    tokio::join!(person_writes_direct(&env, "Plan a 3-day trip to Lisbon"), async {
+        // Checker's brief quotes the person, `SCRIPT:` marker included, so it reads the same queue:
+        // only once the lead has taken its line is Checker sure to find none and reply "ok"
+        wait_for("the bot to take its line", || async { std::fs::read_to_string(env.script().join("other")).unwrap().is_empty() }).await;
+        let (s, d) = call(
+            &env.app,
+            "POST",
+            "/api/delegations",
+            Some(json!({"lead_kwant_id": env.lead, "specialist_kwant_id": env.checker, "task": "Check the plan", "kwant_id": env.lead, "continue_lead": false})),
+        )
+        .await;
+        assert_eq!(s, StatusCode::ACCEPTED, "{d}");
+        let id = d["id"].as_str().unwrap();
+        wait_for("the hand-off to end", || async { env.state.db.get_delegation(id).await.unwrap().is_some_and(|d| !d.is_open()) }).await;
+        on_db(&env, &format!("UPDATE delegations SET error = x'ff' WHERE id = '{id}'")).await;
+        std::fs::write(&release, "go").unwrap();
+    });
+    assert!(env.state.db.list_delegations(Some(&env.lead), None, 100).await.is_err(), "the list can't be read");
+    let msgs = env.state.db.list_messages(&env.lead, 200).await.unwrap();
+    let reply = msgs.iter().find(|m| m.text.starts_with("Saved the plan")).expect("the reply");
+    assert!(meta_of(reply).get(keep_going::DONE_KEY).is_none(), "a Done mark: {:?}", reply.meta);
+    mend(&env, ("delegations", "error")).await;
 }
 
 /// The lead's prompts: no "one answer" left, and the hand-off rules name the four ends.

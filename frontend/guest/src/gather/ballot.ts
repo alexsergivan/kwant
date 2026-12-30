@@ -17,7 +17,7 @@ export interface Copy {
 const TOKEN = /^[0-9a-f]{32}$/;
 
 /** 16 random bytes as 32 lowercase hex characters (what the box accepts). */
-export function newToken(random: (b: Uint8Array) => Uint8Array): string {
+export function newToken(random: (b: Uint8Array<ArrayBuffer>) => Uint8Array): string {
   return Array.from(random(new Uint8Array(16)), (x) => x.toString(16).padStart(2, '0')).join('');
 }
 
@@ -42,7 +42,7 @@ export class Ballots {
   constructor(
     private store: Store | null | undefined,
     private code: string,
-    private random: (b: Uint8Array) => Uint8Array,
+    private random: (b: Uint8Array<ArrayBuffer>) => Uint8Array,
   ) {}
 
   private key(seat: string): string {

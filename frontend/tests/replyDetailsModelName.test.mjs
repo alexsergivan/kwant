@@ -49,6 +49,8 @@ const CATALOG = {
 const fallback = () => m.engineRows(ENGINES, []);
 const meta = (ran_on) => JSON.stringify({ ran_on });
 const OPUS = meta({ engine: 'claude', family: 'claude', model: 'opus', model_label: 'Claude Opus (latest)', account: 'This machine' });
+/** The same pick, saved with the model that wrote it. */
+const OPUS_55 = meta({ engine: 'claude', family: 'claude', model: 'opus', model_label: 'Claude Opus (latest)', reported_model: 'claude-opus-5-5', reported_name: 'Claude Opus 5.5', account: 'This machine' });
 const GROK = meta({ engine: 'grok', family: 'grok', model: 'grok-4.7-build-fast', model_label: 'grok-4.7-build-fast', account: 'This machine' });
 const OLD = meta({ engine: 'claude', family: 'claude', model: 'claude-3-opus-20240229', model_label: 'Claude 3 Opus', account: 'This machine' });
 
@@ -71,10 +73,27 @@ test('replyModelName: a reply is named like the chip, catalog first, the same fa
   m.setCatalogRows(space, m.rowsFromCatalog(CATALOG));
   const chip = m.modelChipLabel({ preferred_model: 'claude/opus' }, m.catalogRowsOf(space), fallback());
   assert.equal(chip, 'Claude Opus 5.5');
-  assert.equal(m.replyModelName(OPUS, m.catalogRowsOf(space), fallback()), chip, 'Details names it like the chip');
+  assert.equal(m.replyModelName(OPUS_55, m.catalogRowsOf(space), fallback()), chip, 'Details names it like the chip');
   const grokChip = m.modelChipLabel({ preferred_model: 'grok/grok-4.7-build-fast' }, m.catalogRowsOf(space), fallback());
   assert.equal(m.replyModelName(GROK, m.catalogRowsOf(space), fallback()), grokChip);
   assert.equal(grokChip, 'Grok · grok-4.7-build-fast');
+});
+
+test('replyModelName: a reply written by 5.5 still says 5.5 once the alias means 5.6', () => {
+  const now = m.rowsFromCatalog({ ...CATALOG, models: CATALOG.models.map((x) => (x.id === 'opus' ? { ...x, name: 'Claude Opus 5.6' } : x)) });
+  assert.equal(m.modelChipLabel({ preferred_model: 'claude/opus' }, now, fallback()), 'Claude Opus 5.6', 'the pick moved on');
+  assert.equal(m.replyModelName(OPUS_55, now, fallback()), 'Claude Opus 5.5');
+  assert.equal(m.replyModelName(OPUS_55, null, null), 'Claude Opus 5.5', 'it needs no list');
+  assert.equal(m.ranOnLabel(OPUS_55), 'Claude · Opus 5.5');
+});
+
+test('replyModelName: an old reply that kept only the alias says "Claude Opus", never a guessed version', () => {
+  for (const rows of [m.rowsFromCatalog(CATALOG), null]) assert.equal(m.replyModelName(OPUS, rows, fallback()), 'Claude Opus');
+  assert.equal(m.replyModelName(OPUS, null, null), 'Claude Opus');
+  assert.equal(m.ranOnLabel(OPUS), 'Claude · Opus');
+  for (const [alias, name] of [['sonnet', 'Claude Sonnet'], ['haiku', 'Claude Haiku'], ['fable', 'Claude Fable']]) {
+    assert.equal(m.replyModelName(meta({ engine: 'claude', family: 'claude', model: alias }), m.rowsFromCatalog(CATALOG), fallback()), name);
+  }
 });
 
 test('replyModelName: an old reply nobody lists, or no ran_on, gives no new name (today\'s words stay)', () => {
@@ -96,9 +115,11 @@ test('ranOnWords takes the shared name and keeps the account words', () => {
 
 test('Details row: "Ran on Claude Opus 5.5, on this machine · low effort", like the chip', async () => {
   m.setCatalogRows('rd-ui', m.rowsFromCatalog(CATALOG));
-  const model = m.replyModelName(OPUS, m.catalogRowsOf('rd-ui'), fallback());
-  const text = await ranOnRow({ ranOn: m.ranOnLabel(OPUS), account: 'This machine', effort: 'low effort', model });
+  const model = m.replyModelName(OPUS_55, m.catalogRowsOf('rd-ui'), fallback());
+  const text = await ranOnRow({ ranOn: m.ranOnLabel(OPUS_55), account: 'This machine', effort: 'low effort', model });
   assert.equal(text, 'Claude Opus 5.5, on this machine · low effort');
+  const alias = await ranOnRow({ ranOn: m.ranOnLabel(OPUS), account: 'This machine', effort: 'low effort', model: m.replyModelName(OPUS, m.catalogRowsOf('rd-ui'), fallback()) });
+  assert.equal(alias, 'Claude Opus, on this machine · low effort', 'an old reply: no version');
   const grok = await ranOnRow({ ranOn: m.ranOnLabel(GROK), account: 'This machine', model: m.replyModelName(GROK, m.catalogRowsOf('rd-ui'), fallback()) });
   assert.equal(grok, 'Grok · grok-4.7-build-fast, on this machine');
   const old = await ranOnRow({ ranOn: m.ranOnLabel(OLD), account: 'This machine', effort: 'low effort', model: m.replyModelName(OLD, m.catalogRowsOf('rd-ui'), fallback()) });

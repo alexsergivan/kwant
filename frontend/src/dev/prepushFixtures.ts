@@ -398,6 +398,9 @@ export const PP_HANDED_OFF = {
   ],
 };
 
+/** held-push-card-stays-current: the bot ended its turns without pushing a fix, so the push waits for the person at check 1. */
+export const PP_STOPPED = { ...PP_FIXING, id: 'pp_stopped', needs_you: true, fixing: false, stopped_without_push: true };
+
 /** A check couldn't run and kwant runs it again by itself (PR B step 4): calm, nothing to press. */
 export const PP_RECHECKING = { ...PP_FAILED, id: 'pp_recheck', fixing: true, try: 1, max_tries: 5 };
 /** The review couldn't run and kwant re-runs it with another reviewer. */

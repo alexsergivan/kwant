@@ -31,7 +31,7 @@ export interface SignedInSession {
   id: string;
   browser: string;
   ip: string;
-  via: 'token' | 'link' | 'device';
+  via: 'token' | 'link' | 'device' | 'account';
   created_at: string;
   last_seen: string;
   current: boolean;
@@ -98,6 +98,7 @@ export async function revokeSession(id: string, send: typeof fetch = (...a) => f
 export function viaLabel(via: SignedInSession['via']): string {
   if (via === 'link') return 'Signed in with a link';
   if (via === 'device') return 'Approved from another device';
+  if (via === 'account') return 'Signed in from your kwant.si account';
   return 'Signed in with the token';
 }
 

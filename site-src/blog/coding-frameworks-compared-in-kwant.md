@@ -135,7 +135,7 @@ Both projects, all five setups: **$20.10** of model usage for the ten finished r
 
 1. Install kwant (open source, AGPL-3.0, runs on your laptop or a VPS): [kwant.si](https://kwant.si).
 2. Turn on **Dev mode** for a space, add a **Coding team** and point it at a repo.
-3. In the team's settings, pick a framework and where it should stop for review.
+3. In the team's settings, pick a framework and where it should stop for review. The [Frameworks docs]({{root}}docs/frameworks.html) list each one's steps, roles and files.
 4. Talk to the Lead. Approve the gate. Watch the Dev desk fill up with what landed.
 
 <div class="frame"><img src="{{root}}assets/media/fw-dev-desk.webp" width="1440" height="900" loading="lazy" decoding="async" alt="kwant's Dev desk listing what landed across the runs, with plain-language summaries of each commit"></div>

@@ -9,9 +9,11 @@ mod mock_telegram;
 use axum::http::StatusCode;
 use common::{call, call_with, setup, Env};
 use kwnt::broker::{ApprovalDecision, ApprovalRequest};
+use kwnt::db::framework_changes::{DriveState, Gate, NewChange, StepState};
 use kwnt::db::human_steps::HumanStepPlace;
-use kwnt::db::models::NewApproval;
+use kwnt::db::models::{NewApproval, NewKwant, NewMessage};
 use kwnt::db::questions::QuestionPlace;
+use kwnt::db::spaces::{NewSpace, SpaceId};
 use kwnt::drivers::events::RuntimeEvent;
 use mock_telegram::{Bot, MockTelegram, PERSON, STRANGER};
 use serde_json::{json, Value};
@@ -65,6 +67,26 @@ async fn paired(env: &Env, tg: &MockTelegram, n: u32) -> Bot {
     tg.wait_send(&bot, |c| c.text().contains("Paired with kwant")).await;
     wait_for("paired", || async { status(env).await["state"] == "paired" }).await;
     bot
+}
+
+/// team-names-with-accents: "@équipe" from Telegram for a team called "Équipe" was answered with
+/// "There's no bot called équipe".
+#[tokio::test]
+async fn a_team_with_accents_typed_in_telegram_is_known() {
+    let env = setup().await;
+    let tg = mock_telegram::shared();
+    let bot = paired(&env, tg, 23).await;
+    let team = json!({"name": "Équipe", "lead_kwant_id": env.a, "member_kwants": [env.a]});
+    let (s, v) = call(&env.app, "POST", "/api/teams", Some(team)).await;
+    assert!(s.is_success(), "{s} {v}");
+    tg.text(&bot, &PERSON, "@équipe are you there");
+    // Taken in order: the line for a later message shows the first one had time for its own
+    tg.text(&bot, &PERSON, "@Nobodyhere are you there");
+    let told = tg.wait_send(&bot, |c| c.text().starts_with("There's no bot called ")).await;
+    assert!(told.text().starts_with("There's no bot called Nobodyhere in "), "{}", told.text());
+    let general = general(&env).await;
+    let msgs = env.state.db.list_messages(&general, 100).await.unwrap();
+    assert!(msgs.iter().any(|m| m.text == "@équipe are you there"), "the @ stays: {msgs:?}");
 }
 
 async fn first_name(env: &Env, kwant: &str) -> String {
@@ -295,10 +317,11 @@ async fn messages_go_to_general_and_replies_come_back() {
     let bot = paired(&env, tg, 20).await;
     let general = general(&env).await;
     let name = first_name(&env, &env.a).await;
+    let full_name = env.state.db.get_kwant(&env.a).await.unwrap().unwrap().name;
 
     tg.text(&bot, &PERSON, &format!("@{name} hello from the train REPLYTAG:tg20"));
     let reply = tg.wait_send(&bot, |c| c.text().contains("answer tg20")).await;
-    assert!(reply.text().contains("· #general"), "{}", reply.text());
+    assert!(reply.text().starts_with(&format!("<b>{full_name}</b> · #general\n")), "who answered: {}", reply.text());
     assert_eq!(reply.chat(), PERSON.id);
     let msgs = env.state.db.list_messages(&general, 100).await.unwrap();
     let mine = msgs.iter().find(|m| m.sender_role == "user" && m.text.contains("hello from the train")).expect("in #general");
@@ -333,6 +356,115 @@ async fn messages_go_to_general_and_replies_come_back() {
     })
     .await;
     assert!(tg.sent(&bot).iter().all(|c| !c.text().contains("answer desk20")), "A19: only replies to Telegram messages go there");
+}
+
+/// Writes to a bot from Telegram, so replies go back there, then saves one bot line per sender in
+/// #general and returns how each line starts in Telegram.
+async fn headers_of(env: &Env, tg: &MockTelegram, bot: &Bot, senders: &[&str]) -> Vec<String> {
+    let name = first_name(env, &env.a).await;
+    tg.text(bot, &PERSON, &format!("@{name} hello"));
+    tg.wait_send(bot, |c| c.text().contains(" · #general\nanswer ")).await;
+    let general = general(env).await;
+    for (i, sender) in senders.iter().enumerate() {
+        let line = NewMessage {
+            channel_id: Some(general.clone()),
+            direct_kwant_id: None,
+            sender_role: "kwant".into(),
+            sender_id: sender.to_string(),
+            text: format!("saved line {i}"),
+            reasoning_content: None,
+            tool_calls: None,
+            tokens_used: 0,
+        };
+        env.state.db.insert_message(&line).await.unwrap();
+    }
+    let mut headers = Vec::new();
+    for i in 0..senders.len() {
+        let end = format!("\nsaved line {i}");
+        let sent = tg.wait_send(bot, |c| c.text().ends_with(&end)).await;
+        headers.push(sent.text().strip_suffix(&end).unwrap().to_string());
+    }
+    headers
+}
+
+/// telegram-replies-name-the-bot: replies are saved under the bot's name and some lines under its
+/// id. Every one of them read "A bot" in Telegram when it was saved under the name.
+#[tokio::test]
+async fn each_bots_line_carries_its_own_name() {
+    let env = setup().await;
+    let tg = mock_telegram::shared();
+    let bot = paired(&env, tg, 24).await;
+    let a = env.state.db.get_kwant(&env.a).await.unwrap().unwrap();
+    let b = env.state.db.get_kwant(&env.b).await.unwrap().unwrap();
+    let (is_a, is_b) = (format!("<b>{}</b> · #general", a.name), format!("<b>{}</b> · #general", b.name));
+    assert_ne!(is_a, is_b);
+    let got = headers_of(&env, tg, &bot, &[&a.name, &b.name, &a.id, &b.id]).await;
+    assert_eq!(got, [is_a.clone(), is_b.clone(), is_a, is_b]);
+}
+
+/// Guard: a line saved with the bot's id already carried its name.
+#[tokio::test]
+async fn a_line_saved_with_the_bots_id_carries_its_name() {
+    let env = setup().await;
+    let tg = mock_telegram::shared();
+    let bot = paired(&env, tg, 25).await;
+    let b = env.state.db.get_kwant(&env.b).await.unwrap().unwrap();
+    let got = headers_of(&env, tg, &bot, &[&b.id]).await;
+    assert_eq!(got, [format!("<b>{}</b> · #general", b.name)]);
+}
+
+/// A sender no bot here matches: a name stays as it was saved (that bot is gone), a raw id is never
+/// shown, and a bot of another space is never looked up.
+#[tokio::test]
+async fn a_sender_that_is_no_bot_here_keeps_its_name_and_never_shows_an_id() {
+    let env = setup().await;
+    let tg = mock_telegram::shared();
+    let bot = paired(&env, tg, 26).await;
+    let db = &env.state.db;
+    let new_space = NewSpace { name: "Side project".into(), icon: "S".into(), color: None, this_machine_enabled: true };
+    let side = SpaceId::new(db.create_space(&new_space).await.unwrap().id);
+    let new_bot = |name: &str| NewKwant {
+        name: name.into(),
+        title: "Tester".into(),
+        persona_prompt: "Test persona".into(),
+        soul: String::new(),
+        avatar_sprite: "s".into(),
+        driver_type: "api".into(),
+        preferred_model: "claude".into(),
+    };
+    let elsewhere = db.create_kwant(&side, &new_bot("Sidekick")).await.unwrap();
+    // The API refuses a second bot of one name, the database doesn't
+    for _ in 0..2 {
+        db.create_kwant(&SpaceId::default_space(), &new_bot("Twin")).await.unwrap();
+    }
+    let gone = "00000000-0000-0000-0000-000000000000";
+    let got = headers_of(&env, tg, &bot, &["Gone <i> & co", "Twin", gone, &elsewhere.id, ""]).await;
+    let want = ["Gone &lt;i&gt; &amp; co", "Twin", "A bot", "A bot", "A bot"].map(|who| format!("<b>{who}</b> · #general"));
+    assert_eq!(got, want);
+}
+
+/// unknown-at-name-still-sends, guard: Telegram tells the person about an unknown @name itself, so
+/// the chat in kwant gets no "Not sent to …" line as well, also for a name like a team's.
+#[tokio::test]
+async fn an_unknown_at_name_from_telegram_adds_no_line_in_the_chat() {
+    let env = setup().await;
+    let tg = mock_telegram::shared();
+    let bot = paired(&env, tg, 22).await;
+    let general = general(&env).await;
+    let answers = || tg.sent(&bot).iter().filter(|c| c.text().contains(" · #general\n")).count();
+    // One at a time: the answer to a later message shows the earlier ones had time for a line
+    for text in ["@Nobodyhere are you there", "@no-such-squad are you there", "thanks, that's all"] {
+        let before = answers();
+        tg.text(&bot, &PERSON, text);
+        wait_for("the answer in Telegram", || {
+            let now = answers();
+            async move { now > before }
+        })
+        .await;
+    }
+    let msgs = env.state.db.list_messages(&general, 100).await.unwrap();
+    assert_eq!(msgs.iter().filter(|m| m.sender_role == "user").count(), 3);
+    assert!(msgs.iter().all(|m| !m.meta.as_deref().unwrap_or_default().contains("handoff_refused")), "{msgs:?}");
 }
 
 #[tokio::test]
@@ -427,11 +559,356 @@ async fn a_reply_answers_and_kwant_answers_edit_the_message() {
     assert!(edit.buttons().is_empty());
 }
 
+const HOW_TO_ANSWER: &str = "\n\n<i>Reply to this message to answer.</i>";
+
+/// telegram-question-says-how-to-answer: only a reply to its message answers a question without
+/// choices, so the message says so. The line goes once the question is answered or closed.
+#[tokio::test]
+async fn a_question_without_choices_says_how_to_answer_it() {
+    let env = setup().await;
+    let tg = mock_telegram::shared();
+    let bot = paired(&env, tg, 82).await;
+
+    // Answered by a reply
+    let q = ask(&env, "What should the headline say?", &[]).await;
+    let msg = tg.wait_send(&bot, |c| c.text().contains("the headline")).await;
+    assert!(msg.text().ends_with(&format!("What should the headline say?{HOW_TO_ANSWER}")), "{}", msg.text());
+    tg.reply_to(&bot, &PERSON, msg.message_id(), "Spring is here");
+    let edit = tg.wait_edit(&bot, |c| c.message_id() == msg.message_id()).await;
+    assert!(edit.text().contains("What should the headline say?\n\n✓ You answered · "), "{}", edit.text());
+    assert!(!edit.text().contains("Reply to this message"), "{}", edit.text());
+    assert_eq!(env.state.db.get_question(&q.id).await.unwrap().unwrap().answer.as_deref(), Some("Spring is here"));
+
+    // Answered in kwant
+    let q = ask(&env, "Who is the post for?", &[]).await;
+    let msg = tg.wait_send(&bot, |c| c.text().contains("Who is the post for?")).await;
+    assert!(msg.text().ends_with(HOW_TO_ANSWER), "{}", msg.text());
+    let (s, v) = call(&env.app, "POST", &format!("/api/questions/{}/answer", q.id), Some(json!({"text": "Florists"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let edit = tg.wait_edit(&bot, |c| c.message_id() == msg.message_id()).await;
+    assert!(edit.text().contains("Who is the post for?\n\n✓ Answered in kwant · "), "{}", edit.text());
+    assert!(!edit.text().contains("Reply to this message"), "{}", edit.text());
+
+    // Answered in kwant while the message was on its way: it arrives with the line and loses it
+    let held = tg.hold(&bot, "sendMessage", "Which photo goes on top?");
+    let q = ask(&env, "Which photo goes on top?", &[]).await;
+    tg.wait_held(&bot, "sendMessage", "Which photo goes on top?").await;
+    let (s, v) = call(&env.app, "POST", &format!("/api/questions/{}/answer", q.id), Some(json!({"text": "The tulips"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    closed_on_its_way(&env, "question", &q.id).await;
+    held.release();
+    let msg = tg.wait_send(&bot, |c| c.text().contains("Which photo goes on top?")).await;
+    assert!(msg.text().ends_with(HOW_TO_ANSWER), "{}", msg.text());
+    let edit = tg.wait_edit(&bot, |c| c.message_id() == msg.message_id()).await;
+    assert!(edit.text().contains("✓ Answered in kwant · ") && !edit.text().contains("Reply to this message"), "{}", edit.text());
+
+    // A question too long for one message is cut, the line isn't
+    ask(&env, &format!("Is this text fine? {}", "word ".repeat(1500)), &[]).await;
+    let msg = tg.wait_send(&bot, |c| c.text().contains("Is this text fine?")).await;
+    assert!(msg.text().ends_with(&format!("…{HOW_TO_ANSWER}")), "{}", msg.text());
+    assert!(msg.text().encode_utf16().count() <= 4096, "{}", msg.text().len());
+
+    // Unpaired while a question is open: a reply wouldn't answer it any more
+    let last = msg.message_id();
+    wait_for("the message's id stored", || async { env.state.db.telegram_open_asks(kwnt::db::spaces::SpaceId::default_space().as_str(), "question", false).await.unwrap().iter().any(|a| a.message_id == Some(last)) }).await;
+    let (s, v) = call(&env.app, "POST", &format!("{BASE}/unpair"), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let edit = tg.wait_edit(&bot, |c| c.message_id() == last).await;
+    assert!(edit.text().ends_with("…\n\n<i>Unpaired. Pair again from kwant › Connections.</i>"), "{}", edit.text());
+}
+
+/// A question with choices has its buttons, and no line about replying.
+#[tokio::test]
+async fn a_question_with_choices_has_no_line_about_replying() {
+    let env = setup().await;
+    let tg = mock_telegram::shared();
+    let bot = paired(&env, tg, 83).await;
+    ask(&env, "Which envelope?", &["White", "Kraft"]).await;
+    let msg = tg.wait_send(&bot, |c| c.text().contains("Which envelope?")).await;
+    assert!(msg.text().ends_with("Which envelope?"), "{}", msg.text());
+    assert_eq!(msg.callbacks().len(), 2);
+}
+
+/// review-card-takes-a-question: a reply that asks something leaves the review's card open, here
+/// too; the next reply to the same message answers it.
+#[tokio::test]
+async fn a_question_back_leaves_a_reviews_card_open() {
+    let env = setup().await;
+    let tg = mock_telegram::shared();
+    let bot = paired(&env, tg, 32).await;
+    let q = ask(&env, "Code review still found 1 important thing to fix", &["Fix it", "Don’t fix it"]).await;
+    let steps = [("brainstorm", "done"), ("plan", "done"), ("build", "done"), ("review", "waiting"), ("finish", "upcoming")];
+    let step = |(id, status): (&str, &str)| StepState { id: id.into(), status: status.into(), file_path: None, since: None };
+    let new = NewChange {
+        team_id: "t".into(),
+        lead_bot_id: env.a.clone(),
+        context_id: general(&env).await,
+        message_id: None,
+        title: "add a search page".into(),
+        framework_id: "superpowers".into(),
+        stop_mode: "before_build".into(),
+        path: "all".into(),
+        path_by: "person".into(),
+        fallback_reason: None,
+        steps: steps.map(step).to_vec(),
+    };
+    let mut c = env.state.db.create_framework_change(&new).await.unwrap();
+    c.gate = Some(Gate { step_id: "review".into(), question_id: Some(q.id.clone()), asked_at: chrono::Utc::now() });
+    c.drive = DriveState { review_rounds: 3, findings: Some("Done: reviewed lin-x, 0 critical, 1 important".into()), ..Default::default() };
+    env.state.db.update_framework_change(&c).await.unwrap();
+
+    let msg = tg.wait_send(&bot, |c| c.text().contains("Code review still found")).await;
+    tg.reply_to(&bot, &PERSON, msg.message_id(), "which ones?");
+    let said = tg.wait_send(&bot, |c| c.text().contains("The question is still open")).await;
+    let who = env.state.db.get_kwant(&env.a).await.unwrap().unwrap().name;
+    assert_eq!(said.text(), format!("{who} got your message and answers in kwant. The question is still open: pick an answer above when you're ready."));
+    assert_eq!(env.state.db.get_question(&q.id).await.unwrap().unwrap().status, "open");
+    tg.reply_to(&bot, &PERSON, msg.message_id(), "fix only the first one");
+    tg.wait_edit(&bot, |c| c.message_id() == msg.message_id() && c.text().contains("✓ You answered · ")).await;
+    let got = env.state.db.get_question(&q.id).await.unwrap().unwrap();
+    assert_eq!((got.status.as_str(), got.answer.as_deref()), ("answered", Some("fix only the first one")));
+}
+
+/// Runs one statement on the test's database, past kwant.
+async fn run_sql(env: &Env, sql: &str) {
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", env.state.config.data_dir.join("kwnt.db").display())).await.unwrap();
+    sqlx::query(sql).execute(&pool).await.unwrap();
+    pool.close().await;
+}
+
+/// The question can't be read from here on, until [`readable`].
+async fn unreadable(env: &Env, id: &str) {
+    run_sql(env, &format!("UPDATE questions SET checked = x'ff' WHERE id = '{id}'")).await;
+    assert!(env.state.db.get_question(id).await.is_err(), "the question can't be read");
+}
+
+async fn readable(env: &Env, id: &str) {
+    run_sql(env, &format!("UPDATE questions SET checked = NULL WHERE id = '{id}'")).await;
+}
+
+/// No question's answer can be saved from here on, until the trigger `refuse_answers` is dropped.
+async fn refuse_answers(env: &Env) {
+    run_sql(env, "CREATE TRIGGER refuse_answers BEFORE UPDATE OF status ON questions BEGIN SELECT RAISE(ABORT, 'not saved'); END").await;
+}
+
+/// No Telegram copy can go to `state` from here on, until the trigger `refuse_copies` is dropped.
+async fn refuse_copies(env: &Env, state: &str) {
+    let sql = format!("CREATE TRIGGER refuse_copies BEFORE UPDATE OF state ON telegram_asks WHEN NEW.state = '{state}' BEGIN SELECT RAISE(ABORT, 'not saved'); END");
+    run_sql(env, &sql).await;
+}
+
+const NOT_SAVED: &str = "kwant couldn't save your answer. The question is still open: pick an answer above, or reply to the question's message.";
+const NOT_SAVED_HERE: &str = "kwant couldn't save your answer. Please answer in kwant.";
+
+/// Waits until kwant sent exactly `line` `n` times.
+async fn told(tg: &MockTelegram, bot: &Bot, line: &str, n: usize) {
+    wait_for(&format!("{n} times: {line}"), || async { tg.sent(bot).iter().filter(|c| c.text() == line).count() == n }).await;
+}
+
+/// How often kwant edited the message `id`.
+fn edits(tg: &MockTelegram, bot: &Bot, id: i64) -> usize {
+    tg.calls(bot).iter().filter(|c| c.method.starts_with("editMessage") && c.message_id() == id).count()
+}
+
+/// telegram-says-when-an-answer-wasnt-taken: a tap kwant can't save says so in a line of its own.
+/// The message keeps its buttons, and the next tap answers it.
+#[tokio::test]
+async fn a_tap_that_wasnt_saved_says_so_and_the_next_one_counts() {
+    let env = setup().await;
+    let tg = mock_telegram::shared();
+    let bot = paired(&env, tg, 34).await;
+    let q = ask(&env, "Which cover goes first?", &["Teal", "Amber"]).await;
+    let msg = tg.wait_send(&bot, |c| c.text().contains("Which cover goes first?")).await;
+    let cbs = msg.callbacks();
+
+    // The question can't be read
+    unreadable(&env, &q.id).await;
+    tg.tap(&bot, &PERSON, msg.message_id(), &cbs[1]);
+    told(tg, &bot, NOT_SAVED, 1).await;
+    readable(&env, &q.id).await;
+    // It can be read, and its answer can't be saved
+    refuse_answers(&env).await;
+    tg.tap(&bot, &PERSON, msg.message_id(), &cbs[1]);
+    told(tg, &bot, NOT_SAVED, 2).await;
+    run_sql(&env, "DROP TRIGGER refuse_answers").await;
+    assert_eq!(edits(tg, &bot, msg.message_id()), 0, "the message keeps its text and buttons");
+    let open = env.state.db.get_question(&q.id).await.unwrap().unwrap();
+    assert_eq!((open.status.as_str(), open.answer.as_deref()), ("open", None));
+
+    tg.tap(&bot, &PERSON, msg.message_id(), &cbs[1]);
+    tg.wait_edit(&bot, |c| c.message_id() == msg.message_id() && c.text().contains("✓ You picked Amber · ")).await;
+    let got = env.state.db.get_question(&q.id).await.unwrap().unwrap();
+    assert_eq!((got.status.as_str(), got.answer.as_deref(), got.answered_via.as_deref()), ("answered", Some("Amber"), Some("telegram")));
+    assert_eq!(edits(tg, &bot, msg.message_id()), 1);
+}
+
+/// The same for an answer typed as a reply; it doesn't go to #general as a message either.
+#[tokio::test]
+async fn a_reply_that_wasnt_saved_says_so_and_the_next_one_counts() {
+    let env = setup().await;
+    let tg = mock_telegram::shared();
+    let bot = paired(&env, tg, 35).await;
+    let q = ask(&env, "What should the banner say?", &["Sale", "New"]).await;
+    let msg = tg.wait_send(&bot, |c| c.text().contains("What should the banner say?")).await;
+
+    unreadable(&env, &q.id).await;
+    tg.reply_to(&bot, &PERSON, msg.message_id(), "Autumn sale");
+    told(tg, &bot, NOT_SAVED, 1).await;
+    readable(&env, &q.id).await;
+    refuse_answers(&env).await;
+    tg.reply_to(&bot, &PERSON, msg.message_id(), "Autumn sale");
+    told(tg, &bot, NOT_SAVED, 2).await;
+    run_sql(&env, "DROP TRIGGER refuse_answers").await;
+    assert_eq!(edits(tg, &bot, msg.message_id()), 0, "the message keeps its text and buttons");
+    assert_eq!(env.state.db.get_question(&q.id).await.unwrap().unwrap().status, "open");
+    let general = general(&env).await;
+    let said = |msgs: Vec<kwnt::db::models::Message>| msgs.iter().filter(|m| m.text == "Autumn sale").count();
+    assert_eq!(said(env.state.db.list_messages(&general, 100).await.unwrap()), 0, "nobody got it");
+
+    tg.reply_to(&bot, &PERSON, msg.message_id(), "Autumn sale");
+    tg.wait_edit(&bot, |c| c.message_id() == msg.message_id() && c.text().contains("✓ You answered · ")).await;
+    let got = env.state.db.get_question(&q.id).await.unwrap().unwrap();
+    assert_eq!((got.answer.as_deref(), got.answered_via.as_deref()), (Some("Autumn sale"), Some("telegram")));
+    assert_eq!(said(env.state.db.list_messages(&general, 100).await.unwrap()), 1, "once, as the answer");
+}
+
+/// When the message can't take another answer either, the line sends the person to kwant, where
+/// the question is still open.
+#[tokio::test]
+async fn an_answer_that_cant_be_given_again_in_telegram_points_to_kwant() {
+    let env = setup().await;
+    let tg = mock_telegram::shared();
+    let bot = paired(&env, tg, 36).await;
+    let q = ask(&env, "Which page goes live?", &["Home", "Shop"]).await;
+    let msg = tg.wait_send(&bot, |c| c.text().contains("Which page goes live?")).await;
+
+    unreadable(&env, &q.id).await;
+    refuse_copies(&env, "open").await;
+    tg.tap(&bot, &PERSON, msg.message_id(), &msg.callbacks()[0]);
+    told(tg, &bot, NOT_SAVED_HERE, 1).await;
+    readable(&env, &q.id).await;
+    assert!(tg.sent(&bot).iter().all(|c| c.text() != NOT_SAVED), "it doesn't ask for another tap");
+    assert_eq!(edits(tg, &bot, msg.message_id()), 0, "and doesn't say it was answered");
+
+    let (s, v) = call(&env.app, "POST", &format!("/api/questions/{}/answer", q.id), Some(json!({"choice": 1}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(env.state.db.get_question(&q.id).await.unwrap().unwrap().answer.as_deref(), Some("Shop"));
+}
+
+/// The first thing kwant writes for an answer is that the message is closed. When that isn't
+/// saved, a tap isn't told "Already answered", and a reply doesn't end up in #general.
+#[tokio::test]
+async fn an_answer_to_a_message_that_cant_be_closed_says_so() {
+    let env = setup().await;
+    let tg = mock_telegram::shared();
+    let bot = paired(&env, tg, 37).await;
+    let q = ask(&env, "Who writes the intro?", &["Ann", "Ben"]).await;
+    let msg = tg.wait_send(&bot, |c| c.text().contains("Who writes the intro?")).await;
+
+    refuse_copies(&env, "closed").await;
+    tg.tap(&bot, &PERSON, msg.message_id(), &msg.callbacks()[0]);
+    told(tg, &bot, NOT_SAVED, 1).await;
+    tg.reply_to(&bot, &PERSON, msg.message_id(), "Ann, please");
+    told(tg, &bot, NOT_SAVED, 2).await;
+    run_sql(&env, "DROP TRIGGER refuse_copies").await;
+    let told_already = tg.calls_of(&bot, "answerCallbackQuery").iter().any(|c| c.body["text"] == "Already answered in kwant.");
+    assert!(!told_already, "the question is open");
+    let msgs = env.state.db.list_messages(&general(&env).await, 100).await.unwrap();
+    assert!(msgs.iter().all(|m| m.text != "Ann, please"), "{msgs:?}");
+
+    tg.reply_to(&bot, &PERSON, msg.message_id(), "Ann, please");
+    tg.wait_edit(&bot, |c| c.message_id() == msg.message_id() && c.text().contains("✓ You answered · ")).await;
+    assert_eq!(env.state.db.get_question(&q.id).await.unwrap().unwrap().answer.as_deref(), Some("Ann, please"));
+}
+
+/// telegram-question-says-how-to-answer: the line about an answer that wasn't saved is a Telegram
+/// reply to the question's message, so one tap jumps to it. Telegram sends it without the link when
+/// the person deleted that message.
+#[tokio::test]
+async fn the_line_about_an_answer_not_saved_replies_to_the_question() {
+    let env = setup().await;
+    let tg = mock_telegram::shared();
+    let bot = paired(&env, tg, 84).await;
+    let q = ask(&env, "Which ribbon?", &["Red", "Green"]).await;
+    let msg = tg.wait_send(&bot, |c| c.text().contains("Which ribbon?")).await;
+    assert!(msg.body.get("reply_parameters").is_none(), "the question itself is no reply");
+    let to_the_question = json!({"message_id": msg.message_id(), "allow_sending_without_reply": true});
+
+    unreadable(&env, &q.id).await;
+    tg.tap(&bot, &PERSON, msg.message_id(), &msg.callbacks()[0]);
+    told(tg, &bot, NOT_SAVED, 1).await;
+    tg.reply_to(&bot, &PERSON, msg.message_id(), "Red, please");
+    told(tg, &bot, NOT_SAVED, 2).await;
+    refuse_copies(&env, "open").await;
+    tg.tap(&bot, &PERSON, msg.message_id(), &msg.callbacks()[0]);
+    told(tg, &bot, NOT_SAVED_HERE, 1).await;
+    let lines: Vec<_> = tg.sent(&bot).into_iter().filter(|c| c.text() == NOT_SAVED || c.text() == NOT_SAVED_HERE).collect();
+    assert_eq!(lines.len(), 3);
+    for line in lines {
+        assert_eq!(line.body["reply_parameters"], to_the_question, "{}", line.text());
+    }
+}
+
+/// What stays as it was: a question answered in kwant a moment before the tap or the reply says
+/// so, and keeps that answer.
+#[tokio::test]
+async fn an_answer_a_moment_after_one_in_kwant_says_answered_in_kwant() {
+    let env = setup().await;
+    let tg = mock_telegram::shared();
+    let bot = paired(&env, tg, 38).await;
+    for (question, tap) in [("Which size, by tap?", true), ("Which size, by reply?", false)] {
+        let q = ask(&env, question, &["Small", "Large"]).await;
+        let msg = tg.wait_send(&bot, |c| c.text().contains(question)).await;
+        // Answered, and Telegram hasn't heard yet: no event goes out
+        assert!(env.state.db.close_question(&q.id, "answered", Some("Small")).await.unwrap());
+        if tap {
+            tg.tap(&bot, &PERSON, msg.message_id(), &msg.callbacks()[1]);
+        } else {
+            tg.reply_to(&bot, &PERSON, msg.message_id(), "Large");
+        }
+        let edit = tg.wait_edit(&bot, |c| c.message_id() == msg.message_id()).await;
+        assert!(edit.text().contains("✓ Answered in kwant · "), "{}", edit.text());
+        assert!(edit.buttons().is_empty());
+        assert_eq!(env.state.db.get_question(&q.id).await.unwrap().unwrap().answer.as_deref(), Some("Small"));
+    }
+    assert!(tg.sent(&bot).iter().all(|c| c.text() != NOT_SAVED && c.text() != NOT_SAVED_HERE));
+}
+
+/// Answered in kwant while an answer from Telegram wasn't saved: the message says it was answered,
+/// loses its buttons, and doesn't ask for another answer.
+#[tokio::test]
+async fn a_question_answered_meanwhile_isnt_asked_again() {
+    let env = setup().await;
+    let tg = mock_telegram::shared();
+    let bot = paired(&env, tg, 39).await;
+    let q = ask(&env, "Which font for the title?", &["Serif", "Sans"]).await;
+    let msg = tg.wait_send(&bot, |c| c.text().contains("Which font for the title?")).await;
+
+    unreadable(&env, &q.id).await;
+    // The answer in kwant lands just as the message is opened again
+    let sql = format!(
+        "CREATE TRIGGER answered_meanwhile AFTER UPDATE OF state ON telegram_asks WHEN NEW.state = 'open' \
+         BEGIN UPDATE questions SET checked = NULL, status = 'answered', answer = 'Serif' WHERE id = '{}'; END",
+        q.id
+    );
+    run_sql(&env, &sql).await;
+    tg.tap(&bot, &PERSON, msg.message_id(), &msg.callbacks()[1]);
+    let edit = tg.wait_edit(&bot, |c| c.message_id() == msg.message_id()).await;
+    assert!(edit.text().contains("✓ Answered in kwant · "), "{}", edit.text());
+    assert!(edit.buttons().is_empty());
+    assert!(tg.sent(&bot).iter().all(|c| c.text() != NOT_SAVED && c.text() != NOT_SAVED_HERE));
+    // The message is closed for good
+    readable(&env, &q.id).await;
+    tg.tap(&bot, &PERSON, msg.message_id(), &msg.callbacks()[1]);
+    tg.wait_call(&bot, "answerCallbackQuery", |c| c.body["text"] == "Already answered in kwant.").await;
+    assert_eq!(edits(tg, &bot, msg.message_id()), 1);
+}
+
 #[tokio::test]
 async fn kinds_that_are_off_send_nothing() {
     let env = setup().await;
     let tg = mock_telegram::shared();
-    let bot = paired(&env, tg, 32).await;
+    let bot = paired(&env, tg, 33).await;
     let (s, v) = call(&env.app, "PATCH", BASE, Some(json!({"kinds": {"question": false}}))).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(v["kinds"]["question"], false);
@@ -1488,6 +1965,32 @@ async fn a_human_step_closed_on_its_way_gets_its_closing_line() {
         let edits = tg.calls_of(&bot, "editMessageText").into_iter().filter(|c| c.message_id() == id).count();
         assert_eq!(edits, 1, "alert {id} edited once");
     }
+}
+
+// old-sign-in-ask-lets-go: a bot that asks again for a site whose last ask kwnt let go shows a new
+// card in kwant, and Telegram stays quiet like the push does. A CAPTCHA after it still goes out
+#[tokio::test]
+async fn a_sign_in_asked_again_after_it_was_let_go_sends_no_second_message() {
+    let env = setup().await;
+    let tg = mock_telegram::shared();
+    let bot = paired(&env, tg, 69).await;
+    let hub = &env.state.human_steps;
+    for first in [true, false] {
+        let place = HumanStepPlace { kwant_id: env.a.clone(), channel_id: Some(general(&env).await), ..Default::default() };
+        let (step, _, _) = env.state.db.create_human_step_with_card(&place, "sign_in", "a step", None, None, "bot", |_| None).await.unwrap();
+        assert_eq!(hub.ask_pushes("team", "example.com", &step, chrono::Utc::now()), first);
+        let _ = env.state.event_sender.send(RuntimeEvent::HumanStepUpdated { step: serde_json::to_value(&step).unwrap() });
+        if first {
+            tg.wait_send(&bot, |c| c.text().contains("needs you to sign in")).await;
+        }
+        hub.let_go(&step.id);
+        close_step(&env, &step.id, "resolved_auto").await;
+    }
+    // Taken in order: the CAPTCHA's message shows the second sign-in had time for its own
+    human_step(&env, "captcha").await;
+    tg.wait_send(&bot, |c| c.text().contains("needs you to solve a CAPTCHA")).await;
+    let asked = tg.calls_of(&bot, "sendMessage").into_iter().filter(|c| c.text().contains("needs you to sign in")).count();
+    assert_eq!(asked, 1);
 }
 
 // 31j (Rigel's note on #918): Unpair and a new bot's token close every ask in the space at once

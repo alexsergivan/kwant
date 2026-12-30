@@ -77,7 +77,8 @@ export interface MoveStatus {
   move_id: string | null;
   server: { id: string; name: string; url: string } | null;
   started_at: string | null;
-  waiting_for: string[];
+  /** The bots it waits for, in the same shape as `MovePreview.running`. */
+  waiting_for: { kwant_id: string; name: string }[];
   rows_sent: boolean;
   files_done_bytes: number;
   files_total_bytes: number;
@@ -352,7 +353,7 @@ export function checklist(status: MoveStatus, w: MoveWords & { keys: number }): 
     const row: ChecklistRow = { key, label: '', meta: null, mark };
     if (key === 'paused') {
       row.label = 'Paused here';
-      const who = status.waiting_for.filter(Boolean);
+      const who = status.waiting_for.map((b) => b.name).filter(Boolean);
       if (status.state === 'waiting' && who.length) row.meta = `${listNames(who)} ${who.length === 1 ? 'is' : 'are'} finishing a task first`;
     } else if (key === 'rows') {
       row.label = 'Bots, chats and memory';

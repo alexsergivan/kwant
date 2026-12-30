@@ -7,6 +7,7 @@ import { useAppUpdate } from './AppUpdateBanner';
 import { WhatsNewMark } from './WhatsNewSheet';
 import { RELEASES_URL, type WhatsNewEntry, entrySummary, openWhatsNew, shortDate } from '../whatsNewSheet';
 import { whatsNewFor } from '../whatsNewContent';
+import { copyText } from '../copyText';
 
 const focus = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400';
 const quiet = `inline-flex min-h-[28px] items-center gap-1 rounded-md px-1.5 text-meta font-medium text-sky-300 hover:bg-sky-500/[0.12] hover:text-sky-200 max-md:min-h-[44px] ${focus}`;
@@ -22,10 +23,10 @@ const HOW_WHERE: Record<HowToUpdate['kind'], string> = {
 };
 
 const HowToUpdatePanel: React.FC<{ id: string; how: HowToUpdate | null; version: string; url: string }> = ({ id, how, version, url }) => {
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<'ok' | 'failed' | null>(null);
   useEffect(() => {
     if (!copied) return;
-    const t = window.setTimeout(() => setCopied(false), 2000);
+    const t = window.setTimeout(() => setCopied(null), 2000);
     return () => window.clearTimeout(t);
   }, [copied]);
   const command = how?.command ?? null;
@@ -40,17 +41,12 @@ const HowToUpdatePanel: React.FC<{ id: string; how: HowToUpdate | null; version:
           </pre>
           <button
             type="button"
-            onClick={() => {
-              void navigator.clipboard?.writeText(command).then(
-                () => setCopied(true),
-                () => setCopied(false),
-              );
-            }}
+            onClick={async () => setCopied((await copyText(command)) ? 'ok' : 'failed')}
             className={`${ghost} shrink-0`}
-            aria-label={copied ? 'Copied' : 'Copy the command'}
+            aria-label={copied === 'ok' ? 'Copied' : copied === 'failed' ? 'Couldn’t copy' : 'Copy the command'}
           >
-            {copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
-            {copied ? 'Copied' : 'Copy'}
+            {copied === 'ok' ? <Check size={13} aria-hidden="true" /> : <Copy size={13} className={copied === 'failed' ? 'text-bad' : undefined} aria-hidden="true" />}
+            {copied === 'ok' ? 'Copied' : copied === 'failed' ? 'Couldn’t copy' : 'Copy'}
           </button>
         </div>
       )}

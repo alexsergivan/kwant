@@ -68,6 +68,10 @@ command guards work without one, and the poller waits. A watched repo stays watc
 fails to answer. A `repo` asked for that can't be read also turns Dev mode on, with no repo, and the
 reply carries a `check` that says why. A `branch` the repo doesn't have is a 400.
 
+The Dev mode card and the desk's **Link a repo** show that reason in place of "Saved". For
+`not_connected` they offer **Connect GitHub**; once it's connected from the card, the app sends the
+same repo once more, unless the person changed it.
+
 `GET` (and the `PUT` reply) add:
 
 - `sources`: `[{team, repo, host, from}]`. `from` is `repo` (the team's repo link), `folder` (its
@@ -165,10 +169,16 @@ ssh keeps a user name (`ssh://deploy@host/x.git`, `deploy@host:x.git`) and never
 and openssh-client. Without git 2.31+, the status is `no_git`, and a repo that was already watched
 reads "Needs git on the server" until git is back.
 
-The team's repo link itself is kept as typed. A link like `https://user:token@host/…` is stored that
-way, and `GET /api/teams` returns it with the token in it, as 0.7.2 did for GitHub links. Git never
-gets that token, since the userinfo is stripped before the fetch, so it is better left out: use the
-server's SSH key or a git credential helper instead. A later release will strip it when it's saved.
+A team's repo link is kept as typed, because the first clone of the repo uses it. Wherever kwant shows
+the link (the team's settings, `GET /api/teams`, a bot's instructions, the note of a space move) it
+leaves out the sign-in part of a link like `https://user:token@host/…`; an ssh link keeps its user
+name (`git@host:…`). Saving a team with the link as it's shown keeps the stored one. The clone's own
+`.git/config` has the link as it was typed, though, and a bot that works in that folder can read it;
+kwant's backups carry the stored link too, and a space's move file can. So it is better to leave the sign-in
+part out: use the server's SSH key or a git credential helper instead. To remove one that is stored,
+clear the link and save, then enter it again without the sign-in part. A clone that is already there
+keeps its own copy: in its folder, run `git remote set-url origin` with the link without the sign-in
+part.
 
 A remote read from a team's folder or repo link is fetched only over https, http, ssh or git, and
 never from this machine or a link-local address (`localhost`, `127.0.0.0/8`, `::1`, `169.254.0.0/16`,
@@ -438,13 +448,16 @@ kinds, never required:
 | `delete_ref` | deleting a protected branch or a release tag | no |
 | `deploy` | wrangler, fly, vercel `--prod`, netlify `--prod`, firebase, railway, kamal, serverless, kubectl, helm, terraform or pulumi apply, `docker compose up` or `restart` when the space deploys with Docker (or on another host, or over `ssh`), a push to a deploy remote (heroku, dokku, …), `make`, `npm` or `just` targets and scripts (`./deploy.sh`, `python release.py`, `node deploy.js`) named deploy, ship or release, deploy tools on infrastructure MCP servers; file uploads to a server: `lftp` `put`, `mput`, `mirror -R` and its `rm`, `mrm`, `rmdir`, `mv` (in `-e`, `-c` or a here-doc), `git ftp push`, `init` or `catchup`, `phploy` (not `--list`, `--dryrun`, `--help`), Deployer `dep deploy`, `deploy:*` and `rollback` (not `deploy:info`), `scp` or `rsync` to `host:path`, `user@host:path`, `rsync://` or `scp://` (not `rsync --dry-run`), `ncftpput`, `curl -T`/`--upload-file` to an `ftp`, `ftps`, `sftp` or `scp` URL. Their Where row names the server as written, a variable set earlier on the line read like `ssh`'s, with any password left out | no |
 | `deploy_migration` | a migration run against production: sqlx, diesel, prisma `migrate deploy`, rails `db:migrate`, alembic, `manage.py migrate` and others, when the command names a production database or environment (before or after it: `RAILS_ENV=production`, `--settings=app.prod`) | **yes** |
-| `destructive` | `DROP`, `TRUNCATE`, or `DELETE`/`UPDATE` with no `WHERE` through a database client, `rm -r` on data folders or database files, `docker volume rm`, `compose down -v`, `terraform destroy`, delete tools on infrastructure apps | **yes** |
+| `destructive` | `DROP`, `TRUNCATE`, or `DELETE`/`UPDATE` with no `WHERE` through a database client, `rm -r` on data folders, on a whole work folder (the bot's, another team's, or the folder that holds them), `rm` of database files (not of one below `/tmp`), `docker volume rm`, `compose down -v`, `terraform destroy`, delete tools on infrastructure apps | **yes** |
 | `prod_key` | any tool on a connection the person marked **production** (D10) | no |
 
-- The card's `details.prod_floor` is `{kind, why, blast, needs_backup, space_id, space_name, backup}`
-  (`space_name` from 0.12.14, for the card's Always allow; null when the space has none).
+- A card names every step a command takes, and Always allow covers one kind of step.
+- The card's `details.prod_floor` is `{kind, why, also, blast, needs_backup, space_id, space_name,
+  backup}` (`space_name` from 0.12.14, for the card's Always allow; null when the space has none).
+  `kind` and `why` are the most serious step's; `also` is the other steps, each `{kind, why}`.
   - `blast` is a list of `[label, value]` rows, and only rows that are known: Where, What changes,
-    Downtime, Data, Key used, Migration, If it fails.
+    Downtime, Data, Key used, Migration, If it fails, and one Also per step in `also`.
+    An Also that says what changes stands alone: that step's What changes row is left out.
   - `backup` is the space's backup state: `{state, age_s, bytes, path, error}`, where `state` is
     `fresh`, `old`, `none`, `no_data`, `no_command`, `taking` or `failed`.
 - **Always allow** (0.12.14, Oleks: "it should allow to always allow things related to production
@@ -456,7 +469,9 @@ kinds, never required:
   with `{id: "bot:prod_floor:<target>"}` or `{kind, value}`). Later steps of that kind from that bot
   in that space then run with no card and no backup; the auto-allowed record carries
   `prod_floor.allowed_by_grant` for the audit. Anything else (another kind, another bot, another
-  space) still asks. No grant is offered or honoured on a payment, a tier, a home device, a strict
+  space) still asks. A command with several kinds of step offers no grant, and runs without a card
+  only when each kind has one; the other kinds' are in `allowed_by_grant.also`. No grant is offered
+  or honoured on a payment, a tier, a home device, a strict
   approver or a customer's turn, and only the person can answer (`auth::person_only`). A floor kind
   includes `prod_key`, so a production connection follows the same rule.
 - **Allow** on a card that needs a backup, with no fresh one, is sent back by the server (`409`,
@@ -514,6 +529,16 @@ deploy can cost a site.
   folder unknown, so it asks. So do a `cd` or `mkdir` after `||` or `|`, `builtin cd`, `popd`,
   `source` or `.`, `chroot`, `env -C`, `sudo -D`/`--chdir`, a command word from a variable or
   `$(…)`, and one with a quote, backslash or `$` inside it (`c"d"`, `cd$IFS/srv`). A symlink made in an earlier command isn't seen.
+- **What a folder holds.** A delete is judged by the names in its path, not by what is in the
+  folder. For a full path inside the bot's space, only the part below the team's folder counts, so
+  `/data/workspaces/<team>/.e2e-shots` doesn't ask and `/data/workspaces/<team>/uploads` does.
+  `rm -rf web` doesn't ask, even with an `uploads` folder in `web`. The words of the whole path
+  count when the floor can't tell where the delete lands: over `ssh` or in a container, inside
+  `sh -c` or after `xargs`, with a variable, `$(…)`, `..`, a wildcard, `{…}` or `~` in the path,
+  through a link, after an `ln`, `mount` or `mv` in the same command, for a path outside the space,
+  for a bot whose folder kwnt didn't make, for a shell tool of an MCP server, and on Windows. A
+  database file below `/tmp` asks in those cases too. A link made by another program in the same
+  command, or in the `/tmp` of an isolated agent, isn't seen.
 - **Indirection.** A command built from variables (`$CMD`, `git push origin $BRANCH`), piped into
   a shell (`curl … | sh`, `echo … | bash`), loaded from a file, or run through another language
   (`python -c "subprocess…"`) isn't seen. `eval '…'` with literal text is read, and so are
@@ -546,7 +571,7 @@ deploy can cost a site.
   A `git checkout` or `git switch` earlier in the same command is followed: `git switch main &&
   git push` asks. `git checkout x` could restore a file `x`, so unless `x` is protected the branch
   then counts as unknown, and a bare push after it asks. A `cd other-repo && git push` is judged by
-  the first repo's branch. A bare `git push` from a
+  the branch checked out in `other-repo`. A bare `git push` from a
   detached head, or from a folder that isn't a repo, counts as a push to a protected branch.
 
 ## The pre-push card (0.8.0)
@@ -555,7 +580,9 @@ Before a bot pushes its own branch, kwant checks what the push sends: gitleaks, 
 tamper, the risk rules and one review by another bot that sees only the diff (fresh eyes). Semgrep
 runs only when it is installed and the repo has its own `.semgrep.yml`. The push waits until the
 card is clear, or until the person overrides it with a reason. A push the production floor already
-asks about (a protected branch, a force-push, a deploy remote) gets the floor card instead.
+asks about (a protected branch, a force-push, a deploy remote) gets the floor card instead; a floor
+card about another step leaves the push to this check. A push with another command before it goes
+back to the bot to be run on its own, before any card.
 
 - **Where it runs:** claude's `Bash` (through kwant's permission prompt), kwant's own
   `execute_shell` in Local mode, and kwant's own GitHub tools that write files to a branch (above).

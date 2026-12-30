@@ -9,7 +9,9 @@
 //! dictation uses) with timestamps, at most [`video::MAX_AUDIO_SECS`] per video and
 //! [`DAY_AUDIO_SECS`] per space per day (UTC). Over a cap, or with no account, the bot is told why
 //! in one line. The key and OpenAI's own words never reach the bot or the log. Nothing extracted
-//! (frames or sound) is kept.
+//! (frames or sound) is kept. The day's count is saved in the space's settings, so a restart
+//! doesn't reset it, and the last few transcripts are remembered in memory ([`Heard`]), so reading
+//! the same part of a video again isn't sent or counted twice.
 
 use super::continuity::SelfScope;
 use super::openai_key::{self, NoKey};
@@ -195,10 +197,63 @@ pub async fn watch_file(
         _ => Err(""),
     };
     let space_key = space.map(|s| s.to_string()).unwrap_or_default();
-    if let Some(line) = said(watched.sound, source, &BUDGET, &space_key, today()).await {
+    let day = today();
+    let audio = matches!(watched.sound, Sound::Audio { .. }) && space.is_some();
+    if audio {
+        load(&state.db, &BUDGET, &space_key).await;
+    }
+    let file = file_key(blob, size);
+    if let Some(line) = said_once(watched.sound, source, &BUDGET, &HEARD, &file, &space_key, day).await {
         blocks.push(json!({"type": "text", "text": line}));
     }
+    if audio {
+        save(&state.db, &BUDGET, &space_key, day).await;
+    }
     (Value::Array(blocks), watched.is_error)
+}
+
+/// Which file this is, for [`Heard`]: its path (a chat file's blob is named by its content), size
+/// and last change, so an edited file in a bot's folder is heard again.
+fn file_key(blob: &Path, size: i64) -> String {
+    let changed = std::fs::metadata(blob)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    format!("{}|{size}|{changed}", blob.display())
+}
+
+/// The settings key holding a space's count of today's transcribed seconds, as "<day> <seconds>".
+fn used_key(space: &str) -> String {
+    format!("watch_video.audio_used:{space}")
+}
+
+/// Reads `space`'s count from the database the first time it is needed after a start, so a
+/// restart doesn't give the space a fresh hour. A missing or unreadable value counts as nothing.
+pub async fn load(db: &crate::db::Database, budget: &Budget, space: &str) {
+    if !budget.needs_load(space) {
+        return;
+    }
+    let stored = db.get_setting(&used_key(space)).await;
+    let Ok(stored) = stored else {
+        // Try again on the next video rather than treating a busy database as an empty count
+        return;
+    };
+    let parsed = stored.as_deref().and_then(|v| {
+        let (day, secs) = v.trim().split_once(' ')?;
+        let secs = secs.parse::<f64>().ok().filter(|s| s.is_finite() && *s >= 0.0)?;
+        Some((day.parse::<u64>().ok()?, secs))
+    });
+    budget.restore(space, parsed);
+}
+
+/// Saves `space`'s count for `day`, after each transcript (taken or given back).
+pub async fn save(db: &crate::db::Database, budget: &Budget, space: &str, day: u64) {
+    // One save at a time, each with the count as it is then, so an older count never lands last
+    static SAVING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = SAVING.lock().await;
+    let secs = budget.used(space, day);
+    let _ = db.set_setting(&used_key(space), &format!("{day} {secs}")).await;
 }
 
 const WHY_NO_KEY: &str = "this space has no OpenAI API key. Ask the person to add one in Apps & accounts, then watch it again.";
@@ -221,17 +276,48 @@ fn today() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() / 86_400).unwrap_or(0)
 }
 
-/// Seconds of sound sent per space per day. In memory: a restart starts the day's count again.
+/// Seconds of sound sent per space per day. Kept in memory and saved in the space's settings
+/// ([`load`] and [`save`]), so a restart carries on with the day's count.
 pub struct Budget {
     per_day: f64,
     used: Mutex<HashMap<String, (u64, f64)>>,
+    /// Spaces whose saved count has been read since the start.
+    loaded: Mutex<std::collections::HashSet<String>>,
 }
 
 static BUDGET: LazyLock<Budget> = LazyLock::new(|| Budget::new(DAY_AUDIO_SECS));
 
 impl Budget {
     pub fn new(per_day: f64) -> Self {
-        Budget { per_day, used: Mutex::new(HashMap::new()) }
+        Budget { per_day, used: Mutex::new(HashMap::new()), loaded: Mutex::new(Default::default()) }
+    }
+
+    fn needs_load(&self, space: &str) -> bool {
+        !self.loaded.lock().unwrap_or_else(|e| e.into_inner()).contains(space)
+    }
+
+    /// Takes in a saved `(day, seconds)` once: the bigger of it and what is counted already that
+    /// day, so a reservation made meanwhile is never lost.
+    fn restore(&self, space: &str, saved: Option<(u64, f64)>) {
+        let mut loaded = self.loaded.lock().unwrap_or_else(|e| e.into_inner());
+        if !loaded.insert(space.to_string()) {
+            return;
+        }
+        let Some((day, secs)) = saved else { return };
+        let mut used = self.used.lock().unwrap_or_else(|e| e.into_inner());
+        match used.get_mut(space) {
+            Some((d, s)) if *d == day => *s = s.max(secs),
+            Some((d, _)) if *d > day => {}
+            _ => {
+                used.insert(space.to_string(), (day, secs));
+            }
+        }
+    }
+
+    /// Seconds of `space`'s `day` counted so far.
+    fn used(&self, space: &str, day: u64) -> f64 {
+        let used = self.used.lock().unwrap_or_else(|e| e.into_inner());
+        used.get(space).filter(|(d, _)| *d == day).map_or(0.0, |(_, s)| *s)
     }
 
     /// Takes `secs` of `space`'s day, or says how many seconds are left.
@@ -268,6 +354,90 @@ fn reason(why: &str) -> String {
 /// The line about what is said, after the frames; `None` when the sound wasn't looked at.
 /// `source` is only asked when there is sound to send.
 pub async fn said(sound: Sound, source: Result<TranscribeSource, &'static str>, budget: &Budget, space: &str, day: u64) -> Option<String> {
+    heard_or_not(sound, source, budget, space, day).await.0
+}
+
+/// The last transcripts sent this run, by space, file and part, so reading a video again
+/// (`read_attachment`, then `watch_video` on it) doesn't send its sound and count it twice.
+/// In memory, at most [`Heard::MAX`] of them.
+pub struct Heard {
+    last: Mutex<std::collections::VecDeque<(String, String)>>,
+}
+
+static HEARD: LazyLock<Heard> = LazyLock::new(Heard::new);
+
+impl Heard {
+    const MAX: usize = 32;
+
+    pub fn new() -> Self {
+        Heard { last: Mutex::new(Default::default()) }
+    }
+
+    fn key(space: &str, file: &str, offset: f64, secs: f64) -> String {
+        format!("{space}\n{file}\n{}\n{}", offset.to_bits(), secs.to_bits())
+    }
+
+    fn get(&self, key: &str) -> Option<String> {
+        let last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        last.iter().find(|(k, _)| k == key).map(|(_, line)| line.clone())
+    }
+
+    fn put(&self, key: String, line: String) {
+        let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        last.retain(|(k, _)| *k != key);
+        if last.len() >= Self::MAX {
+            last.pop_front();
+        }
+        last.push_back((key, line));
+    }
+}
+
+impl Default for Heard {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// [`said`], but a part of a file this space already had transcribed is answered from
+/// [`Heard`]: nothing is sent and nothing is counted. `file` names the file ([`file_key`]).
+pub async fn said_once(
+    sound: Sound,
+    source: Result<TranscribeSource, &'static str>,
+    budget: &Budget,
+    heard: &Heard,
+    file: &str,
+    space: &str,
+    day: u64,
+) -> Option<String> {
+    let key = match &sound {
+        Sound::Audio { offset, secs, .. } if !space.is_empty() => Some(Heard::key(space, file, *offset, *secs)),
+        _ => None,
+    };
+    if let Some(line) = key.as_deref().and_then(|k| heard.get(k)) {
+        return Some(line);
+    }
+    let (line, transcribed) = heard_or_not(sound, source, budget, space, day).await;
+    if let (Some(key), Some(line), true) = (key, &line, transcribed) {
+        heard.put(key, line.clone());
+    }
+    line
+}
+
+/// [`said`]'s line, and whether it is a transcript OpenAI sent back.
+async fn heard_or_not(sound: Sound, source: Result<TranscribeSource, &'static str>, budget: &Budget, space: &str, day: u64) -> (Option<String>, bool) {
+    let mut transcribed = false;
+    let line = said_line(sound, source, budget, space, day, &mut transcribed).await;
+    (line, transcribed)
+}
+
+async fn said_line(
+    sound: Sound,
+    source: Result<TranscribeSource, &'static str>,
+    budget: &Budget,
+    space: &str,
+    day: u64,
+    transcribed: &mut bool,
+) -> Option<String> {
     let (m4a, offset, secs) = match sound {
         Sound::NotRead => return None,
         Sound::NoTrack => return Some("What is said: nothing. The video has no sound track.".into()),
@@ -298,7 +468,10 @@ pub async fn said(sound: Sound, source: Result<TranscribeSource, &'static str>, 
         });
     }
     match transcribe::send_timed(&source, axum::body::Bytes::from(m4a), "audio.m4a").await {
-        Ok(segments) => Some(said_text(&segments, offset)),
+        Ok(segments) => {
+            *transcribed = true;
+            Some(said_text(&segments, offset))
+        }
         Err(why) => {
             budget.refund(space, day, billed);
             Some(format!("{NOT_TRANSCRIBED}{}", reason(why)))
@@ -538,6 +711,65 @@ mod tests {
         let line = said(sound, Ok(TranscribeSource::OpenAi { base, key: "sk-x".into() }), &b, "s1", 1).await.unwrap();
         assert_eq!(line, "What is said:\n0:11.2–0:13.0 \"Welcome to the demo.\"\n0:13.5–0:14.0 \"Bye.\"");
         assert_eq!(b.reserve("s1", 1, DAY_AUDIO_SECS), Err(DAY_AUDIO_SECS - 5.0), "5 s counted");
+    }
+
+    /// The day's count is saved, so a restart (a new `Budget`, read back from the database) doesn't
+    /// give the space another hour: 3,500 s used, then a 300 s video is refused.
+    #[tokio::test]
+    async fn the_days_count_survives_a_restart() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::db::Database::init(tmp.path()).await.unwrap();
+        let before = Budget::new(DAY_AUDIO_SECS);
+        load(&db, &before, "s1").await;
+        assert_eq!(before.reserve("s1", 7, 3500.0), Ok(()));
+        save(&db, &before, "s1", 7).await;
+
+        // The restart: a fresh count, read from the store on first use
+        let after = Budget::new(DAY_AUDIO_SECS);
+        load(&db, &after, "s1").await;
+        let line = said(audio(300.0), Ok(fake()), &after, "s1", 7).await.unwrap();
+        assert_eq!(
+            line,
+            "This video has sound, but it wasn't transcribed: only 1 minute of this space's 60 minutes of video transcripts for today are left. Ask for a part of 1 minute or less with from and to."
+        );
+        assert_eq!(after.reserve("s1", 7, 101.0), Err(100.0), "100 s left after the restart");
+        // Another space and the next day still have their own hour
+        load(&db, &after, "s2").await;
+        assert_eq!(after.reserve("s2", 7, DAY_AUDIO_SECS), Ok(()));
+        assert_eq!(after.reserve("s1", 8, DAY_AUDIO_SECS), Ok(()));
+        // A value that isn't "<day> <seconds>" counts as nothing
+        db.set_setting(&used_key("s3"), "lots").await.unwrap();
+        let again = Budget::new(DAY_AUDIO_SECS);
+        load(&db, &again, "s3").await;
+        assert_eq!(again.reserve("s3", 7, DAY_AUDIO_SECS), Ok(()));
+    }
+
+    /// The same part of the same video, read again by the same space (read_attachment, then
+    /// watch_video): the transcript comes back without sending the sound or counting it again.
+    #[tokio::test]
+    async fn the_same_part_of_the_same_video_is_sent_and_counted_once() {
+        let body = json!({"text": "Hi.", "segments": [{"start": 0.5, "end": 1.5, "text": "Hi."}]}).to_string();
+        // The stub answers once: a second upload would fail
+        let base = stub("200 OK", body).await;
+        let src = || Ok(TranscribeSource::OpenAi { base: base.clone(), key: "sk-x".into() });
+        let b = Budget::new(DAY_AUDIO_SECS);
+        let h = Heard::new();
+        let first = said_once(audio(5.0), src(), &b, &h, "clip", "s1", 1).await.unwrap();
+        assert_eq!(first, "What is said:\n0:00.5–0:01.5 \"Hi.\"");
+        let second = said_once(audio(5.0), src(), &b, &h, "clip", "s1", 1).await.unwrap();
+        assert_eq!(second, first, "answered from what was heard");
+        assert_eq!(b.reserve("s1", 1, DAY_AUDIO_SECS), Err(DAY_AUDIO_SECS - 5.0), "5 s counted once");
+        // Another part, another file or another space is not the same: it would be sent
+        let not = "This video has sound, but it wasn't transcribed: this space has no OpenAI API key. Ask the person to add one in Apps & accounts, then watch it again.";
+        let part = Sound::Audio { m4a: vec![0u8; 64], offset: 10.0, secs: 5.0 };
+        assert_eq!(said_once(part, Err(WHY_NO_KEY), &b, &h, "clip", "s1", 1).await.unwrap(), not);
+        assert_eq!(said_once(audio(5.0), Err(WHY_NO_KEY), &b, &h, "other", "s1", 1).await.unwrap(), not);
+        assert_eq!(said_once(audio(5.0), Err(WHY_NO_KEY), &b, &h, "clip", "s2", 1).await.unwrap(), not);
+        // Only the last few are kept
+        for i in 0..Heard::MAX {
+            h.put(format!("k{i}"), "x".into());
+        }
+        assert_eq!(said_once(audio(5.0), Err(WHY_NO_KEY), &b, &h, "clip", "s1", 1).await.unwrap(), not, "pushed out");
     }
 
     #[test]

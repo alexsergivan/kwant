@@ -179,10 +179,36 @@ fn png(n: u8) -> Vec<u8> {
 
 /// Collects everything logged while it is the thread's default subscriber.
 #[derive(Clone, Default)]
-struct Logs(Arc<Mutex<Vec<u8>>>);
+struct Logs(Arc<Mutex<Vec<u8>>>, Arc<Mutex<Option<Hold>>>);
+
+/// Stops the task that logs a line with all of `words` right there, until the test drops its `Held`.
+struct Hold {
+    words: [String; 2],
+    reached: tokio::sync::oneshot::Sender<()>,
+    release: std::sync::mpsc::Receiver<()>,
+}
+
+struct Held {
+    reached: tokio::sync::oneshot::Receiver<()>,
+    _release: std::sync::mpsc::Sender<()>,
+}
+
+impl Held {
+    /// Waits until the task is stopped at its line.
+    async fn reached(&mut self) {
+        tokio::time::timeout(std::time::Duration::from_secs(10), &mut self.reached).await.expect("the task never logged its line").unwrap();
+    }
+}
 
 impl std::io::Write for Logs {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let line = String::from_utf8_lossy(buf);
+        let hold = self.1.lock().unwrap().take_if(|h| h.words.iter().all(|w| line.contains(w.as_str())));
+        if let Some(h) = hold {
+            let _ = h.reached.send(());
+            // Other tasks move off this worker thread meanwhile; returns once the `Held` is dropped
+            let _ = tokio::task::block_in_place(|| h.release.recv());
+        }
         self.0.lock().unwrap().extend_from_slice(buf);
         Ok(buf.len())
     }
@@ -194,6 +220,14 @@ impl std::io::Write for Logs {
 impl Logs {
     fn text(&self) -> String {
         String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+    }
+
+    /// Holds the task that reads `case_id` at its log line with `text` (multi-thread tests only).
+    fn hold(&self, case_id: &str, text: &str) -> Held {
+        let (reached_tx, reached) = tokio::sync::oneshot::channel();
+        let (_release, release) = std::sync::mpsc::channel();
+        *self.1.lock().unwrap() = Some(Hold { words: [case_id.into(), text.into()], reached: reached_tx, release });
+        Held { reached, _release }
     }
 
     /// Everything every test in this file logs (a global subscriber: tasks the server spawns log
@@ -320,6 +354,54 @@ async fn one_letter_is_read_at_a_time() {
     e.read_through(&case_id).await;
     let (s, v) = e.create(&[&second]).await;
     assert_eq!(s, StatusCode::ACCEPTED, "free again once the first is read: {v}");
+}
+
+/// A letter shown read means the next one can be added at once. The first letter's task is held at
+/// its last log line, after the status is written and before the task ends: the gap in which the
+/// next letter used to get 409 busy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_letter_shown_read_leaves_the_desk_free_for_the_next() {
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let e = setup_with(Stub::gated("{}", gate.clone())).await;
+    let first = e.upload("a.png", &png(1)).await;
+    let second = e.upload("b.png", &png(2)).await;
+    let (s, v) = e.create(&[&first]).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{v}");
+    let case_id = v["case_id"].as_str().unwrap().to_string();
+    let mut held = Logs::global().hold(&case_id, "documents: letter read");
+
+    // Still one at a time while the model reads
+    let (s, v) = e.create(&[&second]).await;
+    assert_eq!((s, &v["code"]), (StatusCode::CONFLICT, &json!("busy")), "{v}");
+
+    gate.add_permits(10);
+    held.reached().await;
+    let doc = e.read_through(&case_id).await;
+    assert_eq!(doc["extraction"]["status"], "read", "{doc}");
+    let (s, v) = e.create(&[&second]).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "the first letter shows as read, so the next is accepted: {v}");
+    let doc = e.read_through(v["case_id"].as_str().unwrap()).await;
+    assert_eq!(doc["extraction"]["status"], "read", "{doc}");
+}
+
+/// What was read could not be saved: the next letter doesn't wait for that either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_letter_that_could_not_be_saved_leaves_the_desk_free() {
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let e = setup_with(Stub::gated("{}", gate.clone())).await;
+    let first = e.upload("a.png", &png(1)).await;
+    let second = e.upload("b.png", &png(2)).await;
+    let (s, v) = e.create(&[&first]).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{v}");
+    let case_id = v["case_id"].as_str().unwrap().to_string();
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", e.state.config.data_dir.join("kwnt.db").display())).await.unwrap();
+    sqlx::query("CREATE TRIGGER no_case_writes BEFORE UPDATE ON zombie_cases BEGIN SELECT RAISE(ABORT, 'test'); END").execute(&pool).await.unwrap();
+
+    let mut held = Logs::global().hold(&case_id, "documents: could not save what was read");
+    gate.add_permits(10);
+    held.reached().await;
+    let (s, v) = e.create(&[&second]).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{v}");
 }
 
 #[tokio::test]

@@ -23,7 +23,7 @@ export const Metrics: React.FC<RendererProps<MetricsBlock>> = ({ block }) => (
     <ul role="list" className="my-3.5 grid grid-cols-2 gap-2.5 sm:grid-cols-3">
       {block.items.map((item) => (
         <li key={item.id} className="kw-card min-w-0 px-3.5 py-3">
-          <div className="truncate text-meta text-zinc-400" title={item.label}>
+          <div className="text-meta text-zinc-400 [overflow-wrap:anywhere]" title={item.label}>
             {item.label}
           </div>
           <div className="mt-1 flex items-baseline gap-1 text-title font-semibold text-zinc-100 [overflow-wrap:anywhere]">

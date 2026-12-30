@@ -107,12 +107,12 @@ pub fn outage(error: &BrowserError) -> Outage {
         "docker:",
     ];
     match error {
-        BrowserError::Timeout => Outage::Busy,
+        BrowserError::Timeout | BrowserError::Closed => Outage::Busy,
         BrowserError::Http(text) | BrowserError::Ws(text) | BrowserError::Protocol(text) => {
             let text = text.to_ascii_lowercase();
             if UNREACHABLE.iter().any(|u| text.contains(u)) {
                 Outage::Unreachable
-            } else if matches!(error, BrowserError::Protocol(_)) && !text.contains("connection closed before response") {
+            } else if matches!(error, BrowserError::Protocol(_)) {
                 Outage::Other
             } else {
                 Outage::Busy
@@ -120,6 +120,26 @@ pub fn outage(error: &BrowserError) -> Outage {
         }
         _ => Outage::Other,
     }
+}
+
+/// How long Chrome has to answer one command.
+const ANSWER_WAIT: Duration = Duration::from_secs(15);
+
+/// Test-only: browsers (by address) whose commands wait this long instead of [`ANSWER_WAIT`].
+/// Empty in a real run.
+fn quick_browsers() -> &'static std::sync::Mutex<std::collections::HashMap<String, Duration>> {
+    static BROWSERS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, Duration>>> = std::sync::OnceLock::new();
+    BROWSERS.get_or_init(Default::default)
+}
+
+/// Test-only: commands to the browser at `endpoint` wait `wait` for their answer.
+#[doc(hidden)]
+pub fn quick_answers_at(endpoint: &str, wait: Duration) {
+    quick_browsers().lock().unwrap_or_else(|e| e.into_inner()).insert(endpoint.trim_end_matches('/').to_string(), wait);
+}
+
+fn answer_wait(endpoint: &str) -> Duration {
+    quick_browsers().lock().unwrap_or_else(|e| e.into_inner()).get(endpoint).copied().unwrap_or(ANSWER_WAIT)
 }
 
 /// Reads `ws` until the reply to command `id`. The outer `Err` means the connection broke (closed
@@ -137,13 +157,38 @@ async fn await_reply(ws: &mut WsStream, id: u64) -> Result<Result<Value, Browser
                 }
                 return Ok(Ok(parsed.get("result").cloned().unwrap_or(Value::Null)));
             }
-            Ok(Message::Close(_)) => return Err(BrowserError::Protocol("Connection closed before response".into())),
+            Ok(Message::Close(_)) => return Err(BrowserError::Closed),
             Err(e) => return Err(BrowserError::Ws(e.to_string())),
             _ => continue,
         }
     }
-    Err(BrowserError::Protocol("Connection closed before response".into()))
+    Err(BrowserError::Closed)
 }
+
+/// `get(el, name)` and `run(el, name, …)` for the page scripts: `el.name` and `el.name(…)`, but
+/// never a form's own field of that name, nor, in the page's own world, the document's form, image
+/// or frame. For those the browser's own answer counts (`past`). Everything else, also what a
+/// page's script keeps on an element, reads as `el.name` does.
+macro_rules! page_reads {
+    () => {
+        r#"
+  function past(el, name) {
+    for (var p = Object.getPrototypeOf(el), d; p && !d; p = Object.getPrototypeOf(p)) d = Object.getOwnPropertyDescriptor(p, name);
+    return d && (d.get ? d.get.call(el) : d.value);
+  }
+  function get(el, name) {
+    var v = el[name], own = v && typeof v === 'object' && Object.getOwnPropertyDescriptor(el, name);
+    if (!own || own.get) return v;
+    // A script's own value is mostly writable on a form, and no form is a field of one. On a
+    // document only the page's elements tell
+    var named = past(el, 'nodeType') === 9 ? past(el, 'querySelector').call(el, '[name=' + name + '],[id=' + name + ']')
+      : past(el, 'localName') === 'form' && !own.writable && own.configurable && past(v, 'localName') !== 'form';
+    return named ? past(el, name) : v;
+  }
+  function run(el, name, ...args) { return get(el, name).apply(el, args); }"#
+    };
+}
+pub(crate) use page_reads;
 
 /// `function(needle, probe)` evaluated in the page. Collects visible interactive elements (incl.
 /// open shadow roots and same-origin iframes), topmost first. After them it lists, at most 40 of
@@ -152,32 +197,43 @@ async fn await_reply(ws: &mut WsStream, id: u64) -> Result<Result<Value, Browser
 /// a pointer cursor whose parent has none: a tile with a JS click listener), so tiles never push
 /// ordinary controls out of a capped list. An icon-only control
 /// is named by its aria-label or title, else by its icon word (`more_vert` reads "More").
+/// A field, text editor or dropdown that has none of those names is still listed, named by its
+/// `aria-labelledby`, `<label>` or the text just before it (`field without a name` with no such
+/// text), and so is an empty pointer box under a label. These are matched after everything else,
+/// and everything listed without them is listed and matched as before.
 /// With a needle, picks the best label match (controls listed before cards and hover controls
 /// existed first) and either returns its viewport center (when nothing covers it), clicks it
 /// directly, or, for a control shown on hover, keeps it for `REF_JS('hovered')` and says
 /// `hover: true`. With `probe`, returns the matched item itself (with its element and the label
 /// the payment floor judged before icon words were read) and touches nothing; with no needle
 /// either, returns all items (with their elements).
-const CLICKABLES_JS: &str = r#"function (needle, probe) {
+const CLICKABLES_JS: &str = concat!(r#"function (needle, probe) {"#, page_reads!(), r#"
   var SEL = 'button,a[href],[role=button],[role=link],[role=menuitem],[role=tab],[role=checkbox],[role=option],input,textarea,select,summary,label,[onclick]';
   // Clickable cards (a div with a JS click listener) and controls shown only on hover are listed
   // at most this many each, after the ordinary controls, so a busy page doesn't flood the list
   var CARD_CAP = 40, HOVER_CAP = 40;
+  // Text editors and dropdowns made of other elements. Listed after SEL's controls and cards had
+  // their say, so SEL (and what counts as a card) stays as it was
+  var ROLES = '[role=textbox],[role=combobox],[role=listbox],[aria-haspopup]:not([aria-haspopup=false])';
+  // What holds another field's value: the text before it is that field's name, not ours
+  var FIELDS = 'input:not([type=hidden]),textarea,select,iframe,[contenteditable]:not([contenteditable=false]),[role=textbox],[role=combobox]';
+  // Controls that had no name, listed at most this many
+  var MADE_CAP = 40;
   // The word a person reads for an icon-only control's icon-font word (Material icons and symbols)
   var ICONS = { more_vert: 'More', more_horiz: 'More', download: 'Download', file_download: 'Download',
     close: 'Close', delete: 'Delete', delete_outline: 'Delete', edit: 'Edit', share: 'Share', ios_share: 'Share',
     content_copy: 'Copy', play_arrow: 'Play', pause: 'Pause', search: 'Search', menu: 'Menu', settings: 'Settings',
     upload: 'Upload', file_upload: 'Upload', add: 'Add', arrow_back: 'Back', favorite: 'Like', favorite_border: 'Like' };
   var ICON_SEL = 'i,mat-icon,[class*=icon],[class*=Icon],[class*=symbol],[class*=Symbol]';
-  var items = [], cards = [], hovers = [], seq = 0;
+  var items = [], cards = [], hovers = [], made = [], tiles = new Set(), seq = 0;
   var styles = new Map(), fades = new Map();
   function clean(s) { return (s || '').replace(/\s+/g, ' ').trim().slice(0, 80); }
   function style(el) { var s = styles.get(el); if (!s) { s = getComputedStyle(el); styles.set(el, s); } return s; }
   // The parent element, also out of a shadow root (to its host); null at a document's top
-  function up(el) { return el.parentElement || (el.parentNode && el.parentNode.host) || null; }
+  function up(el) { return get(el, 'parentElement') || (get(el, 'parentNode') && get(get(el, 'parentNode'), 'host')) || null; }
   // Whether el or an element around it is fully see-through (opacity 0)
   function faded(el) {
-    if (!el || el.nodeType !== 1) return false;
+    if (!el || get(el, 'nodeType') !== 1) return false;
     if (fades.has(el)) return fades.get(el);
     var f = Number(style(el).opacity) === 0 || faded(up(el));
     fades.set(el, f);
@@ -185,15 +241,15 @@ const CLICKABLES_JS: &str = r#"function (needle, probe) {
   }
   // innerText leaves out the text of a visibility:hidden element; a control shown on hover still has a name
   function textOf(el) {
-    var t = el.innerText;
-    if (!clean(t) && style(el).visibility !== 'visible') t = el.textContent;
+    var t = get(el, 'innerText');
+    if (!clean(t) && style(el).visibility !== 'visible') t = get(el, 'textContent');
     return t || '';
   }
   // A control a role for the ref list: what it is, in one word
   function roleOf(el) {
-    var role = (el.getAttribute('role') || '').toLowerCase();
+    var role = (run(el, 'getAttribute', 'role') || '').toLowerCase();
     if (role) return role;
-    var tag = el.tagName, t = (el.type || '').toLowerCase();
+    var tag = get(el, 'tagName'), t = (get(el, 'type') || '').toLowerCase();
     if (tag === 'A') return 'link';
     if (tag === 'SELECT') return 'select';
     if (tag === 'LABEL') return 'label';
@@ -204,60 +260,178 @@ const CLICKABLES_JS: &str = r#"function (needle, probe) {
   // The icon-font word an icon-only control shows (its whole text, in an icon element), or ''
   function iconWord(el, text) {
     if (!/^[a-z][a-z0-9]*(_[a-z0-9]+)*$/.test(text)) return '';
-    var icons = [el].concat(Array.prototype.slice.call(el.querySelectorAll(ICON_SEL)));
+    var icons = [el].concat(Array.prototype.slice.call(run(el, 'querySelectorAll', ICON_SEL)));
     for (var i = 0; i < icons.length; i++) {
-      if ((i > 0 || el.matches(ICON_SEL)) && clean(icons[i].textContent) === text) return text;
+      if ((i > 0 || run(el, 'matches', ICON_SEL)) && clean(get(icons[i], 'textContent')) === text) return text;
     }
     return '';
   }
   // With old, the name as it was before icon words were read (the payment floor judges that one)
   function nameOf(el, old) {
-    var tag = el.tagName;
+    var tag = get(el, 'tagName');
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
-      var t = (el.type || '').toLowerCase();
-      if (t === 'submit' || t === 'button') return clean(el.value);
+      var t = (get(el, 'type') || '').toLowerCase();
+      if (t === 'submit' || t === 'button') return clean(get(el, 'value'));
       if (t === 'hidden') return '';
-      return clean(el.getAttribute('aria-label') || el.placeholder || el.name || el.id);
+      return clean(run(el, 'getAttribute', 'aria-label') || get(el, 'placeholder') || get(el, 'name') || get(el, 'id'));
     }
-    if (old) return clean(el.innerText || el.getAttribute('aria-label') || el.title || el.value);
+    if (old) return clean(get(el, 'innerText') || run(el, 'getAttribute', 'aria-label') || get(el, 'title') || get(el, 'value'));
     var text = textOf(el), word = iconWord(el, clean(text));
-    if (word) return clean(el.getAttribute('aria-label') || el.title) || (ICONS.hasOwnProperty(word) ? ICONS[word] : word);
-    return clean(text || el.getAttribute('aria-label') || el.title || el.value);
+    if (word) return clean(run(el, 'getAttribute', 'aria-label') || get(el, 'title')) || (ICONS.hasOwnProperty(word) ? ICONS[word] : word);
+    return clean(text || run(el, 'getAttribute', 'aria-label') || get(el, 'title') || get(el, 'value'));
   }
+  // The outermost element of a text editor (its paragraphs and marks are not listed)
+  function isEditor(el) {
+    if (!get(el, 'isContentEditable') || get(el, 'tagName') === 'HTML') return false;
+    var p = up(el);
+    return get(el, 'tagName') === 'BODY' || !p || !get(p, 'isContentEditable');
+  }
+  function inEditor(el) { var p = up(el); return !!p && !!get(p, 'isContentEditable') && !isEditor(el); }
+  // A field, editor or dropdown: the controls listed even with no name of their own
+  function fieldish(el) {
+    var tag = get(el, 'tagName'), t = (get(el, 'type') || '').toLowerCase();
+    if (tag === 'INPUT') return ['hidden', 'submit', 'button', 'image', 'reset'].indexOf(t) < 0;
+    if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+    if (tag === 'BUTTON' || tag === 'A' || /^(button|link)$/i.test(run(el, 'getAttribute', 'role') || '')) return false;
+    return isEditor(el) || run(el, 'matches', ROLES);
+  }
+  function shownAtAll(el) { var cs = style(el); return cs.display !== 'none' && cs.visibility === 'visible'; }
+  // A line with a letter or a digit in it: the first one, or the last (the one nearest what follows)
+  function lineOf(text, last) {
+    var lines = (text || '').split('\n');
+    if (last) lines.reverse();
+    for (var i = 0; i < lines.length; i++) if (/[\p{L}\p{N}]/u.test(lines[i])) return clean(lines[i]);
+    return '';
+  }
+  // What a label says, without what the fields inside it show (a select's options)
+  function wordsOf(label) {
+    var out = '';
+    (function read(node) {
+      for (var c = get(node, 'firstChild'); c && out.length < 200; c = get(c, 'nextSibling')) {
+        if (get(c, 'nodeType') === 3) out += get(c, 'nodeValue');
+        else if (get(c, 'nodeType') === 1 && !run(c, 'matches', FIELDS) && style(c).display !== 'none') { out += ' '; read(c); out += ' '; }
+      }
+    })(label);
+    return clean(out);
+  }
+  function labelledBy(el) {
+    var ids = (run(el, 'getAttribute', 'aria-labelledby') || '').split(/\s+/), root = run(el, 'getRootNode'), said = [];
+    for (var i = 0; i < ids.length; i++) {
+      var n = ids[i] && get(root, 'getElementById') ? run(root, 'getElementById', ids[i]) : null;
+      if (n && n !== el) said.push(wordsOf(n));
+    }
+    return clean(said.join(' '));
+  }
+  // The field's own <label>: one for its id, or one around it
+  function ownLabels(el) {
+    var found = Array.prototype.slice.call(get(el, 'labels') || []), root = run(el, 'getRootNode');
+    if (!found.length && get(el, 'id') && get(root, 'querySelector')) {
+      var bound = run(root, 'querySelector', 'label[for="' + CSS.escape(get(el, 'id')) + '"]');
+      if (bound) found.push(bound);
+    }
+    if (!found.length && run(el, 'closest', 'label')) found.push(run(el, 'closest', 'label'));
+    for (var i = 0; i < found.length; i++) if (wordsOf(found[i])) return wordsOf(found[i]);
+    return '';
+  }
+  // node and what is in it, the first few: a chip's remove mark, a dropdown drawn with boxes
+  function parts(node) { return [node].concat(Array.prototype.slice.call(run(node, 'querySelectorAll', '*'), 0, 40)); }
+  function clicky(node) { return parts(node).some(function (n) { return style(n).cursor === 'pointer'; }); }
+  function dropbox(node) {
+    return parts(node).some(function (n) {
+      if (run(n, 'matches', 'button,a,label,[role=button]') || style(n).cursor !== 'pointer' || style(up(n)).cursor === 'pointer') return false;
+      var r = run(n, 'getBoundingClientRect');
+      return r.width >= 80 && r.height >= 20;
+    });
+  }
+  // The words just before el, the closest block first: a <label> or <legend> there that isn't
+  // another field's, else the nearest line of text. Another field or dropdown ends the search, so
+  // one field's words never name the next one. labelFirst: for a dropdown the lines close by are
+  // its value, so a label further out still wins over them
+  function textBefore(el, labelFirst) {
+    var buttons = 'button,[role=button]', line = '';
+    for (var a = el, d = 0; a && d < 6; a = up(a), d++) {
+      if (get(a, 'tagName') === 'BODY' || get(a, 'tagName') === 'FORM' || get(a, 'tagName') === 'HTML') break;
+      for (var s = get(a, 'previousSibling'), k = 0; s && k < 8; s = get(s, 'previousSibling')) {
+        if (get(s, 'nodeType') === 3) line = line || lineOf(get(s, 'nodeValue'), true);
+        if (get(s, 'nodeType') !== 1) continue;
+        k++;
+        if (style(s).display === 'none' || run(s, 'matches', '[role=toolbar]')) continue;
+        var other = FIELDS + ',' + ROLES;
+        if (run(s, 'matches', other) || run(s, 'querySelector', other)) return line;
+        var l = run(s, 'matches', 'label,legend') ? s : null;
+        if (!l) {
+          if (dropbox(s)) return line;
+          l = run(s, 'querySelector', 'label,legend');
+        }
+        if (l) {
+          if ((l.htmlFor && l.htmlFor !== get(el, 'id')) || (l.control && l.control !== el)) return line;
+          if (wordsOf(l)) return wordsOf(l);
+        }
+        // A toolbar, or a tag with its remove mark, is not the field's name
+        if (line || !shownAtAll(s) || run(s, 'matches', buttons) || run(s, 'querySelector', buttons) || clicky(s)) continue;
+        line = lineOf(get(s, 'innerText'), true);
+      }
+      if (line && !labelFirst) return line;
+    }
+    return line;
+  }
+  // The name of a control that has none of its own: the page's words next to it. '' only for an
+  // empty pointer box, which is listed only when a label or text names it
+  function madeName(el) {
+    var field = /^(INPUT|TEXTAREA|SELECT)$/.test(get(el, 'tagName')), editor = isEditor(el);
+    var role = (run(el, 'getAttribute', 'role') || '').toLowerCase();
+    var box = !run(el, 'matches', SEL) && !editor && !run(el, 'matches', ROLES);
+    var choice = /^(combobox|listbox)$/.test(role) || run(el, 'getAttribute', 'aria-haspopup') === 'listbox';
+    var menu = !field && !editor && !box && !choice && role !== 'textbox';
+    var name = box ? '' : clean(run(el, 'getAttribute', 'aria-label'));
+    name = name || labelledBy(el) || ownLabels(el);
+    // A menu's trigger says what it is; a dropdown shows its value, so the words before it come first
+    if (!name && menu) name = lineOf(get(el, 'innerText'));
+    name = name || textBefore(el, choice);
+    if (!name && !box) name = clean(get(el, 'title') || run(el, 'getAttribute', 'aria-placeholder') || run(el, 'getAttribute', 'data-placeholder'));
+    if (!name && choice && !field) name = lineOf(get(el, 'innerText'));
+    var frame = !name && get(el, 'tagName') === 'BODY' && get(get(el, 'ownerDocument'), 'defaultView').frameElement;
+    if (frame) name = clean(frame.title || frame.getAttribute('aria-label')) || textBefore(frame);
+    return name.slice(0, 60) || (box ? '' : 'field without a name');
+  }
+  // The name as listed before fields without one were: '' for what only ROLES or a box lists
+  function ownName(el, old) { return run(el, 'matches', SEL) ? nameOf(el, old) : ''; }
   function labelOf(el, old) {
-    var name = nameOf(el, old), tag = el.tagName, t = (el.type || '').toLowerCase();
+    var name = ownName(el, old), tag = get(el, 'tagName'), t = (get(el, 'type') || '').toLowerCase();
+    // A made-up name never stands in for part of a control's own, only for none at all
+    if (!name && !ownName(el, false) && (!run(el, 'matches', SEL) || fieldish(el))) name = madeName(el);
     if (!name || !(tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') || t === 'submit' || t === 'button') return name;
     return name + ' (' + (t === 'checkbox' || t === 'radio' ? t : 'field') + ')';
   }
   // A card's name: its aria-label or title, else its first line of text that isn't one of its own
   // controls or icons (a tile's ⋮ button reads more_vert), else an image's alt text
   function cardLabel(el) {
-    var named = clean(el.getAttribute('aria-label') || el.title);
+    var named = clean(run(el, 'getAttribute', 'aria-label') || get(el, 'title'));
     if (named) return named.slice(0, 60);
-    var own = new Set(), inner = el.querySelectorAll(SEL + ',' + ICON_SEL);
+    var own = new Set(), inner = run(el, 'querySelectorAll', SEL + ',' + ICON_SEL);
     for (var i = 0; i < inner.length; i++) {
-      var ls = (inner[i].innerText || inner[i].textContent || '').split('\n');
+      var ls = (get(inner[i], 'innerText') || get(inner[i], 'textContent') || '').split('\n');
       for (var k = 0; k < ls.length; k++) own.add(clean(ls[k]));
     }
-    var lines = (el.innerText || '').split('\n');
+    var lines = (get(el, 'innerText') || '').split('\n');
     for (var j = 0; j < lines.length; j++) {
       var line = clean(lines[j]);
       if (line && !own.has(line)) return line.slice(0, 60);
     }
-    var img = el.querySelector('img[alt]:not([alt=""])');
+    var img = run(el, 'querySelector', 'img[alt]:not([alt=""])');
     return img ? clean(img.alt).slice(0, 60) : '';
   }
   // The text that tells a repeated control apart (the product a repeated "Add to cart" belongs
   // to): the first line of the largest block around it that holds no other control of that name
   function contextOf(el, name, twins) {
     var block = null;
-    for (var a = el.parentElement, depth = 0; a && depth < 10; a = a.parentElement, depth++) {
+    for (var a = get(el, 'parentElement'), depth = 0; a && depth < 10; a = get(a, 'parentElement'), depth++) {
       var shared = false;
-      for (var t = 0; t < twins.length; t++) if (twins[t] !== el && a.contains(twins[t])) { shared = true; break; }
+      for (var t = 0; t < twins.length; t++) if (twins[t] !== el && run(a, 'contains', twins[t])) { shared = true; break; }
       if (shared) break;
       block = a;
     }
-    var lines = block ? (block.innerText || '').split('\n') : [];
+    var lines = block ? (get(block, 'innerText') || '').split('\n') : [];
     for (var i = 0; i < lines.length; i++) {
       var line = clean(lines[i]).slice(0, 50);
       if (line && line !== name) return line;
@@ -268,8 +442,8 @@ const CLICKABLES_JS: &str = r#"function (needle, probe) {
   // larger than el (the tile, not a wrapper of the button's own size)
   function cardFor(el, r0) {
     for (var a = up(el), d = 0; a && d < 12; a = up(a), d++) {
-      if (a.tagName === 'BODY' || a.tagName === 'HTML') return null;
-      var r = a.getBoundingClientRect();
+      if (get(a, 'tagName') === 'BODY' || get(a, 'tagName') === 'HTML') return null;
+      var r = run(a, 'getBoundingClientRect');
       if (r.width < r0.width + 8 && r.height < r0.height + 8) continue;
       var cs = style(a);
       if (cs.display === 'none' || cs.visibility !== 'visible' || faded(a)) continue;
@@ -279,16 +453,16 @@ const CLICKABLES_JS: &str = r#"function (needle, probe) {
   }
   // A card: the outermost element with a pointer cursor that isn't (in) a listed control
   function isCard(el) {
-    if (el.tagName === 'BODY' || el.tagName === 'HTML' || style(el).cursor !== 'pointer') return false;
+    if (get(el, 'tagName') === 'BODY' || get(el, 'tagName') === 'HTML' || style(el).cursor !== 'pointer') return false;
     var p = up(el);
     if (p && style(p).cursor === 'pointer') return false;
-    return !el.closest(SEL);
+    return !run(el, 'closest', SEL);
   }
   // One control covers (nearly) all of it: that control is listed itself
   function filled(el, r) {
-    var inner = el.querySelectorAll(SEL);
+    var inner = run(el, 'querySelectorAll', SEL);
     for (var i = 0; i < inner.length; i++) {
-      var q = inner[i].getBoundingClientRect();
+      var q = run(inner[i], 'getBoundingClientRect');
       if (q.width * q.height >= 0.8 * r.width * r.height) return true;
     }
     return false;
@@ -299,58 +473,116 @@ const CLICKABLES_JS: &str = r#"function (needle, probe) {
     var inView = x >= 0 && y >= 0 && x <= innerWidth && y <= innerHeight;
     var onTop = false;
     if (inView) {
-      var hit = root.elementFromPoint ? root.elementFromPoint(lx, ly) : null;
-      onTop = !hit || hit === el || el.contains(hit) || hit.contains(el);
+      var hit = get(root, 'elementFromPoint') ? run(root, 'elementFromPoint', lx, ly) : null;
+      onTop = !hit || hit === el || run(el, 'contains', hit) || run(hit, 'contains', el);
     }
     return { x: Math.round(x), y: Math.round(y), inView: inView, onTop: onTop };
   }
+  // Something inside el that is listed by itself, so el is only its wrapper
+  function holds(el) {
+    var inner = run(el, 'querySelectorAll', '*');
+    for (var i = 0; i < inner.length; i++) {
+      var c = inner[i], control = (run(c, 'matches', SEL) && get(c, 'tagName') !== 'LABEL') || isEditor(c);
+      var pointer = !control && style(c).cursor === 'pointer' && style(up(c)).cursor !== 'pointer';
+      if (!control && !pointer) continue;
+      var q = run(c, 'getBoundingClientRect');
+      if (q.width < 2 || q.height < 2 || !shownAtAll(c) || faded(c) || run(c, 'closest', '[aria-hidden=true]')) continue;
+      if (control || q.width >= 80 || cardLabel(c)) return true;
+    }
+    return false;
+  }
+  // A listed card around el that is hardly larger than it: the same box
+  function sameAsTile(el, r) {
+    for (var a = up(el); a; a = up(a)) {
+      if (!tiles.has(a)) continue;
+      var q = run(a, 'getBoundingClientRect');
+      return q.width * q.height < 2 * r.width * r.height;
+    }
+    return false;
+  }
+  // Lists a control that has no name of its own: a field, editor, dropdown or empty box
+  function addMade(el, r, root, ox, oy) {
+    var cs = style(el), win = get(get(el, 'ownerDocument'), 'defaultView') || window, t = (get(el, 'type') || '').toLowerCase();
+    if (r.width < 2 || r.height < 2 || cs.display === 'none' || cs.visibility !== 'visible' || faded(el)) return;
+    if (run(el, 'closest', '[aria-hidden=true]') || inEditor(el) || r.right + win.scrollX <= 0 || r.bottom + win.scrollY <= 0) return;
+    // A checkbox or radio with a label is reached through the label, which is listed
+    if ((t === 'checkbox' || t === 'radio') && ownLabels(el)) return;
+    var field = /^(INPUT|TEXTAREA|SELECT)$/.test(get(el, 'tagName')), editor = isEditor(el);
+    if (!field && !editor && (holds(el) || sameAsTile(el, r))) return;
+    var label = labelOf(el, false);
+    if (!label) return;
+    var name = label.replace(/ \((field|checkbox|radio)\)$/, '');
+    var explicit = (run(el, 'getAttribute', 'role') || '').toLowerCase();
+    var role = editor || explicit === 'textbox' ? 'field' : field ? roleOf(el) : 'combobox';
+    var p = place(el, r, root, ox, oy);
+    made.push({ seq: seq++, label: label, old: label, name: name, role: role, kind: 'control', made: true,
+                x: p.x, y: p.y, inView: p.inView, onTop: p.onTop, el: el, tier: 2, card: null, cardLabel: '' });
+  }
+  // Lists el as a card, if it is one; an empty box as wide as a field takes a label's name
+  function addCard(el, root, ox, oy) {
+    if (!isCard(el)) return false;
+    var r = run(el, 'getBoundingClientRect');
+    var win = get(get(el, 'ownerDocument'), 'defaultView') || window;
+    if (r.width < 16 || r.height < 16 || (r.width >= win.innerWidth * 0.95 && r.height >= win.innerHeight * 0.95)) return false;
+    var cs = style(el);
+    if (cs.visibility !== 'visible' || cs.display === 'none' || faded(el) || filled(el, r)) return false;
+    var name = cardLabel(el);
+    if (!name) {
+      if (r.width < 80 || r.height < 20 || r.height > 120 || run(el, 'matches', ROLES) || isEditor(el)) return false;
+      if (run(el, 'querySelector', 'img,video,canvas') || holds(el)) return false;
+      addMade(el, r, root, ox, oy);
+      return true;
+    }
+    var p = place(el, r, root, ox, oy);
+    var explicit = (run(el, 'getAttribute', 'role') || '').toLowerCase();
+    var role = isEditor(el) || explicit === 'textbox' ? 'field' : run(el, 'matches', ROLES) ? 'combobox' : 'card';
+    tiles.add(el);
+    cards.push({ seq: seq++, label: name, old: name, name: name, role: role, kind: 'card', x: p.x, y: p.y, inView: p.inView, onTop: p.onTop, el: el, tier: 1 });
+    return true;
+  }
   function walk(root, ox, oy) {
     var all;
-    try { all = root.querySelectorAll('*'); } catch (e) { return; }
+    try { all = run(root, 'querySelectorAll', '*'); } catch (e) { return; }
     for (var i = 0; i < all.length; i++) {
       var el = all[i];
-      if (el.shadowRoot) walk(el.shadowRoot, ox, oy);
-      if (el.tagName === 'IFRAME') {
-        try { var d = el.contentDocument; if (d) { var fr = el.getBoundingClientRect(); walk(d, ox + fr.left, oy + fr.top); } } catch (e) {}
-        continue;
-      }
-      var r, cs, p;
-      if (!el.matches(SEL)) {
-        if (!isCard(el)) continue;
-        r = el.getBoundingClientRect();
-        var win = el.ownerDocument.defaultView || window;
-        if (r.width < 16 || r.height < 16 || (r.width >= win.innerWidth * 0.95 && r.height >= win.innerHeight * 0.95)) continue;
+      // An element that can't be read is left out; it never costs the rest of the list
+      try {
+        if (get(el, 'shadowRoot')) walk(get(el, 'shadowRoot'), ox, oy);
+        if (get(el, 'tagName') === 'IFRAME') {
+          try { var d = get(el, 'contentDocument'); if (d) { var fr = run(el, 'getBoundingClientRect'); walk(d, ox + fr.left, oy + fr.top); } } catch (e) {}
+          continue;
+        }
+        var r, cs, p;
+        if (!run(el, 'matches', SEL)) {
+          if (!addCard(el, root, ox, oy) && (isEditor(el) || run(el, 'matches', ROLES))) addMade(el, run(el, 'getBoundingClientRect'), root, ox, oy);
+          continue;
+        }
+        r = run(el, 'getBoundingClientRect');
+        if (r.width < 2 || r.height < 2) continue;
         cs = style(el);
-        if (cs.visibility !== 'visible' || cs.display === 'none' || faded(el) || filled(el, r)) continue;
-        var name = cardLabel(el);
-        if (!name) continue;
+        if (cs.display === 'none') continue;
+        if (fieldish(el) && !nameOf(el, false)) { addMade(el, r, root, ox, oy); continue; }
+        // Hidden only until the mouse is over something around it: a ⋮ button at opacity 0 on a tile
+        var hidden = cs.visibility === 'hidden' || Number(cs.opacity) === 0;
+        var role = roleOf(el), card = null;
+        if (hidden || faded(up(el))) card = role === 'field' || role === 'checkbox' || role === 'radio' || role === 'select' ? null : cardFor(el, r);
+        if (hidden && !card) continue;
+        var label = labelOf(el, false);
+        if (!label) continue;
         p = place(el, r, root, ox, oy);
-        cards.push({ seq: seq++, label: name, old: name, name: name, role: 'card', kind: 'card', x: p.x, y: p.y, inView: p.inView, onTop: p.onTop, el: el, tier: 1 });
-        continue;
-      }
-      r = el.getBoundingClientRect();
-      if (r.width < 2 || r.height < 2) continue;
-      cs = style(el);
-      if (cs.display === 'none') continue;
-      // Hidden only until the mouse is over something around it: a ⋮ button at opacity 0 on a tile
-      var hidden = cs.visibility === 'hidden' || Number(cs.opacity) === 0;
-      var role = roleOf(el), card = null;
-      if (hidden || faded(up(el))) card = role === 'field' || role === 'checkbox' || role === 'radio' || role === 'select' ? null : cardFor(el, r);
-      if (hidden && !card) continue;
-      var label = labelOf(el, false);
-      if (!label) continue;
-      p = place(el, r, root, ox, oy);
-      var item = { seq: seq++, label: label, old: labelOf(el, true), name: nameOf(el, false), role: role, kind: 'control',
-                   x: p.x, y: p.y, inView: p.inView, onTop: p.onTop, el: el, tier: hidden ? 1 : 0,
-                   card: card, cardLabel: card ? cardLabel(card) : '' };
-      (hidden ? hovers : items).push(item);
+        var item = { seq: seq++, label: label, old: labelOf(el, true), name: nameOf(el, false), role: role, kind: 'control',
+                     x: p.x, y: p.y, inView: p.inView, onTop: p.onTop, el: el, tier: hidden ? 1 : 0,
+                     card: card, cardLabel: card ? cardLabel(card) : '' };
+        (hidden ? hovers : items).push(item);
+      } catch (e) {}
     }
   }
   walk(document, 0, 0);
   // Each kind topmost first, then in page order. Ordinary controls come first, then the ones shown
   // on hover, then cards, so a page of many tiles never pushes its buttons out of a capped list
   function order(a, b) { return (b.onTop - a.onTop) || (b.inView - a.inView) || (a.seq - b.seq); }
-  items = items.sort(order).concat(hovers.sort(order).slice(0, HOVER_CAP), cards.sort(order).slice(0, CARD_CAP));
+  items = items.concat(made.sort(order).slice(0, MADE_CAP)).sort(order)
+    .concat(hovers.sort(order).slice(0, HOVER_CAP), cards.sort(order).slice(0, CARD_CAP));
   function registry() {
     var reg = window[Symbol.for('kwnt.refs')];
     if (!reg) {
@@ -364,7 +596,7 @@ const CLICKABLES_JS: &str = r#"function (needle, probe) {
     // The controls listed before cards and hover-only controls existed first, so a label that
     // matched one of those still picks the same element (the payment floor judges that one)
     var n = clean(needle).toLowerCase(), best = 0;
-    for (var tier = 0; tier < 2 && !best; tier++) {
+    for (var tier = 0; tier < 3 && !best; tier++) {
       for (var j = 0; j < items.length; j++) {
         if (items[j].tier !== tier) continue;
         var l = items[j].label.toLowerCase();
@@ -372,7 +604,7 @@ const CLICKABLES_JS: &str = r#"function (needle, probe) {
         if (s > best) { best = s; match = items[j]; }
       }
     }
-    if (probe) return match ? { el: match.el, label: match.old || match.label, item: match } : null;
+    if (probe) return match ? { el: match.el, label: match.old || match.label, item: match, made: match.made } : null;
     if (match) {
       var m = match.el;
       if (match.card) {
@@ -380,9 +612,9 @@ const CLICKABLES_JS: &str = r#"function (needle, probe) {
         registry().hovered = { el: m, label: match.label, old: match.old, kind: match.kind, card: match.card, cardLabel: match.cardLabel };
         match = { label: match.label, hover: true, clicked: false };
       } else if (!match.onTop) {
-        m.scrollIntoView({ block: 'center' });
-        if (typeof m.focus === 'function') m.focus();
-        m.click();
+        run(m, 'scrollIntoView', { block: 'center' });
+        if (typeof get(m, 'focus') === 'function') run(m, 'focus');
+        run(m, 'click');
         match = { label: match.label, clicked: true };
       } else {
         match = { label: match.label, x: match.x, y: match.y, clicked: false };
@@ -392,17 +624,27 @@ const CLICKABLES_JS: &str = r#"function (needle, probe) {
   if (!needle) {
     // Listed, a control inside a see-through wrapper (shown on hover too, but matched with the
     // ordinary controls, as before cards existed) joins the other hover controls
-    var plain = [], onHover = [], tiles = [];
-    items.forEach(function (i) { (i.kind === 'card' ? tiles : i.card ? onHover : plain).push(i); });
-    items = plain.concat(onHover.sort(order), tiles);
+    var plain = [], onHover = [], boxes = [];
+    items.forEach(function (i) { (i.kind === 'card' ? boxes : i.card ? onHover : plain).push(i); });
+    items = plain.concat(onHover.sort(order), boxes);
   }
   // A peek (no needle, probe): the items with their elements, without numbering them
   if (!needle && probe) return items;
   if (!needle) {
     // A listing numbers the controls (ref = position + 1) and keeps their elements in the page,
     // so the next `act` by ref hits exactly this element or says it is gone
-    var twins = {};
-    for (var k = 0; k < items.length; k++) (twins[items[k].name] = twins[items[k].name] || []).push(items[k].el);
+    // Names repeat among the controls that have their own; one without also counts the rest
+    var twins = {}, all = {};
+    for (var k = 0; k < items.length; k++) {
+      var key = items[k].name;
+      (all[key] = all[key] || []).push(items[k].el);
+      if (!items[k].made) (twins[key] = twins[key] || []).push(items[k].el);
+    }
+    function near(i) {
+      if (i.name === 'field without a name') return contextOf(i.el, i.name, items.map(function (o) { return o.el; }));
+      var same = items.filter(function (o) { return o.name === i.name && o.role === i.role; });
+      return same.length > 1 ? contextOf(i.el, i.name, all[i.name]) : '';
+    }
     var reg = registry();
     // A control is new when its element wasn't in this page's previous list (a dropdown's
     // options, a dialog's buttons). The first list of a page, and one after the address changed
@@ -411,17 +653,17 @@ const CLICKABLES_JS: &str = r#"function (needle, probe) {
     var before = reg.items && reg.href === here ? new Set(reg.items.map(function (i) { return i.el; })) : null;
     reg.gen += 1;
     reg.href = here;
-    reg.items = items.map(function (i) { return { el: i.el, label: i.label, old: i.old, kind: i.kind, card: i.card, cardLabel: i.cardLabel }; });
+    reg.items = items.map(function (i) { return { el: i.el, label: i.label, old: i.old, kind: i.kind, card: i.card, cardLabel: i.cardLabel, made: i.made }; });
     reg.labelOf = labelOf;
     reg.cardLabel = cardLabel;
     return { gen: reg.gen, items: items.map(function (i, k) {
       return { ref: k + 1, label: i.label, name: i.name, role: i.role, onTop: i.onTop, hover: !!i.card,
                new: !!before && !before.has(i.el),
-               context: i.card ? i.cardLabel : twins[i.name].length > 1 ? contextOf(i.el, i.name, twins[i.name]) : '' };
+               context: i.card ? i.cardLabel : i.made ? near(i) : twins[i.name].length > 1 ? contextOf(i.el, i.name, twins[i.name]) : '' };
     }) };
   }
   return { items: items.map(function (i) { return { label: i.label, onTop: i.onTop }; }), match: match };
-}"#;
+}"#);
 
 /// Finds control `ref` from the last listing (see [`CLICKABLES_JS`]), or with `"hovered"` the
 /// hover-only control a click by label picked. With `probe` true, returns `{el, label}` (or
@@ -431,7 +673,7 @@ const CLICKABLES_JS: &str = r#"function (needle, probe) {
 /// top-page pixels, or `{ok: false, why}`. A control that shows on hover and isn't shown yet
 /// returns `{ok: false, hover: {x, y, card}}`: where to put the mouse first; with `probe` 'spot'
 /// that place comes back as `{ok: true, x, y, label, card}`.
-const REF_JS: &str = r#"function (ref, probe) {
+const REF_JS: &str = concat!(r#"function (ref, probe) {"#, page_reads!(), r#"
   function clean(s) { return (s || '').replace(/\s+/g, ' ').trim().slice(0, 80); }
   var reg = window[Symbol.for('kwnt.refs')];
   // 'hovered': the control a click by label picked that shows only on hover
@@ -439,37 +681,37 @@ const REF_JS: &str = r#"function (ref, probe) {
   if (probe === true) return item ? { el: item.el, label: item.old || item.label } : null;
   if (!item) return { ok: false, why: reg ? 'there is no ref ' + ref + ' in the last list' : 'this page has no list of refs yet (it changed or reloaded)' };
   var el = item.el;
-  if (!el.isConnected) return { ok: false, why: 'it is no longer on the page' };
+  if (!get(el, 'isConnected')) return { ok: false, why: 'it is no longer on the page' };
   var label = item.kind === 'card' ? (reg.cardLabel ? reg.cardLabel(el) : item.label) : reg.labelOf ? reg.labelOf(el) : item.label;
   if (label !== item.label) return { ok: false, why: 'it now reads "' + label + '", not "' + item.label + '"' };
   // A control shown on hover counts as shown only when nothing around it is see-through either
   function seeThrough(node) {
-    for (var a = node; a && a.nodeType === 1; a = a.parentElement || (a.parentNode && a.parentNode.host)) {
+    for (var a = node; a && get(a, 'nodeType') === 1; a = get(a, 'parentElement') || (get(a, 'parentNode') && get(get(a, 'parentNode'), 'host'))) {
       if (Number(getComputedStyle(a).opacity) === 0) return true;
     }
     return false;
   }
   function shown(node, whole) {
-    var r = node.getBoundingClientRect();
+    var r = run(node, 'getBoundingClientRect');
     if (r.width < 2 || r.height < 2) return null;
     var cs = getComputedStyle(node);
     if (cs.visibility === 'hidden' || cs.display === 'none' || Number(cs.opacity) === 0) return null;
     if (whole && (cs.visibility !== 'visible' || seeThrough(node))) return null;
     return r;
   }
-  function covers(hit, target) { return !hit || hit === target || target.contains(hit) || hit.contains(target); }
+  function covers(hit, target) { return !hit || hit === target || run(target, 'contains', hit) || run(hit, 'contains', target); }
   function what(hit) {
-    var t = clean(hit.innerText || hit.getAttribute('aria-label') || '').slice(0, 40);
-    return hit.tagName.toLowerCase() + (t ? ' "' + t + '"' : '');
+    var t = clean(get(hit, 'innerText') || run(hit, 'getAttribute', 'aria-label') || '').slice(0, 40);
+    return get(hit, 'tagName').toLowerCase() + (t ? ' "' + t + '"' : '');
   }
   // Where to put the mouse on node, in top-page pixels: its center, scrolled into view, and
   // nothing over it (so a cookie banner or modal over it is reported, not clicked through)
   function spot(node, whole) {
     var r = shown(node, whole);
     if (!r) return { ok: false, why: 'it is hidden now' };
-    var win = node.ownerDocument.defaultView;
+    var win = get(get(node, 'ownerDocument'), 'defaultView');
     if (r.top < 0 || r.left < 0 || r.bottom > win.innerHeight || r.right > win.innerWidth) {
-      node.scrollIntoView({ block: 'center', inline: 'center' });
+      run(node, 'scrollIntoView', { block: 'center', inline: 'center' });
       r = shown(node, whole);
       if (!r) return { ok: false, why: 'it is hidden now' };
     }
@@ -482,11 +724,11 @@ const REF_JS: &str = r#"function (ref, probe) {
       frames.push(w.frameElement);
     }
     if (x < 0 || y < 0 || x > innerWidth || y > innerHeight) return { ok: false, why: 'it is outside the window' };
-    var root = node.getRootNode();
-    var hit = root.elementFromPoint ? root.elementFromPoint(lx, ly) : null;
+    var root = run(node, 'getRootNode');
+    var hit = get(root, 'elementFromPoint') ? run(root, 'elementFromPoint', lx, ly) : null;
     if (!covers(hit, node)) return { ok: false, why: 'it is covered by ' + what(hit) };
     if (frames.length) {
-      var top = document.elementFromPoint(x, y), outer = frames[frames.length - 1];
+      var top = run(document, 'elementFromPoint', x, y), outer = frames[frames.length - 1];
       if (!covers(top, outer)) return { ok: false, why: 'it is covered by ' + what(top) };
     }
     return { ok: true, x: Math.round(x), y: Math.round(y) };
@@ -494,7 +736,7 @@ const REF_JS: &str = r#"function (ref, probe) {
   var card = item.card;
   if (card && !shown(el, true)) {
     // Shown only on hover: say where to hover (its card), or why that can't be done
-    if (!card.isConnected) return { ok: false, why: 'it is hidden now' };
+    if (!get(card, 'isConnected')) return { ok: false, why: 'it is hidden now' };
     var c = spot(card, true);
     if (!c.ok) return { ok: false, why: 'it shows on hover, and its card "' + item.cardLabel + '" ' + c.why.replace(/^it /, '') };
     if (probe === 'spot') return { ok: true, x: c.x, y: c.y, label: item.label, card: item.cardLabel };
@@ -503,6 +745,14 @@ const REF_JS: &str = r#"function (ref, probe) {
   var s = spot(el, !!card);
   if (!s.ok) return s;
   return { ok: true, x: s.x, y: s.y, label: item.label, hovered: !!card };
+}"#);
+
+/// `refLabel(ref)` evaluated in the page: what control `ref` of the last list reads, by both of the
+/// names [`CLICKABLES_JS`] keeps for it and its name for screen readers, or null. One lookup: no
+/// page walk, nothing is touched.
+const REF_LABEL_JS: &str = r#"function refLabel(ref) {
+  var reg = window[Symbol.for('kwnt.refs')], item = reg && reg.items && reg.items[ref - 1];
+  return item ? [item.label, item.old || '', Element.prototype.getAttribute.call(item.el, 'aria-label') || ''].join(' / ') : null;
 }"#;
 
 /// `function(target)`: a label or a ref to hover. Finds it (as a click would), keeps what is
@@ -553,20 +803,20 @@ const APPEARED_JS: &str = r#"function () {
 /// What the payment floor needs from the page before a `browser_act` (see
 /// `payment_floor::PageSignals`): the element a click on `needle` would hit (the same match as
 /// `click_text`) or, with no needle, the focused element; visible card fields; and frames by host.
-const PAYMENT_SIGNALS_JS: &str = r#"function (needle) {
+const PAYMENT_SIGNALS_JS: &str = concat!(r#"function (needle) {"#, page_reads!(), r#"
   var CLICK = __CLICKABLES__;
   var REF = __REF__;
   var CARD = /card.?num|cardnumber|cc.?num|credit.?card|card.?cvc|\bcvc2?\b|\bcvv2?\b/i;
   function isCard(el) {
-    if (!el || el.tagName !== 'INPUT') return false;
-    var t = (el.type || '').toLowerCase();
+    if (!el || get(el, 'tagName') !== 'INPUT') return false;
+    var t = (get(el, 'type') || '').toLowerCase();
     if (['hidden', 'checkbox', 'radio', 'submit', 'button', 'image', 'reset'].indexOf(t) >= 0) return false;
-    var ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+    var ac = (run(el, 'getAttribute', 'autocomplete') || '').toLowerCase();
     if (/\bcc-(number|csc|exp)/.test(ac)) return true;
-    return CARD.test([el.name, el.id, el.placeholder, el.getAttribute('aria-label'), el.getAttribute('data-stripe')].join(' '));
+    return CARD.test([get(el, 'name'), get(el, 'id'), get(el, 'placeholder'), run(el, 'getAttribute', 'aria-label'), run(el, 'getAttribute', 'data-stripe')].join(' '));
   }
   function shown(el) {
-    var r = el.getBoundingClientRect();
+    var r = run(el, 'getBoundingClientRect');
     if (r.width < 2 || r.height < 2) return false;
     var cs = getComputedStyle(el);
     return cs.visibility !== 'hidden' && cs.display !== 'none';
@@ -574,60 +824,147 @@ const PAYMENT_SIGNALS_JS: &str = r#"function (needle) {
   var cards = 0, frames = [];
   function walk(root) {
     var all;
-    try { all = root.querySelectorAll('*'); } catch (e) { return; }
+    try { all = run(root, 'querySelectorAll', '*'); } catch (e) { return; }
     for (var i = 0; i < all.length; i++) {
       var el = all[i];
-      if (el.shadowRoot) walk(el.shadowRoot);
-      if (el.tagName === 'IFRAME') {
-        var host = '';
-        try { host = new URL(el.src, location.href).hostname; } catch (e) {}
-        if (shown(el)) frames.push({ host: host, title: (el.title || el.name || '').slice(0, 120) });
-        try { var d = el.contentDocument; if (d) walk(d); } catch (e) {}
-        continue;
-      }
-      if (isCard(el) && shown(el)) cards++;
+      // One that can't be read never stops the check: it counts as a card field, so a button asks
+      try {
+        if (get(el, 'shadowRoot')) walk(get(el, 'shadowRoot'));
+        if (get(el, 'tagName') === 'IFRAME') {
+          var host = '';
+          try { host = new URL(el.src, location.href).hostname; } catch (e) {}
+          if (shown(el)) frames.push({ host: host, title: (get(el, 'title') || get(el, 'name') || '').slice(0, 120) });
+          try { var d = get(el, 'contentDocument'); if (d) walk(d); } catch (e) {}
+          continue;
+        }
+        if (isCard(el) && shown(el)) cards++;
+      } catch (e) { cards++; }
     }
   }
   walk(document);
   function formOf(el) {
-    var f = el.form || (el.closest && el.closest('form'));
+    var f = get(el, 'form') || (get(el, 'closest') && run(el, 'closest', 'form'));
     return f || null;
   }
-  function describe(el, label) {
+  // The address a form or a button names. A form answers `f.action`, `f.getAttribute` and the like
+  // with its field of that name when it has one, so these are read past its fields
+  function address(el, attribute) {
+    var a = Element.prototype.getAttribute.call(el, attribute);
+    if (!a) return '';
+    try { return new URL(a, Object.getOwnPropertyDescriptor(Node.prototype, 'baseURI').get.call(el)).href; } catch (e) { return a; }
+  }
+  function formElements(f) {
+    return Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, 'elements').get.call(f);
+  }
+  // The addresses that the submit buttons Enter may press in a field name for themselves. That is
+  // the form's first one in page order; each says which form it belongs to, which counts those
+  // outside it too, and image buttons, which `f.elements` leaves out
+  function enterSendsTo(el, f) {
+    var field = get(el, 'tagName') === 'LABEL' ? get(el, 'control') : el;
+    if (!f || !field) return [];
+    var tag = get(field, 'tagName'), type = tag === 'INPUT' ? get(field, 'type') : '', all;
+    var oneLine = tag === 'SELECT' || (tag === 'INPUT' && ['submit', 'button', 'image', 'reset'].indexOf(type) < 0);
+    // In these the page's own script says what Enter does, so each button counts
+    var scripted = tag === 'TEXTAREA' || tag.indexOf('-') > 0 || (get(field, 'isContentEditable') && ['BUTTON', 'A', 'SUMMARY', 'INPUT'].indexOf(tag) < 0);
+    if (!oneLine && !scripted) return [];
+    try { all = run(Node.prototype.getRootNode.call(f), 'querySelectorAll', 'button, input'); } catch (e) { all = formElements(f); }
+    var buttons = Array.prototype.filter.call(all, function (b) {
+      return b.form === f && (b.type === 'submit' || b.type === 'image');
+    });
+    function on(b) { return !b.matches(':disabled'); }
+    if (oneLine) {
+      // A disabled first button stops Enter in a text box (HTML standard, "Implicit submission").
+      // From a date, a checkbox and the like Chrome presses the first one that isn't disabled
+      if (!/^(text|search|email|password|tel|url|number)$/.test(type)) buttons = buttons.filter(on);
+      buttons = buttons.slice(0, 1).filter(on);
+    }
+    return buttons.map(function (b) { return address(b, 'formaction'); }).filter(Boolean);
+  }
+  // Whether Enter here searches, filters or picks from an open list, so it sends nothing: by the
+  // field's type and role, its form, or a name that starts with such a word ("Search mail", not
+  // "Message #search")
+  function looksUp(el, f) {
+    function attr(n) { return run(el, 'getAttribute', n) || ''; }
+    if ((get(el, 'type') || '') === 'search' || /^searchbox$/i.test(attr('role')) || run(el, 'closest', '[role="search" i], search')) return true;
+    // A dropdown outside a form only opens
+    if (get(el, 'tagName') === 'SELECT' && !f) return true;
+    // An open list of suggestions with one marked: Enter takes that one
+    var root = run(el, 'getRootNode'), marked = attr('aria-activedescendant');
+    if (marked && attr('aria-expanded') === 'true' && get(root, 'getElementById') && run(root, 'getElementById', marked)) return true;
+    if (f && /^get$/i.test(Element.prototype.getAttribute.call(f, 'method') || '')) return true;
+    if (/^(q|s|query)$/i.test(attr('name'))) return true;
+    var named = get(el, 'labels') && get(el, 'labels')[0] ? get(el, 'labels')[0].innerText : '';
+    return [attr('aria-label'), named, attr('placeholder'), attr('data-placeholder'), attr('title'), attr('name'), get(el, 'id')].some(function (n) {
+      return /^[^a-z]*(search|find|filter)(?![a-z])/i.test(n || '');
+    });
+  }
+  // The names of the submit buttons of a one-line field's form, the one Enter presses first. One
+  // empty name when the focus is where this can't look: another site's frame, a closed shadow root
+  function pressedByEnter(el, f) {
+    if (get(el, 'tagName') === 'IFRAME' || (get(el, 'tagName').indexOf('-') > 0 && !run(el, 'hasAttribute', 'tabindex'))) return [''];
+    if (!f || (get(el, 'tagName') !== 'INPUT' && get(el, 'tagName') !== 'SELECT')) return [];
+    return Array.prototype.filter.call(formElements(f), function (b) {
+      return b.type === 'submit' && (b.tagName === 'BUTTON' || b.tagName === 'INPUT');
+    }).slice(0, 10).map(function (b) {
+      var name = b.getAttribute('aria-label') || (b.tagName === 'INPUT' ? b.value : b.innerText) || b.title || '';
+      return name.replace(/\s+/g, ' ').trim().slice(0, 80);
+    });
+  }
+  // What read says, or other when it meets a control that can't be read
+  function or(other, read) { try { return read(); } catch (e) { return other; } }
+  // made: the name is the page's words next to a control that had none (see CLICKABLES_JS)
+  function describe(el, label, made) {
     if (!el) return null;
-    var tag = el.tagName, role = (el.getAttribute('role') || '').toLowerCase(), t = (el.type || '').toLowerCase();
+    var tag = get(el, 'tagName'), role = (run(el, 'getAttribute', 'role') || '').toLowerCase(), t = (get(el, 'type') || '').toLowerCase();
     var kind = 'other';
     if (tag === 'BUTTON' || role === 'button' || (tag === 'INPUT' && ['submit', 'button', 'image', 'reset'].indexOf(t) >= 0)
-        || el.hasAttribute('onclick') || tag === 'SUMMARY') kind = 'button';
+        || run(el, 'hasAttribute', 'onclick') || tag === 'SUMMARY') kind = 'button';
     else if (tag === 'A' || role === 'link') kind = 'link';
     else if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') kind = 'field';
+    // Such a box or dropdown may be a button in all but name, so it is judged as one
+    if (made && kind !== 'field' && !get(el, 'isContentEditable') && role !== 'textbox') kind = 'button';
     var f = formOf(el), action = '', formCard = false;
     if (f) {
-      var a = el.getAttribute && el.getAttribute('formaction') ? el.formAction : (f.getAttribute('action') ? f.action : '');
+      var a = get(el, 'getAttribute') && run(el, 'getAttribute', 'formaction') ? get(el, 'formAction') : address(f, 'action');
       action = String(a || '');
-      var inputs = f.querySelectorAll('input');
-      for (var i = 0; i < inputs.length; i++) if (isCard(inputs[i])) { formCard = true; break; }
+      var inputs = Element.prototype.querySelectorAll.call(f, 'input');
+      for (var i = 0; i < inputs.length; i++) if (or(true, function () { return isCard(inputs[i]); })) { formCard = true; break; }
     }
-    return { label: label || '', kind: kind, in_form: !!f, form_action: action, form_card: formCard, card_field: isCard(el) };
+    // What typing fills in rather than presses; a label stands for its control
+    var held = tag === 'LABEL' ? get(el, 'control') : el, takesText = false;
+    if (held && !/^(button|link)$/i.test(run(held, 'getAttribute', 'role') || '')) {
+      var h = get(held, 'tagName');
+      if (h === 'INPUT') takesText = !held.readOnly && ['submit', 'button', 'image', 'reset', 'checkbox', 'radio', 'file'].indexOf(get(held, 'type')) < 0;
+      else takesText = h === 'TEXTAREA' || h === 'SELECT' || (h !== 'BUTTON' && h !== 'A' && h !== 'SUMMARY' && get(held, 'isContentEditable'));
+    }
+    return { label: label || '', kind: kind, in_form: !!f, form_action: action, form_card: formCard, card_field: isCard(el), made_name: !!made, takes_text: takesText,
+      enter_sends_to: or([], function () { return enterSendsTo(el, f); }), enter_looks_up: or(false, function () { return looksUp(el, f); }),
+      enter_presses: or([''], function () { return pressedByEnter(el, f); }) };
   }
   var target = null;
   if (needle) {
     var m = typeof needle === 'number' ? REF(needle, true) : CLICK(needle, true);
-    if (m) target = describe(m.el, m.label);
+    var listed = typeof needle === 'number' && window[Symbol.for('kwnt.refs')];
+    if (m) {
+      target = describe(m.el, m.label, listed ? !!listed.items[needle - 1].made : m.made);
+      // What the bot's list calls it, and its name for screen readers ("Go" may be "Submit order")
+      target.also_reads = [listed ? listed.items[needle - 1].label : m.item.label, Element.prototype.getAttribute.call(m.el, 'aria-label')]
+        .map(function (n) { return (n || '').replace(/\s+/g, ' ').trim().slice(0, 80); }).filter(Boolean);
+    }
   } else {
-    var a = document.activeElement;
-    try { while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement; } catch (e) {}
-    try { while (a && a.tagName === 'IFRAME' && a.contentDocument && a.contentDocument.activeElement) a = a.contentDocument.activeElement; } catch (e) {}
-    if (a && a !== document.body && a !== document.documentElement) {
+    var a = get(document, 'activeElement');
+    try { while (a && get(a, 'shadowRoot') && get(get(a, 'shadowRoot'), 'activeElement')) a = get(get(a, 'shadowRoot'), 'activeElement'); } catch (e) {}
+    try { while (a && get(a, 'tagName') === 'IFRAME' && get(a, 'contentDocument') && get(get(a, 'contentDocument'), 'activeElement')) a = get(get(a, 'contentDocument'), 'activeElement'); } catch (e) {}
+    if (a && a !== get(document, 'body') && a !== get(document, 'documentElement')) {
       // A focused button or link is named by what it shows, so Enter or Space on "Place order" reads as that
-      var presses = a.tagName === 'BUTTON' || a.tagName === 'A' || /^(button|link)$/i.test(a.getAttribute('role') || '');
-      var shows = presses ? (a.innerText || '') : (a.tagName === 'INPUT' && /^(submit|button)$/i.test(a.type || '') ? a.value : '');
-      var name = a.getAttribute('aria-label') || shows.replace(/\s+/g, ' ').trim() || a.name || a.id || '';
+      var presses = get(a, 'tagName') === 'BUTTON' || get(a, 'tagName') === 'A' || /^(button|link)$/i.test(run(a, 'getAttribute', 'role') || '');
+      var shows = presses ? (get(a, 'innerText') || '') : (get(a, 'tagName') === 'INPUT' && /^(submit|button)$/i.test(get(a, 'type') || '') ? get(a, 'value') : '');
+      var name = run(a, 'getAttribute', 'aria-label') || shows.replace(/\s+/g, ' ').trim() || get(a, 'name') || get(a, 'id') || '';
       target = describe(a, name.slice(0, 80));
     }
   }
   return { url: location.href, target: target, card_fields: cards, frames: frames.slice(0, 40) };
-}"#;
+}"#);
 
 #[derive(Error, Debug)]
 pub enum BrowserError {
@@ -639,6 +976,12 @@ pub enum BrowserError {
     Protocol(String),
     #[error("Operation timed out")]
     Timeout,
+    /// Chrome closed the DevTools connection before it answered the command.
+    #[error("Protocol error: Connection closed before response")]
+    Closed,
+    /// The page the command was for is no longer open (it closed, or Chrome restarted).
+    #[error("Protocol error: Browser session no longer exists")]
+    PageGone,
     #[error("Browser is controlled by a person. Retry after control is returned.")]
     HumanControl,
     /// Take over from a live view while another of the person's live views has control (not a
@@ -657,9 +1000,16 @@ pub enum BrowserError {
     /// A ref from the control list that can't be clicked any more (gone, hidden, covered).
     #[error("{0}")]
     StaleRef(String),
-    /// The driving bot's site rules refused the page (see [`super::site_guard`]).
+    /// `replace` on something that isn't a text field it may type over (see [`REPLACE_JS`]).
+    #[error("{0}")]
+    NotReplaced(String),
+    /// The driving bot's site rules refused the page its address led to, once it was opening (see
+    /// [`super::site_guard`]).
     #[error("{}", .0.message)]
     SiteRule(super::site_guard::Refusal),
+    /// Those rules refused the address itself: nothing was sent to the browser.
+    #[error("{}", .0.message)]
+    SiteRuleBeforeOpening(super::site_guard::Refusal),
     /// A key press kwnt can't describe to Chrome as a real key (see [`key_press_params`]).
     #[error("{0}")]
     UnsupportedKey(String),
@@ -994,12 +1344,12 @@ fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
-pub(crate) const FOCUSED_EDITABLE_JS: &str = r#"(() => {
-  let el = document.activeElement;
+pub(crate) const FOCUSED_EDITABLE_JS: &str = concat!(r#"(() => {"#, page_reads!(), r#"
+  let el = get(document, 'activeElement');
   for (let i = 0; el && i < 8; i++) {
     if (el.shadowRoot && el.shadowRoot.activeElement) { el = el.shadowRoot.activeElement; continue; }
     if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
-      try { const inner = el.contentDocument && el.contentDocument.activeElement; if (inner) { el = inner; continue; } } catch (e) {}
+      try { const inner = el.contentDocument && get(el.contentDocument, 'activeElement'); if (inner) { el = inner; continue; } } catch (e) {}
       return false;
     }
     break;
@@ -1010,6 +1360,78 @@ pub(crate) const FOCUSED_EDITABLE_JS: &str = r#"(() => {
   if (el.tagName !== 'INPUT') return false;
   const t = (el.type || 'text').toLowerCase();
   return !el.readOnly && !el.disabled && ['text','search','email','url','tel','password','number','date','datetime-local','month','time','week'].includes(t);
+})()"#);
+
+/// What `browser_act`'s `replace` checks before it types over a field, so it only ever selects the
+/// text of one plain text field: never a page editor, where selecting all takes the document.
+/// `(ref, after, text)`: with `after` false, before the click on `ref`, so a control that is no
+/// text field isn't even clicked; with `after` true, on the focused element (followed into shadow
+/// roots and same-origin frames), which it then selects. Returns null, or why not. The field's old
+/// value stays in the page: [`REPLACED_JS`] only says whether it is different now.
+pub(crate) const REPLACE_JS: &str = concat!(r#"function (ref, after, text) {"#, page_reads!(), r#"
+  var reg = window[Symbol.for('kwnt.refs')];
+  var item = ref && reg && reg.items && reg.items[ref - 1];
+  var want = item && item.el;
+  if (want && get(want, 'tagName') === 'LABEL' && get(want, 'control')) want = get(want, 'control');
+  var only = 'replace only works in a one-line or multi-line text field.';
+  var editor = 'this is a page editor, where selecting all would take the whole document, and ' + only;
+  function why(el) {
+    var tag = el.tagName;
+    if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
+      if (el.isContentEditable || el.ownerDocument.designMode === 'on') return editor;
+      return (ref && !after ? 'ref ' + ref : 'what has the focus') + ' is not a text field, and ' + only;
+    }
+    // Code editors and terminals type through a hidden textarea
+    if (el.closest('.CodeMirror, .monaco-editor, .ace_editor, .xterm')) return editor;
+    if (tag === 'INPUT' && ['text', 'search', 'email', 'url', 'tel', 'password', 'number'].indexOf(el.type) < 0) {
+      return 'this is a ' + el.type + ' input, and ' + only;
+    }
+    if (el.matches(':disabled')) return 'the field is disabled.';
+    if (el.readOnly) return 'the field is read-only.';
+    return null;
+  }
+  if (!after) {
+    // A ref that is gone is the click's to report
+    if (!want || !get(want, 'isConnected')) return null;
+    // A wrapper with the field inside it: the click decides where the focus lands
+    var box = !run(want, 'matches', 'input, textarea, button, a, select, [role=button]') && !get(want, 'isContentEditable')
+      && (run(want, 'querySelector', 'input, textarea') || (get(want, 'shadowRoot') && run(get(want, 'shadowRoot'), 'querySelector', 'input, textarea')));
+    return box ? null : why(want);
+  }
+  var f = get(document, 'activeElement');
+  for (var i = 0; f && i < 8; i++) {
+    if (f.shadowRoot && f.shadowRoot.activeElement) { f = f.shadowRoot.activeElement; continue; }
+    if (f.tagName === 'IFRAME' || f.tagName === 'FRAME') {
+      var inner = null;
+      try { inner = f.contentDocument && get(f.contentDocument, 'activeElement'); } catch (e) {}
+      if (inner) { f = inner; continue; }
+    }
+    break;
+  }
+  if (ref) {
+    // Another field may have had the focus before the click and kept it: never empty that one
+    var n = f;
+    while (n && n !== want) n = get(n, 'parentNode') || get(n, 'host') || (get(n, 'nodeType') === 9 && get(n, 'defaultView') && get(n, 'defaultView').frameElement);
+    if (!want || !n) return 'clicking ref ' + ref + ' left the focus somewhere else; if the right field has the focus now, leave out ref.';
+  }
+  if (!f) return 'no field has the focus, and ' + only;
+  var no = why(f);
+  if (no) return no;
+  // A number field drops what it can't read and would be left empty
+  if (f.type === 'number' && text !== '' && !/^-?(\d+|\d*\.\d+)([eE][+-]?\d+)?$/.test(text)) {
+    return 'this is a number field, so the text has to be a plain number like 12.5.';
+  }
+  window[Symbol.for('kwnt.replaced')] = { el: f, old: f.value };
+  // The field's own selection, not a Ctrl+A: a page can cancel the key, and the text would be added
+  f.select();
+  return null;
+}"#);
+
+/// Whether the field [`REPLACE_JS`] selected holds something else now (null: the page is another).
+pub(crate) const REPLACED_JS: &str = r#"(() => {
+  var key = Symbol.for('kwnt.replaced'), was = window[key];
+  delete window[key];
+  return was ? was.el.value !== was.old : null;
 })()"#;
 
 /// Finds a visible CAPTCHA widget in the page (document, open shadow roots and same-origin
@@ -1022,7 +1444,7 @@ pub(crate) const FOCUSED_EDITABLE_JS: &str = r#"(() => {
 /// Whether the page is a sign-in wall (0.9.5): a visible one-time-code field is `"two_factor"`,
 /// a visible password field `"sign_in"`, else `null`. Only fields a person can see count, so a
 /// hidden login form in a page's header or a modal that isn't open doesn't.
-pub const SIGN_IN_PROBE_JS: &str = r##"(function () {
+pub const SIGN_IN_PROBE_JS: &str = concat!(r##"(function () {"##, page_reads!(), r##"
   function shown(el) {
     if (!el || el.disabled || el.type === 'hidden') return false;
     var r = el.getBoundingClientRect();
@@ -1030,7 +1452,7 @@ pub const SIGN_IN_PROBE_JS: &str = r##"(function () {
     var s = window.getComputedStyle(el);
     return s.visibility !== 'hidden' && s.display !== 'none' && Number(s.opacity) > 0.05;
   }
-  var inputs = Array.prototype.slice.call(document.querySelectorAll('input'));
+  var inputs = Array.prototype.slice.call(run(document, 'querySelectorAll', 'input'));
   var otp = inputs.some(function (el) {
     if (!shown(el)) return false;
     var ac = (el.getAttribute('autocomplete') || '').toLowerCase();
@@ -1041,7 +1463,7 @@ pub const SIGN_IN_PROBE_JS: &str = r##"(function () {
   if (otp) return 'two_factor';
   if (inputs.some(function (el) { return el.type === 'password' && shown(el); })) return 'sign_in';
   return null;
-})()"##;
+})()"##);
 
 /// The kind of sign-in wall a page shows ([`SIGN_IN_PROBE_JS`]): `"sign_in"` or `"two_factor"`.
 pub fn sign_in_kind(value: &Value) -> Option<&'static str> {
@@ -1052,7 +1474,7 @@ pub fn sign_in_kind(value: &Value) -> Option<&'static str> {
     }
 }
 
-pub const CAPTCHA_PROBE_JS: &str = r##"(function () {
+pub const CAPTCHA_PROBE_JS: &str = concat!(r##"(function () {"##, page_reads!(), r##"
   var VENDORS = [
     ['recaptcha', /(^|\.)google\.com\/recaptcha\/|recaptcha\.net\/recaptcha\//i],
     ['hcaptcha', /(^|\/\/|\.)hcaptcha\.com\//i],
@@ -1090,7 +1512,7 @@ pub const CAPTCHA_PROBE_JS: &str = r##"(function () {
   function box(kind, el) {
     var r = el.getBoundingClientRect();
     if (!visible(el, r)) return null;
-    var off = frameOffset(el.ownerDocument.defaultView);
+    var off = frameOffset(get(el.ownerDocument, 'defaultView'));
     var left = r.left + off[0], top = r.top + off[1];
     var x = Math.max(0, left), y = Math.max(0, top);
     var w = Math.min(vw, left + r.width) - x, h = Math.min(vh, top + r.height) - y;
@@ -1098,33 +1520,33 @@ pub const CAPTCHA_PROBE_JS: &str = r##"(function () {
     return {kind: kind, x: Math.round(x), y: Math.round(y), width: Math.round(w), height: Math.round(h)};
   }
   function captchaLike(n) {
-    var tag = ((n.id || '') + ' ' + (typeof n.className === 'string' ? n.className : '')).toLowerCase();
+    var tag = ((get(n, 'id') || '') + ' ' + (typeof get(n, 'className') === 'string' ? get(n, 'className') : '')).toLowerCase();
     return CAPTCHA_LIKE.test(tag);
   }
   function container(el) {
     for (var n = el, i = 0; n && i < 12; i++) {
-      if (n.nodeType === 1 && captchaLike(n)) return n;
-      n = n.parentNode || n.host;
+      if (get(n, 'nodeType') === 1 && captchaLike(n)) return n;
+      n = get(n, 'parentNode') || get(n, 'host');
     }
     return null;
   }
   // A page that is nothing but the check (Google's "sorry" page, a bare verify form): no field a
   // person would fill in and little text. A contact form or a page with a footer form isn't.
   function wallPage() {
-    var fields = document.querySelectorAll('input, textarea, select');
+    var fields = run(document, 'querySelectorAll', 'input, textarea, select');
     for (var i = 0; i < fields.length; i++) {
       var t = (fields[i].getAttribute('type') || 'text').toLowerCase();
       if (fields[i].tagName === 'INPUT' && /^(hidden|submit|button|image|reset|checkbox|radio)$/.test(t)) continue;
       var r = fields[i].getBoundingClientRect();
       if (r.width > 0 && r.height > 0) return false;
     }
-    return ((document.body && document.body.innerText) || '').trim().length < 1000;
+    return ((get(document, 'body') && get(get(document, 'body'), 'innerText')) || '').trim().length < 1000;
   }
   var roots = [];
   function collect(root, depth) {
     if (!root || depth > 6) return;
     roots.push(root);
-    var all = root.querySelectorAll('*');
+    var all = run(root, 'querySelectorAll', '*');
     for (var i = 0; i < all.length; i++) {
       var el = all[i];
       if (el.shadowRoot) collect(el.shadowRoot, depth + 1);
@@ -1136,7 +1558,7 @@ pub const CAPTCHA_PROBE_JS: &str = r##"(function () {
   collect(document, 0);
   var found = null, anchor = null;
   for (var ri = 0; ri < roots.length && !found; ri++) {
-    var frames = roots[ri].querySelectorAll('iframe');
+    var frames = run(roots[ri], 'querySelectorAll', 'iframe');
     for (var f = 0; f < frames.length && !found; f++) {
       var src = frames[f].getAttribute('src') || '';
       if (frames[f].closest && frames[f].closest('.grecaptcha-badge')) continue;
@@ -1167,20 +1589,20 @@ pub const CAPTCHA_PROBE_JS: &str = r##"(function () {
     var TS = ['.cf-turnstile, #cf-turnstile', '#turnstile-wrapper, #challenge-stage'];
     for (var q = 0; q < TS.length && !found; q++) {
       for (var rt = 0; rt < roots.length && !found; rt++) {
-        var ts = roots[rt].querySelectorAll(TS[q]);
+        var ts = run(roots[rt], 'querySelectorAll', TS[q]);
         for (var t = 0; t < ts.length && !found; t++) found = box('turnstile', ts[t]);
       }
     }
   }
   for (var ri2 = 0; ri2 < roots.length && !found; ri2++) {
     for (var s = 0; s < SELECTORS.length && !found; s++) {
-      var els = roots[ri2].querySelectorAll(SELECTORS[s][1]);
+      var els = run(roots[ri2], 'querySelectorAll', SELECTORS[s][1]);
       for (var e = 0; e < els.length && !found; e++) found = box(SELECTORS[s][0], els[e]);
     }
   }
   for (var ri3 = 0; ri3 < roots.length && !found; ri3++) {
     var root = roots[ri3];
-    var walker = (root.ownerDocument || root).createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    var walker = run(get(root, 'ownerDocument') || root, 'createTreeWalker', root, NodeFilter.SHOW_TEXT);
     var node;
     while (!found && (node = walker.nextNode())) {
       if (!PHRASES.test(node.nodeValue || '')) continue;
@@ -1189,7 +1611,7 @@ pub const CAPTCHA_PROBE_JS: &str = r##"(function () {
     }
   }
   return found;
-})()"##;
+})()"##);
 
 pub const CAPTCHA_KINDS: &[&str] = &["recaptcha", "hcaptcha", "turnstile", "arkose", "geetest", "datadome", "perimeterx", "tiktok", "puzzle"];
 
@@ -1247,7 +1669,7 @@ impl CaptchaHit {
 /// Clicks only "reject" / "decline optional" in known cookie banners (OneTrust, Cookiebot,
 /// Didomi, Usercentrics, Quantcast, Google, TikTok) and in containers that are clearly a
 /// consent banner. Never accepts. Returns the clicked label or null.
-pub const CONSENT_REJECT_JS: &str = r##"(function () {
+pub const CONSENT_REJECT_JS: &str = concat!(r##"(function () {"##, page_reads!(), r##"
   var KNOWN = ['#onetrust-reject-all-handler', '#CybotCookiebotDialogBodyButtonDecline',
     '#didomi-notice-disagree-button', '[data-testid="uc-deny-all-button"]',
     '.qc-cmp2-summary-buttons button[mode="secondary"]', '#truste-consent-required',
@@ -1256,31 +1678,31 @@ pub const CONSENT_REJECT_JS: &str = r##"(function () {
   var ACCEPT = /accept|allow|agree|consent|got it|^\s*ok\s*$|akzept|accepter|aceptar|accetta|zustimmen/i;
   var NEGATED = /\b(not|don't|reject|decline|deny|refuse|necessary|essential|required)\b|ablehnen|refuser|rechazar|rifiuta/i;
   var BANNER = /cookie|consent|gdpr|cmp|privacy|onetrust|didomi|usercentrics|cookiebot|qc-cmp|truste/i;
-  function label(el) { return (el.innerText || el.textContent || el.getAttribute('aria-label') || el.value || '').replace(/\s+/g, ' ').trim(); }
-  function shown(el) { var r = el.getBoundingClientRect(); var st = getComputedStyle(el); return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none'; }
-  function click(el) { var l = label(el); if (ACCEPT.test(l) && !NEGATED.test(l)) return null; el.click(); return l || 'reject'; }
+  function label(el) { return (get(el, 'innerText') || get(el, 'textContent') || run(el, 'getAttribute', 'aria-label') || get(el, 'value') || '').replace(/\s+/g, ' ').trim(); }
+  function shown(el) { var r = run(el, 'getBoundingClientRect'); var st = getComputedStyle(el); return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none'; }
+  function click(el) { var l = label(el); if (ACCEPT.test(l) && !NEGATED.test(l)) return null; run(el, 'click'); return l || 'reject'; }
   var roots = [];
   (function collect(root, d) { if (!root || d > 4) return; roots.push(root);
-    var all = root.querySelectorAll('*');
+    var all = run(root, 'querySelectorAll', '*');
     for (var i = 0; i < all.length; i++) { if (all[i].shadowRoot) collect(all[i].shadowRoot, d + 1);
       if (all[i].tagName === 'IFRAME') { try { if (all[i].contentDocument) collect(all[i].contentDocument, d + 1); } catch (e) {} } }
   })(document, 0);
   for (var r = 0; r < roots.length; r++) {
     for (var k = 0; k < KNOWN.length; k++) {
-      var el = roots[r].querySelector(KNOWN[k]);
+      var el = run(roots[r], 'querySelector', KNOWN[k]);
       if (el && shown(el)) { var c = click(el); if (c) return c; }
     }
   }
   for (var r2 = 0; r2 < roots.length; r2++) {
-    var host = roots[r2].host;
-    var buttons = roots[r2].querySelectorAll('button, [role="button"], a[href="#"], input[type="button"]');
+    var host = get(roots[r2], 'host');
+    var buttons = run(roots[r2], 'querySelectorAll', 'button, [role="button"], a[href="#"], input[type="button"]');
     for (var b = 0; b < buttons.length; b++) {
       var btn = buttons[b], text = label(btn);
       if (!REJECT.test(text) || !shown(btn)) continue;
       var inBanner = false;
-      for (var n = btn, i = 0; n && i < 10; i++, n = n.parentNode || n.host) {
-        if (n.nodeType !== 1) continue;
-        var tag = (n.id || '') + ' ' + (typeof n.className === 'string' ? n.className : '') + ' ' + (n.getAttribute('aria-label') || '') + ' ' + n.tagName;
+      for (var n = btn, i = 0; n && i < 10; i++, n = get(n, 'parentNode') || get(n, 'host')) {
+        if (get(n, 'nodeType') !== 1) continue;
+        var tag = (get(n, 'id') || '') + ' ' + (typeof get(n, 'className') === 'string' ? get(n, 'className') : '') + ' ' + (run(n, 'getAttribute', 'aria-label') || '') + ' ' + get(n, 'tagName');
         if (BANNER.test(tag)) { inBanner = true; break; }
       }
       if (!inBanner && host) inBanner = BANNER.test(host.tagName + ' ' + (host.id || '') + ' ' + (host.className || ''));
@@ -1288,7 +1710,7 @@ pub const CONSENT_REJECT_JS: &str = r##"(function () {
     }
   }
   return null;
-})()"##;
+})()"##);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NavigationResult {
@@ -1333,8 +1755,8 @@ pub struct Vault {
 const KWNT_WORLD: &str = "kwnt-autofill";
 
 /// Runs in [`KWNT_WORLD`]; `window` here is that world's own global, not the page's.
-const AUTOFILL_SCRIPT: &str = r#"
-(function(creds) {
+const AUTOFILL_SCRIPT: &str = concat!(r#"
+(function(creds) {"#, page_reads!(), r#"
     var USER = 'input[type="text"], input[type="email"], input:not([type]), input[name*="user"], input[name*="login"], input[name*="email"], input[id*="user"], input[id*="login"]';
     function visible(el) {
         var r = el.getBoundingClientRect();
@@ -1343,8 +1765,20 @@ const AUTOFILL_SCRIPT: &str = r#"
     }
     function postsHere(input) {
         var f = input.form;
-        if (!f || !f.getAttribute('action')) return true;
-        try { return new URL(f.action, location.href).origin === location.origin; } catch (e) { return false; }
+        if (!f) return true;
+        // A form answers `f.getAttribute`, `f.action`, `f.baseURI` and the like with its field
+        // of that name when it has one, so these are read past its fields
+        var attr = Element.prototype.getAttribute;
+        var base = Object.getOwnPropertyDescriptor(Node.prototype, 'baseURI').get.call(f);
+        function here(address) {
+            if (!address) return true;
+            try { return new URL(address, base).origin === location.origin; } catch (e) { return false; }
+        }
+        // A submit button can have its own address. Each button says which form it belongs to,
+        // which counts those outside it too, and image buttons, which `f.elements` leaves out
+        return here(attr.call(f, 'action')) && Array.prototype.every.call(document.querySelectorAll('button, input'), function(b) {
+            return b.form !== f || (b.type !== 'submit' && b.type !== 'image') || here(attr.call(b, 'formaction'));
+        });
     }
     function set(input, value) {
         input.value = value;
@@ -1352,13 +1786,14 @@ const AUTOFILL_SCRIPT: &str = r#"
         input.dispatchEvent(new Event('change', { bubbles: true }));
     }
     function fill() {
-        if (!creds || location.origin !== creds.origin) return;
+        // Only once the whole document is there, so that each of the form's buttons is read
+        if (!creds || location.origin !== creds.origin || document.readyState === 'loading') return;
         var pass = Array.prototype.find.call(document.querySelectorAll('input[type="password"]'), function(p) {
             return visible(p) && postsHere(p);
         });
         if (!pass || pass.value) return;
         var scope = pass.form || document;
-        var user = Array.prototype.find.call(scope.querySelectorAll(USER), visible);
+        var user = Array.prototype.find.call(run(scope, 'querySelectorAll', USER), visible);
         if (user && !user.value && creds.username) set(user, creds.username);
         set(pass, creds.password);
     }
@@ -1371,9 +1806,9 @@ const AUTOFILL_SCRIPT: &str = r#"
     window.__kwntCaptureInstalled = true;
     function record(scope) {
         if (!scope) return;
-        var pass = scope.querySelector('input[type="password"]');
+        var pass = run(scope, 'querySelector', 'input[type="password"]');
         if (!pass || !pass.value) return;
-        var user = scope.querySelector(USER);
+        var user = run(scope, 'querySelector', USER);
         window.__kwntCaptured = { username: user ? user.value : '', password: pass.value };
     }
     document.addEventListener('submit', function(e) { record(e.target); }, true);
@@ -1382,7 +1817,7 @@ const AUTOFILL_SCRIPT: &str = r#"
         if (btn) record(btn.closest('form') || document);
     }, true);
 })(__KWNT_CREDS__);
-"#;
+"#);
 
 const COLLECT_SCRIPT: &str = r#"
 (function() {
@@ -1763,7 +2198,7 @@ impl BrowserController {
     /// Answers the currently open chooser on this session with `files`. Refuses with a plain
     /// message if no download/chooser connection is running (the session was never configured)
     /// or no picker is open.
-    pub async fn answer_upload(&self, local: bool, files: Vec<super::browser_downloads::UploadFile>) -> Result<Vec<String>, String> {
+    pub async fn answer_upload(&self, local: bool, files: Vec<super::browser_downloads::UploadFile>) -> Result<Vec<String>, super::browser_downloads::UploadFailed> {
         let center = self.downloads.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let Some(center) = center else {
             return Err("This session isn't set up to answer file pickers yet.".into());
@@ -1783,6 +2218,10 @@ impl BrowserController {
             Err(_) => Err(BrowserError::HumanControl),
         }
     }
+
+    /// Whether a live view has the browser now ([`Self::take_control`]). A step's own hold
+    /// ([`Self::hold_for_person`]) is not the person being there.
+    pub fn person_has_control(&self) -> bool { self.view_leases.load(Ordering::SeqCst) > 0 }
 
     /// Locks the browser to the person until [`Self::release_person_hold`]. Waits briefly for a
     /// bot action in flight; `false` if it couldn't (the person already has control, say).
@@ -1895,7 +2334,7 @@ impl BrowserController {
                 }
             }
         }
-        if self.target_id.is_some() { return Err(BrowserError::Protocol("Browser session no longer exists".into())); }
+        if self.target_id.is_some() { return Err(BrowserError::PageGone); }
         }
 
         // 2. Fallback to /json/version
@@ -2081,7 +2520,7 @@ impl BrowserController {
                 .map_err(|e| BrowserError::Ws(e.to_string()))?;
         }
 
-        let deadline = Duration::from_secs(15);
+        let deadline = answer_wait(&self.endpoint);
         let ws = guard.as_mut().unwrap();
         match timeout(deadline, await_reply(ws, id)).await {
             // Chrome answered with an error: the connection is fine, and replacing it would
@@ -2216,7 +2655,7 @@ impl BrowserController {
         // After a rewrite the site rules still know kwnt's own address by the host the bot typed
         let alias = workspace.as_ref().and_then(|_| super::site_guard::Alias::between(&typed, &address));
         self.site_guard.set_alias(alias);
-        self.site_guard.check(&address).await.map_err(BrowserError::SiteRule)?;
+        self.site_guard.check(&address).await.map_err(BrowserError::SiteRuleBeforeOpening)?;
         let _ = self.site_guard.take_refusal();
         let navigated = self.navigate_unlocked(&address).await;
         if let Some(refusal) = self.site_guard.take_refusal() {
@@ -2794,6 +3233,18 @@ impl BrowserController {
         self.click_checked(json!(r), &format!("ref {r}")).await
     }
 
+    /// What control `r` of the last list reads (see [`REF_LABEL_JS`]), for noting a click by
+    /// number. `None` when the page lists no such control.
+    pub async fn ref_label(&self, r: u32) -> Result<Option<String>, BrowserError> {
+        let res = self
+            .send_cdp_command(
+                "Runtime.evaluate",
+                json!({ "expression": format!("({REF_LABEL_JS})({r})"), "returnByValue": true }),
+            )
+            .await?;
+        Ok(res["result"]["value"].as_str().map(str::to_string))
+    }
+
     /// One [`REF_JS`] check of `key` (a ref, or `"hovered"`).
     async fn ref_check(&self, key: &Value) -> Result<Value, BrowserError> {
         let res = self
@@ -2987,6 +3438,40 @@ impl BrowserController {
         let _ = self.collect_captured_credentials().await;
         let _ = self.sync_location().await;
         self.capture_screenshot().await
+    }
+
+    /// Says why `replace` can't work on `r`, before anything is clicked (see [`REPLACE_JS`]).
+    pub async fn check_replace(&self, r: u32) -> Result<(), BrowserError> {
+        self.replace_step(Some(r), false, "").await
+    }
+
+    /// Types `text` over what the focused text field holds (`""` empties it); `r`: the ref just
+    /// clicked, which the focus must be in. Types nothing where [`REPLACE_JS`] says no. Returns
+    /// whether the field holds something else now.
+    pub async fn replace_text(&self, r: Option<u32>, text: &str) -> Result<bool, BrowserError> {
+        self.replace_step(r, true, text).await?;
+        self.interact_type(text).await?;
+        let res = self
+            .send_cdp_command("Runtime.evaluate", json!({ "expression": REPLACED_JS, "returnByValue": true }))
+            .await;
+        Ok(res.is_ok_and(|v| v["result"]["value"].as_bool() == Some(true)))
+    }
+
+    async fn replace_step(&self, r: Option<u32>, after: bool, text: &str) -> Result<(), BrowserError> {
+        let args = format!("{}, {after}, {}", r.unwrap_or(0), json!(text));
+        let res = self
+            .send_cdp_command(
+                "Runtime.evaluate",
+                json!({ "expression": format!("({REPLACE_JS})({args})"), "returnByValue": true }),
+            )
+            .await?;
+        if let Some(err) = res.get("exceptionDetails") {
+            return Err(BrowserError::Protocol(format!("field check failed: {}", err["text"])));
+        }
+        match res["result"]["value"].as_str() {
+            Some(why) => Err(BrowserError::NotReplaced(format!("Didn't replace anything: {why}"))),
+            None => Ok(()),
+        }
     }
 
     pub async fn interact_key(&self, key: &str, code: Option<&str>) -> Result<String, BrowserError> {
@@ -3360,7 +3845,8 @@ mod outage_tests {
         assert_eq!(outage(&BrowserError::Ws("Connection reset without closing handshake".into())), Outage::Busy);
         assert_eq!(outage(&BrowserError::Http("error sending request: connection closed before message completed".into())), Outage::Busy);
         // Chrome dropped the page's socket before it answered
-        assert_eq!(outage(&BrowserError::Protocol("Connection closed before response".into())), Outage::Busy);
+        assert_eq!(outage(&BrowserError::Closed), Outage::Busy);
+        assert_eq!(BrowserError::Closed.to_string(), "Protocol error: Connection closed before response", "the bot reads the same words");
     }
 
     #[test]
@@ -3379,6 +3865,8 @@ mod outage_tests {
     #[test]
     fn everything_else_is_neither() {
         assert_eq!(outage(&BrowserError::Protocol("{\"code\":-32000,\"message\":\"No target with given id\"}".into())), Outage::Other);
+        assert_eq!(outage(&BrowserError::PageGone), Outage::Other);
+        assert_eq!(BrowserError::PageGone.to_string(), "Protocol error: Browser session no longer exists", "the bot reads the same words");
         assert_eq!(outage(&BrowserError::HumanControl), Outage::Other);
         assert_eq!(outage(&BrowserError::Navigation("net::ERR_NAME_NOT_RESOLVED".into())), Outage::Other);
     }

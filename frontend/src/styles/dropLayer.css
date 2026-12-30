@@ -45,7 +45,7 @@
 .kw-dd-more { width: 44px; height: 44px; border-radius: 999px; background: rgb(var(--kw-zinc-800)); color: rgb(var(--kw-sky-100)); font-size: var(--kw-fs-meta); font-weight: 600; display: inline-flex; align-items: center; justify-content: center; }
 .kw-dd-count {
   position: absolute; right: -10px; bottom: -6px; min-width: 26px; height: 26px; padding: 0 7px; border-radius: 999px;
-  background: rgb(var(--kw-sky-600)); color: rgb(var(--kw-zinc-50)); font-size: var(--kw-fs-meta); font-weight: 700; display: inline-flex; align-items: center; justify-content: center;
+  background: rgb(var(--kw-sky-600)); color: theme('colors.white'); font-size: var(--kw-fs-meta); font-weight: 700; display: inline-flex; align-items: center; justify-content: center;
   box-shadow: 0 0 0 3px rgb(var(--kw-overlay-rgb)); font-variant-numeric: tabular-nums; animation: kw-dd-badge 120ms var(--kw-ease) both;
 }
 .kw-dd-heading { font-size: var(--kw-fs-title); line-height: 24px; font-weight: 600; color: rgb(var(--kw-ink-rgb)); letter-spacing: -0.01em; text-wrap: balance; }

@@ -391,7 +391,8 @@ test('carry-overs: Stop in Running now has a steady width; a busy bot with no tu
 
 // ---- Rework (Rigel S1, N1, N2): focus never falls to the page when a Panel control removes itself ----
 
-const pointer = (el, type, clientX) => el.dispatchEvent(new window.MouseEvent(type, { bubbles: true, cancelable: true, clientX }));
+// Pointer 1 is the mouse in jsdom: setPointerCapture refuses any other
+const pointer = (el, type, clientX) => el.dispatchEvent(new window.PointerEvent(type, { bubbles: true, cancelable: true, clientX, pointerId: 1 }));
 
 test('S1 Logins: Enter on Logins puts focus on "← Browser"; back puts it on Logins again; a remembered view does not grab focus', async () => {
   const PaneHost = ({ logins = false }) => {

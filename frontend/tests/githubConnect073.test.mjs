@@ -342,7 +342,7 @@ test('B2 DOM: the spec’s copy for each line; Connect GitHub opens the shared f
   for (const [state, line, text] of [
     [dev({ repos: [repo()] }), 'connected', 'Dev mode watches this repo · GitHub connected'],
     [dev({ repos: [repo({ status: 'not_connected' })], forge: null }), 'connect', 'Dev mode watches this repo. Connect GitHub for reviews.'],
-    [dev({ on: false }), 'off', 'Dev mode can watch this repo: turn it on next to the space name.'],
+    [dev({ on: false }), 'off', 'Dev mode can watch this repo: turn it on in Space settings › General, on the Dev mode card.'],
     [dev({ repos: [repo({ provider: 'git' })] }), 'git', 'Dev mode reads this repo with git. Reviews need GitHub, GitLab, Gitea or Forgejo.'],
   ]) {
     m.devStore.set('spc_demo', state);

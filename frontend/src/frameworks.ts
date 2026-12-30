@@ -148,13 +148,13 @@ export const frameworksApi = {
 export const STOP_LINE: Record<StopMode, string> = {
   every: 'Stops at every check',
   before_build: 'Stops before building',
-  never: 'Stops only to merge',
+  never: 'Builds without stopping',
 };
 
 export const STOP_CARDS: { id: StopMode; title: string; body: string }[] = [
   { id: 'every', title: 'At every check', body: 'You approve each file the Framework asks a person to read, like the PRD and the architecture.' },
   { id: 'before_build', title: 'Before building', body: 'You approve the plan, or the stories, once. Then the team builds.' },
-  { id: 'never', title: 'Never', body: 'The team decides on its own. You still merge the pull request, and production steps still wait for you.' },
+  { id: 'never', title: 'Never', body: 'The team decides on its own. Merging, deploys and other production steps still wait for you, unless you pressed Always allow for that kind of step.' },
 ];
 
 export const teamStop = (t: TeamFrameworkFields): StopMode => asStop(t.stop_mode);

@@ -5,6 +5,7 @@ use super::spaces::Scope;
 use super::AppState;
 use crate::db::models::{LlmProfile, LlmProfilePatch, NewLlmProfile};
 use crate::db::spaces::SpaceId;
+use crate::db::DbError;
 use crate::profiles::key_check::{self, KeyCheck};
 use crate::profiles::login::LoginView;
 use crate::profiles::{
@@ -55,6 +56,10 @@ pub struct ProfileOut {
     pub has_key: bool,
     pub signed_in: Option<bool>,
     pub account_label: Option<String>,
+    /// When a signed-in Claude account has to be signed in again: a UTC time or a plain date.
+    /// `None` when Claude Code doesn't say, for every other account, and on kwant Cloud, where
+    /// nobody can sign the shared account in.
+    pub sign_in_ends: Option<String>,
     pub limited_until: Option<chrono::DateTime<chrono::Utc>>,
     /// "quota" or "auth" from the last refused turn.
     pub last_error: Option<String>,
@@ -87,28 +92,29 @@ pub struct CustomOut {
 /// Profiles that count as signed in through a key: their own, or for a system profile the
 /// engine's Settings key or env key, as before profiles.
 pub(super) async fn keyed_ids(state: &AppState, profiles: &[LlmProfile]) -> HashSet<String> {
-    let mut ids = state.db.profile_ids_with_key().await.unwrap_or_default();
+    let own_keys = state.db.profile_ids_with_key().await.unwrap_or_default();
+    with_host_keys(state, profiles, own_keys).await
+}
+
+/// `own_keys` and the system profiles whose engine has a key on this computer.
+async fn with_host_keys(state: &AppState, profiles: &[LlmProfile], own_keys: HashSet<String>) -> HashSet<String> {
+    let mut ids = own_keys;
     for p in profiles.iter().filter(|p| p.kind == "system") {
         let Some(engine) = Engine::parse(&p.engine) else {
             continue;
         };
-        let setting = state
-            .db
-            .get_setting(engine.key_setting())
-            .await
-            .ok()
-            .flatten()
-            .is_some_and(|k| !k.is_empty());
-        let env = engine
-            .credential_env()
-            .first()
-            .and_then(std::env::var_os)
-            .is_some_and(|v| !v.is_empty());
-        if setting || env {
+        if has_host_key(state, engine).await {
             ids.insert(p.id.clone());
         }
     }
     ids
+}
+
+/// Whether this computer has a key for `engine`: in Settings or the env.
+pub(super) async fn has_host_key(state: &AppState, engine: Engine) -> bool {
+    let setting = state.db.get_setting(engine.key_setting()).await.ok().flatten().is_some_and(|k| !k.is_empty());
+    let env = engine.credential_env().first().and_then(std::env::var_os).is_some_and(|v| !v.is_empty());
+    setting || env
 }
 
 /// Marks an API-key account whose key was saved while its provider couldn't be reached: shown as
@@ -147,7 +153,8 @@ async fn recheck_unchecked(state: &AppState, profiles: &[LlmProfile]) {
     .await;
 }
 
-pub(super) async fn views(state: &AppState, profiles: Vec<LlmProfile>) -> Vec<ProfileOut> {
+/// `Err` when the saved keys can't be read: that is never shown as accounts without a key.
+pub(super) async fn views(state: &AppState, profiles: Vec<LlmProfile>) -> Result<Vec<ProfileOut>, DbError> {
     let endpoints = state.db.list_profile_endpoints().await.unwrap_or_default();
     recheck_unchecked(state, &profiles).await;
     // Stale checks of Custom API accounts run together, each bounded by its own timeout
@@ -158,12 +165,12 @@ pub(super) async fn views(state: &AppState, profiles: Vec<LlmProfile>) -> Vec<Pr
             .map(|p| super::profile_turn::refresh_custom(state, p, false)),
     )
     .await;
-    let own_keys = state.db.profile_ids_with_key().await.unwrap_or_default();
-    let keyed = keyed_ids(state, &profiles).await;
+    let own_keys = state.db.profile_ids_with_key().await?;
+    let keyed = with_host_keys(state, &profiles, own_keys.clone()).await;
     let states = state.db.list_profile_states().await.unwrap_or_default();
     let mut usage = state.db.list_profile_usage().await.unwrap_or_default();
     let statuses = state.profiles.statuses(&profiles, &keyed).await;
-    profiles
+    let out = profiles
         .into_iter()
         .map(|p| {
             let st = states.get(&p.id);
@@ -196,6 +203,7 @@ pub(super) async fn views(state: &AppState, profiles: Vec<LlmProfile>) -> Vec<Pr
                 has_key: own_keys.contains(&p.id),
                 signed_in: status.signed_in,
                 account_label: status.account_label,
+                sign_in_ends: status.sign_in_ends.filter(|_| !state.config.hosted),
                 limited_until: st
                     .and_then(|s| s.limited_until)
                     .filter(|t| *t > chrono::Utc::now()),
@@ -209,12 +217,16 @@ pub(super) async fn views(state: &AppState, profiles: Vec<LlmProfile>) -> Vec<Pr
                 priority: p.priority,
             }
         })
-        .collect()
+        .collect();
+    Ok(out)
 }
 
 async fn view_of(state: &AppState, id: &str) -> Response {
     match state.db.get_profile(id).await {
-        Ok(Some(p)) => Json(views(state, vec![p]).await.pop()).into_response(),
+        Ok(Some(p)) => match views(state, vec![p]).await {
+            Ok(mut v) => Json(v.pop()).into_response(),
+            Err(e) => db_err(e),
+        },
         Ok(None) => err(StatusCode::NOT_FOUND, "no such profile"),
         Err(e) => db_err(e),
     }
@@ -232,7 +244,10 @@ async fn load(state: &AppState, id: &str) -> Result<LlmProfile, Response> {
 /// `GET /api/profiles`
 pub async fn list(State(state): State<AppState>, Scope(space): Scope) -> Response {
     match state.db.list_profiles(&space).await {
-        Ok(profiles) => Json(views(&state, profiles).await).into_response(),
+        Ok(profiles) => match views(&state, profiles).await {
+            Ok(v) => Json(v).into_response(),
+            Err(e) => db_err(e),
+        },
         Err(e) => db_err(e),
     }
 }
@@ -581,6 +596,7 @@ pub async fn set_key(
         mark_unchecked(&state, &id).await;
     }
     state.profiles.invalidate(&id);
+    state.scheduler_wake.notify_one();
     StatusCode::NO_CONTENT.into_response()
 }
 
@@ -689,14 +705,18 @@ pub async fn start_login(State(state): State<AppState>, Path(id): Path<String>) 
     }
     let db = state.db.clone();
     let manager = state.profiles.clone();
+    let wake = state.scheduler_wake.clone();
     let on_success: crate::profiles::login::OnSuccess =
         std::sync::Arc::new(move |view: LoginView| {
             let profile_id = view.profile_id;
             let db = db.clone();
             let manager = manager.clone();
+            let wake = wake.clone();
             tokio::spawn(async move {
                 let _ = db.clear_profile_state(&profile_id).await;
                 manager.invalidate(&profile_id);
+                // Routines that wait for a sign-in start now
+                wake.notify_one();
             });
         });
     match state
@@ -801,7 +821,7 @@ pub async fn logout(State(state): State<AppState>, Path(id): Path<String>) -> Re
         &p.id,
         ProfileStatus {
             signed_in: Some(false),
-            account_label: None,
+            ..Default::default()
         },
     );
     if ok {

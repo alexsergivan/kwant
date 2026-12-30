@@ -233,6 +233,66 @@ test('D1: a question the archive cancelled reads as closed by it; one skipped be
   assert.match(app.slice(at, at + 520), /closedByArchive\(openChannel, q\.status, questions\[meta\.question_id\]\?\.answered_at\)\) return closedAsk\(/);
 });
 
+// archived-restore-reason: App.tsx's own renderQuestion, cut out and run in a live (restored) channel, so this tests
+// which card it picks and not a copy of the rule.
+const appCards = async () => {
+  const app = fs.readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  const from = app.indexOf('const closedAsk = (');
+  const to = app.indexOf('/** Done or Skip on a browser step', from);
+  assert.ok(from > 0 && to > from, 'renderQuestion is where this test looks for it');
+  return loadBundled(`
+    import { renderToStaticMarkup } from 'react-dom/server.browser';
+    import { QuestionCard } from './src/components/QuestionCard';
+    import { ArchivedAsk } from './src/components/ArchivedChannel';
+    import { closedByArchive, isArchivedChannel } from './src/channels';
+    import { applyQuestion, parseQuestionMeta, questionView } from './src/questions';
+    export { applyQuestion };
+    export const card = (rawMeta, questions, openChannel) => {
+      const readOnlyChat = isArchivedChannel(openChannel);
+      const kwantName = (id) => (id === 'k1' ? 'Mia' : undefined);
+      const [turns, chatTitle, handleAnswerQuestion, handleDismissQuestion] = [{}, 'launch', async () => {}, async () => {}];
+      ${app.slice(from, to)}
+      return renderToStaticMarkup(renderQuestion({ id: 'm1', sender_id: 'k1' }, parseQuestionMeta(rawMeta), false));
+    };
+  `);
+};
+const askMeta = (more = {}) => JSON.stringify({ kind: 'ask_user', question_id: 'q1', question: 'Post it at 9?', choices: ['Yes', 'No'], status: 'open', answer: null, ...more });
+const askLive = (more = {}) => ({
+  id: 'q1', kwant_id: 'k1', channel_id: 'c-launch', direct_kwant_id: null, thread_id: null, turn_id: null, question: 'Post it at 9?', choices: ['Yes', 'No'],
+  status: 'open', answer: null, message_id: 'm1', created_at: '2026-12-15T07:00:00Z', answered_at: null, ...more,
+});
+const BY_ARCHIVE = { status: 'cancelled', closed_reason: 'channel_archived' };
+
+test('restored channel: a question the archive closed still says so, in the open tab and after a reload', async () => {
+  const a = await appCards();
+  const open = a.applyQuestion({ q1: askLive() }, askLive({ ...BY_ARCHIVE, answered_at: AT }));
+  for (const [when, html] of [['after a reload', a.card(askMeta(BY_ARCHIVE), {}, LAUNCH)], ['in the open tab', a.card(askMeta(), open, LAUNCH)]]) {
+    assert.ok(html.includes('Closed when the channel was archived'), `${when}: ${html}`);
+    assert.ok(html.includes('Post it at 9?'), when);
+    assert.ok(!html.includes('skipped'), when);
+  }
+});
+
+test('restored channel: a question without the reason (a real skip, an older server) still says Dismissed', async () => {
+  const a = await appCards();
+  const skipped = { q1: askLive({ status: 'cancelled', closed_reason: null, answered_at: AT }) };
+  for (const html of [a.card(askMeta({ status: 'cancelled' }), {}, LAUNCH), a.card(askMeta({ status: 'cancelled', closed_reason: null }), skipped, LAUNCH)]) {
+    assert.match(html, /Dismissed: \w+ was told you skipped it/);
+    assert.ok(!html.includes('Closed when'), html);
+  }
+  // Closed before the reason was kept: while the channel is archived, the time still tells
+  assert.ok(a.card(askMeta({ status: 'cancelled' }), { q1: askLive({ status: 'cancelled', answered_at: AT }) }, OLD).includes('Closed when the channel was archived'));
+});
+
+test('a reason that comes after the close is kept, and one already known is not lost', async () => {
+  const { applyQuestion } = await appCards();
+  const [bare, told] = [askLive({ status: 'cancelled' }), askLive(BY_ARCHIVE)];
+  assert.equal(applyQuestion({ q1: bare }, told).q1.closed_reason, 'channel_archived');
+  const known = { q1: told };
+  assert.equal(applyQuestion(known, askLive(BY_ARCHIVE)), known, 'the same again changes nothing');
+  assert.equal(applyQuestion(known, bare), known);
+});
+
 test('D2: a team deleted elsewhere turns its open chat read-only (list catch-up, refused send, back to the tab)', () => {
   assert.equal(m.ch.sendFoundChannelArchived({ status: 409, code: 'channel_archived' }), true);
   assert.equal(m.ch.sendFoundChannelArchived({ status: 409, code: 'space_archived' }), false);

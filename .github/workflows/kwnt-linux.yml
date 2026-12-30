@@ -7,7 +7,8 @@ name: kwnt-linux
 # Pull requests and manual runs build kwnt-linux-<arch>.tar.gz (+ .sha256) as workflow artifacts,
 # start each binary and check /api/health, run install.sh in clean Ubuntu 22.04 and Debian 12
 # containers against a local mock release (scripts/test_install_sh.sh), and build the image for
-# amd64 and arm64 without pushing it, then check the image's own ffmpeg reads kwant's test clips.
+# amd64 and arm64 without pushing it, then check the image's own ffmpeg reads kwant's test clips. The image
+# with the AI CLIs in it is built by kwnt-image-clis.yml.
 # A mac-v* tag runs this from mac.yml (workflow_call): its release job attaches the tarballs to the
 # same release as the Mac app, and its image job pushes ghcr.io/<owner>/kwnt after the release exists.
 #
@@ -23,7 +24,10 @@ on:
       - "build.rs"
       - "build_manual.rs"
       - "docs/manual/**"
-      - "site-src/**"
+      # The pages build_manual.rs puts in the binary, and nothing else in site-src/ (test_ci_changes.py)
+      - "site-src/docs-*.html"
+      - "site-src/pocket-apps.html"
+      - "site-src/changelog.html"
       - "frontend/src/whatsnew/**"
       - "packs/**"
       - "src/main.rs"
@@ -80,7 +84,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 26
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       # kwnt embeds frontend/dist, so the UI is built first
@@ -331,11 +335,11 @@ jobs:
     name: laya (amd64, not pushed)
     # docker-compose.yml builds this on the first `docker compose up -d` (no CI job did, until now);
     # skipped unless this run's own diff touches it, so other kwnt-linux PRs don't pay for the build.
-    # Tags and plain pushes (mac-v* via mac.yml's workflow_call) skip this job outright: laya pulls
-    # download.pytorch.org, PyPI and an unauthenticated Hugging Face download, none of which release
-    # builds build or push, so an upstream hiccup there must never hold a release. workflow_dispatch
-    # always runs it, as a manual drift check.
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && !(endsWith(github.head_ref, '-red') || endsWith(github.head_ref, '-red-proof') || endsWith(github.head_ref, '-redproof'))) }}
+    # Tags skip this job outright, whether pushed or started by hand (mac-v* via mac.yml's workflow_call):
+    # laya pulls download.pytorch.org, PyPI and an unauthenticated Hugging Face download, none of which
+    # release builds build or push, so an upstream hiccup there must never hold a release.
+    # workflow_dispatch on a branch always runs it, as a manual drift check.
+    if: ${{ !startsWith(github.ref, 'refs/tags/') && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && !(endsWith(github.head_ref, '-red') || endsWith(github.head_ref, '-red-proof') || endsWith(github.head_ref, '-redproof')))) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:

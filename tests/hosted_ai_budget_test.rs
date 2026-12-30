@@ -1,6 +1,6 @@
 //! kwant Cloud AI4b: the hosted "kwant AI" engine keeps every call under the gateway's 100k rule
 //! (spec §7.2 "How hosted kwant stays under 100k"). Before each call it estimates the prompt
-//! (chars ÷ 3.5): above 80k it trims older tool results and folds the conversation down to its
+//! the gateway's way (bytes ÷ 3): above 80k it trims older tool results and folds the conversation down to its
 //! newest 8 messages, above 90k it shortens the latest tool results, and above 95k it sends
 //! nothing and says so in one plain sentence. A light month uses 28k / 32k. When the gateway still
 //! answers 413 `kwant_ai_too_long`, kwant compacts once and tries once more. A kwant you run
@@ -48,6 +48,8 @@ struct Gateway {
     refuse_next: Arc<Mutex<usize>>,
     /// The `x-kwant-ai-state` the replies carry.
     state: Arc<Mutex<&'static str>>,
+    /// Whether the switch for every kwant is on `light` (`x-kwant-ai-fleet`).
+    light_for_everyone: Arc<Mutex<bool>>,
 }
 
 impl Gateway {
@@ -59,6 +61,9 @@ impl Gateway {
     }
     fn state(&self, s: &'static str) {
         *self.state.lock().unwrap() = s;
+    }
+    fn light_for_everyone(&self, on: bool) {
+        *self.light_for_everyone.lock().unwrap() = on;
     }
 }
 
@@ -116,7 +121,11 @@ async fn gateway() -> (String, Gateway) {
                     return too_long();
                 }
                 let state = *gw.state.lock().unwrap();
-                reply(&serde_json::from_str(&body).unwrap_or_default(), state)
+                let mut resp = reply(&serde_json::from_str(&body).unwrap_or_default(), state);
+                if *gw.light_for_everyone.lock().unwrap() {
+                    resp.headers_mut().insert("x-kwant-ai-fleet", "light".parse().unwrap());
+                }
+                resp
             }),
         )
         .with_state(gw.clone());
@@ -235,10 +244,21 @@ impl Kwant {
     /// long, so the summary call (more than 20 unsummarised messages, `drivers/api.rs`
     /// `HISTORY_WINDOW`) never joins it.
     async fn conversation(&self, kwant_id: &str, count: usize, chars: usize) {
+        self.conversation_of("words ", kwant_id, count, chars).await;
+    }
+
+    /// [`Kwant::conversation`] in Ukrainian: a letter is two bytes, so the gateway counts about
+    /// twice as much for the same length.
+    async fn cyrillic_conversation(&self, kwant_id: &str, count: usize, chars: usize) {
+        self.conversation_of("слово ", kwant_id, count, chars).await;
+    }
+
+    /// `word` is six characters long, its space included.
+    async fn conversation_of(&self, word: &str, kwant_id: &str, count: usize, chars: usize) {
         for i in 0..count {
             let (role, sender) = if i % 2 == 0 { ("user", "user") } else { ("kwant", BOT) };
             let marker = format!("M{i:02} ");
-            let text = format!("{marker}{}", "words ".repeat((chars - marker.len()) / 6));
+            let text = format!("{marker}{}", word.repeat((chars - marker.len()) / 6));
             let m = NewMessage {
                 channel_id: None,
                 direct_kwant_id: Some(kwant_id.to_string()),
@@ -353,7 +373,98 @@ async fn a_light_month_folds_sooner() {
     let last = light.last().expect("a call");
     assert!(!last.contains("M00 "), "a light month sent the whole conversation");
     assert!(last.contains("Light month"));
-    assert!(estimate(last) <= 32_000 * 35 / 30, "a light call of ~{} tokens", estimate(last));
+    assert!(estimate(last) <= 32_000, "a light call of ~{} tokens", estimate(last));
+}
+
+/// The switch for every kwant on `light` folds the same conversation, although the kwant's own
+/// month is normal, and once it is off the conversation is sent whole again.
+#[tokio::test]
+async fn the_light_setting_for_everyone_folds_sooner_too() {
+    let _one = SERIAL.lock().await;
+    let tmp = TempDir::new().unwrap();
+    let (url, gw) = gateway().await;
+    let kwant = start(config(tmp.path(), true, &url)).await;
+    let bot = kwant.bot("auto").await;
+    gw.light_for_everyone(true);
+    kwant.turn(&bot, "hi").await;
+    kwant.conversation(&bot, 12, 10_700).await;
+    const _: () = assert!(3 + 12 + 1 < ONE_CALL_MESSAGES);
+    gw.forget();
+    kwant.turn(&bot, "Light for everyone").await;
+    let light = gw.calls();
+    // Back to normal for the next test: the next answer says so
+    gw.light_for_everyone(false);
+    kwant.turn(&bot, "bye").await;
+    let last = light.last().expect("a call");
+    assert!(!last.contains("M00 "), "the whole conversation was sent on the light setting");
+    assert!(last.contains("Light for everyone"));
+    assert!(estimate(last) <= 32_000, "a light call of ~{} tokens", estimate(last));
+}
+
+/// A conversation in Cyrillic of about 190k characters is over the gateway's limit in bytes: it is
+/// folded before the first call, not after a refusal.
+#[tokio::test]
+async fn a_long_cyrillic_conversation_is_folded_before_it_is_sent() {
+    let _one = SERIAL.lock().await;
+    let tmp = TempDir::new().unwrap();
+    let (url, gw) = gateway().await;
+    let kwant = start(config(tmp.path(), true, &url)).await;
+    let bot = kwant.bot("auto").await;
+    // With the prompt 19 messages, clear of the summary call
+    kwant.cyrillic_conversation(&bot, 18, 10_600).await;
+    const _: () = assert!(18 < ONE_CALL_MESSAGES);
+
+    kwant.turn(&bot, "Про що ми домовились?").await;
+    assert_eq!(kwant.reply(&bot).await, format!("Hello from {EVERYDAY}"));
+    let calls = gw.calls();
+    assert_eq!(calls.len(), 1, "the first call was refused");
+    assert!(estimate(&calls[0]) <= GATEWAY_LIMIT, "a call of ~{} tokens reached the gateway", estimate(&calls[0]));
+    assert!(!calls[0].contains("M00 "), "the oldest message was sent");
+    assert!(calls[0].contains("M17 ") && calls[0].contains("Про що ми домовились?"));
+}
+
+/// The call that summarises a long chat keeps to the same limit: its transcript is cut evenly.
+#[tokio::test]
+async fn the_summary_of_a_long_cyrillic_chat_stays_under_the_limit() {
+    let _one = SERIAL.lock().await;
+    let tmp = TempDir::new().unwrap();
+    let (url, gw) = gateway().await;
+    let kwant = start(config(tmp.path(), true, &url)).await;
+    let bot = kwant.bot("auto").await;
+    kwant.cyrillic_conversation(&bot, 60, 4_000).await;
+
+    kwant.turn(&bot, "Про що ми домовились?").await;
+    assert_eq!(kwant.reply(&bot).await, format!("Hello from {EVERYDAY}"));
+    let calls = gw.calls();
+    assert_eq!(calls.len(), 2, "one summary call and one reply");
+    for body in &calls {
+        assert!(estimate(body) <= GATEWAY_LIMIT, "a call of ~{} tokens reached the gateway", estimate(body));
+    }
+    assert!(calls[0].contains("M00 ") && calls[0].contains("M50 "), "the summary left messages out");
+}
+
+/// A light month counts Cyrillic the same way: nothing over its 32k is sent.
+#[tokio::test]
+async fn a_light_month_counts_cyrillic_the_same_way() {
+    let _one = SERIAL.lock().await;
+    let tmp = TempDir::new().unwrap();
+    let (url, gw) = gateway().await;
+    let kwant = start(config(tmp.path(), true, &url)).await;
+    let bot = kwant.bot("auto").await;
+    gw.state("light");
+    kwant.turn(&bot, "hi").await;
+    // ~53k characters: under the light limit by its length, over it in bytes
+    kwant.cyrillic_conversation(&bot, 12, 4_400).await;
+    const _: () = assert!(3 + 12 + 1 < ONE_CALL_MESSAGES);
+    gw.forget();
+    kwant.turn(&bot, "Легкий місяць").await;
+    let light = gw.calls();
+    // Back to normal for the next test: the next answer says so
+    gw.state("normal");
+    kwant.turn(&bot, "bye").await;
+    assert_eq!(light.len(), 1);
+    assert!(estimate(&light[0]) <= 32_000, "a light call of ~{} tokens", estimate(&light[0]));
+    assert!(!light[0].contains("M00 ") && light[0].contains("M11 ") && light[0].contains("Легкий місяць"));
 }
 
 /// A kwant you run yourself, on your own Custom API account, sends its conversation as before.

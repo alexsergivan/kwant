@@ -1449,6 +1449,122 @@ async fn check_again_after_a_stale_refusal_leads_to_an_approvable_verdict() {
     assert_eq!(state_of(&e, &tid).await, "verified");
 }
 
+/// A re-check that is about to save its verdict, for the two tests below.
+#[cfg(unix)]
+struct Landing {
+    tid: String,
+    /// The stale verdict the person still has on screen.
+    old: String,
+    /// The manifest of the checkpoint `old` judged: kwant reads it to tell whether the work changed.
+    manifest: PathBuf,
+    /// The re-check's command waits until this file is there.
+    go: PathBuf,
+}
+
+/// kwant re-checks a task by itself (a work file changed, the Approve was refused) and is now
+/// running the task's command check in its clean copy, where it waits for `go`. The check passes in
+/// the task's folder but not in the copy, so the re-check ends as needs-you, without a model turn.
+#[cfg(unix)]
+async fn recheck_about_to_land(e: &Env) -> Landing {
+    let (tid, dir, old) = judged_run(e, &[]).await;
+    let signs = e.state.config.data_dir.join("landing");
+    std::fs::create_dir_all(&signs).unwrap();
+    let (started, go) = (signs.join("started"), signs.join("go"));
+    let wait = format!("touch '{}'; while [ ! -e '{}' ]; do sleep 0.02; done; exit 1", started.display(), go.display());
+    let check = kwnt::db::missions::NewCheck {
+        task_id: tid.clone(),
+        kind: "command".into(),
+        spec: json!({"command": format!("case \"$PWD\" in */verifier/*) {wait};; esac"), "timeout_secs": 120}),
+        required: true,
+        approved: true,
+        requested_by: "person".into(),
+        approved_by: Some("person".into()),
+    };
+    let check = e.state.db.add_check(&check).await.unwrap();
+    e.state.db.finish_check(&check.id, "passed", None, "kwant", None).await.unwrap();
+    person(e, "POST", "/api/settings", Some(json!({"verifier": "on"}))).await;
+    write_all(&dir, &[WORK], "package main // edited after the check");
+    let (s, v) = approve(e, &tid, &old).await;
+    assert_eq!((s, &v["rechecking"]), (StatusCode::CONFLICT, &json!(true)), "{v}");
+    for _ in 0..1200 {
+        if started.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(started.exists(), "the re-check never ran its command: {}", task(e, &tid).await);
+    let judged = e.state.db.latest_verdict(&tid).await.unwrap().unwrap();
+    assert_eq!(judged.id, old, "the re-check has no verdict yet");
+    let judged = judged.after_run_checkpoint_id.unwrap();
+    let manifest = e.state.db.checkpoints_of(&tid).await.unwrap().into_iter().find(|c| c.id == judged).unwrap().manifest_path;
+    Landing { tid, old, manifest: manifest.into(), go }
+}
+
+/// What `press` answers when the re-check's verdict lands in the middle of it: after kwant read
+/// that `old` is the latest verdict, while it compares the work with what `old` judged. No luck
+/// involved: the manifest is a pipe for that one read, so `press` stands still there until the
+/// verdict is saved. Returns the answer and that verdict.
+#[cfg(unix)]
+async fn as_it_lands<T>(e: &Env, l: &Landing, press: impl std::future::Future<Output = T>) -> (T, kwnt::db::verifier::TaskVerdict) {
+    use std::io::Write;
+    use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};
+    let kept = l.manifest.with_extension("kept");
+    std::fs::rename(&l.manifest, &kept).unwrap();
+    let path = std::ffi::CString::new(l.manifest.as_os_str().as_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0, "{}", std::io::Error::last_os_error());
+    let land = async {
+        // Opening a pipe to write without waiting only works once someone is reading it
+        let mut pipe = None;
+        for _ in 0..1200 {
+            pipe = std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&l.manifest).ok();
+            if pipe.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let mut pipe = pipe.expect("kwant never compared the work with what the verdict judged");
+        // Every later read gets the real file again
+        std::fs::rename(&kept, &l.manifest).unwrap();
+        std::fs::write(&l.go, "").unwrap();
+        let landed = next_verdict(e, &l.tid, &l.old).await;
+        pipe.write_all(&std::fs::read(&l.manifest).unwrap()).unwrap();
+        landed
+    };
+    tokio::join!(press, land)
+}
+
+/// recheck-starts-once: the person presses Approve again just as kwant's re-check lands. That
+/// Approve is about the older verdict: it starts no second re-check (one more AI turn, and the
+/// fresh result gone) and names the verdict to approve now.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_approve_as_the_recheck_lands_starts_no_second_one() {
+    let e = setup().await;
+    let l = recheck_about_to_land(&e).await;
+    let ((s, v), fresh) = as_it_lands(&e, &l, approve(&e, &l.tid, &l.old)).await;
+    assert_eq!(rechecks(&e, &l.tid).await, 1, "the re-check that just landed is the only one: {v}");
+    assert_eq!((s, v["code"].as_str(), &v["rechecking"]), (StatusCode::CONFLICT, Some("superseded"), &json!(false)), "{v}");
+    assert_eq!(v["verdict_id"], json!(fresh.id), "names the verdict to approve now: {v}");
+    let (s, v) = approve(&e, &l.tid, &fresh.id).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(state_of(&e, &l.tid).await, "verified");
+}
+
+/// recheck-starts-once: the same for Check again.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_check_again_as_the_recheck_lands_starts_no_second_one() {
+    let e = setup().await;
+    let l = recheck_about_to_land(&e).await;
+    let uri = format!("/api/tasks/{}/checks/run", l.tid);
+    let (r, fresh) = as_it_lands(&e, &l, person(&e, "POST", &uri, Some(json!({})))).await;
+    assert_eq!(rechecks(&e, &l.tid).await, 1, "the re-check that just landed is the only one: {r}");
+    assert_eq!(r["rechecking"], json!(false), "{r}");
+    let (s, v) = approve(&e, &l.tid, &fresh.id).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(state_of(&e, &l.tid).await, "verified");
+}
+
 /// Re-checks are bounded: at most three per run, then the refusal says kwant isn't checking again.
 #[tokio::test]
 async fn kwant_rechecks_a_run_at_most_three_times() {

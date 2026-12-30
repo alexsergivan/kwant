@@ -10,6 +10,11 @@
   - blog: every published post in site-src/blog is built with BlogPosting and breadcrumb JSON-LD, article meta, a 15-70
     character title and 50-160 character description, is linked from blog/index.html and listed in the sitemap and in
     blog/feed.xml (which must parse as RSS); draft posts are nowhere
+  - docs/frameworks.html gives each Framework's version, steps, roles, file folders and stops as packs/methods/<id>/
+    has them, and no role of its own
+
+It also warns, and never fails, about app pictures on evergreen pages (not the changelog or blog) that were last
+changed over 30 days ago.
 
 Run `python3 scripts/check_site.py` after build_site.py (`--drafts` after `build_site.py --drafts`, to check drafts too).
 """
@@ -20,7 +25,9 @@ import json
 import pathlib
 import re
 import struct
+import subprocess
 import sys
+import time
 import urllib.parse
 import xml.etree.ElementTree as ET
 
@@ -232,7 +239,7 @@ def check_release_line(errors):
             + (found[0] if found else "missing")
         )
     exe = build_site.windows_installer()
-    for page in ("index.html", "docs/install.html", "llms.txt"):
+    for page in ("index.html", "docs/install.html", "llms.txt", "llms-full.txt"):
         if exe not in (OUT / page).read_text():
             errors.append(f"{page}: no link to {exe}, the latest Windows installer (run python3 scripts/build_site.py)")
 
@@ -290,6 +297,187 @@ def check_tg(errors, sitemap_urls):
     for asset in re.findall(r'(?:src|href)="(/tg/[^"]+)"', html):
         if not (OUT / asset.lstrip("/")).exists():
             err(f"{asset} not found")
+
+
+def check_faq_llms(errors, sitemap_urls):
+    """FAQ page, llms.txt Common questions, llms-full.txt and the sitemap entries that point at them."""
+    faq = OUT / "faq.html"
+    if not faq.is_file():
+        errors.append("faq.html: missing (run python3 scripts/build_site.py)")
+        return
+    html = faq.read_text()
+    if 'href="/faq"' not in (OUT / "index.html").read_text():
+        errors.append("index.html: footer does not link to /faq")
+    if f"{SITE_URL}/faq" not in sitemap_urls:
+        errors.append("sitemap.xml: missing https://kwant.si/faq")
+    if f"{SITE_URL}/llms-full.txt" not in sitemap_urls:
+        errors.append("sitemap.xml: missing https://kwant.si/llms-full.txt")
+    if '"@type":"FAQPage"' not in html and '"@type": "FAQPage"' not in html:
+        errors.append("faq.html: no FAQPage JSON-LD")
+    questions = len(re.findall(r"<h3[\s>]", html))
+    if questions < 26:
+        errors.append(f"faq.html: {questions} questions, need about 26")
+    llms = (OUT / "llms.txt").read_text()
+    if "## Common questions" not in llms:
+        errors.append("llms.txt: missing Common questions block")
+    if f"{SITE_URL}/faq" not in llms:
+        errors.append("llms.txt: Common questions do not link to /faq")
+    full = OUT / "llms-full.txt"
+    if not full.is_file():
+        errors.append("llms-full.txt: missing (run python3 scripts/build_site.py)")
+        return
+    text = full.read_text()
+    if not text.startswith("# kwant"):
+        errors.append("llms-full.txt: does not start with the llms.txt intro")
+    if "~40 MB" in text or "40 MB download" in text:
+        errors.append("llms-full.txt: still says 40 MB; the download is about 50 MB")
+    for needle in (f"{SITE_URL}/", f"{SITE_URL}/faq", f"{SITE_URL}/features", f"{SITE_URL}/docs/install"):
+        if needle not in text:
+            errors.append(f"llms-full.txt: missing readable text from {needle}")
+    home = (OUT / "index.html").read_text()
+    if ("https://x.com/kwantbot" not in home or '"featureList"' not in home or '"installUrl"' not in home
+            or '"keywords"' not in home):
+        errors.append("index.html: SoftwareApplication JSON-LD is missing keywords, featureList, installUrl or the X account")
+    wikidata = "https://www.wikidata.org/wiki/Q142910925"
+    if wikidata not in home:
+        errors.append("index.html: JSON-LD sameAs is missing the Wikidata item")
+    if wikidata not in llms:
+        errors.append("llms.txt: missing the Wikidata item")
+    if wikidata not in text:
+        errors.append("llms-full.txt: missing the Wikidata item")
+
+
+def framework_stops(m, path, every=False):
+    """The labels of the steps on `path` ("all" or "fewer") a Framework stops after: at every check, or once before
+    building. The same rule as stops_after and build_index in src/server/stage_engine.rs; change them together."""
+    stage = {s["id"]: s for s in m["stages"]}
+    steps = [stage[i] for i in m["tracks"][path]]
+    stops = [i for i, s in enumerate(steps[:-1]) if s["gate"] == "person"]
+    if not every:
+        build = next((i for i, s in enumerate(steps) if s["id"] == "build"), None)
+        if build is None:
+            build = next((i for i, s in enumerate(steps) if s["role_id"] == "dev"), len(steps) - 1)
+        stops = [i for i in stops if i < build][-1:]
+    return ", ".join(steps[i]["label"] for i in stops)
+
+
+def check_framework_stops(errors, text, methods):
+    """The table under "Where it stops for you" has one row per Framework, with the stops the app makes."""
+    section = re.search(r'<h2 id="stops">(.*?)(?=<h2 |</main>|$)', text, re.S)
+    rows = {}
+    for row in re.findall(r"<tr>(.*?)</tr>", section[1] if section else "", re.S):
+        cells = [html.unescape(re.sub(r"<[^>]+>", "", c)).strip() for c in re.findall(r"<td>(.*?)</td>", row, re.S)]
+        if cells:
+            if cells[0] in rows:
+                errors.append(f"docs/frameworks.html: the stops table lists {cells[0]} twice")
+            rows[cells[0]] = cells[1:]
+    for m in methods:
+        before = framework_stops(m, "all")
+        fewer = framework_stops(m, "fewer") if m["tracks"]["fewer"] else before
+        if fewer != before:
+            before += f", or {fewer} with fewer steps"
+        want, got = [before, framework_stops(m, "all", every=True)], rows.pop(m["name"], None)
+        if got != want:
+            errors.append(f'docs/frameworks.html: the stops table should have {m["name"]} | {" | ".join(want)}, '
+                          f'not {" | ".join(got) if got else "no row"} (the gates in packs/methods/{m["id"]}/method.json)')
+    for name in rows:
+        errors.append(f"docs/frameworks.html: the stops table has {name}, which is not a Framework in packs/methods")
+
+
+def check_framework_files(errors, m, block):
+    """The Files line names the folders in method.json's files_line, and any folder inside them is one the
+    Framework's own texts use."""
+    line = re.search(r"<li><strong>Files:</strong>(.*?)</li>", block, re.S)
+    on_page = [html.unescape(c) for c in re.findall(r"<code>(.*?)</code>", line[1] if line else "", re.S)]
+    folders = re.findall(r"(?<!\S)[\w.-]+(?:/[\w.-]+)*/(?!\S)", m["files_line"])
+    for folder in folders:
+        if folder not in on_page:
+            errors.append(f'docs/frameworks.html: {m["name"]} should name the folder {folder} (packs/methods/{m["id"]}/method.json)')
+    texts = "\n".join(p.read_text() for p in sorted((ROOT / "packs/methods" / m["id"]).rglob("*.md")))
+    for code in on_page:
+        if code not in folders and not (code.startswith(tuple(folders)) and code in texts):
+            errors.append(f'docs/frameworks.html: {m["name"]} names {code}, which is not a folder it writes to (packs/methods/{m["id"]}/)')
+
+
+def check_frameworks(errors):
+    """docs/frameworks.html says what packs/methods/<id>/method.json says: each Framework's version, its steps (and
+    the fewer-steps path) in order, which role does each step, its file folders and where it stops."""
+    text = (OUT / "docs/frameworks.html").read_text()
+    methods = []
+    for path in sorted((ROOT / "packs/methods").glob("*/method.json")):
+        m = json.loads(path.read_text())
+        methods.append(m)
+        block = re.search(rf'<h2 id="{re.escape(m["id"])}">(.*?)(?=<h2 |<div class="note)', text, re.S)
+        if not block:
+            errors.append(f'docs/frameworks.html: no section for {m["name"]}')
+            continue
+        section = html.unescape(re.sub(r"<[^>]+>", "", block[1]))
+        label = {s["id"]: s["label"] for s in m["stages"]}
+        want = ["Steps: " + " → ".join(label[i] for i in m["tracks"]["all"])]
+        if m["tracks"]["fewer"]:
+            want.append("Fewer steps: " + " → ".join(label[i] for i in m["tracks"]["fewer"]))
+        elif "Fewer steps:" in section:
+            errors.append(f'docs/frameworks.html: {m["name"]} has one path, the page lists fewer steps')
+        for role in m["roles"]:
+            does = [s["label"] for s in m["stages"] if s["role_id"] == role["role_id"]]
+            want.append(f'{role["label"]}: ' + (", ".join(does) + "." if does else ""))
+        if m["source"]:
+            want.append(f'{m["name"]} {m["source"]["version"]} by {m["source"]["attribution"]} ({m["source"]["license"]})')
+        lines = section.splitlines()
+        for w in want:
+            # A steps line must match to its end, so an extra step on the page is caught too.
+            if not (any(line.strip() == w for line in lines) if "teps: " in w else w in section):
+                errors.append(f'docs/frameworks.html: {m["name"]} should say "{w}" (packs/methods/{m["id"]}/method.json)')
+        roles = [r["label"] for r in m["roles"]]
+        who = next((line for line in lines if "Who does what: " in line), "").partition("Who does what: ")[2]
+        for name in re.findall(r"([^:.,]+):", who):
+            if name.strip() in roles:
+                roles.remove(name.strip())  # so a role listed twice is caught too
+            else:
+                errors.append(f'docs/frameworks.html: {m["name"]} has an extra role, {name.strip()} (packs/methods/{m["id"]}/method.json)')
+        check_framework_files(errors, m, block[1])
+    check_framework_stops(errors, text, methods)
+
+
+PICTURE_MAX_AGE_DAYS = 30
+
+
+def picture_age_warnings(root=ROOT, now=None):
+    """App pictures go stale quietly, so name the old ones on evergreen pages. A warning, never a failure."""
+    def git(*args):
+        return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=True).stdout
+
+    try:
+        # A shallow clone dates every file at its oldest commit, which would call old pictures fresh.
+        if git("rev-parse", "--is-shallow-repository").strip() == "true":
+            return ["picture age not checked: this is a shallow clone"]
+        log = git("log", "--format=%x00%ct", "--name-only", "HEAD", "--", "site/assets/media")
+    except (OSError, subprocess.CalledProcessError):
+        return ["picture age not checked: no git history here"]
+    changed = {}
+    for commit in log.split("\0")[1:]:
+        when, *files = commit.split()
+        for f in files:
+            name = f.rsplit("/", 1)[-1]
+            changed[name] = max(changed.get(name, 0), int(when))
+    site = pathlib.Path(root) / "site"
+    newest = {}
+    for page in site.rglob("*.html"):
+        rel = page.relative_to(site).as_posix()
+        if rel == "changelog.html" or rel.startswith(("blog/", "tg/")):
+            continue  # they keep the pictures of their day
+        for f in re.findall(r"assets/media/([A-Za-z0-9._-]+)", page.read_text(encoding="utf-8")):
+            name = re.sub(r"(-poster)?(-\d{3,4})?\.(webp|png|jpe?g|mp4)$", "", f)
+            if name == f or name.startswith("open-anyway-") or f not in changed:
+                continue  # not a picture, macOS's own screen, or not committed yet
+            # One re-shot size or poster means the picture was re-shot.
+            newest[name] = max(newest.get(name, 0), changed[f])
+    now = time.time() if now is None else now
+    ages = sorted(((int((now - when) // 86400), name) for name, when in newest.items()), key=lambda a: (-a[0], a[1]))
+    old = [f"{name} ({days}d)" for days, name in ages if days > PICTURE_MAX_AGE_DAYS]
+    if not old:
+        return []
+    return [f"{len(old)} of {len(newest)} pictures on evergreen pages are over {PICTURE_MAX_AGE_DAYS} days old: {', '.join(old)}"]
 
 
 def main():
@@ -369,6 +557,8 @@ def main():
             errors.append(f"sitemap.xml: {url} has no page")
     check_blog(errors, sitemap_urls, drafts)
     check_tg(errors, sitemap_urls)
+    check_frameworks(errors)
+    check_faq_llms(errors, sitemap_urls)
     robots = (OUT / "robots.txt").read_text()
     if f"Sitemap: {SITE_URL}/sitemap.xml" not in robots or "Disallow: /\n" in robots:
         errors.append("robots.txt: missing sitemap line or blocks the site")
@@ -377,7 +567,7 @@ def main():
     # before the site PR lands. The release script runs site_release_gate.py strictly.
     import site_release_gate
 
-    for gap in site_release_gate.gaps():
+    for gap in site_release_gate.gaps() + picture_age_warnings():
         print("WARN", gap)
     for e in errors:
         print("FAIL", e)

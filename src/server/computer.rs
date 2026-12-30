@@ -341,10 +341,12 @@ async fn approve_local_shell_with(
     if let Some((_, card)) = &floor {
         details["prod_floor"] = card.clone();
     }
-    let floor_grant = floor
-        .as_ref()
-        .filter(|_| payment.is_none() && tier.is_none())
-        .and_then(|(_, card)| super::dev::floor::grant_key(card));
+    // push-card-links-its-own-push: as in `BrokerApprover::classified`
+    if floor.is_some() || payment.is_some() {
+        details["has_push"] = json!(super::dev::prepush::call_has_push("", "execute_shell", &details["arguments"], Some(cwd)));
+    }
+    let grantable = floor.as_ref().filter(|_| payment.is_none() && tier.is_none()).map(|(_, card)| card);
+    let floor_grant = grantable.and_then(super::dev::floor::grant_key);
     if let Some(key) = &floor_grant {
         details["grant"] = key.details();
     }
@@ -388,14 +390,11 @@ async fn approve_local_shell_with(
             return true;
         }
     }
-    if let Some(key) = &floor_grant {
-        let mine = state.broker.is_allowed_bot_wide(target_id, key).await;
-        if mine || state.broker.is_allowed_team_wide(target_id, key).await {
-            tracing::info!(target = %target_id, grant = %key.target, team = !mine, "ran a local command without a card: production step always allowed for this bot in this space");
-            details["prod_floor"]["allowed_by_grant"] = super::dev::floor::grant_audit(key);
-            if !mine {
-                details["prod_floor"]["allowed_by_grant"]["scope"] = json!("team");
-            }
+    // Every kind of step it takes, not only the card's own
+    if let Some(card) = grantable {
+        if let Some(audit) = super::dev::floor::allowed_by_grants(&state.broker, target_id, card).await {
+            tracing::info!(target = %target_id, grant = %audit, "ran a local command without a card: production step always allowed for this bot in this space");
+            details["prod_floor"]["allowed_by_grant"] = audit;
             let record = NewApproval { turn_id: String::new(), kwant_id: target_id.to_string(), tool_name: "execute_shell".into(), parameters: details };
             if let Err(e) = state.db.save_auto_allowed(&record).await {
                 tracing::warn!(error = %e, "could not record a production command that ran on its grant");

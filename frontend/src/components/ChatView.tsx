@@ -3,6 +3,7 @@ import { Message } from './Message';
 import type { PlainError } from '../plainWords';
 import { parseWatchMeta, type WatchMeta } from '../missionWatch';
 import { flushSync } from 'react-dom';
+import { useHeaderFit } from '../headerFit';
 import { useHosted } from '../hosted';
 import { createStreamText, useStreamPart, useStreamThinking, useStreamWriting, type StreamText, type StreamView } from '../streamText';
 import { queuedText } from '../claudeVm';
@@ -32,7 +33,7 @@ import { moodNoticed } from '../kwantMood';
 import { perkBot } from '../avatarLife';
 import { newestReplyIds } from '../avatarFaces';
 import { ComposerPlusMenu } from './ComposerPlusMenu';
-import { PHONE_QUERY, SM_QUERY, TOUCH_QUERY } from '../layout';
+import { LOW_QUERY, PHONE_QUERY, SM_QUERY, TOUCH_QUERY } from '../layout';
 import { useMedia } from '../useMedia';
 import { accountNeededPlaceholder, answersChip, composerStacked, fitPlaceholder, hintLearned, hintLineShows, keyboardMode, markHintLearned, measureText16, phonePlaceholder, suggestedShows } from '../composer';
 import { ModernApprovalCard, PendingApproval, approvalAction } from './ModernApprovalCard';
@@ -41,6 +42,7 @@ import { deskGuestOf, deskHandoff, deskSentTo } from '../deskThread';
 import { DeskHandoffChip, DeskReplyComposer, DeskSentRow, useDeskThread } from './DeskReplyComposer';
 import { MentionPopover, MentionItem } from './MentionPopover';
 import { mentionHandle } from '../mentionHandle';
+import { isTyped, matchesTyped, nameAtStart, nameBeingTyped, splitAtNames } from '../atNames';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { BubbleFold } from './BubbleFold';
 import { StreamMarkdown } from './StreamMarkdown';
@@ -55,8 +57,8 @@ import { PanelTab, PanelView, chatFiles, chosenPanelView, rememberPanelView, sav
 import { playSfx } from '../audio/chiptune';
 import { groupDiscussionThreads, stripDiscussionMarkers } from '../discussionThreads';
 import { PinnedInstructions, PinnedItem } from './Instructions';
-import { DelegationMeta, parseDelegationMeta } from '../threads';
-import { QuestionMeta, foldedAnswerIds, parseMetaObject, parseQuestionMeta } from '../questions';
+import { DelegationMeta, notStartedReason, parseDelegationMeta } from '../threads';
+import { QuestionMeta, answerCardId, foldedAnswerIds, foldedAnswerTexts, parseMetaObject, parseQuestionMeta } from '../questions';
 import { fromTelegram, sentToTelegram } from '../telegram';
 import { AllowedFromTelegram, AllowedInApp, DeniedInApp, ViaTelegram } from './TelegramMarks';
 import { RefusedCustomerCall } from './RefusedCustomerCall';
@@ -94,6 +96,7 @@ import {
   ATTACH_TITLE,
 } from '../attachments';
 import type { Attachment } from '../attachments';
+import { dropDraftUpload, patchDraftUpload, trackUpload, useComposerDraft } from '../composerDrafts';
 import type { PointSink } from './PointLayer';
 import { DropRecipient, FOLDER_NOTE, dragHasFiles, dropAnnouncement, dropCard, leaveMs, modalOpen, previewDrag, splitDrop, windowDragWatch } from '../dragPreview';
 import { DropBot, DropLayer, DropPhase } from './DropLayer';
@@ -130,6 +133,7 @@ import { chainBudgetApi, parseBudgetPaused, parseHandoffCapped } from '../chainB
 import { parseSpendStopped } from '../spendStop';
 import { SpendStoppedNotice } from './SpendStop';
 import { awayApi } from '../away';
+import { NOT_NOW } from '../checkFirst';
 import { parseBudgetNotice } from '../botBudget';
 import { BudgetNotice, BudgetPausedBanner, useBudgets } from './BotBudget';
 import { isSystemNotice, parseExpiredApproval, parseInterruption, retryTargets } from '../interruptions';
@@ -139,8 +143,8 @@ import { IDEA_MAX, isIdeaCommand } from '../ideas';
 import { ideaBlockedLine, ideaLength } from '../ideaShell';
 import { JarIcon } from './JarIcon';
 import { consultedNames, hideStreamingDecisions, messageDecisions, parseWorkAhead } from '../decideFirst';
-import { approvalScrollAction, fullyVisible, streamView, holdPlaceBy, inputStopsFollowing, isAtBottom, isNearBottom, lazyRowsHold, nextFollowing, scrollIntent } from '../approvalVisibility';
-import { approvalPillShows, isBlockedOnPerson, replyPlaceholder, stripOnlyGaveUpNotice, stripStepsAside } from '../askHere';
+import { approvalScrollAction, fullyVisible, streamView, holdPlaceBy, inputStopsFollowing, isAtBottom, isNearBottom, lazyRowsHold, movedByShrinking, nextFollowing, roomForCards, scrollIntent } from '../approvalVisibility';
+import { approvalPillShows, isBlockedOnPerson, isolationCardAsks, replyPlaceholder, stripOnlyGaveUpNotice, stripStepsAside } from '../askHere';
 import { DecidingLine, DecisionChips, WorkAheadBody } from './Proactive';
 import { RouteChoiceMeta, parseRouteChoiceMeta, questionsOfReplies } from '../routeChoice';
 import { SmartActionsSlot } from './results/SmartActions';
@@ -172,6 +176,7 @@ import { StepsPath } from '../stepsPath';
 import { lazyPreload } from '../lazyPreload';
 import { catalogRowsOf, engineRows, modelChipLabel as chipLabelOf, preloadCatalog, replyModelName, subscribeCatalogRows, whenIdle } from '../modelPick';
 import { type EngineInfo } from '../engines';
+import { leaveToIme } from '../ime';
 import { type Profile } from '../profiles';
 import { REPLY_GRACE_MS, lastReplyId, removedWords, turnEndWords, type RemovedBot } from '../botRemoved';
 
@@ -221,6 +226,12 @@ export interface SendOptions {
   replyTo?: ChatMessage;
   /** steps-path-chip: the steps the person picked for this message; absent when the lead picks. */
   stepsPath?: 'all' | 'fewer';
+  /** Retry: the person's last message again. The server refuses it while the chat asks to check a step first, and the app asks. */
+  retry?: boolean;
+  /** Retry above the message box: the "needs you" item it belongs to. If that was closed meanwhile, nothing is sent and the server's sentence comes back. */
+  waitingId?: string;
+  /** The person answered that question with Not now: nothing was sent, and that is no failure. */
+  onNotNow?: () => void;
 }
 
 /** The open chat's turn is waiting for a free slot. */
@@ -528,7 +539,7 @@ export interface ChatViewProps {
   /** P6: turns waiting behind the reply that runs in this chat, oldest first. Drawn under that reply. */
   queuedBeside?: QueuedState[];
   /** Draws a delegation note or result (messages with delegation `meta`). */
-  renderDelegation?: (msg: ChatMessage, meta: DelegationMeta, flash: boolean) => React.ReactNode;
+  renderDelegation?: (msg: ChatMessage, meta: DelegationMeta, flash: boolean, reasonBelow: boolean) => React.ReactNode;
   /** Draws a bot's question card (messages with `ask_user` meta). */
   renderQuestion?: (msg: ChatMessage, meta: QuestionMeta, flash: boolean) => React.ReactNode;
   /** Draws a bot's tool suggestion card (messages with `mcp_suggestion` meta). */
@@ -624,9 +635,9 @@ export interface ChatViewProps {
 
 export const renderFormattedText = (text: string): React.ReactNode => {
   if (!text) return null;
-  const parts = text.split(/(@[a-zA-Z0-9_-]+)/g);
+  const parts = splitAtNames(text);
   return parts.map((part, index) => {
-    if (part.startsWith('@') && /^@[a-zA-Z0-9_-]+$/.test(part)) {
+    if (index % 2) {
       return (
         <span
           key={index}
@@ -1037,7 +1048,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
     showBrowser();
   }, [vmPagePick, showBrowser]);
 
-  const [inputVal, setInputVal] = useState('');
+  // draft-stays-in-its-chat: the words and files belong to the open chat, and so do these setters.
+  const composer = useComposerDraft(spaceId, contextKey);
+  const { text: inputVal, uploads } = composer.draft;
+  const { setText: setInputVal, setUploads } = composer;
   const [modelOpen, setModelOpen] = useState(false);
   const [skillsOpen, setSkillsOpen] = useState(false);
   // Once opened, each stays mounted (closed), so it keeps its state and the catalog is read once.
@@ -1045,6 +1059,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [skillsSeen, setSkillsSeen] = useState(false);
   // Kept per space outside this view: the status bar names the bot's model from the same rows.
   const catalogRows = useSyncExternalStore(subscribeCatalogRows, () => catalogRowsOf(spaceId), () => null);
+  // Up here because the rows read it too: on kwant Cloud a reply's Details call the AI "kwant AI" (rowDeps).
+  const { hosted } = useHosted();
   // Declared up here and kept stable: renderMessage (Details' Ran on) reads it as well as the Model chip, and it is in rowDeps.
   const fallbackRows = useMemo(() => engineRows(enginesProp, profilesProp), [enginesProp, profilesProp]);
   // settings-model-name-match: the catalog's names reach the chip and the bar before the big picker is opened.
@@ -1055,6 +1071,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // rows while in use. Desktop never changes.
   const phone = useMedia(PHONE_QUERY);
   const touch = useMedia(TOUCH_QUERY);
+  const low = useMedia(LOW_QUERY);
   // 33q: a row draws only the avatar this width shows (gutter from `sm` up, name line below), not both behind CSS.
   const wideRows = useMedia(SM_QUERY);
 
@@ -1102,10 +1119,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [fieldWidth, setFieldWidth] = useState(0);
   // composer-diet b: the hint line under the field is learned once; the first sent message puts it away for good.
   const [hintDone, setHintDone] = useState(hintLearned);
-  const [uploads, setUploads] = useState<PendingUpload[]>([]);
   const stacked = composerStacked({ phone, focused: composerFocused, hasContent: inputVal.length > 0 || uploads.length > 0 });
   const [uploadNote, setUploadNote] = useState<string | null>(null);
-  const uploadFiles = useRef(new Map<string, { file: File; abort: AbortController }>());
   const fileInputRef = useRef<HTMLInputElement>(null);
   // 0.8.0 drag and drop (Mira's design): the window knows a file drag is in it; this chat knows the
   // pointer is over its column (header, list and composer, not a side pane).
@@ -1124,6 +1139,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     flushSync(() => setOverChat(v));
   };
   const headerRef = useRef<HTMLDivElement>(null);
+  useHeaderFit(headerRef);
   const columnRef = useRef<HTMLDivElement>(null);
   const composerWrapRef = useRef<HTMLDivElement>(null);
   const { byBot: budgetsByBot } = useBudgets();
@@ -1133,14 +1149,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // line, a reply chip, the Needs-you card) keeps the newest line in view.
   const [composerRoom, setComposerRoom] = useState(0);
   // Rigel F1: read by the approval check, whose closure can be older than the last measure.
+  // What the composer covers now. The room is the same, except around a sealed box card (roomForCards).
   const composerRoomRef = useRef(0);
-  composerRoomRef.current = composerRoom;
   useLayoutEffect(() => {
     const wrap = composerWrapRef.current;
     if (!wrap) return;
     const measure = () => {
-      const h = Math.ceil(wrap.offsetHeight);
-      setComposerRoom((was) => (Math.abs(was - h) >= 1 ? h : was));
+      composerRoomRef.current = Math.ceil(wrap.offsetHeight);
+      checkApprovalVisible('resize');
     };
     measure();
     if (typeof ResizeObserver === 'undefined') return;
@@ -1393,16 +1409,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const chipUndo = useRef<{ before: string; after: string } | null>(null);
   const chipClose = useRef<'pick' | 'dismiss' | null>(null);
 
-  const checkMention = (text: string, cursorPos: number | null) => {
+  // `composing`: a dead key waits for its letter (´ before é), so the list stays open meanwhile.
+  const checkMention = (text: string, cursorPos: number | null, composing = false) => {
     if (cursorPos === null || cursorPos === undefined) {
       setMentionQuery(null);
       setMentionStartIndex(-1);
       return;
     }
     const textBeforeCursor = text.slice(0, cursorPos);
-    const match = textBeforeCursor.match(/(?:^|\s)@([a-zA-Z0-9_-]*)$/);
-    if (match) {
-      const query = match[1];
+    const query = nameBeingTyped(textBeforeCursor, composing);
+    if (query !== null) {
       const atIndex = textBeforeCursor.lastIndexOf('@');
       setMentionQuery(query);
       setMentionStartIndex(atIndex);
@@ -1413,15 +1429,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
 
   const matchingItems = mentionQuery !== null
-    ? mentionItems.filter((item) => {
-        const q = mentionQuery.toLowerCase();
-        return (
-          item.name.toLowerCase().includes(q) ||
-          (item.handle?.toLowerCase().includes(q) ?? false) ||
-          (item.title && item.title.toLowerCase().includes(q)) ||
-          (item.goodAt?.some((g) => g.toLowerCase().includes(q)) ?? false)
-        );
-      })
+    ? mentionItems.filter((item) => matchesTyped(mentionQuery, item, [item.title ?? '', ...(item.goodAt ?? [])]))
     : [];
 
   const isMentionOpen = mentionQuery !== null && matchingItems.length > 0;
@@ -1438,6 +1446,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // QA F1: a slow send that fails after the person moved to another chat must not put its text into that chat.
   const contextKeyRef = useRef(contextKey);
   contextKeyRef.current = contextKey;
+  // Gone from the page, no chat is open here: a send that fails after that only gives its draft back.
+  useLayoutEffect(() => {
+    contextKeyRef.current = contextKey;
+    return () => {
+      contextKeyRef.current = undefined;
+    };
+  }, [contextKey]);
   const handleSelectMention = (item: MentionItem) => {
     if (mentionStartIndex < 0) return;
     const cursorPos = textareaRef.current?.selectionStart ?? inputVal.length;
@@ -1476,12 +1491,19 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const writing = useStreamWriting(stream, shownWords) || (!streamProp && !!shownWords(streamingTextProp).trim());
   const thinking = useStreamThinking(stream) || (!streamProp && !!streamingThinkingProp);
   const lastScrollTopRef = useRef(0);
+  // The chat's box (width x height) when it last scrolled or changed size. A scroll that comes with another box is the
+  // resize's, unless a jump runs: a search hit's jump stops following by its own scroll.
+  const lastBoxRef = useRef('');
+  const boxOf = (el: HTMLElement) => `${el.clientWidth}x${el.clientHeight}`;
   // The empty chat's home and Get started open at their top: on a phone both are taller than the screen, and their heads come first (13d, 29u).
   const homeShowingRef = useRef(false);
   const pinToBottom = (el: HTMLDivElement) => {
     el.scrollTop = homeShowingRef.current ? 0 : el.scrollHeight;
     lastScrollTopRef.current = el.scrollTop;
+    lastHeightRef.current = el.scrollHeight;
   };
+  // The chat's height when it last scrolled: a view that moves up as the chat gets shorter wasn't scrolled by anyone.
+  const lastHeightRef = useRef(0);
   // C1: the composer grew or shrank (its room is the stream's bottom padding): keep following the bottom.
   useLayoutEffect(() => {
     if (scrollRef.current && stickRef.current) pinToBottom(scrollRef.current);
@@ -1555,6 +1577,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const box = scrollRef.current;
     if (reduce || !box) {
       target.scrollIntoView({ block, behavior: 'auto' });
+      // A tall message just above gets its real height a moment later and pushes the target away: land once more,
+      // unless the reader moved.
+      const again = window.setTimeout(() => {
+        drop();
+        if (target.isConnected) target.scrollIntoView({ block, behavior: 'auto' });
+      }, 200);
+      const drop = () => {
+        window.clearTimeout(again);
+        if (jumpEndRef.current === drop) jumpEndRef.current = null;
+      };
+      jumpEndRef.current = drop;
       return;
     }
     jumpingRef.current = true;
@@ -1565,14 +1598,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
       box.removeEventListener('scrollend', onEnd);
       window.clearTimeout(t);
       if (jumpEndRef.current === stop) jumpEndRef.current = null;
-      // Only when the scroll got there: a reader who scrolled away mid-jump is not pulled back.
-      if (settle && target.isConnected && onScreen(target, box)) target.scrollIntoView({ block, behavior: 'auto' });
+      // A reader who scrolled away mid-jump is not pulled back: their own input ends the jump first (`stop`).
+      if (settle && target.isConnected) target.scrollIntoView({ block, behavior: 'auto' });
       jumpingRef.current = false;
     };
-    // A scrollend with the target still off screen (a wheel mid-jump can end one early while the jump goes on) waits
-    // for the next; the timer is the last word.
+    // A scrollend with the target still off screen: rows that settled on the way moved it past where the scroll was
+    // heading. A moment for the reader to take over, then it lands on the real heights.
     const onEnd = () => {
-      if (target.isConnected && onScreen(target, box)) end(true);
+      if (!target.isConnected) return;
+      if (onScreen(target, box)) return end(true);
+      window.clearTimeout(t);
+      t = window.setTimeout(() => end(true), 100);
     };
     const stop = () => end(false);
     jumpEndRef.current = stop;
@@ -1593,38 +1629,121 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // Read through a ref: the ResizeObserver keeps the measuring function from an earlier render.
   const holdCardRef = useRef(stripHoldCard);
   holdCardRef.current = stripHoldCard;
+  // isolation-notice-once: which of these cards (isolationCardAsks, below) are on screen, their message ids joined.
+  const isolationCardsRef = useRef<string[]>([]);
+  const [isolationInView, setIsolationInView] = useState('');
+  // The strip as drawn (its asks, and those left to a card), and its height when the chat is at the bottom.
+  const stripNowRef = useRef({ asks: '', count: 0, onCards: '' });
+  const cardsSoonRef = useRef(false);
+  const stripAtBottomRef = useRef<{ asks: string; height: number } | null>(null);
   const approvalKey = pendingApprovals.map((a) => a.id).join(',');
-  const checkApprovalVisible = () => {
+  /** What the strip above the box takes up now, with its margins. */
+  const stripHeight = () => {
+    const strip = stripSlotRef.current?.querySelector<HTMLElement>('[data-needs-you-strip]');
+    const css = strip?.offsetHeight ? getComputedStyle(strip) : null;
+    return css ? strip!.offsetHeight + parseFloat(css.marginTop) + parseFloat(css.marginBottom) : 0;
+  };
+  /** The held push's button row, while its card is in this chat. */
+  const holdActions = () => {
+    const id = holdCardRef.current;
+    const row = id ? document.getElementById(`prepush-${id}`)?.querySelector<HTMLElement>('[data-prepush-actions]') : null;
+    return row && scrollRef.current?.contains(row) ? row : null;
+  };
+  const checkApprovalVisible = (from?: 'scroll' | 'resize') => {
     const el = scrollRef.current;
     if (!el) return;
     // Rigel F1: the floating composer covers the last composerRoom px of the stream, so a row in that band is not
     // on screen (and the "Approval waiting" pointer shows for it).
     const view = streamView(el.getBoundingClientRect(), composerRoomRef.current);
     const rows = Array.from(el.querySelectorAll<HTMLElement>('[data-approval-actions]'));
+    const holdRow = holdActions();
+    // Rows coming into view have an estimated height until the frame is drawn, and settling to the height they had before
+    // tells no observer. So after a scroll, and when the composer changes (rows above may have settled and not be held in
+    // place yet), whether a card is on screen is judged right after the frame. One way for every card the strip leaves to.
+    if (from && (rows.length || holdRow || isolationCardsRef.current.length)) {
+      if (!cardsSoonRef.current) {
+        cardsSoonRef.current = true;
+        requestAnimationFrame(() =>
+          setTimeout(() => {
+            cardsSoonRef.current = false;
+            checkApprovalVisible();
+          }),
+        );
+      }
+      if (from === 'scroll') return;
+    }
     const buttonsVisible = rows.some((r) => fullyVisible(r.getBoundingClientRect(), view));
     const action = approvalScrollAction({ waiting: rows.length, following: stickRef.current, buttonsVisible });
     setApprovalOffscreen(action === 'notify');
     setApprovalCardInView(buttonsVisible);
     setFollowingCard(stickRef.current && rows.length > 0);
-    const holdId = holdCardRef.current;
-    const holdRow = holdId ? document.getElementById(`prepush-${holdId}`)?.querySelector<HTMLElement>('[data-prepush-actions]') : null;
-    const holdHere = !!holdRow && el.contains(holdRow);
-    setHoldInView(holdHere && fullyVisible(holdRow!.getBoundingClientRect(), view));
-    setFollowingHold(holdHere && stickRef.current);
+    setHoldInView(!!holdRow && fullyVisible(holdRow.getBoundingClientRect(), view));
+    setFollowingHold(!!holdRow && stickRef.current);
+    // isolation-notice-once: the strip leaves its cards' failures out while they're on screen, and the room under the
+    // chat stays the same as it comes and goes.
+    // Measured now, with the strip below: a strip that just left is still in the last measure.
+    const cover = Math.ceil(composerWrapRef.current?.offsetHeight ?? composerRoomRef.current);
+    let room = cover;
+    let inView: string[] = [];
+    const cards = isolationCardsRef.current.flatMap((id) => {
+      const card = el.querySelector(`[data-isolation-notice][data-message-id="${CSS.escape(id)}"]`);
+      const box = (card?.querySelector('[data-isolation-action="retry"]') ?? card)?.getBoundingClientRect();
+      const top = el.getBoundingClientRect().top;
+      return box ? [{ id, top: box.top - top, bottom: box.bottom - top }] : [];
+    });
+    if (cards.length) {
+      const height = stripHeight();
+      const now = stripNowRef.current;
+      const known = stripAtBottomRef.current;
+      const at = roomForCards({
+        scroll: el,
+        padding: parseFloat(el.style.paddingBottom) || 0,
+        clear: STREAM_CLEAR,
+        composer: cover - height,
+        strip: known?.asks === now.asks ? known.height : height,
+        onlyCards: now.count === cards.length,
+        cards,
+        following: stickRef.current,
+      });
+      // The strip as it is at the bottom of the chat: its height is the one to keep room for.
+      if (now.onCards === at.atBottom.join(' ')) {
+        stripAtBottomRef.current = { asks: now.asks, height };
+        at.room = cover;
+      }
+      ({ room, onScreen: inView } = at);
+    }
+    if (from !== 'resize' || !cards.length) setIsolationInView(inView.join(' '));
+    setComposerRoom((was) => (Math.abs(was - room) >= 1 ? Math.ceil(room) : was));
+  };
+  /** How much taller rows are now than when last measured (px): one drawn at its estimate again, until it settles. */
+  const rowsGrown = (el: HTMLElement) => {
+    let px = 0;
+    el.querySelectorAll('[data-message-id]').forEach((r) => {
+      const h = r.getBoundingClientRect().height;
+      px += Math.max(0, h - (rowHeightsRef.current.get(r) ?? h));
+    });
+    return px;
   };
   const onScroll = () => {
     const el = scrollRef.current;
     if (el) {
       // 33q: during a jump up, a move down at the bottom is the reader taking over (the jump itself only goes up).
       const backDown = jumpingRef.current && jumpUpRef.current && isNearBottom(el) && el.scrollTop > lastScrollTopRef.current + 1;
+      // The chat got shorter under a reader who follows it, and that moved the view: back to the newest message.
+      const was = { scrollTop: lastScrollTopRef.current, scrollHeight: lastHeightRef.current };
+      if (stickRef.current && !jumpingRef.current && el.scrollTop < was.scrollTop - 1 && movedByShrinking(was, el, rowsGrown(el))) pinToBottom(el);
+      lastHeightRef.current = el.scrollHeight;
       stickRef.current = nextFollowing(stickRef.current, {
-        nearBottom: isNearBottom(el),
+        // The strip leaves once the chat follows its card, and takes its room along: that much is no distance to scroll.
+        nearBottom: isNearBottom(el, (stripOnlyApproval && el.querySelector('[data-approval-actions]')) || holdActions() ? stripHeight() : 0),
         atBottom: isAtBottom(el),
         scrollTop: el.scrollTop,
         lastScrollTop: lastScrollTopRef.current,
         user: userScrolling(),
+        resized: !!lastBoxRef.current && boxOf(el) !== lastBoxRef.current && !jumpEndRef.current,
       });
       lastScrollTopRef.current = el.scrollTop;
+      lastBoxRef.current = boxOf(el);
       // A scroll event at the very position the place was taken at is one the chat made itself (33k's restore, a
       // hold) arriving late: rows that settled since must still be held against that place, not baked into a new one.
       const p = placeRef.current;
@@ -1635,7 +1754,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         else if (jumpLeftRef.current || backDown) jumpEndRef.current?.();
       }
     }
-    checkApprovalVisible();
+    checkApprovalVisible('scroll');
   };
   // Phone (0.6.13 spec A3/C2): the working strip is the one live line, so the stream drops what repeats it.
   // (`phone` is the A1 PHONE_QUERY flag above).
@@ -1728,13 +1847,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
     holdInView,
     followingHold,
   }) || gaveUpInChat;
+  // The strip's line to another place stays without it, except where that takes the room the card's buttons need.
+  const lineAside = stripAside && (kbd || low);
   // thread-waiting-once (Mira's m6): the strip shows the same question, so the banner isn't drawn; the strip takes
   // its Stop (not in a thread: the thread header has Stop) and the team rail. Without the strip the banner stays.
   const bannerYields = bannerYieldsToStrip({ askOnly, askerId: awaitingBot?.id, stripQuestionBots, stripAside });
   const stripNode =
-    bannerYields && React.isValidElement<NeedsYouStripProps>(needsYouStrip)
+    (bannerYields || isolationInView) && React.isValidElement<NeedsYouStripProps>(needsYouStrip)
       ? React.cloneElement(needsYouStrip, {
-          waitTurn: { bot: awaitingBot!.id, rail: askRail, stopLabel: waitingStopLabel(teamChat), onStop: threadKind ? undefined : onCancelDiscussion },
+          ...(isolationInView && { onCards: isolationInView.split(' ') }),
+          ...(bannerYields && {
+            waitTurn: { bot: awaitingBot!.id, rail: askRail, stopLabel: waitingStopLabel(teamChat), onStop: threadKind ? undefined : onCancelDiscussion },
+          }),
         })
       : needsYouStrip;
   const stripSlotRef = useRef<HTMLDivElement | null>(null);
@@ -1743,10 +1867,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // composer (as when the strip leaves), never to the page body.
   useLayoutEffect(() => {
     if (!stripAside || !stripHadFocusRef.current) return;
-    stripHadFocusRef.current = false;
     const a = document.activeElement;
+    // The line to another place stays on screen, and so does focus on its Open, until the line goes too.
+    if (!lineAside && a?.closest('[data-needs-elsewhere]')) return;
+    stripHadFocusRef.current = false;
     if (!a || a === document.body || stripSlotRef.current?.contains(a)) textareaRef.current?.focus({ preventScroll: true });
-  }, [stripAside]);
+  }, [stripAside, lineAside]);
   // The running turn's summary line (WorkingStrip): inside the composer section, right above the box.
   const budgetBanner = chatBudget?.state === 'paused' ? <BudgetPausedBanner budget={chatBudget} onRaise={onRaiseBudget} /> : null;
   // Waiting state: the banner says whose move it is, so no strip and no running clock.
@@ -1786,6 +1912,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const el = scrollRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(() => {
+      lastBoxRef.current = boxOf(el);
       if (stickRef.current) pinToBottom(el);
       else holdPlace();
       checkApprovalVisible();
@@ -1817,6 +1944,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
       // Reading: every callback, also a row's first one. Rows come under watch after they're drawn (this effect),
       // so a new row that settled in between is no "change" here, yet it moved the messages below it.
       else if (!stickRef.current) holdPlace();
+      // Rows that settle move a card without a scroll event.
+      if (isolationCardsRef.current.length) checkApprovalVisible();
     });
     el.querySelectorAll('[data-message-id]').forEach((r) => {
       if (!heights.has(r)) heights.set(r, r.getBoundingClientRect().height);
@@ -1850,6 +1979,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
     };
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
+      // The reader moves on without a scroll this chat is told about: Tab takes the view along with the focus, and
+      // PageDown and the like scroll the chat from a focused button too. A running jump ends there.
+      const tabbed = e.key === 'Tab' && !e.ctrlKey && !e.altKey && !e.metaKey;
+      const fromButton = !!t && t.tagName === 'BUTTON' && el.contains(t) && e.key !== ' ' && !!scrollIntent({ kind: 'key', key: e.key });
+      if (tabbed || fromButton) jumpEndRef.current?.();
       // Only keys that scroll this chat: focus in it, or nowhere (the page). A focused button or field keeps its keys.
       if (t && t !== document.body && !el.contains(t)) return;
       const editable = !!t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(t.tagName));
@@ -1857,6 +1991,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     };
     // The scrollbar: a press on the scroller itself, right of its content box (rows cover the rest).
     const onDown = (e: PointerEvent) => {
+      // The middle button starts the browser's own autoscroll, from anywhere in the chat.
+      if (e.button === 1) jumpEndRef.current?.();
       if (e.target !== el || e.offsetX < el.clientWidth) return;
       scrollbarDragRef.current = true;
       took('up');
@@ -2044,6 +2180,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     });
     return () => cancelAnimationFrame(f);
   }, [flashNext]);
+  // An answer given on a question card has no row of its own (14c), so a jump to it lands on that card.
+  const landingId = (id: string) => (renderQuestion ? answerCardId(messages, id) : id);
   useEffect(() => {
     if (!highlightMessageId) return;
     // 0.8.1 F6: an approval's card (a notification names it), not a message
@@ -2060,17 +2198,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
       return;
     }
     if (!messages.some((m) => m.id === highlightMessageId)) return;
+    const landing = landingId(highlightMessageId);
     const thread = groupDiscussionThreads(messages, { foldOpen: askOnly }).find(
-      (item) => item.kind === 'thread' && item.turns.some((t) => t.id === highlightMessageId),
+      (item) => item.kind === 'thread' && item.turns.some((t) => t.id === landing),
     );
     if (thread && thread.kind === 'thread' && !openThoughts[`thread:${thread.id}`]) {
       setOpenThoughts((prev) => ({ ...prev, [`thread:${thread.id}`]: true }));
       return;
     }
-    const el = scrollRef.current?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(highlightMessageId)}"]`);
+    const el = scrollRef.current?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(landing)}"]`);
     if (!el) return;
     jumpTo(el, 'center');
-    restartFlash(highlightMessageId, highlightRing ? 'ask' : 'search');
+    restartFlash(landing, highlightRing ? 'ask' : 'search');
     onHighlightDone?.();
   }, [highlightMessageId, highlightRing, messages, openThoughts, onHighlightDone, pendingApprovals]);
   useEffect(() => {
@@ -2088,6 +2227,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
   useEffect(() => {
     setReplyTo(null);
   }, [contextKey]);
+  // Another chat's draft, or one a failed send put back: the box fits it (it grows by itself only on typing).
+  useLayoutEffect(() => {
+    const el = textareaRef.current;
+    if (!el || (!el.value && !el.style.height)) return;
+    el.style.height = 'auto';
+    if (el.value) el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+  }, [composer.id, composer.draft.back]);
+  // The @ list and the note under the files were about the chat that was open.
+  useLayoutEffect(() => {
+    chipUndo.current = null;
+    setMentionQuery(null);
+    setMentionStartIndex(-1);
+    setUploadNote(null);
+  }, [composer.id]);
   const focusComposer = () => {
     const ta = textareaRef.current;
     if (!ta) return;
@@ -2185,18 +2338,19 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
   useEffect(() => {
     if (!quoteJump) return;
-    const thread = groupDiscussionThreads(messages, { foldOpen: askOnly }).find((item) => item.kind === 'thread' && item.turns.some((t) => t.id === quoteJump.id));
+    const landing = landingId(quoteJump.id);
+    const thread = groupDiscussionThreads(messages, { foldOpen: askOnly }).find((item) => item.kind === 'thread' && item.turns.some((t) => t.id === landing));
     if (thread && thread.kind === 'thread' && !openThoughts[`thread:${thread.id}`]) {
       setOpenThoughts((prev) => ({ ...prev, [`thread:${thread.id}`]: true }));
       return;
     }
-    const el = scrollRef.current?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(quoteJump.id)}"]`);
+    const el = scrollRef.current?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(landing)}"]`);
     setQuoteJump(null);
     if (!el) return;
     jumpTo(el, 'center');
     if (el.tabIndex < 0 || el.hasAttribute('tabindex')) el.focus({ preventScroll: true });
     // 30q: same race-free restart as search and approvals, so a second click on a quote always rings again.
-    restartFlash(quoteJump.id, 'quote');
+    restartFlash(landing, 'quote');
   }, [quoteJump, messages, openThoughts]);
 
   // Thumbs on the bot's newest question are a yes or no; once one has answered it, they're feedback again.
@@ -2261,14 +2415,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
 
   const patchUpload = (key: string, patch: Partial<PendingUpload>) =>
-    setUploads((list) => list.map((u) => (u.key === key ? { ...u, ...patch } : u)));
+    patchDraftUpload(key, (u) => ({ ...u, ...patch }));
 
   const startUpload = (key: string, file: File) => {
-    const abort = new AbortController();
-    uploadFiles.current.set(key, { file, abort });
-    uploadWithRetry(file, (progress) => patchUpload(key, { progress, retrying: false }), abort.signal, {
+    const { signal, end } = trackUpload(key);
+    const upload = uploadWithRetry(file, (progress) => patchUpload(key, { progress, retrying: false }), signal, {
       onRetrying: () => patchUpload(key, { retrying: true, progress: 0 }),
-    }).then(
+    });
+    upload.then(end, end);
+    upload.then(
       (attachment) => patchUpload(key, { state: 'done', progress: 1, attachment, error: undefined, retrying: false }),
       (err: Error) => {
         if (err.name === 'AbortError') return;
@@ -2305,11 +2460,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     return added.map((u) => u.key);
   };
 
-  const removeUpload = (key: string) => {
-    uploadFiles.current.get(key)?.abort.abort();
-    uploadFiles.current.delete(key);
-    setUploads((list) => list.filter((u) => u.key !== key));
-  };
+  const removeUpload = dropDraftUpload;
 
   // G3 Point at it: a pick from the browser pane is a composer upload with a `point`
   // 30o: counts the sent messages that carried a pick; the pane turns Point off when it goes up.
@@ -2326,25 +2477,19 @@ export const ChatView: React.FC<ChatViewProps> = ({
       return key;
     },
     done: (key, pick) =>
-      setUploads((list) =>
-        list.map((u) =>
-          u.key === key
-            ? {
-                ...u,
-                state: 'done',
-                progress: 1,
-                mime: pick.picture ? 'image/png' : 'text/plain',
-                point: { label: u.point?.label ?? pick.label, pick },
-                attachment: { id: pick.attachment_id, name: u.name, mime: pick.picture ? 'image/png' : 'text/plain', size: 0 } as Attachment,
-              }
-            : u,
-        ),
-      ),
-    fail: (key) => setUploads((list) => list.filter((u) => u.key !== key)),
+      patchDraftUpload(key, (u) => ({
+        ...u,
+        state: 'done',
+        progress: 1,
+        mime: pick.picture ? 'image/png' : 'text/plain',
+        point: { label: u.point?.label ?? pick.label, pick },
+        attachment: { id: pick.attachment_id, name: u.name, mime: pick.picture ? 'image/png' : 'text/plain', size: 0 } as Attachment,
+      })),
+    fail: dropDraftUpload,
   };
 
   const retryUpload = (key: string) => {
-    const f = uploadFiles.current.get(key)?.file;
+    const f = uploads.find((u) => u.key === key)?.file;
     if (!f) return;
     patchUpload(key, { state: 'uploading', progress: 0, error: undefined });
     startUpload(key, f);
@@ -2402,9 +2547,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
       if (textareaRef.current) textareaRef.current.style.height = 'auto';
       if (sent && typeof (sent as Promise<unknown>).then === 'function')
         void (sent as Promise<boolean | string | void>).then((r) => {
+          // A failed drop gives the words back to the chat it came from, with the reason under the field while it is open.
+          if (typeof r === 'string') setInputVal((now) => (now ? now : draft));
           if (typeof r === 'string' && contextKeyRef.current === draftKey) {
-            // A failed drop gives the words back, with the reason under the field (only in the chat it came from).
-            setInputVal((now) => (now ? now : draft));
             setIdeaError({ text: draft, line: r });
           }
         });
@@ -2433,6 +2578,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (sent && typeof (sent as Promise<unknown>).then === 'function')
       void (sent as Promise<boolean | void>).then((ok) => {
         if (ok !== false) return;
+        composer.giveBack(draftText, draftUploads);
         // Moved to another chat meanwhile: the toast says it; this chat's box stays as it is (QA F1).
         if (contextKeyRef.current !== draftKey) return;
         if (replying) setReplyTo((now) => now ?? replying);
@@ -2455,7 +2601,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setInputVal('');
     setUploads([]);
     setUploadNote(null);
-    uploadFiles.current.clear();
     setMentionQuery(null);
     setMentionStartIndex(-1);
     if (textareaRef.current) {
@@ -2464,6 +2609,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (leaveToIme(e)) return;
     // Backspace in an empty composer takes back the last part of the page that was picked
     if (e.key === 'Backspace' && !inputVal && !e.repeat) {
       const lastPick = [...uploads].reverse().find((u) => u.point);
@@ -2517,6 +2663,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
 
   // "Ask about this" on a Smart Results row, card or finding: fill in the composer, never send.
+  const setInputValRef = useRef(setInputVal);
+  setInputValRef.current = setInputVal;
   useEffect(() => {
     const prefill = (e: Event) => {
       const text = (e as CustomEvent<{ text?: unknown }>).detail?.text;
@@ -2525,7 +2673,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         toastRef.current?.('This channel is archived', 'Restore it to ask here.');
         return;
       }
-      setInputVal((prev) => withPrefill(prev, text));
+      setInputValRef.current((prev) => withPrefill(prev, text));
       // After the render that shows the new text: the caret and height need it (the event can come from any caller)
       afterRender(() => {
         const el = textareaRef.current;
@@ -2552,12 +2700,21 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const retries = useMemo(() => (archived ? new Map<string, never>() : retryTargets(messages)), [messages, archived]);
   const retrySend = async (target: { text: string; attachments: AttachmentRef[] }) => {
     stickRef.current = true;
-    if ((await onSendMessage(target.text, target.attachments)) === false) throw new Error('not sent');
+    if ((await onSendMessage(target.text, target.attachments, { retry: true })) === false) throw new Error('not sent');
   };
   // failed-handoff-retry: a hand-off's thread retries the hand-off itself (or offers no Retry), never a resend.
   const handOffThread = threadKind === 'delegation';
   const retryFor = (id: string) => (stripRetry || (handOffThread && !handOffTaskId) ? null : retries.get(id));
-  const retryHere = handOffThread && handOffTaskId ? () => awayApi.retryTask(handOffTaskId) : retrySend;
+  const retryTaskHere = async () => {
+    if ((await awayApi.retryTask(handOffTaskId!)) === NOT_NOW) throw new Error('not sent');
+  };
+  const retryHere = handOffThread && handOffTaskId ? retryTaskHere : retrySend;
+  // isolation-notice-once: measured before the first paint, so the strip doesn't flash under the card.
+  // Hide chat puts the card away too, so the strip says it there.
+  isolationCardsRef.current = chatHidden ? [] : isolationCardAsks(stripAsks, messages, (id) => canRun !== false && !!retryFor(id));
+  stripNowRef.current = { asks: stripAsks.map((a) => a.id).join(' '), count: stripAsks.length, onCards: isolationInView };
+  const isolationCardsKey = isolationCardsRef.current.join(' ');
+  useLayoutEffect(() => checkApprovalVisible(), [isolationCardsKey]);
 
   const switchNoteFor = useMemo(
     () => assignSwitchNotes(switchNotes ?? [], messages, (m) => botDisplayName(m.sender_id, knownBots)),
@@ -2574,25 +2731,28 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const askCards = !!renderQuestion;
   // one-ask-one-reply F2 (#1808): a reply kwant's check continued folds into the reply it continues (`under`); one whose
   // first reply isn't loaded stays a reply of its own with the same head line (`loose`).
-  const { listed, continued } = useMemo(() => {
+  const { listed, continued, savedAnswers } = useMemo(() => {
     const folded = askCards ? foldedAnswerIds(arranged.messages) : null;
     const kept = folded?.size ? arranged.messages.filter((m) => !folded.has(m.id)) : arranged.messages;
     const f = foldContinuations(kept);
-    return { listed: f.list, continued: { under: f.under, loose: f.loose } };
+    const savedAnswers = folded?.size ? foldedAnswerTexts(arranged.messages, folded) : null;
+    return { listed: f.list, continued: { under: f.under, loose: f.loose }, savedAnswers };
   }, [arranged.messages, askCards]);
   // 32l: a teammate that waits on another gets a second `delegation_started` (same delegation_id) when it starts.
   // Only the first one on screen is the live handoff card; later ones are the quiet line with their own text.
-  const repeatStarts = useMemo(() => {
-    if (!renderDelegation) return null;
+  // not-started-says-it-once: `reasonBelow` is the hand-offs whose result here says why they never began.
+  const { repeatStarts, reasonBelow } = useMemo(() => {
     const seen = new Set<string>();
     const repeats = new Set<string>();
-    for (const m of listed) {
+    const told = new Set<string>();
+    for (const m of renderDelegation ? listed : []) {
       const d = m.meta ? parseDelegationMeta(m.meta) : null;
+      if (d && notStartedReason(d, m.text)) told.add(d.delegation_id);
       if (d?.kind !== 'delegation_started') continue;
       if (seen.has(d.delegation_id)) repeats.add(m.id);
       else seen.add(d.delegation_id);
     }
-    return repeats;
+    return { repeatStarts: repeats, reasonBelow: told };
   }, [listed, renderDelegation]);
   const liveNote = isStreaming ? liveSwitchNote(switchNotes ?? [], switchNoteFor, streamingSpeakerName || title) : null;
   // 36d (working-scene/design.md §5): the scene's region goes with the scene, so the end of the turn is said once
@@ -2750,10 +2910,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
         />
       );
     const meta = msg.meta && renderDelegation ? parseDelegationMeta(msg.meta) : null;
-    if (meta && repeatStarts?.has(msg.id)) return <SystemNotice key={msg.id} messageId={msg.id} text={msg.text} flash={flashId === msg.id} />;
-    if (meta && renderDelegation) return <React.Fragment key={msg.id}>{renderDelegation(msg, meta, flashId === msg.id)}</React.Fragment>;
+    if (meta && repeatStarts.has(msg.id)) return <SystemNotice key={msg.id} messageId={msg.id} text={msg.text} flash={flashId === msg.id} />;
+    if (meta && renderDelegation) return <React.Fragment key={msg.id}>{renderDelegation(msg, meta, flashId === msg.id, meta.kind !== 'delegation_result' && reasonBelow.has(meta.delegation_id))}</React.Fragment>;
     const question = msg.meta && renderQuestion ? parseQuestionMeta(msg.meta) : null;
-    if (question && renderQuestion) return <React.Fragment key={msg.id}>{renderQuestion(msg, question, flashId === msg.id)}</React.Fragment>;
+    if (question && renderQuestion) return <React.Fragment key={msg.id}>{renderQuestion(msg, { ...question, saved_answer: savedAnswers?.get(question.question_id) }, flashId === msg.id)}</React.Fragment>;
     const humanStep = msg.meta && renderHumanStep ? parseHumanStepMeta(msg.meta) : null;
     if (humanStep && renderHumanStep)
       return <React.Fragment key={msg.id}>{renderHumanStep(msg, withClosedNote(humanStep, closedNotes[humanStep.human_step_id]), flashId === msg.id)}</React.Fragment>;
@@ -3364,12 +3524,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
     onRecheckEngines, onRaiseBudget, onOpenUsage, onSendToOtherBot, onChangeDecision, onReact, onOpenSkills,
     onContinueFrom, onVmOpenByPerson, onToggleVmPane, handOffTaskId, stripRetry,
     // ChatView's own
-    listed, continued, askOnly, trialCards, openThoughts, retries, flashId, flashKind, repeatStarts, knownBots, chatBudget,
+    listed, continued, savedAnswers, askOnly, trialCards, openThoughts, retries, flashId, flashKind, repeatStarts, reasonBelow, knownBots, chatBudget,
     approveId, doneItems, questionId, answered, activeKwants, arranged, liveShareIds, detailsAsk, switchNoteFor,
     questionOf, approving, phone, replyTo, copiedId, continueError, continuing, newestId, vmOpen,
     deskGuest, deskBot, desk.lines, newestSetup, guideId, archived,
     // reply-details-model-name: Details' Ran on names the model from these (the catalog arrives after idle).
     catalogRows, fallbackRows,
+    // cloud-hides-the-internal-model-name: Details' effort and run line are read differently on kwant Cloud.
+    hosted,
   ];
   const drawRows = () => (
     <>
@@ -3418,18 +3580,24 @@ export const ChatView: React.FC<ChatViewProps> = ({
     botName: home?.bot?.name ?? title,
     teamName,
     names: activeKwants.map((k) => mentionHandle(k.name)).concat(activeTeams.map((t) => t.name)),
+    bots: activeKwants.map((k) => k.name),
+    teams: activeTeams.map((t) => t.name),
   });
 
   // ---------- 0.8.0 drop files into the chat (design.md §2–§6) ----------
   // Who gets the files: the same answer as the "Answers:" hint, so the two never disagree.
   const mentioned = target.kind === 'mention' ? target.label.replace(/^@/, '') : '';
-  const mentionedBot = mentioned ? activeKwants.find((k) => mentionHandle(k.name).toLowerCase() === mentioned.toLowerCase()) : undefined;
+  const typedWho = target.who;
+  const mentionedBot = typedWho
+    ? activeKwants.find((k) => typedWho.type === 'kwant' && k.name === typedWho.name)
+    : mentioned ? activeKwants.find((k) => mentionHandle(k.name).toLowerCase() === mentioned.toLowerCase()) : undefined;
   const asDropBot = (k: { id: string; name: string; avatar_sprite?: string }): DropBot => ({ id: k.id, name: k.name, avatar: k.avatar_sprite });
   const roomBots: DropBot[] = (teamMembers?.length ? teamMembers : activeKwants).map(asDropBot);
   // A team @mention shows that team's bots, like a room (#478 M4); never a made-up face for the team.
   const mentionedTeamName = mentioned.replace(/ team$/i, '');
-  const mentionedTeam =
-    mentioned && !mentionedBot
+  const mentionedTeam = typedWho
+    ? activeTeams.find((t) => typedWho.type === 'team' && t.name === typedWho.name)
+    : mentioned && !mentionedBot
       ? activeTeams.find((t) => t.name.toLowerCase() === mentioned.toLowerCase() || t.name.toLowerCase() === mentionedTeamName.toLowerCase())
       : undefined;
   const mentionedTeamBots: DropBot[] = (mentionedTeam?.member_kwants ?? [])
@@ -3580,7 +3748,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const botModel = chipBot?.preferred_model || 'auto';
   const modelChipLabel = chipLabelOf(chipBot, catalogRows, fallbackRows);
   // H2: on kwant Cloud the model is picked for each job, so no model chip under the composer.
-  const { hosted } = useHosted();
   const showModelChip = !hosted && !!chipBot && !!onSetBotModel && enginesProp !== undefined && !ideaMode;
   const showSkillsChip = !!chipBot && !ideaMode;
   const openModelPicker = () => {
@@ -3679,8 +3846,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (how === 'dismiss' || !inputVal.startsWith(undo.after)) return;
     // Closed by typing: keep a typed name ("@Quant "), else drop only the chip's "@" and keep every word.
     const rest = inputVal.slice(undo.after.length);
-    const word = rest.match(/^[a-zA-Z0-9_-]*/)?.[0].toLowerCase() ?? '';
-    if (word && mentionItems.some((i) => (i.handle ?? i.name).toLowerCase() === word)) return;
+    const word = nameAtStart(rest);
+    if (word && mentionItems.some((i) => isTyped(word, i))) return;
     const next = undo.after.slice(0, -1) + rest;
     setInputVal(next);
     afterRender(() => textareaRef.current?.setSelectionRange(next.length, next.length));
@@ -3709,10 +3876,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // so a title alone was never seen); from sm up they keep their inline word.
   const headLabel = (wide: string, short: string = wide) => (
     <>
-      <span className="hidden sm:inline">{wide}</span>
+      <span className="hidden sm:inline" data-head-word="">{wide}</span>
       <span className="sm:hidden text-meta leading-3 font-medium" data-head-caption>{short}</span>
     </>
   );
+  // The chip's tooltip and name: it can be just its icon (headerFit.css step 1).
+  const repoWords = workspacePath ? `Team folder: ${workspacePath}` : `Team repo: ${repoUrl}`;
   const headPhone = 'max-sm:flex-col max-sm:gap-0.5 max-sm:h-11 max-sm:min-w-11 max-sm:px-1';
   return (
     <div
@@ -3750,11 +3919,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
         {home?.kind === 'bot' && home.bot && (
           <ModernAvatar role={home.bot.avatar_sprite} name={home.bot.name} size={32} kwantId={home.bot.id} status={headWaits ? 'needs_you' : undefined} life="header" lineKind={headLine.kind} />
         )}
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1" data-head-title="">
           <h2
             className={`${phone ? (kbd ? 'text-body leading-5' : 'text-body leading-5') : 'text-ui'} font-semibold text-zinc-50 flex items-center gap-2 min-w-0`}
           >
-            <span className="truncate">{title}</span>
+            <span className="truncate" title={title} data-head-name="">{title}</span>
             {titleExtra}
           </h2>
           {kbd ? null : phone && threadLine ? (
@@ -3767,17 +3936,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
               data={{ 'data-head-status': headLine.kind }}
             />
           ) : (
-            <p className={`${phone ? 'text-ui leading-4 mt-0.5' : 'text-meta'} text-zinc-400 truncate max-w-lg`}>{subtitle}</p>
+            <p className={`${phone ? 'text-ui leading-4 mt-0.5' : 'text-meta'} text-zinc-400 truncate max-w-lg`} title={subtitle}>{subtitle}</p>
           )}
         </div>
 
-        <div className="flex items-center gap-0.5 sm:gap-3 shrink-0">
+        <div className="flex items-center gap-0.5 sm:gap-3 shrink-0" data-head-actions="">
           {!phone && monitor}
           {/* Active Team Workspace Badge */}
           {(workspacePath || repoUrl) && (
             <div
               className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-meta font-mono text-zinc-300 bg-zinc-900 border border-zinc-700/60 max-w-[200px] truncate"
-              title={workspacePath ? `Team folder: ${workspacePath}` : `Team repo: ${repoUrl}`}
+              role="img"
+              aria-label={repoWords}
+              title={repoWords}
+              data-fit-repo=""
             >
               {workspacePath ? (
                 <Folder size={12} className="text-warn flex-shrink-0" />
@@ -3793,8 +3965,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
           )}
 
           {teamMembers && teamMembers.length > 0 && (
-            <div className="flex items-center gap-0.5 sm:gap-2 sm:pl-3 sm:border-l border-zinc-800">
-              <div className="hidden sm:flex -space-x-2 items-center px-1 py-1 -my-0.5">
+            <div className="flex items-center gap-0.5 sm:gap-2 sm:pl-3 sm:border-l border-zinc-800" data-fit-team="">
+              <div className="hidden sm:flex -space-x-2 items-center px-1 py-1 -my-0.5" data-fit-faces="">
                 {teamMembers.map((member) => (
                   <div
                     key={member.id}
@@ -3946,11 +4118,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
         {/* new-look-composer C1: relative, so the composer floats over the end of the stream (data-composer-float) */}
         <div ref={columnRef} className="relative flex-1 flex flex-col h-full overflow-hidden min-w-0">
           {/* Messages Stream. Its bottom padding is the floating composer's measured height, so the last message
-              never sits under it. Behind a hidden chat (Hide chat) it is inert. */}
+              never sits under it. Behind a hidden chat (Hide chat) it is inert.
+              transition-none: with Reduce motion on, new padding would come a frame late, after the pin to the bottom. */}
           <div
             ref={scrollRef}
             onScroll={onScroll}
-            className={`kw-chat-log relative flex-1 overflow-y-auto px-3 py-4 sm:py-6 space-y-5 sm:space-y-6 ${LAZY_ROWS ? '' : 'kw-no-lazy'}`}
+            className={`kw-chat-log relative flex-1 overflow-y-auto px-3 py-4 sm:py-6 space-y-5 sm:space-y-6 transition-none ${LAZY_ROWS ? '' : 'kw-no-lazy'}`}
             style={{ paddingBottom: composerRoom + STREAM_CLEAR, scrollPaddingBottom: composerRoom + STREAM_CLEAR }}
             data-composer-room={composerRoom}
             {...(chatHidden ? { inert: true, 'aria-hidden': true } : {})}
@@ -4281,9 +4454,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
             value={botModel}
             profileId={chipBot.profile_id}
             fallbackRows={fallbackRows}
+            profiles={profilesProp}
             spaceId={spaceId}
             phone={phone}
             onPick={(value, accountId) => onSetBotModel(chipBot.id, value, accountId)}
+            onOpenAccounts={onOpenAccounts}
             onClose={() => setModelOpen(false)}
           />
         )}
@@ -4292,8 +4467,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
         {budgetBanner}
         {workingStrip}
         {/* 22i: below the working line, right above the box (design.md §2 order). */}
-        {/* 29w: it steps aside (instantly, kept mounted) while it only repeats the approval card on screen. */}
-        <div ref={stripSlotRef} className={stripAside ? 'hidden' : 'contents'} data-needs-you-slot={stripAside ? 'aside' : 'shown'} onFocus={(e) => (stripHadFocusRef.current = (e.target as HTMLElement).matches(':focus-visible'))} onBlur={() => (stripHadFocusRef.current = false)}>
+        {/* 29w: it steps aside (instantly, kept mounted) while it only repeats the approval card on screen.
+            Its line to another place (data-needs-elsewhere) stays: nothing else in the chat leads there. Only over an
+            open phone keyboard and in a low window it goes too, so the card's buttons and command have the room. */}
+        <div ref={stripSlotRef} className={lineAside ? 'hidden' : stripAside ? 'contents [&>:not([data-needs-elsewhere])]:hidden' : 'contents'} data-needs-you-slot={stripAside ? 'aside' : 'shown'} onFocus={(e) => (stripHadFocusRef.current = (e.target as HTMLElement).matches(':focus-visible'))} onBlur={() => (stripHadFocusRef.current = false)}>
           {stripNode}
         </div>
 
@@ -4461,7 +4638,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               dict.noteTyping();
               e.target.style.height = 'auto';
               e.target.style.height = `${Math.min(e.target.scrollHeight, 160)}px`;
-              checkMention(val, e.target.selectionStart);
+              checkMention(val, e.target.selectionStart, (e.nativeEvent as InputEvent).isComposing);
             }}
             onKeyDown={handleKeyDown}
             onPaste={(e) => {
@@ -4487,7 +4664,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
             className={
               phone
-                ? `${stacked ? 'basis-full w-full py-2' : 'flex-1 py-2.5'} min-w-0 bg-transparent px-3 text-body leading-6 text-zinc-50 placeholder:text-muted placeholder:whitespace-nowrap placeholder:overflow-hidden placeholder:text-ellipsis focus:outline-none resize-none max-h-40 font-sans`
+                ? `${stacked ? 'basis-full w-full py-2' : 'flex-1 py-2.5'} transition-none min-w-0 bg-transparent px-3 text-body leading-6 text-zinc-50 placeholder:text-muted placeholder:whitespace-nowrap placeholder:overflow-hidden placeholder:text-ellipsis focus:outline-none resize-none max-h-40 font-sans`
                 : 'flex-1 min-w-0 bg-transparent px-3 py-1.5 text-body text-zinc-50 placeholder-zinc-400 focus:outline-none resize-none max-h-40 font-sans'
             }
           />

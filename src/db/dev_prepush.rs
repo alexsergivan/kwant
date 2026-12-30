@@ -85,6 +85,38 @@ pub const GRANT_OVERRIDE: &str = "override";
 /// before that also still happens early when two tries in a row produce the same findings).
 pub const NEEDS_YOU_TRIES: i64 = 5;
 
+/// The bot's last try in `rows` (cards of one branch made before a push, newest first): its card, and
+/// the tries used so far. A card counts while it is blocked or failed and wasn't overridden, also
+/// when a newer card replaced it since; any other card (clear, overridden, retried) starts the count
+/// again for the cards it [`decides_over`]. A card that only a check kwant couldn't run holds isn't
+/// a try (review-runs-elsewhere A3), so it is passed over for the one before it. `None` for a first
+/// try. Of two bots' tries that both lead to the push, the higher count goes on.
+pub fn last_try(rows: &[PrepushRow]) -> Option<(&PrepushRow, i64)> {
+    let (mut seen, mut passed): (Vec<&PrepushRow>, Vec<&PrepushRow>) = (Vec::new(), Vec::new());
+    let mut last: Option<(&PrepushRow, i64)> = None;
+    for r in rows {
+        let decided = seen.iter().any(|n| decides_over(n, r));
+        let held = r.overridden_by.is_none() && [BLOCKED, PREPUSH_FAILED].contains(&r.status_before());
+        if !decided && held && r.status_before() == PREPUSH_FAILED && not_a_try(r) {
+            passed.push(r);
+            continue;
+        }
+        seen.push(r);
+        // A passed card keeps the tries before it, so one with fewer started again (a Retry)
+        if decided || !held || passed.iter().any(|p| decides_over(p, r) && p.tries < r.tries) {
+            continue;
+        }
+        last = Some(last.map_or((r, r.tries), |(newest, tries)| (newest, tries.max(r.tries))));
+    }
+    last
+}
+
+/// Whether the count at card `newer` already covers `older`, both of one repo's branch: from the same
+/// folder, by the same bot, or replaced by it.
+fn decides_over(newer: &PrepushRow, older: &PrepushRow) -> bool {
+    newer.folder == older.folder || newer.kwant_id == older.kwant_id || older.superseded_by.as_deref() == Some(newer.id.as_str())
+}
+
 /// Whether card `row` was held only by a check kwant couldn't run (its card says
 /// `check_couldnt_run`): no try of the bot's.
 fn not_a_try(row: &PrepushRow) -> bool {
@@ -118,6 +150,17 @@ pub struct PrepushRow {
     /// push-anyway-says-why: why kwant's own push on the person's "Push anyway" didn't go, as
     /// JSON `{kind, text, retry}` (see `prepush::push_failed_json`); none when it went or never ran.
     pub push_failed: Option<String>,
+}
+
+impl PrepushRow {
+    /// Its status, or what it was before a newer card replaced it.
+    pub fn status_before(&self) -> &str {
+        if self.status == SUPERSEDED {
+            self.superseded_status.as_deref().unwrap_or(BLOCKED)
+        } else {
+            &self.status
+        }
+    }
 }
 
 /// The person's one-time approval of a bot's push (0.9.7): Retry covers the next push of the
@@ -190,38 +233,24 @@ impl Database {
         Ok(r.rows_affected())
     }
 
-    /// Card `newer` was made (or made waiting again) for its branch: every other `blocked` or
-    /// `failed` card of the same `(space, folder, branch)` with another commit becomes
-    /// `superseded` by it (0.9.7). The cards it changed, to notify.
-    pub async fn supersede_prepush_cards_beside(&self, newer: &PrepushRow) -> Result<Vec<PrepushRow>, DbError> {
-        let ids: Vec<(String,)> = sqlx::query_as(
-            "SELECT id FROM dev_prepush_cards WHERE space_id = ? AND folder = ? AND branch = ? AND head_sha != ? AND id != ? AND status IN ('blocked', 'failed')",
+    /// Card `newer` was made (or made waiting again) for its branch: the `blocked` or `failed` card
+    /// `id` becomes `superseded` by it (0.9.7). The card, or `None` when it no longer waited. The
+    /// caller decides which cards `newer` takes over from.
+    pub async fn supersede_prepush_card(&self, id: &str, newer: &PrepushRow) -> Result<Option<PrepushRow>, DbError> {
+        let r = sqlx::query(
+            "UPDATE dev_prepush_cards SET superseded_status = status, status = 'superseded', superseded_by = ?, updated_at = ?
+             WHERE id = ? AND id != ? AND status IN ('blocked', 'failed')",
         )
-        .bind(&newer.space_id)
-        .bind(&newer.folder)
-        .bind(&newer.branch)
-        .bind(&newer.head_sha)
         .bind(&newer.id)
-        .fetch_all(&self.pool)
+        .bind(now_ms())
+        .bind(id)
+        .bind(&newer.id)
+        .execute(&self.pool)
         .await?;
-        let mut out = Vec::new();
-        for (id,) in ids {
-            let r = sqlx::query(
-                "UPDATE dev_prepush_cards SET superseded_status = status, status = 'superseded', superseded_by = ?, updated_at = ?
-                 WHERE id = ? AND status IN ('blocked', 'failed')",
-            )
-            .bind(&newer.id)
-            .bind(now_ms())
-            .bind(&id)
-            .execute(&self.pool)
-            .await?;
-            if r.rows_affected() > 0 {
-                if let Some(row) = self.prepush_card(&id).await? {
-                    out.push(row);
-                }
-            }
+        if r.rows_affected() == 0 {
+            return Ok(None);
         }
-        Ok(out)
+        self.prepush_card(id).await
     }
 
     /// A bot pushes the commit of a `superseded` card again: it is what it was before (`blocked`
@@ -369,87 +398,54 @@ impl Database {
         Ok(())
     }
 
-    /// The bot's tries used so far on `branch` (before card `before`, when given): the tries of
-    /// its newest card that is blocked or failed and wasn't overridden, else 0. A card that only
-    /// a check kwant couldn't run holds isn't a try (review-runs-elsewhere A3), so it is passed
-    /// over for the one before it.
-    async fn prepush_tries_so_far(&self, space_id: &str, folder: &str, branch: &str, before: Option<&PrepushRow>) -> Result<i64, DbError> {
-        let rows: Vec<PrepushRow> = sqlx::query_as(&format!(
-            "SELECT {COLS} FROM dev_prepush_cards WHERE space_id = ? AND folder = ? AND branch = ? ORDER BY created_at DESC, rowid DESC LIMIT 50"
+    /// The cards of `branch` in a space, from any folder, made before card `before` (all of them when
+    /// it is none or gone), newest first: at most 50 of `folder` and 50 of the others.
+    pub async fn prepush_cards_before(&self, space_id: &str, folder: &str, branch: &str, before: Option<&str>) -> Result<Vec<PrepushRow>, DbError> {
+        Ok(sqlx::query_as(&format!(
+            "SELECT {COLS} FROM (
+                 SELECT *, rowid AS made, ROW_NUMBER() OVER (PARTITION BY folder = ? ORDER BY created_at DESC, rowid DESC) AS n
+                 FROM dev_prepush_cards
+                 WHERE space_id = ? AND branch = ? AND rowid < COALESCE((SELECT rowid FROM dev_prepush_cards WHERE id = ?), 9223372036854775807)
+             ) WHERE n <= 50 ORDER BY created_at DESC, made DESC"
         ))
-        .bind(space_id)
         .bind(folder)
+        .bind(space_id)
         .bind(branch)
+        .bind(before)
         .fetch_all(&self.pool)
-        .await?;
-        let mut rows = rows.into_iter();
-        if let Some(b) = before {
-            // Only the cards made before it
-            for r in rows.by_ref() {
-                if r.id == b.id {
-                    break;
-                }
-            }
-        }
-        for last in rows {
-            if last.overridden_by.is_none() && last.status == PREPUSH_FAILED && not_a_try(&last) {
-                continue;
-            }
-            let counts = last.overridden_by.is_none() && (last.status == BLOCKED || last.status == PREPUSH_FAILED);
-            return Ok(if counts { last.tries } else { 0 });
-        }
-        Ok(0)
+        .await?)
     }
 
-    /// `row`'s branch's previous try: the most recent blocked or failed card made before it for
-    /// the same `(space_id, folder, branch)`, counting the same way [`prepush_tries_so_far`]
-    /// does. `None` for the first try, or when the one before it was overridden or superseded by
-    /// something other than a try (Dec 14: lets [`crate::server::dev::prepush::check`] compare
-    /// this try's open findings against the one before it's, to hand off early on a repeat).
-    pub async fn prepush_previous_try(&self, row: &PrepushRow) -> Result<Option<PrepushRow>, DbError> {
-        let rows: Vec<PrepushRow> = sqlx::query_as(&format!(
-            "SELECT {COLS} FROM dev_prepush_cards WHERE space_id = ? AND folder = ? AND branch = ? ORDER BY created_at DESC, rowid DESC LIMIT 50"
-        ))
-        .bind(&row.space_id)
-        .bind(&row.folder)
-        .bind(&row.branch)
-        .fetch_all(&self.pool)
-        .await?;
-        let mut rows = rows.into_iter();
-        for r in rows.by_ref() {
-            if r.id == row.id {
-                break;
-            }
-        }
-        for last in rows {
-            // By the time this card's own check runs, `supersede_beside` has already flipped its
-            // true immediate predecessor from blocked/failed to superseded (it runs right after
-            // insert, before this card's own `check()` ever starts) — so the status to compare
-            // against is what it was before that, not `superseded` itself.
-            let effective_status =
-                if last.status == SUPERSEDED { last.superseded_status.as_deref().unwrap_or("") } else { last.status.as_str() };
-            if last.overridden_by.is_none() && effective_status == PREPUSH_FAILED && not_a_try(&last) {
-                continue;
-            }
-            let counts = last.overridden_by.is_none() && (effective_status == BLOCKED || effective_status == PREPUSH_FAILED);
-            return Ok(if counts { Some(last) } else { None });
-        }
-        Ok(None)
+    /// The bot's tries used so far on `branch` in `folder` (before card `before`, when given), as
+    /// [`last_try`] counts them.
+    async fn prepush_tries_so_far(&self, space_id: &str, folder: &str, branch: &str, before: Option<&str>) -> Result<i64, DbError> {
+        let mut rows = self.prepush_cards_before(space_id, folder, branch, before).await?;
+        rows.retain(|r| r.folder == folder);
+        Ok(last_try(&rows).map_or(0, |(_, tries)| tries))
+    }
+
+    /// Sets card `id`'s `tries`, when the branch's cards in other checkouts count too. The card, or
+    /// `None` when it isn't there.
+    pub async fn set_prepush_tries(&self, id: &str, tries: i64) -> Result<Option<PrepushRow>, DbError> {
+        sqlx::query("UPDATE dev_prepush_cards SET tries = ?, updated_at = ? WHERE id = ? AND tries != ?")
+            .bind(tries)
+            .bind(now_ms())
+            .bind(id)
+            .bind(tries)
+            .execute(&self.pool)
+            .await?;
+        self.prepush_card(id).await
     }
 
     /// Gives card `id`'s try back: only a check kwant couldn't run holds it, so its `tries` is the
-    /// bot's tries so far (at least 1, as every card's). The card, or `None` when it isn't there.
+    /// bot's tries so far in its folder (at least 1, as every card's). The card, or `None` when it
+    /// isn't there.
     pub async fn prepush_uncount_try(&self, id: &str) -> Result<Option<PrepushRow>, DbError> {
         let Some(row) = self.prepush_card(id).await? else {
             return Ok(None);
         };
-        let so_far = self.prepush_tries_so_far(&row.space_id, &row.folder, &row.branch, Some(&row)).await?;
-        let tries = so_far.max(1).min(row.tries);
-        if tries != row.tries {
-            sqlx::query("UPDATE dev_prepush_cards SET tries = ?, updated_at = ? WHERE id = ?").bind(tries).bind(now_ms()).bind(id).execute(&self.pool).await?;
-            return self.prepush_card(id).await;
-        }
-        Ok(Some(row))
+        let so_far = self.prepush_tries_so_far(&row.space_id, &row.folder, &row.branch, Some(id)).await?;
+        self.set_prepush_tries(id, so_far.max(1).min(row.tries)).await
     }
 
     /// The card of this push, if kwant has one.
@@ -465,7 +461,7 @@ impl Database {
 
     /// A new card for this push in `status` (`checking`, or `failed` with its card), or `None`
     /// when one is already there (two pushes at once make one card). Its `tries` is 1, or one more
-    /// than the branch's newest card when that one is blocked or failed (the bot is still fixing);
+    /// than the tries so far in this folder when the bot is still fixing (see [`last_try`]);
     /// `fresh_start` (after the person asked for a re-check) makes it 1 again, and so does a card
     /// the person overrode that is blocked again only because its one push was used.
     #[allow(clippy::too_many_arguments)]
@@ -570,6 +566,56 @@ impl Database {
             return Ok(None);
         }
         self.prepush_card(id).await
+    }
+
+    /// The cards of a branch named as `row`'s made since, from any folder, whatever came of them. The
+    /// caller checks which of them take over from `row`.
+    pub async fn prepush_cards_since(&self, row: &PrepushRow) -> Result<Vec<PrepushRow>, DbError> {
+        Ok(sqlx::query_as(&format!("SELECT {COLS} FROM dev_prepush_cards WHERE space_id = ? AND branch = ? AND id != ? AND created_at >= ?"))
+            .bind(&row.space_id)
+            .bind(&row.branch)
+            .bind(&row.id)
+            .bind(row.created_at)
+            .fetch_all(&self.pool)
+            .await?)
+    }
+
+    /// The `blocked` and `failed` cards of a branch of this name, from any folder, newest first. The
+    /// caller checks which of them are of its repo.
+    pub async fn prepush_cards_waiting(&self, space_id: &str, branch: &str) -> Result<Vec<PrepushRow>, DbError> {
+        Ok(sqlx::query_as(&format!(
+            "SELECT {COLS} FROM dev_prepush_cards WHERE space_id = ? AND branch = ? AND status IN ('blocked', 'failed') ORDER BY created_at DESC, rowid DESC"
+        ))
+        .bind(space_id)
+        .bind(branch)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Marks a `blocked` or `failed` card as one whose bot stopped without pushing a fix
+    /// (`stopped_without_push` in its card JSON), so it waits for the person: the card, or `None`
+    /// when it was settled, or its branch pushed again from its folder, in the meantime (nothing
+    /// changed).
+    pub async fn mark_prepush_stopped(&self, row: &PrepushRow) -> Result<Option<PrepushRow>, DbError> {
+        let r = sqlx::query(
+            "UPDATE dev_prepush_cards
+             SET card = json_set(CASE WHEN json_valid(card) THEN card ELSE '{}' END, '$.stopped_without_push', json('true')), updated_at = ?
+             WHERE id = ? AND status IN ('blocked', 'failed') AND overridden_by IS NULL
+               AND NOT EXISTS (SELECT 1 FROM dev_prepush_cards n WHERE n.space_id = ? AND n.folder = ? AND n.branch = ? AND n.id != ? AND n.created_at >= ?)",
+        )
+        .bind(now_ms())
+        .bind(&row.id)
+        .bind(&row.space_id)
+        .bind(&row.folder)
+        .bind(&row.branch)
+        .bind(&row.id)
+        .bind(row.created_at)
+        .execute(&self.pool)
+        .await?;
+        if r.rows_affected() == 0 {
+            return Ok(None);
+        }
+        self.prepush_card(&row.id).await
     }
 
     /// The person lets a `blocked` or `failed` push go, saying why: the card, or `None` when it

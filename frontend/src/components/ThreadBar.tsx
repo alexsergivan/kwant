@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Archive, ArchiveRestore, ArrowLeft, ArrowRightLeft, Check, ChevronDown, HelpCircle, Loader2, MessageSquare, Pencil, Plus, RotateCw, Square } from 'lucide-react';
 import { Badge, BadgeKind, Thread, TurnMap, sortThreads, threadBadge, writingBadge } from '../threads';
 import { useKeyboardUp } from '../keyboard';
+import { leaveToIme } from '../ime';
 
 const BADGE_STYLE: Record<BadgeKind, string> = {
   working: 'text-sky-300 bg-sky-500/10 border-sky-500/30',
@@ -486,7 +487,8 @@ export const ThreadHeader: React.FC<ThreadHeaderProps> = ({ thread, badge, deleg
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => {
               // Enter that confirms an IME candidate (Japanese, Chinese, Korean) isn't a save.
-              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+              if (leaveToIme(e)) return;
+              if (e.key === 'Enter') {
                 e.preventDefault();
                 finishRename(true, true);
               } else if (e.key === 'Escape') {

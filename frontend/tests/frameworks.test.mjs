@@ -85,7 +85,8 @@ const team = { id: 't1', name: 'web', lead_kwant_id: 'b1', repo_url: 'https://gi
 const bots = [{ id: 'b1', name: 'Otto', avatar_sprite: 'tech_lead' }, { id: 'b2', name: 'Pip', avatar_sprite: 'frontend' }, { id: 'b3', name: 'Bea', avatar_sprite: 'backend' }];
 
 test('words: stop lines, step line, Coming later, Save vs Use, changed body', () => {
-  assert.equal(m.STOP_LINE.never, 'Stops only to merge');
+  assert.equal(m.STOP_LINE.never, 'Builds without stopping');
+  assert.equal(m.STOP_CARDS.find((c) => c.id === 'never').body, 'The team decides on its own. Merging, deploys and other production steps still wait for you, unless you pressed Always allow for that kind of step.');
   assert.equal(m.stepLine(BMAD), 'Brief → Build');
   assert.equal(m.stepLine(BMAD, BMAD.short_steps), 'Build');
   assert.equal(m.comingLater([KWANT, STUB]), 'Coming later: OpenSpec');

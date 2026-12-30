@@ -44,7 +44,7 @@ card_art: avatar:qa
 </ul>
 <p id="packages">Since 0.7.4, adding a package the project doesn't list yet asks first, because it downloads code that runs on your computer: <code>npm install &lt;name&gt;</code>, <code>pnpm add</code>, <code>yarn add</code>, <code>bun add</code>, <code>cargo add</code>, <code>uv add</code>, <code>poetry add</code>, <code>go get</code> and <code>dotnet add package</code>. An option or a workspace name in front can't hide it. A plain <code>npm install</code> of what the project already lists still runs on its own. Starters like <code>npm create vite</code>, <code>npx</code>, <code>npm exec</code> and <code>npm x</code> ask too.</p>
 <figure>
-  <div class="frame">{{shot:v074-package-ask|With Ask only when risky on, Ann stops to ask before installing a new package: npm install left-pad. Buttons: Deny, Always this session, Allow once.|(max-width: 860px) 100vw, 760px}}</div>
+  <div class="frame">{{shot:v01242-package-ask|With Ask only when risky on, Ann stops to ask before installing a new package: npm install left-pad. Buttons: Say why, Deny, Always allow for Ann, Allow once.|(max-width: 860px) 100vw, 760px}}</div>
   <figcaption>A new package asks first, even under "Ask only when risky".</figcaption>
 </figure>
 <p>Requests to kwant itself, on its own port or any loopback <code>/api/</code> path, always ask. Writes and edits outside the folder, and unknown tools, always ask.</p>

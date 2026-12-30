@@ -18,6 +18,7 @@ import {
 } from '../spaceDocs';
 import { DocMark } from './DocMark';
 import { DocViewerOpen, DocViewerSheet } from './DocViewerSheet';
+import { copyText } from '../copyText';
 
 const focusRing = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400';
 const primaryBtn = `kw-btn-primary kw-focus px-3 rounded-lg text-meta motion-reduce:transition-none`;
@@ -66,7 +67,7 @@ export const SpaceDocsTab: React.FC<{ spaceId: string; spaceName: string; isPhon
   const [said, setSaid] = useState('');
   const [over, setOver] = useState(false);
   const [viewer, setViewer] = useState<DocViewerOpen | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<'ok' | 'failed' | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const chooseRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -360,11 +361,10 @@ export const SpaceDocsTab: React.FC<{ spaceId: string; spaceName: string; isPhon
   };
 
   const count = docs.length;
-  const copyFolder = () => {
+  const copyFolder = async () => {
     if (!list) return;
-    navigator.clipboard?.writeText(list.folder).catch(() => {});
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1500);
+    setCopied((await copyText(list.folder)) ? 'ok' : 'failed');
+    window.setTimeout(() => setCopied(null), 1500);
   };
 
   return (
@@ -453,7 +453,7 @@ export const SpaceDocsTab: React.FC<{ spaceId: string; spaceName: string; isPhon
             <>
               {' '}
               <button type="button" onClick={copyFolder} className={`inline-flex items-center gap-1 align-middle rounded text-info hover:text-sky-200 hover:underline ${focusRing}`}>
-                <Copy size={12} aria-hidden="true" /> {copied ? 'Copied' : 'Copy folder'}
+                <Copy size={12} className={copied === 'failed' ? 'text-bad' : undefined} aria-hidden="true" /> {copied === 'ok' ? 'Copied' : copied === 'failed' ? 'Couldn’t copy' : 'Copy folder'}
               </button>
             </>
           )}
@@ -462,7 +462,7 @@ export const SpaceDocsTab: React.FC<{ spaceId: string; spaceName: string; isPhon
       {list && isPhone && showsDocsFolder() && (
         <div className="mt-1">
           <button type="button" onClick={copyFolder} className={`inline-flex items-center gap-1 h-11 -my-1.5 rounded text-meta text-info hover:text-sky-200 hover:underline ${focusRing}`}>
-            <Copy size={12} aria-hidden="true" /> {copied ? 'Copied' : 'Copy folder'}
+            <Copy size={12} className={copied === 'failed' ? 'text-bad' : undefined} aria-hidden="true" /> {copied === 'ok' ? 'Copied' : copied === 'failed' ? 'Couldn’t copy' : 'Copy folder'}
           </button>
         </div>
       )}

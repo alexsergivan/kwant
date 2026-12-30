@@ -17,6 +17,7 @@
 pub mod extract;
 pub mod reader;
 pub mod reminders;
+mod shrink;
 
 use crate::zombie::{clip, quote_in, MAX_QUOTE_CHARS};
 use chrono::NaiveDate;

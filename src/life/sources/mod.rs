@@ -577,6 +577,29 @@ pub struct Synced {
     pub error: Option<String>,
 }
 
+/// A mailbox sync's reader. Once kwant Cloud says its AI is off or paused for everyone, the rest
+/// of the sync's mails get that answer without a call each (nothing is stored for those two, so
+/// the reader itself would ask again). Mails that need no model are still read.
+struct UntilOff {
+    reader: std::sync::Arc<dyn LifeReader>,
+    off: std::sync::Mutex<Option<ReadError>>,
+}
+
+#[async_trait::async_trait]
+impl LifeReader for UntilOff {
+    async fn read(&self, req: &ReadRequest) -> Result<ReadOutput, ReadError> {
+        let off = self.off.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(e) = off {
+            return Err(e);
+        }
+        let out = self.reader.read(req).await;
+        if let Err(e @ (ReadError::NotActive(_) | ReadError::Paused { resets_at: None, .. })) = &out {
+            *self.off.lock().unwrap_or_else(|e| e.into_inner()) = Some(e.clone());
+        }
+        out
+    }
+}
+
 async fn sync_mailbox(state: &AppState, space: &SpaceId, row: &LifeSourceRow) -> Result<(usize, Option<ReadError>), String> {
     let cfg: MailboxConfig = serde_json::from_str(&row.config).map_err(|_| "The mailbox settings are unreadable. Add the mailbox again.".to_string())?;
     let password = secret_of(state, &row.id)
@@ -586,10 +609,10 @@ async fn sync_mailbox(state: &AppState, space: &SpaceId, row: &LifeSourceRow) ->
     let now = crate::clock::now();
     let since = row.last_sync_at.map(|t| t - Duration::days(1)).unwrap_or_else(|| now - Duration::days(MAILBOX_LOOKBACK_DAYS));
     let mails = crate::zombie::imap::ImapSource::new(&row.id, cfg.imap.clone(), password, &[]).read_all(since).await?;
-    let reader = crate::life::reader::server_reader(state);
+    let reader = UntilOff { reader: crate::life::reader::server_reader(state), off: std::sync::Mutex::new(None) };
     let (mut n, mut waiting) = (0, None);
     for m in mails.iter().filter(|m| !m.in_sent).take(MAX_MAILS_PER_SYNC) {
-        let out = mail::ingest(state, space, &row.id, &m.bytes, &cfg.trusted_servers, reader.as_ref(), Started::Background)
+        let out = mail::ingest(state, space, &row.id, &m.bytes, &cfg.trusted_servers, &reader, Started::Background)
             .await
             .map_err(|_| "kwant couldn't save what it found.".to_string())?;
         n += out.ingested.len();
@@ -662,6 +685,35 @@ pub fn spawn(state: AppState, shutdown: tokio_util::sync::CancellationToken) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A reader that always answers `0`, counting its calls.
+    struct Refuses(ReadError, std::sync::atomic::AtomicUsize);
+
+    #[async_trait::async_trait]
+    impl LifeReader for Refuses {
+        async fn read(&self, _req: &ReadRequest) -> Result<ReadOutput, ReadError> {
+            self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(self.0.clone())
+        }
+    }
+
+    /// A mailbox sync asks an AI that is off, or paused for everyone, once and not for every mail.
+    #[tokio::test]
+    async fn a_mailbox_sync_asks_an_ai_that_is_off_once() {
+        let req = ReadRequest { space_id: "s".into(), started: Started::Background, ask: Ask::Signals, text: "t".into(), facts: BTreeMap::new() };
+        for (error, calls) in [
+            (ReadError::NotActive("off".into()), 1),
+            (ReadError::Paused { message: "paused for everyone".into(), resets_at: None }, 1),
+            (ReadError::Unavailable, 3),
+        ] {
+            let inner = std::sync::Arc::new(Refuses(error.clone(), Default::default()));
+            let reader = UntilOff { reader: inner.clone(), off: Default::default() };
+            for _ in 0..3 {
+                assert_eq!(reader.read(&req).await, Err(error.clone()));
+            }
+            assert_eq!(inner.1.load(std::sync::atomic::Ordering::SeqCst), calls, "{error:?}");
+        }
+    }
 
     #[test]
     fn when_reads_the_forms_sources_write() {

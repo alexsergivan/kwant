@@ -23,6 +23,13 @@ const m = await loadBundled(`
   export { screenToken } from './guest/src/screen/link';
 `);
 const settle = () => new Promise((r) => setTimeout(r, 0));
+// The transform as jsdom writes it back (it rounds long numbers)
+const asWritten = (transform) => {
+  const el = document.createElement('i');
+  el.style.transform = transform;
+  assert.notEqual(el.style.transform, '', transform);
+  return el.style.transform;
+};
 const flush = async () => {
   for (let i = 0; i < 6; i++) await settle();
 };
@@ -160,7 +167,7 @@ test('lobby: past 18 players the creatures get smaller; past 36 only the newest 
 test('question: the countdown ticks from the box remaining_ms, the bar is a CSSOM transform, low under 10 s; no names', async () => {
   const t = await open('question');
   const bar = t.$('.tvtimer i');
-  assert.equal(bar.style.transform, `scaleX(${14 / 30})`);
+  assert.equal(bar.style.transform, asWritten(`scaleX(${14 / 30})`));
   assert.equal(t.$('.tvclock').textContent, '0:14');
   await t.advance(1000);
   assert.equal(t.$('.tvclock').textContent, '0:13');
@@ -195,7 +202,7 @@ test('leaderboard: 6 rows, bars scaled to the leader, arrows only when the box s
   assert.equal(rows.length, 6);
   assert.ok(rows[0].classList.contains('first'));
   assert.equal(rows[0].querySelector('.bar i').style.transform, 'scaleX(1)');
-  assert.equal(rows[5].querySelector('.bar i').style.transform, `scaleX(${1090 / 1960})`);
+  assert.equal(rows[5].querySelector('.bar i').style.transform, asWritten(`scaleX(${1090 / 1960})`));
   assert.equal(t.$$('.lbt .d.up, .lbt .d.down').length, 0);
   // The next board: Fact Hunters jump to first.
   const b = scenes.leaderboard.team_board;

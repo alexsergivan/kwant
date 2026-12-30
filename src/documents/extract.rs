@@ -360,8 +360,10 @@ fn list(old: &[Field], v: &Value, key: &str, kind: Kind) -> Result<Vec<Field>, S
 }
 
 /// Reads the letter of `case_id` from its stored pages, saves what was read and updates the case.
-/// Holds `_guard` (the one-at-a-time right) until done. Logs ids, counts and statuses only.
-pub async fn run(state: crate::server::AppState, case_id: String, attachments: Vec<crate::db::attachments::Attachment>, _guard: OwnedMutexGuard<()>) {
+/// Holds `guard` (the one-at-a-time right) while the pages are read and frees it before anything is
+/// saved, so a letter that shows as read always means the next one can be added. Logs ids, counts
+/// and statuses only.
+pub async fn run(state: crate::server::AppState, case_id: String, attachments: Vec<crate::db::attachments::Attachment>, guard: OwnedMutexGuard<()>) {
     let root = crate::server::attachments::root(&state);
     let mut pages = Vec::new();
     for a in &attachments {
@@ -377,6 +379,7 @@ pub async fn run(state: crate::server::AppState, case_id: String, attachments: V
     let page_count = pages.len();
     let reader = super::reader::reader_for(&state).await;
     let out = read_pages(pages, reader).await;
+    drop(guard);
     let now = Utc::now();
     if let Err(e) = save(&state.db, &case_id, out.clone(), now).await {
         tracing::warn!(case_id = %case_id, "documents: could not save what was read: {e}");

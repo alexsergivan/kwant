@@ -1,19 +1,35 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Check, CheckCircle2, KeyRound, Loader2, RefreshCw, RotateCcw } from 'lucide-react';
 import { parseMetaObject } from '../questions';
-import { RetryState, RetryTarget, runRetryOnce } from '../interruptions';
+import { GaveUpAccount, HELD_UNTIL, KeptHold, KeptMessage, RetryState, RetryTarget, WAITED, fixAccountLabel, keptHold, keptMessage, namedAccount, pickedUp, runRetryOnce } from '../interruptions';
 
 /** A turn nothing could run (message meta kind `setup_needed`, from src/drivers/engines.rs).
- *  `ollama_down`: the bot is pinned to Ollama and Ollama isn't answering at `url`. */
+ *  `ollama_down`: the bot is pinned to Ollama and Ollama isn't answering at `url`.
+ *  `signed_out`: `account` worked until its sign-in or key was refused; `line` says so in the
+ *  server's words (src/server/profile_turn.rs signed_out_notice). */
 export interface SetupMeta {
-  reason: 'no_account' | 'host_off' | 'ollama_down';
+  reason: 'no_account' | 'host_off' | 'ollama_down' | 'signed_out';
   url?: string;
+  line?: string;
+  account?: GaveUpAccount;
+  /** `signed_out`: the bot answers the person's message by itself after the sign-in, or did. */
+  kept?: KeptMessage;
+  /** What else that message waits for: an account that works isn't enough. */
+  hold?: KeptHold;
 }
 
 export function parseSetupMeta(raw: unknown): SetupMeta | null {
   const m = parseMetaObject(raw);
   if (!m || m.kind !== 'setup_needed') return null;
   if (m.reason === 'ollama_down') return { reason: 'ollama_down', url: typeof m.url === 'string' && m.url ? m.url : undefined };
+  if (m.reason === 'signed_out') {
+    const account = namedAccount(m.account);
+    if (account && typeof m.line === 'string' && m.line) {
+      const kept = keptMessage(m);
+      const hold = keptHold(m);
+      return { reason: 'signed_out', line: m.line, account, ...(kept ? { kept } : {}), ...(hold ? { hold } : {}) };
+    }
+  }
   return { reason: m.reason === 'host_off' ? 'host_off' : 'no_account' };
 }
 
@@ -28,13 +44,28 @@ export function ollamaDownDetail(url: string | undefined, stillDown: boolean): s
   return `Ollama ${stillDown ? 'still ' : ''}isn't answering at ${url ?? 'the address in Settings'}. Start it, then try again.`;
 }
 
+/** When `botName` answers a message that something else holds too. */
+const heldUntil = (botName: string, hold: KeptHold): string => `${botName} answers your message when ${HELD_UNTIL[hold]}.`;
+
+/** The `signed_out` detail line: what happened, then what puts it right. */
+export const signedOutDetail = (line: string | undefined, account: GaveUpAccount, keptFor?: string, hold?: KeptHold): string => {
+  const fix = account.fix === 'sign_in' ? 'Sign in again' : 'Update it';
+  const then = keptFor && hold ? `. ${heldUntil(keptFor, hold)}` : ` and ${keptFor ? `${keptFor} answers your message` : 'your bots carry on'}.`;
+  return `${line ?? ''} ${fix}${then}`.trim();
+};
+
+/** The same card once an account works, for a message the bot answers by itself. */
+export const keptDetail = (kept: KeptMessage, botName: string, spaceName: string, hold?: KeptHold): string =>
+  kept === 'waiting' ? `An account works in ${spaceName} now. ${hold ? heldUntil(botName, hold) : `${botName} answers your message next.`}` : WAITED;
+
 interface Props {
   meta: SetupMeta;
   botName: string;
   spaceName: string;
   /** Whether something can run now; once it can, the card says to send the message again. */
   canRun: boolean | null;
-  onOpenAccounts: () => void;
+  /** Opens Apps & accounts, at `profileId` when the card names an account. */
+  onOpenAccounts: (profileId?: string) => void;
   /** Whether Ollama answers now (null while unknown): an `ollama_down` card is fixed only by Ollama. */
   ollamaReady?: boolean | null;
   /** Checks the engines again (an `ollama_down` card's button). An `ollama_down` card never offers
@@ -50,11 +81,16 @@ interface Props {
 /** Shown in place of the bot's reply when no account could run its turn, with a way to fix it. */
 export const SetupNeededCard: React.FC<Props> = ({ meta, botName, spaceName, canRun, onOpenAccounts, ollamaReady, onRecheck, rechecking, retry, onSendAgain, flash }) => {
   const ollama = meta.reason === 'ollama_down';
-  const fixed = ollama ? ollamaReady === true : canRun === true;
+  const signedOut = meta.reason === 'signed_out' ? meta.account : undefined;
+  const kept = signedOut ? meta.kept : undefined;
+  const works = ollama ? ollamaReady === true : kept === 'ran' || canRun === true;
+  // An account works, but the message waits for something else too: nothing to press here
+  const held = works && kept ? meta.hold : undefined;
+  const fixed = works && !held;
   const [sendState, setSendState] = useState<RetryState>('idle');
   // Set synchronously, so a second click before the re-render can't send twice.
   const sendLock = useRef<RetryState>('idle');
-  const canSend = fixed && !!retry && !!onSendAgain;
+  const canSend = fixed && !kept && !!retry && !!onSendAgain;
   const sendAgain = () => {
     if (retry && onSendAgain) void runRetryOnce(sendLock, retry, onSendAgain, setSendState);
   };
@@ -65,8 +101,10 @@ export const SetupNeededCard: React.FC<Props> = ({ meta, botName, spaceName, can
     if (wasRechecking.current && !rechecking && ollamaReady !== true) setStillDown(true);
     wasRechecking.current = rechecking;
   }, [rechecking, ollamaReady]);
-  const detail = fixed
-    ? canSend
+  const detail = works
+    ? kept
+      ? keptDetail(kept, botName, spaceName, held)
+      : canSend
       ? ollama
         ? 'Ollama is answering now.'
         : `An account works in ${spaceName} now.`
@@ -75,9 +113,11 @@ export const SetupNeededCard: React.FC<Props> = ({ meta, botName, spaceName, can
         : `An account works in ${spaceName} now. Send your message again to get a reply.`
     : ollama
       ? ollamaDownDetail(meta.url, stillDown)
-      : meta.reason === 'host_off'
-        ? `This computer's AI accounts are off in ${spaceName} and no other account is on. Turn one on, or add an account.`
-        : `No account can run bots in ${spaceName} yet. Sign in with Claude, ChatGPT or Grok, or add an API key.`;
+      : signedOut
+        ? signedOutDetail(meta.line, signedOut, kept && botName, meta.hold)
+        : meta.reason === 'host_off'
+          ? `This computer's AI accounts are off in ${spaceName} and no other account is on. Turn one on, or add an account.`
+          : `No account can run bots in ${spaceName} yet. Sign in with Claude, ChatGPT or Grok, or add an API key.`;
   const recheck = ollama && !!onRecheck;
   return (
     <div className={`flex items-start gap-3.5 w-full max-w-5xl rounded-xl ${flash ? 'kw-flash' : ''}`} data-setup-card={meta.reason}>
@@ -95,8 +135,8 @@ export const SetupNeededCard: React.FC<Props> = ({ meta, botName, spaceName, can
           fixed ? 'border-zinc-800 bg-zinc-900/60' : 'border-warn/30 bg-warn/5'
         }`}
       >
-        <p className="text-ui font-medium text-zinc-100">{fixed ? `${botName} can answer now` : `${botName} can't answer yet`}</p>
-        <p className="mt-1 text-meta text-zinc-400 leading-relaxed">{detail}</p>
+        <p className="text-ui font-medium text-zinc-100">{kept === 'ran' ? pickedUp(botName) : fixed ? `${botName} can answer now` : `${botName} can't answer ${signedOut && !held ? 'right now' : 'yet'}`}</p>
+        <p className="mt-1 text-meta text-zinc-400 leading-relaxed text-pretty">{detail}</p>
         {!fixed && recheck && (
           <button
             type="button"
@@ -127,14 +167,15 @@ export const SetupNeededCard: React.FC<Props> = ({ meta, botName, spaceName, can
             {sendState === 'sending' ? 'Sending…' : sendState === 'sent' ? 'Sent again' : 'Send again'}
           </button>
         )}
-        {!fixed && !ollama && (
+        {!works && !ollama && (
           <button
             type="button"
-            onClick={onOpenAccounts}
+            onClick={() => (signedOut ? onOpenAccounts(signedOut.profileId) : onOpenAccounts())}
+            data-setup-accounts
             className="mt-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-meta font-medium text-white bg-sky-600 hover:bg-sky-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-300"
           >
             <KeyRound size={13} aria-hidden="true" />
-            Add an account
+            {signedOut ? fixAccountLabel(signedOut) : 'Add an account'}
           </button>
         )}
       </div>

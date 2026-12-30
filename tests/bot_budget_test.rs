@@ -436,6 +436,54 @@ async fn new_month_releases_and_held_routine_runs_once_late() {
     assert_eq!(env.direct("bot_budget_resumed").await.len(), 1);
 }
 
+/// The scheduler turns a one-time routine off when its time comes; one held by the budget still runs
+/// once when the budget lets go, unless it was given another time meanwhile.
+#[tokio::test]
+async fn a_one_time_routine_held_by_the_budget_runs_once_late() {
+    let tmp = tempfile::tempdir().unwrap();
+    let env = setup(tmp.path()).await;
+    env.state.spend.set(Some(at("2026-11-30T12:00:00Z")));
+    env.set_budget(&env.ann, json!({"budget_tokens": FRESH})).await;
+    env.turn("last of the month").await;
+
+    let soon = Utc::now() + chrono::Duration::hours(1);
+    let mut ids = Vec::new();
+    for name in ["Launch note", "Moved"] {
+        let body = json!({"kwant_id": env.ann, "name": name, "instructions": "Write the note.",
+            "schedule": {"type": "once", "at": soon.to_rfc3339()}});
+        let r = ok(&env.app, "POST", "/api/routines", Some(body)).await;
+        ids.push(r["id"].as_str().unwrap().to_string());
+    }
+    kwnt::server::scheduler::tick(&env.state, soon + chrono::Duration::seconds(1)).await;
+    let runs = |id: &str| {
+        let uri = format!("/api/routines/{id}/runs");
+        let app = &env.app;
+        async move { ok(app, "GET", &uri, None).await.as_array().unwrap().clone() }
+    };
+    for id in &ids {
+        let runs = runs(id).await;
+        assert_eq!((runs.len(), &runs[0]["status"]), (1, &json!("skipped")), "{runs:?}");
+    }
+    let later = json!({"enabled": true, "schedule": {"type": "once", "at": (soon + chrono::Duration::hours(5)).to_rfc3339()}});
+    ok(&env.app, "PATCH", &format!("/api/routines/{}", ids[1]), Some(later)).await;
+
+    env.state.spend.set(Some(at("2026-12-01T00:30:00Z")));
+    for _ in 0..2 {
+        bot_budget::release_due(&env.state).await;
+        let mut now = runs(&ids[0]).await;
+        for _ in 0..200 {
+            if now[0]["status"] != "running" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            now = runs(&ids[0]).await;
+        }
+        assert_eq!(now.len(), 2, "one late run: {now:?}");
+        assert_eq!((&now[0]["status"], &now[0]["note"]), (&json!("ok"), &json!("Ran late: Ann was paused at its monthly budget.")), "{now:?}");
+        assert_eq!(runs(&ids[1]).await.len(), 1, "it has another time now");
+    }
+}
+
 /// Only the person sets, continues or re-pauses a budget: a bot's turn token gets 403 and changes
 /// nothing; reading stays open.
 #[tokio::test]

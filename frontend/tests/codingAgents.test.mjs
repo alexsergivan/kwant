@@ -204,11 +204,21 @@ test('a coding agent’s message is labelled as the agent, not as you', () => {
 
 // ---------------------------------------------------------------- the whole card in a DOM
 
+/** Waits until `ok()` is true, 5 s at most; out of time, the failure says what was missing. */
+const waitFor = async (what, ok) => {
+  const end = performance.now() + 5000;
+  while (!ok()) {
+    if (performance.now() > end) assert.fail(`waited 5 s, still missing: ${what}`);
+    await new Promise((r) => setTimeout(r, 5));
+  }
+};
+
 test('create → token shown once → Done forgets it; nothing lands in storage, the URL or the console', async () => {
   const logged = [];
   const orig = { log: console.log, info: console.info, warn: console.warn, error: console.error, debug: console.debug };
   for (const k of Object.keys(orig)) console[k] = (...a) => logged.push(a.map(String).join(' '));
   try {
+    // Empty on purpose: this is the first agent anyone connects.
     let live = [];
     const send = async (url, init = {}) => {
       const reply = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -228,25 +238,32 @@ test('create → token shown once → Done forgets it; nothing lands in storage,
       await fn();
       await flush();
     };
-    await act(async () => {
-      root.render(m.React.createElement(m.CodingAgents, { send, origin: 'https://kwant.example' }));
-      await flush();
-    });
     const $ = (sel) => dom.window.document.querySelector(sel);
     await act(async () => {
+      root.render(m.React.createElement(m.CodingAgents, { send, origin: 'https://kwant.example' }));
+      await waitFor('the button that adds one', () => $('[data-agent-add]:not(:disabled)'));
+    });
+    await act(async () => {
       $('[data-agent-add]').click();
-      await flush();
+      await waitFor('the form with its space', () => $('[data-agent-new] input[type="checkbox"]'));
+      // A form opened before the spaces loaded has none ticked, and only the form shows that they are here.
+      // So open it afresh now. Don't tick the space here: that would hide a form that forgets to.
+      [...dom.window.document.querySelectorAll('[data-agent-new] button')].find((b) => b.textContent.trim() === 'Cancel').click();
+      await waitFor('the button again after Cancel', () => $('[data-agent-add]'));
+      $('[data-agent-add]').click();
+      await waitFor('the form again', () => $('[data-agent-new] input'));
     });
     const input = $('[data-agent-new] input');
     await act(async () => {
       const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set;
       setter.call(input, 'Claude Code');
       input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
-      await flush();
+      await waitFor('a Create button that can be pressed', () => $('[data-agent-new] button[type="submit"]:not(:disabled)'));
     });
     await act(async () => {
       $('[data-agent-new]').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
-      await flush();
+      await waitFor('the token on the page', () => $('[data-agent-token]'));
+      await waitFor('focus on the token view', () => dom.window.document.activeElement?.id === 'agent-token-h');
     });
     assert.equal($('[data-agent-token]')?.textContent, TOKEN, 'the token is shown');
     assert.equal(dom.window.document.activeElement?.id, 'agent-token-h', 'focus moves to the token view');
@@ -254,6 +271,7 @@ test('create → token shown once → Done forgets it; nothing lands in storage,
     assert.ok(!$('[data-agent-row="agc_9"]').textContent.includes('kag_'), 'not in the row');
     await act(async () => {
       $('[data-agent-token-done]').click();
+      await waitFor('the token view closed after Done', () => !$('[data-agent-token-view]') && $('[data-agent-add]'));
       await flush();
     });
     const html = dom.window.document.body.innerHTML;

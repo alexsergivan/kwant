@@ -3,7 +3,15 @@
 // back to markdown rather than trust it). Each validator is built from the shared helpers in smartResults.ts.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { JSDOM } from 'jsdom';
 import { loadBundled } from './bundle.mjs';
+
+// The Markdown renderer looks for a page as it loads.
+const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/', pretendToBeVisual: true });
+for (const k of ['window', 'document', 'navigator', 'localStorage', 'HTMLElement', 'Node', 'Event']) {
+  if (!(k in dom.window)) continue;
+  Object.defineProperty(globalThis, k, { value: dom.window[k], configurable: true, writable: true });
+}
 
 const m = await loadBundled(`
   export { FIXTURES } from './src/components/results/fixtures';
@@ -16,6 +24,15 @@ const m = await loadBundled(`
   export { validFiles } from './src/components/results/Files';
   export { blockRows, blockCsv } from './src/components/results/exporters';
   export { previewNote } from './src/smartResults';
+  export { blockJson, blockMarkdown } from './src/components/results/exporters';
+  export { formatWhen } from './src/components/results/Verification';
+  export { validPocket } from './src/components/results/Pocket';
+  export { loadMath } from './src/richReply';
+  import React from 'react';
+  import { renderToStaticMarkup } from 'react-dom/server.browser';
+  import { MarkdownRenderer } from './src/components/MarkdownRenderer';
+  // What "Show as text" draws: the same Markdown a copy puts on the clipboard, through the app's own renderer.
+  export const drawn = (md) => renderToStaticMarkup(React.createElement(MarkdownRenderer, { content: md }));
 `);
 
 const block = (name) => m.FIXTURES[name].results.blocks[0];
@@ -171,4 +188,135 @@ test('previewNote: counts the rows and lines drawn, and says nothing when the to
   assert.equal(m.previewNote({ kind: 'text', excerpt: 'a\nb\n', total_lines: 9 }), 'Showing 2 of 9 lines', 'a trailing newline is not a line');
   assert.equal(m.previewNote({ kind: 'image' }), null);
   assert.equal(m.previewNote(null), null);
+});
+
+// ---------------------------------------------------------------------------------------------------
+// copy-keeps-names-as-written: a name, path, command or link is copied exactly as the card shows it.
+
+/** A Markdown copy read back: each table row as { column: { text, href } }, the way a pasted table shows it. */
+const readBack = (md) => {
+  const doc = new JSDOM(m.drawn(md)).window.document;
+  const heads = [...doc.querySelectorAll('thead th')].map((th) => th.textContent);
+  return [...doc.querySelectorAll('tbody tr')].map((tr) =>
+    Object.fromEntries([...tr.querySelectorAll('td')].map((td, i) => [heads[i], { text: td.textContent, href: td.querySelector('a')?.getAttribute('href') ?? null }])),
+  );
+};
+const column = (b, key) => readBack(m.blockMarkdown(b)).map((r) => r[key].text);
+/** One column of a CSV copy whose cells need no quoting. */
+const csvColumn = (b, key) => {
+  const [head, ...rows] = m.blockCsv(b).split('\n').map((l) => l.split(','));
+  return rows.map((r) => r[head.indexOf(key)]);
+};
+
+const checksOf = (labels, over = {}) => ({
+  ...block('verification'),
+  checks: labels.map(([kind, label], i) => ({ id: `k${i}`, kind, label: `${kind} ${label}`, status: 'passed', excerpt: null, checked_at: null, ...over })),
+});
+const NAMES = [
+  ['file_exists', 'my_file_name.txt'],
+  ['file_exists', 'pkg/__init__.py'],
+  ['command', 'ls *.rs *.toml'],
+  ['http', 'https://a.shop/x_y_z'],
+];
+const names = NAMES.map(([, name]) => name);
+
+test('copy-keeps-names-as-written: a check keeps every character in CSV', () => {
+  assert.deepEqual(csvColumn(checksOf(NAMES), 'check'), names);
+});
+
+test('copy-keeps-names-as-written: a check keeps every character in Markdown and Show as text, and its link opens', () => {
+  const rows = readBack(m.blockMarkdown(checksOf(NAMES)));
+  assert.deepEqual(rows.map((r) => r.check.text), names);
+  assert.deepEqual(rows.map((r) => r.check.href), [null, null, null, 'https://a.shop/x_y_z']);
+});
+
+test('copy-keeps-names-as-written: every kind of mark reads back as written, in one cell', () => {
+  const awkward = [
+    'C:\\a\\_b_\\*', 'cat a_b_c | grep "x" || y', 'tail \\| x_y_z', '`a` ~~b~~ [c](d_e_f)', '$A_B_C/$x a$b$', 'a_b_ &amp; c && d',
+    'curl https://a.shop/x_y_z -o a_b_c', "curl 'https://a.shop/x_y_z'", 'got 200 (https://a.shop/x_y_z).', 'www.a_b.shop/x_y_z', 'https://a.shop/Foo_(bar)_baz',
+  ];
+  const b = checksOf(awkward.map((a) => ['command', a]));
+  assert.deepEqual(column(b, 'check'), awkward);
+  assert.deepEqual(column(b, 'status'), awkward.map(() => 'passed'), 'a "|" never moves the next cell');
+  const links = readBack(m.blockMarkdown(b)).map((r) => r.check.href).filter(Boolean);
+  assert.deepEqual(links.slice(0, 3), Array(3).fill('https://a.shop/x_y_z'), 'the link stops before a quote or the closing punctuation');
+  assert.equal(links.at(-1), 'https://a.shop/Foo_(bar)_baz');
+  // A "|" can't stand in a link inside a Markdown table: it is percent-encoded, which opens the same page.
+  assert.equal(readBack(m.blockMarkdown(checksOf([['http', 'https://a.shop/x_y_?q=a|b']])))[0].check.href, 'https://a.shop/x_y_?q=a%7Cb');
+});
+
+test("copy-keeps-names-as-written: a check's output keeps its characters, on one line in CSV and Markdown", () => {
+  const b = checksOf([['command', 'pytest']], { excerpt: 'test_a_b ok\r\n\t__main__ *done*' });
+  assert.deepEqual(csvColumn(b, 'excerpt'), ['test_a_b ok __main__ *done*']);
+  assert.deepEqual(column(b, 'excerpt'), ['test_a_b ok __main__ *done*']);
+});
+
+test('copy-keeps-names-as-written: a "$x$" in a check reads back as written with math loaded', async () => {
+  await m.loadMath();
+  assert.match(m.drawn('$x$'), /katex/, 'math is on: an unescaped one is drawn as a formula');
+  assert.deepEqual(column(checksOf([['command', '$x$']]), 'check'), ['$x$']);
+});
+
+test('copy-keeps-names-as-written: a file name keeps every character', () => {
+  const b = block('files');
+  const files = { ...b, items: ['my_file_name.txt', '__init__.py'].map((name, i) => ({ ...b.items[0], id: `f${i}`, name, preview: null })) };
+  assert.deepEqual(csvColumn(files, 'name'), ['my_file_name.txt', '__init__.py']);
+  assert.deepEqual(column(files, 'name'), ['my_file_name.txt', '__init__.py']);
+});
+
+const findingsOf = (over) => ({ ...block('findings'), items: [{ ...block('findings').items[0], ...over }] });
+
+test("copy-keeps-names-as-written: a finding's paths keep every character", () => {
+  const b = findingsOf({ refs: [{ path: 'src/my_app/__init__.py', line: 4 }, { path: 'docs/*_old_*.md', line: null }] });
+  assert.deepEqual(csvColumn(b, 'refs'), ['src/my_app/__init__.py:4 docs/*_old_*.md']);
+  assert.deepEqual(column(b, 'refs'), ['src/my_app/__init__.py:4 docs/*_old_*.md']);
+});
+
+test("copy-keeps-names-as-written: a card's link keeps every character and opens", () => {
+  const url = 'https://a.shop/my_new_page?utm_source=x_y&n=1';
+  const b = { ...block('cards'), items: [{ ...block('cards').items[0], url }] };
+  assert.match(m.blockCsv(b), new RegExp(`,${url.replace(/[?]/g, '\\?')},`));
+  const [row] = readBack(m.blockMarkdown(b));
+  assert.deepEqual(row.url, { text: url, href: url });
+});
+
+test("copy-keeps-names-as-written: a Pocket app's join link keeps every character and opens", () => {
+  const b = m.validPocket(block('pocket'));
+  const url = 'http://192.168.1.20:8810/p/a_b_c';
+  const live = { ...b, state: 'live', join: { ...b.join, mode: 'wifi', wifi_url: url } };
+  const join = readBack(m.blockMarkdown(live)).find((r) => r.what.text === 'Join link');
+  assert.deepEqual(join.value, { text: url, href: url });
+  assert.match(m.blockCsv(live), new RegExp(`^Join link,${url}$`, 'm'));
+});
+
+test("copy-keeps-names-as-written: Markdown shows a check's time as the card does; CSV keeps the ISO time", () => {
+  const at = '2026-12-21T22:10:00Z';
+  const b = checksOf([['command', 'pytest']], { checked_at: at });
+  // The copy has a plain space before AM/PM where the card has a no-break one.
+  assert.deepEqual(column(b, 'checked_at'), [m.formatWhen(at).replace(/\s/g, ' ')]);
+  assert.deepEqual(csvColumn(b, 'checked_at'), [at]);
+});
+
+// Guards: true before this change too.
+test('copy-keeps-names-as-written: the JSON copy of a verification stays raw', () => {
+  const b = checksOf(NAMES);
+  assert.deepEqual(JSON.parse(m.blockJson(b)), b);
+  assert.match(m.blockJson(b), /"label": "file_exists my_file_name\.txt"/);
+});
+
+test('copy-keeps-names-as-written: a check that starts with "=" once its kind is cut off is still guarded in CSV', () => {
+  assert.deepEqual(csvColumn(checksOf([['command', '=1+1'], ['command', '  =1+1']]), 'check'), ["'=1+1", "'=1+1"]);
+  assert.match(m.blockCsv(checksOf([['command', 'x']], { excerpt: '\n =1+1' })), /,'=1\+1,$/, 'blank space in front does not get past it');
+});
+
+test('copy-keeps-names-as-written: no later line of a check\'s output can start a CSV line with "="', () => {
+  const lines = m.blockCsv(checksOf([['command', 'x']], { excerpt: 'ok\n=1+1\nend' })).split(/[\r\n]+/);
+  assert.deepEqual(lines.filter((l) => l.startsWith('=')), []);
+  assert.equal(lines.length, 2, 'the heading and one row');
+});
+
+test("copy-keeps-names-as-written: the reply's prose still loses its marks", () => {
+  const b = findingsOf({ title: '**Slow** query', detail: 'Use `EXPLAIN` *first*', refs: [] });
+  assert.deepEqual([csvColumn(b, 'title'), csvColumn(b, 'detail')], [['Slow query'], ['Use EXPLAIN first']]);
+  assert.deepEqual([column(b, 'title'), column(b, 'detail')], [['Slow query'], ['Use EXPLAIN first']]);
 });

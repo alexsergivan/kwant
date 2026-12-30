@@ -1,6 +1,7 @@
 import React, { useId, useState } from 'react';
 import { X } from 'lucide-react';
 import { PHRASE_LIMITS, TagLimits, addTags } from '../tagList';
+import { leaveToIme } from '../ime';
 
 /** A list of short phrases: type and press Enter (or a comma) to add one, × or Backspace to remove. */
 export const TagListInput: React.FC<{
@@ -80,6 +81,7 @@ export const TagListInput: React.FC<{
             if (!add(draft + text).error) setDraft('');
           }}
           onKeyDown={(e) => {
+            if (leaveToIme(e)) return;
             if (e.key === 'Enter') {
               e.preventDefault();
               commit();

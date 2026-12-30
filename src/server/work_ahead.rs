@@ -6,7 +6,9 @@
 //! lands in the chat with `meta.kind = "work_ahead"` and a `work_ahead` notification.
 //!
 //! Caps: `work_ahead_daily_cap` runs per space per day (default 3), one run per chat per day,
-//! and none again in a chat until the person writes there. A run that uses more than
+//! and none again in a chat until the person writes there, also after a run that found nothing to
+//! do. A routine's own text isn't the person writing. Only a failed run gets another try, on a
+//! later day. A run that uses more than
 //! [`MAX_RUN_TOKENS`] fresh tokens uses up the space's runs for the day. The scheduler looks
 //! every [`SCAN_EVERY`]; `POST /api/work-ahead/run` (person-only) looks now.
 
@@ -62,34 +64,51 @@ pub fn day_of(now: DateTime<Utc>) -> String {
 }
 
 /// Whether a chat's recent messages (oldest first) make it worth working ahead in at `now`: the
-/// person wrote there (their own message, [`is_persons`]: not a customer's, a connected agent's or
-/// a bot's chat-API message), a bot answered, the last message is between [`QUIET_HOURS`] and
-/// [`STALE_HOURS`] old, and nothing since the person's last message was a work-ahead message.
-pub fn quiet_enough(messages: &[Message], now: DateTime<Utc>) -> Option<i64> {
+/// person wrote there (their own message, [`person_typed`]), a bot answered, the last message is
+/// between [`QUIET_HOURS`] and [`STALE_HOURS`] old, and nothing since the person's last message was a work-ahead message.
+/// Returns the whole hours it has been quiet and when the person last wrote.
+pub fn quiet_enough(messages: &[Message], now: DateTime<Utc>) -> Option<(i64, DateTime<Utc>)> {
     let last = messages.last()?;
     let at = last.created_at?;
     let quiet = now - at;
     if quiet < Duration::hours(QUIET_HOURS) || quiet > Duration::hours(STALE_HOURS) {
         return None;
     }
-    let person = messages.iter().rposition(is_persons)?;
+    let person = messages.iter().rposition(person_typed)?;
     let after = &messages[person + 1..];
     if !after.iter().any(|m| m.sender_role == "kwant") || after.iter().any(is_work_ahead) {
         return None;
     }
-    Some(quiet.num_hours())
+    Some((quiet.num_hours(), messages[person].created_at?))
+}
+
+/// Whether the person wrote `m` in the chat themselves: [`is_persons`] (not a customer's, a
+/// connected agent's or a bot's chat-API message) and not a routine's own text, which is saved as a
+/// "user" message too and would open the chat again at every run of the routine.
+fn person_typed(m: &Message) -> bool {
+    is_persons(m) && !super::scheduler::from_routine(m)
+}
+
+/// Whether the chat's newest run rules out another one on `day`: it was that day, or it already
+/// answered the person's last message (written at `person_at`). A run that found nothing to do
+/// leaves no message for [`quiet_enough`] to see, so its row says it. A failed run did no work and
+/// may be tried again on a later day.
+fn already_ran(last: &WorkAheadRun, day: &str, person_at: DateTime<Utc>) -> bool {
+    last.day == day || (last.status != "failed" && last.started_at > person_at)
 }
 
 fn is_work_ahead(m: &Message) -> bool {
     m.meta.as_deref().and_then(|s| serde_json::from_str::<Value>(s).ok()).is_some_and(|v| v["kind"] == "work_ahead")
 }
 
-/// The chat's lead: a channel's lead, a thread's or direct chat's bot.
+/// The chat's lead: a channel's lead, a thread's or direct chat's bot. `None` for a chat nobody
+/// works ahead in: a run is for the person, so only their own chats get one, also when they wrote
+/// in a customer's or a guest's.
 async fn lead_of(state: &AppState, thread: Option<&str>, channel: Option<&str>, direct: Option<&str>) -> Option<(Kwant, Option<String>, Option<String>)> {
     if let Some(t) = thread {
         let thread = state.db.get_thread(t).await.ok().flatten()?;
         // Delegation threads are bots' work for each other, not the person's chats
-        if thread.kind != "chat" || thread.archived {
+        if thread.kind != "chat" || thread.archived || super::outsider_turns::is_outsiders_thread(state, Some(t)).await {
             return None;
         }
         let k = state.db.get_kwant(&thread.kwant_id).await.ok().flatten()?;
@@ -116,8 +135,8 @@ pub async fn candidates(state: &AppState, now: DateTime<Utc>) -> Vec<Candidate> 
             continue;
         }
         let messages = state.db.list_messages(&context_id, RECENT_MESSAGES).await.unwrap_or_default();
-        let Some(quiet_hours) = quiet_enough(&messages, now) else { continue };
-        if state.db.last_work_ahead_run(&context_id).await.ok().flatten().is_some_and(|r| r.day == day) {
+        let Some((quiet_hours, person_at)) = quiet_enough(&messages, now) else { continue };
+        if state.db.last_work_ahead_run(&context_id).await.ok().flatten().is_some_and(|r| already_ran(&r, &day, person_at)) {
             continue;
         }
         let Some((lead, channel_id, thread_id)) = lead_of(state, thread.as_deref(), channel.as_deref(), direct.as_deref()).await else {
@@ -155,7 +174,8 @@ pub fn prompt(quiet_hours: i64) -> String {
          next deliverable, schedule a follow-up with `follow_up_create`. Decide reversible choices yourself, using \
          [How the person usually decides] if you have it.\n\
          Never send, publish, post, pay, buy, delete, sign in or contact anyone for this: draft it and offer it. Don't \
-         @mention teammates and don't ask the person anything.\n\
+         @mention teammates and don't ask the person anything. Don't repeat a question that is already waiting for them: \
+         if that is all there is, reply {NOTHING}.\n\
          If nothing is worth doing, reply exactly {NOTHING} and nothing else. Otherwise reply in at most 8 short lines: \
          start with \"While you were away I\", say what you did and where it is, and end with one line \"Next I expect \
          you'll want …\" that predicts the person's next ask from this chat."
@@ -186,6 +206,8 @@ pub async fn run(state: &AppState, c: Candidate, row: WorkAheadRun) -> Option<Me
     };
     let mut opts = TurnOpts::default();
     (opts.unsaved, opts.quiet_failure, opts.purpose) = (true, true, Some(PURPOSE.into()));
+    // The model's error is a failed run, never the post
+    opts.error_result_fails = true;
     let reply = turn_once(&scope, &c.lead, prompt(c.quiet_hours), opts).await;
     let tokens = state.turns.job_tokens(&job.id);
     if tokens > MAX_RUN_TOKENS {
@@ -293,18 +315,28 @@ mod tests {
         }
     }
 
+    /// A routine's text and its bot's answer, as the scheduler saves them.
+    fn routine_run(hours_ago: i64) -> [Message; 2] {
+        [Message { sender_id: "Routine: Daily overview".into(), ..msg("user", hours_ago, None) }, msg("kwant", hours_ago - 1, None)]
+    }
+
+    /// The hours alone of [`quiet_enough`].
+    fn quiet_for(messages: &[Message], now: DateTime<Utc>) -> Option<i64> {
+        quiet_enough(messages, now).map(|(hours, _)| hours)
+    }
+
     #[test]
     fn only_a_quiet_chat_with_a_bot_reply_after_the_person_qualifies() {
         // A minute ahead, so "6 h ago" counts as 6 whole hours
         let now = Utc::now() + Duration::minutes(1);
-        assert_eq!(quiet_enough(&[msg("user", 7, None), msg("kwant", 6, None)], now), Some(6));
-        assert_eq!(quiet_enough(&[msg("user", 2, None), msg("kwant", 1, None)], now), None, "not quiet yet");
-        assert_eq!(quiet_enough(&[msg("user", 80, None), msg("kwant", 72, None)], now), None, "gone cold");
-        assert_eq!(quiet_enough(&[msg("user", 7, None)], now), None, "no bot answered");
-        assert_eq!(quiet_enough(&[msg("kwant", 7, None)], now), None, "the person never wrote");
+        assert_eq!(quiet_for(&[msg("user", 7, None), msg("kwant", 6, None)], now), Some(6));
+        assert_eq!(quiet_for(&[msg("user", 2, None), msg("kwant", 1, None)], now), None, "not quiet yet");
+        assert_eq!(quiet_for(&[msg("user", 80, None), msg("kwant", 72, None)], now), None, "gone cold");
+        assert_eq!(quiet_for(&[msg("user", 7, None)], now), None, "no bot answered");
+        assert_eq!(quiet_for(&[msg("kwant", 7, None)], now), None, "the person never wrote");
         let wa = r#"{"kind":"work_ahead"}"#;
-        assert_eq!(quiet_enough(&[msg("user", 30, None), msg("kwant", 29, None), msg("kwant", 5, Some(wa))], now), None, "once per person message");
-        assert_eq!(quiet_enough(&[msg("kwant", 30, Some(wa)), msg("user", 7, None), msg("kwant", 6, None)], now), Some(6));
+        assert_eq!(quiet_for(&[msg("user", 30, None), msg("kwant", 29, None), msg("kwant", 5, Some(wa))], now), None, "once per person message");
+        assert_eq!(quiet_for(&[msg("kwant", 30, Some(wa)), msg("user", 7, None), msg("kwant", 6, None)], now), Some(6));
     }
 
     #[test]
@@ -314,17 +346,57 @@ mod tests {
         let agent = r#"{"from_agent":"Codex"}"#;
         let bot = r#"{"sent_by_bot":true}"#;
         // A customer chat, a connected agent's or a bot's chat-API message never spends the owner's tokens
-        assert_eq!(quiet_enough(&[msg("user", 7, Some(customer)), msg("kwant", 6, None)], now), None, "a customer wrote");
-        assert_eq!(quiet_enough(&[msg("user", 7, Some(agent)), msg("kwant", 6, None)], now), None, "a connected agent wrote");
-        assert_eq!(quiet_enough(&[msg("user", 7, Some(bot)), msg("kwant", 6, None)], now), None, "a bot wrote through the chat API");
+        assert_eq!(quiet_for(&[msg("user", 7, Some(customer)), msg("kwant", 6, None)], now), None, "a customer wrote");
+        assert_eq!(quiet_for(&[msg("user", 7, Some(agent)), msg("kwant", 6, None)], now), None, "a connected agent wrote");
+        assert_eq!(quiet_for(&[msg("user", 7, Some(bot)), msg("kwant", 6, None)], now), None, "a bot wrote through the chat API");
         // The person's own message still counts, even with a customer's after it
-        assert_eq!(quiet_enough(&[msg("user", 9, None), msg("user", 8, Some(customer)), msg("kwant", 7, None)], now), Some(7));
+        assert_eq!(quiet_for(&[msg("user", 9, None), msg("user", 8, Some(customer)), msg("kwant", 7, None)], now), Some(7));
         // A work-ahead message after the person's last own message still blocks, whatever a customer wrote since
         let wa = r#"{"kind":"work_ahead"}"#;
         assert_eq!(
-            quiet_enough(&[msg("user", 30, None), msg("kwant", 29, None), msg("kwant", 20, Some(wa)), msg("user", 8, Some(customer)), msg("kwant", 7, None)], now),
+            quiet_for(&[msg("user", 30, None), msg("kwant", 29, None), msg("kwant", 20, Some(wa)), msg("user", 8, Some(customer)), msg("kwant", 7, None)], now),
             None
         );
+    }
+
+    #[test]
+    fn a_routines_own_text_is_not_the_person_writing() {
+        let now = Utc::now() + Duration::minutes(1);
+        assert_eq!(quiet_for(&routine_run(7), now), None, "only a routine wrote here");
+        // The person's message is the one that counts, however many routine runs came after it
+        let mut chat = vec![msg("user", 60, None), msg("kwant", 59, None)];
+        let wrote = chat[0].created_at.unwrap();
+        chat.extend(routine_run(31));
+        chat.extend(routine_run(7));
+        assert_eq!(quiet_enough(&chat, now), Some((6, wrote)));
+        // A work-ahead post after it still blocks, a routine since then doesn't lift that
+        chat.insert(2, msg("kwant", 40, Some(r#"{"kind":"work_ahead"}"#)));
+        assert_eq!(quiet_for(&chat, now), None);
+    }
+
+    #[test]
+    fn one_run_answers_one_message_of_the_person() {
+        let now = Utc::now();
+        let run = |status: &str, day: &str, hours_ago: i64| WorkAheadRun {
+            id: "r".into(),
+            space_id: "s".into(),
+            context_id: "c".into(),
+            kwant_id: "k".into(),
+            day: day.into(),
+            status: status.into(),
+            message_id: None,
+            fresh_tokens: 0,
+            started_at: now - Duration::hours(hours_ago),
+            finished_at: None,
+        };
+        let person_at = now - Duration::hours(30);
+        for status in ["nothing", "posted", "running"] {
+            assert!(already_ran(&run(status, "2026-01-01", 20), "2026-01-02", person_at), "{status} after the person wrote");
+            assert!(!already_ran(&run(status, "2026-01-01", 40), "2026-01-02", person_at), "{status} before the person wrote");
+        }
+        assert!(!already_ran(&run("failed", "2026-01-01", 20), "2026-01-02", person_at), "a failed run may be tried again");
+        assert!(already_ran(&run("failed", "2026-01-02", 1), "2026-01-02", person_at), "but not on the same day");
+        assert!(already_ran(&run("nothing", "2026-01-02", 40), "2026-01-02", person_at), "one run per chat per day");
     }
 
     #[test]
@@ -339,7 +411,7 @@ mod tests {
     #[test]
     fn the_prompt_forbids_outside_steps_and_asks_for_a_prediction() {
         let p = prompt(6);
-        for words in ["Never send", "pay", "sign in", NOTHING, "While you were away I", "Next I expect", "about 6 h"] {
+        for words in ["Never send", "pay", "sign in", NOTHING, "While you were away I", "Next I expect", "about 6 h", "already waiting"] {
             assert!(p.contains(words), "{words}");
         }
     }

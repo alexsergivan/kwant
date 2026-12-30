@@ -512,6 +512,42 @@ async fn version_of(bin: &str) -> Option<String> {
     run(bin, &["--version"]).await.ok().and_then(|o| parse_version(&o.stdout))
 }
 
+/// The first Claude Code that does with a server's `headersHelper` what a turn needs: it runs the
+/// helper again when a call is refused (2.1.193) and doesn't start a browser sign-in of its own
+/// instead (2.1.248).
+const CLAUDE_HEADER_HELPER: [u64; 3] = [2, 1, 248];
+
+/// Whether `version` ("2.1.358") is at least `least`. A version that can't be read isn't.
+fn at_least(version: &str, least: [u64; 3]) -> bool {
+    let parts: Option<Vec<u64>> = version.split(['-', '+']).next().unwrap_or("").split('.').map(|p| p.parse().ok()).collect();
+    parts.is_some_and(|p| p.len() == 3 && p[..] >= least[..])
+}
+
+/// Whether the Claude Code at `bin` renews a server's header through a helper. The version is asked
+/// once per installed file, as this runs when a turn starts; one that doesn't answer is a no.
+pub async fn claude_takes_header_helper(bin: &str) -> bool {
+    type Seen = std::collections::HashMap<std::path::PathBuf, (Option<std::time::SystemTime>, u64, bool)>;
+    static SEEN: std::sync::OnceLock<std::sync::Mutex<Seen>> = std::sync::OnceLock::new();
+    let seen = || SEEN.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    // The link's target: an update puts a new file there
+    let file = std::fs::canonicalize(bin).unwrap_or_else(|_| bin.into());
+    let Ok(meta) = std::fs::metadata(&file) else {
+        return false;
+    };
+    let (changed, len) = (meta.modified().ok(), meta.len());
+    if let Some((c, l, takes)) = seen().get(&file).copied() {
+        if (c, l) == (changed, len) {
+            return takes;
+        }
+    }
+    let Ok(Some(version)) = tokio::time::timeout(PROBE_TIMEOUT, version_of(bin)).await else {
+        return false;
+    };
+    let takes = at_least(&version, CLAUDE_HEADER_HELPER);
+    seen().insert(file, (changed, len, takes));
+    takes
+}
+
 /// First non-empty line of a failed command, redacted, for the reason shown.
 fn failure_line(out: &CmdOut) -> String {
     let text = format!("{}\n{}", out.stderr, out.stdout);
@@ -610,7 +646,7 @@ async fn probe_codex(bin: Option<&str>) -> Probe {
         };
         let models = if models.is_empty() { cli_default_model("Codex") } else { models };
         Probe::ready(status.account_label.unwrap_or_else(|| "Signed in".into()), models)
-    } else if !out.success && !format!("{}{}", out.stdout, out.stderr).to_lowercase().contains("not logged in") {
+    } else if crate::profiles::status::codex_unread(out.success, &out.stdout, &out.stderr) {
         Probe::error(format!("Couldn't read the sign-in status: {}", failure_line(&out)))
     } else {
         Probe::signed_out("Not signed in: run `codex login`")
@@ -702,14 +738,18 @@ pub fn parse_api_models(id: EngineId, body: &Value) -> Vec<EngineModel> {
         .collect();
     // Newest first; the provider's own order breaks ties (Anthropic already lists newest first).
     models.sort_by_key(|m| std::cmp::Reverse(m.0));
+    // An account whose organization hasn't allowed the newest Opus defaults to the newest it lists
     let preferred = (id == EngineId::AnthropicApi)
-        .then_some(super::api::DEFAULT_CLAUDE_MODEL)
-        .filter(|d| models.iter().any(|m| m.1 == *d));
+        .then(|| {
+            let listed = |want: &dyn Fn(&str) -> bool| models.iter().map(|m| &m.1).find(|m| want(m.as_str())).cloned();
+            listed(&|m| m == super::api::DEFAULT_CLAUDE_MODEL).or_else(|| listed(&|m| m.starts_with("claude-opus-")))
+        })
+        .flatten();
     models
         .into_iter()
         .enumerate()
         .map(|(i, (_, mid, label))| {
-            let default = preferred.map_or(i == 0, |d| d == mid);
+            let default = preferred.as_ref().map_or(i == 0, |d| *d == mid);
             let tier = tier_from_name(&mid);
             EngineModel::new(mid, label, default, tier)
         })
@@ -919,6 +959,8 @@ struct Mark {
 pub struct EngineRegistry {
     checked: RwLock<HashMap<EngineId, EngineReport>>,
     marks: RwLock<HashMap<EngineId, Mark>>,
+    /// Engines some check since the start found ready.
+    ready_once: RwLock<HashSet<EngineId>>,
     /// Turned off in Settings (`engines_disabled`).
     disabled: RwLock<HashSet<EngineId>>,
     running: tokio::sync::Mutex<()>,
@@ -1042,6 +1084,11 @@ impl EngineRegistry {
         self.report(id).status
     }
 
+    /// Whether a check since the start found the engine ready (for a CLI: signed in).
+    pub fn was_ready(&self, id: EngineId) -> bool {
+        self.ready_once.read().unwrap().contains(&id)
+    }
+
     /// When the last stored check of `id` ran (marks from turns don't count).
     fn checked_at(&self, id: EngineId) -> Option<DateTime<Utc>> {
         self.checked.read().unwrap().get(&id).and_then(|r| r.checked_at)
@@ -1121,6 +1168,9 @@ impl EngineRegistry {
         let mut marks = self.marks.write().unwrap();
         for (id, probe) in results {
             marks.remove(&id);
+            if probe.status == EngineStatus::Ready {
+                self.ready_once.write().unwrap().insert(id);
+            }
             checked.insert(id, EngineReport::from_probe(id, probe, Some(now)));
         }
     }
@@ -1243,6 +1293,26 @@ pub fn choose_model_near(models: &[EngineModel], pinned: Option<&str>, tier: Tie
     choose_model(models, pinned, tier)
 }
 
+/// The model a bot's settings ask for, on an account whose models the server has no list of. The driver matches
+/// it against the provider's own list, so the bot gets the model it would get if the server had that list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModelWish {
+    /// The model named in the settings: a full id, or a short name like "sonnet".
+    Named(String),
+    /// The turn moved here from another engine, so only the tier of the bot's model counts.
+    Tier(Tier),
+}
+
+impl ModelWish {
+    /// The wished model among `listed`. `tier` is the turn's own.
+    pub fn choose(&self, listed: &[EngineModel], tier: Tier) -> Option<ModelChoice> {
+        match self {
+            ModelWish::Named(name) => choose_model(listed, Some(name), tier),
+            ModelWish::Tier(own) => choose_model_near(listed, None, *own),
+        }
+    }
+}
+
 /// The models a turn on `id` can pick from: the last check's, or for Claude Code (whose aliases
 /// never change) its aliases even when the host's own login is out and an account runs it.
 pub fn known_models(engines: &EngineRegistry, id: EngineId) -> Vec<EngineModel> {
@@ -1333,6 +1403,53 @@ fn unavailable(target_model: &str, reports: &[EngineReport]) -> String {
     )
 }
 
+/// Where a server-side read (a letter, a loose end, a kwant Life read) goes: Life spec R3.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ServerReaderRoute {
+    /// kwant Cloud's AI gateway (`KWNT_HOSTED`): the "kwant AI" account's key and model.
+    Gateway { base: String, key: String, model: String },
+    /// Claude's API with the Settings key (or `ANTHROPIC_API_KEY`).
+    Api { key: String, model: String },
+    /// The signed-in `claude` CLI.
+    Cli { bin: String, model: String },
+    /// Only a local Ollama model is set up: callers that need Claude say so.
+    Ollama,
+}
+
+/// The gateway's model when the "kwant AI" account names none (Cloud spec §8: Haiku 5.5).
+pub const GATEWAY_EVERYDAY_MODEL: &str = "kwant-ai/everyday";
+
+/// The one way server-side reads reach a model. On kwant Cloud (`config.hosted`) every read goes
+/// to `config.ai_url` with the key of the "kwant AI" Custom API account (the
+/// `anthropic-messages` endpoint whose base URL is that gateway); nothing falls back to another
+/// account. Otherwise [`system_route`] for `model` with the Claude Settings key.
+pub async fn server_reader_route(state: &crate::server::AppState, model: &str) -> Result<ServerReaderRoute, String> {
+    if state.config.hosted {
+        const NOT_SET_UP: &str = "kwant AI isn't set up on this space yet";
+        let base = state.config.ai_url.as_deref().map(|u| u.trim().trim_end_matches('/').to_string()).filter(|u| !u.is_empty()).ok_or(NOT_SET_UP)?;
+        let same = |u: &str| {
+            let strip = |u: &str| u.trim().trim_end_matches('/').trim_end_matches("/v1").to_lowercase();
+            strip(u) == strip(&base)
+        };
+        let endpoints = state.db.list_profile_endpoints().await.unwrap_or_default();
+        let mut found: Vec<_> = endpoints.into_values().filter(|e| e.protocol == "anthropic-messages" && same(&e.base_url)).collect();
+        found.sort_by(|a, b| a.profile_id.cmp(&b.profile_id));
+        for e in found {
+            if let Some(key) = state.db.get_profile_key(&e.profile_id).await.ok().flatten().map(|k| k.0).filter(|k| !k.trim().is_empty()) {
+                let model = e.model.clone().filter(|m| !m.trim().is_empty()).unwrap_or_else(|| GATEWAY_EVERYDAY_MODEL.into());
+                return Ok(ServerReaderRoute::Gateway { base, key, model });
+            }
+        }
+        return Err(NOT_SET_UP.into());
+    }
+    let key = state.db.get_setting(Engine::Claude.key_setting()).await.ok().flatten();
+    match system_route(&state.engines, model, key, crate::drivers::find_cli_binary)? {
+        SystemRoute::Api { key, .. } => Ok(ServerReaderRoute::Api { key, model: model.to_string() }),
+        SystemRoute::Cli { bin, .. } => Ok(ServerReaderRoute::Cli { bin, model: model.to_string() }),
+        SystemRoute::Ollama => Ok(ServerReaderRoute::Ollama),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1392,6 +1509,47 @@ mod tests {
     }
 
     #[test]
+    fn a_version_is_compared_by_number_and_an_unreadable_one_is_too_old() {
+        for (version, yes) in [
+            ("2.1.248", true),
+            ("2.1.358", true),
+            ("2.2.0", true),
+            ("3.0.0-beta.1", true),
+            ("2.1.247", false),
+            ("2.1.99", false),
+            ("1.9.999", false),
+            ("2.1", false),
+            ("2.x.300", false),
+            ("", false),
+        ] {
+            assert_eq!(at_least(version, CLAUDE_HEADER_HELPER), yes, "{version}");
+        }
+    }
+
+    /// An older Claude Code keeps the fixed header, and an update is noticed without a restart.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_header_helper_waits_for_a_claude_that_knows_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (bin, asked) = (dir.path().join("claude"), dir.path().join("asked"));
+        let install = |version: &str| {
+            let next = dir.path().join("next");
+            std::fs::write(&next, format!("#!/bin/sh\necho x >> {}\necho '{version} (Claude Code)'\n", asked.display())).unwrap();
+            std::fs::set_permissions(&next, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::rename(&next, &bin).unwrap();
+        };
+        let path = bin.to_str().unwrap();
+        assert!(!claude_takes_header_helper(path).await, "not installed");
+        install("2.1.99");
+        assert!(!claude_takes_header_helper(path).await);
+        install("2.1.358");
+        assert!(claude_takes_header_helper(path).await);
+        assert!(claude_takes_header_helper(path).await);
+        assert_eq!(std::fs::read_to_string(&asked).unwrap().lines().count(), 2, "asked once per installed version");
+    }
+
+    #[test]
     fn versions_parse_from_each_cli() {
         assert_eq!(parse_version("2.1.296 (Claude Code)\n").as_deref(), Some("2.1.296"));
         assert_eq!(parse_version("codex-cli 0.162.1").as_deref(), Some("0.162.1"));
@@ -1431,13 +1589,21 @@ mod tests {
         assert_eq!(m.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["gpt-6-sol", "gpt-5.5", "o4-mini"]);
         assert!(m[0].default);
 
-        let anthropic = serde_json::json!({"data":[
-            {"id":"claude-fable-5-1","display_name":"Claude Fable 5.1","created_at":"2026-09-01T00:00:00Z"},
-            {"id":"claude-opus-5-5","display_name":"Claude Opus 5.5","created_at":"2026-08-01T00:00:00Z"}]});
-        let m = parse_api_models(EngineId::AnthropicApi, &anthropic);
-        assert_eq!(m[0].label, "Claude Fable 5.1");
-        assert!(m.iter().find(|x| x.id == super::super::api::DEFAULT_CLAUDE_MODEL).unwrap().default);
-        assert_eq!(m.iter().filter(|x| x.default).count(), 1);
+        let mut anthropic = serde_json::json!({"data":[
+            {"id":"claude-fable-6","display_name":"Claude Fable 6","created_at":"2026-12-22T00:00:00Z"},
+            {"id":"claude-opus-5-6","display_name":"Claude Opus 5.6","created_at":"2026-12-21T00:00:00Z"},
+            {"id":"claude-opus-5-5","display_name":"Claude Opus 5.5","created_at":"2026-08-01T00:00:00Z"},
+            {"id":"claude-opus-5","display_name":"Claude Opus 5","created_at":"2026-06-01T00:00:00Z"}]});
+        let defaults = |v: &Value| {
+            let m = parse_api_models(EngineId::AnthropicApi, v);
+            assert_eq!(m[0].label, "Claude Fable 6");
+            m.into_iter().filter(|x| x.default).map(|x| x.id).collect::<Vec<_>>()
+        };
+        assert_eq!(defaults(&anthropic), ["claude-opus-5-6"]);
+        assert_eq!(super::super::api::DEFAULT_CLAUDE_MODEL, "claude-opus-5-6");
+        // An organization that hasn't allowed 5.6 doesn't list it: its newest Opus, not the newest model
+        anthropic["data"].as_array_mut().unwrap().remove(1);
+        assert_eq!(defaults(&anthropic), ["claude-opus-5-5"]);
 
         let xai = serde_json::json!({"data":[{"id":"grok-4.6","created":2},{"id":"grok-imagine-image","created":3}]});
         assert_eq!(parse_api_models(EngineId::XaiApi, &xai).len(), 1);
@@ -1773,52 +1939,5 @@ mod tests {
         assert_eq!(EngineId::MistralApi.family(), Some(Engine::Mistral));
         assert_eq!(EngineId::of_family(Engine::Mistral), (EngineId::MistralApi, EngineId::MistralApi));
         assert!(EngineId::ALL.contains(&EngineId::MistralApi));
-    }
-}
-
-/// Where a server-side read (a letter, a loose end, a kwant Life read) goes: Life spec R3.
-#[derive(Debug, Clone, PartialEq)]
-pub enum ServerReaderRoute {
-    /// kwant Cloud's AI gateway (`KWNT_HOSTED`): the "kwant AI" account's key and model.
-    Gateway { base: String, key: String, model: String },
-    /// Claude's API with the Settings key (or `ANTHROPIC_API_KEY`).
-    Api { key: String, model: String },
-    /// The signed-in `claude` CLI.
-    Cli { bin: String, model: String },
-    /// Only a local Ollama model is set up: callers that need Claude say so.
-    Ollama,
-}
-
-/// The gateway's model when the "kwant AI" account names none (Cloud spec §8: Haiku 5.5).
-pub const GATEWAY_EVERYDAY_MODEL: &str = "kwant-ai/everyday";
-
-/// The one way server-side reads reach a model. On kwant Cloud (`config.hosted`) every read goes
-/// to `config.ai_url` with the key of the "kwant AI" Custom API account (the
-/// `anthropic-messages` endpoint whose base URL is that gateway); nothing falls back to another
-/// account. Otherwise [`system_route`] for `model` with the Claude Settings key.
-pub async fn server_reader_route(state: &crate::server::AppState, model: &str) -> Result<ServerReaderRoute, String> {
-    if state.config.hosted {
-        const NOT_SET_UP: &str = "kwant AI isn't set up on this space yet";
-        let base = state.config.ai_url.as_deref().map(|u| u.trim().trim_end_matches('/').to_string()).filter(|u| !u.is_empty()).ok_or(NOT_SET_UP)?;
-        let same = |u: &str| {
-            let strip = |u: &str| u.trim().trim_end_matches('/').trim_end_matches("/v1").to_lowercase();
-            strip(u) == strip(&base)
-        };
-        let endpoints = state.db.list_profile_endpoints().await.unwrap_or_default();
-        let mut found: Vec<_> = endpoints.into_values().filter(|e| e.protocol == "anthropic-messages" && same(&e.base_url)).collect();
-        found.sort_by(|a, b| a.profile_id.cmp(&b.profile_id));
-        for e in found {
-            if let Some(key) = state.db.get_profile_key(&e.profile_id).await.ok().flatten().map(|k| k.0).filter(|k| !k.trim().is_empty()) {
-                let model = e.model.clone().filter(|m| !m.trim().is_empty()).unwrap_or_else(|| GATEWAY_EVERYDAY_MODEL.into());
-                return Ok(ServerReaderRoute::Gateway { base, key, model });
-            }
-        }
-        return Err(NOT_SET_UP.into());
-    }
-    let key = state.db.get_setting(Engine::Claude.key_setting()).await.ok().flatten();
-    match system_route(&state.engines, model, key, crate::drivers::find_cli_binary)? {
-        SystemRoute::Api { key, .. } => Ok(ServerReaderRoute::Api { key, model: model.to_string() }),
-        SystemRoute::Cli { bin, .. } => Ok(ServerReaderRoute::Cli { bin, model: model.to_string() }),
-        SystemRoute::Ollama => Ok(ServerReaderRoute::Ollama),
     }
 }

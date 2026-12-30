@@ -4,7 +4,7 @@
 // pick). The page draws it again on every paint like the rest of the chat, so its state lives in `Pick` (kept by the
 // app) and every control carries a data-k for the app's focus keeping. Only open / not open is ever shown: no names,
 // no counts of other guests, no payment fields.
-import { fmt, h, Kid } from '../dom';
+import { fmt, h, Kid, leaveToIme } from '../dom';
 import { book, Line, Names } from './copy';
 import { dIcon } from './look';
 import { dayMinutes, Day, groupDays, lengthLabel, openSlots, timeLabel, whenLabel } from './slots';
@@ -200,6 +200,7 @@ export function picker(v: DeskView, p: Pick, n: Names, now: number, act: PickerD
   );
   // Esc closes; Tab stays inside the sheet (the chat behind is inert while it is open).
   sheet.addEventListener('keydown', (e) => {
+    if (leaveToIme(e)) return;
     if (e.key === 'Escape') {
       e.preventDefault();
       act.close();

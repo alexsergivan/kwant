@@ -793,6 +793,11 @@ impl BrowserService {
             Some(state) => state.sessions.keys().cloned().collect(),
             None => return Vec::new(),
         };
+        self.with_last_use(keys)
+    }
+
+    /// Each page with when it was last used, least recently used first (see [`Self::open_pages`]).
+    fn with_last_use(&self, keys: Vec<String>) -> Vec<(String, std::time::Instant)> {
         let now = std::time::Instant::now();
         let mut use_ = self.page_use.lock().unwrap_or_else(|e| e.into_inner());
         let mut pages: Vec<_> = keys.into_iter().map(|k| { let at = *use_.entry(k.clone()).or_insert(now); (k, at) }).collect();
@@ -806,12 +811,21 @@ impl BrowserService {
     /// reports it at about:blank right now (browser-full): a team page blanked by an earlier run
     /// still shows blank to a fresh CDP read, which survives a restart that empties [`Self::rested`]
     /// (that map remembers only what *this* run blanked). Every open page, none reported blank,
-    /// when the browser can't be asked.
+    /// when the browser can't be asked. Empty with no connection to the browser, when its pages
+    /// aren't known: see [`Self::known_live_pages`].
     pub async fn live_pages(&self) -> Vec<(String, std::time::Instant, bool)> {
-        let info: Option<HashMap<String, bool>> = {
+        self.known_live_pages().await.unwrap_or_default()
+    }
+
+    /// [`Self::live_pages`], but `None` when kwant has no connection to the browser (a command
+    /// failed and dropped it, or this run hasn't made one yet): the browser may then hold any
+    /// number of pages, which isn't the same as holding none. The connection and the pages come
+    /// from one look, under one lock.
+    pub async fn known_live_pages(&self) -> Option<Vec<(String, std::time::Instant, bool)>> {
+        let (keys, info): (Vec<String>, Option<HashMap<String, bool>>) = {
             let lock = self.state.lock().await;
-            let Some(state) = lock.as_ref() else { return Vec::new() };
-            match state.browser.send_cdp_command("Target.getTargets", json!({})).await {
+            let state = lock.as_ref()?;
+            let info = match state.browser.send_cdp_command("Target.getTargets", json!({})).await {
                 Ok(targets) => {
                     let live: HashMap<&str, bool> = targets["targetInfos"].as_array().into_iter().flatten()
                         .filter_map(|t| Some((t["targetId"].as_str()?, t["url"].as_str() == Some("about:blank"))))
@@ -823,13 +837,14 @@ impl BrowserService {
                     )
                 }
                 Err(_) => None,
-            }
+            };
+            (state.sessions.keys().cloned().collect(), info)
         };
-        let pages = self.open_pages().await;
-        match info {
+        let pages = self.with_last_use(keys);
+        Some(match info {
             Some(info) => pages.into_iter().filter_map(|(k, at)| info.get(&k).map(|&blank| (k, at, blank))).collect(),
             None => pages.into_iter().map(|(k, at)| (k, at, false)).collect(),
-        }
+        })
     }
 
     /// Records that the idle sweep put a page to rest.

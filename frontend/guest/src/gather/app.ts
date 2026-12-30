@@ -27,7 +27,7 @@ export type GatherEnv = Env & {
   /** localStorage when the browser allows it: this phone's ballot token and the order it sent (secret-ballot-open-phase). */
   store?: Store | null;
   /** crypto.getRandomValues, for the ballot token. */
-  random?: (b: Uint8Array) => Uint8Array;
+  random?: (b: Uint8Array<ArrayBuffer>) => Uint8Array;
   /** tg-mini-app: set only when Telegram launched the page (tg/bridge.ts). */
   tg?: Tg;
 };

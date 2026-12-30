@@ -11,8 +11,11 @@
 //! person said they want to pick themselves, a reply that hands on to a teammate, a delegation or
 //! system turn, or a second reply in the same chain (one round per person message). When the chain's budget can't fit the extra round, or
 //! the round fails or is stopped, the original reply is posted as it was.
+//!
+//! The hidden round keeps the held turn's place in the chat: a message sent meanwhile waits until
+//! the decided (or the original) reply is saved, as behind any other reply.
 
-use super::routes::{turn_once, TurnOpts, TurnScope};
+use super::routes::{turn_once, ChatHandover, TurnOpts, TurnScope};
 use super::AppState;
 use crate::db::decisions::{DecisionNote, NewDecisionNote};
 use crate::db::models::{Kwant, Message, NewMessage};
@@ -39,6 +42,8 @@ pub const MAX_CONSULTS: usize = 1;
 pub const PURPOSE: &str = "decide";
 /// Non-empty lines at a reply's end looked at for open choices.
 const TAIL_LINES: usize = 12;
+const HELD_FOR_LINES: usize = 2;
+const HELD_FOR_CHARS: usize = 200;
 
 /// Setting key: `"false"` turns work-ahead runs in quiet chats off. On by default.
 pub const WORK_AHEAD_SETTING: &str = "work_ahead";
@@ -112,7 +117,7 @@ pub type HookSlot = Arc<Mutex<Hook>>;
 // The heuristic
 
 /// What the gate found in a reply.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub struct Gate {
     /// Lines that ask the person to choose.
     pub choices: Vec<String>,
@@ -171,6 +176,23 @@ const GENERIC: &[&str] = &[
     "anything else", "anything more", "anything further", "if anything", "anything comes up", "any questions", "any other questions",
     "have questions", "need anything", "need more help", "need any help", "need further help", "help further",
 ];
+
+/// Words for a fault the person found by trying the result ("off" is [`feels_off`]).
+const FAULTS: &[&str] = &[
+    "wrong", "odd", "broken", "missing", "stuck", "stutter", "stutters", "stuttering", "crash", "crashes", "crashing", "unclear", "confusing",
+];
+/// …and phrases for one, or for how something feels in use.
+const FAULT_PHRASES: &[&str] = &[
+    "doesn't work", "don't work", "isn't working", "aren't working", "not working", "too loud", "too quiet", "too slow", "too fast",
+    "too dark", "too small", "too big",
+];
+/// Words of picking: a sentence with one is still a choice, whatever fault it names.
+const PICKS: &[&str] = &["want", "prefer", "rather", "better", "best", "should", "use", "keep", "pick", "choose", "decide"];
+const PICK_PHRASES: &[&str] = &["go with", "you'd like", "you would like", "would you like", "your call", "up to you"];
+/// Verbs between a thing and how it seems ("the menu looks off").
+const SEEMS: &[&str] = &["is", "are", "was", "were", "look", "looks", "feel", "feels", "sound", "sounds", "seem", "seems"];
+/// Words that may stand between such a verb and "off".
+const SOFTENERS: &[&str] = &["a", "bit", "little", "slightly", "still", "quite", "really"];
 
 const UNCHECKED: &[&str] = &[
     "not checked",
@@ -266,6 +288,56 @@ fn soft_offer(line: &str) -> bool {
         || OFFER_LEADS.iter().any(|l| line.match_indices(l).any(|(i, _)| OFFER_TAILS.iter().any(|t| line[i..].contains(t))))
 }
 
+/// Whether "off" in `ws` says how something seems ("sounds a bit off"), not a switch ("turn it off").
+fn feels_off(ws: &[String]) -> bool {
+    ws.iter().enumerate().filter(|(_, w)| *w == "off").any(|(i, _)| {
+        let before = ws[..i].iter().rev().find(|w| !SOFTENERS.contains(&w.as_str()));
+        before.is_some_and(|w| SEEMS.contains(&w.as_str()) || w.ends_with("'s"))
+    })
+}
+
+/// Whether `ws` asks which thing to do something to ("which broken links to remove"): a "to" soon
+/// after "which" or "what", with no [`SEEMS`] verb before it ("which ones look wrong to you").
+fn which_to(ws: &[String]) -> bool {
+    ws.iter().enumerate().filter(|(_, w)| *w == "which" || *w == "what").any(|(i, _)| {
+        ws[i + 1..].iter().take(4).take_while(|w| !SEEMS.contains(&w.as_str())).any(|w| w == "to")
+    })
+}
+
+/// Whether `sentence` (lower case) asks the person to try the result and report back ("tell me which
+/// ones still feel wrong"): only they can, and there is nothing to choose. It names a fault and has
+/// no word of picking.
+fn asks_for_report(sentence: &str) -> bool {
+    let s = sentence.replace('’', "'");
+    if !(s.contains("tell me") || s.contains("let me know")) {
+        return false;
+    }
+    let ws = words(&s);
+    let has = |list: &[&str]| ws.iter().any(|w| list.contains(&w.as_str()));
+    let fault = has(FAULTS) || FAULT_PHRASES.iter().any(|p| s.contains(p)) || feels_off(&ws);
+    fault && !has(PICKS) && !PICK_PHRASES.iter().any(|p| s.contains(p)) && !which_to(&ws)
+}
+
+/// `line` (lower case) without its sentences that only ask for a report (see [`asks_for_report`]).
+fn without_reports(line: &str) -> String {
+    let mut out = String::new();
+    let mut start = 0;
+    for (i, c) in line.char_indices() {
+        // "wrong.** Next" ends a sentence too
+        let ends = |rest: &str| rest.trim_start_matches(['*', '_', ')', '"', '”']).chars().next().is_none_or(char::is_whitespace);
+        if matches!(c, '.' | '?' | '!') && ends(&line[i + 1..]) {
+            if !asks_for_report(&line[start..=i]) {
+                out.push_str(&line[start..=i]);
+            }
+            start = i + 1;
+        }
+    }
+    if !asks_for_report(&line[start..]) {
+        out.push_str(&line[start..]);
+    }
+    out
+}
+
 /// The sentences of `line` (lower case) that ask or offer something.
 fn asking_sentences(line: &str) -> Vec<&str> {
     let mut out = Vec::new();
@@ -298,6 +370,15 @@ fn names_options(line: &str) -> bool {
 /// A line that is a question in the reply's tail: ends in "?", or has one before trailing markup.
 fn is_question(line: &str) -> bool {
     line.trim_end_matches(|c: char| c == '*' || c == '_' || c == ')' || c.is_whitespace()).ends_with('?')
+}
+
+/// Whether `line` (lower case) asks the person to choose (see [`gate_in`]).
+fn is_choice(line: &str) -> bool {
+    CHOICE_PHRASES.iter().any(|p| line.contains(p))
+        || soft_offer(line)
+        || (is_question(line)
+            && (names_options(line) || line.contains(" or ") || CHOICE_WORDS.iter().any(|w| line.contains(w)))
+            && !crate::router::sticky::is_closer(line))
 }
 
 /// What the gate knows besides the reply.
@@ -336,7 +417,8 @@ pub fn gate(text: &str) -> Option<Gate> {
 /// you", "which do you want"), options like "A, B or C?", a question with a choice word or " or ",
 /// or a soft offer ("say if you want me to…", "tell me the path and I'll…"). A choice line is kept
 /// for the person when it, or the line before it in its paragraph, is about a step the person has
-/// to own (see [`HARD_WORDS`], and [`HARD_REFS`] when the person asked for one). `None` when no
+/// to own (see [`HARD_WORDS`], and [`HARD_REFS`] when the person asked for one). A sentence that only
+/// asks them to try the result and say what's wrong is no choice (see [`asks_for_report`]). `None` when no
 /// reversible choice is left, or when the reply already made its choices (`ctx.decided`) and asks
 /// no question.
 pub fn gate_in(text: &str, ctx: GateCtx) -> Option<Gate> {
@@ -357,14 +439,7 @@ pub fn gate_in(text: &str, ctx: GateCtx) -> Option<Gate> {
     for i in from..lines.len() {
         let (line, starts_paragraph) = lines[i];
         let l = line.to_lowercase();
-        let question = is_question(&l);
-        let phrase = CHOICE_PHRASES.iter().any(|p| l.contains(p));
-        let choice = phrase
-            || soft_offer(&l)
-            || (question
-                && (names_options(&l) || l.contains(" or ") || CHOICE_WORDS.iter().any(|w| l.contains(w)))
-                && !crate::router::sticky::is_closer(&l));
-        if choice {
+        if is_choice(&l) {
             let before = (!starts_paragraph && i > 0).then(|| lines[i - 1].0.to_lowercase());
             let refs_hard = |s: &str| {
                 let ws = words(s);
@@ -375,7 +450,11 @@ pub fn gate_in(text: &str, ctx: GateCtx) -> Option<Gate> {
                 out.kept.push(line.to_string());
                 continue;
             }
-            asks |= question;
+            let rest = without_reports(&l);
+            if !is_choice(&rest) {
+                continue;
+            }
+            asks |= is_question(&l) && is_question(&rest);
             out.choices.push(line.to_string());
         }
     }
@@ -738,10 +817,18 @@ pub fn decide_prompt(held: &str, gate: &Gate, views: &[(String, String)]) -> Str
     p
 }
 
+/// The lines that held a reply, as kept in `meta.decide_first.held_for` of the reply that is posted:
+/// at most [`HELD_FOR_LINES`] of [`HELD_FOR_CHARS`] characters.
+fn held_for(gate: &Gate) -> Vec<String> {
+    gate.choices.iter().take(HELD_FOR_LINES).map(|l| crate::db::reactions::clip(l, HELD_FOR_CHARS)).collect()
+}
+
 /// Saves the held reply as it was and says so: the gate couldn't finish.
 async fn post_original(scope: &TurnScope, kwant: &Kwant, held: Held, consulted: &[String], outcome: &str) -> String {
     let mut meta = held.meta.unwrap_or_else(|| json!({}));
-    meta["decide_first"] = json!({"consulted": consulted, "held_turn_id": held.turn_id, "kwant_id": kwant.id, "outcome": outcome});
+    meta["decide_first"] = json!({
+        "consulted": consulted, "held_turn_id": held.turn_id, "held_for": held_for(&held.gate), "kwant_id": kwant.id, "outcome": outcome
+    });
     if let Some(saved) = scope.save(&held.msg, Some(meta)).await {
         let _ = scope.state.event_sender.send(RuntimeEvent::MessageAdded { message: serde_json::to_value(&saved).unwrap_or(Value::Null) });
     }
@@ -750,11 +837,22 @@ async fn post_original(scope: &TurnScope, kwant: &Kwant, held: Held, consulted: 
     held.text
 }
 
+/// Gives back the held turn's share of the turn limits and keeps its chat. The teammate's turn needs
+/// a share of its own: with the limits at 1 the round would otherwise wait for itself.
+fn free_share(handover: &Option<ChatHandover>) {
+    if let Some(Ok(mut slot)) = handover.as_ref().map(|h| h.lock()) {
+        if let Some(slot) = slot.as_mut() {
+            slot.free_share();
+        }
+    }
+}
+
 /// Runs the hidden round for a held reply and returns the text that reached the person (the
-/// decided reply, or the held one when the round couldn't run or finish).
-pub(super) async fn decide(scope: &TurnScope, kwant: &Kwant, mut held: Held) -> String {
+/// decided reply, or the held one when the round couldn't run or finish). `handover` has the held
+/// turn's chat slot: the round runs on it, and leaves it there for the caller to pass on or free.
+pub(super) async fn decide(scope: &TurnScope, kwant: &Kwant, held: Held, handover: Option<ChatHandover>) -> String {
     scope.state.turns.mark_decided(&scope.job_id);
-    let gate = std::mem::take(&mut held.gate);
+    let gate = held.gate.clone();
     // The bot already asked with a card in this turn: that ask is the person's, not the round's
     let context = scope.context_id(kwant);
     let asked = scope.state.db.list_questions(None, Some(&context), None).await.unwrap_or_default();
@@ -767,10 +865,18 @@ pub(super) async fn decide(scope: &TurnScope, kwant: &Kwant, mut held: Held) -> 
     if !fits_budget(scope).await {
         return post_original(scope, kwant, held, &[], "posted_original").await;
     }
+    // Whatever the hidden round does counts for the routine run the held reply was for
+    let for_run = held.meta.as_ref().and_then(|m| m[crate::drivers::ROUTINE_RUN_KEY].as_str()).map(str::to_string);
     let mut views = Vec::new();
+    if !consult.is_empty() {
+        free_share(&handover);
+    }
     for k in &consult {
         let mut opts = TurnOpts::default();
         (opts.unsaved, opts.quiet_failure, opts.purpose) = (true, true, Some(PURPOSE.into()));
+        // The model's error is no view: the bot decides without this teammate
+        opts.error_result_fails = true;
+        opts.for_run = for_run.clone();
         if let Ok(view) = turn_once(scope, k, consult_prompt(&kwant.name, &held.text), opts).await {
             views.push((k.name.clone(), view));
         }
@@ -785,12 +891,18 @@ pub(super) async fn decide(scope: &TurnScope, kwant: &Kwant, mut held: Held) -> 
     let hook = HookSlot::default();
     let mut opts = TurnOpts::default();
     (opts.quiet_failure, opts.purpose, opts.hook) = (true, Some(PURPOSE.into()), Some(hook.clone()));
+    // The model's error is no decided reply: the held one is posted instead
+    opts.error_result_fails = true;
     // The decided reply is the one the person sees: it delivers what their message asked for
     opts.delivery = held.delivery.clone().map(Box::new);
     opts.delivery_next = held.delivery_next.clone();
     opts.delivery_seen = held.delivery_seen.clone();
     opts.failed_before = held.failed_before;
-    let mut extra = json!({"decide_first": {"consulted": consulted, "held_turn_id": held.turn_id, "kwant_id": kwant.id}});
+    opts.for_run = for_run;
+    opts.chat_handover = handover;
+    let mut extra = json!({"decide_first": {
+        "consulted": consulted, "held_turn_id": held.turn_id, "held_for": held_for(&gate), "kwant_id": kwant.id
+    }});
     // The decided reply answers the same routed message: it keeps the routing line and "Wrong bot?"
     if let Some(routing) = held.meta.as_ref().map(|m| &m["routing"]).filter(|r| !r.is_null()) {
         extra["routing"] = routing.clone();
@@ -1154,6 +1266,48 @@ mod tests {
         assert!(gate("Orange is in. If you'd rather have teal, it's a one-line swap.").is_some());
         assert!(gate("The draft is saved. Tell me which headline and I'll finish the page.").is_some());
         assert!(gate("Want me to add a dark mode too?").is_some());
+    }
+
+    /// The person is asked to try the result and say what is wrong with it: nothing to choose.
+    #[test]
+    fn asking_what_is_still_wrong_is_no_choice() {
+        for reply in [
+            "Tell me which ones still feel or sound wrong.",
+            "To try it:\n1. Open the level.\n4. Jump on a few things. Tell me which ones still feel or sound wrong.",
+            "Let me know which screens look off.",
+            "If something sounds off, tell me which song and what you hear, and I'll retune it.",
+            "Let me know what's still broken on your phone.",
+            "**Tell me which pages feel a bit off.** I'll fix them.",
+            "Let me know which buttons don’t work.",
+            "Tell me which labels are too small, and I'll make them larger.",
+        ] {
+            assert_eq!(gate(&format!("The new version is ready.\n\n{reply}")), None, "{reply}");
+        }
+        // Next to a choice, only the choice is held
+        let g = gate("Tell me which ones still feel wrong.\nDo you want it louder or quieter?").expect("held");
+        assert_eq!(g.choices, ["Do you want it louder or quieter?"]);
+    }
+
+    /// ...but a choice is still held, also one that names a fault or stands next to such a sentence.
+    #[test]
+    fn a_choice_near_a_fault_is_still_held() {
+        for reply in [
+            "Tell me which headline and I'll finish the page.",
+            "Tell me which one looks better and I'll use it.",
+            "Let me know which version you prefer.",
+            "Do you want it louder or quieter?",
+            "Tell me which broken links to remove and I'll do it.",
+            "Tell me which lights to turn off and I'll do it.",
+            "Tell me which of the missing pages you'd like and I'll write them.",
+            "Tell me which one feels wrong and which one I should keep.",
+            "Tell me which ones still feel wrong. Do you want it louder or quieter?",
+            "**Tell me which ones still feel wrong.** Louder or quieter?",
+            "Louder or quieter? Tell me which ones still feel wrong.",
+            "Tell me which ones still feel wrong.\nDo you want it louder or quieter?",
+            "Do you want it louder or quieter?\n\nTell me which ones still feel wrong.",
+        ] {
+            assert!(gate(&format!("The new version is ready.\n\n{reply}")).is_some(), "not held: {reply}");
+        }
     }
 
     #[test]

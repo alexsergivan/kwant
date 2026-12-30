@@ -1,7 +1,7 @@
 // new-look-monitor B2a (audit.md §4 Monitor): what the "N working · View" pill and its popover list. One row per bot
 // in this space with a running turn, from the same busy lines and the same needs-you set the sidebar uses
 // (chatsTab.workingIds), so the pill, the bot rows and the phone Chats "Working" section always agree. A bot that
-// waits on the person is not listed: it is in Needs you.
+// waits on the person is not listed: it is in Needs you. Nor is one parked on a usage limit: it has no turn to stop.
 import { workingIds } from './chatsTab';
 
 export interface MonitorTurn {

@@ -72,4 +72,10 @@ export function useHosted(): HostedInfo {
 
 /** The Settings page that holds AI and usage is called "kwant AI" on Cloud; your own kwant keeps "Usage". */
 export const KWANT_AI_LABEL = 'kwant AI';
+
+/**
+ * What the AI is called here, whichever model ran: "kwant AI" on Cloud, where every bot runs on it and its model
+ * names ("kwant-ai/everyday") are our own. Null on your own kwant: each place names the model itself.
+ */
+export const aiNameHere = (hosted = hostedStore.get().hosted): string | null => (hosted ? KWANT_AI_LABEL : null);
 export const MANAGED_BY_CLOUD = 'Managed by kwant Cloud';

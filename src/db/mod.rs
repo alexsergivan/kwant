@@ -34,6 +34,7 @@ pub mod delivery_notes;
 pub mod plan_items;
 pub mod ideas;
 pub mod work_ahead;
+pub mod cloud_handoffs;
 pub mod api_context;
 pub mod usage;
 pub mod watchdog;
@@ -65,10 +66,15 @@ pub mod dev_line_notes;
 pub mod dev_worktrees;
 pub mod spend;
 pub mod bot_budget;
+pub mod sign_in_hold;
+pub mod kept_messages;
+pub mod thread_words;
 pub mod agent_connections;
 pub mod dev_jira;
 pub mod telegram;
 pub mod telegram_customers;
+pub mod outsider_turns;
+pub mod deleted_chats;
 pub mod ready;
 pub mod show_once;
 pub mod isolated_folders;
@@ -124,12 +130,36 @@ use channel_archive::CHANNEL_SELECT;
 use models::*;
 use spaces::SpaceId;
 use sqlx::{
-    sqlite::{SqliteConnectOptions, SqlitePoolOptions},
-    Pool, Sqlite,
+    sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteTransactionManager},
+    Connection, Pool, Sqlite, SqliteConnection, TransactionManager,
 };
 use std::{path::Path, str::FromStr, time::Duration};
 use thiserror::Error;
 use uuid::Uuid;
+
+/// saves-work-again-after-a-full-disk: run on every connection that goes back to the pool. When
+/// SQLite ends a transaction itself (the disk is full at `COMMIT` or in the middle of a save),
+/// sqlx 0.8 still counts it as open. The next [`Database::begin_write`] on that connection then
+/// fails, and after a second such save, later ones say they are saved and are gone after a
+/// restart. This sets the count right and keeps the connection, because opening a new one fails
+/// while the disk is full; `false` closes it. sqlx 0.9.1 does this itself (their #4473).
+async fn end_lost_transaction(conn: &mut SqliteConnection) -> Result<bool, sqlx::Error> {
+    if !conn.is_in_transaction() {
+        return Ok(true);
+    }
+    // A dropped transaction's rollback may still be on its way: this waits for it
+    conn.ping().await?;
+    if !conn.is_in_transaction() {
+        return Ok(true);
+    }
+    // sqlx only counts down after a `ROLLBACK` that worked, so there has to be one to roll back.
+    // When one is open after all, `BEGIN` fails and the rollback ends that one
+    let _ = sqlx::query("BEGIN").execute(&mut *conn).await;
+    let _ = SqliteTransactionManager::rollback(conn).await;
+    let repaired = !conn.is_in_transaction();
+    tracing::warn!(repaired, "a save was cut off, as on a full disk; its database connection was put right or closed");
+    Ok(repaired)
+}
 
 #[derive(Error, Debug)]
 pub enum DbError {
@@ -220,6 +250,18 @@ const LEGACY_STARTERS: [(&str, &str, &str, &str, &str); 3] = [
     ),
 ];
 
+/// Gives the past messages of bot `?3` its new name `?1` (from `?2`), in its own space only: another
+/// space may have a bot with the same name. A message's space is read as in
+/// [`Database::message_space_and_sender`]: from its channel, else its direct chat, else its thread.
+/// One whose space can't be found stays as it is. The lists of ids are each read once, not per message.
+const RENAME_SENDER: &str = "UPDATE messages SET sender_id = ?1 WHERE sender_role = 'kwant' AND sender_id = ?2 AND CASE \
+     WHEN channel_id IS NOT NULL THEN channel_id IN \
+       (SELECT id FROM channels WHERE space_id = (SELECT space_id FROM kwants WHERE id = ?3)) \
+     WHEN direct_kwant_id IS NOT NULL THEN direct_kwant_id IN \
+       (SELECT id FROM kwants WHERE space_id = (SELECT space_id FROM kwants WHERE id = ?3)) \
+     ELSE thread_id IN (SELECT t.id FROM threads t JOIN kwants k ON k.id = t.kwant_id \
+       WHERE k.space_id = (SELECT space_id FROM kwants WHERE id = ?3)) END";
+
 impl Database {
     pub async fn init(data_dir: &Path) -> Result<Self, DbError> {
         Self::open(data_dir, true, BUSY_TIMEOUT).await
@@ -303,6 +345,7 @@ impl Database {
         db.migrate_delivery_notes().await?;
         db.migrate_plan_items().await?;
         db.migrate_work_ahead().await?;
+        db.migrate_cloud_handoffs().await?;
         db.migrate_ideas().await?;
         db.migrate_api_context().await?;
         db.migrate_usage().await?;
@@ -317,6 +360,8 @@ impl Database {
         db.migrate_spend().await?;
         // 0.9.0 G2: per-bot monthly budgets (add-only; after usage, parked and routines)
         db.migrate_bot_budget().await?;
+        // Routines that wait for a sign-in (add-only; after the budget's held routines)
+        db.migrate_sign_in_hold().await?;
         // 26b: routine runs can end `needs_you` or `incomplete` (rebuilds `routine_runs` once;
         // after the step that adds its `note` column)
         db.migrate_run_statuses().await?;
@@ -329,6 +374,8 @@ impl Database {
         db.migrate_routine_mail().await?;
         // browser-outage-cause: why a run stopped (`browser_down`); add-only, after every routine_runs rebuild (cb2a, cb2b)
         db.migrate_run_cause().await?;
+        // A run whose steps did more than read (add-only, after the same rebuilds)
+        db.migrate_run_acted().await?;
         // 0.9.0 P5: tool notes (add-only)
         db.migrate_tool_notes().await?;
         // 0.9.0 P1: mission watches and their checks (add-only)
@@ -391,6 +438,8 @@ impl Database {
         // 0.7.8: Telegram bridge (add-only)
         db.migrate_telegram().await?;
         db.migrate_telegram_customers().await?;
+        // 0.12.39: whose message a turn in a customer's or guest's thread answered (add-only)
+        db.migrate_outsider_turns().await?;
         // 0.7.9: Show it once recordings (add-only). After every step that can rebuild `kwants`
         // or `skills`, which would drop its delete triggers
         db.migrate_show_once().await?;
@@ -455,6 +504,10 @@ impl Database {
         // kwant Life sources (S4): the mails a mailbox source already read (add-only, no foreign key)
         db.migrate_life_sources().await?;
         db.migrate_life_nudge().await?;
+        // deleted-chats-take-their-summary-along: the ids of deleted chats, so nothing is written for
+        // one afterwards (add-only; down: `deleted_chats::DELETED_CHATS_DOWN`). Last, after every step
+        // that can rebuild a table its triggers are on
+        db.migrate_deleted_chats().await?;
         db.pool.close().await;
 
         // Said out loud rather than left to sqlx's default: every writer, a goal proposal
@@ -471,9 +524,15 @@ impl Database {
         let pool = SqlitePoolOptions::new()
             .max_connections(10)
             .idle_timeout(POOL_IDLE_TIMEOUT)
+            .after_release(|conn, _| Box::pin(end_lost_transaction(conn)))
             .connect_with(options)
             .await?;
         let db = Self { pool, data_dir: data_dir.to_path_buf(), dev_on: Default::default(), life_on: Default::default() };
+        // On this pool, so what goes is also zeroed in the file (`secure_delete`). Never a reason not
+        // to start: the next start tries again
+        if let Err(e) = db.clear_deleted_chat_leftovers().await {
+            tracing::warn!(error = %e, "couldn't remove what chats deleted earlier left behind; trying again at the next start");
+        }
         db.refresh_dev_on().await;
         db.refresh_life_on().await;
         Ok(db)
@@ -743,7 +802,8 @@ impl Database {
         Ok(done.rows_affected() == 1)
     }
 
-    /// Updates a kwant's profile. Its past messages follow a rename, since messages store the sender's name.
+    /// Updates a kwant's profile. Its past messages follow a rename, since messages store the
+    /// sender's name; only those in its own space ([`RENAME_SENDER`]).
     pub async fn update_kwant(&self, id: &str, input: &UpdateKwant) -> Result<Option<Kwant>, DbError> {
         let Some(existing) = self.get_kwant(id).await? else {
             return Ok(None);
@@ -762,11 +822,7 @@ impl Database {
         .execute(&mut *tx)
         .await?;
         if existing.name != input.name {
-            sqlx::query("UPDATE messages SET sender_id = ? WHERE sender_role = 'kwant' AND sender_id = ?")
-                .bind(&input.name)
-                .bind(&existing.name)
-                .execute(&mut *tx)
-                .await?;
+            sqlx::query(RENAME_SENDER).bind(&input.name).bind(&existing.name).bind(id).execute(&mut *tx).await?;
         }
         if existing.preferred_model != input.preferred_model {
             // 0.9.0 (contract §5.2): a new model starts a new scorecard window; the old tasks stay
@@ -1038,6 +1094,24 @@ impl Database {
         Ok(())
     }
 
+    /// Saves settings that only make sense together: all of them, or none when one can't be written.
+    ///
+    /// One statement rather than a transaction. A full disk fails a transaction at `COMMIT`; SQLite
+    /// then ends it by itself, sqlx still counts it as open, and the pooled connection refuses every
+    /// later `begin_write`, also once there is space again. A single statement leaves nothing open.
+    pub async fn set_settings(&self, settings: &[(&str, &str)]) -> Result<(), DbError> {
+        if settings.is_empty() {
+            return Ok(());
+        }
+        let mut insert = sqlx::QueryBuilder::<Sqlite>::new("INSERT INTO settings (key, value) ");
+        insert.push_values(settings, |mut row, (key, value)| {
+            row.push_bind(*key).push_bind(*value);
+        });
+        insert.push(" ON CONFLICT(key) DO UPDATE SET value = excluded.value");
+        insert.build().execute(&self.pool).await?;
+        Ok(())
+    }
+
     // Teams CRUD
     /// Fails with [`DbError::OtherSpace`] when the lead or a member is another space's kwant, and
     /// with [`DbError::Conflict`] when the space has a team of that name ignoring case.
@@ -1137,6 +1211,10 @@ impl Database {
     /// A rename carries the team's chat along (`team-<old>` becomes `team-<new>`), in the same
     /// transaction as the team. Fails with [`DbError::Conflict`] when another channel already has
     /// the new name, rather than leaving the team's chat behind under its old one.
+    ///
+    /// A repo link that comes back the way the API shows the stored one keeps the stored one; any
+    /// other is stored as given. Read and written in one transaction, so it's always compared with
+    /// the link it would replace.
     pub async fn update_team(&self, id: &str, input: &NewTeam) -> Result<Option<Team>, DbError> {
         let icon = input.icon.as_deref().unwrap_or("users");
         let members_json = serde_json::to_string(&input.member_kwants)?;
@@ -1146,13 +1224,19 @@ impl Database {
         self.check_members(&space, &input.lead_kwant_id, &input.member_kwants).await?;
 
         let mut tx = self.begin_write().await?;
-        let Some((old_name,)): Option<(String,)> = sqlx::query_as("SELECT name FROM teams WHERE id = ?")
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await?
+        let Some((old_name, old_link)): Option<(String, Option<String>)> =
+            sqlx::query_as("SELECT name, repo_url FROM teams WHERE id = ?").bind(id).fetch_optional(&mut *tx).await?
         else {
             tx.rollback().await?;
             return Ok(None);
+        };
+        let repo_url = match (&input.repo_url, old_link) {
+            // A link a space move took the sign-in part out of has nothing left worth keeping
+            (Some(new), Some(old)) if !old.contains(crate::import::scrub::REDACTED) => {
+                let shown = crate::server::dev::git::shown_link(&old);
+                Some(if shown != old && shown == new.trim() { old } else { new.clone() })
+            }
+            (new, _) => new.clone(),
         };
         let new_channel = format!("team-{}", input.name);
         let chat = team_channel_id(&mut *tx, &space, &old_name).await?;
@@ -1184,7 +1268,7 @@ impl Database {
         .bind(&input.lead_kwant_id)
         .bind(&members_json)
         .bind(&input.workspace_path)
-        .bind(&input.repo_url)
+        .bind(&repo_url)
         .bind(id)
         .execute(&mut *tx)
         .await?;
@@ -1326,26 +1410,38 @@ impl Database {
             .ok_or_else(|| DbError::Sqlx(sqlx::Error::RowNotFound))
     }
 
+    /// Saves `server` over its row. When that makes it another entry ([`crate::mcp::entry_hash`]),
+    /// what the server said about itself goes in the same step: it may be another server now.
     pub async fn update_mcp_server(&self, server: &McpServer) -> Result<Option<McpServer>, DbError> {
-        let res = sqlx::query(
+        let (args, env, headers) =
+            (serde_json::to_string(&server.args)?, serde_json::to_string(&server.env)?, serde_json::to_string(&server.headers)?);
+        let mut tx = self.begin_write().await?;
+        let old: Option<McpServerRow> =
+            sqlx::query_as("SELECT * FROM mcp_servers WHERE id = ?").bind(&server.id).fetch_optional(&mut *tx).await?;
+        let Some(old) = old else {
+            tx.rollback().await?;
+            return Ok(None);
+        };
+        sqlx::query(
             "UPDATE mcp_servers SET name = ?, transport = ?, command = ?, args = ?, url = ?, env = ?, headers = ?, \
              enabled = ?, timeout_secs = ? WHERE id = ?",
         )
         .bind(&server.name)
         .bind(&server.transport)
         .bind(&server.command)
-        .bind(serde_json::to_string(&server.args)?)
+        .bind(args)
         .bind(&server.url)
-        .bind(serde_json::to_string(&server.env)?)
-        .bind(serde_json::to_string(&server.headers)?)
+        .bind(env)
+        .bind(headers)
         .bind(server.enabled)
         .bind(server.timeout_secs)
         .bind(&server.id)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
-        if res.rows_affected() == 0 {
-            return Ok(None);
+        if crate::mcp::entry_hash(&McpServer::from_row(old)) != crate::mcp::entry_hash(server) {
+            sqlx::query("DELETE FROM mcp_server_facts WHERE server_id = ?").bind(&server.id).execute(&mut *tx).await?;
         }
+        tx.commit().await?;
         self.get_mcp_server(&server.id).await
     }
 
@@ -1542,7 +1638,8 @@ pub(crate) async fn insert_message_on(
 
 /// [`insert_message_on`] with the attachments directory, so a shared file's card can get a
 /// preview. Without it a file card has no block. An archived channel takes no message, whoever
-/// writes it: [`DbError::Conflict`] ([`channel_archive::CHANNEL_ARCHIVED`]).
+/// writes it: [`DbError::Conflict`] ([`channel_archive::CHANNEL_ARCHIVED`]). Neither does a thread
+/// that was deleted while a turn still ran in it ([`deleted_chats::CHAT_DELETED`]).
 async fn insert_message_core(
     conn: &mut sqlx::SqliteConnection,
     id: Option<&str>,
@@ -1557,12 +1654,13 @@ async fn insert_message_core(
         .map(serde_json::to_string)
         .transpose()?;
 
-    // Checked by the insert itself, so a channel archived meanwhile is never written to
+    // Checked by the insert itself, so a channel archived or a chat deleted meanwhile is never written to
     let added = sqlx::query(
         r#"
         INSERT INTO messages (id, channel_id, direct_kwant_id, sender_role, sender_id, text, reasoning_content, tool_calls, tokens_used, thread_id, meta)
         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11
         WHERE NOT EXISTS (SELECT 1 FROM channels WHERE id = ?2 AND archived_at IS NOT NULL)
+          AND NOT EXISTS (SELECT 1 FROM deleted_chats WHERE id = ?10)
         "#,
     )
     .bind(&id)
@@ -1579,7 +1677,9 @@ async fn insert_message_core(
     .execute(&mut *conn)
     .await?;
     if added.rows_affected() == 0 {
-        return Err(DbError::Conflict(channel_archive::CHANNEL_ARCHIVED.into()));
+        let deleted: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM deleted_chats WHERE id = ?)").bind(&extra.thread_id).fetch_one(&mut *conn).await?;
+        let why = if deleted { deleted_chats::CHAT_DELETED } else { channel_archive::CHANNEL_ARCHIVED };
+        return Err(DbError::Conflict(why.into()));
     }
 
     let mut msg = sqlx::query_as::<_, Message>("SELECT * FROM messages WHERE id = ?")
@@ -1739,6 +1839,138 @@ mod readme_starter_facts {
     }
 }
 
+/// saves-work-again-after-a-full-disk: a save SQLite refused at `COMMIT` leaves nothing behind on
+/// its connection. A full disk is played by a commit hook that says no, and by a size limit on
+/// the one connection the saves use.
+#[cfg(test)]
+mod saves_after_a_full_disk {
+    use super::Database;
+    use sqlx::{pool::PoolConnection, Sqlite};
+    use std::time::Duration;
+
+    /// A database of which every save below uses the same connection: the others are held. A
+    /// writer waits 200 ms for the lock, so a lock nobody gives back fails the test soon.
+    async fn with_one_free_connection(dir: &std::path::Path) -> (Database, Vec<PoolConnection<Sqlite>>) {
+        let db = Database::init_with_busy_timeout(dir, Duration::from_millis(200)).await.unwrap();
+        let mut held = Vec::new();
+        for _ in 0..db.pool.options().get_max_connections() {
+            held.push(db.pool.acquire().await.unwrap());
+        }
+        let mut free = held.pop().unwrap();
+        // Only this connection has it: a replaced one doesn't
+        sqlx::query("CREATE TEMP TABLE first_connection (x)").execute(&mut *free).await.unwrap();
+        drop(free);
+        (db, held)
+    }
+
+    async fn refuse_commits(db: &Database, refuse: bool) {
+        let mut conn = db.pool.acquire().await.unwrap();
+        let mut handle = conn.lock_handle().await.unwrap();
+        match refuse {
+            true => handle.set_commit_hook(|| false),
+            false => handle.remove_commit_hook(),
+        }
+    }
+
+    async fn save_in(mut tx: sqlx::Transaction<'static, Sqlite>, key: &str) -> Result<(), sqlx::Error> {
+        sqlx::query("INSERT INTO settings (key, value) VALUES (?, 'x')").bind(key).execute(&mut *tx).await?;
+        tx.commit().await
+    }
+
+    /// The names saved in these tests, as `conn` sees them.
+    async fn saved(conn: &mut sqlx::SqliteConnection) -> Vec<String> {
+        sqlx::query_scalar("SELECT key FROM settings WHERE key LIKE 'save-%' ORDER BY key").fetch_all(conn).await.unwrap()
+    }
+
+    /// Two saves refused while the disk was full, then space again.
+    async fn two_refused_saves(db: &Database) {
+        refuse_commits(db, true).await;
+        for key in ["save-refused-1", "save-refused-2"] {
+            save_in(db.pool.begin().await.unwrap(), key).await.expect_err("this commit is refused");
+        }
+        refuse_commits(db, false).await;
+    }
+
+    #[tokio::test]
+    async fn begin_write_works_again_after_a_refused_commit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (db, _held) = with_one_free_connection(tmp.path()).await;
+        refuse_commits(&db, true).await;
+        save_in(db.begin_write().await.unwrap(), "save-refused").await.expect_err("this commit is refused");
+        refuse_commits(&db, false).await;
+
+        let tx = db.begin_write().await.expect("a write starts again");
+        save_in(tx, "save-1").await.unwrap();
+        let mut conn = db.pool.acquire().await.unwrap();
+        assert_eq!(saved(&mut conn).await, ["save-1"]);
+        // Put right, not replaced: opening a new one fails while the disk is still full
+        let _: i64 = sqlx::query_scalar("SELECT count(*) FROM first_connection").fetch_one(&mut *conn).await.expect("still the same connection");
+    }
+
+    #[tokio::test]
+    async fn saves_after_two_refused_commits_are_there_after_a_restart() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (db, held) = with_one_free_connection(tmp.path()).await;
+        two_refused_saves(&db).await;
+        save_in(db.pool.begin().await.unwrap(), "save-1").await.unwrap();
+        db.set_setting("save-2", "x").await.unwrap();
+        drop(held);
+        db.pool.close().await;
+
+        let again = Database::init(tmp.path()).await.unwrap();
+        let mut conn = again.pool.acquire().await.unwrap();
+        assert_eq!(saved(&mut conn).await, ["save-1", "save-2"], "both said they were saved");
+    }
+
+    #[tokio::test]
+    async fn another_connection_sees_the_saves_and_can_write() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (db, mut held) = with_one_free_connection(tmp.path()).await;
+        two_refused_saves(&db).await;
+        save_in(db.pool.begin().await.unwrap(), "save-1").await.unwrap();
+        db.set_setting("save-2", "x").await.unwrap();
+
+        let other = &mut *held[0];
+        assert_eq!(saved(other).await, ["save-1", "save-2"]);
+        sqlx::query("INSERT INTO settings (key, value) VALUES ('save-3', 'x')").execute(&mut *other).await.expect("nobody keeps the write lock");
+    }
+
+    /// SQLite ends the whole transaction itself when a statement in it runs out of room.
+    #[tokio::test]
+    async fn begin_write_works_again_after_the_disk_filled_up_inside_a_save() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (db, _held) = with_one_free_connection(tmp.path()).await;
+        // SQLite never goes below the size the file already has, so 1 means "no bigger than now"
+        let _: i64 = sqlx::query_scalar("PRAGMA max_page_count = 1").fetch_one(&db.pool).await.unwrap();
+        let mut tx = db.begin_write().await.unwrap();
+        let full = sqlx::query("INSERT INTO settings (key, value) VALUES ('save-too-big', hex(zeroblob(4000000)))").execute(&mut *tx).await;
+        assert!(full.unwrap_err().to_string().contains("database or disk is full"));
+        drop(tx);
+        let _: i64 = sqlx::query_scalar("PRAGMA max_page_count = 1000000").fetch_one(&db.pool).await.unwrap();
+
+        save_in(db.begin_write().await.expect("a write starts again"), "save-1").await.unwrap();
+        assert_eq!(saved(&mut db.pool.acquire().await.unwrap()).await, ["save-1"]);
+    }
+
+    /// The everyday failures keep working as they did: an error in a save, and a save given up.
+    #[tokio::test]
+    async fn a_failed_and_a_dropped_save_still_roll_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (db, _held) = with_one_free_connection(tmp.path()).await;
+        db.set_setting("save-1", "x").await.unwrap();
+
+        let mut tx = db.begin_write().await.unwrap();
+        sqlx::query("INSERT INTO settings (key, value) VALUES ('save-half', 'x')").execute(&mut *tx).await.unwrap();
+        save_in(tx, "save-1").await.expect_err("that key is taken");
+        let mut tx = db.begin_write().await.unwrap();
+        sqlx::query("INSERT INTO settings (key, value) VALUES ('save-dropped', 'x')").execute(&mut *tx).await.unwrap();
+        drop(tx);
+
+        save_in(db.begin_write().await.unwrap(), "save-2").await.unwrap();
+        assert_eq!(saved(&mut db.pool.acquire().await.unwrap()).await, ["save-1", "save-2"]);
+    }
+}
+
 /// pool-idle-timeout: every pooled connection runs with `synchronous = NORMAL` (not only the one
 /// that once ran the query), and the connections a burst opened close again once idle.
 #[cfg(test)]
@@ -1791,5 +2023,57 @@ mod pool_idle_timeout {
         let mut late = db.pool.acquire().await.unwrap();
         assert_eq!(synchronous_of(&mut late).await, 1, "a connection opened after idle runs with NORMAL too");
         let _: i64 = sqlx::query_scalar("SELECT count(*) FROM kwants").fetch_one(&mut *late).await.unwrap();
+    }
+}
+
+/// notification-settings-say-when-not-saved: settings saved together are all kept or none, and a full
+/// disk, which fails the save only when it is committed, doesn't break the saves after it.
+#[cfg(test)]
+mod settings_saved_together {
+    use super::Database;
+
+    /// A database whose pool has one connection, so the save after a failed one gets the same one.
+    async fn one_connection(dir: &std::path::Path) -> Database {
+        let db = Database::init(dir).await.unwrap();
+        db.pool.close().await;
+        let url = format!("sqlite://{}", dir.join("kwnt.db").display());
+        let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect(&url).await.unwrap();
+        Database { pool, ..db }
+    }
+
+    async fn stored(db: &Database, keys: [&str; 3]) -> [Option<String>; 3] {
+        let [a, b, c] = keys;
+        [db.get_setting(a).await.unwrap(), db.get_setting(b).await.unwrap(), db.get_setting(c).await.unwrap()]
+    }
+
+    #[tokio::test]
+    async fn saving_works_again_after_a_save_that_failed_at_commit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = one_connection(tmp.path()).await;
+        let keys = ["test_a", "test_b", "test_c"];
+        let some = |v: [&str; 3]| v.map(|v| Some(v.to_string()));
+        // "test_c" is new in the save that fails: neither a changed row nor a new one may stay
+        db.set_settings(&[("test_a", "old a"), ("test_b", "old b")]).await.unwrap();
+        let before = [Some("old a".to_string()), Some("old b".to_string()), None];
+
+        // Refuses every commit, as a full disk does
+        db.pool.acquire().await.unwrap().lock_handle().await.unwrap().set_commit_hook(|| false);
+        for _ in 0..2 {
+            let failed = db.set_settings(&[("test_a", "1"), ("test_b", "2"), ("test_c", "3")]).await;
+            assert!(failed.is_err(), "a save that can't be committed says so");
+        }
+        db.pool.acquire().await.unwrap().lock_handle().await.unwrap().remove_commit_hook();
+        assert_eq!(stored(&db, keys).await, before, "nothing of the failed save is kept");
+
+        let again = db.set_settings(&[("test_a", "4"), ("test_b", "5"), ("test_c", "6")]).await;
+        assert!(again.is_ok(), "with space again the next save works: {again:?}");
+        assert_eq!(stored(&db, keys).await, some(["4", "5", "6"]));
+    }
+
+    #[tokio::test]
+    async fn saving_no_settings_does_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = one_connection(tmp.path()).await;
+        db.set_settings(&[]).await.unwrap();
     }
 }

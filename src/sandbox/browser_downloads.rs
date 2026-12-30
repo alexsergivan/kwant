@@ -192,6 +192,20 @@ impl UploadFile {
     }
 }
 
+/// Why an open picker wasn't answered: what the bot reads, and the browser's own error when the
+/// browser was asked.
+#[derive(Debug)]
+pub struct UploadFailed {
+    pub said: String,
+    pub cause: Option<Box<BrowserError>>,
+}
+
+impl From<&str> for UploadFailed {
+    fn from(said: &str) -> Self {
+        Self { said: said.into(), cause: None }
+    }
+}
+
 /// One dedicated connection per bot session, running in the background for as long as the
 /// session's [`BrowserController`] lives.
 #[derive(Clone)]
@@ -303,13 +317,13 @@ impl DownloadCenter {
             .await
             .map_err(|_| BrowserError::Protocol("download/chooser connection isn't running".into()))?;
         rx.await
-            .map_err(|_| BrowserError::Protocol("download/chooser connection dropped the request".into()))?
+            .map_err(|_| BrowserError::Closed)?
     }
 
     /// Answers the currently open chooser with `files`, exactly as the person's own chooser
     /// answer does in `browser_stream.rs`: `DOM.setFileInputFiles` when Chrome shares kwnt's
     /// filesystem, a chunked in-page injection otherwise. Refuses if no chooser is open.
-    pub async fn answer_chooser(&self, local: bool, files: Vec<UploadFile>) -> Result<Vec<String>, String> {
+    pub async fn answer_chooser(&self, local: bool, files: Vec<UploadFile>) -> Result<Vec<String>, UploadFailed> {
         if files.is_empty() {
             return Err("No file was given to answer the picker with.".into());
         }
@@ -332,7 +346,7 @@ impl DownloadCenter {
         } else {
             self.inject_files_remote(&chooser, &files).await
         };
-        result.map_err(|_| "The page moved on before the file could be set.".to_string())?;
+        result.map_err(|e| UploadFailed { said: "The page moved on before the file could be set.".into(), cause: Some(Box::new(e)) })?;
         self.shared.lock().unwrap_or_else(|e| e.into_inner()).chooser = None;
         Ok(names)
     }
@@ -697,7 +711,7 @@ async fn on_message(
             }
             Ok(())
         }
-        Some(Ok(Message::Close(_))) | None => Err(BrowserError::Protocol("connection closed".into())),
+        Some(Ok(Message::Close(_))) | None => Err(BrowserError::Closed),
         Some(Err(e)) => Err(BrowserError::Ws(e.to_string())),
         _ => Ok(()),
     }
@@ -1153,6 +1167,32 @@ mod tests {
         let out = run_into_file(command, file).await.unwrap();
         assert!(!out.status.success());
         assert!(!out.stderr.is_empty());
+    }
+
+    /// The bot reads the same words whatever went wrong; the browser's own error is kept beside them.
+    #[tokio::test]
+    async fn a_picker_whose_answer_got_lost_says_so_beside_the_same_words() {
+        let chooser = ChooserInfo { backend_node_id: 1, frame_id: "f".into(), accept: String::new(), multiple: false };
+        let file = || UploadFile { name: "a.txt".into(), mime: "text/plain".into(), last_modified_ms: 0, source: UploadSource::Path("a.txt".into()) };
+        let (tx, mut rx) = mpsc::channel::<Job>(1);
+        let shared = Shared { chooser: Some(chooser), ..Default::default() };
+        let center = DownloadCenter { shared: Arc::new(StdMutex::new(shared)), jobs: tx };
+        // The connection takes the request and ends without answering it
+        let taken = tokio::spawn(async move {
+            drop(rx.recv().await.expect("a request").reply);
+            rx
+        });
+        let lost = center.answer_chooser(true, vec![file()]).await.unwrap_err();
+        assert!(matches!(lost.cause.as_deref(), Some(BrowserError::Closed)), "{lost:?}");
+        assert_eq!(lost.said, "The page moved on before the file could be set.");
+        // The connection isn't there at all: nothing was sent
+        drop(taken.await.unwrap());
+        let refused = center.answer_chooser(true, vec![file()]).await.unwrap_err();
+        assert!(matches!(refused.cause.as_deref(), Some(BrowserError::Protocol(_))), "{refused:?}");
+        assert_eq!(refused.said, lost.said);
+        // No picker open: the browser wasn't asked
+        center.shared.lock().unwrap().chooser = None;
+        assert!(center.answer_chooser(true, vec![file()]).await.unwrap_err().cause.is_none());
     }
 
     // Fix #4: local sessions (a filesystem in common with this server) get downloads kept at the

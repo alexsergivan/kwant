@@ -426,7 +426,12 @@ async fn update(state: &AppState, scope: &SelfScope, task: &Task, args: &Value) 
             }
             transition(state, &task.id, "working", "review", Actor::Owner, &scope.kwant_id, change(note)).await
         }
-        Some("ready") => transition(state, &task.id, &task.state, "ready", Actor::Owner, &scope.kwant_id, change(reason.or(note))).await,
+        Some("ready") => match super::autofix::open_step(state, &task.id).await {
+            // It may have sent something, so letting it go doesn't run it again: the person checks
+            Ok(Some(step)) if task.state == "working" => super::stop_to_check(state, task, &step, reason.or(note), false).await,
+            Ok(_) => transition(state, &task.id, &task.state, "ready", Actor::Owner, &scope.kwant_id, change(reason.or(note))).await,
+            Err(e) => return fail(format!("Not moved: {e}.")),
+        },
         Some("blocked") => match reason {
             Some(r) => transition(state, &task.id, &task.state, "blocked", Actor::Owner, &scope.kwant_id, change(Some(r))).await,
             None => return fail("blocked needs a reason."),
@@ -439,13 +444,18 @@ async fn update(state: &AppState, scope: &SelfScope, task: &Task, args: &Value) 
     };
     // Handed in: the turn so far pays now, before its checks can verify it
     super::spend_at_hand_in(state, &task.id, scope.turn_id.as_deref()).await;
+    if task.state == "failed" {
+        return ok(json!({"task": brief(&task), "next": super::autofix::BUSY_OUTWARD_FIX}));
+    }
     if task.state != "review" {
         return ok(json!({"task": brief(&task)}));
     }
     let (checks, after) = run_task_checks(state, &task.id, None).await;
     let after = after.unwrap_or(task);
     let summary = super::checks_summary(&after, &checks);
+    let check_first = after.state == "failed" && super::check_first(state, &after).await.unwrap_or(false);
     let next = match after.state.as_str() {
+        _ if check_first => super::autofix::BUSY_OUTWARD_FIX,
         "verified" => "Verified by its checks.",
         "review" if summary["status"] == "not_checked" => "No checks: it stays in review (not checked) until a teammate reviews it or the person verifies it.",
         "review" => "Waiting on checks that need the person's approval.",

@@ -1,0 +1,84 @@
+{
+  "version": "0.12.40",
+  "date": "2026-12-25",
+  "highlights": [
+    {
+      "id": "more-web-forms",
+      "title": "Bots fill in more web forms",
+      "icon": "browser",
+      "text": "Bots can now fill in text editors, tag boxes and dropdowns that a website left without a name.",
+      "image": "more-web-forms.webp",
+      "open": null
+    },
+    {
+      "id": "stays-stopped",
+      "title": "What you stop stays stopped",
+      "icon": "waiting",
+      "text": "Stop a board task, a routine run or a goal's fix and it stays stopped until you start it again, with no new attempts and no questions about it.",
+      "image": "stays-stopped.webp",
+      "open": null
+    }
+  ],
+  "fixes": [
+    {
+      "text": "kwant asks you to check first in more cases when a browser step may already have sent something.",
+      "area": "bots"
+    },
+    {
+      "text": "\"While you were away\" runs only in your own chats, not in a Telegram customer's or a guest's.",
+      "area": "chat"
+    },
+    {
+      "text": "On a phone, the menu behind + in the message box fits the screen, so nothing in it is cut off.",
+      "area": "chat"
+    },
+    {
+      "text": "If kwant stops answering while the app opens, it says so and opens by itself once kwant is back.",
+      "area": "chat"
+    },
+    {
+      "text": "After you let a bot's push go, its card says \"Pushed\" only once the push has really gone.",
+      "area": "chat"
+    },
+    {
+      "text": "In the light theme, labels on solid purple are white and easy to read, also when you book a time.",
+      "area": "chat"
+    },
+    {
+      "text": "Icons are redrawn a little, from the latest set, and screen readers skip the ones that only decorate.",
+      "area": "chat"
+    },
+    {
+      "text": "Notices sent to ntfy show Ukrainian and German letters and emoji in the title, not question marks.",
+      "area": "chat"
+    },
+    {
+      "text": "Long HTML mails are read faster, so a bot can start working on them sooner.",
+      "area": "chat"
+    },
+    {
+      "text": "Text after an @ now reaches Claude and Grok as plain text in two more cases.",
+      "area": "chat"
+    },
+    {
+      "text": "When a model fails while a bot works in the background, its error isn't posted as the bot's answer.",
+      "area": "bots"
+    },
+    {
+      "text": "When a board task stops after its last attempt, the chat says what went wrong in one short line.",
+      "area": "bots"
+    },
+    {
+      "text": "In #general, a question about kwant goes to Pip even when it starts with words like \"Actually\".",
+      "area": "bots"
+    },
+    {
+      "text": "With Dev mode on, a bot can say an episode or a post is live without having to prove a deploy.",
+      "area": "bots"
+    },
+    {
+      "text": "Archived spaces says when its list doesn't load and offers Retry, so it never loads forever.",
+      "area": "spaces"
+    }
+  ]
+}

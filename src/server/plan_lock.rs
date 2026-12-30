@@ -557,6 +557,19 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_command_with_a_comment_is_judged_like_one_without() {
+        let (_tmp, f) = folder();
+        let s = spec_kit();
+        for ok in ["# Look\nls -la", "# Look\ngit status\n# and read\ncat README.md", "# The folder\nmkdir -p specs/001"] {
+            assert_eq!(bash(&s, &f, ok), None, "{ok}");
+        }
+        for no in ["# Look\ntouch src/app.py", "ls # all\ntouch src/app.py", "mkdir specs/001 # the folder\ntouch src/app.py"] {
+            assert!(bash(&s, &f, no).is_some(), "{no}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn bash_may_make_and_stage_planning_folders_only() {
         let (_tmp, f) = folder();
         let s = spec_kit();
@@ -727,7 +740,7 @@ mod tests {
             path: "all".into(),
             path_by: crate::db::framework_changes::PATH_BY_PERSON.into(),
             fallback_reason: None,
-            steps: steps.iter().map(|(id, s)| StepState { id: (*id).into(), status: (*s).into(), file_path: None }).collect(),
+            steps: steps.iter().map(|(id, s)| StepState { id: (*id).into(), status: (*s).into(), file_path: None, since: None }).collect(),
             branch: None,
             pr_number: None,
             tests_passed: None,

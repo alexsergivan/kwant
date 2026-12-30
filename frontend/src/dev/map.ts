@@ -398,9 +398,15 @@ export const readPartlyOf = (m: ProjectMap, folder: string): string[] | null =>
   m.read_partly && Object.prototype.hasOwnProperty.call(m.read_partly, folder) ? m.read_partly[folder] : null;
 
 const READ_PARTLY_WHY: Record<string, string> = { time: 'listing stopped after a time limit', paths: 'it has more files than can be listed' };
+/** map-tree-limit-says-why: "tree" (#2562) means git couldn't list a linked repo's files at all, so none of it was read.
+ *  It gets its own sentence instead of "Only part…" (the server's own line: draw.rs `read_partly_line`). */
+export const READ_NONE_LINE = 'kwant couldn’t list this folder’s files with git, so none of it was read.';
+/** True when the drawing read none of the folder (the "tree" limit): the "next drawing" line would not be true. */
+export const readNone = (limits: string[] | null): boolean => !!limits && limits.includes('tree');
 /** The muted line under a linked folder read only in part (map-tab-says-read-partly; Mira's words, design-check.md).
  *  The folder's name is already in the head above it; a limit this app doesn't know yet gets the plain sentence. */
 export function readPartlyLine(limits: string[]): string {
+  if (readNone(limits)) return READ_NONE_LINE;
   const why = [...new Set(limits)].flatMap((l) => (READ_PARTLY_WHY[l] ? [READ_PARTLY_WHY[l]] : []));
   return `Only part of this folder was read${why.length ? ` (${why.join(', and ')})` : ''}, so some of its files and links may be missing.`;
 }
@@ -520,6 +526,8 @@ export interface LinkedRegion {
   empty: boolean;
   /** The read-partly line under its head, or null (map-tab-says-read-partly). */
   partly: string | null;
+  /** Git couldn't list the empty folder at all ("tree"), so it has no "next drawing" line (map-tree-limit-says-why). */
+  none: boolean;
 }
 
 /** Room the read-partly line takes under a linked folder's head: its 6 px margin plus 17 px a line. The lines are
@@ -559,10 +567,12 @@ export function layoutMap(m: ProjectMap): MapLayout {
     // A folder read only in part says so under its head; its parts move down by that line (none on a missing folder).
     const limits = f.exists ? readPartlyOf(m, f.id) : null;
     const partly = limits ? readPartlyLine(limits) : null;
-    const extra = partly ? readPartlyH(partly, regionW) : 0;
+    // A folder read not at all has no "next drawing" line (map-tree-limit-says-why): its line takes that line's one-line slot.
+    const none = f.exists && !parts.length && readNone(limits);
+    const extra = partly ? readPartlyH(partly, regionW) - (none ? readPartlyH('', regionW) : 0) : 0;
     const h = !f.exists ? L.LINK_MISSING_H : (parts.length ? L.PADT + fr * L.BH + (fr - 1) * L.RG + L.PADB : L.LINK_EMPTY_H) + extra;
     for (const p of parts) boxes.set(p.id, { id: p.id, x: L.PADX + p.rank * (L.BW + L.CG), y: y + L.PADT + extra + p.order * (L.BH + L.RG), w: L.BW, h: L.BH });
-    linked.push({ folder: f, x: 0, y, w: regionW, h, empty: f.exists && !parts.length, partly });
+    linked.push({ folder: f, x: 0, y, w: regionW, h, empty: f.exists && !parts.length, partly, none });
     y += h;
   }
   const outsideX = outs.length ? regionW + L.GAP : regionW;

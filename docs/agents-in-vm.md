@@ -23,7 +23,8 @@ text, can't do these things while it runs inside the VM:
   stays in the broker. A folder that is, holds or sits inside one of these is refused before the
   container starts (`unsafe_folder`).
 - **Send your key or files anywhere.** The container runs with `--network none`. The broker
-  forwards only `POST /v1/messages`, the one call Gate 0 saw the real CLI make (Claude Code 2.1.316). It refuses
+  forwards only `POST /v1/messages`, the one call Gate 0 saw the real CLI make (Claude Code 2.1.316; the
+  2.1.354 in the image makes the same one). It refuses
   `..`, `%2e`, `//`, absolute-form targets, smuggled or oversized requests, server-side tools,
   `mcp_servers` and bodies with repeated keys, and drops unknown `anthropic-beta` values.
 - **Run up an unbounded bill in one reply.** Each reply may make 200 model requests (configurable);
@@ -84,8 +85,8 @@ folder as before.
   tools instead.
 - **Only kwnt's own MCP servers.** Outside servers (Notion and so on) are left out of the turn,
   since the container can't reach them. They still work with the setting off.
-- **A new session.** The first isolated reply starts a fresh Claude session; `--resume` works
-  from then on.
+- **No old sessions.** Every reply is a Claude session of its own, as without isolation. kwnt
+  deletes that session's files when the reply ends.
 - **The first use sets up Claude's VM.** kwnt builds the image once from its executor image plus
   Claude Code (about 860 MB on disk). A reply sent meanwhile says so and asks you to retry;
   nothing runs on this computer.

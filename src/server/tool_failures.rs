@@ -475,7 +475,8 @@ pub struct TurnWatch {
     kwant_name: String,
     turn_id: String,
     servers: Vec<Server>,
-    secrets: Vec<String>,
+    /// The turn's secrets to mask; a sign-in renewed during the turn adds its new token.
+    secrets: Mutex<Vec<String>>,
     inner: Mutex<Inner>,
 }
 
@@ -527,7 +528,7 @@ impl TurnWatch {
             kwant_name: kwant_name.to_string(),
             turn_id: turn_id.to_string(),
             servers: servers.iter().map(Server::of).collect(),
-            secrets,
+            secrets: Mutex::new(secrets),
             inner: Mutex::new(Inner::default()),
         });
         registry().lock().unwrap_or_else(|e| e.into_inner()).insert(turn_id.to_string(), watch.clone());
@@ -536,6 +537,15 @@ impl TurnWatch {
 
     pub fn find(turn_id: &str) -> Option<Arc<TurnWatch>> {
         registry().lock().unwrap_or_else(|e| e.into_inner()).get(turn_id).cloned()
+    }
+
+    /// One more value to mask from now on.
+    pub fn add_secret(&self, secret: String) {
+        self.secrets.lock().unwrap_or_else(|e| e.into_inner()).push(secret);
+    }
+
+    fn redact(&self, text: &str) -> String {
+        crate::drivers::activity::redact(text, &self.secrets.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -597,7 +607,7 @@ impl TurnWatch {
                 }
             }
             Some(why) => {
-                let why = crate::drivers::activity::redact(why, &self.secrets);
+                let why = self.redact(why);
                 if let Some(f) = classify(name, args, &why, &self.servers) {
                     self.failed(f).await;
                 }
@@ -607,7 +617,7 @@ impl TurnWatch {
 
     /// A server the turn couldn't reach (`"<server>: <why>"`).
     pub async fn server_problem(self: &Arc<Self>, problem: &str) {
-        let problem = crate::drivers::activity::redact(problem, &self.secrets);
+        let problem = self.redact(problem);
         if let Some(f) = not_started(&problem, &self.servers) {
             self.failed(f).await;
         }
@@ -746,6 +756,8 @@ pub struct Stopped {
     pub channel_id: Option<String>,
     pub direct_kwant_id: Option<String>,
     pub thread_id: Option<String>,
+    /// The turns that stopped on it there, oldest first.
+    pub turn_ids: Vec<String>,
 }
 
 impl Stopped {
@@ -795,9 +807,12 @@ pub fn stopped_chats(closed: &[(Message, Value)]) -> Vec<Stopped> {
             channel_id: m.channel_id.clone(),
             direct_kwant_id: m.direct_kwant_id.clone(),
             thread_id: m.thread_id.clone(),
+            turn_ids: v["turn_id"].as_str().map(str::to_string).into_iter().collect(),
         };
         if seen.insert((stop.kwant_id.clone(), stop.context_id())) {
             out.push(stop);
+        } else if let Some(first) = out.iter_mut().find(|s| s.kwant_id == stop.kwant_id && s.context_id() == stop.context_id()) {
+            first.turn_ids.extend(stop.turn_ids);
         }
     }
     out
@@ -860,7 +875,8 @@ pub fn signed_in_prompt(connection: &str) -> String {
 }
 
 /// 34g: a new turn of `kwant_id` in a chat, queued like any other turn there. Nothing for a bot
-/// that was deleted, or a channel or thread that is gone.
+/// that was deleted, or a channel or thread that is gone. `turn_ids` are the turns that stopped:
+/// in a customer's or a guest's thread this one goes on as theirs, and its reply goes to them.
 pub async fn carry_on(
     state: &AppState,
     kwant_id: &str,
@@ -868,6 +884,7 @@ pub async fn carry_on(
     thread_id: Option<String>,
     context_id: String,
     prompt: String,
+    turn_ids: Vec<String>,
 ) {
     use super::routes::{scope_for, try_kwant_turn, TurnOpts};
     let Ok(Some(kwant)) = state.db.get_kwant(kwant_id).await else {
@@ -888,7 +905,12 @@ pub async fn carry_on(
     tracing::info!(kwant_id = %kwant.id, context_id = %context_id, "a connection works again; the chat carries on");
     tokio::spawn(async move {
         let _job = job;
-        let _ = try_kwant_turn(&scope, &kwant, prompt, TurnOpts::default()).await;
+        let follow = super::outsider_turns::follow_up_of_any(&scope.state, scope.thread_id.as_deref(), &turn_ids).await;
+        let mut opts = TurnOpts::default();
+        follow.apply(&mut opts);
+        let prompt = follow.prompt(&scope.state, &kwant, prompt).await;
+        let result = try_kwant_turn(&scope, &kwant, prompt, opts).await;
+        follow.deliver(&scope.state, &kwant, result).await;
     });
 }
 

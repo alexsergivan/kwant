@@ -70,6 +70,7 @@ import { pocketApi } from '../pocketApi';
 import { openPocketCount, pocketHint, pocketOffWarning, pocketSaveError, pocketSwitchState } from '../pocketSetting';
 import { OWN_BOT_BAD, OWN_BOT_HELP, OWN_BOT_NO_ADDRESS, TELEGRAM_HINT_OFF, TELEGRAM_HINT_ON, cleanBotName, miniAppAddress, ownBotSaved, savedOwnBot, telegramSettingOn } from '../pocketShare';
 import { forgetTelegramSetting } from './PocketShareSheet';
+import { copyText } from '../copyText';
 
 const RECOVERY_PCTS = [0, 10, 25, 50, 100];
 
@@ -305,10 +306,10 @@ const OwnBotFold: React.FC<{ bot: string | null | undefined; publicUrl: string |
   const [bad, setBad] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<'ok' | 'failed' | null>(null);
   useEffect(() => {
     if (!copied) return;
-    const t = setTimeout(() => setCopied(false), 1500);
+    const t = setTimeout(() => setCopied(null), 1500);
     return () => clearTimeout(t);
   }, [copied]);
   const address = miniAppAddress(publicUrl);
@@ -421,17 +422,12 @@ const OwnBotFold: React.FC<{ bot: string | null | undefined; publicUrl: string |
             </code>
             <button
               type="button"
-              onClick={() => {
-                navigator.clipboard?.writeText(address).then(
-                  () => setCopied(true),
-                  () => undefined,
-                );
-              }}
+              onClick={async () => setCopied((await copyText(address)) ? 'ok' : 'failed')}
               className={`inline-flex items-center justify-center gap-1.5 rounded-lg border border-sky-700/70 bg-surface-raised px-3.5 text-ui font-semibold text-zinc-100 hover:bg-surface-overlay focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus sm:text-meta ${h}`}
               data-action="copy-mini-app-address"
             >
-              {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-              {copied ? 'Copied' : 'Copy'}
+              {copied === 'ok' ? <Check size={14} aria-hidden="true" /> : <Copy size={14} className={copied === 'failed' ? 'text-bad' : undefined} aria-hidden="true" />}
+              {copied === 'ok' ? 'Copied' : copied === 'failed' ? 'Couldn’t copy' : 'Copy'}
             </button>
           </div>
         ) : (
@@ -980,11 +976,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
               aria-checked={!sfxMuted}
               aria-labelledby="sfx-label"
               onClick={() => setSfxMuted(toggleSfxMute())}
-              className={`relative shrink-0 w-9 h-5 rounded-full transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 ${
-                !sfxMuted ? 'bg-sky-600' : 'bg-zinc-700'
-              }`}
+              className="shrink-0 -m-3 p-3 rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
             >
-              <span className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform motion-reduce:transition-none ${!sfxMuted ? 'translate-x-4' : ''}`} />
+              <span className={`relative block w-9 h-5 rounded-full transition-colors ${!sfxMuted ? 'bg-sky-600' : 'bg-zinc-700'}`}>
+                <span className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform motion-reduce:transition-none ${!sfxMuted ? 'translate-x-4' : ''}`} />
+              </span>
             </button>
           </div>
           {hapticsAvailable() && (
@@ -1004,11 +1000,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
                   setVibration(!vibration);
                   if (!vibration) haptic('tap');
                 }}
-                className={`relative shrink-0 w-9 h-5 rounded-full transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 ${
-                  vibration ? 'bg-sky-600' : 'bg-zinc-700'
-                }`}
+                className="shrink-0 -m-3 p-3 rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
               >
-                <span className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform motion-reduce:transition-none ${vibration ? 'translate-x-4' : ''}`} />
+                <span className={`relative block w-9 h-5 rounded-full transition-colors ${vibration ? 'bg-sky-600' : 'bg-zinc-700'}`}>
+                  <span className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform motion-reduce:transition-none ${vibration ? 'translate-x-4' : ''}`} />
+                </span>
               </button>
               <span id="vibration-hint" className="sr-only">
                 A short buzz when you send, answer or solve a puzzle, and when a reply arrives while the app is open.
@@ -1133,31 +1129,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
 
           <div hidden={!show('bots')} data-settings-page="bots" className="space-y-4">
             {agentTools !== null && (
-              <div className="flex items-start gap-3 bg-zinc-950/60 p-3 rounded-xl border border-zinc-800" data-setting-row>
-                <div className="flex-1">
-                  <p id="agent-tools-label" className="text-meta font-medium text-zinc-200">Bots can use their own tools</p>
-                  <p id="agent-tools-hint" className="text-meta text-zinc-500">
-                    Delegating to each other, asking you questions, sharing files, skills, searching earlier chats and keeping notes. Off, bots just reply.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={agentTools}
-                  aria-labelledby="agent-tools-label"
-                  aria-describedby="agent-tools-hint"
-                  onClick={() => {
-                    playSfx('click');
-                    setAgentTools((v) => !v);
-                  }}
-                  className={`relative shrink-0 w-9 h-5 rounded-full transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 ${
-                    agentTools ? 'bg-sky-600' : 'bg-zinc-700'
-                  }`}
-                >
-                  <span
-                    className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform motion-reduce:transition-none ${agentTools ? 'translate-x-4' : ''}`}
-                  />
-                </button>
+              <div data-setting-row>
+                <SwitchRow
+                  id="agent-tools"
+                  label="Bots can use their own tools"
+                  hint="Delegating to each other, asking you questions, sharing files, skills, searching earlier chats and keeping notes. Off, bots just reply."
+                  checked={agentTools}
+                  onToggle={() => setAgentTools((v) => !v)}
+                />
               </div>
             )}
             {typeof settings?.pocket_apps === 'string' && (
@@ -1533,11 +1512,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
                     setNudgesEnabled(!nudges);
                     setNudges(!nudges);
                   }}
-                  className={`relative shrink-0 w-9 h-5 rounded-full transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 ${
-                    nudges ? 'bg-sky-600' : 'bg-zinc-700'
-                  }`}
+                  className="shrink-0 -m-3 p-3 rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
                 >
-                  <span className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform motion-reduce:transition-none ${nudges ? 'translate-x-4' : ''}`} />
+                  <span className={`relative block w-9 h-5 rounded-full transition-colors ${nudges ? 'bg-sky-600' : 'bg-zinc-700'}`}>
+                    <span className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform motion-reduce:transition-none ${nudges ? 'translate-x-4' : ''}`} />
+                  </span>
                 </button>
                 <span id="nudges-hint" className="sr-only">
                   A short note at the top of the app when a bot needs you in another chat, and a mark on the tab. The app icon count stays.

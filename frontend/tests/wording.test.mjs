@@ -6,10 +6,17 @@ import test from 'node:test';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import ts from 'typescript';
+import * as ts from 'typescript/ast';
+import { API } from 'typescript/sync';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const src = join(root, 'src');
+
+// TypeScript 7 parses in its own process, one for this whole file; api.close() at the end stops it.
+const api = new API({ cwd: root });
+test.after(() => api.close());
+/** The syntax tree of one file. */
+const parse = (file) => api.createSourceFile(file, readFileSync(file, 'utf8')).sourceFile;
 
 const files = (dir) =>
   readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
@@ -103,19 +110,25 @@ const RULED_CLOUD = /\bkwant AI\b|\bManaged by kwant Cloud\b|\bself-hosted kwant
 const RULED_PLUGINS = /\bsigned kwant out\b|\bon kwant Cloud\b/g;
 // Work tab (Mira's work-transparency/design.md, Trust): a solid tick is kwant's own check, so kwant is the one who checked.
 const RULED_WORK = /\bChecked by kwant\b|\bkwant checked it\b/g;
+// The start screen when no answer comes (app-first-load-stops-waiting): kwant is the thing that isn't answering.
+const RULED_START = /^kwant isn’t answering\./g;
+// 15 seconds without an answer to a sign-in (Mira's autonomy/sign-in-link-says-no-answer/design-check.md, A, B and C): the same.
+const RULED_UNANSWERED = /^kwant hasn’t answered (?:this sign-in link yet\. (?:It may be used up|Open it again),|yet\. Press Continue to send the access token again\.$)/g;
+// A goal held by an earlier fix attempt (Mira's autonomy/held-goal-says-so/design-check.md, the two exact sentences):
+// kwant, the program that reads the attempt and starts fixes, is the one that can't read it and keeps trying.
+const RULED_HELD = /^No new fix for now: kwant can’t read an earlier fix attempt\b/g;
 
 export function findBareWording() {
   const hits = [];
   for (const file of files(src)) {
-    const text = readFileSync(file, 'utf8');
-    const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, file.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+    const sf = parse(file);
     const visit = (node) => {
       let s = null;
       if (ts.isJsxText(node)) s = node.text;
       else if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) s = node.text;
       else if (ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) s = node.text;
       if (s !== null) {
-        const stripped = s.replace(MAESTRO, '').replace(RULED, '').replace(RULED_HA, '').replace(RULED_PW, '').replace(RULED_GUIDE, '').replace(RULED_RRE, '').replace(RULED_DEPLOY, '').replace(RULED_MOVE, '').replace(RULED_MSG, '').replace(RULED_OUTAGE, '').replace(RULED_LIFE, '').replace(RULED_CLOUD, '').replace(RULED_PLUGINS, '').replace(RULED_WORK, '').replace(ALLOWED, '');
+        const stripped = s.replace(MAESTRO, '').replace(RULED, '').replace(RULED_HA, '').replace(RULED_PW, '').replace(RULED_GUIDE, '').replace(RULED_RRE, '').replace(RULED_DEPLOY, '').replace(RULED_MOVE, '').replace(RULED_MSG, '').replace(RULED_OUTAGE, '').replace(RULED_LIFE, '').replace(RULED_CLOUD, '').replace(RULED_PLUGINS, '').replace(RULED_WORK, '').replace(RULED_START, '').replace(RULED_UNANSWERED, '').replace(RULED_HELD, '').replace(ALLOWED, '');
         // URLs, paths, event names and storage keys (kwnt:..., kwant.x) are not prose.
         // Example paths a person reads (~/dev/x) stay in.
         const prose = stripped.replace(/(?<!\S)(?!~)\S*(?:[:./_#=]\w)\S*/g, (w) => (/^[A-Za-z]+[.,;:!?)]?$/.test(w) ? w : ''));
@@ -125,7 +138,7 @@ export function findBareWording() {
           hits.push(`${relative(root, file)}:${line + 1}: ${s.trim().replace(/\s+/g, ' ').slice(0, 120)}`);
         }
       }
-      ts.forEachChild(node, visit);
+      node.forEachChild(visit);
     };
     visit(sf);
   }
@@ -154,8 +167,7 @@ test('the page title and Home Screen name say "kwant" (plain words, row 45)', ()
 // Plain words (0.9.52 36h-b-2): Mira's plain-words/word-list.md row "engine" says "AI" outside Dev mode and Details.
 // The New bot form's More options line and account fold, and the steps list's info button, were the last ones.
 const enginesIn = (rel) => {
-  const file = join(src, rel);
-  const sf = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const sf = parse(join(src, rel));
   const out = [];
   const visit = (node) => {
     let s = null;
@@ -163,7 +175,7 @@ const enginesIn = (rel) => {
     else if (ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) s = node.text;
     const at = s !== null && ts.isTemplateLiteralToken(node) ? node.parent.parent ?? node : node;
     if (s !== null && /\bengines?\b/i.test(s) && looksVisible(s, at)) out.push(s.trim());
-    ts.forEachChild(node, visit);
+    node.forEachChild(visit);
   };
   visit(sf);
   return out;

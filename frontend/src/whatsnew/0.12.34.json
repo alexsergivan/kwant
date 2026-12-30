@@ -1,0 +1,18 @@
+{
+  "version": "0.12.34",
+  "date": "2026-12-22",
+  "highlights": [
+    {
+      "id": "browser-full-view-own-text",
+      "title": "A full browser says so plainly",
+      "text": "When the browser is full, a job's live view now says so in one plain line: every page is in use, try again in a few minutes. No more \"kept retrying this step\" text.",
+      "image": null,
+      "open": null
+    }
+  ],
+  "fixes": [
+    "The tool directory's background sync stops after five empty pages in a row instead of asking for up to 5,000.",
+    "On a phone, a Pros or Cons cell that says \"None.\" or \"N/A.\" no longer gets a red or green mark.",
+    "In a browser, the app no longer downloads the Move space dialog in the background, and the Dev desk Map only when Dev mode may be on."
+  ]
+}

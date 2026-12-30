@@ -151,7 +151,7 @@
 .kw-dv-row-badge {
   display: inline-flex; align-items: center; justify-content: center;
   min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px;
-  background: rgb(var(--kw-sky-600)); color: rgb(var(--kw-zinc-50));
+  background: rgb(var(--kw-sky-600)); color: theme('colors.white');
   font: 700 var(--kw-fs-meta)/1 ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, monospace;
   font-variant-numeric: tabular-nums;
 }

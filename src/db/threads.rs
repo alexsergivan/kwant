@@ -75,6 +75,10 @@ pub fn continued_title(source: &str) -> String {
     format!("{base}{SUFFIX}")
 }
 
+/// What a hand-off's row says when its result message couldn't be posted in the chat it came
+/// from (two failed writes in a row; see [`Database::note_delegation_result_lost`]).
+pub const RESULT_LOST_NOTE: &str = "The result couldn't be shown in this chat; open the hand-off's thread to read it.";
+
 #[derive(Debug, Clone, Serialize, FromRow, PartialEq)]
 pub struct Delegation {
     pub id: String,
@@ -101,7 +105,8 @@ pub struct Delegation {
     #[sqlx(default)]
     pub retries: i64,
     /// A delegation whose result this one waits for before it starts ("@Writer, once @Analyst
-    /// has the numbers, …"). Set while it is parked as `queued`; cleared when it starts.
+    /// has the numbers, …"). Set while it is parked as `queued`; cleared when it starts,
+    /// or when it is opened again after it ended without starting.
     #[sqlx(default)]
     pub after_delegation_id: Option<String>,
     /// The delegation whose result @mentioned this teammate, so this task was started from it.
@@ -160,6 +165,16 @@ pub struct DelegationReview {
 const WITH_RETRY: &str = "SELECT d.*, (SELECT p.retry_at FROM parked_turns p WHERE p.delegation_id = d.id \
      AND p.status = 'pending' AND p.reason = 'usage_limit' ORDER BY p.retry_at LIMIT 1) AS retry_at FROM delegations d";
 
+/// A parked delegation, for a line about it in the chat it came from (see [`Database::waiting_line`]).
+#[derive(Debug, FromRow)]
+pub struct WaitingLine {
+    #[sqlx(flatten)]
+    pub delegation: Delegation,
+    /// The name of the bot it is for, and of the one whose result it waits for.
+    pub teammate: Option<String>,
+    pub awaited: Option<String>,
+}
+
 impl Delegation {
     pub fn is_open(&self) -> bool {
         OPEN_STATUSES.contains(&self.status.as_str())
@@ -167,11 +182,12 @@ impl Delegation {
 
     /// The chat the result goes back to: a channel, the lead's direct chat or a thread.
     pub fn origin_context(&self) -> Option<&str> {
-        self.origin_channel_id
-            .as_deref()
-            .or(self.origin_thread_id.as_deref())
-            .or(self.origin_kwant_id.as_deref())
+        origin_context(&self.origin_channel_id, &self.origin_thread_id, &self.origin_kwant_id)
     }
+}
+
+fn origin_context<'a>(channel: &'a Option<String>, thread: &'a Option<String>, kwant: &'a Option<String>) -> Option<&'a str> {
+    channel.as_deref().or(thread.as_deref()).or(kwant.as_deref())
 }
 
 /// What a new delegation needs; the thread is created with it.
@@ -190,6 +206,26 @@ pub struct NewDelegation {
     pub follow_up_at: Option<DateTime<Utc>>,
 }
 
+impl NewDelegation {
+    /// As [`Delegation::origin_context`].
+    pub fn origin_context(&self) -> Option<&str> {
+        origin_context(&self.origin_channel_id, &self.origin_thread_id, &self.origin_kwant_id)
+    }
+}
+
+/// What a new delegation is linked to. Saved with its row (see
+/// [`Database::create_linked_delegation`]), so no stop or failed write can leave one that waits
+/// for another looking like one that waits for nothing.
+#[derive(Debug, Clone, Default)]
+pub struct DelegationLinks {
+    /// See [`Delegation::after_delegation_id`].
+    pub after: Option<String>,
+    /// See [`Delegation::relayed_from_delegation_id`].
+    pub relayed_from: Option<String>,
+    /// See [`Delegation::lead_turn_id`].
+    pub lead_turn: Option<String>,
+}
+
 /// Title from free text: one line, at most [`MAX_TITLE_CHARS`].
 pub fn clean_title(text: &str) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -200,6 +236,15 @@ pub fn clean_title(text: &str) -> String {
     out.push('…');
     out
 }
+
+/// Whether the ended hand-off `p` waits for the person: its teammate has a question or a step open in
+/// the hand-off's own thread. Binds one value: when a CAPTCHA step was asked at the earliest to still
+/// count. Older ones are over, also when nothing could close them (see
+/// [`crate::server::delegation::captchas_since`]).
+const WAITS_FOR_THE_PERSON: &str = "(EXISTS (SELECT 1 FROM questions q WHERE q.status = 'open' \
+     AND q.kwant_id = p.specialist_kwant_id AND q.thread_id = p.thread_id) \
+     OR EXISTS (SELECT 1 FROM human_steps h WHERE h.status = 'open' \
+     AND h.kwant_id = p.specialist_kwant_id AND h.thread_id = p.thread_id AND (h.kind != 'captcha' OR h.created_at >= ?)))";
 
 impl Database {
     /// Additive: thread and meta columns on messages, and the two tables. An old binary never
@@ -483,23 +528,23 @@ impl Database {
         self.get_thread(id).await
     }
 
-    /// Deletes one thread and everything in it (pa13a: a front desk guest's conversation with the
-    /// bot, when the guest's data expires or the pocket goes). Same order as deleting a bot:
-    /// files, messages, delegations, its waits closed, its questions, then the thread.
+    /// Deletes one thread and everything kwant kept from it (pa13a: a front desk guest's
+    /// conversation with the bot, when the guest's data expires or the pocket goes): see
+    /// [`super::deleted_chats`]. A turn that still runs in it leaves nothing either. `true` when
+    /// the thread was there. A browser step still open in it is the caller's to close first
+    /// (`server::desk_turns::forget_thread`).
     pub async fn delete_thread_with_messages(&self, id: &str) -> Result<bool, DbError> {
-        let mut tx = self.pool.begin().await?;
-        for sql in [
-            "DELETE FROM attachments WHERE thread_id = ?1",
-            "DELETE FROM messages WHERE thread_id = ?1",
-            "DELETE FROM delegations WHERE thread_id = ?1",
-            "UPDATE waiting_on_person SET status = 'closed' WHERE status != 'closed' AND thread_id = ?1",
-            "DELETE FROM questions WHERE thread_id = ?1",
-        ] {
-            sqlx::query(sql).bind(id).execute(&mut *tx).await?;
+        let mut tx = self.begin_write().await?;
+        match super::deleted_chats::delete_chat(&mut tx, id).await {
+            Ok(was_there) => {
+                tx.commit().await?;
+                Ok(was_there)
+            }
+            Err(e) => {
+                let _ = tx.rollback().await;
+                Err(e)
+            }
         }
-        let done = sqlx::query("DELETE FROM threads WHERE id = ?1").bind(id).execute(&mut *tx).await?;
-        tx.commit().await?;
-        Ok(done.rows_affected() > 0)
     }
 
     /// pa13a: where `thread_id`'s messages end now (a row mark for [`Self::reply_cost_after`]).
@@ -538,8 +583,18 @@ impl Database {
 
     // Delegations
 
-    /// Creates the delegation thread and the delegation (status `queued`) together.
+    /// [`Self::create_linked_delegation`] for one that is linked to nothing.
     pub async fn create_delegation(&self, input: &NewDelegation) -> Result<(Thread, Delegation), DbError> {
+        self.create_linked_delegation(input, &DelegationLinks::default()).await
+    }
+
+    /// Creates the delegation thread and the delegation (status `queued`) with its links, all of
+    /// it or nothing.
+    pub async fn create_linked_delegation(
+        &self,
+        input: &NewDelegation,
+        links: &DelegationLinks,
+    ) -> Result<(Thread, Delegation), DbError> {
         let mut tx = self.pool.begin().await?;
         let now = Utc::now();
         let title = clean_title(&input.title);
@@ -592,9 +647,9 @@ impl Database {
             started_at: None,
             ended_at: None,
             retries: 0,
-            after_delegation_id: None,
-            relayed_from_delegation_id: None,
-            lead_turn_id: None,
+            after_delegation_id: links.after.clone(),
+            relayed_from_delegation_id: links.relayed_from.clone(),
+            lead_turn_id: links.lead_turn.clone(),
             retry_at: None,
             review_verdict: None,
             review_note: None,
@@ -604,8 +659,9 @@ impl Database {
         };
         sqlx::query(
             "INSERT INTO delegations (id, thread_id, lead_kwant_id, specialist_kwant_id, origin_channel_id, origin_kwant_id, \
-             origin_thread_id, task, title, status, continue_lead, depth, follow_up_at, created_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?)",
+             origin_thread_id, task, title, status, continue_lead, depth, follow_up_at, created_at, \
+             after_delegation_id, relayed_from_delegation_id, lead_turn_id) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&delegation.id)
         .bind(&delegation.thread_id)
@@ -620,6 +676,9 @@ impl Database {
         .bind(delegation.depth)
         .bind(delegation.follow_up_at)
         .bind(now)
+        .bind(&delegation.after_delegation_id)
+        .bind(&delegation.relayed_from_delegation_id)
+        .bind(&delegation.lead_turn_id)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -654,6 +713,19 @@ impl Database {
         .bind(lead)
         .bind(status)
         .bind(status)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// `lead`'s hand-offs from the channel `channel_id`, newest first. One from another chat isn't read,
+    /// so a row there that can't be read is no error here.
+    pub async fn list_delegations_from_channel(&self, lead: &str, channel_id: &str, limit: i64) -> Result<Vec<Delegation>, DbError> {
+        Ok(sqlx::query_as::<_, Delegation>(
+            "SELECT * FROM delegations WHERE lead_kwant_id = ? AND origin_channel_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+        )
+        .bind(lead)
+        .bind(channel_id)
         .bind(limit)
         .fetch_all(&self.pool)
         .await?)
@@ -731,13 +803,42 @@ impl Database {
         Ok(res.rows_affected() > 0)
     }
 
+    /// How the turn after a late answer ended, on a delegation that had already ended (at
+    /// `ended_at`, `None` for a row without one): its status and error only. `ended_at` stays, so
+    /// its batch and its board card still know it by the same end. `false`, and nothing changes,
+    /// when it was opened again since (sent back, carried on), or when it already reads
+    /// `completed` and still does.
+    pub async fn end_delegation_late(
+        &self,
+        id: &str,
+        ended_at: Option<DateTime<Utc>>,
+        status: &str,
+        error: Option<&str>,
+    ) -> Result<bool, DbError> {
+        let res = sqlx::query(
+            "UPDATE delegations SET status = ?1, error = ?2 WHERE id = ?3 AND ended_at IS ?4 \
+             AND status NOT IN ('queued', 'running') AND NOT (status = 'completed' AND ?1 = 'completed')",
+        )
+        .bind(status)
+        .bind(error)
+        .bind(id)
+        .bind(ended_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
     /// Opens an ended delegation again (failed, cancelled or interrupted) to carry on in its
     /// thread: back to `queued`, with its restart count and end cleared (and no "still working"
     /// note for its old follow-up time). `false` if it was open or completed, or someone else
     /// reopened it first.
+    ///
+    /// It waits for nothing from here on: one that ended as "not started" still has its link to the
+    /// hand-off it waited for, and with it that one's end would start it again or end it.
     pub async fn reopen_delegation(&self, id: &str) -> Result<bool, DbError> {
         let res = sqlx::query(
-            "UPDATE delegations SET status = 'queued', error = NULL, ended_at = NULL, started_at = NULL, retries = 0, followed_up = 1 \
+            "UPDATE delegations SET status = 'queued', error = NULL, ended_at = NULL, started_at = NULL, retries = 0, followed_up = 1, \
+             after_delegation_id = NULL \
              WHERE id = ? AND status IN ('failed', 'cancelled', 'interrupted')",
         )
         .bind(id)
@@ -747,9 +848,11 @@ impl Database {
     }
 
     /// Opens a completed delegation again because its lead's review sent it back.
+    /// It waits for nothing, as in [`Self::reopen_delegation`].
     pub async fn reopen_reviewed_delegation(&self, id: &str) -> Result<bool, DbError> {
         let res = sqlx::query(
-            "UPDATE delegations SET status = 'queued', error = NULL, result_message_id = NULL, ended_at = NULL, started_at = NULL, retries = 0, followed_up = 1 \
+            "UPDATE delegations SET status = 'queued', error = NULL, result_message_id = NULL, ended_at = NULL, started_at = NULL, retries = 0, followed_up = 1, \
+             after_delegation_id = NULL \
              WHERE id = ? AND status = 'completed'",
         )
         .bind(id)
@@ -762,17 +865,6 @@ impl Database {
     pub async fn set_delegation_after(&self, id: &str, after: &str) -> Result<(), DbError> {
         sqlx::query("UPDATE delegations SET after_delegation_id = ? WHERE id = ? AND status = 'queued'")
             .bind(after)
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
-    }
-
-    /// Marks `id` as started from `from`'s result by an @mention (see
-    /// [`Delegation::relayed_from_delegation_id`]).
-    pub async fn set_delegation_relayed_from(&self, id: &str, from: &str) -> Result<(), DbError> {
-        sqlx::query("UPDATE delegations SET relayed_from_delegation_id = ? WHERE id = ?")
-            .bind(from)
             .bind(id)
             .execute(&self.pool)
             .await?;
@@ -797,12 +889,29 @@ impl Database {
             .await?)
     }
 
-    /// Delegations parked until `after` ends.
-    pub async fn list_dependent_delegations(&self, after: &str) -> Result<Vec<Delegation>, DbError> {
-        Ok(sqlx::query_as::<_, Delegation>(
-            "SELECT * FROM delegations WHERE after_delegation_id = ? AND status = 'queued' ORDER BY created_at",
+    /// The ended hand-offs [`Self::list_delegations_for_turn`] lists. Ids only: a row that can't be read
+    /// doesn't hide the others.
+    pub async fn list_ended_ids_for_turn(&self, turn_id: &str) -> Result<Vec<String>, DbError> {
+        Ok(sqlx::query_scalar(
+            "SELECT id FROM delegations WHERE lead_turn_id = ? AND status NOT IN ('queued', 'running') ORDER BY created_at, rowid",
         )
-        .bind(after)
+        .bind(turn_id)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// The hand-offs whose results go back to the chat `context` (see [`Delegation::origin_context`];
+    /// one that names no chat goes to its lead's own), newest first; `lead` narrows it down. Only that
+    /// chat's rows are read: one elsewhere that can't be read doesn't matter here.
+    pub async fn list_delegations_from(&self, context: &str, lead: Option<&str>, limit: i64) -> Result<Vec<Delegation>, DbError> {
+        Ok(sqlx::query_as::<_, Delegation>(&format!(
+            "{WITH_RETRY} WHERE COALESCE(d.origin_channel_id, d.origin_thread_id, d.origin_kwant_id, d.lead_kwant_id) = ? \
+             AND (? IS NULL OR d.lead_kwant_id = ?) ORDER BY d.created_at DESC, d.rowid DESC LIMIT ?"
+        ))
+        .bind(context)
+        .bind(lead)
+        .bind(lead)
+        .bind(limit)
         .fetch_all(&self.pool)
         .await?)
     }
@@ -816,18 +925,181 @@ impl Database {
         .await?)
     }
 
-    /// Unparks a delegation with its final `task` (the prerequisite's result added); `false`
-    /// when it isn't parked any more (cancelled, or another caller started it).
-    pub async fn unpark_delegation(&self, id: &str, task: &str) -> Result<bool, DbError> {
-        let res = sqlx::query(
-            "UPDATE delegations SET task = ?, after_delegation_id = NULL WHERE id = ? AND status = 'queued' \
-             AND after_delegation_id IS NOT NULL",
+    /// The ids of the delegations parked until `after` ends, oldest first. Ids only: a row that can't be
+    /// read doesn't hide the others.
+    pub async fn list_dependent_ids(&self, after: &str) -> Result<Vec<String>, DbError> {
+        Ok(sqlx::query_scalar("SELECT id FROM delegations WHERE after_delegation_id = ? AND status = 'queued' ORDER BY created_at, rowid")
+            .bind(after)
+            .fetch_all(&self.pool)
+            .await?)
+    }
+
+    /// What parked delegations still wait for although it has ended or is gone: its id, and its thread
+    /// unless it is gone. Without a completed one whose teammate has a question or a step open there: that
+    /// waits for the person ([`WAITS_FOR_THE_PERSON`]). Reads no more than it needs, so a row that can't
+    /// be read is listed too.
+    pub async fn list_ended_waits(&self, captchas_since: DateTime<Utc>) -> Result<Vec<(String, Option<String>)>, DbError> {
+        Ok(sqlx::query_as(&format!(
+            "SELECT DISTINCT d.after_delegation_id, p.thread_id FROM delegations d LEFT JOIN delegations p ON p.id = d.after_delegation_id \
+             WHERE d.status = 'queued' AND d.after_delegation_id IS NOT NULL AND (p.id IS NULL OR (p.status NOT IN ('queued', 'running') \
+               AND NOT (p.status = 'completed' AND {WAITS_FOR_THE_PERSON})))",
+        ))
+        .bind(captchas_since)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// The parked delegation `id` and the names a line about it needs. Only what such a line is made
+    /// of is read (the rest of the row is left empty), so it can be written about a task whose row, or
+    /// whose bots or awaited hand-off, can't be read whole. `None` when it isn't parked any more.
+    pub async fn waiting_line(&self, id: &str) -> Result<Option<WaitingLine>, DbError> {
+        Ok(sqlx::query_as(
+            "SELECT d.id, d.thread_id, d.lead_kwant_id, d.specialist_kwant_id, d.origin_channel_id, d.origin_kwant_id, d.origin_thread_id, \
+               '' AS task, d.title, d.status, 0 AS continue_lead, 0 AS depth, NULL AS result_message_id, NULL AS error, NULL AS follow_up_at, \
+               1 AS followed_up, d.created_at, NULL AS started_at, NULL AS ended_at, d.after_delegation_id, s.name AS teammate, w.name AS awaited \
+             FROM delegations d LEFT JOIN kwants s ON s.id = d.specialist_kwant_id \
+             LEFT JOIN delegations p ON p.id = d.after_delegation_id LEFT JOIN kwants w ON w.id = p.specialist_kwant_id \
+             WHERE d.id = ? AND d.status = 'queued' AND d.after_delegation_id IS NOT NULL",
         )
-        .bind(task)
         .bind(id)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    /// Whether the chat `d` came from has a message whose meta contains `mark`.
+    pub async fn origin_has_mark(&self, d: &Delegation, mark: &str) -> Result<bool, DbError> {
+        let (sql, chat) = match (&d.origin_channel_id, &d.origin_thread_id) {
+            (Some(c), _) => ("SELECT EXISTS (SELECT 1 FROM messages WHERE channel_id = ? AND instr(meta, ?) > 0)", Some(c)),
+            (None, Some(t)) => ("SELECT EXISTS (SELECT 1 FROM messages WHERE thread_id = ? AND instr(meta, ?) > 0)", Some(t)),
+            (None, None) => ("SELECT EXISTS (SELECT 1 FROM messages WHERE direct_kwant_id = ? AND instr(meta, ?) > 0)", d.origin_kwant_id.as_ref()),
+        };
+        Ok(sqlx::query_scalar(sql).bind(chat).bind(mark).fetch_one(&self.pool).await?)
+    }
+
+    /// Whether hand-off `id` waited for `after`, as its line in the chat says: since it was handed on, or
+    /// moved behind it later (see [`Self::move_parked_delegation`]).
+    pub async fn waited_for(&self, id: &str, after: &str) -> Result<bool, DbError> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM messages WHERE meta IS NOT NULL AND json_valid(meta) \
+               AND json_extract(meta, '$.kind') = 'delegation_started' AND json_extract(meta, '$.delegation_id') = ? \
+               AND (json_extract(meta, '$.after_delegation_id') = ? \
+                 OR EXISTS (SELECT 1 FROM json_each(meta, '$.moved_behind') WHERE value = ?)))",
+        )
+        .bind(id)
+        .bind(after)
+        .bind(after)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    /// Ends a delegation that is still parked behind `after`; `false` when it isn't any more (it
+    /// started, it ended, or it was opened again).
+    pub async fn end_parked_delegation(&self, id: &str, after: &str, status: &str, error: &str) -> Result<bool, DbError> {
+        let res = sqlx::query(
+            "UPDATE delegations SET status = ?, error = ?, ended_at = ? WHERE id = ? AND status = 'queued' AND after_delegation_id = ?",
+        )
+        .bind(status)
+        .bind(error)
+        .bind(Utc::now())
+        .bind(id)
+        .bind(after)
         .execute(&self.pool)
         .await?;
         Ok(res.rows_affected() > 0)
+    }
+
+    /// Unparks a delegation that waited for `after` with its final `task` (that one's result added);
+    /// `false` when it doesn't wait for `after` any more (cancelled, another caller started it, or it
+    /// waits for something else now).
+    pub async fn unpark_delegation(&self, id: &str, after: &str, task: &str) -> Result<bool, DbError> {
+        let res = sqlx::query(
+            "UPDATE delegations SET task = ?, after_delegation_id = NULL WHERE id = ? AND status = 'queued' \
+             AND after_delegation_id = ?",
+        )
+        .bind(task)
+        .bind(id)
+        .bind(after)
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// Parks a delegation that waited for `after` behind `next` instead, with that one's result added to
+    /// its `task`; `false` when it doesn't wait for `after` any more.
+    pub async fn park_delegation_on(&self, id: &str, after: &str, task: &str, next: &str) -> Result<bool, DbError> {
+        let res = sqlx::query("UPDATE delegations SET task = ?, after_delegation_id = ? WHERE id = ? AND status = 'queued' AND after_delegation_id = ?")
+            .bind(task)
+            .bind(next)
+            .bind(id)
+            .bind(after)
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// [`Self::park_delegation_on`] for one that waits for `next` instead of `after`, not after it. Its
+    /// line in the chat, which says what it waited for first, notes `next` too, in the same write.
+    pub async fn move_parked_delegation(&self, id: &str, after: &str, task: &str, next: &str) -> Result<bool, DbError> {
+        let mut tx = self.pool.begin().await?;
+        let res = sqlx::query("UPDATE delegations SET task = ?, after_delegation_id = ? WHERE id = ? AND status = 'queued' AND after_delegation_id = ?")
+            .bind(task)
+            .bind(next)
+            .bind(id)
+            .bind(after)
+            .execute(&mut *tx)
+            .await?;
+        if res.rows_affected() == 0 {
+            return Ok(false);
+        }
+        sqlx::query(
+            "UPDATE messages SET meta = json_insert(meta, '$.moved_behind[#]', ?) WHERE meta IS NOT NULL AND json_valid(meta) \
+             AND json_extract(meta, '$.kind') = 'delegation_started' AND json_extract(meta, '$.delegation_id') = ?",
+        )
+        .bind(next)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    /// The older delegations from `d`'s lead to `d`'s specialist in the same channel that were open
+    /// when `d` was created, newest first. None for one from a direct chat or a thread.
+    pub async fn list_own_open_at(&self, d: &Delegation) -> Result<Vec<Delegation>, DbError> {
+        Ok(sqlx::query_as::<_, Delegation>(
+            "SELECT * FROM delegations WHERE lead_kwant_id = ? AND specialist_kwant_id = ? AND origin_channel_id = ? AND id != ? \
+             AND created_at < ? AND (status IN ('queued', 'running') OR ended_at > ?) ORDER BY created_at DESC, rowid DESC",
+        )
+        .bind(&d.lead_kwant_id)
+        .bind(&d.specialist_kwant_id)
+        .bind(&d.origin_channel_id)
+        .bind(&d.id)
+        .bind(d.created_at)
+        .bind(d.created_at)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// The parked delegations from `new`'s lead and chat that wait for the person's answer to `new`'s
+    /// specialist, or for a step it asked them for: what they are parked behind is an earlier hand-off to
+    /// it that completed with that still open in its thread ([`WAITS_FOR_THE_PERSON`]). Oldest first,
+    /// without `new` itself.
+    pub async fn list_waiting_for_an_answer_to(&self, new: &Delegation, captchas_since: DateTime<Utc>) -> Result<Vec<Delegation>, DbError> {
+        Ok(sqlx::query_as::<_, Delegation>(&format!(
+            "SELECT d.* FROM delegations d JOIN delegations p ON p.id = d.after_delegation_id \
+             WHERE d.status = 'queued' AND d.id != ? AND d.lead_kwant_id = ? \
+             AND COALESCE(d.origin_channel_id, d.origin_thread_id, d.origin_kwant_id) = ? \
+             AND p.id != ? AND p.specialist_kwant_id = ? AND p.status = 'completed' \
+             AND {WAITS_FOR_THE_PERSON} ORDER BY d.created_at, d.rowid",
+        ))
+        .bind(&new.id)
+        .bind(&new.lead_kwant_id)
+        .bind(new.origin_context())
+        .bind(&new.id)
+        .bind(&new.specialist_kwant_id)
+        .bind(captchas_since)
+        .fetch_all(&self.pool)
+        .await?)
     }
 
     /// Stores the lead's review of `id`, about the result card it has now (`result_message_id`).
@@ -852,6 +1124,21 @@ impl Database {
             .bind(id)
             .execute(&self.pool)
             .await?;
+        Ok(())
+    }
+
+    /// delegation-result-lost-says-so: both tries to post `id`'s result message failed, so the
+    /// hand-off says so on its own row: [`RESULT_LOST_NOTE`] in `error`, after the reason a failed
+    /// one already gives. Once only (a second loss adds nothing); a re-run clears it with `error`.
+    pub async fn note_delegation_result_lost(&self, id: &str) -> Result<(), DbError> {
+        sqlx::query(
+            "UPDATE delegations SET error = CASE WHEN TRIM(COALESCE(error, '')) = '' THEN ?1 ELSE error || ' · ' || ?1 END \
+             WHERE id = ?2 AND INSTR(COALESCE(error, ''), ?1) = 0",
+        )
+        .bind(RESULT_LOST_NOTE)
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
@@ -893,7 +1180,7 @@ impl Database {
                 again.push(d);
             } else {
                 sqlx::query(
-                    "UPDATE delegations SET status = 'interrupted', error = 'kwnt stopped before the task finished', ended_at = ? WHERE id = ?",
+                    "UPDATE delegations SET status = 'interrupted', error = 'kwant stopped before the task finished', ended_at = ? WHERE id = ?",
                 )
                 .bind(Utc::now())
                 .bind(&d.id)
@@ -944,6 +1231,143 @@ mod tests {
             sqlx::query("UPDATE messages SET reply_to_message_id = ? WHERE id = ?").bind(r).bind(&id).execute(&db.pool).await.unwrap();
         }
         id
+    }
+
+    /// Only what the same lead gave the same bot in the same channel before, and that wasn't over yet.
+    #[tokio::test]
+    async fn an_older_task_counts_if_it_was_open_when_the_newer_one_came() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let task = |lead: &str, bot: &str, channel: Option<&str>| NewDelegation {
+            lead_kwant_id: lead.into(),
+            specialist_kwant_id: bot.into(),
+            origin_channel_id: channel.map(Into::into),
+            origin_kwant_id: None,
+            origin_thread_id: None,
+            team_id: None,
+            task: "a task".into(),
+            title: "A task".into(),
+            continue_lead: true,
+            depth: 1,
+            follow_up_at: None,
+        };
+        let mut ids = Vec::new();
+        for t in [
+            task("lead", "wr", Some("c1")), // over before the new one
+            task("lead", "wr", Some("c1")), // over after it
+            task("lead", "wr", Some("c1")), // still open
+            task("lead", "an", Some("c1")),
+            task("other", "wr", Some("c1")),
+            task("lead", "wr", Some("c2")),
+            task("lead", "wr", None),
+        ] {
+            ids.push(db.create_delegation(&t).await.unwrap().1.id);
+        }
+        db.finish_delegation(&ids[0], "completed", None, None).await.unwrap();
+        let new = db.create_delegation(&task("lead", "wr", Some("c1"))).await.unwrap().1;
+        db.finish_delegation(&ids[1], "completed", None, None).await.unwrap();
+        db.create_delegation(&task("lead", "wr", Some("c1"))).await.unwrap();
+
+        let found: Vec<String> = db.list_own_open_at(&new).await.unwrap().into_iter().map(|d| d.id).collect();
+        assert_eq!(found, [ids[2].clone(), ids[1].clone()], "newest first");
+        let elsewhere = db.create_delegation(&task("lead", "wr", None)).await.unwrap().1;
+        assert!(db.list_own_open_at(&elsewhere).await.unwrap().is_empty(), "no channel, none");
+    }
+
+    #[tokio::test]
+    async fn only_what_waits_for_an_answer_to_the_same_teammate_in_the_same_chat_is_found() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let task = |lead: &str, to: &str, channel: Option<&str>| NewDelegation {
+            lead_kwant_id: lead.into(),
+            specialist_kwant_id: to.into(),
+            origin_channel_id: channel.map(str::to_string),
+            origin_kwant_id: channel.is_none().then(|| lead.to_string()),
+            origin_thread_id: None,
+            team_id: None,
+            task: "t".into(),
+            title: "T".into(),
+            continue_lead: true,
+            depth: 1,
+            follow_up_at: None,
+        };
+        // Hands `an` a task that ends as `status`, asking the person something or not, and `wr` one that waits for it
+        let pair = |lead: &'static str, channel: Option<&'static str>, status: &'static str, asks: bool| {
+            let (db, first, second) = (&db, task(lead, "an", channel), task(lead, "wr", channel));
+            async move {
+                let (thread, p) = db.create_delegation(&first).await.unwrap();
+                let links = DelegationLinks { after: Some(p.id.clone()), ..Default::default() };
+                let d = db.create_linked_delegation(&second, &links).await.unwrap().1;
+                if asks {
+                    let place = crate::db::questions::QuestionPlace { kwant_id: "an".into(), thread_id: Some(thread.id), ..Default::default() };
+                    db.create_question(&place, "Which one?", &[]).await.unwrap();
+                }
+                if status != "queued" {
+                    db.finish_delegation(&p.id, status, None, None).await.unwrap();
+                }
+                d
+            }
+        };
+        let one = pair("lead", Some("c1"), "completed", true).await;
+        let two = pair("lead", Some("c1"), "completed", true).await;
+        pair("lead", Some("c1"), "completed", false).await;
+        pair("lead", Some("c1"), "failed", true).await;
+        pair("lead", Some("c1"), "queued", true).await;
+        pair("other", Some("c1"), "completed", true).await;
+        pair("lead", Some("c2"), "completed", true).await;
+        let direct = pair("lead", None, "completed", true).await;
+        let over = pair("lead", Some("c1"), "completed", true).await;
+        db.finish_delegation(&over.id, "cancelled", None, None).await.unwrap();
+
+        let found = |new: Delegation| {
+            let db = &db;
+            async move { db.list_waiting_for_an_answer_to(&new, Utc::now()).await.unwrap().into_iter().map(|d| d.id).collect::<Vec<_>>() }
+        };
+        let new = db.create_delegation(&task("lead", "an", Some("c1"))).await.unwrap().1;
+        assert_eq!(found(new.clone()).await, [one.id.clone(), two.id.clone()], "oldest first");
+        let to_another = db.create_delegation(&task("lead", "sc", Some("c1"))).await.unwrap().1;
+        assert!(found(to_another).await.is_empty(), "newer work for another teammate");
+        let in_direct = db.create_delegation(&task("lead", "an", None)).await.unwrap().1;
+        assert_eq!(found(in_direct).await, [direct.id], "a direct chat is a chat of its own");
+
+        // Moved, it can't be started for what it waited for before
+        let old = one.after_delegation_id.clone().unwrap();
+        let line = |d: &Delegation| {
+            let meta = serde_json::json!({"kind": "delegation_started", "delegation_id": d.id, "after_delegation_id": d.after_delegation_id});
+            let msg = crate::db::models::NewMessage {
+                channel_id: Some("c1".into()),
+                direct_kwant_id: None,
+                sender_role: "system".into(),
+                sender_id: "kwnt".into(),
+                text: "asked".into(),
+                reasoning_content: None,
+                tool_calls: None,
+                tokens_used: 0,
+            };
+            let db = &db;
+            async move { db.insert_message_with(&msg, &crate::db::models::MessageExtra { thread_id: None, meta: Some(meta) }).await.unwrap() }
+        };
+        line(&one).await;
+        line(&two).await;
+        assert!(db.waited_for(&one.id, &old).await.unwrap() && !db.waited_for(&one.id, &new.id).await.unwrap());
+        assert!(db.move_parked_delegation(&one.id, &old, "with the old result", &new.id).await.unwrap());
+        assert!(!db.move_parked_delegation(&one.id, &old, "again", "another").await.unwrap());
+        assert!(!db.unpark_delegation(&one.id, &old, "started early").await.unwrap());
+        let now = db.get_delegation(&one.id).await.unwrap().unwrap();
+        assert_eq!((now.task.as_str(), now.after_delegation_id.as_deref()), ("with the old result", Some(new.id.as_str())));
+        assert_eq!(found(new.clone()).await, std::slice::from_ref(&two.id), "and isn't moved twice");
+
+        // It waited for each it was moved behind, and for nothing else
+        let newest = db.create_delegation(&task("lead", "an", Some("c1"))).await.unwrap().1;
+        assert!(db.move_parked_delegation(&one.id, &new.id, "with both", &newest.id).await.unwrap());
+        for (after, waited) in [(old.as_str(), true), (new.id.as_str(), true), (newest.id.as_str(), true), ("another", false)] {
+            assert_eq!(db.waited_for(&one.id, after).await.unwrap(), waited, "{after}");
+        }
+        assert!(!db.waited_for(&two.id, &new.id).await.unwrap(), "only the one that was moved");
+        // Its own bot's older task comes first, which is no move
+        assert!(db.park_delegation_on(&one.id, &newest.id, "with all", "own").await.unwrap());
+        assert!(!db.waited_for(&one.id, "own").await.unwrap());
+        assert!(db.unpark_delegation(&one.id, "own", "with all").await.unwrap());
     }
 
     #[tokio::test]

@@ -48,6 +48,8 @@ import { isFactNeedsYou } from '../truthLedger';
 import { RisksSection } from './RisksSection';
 import { AuditWaiting, Risk, RiskResolution, TaskRisks, auditCardPlace, auditLive, auditWaiting, openRiskCounts, riskBadgeText, riskResolvedText } from '../auditor';
 import { awayApi } from '../away';
+import { NOT_NOW, rerunTask } from '../checkFirst';
+import { useFocusAfterRender } from '../focusAfterRender';
 import { verdictShort } from '../api/inbox';
 import { inboxNav, openReview, reviewForTask, useInbox } from '../inboxStore';
 import { playSfx } from '../audio/chiptune';
@@ -56,7 +58,6 @@ import {
   ACTION_LABELS,
   BoardTeam,
   BoardTurn,
-  DEFAULT_SEND_BACK,
   GroupBy,
   LiveBot,
   QUICK_LABELS,
@@ -156,8 +157,10 @@ import {
   formatTokens,
   measuresView,
   groupByColumn,
+  cardActionsText,
   missionStatusLabel,
   missionsApi,
+  sendCardActions,
   onMission,
   priorityLabel,
   safeHttps,
@@ -1655,8 +1658,8 @@ export const WorkflowChangeBox: React.FC<{
   const same = rows.filter((r) => !r.changed);
   const by = change ? (change.proposed_by === 'kwant' ? 'AutoFix' : change.proposed_by_name || names[change.proposed_by] || 'A bot') : null;
   const Cell: React.FC<{ label: string; value: string; tone: 'before' | 'after' }> = ({ label, value, tone }) => (
-    <div className={`min-w-0 rounded-md px-2 py-1.5 ${tone === 'before' ? 'bg-zinc-950/60 text-zinc-400' : 'bg-ok/10 text-ok'}`}>
-      <p className="text-meta opacity-70">{label}</p>
+    <div className={`min-w-0 rounded-md px-2 py-1.5 ${tone === 'before' ? 'bg-zinc-950/60 text-zinc-400' : 'bg-ok-soft text-ok'}`}>
+      <p className="text-meta">{label}</p>
       <p className="whitespace-pre-wrap break-words font-mono text-meta">{value}</p>
     </div>
   );
@@ -1667,7 +1670,7 @@ export const WorkflowChangeBox: React.FC<{
         {change ? change.reason : item.text}
       </p>
       {change && by && (
-        <p className="text-meta text-warn/70">
+        <p className="text-meta text-warn/80">
           {by} proposed it {ago(change.created_at, now)}.
         </p>
       )}
@@ -1686,18 +1689,18 @@ export const WorkflowChangeBox: React.FC<{
       )}
       {same.length > 0 && (
         <details className="text-meta">
-          <summary className={`cursor-pointer text-warn/70 hover:text-warn rounded ${focusRing}`}>Unchanged ({same.length})</summary>
+          <summary className={`cursor-pointer text-warn/80 hover:text-warn rounded ${focusRing}`}>Unchanged ({same.length})</summary>
           <dl className="mt-1 space-y-1">
             {same.map((r) => (
               <div key={r.key} className="min-w-0">
-                <dt className="text-warn/70">{r.label}</dt>
+                <dt className="text-warn/80">{r.label}</dt>
                 <dd className="whitespace-pre-wrap break-words font-mono text-zinc-300">{r.before}</dd>
               </div>
             ))}
           </dl>
         </details>
       )}
-      {!change && <p className="text-meta text-warn/70">Loading the details…</p>}
+      {!change && <p className="text-meta text-warn/80">Loading the details…</p>}
       {onDecide && (
         <>
           <div className="flex flex-wrap gap-2" role="group" aria-label="Decide on this change">
@@ -1708,7 +1711,7 @@ export const WorkflowChangeBox: React.FC<{
               Reject
             </button>
           </div>
-          <p className="text-meta text-warn/70">Nothing changes until you approve.</p>
+          <p className="text-meta text-warn/80">Nothing changes until you approve.</p>
         </>
       )}
     </li>
@@ -3197,6 +3200,7 @@ export const MissionBoardPage: React.FC<{
   openIdRef.current = openId;
 
   const failMsg = (e: unknown) => (e instanceof Error ? e.message : 'Something went wrong.');
+  const focusAfterRender = useFocusAfterRender();
 
   // Never blocks the board; a server without the Auditor answers 404 and shows no badges.
   const loadRiskCounts = useCallback(() => {
@@ -3400,11 +3404,19 @@ export const MissionBoardPage: React.FC<{
 
   const act = async (a: TaskAction, reason?: string) => {
     if (!openId) return;
+    const pressed = document.activeElement as HTMLElement | null;
+    const shown = detailNotice;
     setBusy(true);
     setDetailNotice(null);
     try {
-      const t = await missionsApi.act(openId, a, reason);
+      const starts = a === 'retry' || a === 'unblock';
+      const t = starts ? await rerunTask((askFirst) => missionsApi.act(openId, a, reason, false, askFirst)) : await missionsApi.act(openId, a, reason);
       if (!alive.current) return;
+      if (t === NOT_NOW) {
+        setDetailNotice(shown);
+        focusAfterRender(() => (document.activeElement === document.body ? pressed : null));
+        return;
+      }
       setTasks((list) => (list ? upsertTask(list, t) : list));
       setDetailNotice({ text: ACTION_DONE[a], error: false });
       playSfx(a === 'verify' ? 'coin' : 'click');
@@ -3469,6 +3481,13 @@ export const MissionBoardPage: React.FC<{
     try {
       const t = await missionsApi.continueWithLimit(taskId, budget);
       if (!alive.current) return;
+      if (t === NOT_NOW) {
+        // The limit was saved before the question, so say so
+        (fromCard ? setNotice : setDetailNotice)({ text: `${limitDone(budget)} The task is still blocked.`, error: false });
+        load();
+        if (openIdRef.current === taskId) await loadDetail(taskId);
+        return;
+      }
       setTasks((list) => (list ? upsertTask(list, t) : list));
       const text = `${budget > 0 ? `Its limit is now ${formatTokens(budget)} tokens` : 'Limit removed'}. “${t.title}” is back in Ready.`;
       if (fromCard) setNotice({ text, error: false });
@@ -3782,23 +3801,14 @@ export const MissionBoardPage: React.FC<{
   useEffect(() => flushOnPageLeave(() => commitPending(true)), [commitPending]);
 
   const runCardActions = useCallback(async (list: Task[], a: QuickAction, note: string | undefined, leaving: boolean) => {
-    let failed = 0;
-    let lastError = '';
-    const one = async (t: Task) => {
-      try {
-        const next = await missionsApi.act(t.id, a, a === 'reject' ? note?.trim() || DEFAULT_SEND_BACK : undefined, leaving);
-        if (alive.current) setTasks((l) => (l ? (next.state === 'cancelled' ? l.filter((x) => x.id !== next.id) : upsertTask(l, next)) : l));
-      } catch (e) {
-        failed++;
-        lastError = failMsg(e);
-        if (e instanceof MissionError && e.status === 401 && alive.current) setNeedsToken(true);
-      }
-    };
-    // A closing page won't wait for one request to finish before the next starts, so all go at once.
-    if (leaving) await Promise.all(list.map(one));
-    else for (const t of list) await one(t);
+    const sent = await sendCardActions(list, a, note, {
+      leaving,
+      onTask: (next) => alive.current && setTasks((l) => (l ? (next.state === 'cancelled' ? l.filter((x) => x.id !== next.id) : upsertTask(l, next)) : l)),
+    });
     if (!alive.current) return;
-    if (failed) setNotice({ text: list.length === 1 ? `Couldn’t do that: ${lastError}` : `${failed} of ${list.length} didn’t go through: ${lastError}`, error: true });
+    if (sent.errors.some((e) => e instanceof MissionError && e.status === 401)) setNeedsToken(true);
+    const said = cardActionsText(sent, list);
+    if (said) setNotice({ text: said, error: true });
     else if (a === 'verify') playSfx('coin');
     missionsApi.insights().then((i) => alive.current && setInsights(i), () => {});
   }, []);

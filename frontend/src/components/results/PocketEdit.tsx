@@ -10,6 +10,7 @@ import { createPortal } from 'react-dom';
 import { AlertTriangle, BookOpen, Check, ChevronLeft, Loader2, Pencil, PenLine, Plus, RotateCw, Trash2, X } from 'lucide-react';
 import { pocketApi, PocketApiError } from '../../pocketApi';
 import { useFocusAfterRender } from '../../focusAfterRender';
+import { leaveToIme } from '../../ime';
 import type { DraftCard, DraftQuestion, DraftQuestionKind, QuestionFields, QuizDraft } from '../../pocketApi';
 
 /** The server's words where it has them; these are for the cases decided here. */
@@ -141,6 +142,7 @@ const TagInput: React.FC<{ id: string; label: string; values: string[]; onChange
             } else setText(v);
           }}
           onKeyDown={(e) => {
+            if (leaveToIme(e)) return;
             if (e.key === 'Enter') {
               e.preventDefault();
               add();

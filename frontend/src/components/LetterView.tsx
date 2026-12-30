@@ -35,6 +35,7 @@ import {
   isAuto,
   needsLook,
 } from '../letters';
+import { copyText } from '../copyText';
 
 const actionBtn =
   'inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[30px] px-3 py-1 rounded-lg text-meta font-medium transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
@@ -645,13 +646,9 @@ export const LetterDraft: React.FC<{ c: LooseCase }> = ({ c }) => {
   if (!d) return null;
   const open = d.channel === 'email' ? draftOpen(d) : null;
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(draftCopyText(d));
-      setCopied('ok');
-      playSfx('click');
-    } catch {
-      setCopied('failed');
-    }
+    const ok = await copyText(draftCopyText(d));
+    setCopied(ok ? 'ok' : 'failed');
+    if (ok) playSfx('click');
   };
   return (
     <section aria-labelledby="letter-draft" className="rounded-lg border border-sky-500/20 bg-sky-500/5 p-3 space-y-2" data-draft-channel={d.channel}>

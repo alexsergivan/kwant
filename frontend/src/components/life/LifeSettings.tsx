@@ -60,6 +60,7 @@ import {
   lifeSettingsSource,
   parseBirthday,
 } from '../../life/settings';
+import { copyText } from '../../copyText';
 
 export const LIFE_HEAD = 'Runs in your kwant, on your AI plan. Nothing is sent or bought without your yes.';
 export const LIFE_OFF_LINE = 'Life is off. Nothing here is looked at, and Today is hidden. What Life already knows is kept.';
@@ -537,13 +538,10 @@ function ContactsRow({ spaceId, sources, setSources, readOnly, onError }: Source
 function ForwardRow({ address }: { address: string }) {
   const [copied, setCopied] = useState(false);
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(address);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1600);
-    } catch {
-      /* the address stays selectable */
-    }
+    // Couldn't copy: the address stays selectable
+    if (!(await copyText(address))) return;
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1600);
   };
   return (
     <Row icon={<Mail size={16} />} title="Forward bookings here" sub={<span className="select-all font-mono">{address}</span>} id="forward">

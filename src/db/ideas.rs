@@ -14,11 +14,13 @@ use uuid::Uuid;
 pub const IDEA_STATUSES: [&str; 6] = ["new", "peeking", "ready", "picked", "later", "failed"];
 
 /// A take's `cause` when it failed for kwant's own reasons, not the bot's: a usage limit, a
-/// no-tools turn the engine refused, a restart. Such a take counts toward neither the daily cap
-/// nor peeks today.
-pub const KWANT_CAUSES: [&str; 3] = ["usage_limit", "no_tools", "restart"];
+/// no-tools turn the engine refused, a restart, no account that could run it. Such a take counts
+/// toward neither the daily cap nor peeks today, and its `error` is kwant's own sentence.
+pub const KWANT_CAUSES: [&str; 4] = ["usage_limit", "no_tools", "restart", "cant_run"];
 /// SQL: the take row counts (its cause isn't one of [`KWANT_CAUSES`]).
-const COUNTED: &str = "COALESCE(cause, '') NOT IN ('usage_limit', 'no_tools', 'restart')";
+const COUNTED: &str = "COALESCE(cause, '') NOT IN ('usage_limit', 'no_tools', 'restart', 'cant_run')";
+/// SQL: the take failed for kwant's own reasons (its cause is one of [`KWANT_CAUSES`]).
+const KWANT_OWN: &str = "cause IN ('usage_limit', 'no_tools', 'restart', 'cant_run')";
 
 #[derive(Debug, Clone, Serialize, FromRow, PartialEq)]
 pub struct Idea {
@@ -397,14 +399,21 @@ impl Database {
     /// Whether a take in `space` failed for kwant's own reasons ([`KWANT_CAUSES`]) at or after
     /// `since`: the scan leaves the space alone a while (`idea_jar::PAUSE_MINUTES`).
     pub async fn idea_kwant_failure_since(&self, space: &SpaceId, since: DateTime<Utc>) -> Result<bool, DbError> {
-        let n: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM idea_takes WHERE space_id = ? AND cause IN ('usage_limit', 'no_tools', 'restart') AND finished_at >= ?",
-        )
-        .bind(space.as_str())
-        .bind(since)
-        .fetch_one(&self.pool)
-        .await?;
+        let sql = format!("SELECT COUNT(*) FROM idea_takes WHERE space_id = ? AND {KWANT_OWN} AND finished_at >= ?");
+        let n: i64 = sqlx::query_scalar(&sql).bind(space.as_str()).bind(since).fetch_one(&self.pool).await?;
         Ok(n > 0)
+    }
+
+    /// kwant's own sentence for each `failed` idea of `space` (only `idea` when given) whose newest
+    /// take failed for kwant's own reasons ([`KWANT_CAUSES`]): `(idea id, sentence)`. An idea that
+    /// failed for any other reason isn't in it: that error can be an engine's own words.
+    pub async fn idea_failed_whys(&self, space: &str, idea: Option<&str>) -> Result<Vec<(String, String)>, DbError> {
+        let sql = format!(
+            "SELECT i.id, t.error FROM ideas i JOIN idea_takes t ON t.rowid = \
+             (SELECT n.rowid FROM idea_takes n WHERE n.idea_id = i.id ORDER BY n.started_at DESC, n.rowid DESC LIMIT 1) \
+             WHERE i.space_id = ? AND i.status = 'failed' AND (? IS NULL OR i.id = ?) AND t.status = 'failed' AND t.error IS NOT NULL AND t.{KWANT_OWN}"
+        );
+        Ok(sqlx::query_as(&sql).bind(space).bind(idea).bind(idea).fetch_all(&self.pool).await?)
     }
 
     /// The idea's takes, newest first.
@@ -422,5 +431,17 @@ impl Database {
             .fetch_optional(&self.pool)
             .await?;
         Ok(row.map(|r| r.0))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_queries_name_every_cause() {
+        let list = KWANT_CAUSES.map(|c| format!("'{c}'")).join(", ");
+        assert!(COUNTED.ends_with(&format!("NOT IN ({list})")), "{COUNTED}");
+        assert_eq!(KWANT_OWN, format!("cause IN ({list})"));
     }
 }

@@ -19,7 +19,7 @@ const lastRun = new Map<string, RunsOn>();
 /** A turn started on (or failed over to) this engine and model. */
 export function turnRunsOn(kwantId: string, run: RunsOn): void {
   if (!kwantId || !run?.engine) return;
-  liveRun.set(kwantId, { ...run, at: run.at ?? new Date().toISOString() });
+  liveRun.set(kwantId, { ...run, live: true, at: run.at ?? new Date().toISOString() });
   notify(kwantId);
 }
 

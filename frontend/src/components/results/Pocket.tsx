@@ -1213,6 +1213,8 @@ const ResultsCard: React.FC<{ block: PocketBlock; results: PocketResults; ask: (
   };
   const closeConfirm = () => {
     setConfirm(false);
+    // Kept: a failed delete's red line goes with the question; a success line stays.
+    setDone((d) => (d?.kind === 'error' ? null : d));
     focusAfter(() => opener.current?.querySelector<HTMLButtonElement>('[data-action="delete"]'));
   };
   const deleted = done?.kind === 'ok';

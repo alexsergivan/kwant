@@ -156,8 +156,23 @@ Forgets the tokens. `200` → `{"status": "disconnected"}`. `404` unknown server
 - Tokens are stored in the database like other secrets, never returned or logged, and redacted
   from tool output and errors. Changing a server's `url` or `transport`, or deleting it, drops
   its tokens and registrations.
-- The claude CLI gets the current access token in its per-turn config file; a turn longer than
-  the token's lifetime is not refreshed mid-turn.
+- A token can run out while a turn runs. Then:
+  - Codex, Grok and API agents: when the server answers a message with 401, kwnt refreshes the
+    token once and sends that message once more. No other error is repeated, and turns that
+    notice at the same moment share one refresh. If the new token is refused as well, that
+    connection doesn't refresh again.
+  - Claude Code 2.1.248 or later on macOS and Linux: the per-turn config file holds no token but
+    a `headersHelper` command (`kwnt mcp-sign-in-header`), which Claude Code runs when it connects
+    and again after a 401. The command reads the turn's key from the config file and asks the
+    route below.
+  - Everywhere else (an older Claude Code, Windows, the Mac app, a turn in a sandbox) the config
+    file holds the token the turn started with, and it is not refreshed mid-turn.
+
+### `POST /api/mcp/permission/:token/sign-in` (for the helper only)
+Body: `{"server": "<server id>"}`. `:token` is the turn's own key, no API token needed.
+`200` → `{"Authorization": "Bearer …"}`, refreshed first if it is about to expire. `404` with no
+body for everything else: an unknown or ended turn, a turn whose config has no helper, a server
+the turn doesn't have, a server with the person's own `Authorization` header, or a sign-in that is gone.
 
 For local checks, `kwnt mcp-oauth-mock-server [--port 7790] [--expires-in 3600]` runs an
 OAuth-protected mock MCP server at `http://127.0.0.1:<port>/mcp` whose sign-in page has an
@@ -357,8 +372,10 @@ bad app name; 409 when Composio isn't added, has no key, the key is refused, or 
   older than 24 h are swept on the next turn). Its `config.toml` (0600) holds only the
   `[models]`/`[model.*]` settings from the user's own config, so user MCP servers, plugins,
   hooks, permission grants and folder trust don't apply, and the user's `~/.grok` is never
-  written. `GROK_{CLAUDE,CURSOR}_{MCPS,HOOKS}_ENABLED=0` and `GROK_MANAGED_MCPS_ENABLED=0` stop
-  grok importing Claude, Cursor and managed servers and hooks. The login is read in place via
+  written. The prompt goes in the same directory as `prompt.txt` (0600) and is passed with
+  `--prompt-file`, as Linux refuses an argument of 128 KiB or more.
+  `GROK_{CLAUDE,CURSOR}_{MCPS,HOOKS}_ENABLED=0` and `GROK_MANAGED_MCPS_ENABLED=0` stop grok
+  importing Claude, Cursor and managed servers and hooks. The login is read in place via
   `GROK_AUTH_PATH`; if grok says it isn't signed in, the turn is retried once with a 0600 copy of
   `auth.json` inside the temp home. With servers, the temp config adds kwnt's gateway as its only
   server, `[mcp_servers.kwnt]` at `POST /api/mcp/gateway/grok`, with

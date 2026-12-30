@@ -14,6 +14,7 @@ import { useMath } from '../richReply';
 import { ScrollTable } from './ScrollTable';
 import { GuessChip } from './ContinuedPart';
 import { splitGuess } from '../workingGroup';
+import { splitAtNames } from '../atNames';
 import { PlainText } from './PlainText';
 
 /** react-markdown drops unknown schemes; a space document's address is kept for its quote chip. */
@@ -52,12 +53,12 @@ const formatTextMentions = (content: React.ReactNode): React.ReactNode => {
 
 // Formats mentions inside string text nodes
 const formatMentions = (content: string): React.ReactNode => {
-  const parts = content.split(/(@[a-zA-Z0-9_-]+)/g);
+  const parts = splitAtNames(content);
   if (parts.length === 1) {
     return content;
   }
   return parts.map((part, idx) => {
-    if (part.startsWith('@') && /^@[a-zA-Z0-9_-]+$/.test(part)) {
+    if (idx % 2) {
       return (
         <span
           key={idx}

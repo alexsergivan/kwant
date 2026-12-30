@@ -15,7 +15,7 @@ use serde::Serialize;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::{broadcast, oneshot};
+use tokio::sync::{broadcast, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
 pub const DEFAULT_PER_AGENT: usize = 3;
@@ -34,9 +34,46 @@ struct Job {
     fresh_tokens: u64,
     /// A reply in it already went through the decide-first gate (see [`super::decide`]).
     decided: bool,
+    /// Cancelled by anything but the silent-turn sweep: a person's Stop, or an archive for them. Not
+    /// "the person pressed Stop": every way to cancel but [`TurnRegistry::cancel_lost`] sets it.
+    by_choice: bool,
     /// Cancelled by the silent-turn sweep ([`super::lost_turns`]), not by a person's Stop: its
     /// turn leaves the sweep's `turn_lost` line and no "Stopped. You stopped this reply.".
     lost: bool,
+    /// The person pressed Stop ([`TurnRegistry::stop`]). An archive, a move or the sweep cancels
+    /// without this.
+    stopped: bool,
+    /// The bot that answers the person's message in this job (see [`TurnRegistry::note_pick`]).
+    answering: Option<Answering>,
+}
+
+/// The bot answering a person's message.
+struct Answering {
+    kwant_id: String,
+    /// A turn of it in the job ended. It still answers while another one is listed.
+    ended: bool,
+}
+
+/// How soon after the person's last message in a chat the next one still counts as sent with it.
+/// Between Nov 9 and Dec 28 2026, 11 pairs came within a minute; the three that two bots took
+/// apart were 6, 49 and 53 seconds apart, and each was about one thing.
+pub const QUICK_FOLLOW_UP: Duration = Duration::from_secs(60);
+
+/// Whose messages follow each other: the chat, the sender and where it was written ("telegram").
+type Writer = (String, String, Option<String>);
+
+/// The newest message of a [`Writer`]: when it came, and the job of its turn once a bot is picked.
+struct LastSent {
+    at: std::time::Instant,
+    picked: watch::Receiver<Option<String>>,
+}
+
+/// A person's message on its way to a bot (see [`TurnRegistry::note_sent`]). Dropped without a
+/// pick (a discussion, a card, an error), the next message is routed on its own.
+pub struct Sent {
+    picked: watch::Sender<Option<String>>,
+    /// Their message just before this one, if it came within [`QUICK_FOLLOW_UP`].
+    before: Option<watch::Receiver<Option<String>>>,
 }
 
 /// A turn the UI can show: running, or waiting for a slot.
@@ -77,6 +114,14 @@ pub struct AuditTurn {
 #[derive(Default)]
 struct Inner {
     jobs: HashMap<String, Job>,
+    /// What is being saved and has no job yet (see [`TurnRegistry::arriving`]).
+    arriving: HashSet<String>,
+    /// The Needs-you item a reply opened itself, by job and bot (see [`TurnRegistry::keep_ask`]).
+    asks: HashMap<(String, String), String>,
+    /// Whose busy browser step kwant follows up on, by job and bot (see [`TurnRegistry::mark_followed_up`]).
+    followed_up: HashSet<(String, String)>,
+    /// Those of `followed_up` the person was asked to check (see [`TurnRegistry::mark_asked_to_check`]).
+    asked_to_check: HashSet<(String, String)>,
     turns: HashMap<String, ActiveTurn>,
     /// Usage the engine reported so far in a running turn, by turn id (see [`TurnRegistry::book_usage`]).
     meters: HashMap<String, Meter>,
@@ -84,12 +129,18 @@ struct Inner {
     holds: HashMap<String, Hold>,
     /// [`HOLD_LIMIT`] unless a test shortened it.
     hold_limit: Option<Duration>,
+    /// [`REPLY_WAIT`] unless a test shortened it.
+    reply_wait: Option<Duration>,
     /// The pictures of a running turn, by turn id (see [`TurnRegistry::note_screenshot`]).
     pictures: HashMap<String, TurnPictures>,
     /// Why each bot has its status, its held sends and recent client message ids (H4/H3).
     board: super::bot_status::Board,
     /// A running turn's status-bar numbers, by turn id (see [`TurnRegistry::live_usage`]).
     live: HashMap<String, LiveTurn>,
+    /// Routine runs whose turn the person stopped, until the scheduler has recorded their end.
+    stopped_runs: HashSet<String>,
+    /// Each person's newest message in a chat, for [`QUICK_FOLLOW_UP`] (see [`TurnRegistry::note_sent`]).
+    last_sent: HashMap<Writer, LastSent>,
 }
 
 /// What a running turn's `turn_usage` needs beyond its driver's numbers.
@@ -128,6 +179,10 @@ pub struct TurnPictures {
 /// past it they go to the lead anyway. kwnt sets no limit on a turn's length; one waiting on the
 /// person's answer ends within 5 minutes.
 pub const HOLD_LIMIT: Duration = Duration::from_secs(600);
+
+/// How long the check of a task waits at most for the turn that handed it in to end: that turn's
+/// reply is saved only then (see `missions::auditor::drive`).
+pub const REPLY_WAIT: Duration = Duration::from_secs(120);
 
 /// A lead's turn that started hand-offs with the `delegate` tool.
 enum Hold {
@@ -174,6 +229,18 @@ impl Drop for JobGuard {
     }
 }
 
+/// Ends its note when dropped (see [`TurnRegistry::arriving`]).
+pub struct Arriving {
+    inner: Arc<Mutex<Inner>>,
+    key: String,
+}
+
+impl Drop for Arriving {
+    fn drop(&mut self) {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).arriving.remove(&self.key);
+    }
+}
+
 impl TurnRegistry {
     pub fn new(per_agent: usize, global: usize) -> Self {
         Self { inner: Default::default(), limiter: Limiter::new(per_agent, global), awake: Default::default() }
@@ -195,8 +262,55 @@ impl TurnRegistry {
         let token = CancellationToken::new();
         let mut keys: Vec<String> = keys.into_iter().map(Into::into).filter(|k: &String| !k.is_empty()).collect();
         keys.push(id.clone());
-        self.lock().jobs.insert(id.clone(), Job { keys, token: token.clone(), fresh_tokens: 0, decided: false, lost: false });
+        self.lock().jobs.insert(
+            id.clone(),
+            Job { keys, token: token.clone(), fresh_tokens: 0, decided: false, by_choice: false, lost: false, stopped: false, answering: None },
+        );
         JobGuard { registry: self.clone(), id, token, _awake: self.awake.hold() }
+    }
+
+    /// Notes a message the person just sent in `chat`, so their next one can follow it. Hold the
+    /// result until the message has its bot ([`Self::note_pick`]) or its send returns.
+    pub fn note_sent(&self, chat: &str, sender: &str, source: Option<&str>) -> Sent {
+        self.note_sent_at(chat, sender, source, std::time::Instant::now())
+    }
+
+    fn note_sent_at(&self, chat: &str, sender: &str, source: Option<&str>, now: std::time::Instant) -> Sent {
+        let (picked, rx) = watch::channel(None);
+        let writer = (chat.to_string(), sender.to_string(), source.map(str::to_string));
+        let mut inner = self.lock();
+        // Old ones go here, so what a client sends as its sender can't pile up
+        inner.last_sent.retain(|_, s| now.saturating_duration_since(s.at) <= QUICK_FOLLOW_UP);
+        let before = inner.last_sent.insert(writer, LastSent { at: now, picked: rx }).map(|s| s.picked);
+        Sent { picked, before }
+    }
+
+    /// `kwant_id` answers the message `sent` in job `job_id`.
+    pub fn note_pick(&self, sent: &Sent, job_id: &str, kwant_id: &str) {
+        if let Some(job) = self.lock().jobs.get_mut(job_id) {
+            job.answering = Some(Answering { kwant_id: kwant_id.to_string(), ended: false });
+        }
+        sent.picked.send_replace(Some(job_id.to_string()));
+    }
+
+    /// The job's bot has answered the person; what the job still does (hand-offs) isn't its answer.
+    pub fn answered(&self, job_id: &str) {
+        if let Some(job) = self.lock().jobs.get_mut(job_id) {
+            job.answering = None;
+        }
+    }
+
+    /// The bot still answering the person's message just before `sent`, waiting up to `wait` for
+    /// that message to get its bot. `None` when there is none, it finished or was stopped.
+    pub async fn still_answering(&self, sent: &mut Sent, wait: Duration) -> Option<String> {
+        let before = sent.before.as_mut()?;
+        let job_id = tokio::time::timeout(wait, before.wait_for(Option::is_some)).await.ok()?.ok()?.clone()?;
+        let inner = self.lock();
+        let job = inner.jobs.get(&job_id).filter(|j| !j.token.is_cancelled())?;
+        let bot = job.answering.as_ref()?;
+        // Its answer may take a second turn (a link it still owes)
+        let listed = || inner.turns.values().any(|t| t.kwant_id == bot.kwant_id && job.keys.contains(&t.turn_id));
+        (!bot.ended || listed()).then(|| bot.kwant_id.clone())
     }
 
     /// Adds keys to a running job (e.g. a delegation id once it exists).
@@ -229,21 +343,87 @@ impl TurnRegistry {
         }
     }
 
+    /// A turn of `kwant_id` in the job ended on a busy browser step, and kwant asked the person to
+    /// check it or set a retry of it ([`super::busy_retry`]). That is its one follow-up: the reply
+    /// isn't also continued at the model-call limit.
+    pub fn mark_followed_up(&self, job_id: &str, kwant_id: &str) {
+        let mut inner = self.lock();
+        if inner.jobs.contains_key(job_id) {
+            inner.followed_up.insert((job_id.to_string(), kwant_id.to_string()));
+        }
+    }
+
+    /// Whether [`Self::mark_followed_up`] was called for `kwant_id` in the job.
+    pub fn followed_up(&self, job_id: &str, kwant_id: &str) -> bool {
+        self.lock().followed_up.contains(&(job_id.to_string(), kwant_id.to_string()))
+    }
+
+    /// The retry [`Self::mark_followed_up`] noted for `kwant_id` in the job was dropped, so the reply
+    /// may be continued again. Not once kwant asked the person to check a step: that keeps holding.
+    pub fn retry_dropped(&self, job_id: &str, kwant_id: &str) {
+        let key = (job_id.to_string(), kwant_id.to_string());
+        let mut inner = self.lock();
+        if !inner.asked_to_check.contains(&key) {
+            inner.followed_up.remove(&key);
+        }
+    }
+
+    /// kwant asked the person to check the step a turn of `kwant_id` in the job ended on. The bot's
+    /// next step waits for them, so kwant starts none by itself; a harmless step's retry isn't one.
+    pub fn mark_asked_to_check(&self, job_id: &str, kwant_id: &str) {
+        let mut inner = self.lock();
+        if inner.jobs.contains_key(job_id) {
+            let key = (job_id.to_string(), kwant_id.to_string());
+            inner.followed_up.insert(key.clone());
+            inner.asked_to_check.insert(key);
+        }
+    }
+
+    /// Whether [`Self::mark_asked_to_check`] was called for `kwant_id` in the job.
+    pub fn asked_to_check(&self, job_id: &str, kwant_id: &str) -> bool {
+        self.lock().asked_to_check.contains(&(job_id.to_string(), kwant_id.to_string()))
+    }
+
+    /// Whether a turn of any bot in the job asked the person to check a step: a teammate a reply
+    /// names answers in the same job.
+    pub fn anyone_asked_to_check(&self, job_id: &str) -> bool {
+        self.lock().asked_to_check.iter().any(|(job, _)| job == job_id)
+    }
+
+    /// `kwant_id`'s reply in the job asked the person to check a step it ended on (`waiting_id`).
+    /// That reply finishing doesn't close it, also when it was held and is decided first.
+    pub fn keep_ask(&self, job_id: &str, kwant_id: &str, waiting_id: &str) {
+        let mut inner = self.lock();
+        if inner.jobs.contains_key(job_id) {
+            inner.asks.insert((job_id.to_string(), kwant_id.to_string()), waiting_id.to_string());
+        }
+    }
+
+    /// The item [`Self::keep_ask`] noted, once: a later reply closes it like any other.
+    pub fn take_ask(&self, job_id: &str, kwant_id: &str) -> Option<String> {
+        self.lock().asks.remove(&(job_id.to_string(), kwant_id.to_string()))
+    }
+
     /// Fresh tokens a job's turns used so far (0 for a finished job).
     pub fn job_tokens(&self, job_id: &str) -> u64 {
         self.lock().jobs.get(job_id).map_or(0, |j| j.fresh_tokens)
     }
 
     fn finish_job(&self, id: &str) {
-        self.lock().jobs.remove(id);
+        let mut inner = self.lock();
+        inner.jobs.remove(id);
+        inner.asks.retain(|(job, _), _| job != id);
+        inner.followed_up.retain(|(job, _)| job != id);
+        inner.asked_to_check.retain(|(job, _)| job != id);
     }
 
     /// Cancels every job holding `key` (or every job when `None`); returns how many.
     pub fn cancel(&self, key: Option<&str>) -> usize {
-        let inner = self.lock();
+        let mut inner = self.lock();
         let mut n = 0;
-        for job in inner.jobs.values() {
+        for job in inner.jobs.values_mut() {
             if key.is_none_or(|k| job.keys.iter().any(|j| j == k)) {
+                job.by_choice = true;
                 job.token.cancel();
                 n += 1;
             }
@@ -272,8 +452,67 @@ impl TurnRegistry {
         self.lock().jobs.get(job_id).is_some_and(|j| j.lost)
     }
 
+    /// Whether only the silent-turn sweep stopped the job: its work failed, nobody chose to end it.
+    /// A person's Stop wins, before or after the sweep's. `false` once the job is over.
+    pub fn failed_as_lost(&self, job_id: &str) -> bool {
+        self.lock().jobs.get(job_id).is_some_and(|j| j.lost && !j.by_choice)
+    }
+
+    /// The person's Stop: cancels as [`Self::cancel`] does and remembers that the person did it,
+    /// so the work isn't started again by itself (stopped-task-stays-stopped), before or after the
+    /// silent-turn sweep's cancel. [`Self::cancelled_as_lost`] keeps saying what the sweep did.
+    pub fn stop(&self, key: &str) -> usize {
+        let mut inner = self.lock();
+        let mut n = 0;
+        for job in inner.jobs.values_mut() {
+            if job.keys.iter().any(|j| j == key) {
+                // Theirs even when the sweep ended it first, or when they press it twice
+                job.stopped = true;
+                job.by_choice = true;
+                job.token.cancel();
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// Whether the person stopped the job `job_id` ([`Self::stop`]) while it ran.
+    pub fn stopped_by_person(&self, job_id: &str) -> bool {
+        self.lock().jobs.get(job_id).is_some_and(|j| j.stopped)
+    }
+
+    /// Remembers that the person stopped the turn of routine run `run_id`.
+    pub fn note_stopped_run(&self, run_id: &str) {
+        self.lock().stopped_runs.insert(run_id.to_string());
+    }
+
+    /// Whether the person stopped the turn of routine run `run_id`.
+    pub fn run_stopped(&self, run_id: &str) -> bool {
+        self.lock().stopped_runs.contains(run_id)
+    }
+
+    /// Drops the note of [`Self::note_stopped_run`]: the run's end is recorded.
+    pub fn forget_stopped_run(&self, run_id: &str) {
+        self.lock().stopped_runs.remove(run_id);
+    }
+
     pub fn has_job(&self, key: &str) -> bool {
         self.lock().jobs.values().any(|j| j.keys.iter().any(|k| k == key))
+    }
+
+    /// Notes that the person's message (or answer) `key` is about to be saved. Hold it until the job
+    /// of its turn has started: in between nothing else says that a turn is coming. Not a job, so
+    /// Stop and everything that asks for a chat's jobs see what they saw before.
+    pub fn arriving(&self, key: &str) -> Arriving {
+        self.lock().arriving.insert(key.to_string());
+        Arriving { inner: self.inner.clone(), key: key.to_string() }
+    }
+
+    /// Whether the turn of `key` is still to come or not over yet: [`Self::arriving`], or a job
+    /// holds it. Read at once, so the step from the one to the other is never seen as neither.
+    pub fn on_its_way(&self, key: &str) -> bool {
+        let inner = self.lock();
+        inner.arriving.contains(key) || inner.jobs.values().any(|j| j.keys.iter().any(|k| k == key))
     }
 
     /// Every key of the job holding `key`, its turns' ids among them; empty when no job holds it.
@@ -337,6 +576,11 @@ impl TurnRegistry {
                 marks.last_outcome = outcome;
             }
             inner.board.nudge(&t.kwant_id);
+            for job in inner.jobs.values_mut().filter(|j| j.keys.contains(&t.turn_id)) {
+                if let Some(bot) = job.answering.as_mut().filter(|b| b.kwant_id == t.kwant_id) {
+                    bot.ended = true;
+                }
+            }
         }
     }
 
@@ -543,6 +787,16 @@ impl TurnRegistry {
         self.lock().hold_limit = Some(limit);
     }
 
+    /// How long a check waits for the owner's reply (see [`REPLY_WAIT`]).
+    pub fn reply_wait(&self) -> Duration {
+        self.lock().reply_wait.unwrap_or(REPLY_WAIT)
+    }
+
+    /// Shortens that wait (tests).
+    pub fn set_reply_wait(&self, limit: Duration) {
+        self.lock().reply_wait = Some(limit);
+    }
+
     /// Notes the fresh tokens a running turn used so far, as its engine reports them.
     pub fn saw_usage(&self, turn_id: &str, fresh: u64) {
         let mut inner = self.lock();
@@ -729,12 +983,15 @@ pub fn stall_stop_line(kwant_name: &str, secs: u64, retried: bool) -> String {
     }
 }
 
-/// One turn's place under the caps; frees it on drop.
+/// One turn's place: its share of the caps and, for a reply in a chat, that chat. Frees both on drop.
 pub struct Slot {
     limiter: Limiter,
     kwant_id: String,
     /// The bot-and-chat key it holds, if any (see [`chat_key`]).
     chat: Option<String>,
+    /// It counts toward the per-agent and server-wide caps. `false` between [`Self::free_share`]
+    /// and [`Self::join`]: only the chat is held then.
+    share: bool,
 }
 
 impl Slot {
@@ -742,11 +999,35 @@ impl Slot {
     pub fn holds_chat(&self) -> bool {
         self.chat.is_some()
     }
+
+    /// The slot counts toward the caps, so a turn can run on it.
+    pub fn has_share(&self) -> bool {
+        self.share
+    }
+
+    /// Gives back the share of the caps and keeps the chat, so another turn this one waits for can
+    /// run even with both caps at 1. A slot without a chat is left as it is.
+    pub fn free_share(&mut self) {
+        if self.chat.is_some() && std::mem::take(&mut self.share) {
+            self.limiter.release(&self.kwant_id, None, true);
+        }
+    }
+
+    /// Takes over the share of `other`, a slot of the same bot without a chat, after
+    /// [`Self::free_share`].
+    pub fn join(&mut self, mut other: Slot) {
+        if !self.share && other.kwant_id == self.kwant_id {
+            self.share = std::mem::take(&mut other.share);
+        }
+    }
 }
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        self.limiter.release(&self.kwant_id, self.chat.as_deref());
+        // A joined slot has nothing left to free
+        if self.share || self.chat.is_some() {
+            self.limiter.release(&self.kwant_id, self.chat.as_deref(), self.share);
+        }
     }
 }
 
@@ -795,9 +1076,12 @@ impl LimiterState {
         }
     }
 
-    fn put_back(&mut self, kwant_id: &str, chat: Option<&str>) {
+    fn put_back(&mut self, kwant_id: &str, chat: Option<&str>, share: bool) {
         if let Some(c) = chat {
             self.busy_chats.remove(c);
+        }
+        if !share {
+            return;
         }
         self.total = self.total.saturating_sub(1);
         if let Some(n) = self.running.get_mut(kwant_id) {
@@ -890,10 +1174,10 @@ impl Limiter {
         result.map_err(|(position, reason)| Wait { rx, position, reason })
     }
 
-    fn release(&self, kwant_id: &str, chat: Option<&str>) {
+    fn release(&self, kwant_id: &str, chat: Option<&str>, share: bool) {
         let returned = {
             let mut s = self.lock();
-            s.put_back(kwant_id, chat);
+            s.put_back(kwant_id, chat, share);
             self.dispatch(&mut s)
         };
         // Slots a waiter gave up on are dropped here, outside the lock (their drop releases again)
@@ -916,7 +1200,7 @@ impl Limiter {
             }
             let Some(w) = s.waiting.remove(i) else { break };
             s.take(&kwant_id, w.chat.as_deref());
-            if let Err(slot) = w.tx.send(Slot { limiter: self.clone(), kwant_id, chat: w.chat }) {
+            if let Err(slot) = w.tx.send(Slot { limiter: self.clone(), kwant_id, chat: w.chat, share: true }) {
                 unclaimed.push(slot);
             }
         }
@@ -926,6 +1210,174 @@ impl Limiter {
 
 #[cfg(test)]
 mod tests {
+    /// The bot the next message of `who` in `chat` follows, `secs` after `t0`.
+    async fn next(reg: &super::TurnRegistry, chat: &str, who: &str, t0: std::time::Instant, secs: u64) -> Option<String> {
+        let mut sent = reg.note_sent_at(chat, who, None, t0 + std::time::Duration::from_secs(secs));
+        reg.still_answering(&mut sent, std::time::Duration::from_millis(50)).await
+    }
+
+    fn turn(id: &str, bot: &str) -> super::ActiveTurn {
+        super::ActiveTurn {
+            turn_id: id.into(),
+            kwant_id: bot.into(),
+            context_id: "chat".into(),
+            thread_id: None,
+            state: "running".into(),
+            since: chrono::Utc::now(),
+            purpose: None,
+            audit: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_quick_second_message_follows_the_first_ones_bot_for_a_minute() {
+        let t0 = std::time::Instant::now();
+        for (chat, who, secs, follows) in
+            [("chat", "ann", 6, true), ("chat", "ann", 60, true), ("chat", "ann", 61, false), ("chat", "ben", 6, false), ("other", "ann", 6, false)]
+        {
+            let reg = super::TurnRegistry::default();
+            let first = reg.note_sent_at("chat", "ann", None, t0);
+            let job = reg.start_job(["chat"]);
+            reg.note_pick(&first, &job.id, "music");
+            drop(first);
+            let got = next(&reg, chat, who, t0, secs).await;
+            assert_eq!(got.as_deref(), follows.then_some("music"), "{who} in {chat} after {secs} s");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_message_follows_only_while_the_bot_still_answers() {
+        let t0 = std::time::Instant::now();
+        let reg = super::TurnRegistry::default();
+        let pick = |secs: u64| {
+            let sent = reg.note_sent_at("chat", "ann", None, t0 + std::time::Duration::from_secs(secs));
+            let job = reg.start_job(["chat"]);
+            reg.note_pick(&sent, &job.id, "music");
+            job
+        };
+
+        // Its turn ended; a second turn of the same answer counts again, a teammate's doesn't
+        let job = pick(0);
+        reg.add_keys(&job.id, &["t1".into(), "t2".into(), "t3".into()]);
+        reg.set_turn(turn("t1", "music"));
+        reg.end_turn("t1");
+        reg.set_turn(turn("t2", "lead"));
+        assert_eq!(next(&reg, "chat", "ann", t0, 1).await, None, "the bot finished");
+        let job = pick(2);
+        reg.add_keys(&job.id, &["t4".into(), "t5".into()]);
+        reg.set_turn(turn("t4", "music"));
+        reg.end_turn("t4");
+        reg.set_turn(turn("t5", "music"));
+        assert_eq!(next(&reg, "chat", "ann", t0, 3).await.as_deref(), Some("music"), "its answer goes on");
+
+        // Answered (hand-offs may still run), stopped, or the job is over
+        let job = pick(4);
+        reg.answered(&job.id);
+        assert_eq!(next(&reg, "chat", "ann", t0, 5).await, None, "answered");
+        let job = pick(6);
+        reg.stop(&job.id);
+        assert_eq!(next(&reg, "chat", "ann", t0, 7).await, None, "stopped");
+        drop(pick(8));
+        assert_eq!(next(&reg, "chat", "ann", t0, 9).await, None, "over");
+    }
+
+    #[tokio::test]
+    async fn a_second_message_waits_for_the_firsts_bot_but_not_for_long() {
+        let reg = super::TurnRegistry::default();
+        let wait = std::time::Duration::from_secs(20);
+        // The first is still being routed
+        let first = reg.note_sent("chat", "ann", None);
+        let mut second = reg.note_sent("chat", "ann", None);
+        let job = reg.start_job(["chat"]);
+        let (got, ()) = tokio::join!(reg.still_answering(&mut second, wait), async {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            reg.note_pick(&first, &job.id, "music");
+        });
+        assert_eq!(got.as_deref(), Some("music"));
+        // It never gets one (a card, a discussion): no wait
+        let third = reg.note_sent("chat", "ann", None);
+        let mut fourth = reg.note_sent("chat", "ann", None);
+        drop(third);
+        let asked = std::time::Instant::now();
+        assert_eq!(reg.still_answering(&mut fourth, wait).await, None);
+        assert!(asked.elapsed() < wait / 2);
+        // Still being routed when the wait is over
+        let mut fifth = reg.note_sent("chat", "ann", None);
+        assert_eq!(reg.still_answering(&mut fifth, std::time::Duration::from_millis(20)).await, None);
+    }
+
+    #[test]
+    fn old_messages_are_forgotten() {
+        let reg = super::TurnRegistry::default();
+        let t0 = std::time::Instant::now();
+        for i in 0..50 {
+            drop(reg.note_sent_at("chat", &format!("sender {i}"), None, t0));
+        }
+        drop(reg.note_sent_at("chat", "ann", None, t0 + super::QUICK_FOLLOW_UP * 2));
+        assert_eq!(reg.lock().last_sent.len(), 1);
+    }
+
+    #[test]
+    fn a_dropped_retry_frees_the_reply_unless_the_person_was_asked_to_check() {
+        let reg = super::TurnRegistry::default();
+        let job = reg.start_job(["chat"]);
+        for bot in ["a", "b"] {
+            reg.mark_followed_up(&job.id, bot);
+        }
+        reg.retry_dropped(&job.id, "a");
+        assert!(!reg.followed_up(&job.id, "a") && reg.followed_up(&job.id, "b"), "only that bot's");
+        reg.mark_asked_to_check(&job.id, "b");
+        reg.retry_dropped(&job.id, "b");
+        assert!(reg.followed_up(&job.id, "b") && reg.asked_to_check(&job.id, "b"));
+    }
+
+    /// Whoever was asked to check is followed up too, also when a retry is dropped at that moment.
+    /// Two threads drop retries all the time: were the two marks set one after the other, a drop
+    /// would land between them long before the rounds are over.
+    #[test]
+    fn a_retry_dropped_while_the_person_is_asked_to_check_frees_nothing() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let reg = super::TurnRegistry::default();
+        let job = reg.start_job(["chat"]);
+        let over = AtomicBool::new(false);
+        let freed = std::thread::scope(|s| {
+            for _ in 0..2 {
+                s.spawn(|| {
+                    while !over.load(Ordering::Relaxed) {
+                        reg.retry_dropped(&job.id, "a");
+                        std::thread::yield_now();
+                    }
+                });
+            }
+            let freed = (0..100_000).find(|_| {
+                {
+                    let mut inner = reg.lock();
+                    inner.followed_up.clear();
+                    inner.asked_to_check.clear();
+                }
+                reg.mark_asked_to_check(&job.id, "a");
+                !reg.followed_up(&job.id, "a")
+            });
+            over.store(true, Ordering::Relaxed);
+            freed
+        });
+        assert_eq!(freed, None, "asked to check, but free to go on, in this round");
+        assert!(reg.asked_to_check(&job.id, "a"));
+    }
+
+    #[test]
+    fn a_job_that_ended_gets_neither_mark() {
+        let reg = super::TurnRegistry::default();
+        let job = reg.start_job(["chat"]);
+        let id = job.id.clone();
+        reg.mark_asked_to_check(&id, "a");
+        assert!(reg.followed_up(&id, "a") && reg.asked_to_check(&id, "a"));
+        drop(job);
+        assert!(!reg.followed_up(&id, "a") && !reg.asked_to_check(&id, "a"), "gone with the job");
+        reg.mark_asked_to_check(&id, "a");
+        assert!(!reg.followed_up(&id, "a") && !reg.asked_to_check(&id, "a"), "too late for a mark");
+    }
+
     #[test]
     fn a_running_turn_counts_its_tool_calls_and_keeps_its_newest_usage() {
         use crate::drivers::events::{RuntimeEvent as E, TurnTag, UsageDetail};
@@ -1228,6 +1680,53 @@ mod tests {
         assert!(r.has_job("thread-9"));
     }
 
+    /// kept-message-survives-a-check-in-between: a message is on its way from before it is saved until
+    /// its job ends, with no gap when the job takes over, and it is no job before that.
+    #[test]
+    fn a_message_is_on_its_way_from_its_save_to_the_end_of_its_job() {
+        let r = TurnRegistry::default();
+        assert!(!r.on_its_way("m1"));
+        let arriving = r.arriving("m1");
+        assert!(r.on_its_way("m1") && !r.on_its_way("m2"));
+        assert!(!r.has_job("m1"), "nothing for Stop to end yet");
+        assert_eq!(r.stop("m1"), 0);
+        let job = r.start_job(["m1", "chat"]);
+        drop(arriving);
+        assert!(r.on_its_way("m1"));
+        drop(job);
+        assert!(!r.on_its_way("m1"));
+        // A send that ends without a turn leaves nothing behind
+        drop(r.arriving("m1"));
+        assert!(!r.on_its_way("m1"));
+    }
+
+    /// stuck-work-says-check-first: the sweep's cancel is a failure, unless the person stopped it too.
+    #[test]
+    fn a_persons_stop_wins_over_the_sweeps_in_either_order() {
+        let r = TurnRegistry::default();
+        let silent = r.start_job(["t-silent"]);
+        let stopped = r.start_job(["t-stopped"]);
+        assert!(!r.failed_as_lost(&silent.id), "it still runs");
+        r.cancel_lost("t-silent");
+        assert!(r.failed_as_lost(&silent.id));
+        r.cancel(Some("t-silent"));
+        assert!(!r.failed_as_lost(&silent.id), "Stop after the sweep's");
+        r.cancel(Some("t-stopped"));
+        r.cancel_lost("t-stopped");
+        assert!(!r.failed_as_lost(&stopped.id), "Stop before the sweep's");
+        // The Stop button's own call, in both orders
+        let silent = r.start_job(["t-silent-button"]);
+        let stopped = r.start_job(["t-stopped-button"]);
+        r.cancel_lost("t-silent-button");
+        assert!(r.failed_as_lost(&silent.id));
+        assert_eq!(r.stop("t-silent-button"), 1);
+        assert!(!r.failed_as_lost(&silent.id), "the button after the sweep's");
+        assert_eq!(r.stop("t-stopped-button"), 1);
+        r.cancel_lost("t-stopped-button");
+        assert!(!r.failed_as_lost(&stopped.id), "the button before the sweep's");
+        assert_eq!(r.cancel(None), 4);
+    }
+
     /// stop-leaves-a-line after #1181: the sweep's cancel is told apart from a person's Stop.
     #[test]
     fn only_the_sweeps_cancel_marks_a_job_as_lost() {
@@ -1241,13 +1740,67 @@ mod tests {
         assert!(r.cancelled_as_lost(&silent.id), "the sweep's cancel");
         assert!(!r.cancelled_as_lost(&stopped.id), "a person's Stop is not the sweep's");
         assert!(!other.token.is_cancelled() && !r.cancelled_as_lost(&other.id));
-        // A person's Stop after the sweep's doesn't make it a person's Stop
+        // Another cancel after the sweep's leaves it marked as the sweep's too
         assert_eq!(r.cancel(Some("t-silent")), 1);
         assert!(r.cancelled_as_lost(&silent.id));
         assert_eq!(r.cancel_lost("nobody"), 0);
         let id = silent.id.clone();
         drop(silent);
         assert!(!r.cancelled_as_lost(&id), "a finished job is nobody's");
+    }
+
+    /// stopped-task-stays-stopped: only the person's Stop counts as theirs.
+    #[test]
+    fn only_the_persons_stop_marks_a_job_as_stopped() {
+        let r = TurnRegistry::default();
+        let stopped = r.start_job(["chat-1", "t-stopped"]);
+        let cancelled = r.start_job(["chat-2"]);
+        let lost = r.start_job(["chat-3"]);
+        let other = r.start_job(["chat-4"]);
+        assert_eq!(r.stop("t-stopped"), 1);
+        assert_eq!(r.cancel(Some("chat-2")), 1);
+        assert_eq!(r.cancel_lost("chat-3"), 1);
+        assert!(stopped.token.is_cancelled() && r.stopped_by_person(&stopped.id));
+        assert!(!r.stopped_by_person(&cancelled.id), "an archive or a move");
+        assert!(!r.stopped_by_person(&lost.id), "the sweep");
+        assert!(!other.token.is_cancelled() && !r.stopped_by_person(&other.id));
+        // Pressing Stop on a turn the sweep already ended makes it the person's; the sweep's line stays
+        assert_eq!(r.stop("chat-3"), 1);
+        assert!(r.stopped_by_person(&lost.id) && r.cancelled_as_lost(&lost.id));
+        assert_eq!(r.stop("nobody"), 0);
+    }
+
+    /// quick-stop-after-the-silence-check: Stop, the sweep, then Stop again.
+    #[test]
+    fn a_second_stop_after_the_sweep_is_still_the_persons() {
+        let r = TurnRegistry::default();
+        let job = r.start_job(["chat-1"]);
+        assert_eq!(r.stop("chat-1"), 1);
+        assert_eq!(r.cancel_lost("chat-1"), 1);
+        assert!(r.stopped_by_person(&job.id), "the sweep takes nothing back");
+        assert_eq!(r.stop("chat-1"), 1);
+        assert!(r.stopped_by_person(&job.id) && !r.failed_as_lost(&job.id));
+    }
+
+    /// A guard, green before the change too: an archive or a move isn't the person's Stop.
+    #[test]
+    fn a_cancel_after_the_sweep_is_not_the_persons_stop() {
+        let r = TurnRegistry::default();
+        let job = r.start_job(["chat-1"]);
+        assert_eq!(r.cancel_lost("chat-1"), 1);
+        assert_eq!(r.cancel(Some("chat-1")), 1);
+        assert!(!r.stopped_by_person(&job.id) && r.cancelled_as_lost(&job.id));
+    }
+
+    #[test]
+    fn a_stopped_runs_note_lasts_until_it_is_forgotten() {
+        let r = TurnRegistry::default();
+        assert!(!r.run_stopped("run-1"));
+        r.note_stopped_run("run-1");
+        assert!(r.run_stopped("run-1") && r.run_stopped("run-1"), "reading it keeps it");
+        assert!(!r.run_stopped("run-2"));
+        r.forget_stopped_run("run-1");
+        assert!(!r.run_stopped("run-1"));
     }
 
     #[test]
@@ -1343,6 +1896,57 @@ mod tests {
         drop(first);
         let _next = next.rx.await.unwrap();
         assert_eq!(l.load("a"), (1, 1, 0));
+    }
+
+    /// second-go-keeps-the-chats-place: with both caps at 1, a turn that waits for another bot's
+    /// turn gives back its share and keeps its chat; nobody else gets into the chat meanwhile.
+    #[tokio::test]
+    async fn a_freed_share_keeps_the_chat_and_joins_a_new_one() {
+        let l = Limiter::new(1, 1);
+        let mut held = l.try_acquire_in("a", Some("c1")).ok().unwrap();
+        let mut second = l.try_acquire_in("a", Some("c1")).err().unwrap();
+        assert!(l.try_acquire("b").is_err(), "no room while the share is held");
+        held.free_share();
+        assert!(held.holds_chat() && !held.has_share());
+        assert_eq!(l.load("a").0, 0);
+        assert!(second.rx.try_recv().is_err(), "the chat is still taken");
+
+        // The other bot's turn runs on the freed share; then this one takes a share again
+        let view = l.try_acquire("b").ok().unwrap();
+        let share = l.try_acquire("a").err().unwrap();
+        drop(view);
+        held.join(share.rx.await.unwrap());
+        assert!(held.holds_chat() && held.has_share());
+        assert_eq!((l.load("a").0, l.load("a").1), (1, 1), "one share, not two");
+        assert!(second.rx.try_recv().is_err(), "the chat is still taken");
+
+        drop(held);
+        let second = second.rx.await.unwrap();
+        assert!(second.holds_chat() && second.has_share());
+        assert_eq!(l.load("a"), (1, 1, 0));
+        drop(second);
+        assert_eq!(l.load("a"), (0, 0, 0));
+    }
+
+    /// ...and dropped while it holds only its chat, it frees that chat and no one's share.
+    #[tokio::test]
+    async fn a_slot_dropped_without_its_share_frees_only_the_chat() {
+        let l = Limiter::new(2, 2);
+        let mut held = l.try_acquire_in("a", Some("c1")).ok().unwrap();
+        let _elsewhere = l.try_acquire_in("a", Some("c2")).ok().unwrap();
+        held.free_share();
+        held.free_share();
+        assert_eq!((l.load("a").0, l.load("a").1), (1, 1), "freed once");
+        let second = l.try_acquire_in("a", Some("c1")).err().unwrap();
+        assert_eq!(second.reason, "agent_busy");
+        drop(held);
+        let _second = second.rx.await.unwrap();
+        assert_eq!(l.load("a"), (2, 2, 0));
+
+        // A slot without a chat keeps its share: nothing would be left of it
+        let mut plain = Limiter::new(1, 1).try_acquire("a").ok().unwrap();
+        plain.free_share();
+        assert!(plain.has_share());
     }
 
     /// The bug from 2026-11-09: two messages to one bot in one chat while its first turn ran. The
