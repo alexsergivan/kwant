@@ -2802,19 +2802,34 @@ async fn g_s_38_a_mission_that_may_be_shared_is_not_cancelled() {
     assert_closed(&e, &a.id, "not_needed").await;
 }
 
-// Guards: these hold with and without the rule above
-
 #[tokio::test]
-async fn g_s_39_a_deleted_goal_leaves_nothing_running_even_then() {
+async fn g_s_39_a_goal_whose_mission_may_be_shared_is_not_deleted() {
     let e = setup().await;
     let g = goal(&e, "Site is up", "suggest").await;
     let (l, id) = opened(&e, &g, "look").await;
     unreadable_sharing(&e, &l).await;
-    let (s, v) = send(&e, "DELETE", &format!("/api/goals/{}", g.id), None, None, None).await;
-    assert_eq!(s, StatusCode::OK, "{v}");
+    // how the other goal's attempt ended decides what may be withdrawn
+    sql(&e, "UPDATE goal_mission_links SET outcome = X'FF' WHERE goal_id = 'gone'").await;
+    let before = status(&e, &g.id).await;
+    assert_eq!(delete(&e, &g).await, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status(&e, &g.id).await, before, "the goal stays");
+    assert_eq!(open_link(&e, &g.id).await, l, "with its attempt");
+    assert_eq!(task(&e, &id).await.state, "ready");
+    assert_eq!(mission_status(&e, &l.mission_id).await, "active");
+    // read again, it leaves nothing running; the attempt number that still can't be read decides nothing
+    sql(&e, "UPDATE goal_mission_links SET outcome = 'failed' WHERE goal_id = 'gone'").await;
+    assert!(e.state.db.links_of_mission(&l.mission_id).await.is_err(), "one value of it is still damaged");
+    assert_eq!(delete(&e, &g).await, StatusCode::OK);
+    assert!(e.state.db.get_goal(&g.id).await.unwrap().is_none());
     assert_eq!(task(&e, &id).await.state, "cancelled");
     assert_eq!(mission_status(&e, &l.mission_id).await, "cancelled");
 }
+
+async fn delete(e: &Env, g: &Goal) -> StatusCode {
+    send(e, "DELETE", &format!("/api/goals/{}", g.id), None, None, None).await.0
+}
+
+// Guards: these hold with and without the rule above
 
 #[tokio::test]
 async fn g_s_40_a_plain_failure_gets_its_next_attempt_after_the_cooldown() {
@@ -3388,4 +3403,271 @@ async fn g_s_63_a_put_back_look_another_goal_still_follows_is_joined_as_before()
     assert_eq!(open_link(&e, &a.id).await.mission_id, l.mission_id, "the same mission");
     assert_eq!(open_link(&e, &b.id).await.mission_id, l.mission_id);
     assert_eq!(missions_opened(&e).await, 1);
+}
+
+// One goal or attempt that can't be read holds its own folder, and no other goal of the server
+
+/// A goal with a folder of its own.
+async fn goal_at(e: &Env, title: &str, folder: &str) -> Goal {
+    let dir = e._tmp.path().join(folder);
+    std::fs::create_dir_all(&dir).unwrap();
+    goal_in(e, title, &dir, "suggest", 2).await
+}
+
+/// Two goals of another space, each with a folder of its own.
+async fn goals_elsewhere(e: &Env) -> [Goal; 2] {
+    let space = e.state.db.create_space(&kwnt::db::spaces::NewSpace { name: "Lab".into(), icon: "L".into(), color: None, this_machine_enabled: true }).await.unwrap();
+    let new = kwnt::db::models::NewKwant {
+        name: "Labby".into(),
+        title: "t".into(),
+        persona_prompt: "p".into(),
+        soul: String::new(),
+        avatar_sprite: "architect".into(),
+        driver_type: "api".into(),
+        preferred_model: "auto".into(),
+    };
+    let bot = e.state.db.create_kwant(&SpaceId::new(&space.id), &new).await.unwrap().id;
+    let goals = [goal_at(e, "Lab is up", "lab-1").await, goal_at(e, "Lab renders", "lab-2").await];
+    for g in &goals {
+        sql(e, &format!("UPDATE goals SET space_id = '{}', kwant_id = '{bot}' WHERE id = '{}'", space.id, g.id)).await;
+    }
+    goals
+}
+
+/// Makes the goal impossible to read, or readable again.
+async fn unreadable_goal(e: &Env, g: &Goal, on: bool) {
+    let value = if on { "'not a time'".to_string() } else { "updated_at".to_string() };
+    sql(e, &format!("UPDATE goals SET created_at = {value} WHERE id = '{}'", g.id)).await;
+    assert_eq!(e.state.db.get_goal(&g.id).await.is_err(), on, "the case this is about");
+}
+
+#[tokio::test]
+async fn g_s_64_an_attempt_that_cannot_be_read_holds_only_its_own_folder() {
+    let e = setup().await;
+    let a = goal_at(&e, "Site is up", "a").await;
+    let beside = goal_at(&e, "Pages render", "a").await;
+    let b = goal_at(&e, "Shop is up", "b").await;
+    let c = goal_at(&e, "Blog is up", "c").await;
+    let (l, id) = opened(&e, &a, "look").await;
+    let (_, look) = opened(&e, &c, "look").await;
+    fail(&e, &look).await;
+    break_logged(&e, &b.id).await;
+    break_logged(&e, &beside.id).await;
+    unreadable(&e, &l, true).await;
+    assert!(e.state.db.goal_links(&a.id, 1).await.is_err(), "the case this test is about");
+    tick_at(&e.state, now()).await;
+    unreadable(&e, &l, false).await;
+    open_link(&e, &b.id).await;
+    assert_closed(&e, &c.id, "failed").await;
+    assert_eq!(attempts(&e, &beside.id).await, 0, "nothing opens beside the one that can't be read");
+    assert_eq!(open_link(&e, &a.id).await, l, "which stays as it is");
+    assert_eq!(task(&e, &id).await.state, "ready");
+    // read again: one mission for both goals of its folder
+    tick_at(&e.state, now()).await;
+    assert_eq!(open_link(&e, &beside.id).await.mission_id, l.mission_id);
+    assert_eq!(missions_opened(&e).await, 3, "one for each folder");
+}
+
+#[tokio::test]
+async fn g_s_65_with_its_goal_unreadable_too_it_holds_only_its_space() {
+    let e = setup().await;
+    let a = goal_at(&e, "Site is up", "a").await;
+    let same_space = goal_at(&e, "Shop is up", "b").await;
+    let [x, y] = goals_elsewhere(&e).await;
+    let (l, _) = opened(&e, &a, "look").await;
+    let (_, look) = opened(&e, &x, "look").await;
+    fail(&e, &look).await;
+    break_logged(&e, &y.id).await;
+    break_logged(&e, &same_space.id).await;
+    unreadable(&e, &l, true).await;
+    unreadable_goal(&e, &a, true).await;
+    tick_at(&e.state, now()).await;
+    unreadable(&e, &l, false).await;
+    unreadable_goal(&e, &a, false).await;
+    open_link(&e, &y.id).await;
+    assert_closed(&e, &x.id, "failed").await;
+    assert_eq!(attempts(&e, &same_space.id).await, 0, "its folder could be this one");
+    assert_eq!(open_link(&e, &a.id).await, l);
+    tick_at(&e.state, now()).await;
+    assert_ne!(open_link(&e, &same_space.id).await.mission_id, l.mission_id, "read again: another folder, its own mission");
+}
+
+#[tokio::test]
+async fn g_s_66_an_unreadable_goal_without_an_attempt_holds_nobody() {
+    let e = setup().await;
+    let a = goal_at(&e, "Site is up", "a").await;
+    let beside = goal_at(&e, "Pages render", "a").await;
+    let b = goal_at(&e, "Shop is up", "b").await;
+    for g in [&a, &beside, &b] {
+        break_logged(&e, &g.id).await;
+    }
+    unreadable_goal(&e, &a, true).await;
+    tick_at(&e.state, now()).await;
+    unreadable_goal(&e, &a, false).await;
+    open_link(&e, &b.id).await;
+    let l = open_link(&e, &beside.id).await;
+    assert_eq!(attempts(&e, &a.id).await, 0);
+    tick_at(&e.state, now()).await;
+    assert_eq!(open_link(&e, &a.id).await.mission_id, l.mission_id, "read again: it joins its folder's mission");
+}
+
+#[tokio::test]
+async fn g_s_67_what_an_earlier_attempt_left_is_settled_goal_by_goal() {
+    for damaged in ["attempt", "goal"] {
+        let e = setup().await;
+        let a = goal_at(&e, "Site is up", "a").await;
+        let b = goal_at(&e, "Shop is up", "b").await;
+        let (la, ta) = broken_again(&e, &a, "look").await;
+        let (lb, tb) = broken_again(&e, &b, "look").await;
+        tick_at(&e.state, now()).await;
+        assert_still_checks(&e, &a.id, &la, &ta).await;
+        assert_still_checks(&e, &b.id, &lb, &tb).await;
+        cancel(&e, &la, &ta, false).await;
+        cancel(&e, &lb, &tb, false).await;
+        if damaged == "goal" { unreadable_goal(&e, &a, true).await } else { unreadable(&e, &la, true).await }
+        tick_at(&e.state, now()).await;
+        if damaged == "goal" { unreadable_goal(&e, &a, false).await } else { unreadable(&e, &la, false).await }
+        assert_moved_on(&e, &b.id, &lb).await;
+        assert_eq!(attempts(&e, &a.id).await, 1, "{damaged}: nothing opened");
+        assert_eq!(status(&e, &a.id).await, ("needs_you".into(), "check_first".into()), "{damaged}: and nothing decided");
+        tick_at(&e.state, now()).await;
+        assert_moved_on(&e, &a.id, &la).await;
+    }
+}
+
+#[tokio::test]
+async fn g_s_68_what_cannot_be_read_is_logged_once_by_name() {
+    let e = setup().await;
+    let a = goal(&e, "Site is up", "suggest").await;
+    let (l, _) = opened(&e, &a, "look").await;
+    let logs = logs::capture();
+    let said = || logs.lines_with(&a.id).into_iter().filter(|line| line.contains("can't be read now")).collect::<Vec<_>>();
+    let damage = format!("UPDATE goal_mission_links SET attempt = 'stored-text' WHERE id = {}", l.id);
+    for times in [1, 2] {
+        sql(&e, &damage).await;
+        ticks_past_the_cooldown(&e).await;
+        let lines = said();
+        assert_eq!(lines.len(), times, "once for each time it went bad: {lines:?}");
+        assert!(lines[times - 1].contains(&format!("attempt {} ", l.id)), "names the attempt: {lines:?}");
+        assert!(!lines[times - 1].contains("stored-text"), "never what is stored there: {lines:?}");
+        unreadable(&e, &l, false).await;
+        ticks_past_the_cooldown(&e).await;
+        assert_eq!(said().len(), times, "nothing to say once it can be read");
+    }
+}
+
+#[tokio::test]
+async fn g_s_69_a_goal_whose_own_attempt_cannot_be_read_is_not_deleted() {
+    for column in ["mission_id", "investigate_task_id", "fix_task_id"] {
+        let e = setup().await;
+        let g = goal(&e, "Site is up", "suggest").await;
+        let (l, id) = opened(&e, &g, "look").await;
+        let was = match column {
+            "mission_id" => &l.mission_id,
+            "investigate_task_id" => &l.investigate_task_id,
+            _ => &l.fix_task_id,
+        };
+        let before = status(&e, &g.id).await;
+        sql(&e, &format!("UPDATE goal_mission_links SET {column} = X'FF' WHERE id = {}", l.id)).await;
+        assert_eq!(delete(&e, &g).await, StatusCode::INTERNAL_SERVER_ERROR, "{column}");
+        sql(&e, &format!("UPDATE goal_mission_links SET {column} = '{was}' WHERE id = {}", l.id)).await;
+        assert_eq!(status(&e, &g.id).await, before, "{column}: the goal stays");
+        assert_eq!(open_link(&e, &g.id).await, l, "{column}: with its attempt");
+        for t in [&id, &l.fix_task_id] {
+            assert_ne!(task(&e, t).await.state, "cancelled", "{column}");
+        }
+        assert_eq!(mission_status(&e, &l.mission_id).await, "active", "{column}");
+        // a value the delete doesn't need stops nothing
+        unreadable(&e, &l, true).await;
+        assert_eq!(delete(&e, &g).await, StatusCode::OK, "{column}");
+        assert_eq!(task(&e, &id).await.state, "cancelled", "{column}");
+        assert_eq!(mission_status(&e, &l.mission_id).await, "cancelled", "{column}");
+    }
+}
+
+#[tokio::test]
+async fn g_s_70_a_task_tried_again_while_the_tick_runs_goes_on() {
+    for what in ["look", "fix"] {
+        let e = setup().await;
+        let g = goal(&e, "Site is up", "fix").await;
+        let (l, id) = opened(&e, &g, what).await;
+        run_fails(&e, &id, &may_have_sent()).await;
+        tick_at(&e.state, now()).await;
+        assert_eq!(status(&e, &g.id).await, ("needs_you".into(), "check_first".into()), "{what}");
+        retry(&e, &id).await;
+        fail(&e, &id).await;
+        // the tick has read the failed task when it takes the goal's wait back: right then it is tried again
+        sql(&e, &format!("CREATE TRIGGER tried_again AFTER UPDATE OF status ON goals WHEN OLD.status = 'needs_you' AND NEW.status = 'not_met' BEGIN UPDATE tasks SET state = 'ready' WHERE id = '{id}'; END")).await;
+        tick_at(&e.state, now()).await;
+        sql(&e, "DROP TRIGGER tried_again").await;
+        assert_eq!(status(&e, &g.id).await.0, "not_met", "{what}: the case this test is about");
+        ticks_past_the_cooldown(&e).await;
+        assert_eq!(task(&e, &id).await.state, "ready", "{what}: it goes on");
+        assert_eq!(open_link(&e, &g.id).await.id, l.id, "{what}: as the same attempt");
+        assert_eq!(attempts(&e, &g.id).await, 1, "{what}");
+        assert_eq!(mission_status(&e, &l.mission_id).await, "active", "{what}");
+        let events = e.state.db.goal_events(&g.id, 100).await.unwrap();
+        assert!(!events.iter().any(|ev| ev.kind == "fix_failed" || ev.kind == "investigated" && ev.detail_value()["failed"] == json!(true)), "{what}: and nothing says it failed");
+    }
+}
+
+#[tokio::test]
+async fn g_s_71_a_goal_that_shares_the_mission_keeps_it_over_a_delete() {
+    let e = setup().await;
+    let a = goal(&e, "Site is up", "suggest").await;
+    let b = goal(&e, "Pages render", "suggest").await;
+    break_logged(&e, &a.id).await;
+    break_logged(&e, &b.id).await;
+    tick_at(&e.state, now()).await;
+    let l = open_link(&e, &a.id).await;
+    let other = open_link(&e, &b.id).await;
+    assert_eq!(other.mission_id, l.mission_id, "one mission for both");
+    let before = status(&e, &b.id).await;
+    unreadable_sharing(&e, &l).await;
+    sql(&e, "UPDATE goal_mission_links SET outcome = X'FF' WHERE goal_id = 'gone'").await;
+    assert_eq!(delete(&e, &a).await, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(open_link(&e, &a.id).await, l, "nothing changed");
+    sql(&e, "DELETE FROM goal_mission_links WHERE goal_id = 'gone'").await;
+    assert_eq!(delete(&e, &a).await, StatusCode::OK);
+    assert_eq!(status(&e, &b.id).await, before, "the other goal is as it was");
+    assert_eq!(open_link(&e, &b.id).await, other);
+    assert_eq!(task(&e, &l.investigate_task_id).await.state, "ready");
+    assert_eq!(mission_status(&e, &l.mission_id).await, "active");
+}
+
+// Guards: these hold with and without the rules above
+
+#[tokio::test]
+async fn g_s_72_a_conflict_that_cannot_be_read_opens_nothing() {
+    let e = setup().await;
+    let g = goal(&e, "Site is up", "suggest").await;
+    break_logged(&e, &g.id).await;
+    e.state.db.add_goal_event(&g.id, "conflict", "kwant", &json!({})).await.unwrap();
+    sql(&e, "ALTER TABLE goal_events RENAME COLUMN kind TO kind_gone").await;
+    assert!(e.state.db.last_goal_event_of(&g.id, &["met", "conflict"]).await.is_err(), "the case this test is about");
+    ticks_past_the_cooldown(&e).await;
+    sql(&e, "ALTER TABLE goal_events RENAME COLUMN kind_gone TO kind").await;
+    assert_eq!(attempts(&e, &g.id).await, 0, "nothing opened");
+    assert_eq!(status(&e, &g.id).await.0, "not_met", "and nothing decided");
+    tick_at(&e.state, now()).await;
+    assert_eq!(status(&e, &g.id).await, ("needs_you".into(), "conflict".into()));
+    assert_eq!(attempts(&e, &g.id).await, 0);
+}
+
+#[tokio::test]
+async fn g_s_73_nor_does_an_open_attempt_whose_task_cannot_be_read() {
+    let e = setup().await;
+    let a = goal(&e, "Site is up", "suggest").await;
+    let (l, id) = opened(&e, &a, "look").await;
+    let b = goal(&e, "Pages render", "suggest").await;
+    break_logged(&e, &b.id).await;
+    let (was,): (String,) = sqlx::query_as("SELECT CAST(created_at AS TEXT) FROM tasks WHERE id = ?").bind(&id).fetch_one(&raw(&e).await).await.unwrap();
+    sql(&e, &format!("UPDATE tasks SET created_at = 'not a time' WHERE id = '{id}'")).await;
+    assert!(e.state.db.get_task(&id).await.is_err(), "the case this test is about");
+    tick_at(&e.state, now()).await;
+    sql(&e, &format!("UPDATE tasks SET created_at = '{was}' WHERE id = '{id}'")).await;
+    assert_eq!(attempts(&e, &b.id).await, 0, "nothing opened");
+    assert_eq!(status(&e, &b.id).await.0, "not_met");
+    tick_at(&e.state, now()).await;
+    assert_eq!(open_link(&e, &b.id).await.mission_id, l.mission_id, "read again: one mission for both");
 }
