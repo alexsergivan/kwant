@@ -329,9 +329,8 @@ impl ToolApprover for BrokerApprover {
         if crate::sandbox::credentials::call_touches_kwnt_secrets(&req.arguments, cwd) {
             return true;
         }
-        // The bot's tier is about the task, not about this call
         let floors = Box::pin(self.floors(req, self.turn_server(req).as_ref())).await;
-        if floors.payment.is_some() || floors.production.is_some() || floors.home || every_call(&req.turn_id) {
+        if floors.of_the_call() || every_call(&req.turn_id) {
             return true;
         }
         // A push in a Dev mode space waits for its pre-push card, which only the question makes
@@ -430,11 +429,20 @@ struct Floors {
     production: Option<(mcp::prod_floor::Floor, Value)>,
     /// A lock, a door or an alarm.
     home: bool,
+    /// Why it changes a file that sets what a bot's tools may do.
+    settings: Option<&'static str>,
 }
 
 impl Floors {
     fn any(&self) -> bool {
-        self.payment.is_some() || self.tier.is_some() || self.production.is_some() || self.home
+        self.tier.is_some() || self.of_the_call()
+    }
+
+    /// Whether the call itself asks. The bot's tier is about the task, not about this call. Every
+    /// field is named, so a new floor doesn't compile until it is counted here.
+    fn of_the_call(&self) -> bool {
+        let Floors { payment, tier: _, production, home, settings } = self;
+        payment.is_some() || production.is_some() || *home || settings.is_some()
     }
 }
 
@@ -461,7 +469,10 @@ impl BrokerApprover {
         // 26f: on a Home Assistant server, a lock, a door, a garage door, a gate or an alarm
         // always asks, in every mode, and "always allow" covers just that call
         let home = home_floor(&self.db, req, server).await;
-        Floors { payment, tier, production, home }
+        // A write to a file that sets what a bot's tools may do in its folder always asks, in every
+        // mode, and "always allow" covers just that call
+        let settings = settings_floor(req);
+        Floors { payment, tier, production, home, settings }
     }
 
     /// The turn's server a call goes to. `None` for claude's built-in tools and for an approver
@@ -480,13 +491,7 @@ impl BrokerApprover {
     async fn granted(&self, req: &ToolApprovalRequest, grant: &mcp::PrepushGrant) -> Option<Option<String>> {
         let server = self.turn_server(req);
         let server = server.as_ref();
-        if req.payment.is_some() || mcp::payment_floor::reason(req, None).is_some() || credit_floor(&self.db, req, server).await.is_some() {
-            return None;
-        }
-        if home_floor(&self.db, req, server).await {
-            return None;
-        }
-        if self.tier_gate(req).await.is_some() || super::dev::floor::for_turn_call(&self.db, req, server.map(|s| s.id.as_str())).await.is_some() {
+        if self.floors(req, server).await.any() {
             return None;
         }
         let cwd = req.builtin.as_ref().and_then(|b| b.cwd.as_deref()).map(std::path::Path::new);
@@ -523,7 +528,7 @@ impl BrokerApprover {
         let server = server.as_ref();
         let floors = self.floors(&req, server).await;
         let forced = floors.any();
-        let Floors { payment, tier, production: floor, home } = floors;
+        let Floors { payment, tier, production: floor, home, settings } = floors;
         // The two audit calls only record the audit in kwnt (risks the person closes), so they
         // follow approvals off even in an always-asking audit turn; its other tools still ask
         let audit_call = req.server == mcp::SELF_SERVER_NAME
@@ -602,6 +607,9 @@ impl BrokerApprover {
             details["home_always_ask"] = json!(true);
             details["home_reason"] = json!(mcp::home_floor::REASON);
         }
+        if let Some(why) = settings {
+            details["settings_reason"] = json!(why);
+        }
         // Telegram keeps these cards link-only (Q-G6), each with its own line: a turn that read
         // outside text (an injected request is likeliest there), and a turn kwant started on its
         // own rather than from the person's message.
@@ -637,7 +645,7 @@ impl BrokerApprover {
         // Never with a payment, a tier, a lock, or in a strict or customer turn: those stay once
         let grantable = floor
             .as_ref()
-            .filter(|_| payment.is_none() && tier.is_none() && !home && !strict && !every_call(&req.turn_id))
+            .filter(|_| payment.is_none() && tier.is_none() && !home && settings.is_none() && !strict && !every_call(&req.turn_id))
             .map(|(_, card)| card);
         let floor_grant = grantable.and_then(super::dev::floor::grant_key);
         if let Some(key) = &floor_grant {
@@ -713,6 +721,8 @@ impl BrokerApprover {
             tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, kind = ?f.kind, "can reach production: asking whatever the approvals say");
         } else if home {
             tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, "a lock, a door or an alarm: asking whatever the approvals say");
+        } else if settings.is_some() {
+            tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, "changes a bot's tool settings: asking whatever the approvals say");
         } else if !off && !self.always_ask && self.broker.is_allowed_for_session(&req.kwant_id, &self.conversation, &req.tool_name).await {
             return (ApprovalOutcome::Allowed, "allowed", None);
         } else if let Some(key) = bot_wide.as_ref() {
@@ -821,6 +831,8 @@ impl BrokerApprover {
             }
             // And a lock's, a door's or an alarm's (26f)
             Ok(Ok(ApprovalDecision::AlwaysAllowSession)) if home => ApprovalOutcome::Allowed,
+            // And a change to a bot's tool settings
+            Ok(Ok(ApprovalDecision::AlwaysAllowSession)) if settings.is_some() => ApprovalOutcome::Allowed,
             Ok(Ok(ApprovalDecision::AlwaysAllowSession)) => {
                 match bot_wide.as_ref() {
                     Some(key) => {
@@ -1022,6 +1034,13 @@ pub async fn home_floor(db: &Database, req: &ToolApprovalRequest, server: Option
     mcp::home_floor::decide(kind, &req.tool, &req.arguments, read_only)
 }
 
+/// Why a call to one of claude's own tools changes a file that sets what a bot's tools may do
+/// ([`mcp::tool_settings`]), or `None`.
+fn settings_floor(req: &ToolApprovalRequest) -> Option<&'static str> {
+    let call = req.builtin.as_ref()?;
+    mcp::tool_settings::reason(&req.tool, &req.arguments, call.cwd.as_deref().map(std::path::Path::new))
+}
+
 fn max_tool_iterations(setting: Option<String>) -> usize {
     setting
         .or_else(|| std::env::var("KWNT_MCP_MAX_TOOL_ITERATIONS").ok())
@@ -1137,7 +1156,7 @@ pub async fn resume_late_approval(state: &AppState, ticket_id: &str, decision: A
     let mut grant_saved: Option<Value> = None;
     // A payment's "always allow" covers the one call (the payment floor, D8). So does a production
     // step's (plan §3.5) unless its card offered the floor's own grant (0.12.14)
-    if decision == ApprovalDecision::AlwaysAllowSession && details.get("payment_reason").is_none() && details.get("home_always_ask").is_none() {
+    if decision == ApprovalDecision::AlwaysAllowSession && !covers_one_call(&details) {
         // lighter-approvals: bot-wide for what the card said was risky, else that tool in this chat
         match card_grant(&details) {
             Some(key) => {
@@ -1201,11 +1220,17 @@ pub(crate) async fn save_card_grant(state: &AppState, kwant_id: &str, key: &crat
     saved
 }
 
-/// lighter-approvals: the bot-wide grant a card offered (`details.grant`), never at the payment
-/// or home floors (their "always allow" covers the one call). A production step's card may offer
+/// Whether a card's "always allow" covers its one call whatever it offers: a payment, a lock or a
+/// door, and a change to a bot's tool settings.
+fn covers_one_call(details: &Value) -> bool {
+    ["payment_reason", "home_always_ask", "settings_reason"].iter().any(|k| details.get(*k).is_some())
+}
+
+/// lighter-approvals: the bot-wide grant a card offered (`details.grant`), never at the payment,
+/// home or tool settings floors (their "always allow" covers the one call). A production step's card may offer
 /// the floor's own grant ([`super::dev::floor::grant_key`]).
 pub(crate) fn card_grant(details: &Value) -> Option<crate::mcp::risk_key::RiskKey> {
-    if details.get("payment_reason").is_some() || details.get("home_always_ask").is_some() {
+    if covers_one_call(details) {
         return None;
     }
     let offered = details.get("grant").and_then(crate::mcp::risk_key::RiskKey::from_details);
