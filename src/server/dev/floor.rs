@@ -437,6 +437,7 @@ pub async fn backup_state(db: &Database, space_id: &str) -> Value {
 mod tests {
     use super::*;
     use crate::mcp::prod_floor::FloorKind;
+    use crate::server::dev::prepush::{pushes_in, RUN_ALONE};
 
     #[test]
     fn marks_become_server_names_and_slugs() {
@@ -546,6 +547,13 @@ mod tests {
                 format!("cd side && cd ../app && git {end}"),
                 format!("cd app; git {end}"),
                 format!("(cd app && git {end})"),
+                format!("git -C a\"pp\" {end}"),
+                format!("g'it' -C app {end}"),
+                format!("git -C app \\\n{end}"),
+                format!("env -C app git {end}"),
+                format!("env -i -Capp git {end}"),
+                format!("git -C app 2>/dev/null {end}"),
+                format!("git -C app {end}>/dev/null"),
             ] {
                 assert_eq!(asked(&cmd, &folder), (MAIN, MAIN), "{cmd}");
             }
@@ -592,7 +600,9 @@ mod tests {
             "git -C app push && git -C side push",
             "git push origin HEAD && git -C \"my app\" push origin HEAD",
         ] {
-            assert_eq!(asked(cmd, &folder), (MAIN, MAIN), "{cmd}");
+            // They go back to be run one at a time; a card would still ask about main
+            assert_eq!(pushes_in(cmd, Some(&folder)), Parsed::Refused(RUN_ALONE.into()), "{cmd}");
+            assert_eq!(asked(cmd, &folder).0, MAIN, "{cmd}");
         }
         assert_eq!(asked("git push origin HEAD && git -C side push origin HEAD", &folder), (None, None));
     }

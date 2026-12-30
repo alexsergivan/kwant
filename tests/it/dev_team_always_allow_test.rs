@@ -325,6 +325,23 @@ async fn always_allow_covers_only_its_own_kind_of_step() {
     }
 }
 
+/// A tag can start a release; an Always allow for that doesn't cover the protected branch beside it.
+#[tokio::test]
+async fn always_allow_covers_each_thing_a_push_sends() {
+    let env = setup().await;
+    dev_mode_on(&env).await;
+    let a = env.a.clone();
+    let both = "git push origin main v1.2.0";
+    let tag = "git push origin v1.2.0";
+    let (ticket, _) = asks(&env, &in_dm(&env, &a), shell(&a, tag), tag).await;
+    always_allow(&env, &ticket).await;
+    assert!(runs_silently(&env, &in_dm(&env, &a), &a, tag).await);
+    assert!(!runs_silently(&env, &in_dm(&env, &a), &a, both).await);
+    let (ticket, _) = asks(&env, &in_dm(&env, &a), shell(&a, PUSH), PUSH).await;
+    always_allow(&env, &ticket).await;
+    assert!(runs_silently(&env, &in_dm(&env, &a), &a, both).await, "both are allowed");
+}
+
 /// A card about two kinds of step has no Always allow, and pressing it anyway saves nothing.
 #[tokio::test]
 async fn a_card_about_two_kinds_of_step_offers_no_always_allow() {
