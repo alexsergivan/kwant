@@ -4,6 +4,7 @@
 // tests and shots run against the wire-format fixtures in templateFixtures.ts and suggestFixtures.ts.
 import { personFetch } from '../auth';
 import { timeText } from '../clock';
+import type { CatalogEntry, ConnectionsList } from '../connections';
 
 // ---------------------------------------------------------------------------------------------------
 // Types. The internal shapes the sheet uses; `Wire*` are api.md's, turned into these by the client.
@@ -60,7 +61,10 @@ export interface TeamTemplate {
   needs: TemplateNeed[];
   never: string[];
   skills: TemplateSkill[];
+  /** The first routine; read `routinesOf`, which has them all. */
   routine: TemplateRoutine | null;
+  /** api.md §1: every routine, only when there are two or more. */
+  routines?: TemplateRoutine[];
   first_prompts: string[];
   used_in_space?: boolean;
 }
@@ -134,6 +138,8 @@ export interface CreatedTeam {
   bots: { key: string; id: string; name: string; preset: string; lead: boolean; existing: boolean }[];
   skills: { id: string; name: string; owner_id: string }[];
   routine: { id: string; name: string; enabled: boolean } | null;
+  /** api.md §3: every routine made, only when there are two or more. */
+  routines?: { id: string; name: string; enabled: boolean }[];
   undo_until: string;
 }
 
@@ -447,17 +453,25 @@ export function resolveClashes(bots: { key: string; name: string }[], handle: st
   return { names, notes, handle: h, handleNote: h !== handle ? `@${handle} is taken here, so this team is @${h}.` : null };
 }
 
-/** "3 bots · 2 skills · 1 routine, off" */
-export function summaryLine(t: Pick<TeamTemplate, 'bots' | 'skills' | 'routine'>, bots = t.bots.length): string {
+/** Every routine of a template or a created team: `routines` (sent only for two or more), else the one `routine`. */
+export function routinesOf<R>(x: { routine?: R | null; routines?: R[] | null }): R[] {
+  if (x.routines?.length) return x.routines;
+  return x.routine ? [x.routine] : [];
+}
+
+/** "3 bots · 2 skills · 3 routines, off" */
+export function summaryLine(t: Pick<TeamTemplate, 'bots' | 'skills' | 'routine' | 'routines'>, bots = t.bots.length): string {
   const parts = [plural(bots, 'bot'), plural(t.skills.length, 'skill')];
-  if (t.routine) parts.push('1 routine, off');
+  const routines = routinesOf(t).length;
+  if (routines) parts.push(`${plural(routines, 'routine')}, off`);
   return parts.join(' · ');
 }
 
-/** "3 bots, 2 skills and 1 routine (off)" */
-export function summaryProse(t: Pick<TeamTemplate, 'bots' | 'skills' | 'routine'>, bots = t.bots.length): string {
+/** "3 bots, 2 skills and 3 routines (off)" */
+export function summaryProse(t: Pick<TeamTemplate, 'bots' | 'skills' | 'routine' | 'routines'>, bots = t.bots.length): string {
   const parts = [plural(bots, 'bot'), plural(t.skills.length, 'skill')];
-  if (t.routine) parts.push('1 routine (off)');
+  const routines = routinesOf(t).length;
+  if (routines) parts.push(`${plural(routines, 'routine')} (off)`);
   return parts.length === 3 ? `${parts[0]}, ${parts[1]} and ${parts[2]}` : parts.join(' and ');
 }
 
@@ -471,13 +485,28 @@ export const SELL_STARTER = 'What we sell: \nWho our best customer is: \nWhat th
 
 export type NeedState = 'req' | 'opt' | 'checking' | 'done' | 'bad';
 
+/** An app bots can use: one signed in on Composio has its slug, a tool server the person added only its name. */
+export interface BotApp {
+  slug?: string;
+  name: string;
+}
+
+/** `unused`: apps signed in on Composio that none of the team's bots can use. `unseen`: Composio was added with a
+ *  pasted link that doesn't say which apps are signed in. */
+export interface ComposioGap {
+  unused: BotApp[];
+  unseen: boolean;
+}
+
 export interface NeedsContext {
   /** The space has a working account (model). */
   canRun: boolean;
   /** The IMAP source in Loose ends for this team's email, if any. */
   imap: { state: 'none' | 'checking' | 'ok' | 'failed'; detail?: string | null };
-  /** Active app connections, by name or kind (lower case). */
-  apps: string[];
+  /** The apps this team's bots can use (`botApps`). */
+  apps: BotApp[];
+  /** Why a connected app may still not count (`composioGap`). */
+  gap?: ComposioGap;
   /** Dev mode for this team's repo. */
   repo: { state: 'none' | 'checking' | 'watching' | 'failed'; detail?: string | null };
   /** `needs_done` from GET /api/teams/:id/template (A5): Need ids the server sees are done. Sales'
@@ -491,10 +520,54 @@ export interface NeedView {
   state: NeedState;
   /** The line under the label: the why, the checking text, the result or the reason. */
   text: string;
+  /** One more sentence on its own line: why an open step isn't done although something is connected. */
+  note?: string;
 }
 
-const MAIL_APPS = /gmail|outlook|microsoft|office ?365/i;
-const CRMS = /hubspot|pipedrive|salesforce|crm|zoho|attio|close\.com|copper/i;
+/** Which app does a `connections` step: Composio's by exact slug where we list them (`microsoft_teams` is no mail
+ *  app), others by name. */
+const APPS_FOR: Record<'mail' | 'calendar' | 'crm', { slugs?: string[]; named: RegExp }> = {
+  mail: { slugs: ['gmail', 'outlook'], named: /gmail|outlook|(microsoft|office) ?365/i },
+  calendar: { slugs: ['googlecalendar', 'outlook'], named: /calendar|outlook|(microsoft|office) ?365/i },
+  crm: { named: /hubspot|pipedrive|salesforce|crm|zoho|attio|close\.com|copper/i },
+};
+
+/** The apps signed in on Composio. None while it refuses the key: the server still sends the last list it heard. */
+const composioApps = (c: CatalogEntry | undefined): BotApp[] =>
+  c?.problem?.action === 'replace_key' ? [] : (c?.apps_connected ?? []).map(({ slug, name }) => ({ slug, name }));
+
+/** The apps `bots` can use: the ones signed in on Composio while it is on for one of them (none when kwant can't
+ *  know them, `apps_known: false`), and the tool servers the person added. A Loose ends mailbox or a saved website
+ *  login is not one, whatever it is called: bots can't read mail with it. Without `bots`, any bot counts. */
+export function botApps(list: Partial<Pick<ConnectionsList, 'connections' | 'catalog'>>, bots?: string[]): BotApp[] {
+  const mcp = (list.connections ?? []).filter((c) => c.kind === 'mcp' && (!bots || (c.used_by ?? []).some((u) => bots.includes(u.id))));
+  const composio = (list.catalog ?? []).find((c) => c.id === 'composio');
+  const on = !!composio?.enabled && composio.apps_known !== false && mcp.some((c) => c.id === composio.connection_id);
+  return [
+    ...(on ? composioApps(composio) : []),
+    ...mcp.filter((c) => c.status === 'connected').map(({ name }) => ({ name })),
+  ];
+}
+
+export function composioGap(list: Partial<Pick<ConnectionsList, 'connections' | 'catalog'>>, bots?: string[]): ComposioGap {
+  const composio = (list.catalog ?? []).find((c) => c.id === 'composio');
+  const usable = botApps(list, bots);
+  return {
+    unused: composioApps(composio).filter((a) => !usable.some((u) => u.slug === a.slug)),
+    // Without `can_connect` the link names no Composio user; with it, `apps_known: false` only means no answer yet.
+    unseen: composio?.mode === 'url' && composio.apps_known === false && !composio.can_connect,
+  };
+}
+
+/** Why "Connect email" is still open although something is connected: one sentence at most, words by Mira. */
+function mailNote(ctx: NeedsContext): string | undefined {
+  const unused = ctx.gap?.unused.find((a) => a.slug && APPS_FOR.mail.slugs?.includes(a.slug));
+  if (unused) return `${unused.name} is connected, but no bot in this team can use it yet. Press Connect, then choose bots for ${unused.name}.`;
+  if (ctx.gap?.unseen)
+    return 'You added Composio with a link, so kwant can’t see which apps are connected. To fix that, press Connect, then Manage next to Composio, and switch to the one-key setup.';
+  if (ctx.imap.state === 'ok') return `${ctx.imap.detail ?? 'Your mailbox'} is connected, but only for Loose ends. Bots can’t read it there.`;
+  return undefined;
+}
 
 export function needView(n: TemplateNeed, ctx: NeedsContext): NeedView {
   const idle: NeedView = { state: n.required ? 'req' : 'opt', text: n.why };
@@ -505,9 +578,11 @@ export function needView(n: TemplateNeed, ctx: NeedsContext): NeedView {
       if (ctx.imap.state === 'failed') return { state: 'bad', text: ctx.imap.detail || 'Couldn’t sign in. Check the app password.' };
       return idle;
     case 'connections': {
-      const re = n.id === 'crm' ? CRMS : MAIL_APPS;
-      const hit = ctx.apps.find((a) => re.test(a));
-      return hit ? { state: 'done', text: `Connected · ${hit}` } : idle;
+      const { slugs, named } = APPS_FOR[n.id === 'crm' || n.id === 'calendar' ? n.id : 'mail'];
+      const hit = ctx.apps.find((a) => (a.slug && slugs ? slugs.includes(a.slug) : named.test(a.name)));
+      if (hit) return { state: 'done', text: `Connected · ${hit.name}` };
+      const note = n.id === 'email' ? mailNote(ctx) : undefined;
+      return note ? { ...idle, note } : idle;
     }
     case 'dev_mode_setup':
       if (ctx.repo.state === 'watching') return { state: 'done', text: ctx.repo.detail ? `Watching ${ctx.repo.detail}` : 'Watching' };
