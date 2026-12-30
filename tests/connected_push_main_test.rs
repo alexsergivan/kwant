@@ -241,6 +241,7 @@ impl World {
             records: Default::default(),
             kwnt_only: false,
             media: None,
+            sign_ins: None,
         };
         let key = uuid::Uuid::new_v4().simple().to_string();
         let session = PermissionSession::new(env.a.clone(), "Juno".into(), format!("turn-{key}"), ctx, Some(self.folder.clone()));

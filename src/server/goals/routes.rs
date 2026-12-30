@@ -273,8 +273,11 @@ pub async fn delete_goal(State(state): State<AppState>, RawQuery(q): RawQuery, P
         Ok(g) => g,
         Err(r) => return r,
     };
-    // Its restore mission is closed first: its link rows go with the goal
-    crate::server::goals_remediation::withdraw_for_delete(&state, &g.id).await;
+    // Its restore mission is closed first: its link rows go with the goal. When that can't be
+    // decided now, the goal stays with everything it has
+    if let Err(e) = crate::server::goals_remediation::withdraw_for_delete(&state, &g.id).await {
+        return internal(crate::server::goals_remediation::unread_why(&e));
+    }
     match state.db.delete_goal(&g.id, &g.space_id).await {
         Ok(true) => {
             emit(&state, &g.id, "deleted", &g.space_id);

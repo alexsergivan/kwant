@@ -157,7 +157,11 @@ async fn setup() -> Env {
 }
 
 async fn add_bot(env: &Env, name: &str, title: &str) -> String {
-    let (s, v) = call(&env.app, "POST", "/api/kwants", Some(json!({"name": name, "title": title, "persona_prompt": "", "soul": "", "avatar_sprite": "default", "driver_type": "cli", "preferred_model": "claude"}))).await;
+    add_described_bot(env, name, title, "").await
+}
+
+async fn add_described_bot(env: &Env, name: &str, title: &str, about: &str) -> String {
+    let (s, v) = call(&env.app, "POST", "/api/kwants", Some(json!({"name": name, "title": title, "persona_prompt": about, "soul": "", "avatar_sprite": "default", "driver_type": "cli", "preferred_model": "claude"}))).await;
     assert!(s.is_success(), "{s} {v}");
     v["id"].as_str().or(v["kwant"]["id"].as_str()).unwrap().to_string()
 }
@@ -169,12 +173,18 @@ async fn team(env: &Env, team: &str, bots: &[(&str, &str)]) -> (String, String, 
     for (n, title) in bots {
         ids.push(add_bot(env, n, title).await);
     }
+    let (team_id, channel) = team_of(env, team, &ids).await;
+    (team_id, channel, ids)
+}
+
+/// A team of the bots `ids`, led by the first; returns the team and its channel.
+async fn team_of(env: &Env, team: &str, ids: &[String]) -> (String, String) {
     let (s, v) = call(&env.app, "POST", "/api/teams", Some(json!({"name": team, "lead_kwant_id": ids[0], "member_kwants": ids}))).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     let team_id = v["id"].as_str().or(v["team"]["id"].as_str()).expect("the team's id").to_string();
     let (_, channels) = call(&env.app, "GET", "/api/channels", None).await;
     let channel = channels.as_array().unwrap().iter().find(|c| c["name"] == format!("team-{team}").as_str()).unwrap()["id"].as_str().unwrap().to_string();
-    (team_id, channel, ids)
+    (team_id, channel)
 }
 
 async fn say_in(env: &Env, channel: &str, prompt: &str) {
@@ -681,6 +691,72 @@ async fn a_new_request_in_a_plain_team_keeps_its_keyword_pick() {
     let got = who_gets(&env, &team_id, &channel, TODO_CLI, &names).await;
     assert_eq!(got, ["Gl87QA"], "no Framework steps here, so the words pick QA as before");
     assert!(changes(&env, &team_id).await.is_empty(), "no change record");
+}
+
+// --- one everyday word doesn't pick the bot ---
+
+/// A plain team (no Framework steps) of two: `<p>Lead` (Producer) leads, and `<p><name>` has a title
+/// and a description. Returns the team, its chat and the bots' names, lead first.
+async fn described_team(env: &Env, p: &str, (name, title, about): (&str, &str, &str)) -> (String, String, Vec<String>) {
+    let names = vec![format!("{p}Lead"), format!("{p}{name}")];
+    let ids = [add_bot(env, &names[0], "Producer").await, add_described_bot(env, &names[1], title, about).await];
+    let (team_id, channel) = team_of(env, &format!("ow-{}", p.to_lowercase()), &ids).await;
+    env.state.db.set_team_instructions(&team_id, "Keep replies short.").await.unwrap();
+    (team_id, channel, names)
+}
+
+/// The latest "Who answers" reason and basis saved in the chat.
+async fn last_route(env: &Env, channel: &str) -> (String, String) {
+    let all = messages(env, channel).await;
+    let meta = all.iter().rev().find_map(|m| {
+        let v: Value = serde_json::from_str(m.meta.as_deref()?).ok()?;
+        v.get("routing").filter(|r| r.is_object()).cloned()
+    });
+    let r = meta.expect("a saved route");
+    (r["basis"].as_str().unwrap_or_default().into(), r["reason"].as_str().unwrap_or_default().into())
+}
+
+const NEW_GAME: &str = "Come up with a completely new garden game concept, do deep research on what players enjoy, then build the first playable version";
+
+/// "…do deep research on…" in a long request for a new game goes to the lead, not to the analyst
+/// whose role list has "research"; "Who answers" says why.
+#[tokio::test]
+async fn a_new_request_with_one_role_word_goes_to_the_lead() {
+    let env = setup().await;
+    let (team_id, channel, names) = described_team(&env, "Ow1", ("Tally", "Retention & Revenue Analyst", "Says what keeps players coming back.")).await;
+
+    let got = who_gets(&env, &team_id, &channel, NEW_GAME, &names).await;
+    assert_eq!(got, ["Ow1Lead"], "one everyday word doesn't pick the analyst");
+    let (basis, reason) = last_route(&env, &channel).await;
+    assert_eq!(basis, "lead");
+    assert_eq!(reason, "Only the word \"research\" pointed to Ow1Tally, so it went to the team lead, Ow1Lead (Producer)");
+}
+
+/// "does not work properly" goes to the lead, not to the builder whose description says "properly
+/// licensed".
+#[tokio::test]
+async fn a_complaint_with_one_description_word_goes_to_the_lead() {
+    let env = setup().await;
+    let (team_id, channel, names) = described_team(&env, "Ow2", ("Mason", "Level Builder", "Places properly licensed plants and rocks.")).await;
+
+    let got = who_gets(&env, &team_id, &channel, "Tilting the watering can on the phone does not work properly", &names).await;
+    assert_eq!(got, ["Ow2Lead"], "\"properly\" says nothing about whose work it is");
+}
+
+/// The same analyst keeps what is theirs: named in the message, a short request, a question.
+#[tokio::test]
+async fn one_role_word_still_picks_the_specialist_when_named_short_or_asked() {
+    let env = setup().await;
+    let (team_id, channel, names) = described_team(&env, "Ow3", ("Tally", "Retention & Revenue Analyst", "Says what keeps players coming back.")).await;
+
+    for prompt in [
+        format!("@Ow3Tally {NEW_GAME}"),
+        "Research three rival garden games".into(),
+        "What does the research say about how long players stay in garden games, and which rewards bring them back?".into(),
+    ] {
+        let got = who_gets(&env, &team_id, &channel, &prompt, &names).await;
+        assert_eq!(got, ["Ow3Tally"], "{prompt}");
+    }
 }
 
 // --- df6c: "Steps for your next message" ---
@@ -1535,6 +1611,57 @@ async fn push_everything_to_main_opens_no_change_and_joins_an_open_one() {
     assert_eq!(after[0]["change_id"], list[0]["change_id"], "the same change");
     assert!(after[0]["closed_at"].is_null(), "still open: {}", after[0]);
     assert!(step_prompts("LrLead").len() > steps_before, "the lead's turn is in the open change's step");
+}
+
+/// sent-back-only-when-something-is-missing: "just write instructions here" opened a change with
+/// that title, the right answer was sent back for a PR link, and another feature was then built
+/// under the title. It asks for words in the chat: one reply, no change, no step, no second go. An
+/// open change stays as it is, and "write the instructions in the README" still opens one.
+#[tokio::test]
+async fn instructions_written_in_the_chat_open_no_change_and_leave_an_open_one() {
+    let env = setup().await;
+    let bots = coding_pack("Wi");
+    let pairs: Vec<(&str, &str)> = bots.iter().map(|(n, t)| (n.as_str(), *t)).collect();
+    let names: Vec<String> = bots.iter().map(|(n, _)| n.clone()).collect();
+    let (team_id, channel, _) = team(&env, "wi-words", &pairs).await;
+    env.state.db.set_team_instructions(&team_id, &coding_instructions()).await.unwrap();
+    // A git project, so the turn has a delivery plan to check
+    std::fs::create_dir_all(team_folder(&env, "wi-words").join(".git")).unwrap();
+    let steps = "1. Unplug the lamp.\n2. Swap the bulb.\n3. Plug it back in.";
+    for n in &names {
+        behave(n, steps);
+    }
+
+    let got = who_gets(&env, &team_id, &channel, "just write instructions here", &names).await;
+    assert!(changes(&env, &team_id).await.is_empty(), "no change opens: {got:?}");
+    for n in &names {
+        assert!(step_prompts(n).is_empty(), "{n} got no step: {:?}", step_prompts(n));
+        assert!(prompts_of(n).iter().all(|p| !p.contains("The reply was missing")), "{n} got no second go");
+    }
+    let replies = reply_plans(&env, &channel).await;
+    assert_eq!(replies.len(), 1, "one ask, one reply: {replies:?}");
+    let (text, plan) = &replies[0];
+    assert_eq!(text, steps);
+    assert_eq!(plan["kind"].as_str(), Some("explain"), "{plan}");
+    assert!(plan["show"].as_array().is_some_and(|s| !s.iter().any(|x| x == "link")), "no link to check: {plan}");
+
+    // The same words with a place in the project are a change
+    behave("WiLead", "Plan: a short section in the README.");
+    let got = who_gets(&env, &team_id, &channel, "write the instructions in the README", &names).await;
+    assert_eq!(got, ["WiLead"], "the request goes to the lead");
+    let list = changes(&env, &team_id).await;
+    assert_eq!(list.len(), 1, "the README is a change: {list:?}");
+    assert!(list[0]["closed_at"].is_null(), "the change is open");
+
+    // Words for the chat inside it neither end it nor open another
+    behave("WiLead", steps);
+    let got = who_gets(&env, &team_id, &channel, "@WiLead just write instructions here", &names).await;
+    assert_eq!(got, ["WiLead"]);
+    let after = changes(&env, &team_id).await;
+    assert_eq!(after.len(), 1, "no second change: {after:?}");
+    assert_eq!(after[0]["change_id"], list[0]["change_id"], "the same change");
+    assert_eq!(after[0]["title"], list[0]["title"], "under its own title");
+    assert!(after[0]["closed_at"].is_null(), "still open: {}", after[0]);
 }
 
 /// The open waits `kwant` has in `channel`.

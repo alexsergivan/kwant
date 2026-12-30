@@ -21,6 +21,7 @@ import {
   usageRows,
   usageStale,
   isThirdPartyLabel,
+  lacksKey,
   newAccountFor,
   profilesApi,
   customKindText,
@@ -712,6 +713,9 @@ const AccountRow: React.FC<{
   const hasKeySlot = p.kind === 'api_key' || isCustom;
   const isSystem = p.kind === 'system';
   const nameId = `account-${p.id}-name`;
+  // One main button at a time: with a refused or missing key that's the key's, since checking again can't help until
+  // it's fixed. A key is optional only on servers not known to need one.
+  const keyIsMain = p.custom?.status === 'key_rejected' || status.label === 'Key rejected' || lacksKey(p);
 
   useEffect(() => setName(p.name), [p.name]);
   useEffect(() => setPriority(String(p.priority)), [p.priority]);
@@ -771,8 +775,9 @@ const AccountRow: React.FC<{
         inUse ? 'border-ok/35 bg-ok/[0.05]' : off ? 'border-zinc-800/70 bg-zinc-950/30' : 'border-zinc-800 bg-zinc-950/50'
       }`}
     >
-      <div className="flex items-start gap-2">
-        <div className={`flex-1 min-w-0 space-y-0.5 ${off ? 'opacity-70' : ''}`}>
+      {/* On phones the name has the full width, with the chip and the switch on the next line. */}
+      <div className="flex flex-wrap items-start gap-2">
+        <div className={`grow basis-full sm:basis-0 min-w-0 space-y-0.5 ${off ? 'opacity-70' : ''}`}>
           <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
             {editingName ? (
               <form
@@ -800,7 +805,7 @@ const AccountRow: React.FC<{
               </form>
             ) : (
               <span className="inline-flex items-center gap-1 min-w-0">
-                <span id={nameId} className={`text-meta font-semibold ${isSystem ? 'break-words' : 'truncate max-w-[12rem]'} ${off ? 'text-zinc-400' : 'text-zinc-100'}`}>
+                <span id={nameId} className={`text-meta font-semibold ${isSystem ? 'break-words' : 'truncate sm:max-w-[12rem]'} ${off ? 'text-zinc-400' : 'text-zinc-100'}`}>
                   {isSystem ? systemTitle(p, status) : p.name}
                 </span>
                 {!isSystem && (
@@ -823,7 +828,7 @@ const AccountRow: React.FC<{
             {inUse && <span className="px-1.5 py-0.5 rounded-md bg-ok/15 text-meta font-medium text-ok">In use</span>}
           </div>
           <p className="text-meta leading-snug text-zinc-400 break-words">
-            {status.detail && <span className={isCustom ? statusText : status.tone === 'warn' || status.tone === 'error' ? 'text-warn' : status.tone === 'ok' ? 'text-zinc-200' : ''}>{status.detail}</span>}
+            {status.detail && <span className={isCustom || status.label === 'Key rejected' ? statusText : status.tone === 'warn' || status.tone === 'error' ? 'text-warn' : status.tone === 'ok' ? 'text-zinc-200' : ''}>{status.detail}</span>}
             {status.detail && <span className="text-zinc-500"> · </span>}
             <span className="text-zinc-500">{kindText}</span>
           </p>
@@ -892,7 +897,7 @@ const AccountRow: React.FC<{
               type="button"
               disabled={busy}
               onClick={() => run(() => profilesApi.check(p.id))}
-              className={p.custom?.status && p.custom.status !== 'ready' ? primaryBtn : quietBtn}
+              className={p.custom?.status && p.custom.status !== 'ready' && !keyIsMain ? primaryBtn : quietBtn}
             >
               <RefreshCw size={11} aria-hidden="true" /> Check again
             </button>
@@ -906,8 +911,7 @@ const AccountRow: React.FC<{
             type="button"
             disabled={busy}
             onClick={() => setKeyOpen((v) => !v)}
-            // A key is optional on a custom server, unless its server just refused the one it has.
-            className={p.custom?.status === 'key_rejected' || (!isCustom && !p.has_key) ? primaryBtn : quietBtn}
+            className={keyIsMain ? primaryBtn : quietBtn}
             aria-expanded={keyOpen}
             data-key-button
           >

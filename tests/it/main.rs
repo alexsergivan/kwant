@@ -83,6 +83,8 @@ mod dropped_retry_says_so_test;
 
 // Groups 5 and 6: a browser step whose answer never came
 mod click_by_number_test;
+mod control_a_step_hits_test;
+mod enter_can_send_test;
 mod lost_browser_answer_test;
 
 // Groups 5 and 6: a hand-off whose turn after a late answer fails, and what waits for it
@@ -100,8 +102,14 @@ mod stuck_routine_says_went_silent_test;
 // Groups 5 and 6: a routine run AutoFix starts again, told what the earlier runs did
 mod routine_retry_says_what_was_done_test;
 
+// Groups 5 and 6: which failed routine runs AutoFix starts again
+mod routine_runs_again_when_safe_test;
+
 // Groups 5 and 6: a Framework review whose rounds are used up
 mod review_rounds_used_up_test;
 
 // Groups 5 and 6: a hand-off that waits for another one's result, and goes on by itself
 mod parked_task_moves_on_test;
+
+// Groups 5 and 6: the turn with the person's answer can't begin, and what waits for its result
+mod answer_whose_turn_cant_begin_test;

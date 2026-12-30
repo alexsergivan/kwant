@@ -2,6 +2,8 @@
 //! and says so once, then runs once when an account works again. The real scheduler loop, a fake
 //! claude and codex on PATH, no real login. Its own test binary: it changes PATH, HOME and the
 //! process env.
+//!
+//! waiting-routine-says-waiting: meanwhile the routine says what it waits for, and its notice names it.
 
 #[path = "common/exe.rs"]
 mod exe;
@@ -24,6 +26,7 @@ use kwnt::{
         engines::{EngineId, DISABLED_SETTING},
         RuntimeEvent,
     },
+    profiles::classify::{FailClass, ProviderFailure},
     router::LayaRouter,
     server::{create_router, engine_routes, scheduler, AppState},
     tools::ToolRunner,
@@ -79,7 +82,9 @@ echo codex >> "$FAKE_DIR/calls"
 exit 0
 "#;
 
-const WAITS: &str = "Claude is signed out, so this routine is waiting. It runs once you sign in again.";
+/// The notice of a routine that waits, and its History row.
+const WAITS: &str = "Claude is signed out, so this routine is waiting. It will run when you sign in again.";
+const WAITED: &str = "Claude was signed out, so this run waited for you to sign in again.";
 const LATE: &str = "Ran late: it was waiting for an account that works.";
 
 struct Env {
@@ -175,6 +180,12 @@ async fn ok(app: &Router, method: &str, uri: &str, body: Option<Value>) -> Value
     v
 }
 
+/// The notification in `event` as the app gets it, if it is one.
+fn notice(event: &RuntimeEvent) -> Option<Value> {
+    let event = event.unscoped();
+    matches!(event, RuntimeEvent::Notify { .. }).then(|| serde_json::to_value(event).unwrap()["data"].clone())
+}
+
 fn id(v: &Value) -> String {
     v["id"].as_str().expect("an id").to_string()
 }
@@ -245,7 +256,7 @@ impl Env {
     async fn assert_waits(&self, routine: &str) {
         let runs = self.runs(routine).await;
         assert_eq!(runs.len(), 1, "{runs:?}");
-        assert_eq!((&runs[0]["status"], &runs[0]["error"]), (&json!("skipped"), &json!(WAITS)), "{runs:?}");
+        assert_eq!((&runs[0]["status"], &runs[0]["error"]), (&json!("skipped"), &json!(WAITED)), "{runs:?}");
         assert_eq!(self.turns(), 0);
     }
 
@@ -288,16 +299,28 @@ impl Env {
         assert_eq!((&runs[0]["status"], &runs[0]["note"]), (&json!(status), &Value::Null), "{runs:?}");
     }
 
+    /// What the routine says it waits for, in the list and on its own. `null`: it says nothing.
+    async fn waiting_for(&self, routine: &str) -> Value {
+        let list = ok(&self.app, "GET", "/api/routines", None).await;
+        let listed = list.as_array().unwrap().iter().find(|r| r["id"] == routine).expect("the routine").clone();
+        let one = ok(&self.app, "GET", &format!("/api/routines/{routine}"), None).await;
+        assert_eq!(listed, one);
+        assert_ne!(one.get("waiting_for"), Some(&Value::Null), "left out when it isn't waiting");
+        one["waiting_for"].clone()
+    }
+
     /// Notifications since the last call: kind, title and body.
     fn notices(&mut self) -> Vec<(String, String, String)> {
+        let text = |v: &Value| v.as_str().unwrap().to_string();
+        self.notice_events().iter().map(|n| (text(&n["kind"]), text(&n["title"]), text(&n["body"]))).collect()
+    }
+
+    /// The same as the app gets them.
+    fn notice_events(&mut self) -> Vec<Value> {
         let mut out = Vec::new();
         loop {
             match self.notices.try_recv() {
-                Ok(e) => {
-                    if let RuntimeEvent::Notify { kind, title, body, .. } = e.unscoped() {
-                        out.push((kind.clone(), title.clone(), body.clone()));
-                    }
-                }
+                Ok(e) => out.extend(notice(&e)),
                 Err(broadcast::error::TryRecvError::Lagged(n)) => panic!("missed {n} events"),
                 Err(_) => return out,
             }
@@ -555,4 +578,132 @@ async fn run_now_while_signed_out_does_not_wait() {
     assert_eq!((runs.len(), &runs[0]["status"]), (1, &json!("error")), "{runs:?}");
     env.sign_in().await;
     assert_eq!(env.runs(&report).await.len(), 1, "nothing waited");
+}
+
+/// While it waits the routine says for what, and nothing before that or once its late run started.
+#[tokio::test]
+async fn a_waiting_routine_says_it_waits_for_a_sign_in_until_its_late_run() {
+    let env = setup(&[EngineId::Claude], true).await;
+    let report = env.routine("Report", daily(), None).await;
+    let other = env.routine("Other", daily(), None).await;
+    let at_one = env.routine("One time", once(Utc::now() + Span::hours(1)), None).await;
+    assert_eq!(env.waiting_for(&report).await, Value::Null);
+    for r in [&report, &at_one] {
+        env.comes_due(r).await;
+        assert_eq!(env.waiting_for(r).await, "sign_in");
+    }
+    assert_eq!(env.waiting_for(&other).await, Value::Null, "its time hasn't come");
+    env.sign_in().await;
+    for r in [&report, &at_one] {
+        assert_eq!(env.runs(r).await.len(), 2, "the late run started");
+        assert_eq!(env.waiting_for(r).await, Value::Null);
+    }
+}
+
+/// The key on this computer was refused: the routine, its notice and its History say it is the key.
+#[tokio::test]
+async fn a_routine_whose_key_no_longer_works_waits_for_the_key() {
+    let mut env = setup(&[EngineId::AnthropicApi], false).await;
+    env.state.db.set_setting("anthropic_api_key", "made-up-key").await.unwrap();
+    let refused = ProviderFailure { class: FailClass::Auth, retry_at: None, detail: String::new() };
+    env.state.engines.record_failure(EngineId::AnthropicApi, &refused);
+    env.state.db.record_profile_failure("prf_system_claude", "auth", None).await.unwrap();
+    let report = env.routine("Report", daily(), None).await;
+    env.comes_due(&report).await;
+    assert_eq!(env.waiting_for(&report).await, "key");
+    let runs = env.runs(&report).await;
+    let waited = "The Claude key on this computer no longer worked, so this run waited for you to update it.";
+    assert_eq!((runs.len(), &runs[0]["status"], &runs[0]["error"]), (1, &json!("skipped"), &json!(waited)), "{runs:?}");
+    let told = env.notice_events();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!((&told[0]["routine_id"], &told[0]["waiting_for"]), (&json!(report), &json!("key")), "{told:?}");
+    let waits = "The Claude key on this computer no longer works, so this routine is waiting. It will run when you update the key.";
+    assert_eq!(told[0]["body"], waits);
+}
+
+/// A repeating routine turned off, or a one-time routine given another time, isn't waiting any more,
+/// though the scheduler, stopped here, still has to take it off its list.
+#[tokio::test]
+async fn a_routine_no_longer_wanted_says_nothing_before_the_scheduler_notices() {
+    let mut env = setup(&[EngineId::Claude], true).await;
+    let off = env.routine("Off", daily(), None).await;
+    let moved = env.routine("Moved", once(Utc::now() + Span::hours(1)), None).await;
+    let kept = env.routine("Kept", daily(), None).await;
+    for r in [&off, &moved, &kept] {
+        env.comes_due(r).await;
+        assert_eq!(env.waiting_for(r).await, "sign_in");
+    }
+    env.scheduler.0.cancel();
+    (&mut env.scheduler.1).await.unwrap();
+
+    let later = json!({"enabled": true, "schedule": once(Utc::now() + Span::hours(5))});
+    for (r, change) in [(&off, json!({"enabled": false})), (&moved, later)] {
+        let answer = ok(&env.app, "PATCH", &format!("/api/routines/{r}"), Some(change)).await;
+        assert_eq!(answer.get("waiting_for"), None, "{answer}");
+        assert_eq!(env.waiting_for(r).await, Value::Null);
+    }
+    let renamed = ok(&env.app, "PATCH", &format!("/api/routines/{kept}"), Some(json!({"name": "Kept on"}))).await;
+    assert_eq!(renamed["waiting_for"], "sign_in", "it still waits");
+    assert_eq!(env.state.db.sign_in_held_routines().await.unwrap().len(), 3, "all are still on the list");
+}
+
+/// Held by a kwant that didn't keep what for: the routine says only that it waits, until its next
+/// time tells, and it still runs once.
+#[tokio::test]
+async fn a_routine_held_before_the_update_does_not_guess_what_it_waits_for() {
+    let env = setup(&[EngineId::Claude], true).await;
+    let report = env.routine("Report", daily(), None).await;
+    env.comes_due(&report).await;
+    env.scheduler.0.cancel();
+    // The table as an older kwant left it
+    let file = format!("sqlite://{}", env.tmp.path().join("kwnt.db").display());
+    let pool = sqlx::SqlitePool::connect(&file).await.unwrap();
+    let _ = sqlx::query("ALTER TABLE sign_in_held_routines DROP COLUMN waits_for").execute(&pool).await;
+    pool.close().await;
+
+    let env = env.restart().await;
+    env.pass().await;
+    assert_eq!(env.waiting_for(&report).await, "unknown");
+    env.comes_due(&report).await;
+    assert_eq!(env.waiting_for(&report).await, "sign_in");
+    env.assert_waits(&report).await;
+    env.sign_in().await;
+    env.assert_ran_late_once(&report).await;
+}
+
+/// The title is clipped at 120 characters and its spaces are flattened, so the notice names its
+/// routine by id. 100 characters is the longest name.
+#[tokio::test]
+async fn a_waiting_notice_names_its_routine_by_id_whatever_its_name() {
+    let mut env = setup(&[EngineId::Claude], true).await;
+    let (long, spaced) = ("R".repeat(100), "My  report");
+    for (name, title) in [(long.as_str(), format!("Routine \"{long}\" is waiti…")), (spaced, "Routine \"My report\" is waiting".into())] {
+        let routine = env.routine(name, daily(), None).await;
+        env.comes_due(&routine).await;
+        let told = env.notice_events();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(told[0]["title"], title);
+        assert_eq!((&told[0]["routine_id"], &told[0]["waiting_for"]), (&json!(routine), &json!("sign_in")), "{told:?}");
+    }
+}
+
+/// The notice of a run that failed names its routine too, and says nothing about waiting.
+#[tokio::test]
+async fn a_failed_notice_names_its_routine_by_id() {
+    let mut env = setup(&[EngineId::Claude], true).await;
+    let report = env.routine("Report", daily(), None).await;
+    ok(&env.app, "POST", &format!("/api/routines/{report}/run"), None).await;
+    let told = tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let event = env.notices.recv().await.unwrap();
+            if let Some(n) = notice(&event).filter(|n| n["kind"] == "routine_failed") {
+                return n;
+            }
+        }
+    })
+    .await
+    .expect("a notice that it failed");
+    assert_eq!(told["title"], "Routine \"Report\" failed");
+    assert_eq!(told["routine_id"], json!(report), "{told}");
+    assert_eq!(told.get("waiting_for"), None, "{told}");
 }

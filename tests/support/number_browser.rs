@@ -1,5 +1,6 @@
-//! A DevTools endpoint for clicks by number: one page whose control 3 reads what the test says.
-//! Used by `it/click_by_number_test.rs` and `mission_autofix_test.rs`.
+//! A DevTools endpoint for clicks by number: one page whose control 3 reads what the test says. The
+//! word "newsletter" matches that control too.
+//! Used by `it/click_by_number_test.rs`, `it/control_a_step_hits_test.rs` and `mission_autofix_test.rs`.
 #![allow(dead_code)]
 
 use axum::extract::{ws::Message as Frame, State, WebSocketUpgrade};
@@ -29,18 +30,28 @@ pub enum Click {
     Held,
 }
 
+/// How a page script ends that looks for "newsletter", or for words that end in it.
+const BY_WORD: &str = "newsletter\")";
+
 #[derive(Clone)]
 pub struct NumberBrowser {
     targets: Arc<Mutex<Vec<Value>>>,
     reads: Reads,
     click: Click,
+    /// Control 3 is a text field.
+    field: bool,
     /// How often the mouse button went down on the page.
     presses: Arc<AtomicUsize>,
 }
 
 impl NumberBrowser {
     pub fn new(reads: Reads, click: Click) -> Self {
-        Self { targets: Default::default(), reads, click, presses: Default::default() }
+        Self { targets: Default::default(), reads, click, field: false, presses: Default::default() }
+    }
+
+    /// Its control 3 is a text field, not a button.
+    pub fn with_a_field(self) -> Self {
+        Self { field: true, ..self }
     }
 
     pub fn clicks(&self) -> usize {
@@ -64,6 +75,22 @@ impl NumberBrowser {
                 Reads::Label(label) => json!({"result": {"value": format!("{label} / {label}")}}),
                 Reads::Nothing => json!({"result": {"value": null}}),
                 Reads::Silence => return None,
+            },
+            // The payment check's look at control 3, by its number or by a word of it
+            "Runtime.evaluate" if script.contains("card_fields") && (script.ends_with("(3)") || script.ends_with(BY_WORD)) => {
+                let target = match self.reads {
+                    Reads::Label(label) => {
+                        json!({"label": label, "kind": if self.field { "field" } else { "button" }, "takes_text": self.field})
+                    }
+                    Reads::Nothing => Value::Null,
+                    Reads::Silence => return None,
+                };
+                json!({"result": {"value": {"url": "https://example.com/", "target": target}}})
+            }
+            // A click by that word finds the control and says where it is
+            "Runtime.evaluate" if script.ends_with(BY_WORD) => match self.reads {
+                Reads::Nothing => json!({"result": {"value": {"match": null, "items": []}}}),
+                _ => json!({"result": {"value": {"match": {"label": "control 3", "x": 10, "y": 10, "clicked": false}, "items": []}}}),
             },
             // The click's own check of the control
             "Runtime.evaluate" if script.ends_with("(3, false)") => {

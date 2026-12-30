@@ -720,10 +720,11 @@ const REF_JS: &str = r#"function (ref, probe) {
 }"#;
 
 /// `refLabel(ref)` evaluated in the page: what control `ref` of the last list reads, by both of the
-/// names [`CLICKABLES_JS`] keeps for it, or null. One lookup: no page walk, nothing is touched.
+/// names [`CLICKABLES_JS`] keeps for it and its name for screen readers, or null. One lookup: no
+/// page walk, nothing is touched.
 const REF_LABEL_JS: &str = r#"function refLabel(ref) {
   var reg = window[Symbol.for('kwnt.refs')], item = reg && reg.items && reg.items[ref - 1];
-  return item ? item.label + ' / ' + (item.old || '') : null;
+  return item ? [item.label, item.old || '', Element.prototype.getAttribute.call(item.el, 'aria-label') || ''].join(' / ') : null;
 }"#;
 
 /// `function(target)`: a label or a ref to hover. Finds it (as a click would), keeps what is
@@ -814,12 +815,69 @@ const PAYMENT_SIGNALS_JS: &str = r#"function (needle) {
     var f = el.form || (el.closest && el.closest('form'));
     return f || null;
   }
-  // Where a form sends. A form answers `f.action`, `f.getAttribute` and the like with its field
-  // of that name when it has one, so these are read past its fields
-  function formAddress(f) {
-    var a = Element.prototype.getAttribute.call(f, 'action');
+  // The address a form or a button names. A form answers `f.action`, `f.getAttribute` and the like
+  // with its field of that name when it has one, so these are read past its fields
+  function address(el, attribute) {
+    var a = Element.prototype.getAttribute.call(el, attribute);
     if (!a) return '';
-    try { return new URL(a, Object.getOwnPropertyDescriptor(Node.prototype, 'baseURI').get.call(f)).href; } catch (e) { return a; }
+    try { return new URL(a, Object.getOwnPropertyDescriptor(Node.prototype, 'baseURI').get.call(el)).href; } catch (e) { return a; }
+  }
+  function formElements(f) {
+    return Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, 'elements').get.call(f);
+  }
+  // The addresses that the submit buttons Enter may press in a field name for themselves. That is
+  // the form's first one in page order; each says which form it belongs to, which counts those
+  // outside it too, and image buttons, which `f.elements` leaves out
+  function enterSendsTo(el, f) {
+    var field = el.tagName === 'LABEL' ? el.control : el;
+    if (!f || !field) return [];
+    var tag = field.tagName, type = tag === 'INPUT' ? field.type : '', all;
+    var oneLine = tag === 'SELECT' || (tag === 'INPUT' && ['submit', 'button', 'image', 'reset'].indexOf(type) < 0);
+    // In these the page's own script says what Enter does, so each button counts
+    var scripted = tag === 'TEXTAREA' || tag.indexOf('-') > 0 || (field.isContentEditable && ['BUTTON', 'A', 'SUMMARY', 'INPUT'].indexOf(tag) < 0);
+    if (!oneLine && !scripted) return [];
+    try { all = Node.prototype.getRootNode.call(f).querySelectorAll('button, input'); } catch (e) { all = formElements(f); }
+    var buttons = Array.prototype.filter.call(all, function (b) {
+      return b.form === f && (b.type === 'submit' || b.type === 'image');
+    });
+    function on(b) { return !b.matches(':disabled'); }
+    if (oneLine) {
+      // A disabled first button stops Enter in a text box (HTML standard, "Implicit submission").
+      // From a date, a checkbox and the like Chrome presses the first one that isn't disabled
+      if (!/^(text|search|email|password|tel|url|number)$/.test(type)) buttons = buttons.filter(on);
+      buttons = buttons.slice(0, 1).filter(on);
+    }
+    return buttons.map(function (b) { return address(b, 'formaction'); }).filter(Boolean);
+  }
+  // Whether Enter here searches, filters or picks from an open list, so it sends nothing: by the
+  // field's type and role, its form, or a name that starts with such a word ("Search mail", not
+  // "Message #search")
+  function looksUp(el, f) {
+    function attr(n) { return el.getAttribute(n) || ''; }
+    if ((el.type || '') === 'search' || /^searchbox$/i.test(attr('role')) || el.closest('[role="search" i], search')) return true;
+    // A dropdown outside a form only opens
+    if (el.tagName === 'SELECT' && !f) return true;
+    // An open list of suggestions with one marked: Enter takes that one
+    var root = el.getRootNode(), marked = attr('aria-activedescendant');
+    if (marked && attr('aria-expanded') === 'true' && root.getElementById && root.getElementById(marked)) return true;
+    if (f && /^get$/i.test(Element.prototype.getAttribute.call(f, 'method') || '')) return true;
+    if (/^(q|s|query)$/i.test(attr('name'))) return true;
+    var named = el.labels && el.labels[0] ? el.labels[0].innerText : '';
+    return [attr('aria-label'), named, attr('placeholder'), attr('data-placeholder'), attr('title'), attr('name'), el.id].some(function (n) {
+      return /^[^a-z]*(search|find|filter)(?![a-z])/i.test(n || '');
+    });
+  }
+  // The names of the submit buttons of a one-line field's form, the one Enter presses first. One
+  // empty name when the focus is where this can't look: another site's frame, a closed shadow root
+  function pressedByEnter(el, f) {
+    if (el.tagName === 'IFRAME' || (el.tagName.indexOf('-') > 0 && !el.hasAttribute('tabindex'))) return [''];
+    if (!f || (el.tagName !== 'INPUT' && el.tagName !== 'SELECT')) return [];
+    return Array.prototype.filter.call(formElements(f), function (b) {
+      return b.type === 'submit' && (b.tagName === 'BUTTON' || b.tagName === 'INPUT');
+    }).slice(0, 10).map(function (b) {
+      var name = b.getAttribute('aria-label') || (b.tagName === 'INPUT' ? b.value : b.innerText) || b.title || '';
+      return name.replace(/\s+/g, ' ').trim().slice(0, 80);
+    });
   }
   // made: the name is the page's words next to a control that had none (see CLICKABLES_JS)
   function describe(el, label, made) {
@@ -834,7 +892,7 @@ const PAYMENT_SIGNALS_JS: &str = r#"function (needle) {
     if (made && kind !== 'field' && !el.isContentEditable && role !== 'textbox') kind = 'button';
     var f = formOf(el), action = '', formCard = false;
     if (f) {
-      var a = el.getAttribute && el.getAttribute('formaction') ? el.formAction : formAddress(f);
+      var a = el.getAttribute && el.getAttribute('formaction') ? el.formAction : address(f, 'action');
       action = String(a || '');
       var inputs = Element.prototype.querySelectorAll.call(f, 'input');
       for (var i = 0; i < inputs.length; i++) if (isCard(inputs[i])) { formCard = true; break; }
@@ -846,13 +904,19 @@ const PAYMENT_SIGNALS_JS: &str = r#"function (needle) {
       if (h === 'INPUT') takesText = !held.readOnly && ['submit', 'button', 'image', 'reset', 'checkbox', 'radio', 'file'].indexOf(held.type) < 0;
       else takesText = h === 'TEXTAREA' || h === 'SELECT' || (h !== 'BUTTON' && h !== 'A' && h !== 'SUMMARY' && held.isContentEditable);
     }
-    return { label: label || '', kind: kind, in_form: !!f, form_action: action, form_card: formCard, card_field: isCard(el), made_name: !!made, takes_text: takesText };
+    return { label: label || '', kind: kind, in_form: !!f, form_action: action, form_card: formCard, card_field: isCard(el), made_name: !!made, takes_text: takesText,
+      enter_sends_to: enterSendsTo(el, f), enter_looks_up: looksUp(el, f), enter_presses: pressedByEnter(el, f) };
   }
   var target = null;
   if (needle) {
     var m = typeof needle === 'number' ? REF(needle, true) : CLICK(needle, true);
     var listed = typeof needle === 'number' && window[Symbol.for('kwnt.refs')];
-    if (m) target = describe(m.el, m.label, listed ? !!listed.items[needle - 1].made : m.made);
+    if (m) {
+      target = describe(m.el, m.label, listed ? !!listed.items[needle - 1].made : m.made);
+      // What the bot's list calls it, and its name for screen readers ("Go" may be "Submit order")
+      target.also_reads = [listed ? listed.items[needle - 1].label : m.item.label, Element.prototype.getAttribute.call(m.el, 'aria-label')]
+        .map(function (n) { return (n || '').replace(/\s+/g, ' ').trim().slice(0, 80); }).filter(Boolean);
+    }
   } else {
     var a = document.activeElement;
     try { while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement; } catch (e) {}

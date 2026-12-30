@@ -438,6 +438,18 @@ impl ActivityLog {
         })
     }
 
+    /// Whether the call with the engine's id `call` ended without running, by its card: the person
+    /// said no, or it stopped waiting with no answer. Never by what the tool or the bot said.
+    pub fn never_ran(&self, call: &str) -> bool {
+        let step = self.steps.iter().rev().find(|s| s.kind == "tool" && s.call_id.as_deref() == Some(call));
+        let card_stopped = |tool: &Option<String>| self.steps.iter().any(|s| s.kind == "approval" && s.status == "stopped" && s.tool == *tool);
+        step.is_some_and(|s| match s.status {
+            "declined" => true,
+            "failed" => s.detail.as_deref() == Some(crate::mcp::NOBODY_ANSWERED_STEP_DETAIL) && card_stopped(&s.tool),
+            _ => false,
+        })
+    }
+
     /// A note from kwnt itself, such as which engine can't show its thinking.
     pub fn note(&mut self, title: &str) -> Option<Step> {
         let i = self.push("note", "ok", title.to_string())?;
@@ -799,10 +811,11 @@ fn value_pending(head: &str, next: &str) -> Option<usize> {
     None
 }
 
-/// Where a bare `Bearer` in `head` starts whose value, also one behind a label (`Bearer token: …`),
-/// reaches into `next`. Only the part of `head` that can still be held is read.
+/// Where a bare `Bearer` in `head`, or an `Authorization` with its scheme or a label, starts whose value,
+/// also one behind a label (`Bearer token: …`), reaches into `next`. Only the part of `head` that can
+/// still be held is read.
 fn bearer_pending(head: &str, next: &str) -> Option<usize> {
-    use crate::profiles::classify::words_after_bearer;
+    use crate::profiles::classify::{scheme_end, words_after_bearer, words_of_authorization};
     let from = head.char_indices().rev().nth(MAX_HELD_THINKING).map_or(0, |(i, _)| i);
     // `next` starts a word of its own
     let gap = if head.ends_with(char::is_whitespace) { "" } else { " " };
@@ -810,16 +823,27 @@ fn bearer_pending(head: &str, next: &str) -> Option<usize> {
     let next_at = head.len() - from + gap.len();
     let is_name = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
     let lower = text[..next_at].to_ascii_lowercase();
-    lower.match_indices("bearer").find_map(|(at, word)| {
-        let end = at + word.len();
-        if (at > 0 && is_name(lower.as_bytes()[at - 1])) || is_name(lower.as_bytes()[end]) {
-            return None;
-        }
-        let value_end = words_after_bearer(&text, end)?.last()?.1;
+    let reaches = |at: usize, words: Option<Vec<(usize, usize)>>| {
+        let value_end = words?.last()?.1;
         // held from the start of its word, so `secret=(Bearer` is not cut in two
         let start = text[..at].rfind(char::is_whitespace).map_or(0, |i| i + text[i..].chars().next().map_or(1, char::len_utf8));
         (value_end >= next_at).then_some(from + start)
-    })
+    };
+    let bearer = lower.match_indices("bearer").find_map(|(at, word)| {
+        let end = at + word.len();
+        let whole = (at == 0 || !is_name(lower.as_bytes()[at - 1])) && !is_name(lower.as_bytes()[end]);
+        whole.then(|| reaches(at, words_after_bearer(&text, end)))?
+    });
+    let authorization = lower.match_indices("authorization").find_map(|(at, word)| {
+        let rest = &text[at + word.len()..];
+        let rest = rest.strip_prefix(['"', '\'']).unwrap_or(rest).trim_start_matches(' ');
+        let value = rest.strip_prefix([':', '=']).unwrap_or(rest).trim_start_matches(' ');
+        let value_at = text.len() - value.len();
+        // a `Bearer` behind the scheme word is looked at on its own above
+        let word = scheme_end(&text, value_at).and_then(|end| text[end..].trim_start_matches(' ').get(..7)).unwrap_or("");
+        (!word.eq_ignore_ascii_case("bearer ")).then(|| reaches(at, words_of_authorization(&text, value_at)))?
+    });
+    bearer.into_iter().chain(authorization).min()
 }
 
 enum Field {
@@ -1574,6 +1598,91 @@ mod tests {
             assert_eq!(redact(text, &[]), want);
             for live in streamed_every_way(text) {
                 assert_eq!(live, want, "{text}");
+            }
+        }
+    }
+
+    /// authorization-label-hides-its-value: the same after the scheme word of an `Authorization` value.
+    #[test]
+    fn a_label_after_an_authorization_scheme_hides_its_value_live_and_saved() {
+        assert_eq!(value_pending("A Authorization: Bearer token:", "tulip7 now"), Some(2));
+        assert_eq!(value_pending("A Authorization: Basic value :", "tulip7 now"), Some(2));
+        assert_eq!(value_pending("A Authorization: Bearer token: tulip7", "now and"), None);
+        for (text, want) in [
+            ("A Authorization: Bearer token: tulip7 now and more", "A Authorization: Bearer token: [redacted] now and more"),
+            ("A Authorization: Basic value: tulip7 now and more", "A Authorization: Basic [redacted] [redacted] now and more"),
+            ("A Authorization: Token value : tulip7 now and more", "A Authorization: Token [redacted] : [redacted] now and more"),
+            ("A Authorization: Bearer token: \"tulip7 x y\" now and more", "A Authorization: Bearer token: \"[redacted]\" now and more"),
+            ("A Authorization: Bearer token:\n\ntulip7\nnow and more", "A Authorization: Bearer token:\n\n[redacted]\nnow and more"),
+            ("A Authorization: Bearer tulip7 now and more", "A Authorization: Bearer [redacted] now and more"),
+        ] {
+            assert_eq!(redact(text, &[]), want);
+            for live in streamed_every_way(text) {
+                assert_eq!(live, want, "{text}");
+            }
+        }
+    }
+
+    /// label-without-a-scheme-word: the same for a label with a key's name right after `Authorization:`.
+    #[test]
+    fn a_label_right_after_authorization_hides_its_value_live_and_saved() {
+        for (text, want) in [
+            ("A Authorization: token: tulip7 now and more", "A Authorization: token: [redacted] now and more"),
+            ("A authorization: token : tulip7 now and more", "A authorization: token : [redacted] now and more"),
+            ("A Authorization: token=tulip7 now and more", "A Authorization: [redacted] now and more"),
+            ("A authorization = api_key = tulip7 now and more", "A authorization = api_key = [redacted] now and more"),
+            ("A Proxy-Authorization: api_key: tulip7 now and more", "A Proxy-Authorization: api_key: [redacted] now and more"),
+            ("A Authorization:token: tulip7 now and more", "A Authorization:token: [redacted] now and more"),
+            ("A --authorization token: Basic tulip7 now and more", "A --authorization token: Basic [redacted] now and more"),
+            ("A Authorization: \"token\": \"tulip7 x\" now and more", "A Authorization: \"token\": \"[redacted]\" now and more"),
+            ("A `Authorization: token: tulip7` now and more", "A `Authorization: token: [redacted]` now and more"),
+            ("A Authorization: token:\n\ntulip7\nnow and more", "A Authorization: token:\n\n[redacted]\nnow and more"),
+            ("A Authorization: token: étulip7é now and more", "A Authorization: token: [redacted] now and more"),
+        ] {
+            assert_eq!(redact(text, &[]), want);
+            for live in streamed_every_way(text) {
+                assert_eq!(live, want, "{text}");
+            }
+        }
+    }
+
+    /// label-without-a-scheme-word: what follows another word there stays readable.
+    #[test]
+    fn what_follows_another_word_right_after_authorization_stays_live_and_saved() {
+        for (text, want) in [
+            ("A Authorization: tulip7: no access and more", "A Authorization: [redacted] no access and more"),
+            ("A Authorization: required: yes and more", "A Authorization: [redacted] yes and more"),
+            ("Set `Authorization: $TOKEN`: then go on.", "Set `Authorization: [redacted]`: then go on."),
+        ] {
+            assert_eq!(redact(text, &[]), want);
+            for live in streamed_every_way(text) {
+                assert_eq!(live, want, "{text}");
+            }
+        }
+    }
+
+    /// authorization-label-hides-its-value: what follows a padded key or a placeholder there stays readable.
+    #[test]
+    fn what_follows_a_key_or_placeholder_after_an_authorization_scheme_stays_live_and_saved() {
+        for (text, want) in [
+            ("A Authorization: Basic {K} status=401 took 12ms", "A Authorization: Basic [redacted] status=401 took 12ms"),
+            ("A Authorization: Basic {K}\nHost: example.com", "A Authorization: Basic [redacted]\nHost: example.com"),
+            ("A Authorization: Basic {K}\n\nThe server said no.", "A Authorization: Basic [redacted]\n\nThe server said no."),
+            (
+                "curl -H \"Authorization: Basic {K}\" https://example.com/v1",
+                "curl -H \"Authorization: Basic [redacted]\" https://example.com/v1",
+            ),
+            ("Set `Authorization: Basic $TOKEN`:\nrestart the app.", "Set `Authorization: Basic [redacted]`:\nrestart the app."),
+            ("Set `Authorization: Basic <token>`: then go on.", "Set `Authorization: Basic [redacted]`: then go on."),
+        ] {
+            for key in ["dHVsaXA6dHVsaXA3OTE=", "dHVsaXA3dHVsaXA4dHVsaXA5dHVsaXAxdHVsaXAyMTI="] {
+                for scheme in ["Basic", "Bearer"] {
+                    let (text, want) = (text.replace("Basic", scheme).replace("{K}", key), want.replace("Basic", scheme));
+                    assert_eq!(redact(&text, &[]), want);
+                    for live in streamed_every_way(&text) {
+                        assert_eq!(live, want, "{text}");
+                    }
+                }
             }
         }
     }
