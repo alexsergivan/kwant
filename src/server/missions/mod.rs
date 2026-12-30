@@ -1377,7 +1377,7 @@ mod tests {
         }
         // Any other failure keeps today's line
         let today = "Failed: \"Compare three venues\" didn't pass its checks after 2 attempts. Retry it on the board.";
-        for why in [None, Some("the CLI exited"), Some("kwnt restarted twice while the hand-off ran"), Some("stream error: rate-limiting (HTTP 429)"), Some("Not logged in · Please run /login")] {
+        for why in [None, Some("the CLI exited"), Some("kwant restarted twice while the hand-off ran"), Some("kwnt restarted twice while the hand-off ran"), Some("stream error: rate-limiting (HTTP 429)"), Some("Not logged in · Please run /login")] {
             assert_eq!(failed_line("Compare three venues", 2, why, Some("Researcher"), Some("Assistant")), today, "{why:?}");
         }
     }
