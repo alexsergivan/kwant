@@ -174,7 +174,7 @@ test('a new space with no keys still offers every engine an account can be added
   );
   for (const id of ['anthropic_api', 'openai_api', 'xai_api']) {
     assert.match(card(html, id), /Add an account with a key/, `${id} offers a key account without opening a fold`);
-    assert.equal(summary(html, id), 'No key yet · Add a key below to use it');
+    assert.equal(summary(html, id), 'Add a key below to use it');
   }
   assert.match(card(html, 'codex'), /> Add account</);
   assert.match(html, /Not available on this computer \(1\)/, 'only Ollama is folded away');
@@ -209,5 +209,5 @@ test('R1 (design-check-r3): the built-in login title wraps instead of truncating
   const cls = (id) => html.match(new RegExp(`<span id="account-${id}-name" class="([^"]*)"`))[1];
   assert.doesNotMatch(cls('prf_system_claude'), /truncate|max-w-/);
   assert.match(cls('prf_system_claude'), /break-words/);
-  assert.match(cls('prf_personal'), /truncate max-w-\[12rem\]/);
+  assert.match(cls('prf_personal'), /truncate (?:sm:)?max-w-\[12rem\]/);
 });

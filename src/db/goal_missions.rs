@@ -6,7 +6,8 @@
 
 use super::{Database, DbError};
 use serde::Serialize;
-use sqlx::FromRow;
+use sqlx::sqlite::SqliteRow;
+use sqlx::{FromRow, Row};
 
 const TABLES: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS goal_mission_links (
@@ -82,6 +83,52 @@ pub struct GoalLapse {
     pub check_kind: Option<String>,
 }
 
+/// A stored attempt or goal that can't be read: what names it, never what is stored there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BadRow {
+    /// The attempt's row id; None for a goal.
+    pub attempt: Option<i64>,
+    pub goal_id: Option<String>,
+    pub why: String,
+}
+
+impl BadRow {
+    fn attempt(row: &SqliteRow, e: &sqlx::Error) -> Self {
+        Self { attempt: row.try_get("id").ok(), goal_id: row.try_get("goal_id").ok(), why: read_error(e) }
+    }
+
+    pub(super) fn goal(row: &SqliteRow, e: &sqlx::Error) -> Self {
+        Self { attempt: None, goal_id: row.try_get("id").ok(), why: read_error(e) }
+    }
+}
+
+/// Why a read failed, without the stored value: sqlx's own text can quote it.
+pub(crate) fn read_error(e: &sqlx::Error) -> String {
+    match e {
+        sqlx::Error::ColumnDecode { index, .. } => format!("column {}", index.trim_matches('"')),
+        sqlx::Error::Decode(_) => "a stored value".into(),
+        e => e.to_string(),
+    }
+}
+
+/// An open attempt as [`Database::open_attempts`] read it.
+#[derive(Debug, Clone)]
+pub struct OpenAttempt {
+    pub link: Result<GoalLink, BadRow>,
+    /// The space of its goal; None when that can't be read either.
+    pub space: Option<String>,
+}
+
+/// What withdrawing one attempt of a goal needs of it, and nothing else, so a damaged value beside
+/// these doesn't stop the goal from being deleted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Withdrawal {
+    pub mission_id: String,
+    pub investigate_task_id: String,
+    pub fix_task_id: String,
+    pub open: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct NewLink {
     pub goal_id: String,
@@ -92,6 +139,9 @@ pub struct NewLink {
     pub attempt: i64,
     pub incident_at: i64,
 }
+
+/// Closed links whose goal was met again while their mission is still active.
+const LEFTOVER: &str = "outcome = 'not_needed' AND mission_id IN (SELECT id FROM missions WHERE status = 'active')";
 
 const LINK_SELECT: &str = "SELECT id, goal_id, mission_id, investigate_task_id, fix_task_id, reason, attempt, incident_at, opened_at, closed_at, outcome, declined_at FROM goal_mission_links";
 
@@ -140,21 +190,72 @@ impl Database {
         Ok(sqlx::query_as(&format!("{LINK_SELECT} WHERE goal_id = ? ORDER BY id DESC LIMIT ?")).bind(goal_id).bind(limit).fetch_all(&self.pool).await?)
     }
 
+    /// The goal's closed links that were not needed while their mission is still active, oldest first.
+    pub async fn leftover_goal_links(&self, goal_id: &str) -> Result<Vec<GoalLink>, DbError> {
+        Ok(sqlx::query_as(&format!("{LINK_SELECT} WHERE goal_id = ? AND {LEFTOVER} ORDER BY id")).bind(goal_id).fetch_all(&self.pool).await?)
+    }
+
+    /// [`Self::leftover_goal_links`] of every goal, each read by itself.
+    pub async fn all_leftover_goal_links(&self) -> Result<Vec<Result<GoalLink, BadRow>>, DbError> {
+        let rows = sqlx::query(&format!("{LINK_SELECT} WHERE {LEFTOVER} ORDER BY id")).fetch_all(&self.pool).await?;
+        Ok(rows.iter().map(|r| GoalLink::from_row(r).map_err(|e| BadRow::attempt(r, &e))).collect())
+    }
+
     /// Every goal's link to the mission (open or closed), oldest first.
     pub async fn links_of_mission(&self, mission_id: &str) -> Result<Vec<GoalLink>, DbError> {
         Ok(sqlx::query_as(&format!("{LINK_SELECT} WHERE mission_id = ? ORDER BY id")).bind(mission_id).fetch_all(&self.pool).await?)
     }
 
-    /// Open remediations with the goal's `(space_id, folder, priority)`, for the whole server.
-    pub async fn open_goal_links(&self) -> Result<Vec<(GoalLink, String, String, i64)>, DbError> {
-        let rows = sqlx::query_as::<_, OpenRow>(
+    /// Every goal's open remediation, oldest first, each read by itself: one that can't be read
+    /// says so and takes no other with it. An error only when the list itself can't be read.
+    pub async fn open_attempts(&self) -> Result<Vec<OpenAttempt>, DbError> {
+        let rows = sqlx::query(
             "SELECT l.id, l.goal_id, l.mission_id, l.investigate_task_id, l.fix_task_id, l.reason, l.attempt, l.incident_at, l.opened_at,
-             l.closed_at, l.outcome, l.declined_at, g.space_id AS g_space, g.folder AS g_folder, g.priority AS g_priority
+             l.closed_at, l.outcome, l.declined_at, g.space_id AS g_space
              FROM goal_mission_links l JOIN goals g ON g.id = l.goal_id WHERE l.closed_at IS NULL ORDER BY l.id",
         )
         .fetch_all(&self.pool)
         .await?;
-        Ok(rows.into_iter().map(OpenRow::split).collect())
+        Ok(rows.iter().map(|r| OpenAttempt { link: GoalLink::from_row(r).map_err(|e| BadRow::attempt(r, &e)), space: r.try_get("g_space").ok() }).collect())
+    }
+
+    /// Every goal's open remediation, all of them or an error.
+    pub async fn open_goal_links(&self) -> Result<Vec<GoalLink>, DbError> {
+        self.open_attempts().await?.into_iter().map(|a| a.link.map_err(|b| DbError::Conflict(b.why))).collect()
+    }
+
+    /// Whether a goal other than `goal_id` has an open attempt on the mission.
+    pub async fn mission_shared(&self, mission_id: &str, goal_id: &str) -> Result<bool, DbError> {
+        Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM goal_mission_links WHERE mission_id = ? AND goal_id != ? AND closed_at IS NULL)").bind(mission_id).bind(goal_id).fetch_one(&self.pool).await?)
+    }
+
+    /// What deleting the goal has to withdraw: its open attempt first, then what earlier incidents
+    /// left on a mission that is still active.
+    pub async fn goal_withdrawals(&self, goal_id: &str) -> Result<Vec<Withdrawal>, DbError> {
+        // An open attempt's outcome isn't read: it has none
+        let rows: Vec<(String, String, String, bool, Option<String>)> = sqlx::query_as(
+            "SELECT mission_id, investigate_task_id, fix_task_id, closed_at IS NULL, CASE WHEN closed_at IS NULL THEN NULL ELSE outcome END
+             FROM goal_mission_links WHERE goal_id = ? AND (closed_at IS NULL OR mission_id IN (SELECT id FROM missions WHERE status = 'active'))
+             ORDER BY closed_at IS NOT NULL, id",
+        )
+        .bind(goal_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .filter(|r| r.3 || r.4.as_deref() == Some("not_needed"))
+            .map(|(mission_id, investigate_task_id, fix_task_id, open, _)| Withdrawal { mission_id, investigate_task_id, fix_task_id, open })
+            .collect())
+    }
+
+    /// The attempts of goals other than `goal_id` on the mission: whether each is open, and how a
+    /// closed one ended.
+    pub async fn mission_mates(&self, mission_id: &str, goal_id: &str) -> Result<Vec<(bool, Option<String>)>, DbError> {
+        Ok(sqlx::query_as("SELECT closed_at IS NULL, CASE WHEN closed_at IS NULL THEN NULL ELSE outcome END FROM goal_mission_links WHERE mission_id = ? AND goal_id != ?")
+            .bind(mission_id)
+            .bind(goal_id)
+            .fetch_all(&self.pool)
+            .await?)
     }
 
     /// Closes an open link with `outcome`; false if it was already closed.
@@ -393,45 +494,6 @@ impl Database {
         }
         sqlx::query("DELETE FROM goal_rechecks WHERE goal_id = ? OR after_goal_id = ?").bind(goal_id).bind(goal_id).execute(&self.pool).await?;
         Ok(())
-    }
-}
-
-#[derive(FromRow)]
-struct OpenRow {
-    id: i64,
-    goal_id: String,
-    mission_id: String,
-    investigate_task_id: String,
-    fix_task_id: String,
-    reason: String,
-    attempt: i64,
-    incident_at: i64,
-    opened_at: i64,
-    closed_at: Option<i64>,
-    outcome: Option<String>,
-    declined_at: Option<i64>,
-    g_space: String,
-    g_folder: String,
-    g_priority: i64,
-}
-
-impl OpenRow {
-    fn split(self) -> (GoalLink, String, String, i64) {
-        let link = GoalLink {
-            id: self.id,
-            goal_id: self.goal_id,
-            mission_id: self.mission_id,
-            investigate_task_id: self.investigate_task_id,
-            fix_task_id: self.fix_task_id,
-            reason: self.reason,
-            attempt: self.attempt,
-            incident_at: self.incident_at,
-            opened_at: self.opened_at,
-            closed_at: self.closed_at,
-            outcome: self.outcome,
-            declined_at: self.declined_at,
-        };
-        (link, self.g_space, self.g_folder, self.g_priority)
     }
 }
 

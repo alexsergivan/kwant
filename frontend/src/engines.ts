@@ -1,7 +1,8 @@
 // Engines: whether each way of running a model (a CLI, an API key, Ollama) can run right now, from
 // GET /api/engines, and the shared Engine → Model choice stored in a kwant's preferred_model.
+import { claudeNeedsSignIn } from './claudeLogin';
 import { aiNameHere } from './hosted';
-import { accountState, hasUsageLimits, isMistralModel, lacksKey, readyCustomAccounts, usageSummary, type Profile } from './profiles';
+import { accountState, accountsForCard, hasUsageLimits, isMistralModel, lacksKey, readyCustomAccounts, usageSummary, type Profile } from './profiles';
 
 export type EngineId = 'claude' | 'codex' | 'grok' | 'anthropic_api' | 'openai_api' | 'xai_api' | 'mistral_api' | 'ollama' | 'custom_api';
 export type EngineKind = 'cli' | 'api' | 'local';
@@ -33,6 +34,10 @@ export interface EngineInfo {
   uses?: { profile_id: string; label: string } | null;
   /** Never sent: set by withoutKeylessAccount when only an account without its key made it ready. */
   needs_key?: boolean;
+  /** Never sent: set by withRefusedKey, the name of the account whose key was refused. */
+  rejected_key?: string;
+  /** Never sent: set with it, how many of this AI's accounts had their key refused. */
+  rejected_count?: number;
 }
 
 /** What a kwant picks: the model family, whichever of its engines (CLI or key) can run it. */
@@ -89,9 +94,35 @@ export function withoutKeylessAccount(engines: EngineInfo[], profiles: Profile[]
   });
 }
 
-export function statusView(e: Pick<EngineInfo, 'status' | 'enabled' | 'ready' | 'needs_key'> & { kind?: EngineKind; id?: EngineId }): { label: string; tone: Tone } {
+/**
+ * The engines, with the account whose key was refused named on each API one that can't run. The server says "No API key"
+ * for it, as if there were none. `pinnedId`: the bot's own account, named first when several were refused. Custom API has
+ * its own check and words.
+ */
+export function withRefusedKey(engines: EngineInfo[], profiles: Profile[] | null | undefined, pinnedId: string | null = null, now = Date.now()): EngineInfo[] {
+  return engines.map((e) => {
+    if (e.kind !== 'api' || e.id === 'custom_api' || e.enabled === false || e.status === 'disabled' || e.status === 'checking' || isUsable(e)) return e;
+    const refused = accountsForCard(profiles ?? [], e.id).filter((p) => accountState(p, now).label === 'Key rejected');
+    const account = refused.find((p) => p.id === pinnedId) ?? refused[0];
+    return account ? { ...e, rejected_key: account.name, rejected_count: refused.length } : e;
+  });
+}
+
+/**
+ * The AIs whose refused key is why nothing can run, in the order given (engines from withRefusedKey). None while one is
+ * still being checked, and none when turning an AI on or signing in to Claude Code is the shorter way back.
+ */
+export function stoppedByRefusedKey(engines: EngineInfo[]): EngineInfo[] {
+  if (canRunNow(engines) !== false || engines.some((e) => e.enabled === false) || claudeNeedsSignIn(engines)) return [];
+  return engines.filter((e) => e.rejected_key);
+}
+
+const keyRejectedLine = (e: EngineInfo) => `The key for ${e.rejected_key} was rejected. Replace it in Settings.`;
+
+export function statusView(e: Pick<EngineInfo, 'status' | 'enabled' | 'ready' | 'needs_key' | 'rejected_key'> & { kind?: EngineKind; id?: EngineId }): { label: string; tone: Tone } {
   if (e.enabled === false || e.status === 'disabled') return { label: 'Off', tone: 'muted' };
   if (isUsable(e)) return { label: 'Ready', tone: 'ok' };
+  if (e.rejected_key) return { label: 'Key rejected', tone: 'error' };
   switch (e.status) {
     case 'ready':
       return { label: 'Ready', tone: 'ok' };
@@ -111,7 +142,7 @@ const RANK: Record<EngineStatus, number> = { ready: 0, checking: 1, error: 2, si
 
 /** Ready first, then ones that need attention, switched-off ones, and not installed last. Stable. */
 export function sortEngines(list: EngineInfo[]): EngineInfo[] {
-  const rank = (e: EngineInfo) => (e.enabled === false ? 4 : isUsable(e) ? 0 : RANK[e.status] === 0 ? 3 : RANK[e.status] ?? 1);
+  const rank = (e: EngineInfo) => (e.enabled === false ? 4 : isUsable(e) ? 0 : e.rejected_key ? RANK.error : RANK[e.status] === 0 ? 3 : RANK[e.status] ?? 1);
   return list
     .map((e, i) => ({ e, i }))
     .sort((a, b) => rank(a.e) - rank(b.e) || a.i - b.i)
@@ -249,7 +280,8 @@ export function familyOptions(engines: EngineInfo[], custom: CustomSource[] = []
 export type PickHealth =
   | { kind: 'ok' }
   | { kind: 'loading' }
-  | { kind: 'none_ready' }
+  /** Nothing can run; `reason` names the refused key when that is why. */
+  | { kind: 'none_ready'; reason?: string }
   /** The saved engine can't run now; `reason` is the first engine's explanation. */
   | { kind: 'engine_unavailable'; family: Family; reason: string | null }
   /** The engine can run but no longer offers this model. */
@@ -261,7 +293,11 @@ export function pickHealth(value: string, engines: EngineInfo[] | null, custom: 
   if (!engines) return { kind: 'loading' };
   const options = familyOptions(engines, custom);
   const pick = parsePick(value);
-  if (pick.family === 'auto') return options.length ? { kind: 'ok' } : { kind: 'none_ready' };
+  if (pick.family === 'auto') {
+    if (options.length) return { kind: 'ok' };
+    const [refused] = stoppedByRefusedKey(engines);
+    return refused ? { kind: 'none_ready', reason: keyRejectedLine(refused) } : { kind: 'none_ready' };
+  }
   if (pick.family === null) return { kind: 'unknown', value };
   const family = pick.family;
   const opt = options.find((o) => o.id === family);
@@ -271,9 +307,13 @@ export function pickHealth(value: string, engines: EngineInfo[] | null, custom: 
     if (mine.some((e) => e.status === 'checking' && e.enabled !== false)) return { kind: 'loading' };
     // The CLI that's installed but off says more than "No API key" on its API sibling.
     const installed = mine.filter((e) => e.status !== 'not_installed');
+    // A refused key says more than a CLI that isn't installed or isn't used; a signed-out or failing CLI keeps its words.
+    const refused = mine.find((e) => e.rejected_key);
     const reason = installed.some((e) => e.enabled === false) || (mine.length > 0 && mine.every((e) => e.enabled === false))
       ? 'Switched off in Settings'
-      : (installed.find((e) => e.detail) ?? mine.find((e) => e.enabled !== false && e.detail))?.detail ?? null;
+      : refused
+        ? installed.find((e) => e.detail && e !== refused && e.status !== 'ready')?.detail ?? keyRejectedLine(refused)
+        : (installed.find((e) => e.detail) ?? mine.find((e) => e.enabled !== false && e.detail))?.detail ?? null;
     return { kind: 'engine_unavailable', family, reason };
   }
   // A model list we can't see (a CLI that lists none) can't prove a model is gone.
@@ -377,6 +417,7 @@ export function engineSummary(e: EngineInfo, accounts: SummaryAccount[] = []): {
     return { text: e.kind === 'local' || accounts.length === 0 ? 'Off · Turn on to use it' : 'Off · Turn on, then sign in to an account', tone: 'muted' };
   }
   if (isUsable(e)) return e.uses ? { text: `Bots use ${e.uses.label === 'This machine' ? 'the sign-in on this computer' : e.uses.label}`, tone: 'ok' } : { text: 'Bots can use it', tone: 'ok' };
+  if (e.rejected_key) return { text: 'Replace the key below to use it', tone: 'error' };
   switch (e.status) {
     case 'checking':
       return { text: 'Checking…', tone: 'busy' };
@@ -385,7 +426,7 @@ export function engineSummary(e: EngineInfo, accounts: SummaryAccount[] = []): {
         return accounts.length
           ? { text: 'None of its servers answered · Check them below', tone: 'warn' }
           : { text: 'Add a server below: Agent Maestro (GitHub Copilot), OpenRouter, NVIDIA, llama.cpp, vLLM, LM Studio or any OpenAI- or Anthropic-compatible one', tone: 'muted' };
-      if (e.kind === 'api') return { text: 'No key yet · Add a key below to use it', tone: 'muted' };
+      if (e.kind === 'api') return { text: 'Add a key below to use it', tone: 'muted' };
       return { text: e.detail ?? (e.kind === 'local' ? 'Not running on this computer' : 'Not installed on this computer'), tone: 'muted' };
     case 'error':
       return { text: `${e.detail ?? 'The check failed'} · Try Re-check`, tone: 'error' };

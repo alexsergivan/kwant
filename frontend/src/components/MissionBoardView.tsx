@@ -1670,7 +1670,7 @@ export const WorkflowChangeBox: React.FC<{
         {change ? change.reason : item.text}
       </p>
       {change && by && (
-        <p className="text-meta text-warn/70">
+        <p className="text-meta text-warn/80">
           {by} proposed it {ago(change.created_at, now)}.
         </p>
       )}
@@ -1689,18 +1689,18 @@ export const WorkflowChangeBox: React.FC<{
       )}
       {same.length > 0 && (
         <details className="text-meta">
-          <summary className={`cursor-pointer text-warn/70 hover:text-warn rounded ${focusRing}`}>Unchanged ({same.length})</summary>
+          <summary className={`cursor-pointer text-warn/80 hover:text-warn rounded ${focusRing}`}>Unchanged ({same.length})</summary>
           <dl className="mt-1 space-y-1">
             {same.map((r) => (
               <div key={r.key} className="min-w-0">
-                <dt className="text-warn/70">{r.label}</dt>
+                <dt className="text-warn/80">{r.label}</dt>
                 <dd className="whitespace-pre-wrap break-words font-mono text-zinc-300">{r.before}</dd>
               </div>
             ))}
           </dl>
         </details>
       )}
-      {!change && <p className="text-meta text-warn/70">Loading the details…</p>}
+      {!change && <p className="text-meta text-warn/80">Loading the details…</p>}
       {onDecide && (
         <>
           <div className="flex flex-wrap gap-2" role="group" aria-label="Decide on this change">
@@ -1711,7 +1711,7 @@ export const WorkflowChangeBox: React.FC<{
               Reject
             </button>
           </div>
-          <p className="text-meta text-warn/70">Nothing changes until you approve.</p>
+          <p className="text-meta text-warn/80">Nothing changes until you approve.</p>
         </>
       )}
     </li>

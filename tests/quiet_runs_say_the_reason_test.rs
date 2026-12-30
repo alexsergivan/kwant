@@ -22,7 +22,10 @@ use kwnt::{
         spaces::SpaceId,
     },
     drivers::engines::{EngineId, DISABLED_SETTING, NO_ENGINE_MESSAGE},
-    profiles::{FailClass, ProfileStatus, ProviderFailure},
+    profiles::{
+        usage::{AccountUsage, UsageReading},
+        FailClass, ProfileStatus, ProviderFailure,
+    },
     server::{engine_routes, idea_jar},
 };
 use mock_atlassian::MockAtlassian;
@@ -68,22 +71,34 @@ async fn lost_sign_in() -> Env {
 
 /// As [`lost_sign_in`], with a signed-in Grok account next to it: Grok never reads a ticket.
 async fn lost_sign_in_beside_grok() -> Env {
+    let env = signed_out_beside_grok().await;
+    env.state.db.record_profile_failure(SYSTEM, "auth", None).await.unwrap();
+    env
+}
+
+/// This computer's own Claude login is out, no turn was refused, and a Grok account is signed in.
+async fn signed_out_beside_grok() -> Env {
     let env = only(&[EngineId::Claude, EngineId::Grok]).await;
-    let spare = NewLlmProfile {
+    add_grok(&env, "Spare", 50, true).await;
+    env.state.engines.record_failure(EngineId::Claude, &ProviderFailure { class: FailClass::Auth, retry_at: None, detail: String::new() });
+    env.state.profiles.set_status(SYSTEM, ProfileStatus { signed_in: Some(false), ..Default::default() });
+    env
+}
+
+/// Adds a signed-in or signed-out Grok account with its own login; answers its id.
+async fn add_grok(env: &Env, name: &str, priority: i64, signed_in: bool) -> String {
+    let account = NewLlmProfile {
         engine: "grok".into(),
-        name: "Spare".into(),
+        name: name.into(),
         kind: "cli_home".into(),
-        home_dir: Some(env.tmp.path().join("spare-login").to_string_lossy().to_string()),
-        priority: 50,
+        home_dir: Some(env.tmp.path().join(format!("{name}-login")).to_string_lossy().to_string()),
+        priority,
         enabled: true,
         is_default: false,
     };
-    let spare = env.state.db.create_profile(&SpaceId::default_space(), &spare).await.unwrap().id;
-    env.state.profiles.set_status(&spare, ProfileStatus { signed_in: Some(true), ..Default::default() });
-    env.state.engines.record_failure(EngineId::Claude, &ProviderFailure { class: FailClass::Auth, retry_at: None, detail: String::new() });
-    env.state.profiles.set_status(SYSTEM, ProfileStatus { signed_in: Some(false), ..Default::default() });
-    env.state.db.record_profile_failure(SYSTEM, "auth", None).await.unwrap();
-    env
+    let id = env.state.db.create_profile(&SpaceId::default_space(), &account).await.unwrap().id;
+    env.state.profiles.set_status(&id, ProfileStatus { signed_in: Some(signed_in), ..Default::default() });
+    id
 }
 
 async fn out_of_usage() -> Env {
@@ -348,6 +363,20 @@ async fn a_ticket_names_the_lost_sign_in_with_another_engine_on() {
     let _g = gateway_to(&m);
     assert_eq!(start(&env, &m, "A dark mode toggle.").await.1, cant_run(SIGN_IN));
     left_no_card(&env).await;
+}
+
+/// signed-out-asks-per-account: only kwant's own check found Claude signed out, and a Grok account
+/// was refused in a turn. Grok never reads a ticket, so Claude is the one named.
+#[tokio::test]
+async fn a_ticket_names_a_claude_found_signed_out_beside_a_refused_grok() {
+    let env = signed_out_beside_grok().await;
+    let reading = AccountUsage::new(UsageReading::default(), "check", Utc::now());
+    env.state.db.record_profile_usage(SYSTEM, &reading).await.unwrap();
+    let old = add_grok(&env, "Old", 60, false).await;
+    env.state.db.record_profile_failure(&old, "auth", None).await.unwrap();
+    let m = MockAtlassian::cloud().await;
+    let _g = gateway_to(&m);
+    assert_eq!(start(&env, &m, "A dark mode toggle.").await.1, cant_run(SIGN_IN));
 }
 
 /// Guard: a lead on Grok is still told to change it, whatever happened to Claude.
