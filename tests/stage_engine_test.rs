@@ -1613,6 +1613,57 @@ async fn push_everything_to_main_opens_no_change_and_joins_an_open_one() {
     assert!(step_prompts("LrLead").len() > steps_before, "the lead's turn is in the open change's step");
 }
 
+/// sent-back-only-when-something-is-missing: "just write instructions here" opened a change with
+/// that title, the right answer was sent back for a PR link, and another feature was then built
+/// under the title. It asks for words in the chat: one reply, no change, no step, no second go. An
+/// open change stays as it is, and "write the instructions in the README" still opens one.
+#[tokio::test]
+async fn instructions_written_in_the_chat_open_no_change_and_leave_an_open_one() {
+    let env = setup().await;
+    let bots = coding_pack("Wi");
+    let pairs: Vec<(&str, &str)> = bots.iter().map(|(n, t)| (n.as_str(), *t)).collect();
+    let names: Vec<String> = bots.iter().map(|(n, _)| n.clone()).collect();
+    let (team_id, channel, _) = team(&env, "wi-words", &pairs).await;
+    env.state.db.set_team_instructions(&team_id, &coding_instructions()).await.unwrap();
+    // A git project, so the turn has a delivery plan to check
+    std::fs::create_dir_all(team_folder(&env, "wi-words").join(".git")).unwrap();
+    let steps = "1. Unplug the lamp.\n2. Swap the bulb.\n3. Plug it back in.";
+    for n in &names {
+        behave(n, steps);
+    }
+
+    let got = who_gets(&env, &team_id, &channel, "just write instructions here", &names).await;
+    assert!(changes(&env, &team_id).await.is_empty(), "no change opens: {got:?}");
+    for n in &names {
+        assert!(step_prompts(n).is_empty(), "{n} got no step: {:?}", step_prompts(n));
+        assert!(prompts_of(n).iter().all(|p| !p.contains("The reply was missing")), "{n} got no second go");
+    }
+    let replies = reply_plans(&env, &channel).await;
+    assert_eq!(replies.len(), 1, "one ask, one reply: {replies:?}");
+    let (text, plan) = &replies[0];
+    assert_eq!(text, steps);
+    assert_eq!(plan["kind"].as_str(), Some("explain"), "{plan}");
+    assert!(plan["show"].as_array().is_some_and(|s| !s.iter().any(|x| x == "link")), "no link to check: {plan}");
+
+    // The same words with a place in the project are a change
+    behave("WiLead", "Plan: a short section in the README.");
+    let got = who_gets(&env, &team_id, &channel, "write the instructions in the README", &names).await;
+    assert_eq!(got, ["WiLead"], "the request goes to the lead");
+    let list = changes(&env, &team_id).await;
+    assert_eq!(list.len(), 1, "the README is a change: {list:?}");
+    assert!(list[0]["closed_at"].is_null(), "the change is open");
+
+    // Words for the chat inside it neither end it nor open another
+    behave("WiLead", steps);
+    let got = who_gets(&env, &team_id, &channel, "@WiLead just write instructions here", &names).await;
+    assert_eq!(got, ["WiLead"]);
+    let after = changes(&env, &team_id).await;
+    assert_eq!(after.len(), 1, "no second change: {after:?}");
+    assert_eq!(after[0]["change_id"], list[0]["change_id"], "the same change");
+    assert_eq!(after[0]["title"], list[0]["title"], "under its own title");
+    assert!(after[0]["closed_at"].is_null(), "still open: {}", after[0]);
+}
+
 /// The open waits `kwant` has in `channel`.
 async fn plain_waits(env: &Env, channel: &str, kwant: &str) -> Vec<kwnt::db::waiting::WaitingItem> {
     env.state.db.list_waiting(None).await.unwrap().into_iter().filter(|w| w.kwant_id == kwant && w.channel_id.as_deref() == Some(channel)).collect()
