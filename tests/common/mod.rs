@@ -50,6 +50,8 @@
 //!   calls and their results) before the reply; once per marker.
 //! - `HANGONCE:<tag>:<ms>`: after any `STREAMLINES`, wait that long before answering; once per tag
 //!   (a turn stopped mid-step).
+//! - `HOLDTURN:<tag>` in the current request (not the history): the turn goes on until the test ends it
+//!   ([`end_held`]), as a reply or as a CLI that dies.
 //! - `LATEERROR:<base64 text>`: after any `STREAMLINES` and `HANGONCE`, end with that text as claude's
 //!   error result ([`late_error_marker`]); an empty text dies with no result at all.
 //!   `LATEERRONCE:<base64 text>`: once per marker ([`late_error_once_marker`]), so a later turn that has it
@@ -238,6 +240,16 @@ ho_flag = ho and os.path.join(flags, "hung-" + ho[-1][0])
 if ho and not os.path.exists(ho_flag):
     open(ho_flag, "w").close()
     time.sleep(int(ho[-1][1]) / 1000.0)
+# HOLDTURN:<tag>: wait (up to 60 s) until the test writes held-<tag>; "fail" in it: die as FAILTURN does
+hd = re.findall(r"HOLDTURN:([A-Za-z0-9_]+)", req)
+if hd:
+    held = os.path.join(os.path.dirname(out_dir), "held-" + hd[-1])
+    for _ in range(1200):
+        if os.path.exists(held):
+            break
+        time.sleep(0.05)
+    if os.path.exists(held) and open(held).read() == "fail":
+        sys.exit(3)
 # LATEERROR:<base64>: then end with that text as claude's error result; with no text, just die
 le = re.findall(r"LATEERROR:([A-Za-z0-9+/=]*)", prompt)
 if le:
@@ -435,6 +447,15 @@ pub fn plan_replies(tag: &str, answers: &[&str]) {
     for (i, a) in answers.iter().enumerate() {
         std::fs::write(root.join(format!("seq-{tag}-{}", i + 1)), a).unwrap();
     }
+}
+
+/// Ends the turn that `HOLDTURN:<tag>` holds: it replies, or dies when `fails`.
+pub fn end_held(tag: &str, fails: bool) {
+    let root = prompts_dir().parent().unwrap();
+    // Moved into place, so the CLI never reads it half written
+    let (part, held) = (root.join(format!("part-{tag}")), root.join(format!("held-{tag}")));
+    std::fs::write(&part, if fails { "fail" } else { "reply" }).unwrap();
+    std::fs::rename(part, held).unwrap();
 }
 
 /// Every CLI invocation (all its arguments, one per line) whose text contains `marker`.

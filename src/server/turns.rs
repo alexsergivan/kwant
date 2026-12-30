@@ -209,6 +209,8 @@ pub struct TurnRegistry {
     pub awake: crate::pocket::tunnel::KeepAwake,
     /// When this kwant started: a message saved before it has no turn in here.
     pub started_at: chrono::DateTime<chrono::Utc>,
+    /// Who works in a channel now, for whom and on what.
+    pub at_work: super::at_work::AtWork,
 }
 
 impl Default for TurnRegistry {
@@ -245,7 +247,7 @@ impl Drop for Arriving {
 
 impl TurnRegistry {
     pub fn new(per_agent: usize, global: usize) -> Self {
-        Self { inner: Default::default(), limiter: Limiter::new(per_agent, global), awake: Default::default(), started_at: chrono::Utc::now() }
+        Self { inner: Default::default(), limiter: Limiter::new(per_agent, global), awake: Default::default(), started_at: chrono::Utc::now(), at_work: Default::default() }
     }
 
     /// The registry with `awake` as its keep-awake holder (pocket apps' own, so one caffeinate).
