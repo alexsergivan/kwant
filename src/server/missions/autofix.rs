@@ -237,11 +237,47 @@ pub(super) async fn open_step(state: &AppState, task_id: &str) -> Result<Option<
     Ok(state.db.open_browser_step(task_id).await?.map(|s| busy_retry::saved_failure(&s)))
 }
 
-/// Whether the task's latest run left a browser step open that may have reached outside
-/// ([`open_step`]), or failed on one or after a step that may have, and nothing put the task back
-/// since: only the person can tell whether that step went through.
+/// What the person checks before a task runs again.
+pub(super) enum ToCheck {
+    /// A browser step that may have gone out ([`open_step`]), in kwnt's give-up words.
+    OpenStep(String),
+    /// Its run did more than read or change files in the task's folder ([`run_again::task_acted`]).
+    Acted,
+}
+
+impl ToCheck {
+    /// What the person must do.
+    pub(super) fn fix(&self) -> &'static str {
+        match self {
+            ToCheck::OpenStep(_) => BUSY_OUTWARD_FIX,
+            ToCheck::Acted => run_again::CHECK_FIRST,
+        }
+    }
+
+    /// The failure of a run that ended because of `why`. An open step is named first; for the rest
+    /// [`fix`](Self::fix) stands next to it on the board.
+    pub(super) fn failure(&self, why: &str) -> String {
+        match self {
+            ToCheck::OpenStep(step) => format!("{step}: {why}"),
+            ToCheck::Acted => why.to_string(),
+        }
+    }
+}
+
+/// What the task's latest run left for the person to check, however it ended: the one answer for
+/// everything that would start a task of the board again. `None` once it was put back.
+pub(super) async fn to_check(state: &AppState, task_id: &str) -> Result<Option<ToCheck>, DbError> {
+    if let Some(step) = open_step(state, task_id).await? {
+        return Ok(Some(ToCheck::OpenStep(step)));
+    }
+    Ok(run_again::task_acted(&state.db, task_id).await?.then_some(ToCheck::Acted))
+}
+
+/// Whether the task's latest run left something to check ([`to_check`]), or failed on a browser step
+/// or after a step that may have reached outside, and nothing put the task back since: only the
+/// person can tell whether that went through.
 pub(super) async fn may_have_sent(state: &AppState, task_id: &str) -> Result<bool, DbError> {
-    if state.db.open_browser_step(task_id).await?.is_some() {
+    if to_check(state, task_id).await?.is_some() {
         return Ok(true);
     }
     let failures = state.db.failures_of(task_id).await?;
@@ -286,9 +322,13 @@ pub fn runs_again_after(error: &str) -> bool {
     busy_retry::gave_up(error).is_none() && strategy_for(classify("routine", "error", error)) != "none"
 }
 
-/// Why AutoFix leaves a failed routine run alone whatever its error, if it does
-/// ([`run_again::left_alone`]).
+/// Why AutoFix leaves a failed task alone whatever its error, if it does: a routine's run
+/// ([`run_again::left_alone`]), or a task of the board whose run did something to check first
+/// ([`run_again::task_acted`]; also when that can't be read).
 async fn left_alone(state: &AppState, task: &Task) -> Option<&'static str> {
+    if retried_in_place(task) {
+        return run_again::task_acted(&state.db, &task.id).await.unwrap_or(true).then_some(run_again::NOT_AGAIN);
+    }
     let run = task.source_id.as_deref().filter(|_| task.source_kind == "routine")?;
     run_again::left_alone(state, run).await
 }
@@ -299,6 +339,9 @@ fn fix_of(failure: &Failure) -> Option<&'static str> {
     let (summary, excerpt) = (failure.summary.as_str(), failure.excerpt.as_deref());
     busy_fix(summary, excerpt).or_else(|| declined_fix(summary, excerpt)).or_else(|| fix_text(&failure.class))
 }
+
+/// The reason of an attempt the person asked for: they decided, so nothing is left to check.
+const ASKED: &str = "the person asked for this retry";
 
 /// What the person must do when AutoFix stopped short of the retry budget.
 pub const RECOVERY_BUDGET_FIX: &str = "Retry budget used up: raise it or retry by hand.";
@@ -1058,6 +1101,14 @@ async fn execute(state: &AppState, a: &Attempt) {
         emit_task(state, &task).await;
         return;
     }
+    // The failed run's turn may have gone on after this was planned (its lease ran out first)
+    if retried_in_place(&task) && a.reason != ASKED {
+        if let Some(why) = left_alone(state, &task).await {
+            let _ = state.db.move_attempt(a, "scheduled", "skipped", Some(why)).await;
+            emit_task(state, &task).await;
+            return;
+        }
+    }
     // Today's spending stop: the attempt stays scheduled ([`run_due`] starts it once it lifts),
     // and the task's history says why once a day
     if let Some(why) = crate::server::spend_stop::held(state, &task.space_id).await {
@@ -1312,10 +1363,17 @@ pub async fn needs_you(state: &AppState, task: &Task) -> Vec<Value> {
             };
             items.push(json!({"kind": "autofix_suggested", "id": a.id, "text": cut(&text, 200)}));
         }
-        // A step its run left open comes first: the bot may have blocked the task with no failure
-        let open = state.db.open_browser_step(&task.id).await.ok().flatten().is_some();
-        if open {
-            items.push(json!({"kind": "fix_needed", "id": last.map_or(&task.id, |f| &f.id), "text": BUSY_OUTWARD_FIX}));
+        // What its run left to check comes first. An open step also when the run has no failure: the bot
+        // may have blocked the task. Anything else only when that run failed, not when the person
+        // stopped it or the bot blocked the task itself
+        let run = state.db.latest_claim(&task.id).await.ok().flatten();
+        let failed = last.is_some_and(|f| f.class != crate::db::autofix::STOPPED_CLASS && run.is_none_or(|r| r.claimed_at <= f.created_at.timestamp_millis()));
+        let check = to_check(state, &task.id).await.ok().flatten().filter(|c| failed || matches!(c, ToCheck::OpenStep(_)));
+        if let Some(check) = check {
+            // What its failure itself needs (a sign-in, say) follows
+            let also = last.filter(|_| matches!(check, ToCheck::Acted)).and_then(|f| fix_text(&f.class));
+            let text = also.map_or_else(|| check.fix().to_string(), |also| format!("{} {also}", check.fix()));
+            items.push(json!({"kind": "fix_needed", "id": last.map_or(&task.id, |f| &f.id), "text": text}));
         } else if let Some(f) = last {
             let over_budget = || async {
                 let attempts = state.db.attempts_of(&task.id).await.unwrap_or_default();
@@ -1411,7 +1469,7 @@ pub async fn run_autofix(State(state): State<AppState>, RawQuery(q): RawQuery, h
         let a = match (attempts.iter().rev().find(|a| a.failure_id == failure.id && a.status == "suggested"), live) {
             (_, Some(live)) => live.clone(),
             (Some(s), None) => {
-                if !state.db.move_attempt(s, "suggested", "scheduled", Some("the person asked for this retry")).await.map_err(internal)? {
+                if !state.db.move_attempt(s, "suggested", "scheduled", Some(ASKED)).await.map_err(internal)? {
                     return Err(conflict("the retry changed meanwhile; look at it again"));
                 }
                 state.db.get_attempt(&s.id).await.map_err(internal)?.ok_or_else(|| not_found("autofix"))?
@@ -1428,7 +1486,7 @@ pub async fn run_autofix(State(state): State<AppState>, RawQuery(q): RawQuery, h
                     idempotency_key: key(&t.id, &failure.id, strategy),
                     status: "scheduled",
                     not_before: None,
-                    reason: "the person asked for this retry".into(),
+                    reason: ASKED.into(),
                 };
                 match state.db.insert_attempt(&new).await {
                     Ok(Some(a)) => a,

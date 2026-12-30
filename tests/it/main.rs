@@ -131,6 +131,9 @@ mod routine_runs_again_when_safe_test;
 // Groups 5 and 6: which busy looks kwant tries again by itself inside a run
 mod busy_look_runs_again_when_safe_test;
 
+// Groups 5 and 6: which failed tasks of the board kwant starts again by itself
+mod board_task_runs_again_when_safe_test;
+
 // Groups 5 and 6: a Framework review whose rounds are used up
 mod review_rounds_used_up_test;
 
