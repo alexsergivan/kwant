@@ -67,10 +67,12 @@ fn is_ollama(model: &str) -> bool {
 /// The model id to send. A model picked for the turn wins. Otherwise routing ids are resolved:
 /// "local_ollama" to a pulled model, and a bare family ("claude", "codex", "grok") to the
 /// provider's model of the effort's tier from its own model list, since none of those names is a
-/// model the provider knows. `Err` when no model can be found.
+/// model the provider knows. `wish` picks from that list instead of the effort, and is never sent as it
+/// is: without the list there is nothing to match it against. `Err` when no model can be found.
 async fn api_model_name(
     target_model: &str,
     picked: Option<&str>,
+    wish: Option<&super::engines::ModelWish>,
     url: &str,
     api_key: Option<&str>,
     effort: &str,
@@ -96,12 +98,17 @@ async fn api_model_name(
         Some(key) => list_api_models(engine, url, key).await,
         None => Vec::new(),
     };
+    let wish = wish.filter(|_| !listed.is_empty());
     // Mistral's tier models are known by name: a list that didn't load still picks one
     if listed.is_empty() && engine == super::engines::EngineId::MistralApi {
         listed = super::engines::mistral_fallback_models();
     }
     let tier = super::engines::Tier::from_effort(effort);
-    match super::engines::choose_model(&listed, None, tier) {
+    let choice = match wish {
+        Some(wish) => wish.choose(&listed, tier),
+        None => super::engines::choose_model(&listed, None, tier),
+    };
+    match choice {
         Some(m) => Ok(m.id),
         None if engine == super::engines::EngineId::AnthropicApi => Ok(DEFAULT_CLAUDE_MODEL.into()),
         None => Err(format!(
@@ -2004,6 +2011,8 @@ pub struct ApiDriver {
     /// [`hosted_alias`], keeps the cost the gateway reports, and shows the gateway's sentence
     /// or [`NOT_ANSWERING`], never its address.
     hosted_ai: bool,
+    /// The bot's own model, for a turn that comes without one (see [`Driver::wish_model`]).
+    wish: Option<super::engines::ModelWish>,
 }
 
 impl ApiDriver {
@@ -2015,6 +2024,7 @@ impl ApiDriver {
             env_keys: true,
             custom_base: None,
             hosted_ai: false,
+            wish: None,
         }
     }
 
@@ -2559,7 +2569,7 @@ impl Driver for ApiDriver {
                     "This Custom API account has no model to run: enter a model id for it under Settings › This space › Apps & accounts, or pin one on the bot (\"custom:<model>\").".into(),
                 ));
             }
-            let model = match api_model_name(target_model, input.model.as_deref(), &url, api_key.as_deref(), effort).await {
+            let model = match api_model_name(target_model, input.model.as_deref(), self.wish.as_ref(), &url, api_key.as_deref(), effort).await {
                 Ok(m) => m,
                 Err(why) => return Err(DriverError::Execution(why)),
             };
@@ -2803,6 +2813,10 @@ impl Driver for ApiDriver {
     /// An API turn's only tools are kwant's and its MCP servers': no shell, no file reads (#715)
     fn needs_folder_tools(&self) -> bool {
         true
+    }
+
+    fn wish_model(&mut self, wish: super::engines::ModelWish) {
+        self.wish = Some(wish);
     }
 }
 
@@ -5676,3 +5690,7 @@ printf '%s\n' '{"method":"exited"}' >> "$DIR/read.jsonl""#;
 #[cfg(test)]
 #[path = "api_mistral_tests.rs"]
 mod mistral_tests;
+
+#[cfg(test)]
+#[path = "api_model_wish_tests.rs"]
+mod model_wish_tests;

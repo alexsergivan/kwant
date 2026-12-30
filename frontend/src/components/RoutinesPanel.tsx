@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { checkFirstNote, routineRunNote } from '../spendStop';
 import { CHECK_LINE } from '../askHere';
 import { MoveTip } from './SpaceMoveBits';
@@ -848,6 +848,13 @@ export const RoutineRow: React.FC<{
   );
 };
 
+/** What the add box holds while the page is drawn anew: its words, and the selection if it had the focus. */
+export interface AddBoxKept {
+  text: string;
+  selection: [number, number] | null;
+}
+export const emptyAddBox = (): AddBoxKept => ({ text: '', selection: null });
+
 /**
  * Routines for one kwant (`kwantId`) or for everyone. Live: refetches on `routine_run`. The
  * everyone list also shows the routines kwant suggests (Automation Discovery) on top.
@@ -866,15 +873,33 @@ export const RoutinesPanel: React.FC<{
   /** new-look 4b: the Routines page shows the add row ("Add a routine, like …, press Enter"); 'short' on the phone:
    *  just "Add a routine", which fits at every width and text size. The Enter button beside it says the rest. */
   addRow?: boolean | 'short';
+  /** The add box's words, held by the app: crossing 768 px (a turned phone) draws this page in another place. */
+  addBoxKept?: React.RefObject<AddBoxKept>;
   /** away-p1b-move-ui: the open space, for History's one-time move tip. */
   space?: Space | null;
-}> = ({ kwantId, kwants, channels, focus, onOpenSettings, onOpenRunResult, onOpenRunCard, addRow = false, space }) => {
+}> = ({ kwantId, kwants, channels, focus, onOpenSettings, onOpenRunResult, onOpenRunCard, addBoxKept, addRow = false, space }) => {
   const [routines, setRoutines] = useState<Routine[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [editing, setEditing] = useState<Routine | 'new' | null>(null);
   // new-look 4b: the add row's words. Until a sentence can become a draft (PR 6c), Enter opens New routine with them
   // in Instructions; `addSeed` changes per Enter so the form starts fresh with the new words.
-  const [addText, setAddText] = useState('');
+  const [addText, setAddText] = useState(() => addBoxKept?.current.text ?? '');
+  const addBoxRef = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    if (addBoxKept) addBoxKept.current.text = addText;
+  }, [addBoxKept, addText]);
+  useLayoutEffect(() => {
+    if (!addBoxKept) return;
+    const was = addBoxKept.current.selection;
+    if (was) {
+      addBoxRef.current?.focus({ preventScroll: true });
+      addBoxRef.current?.setSelectionRange(...was);
+    }
+    return () => {
+      const box = addBoxRef.current;
+      addBoxKept.current.selection = box && box === document.activeElement ? [box.selectionStart ?? 0, box.selectionEnd ?? 0] : null;
+    };
+  }, [addBoxKept]);
   const [addSeed, setAddSeed] = useState<{ text: string; n: number } | null>(null);
   // Which control opened New routine, so a closing form gives focus back to it (the add row or the New routine button).
   const newFrom = useRef<'add' | 'button'>('button');
@@ -979,6 +1004,7 @@ export const RoutinesPanel: React.FC<{
         >
           <Plus size={15} className="shrink-0 text-zinc-500" aria-hidden="true" />
           <input
+            ref={addBoxRef}
             value={addText}
             onChange={(e) => setAddText(e.target.value)}
             disabled={kwants.length === 0}

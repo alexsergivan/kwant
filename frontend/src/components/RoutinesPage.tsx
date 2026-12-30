@@ -4,7 +4,7 @@ import { PageHeader } from './PageHeader';
 import type { Channel, Kwant } from './Sidebar';
 import type { NotifiedChat } from '../chatTarget';
 import type { MessageTarget } from './DoneDetail';
-import { RoutinesPanel, type RoutineFocus } from './RoutinesPanel';
+import { RoutinesPanel, type AddBoxKept, type RoutineFocus } from './RoutinesPanel';
 import type { Space } from '../spaces';
 
 /**
@@ -23,7 +23,8 @@ export const RoutinesPage: React.FC<{
   onOpenRunCard?: (t: NotifiedChat) => void;
   /** away-p1b-move-ui (#1728): the open space, so History's one-time "Keep it running on a server" tip can show here. */
   space?: Space | null;
-}> = ({ kwants, channels, focus, phone, onBack, onOpenSettings, onOpenRunResult, onOpenRunCard, space }) => (
+  addBoxKept?: React.RefObject<AddBoxKept>;
+}> = ({ kwants, channels, focus, phone, onBack, onOpenSettings, onOpenRunResult, onOpenRunCard, space, addBoxKept }) => (
   <main className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-surface-main" aria-labelledby="routines-page-title" data-routines-page>
     <PageHeader
       titleId="routines-page-title"
@@ -39,7 +40,7 @@ export const RoutinesPage: React.FC<{
     />
     <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-5 pt-6 md:px-10">
       <div className="max-w-5xl">
-        <RoutinesPanel kwants={kwants} channels={channels} focus={focus} addRow={phone ? 'short' : true} onOpenSettings={onOpenSettings} onOpenRunResult={onOpenRunResult} onOpenRunCard={onOpenRunCard} space={space} />
+        <RoutinesPanel kwants={kwants} channels={channels} focus={focus} addRow={phone ? 'short' : true} addBoxKept={addBoxKept} onOpenSettings={onOpenSettings} onOpenRunResult={onOpenRunResult} onOpenRunCard={onOpenRunCard} space={space} />
       </div>
     </div>
   </main>
