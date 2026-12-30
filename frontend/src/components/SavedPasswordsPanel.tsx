@@ -401,7 +401,7 @@ export const SavedLoginRow: React.FC<RowProps> = ({
             <button type="button" autoFocus onClick={() => setConfirmDelete(false)} className="px-2.5 py-1 rounded text-meta bg-zinc-800 hover:bg-zinc-700 text-zinc-200">
               Keep
             </button>
-            <button type="button" disabled={deleting} onClick={remove} className="px-2.5 py-1 rounded text-meta font-semibold bg-bad-soft hover:bg-bad/25 text-bad disabled:opacity-50">
+            <button type="button" disabled={deleting} onClick={remove} className="px-2.5 py-1 rounded text-meta font-semibold bg-bad-soft kw-hover-bad text-bad disabled:opacity-50">
               {deleting ? 'Deleting…' : 'Delete'}
             </button>
           </div>

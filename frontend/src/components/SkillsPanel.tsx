@@ -23,7 +23,7 @@ const smallBtn =
   'inline-flex items-center gap-1 px-2 py-1 rounded-md text-meta font-medium border transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
 const quietBtn = `${smallBtn} border-zinc-700/70 bg-zinc-800/70 text-zinc-200 hover:bg-zinc-700`;
 const goBtn = `${smallBtn} border-ok/40 bg-ok-soft text-ok font-semibold hover:bg-ok/25`;
-const dangerBtn = `${smallBtn} border-bad/30 bg-bad/10 text-bad hover:bg-bad/20`;
+const dangerBtn = `${smallBtn} border-bad/30 bg-bad-soft text-bad kw-hover-bad`;
 const inputClass =
   'w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-meta text-zinc-100 placeholder-zinc-600 focus:border-sky-500 focus:outline-none transition-colors';
 
@@ -478,6 +478,7 @@ export const ActiveSkill: React.FC<{ skill: Skill; initialPending?: boolean }> =
           </span>
           {skill.description && <span className="block mt-0.5 pl-[18px] text-meta text-zinc-400 break-words">{skill.description}</span>}
         </button>
+        {/* On a phone the button is 44 x 44 around its 32 x 18 track, more to the right: Chrome gives a tap within 5 px of the name's icon to the name. */}
         <button
           type="button"
           role="switch"
@@ -485,11 +486,15 @@ export const ActiveSkill: React.FC<{ skill: Skill; initialPending?: boolean }> =
           aria-label={`${skill.name}: ${enabled ? 'on' : 'off'}`}
           disabled={busy}
           onClick={() => run(() => skillsApi.patch(skill.id, { enabled: !enabled }))}
-          className={`relative shrink-0 mt-0.5 w-8 h-[18px] rounded-full border transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 ${
-            enabled ? 'bg-sky-600 border-transparent' : 'bg-zinc-800 border-zinc-700'
-          }`}
+          className="group shrink-0 mt-0.5 max-sm:-ml-0.5 max-sm:-mr-2.5 max-sm:-mt-[11px] max-sm:-mb-[13px] max-sm:pl-0.5 max-sm:pr-2.5 max-sm:py-[13px] disabled:opacity-50 focus-visible:outline-none"
         >
-          <span className={`absolute top-[2px] w-3 h-3 rounded-full bg-white transition-all ${enabled ? 'left-[16px]' : 'left-[2px]'}`} aria-hidden="true" />
+          <span
+            className={`relative block w-8 h-[18px] rounded-full border transition-colors group-focus-visible:outline group-focus-visible:outline-2 group-focus-visible:outline-sky-500 ${
+              enabled ? 'bg-sky-600 border-transparent' : 'bg-zinc-800 border-zinc-700'
+            }`}
+          >
+            <span className={`absolute top-[2px] w-3 h-3 rounded-full bg-white transition-all ${enabled ? 'left-[16px]' : 'left-[2px]'}`} aria-hidden="true" />
+          </span>
         </button>
       </div>
       {shownOf(skill) && !editing && <ShownLine skill={skill} shown={shownOf(skill)!} />}

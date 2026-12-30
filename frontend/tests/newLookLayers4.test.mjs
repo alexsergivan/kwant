@@ -28,7 +28,7 @@ test('recipe: ::before carries fill + highlight + shadow; only opacity transitio
   assert.match(before, /transition:\s*opacity var\(--kw-dur-select\) var\(--kw-ease-out\)/);
   assert.match(css, /\.kw-raise\.kw-raise-on::before\s*\{\s*opacity:\s*1/);
   assert.match(css, /\.kw-raise\.kw-raise-on\s*\{[^}]*font-weight:\s*600/);
-  assert.match(css, /\.kw-raise\.kw-raise-on \.lucide\s*\{[^}]*--kw-accent-ink-rgb/);
+  assert.match(css, /\.kw-raise\.kw-raise-on \.lucide(?::not\(:where\(\.kw-sl-icon(?:, \.kw-shield)?\)\))?\s*\{[^}]*--kw-accent-ink-rgb/);
   assert.match(css, /prefers-reduced-motion: reduce\)[\s\S]*?\.kw-raise::before\s*\{\s*transition:\s*none/);
   assert.match(css, /:root\[data-motion='reduce'\] \.kw-raise::before\s*\{\s*transition:\s*none/);
   assert.doesNotMatch(css.slice(css.indexOf('new-look-layers 4')), /transition:[^;]*(background|box-shadow)/);

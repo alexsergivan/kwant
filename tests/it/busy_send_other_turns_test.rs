@@ -4,6 +4,8 @@
 //! results turn of a lead that works on a hand-off itself, and the turns kwant continues once at the
 //! model-call limit. Nothing runs again by itself, and whoever reads that turn is told once to check
 //! the step first.
+//!
+//! no-second-ask-after-a-refusal: a reply the model declined isn't run again for its busy step either.
 
 use crate::chat_busy_send_test::{ended_in, not_run_again, replies, CHECK};
 use crate::common::*;
@@ -169,6 +171,20 @@ async fn a_hand_off_out_of_model_calls_after_a_busy_send_is_not_continued() {
     ran_once(&env, "BSOCAPPED").await;
     assert_eq!(status, "failed", "{error}");
     assert!(error.contains(CHECK), "{error}");
+}
+
+/// A guard, green before the change too: only an engine's own error in the continuation fails a
+/// hand-off (`declined_request_test`). When its model just died, the first part is the result, as before.
+#[tokio::test]
+async fn a_hand_off_whose_continuation_died_keeps_its_first_part() {
+    let env = setup().await;
+    let id = hand_off(&env, "Write it BSOHALF CAPDIES:bsohalf").await;
+    let (status, error) = settled(&env, &id).await;
+    assert_eq!(status, "completed", "{error}");
+    assert_eq!(invocations_with("BSOHALF").iter().filter(|p| p.contains(OUT_OF_CALLS)).count(), 1);
+    let thread = env.state.db.get_delegation(&id).await.unwrap().unwrap().thread_id;
+    let said = messages(&env, &thread).await;
+    assert!(said.iter().any(|m| m.text.contains("partial bsohalf")), "{said:#?}");
 }
 
 // The same in the other turns kwant continues once: the one an emoji on a bot's question starts, the
@@ -527,4 +543,37 @@ async fn a_continuation_that_ends_on_a_busy_send_asks_once() {
     end.keeps_one_ask(CHECK);
     assert!(end.parked.is_empty(), "{:?}", end.parked);
     assert_eq!(runs_with(OUT_OF_CALLS, "bsofirst"), 1, "it is continued only once");
+}
+
+// A reply the model declined
+
+const DECLINED: &str = "⚠️ This request was declined by Claude Opus 5.5, so there's no answer. Steps already run weren't undone, so check them first. Then word it differently, or pick another model for this bot.";
+
+/// Bot A's model declines after its last browser step, `step`, met a busy browser.
+async fn declined_after(env: &Env, tag: &str, step: Value) {
+    send_direct(env, &env.a, &format!("Read the page HANGONCE:{tag}:2500 {}", late_error_marker(DECLINED)), json!({})).await;
+    busy_step(env, &env.a, &step).await;
+    wait_reply(env, &env.a, "This request was declined by").await;
+}
+
+/// The retry would send the declined message again.
+#[tokio::test]
+async fn a_declined_reply_is_not_run_again_for_its_harmless_busy_step() {
+    let env = setup().await;
+    let rx = env.state.event_sender.subscribe();
+    declined_after(&env, "bsodeclined", harmless()).await;
+    let end = ended_in(&env, rx, &env.a).await;
+    not_run_again(&env, &end, "HANGONCE:bsodeclined").await;
+    assert!(end.asks.is_empty(), "{:?}", end.asks);
+}
+
+/// A guard, green before the change too: a step that may have gone out is still asked about, once.
+#[tokio::test]
+async fn a_declined_reply_after_a_busy_send_still_asks_to_check_it() {
+    let env = setup().await;
+    let rx = env.state.event_sender.subscribe();
+    declined_after(&env, "bsonosend", send()).await;
+    let end = ended_in(&env, rx, &env.a).await;
+    end.keeps_one_ask(CHECK);
+    not_run_again(&env, &end, "HANGONCE:bsonosend").await;
 }

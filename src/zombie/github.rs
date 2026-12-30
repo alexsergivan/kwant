@@ -5,6 +5,7 @@
 //! mode review card (docs/dev-mode.md, "Posting to GitHub").
 
 use super::{clip, ConvKind, Conversation, MissionSource, Msg, SourceKind, MAX_MESSAGE_CHARS};
+use crate::db::zombie::CaseRow;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -12,6 +13,8 @@ use zeroize::Zeroizing;
 pub const DEFAULT_API: &str = "https://api.github.com";
 /// Most issues read per scan, and most whose comments are read.
 const MAX_ISSUES: usize = 100;
+/// No further lookup of a stored case starts once a scan's lookups have taken this long.
+const LOOKUP_TIME: std::time::Duration = std::time::Duration::from_secs(60);
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GithubConfig {
@@ -130,6 +133,8 @@ pub struct GithubSource {
     cfg: GithubConfig,
     token: Zeroizing<String>,
     http: reqwest::Client,
+    /// The token's login, as the last scan's list read it.
+    me: std::sync::OnceLock<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -178,7 +183,7 @@ impl GithubSource {
             .user_agent("kwnt-zombie-hunter")
             .build()
             .unwrap_or_default();
-        Self { id: id.into(), cfg, token, http }
+        Self { id: id.into(), cfg, token, http, me: Default::default() }
     }
 
     async fn get<T: serde::de::DeserializeOwned>(&self, path_and_query: &str) -> Result<T, String> {
@@ -842,6 +847,75 @@ fn repo_of(repository_url: &str) -> Option<String> {
     (ok(owner) && ok(repo)).then(|| format!("{owner}/{repo}"))
 }
 
+/// The last page holds the newest comments: that is where the answer would be.
+fn comments_path(repo: &str, issue: &Issue) -> String {
+    format!("/repos/{repo}/issues/{}/comments?per_page=100&page={}", issue.number, issue.comments.div_ceil(100).max(1))
+}
+
+impl GithubSource {
+    /// The issue or pull request of a stored case, by its own repo and number. `None` when the
+    /// case names neither, or GitHub answers with another one.
+    async fn look_up(&self, me: &str, case: &CaseRow) -> Result<Option<Conversation>, GhError> {
+        let Some((repo, number)) = case.reference.as_deref().and_then(|r| r.rsplit_once('#')) else { return Ok(None) };
+        let Ok(number) = number.parse::<u64>() else { return Ok(None) };
+        let repo = repo_path(repo)?;
+        let issue: Issue = self.get_as(&format!("/repos/{repo}/issues/{number}"), None).await?;
+        if !issue.html_url.eq_ignore_ascii_case(&case.source_ref) {
+            return Ok(None);
+        }
+        let mut comments: Vec<Comment> = Vec::new();
+        // A closed one is finished, whatever was written on it
+        if issue.state == "open" && issue.comments > 0 {
+            comments = self.get_as(&comments_path(repo, &issue), None).await?;
+        }
+        let mut c = self.conversation(me, repo, &issue, &comments);
+        // The case is stored under this spelling of the address
+        c.key = case.source_ref.clone();
+        Ok(Some(c))
+    }
+
+    fn conversation(&self, me: &str, repo: &str, issue: &Issue, comments: &[Comment]) -> Conversation {
+        let pr = issue.pull_request.is_some();
+        let mut c = Conversation::new(
+            SourceKind::Github,
+            &self.id,
+            &issue.html_url,
+            if pr { ConvKind::PullRequest } else { ConvKind::Issue },
+            &issue.title,
+        );
+        c.link = issue.html_url.starts_with("https://").then(|| issue.html_url.clone());
+        c.reference = Some(format!("{repo}#{}", issue.number));
+        c.open = issue.state == "open";
+        c.mine = issue.user.login.eq_ignore_ascii_case(me) || issue.assignees.iter().any(|a| a.login.eq_ignore_ascii_case(me));
+        let text = |b: &Option<String>| clip(&super::imap::strip_quoted(b.as_deref().unwrap_or("")), MAX_MESSAGE_CHARS);
+        let body = text(&issue.body);
+        c.messages.push(Msg {
+            from: issue.user.login.clone(),
+            outbound: issue.user.login.eq_ignore_ascii_case(me),
+            at: issue.created_at,
+            text: if body.is_empty() { issue.title.clone() } else { body },
+            auto: false,
+            bulk: is_bot(&issue.user),
+            message_id: None,
+        });
+        for cm in comments {
+            c.messages.push(Msg {
+                from: cm.user.login.clone(),
+                outbound: cm.user.login.eq_ignore_ascii_case(me),
+                at: cm.created_at,
+                text: text(&cm.body),
+                // CI and dependency bots are not an answer
+                auto: is_bot(&cm.user),
+                bulk: is_bot(&cm.user),
+                message_id: None,
+            });
+        }
+        c.messages.sort_by_key(|m| m.at);
+        c.counterpart = c.messages.iter().rev().find(|m| !m.outbound && !m.auto).map(|m| format!("@{}", m.from));
+        c
+    }
+}
+
 #[async_trait::async_trait]
 impl MissionSource for GithubSource {
     fn kind(&self) -> SourceKind {
@@ -854,6 +928,7 @@ impl MissionSource for GithubSource {
 
     async fn conversations(&self, since: DateTime<Utc>) -> Result<Vec<Conversation>, String> {
         let me = self.get::<User>("/user").await?.login;
+        let _ = self.me.set(me.clone());
         let mut issues: Vec<Issue> = Vec::new();
         for filter in ["created", "assigned"] {
             let page: Vec<Issue> = self
@@ -871,50 +946,30 @@ impl MissionSource for GithubSource {
             let Some(repo) = repo_of(&issue.repository_url) else { continue };
             let mut comments: Vec<Comment> = Vec::new();
             if issue.comments > 0 {
-                // The last page holds the newest comments: that is where the answer would be
-                let last_page = issue.comments.div_ceil(100).max(1);
-                comments = self.get(&format!("/repos/{repo}/issues/{}/comments?per_page=100&page={last_page}", issue.number)).await?;
+                comments = self.get(&comments_path(&repo, &issue)).await?;
             }
-            let pr = issue.pull_request.is_some();
-            let mut c = Conversation::new(
-                SourceKind::Github,
-                &self.id,
-                &issue.html_url,
-                if pr { ConvKind::PullRequest } else { ConvKind::Issue },
-                &issue.title,
-            );
-            c.link = issue.html_url.starts_with("https://").then(|| issue.html_url.clone());
-            c.reference = Some(format!("{repo}#{}", issue.number));
-            c.open = issue.state == "open";
-            c.mine = issue.user.login.eq_ignore_ascii_case(&me) || issue.assignees.iter().any(|a| a.login.eq_ignore_ascii_case(&me));
-            let text = |b: &Option<String>| clip(&super::imap::strip_quoted(b.as_deref().unwrap_or("")), MAX_MESSAGE_CHARS);
-            let body = text(&issue.body);
-            c.messages.push(Msg {
-                from: issue.user.login.clone(),
-                outbound: issue.user.login.eq_ignore_ascii_case(&me),
-                at: issue.created_at,
-                text: if body.is_empty() { issue.title.clone() } else { body },
-                auto: false,
-                bulk: is_bot(&issue.user),
-                message_id: None,
-            });
-            for cm in &comments {
-                c.messages.push(Msg {
-                    from: cm.user.login.clone(),
-                    outbound: cm.user.login.eq_ignore_ascii_case(&me),
-                    at: cm.created_at,
-                    text: text(&cm.body),
-                    // CI and dependency bots are not an answer
-                    auto: is_bot(&cm.user),
-                    bulk: is_bot(&cm.user),
-                    message_id: None,
-                });
-            }
-            c.messages.sort_by_key(|m| m.at);
-            c.counterpart = c.messages.iter().rev().find(|m| !m.outbound && !m.auto).map(|m| format!("@{}", m.from));
-            out.push(c);
+            out.push(self.conversation(&me, &repo, &issue, &comments));
         }
         Ok(out)
+    }
+
+    /// One request per case, two when it is still open and has comments.
+    async fn lookup(&self, cases: &[CaseRow]) -> Vec<Conversation> {
+        let Some(me) = self.me.get() else { return Vec::new() };
+        let started = std::time::Instant::now();
+        let mut out = Vec::new();
+        for case in cases {
+            if started.elapsed() >= LOOKUP_TIME {
+                break;
+            }
+            match self.look_up(me, case).await {
+                Ok(c) => out.extend(c),
+                // Every further request would be refused too
+                Err(GhError::Limited { .. } | GhError::Auth) => break,
+                Err(_) => {}
+            }
+        }
+        out
     }
 }
 
@@ -1086,6 +1141,68 @@ mod tests {
         assert_eq!(repo_of("https://api.github.com/repos/o/r").as_deref(), Some("o/r"));
         assert_eq!(repo_of("https://api.github.com/repos/o/.."), None);
         assert_eq!(repo_of("https://api.github.com/repos/o/r?x=1"), None);
+    }
+
+    /// A case whose own lookup never gets an answer stays as it is, and the scan still counts
+    /// as read.
+    #[tokio::test]
+    async fn a_lookup_that_times_out_changes_nothing() {
+        use crate::db::Database;
+        use crate::zombie::{hunt::scan_with, settings::Settings};
+        use axum::{extract::Query, routing::get, Json, Router};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let old = (Utc::now() - chrono::Duration::days(30)).to_rfc3339();
+        let listed = Arc::new(AtomicBool::new(true));
+        let lookups = Arc::new(AtomicUsize::new(0));
+        let (l, n) = (listed.clone(), lookups.clone());
+        let app = Router::new()
+            .route("/user", get(|| async { Json(serde_json::json!({"login": "alex"})) }))
+            .route(
+                "/issues",
+                get(move |Query(q): Query<std::collections::HashMap<String, String>>| async move {
+                    if q.get("filter").map(String::as_str) != Some("created") || !l.load(Ordering::SeqCst) {
+                        return Json(serde_json::json!([]));
+                    }
+                    Json(serde_json::json!([{
+                        "number": 1, "title": "Demo change", "body": "A small demo change.", "state": "open",
+                        "html_url": "https://github.com/demo-org/demo-app/issues/1",
+                        "repository_url": "https://api.github.com/repos/demo-org/demo-app",
+                        "user": {"login": "alex"}, "created_at": old
+                    }]))
+                }),
+            )
+            .route(
+                "/repos/demo-org/demo-app/issues/1",
+                get(move || async move {
+                    n.fetch_add(1, Ordering::SeqCst);
+                    std::future::pending::<Json<serde_json::Value>>().await
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(&tmp.path().join("data")).await.unwrap();
+        let settings = Settings { kwant_source: false, ..Default::default() };
+        let source = || {
+            let mut gh = GithubSource::new("demo", GithubConfig { api_base: base.clone() }, Zeroizing::new("demo-token".into()));
+            gh.http = reqwest::Client::builder().timeout(std::time::Duration::from_secs(3)).build().unwrap();
+            vec![Box::new(gh) as Box<dyn MissionSource>]
+        };
+        let now = Utc::now();
+        scan_with(&db, &source(), None, &settings, now).await.unwrap();
+        let before = db.zombie_cases_of_source("demo").await.unwrap();
+        assert_eq!(before.len(), 1);
+
+        listed.store(false, Ordering::SeqCst);
+        let r = scan_with(&db, &source(), None, &settings, now + chrono::Duration::days(7)).await.unwrap();
+        assert_eq!(lookups.load(Ordering::SeqCst), 1, "it was asked for");
+        assert_eq!(db.zombie_cases_of_source("demo").await.unwrap(), before);
+        assert!(r.sources[0].ok && r.sources[0].error.is_none(), "{r:?}");
+        server.abort();
     }
 
     /// A mock GitHub on a private local port (9481–9484 on the shared server, any free one

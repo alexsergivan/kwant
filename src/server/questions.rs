@@ -81,13 +81,14 @@ impl QuestionHub {
         self.answering.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn hold_answer(&self, thread_id: &str) -> Answering<'_> {
+    /// Holds `thread_id` as being answered (see [`Answering`]). Also for a step the person did there.
+    pub(super) fn hold_answer(&self, thread_id: &str) -> Answering<'_> {
         *self.answering().entry(thread_id.to_string()).or_default() += 1;
         Answering { hub: self, thread_id: thread_id.to_string() }
     }
 
-    /// Whether an answer to a question asked in this thread is on its way to its bot: the question
-    /// may be closed already, but the turn with the answer hasn't begun.
+    /// Whether an answer to a question (or a Done or Skip on a step) asked in this thread is on its way
+    /// to its bot: it may be closed already, but the turn with the answer hasn't begun.
     pub fn is_being_answered(&self, thread_id: &str) -> bool {
         self.answering().contains_key(thread_id)
     }
@@ -99,7 +100,7 @@ impl QuestionHub {
 /// this, nothing of the hand-off would seem to run, and a task that waits for its result would start
 /// with the old one (see [`super::delegation::follow_ups`]). Not a job of the thread: a Stop would
 /// count it as stopped, and the turn would begin all the same.
-struct Answering<'a> {
+pub(super) struct Answering<'a> {
     hub: &'a QuestionHub,
     thread_id: String,
 }
@@ -230,6 +231,16 @@ async fn close_via(
         super::decide::note_answer(state, &q).await;
     }
     Ok(Some(q))
+}
+
+/// Closes the questions bot `kwant_id` still has open in `thread_id`, with why, because its hand-off
+/// there goes on or ends without the answer. One that a running turn waits on stays. Starts no turn.
+pub(super) async fn close_left(state: &AppState, kwant_id: &str, thread_id: &str, why: &str) {
+    for q in state.db.list_questions(Some("open"), Some(thread_id), None).await.unwrap_or_default() {
+        if q.kwant_id == kwant_id && !state.questions.is_waiting(&q.id) {
+            let _ = close_via(state, &q.id, Some(q.clone()), "cancelled", None, None, Some(why)).await;
+        }
+    }
 }
 
 // Agent tool
@@ -566,6 +577,8 @@ pub async fn answer_from(state: &AppState, id: &str, text: &str, via: Option<&st
     }
     // Until this returns: by then `resume` has started the job of the turn with the answer, if it can
     let _answering = asked.thread_id.as_deref().map(|t| state.questions.hold_answer(t));
+    // The same for the hand-offs that wait for it in the chat they came from
+    let held = hold_in_chat(state, &asked).await;
     let Some(q) = close_via(state, id, Some(asked), "answered", Some(&text), via, None).await.map_err(not_saved)? else { return Ok(None) };
     // The same for a message kept in this chat: the answer decides nothing about it yet
     let _arriving = state.turns.arriving(&q.id);
@@ -588,7 +601,17 @@ pub async fn answer_from(state: &AppState, id: &str, text: &str, via: Option<&st
     {
         resume(state, &q, &told).await;
     }
+    super::delegation::follow_in_chat(state, held, &q.id, q.turn_id.as_deref());
     Ok(Some((q, live)))
+}
+
+/// Holds the hand-offs that wait for open question `q` in the chat they came from, before it is
+/// answered (see [`super::delegation::follow_in_chat`]).
+async fn hold_in_chat(state: &AppState, q: &Question) -> Option<super::delegation::HeldInChat> {
+    if q.status != "open" {
+        return None;
+    }
+    super::delegation::hold_in_chat(state, &q.kwant_id, &q.context_id(), q.created_at).await
 }
 
 /// The person wrote `whole` on the open card of `q` without picking a choice: it goes in the chat
@@ -637,6 +660,10 @@ pub async fn answer_typed(state: &AppState, id: &str, text: &str, person: bool) 
     if typed_keeps_open(state, id, &text).await {
         return (false, None);
     }
+    let held = match state.db.get_question(id).await {
+        Ok(Some(asked)) => hold_in_chat(state, &asked).await,
+        _ => None,
+    };
     let Some(q) = close(state, id, "answered", Some(&text)).await else {
         return (false, None);
     };
@@ -646,7 +673,33 @@ pub async fn answer_typed(state: &AppState, id: &str, text: &str, person: bool) 
         Some(tx) => tx.send(Reply::Answer(told)).is_ok(),
         None => false,
     };
+    super::delegation::follow_in_chat(state, held, &q.id, q.turn_id.as_deref());
     (live, note)
+}
+
+/// The turn with the person's answer to `q` couldn't begin, and nothing tries it again: says so where
+/// `q` was asked, and what the person can do. Every path that gives up on an answer calls this once.
+/// `why` is for the log only. It doesn't say that nothing happened: a yes may have let a push go.
+pub(super) async fn say_not_started(state: &AppState, q: &Question, why: &str) {
+    tracing::warn!(question = %q.id, kwant = %q.kwant_id, why, "the turn with the person's answer couldn't begin");
+    let text = match state.db.asker_name(&q.kwant_id).await {
+        Ok(Some(name)) if q.channel_id.is_some() => {
+            let handle = crate::router::tags::mention_handle(&name);
+            format!("{name} couldn't start on your answer. Please write it here again, starting with @{handle}.")
+        }
+        Ok(Some(name)) => format!("{name} couldn't start on your answer. Please write it here again."),
+        // Its own chats went with it; in a channel, somebody else can take it
+        Ok(None) if q.channel_id.is_some() => {
+            "The bot that asked was removed, so nobody starts on your answer. If you still need this, ask another bot here, starting with its @name.".into()
+        }
+        Ok(None) => return,
+        // Without an @name, a channel can give the answer to another bot
+        Err(_) if q.channel_id.is_some() => {
+            "The bot that asked couldn't start on your answer. Please write it here again, starting with that bot's @name.".into()
+        }
+        Err(_) => "The bot that asked couldn't start on your answer. Please write it here again.".into(),
+    };
+    save_message(state, q, "system", "kwnt", text, json!({"kind": "answer_not_started", "question_id": q.id})).await;
 }
 
 /// Whether what the person typed leaves the open card `id` waiting
@@ -672,8 +725,10 @@ async fn resume(state: &AppState, q: &Question, answer: &str) {
 
 /// [`resume`] with its own `prompt`; `answer` is what the person wrote.
 async fn resume_with(state: &AppState, q: &Question, prompt: String, answer: &str) {
-    let Ok(Some(kwant)) = state.db.get_kwant(&q.kwant_id).await else {
-        return;
+    let kwant = match state.db.get_kwant(&q.kwant_id).await {
+        Ok(Some(k)) => k,
+        Ok(None) => return say_not_started(state, q, "the bot no longer exists").await,
+        Err(e) => return say_not_started(state, q, &e.to_string()).await,
     };
     let delegation = match &q.thread_id {
         Some(t) => state.db.delegation_for_thread(t).await.ok().flatten(),
@@ -681,7 +736,7 @@ async fn resume_with(state: &AppState, q: &Question, prompt: String, answer: &st
     };
     // The specialist of an ended delegation asked it: its new result goes back to the lead
     if let Some(d) = delegation.clone().filter(|d| d.specialist_kwant_id == q.kwant_id) {
-        if super::delegation::resume_after_answer(state, d, &q.id, prompt.clone()).await {
+        if super::delegation::resume_after_answer(state, d, &q.id, Some(q), prompt.clone()).await {
             return;
         }
     }
@@ -690,8 +745,9 @@ async fn resume_with(state: &AppState, q: &Question, prompt: String, answer: &st
     let in_chat = q.thread_id.is_none();
     let chain = in_chat && super::keep_going::card_has(state, q, super::keep_going::ASK_KEY).await;
     let job = state.turns.start_job([q.context_id(), q.id.clone()]);
-    let Ok(scope) = scope_for(state, &kwant, q.channel_id.clone(), q.thread_id.clone(), &job, depth).await else {
-        return;
+    let scope = match scope_for(state, &kwant, q.channel_id.clone(), q.thread_id.clone(), &job, depth).await {
+        Ok(s) => s,
+        Err(why) => return say_not_started(state, q, &why).await,
     };
     let answer = answer.to_string();
     // A card kwant made for the lead has no turn: its own id says whose it is (`keep_going::ask_card`)

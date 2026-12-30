@@ -40,11 +40,12 @@ export function noteProblem(e: unknown, fallback: string): string {
   return fallback;
 }
 const focusRing = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
-const btn = `inline-flex items-center justify-center gap-1.5 rounded-lg text-meta font-medium transition-colors disabled:opacity-50 ${focusRing}`;
+const btnShape = 'inline-flex items-center justify-center gap-1.5 rounded-lg text-meta font-medium transition-colors disabled:opacity-50';
+const btn = `${btnShape} ${focusRing}`;
 const quietBtn = `${btn} min-h-[30px] px-2.5 border border-zinc-700 bg-zinc-800/80 text-zinc-100 hover:bg-zinc-700 hover:border-zinc-600`;
 const ghostBtn = `${btn} min-h-[30px] px-2.5 text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100`;
 const iconBtn = `${btn} h-[30px] w-[30px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100`;
-const primaryBtn = `${btn} min-h-[30px] px-3 bg-sky-500 text-zinc-950 hover:bg-sky-400`;
+const primaryBtn = `${btnShape} kw-focus min-h-[30px] px-3 bg-sky-500 text-zinc-950 hover:bg-sky-400`;
 
 const KIND_TAG: Record<ToolNoteKind | 'fixed', string> = {
   broke: 'text-bad border-bad/35 bg-bad/[0.08]',
@@ -158,7 +159,8 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ note, connections = [], 
   const [kind, setKind] = useState<ToolNoteKind>(note?.kind ?? 'tip');
   const [server, setServer] = useState(connections[0] ?? BUILTIN);
   const [toolName, setToolName] = useState('');
-  const [error, setError] = useState<string | null>(initialError);
+  // `at`: the field the mistake is in; null when saving failed, which is neither's fault.
+  const [error, setError] = useState<{ text: string; at: 'tool' | 'note' | null } | null>(initialError ? { text: initialError, at: null } : null);
   const [saving, setSaving] = useState(false);
   const area = useRef<HTMLTextAreaElement>(null);
   const length = [...text].length;
@@ -175,19 +177,19 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ note, connections = [], 
   const save = async () => {
     if (saving) return;
     const cleaned = cleanNoteText(text);
-    if ('error' in cleaned) return setError(cleaned.error);
+    if ('error' in cleaned) return setError({ text: cleaned.error, at: 'note' });
     let tool: string | undefined;
     if (!note) {
       const t = toolName.trim();
-      if (server === BUILTIN && !t) return setError('Name the built-in tool, like bash or browser.');
+      if (server === BUILTIN && !t) return setError({ text: 'Name the built-in tool, like bash or browser.', at: 'tool' });
       tool = server === BUILTIN ? t : t ? `${server} · ${t}` : server;
-      if ([...tool].length > NOTE_TOOL_MAX) return setError(`A tool name is ${NOTE_TOOL_MAX} characters at most.`);
+      if ([...tool].length > NOTE_TOOL_MAX) return setError({ text: `A tool name is ${NOTE_TOOL_MAX} characters at most.`, at: 'tool' });
     }
     setSaving(true);
     setError(null);
     const problem = await onSave({ tool, kind, text: cleaned.text });
     setSaving(false);
-    if (problem) setError(problem);
+    if (problem) setError({ text: problem, at: null });
   };
 
   const onKey = (e: React.KeyboardEvent) => {
@@ -234,7 +236,9 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ note, connections = [], 
               autoComplete="off"
               spellCheck={false}
               placeholder={server === BUILTIN ? 'bash' : 'create_pull_request'}
-              className={`w-full min-h-[36px] px-2.5 bg-zinc-950 border border-zinc-800 rounded-lg font-mono text-meta text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-sky-500 ${tall}`}
+              aria-invalid={error?.at === 'tool' || undefined}
+              aria-describedby={error?.at === 'tool' ? `${id}-e` : undefined}
+              className={`w-full min-h-[36px] px-2.5 bg-zinc-950 border rounded-lg font-mono text-meta text-zinc-100 placeholder:text-zinc-500 ${error?.at === 'tool' ? 'border-bad' : 'border-zinc-800 focus:outline-none focus:border-sky-500'} ${tall}`}
             />
           </div>
         </div>
@@ -258,8 +262,8 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ note, connections = [], 
           }}
           placeholder="What should the next bot know about this tool?"
           aria-describedby={`${id}-c ${id}-e`}
-          aria-invalid={error ? true : undefined}
-          className="block w-full resize-y min-h-[64px] px-3 pt-2.5 pb-6 bg-zinc-950 border border-zinc-700 rounded-lg text-ui leading-normal text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-sky-500"
+          aria-invalid={error?.at === 'note' || undefined}
+          className={`block w-full resize-y min-h-[64px] px-3 pt-2.5 pb-6 bg-zinc-950 border rounded-lg text-ui leading-normal text-zinc-100 placeholder:text-zinc-500 ${error?.at === 'note' ? 'border-bad' : 'border-zinc-700 focus:outline-none focus:border-sky-500'}`}
         />
         <span id={`${id}-c`} className={`absolute right-2.5 bottom-1.5 text-meta tabular-nums ${length > NOTE_TEXT_MAX ? 'text-bad' : 'text-zinc-400'}`} aria-live="off">
           {length} / {NOTE_TEXT_MAX}
@@ -277,7 +281,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ note, connections = [], 
         </div>
       </div>
       <p id={`${id}-e`} role="alert" className="text-meta text-bad empty:hidden">
-        {error}
+        {error?.text}
       </p>
     </div>
   );
@@ -311,12 +315,15 @@ export interface NoteRowProps {
 const RowMenu: React.FC<{ n: ToolNote; onClose: () => void; onWhere?: () => void; onCopy: () => void; onDelete: () => void }> = ({ n, onClose, onWhere, onCopy, onDelete }) => {
   const ref = useRef<HTMLDivElement>(null);
   useEscapeLayer(ref, true, onClose);
+  // The newest one, so that a new drawing doesn't run the effect below again: it moves the focus.
+  const close = useRef(onClose);
+  close.current = onClose;
   useEffect(() => {
     ref.current?.querySelector<HTMLElement>('button')?.focus();
-    const down = (e: PointerEvent) => !ref.current?.parentElement?.contains(e.target as Node) && onClose();
+    const down = (e: PointerEvent) => !ref.current?.parentElement?.contains(e.target as Node) && close.current();
     window.addEventListener('pointerdown', down);
     return () => window.removeEventListener('pointerdown', down);
-  }, [onClose]);
+  }, []);
   const item = `w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-meta hover:bg-zinc-800 focus-visible:bg-zinc-800 ${focusRing}`;
   return (
     <div ref={ref} role="menu" aria-label={`Actions for ${toolLabel(n)}`} className="absolute right-0 top-full mt-1 z-30 w-56 rounded-xl border border-zinc-700 bg-zinc-900 p-1.5 shadow-xl shadow-black/40">
@@ -445,7 +452,7 @@ export const NoteRow: React.FC<NoteRowProps> = ({ n, now, phone, readOnly, mode,
                 <button type="button" className={`${quietBtn} ${phone ? 'flex-1 min-h-[44px]' : ''}`} onClick={() => onMode('view')} autoFocus>
                   Cancel
                 </button>
-                <button type="button" className={`${btn} min-h-[30px] px-3 bg-bad-soft text-bad hover:bg-bad/25 ${phone ? 'flex-1 min-h-[44px]' : ''}`} onClick={() => onDelete(n)} data-confirm-delete>
+                <button type="button" className={`${btn} min-h-[30px] px-3 bg-bad-soft text-bad kw-hover-bad ${phone ? 'flex-1 min-h-[44px]' : ''}`} onClick={() => onDelete(n)} data-confirm-delete>
                   Delete
                 </button>
               </div>
