@@ -35,11 +35,12 @@ use crate::db::dev_prepush::{
     last_try, PrepushGrantRow, PrepushRow, BLOCKED, CHECKING, CLEAR, GRANT_OVERRIDE, GRANT_RETRY, NEEDS_YOU_TRIES, OVERRIDDEN, PREPUSH_FAILED, PUSHED, RETRIED, SUPERSEDED,
 };
 use crate::drivers::events::RuntimeEvent;
+use crate::mcp::shell_steps::{self, CdTo, Does};
 use crate::mcp::{prod_floor, PrepushGrant};
 use crate::server::AppState;
 use serde_json::{json, Value};
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
@@ -80,8 +81,6 @@ pub enum Parsed {
     Refused(String),
 }
 
-const SEGMENT_SPLIT: [char; 7] = [';', '&', '|', '\n', '(', ')', '`'];
-
 /// What a bot is told when something runs before its push in the same command.
 pub const RUN_ALONE: &str = "kwant checks the commit a push sends before the command runs, so nothing else may run before \
      `git push` in the same command (a commit, an amend, a pull or a merge would change what is sent). Run them first, \
@@ -93,130 +92,162 @@ pub fn pushes(command: &str) -> Parsed {
     pushes_in(command, None)
 }
 
-/// The `git push`es in `command`, in order. Finds `git` anywhere in a segment, so `env X=1 git
-/// push`, `sudo git push`, `nice git push` and `bash -c 'git push'` all count; `cd <dir>` before it
-/// moves where it runs (inside the bot's folder only). A push kwant can't pin down (`--git-dir`,
-/// `--all`, `cd ..`, a matching `:` refspec, `--repo`) is refused rather than let through, and so
-/// is a push after anything but `cd`/`pushd`, a harmless wait or print ([`harmless`]) or another
-/// push in the same command: the gate reads the commit before the command runs, so `git commit
-/// -am x && git push` would send a commit nobody checked.
+/// The `git push`es in `command`, in order, read as the shell reads it ([`shell_steps`]): `env X=1
+/// git push`, `sudo git push`, `nice git push` and `bash -c 'git push'` all count, and so does one
+/// that another program is given (`ssh host git push`); `cd <dir>` before it moves where it runs
+/// (inside the bot's folder only). A push kwant can't pin down (`--git-dir`, `--all`, `cd ..`, a
+/// matching `:` refspec, `--repo`) is refused rather than let through, and so is a step only the
+/// running shell knows when it may be a push ([`C_UNREAD`]). A push after anything but
+/// `cd`/`pushd` or a harmless wait or print goes back too: the gate reads the commit before the
+/// command runs, so `git commit -am x && git push` would send a commit nobody checked. So do two
+/// pushes in one command, to be run one at a time.
 ///
 /// prepush-friction (Dec 16): with `folder` (the bot's folder for the turn, set by the host), an
 /// absolute `cd <path>` or `git -C <path>` counts as the matching relative path when `<path>`,
 /// symlinks followed, is the folder or inside it; and a push whose folder, symlinks followed,
 /// lands outside it is refused. Without `folder` both are refused, as before.
 pub fn pushes_in(command: &str, folder: Option<&Path>) -> Parsed {
+    pushes_seen(command, folder).0
+}
+
+/// [`pushes_in`], and the folder of each `git push` in the command, also of one that goes back
+/// to the bot (`..` for a folder that can't be told).
+pub(super) fn pushes_seen(command: &str, folder: Option<&Path>) -> (Parsed, BTreeSet<PathBuf>) {
+    let mut seen = BTreeSet::new();
+    if !shell_steps::may_say(command, "push") {
+        return (Parsed::NoPush, seen);
+    }
+    let steps = shell_steps::read(command);
     let root = folder.and_then(|f| f.canonicalize().ok());
-    let root = root.as_deref();
+    let read = read_pushes(&steps, root.as_deref(), &mut seen);
+    match read {
+        // The push that can be read says what to do first
+        Err(why) if why == RUN_ALONE => (Parsed::Refused(why), seen),
+        _ if steps.unread => (Parsed::Refused(C_UNREAD.into()), seen),
+        Err(why) => (Parsed::Refused(why), seen),
+        Ok(out) if out.is_empty() => (Parsed::NoPush, seen),
+        Ok(out) => (Parsed::Pushes(out), seen),
+    }
+}
+
+/// How many folders of a command that goes back to the bot are looked at; more count as one that
+/// can't be told.
+const SEEN_MAX: usize = 20;
+
+/// The pushes in `steps`, or why the first that can't go is refused.
+fn read_pushes(steps: &shell_steps::Steps, root: Option<&Path>, seen: &mut BTreeSet<PathBuf>) -> Result<Vec<Push>, String> {
     let mut out = Vec::new();
-    let mut dir = PathBuf::new();
+    let mut refused = None;
+    // `None`: only the shell knows
+    let mut dir = Some(PathBuf::new());
     // Something ran before the next push that could move what it sends
     let mut ran_before = false;
+    // The command already has a push, and whether that one sends code
+    let mut pushed: Option<bool> = None;
     let mut cds = 0;
-    for segment in command.split(SEGMENT_SPLIT) {
-        let words = flat_words(segment);
-        if words.first().map(String::as_str) == Some("cd") || words.first().map(String::as_str) == Some("pushd") {
-            cds += 1;
-            let quoted = quoted_cd(segment);
-            match quoted.as_deref().or(words.get(1).map(String::as_str)) {
-                // `cd "$X app"`, `cd ""`, `cd -`: the shell goes somewhere the first word alone doesn't name
-                _ if quoted.is_none() && (odd_space(segment) || segment.split_whitespace().nth(1).is_some_and(|w| open_quote(w) || matches!(w, "\"\"" | "''") || w.starts_with('-'))) => dir = PathBuf::from(".."),
-                None | Some("~") => dir = PathBuf::new(),
-                Some(d) => match moved(root, &dir, d) {
-                    Some(next) => dir = next,
-                    None => dir = PathBuf::from(".."), // anything later is refused
-                },
+    for step in &steps.list {
+        let git = match &step.does {
+            Does::Idle => continue,
+            Does::Other | Does::Unread => {
+                ran_before = true;
+                continue;
             }
-            continue;
-        }
-        // The `1` of `2>&1` belongs to the step before it
-        if copies_stream(command, segment) {
-            continue;
-        }
-        let Some(at) = words.iter().position(|w| is_git(w)) else {
-            // `sleep 90; git push` waits, `echo pushing; git push` prints: neither moves what is
-            // sent. Piped into the push it would be the push's input, so that still counts
-            ran_before |= !words.is_empty() && !(harmless(&words, segment) && !piped_on(command, segment));
-            continue;
+            Does::Cd(to) => {
+                cds += 1;
+                dir = match to {
+                    CdTo::Unread => None,
+                    CdTo::Away => Some(PathBuf::from("..")), // anything later is refused
+                    CdTo::Folder(d) if dir.is_none() && !Path::new(d).is_absolute() => None,
+                    CdTo::Folder(d) => Some(moved(root, dir.as_deref().unwrap_or(Path::new("")), d).unwrap_or_else(|| PathBuf::from(".."))),
+                };
+                continue;
+            }
+            Does::Git(git) if git.pushes() => git,
+            Does::Git(_) => {
+                // `git stash push` and the like are not a push, but still run before one
+                ran_before = true;
+                continue;
+            }
         };
-        // git's options as the shell reads them (`-C "my app"` is one folder), then the words after
-        let git = segment.split_whitespace().find(|w| flat_words(w).first().is_some_and(|w| is_git(w))).unwrap_or(segment);
-        let text = &command[git.as_ptr() as usize - command.as_ptr() as usize + git.len()..];
-        let options = prod_floor::git_options(text);
-        let rest = &text[options.rest..];
-        if options.unsure && prod_floor::says_push(rest) {
-            return Parsed::Refused(C_UNREAD.into());
-        }
-        // Where its output goes is no branch, and the words after a copied stream are still git's
-        let rest = flat_words(&prod_floor::rest_of_step(rest));
-        let rest = prod_floor::strip_redirects(&rest.iter().map(String::as_str).collect::<Vec<_>>());
-        if options.odd_folder && rest.first() == Some(&"push") {
-            return Parsed::Refused(C_UNREAD.into());
-        }
-        let a: Vec<&str> = options.words.iter().map(String::as_str).chain(rest).collect();
-        let mut i = 0;
-        let mut refused = words[..at].iter().find(|w| moves_git(w)).map(|w| {
-            let name = w.split('=').next().unwrap_or(w);
-            format!("kwant checks a push before it goes, and can't follow `{name}`: run `git push` from inside the repo folder.")
-        });
-        // Where this git runs: `-C <path>` moves it like a `cd` (inside the bot's folder only)
-        let mut here = dir.clone();
-        while i < a.len() && a[i].starts_with('-') {
-            if a[i] == "-C" {
-                let d = a.get(i + 1).copied().filter(|_| root.is_some());
-                // git's `-C` is a real chdir: after a symlink, `..` is the real parent, which the
-                // text can't see (`git -C l/..`, `cd l && git -C ..` with `l` a symlink out), so a
-                // `-C` with `..` is refused (Rigel's QA of #2292, D1)
-                if d.is_some_and(has_parent) {
-                    refused = Some(C_PARENT.into());
-                } else {
-                    match d.and_then(|d| moved(root, &here, d)) {
-                        Some(next) => here = next,
-                        None => refused = Some(format!("kwant checks a push before it goes, and can't follow `{}` out of the bot's own folder: run `git push` from inside the repo folder.", a[i])),
-                    }
-                }
-            } else if matches!(a[i], "--git-dir" | "--work-tree") || a[i].starts_with("--git-dir=") || a[i].starts_with("--work-tree=") {
-                refused = Some(format!("kwant checks a push before it goes, and can't follow `{}`: run `git push` from inside the repo folder.", a[i]));
+        let here = push_folder(git, dir.as_deref(), root);
+        seen.insert(here.clone().unwrap_or_else(|_| PathBuf::from("..")));
+        let args: Vec<&str> = git.words[git.command() + 1..].iter().map(String::as_str).collect();
+        let sent = push_args(&args);
+        if refused.is_some() {
+            if !matches!(sent, Ok(None)) {
+                refused = Some(RUN_ALONE.to_string());
             }
-            i += if prod_floor::GIT_TAKES.contains(&a[i]) || a[i] == "--exec-path" { 2 } else { 1 };
-        }
-        if a.get(i) != Some(&"push") {
-            // `git stash push` and the like are not a push, but still run before one
-            ran_before = true;
+            if seen.len() > SEEN_MAX {
+                seen.insert(PathBuf::from(".."));
+                break;
+            }
             continue;
         }
-        if let Some(r) = refused {
-            return Parsed::Refused(r);
-        }
-        if here.components().any(|c| c == Component::ParentDir) || !stays_inside(root, &here) {
-            return Parsed::Refused("kwant checks a push before it goes, and only inside the bot's own folder: `cd` into the repo there, then push.".into());
-        }
-        match push_args(&a[i + 1..]) {
-            Ok(list) if !list.is_empty() && ran_before => return Parsed::Refused(RUN_ALONE.into()),
-            // `cd a || cd b`, `cd a && (cd ..)`: which of them moved the push isn't in the text
-            Ok(list) if cds > 1 && list.iter().any(|(_, dst)| dst.is_none()) && !only_ands(command, segment) => return Parsed::Refused(NO_BRANCH_READ.into()),
-            Ok(list) => out.extend(list.into_iter().map(|(src, dst)| Push { dir: here.clone(), src, dst })),
-            Err(why) => return Parsed::Refused(why),
+        match here.and_then(|dir| Ok((dir, sent?))) {
+            Ok((_, None)) => {}
+            Ok((_, Some(list))) if (ran_before && !list.is_empty()) || pushed.is_some_and(|code| code || !list.is_empty()) => refused = Some(RUN_ALONE.to_string()),
+            // `cd a || cd b`, `cd a && (cd ..)`: which of them moved the push isn't in the text, nor
+            // what is checked out where `ssh host git push` runs
+            Ok((_, Some(list))) if ((cds > 1 && !step.chained) || git.elsewhere) && list.iter().any(|(_, dst)| dst.is_none()) => refused = Some(NO_BRANCH_READ.to_string()),
+            Ok((dir, Some(list))) => {
+                pushed = Some(!list.is_empty());
+                out.extend(list.into_iter().map(|(src, dst)| Push { dir: dir.clone(), src, dst }));
+            }
+            Err(why) => refused = Some(why),
         }
     }
-    if out.is_empty() {
-        Parsed::NoPush
-    } else {
-        Parsed::Pushes(out)
+    refused.map_or(Ok(out), Err)
+}
+
+/// The folder `git` pushes from, after a `cd` to `dir`: `env -C <path>` and `git -C <path>` move
+/// it like a `cd` (inside the bot's folder only). Else why the push is refused.
+fn push_folder(git: &shell_steps::Git, dir: Option<&Path>, root: Option<&Path>) -> Result<PathBuf, String> {
+    let (Some(dir), false) = (dir, git.odd_folder) else { return Err(C_UNREAD.into()) };
+    let mut here = dir.to_path_buf();
+    let mut refused = git.before.iter().find(|w| moves_git(w)).map(|w| {
+        let name = w.split('=').next().unwrap_or(w);
+        format!("kwant checks a push before it goes, and can't follow `{name}`: run `git push` from inside the repo folder.")
+    });
+    let mut go = |d: Option<&str>| {
+        let d = d.filter(|_| root.is_some());
+        // git's `-C` is a real chdir: after a symlink, `..` is the real parent, which the
+        // text can't see (`git -C l/..`, `cd l && git -C ..` with `l` a symlink out), so a
+        // `-C` with `..` is refused (Rigel's QA of #2292, D1)
+        if d.is_some_and(has_parent) {
+            return Some(C_PARENT.to_string());
+        }
+        match d.and_then(|d| moved(root, &here, d)) {
+            Some(next) => {
+                here = next;
+                None
+            }
+            None => Some("kwant checks a push before it goes, and can't follow `-C` out of the bot's own folder: run `git push` from inside the repo folder.".to_string()),
+        }
+    };
+    for d in &git.moved {
+        refused = go(Some(d)).or(refused);
     }
+    let a = &git.words;
+    let mut i = 0;
+    while i < a.len() && a[i].starts_with('-') {
+        let w = a[i].as_str();
+        if w == "-C" {
+            refused = go(a.get(i + 1).map(String::as_str)).or(refused);
+        } else if matches!(w, "--git-dir" | "--work-tree") || w.starts_with("--git-dir=") || w.starts_with("--work-tree=") {
+            refused = Some(format!("kwant checks a push before it goes, and can't follow `{w}`: run `git push` from inside the repo folder."));
+        }
+        i += if prod_floor::GIT_TAKES.contains(&w) || w == "--exec-path" { 2 } else { 1 };
+    }
+    if let Some(why) = refused {
+        return Err(why);
+    }
+    if here.components().any(|c| c == Component::ParentDir) || !stays_inside(root, &here) {
+        return Err("kwant checks a push before it goes, and only inside the bot's own folder: `cd` into the repo there, then push.".into());
+    }
+    Ok(here)
 }
 
-/// A segment's words, split on spaces, with the quotes around each dropped.
-fn flat_words(segment: &str) -> Vec<String> {
-    let bare = |w: &str| w.trim_matches(['\'', '"']).trim_start_matches('\\').to_string();
-    segment.split_whitespace().map(bare).filter(|w| !w.is_empty()).collect()
-}
-
-fn is_git(word: &str) -> bool {
-    word.rsplit('/').next() == Some("git")
-}
-
-/// A word before `git` that makes it work in another folder: `GIT_DIR=<path>`, `env -C <path>`.
+/// A word before `git` that makes it work in another folder: `GIT_DIR=<path>`, `sudo -D <path>`.
 fn moves_git(word: &str) -> bool {
     ["GIT_DIR=", "GIT_WORK_TREE=", "GIT_COMMON_DIR=", "--chdir="].iter().any(|p| word.starts_with(p)) || matches!(word, "-C" | "-D" | "--chdir")
 }
@@ -248,49 +279,6 @@ pub(super) fn quoted_cd(segment: &str) -> Option<Cow<'_, str>> {
     prod_floor::plain_folder(&path).then_some(path)
 }
 
-/// Whether `word` opens a quote it doesn't close (`"my` of `cd "my app"`).
-fn open_quote(word: &str) -> bool {
-    ['"', '\''].iter().any(|q| word.starts_with(*q) && !(word.len() > 1 && word.ends_with(*q)))
-}
-
-/// prepush-friction b: a segment that can't change what a later push sends: `sleep <n>`, `true`,
-/// `:` or `echo ...`, with no redirect and nothing expanded (`$`, a glob).
-fn harmless(words: &[String], segment: &str) -> bool {
-    if segment.contains(['>', '<', '$', '*', '?', '[', '{', '=']) {
-        return false;
-    }
-    match words.first().map(String::as_str) {
-        Some("sleep") => words.len() == 2 && {
-            let n = words[1].trim_end_matches(['s', 'm']);
-            !n.is_empty() && n.chars().all(|c| c.is_ascii_digit() || c == '.')
-        },
-        Some("true" | ":") => words.len() == 1,
-        Some("echo") => true,
-        _ => false,
-    }
-}
-
-/// Whether `segment` (a slice of `command`) is piped into what follows it (`echo y | git push`).
-fn piped_on(command: &str, segment: &str) -> bool {
-    let end = segment.as_ptr() as usize - command.as_ptr() as usize + segment.len();
-    let rest = &command[end.min(command.len())..];
-    rest.starts_with('|') && !rest.starts_with("||")
-}
-
-/// Whether `segment` (a slice of `command`) is only the stream a redirect before it copies.
-fn copies_stream(command: &str, segment: &str) -> bool {
-    let before = &command[..segment.as_ptr() as usize - command.as_ptr() as usize];
-    let after = |op: &str| before.ends_with(op) && prod_floor::copied_stream(segment).is_some_and(|n| segment[n..].trim_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\'')).is_empty());
-    after(">&") || after("<&")
-}
-
-/// Whether all that runs before `segment` (a slice of `command`) is joined by `&&`, so each step
-/// runs in the shell the one before left, and only when that worked.
-fn only_ands(command: &str, segment: &str) -> bool {
-    let before = &command[..segment.as_ptr() as usize - command.as_ptr() as usize];
-    before.split("&&").all(|step| !step.trim().contains(SEGMENT_SPLIT))
-}
-
 /// `dir` after `cd d` (or `git -C d`), relative to the bot's folder: `d` relative, kept inside by
 /// its text ([`inside`]); `d` absolute, only with the folder (`root`, canonical) and only when it
 /// is the folder or inside it once symlinks are followed. `None` for anything else.
@@ -320,7 +308,8 @@ const C_PARENT: &str = "kwant checks a push before it goes, and can't follow `-C
 /// A push naming no branch, where kwant can't tell which one is checked out.
 const NO_BRANCH_READ: &str = "kwant checks a push before it goes, and can't tell which branch is checked out: push the branch by name.";
 
-/// A `git -C` whose folder can't be read whole ([`prod_floor::git_options`]).
+/// A push whose folder can't be read whole, or a step that may be a push and is only known when it
+/// runs ([`shell_steps::Steps::unread`]).
 const C_UNREAD: &str = "kwant checks a push before it goes, and can't read the folder or the options before `push`: `cd` into the repo inside the bot's own folder, then push.";
 
 /// Whether `dir` (relative to the bot's folder) is still inside it once symlinks are followed.
@@ -353,9 +342,12 @@ fn inside(dir: &Path, d: &str) -> Option<PathBuf> {
     Some(next)
 }
 
-/// `(src, dst)` for each branch a `git push <args>` writes; empty for a dry run, a deletion or
-/// tags only.
-fn push_args(args: &[&str]) -> Result<Vec<(String, Option<String>)>, String> {
+/// What a push sends and the branch it writes (`None`: the one checked out), for each branch.
+type Branches = Vec<(String, Option<String>)>;
+
+/// `(src, dst)` for each branch a `git push <args>` writes; empty for a deletion or tags only, and
+/// `None` for a dry run.
+fn push_args(args: &[&str]) -> Result<Option<Branches>, String> {
     let mut pos: Vec<&str> = Vec::new();
     let mut delete = false;
     let mut tags = false;
@@ -363,7 +355,7 @@ fn push_args(args: &[&str]) -> Result<Vec<(String, Option<String>)>, String> {
     while j < args.len() {
         let x = args[j];
         match x {
-            "-n" | "--dry-run" => return Ok(Vec::new()),
+            "-n" | "--dry-run" => return Ok(None),
             "-d" | "--delete" => delete = true,
             "--tags" | "--follow-tags" => tags |= x == "--tags",
             "--all" | "--branches" | "--mirror" => return Err("kwant checks one branch at a time before a push: push the branch by name.".into()),
@@ -383,7 +375,7 @@ fn push_args(args: &[&str]) -> Result<Vec<(String, Option<String>)>, String> {
                     delete = true;
                 }
                 if !x.starts_with("--") && x.contains('n') {
-                    return Ok(Vec::new());
+                    return Ok(None);
                 }
             }
             _ => pos.push(x),
@@ -391,7 +383,7 @@ fn push_args(args: &[&str]) -> Result<Vec<(String, Option<String>)>, String> {
         j += 1;
     }
     if delete {
-        return Ok(Vec::new());
+        return Ok(Some(Vec::new()));
     }
     // `:` alone is a matching push: every branch that also exists on the remote (refused in any
     // place, so a `:` taken for the remote never slips through)
@@ -400,7 +392,7 @@ fn push_args(args: &[&str]) -> Result<Vec<(String, Option<String>)>, String> {
     }
     let refspecs = &pos[pos.len().min(1)..];
     if refspecs.is_empty() {
-        return Ok(if tags { Vec::new() } else { vec![("HEAD".into(), None)] });
+        return Ok(Some(if tags { Vec::new() } else { vec![("HEAD".into(), None)] }));
     }
     let mut out = Vec::new();
     for spec in refspecs {
@@ -419,7 +411,7 @@ fn push_args(args: &[&str]) -> Result<Vec<(String, Option<String>)>, String> {
         };
         out.push((src.to_string(), dst));
     }
-    Ok(out)
+    Ok(Some(out))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1053,10 +1045,6 @@ impl From<String> for Held {
 
 /// [`check_command`], saying which card is still checking.
 pub async fn check_command_held(state: &AppState, kwant_id: &str, command: &str, folder: &Path) -> Result<Pass, Held> {
-    let lower = command.to_ascii_lowercase();
-    if !(lower.contains("git") && lower.contains("push")) {
-        return Ok(Pass::default());
-    }
     let parsed = pushes_in(command, Some(folder));
     if parsed == Parsed::NoPush {
         return Ok(Pass::default());

@@ -11,10 +11,11 @@ use crate::db::Database;
 use crate::mcp::prod_floor::{self, DevCtx, Floor, WorkFolders};
 use crate::mcp::risk_key::RiskKey;
 use crate::mcp::ToolApprovalRequest;
-use crate::server::dev::prepush::{pushes_in, quoted_cd, Parsed};
+use crate::server::dev::prepush::{pushes_seen, quoted_cd, Parsed};
 use crate::server::gitfile::{self, plain_ref};
 use serde_json::{json, Value};
 use crate::sandbox::safe_fs::Dir;
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 
@@ -221,21 +222,28 @@ pub async fn payload(db: &Database, space_id: &str, floor: &Floor, ctx: &DevCtx)
     v
 }
 
-/// The branches checked out where the pushes in `command` run (`parsed` is [`pushes_in`] of it in
-/// `folder`, the bot's own), each once; the bot's folder's when there are none kwant can follow.
-/// Also whether `command` is one push after plain `cd`s joined by `&&`, so that it can run nowhere
-/// else.
-pub fn push_heads(parsed: &Parsed, command: &str, folder: &Path) -> (Vec<Option<String>>, bool) {
-    let Parsed::Pushes(list) = parsed else { return (vec![head_branch(folder, folder)], false) };
+/// The branches checked out in `dirs` (relative to `folder`), each once.
+fn heads_in<'a>(folder: &Path, dirs: impl Iterator<Item = &'a Path>) -> Vec<Option<String>> {
     let mut heads: Vec<Option<String>> = Vec::new();
-    for push in list {
+    for dir in dirs {
         // A name the shell or git may read another way (`$APP`, `my\ app`) is no folder to look in
-        let dir = push.dir.to_str().filter(|d| !d.contains(['$', '~', '*', '?', '[', '{', '"', '\'']) && !(cfg!(unix) && d.contains('\\')));
+        let dir = dir.to_str().filter(|d| !d.contains(['$', '~', '*', '?', '[', '{', '"', '\'']) && !(cfg!(unix) && d.contains('\\')));
         let head = dir.and_then(|d| head_branch(folder, &folder.join(d)));
         if !heads.contains(&head) {
             heads.push(head);
         }
     }
+    heads
+}
+
+/// The branches checked out where the pushes in `command` run (`parsed` is the check's reading of it in
+/// `folder`, the bot's own), each once; the bot's folder's when there are none kwant can follow.
+/// Also whether `command` is one push after plain `cd`s joined by `&&`, so that it can run nowhere
+/// else.
+pub fn push_heads(parsed: &Parsed, command: &str, folder: &Path) -> (Vec<Option<String>>, bool) {
+    let Parsed::Pushes(list) = parsed else { return (vec![head_branch(folder, folder)], false) };
+    let dirs: BTreeSet<&Path> = list.iter().map(|push| push.dir.as_path()).collect();
+    let heads = heads_in(folder, dirs.into_iter());
     let plain = |c: char| c.is_ascii_alphanumeric() || " \t-_./@+:=\"'&".contains(c);
     let steps: Vec<&str> = command.split("&&").collect();
     let cds = steps[..steps.len() - 1].iter().all(|s| {
@@ -248,9 +256,14 @@ pub fn push_heads(parsed: &Parsed, command: &str, folder: &Path) -> (Vec<Option<
 }
 
 /// The branches a card judges `command` by: those of [`push_heads`], and the bot's own folder's
-/// (in `ctx`) unless the push can't run there.
+/// (in `ctx`) unless the push can't run there. A command that goes back to the bot is judged by
+/// every folder it pushes from.
 fn card_heads(command: &str, folder: &Path, ctx: &DevCtx) -> Vec<Option<String>> {
-    let (mut heads, only) = push_heads(&pushes_in(command, Some(folder)), command, folder);
+    let (parsed, dirs) = pushes_seen(command, Some(folder));
+    let (mut heads, only) = push_heads(&parsed, command, folder);
+    if !matches!(parsed, Parsed::Pushes(_)) {
+        heads = heads_in(folder, dirs.iter().map(PathBuf::as_path));
+    }
     if !only && !heads.contains(&ctx.head_branch) {
         heads.push(ctx.head_branch.clone());
     }

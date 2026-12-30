@@ -82,11 +82,6 @@ const CALLS_OK: &[(&str, &str)] = &[
     ("*", "ends_with"),
     // A JSON error's code (`coded(status, "git", message)`)
     ("server/dev/routes.rs", "coded"),
-    // The pre-push gate (0.8.0 B2) reads a bot's shell command to spot `git push`: its cheap
-    // `lower.contains("git")` pre-check and the word test `w.rsplit('/').next() == Some("git")`.
-    // Both only read the command text; the gate never starts git itself.
-    ("server/dev/prepush.rs", "contains"),
-    ("server/dev/prepush.rs", "Some"),
     // #2369: connected git fetch reads a bot's shell command; its cheap `lower.contains("git")`
     // pre-check only reads text, never starts git (git runs through git.rs's Repo).
     ("server/dev/connected_fetch.rs", "contains"),
