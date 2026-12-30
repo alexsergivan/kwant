@@ -4118,7 +4118,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               <button
                 type="button"
                 onClick={onCancelDiscussion}
-                className="shrink-0 flex items-center gap-1 px-2.5 py-1 bg-bad/20 hover:bg-bad/30 text-bad rounded border border-bad/30 transition-colors cursor-pointer"
+                className="shrink-0 flex items-center gap-1 px-2.5 py-1 bg-bad-soft kw-hover-bad text-bad rounded border border-bad/30 transition-colors cursor-pointer"
               >
                 <Square size={11} fill="currentColor" />
                 {/* 32n: a handoff has no discussion, so it just says Stop, like its cards in the stream */}
@@ -4754,7 +4754,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 stopPressedRef.current = true;
                 onCancelDiscussion?.();
               }}
-              className="w-11 h-11 sm:w-9 sm:h-9 rounded-xl flex items-center justify-center transition-colors flex-shrink-0 bg-bad/20 hover:bg-bad/30 text-bad border border-bad/30 cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-bad"
+              className="w-11 h-11 sm:w-9 sm:h-9 rounded-xl flex items-center justify-center transition-colors flex-shrink-0 bg-bad-soft kw-hover-bad text-bad border border-bad/30 cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-bad"
               title={discussionState?.inProgress && discussionState.kind !== 'handoff' ? 'Stop Discussion' : 'Stop'}
               aria-label={discussionState?.inProgress && discussionState.kind !== 'handoff' ? 'Stop discussion' : 'Stop'}
             >

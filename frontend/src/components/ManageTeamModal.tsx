@@ -628,7 +628,7 @@ export const ManageTeamModal: React.FC<ManageTeamModalProps> = ({
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-meta font-medium border transition-all ${
                 confirmDelete
                   ? 'bg-bad-soft text-bad border-bad animate-pulse motion-reduce:animate-none'
-                  : 'text-bad hover:text-bad bg-bad/10 hover:bg-bad/20 border-bad/20'
+                  : 'text-bad hover:text-bad bg-bad-soft kw-hover-bad border-bad/20'
               }`}
             >
               <Trash2 size={13} />

@@ -531,7 +531,7 @@ body:not(:has([data-main-pane])) [data-skip-link] {
   /* .kw-hover-bad: the hover for a hand-built red button (bg-bad-soft text-bad). The ground stays soft, because a stronger red
      made the words hard to read in light, and a red edge is drawn inside, so nothing changes size. One that has a border
      already gets a thicker edge. The --tw-ring parts keep a focus ring that is drawn as a shadow. */
-  .kw-hover-bad:hover:not(:disabled) {
+  .kw-hover-bad:hover:not(:disabled):not([aria-disabled="true"]) {
     background-color: rgb(var(--kw-bad-soft-rgb));
     border-color: rgb(var(--kw-bad-rgb));
     box-shadow: inset 0 0 0 1px rgb(var(--kw-bad-rgb)), var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow, 0 0 #0000);
