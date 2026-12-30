@@ -104,9 +104,11 @@ import { EarlierCopies, FileTiles, KeepFilesChip, PointChip, UploadChip } from '
 import { KeepTarget, saysCantSeeFile } from '../keepFile';
 import { arrangeSharedFiles, botDisplayName, botOf, madeWithCaption, shareInfo } from '../sharedFiles';
 import { parseToolNoteMeta } from '../toolNotes';
+import { parseStandingYesUsed } from '../standingYes';
 import { ToolFailureLine } from './ToolFailureLine';
 import { parseToolFailureMeta } from '../toolFailures';
 import { ToolNoteLine } from './ToolNoteLine';
+import { StandingYesLine } from './StandingYesNote';
 import { ranOnLabel } from '../engines';
 import { replyCostWords, replyTokens } from '../modelUsage';
 import { parseRoutingMeta, ranOnAccount } from '../spaces';
@@ -2952,6 +2954,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
           onOpen={onOpenToolNote}
         />
       );
+    const yesUsed = msg.meta ? parseStandingYesUsed(msg.meta) : null;
+    if (yesUsed) return <StandingYesLine key={msg.id} meta={yesUsed} text={msg.text} messageId={msg.id} flash={flashId === msg.id} />;
     const hire = msg.meta && renderHire ? parseHireMeta(msg.meta) : null;
     if (hire && renderHire) return <React.Fragment key={msg.id}>{renderHire(msg, hire, flashId === msg.id)}</React.Fragment>;
     const routeChoice = msg.meta && renderRouteChoice ? parseRouteChoiceMeta(msg.meta) : null;

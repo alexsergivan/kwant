@@ -196,6 +196,7 @@ import type { EditTab } from './components/NewAgentModal';
 import { Skill, applySkillEvent, pendingByKwant, skillsApi } from './skills';
 import { AttachmentRef, sendAttachmentErrorText } from './attachments';
 import {
+  Answer,
   AnswerOutcome,
   Question,
   QuestionMeta,
@@ -203,6 +204,7 @@ import {
   hydrateQuestions,
   latestOpenQuestion,
   questionsApi,
+  standingYesRefused,
   turnsAwaitingAnswer,
   questionView,
 } from './questions';
@@ -3416,7 +3418,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     }
   };
 
-  const handleAnswerQuestion = async (id: string, answer: { choice: number } | { text: string }): Promise<AnswerOutcome> => {
+  const handleAnswerQuestion = async (id: string, answer: Answer): Promise<AnswerOutcome> => {
     haptic('tap');
     try {
       const { question } = await questionsApi.answer(id, answer);
@@ -3433,7 +3435,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         // keep the first error
       }
       haptic('warning');
-      return `Couldn't send your answer: ${errText(err)}`;
+      // Still open, only "don't ask again" couldn't be saved: the server's words say what to do
+      return standingYesRefused(err) ?? `Couldn't send your answer: ${errText(err)}`;
     }
   };
   const handleDismissQuestion = async (id: string): Promise<string | void> => {

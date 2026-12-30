@@ -13,6 +13,10 @@
 //! team-always-allow adds `always_allowed_team_risks`: the same grant, pressed on a card in a team's
 //! chat (or a thread of that team), for every bot in that team, also bots that join it later. A bot
 //! counts as in the team while it leads it or is one of its members; the row goes with the team.
+//!
+//! yes-once-for-the-same-update keeps the person's standing yes to updates of one public address in
+//! both of these, as kind `update` with its name in `label` (`super::standing_yes`). Those rows are
+//! only listed and taken back here: they allow no tool, and the broker doesn't load them.
 
 use super::{Database, DbError};
 use chrono::{DateTime, Utc};
@@ -66,7 +70,7 @@ const TEAM_WIDE_TRIGGER: &str = "CREATE TRIGGER IF NOT EXISTS always_allowed_tea
     DELETE FROM always_allowed_team_risks WHERE team_id = OLD.id; END";
 
 /// The teams `?1` is in, by id: it leads them or is one of their members.
-const TEAMS_OF_BOT: &str = "SELECT t.id FROM teams t WHERE t.lead_kwant_id = ?1 \
+pub(super) const TEAMS_OF_BOT: &str = "SELECT t.id FROM teams t WHERE t.lead_kwant_id = ?1 \
     OR EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(t.member_kwants) THEN t.member_kwants ELSE '[]' END) m WHERE m.value = ?1)";
 
 /// One team-wide grant, as a member bot's settings list it.
@@ -80,6 +84,8 @@ pub struct TeamWideAllowed {
     /// The tool whose card it was answered on.
     pub tool_name: String,
     pub created_at: DateTime<Utc>,
+    /// Kind `update` only: what the person calls the thing.
+    pub label: Option<String>,
 }
 
 /// One bot-wide grant as the bot's settings list it.
@@ -91,6 +97,8 @@ pub struct BotWideAllowed {
     /// The tool whose card it was answered on.
     pub tool_name: String,
     pub created_at: DateTime<Utc>,
+    /// Kind `update` only: what the person calls the thing.
+    pub label: Option<String>,
 }
 
 /// One grant as the bot's settings list it.
@@ -130,20 +138,24 @@ impl Database {
         Ok(())
     }
 
-    /// Every stored bot-wide grant as (bot, kind, value), for the broker's start.
+    /// Every stored bot-wide grant as (bot, kind, value), for the broker's start. Not a
+    /// standing yes to updates: it lets no tool run.
     pub async fn all_bot_wide_allowed(&self) -> Result<Vec<(String, String, String)>, DbError> {
-        Ok(sqlx::query_as("SELECT kwant_id, kind, value FROM always_allowed_risks").fetch_all(&self.pool).await?)
+        Ok(sqlx::query_as("SELECT kwant_id, kind, value FROM always_allowed_risks WHERE kind != 'update'").fetch_all(&self.pool).await?)
     }
 
-    /// One bot's bot-wide grants, newest first.
+    /// One bot's bot-wide grants, newest first, without a standing yes that has ended.
     pub async fn list_bot_wide_allowed(&self, kwant_id: &str) -> Result<Vec<BotWideAllowed>, DbError> {
-        let rows: Vec<(String, String, String, DateTime<Utc>)> = sqlx::query_as(
-            "SELECT kind, value, tool_name, created_at FROM always_allowed_risks WHERE kwant_id = ? ORDER BY created_at DESC, kind, value",
+        type Row = (String, String, String, DateTime<Utc>, Option<String>);
+        let rows: Vec<Row> = sqlx::query_as(
+            "SELECT kind, value, tool_name, created_at, label FROM always_allowed_risks WHERE kwant_id = ? \
+             AND (kind != 'update' OR julianday(created_at) > julianday(?)) ORDER BY created_at DESC, kind, value",
         )
         .bind(kwant_id)
+        .bind(super::standing_yes::ended_before(Utc::now()))
         .fetch_all(&self.pool)
         .await?;
-        Ok(rows.into_iter().map(|(kind, value, tool_name, created_at)| BotWideAllowed { kind, value, tool_name, created_at }).collect())
+        Ok(rows.into_iter().map(|(kind, value, tool_name, created_at, label)| BotWideAllowed { kind, value, tool_name, created_at, label }).collect())
     }
 
     /// Takes back one bot-wide grant; true when there was one.
@@ -214,16 +226,19 @@ impl Database {
         Ok(n > 0)
     }
 
-    /// The team-wide grants that cover one bot (from every team it is in), newest first.
+    /// The team-wide grants that cover one bot (from every team it is in), newest first, without a
+    /// standing yes that has ended.
     pub async fn list_team_wide_allowed(&self, kwant_id: &str) -> Result<Vec<TeamWideAllowed>, DbError> {
         let sql = format!(
-            "SELECT g.team_id, t.name, g.kind, g.value, g.tool_name, g.created_at FROM always_allowed_team_risks g \
-             JOIN teams t ON t.id = g.team_id WHERE g.team_id IN ({TEAMS_OF_BOT}) ORDER BY g.created_at DESC, t.name, g.kind, g.value"
+            "SELECT g.team_id, t.name, g.kind, g.value, g.tool_name, g.created_at, g.label FROM always_allowed_team_risks g \
+             JOIN teams t ON t.id = g.team_id WHERE g.team_id IN ({TEAMS_OF_BOT}) \
+             AND (g.kind != 'update' OR julianday(g.created_at) > julianday(?2)) ORDER BY g.created_at DESC, t.name, g.kind, g.value"
         );
-        let rows: Vec<(String, String, String, String, String, DateTime<Utc>)> = sqlx::query_as(&sql).bind(kwant_id).fetch_all(&self.pool).await?;
+        type Row = (String, String, String, String, String, DateTime<Utc>, Option<String>);
+        let rows: Vec<Row> = sqlx::query_as(&sql).bind(kwant_id).bind(super::standing_yes::ended_before(Utc::now())).fetch_all(&self.pool).await?;
         Ok(rows
             .into_iter()
-            .map(|(team_id, team_name, kind, value, tool_name, created_at)| TeamWideAllowed { team_id, team_name, kind, value, tool_name, created_at })
+            .map(|(team_id, team_name, kind, value, tool_name, created_at, label)| TeamWideAllowed { team_id, team_name, kind, value, tool_name, created_at, label })
             .collect())
     }
 

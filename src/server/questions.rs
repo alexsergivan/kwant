@@ -10,6 +10,7 @@ use super::routes::{scope_for, try_kwant_turn, TurnOpts};
 use super::AppState;
 use crate::db::models::{MessageExtra, NewMessage};
 use crate::db::questions::{clean_question, Question, QuestionError, QuestionPlace, QuestionReason, MAX_ANSWER_CHARS, QUESTION_STATUSES};
+use crate::db::standing_yes::Tap;
 use crate::db::DbError;
 use crate::drivers::events::RuntimeEvent;
 use axum::{
@@ -188,13 +189,15 @@ async fn changed(state: &AppState, q: &Question) {
 /// Closes an open question and announces it; `None` if it wasn't open any more.
 async fn close(state: &AppState, id: &str, status: &str, answer: Option<&str>) -> Option<Question> {
     let before = state.db.get_question(id).await.ok().flatten();
-    close_via(state, id, before, status, answer, None, None).await.ok().flatten()
+    close_via(state, id, before, status, answer, None, None, None).await.ok().flatten()
 }
 
 /// [`close`], noting where it was answered (`answered_via`, e.g. "telegram") and why kwant closed
 /// it (`closed_reason`) before it's announced. `before` is the question as it was read while open:
 /// once it is closed, what follows goes on from that when it can't be read again. An error means
-/// the close wasn't saved.
+/// the close wasn't saved. `tap`: the person tapped the bot's own yes to an update
+/// ([`super::standing_yes::tap`]), saved in the same write.
+#[allow(clippy::too_many_arguments)]
 async fn close_via(
     state: &AppState,
     id: &str,
@@ -203,8 +206,13 @@ async fn close_via(
     answer: Option<&str>,
     via: Option<&str>,
     reason: Option<&str>,
+    tap: Option<&Tap>,
 ) -> Result<Option<Question>, DbError> {
-    if !state.db.close_question_because(id, status, answer, reason).await? {
+    let closed = match (tap, answer) {
+        (Some(tap), Some(answer)) => state.db.close_question_tapped(id, answer, tap).await?,
+        _ => state.db.close_question_because(id, status, answer, reason).await?,
+    };
+    if !closed {
         return Ok(None);
     }
     if let Some(via) = via {
@@ -238,7 +246,7 @@ async fn close_via(
 pub(super) async fn close_left(state: &AppState, kwant_id: &str, thread_id: &str, why: &str) {
     for q in state.db.list_questions(Some("open"), Some(thread_id), None).await.unwrap_or_default() {
         if q.kwant_id == kwant_id && !state.questions.is_waiting(&q.id) {
-            let _ = close_via(state, &q.id, Some(q.clone()), "cancelled", None, None, Some(why)).await;
+            let _ = close_via(state, &q.id, Some(q.clone()), "cancelled", None, None, Some(why), None).await;
         }
     }
 }
@@ -297,6 +305,7 @@ pub fn tools() -> Vec<Value> {
                         secret_or_signin, taste_no_signal (a taste choice with nothing to go on), or missing_after_research",
                 },
                 "checked": {"type": "string", "description": "What you already checked or tried before asking (max 500 characters)"},
+                "update": super::standing_yes::field(),
             },
             "required": ["question", "choices", "why_you", "checked"],
         },
@@ -346,14 +355,21 @@ pub async fn tool_ask(state: &AppState, scope: &SelfScope, args: &Value) -> (Str
     // The text keeps the choices readable in history and for older clients; the card uses meta
     let hub = &state.questions;
     let reason = QuestionReason { why_you: why_you.as_deref(), checked: checked.as_deref() };
+    // yes-once-for-the-same-update: the person may have said yes to this one already
+    let about = match super::standing_yes::before_asking(state, scope, &place, &question, &choices, reason, &args["update"]).await {
+        super::standing_yes::Before::WentAhead(told) => return (told, false),
+        super::standing_yes::Before::Card(about) => about,
+    };
     let mut waiter = None;
     let created = state
         .db
-        .create_question_with_card(&place, &question, &choices, reason, |q| {
+        .create_question_on_update(&place, &question, &choices, reason, about.as_ref().map(|a| &a.row), |q| {
             waiter = Some((q.id.clone(), hub.register(&q.id)));
-            let text = format!("{}\n\nChoices: {}", q.question, choices.join(" · "));
+            let updates = about.as_ref().map_or("", |a| a.text.as_str());
+            let text = format!("{}\n\nChoices: {}{updates}", q.question, choices.join(" · "));
             let (msg, extra) = place_message(q, "kwant", &scope.kwant_id, text);
-            Some((msg, MessageExtra { meta: Some(card_meta(q)), ..extra }))
+            let meta = about.as_ref().map_or_else(|| card_meta(q), |a| a.onto(card_meta(q)));
+            Some((msg, MessageExtra { meta: Some(meta), ..extra }))
         })
         .await;
     let (q, card) = match created {
@@ -489,10 +505,15 @@ pub struct AnswerPayload {
     pub choice: Option<usize>,
     /// The user's own answer.
     pub text: Option<String>,
+    /// With the choice that means yes, on a card that offers it: kwant needn't ask again before
+    /// updating the same thing.
+    #[serde(default)]
+    pub always: bool,
 }
 
 /// `POST /api/questions/:id/answer {choice} | {text}`: the waiting turn gets it at once; if the
-/// turn already ended, a new turn starts in the same chat with the answer.
+/// turn already ended, a new turn starts in the same chat with the answer. `{choice, always: true}`
+/// also saves the person's standing yes to the same update ([`super::standing_yes`]), or neither.
 pub async fn answer(State(state): State<AppState>, Path(id): Path<String>, headers: HeaderMap, Json(p): Json<AnswerPayload>) -> Response {
     // Not a 409: the app takes that for a question that is closed
     let not_saved = || error(StatusCode::SERVICE_UNAVAILABLE, NOT_SAVED);
@@ -519,12 +540,22 @@ pub async fn answer(State(state): State<AppState>, Path(id): Path<String>, heade
     }
     // prepush-yes: only the person's own answer can let a held push go, never a bot's token
     let person = super::mcp_suggest::refuse_agent_tokens(&state, &headers, "").await.is_ok();
-    let (q, live) = match answer_from(&state, &id, &text, None, person).await {
+    let tap = match super::standing_yes::tap(&state, &q, p.choice, p.always, person).await {
+        Ok(tap) => tap,
+        Err(refused) => return refused,
+    };
+    let (q, live) = match answer_tapped(&state, &id, &text, None, person, tap.as_ref()).await {
         Ok(Some(answered)) => answered,
+        // Maybe still open: neither the answer nor the standing yes was saved
+        Ok(None) if p.always => return super::standing_yes::no_longer(),
         Ok(None) => return error(StatusCode::CONFLICT, "the question was just closed"),
         Err(NotSaved) => return not_saved(),
     };
-    Json(json!({"question": q, "resumed": if live { "turn" } else { "new_turn" }})).into_response()
+    let mut out = json!({"question": q, "resumed": if live { "turn" } else { "new_turn" }});
+    if p.always {
+        out["standing"] = json!(super::standing_yes::show_given(&state, &q).await);
+    }
+    Json(out).into_response()
 }
 
 /// The card's line when an answer wasn't taken.
@@ -564,6 +595,11 @@ pub async fn try_answer_via(state: &AppState, id: &str, text: &str, via: Option<
 /// neither choice leave it open, and the bot that asked answers them: the question comes back
 /// still "open" ([`super::stage_engine::keeps_open`]).
 pub async fn answer_from(state: &AppState, id: &str, text: &str, via: Option<&str>, person: bool) -> Result<Option<(Question, bool)>, NotSaved> {
+    answer_tapped(state, id, text, via, person, None).await
+}
+
+/// [`answer_from`], with what the person's tap on the card is saved as ([`super::standing_yes::tap`]).
+async fn answer_tapped(state: &AppState, id: &str, text: &str, via: Option<&str>, person: bool, tap: Option<&Tap>) -> Result<Option<(Question, bool)>, NotSaved> {
     let whole = text.trim();
     let text: String = text.trim().chars().take(MAX_ANSWER_CHARS).collect();
     let not_saved = |e: DbError| {
@@ -577,7 +613,9 @@ pub async fn answer_from(state: &AppState, id: &str, text: &str, via: Option<&st
     }
     // Until this returns: by then `resume` has started the job of the turn with the answer, if it can
     let _answering = asked.thread_id.as_deref().map(|t| state.questions.hold_answer(t));
-    let Some(q) = close_via(state, id, Some(asked), "answered", Some(&text), via, None).await.map_err(not_saved)? else { return Ok(None) };
+    // The same for the hand-offs that wait for it in the chat they came from
+    let held = hold_in_chat(state, &asked).await;
+    let Some(q) = close_via(state, id, Some(asked), "answered", Some(&text), via, None, tap).await.map_err(not_saved)? else { return Ok(None) };
     // The same for a message kept in this chat: the answer decides nothing about it yet
     let _arriving = state.turns.arriving(&q.id);
     let mut meta = json!({"kind": "question_answer", "question_id": q.id});
@@ -599,7 +637,17 @@ pub async fn answer_from(state: &AppState, id: &str, text: &str, via: Option<&st
     {
         resume(state, &q, &told).await;
     }
+    super::delegation::follow_in_chat(state, held, &q.id, q.turn_id.as_deref());
     Ok(Some((q, live)))
+}
+
+/// Holds the hand-offs that wait for open question `q` in the chat they came from, before it is
+/// answered (see [`super::delegation::follow_in_chat`]).
+async fn hold_in_chat(state: &AppState, q: &Question) -> Option<super::delegation::HeldInChat> {
+    if q.status != "open" {
+        return None;
+    }
+    super::delegation::hold_in_chat(state, &q.kwant_id, &q.context_id(), q.created_at).await
 }
 
 /// The person wrote `whole` on the open card of `q` without picking a choice: it goes in the chat
@@ -648,6 +696,10 @@ pub async fn answer_typed(state: &AppState, id: &str, text: &str, person: bool) 
     if typed_keeps_open(state, id, &text).await {
         return (false, None);
     }
+    let held = match state.db.get_question(id).await {
+        Ok(Some(asked)) => hold_in_chat(state, &asked).await,
+        _ => None,
+    };
     let Some(q) = close(state, id, "answered", Some(&text)).await else {
         return (false, None);
     };
@@ -657,6 +709,7 @@ pub async fn answer_typed(state: &AppState, id: &str, text: &str, person: bool) 
         Some(tx) => tx.send(Reply::Answer(told)).is_ok(),
         None => false,
     };
+    super::delegation::follow_in_chat(state, held, &q.id, q.turn_id.as_deref());
     (live, note)
 }
 
@@ -790,7 +843,7 @@ pub async fn cancel_for_turn(state: &AppState, turn_id: &str) {
 pub async fn cancel_in_channel(state: &AppState, channel_id: &str) -> Vec<String> {
     let open = state.db.list_questions(Some("open"), Some(channel_id), None).await.unwrap_or_default();
     for q in &open {
-        let _ = close_via(state, &q.id, Some(q.clone()), "cancelled", None, None, Some(super::waiting::REASON_CHANNEL_ARCHIVED)).await;
+        let _ = close_via(state, &q.id, Some(q.clone()), "cancelled", None, None, Some(super::waiting::REASON_CHANNEL_ARCHIVED), None).await;
     }
     open.into_iter().map(|q| q.id).collect()
 }
