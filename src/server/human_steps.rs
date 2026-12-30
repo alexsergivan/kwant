@@ -468,6 +468,17 @@ async fn release_browser(state: &AppState, target: Option<&str>) {
     }
 }
 
+/// Hands back the browser pages of `steps`, which were open in a deleted bot's chats and are gone with
+/// them (read before the delete, `Database::open_human_steps_in_chats_of`). Nobody can close them
+/// any more, and bots that share the browser would be refused until kwant restarts.
+pub async fn chats_deleted(state: &AppState, steps: Vec<HumanStep>) {
+    for s in steps {
+        drop(state.human_steps.take(&s.id));
+        state.human_steps.forget_wall(&s.id);
+        release_browser(state, s.page()).await;
+    }
+}
+
 /// Closes an open step, hands the browser back and announces it; `None` if it wasn't open.
 async fn close(state: &AppState, id: &str, status: &'static str) -> Option<HumanStep> {
     close_with(state, id, status, None).await
@@ -491,6 +502,28 @@ async fn close_with(state: &AppState, id: &str, status: &'static str, reason: Op
     }
     changed(state, &s).await;
     Some(s)
+}
+
+/// Holds step `s`'s thread as being answered, from before it closes until the turn with its outcome
+/// has its own job (see [`super::questions::Answering`]). In between nothing else shows that its
+/// hand-off goes on.
+fn hold_answer<'a>(state: &'a AppState, s: &HumanStep) -> Option<super::questions::Answering<'a>> {
+    s.thread_id.as_deref().map(|t| state.questions.hold_answer(t))
+}
+
+/// Closes the steps bot `kwant_id` still has open in `thread_id`, with why, because its hand-off there
+/// goes on or ends without them, so no card is left that would start the same work again. One that a
+/// running turn waits on stays. Starts no turn.
+pub(super) async fn close_left(state: &AppState, kwant_id: &str, thread_id: &str, why: &str) {
+    for s in state.db.list_human_steps(Some("open"), Some(thread_id), None).await.unwrap_or_default() {
+        if s.kwant_id != kwant_id || state.human_steps.is_waiting(&s.id) {
+            continue;
+        }
+        if let Some(s) = close_with(state, &s.id, "cancelled", Some(why)).await {
+            say_closed(state, &s, why, None).await;
+            tracing::info!(human_step_id = %s.id, thread_id, why, "closed a step its hand-off doesn't need any more");
+        }
+    }
 }
 
 /// Whether a human step holds this browser page (a job's page, or the team page): bot actions
@@ -1179,6 +1212,8 @@ async fn watch_captcha(state: AppState, id: String, mut seen: bool) {
 /// Closes a CAPTCHA step kwnt decided on (gone or timed out) and tells the bot: the waiting turn
 /// at once, or a new turn in the chat if it already ended.
 async fn settle(state: &AppState, id: &str, outcome: Outcome) {
+    let Ok(Some(open)) = state.db.get_human_step(id).await else { return };
+    let _answering = hold_answer(state, &open);
     let Some(s) = close(state, id, outcome.status()).await else { return };
     tracing::info!(human_step_id = %s.id, status = %s.status, "CAPTCHA step closed by kwnt");
     if !state.human_steps.wake(&s.id, outcome) {
@@ -1252,6 +1287,7 @@ async fn finish(state: &AppState, id: &str, outcome: Outcome) -> Response {
     if s.status != "open" {
         return error(StatusCode::CONFLICT, format!("the step is already {}", s.status));
     }
+    let answering = hold_answer(state, &s);
     let Some(s) = close(state, id, outcome.status()).await else {
         return error(StatusCode::CONFLICT, "the step was just closed");
     };
@@ -1271,6 +1307,7 @@ async fn finish(state: &AppState, id: &str, outcome: Outcome) -> Response {
     if !live {
         resume(state, &s, outcome).await;
     }
+    drop(answering);
     let siblings = match outcome {
         Outcome::Done => close_signed_in_siblings(state, &s).await,
         _ => Vec::new(),
@@ -1332,6 +1369,8 @@ async fn bot_name(state: &AppState, kwant_id: &str) -> String {
 /// `closed_reason`, so it reads like the person's Done and is never passed on as a request), and
 /// tells its bot when `carry_on`: the waiting turn, or a new one. `false` when it wasn't open.
 async fn close_sibling(state: &AppState, id: &str, by: &HumanStep, reason: &str, carry_on: bool) -> bool {
+    let Ok(Some(open)) = state.db.get_human_step(id).await else { return false };
+    let _answering = hold_answer(state, &open);
     let Some(s) = close_with(state, id, Outcome::Done.status(), Some(reason)).await else { return false };
     say_closed(state, &s, reason, Some(by)).await;
     if carry_on && !state.human_steps.wake(&s.id, Outcome::Done) {
@@ -1401,11 +1440,7 @@ const SIGN_IN_LOOK_GAP: Duration = Duration::from_millis(500);
 /// One look at a page for [`past_sign_in`]: its address and the wall it shows. `None` when it
 /// couldn't be read or hasn't finished loading: unknown, never "gone".
 async fn sign_in_look(ctrl: &BrowserController) -> Option<(String, Option<&'static str>)> {
-    let ready = ctrl
-        .send_cdp_command("Runtime.evaluate", json!({"expression": "document.readyState", "returnByValue": true}))
-        .await
-        .ok()?;
-    if ready["result"]["value"].as_str() != Some("complete") {
+    if !ctrl.has_loaded().await {
         return None;
     }
     let wall = ctrl.probe_sign_in().await.ok()?;
@@ -1472,12 +1507,14 @@ pub async fn close_gone_sign_ins(state: &AppState, shown: &str) -> Vec<String> {
             continue;
         }
         let reason = page_gone_reason(&bot_name(state, &step.kwant_id).await);
+        let answering = hold_answer(state, &step);
         let Some(s) = close_with(state, &step.id, Outcome::ResolvedAuto.status(), Some(&reason)).await else { continue };
         tracing::info!(human_step_id = %s.id, sandbox_target = %target, "the sign-in page is gone from the step's page: closed it");
         say_closed(state, &s, &reason, None).await;
         if !state.human_steps.wake(&s.id, Outcome::ResolvedAuto) {
             resume(state, &s, Outcome::ResolvedAuto).await;
         }
+        drop(answering);
         closed.push(s.id.clone());
         closed.extend(close_signed_in_siblings(state, &s).await);
     }
@@ -1598,7 +1635,7 @@ async fn resume(state: &AppState, s: &HumanStep, outcome: Outcome) {
     // The specialist of an ended delegation asked for the step: its new result goes back to the
     // lead (a late Done in the thread used to end there, so the task just stalled for the person)
     if let Some(d) = delegation.clone().filter(|d| d.specialist_kwant_id == s.kwant_id) {
-        if super::delegation::resume_after_answer(state, d, &s.id, prompt.clone()).await {
+        if super::delegation::resume_after_answer(state, d, &s.id, None, prompt.clone()).await {
             return;
         }
     }

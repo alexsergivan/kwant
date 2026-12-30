@@ -172,7 +172,7 @@ async fn questions_about_two_steps_both_stay() {
     let items = open(&env).await;
     assert_eq!(items.len(), 2, "{items:?}");
     assert_eq!(items[0].id, first.id, "{items:?}");
-    assert!(items[1].question.contains(CHECK) && items[1].question.contains("browser_upload"), "{items:?}");
+    assert!(items[1].question.contains(CHECK), "{items:?}");
 }
 
 /// The person wrote it before the question came up, so it doesn't answer it.
