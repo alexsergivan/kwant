@@ -15,6 +15,7 @@ import { Dock, OttoWindow, PlanCard, RightRail } from './DeskParts';
 import { TaskSheet } from './TaskSheet';
 import { Widgets } from './Widgets';
 import { Menu } from './Menu';
+import { lean } from './lean';
 import './business.css';
 
 const START: Array<{ id: StartKind; title: 'startIdea' | 'startSite' | 'startFind' | 'startFuzzy'; sub: 'startIdeaSub' | 'startSiteSub' | 'startFindSub' | 'startFuzzySub'; ph: 'ideaPh' | 'sitePh' | 'findPh' | 'fuzzyPh' }> = [
@@ -77,7 +78,7 @@ export const BusinessView: React.FC<Props> = (p) => {
 
   // translate="no": this page has its own words in three languages
   return (
-    <main className="biz flex-1 min-w-0 min-h-0 flex flex-col" data-theme={light ? 'light' : 'dark'} lang={lang} translate="no">
+    <main className="biz flex-1 min-w-0 min-h-0 flex flex-col" data-theme={light ? 'light' : 'dark'} lang={lang} translate="no" onPointerMove={lean}>
       {creating || !biz ? (
         <Onboarding
           t={t}

@@ -11,6 +11,7 @@ A Business space (New space › Business; marked in this browser by `space.ts`, 
 - `styles.ts`: 27 website styles; `pickStyle` matches the brief, the person can override. Adapted from the MIT ui-ux-pro-max catalogue.
 - `i18n.ts`: it / en / de, defaulting to the app's own language when one is picked (`kwnt.language`), else the browser's. The page is `translate="no"`, so the app's word swap leaves it to these. Dictation passes `autoLang` so Whisper writes the language spoken, never translated.
 - `business.css` (imported in `main.tsx`): kwant's tokens; the page's own theme switch (system / light / dark) sets `data-theme`, which picks look.css's light or dark set.
+- `lean.ts`: buttons marked `data-magnetic` lean toward the mouse; `data-progress` fills a button while it works (`business.css`).
 - `art.ts`: the app tiles' colours. Art like `OttoMark.tsx` and `styles.ts`, so all three are palette files in `tests/lookBudget.test.mjs`.
 
 ## Rules that must stay
@@ -26,4 +27,4 @@ A Business space (New space › Business; marked in this browser by `space.ts`, 
 - Otto doesn't create bots from chat by himself: he proposes them through kwant's hiring; the app creates them when a tool is opened.
 - Effort can't be set per bot in kwant; only the model is chosen.
 
-Checks: `npx tsc --noEmit -p .` and `npm test` in `frontend` (one failure in `goals.test.mjs` was already there before this work).
+Checks: `npx tsc --noEmit -p .` and `npm test` in `frontend`.

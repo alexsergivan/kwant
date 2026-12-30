@@ -2,9 +2,10 @@
 // follow how the business started and skip tools that already have a bot, and personas stay lean.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { JSDOM } from 'jsdom';
 import { loadBundled } from './bundle.mjs';
 
-const m = await loadBundled(`export { siteOf, suggestions } from './src/business/apps.ts'; export { ottoPersona, botPersona, SPECS, modelInText, pickModel, kickoff, planAsk, readyEngines } from './src/business/otto.ts'; export { planIn, planName, planStyle, siteOfFiles, previewDoc, siteTask } from './src/business/firstSteps.ts';`);
+const m = await loadBundled(`export { siteOf, suggestions } from './src/business/apps.ts'; export { ottoPersona, botPersona, SPECS, modelInText, pickModel, kickoff, planAsk, readyEngines } from './src/business/otto.ts'; export { planIn, planName, planStyle, siteOfFiles, previewDoc, siteTask } from './src/business/firstSteps.ts'; export { lean } from './src/business/lean.ts';`);
 const biz = (start, bots = {}) => ({ id: 'b', name: 'Forno', start, brief: '', styleId: null, ottoId: null, bots, created: 0 });
 
 test('siteOf reads a bare domain or a full address, and nothing else', () => {
@@ -104,4 +105,17 @@ test('previewDoc: the no-network rule comes before anything the page loads', () 
     assert.ok(out.indexOf('Content-Security-Policy') < out.indexOf('<link'), html);
   }
   assert.match(m.previewDoc('<header>x</header>'), /^<meta/, '<header> is not <head>');
+});
+
+test('a magnetic button leans toward the mouse and lets go; touch never moves it', () => {
+  const doc = new JSDOM('<main><button data-magnetic><span>Go</span></button><p>x</p></main>').window.document;
+  const [page, b, p] = ['main', 'button', 'p'].map((s) => doc.querySelector(s));
+  b.getBoundingClientRect = () => ({ left: 100, top: 50, width: 200, height: 40 });
+  const move = (target, pointerType = 'mouse') => m.lean({ target, currentTarget: page, pointerType, clientX: 300, clientY: 70 });
+  move(b.firstChild, 'touch');
+  assert.equal(b.style.getPropertyValue('--bz-mx'), '');
+  move(b.firstChild);
+  assert.equal(b.style.getPropertyValue('--bz-mx'), '3.0px');
+  move(p);
+  assert.equal(b.style.getPropertyValue('--bz-mx'), '');
 });

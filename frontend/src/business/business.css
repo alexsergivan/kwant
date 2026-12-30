@@ -114,7 +114,17 @@
 
 .biz-otto-busy { animation: biz-bob 1.6s ease-in-out infinite; }
 @keyframes biz-bob { 50% { transform: translateY(-3px); } }
+
+/* A button that leans toward the mouse (lean.ts sets the vars), and one that fills while it works. */
+.biz [data-magnetic] { translate: var(--bz-mx, 0) var(--bz-my, 0); transition: translate .18s ease-out; }
+.biz [data-magnetic] > * { translate: var(--bz-mx2, 0) var(--bz-my2, 0); transition: translate .18s ease-out; }
+.biz [data-progress] { position: relative; overflow: hidden; }
+.biz [data-progress]::after { content: ''; position: absolute; inset: 0; background: currentColor; opacity: .16; transform-origin: left; animation: biz-progress 2.4s cubic-bezier(.1, .6, .3, 1) forwards; pointer-events: none; }
+@keyframes biz-progress { from { transform: scaleX(0); } to { transform: scaleX(.92); } }
+
 @media (prefers-reduced-motion: reduce) {
+  .biz [data-magnetic], .biz [data-magnetic] > * { translate: none; transition: none; }
+  .biz [data-progress]::after { animation: none; transform: scaleX(.5); }
   .biz-otto-busy { animation: none; }
   .biz-icon, .biz-start, .biz-tab-bar, .biz-search, .biz-otto, .biz-dock-tip { transition: none !important; }
   .biz-menu-list { animation: none; }
