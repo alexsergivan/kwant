@@ -63,6 +63,9 @@ mod team_repo_link_test;
 // Group 8: a deleted guest's chat takes everything kept from it along
 mod deleted_chats_test;
 
+// Group 8: approvals
+mod tool_settings_ask_test;
+
 // Group 7: hand-offs between bots
 mod unread_list_still_reports_test;
 mod waiting_hand_off_keeps_its_place_test;
