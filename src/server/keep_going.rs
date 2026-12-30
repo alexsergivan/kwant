@@ -332,6 +332,8 @@ async fn verdict(scope: &TurnScope, lead: &Kwant, snap: &Snapshot, reply: &str) 
         if [super::budget::KIND, super::budget::CAPPED_KIND, super::bot_budget::STOPPED_KIND].contains(&kind)
             || meta.get(super::asks::META_KEY).is_some()
             || (m.sender_role == "kwant" && m.sender_id != lead.name && m.sender_id != lead.id)
+            // The lead's model declined: only the person can word it differently or pick another model
+            || crate::drivers::api::is_declined(&m.text)
         {
             return Verdict::Moving;
         }
