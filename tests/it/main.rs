@@ -60,6 +60,9 @@ mod short_claude_limit_test;
 mod settings_save_failure_test;
 mod team_repo_link_test;
 
+// A mark kwant puts on a reply that is already in the chat
+mod a_mark_keeps_the_table_test;
+
 // Group 8: a deleted guest's chat takes everything kept from it along
 mod deleted_chats_test;
 
