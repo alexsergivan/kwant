@@ -1783,6 +1783,36 @@ pub(crate) mod tests {
         }
     }
 
+    /// tool-note-names-the-page-helper: only a claude turn that may start a helper is told of the
+    /// `web-fetch` one; a customer's turn and one whose approver refuses subagents (a dry run) aren't.
+    #[test]
+    fn the_page_helper_is_named_only_where_it_may_run() {
+        struct NoSubagents;
+        #[async_trait::async_trait]
+        impl crate::mcp::ToolApprover for NoSubagents {
+            async fn approve(&self, _: crate::mcp::ToolApprovalRequest) -> bool {
+                true
+            }
+            fn refuses_subagents(&self) -> bool {
+                true
+            }
+        }
+        let prompt = |i: &TurnInput| super::cli::claude_system_prompt(&i.format_system_prompt(), i);
+        for mode in [crate::mcp::Approvals::Ask, crate::mcp::Approvals::Smart, crate::mcp::Approvals::Off] {
+            let plain = with_approvals(mode);
+            assert!(prompt(&plain).contains("`web-fetch` helper"), "{mode:?}");
+            assert!(!plain.format_system_prompt().contains("web-fetch"), "{mode:?}: only claude has it");
+            let mut customer = with_approvals(mode);
+            customer.mcp.as_mut().unwrap().kwnt_only = true;
+            let mut dry_run = with_approvals(mode);
+            dry_run.mcp.as_mut().unwrap().approver = std::sync::Arc::new(NoSubagents);
+            for held in [customer, dry_run] {
+                let p = prompt(&held);
+                assert!(p.contains("[Your tools]") && !p.contains("web-fetch"), "{mode:?}: {p}");
+            }
+        }
+    }
+
     /// A turn without tools, or a read-only one, has no approvals to describe.
     #[test]
     fn no_approvals_block_without_tools() {

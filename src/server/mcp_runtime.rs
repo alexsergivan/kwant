@@ -1411,6 +1411,10 @@ impl ToolApprover for RehearseApprover {
         ApprovalOutcome::Rehearsed
     }
 
+    fn refuses_subagents(&self) -> bool {
+        true
+    }
+
     /// Subagents are refused too: their own calls aren't held to the scratch folder.
     async fn tier_gate(&self, req: &ToolApprovalRequest) -> Option<String> {
         mcp::builtin_tools::SUBAGENT_TOOLS.contains(&req.tool_name.as_str()).then(|| "a replay starts no subagents".into())
@@ -1440,6 +1444,10 @@ impl ToolApprover for PrepushApprover {
 
     async fn tier_gate(&self, req: &ToolApprovalRequest) -> Option<String> {
         self.inner.tier_gate(req).await
+    }
+
+    fn refuses_subagents(&self) -> bool {
+        self.inner.refuses_subagents()
     }
 
     async fn prepush_gate(&self, req: &ToolApprovalRequest) -> Result<mcp::PrepushPass, String> {
