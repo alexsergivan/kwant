@@ -27,7 +27,7 @@ const m = await loadBundled(`
   export { MarkdownRenderer } from './src/components/MarkdownRenderer';
   export { COMPOSE_PREFILL_EVENT } from './src/components/results/SmartResult';
   export { Pocket, validPocket, showsQr, earnedChecked, budgetLine, LATER, WARN_FILL } from './src/components/results/Pocket';
-  export { POCKET_FIXTURES, FIXTURES } from './src/components/results/fixtures';
+  export { POCKET_FIXTURES, GATHER_FIXTURES, FIXTURES } from './src/components/results/fixtures';
   export { REGISTRY, resolveBlock } from './src/components/results/registry';
   export { blockMarkdown, blockRows } from './src/components/results/exporters';
   export { pocketApi, PocketApiError, linkUrl } from './src/pocketApi';
@@ -620,6 +620,7 @@ for (const [who, teams] of [
   ['players', [scoreRow('Player 1', 0, ['Maya']), scoreRow('Player 2', 0, ['Ben'])]],
   ['teams', [scoreRow('Quizzly Bears', 0, ['Ana', 'Ben'], 2), scoreRow('Table 6', 0, ['Dev'])]],
   ['one player only', [scoreRow('Player 1', 0, ['Maya'])]],
+  ['all below 0', [scoreRow('Player 1', -1, ['Maya']), scoreRow('Player 2', -3, ['Ben'])]],
 ])
   test(`results card, nobody scored, ${who}: "Final scores", no winner, no sticker, no marked row`, async () => {
     const v = await resultsOf(...teams);
@@ -637,12 +638,71 @@ test('results card: one point is "1 point", also when shared', async () => {
   assert.equal(await under(scoreRow('Player 1', 1, ['Maya']), scoreRow('Player 2', 1, ['Ben'])), '1 point each');
 });
 
-test('results card: a tie above 0 keeps its names, creature, sticker and marked first row', async () => {
+/** The strip's creatures and the table's marked rows, each as its team's colour. */
+const hexOf = (rgb) => `#${rgb.match(/\d+/g).slice(0, 3).map((n) => Number(n).toString(16).padStart(2, '0')).join('')}`;
+const rowColours = (v) => [...v.host.querySelectorAll('tbody tr')].map((tr) => hexOf(tr.querySelector('[style]').style.backgroundColor));
+const creatures = (v) => [...strip(v).querySelectorAll('span[aria-hidden="true"] > svg')].filter((x) => x.getAttribute('viewBox') === '5 2.5 16 17');
+
+test('results card: a tie above 0 shows one creature per winner in its row\'s colour, and marks every top row', async () => {
   const v = await resultsOf(scoreRow('Player 1', 3, ['Maya']), scoreRow('Player 2', 3, ['Ben']), scoreRow('Player 3', 0, ['Theo']));
   assert.deepEqual([...strip(v).querySelectorAll('p')].map((p) => p.textContent), ['Maya and Ben win', '3 points each']);
-  assert.ok(strip(v).querySelector('svg'));
   assert.equal(holos(v), 1);
-  assert.deepEqual(marked(v), [true, false, false]);
+  assert.deepEqual(marked(v), [true, true, false]);
+  assert.deepEqual([...v.host.querySelectorAll('tbody tr')].map((tr) => tr.children[0].textContent), ['1', '2', '3'], 'the places stay');
+  const same = (w, n) => {
+    assert.equal(creatures(w).length, n);
+    creatures(w).forEach((c, i) => assert.ok(c.outerHTML.toLowerCase().includes(rowColours(w)[i]), `creature ${i + 1} has the colour of row ${i + 1}`));
+  };
+  same(v, 2);
+  // Teams: one creature per winning team, not one per member of the first.
+  same(await resultsOf(scoreRow('Quizzly Bears', 7, ['Ana', 'Ben', 'Chloe'], 3), scoreRow('Table 6', 7, ['Dev'])), 2);
+  const five = await resultsOf(...['Ana', 'Ben', 'Chloe', 'Dev', 'Eli'].map((n, i) => scoreRow(`Player ${i + 1}`, 2, [n])), scoreRow('Player 6', 1, ['Fay']));
+  same(five, 4);
+  assert.deepEqual(marked(five), [true, true, true, true, true, false], 'at most four creatures, but every winner is marked');
+});
+
+test('results card: one winner is unchanged, a creature per member and one marked row', async () => {
+  const v = await resultsOf(scoreRow('Quizzly Bears', 7, ['Ana', 'Ben', 'Chloe'], 3), scoreRow('Table 6', 3, ['Dev']));
+  assert.equal(creatures(v).length, 3);
+  assert.equal(holos(v), 1);
+  assert.deepEqual(marked(v), [true, false]);
+  const solo = await resultsOf(scoreRow('Player 1', 1, ['Maya']), scoreRow('Player 2', 0, ['Ben']));
+  assert.equal(creatures(solo).length, 1);
+  assert.deepEqual(marked(solo), [true, false]);
+});
+
+/** The ended card and its Show as text, for a quiz whose results have no list. */
+const endedWith = async (winner, over = {}) => {
+  const block = { ...raw('ended'), ended: { ...raw('ended').ended, winner }, ...over };
+  const v = await card('ended', block);
+  return { v, text: m.blockRows(m.validPocket(block)).filter((r) => r.what === 'Winners').map((r) => r.value), words: v.host.textContent };
+};
+
+for (const [who, points] of [['0', 0], ['below 0', -2]])
+  test(`ended card and Show as text: a best score of ${who} has no winners`, async () => {
+    const { v, text, words } = await endedWith({ name: 'Maya', points });
+    assert.doesNotMatch(words, /Winners|Maya/);
+    assert.equal(holos(v), 0);
+    assert.match(words, /23 players in 6 teams.*The link is closed/, 'the other lines stay');
+    assert.deepEqual(text, []);
+  });
+
+test('ended card and Show as text: 1 point is "1 point"', async () => {
+  const { text, words } = await endedWith({ name: 'Maya', points: 1 });
+  assert.match(words, /Winners: Maya, 1 point(?!s)/);
+  assert.deepEqual(text, ['Maya, 1 point']);
+  const list = m.validPocket({ ...raw('results'), results: { ...raw('results').results, teams: [scoreRow('Player 1', 1), scoreRow('Player 2', 0), scoreRow('Player 3', -2)] } });
+  assert.deepEqual(m.blockRows(list).filter((r) => /^\d\./.test(r.what)).map((r) => r.value), ['1 point', '0 points', '-2 points']);
+});
+
+test('ended card and Show as text: a winner above 0 is unchanged, and a decided vote keeps its winner at 0', async () => {
+  const { v, text, words } = await endedWith({ name: 'Quizzly Bears', points: 3420 });
+  assert.match(words, /Winners: Quizzly Bears, 3,420 points/);
+  assert.equal(holos(v), 1);
+  assert.deepEqual(text, ['Quizzly Bears, 3420 points']);
+  const vote = structuredClone(m.GATHER_FIXTURES.voteClosed.results.blocks[0]);
+  const decided = m.validPocket({ ...vote, ended: { ...raw('ended').ended, winner: { name: 'Pizza', points: 0 } } });
+  assert.deepEqual(m.blockRows(decided).filter((r) => r.what === 'Winners').map((r) => r.value), ['Pizza, 0 points']);
 });
 
 test('End the quiz now?: a leader in a quiz without teams "wins", a team "win"', async () => {

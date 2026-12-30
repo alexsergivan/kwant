@@ -446,6 +446,62 @@ test('end: asks first and names the leader; Keep playing sends nothing; End and 
   t.app.gone(401);
 });
 
+/** Everything the remote says about the end: the question, its red button, what a screen reader hears after it, and the page. */
+const endWords = async (scene, edit) => {
+  const t = await open(scene);
+  t.push(edit);
+  await flush();
+  await t.click('[data-k="end"]');
+  const ask = t.$('[data-sheet="end"] .sh-text').textContent;
+  const button = t.$('[data-k="sheet-end"]').textContent;
+  await t.click('[data-k="sheet-end"]');
+  const out = { ask, button, said: t.$('[aria-live="polite"].vh').textContent, page: [t.$('.rnow h2').textContent, t.$('.rnow p').textContent] };
+  t.app.gone(401);
+  return out;
+};
+const scored = (...rows) => (b) => (b.players = rows.map(([name, score], i) => ({ ...b.players[i], name, score })));
+const teamsAt = (n) => (b) => (b.base = new Map([...b.base.keys()].map((k) => [k, n])));
+
+for (const [who, scene, edit] of [
+  ['three players at 0', 'solo', scored(['Maya', 0], ['Ben', 0], ['Theo', 0])],
+  ['one player at 0', 'solo', scored(['Maya', 0])],
+  ['a best score below 0', 'solo', scored(['Maya', -1], ['Ben', -3])],
+  ['teams at 0', 'question', teamsAt(0)],
+])
+  test(`end, nobody scored, ${who}: scores, never winners, before and after`, async () => {
+    assert.deepEqual(await endWords(scene, edit), {
+      ask: 'Scores so far become the final results. Everyone sees the final scores, the link closes, and the results go to your chat.',
+      button: 'End and show scores',
+      said: 'The quiz has ended. Everyone sees the final scores.',
+      page: ['The quiz has ended', 'Everyone sees the final scores, and they are in your chat.'],
+    });
+  });
+
+test('end: above 0 every word is as before, for one winner, a tie and teams', async () => {
+  const words = (before, after) => ({
+    ask: `Scores so far become the final results: ${before}. Everyone sees the winners, the link closes, and the results go to your chat.`,
+    button: 'End and show winners',
+    said: 'The quiz has ended. Everyone sees the winners.',
+    page: ['The quiz has ended', `${after}. Everyone sees the winners, and the results are in your chat.`],
+  });
+  assert.deepEqual(await endWords('solo', scored(['Maya', 1], ['Ben', 0], ['Theo', -2])), words('Maya wins with 1', 'Maya won with 1'));
+  assert.deepEqual(await endWords('solo', scored(['Maya', 3], ['Ben', 3], ['Theo', 0])), words('Maya and Ben share first with 3', 'Maya and Ben share first with 3'));
+  assert.deepEqual(await endWords('question', () => {}), words('Quizzly Bears win with 1,960', 'Quizzly Bears won with 1,960'));
+});
+
+test('game: after the last question the big button says "Show final scores" when nobody scored', async () => {
+  const label = async (edit) => {
+    const t = await open('last');
+    t.push(edit);
+    await flush();
+    const b = t.$('[data-k="next"] b').textContent;
+    t.app.gone(401);
+    return b;
+  };
+  assert.equal(await label(teamsAt(0)), 'Show final scores');
+  assert.equal(await label(teamsAt(1)), 'Show winners');
+});
+
 test('tabs: arrow keys move between Game, Teams and Players; aria-selected and tabindex follow', async () => {
   const t = await open('question');
   t.$('[data-k="tab-game"]').focus();

@@ -8,7 +8,7 @@ import type { Tg } from '../tg/launch';
 import { Kid, add, fmt, h, quizmaster, svg } from '../dom';
 import { winVerb } from '../../../src/winVerb';
 import { R_ICONS } from './icons';
-import { HostPlayer, Pending, RemoteView, nextStep, paused, remoteFrom } from './view';
+import { HostPlayer, Pending, RemoteView, hasWinner, nextStep, paused, remoteFrom, scoreRows } from './view';
 
 export interface RemoteEnv extends Env {
   now: () => number;
@@ -255,7 +255,7 @@ export class RemoteApp {
     const after = await this.write('host/end', {});
     if (after) {
       this.closeSheet();
-      this.say('The quiz has ended. Everyone sees the winners.');
+      this.say(`The quiz has ended. Everyone sees the ${hasWinner(after) ? 'winners' : 'final scores'}.`);
     }
   }
 
@@ -452,7 +452,7 @@ export class RemoteApp {
   private nowBox(v: RemoteView): HTMLElement {
     if (v.ended || v.phase === 'final') {
       const lead = this.leader(v);
-      return h('section', { class: 'rnow mid' }, h('h2', null, 'The quiz has ended'), h('p', { class: 'soft' }, lead ? `${lead.names} ${lead.many ? 'share first' : 'won'} with ${fmt(lead.score)}. Everyone sees the winners, and the results are in your chat.` : 'Everyone sees the final results, and they are in your chat.'));
+      return h('section', { class: 'rnow mid' }, h('h2', null, 'The quiz has ended'), h('p', { class: 'soft' }, lead ? `${lead.names} ${lead.many ? 'share first' : 'won'} with ${fmt(lead.score)}. Everyone sees the winners, and the results are in your chat.` : 'Everyone sees the final scores, and they are in your chat.'));
     }
     if (paused(v))
       return h('section', { class: 'rnow mid' }, h('h2', null, 'Paused'), h('p', { class: 'soft' }, `The timer stopped at ${clock(v.time?.remaining_ms ?? 0)}. Phones and the big screen say "Back in a moment".`));
@@ -530,10 +530,10 @@ export class RemoteApp {
     );
   }
 
+  /** Who leads, or won: everyone at the top, or nobody while no score is above 0. */
   private leader(v: RemoteView): { names: string; score: number; many: boolean; verb: string } | undefined {
-    const teams = v.teams && v.teamBoard.length > 0;
-    const rows = teams ? v.teamBoard.map((t) => ({ name: t.team, score: t.score })) : v.players.filter((p) => !p.removed).map((p) => ({ name: p.name, score: p.score }));
-    if (!rows.length) return undefined;
+    if (!hasWinner(v)) return undefined;
+    const { teams, rows } = scoreRows(v);
     const top = Math.max(...rows.map((r) => r.score));
     const first = rows.filter((r) => r.score === top).map((r) => r.name);
     return { names: first.length > 1 ? `${first.slice(0, -1).join(', ')} and ${first[first.length - 1]}` : first[0], score: top, many: first.length > 1, verb: winVerb(first.length, teams) };
@@ -630,8 +630,8 @@ export class RemoteApp {
       const lead = this.leader(v);
       inner = [
         h('h2', { id: 'sheet-h' }, 'End the quiz now?'),
-        h('p', { class: 'sh-text' }, `Scores so far become the final results${lead ? `: ${lead.names} ${lead.many ? 'share first' : lead.verb} with ${fmt(lead.score)}` : ''}. Everyone sees the winners, the link closes, and the results go to your chat.`),
-        h('button', { type: 'button', class: 'rbtn badfill', 'data-k': 'sheet-end', 'data-first': true, 'aria-disabled': this.busy ? 'true' : null, onclick: () => !this.busy && void this.end() }, ic('flag'), 'End and show winners'),
+        h('p', { class: 'sh-text' }, `Scores so far become the final results${lead ? `: ${lead.names} ${lead.many ? 'share first' : lead.verb} with ${fmt(lead.score)}` : ''}. Everyone sees the ${lead ? 'winners' : 'final scores'}, the link closes, and the results go to your chat.`),
+        h('button', { type: 'button', class: 'rbtn badfill', 'data-k': 'sheet-end', 'data-first': true, 'aria-disabled': this.busy ? 'true' : null, onclick: () => !this.busy && void this.end() }, ic('flag'), lead ? 'End and show winners' : 'End and show scores'),
         h('button', { type: 'button', class: 'rbtn ghost', 'data-k': 'sheet-keep', onclick: () => this.closeSheet() }, 'Keep playing'),
       ];
     }
