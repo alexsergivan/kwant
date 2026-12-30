@@ -31,11 +31,12 @@ const chat = q.get('chat'); space.approvals = 'smart';
 createRoot(document.getElementById('root')).render(<div className="kw-canvas h-[var(--kwnt-app-height,100dvh)] w-screen flex flex-col text-zinc-100 overflow-hidden font-sans"><div className="kw-desk-row flex-1 min-h-0 flex"><SpaceApp space={space} spaces={[space]} initialView={null} initialTarget={chat === 'studio' || chat === 'ch1' ? { channelId: chat } : { botId: chat }} onSwitchSpace={noop} onCreateSpace={noop} onOpenArchived={noop} onSpacesChanged={noop} onSpaceArchived={noop} onChatChange={noop} /></div></div>);
 `;
 
-/** The app's script and stylesheet. `entry` is what the page runs: one space, unless a test brings its own. */
-export async function buildApp(entry = ENTRY) {
+/** The app's script and stylesheet. `entry` is what the page runs: one space, unless a test brings its own. `whatsNew` is
+ *  made-up "What's new" content instead of the real files. */
+export async function buildApp(entry = ENTRY, whatsNew) {
   const stubs = { name: 'real-app', setup(b) {
     b.onResolve({ filter: /^virtual:kwant-whatsnew$/ }, (a) => ({ path: a.path, namespace: 'whatsnew' }));
-    b.onLoad({ filter: /.*/, namespace: 'whatsnew' }, () => ({ contents: whatsNewModule(), loader: 'js' }));
+    b.onLoad({ filter: /.*/, namespace: 'whatsnew' }, () => ({ contents: whatsNewModule(whatsNew), loader: 'js' }));
     b.onResolve({ filter: /^mermaid$/ }, (a) => ({ path: a.path, namespace: 'none' }));
     b.onLoad({ filter: /.*/, namespace: 'none' }, () => ({ contents: 'export default {}', loader: 'js' }));
   } };
