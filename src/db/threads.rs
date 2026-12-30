@@ -881,6 +881,33 @@ impl Database {
             .await?)
     }
 
+    /// The ended hand-offs [`Self::list_delegations_for_turn`] lists. Ids only: a row that can't be read
+    /// doesn't hide the others.
+    pub async fn list_ended_ids_for_turn(&self, turn_id: &str) -> Result<Vec<String>, DbError> {
+        Ok(sqlx::query_scalar(
+            "SELECT id FROM delegations WHERE lead_turn_id = ? AND status NOT IN ('queued', 'running') ORDER BY created_at, rowid",
+        )
+        .bind(turn_id)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// The hand-offs whose results go back to the chat `context` (see [`Delegation::origin_context`];
+    /// one that names no chat goes to its lead's own), newest first; `lead` narrows it down. Only that
+    /// chat's rows are read: one elsewhere that can't be read doesn't matter here.
+    pub async fn list_delegations_from(&self, context: &str, lead: Option<&str>, limit: i64) -> Result<Vec<Delegation>, DbError> {
+        Ok(sqlx::query_as::<_, Delegation>(&format!(
+            "{WITH_RETRY} WHERE COALESCE(d.origin_channel_id, d.origin_thread_id, d.origin_kwant_id, d.lead_kwant_id) = ? \
+             AND (? IS NULL OR d.lead_kwant_id = ?) ORDER BY d.created_at DESC, d.rowid DESC LIMIT ?"
+        ))
+        .bind(context)
+        .bind(lead)
+        .bind(lead)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
     /// Every parked delegation, whatever it waits for.
     pub async fn list_parked_delegations(&self) -> Result<Vec<Delegation>, DbError> {
         Ok(sqlx::query_as::<_, Delegation>(
