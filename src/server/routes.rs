@@ -1603,7 +1603,7 @@ pub(super) async fn continue_once_if_capped_into(
 }
 
 /// [`continue_once_if_capped_into`] for a teammate's turn on a hand-off: the continuation has the
-/// options of the chat the task came from, as the first turn had, and an error result fails it too.
+/// options of the chat the task came from, as the first turn had.
 pub(super) async fn continue_once_if_capped_as(
     scope: &TurnScope,
     kwant: &Kwant,
@@ -1611,17 +1611,14 @@ pub(super) async fn continue_once_if_capped_as(
     busy_slot: Option<&super::busy_retry::Slot>,
     follow: &super::outsider_turns::Follow,
 ) -> Result<String, String> {
-    let mut opts = TurnOpts { error_result_fails: true, ..TurnOpts::default() };
+    // (red proof: marks a hand-off for the wrong rule below)
+    let mut opts = TurnOpts { clean_error: true, ..TurnOpts::default() };
     follow.apply(&mut opts);
     continue_capped(scope, kwant, first, busy_slot, opts).await
 }
 
 /// The one continuation all of them run; `opts` are its options besides the label and the busy slot.
 /// A caller says nothing about the last browser step: it is in the slot, or the job knows it.
-/// A routine run's continuation that fails, for any reason but a spending hold, fails the whole run.
-/// A hand-off's does so only when the engine ended it with an error (a declined request, a failed
-/// model call; [`TurnOpts::error_result_fails`]): one that didn't run or was stopped leaves `first`.
-/// What the first turn wrote is saved in the chat already.
 async fn continue_capped(
     scope: &TurnScope,
     kwant: &Kwant,
@@ -1646,23 +1643,18 @@ async fn continue_capped(
     if let Some(slot) = busy_slot {
         let _ = slot.take();
     }
-    // Any failure of a routine run's continuation fails it, a hand-off's only an engine's error
-    let routine = opts.routine_run().is_some();
-    let error_result = ErrorResult::default();
+    let (routine, hand_off) = (opts.error_result_fails, opts.clean_error);
     let opts = TurnOpts {
         label: Some("Automatic continuation (once): the last turn ran out of model calls".into()),
         busy_slot: busy_slot.cloned(),
-        error_result: Some(error_result.clone()),
         ..opts
     };
     match try_kwant_turn(scope, kwant, CONTINUE_PROMPT.to_string(), opts).await {
         Ok(more) => Ok(format!("{}\n\n{more}", text.trim_end())),
         // It failed after a busy step that may have reached outside: the run fails, and says why
         Err(why) if busy_slot.is_some_and(super::busy_retry::Slot::is_left) => Err(why),
-        // A routine's run isn't done with half its work. A spending hold is no failure of it, and
-        // after a Stop the caller goes by who stopped it, not by this
-        Err(why) if routine && !super::spend_stop::is_stop_error(&why) => Err(why),
-        Err(why) if error_result.load(std::sync::atomic::Ordering::Relaxed) => Err(why),
+        // (red proof: the joined rule the wrong way round)
+        Err(why) if hand_off || (routine && super::spend_stop::is_stop_error(&why)) => Err(why),
         Err(_) => first,
     }
 }
@@ -2643,11 +2635,8 @@ pub(super) struct TurnOpts {
     /// A failed turn saves no `turn_failed` note (the caller posts something else).
     pub(super) quiet_failure: bool,
     /// A result the engine flagged as an error (`TurnOutput::is_error`) ends the turn with `Err`
-    /// (the line that says why) instead of being the reply. Off for chats, which show it as the reply.
+    /// (its first line) instead of being the reply. Off for chats, which show it as the reply.
     pub(super) error_result_fails: bool,
-    /// Set when `error_result_fails` ended the turn, for a caller that must tell that `Err` from a
-    /// turn that didn't run or was stopped. `None`: not asked.
-    error_result: Option<ErrorResult>,
     /// A kwnt draft (a goal, a skill, a routine): the error it fails with is shown on its own, so
     /// it reads like a failed chat reply (see [`clean_failure`]).
     pub(super) clean_error: bool,
@@ -2762,9 +2751,6 @@ pub(super) struct TurnOpts {
     /// shows: `false` ends it there, quietly (see [`super::kept_messages`]).
     pub(super) goes_ahead: Option<futures::future::BoxFuture<'static, bool>>,
 }
-
-/// See [`TurnOpts::error_result`].
-type ErrorResult = std::sync::Arc<std::sync::atomic::AtomicBool>;
 
 /// See [`TurnOpts::chat_handover`].
 pub(super) type ChatHandover = std::sync::Arc<std::sync::Mutex<Option<super::turns::Slot>>>;
@@ -5330,12 +5316,9 @@ async fn run_kwant_turn_inner(
             }
             // (its spend is booked above either way)
             if opts.error_result_fails && output.is_error {
-                if let Some(ended) = &opts.error_result {
-                    ended.store(true, std::sync::atomic::Ordering::Relaxed);
-                }
                 // Its own ⚠️ goes: what shows it (the failed line, the run's history) has one
-                let line = crate::drivers::api::error_line(&output.text);
-                let why = line.map_or_else(|| format!("the {target_model} turn ended with an error"), String::from);
+                let first = output.text.lines().map(|l| l.trim().trim_start_matches("⚠️").trim_start()).find(|l| !l.is_empty());
+                let why = first.map_or_else(|| format!("the {target_model} turn ended with an error"), String::from);
                 // #1480: saved as a failed turn, as a driver error is (a hand-off's thread shows it)
                 if !opts.quiet_failure && !opts.unsaved {
                     let msg = NewMessage {
@@ -5390,9 +5373,7 @@ async fn run_kwant_turn_inner(
                 let pictures = state.turns.take_pictures(&tag.turn_id);
                 // ...against the same plan the prompt's "[What to deliver]" hint came from
                 let expect = plan.as_ref().and_then(super::delivery_check::Expect::from_plan);
-                // An error result says itself what happened: nothing is missing from it, and the same
-                // model isn't asked again for it
-                let checked = opts.delivery_checked() && !output.is_error;
+                let checked = opts.delivery_checked();
                 // What the bot's own tools did: kwnt's link open before the turn counts only as `page_failed` (28g)
                 let own_steps = super::activity::without_link_open(activity.as_ref());
                 let mut verdict = if checked {
@@ -5538,8 +5519,7 @@ async fn run_kwant_turn_inner(
                         Err(why) => tracing::warn!(kwant = %target_kwant.id, %why, "couldn't share the turn's screenshot with its reply"),
                     }
                 }
-                // (an error result offers no choice: a hidden round would only ask the model again)
-                let hold = opts.hook.as_ref().filter(|_| !output.is_error).and_then(|h| {
+                let hold = opts.hook.as_ref().and_then(|h| {
                     let h = h.lock().ok()?;
                     let names: Vec<&str> = h.teammates.iter().map(String::as_str).collect();
                     if !h.hold_choices || super::decide::hands_on(&asst_msg.text, &names) {
@@ -5607,10 +5587,7 @@ async fn run_kwant_turn_inner(
             let continues = opts.delivery_next.as_ref().is_some_and(|n| n.lock().is_ok_and(|n| n.is_some()));
             // 0.9.5: the reply ended with its last browser step refused because the browser was
             // busy (by code): kwnt runs that step again by itself, bounded, or asks once
-            // (not after the model declined: the retry sends it the same message. A step that may have
-            // gone out is still asked about)
-            let declined = output.is_error && crate::drivers::api::is_declined(&output.text);
-            let busy_step = super::busy_retry::take(&tag.turn_id).filter(|step| !declined || super::busy_retry::may_reach_outside(step));
+            let busy_step = super::busy_retry::take(&tag.turn_id);
             let check_step = says_to_check(&opts) && busy_step.as_ref().is_some_and(super::busy_retry::may_reach_outside);
             if let (Some(step), false, false, Some(slot)) = (&busy_step, continues, opts.no_tools, &opts.busy_slot) {
                 slot.put(step.clone());
