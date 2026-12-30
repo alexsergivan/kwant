@@ -821,7 +821,7 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
             setActiveTab('browser');
           }}
           aria-pressed={activeTab === 'browser'}
-          className={`flex-1 py-2 flex items-center justify-center gap-1.5 transition-colors border-b-2 cursor-pointer ${
+          className={`flex-1 py-2 flex items-center justify-center gap-1.5 transition-colors border-b-2 cursor-pointer focus-visible:-outline-offset-2 ${
             activeTab === 'browser'
               ? 'border-sky-500 text-sky-400 bg-sky-500/10'
               : 'border-transparent text-zinc-400 hover:text-zinc-200'
@@ -838,7 +838,7 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
             setActiveTab('terminal');
           }}
           aria-pressed={activeTab === 'terminal'}
-          className={`flex-1 py-2 flex items-center justify-center gap-1.5 transition-colors border-b-2 cursor-pointer ${
+          className={`flex-1 py-2 flex items-center justify-center gap-1.5 transition-colors border-b-2 cursor-pointer focus-visible:-outline-offset-2 ${
             activeTab === 'terminal'
               ? 'border-sky-500 text-sky-400 bg-sky-500/10'
               : 'border-transparent text-zinc-400 hover:text-zinc-200'
@@ -855,7 +855,7 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
             setActiveTab('vault');
           }}
           aria-pressed={activeTab === 'vault'}
-          className={`flex-1 py-2 flex items-center justify-center gap-1.5 transition-colors border-b-2 cursor-pointer relative ${
+          className={`flex-1 py-2 flex items-center justify-center gap-1.5 transition-colors border-b-2 cursor-pointer focus-visible:-outline-offset-2 relative ${
             activeTab === 'vault'
               ? 'border-sky-500 text-sky-400 bg-sky-500/10'
               : 'border-transparent text-zinc-400 hover:text-zinc-200'
@@ -921,7 +921,7 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
             )}
             {/* Browser Address Bar (not on a phone: the trail's host says where it is, typing a URL is a Take over job) */}
             {!narrow && (
-            <div className="flex items-center gap-1.5 p-1.5 bg-zinc-900 border border-zinc-800 rounded-lg text-meta">
+            <div className="flex items-center gap-1.5 p-1.5 bg-zinc-900 border border-zinc-800 rounded-lg text-meta has-[input:focus-visible]:border-sky-500">
               <Globe size={13} className="text-zinc-400 flex-shrink-0" />
               <input
                 type="text"

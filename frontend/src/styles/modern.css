@@ -54,6 +54,16 @@
     color: rgb(var(--kw-zinc-100));
     font-family: theme('fontFamily.sans');
   }
+
+  /* focus-rings-are-kwants: the ring of every control that has none of its own, for the keyboard only. It weighs one
+     pseudo-class, no more, so any ring, outline-none or offset a component sets still wins; no less, because Tailwind's
+     reset gives Firefox its own ring at that weight. A control that names its own outline is left out whole: many set no
+     distance, and would get this one. In a list or bar that cuts off what sticks out, add focus-visible:-outline-offset-2. */
+  :where(a, button, input, select, textarea, summary, [tabindex='0']):where(:not([class*='focus-visible:outline'], [class*='focus:outline'])):focus-visible {
+    outline: 2px solid var(--kw-focus);
+    outline-offset: 2px;
+    scroll-margin: 6px; /* Tab scrolls the control just into view: leave room for its ring too */
+  }
 }
 
 /* Sleek minimalist scrollbar */
