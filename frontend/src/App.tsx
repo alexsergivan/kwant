@@ -78,7 +78,7 @@ import { HireCard, type HireDecision } from './components/HireCard';
 import { RouteChoiceCard } from './components/RouteChoiceCard';
 import { RouteChoiceMeta, applyRouteChoice, correctRoute, isAskingReply, rerouteTargetsFor, resolveRouteChoice, routeChoiceView } from './routeChoice';
 import type { RoutineFocus } from './components/RoutinesPanel';
-import { failedRoutineToastAction, noticeTone, openFailedRoutine, openRoutineHistory, runAgain } from './routineRunAgain';
+import { failedRoutineToastAction, isWaitingNotice, noticeTone, openFailedRoutine, openRoutineHistory, runAgain } from './routineRunAgain';
 import { InboxNew } from './components/InboxNew';
 import { isReview, type InboxItem } from './api/inbox';
 import { needsYouTotal, unreadRows } from './doneAway';
@@ -1031,9 +1031,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   // routine-run-again: the routine_failed toast's Open routine lands on that routine's row in Routines.
   const openFailedRoutineRef = useRef<(n: NotifyEvent) => Promise<unknown>>(async () => undefined);
   // errors-once IR-18: the strip of the chat on screen already has this failed run's one Run again, so no toast too.
+  // A routine that waits didn't fail: that button is about something else, so its notice always shows.
   const stripAsksRef = useRef<AwayItem[]>([]);
   const failedRoutineHere = (n: NotifyEvent) =>
-    openCtxRef.current === (n.channel_id ?? (n.thread_id || n.kwant_id)) && stripOwnsRetry(stripAsksRef.current);
+    !isWaitingNotice(n) && openCtxRef.current === (n.channel_id ?? (n.thread_id || n.kwant_id)) && stripOwnsRetry(stripAsksRef.current);
   const showNotification = (n: NotifyEvent) => {
     // Another space's news is the shell's to show, with a way to switch there.
     if (n.space_id && n.space_id !== space.id) return;
