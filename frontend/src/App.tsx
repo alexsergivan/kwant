@@ -196,6 +196,7 @@ import type { EditTab } from './components/NewAgentModal';
 import { Skill, applySkillEvent, pendingByKwant, skillsApi } from './skills';
 import { AttachmentRef, sendAttachmentErrorText } from './attachments';
 import {
+  AnswerOutcome,
   Question,
   QuestionMeta,
   applyQuestion,
@@ -248,6 +249,7 @@ import { GitHubConnectHost, connectedToast, openGitHubConnect } from './componen
 import { HomeAssistantHost, openHomeAssistant } from './components/HomeAssistantSheet';
 import { SideToggleContext } from './components/PageHeader';
 import { RoutinesPage } from './components/RoutinesPage';
+import { emptyAddBox } from './components/RoutinesPanel';
 import { PocketAppsPage, PocketGallerySheet, loadPocketSettings, usePocketSettings } from './components/PocketGallery';
 import { galleryKits, kitsTeaser } from './pocketGallery';
 import { JiraSetupHost } from './components/JiraSetup';
@@ -2508,11 +2510,12 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     };
 
     // send-works-without-live-updates: kwant answers but the stream isn't open, so the open chat is read instead.
+    const openChatBusy = () => {
+      const ctx = openCtxRef.current;
+      return !!ctx && (ctx in liveRef.current || turnsIn(turnsRef.current, ctx).length > 0 || !!messagesCacheRef.current[ctx]?.some((m) => m.id.startsWith('temp-')));
+    };
     const withoutLive = (withoutLiveRef.current = readWithoutLive({
-      busy: () => {
-        const ctx = openCtxRef.current;
-        return !!ctx && (ctx in liveRef.current || turnsIn(turnsRef.current, ctx).length > 0 || !!messagesCacheRef.current[ctx]?.some((m) => m.id.startsWith('temp-')));
-      },
+      busy: openChatBusy,
       sending: () => sendingRef.current > 0,
       readChat: () => refreshContext(openCtxRef.current),
       readTurns: () => rereadTurnsRef.current(true),
@@ -2538,6 +2541,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         void withoutLive.read();
       },
       held: () => link.waiting(),
+      // Any chat of this space, not only the open one.
+      busy: () => openChatBusy() || sendingRef.current > 0 || Object.keys(turnsRef.current).length > 0 || Object.keys(liveRef.current).length > 0,
     });
 
     return () => {
@@ -3403,11 +3408,12 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     }
   };
 
-  const handleAnswerQuestion = async (id: string, answer: { choice: number } | { text: string }): Promise<string | void> => {
+  const handleAnswerQuestion = async (id: string, answer: { choice: number } | { text: string }): Promise<AnswerOutcome> => {
     haptic('tap');
     try {
       const { question } = await questionsApi.answer(id, answer);
       setQuestions((prev) => applyQuestion(prev, question));
+      if (question.status === 'open') return { stillOpen: true };
     } catch (err) {
       // Answered from another tab, dismissed, or its turn was stopped: show what happened.
       try {
@@ -3815,7 +3821,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     if (!(await handleSendMessage(`@${handle} ${question.text}`))) return `Saved: ${name} answers these from now on. It wasn’t asked this time, so send it again with @${handle}.`;
   };
 
-  const renderDelegation = (msg: ChatMessage, meta: DelegationMeta, flash: boolean) => {
+  const renderDelegation = (msg: ChatMessage, meta: DelegationMeta, flash: boolean, reasonBelow: boolean) => {
     const queued = turnsIn(turns, meta.thread_id).find((t) => t.state === 'queued');
     // 32j: a teammate blocked on the person's OK or answer says so here, not "working on it",
     // naming the approval's action in the approval card's own words; one a usage limit holds
@@ -3831,6 +3837,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         queuePos={queued ? queuePosition(turns, queued.turn_id) : null}
         waiting={delegationWaiting(meta, pendingApprovals, questions, live)}
         waitingAction={ask ? approvalAction(ask) : null}
+        reasonBelow={reasonBelow}
         onOpenThread={(m) => openThread(m.specialist_id, m.thread_id)}
         onCancel={handleCancelDelegation}
         flash={flash}
@@ -6339,9 +6346,13 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     />
   );
   const todayPage = <TodayPage key={space.id} spaceId={space.id} phone={isPhone} onOpenMenu={backToList} onOpenSettings={() => openSpaceSettings(lifeApi.ready ? 'life' : 'general')} />;
+  // A phone and a wide window draw the page in different places, so a turned phone builds it anew: its add box's words
+  // wait here (a ref: typing draws nothing else), until the page closes.
+  const addBoxKept = useRef(emptyAddBox());
   const routinesPage = (
     <RoutinesPage
       key={space.id}
+      addBoxKept={addBoxKept}
       kwants={kwants}
       channels={channels}
       focus={routineFocus}
@@ -6455,6 +6466,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     />
   );
   const showPhoneList = isPhone && phoneView === 'list' && !needsSetup;
+  const routinesShown = mainPane === routinesPage && !showPhoneList;
+  useEffect(() => {
+    if (!routinesShown) addBoxKept.current = emptyAddBox();
+  }, [routinesShown]);
   const readyBots = useMemo(() => kwants.map((k) => ({ id: k.id, name: k.name, role: k.avatar_sprite })), [kwants]);
 
   return (

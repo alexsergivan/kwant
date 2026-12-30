@@ -819,7 +819,7 @@ async fn follow_ups_and_restarts_report_in_the_origin_chat() {
     })
     .await;
     let lead_chat = env.state.db.list_messages(&env.lead, 30).await.unwrap();
-    assert!(lead_chat.iter().any(|m| m.text.contains("Cut short") && m.text.contains("retrying it once now")));
+    assert!(lead_chat.iter().any(|m| m.text.contains("kwant restarted before ") && m.text.contains("“Cut short”: retrying it once now.")));
     // Its prompt warns that the cut-short run may have done part of the work; a first run's doesn't
     let rerun = prompts_with("Task: Cut short");
     assert!(!rerun.is_empty() && rerun.iter().all(|p| p.contains(delegation::RESTARTED_NOTE)), "{rerun:?}");
@@ -833,8 +833,10 @@ async fn follow_ups_and_restarts_report_in_the_origin_chat() {
     assert_eq!(delegation_status(&env, &twice.id).await, "queued");
     delegation::interrupt_open(&env.state).await;
     assert_eq!(delegation_status(&env, &twice.id).await, "interrupted");
+    let ended = env.state.db.get_delegation(&twice.id).await.unwrap().unwrap();
+    assert_eq!(ended.error.as_deref(), Some("kwant stopped before the task finished"));
     let lead_chat = env.state.db.list_messages(&env.lead, 40).await.unwrap();
-    assert!(lead_chat.iter().any(|m| m.text.contains("Cut twice") && m.text.contains("after one retry")));
+    assert!(lead_chat.iter().any(|m| m.text.contains("kwant restarted again before ") && m.text.contains("“Cut twice”, after one retry.")));
 }
 
 /// restart-release-dependents (n8n #44762's shape): the Undo of a hire that made a team removes
