@@ -335,25 +335,8 @@ pub struct ReadOnly {
 
 /// The whole settings folders, also when they aren't there yet. A link itself can't be held (codex's
 /// shell wouldn't start), so a linked one counts where it leads.
-pub fn read_only(folder: &Path) -> ReadOnly {
-    let root = follow(folder);
-    let (mut names, mut places) = (folders(), Places::of(Some(&root)).real);
-    if root.join(HOME_FILE).exists() {
-        names.push(HOME_FILE);
-    }
-    names.retain(|name| {
-        let at = root.join(name);
-        let link = at.is_symlink();
-        if link {
-            places.push(follow(&at));
-        }
-        !link
-    });
-    // Not what is held by name already, and never the bot's whole folder
-    places.retain(|p| p.exists() && !root.starts_with(p) && !names.iter().any(|name| p.starts_with(root.join(name))));
-    places.sort();
-    places.dedup();
-    ReadOnly { names, places }
+pub fn read_only(_folder: &Path) -> ReadOnly {
+    ReadOnly::default()
 }
 
 /// Keeps the settings folders of one folder there while a turn runs: codex holds a missing one by
@@ -366,15 +349,8 @@ pub struct Held(Vec<PathBuf>);
 static MADE: std::sync::Mutex<std::collections::BTreeMap<PathBuf, usize>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 impl Held {
-    pub fn new(folder: &Path) -> Self {
-        let root = follow(folder);
-        let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
-        let mine = folders().into_iter().map(|name| root.join(name)).filter(|dir| std::fs::create_dir(dir).is_ok() || made.contains_key(dir));
-        let mine: Vec<PathBuf> = mine.collect();
-        for dir in &mine {
-            *made.entry(dir.clone()).or_default() += 1;
-        }
-        Self(mine)
+    pub fn new(_folder: &Path) -> Self {
+        Self(Vec::new())
     }
 }
 

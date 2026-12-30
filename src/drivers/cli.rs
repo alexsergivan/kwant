@@ -2203,8 +2203,6 @@ impl Driver for CliDriver {
             }
         }
         let mut codex_out_file: Option<String> = None;
-        // Until this turn's codex is over (see `codex_folder`)
-        let mut codex_held = Vec::new();
         // What claude and codex read from stdin: Linux refuses a single argument of 128 KiB or
         // more, and a long chat's prompt can be longer
         let mut stdin_prompt: Option<String> = None;
@@ -2315,18 +2313,7 @@ impl Driver for CliDriver {
                     // codex exec has no approval hook: its sandbox keeps file writes (and shell
                     // commands' writes) inside the bot's working folder instead of read-only
                     // everywhere, and stops them all while the plan waits for the person (#1880)
-                    let sandbox = codex_sandbox_args(&input);
-                    match input.workspace_dir.as_deref().filter(|_| sandbox.iter().any(|a| a == "workspace-write")) {
-                        // Not on Windows yet: nobody has seen codex's sandbox there take a profile
-                        Some(folder) if !cfg!(windows) && super::engines::codex_takes_profiles(&bin_path).await => {
-                            let start = super::codex_folder::start(folder, super::codex_folder::home(self.profile_env.as_ref()).as_deref());
-                            cmd.args(start.args);
-                            codex_held.extend(start.held);
-                        }
-                        _ => {
-                            cmd.args(sandbox);
-                        }
-                    }
+                    cmd.args(codex_sandbox_args(&input));
                 }
                 if let Some(gateway) = input.mcp.as_ref().and_then(|c| c.gateway.as_ref()) {
                     cmd.env(crate::mcp::GATEWAY_TOKEN_ENV, &gateway.token);
