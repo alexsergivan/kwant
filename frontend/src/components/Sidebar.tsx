@@ -838,8 +838,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
               (approvalsOff(k) ? (
                 <ApprovalsOffBadge compact title={`${k.name} acts without asking. Payments still ask you.`} />
               ) : (
-                <span className="shrink-0 inline-flex items-center text-ok" title={`${k.name} still asks before acting, unlike the rest of ${space.name}.`}>
-                  <ShieldCheck size={12} aria-hidden="true" />
+                <span className="shrink-0 h-5 inline-flex items-center text-ok" title={`${k.name} still asks before acting, unlike the rest of ${space.name}.`}>
+                  <ShieldCheck size={12} className="kw-shield" aria-hidden="true" />
                   <span className="sr-only">Asks before acting</span>
                 </span>
               ))}

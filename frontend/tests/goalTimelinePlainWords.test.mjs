@@ -167,3 +167,38 @@ test('the drawer timeline tells the week in plain words, with the bot’s name',
   }
   for (const raw of ['OK again', 'Notified', 'Notice capped', 'no review after', 'The bot looked', '##', '**', 'Likely cause Disk', READY]) assert.ok(!t.includes(raw), `no ${raw} in: ${t}`);
 });
+
+test('a goal held by an earlier attempt that can’t be read says so, and names a goal to delete only when the server does', () => {
+  const held = (detail) => b.goalEventText({ kind: 'no_new_fix', actor: 'kwant', detail }, names);
+  assert.equal(
+    held({ goal_title: 'Site is up' }),
+    'No new fix for now: kwant can’t read an earlier fix attempt for “Site is up” in the same folder, but keeps trying. If that doesn’t help, delete that goal and fixes can start again.',
+  );
+  assert.equal(held({}), 'No new fix for now: kwant can’t read an earlier fix attempt, but keeps trying');
+  assert.equal(b.goalEventTone('no_new_fix'), 'plain', 'the line has no colour of its own');
+});
+
+test('a kind this app doesn’t know still shows as a line of the timeline', () => {
+  const g = goal();
+  const events = [ev('e1', 'created', {}, 600, 'person'), ev('e2', 'some_later_kind', { goal_title: 'Site is up' }, 20)];
+  const t = text(b.detailHtml({ detail: b.parseGoalDetail({ goal: g, checks: g.checks, events, fix_tasks: [], missions: [] }), names, now: NOW }));
+  assert.ok(t.includes('You created this goal') && t.includes('Some later kind'), t);
+});
+
+// The details below are exactly what src/server/goals_remediation.rs writes (`wait_for`, `settle_rechecks`).
+test('a goal that waits for another goal’s fix names that goal', () => {
+  const e = { kind: 'waiting', actor: 'kwant', detail: { waiting_for: 'g2', title: 'Site is up' } };
+  assert.equal(b.goalEventText(e, names), 'Waiting for “Site is up” to finish its fix');
+});
+
+test('a goal another goal’s fix broke names that goal', () => {
+  const e = { kind: 'conflict', actor: 'kwant', detail: { after_goal_id: 'g2', after_title: 'Site is up' } };
+  assert.equal(b.goalEventText(e, names), 'Fixing “Site is up” broke this goal');
+});
+
+test('without the other goal’s name both lines read as before', () => {
+  const line = (kind, detail) => b.goalEventText({ kind, actor: 'kwant', detail }, names);
+  // The server writes an empty name when the other goal is gone or can't be read.
+  for (const detail of [{ waiting_for: 'g2', title: '' }, { waiting_for: 'g2' }]) assert.equal(line('waiting', detail), 'Waiting for another fix in the same folder');
+  for (const detail of [{ after_goal_id: 'g2', after_title: '' }, { after_goal_id: 'g2' }]) assert.equal(line('conflict', detail), 'Fixing another goal broke this one');
+});

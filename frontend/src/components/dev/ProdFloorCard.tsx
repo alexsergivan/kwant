@@ -73,7 +73,8 @@ const LEAD: Record<RowTone, string> = { ok: 'text-ok', warn: 'text-warn', bad: '
 const AMBER = FLOOR_AMBER;
 const PLAIN = FLOOR_PLAIN;
 const QUIET = FLOOR_QUIET;
-const FIELD = 'w-full rounded-lg border border-ink/[0.14] bg-zinc-950/60 px-2.5 py-2 font-mono text-meta text-zinc-100 placeholder:text-zinc-500 focus:border-sky-400/60 focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sky-400 max-sm:text-body';
+const FIELD = 'w-full rounded-lg border bg-zinc-950/60 px-2.5 py-2 font-mono text-meta text-zinc-100 placeholder:text-zinc-500 max-sm:text-body';
+const FIELD_FINE = 'border-ink/[0.14] focus:border-sky-400/60 focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sky-400';
 
 /** "kwant.jumpin.games · production": the place, then a warn chip for the word "production". */
 const BlastValue: React.FC<{ label: string; value: string }> = ({ label, value }) => {
@@ -126,7 +127,8 @@ export const ProdFloorCard: React.FC<ProdFloorCardProps> = ({
   const alwaysOpenerRef = useRef<HTMLButtonElement>(null);
 
   // 22f: the inline backup command (no_command) and the one-step confirm for Allow without a backup.
-  const [cmd, setCmd] = useState<{ open: boolean; value: string; saving: boolean; error: string | null }>({ open: false, value: '', saving: false, error: null });
+  // Its error is `wrong` when the command is missing, not when saving it failed.
+  const [cmd, setCmd] = useState<{ open: boolean; value: string; saving: boolean; error: { text: string; wrong: boolean } | null }>({ open: false, value: '', saving: false, error: null });
   // `for`: which answer the confirm leads to, Allow once or (no fresh backup) Always allow (Mira, #2150 fix 1).
   const [skip, setSkip] = useState<{ open: boolean; for: 'once' | 'always' }>({ open: false, for: 'once' });
   /** The command was just saved from this card: the row says so until the backup starts. */
@@ -219,7 +221,7 @@ export const ProdFloorCard: React.FC<ProdFloorCardProps> = ({
     const value = cmd.value.trim();
     if (!spaceId || cmd.saving) return;
     if (!value) {
-      setCmd((c) => ({ ...c, error: 'Type the command that takes the backup.' }));
+      setCmd((c) => ({ ...c, error: { text: 'Type the command that takes the backup.', wrong: true } }));
       cmdRef.current?.focus();
       return;
     }
@@ -227,7 +229,7 @@ export const ProdFloorCard: React.FC<ProdFloorCardProps> = ({
     try {
       await onSetCommand(spaceId, value);
     } catch (err) {
-      setCmd((c) => ({ ...c, saving: false, error: err instanceof Error ? err.message : 'Couldn’t save the command.' }));
+      setCmd((c) => ({ ...c, saving: false, error: { text: err instanceof Error ? err.message : 'Couldn’t save the command.', wrong: false } }));
       focusAfterRender(() => cmdRef.current);
       return;
     }
@@ -326,7 +328,11 @@ export const ProdFloorCard: React.FC<ProdFloorCardProps> = ({
         </pre>
       </div>
 
-      {floor.blast.length > 0 && <BlastRadius rows={floor.blast.map(([label, value]) => ({ key: label, label, value: <BlastValue label={label} value={value} /> }))} />}
+      {floor.blast.length > 0 && <BlastRadius rows={floor.blast.map(([label, value], i) => {
+        // A command with several other steps has several "Also" rows: Also, Also 2, …
+        const before = floor.blast.slice(0, i).filter(([l]) => l === label).length;
+        return { key: before ? `${label} ${before + 1}` : label, label, value: <BlastValue label={label} value={value} /> };
+      })} />}
 
       <div data-backup-row={view.case} aria-live="polite" className={`mb-3 flex items-start gap-2 rounded-lg border px-3 py-2 text-meta ${ROW[view.tone]}`}>
         <span className="dv-led mt-[5px]" data-s={floorLed(view.tone, view.case)} data-backup-led aria-hidden="true" />
@@ -363,10 +369,10 @@ export const ProdFloorCard: React.FC<ProdFloorCardProps> = ({
             spellCheck={false}
             autoCapitalize="off"
             autoComplete="off"
-            aria-invalid={cmd.error ? true : undefined}
+            aria-invalid={cmd.error?.wrong || undefined}
             aria-describedby={`${cmdId}-help${cmd.error ? ` ${cmdId}-err` : ''}`}
             readOnly={cmd.saving}
-            className={FIELD}
+            className={`${FIELD} ${cmd.error?.wrong ? 'border-bad' : FIELD_FINE}`}
           />
           <p id={`${cmdId}-help`} className="mt-1 text-meta leading-snug text-zinc-400 [overflow-wrap:anywhere]">
             Runs in the bot’s folder when you press Back up first. It should print the backup file’s path. For example:{' '}
@@ -374,7 +380,7 @@ export const ProdFloorCard: React.FC<ProdFloorCardProps> = ({
           </p>
           {cmd.error && (
             <p id={`${cmdId}-err`} role="alert" className="mt-1 text-meta text-bad [overflow-wrap:anywhere]">
-              {cmd.error}
+              {cmd.error.text}
             </p>
           )}
           <div className="mt-2 flex flex-wrap justify-end gap-2 max-sm:flex-col-reverse max-sm:items-stretch">

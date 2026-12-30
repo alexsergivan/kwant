@@ -180,8 +180,8 @@ export const TeamNeedBox: React.FC<TeamNeedBoxProps> = ({ label, register, autoF
           e.preventDefault();
           if (!noAccount) void submit();
         }}
-        className={`block w-full min-h-[84px] max-md:min-h-[104px] max-h-[220px] resize-y rounded-lg border bg-zinc-950/60 px-3 py-2 text-ui leading-5 text-zinc-50 placeholder:text-zinc-500 outline-none ${
-          problem ? 'border-warn/70' : 'border-zinc-700 focus:border-sky-400'
+        className={`block w-full min-h-[84px] max-md:min-h-[104px] max-h-[220px] resize-y rounded-lg border bg-zinc-950/60 px-3 py-2 text-ui leading-5 text-zinc-50 placeholder:text-zinc-500 ${
+          problem ? 'border-warn/70' : 'border-zinc-700 focus:border-sky-400 outline-none'
         } ${busy ? 'opacity-70' : ''}`}
       />
       <div className={`mt-2 flex ${phone ? 'flex-col items-stretch' : 'flex-wrap items-center'} gap-2`}>
