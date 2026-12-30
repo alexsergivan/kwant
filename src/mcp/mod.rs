@@ -13,6 +13,7 @@ pub mod fetch_risk;
 pub mod home_floor;
 pub mod media;
 pub mod oauth;
+pub mod own_folder;
 pub mod payment_floor;
 pub mod prod_floor;
 pub mod oauth_mock;
