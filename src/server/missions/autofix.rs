@@ -1784,11 +1784,11 @@ mod tests {
 
     #[tokio::test]
     async fn an_http_check_on_a_closed_port_is_transient_and_waits() {
-        let port = {
-            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            l.local_addr().unwrap().port()
-        };
-        let spec = json!({"url": format!("http://127.0.0.1:{port}/health")});
+        // Held without listening until the test ends, so nothing else gets the port
+        let held = tokio::net::TcpSocket::new_v4().unwrap();
+        held.set_reuseaddr(false).unwrap();
+        held.bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let spec = json!({"url": format!("http://{}/health", held.local_addr().unwrap())});
         let (status, out) = super::super::checks::run_spec("http", &spec, None, true).await;
         assert_eq!(status, "error", "{out}");
         assert!(out.contains("network error"), "{out}");
