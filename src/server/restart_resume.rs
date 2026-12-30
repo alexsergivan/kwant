@@ -99,6 +99,12 @@ const READ_ONLY_PARTS: &[&str] = &["snapshot", "screenshot", "get_text", "get_ur
 /// Whether a step only reads, so running it again is harmless. Anything not known to read (a
 /// shell command, a click, a send) counts as able to change something.
 pub fn read_only(name: &str) -> bool {
+    let lower = name.rsplit("__").next().unwrap_or(name).to_ascii_lowercase();
+    reads_by_name(name) || READ_ONLY_PARTS.iter().any(|p| lower.contains(p))
+}
+
+/// [`read_only`] by the whole name or how it starts, never by a word somewhere in it.
+pub(super) fn reads_by_name(name: &str) -> bool {
     let tool = name.rsplit("__").next().unwrap_or(name);
     let lower = tool.to_ascii_lowercase();
     if crate::server::continuity::READ_ONLY_SELF_TOOLS.contains(&tool) || READ_ONLY_TOOLS.contains(&lower.as_str()) {
@@ -106,7 +112,7 @@ pub fn read_only(name: &str) -> bool {
     }
     // A browser tool's own name follows its prefix (agent_browser_snapshot, browser_get_text)
     let bare = lower.trim_start_matches("agent_").trim_start_matches("browser_");
-    READ_ONLY_PREFIXES.iter().any(|p| bare.starts_with(p)) || READ_ONLY_PARTS.iter().any(|p| bare.contains(p))
+    READ_ONLY_PREFIXES.iter().any(|p| bare.starts_with(p))
 }
 
 /// Words in a tool's own name that mean it reaches outside: a message, a post, a push, a payment.
