@@ -83,7 +83,8 @@ pub(crate) struct Git {
     pub moved: Vec<String>,
     /// The variables and wrapper options before it.
     pub before: Vec<String>,
-    /// A `-C` folder that can't be read whole (`"my $APP"`, `my\ app`).
+    /// A `-C` folder that can't be read whole (`"my $APP"`, `my\ app`), or something before the
+    /// shell that runs it moves it.
     pub odd_folder: bool,
     /// A quote that never closes hides where its options end.
     pub open: bool,
@@ -113,9 +114,19 @@ fn may_tell_git_to_push(text: &str) -> bool {
     may_say(text, "push") && may_say_git(text)
 }
 
+/// Whether `text` has the word `push` in it once its quotes and escapes are gone.
+fn names_push_unquoted(text: &str) -> bool {
+    says_push(&text.replace("\\\n", "").replace(['\'', '"', '\\', '$'], ""))
+}
+
+/// A word before a program that makes git work in another folder: `GIT_DIR=<path>`, `sudo -D <path>`.
+pub(crate) fn moves_git(word: &str) -> bool {
+    ["GIT_DIR=", "GIT_WORK_TREE=", "GIT_COMMON_DIR=", "--chdir="].iter().any(|p| word.starts_with(p)) || matches!(word, "-C" | "-D" | "--chdir")
+}
+
 pub(crate) fn read(command: &str) -> Steps {
     let mut r = Reading { caught: reads_last_word(command), ..Default::default() };
-    r.text(command, Map { base: 0, of: None }, How { runs: true, chained: true, level: 0, fed: false, elsewhere: false });
+    r.text(command, Map { base: 0, of: None }, How { runs: true, chained: true, level: 0, fed: false, elsewhere: false, moved: false });
     while let Some((script, how)) = r.last.pop() {
         r.inner(&script, how.runs, how);
     }
@@ -747,12 +758,14 @@ struct How {
     fed: bool,
     /// [`Git::elsewhere`].
     elsewhere: bool,
+    /// Something before the shell or the program that runs it moves git ([`moves_git`]).
+    moved: bool,
 }
 
 impl Reading {
     /// The steps of a text, run as `how` says.
     fn text(&mut self, s: &str, map: Map, how: How) {
-        let How { runs, level, elsewhere, .. } = how;
+        let How { runs, level, elsewhere, moved, .. } = how;
         if level > DEEP {
             self.open = true;
             return;
@@ -767,7 +780,7 @@ impl Reading {
         let shown = only_shown(&lexer.out);
         for (step, shown) in lexer.out.into_iter().zip(shown) {
             if step.called && !std::mem::replace(&mut called, true) {
-                self.add(Does::Other, step.words.first().map_or(0, Word::at), How { runs, chained: false, level, fed: false, elsewhere });
+                self.add(Does::Other, step.words.first().map_or(0, Word::at), How { runs, chained: false, level, fed: false, elsewhere, moved });
             }
             let level = level + usize::from(step.called);
             if let (Some(w), Some(last)) = (step.words.first(), blocks.last()) {
@@ -781,7 +794,7 @@ impl Reading {
             let own = !step.piped_on || !FILTERS.iter().any(|f| self.named.contains(*f));
             let prints = shown && own && blocks.is_empty() && !body && !step.inside && !step.to_file && level == 0 && !self.caught;
             body = step.defines;
-            let how = How { runs, chained: step.chained && level == 0, level, fed: false, elsewhere };
+            let how = How { runs, chained: step.chained && level == 0, level, fed: false, elsewhere, moved };
             self.step(&step, prints, how);
             if self.said && (step.to_file || (step.piped_on && !shown)) {
                 // `echo '…' | cat > f`, `{ echo '…'; } | tee f`
@@ -856,11 +869,23 @@ impl Reading {
         self.run(words.get(i..).unwrap_or_default(), step.input.as_ref(), Vec::new(), Git::default(), at, how);
     }
 
+    /// How a program that runs commands of its own does so, after `git.moved` and `before`: a git
+    /// among them gets both, and so does a `$VAR`.
+    fn after(&mut self, how: How, git: &Git, before: &[String]) -> How {
+        self.names_push |= before.iter().any(|w| names_push_unquoted(w));
+        let config = |w: &String| w.starts_with("GIT_CONFIG_KEY_") || w.starts_with("GIT_CONFIG_PARAMETERS=");
+        How { moved: how.moved || !git.moved.is_empty() || before.iter().any(|w| moves_git(w) || config(w)), ..how }
+    }
+
     /// `words` as a command, after what stands before its program.
     fn run(&mut self, mut words: &[Word], input: Option<&Word>, mut before: Vec<String>, mut git: Git, at: usize, mut how: How) {
         let all = words;
         loop {
-            let Some((first, rest)) = words.split_first() else { return self.other(Does::Other, all, at, how) };
+            let Some((first, rest)) = words.split_first() else {
+                // `( sh ) <<< '…'`
+                self.names_push |= input.is_some_and(|w| names_push_unquoted(&w.text));
+                return self.other(Does::Other, all, at, how);
+            };
             if is_assignment(&first.text) {
                 before.push(first.text.clone());
                 words = rest;
@@ -869,6 +894,7 @@ impl Reading {
             let Some(name) = first.program() else { return self.other(Does::Unread, all, at, how) };
             if first.text.contains(char::is_whitespace) {
                 // `watch 'git push'`
+                let how = self.after(how, &git, &before);
                 return self.inner(&joined(words), how.runs, how);
             }
             if PRINTS.contains(&name) {
@@ -883,8 +909,12 @@ impl Reading {
                     Some(n) => words = &rest[n..],
                     None => return self.other(Does::Unread, all, at, how),
                 },
-                "eval" => return self.inner(&joined(rest), how.runs, how),
+                "eval" => {
+                    let how = self.after(how, &git, &before);
+                    return self.inner(&joined(rest), how.runs, how);
+                }
                 "find" => {
+                    let how = self.after(how, &git, &before);
                     for (i, w) in rest.iter().enumerate() {
                         if matches!(w.text.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir") {
                             let run = &rest[i + 1..];
@@ -895,20 +925,37 @@ impl Reading {
                     return self.other(Does::Other, &[], at, how);
                 }
                 "." | "source" => {
-                    let fed = self.wrote_git || rest.first().is_some_and(from_input);
-                    return self.other(if fed { Does::Unread } else { Does::Other }, all, at, how);
+                    // What it is given is only there to be read
+                    let given = input.is_some_and(|w| names_push_unquoted(&w.text));
+                    self.names_push |= given;
+                    if given || self.wrote_git || rest.iter().find(|w| w.text != "--").is_some_and(from_input) {
+                        return self.other(Does::Unread, all, at, how);
+                    }
+                    let how = self.after(how, &git, &before);
+                    return self.program(all, rest, None, at, how);
                 }
                 // Runs when the shell ends, so it is read last
                 "trap" => {
                     self.add(Does::Other, at, how);
                     if let Some(w) = rest.iter().find(|w| w.text != "--") {
+                        let how = self.after(how, &git, &before);
                         self.last.push((w.script(), how));
                     }
                     return;
                 }
                 _ if self.wrote_git && first.text.contains('/') => return self.other(Does::Unread, all, at, how),
-                "busybox" | "toybox" => words = rest,
-                name if SHELLS.contains(&name) => return self.shell(all, rest, input, at, how),
+                "busybox" | "toybox" | "builtin" => words = rest,
+                name if SHELLS.contains(&name) => {
+                    if before.iter().any(|w| w.starts_with("BASH_ENV=")) {
+                        self.add(Does::Unread, at, how);
+                    }
+                    let how = self.after(how, &git, &before);
+                    if !self.shell(all, rest, input, at, how) {
+                        // A script from before may run the words it gets (`sh retry.sh git push`)
+                        self.program(all, rest, input, at, how);
+                    }
+                    return;
+                }
                 name => match wrapper_len(name, rest) {
                     Some(n) => {
                         how.fed |= name == "xargs";
@@ -916,7 +963,10 @@ impl Reading {
                         before.extend(rest[..n].iter().map(|w| w.text.clone()));
                         words = &rest[n..];
                     }
-                    None => return self.program(all, rest, input, at, how),
+                    None => {
+                        let how = self.after(how, &git, &before);
+                        return self.program(all, rest, input, at, how);
+                    }
                 },
             }
         }
@@ -932,9 +982,10 @@ impl Reading {
         }
         let pushes = |r: &Self| r.steps[steps..].iter().any(|s| matches!(&s.does, Does::Unread) || matches!(&s.does, Does::Git(g) if g.pushes()));
         // `docker exec app sh -c '…'`
-        if let Some(i) = rest.iter().position(|w| w.program().is_some_and(|p| SHELLS.contains(&p))) {
-            if rest[i + 1..].iter().any(|w| w.text.starts_with('-') && !w.text.starts_with("--") && w.text.contains('c')) {
-                return self.shell(all, &rest[i + 1..], input, at, how);
+        let flag = rest.iter().rposition(|w| w.text.starts_with('-') && !w.text.starts_with("--") && w.text.contains('c')).unwrap_or(0);
+        for i in 0..flag {
+            if rest[i].program().is_some_and(|p| SHELLS.contains(&p)) && self.shell(all, &rest[i + 1..], input, at, how) {
+                return;
             }
         }
         let how = How { runs: how.runs && RUN_TEXT.iter().any(|p| named(p)), ..how };
@@ -972,7 +1023,8 @@ impl Reading {
     }
 
     /// `sh -c '…'`, or a shell that reads its commands from a here-document, a pipe or a file.
-    fn shell(&mut self, all: &[Word], rest: &[Word], input: Option<&Word>, at: usize, how: How) {
+    /// `false`, with nothing noted, when it runs a script that was there before.
+    fn shell(&mut self, all: &[Word], rest: &[Word], input: Option<&Word>, at: usize, how: How) -> bool {
         let (mut script, mut stdin) = (false, false);
         let mut i = 0;
         while let Some(w) = rest.get(i).filter(|w| w.text.starts_with(['-', '+']) && w.text.len() > 1) {
@@ -988,23 +1040,33 @@ impl Reading {
             }
         }
         let operand = rest.get(i);
+        // The words the script gets (`"$@"`): which of them it runs, only the shell knows
+        let words = rest.get(i + usize::from(script || !stdin)..).unwrap_or_default();
+        if (script || stdin || operand.is_some_and(from_input)) && words.iter().any(|w| names_push_unquoted(&w.text)) {
+            self.names_push = true;
+            self.add(Does::Unread, at, how);
+        }
         if script {
-            return match operand {
+            // `sh -c 'sh' <<< '…'`
+            self.names_push |= input.is_some_and(|w| names_push_unquoted(&w.text));
+            match operand {
                 // Its words come from somewhere else
                 Some(w) if how.fed && may_say(&w.text, "push") => self.other(Does::Unread, all, at, how),
                 Some(w) => self.inner(&w.script(), how.runs, how),
                 // `xargs sh -c`: what it is piped is the script
                 None => self.other(if how.fed { Does::Unread } else { Does::Other }, all, at, how),
-            };
+            }
+            return true;
         }
         match (operand, input) {
-            (Some(w), _) if !stdin && !from_input(w) && !self.wrote_git => self.other(Does::Other, all, at, how),
+            (Some(w), _) if !stdin && !from_input(w) && !self.wrote_git => return false,
             (_, Some(text)) if !how.fed => {
                 self.add(Does::Other, at, how);
                 self.inner(text, how.runs, how);
             }
             _ => self.other(Does::Unread, all, at, how),
         }
+        true
     }
 
     fn git(&mut self, mut git: Git, all: &[Word], rest: &[Word], at: usize, how: How) {
@@ -1046,6 +1108,7 @@ impl Reading {
         // A push some other program is given is named, not read
         self.names_push |= push && !how.runs;
         let spaced = git.odd_folder || rest[..i].iter().any(|w| w.quotes > 0 || w.escaped || !w.put_in.is_empty());
+        git.odd_folder |= how.moved;
         self.add(Does::Git(git), at, How { runs: how.runs || spaced, ..how });
         if unread {
             self.other(Does::Unread, all, at, how);
@@ -1070,7 +1133,7 @@ impl Git {
 
 /// Whether a shell given `w` as its script reads what it is sent (`bash <(…)`, `/dev/stdin`).
 fn from_input(w: &Word) -> bool {
-    w.text == "-" || w.text.starts_with("<(") || ["/dev/stdin", "/dev/fd/", "/proc/self/fd/"].iter().any(|p| w.text.starts_with(p))
+    w.text == "-" || w.text.starts_with("<(") || w.text.ends_with("/stdin") || w.text.contains("/fd/")
 }
 
 /// `words` as the one text `eval` makes of them.
