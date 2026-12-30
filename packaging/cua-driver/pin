@@ -1,0 +1,8 @@
+# The screen helper kwant uses for screen control on a Mac (cua-driver, MIT, by Cua AI, Inc.).
+# Release asset from https://github.com/trycua/cua/releases/tag/cua-driver-rs-v0.73.7 (published
+# 2026-12-08); the sha256 matches the release's SHA256SUMS and was checked on a download when the pin
+# was set. kwant never runs the release's install.sh. src/screen/mod.rs holds the same three values
+# (a test keeps them equal). Bump all three lines together.
+CUA_DRIVER_VERSION=0.73.7
+CUA_DRIVER_ASSET=cua-driver-rs-0.73.7-darwin-universal.tar.gz
+CUA_DRIVER_SHA256=fddbfc2f633e6d9309bc75ef7fd4211368f4ca732cf0dcaccd5c4d5e49b0551c
