@@ -688,7 +688,7 @@ mod tests {
     // only the wrapper's name
     #[test]
     fn tools_that_run_other_actions_inside_them_are_link_only() {
-        for tool in ["COMPOSIO_MULTI_EXECUTE_TOOL", "COMPOSIO_REMOTE_WORKBENCH", "COMPOSIO_REMOTE_BASH_TOOL", "composio_multi_execute_tool", "run_shell"] {
+        for tool in ["COMPOSIO_MULTI_EXECUTE_TOOL", "COMPOSIO_REMOTE_WORKBENCH", "COMPOSIO_REMOTE_BASH_TOOL", "composio_multi_execute_tool", "run_shell", "COMPOSIO_EXECUTE_RECIPE", "execute_zapier_write_action"] {
             let d = json!({"source": "mcp", "server": "composio", "tool": tool});
             assert_eq!(link_only_reason(&d), Some("This step runs other actions inside it."), "{d}");
             assert!(!approvable(&d), "{d}");
@@ -700,6 +700,8 @@ mod tests {
         let send = json!({"source": "mcp", "server": "composio", "tool": "GMAIL_SEND_EMAIL"});
         assert_eq!(link_only_reason(&send), None);
         assert!(approvable(&send));
+        // A smart plug isn't a shell
+        assert_eq!(link_only_reason(&json!({"source": "mcp", "server": "home", "tool": "shelly_get_status"})), None);
     }
 
     /// 18b: the calls Telegram's Allow once refuses on top of `link_only_reason`, with their

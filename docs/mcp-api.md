@@ -402,7 +402,8 @@ bot's approvals are `off`, or `smart` and the server marks the tool `readOnlyHin
      `[{"tool_name","conversation","conversation_kind":"thread"|"channel"|"direct"|"unknown","conversation_label","created_at"}]`,
      newest first (`conversation_label` is the thread's title, `#<channel>` or `your chat`).
    - `DELETE /api/kwants/:id/always-allowed` with `{"conversation","tool_name"}` takes back that
-     one, with `{}` all of them → `{"revoked": <count>, "always_allowed": [...what is left]}`.
+     one, with `{}` all of them → `{"revoked": <count>, "always_allowed": [...what is left], "still_allowed"}`.
+     `still_allowed` is true when another answer still covers something the one taken back did.
      An empty body or only one of the two fields is `400`. The next call asks again, no restart
      needed. Deleting the bot, or its thread or channel, removes its answers too.
    On a Home Assistant server (its test or kwnt's last connection got `serverInfo.name`

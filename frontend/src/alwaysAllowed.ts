@@ -195,6 +195,9 @@ async function errorText(res: Response, fallback: string): Promise<string> {
   return fallback;
 }
 
+/** The grant to take back, as its row names it. */
+type OneGrant = Pick<AlwaysAllowed, 'conversation' | 'tool_name'> & Partial<Pick<AlwaysAllowed, 'scope' | 'kind' | 'value' | 'id'>>;
+
 export const alwaysAllowedApi = {
   /** null when this server has no list (an older kwnt): show nothing. Throws when it can't be read. */
   list: async (kwantId: string): Promise<AlwaysAllowed[] | null> => {
@@ -211,8 +214,9 @@ export const alwaysAllowedApi = {
     return rows;
   },
   /** Takes back one grant (a team row by its id, for every bot in the team; a bot row by {kind, value}; a per-chat one by
-   * conversation and tool), or all of them without one; resolves to what is left. */
-  revoke: async (kwantId: string, one?: Pick<AlwaysAllowed, 'conversation' | 'tool_name'> & Partial<Pick<AlwaysAllowed, 'scope' | 'kind' | 'value' | 'id'>>): Promise<AlwaysAllowed[]> => {
+   * conversation and tool), or all of them without one; resolves to what is left, and whether another answer still covers
+   * something the one taken back did (an older server doesn't say). */
+  revoke: async (kwantId: string, one?: OneGrant): Promise<{ left: AlwaysAllowed[]; stillAllowed: boolean }> => {
     let res: Response;
     try {
       res = await fetch(url(kwantId), {
@@ -232,7 +236,7 @@ export const alwaysAllowedApi = {
       throw new Error('Couldn’t reach the server, so nothing was taken back. Try again.');
     }
     if (!res.ok) throw new Error(await errorText(res, 'Couldn’t take that back. Try again.'));
-    const body = (await res.json().catch(() => null)) as { always_allowed?: unknown } | null;
-    return parseAlwaysAllowed(body?.always_allowed) ?? [];
+    const body = (await res.json().catch(() => null)) as { always_allowed?: unknown; still_allowed?: unknown } | null;
+    return { left: parseAlwaysAllowed(body?.always_allowed) ?? [], stillAllowed: body?.still_allowed === true };
   },
 };

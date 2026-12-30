@@ -160,7 +160,10 @@ card is in a team's chat. A tool that runs other actions is different (`src/mcp/
   action on the card ("using Gmail: fetch emails"), kept as `<tool>#<action>`. A later call runs
   without a card only when every action in it is covered. A call with several different actions, or
   one whose actions kwnt can't read for certain, offers no "Always allow".
-- A tool that runs any code (a workbench, a remote shell) never offers one.
+- A tool that runs any code (a workbench, a remote shell) never offers one. Nor does a tool whose call
+  doesn't show for certain what will run: a saved recipe (`COMPOSIO_EXECUTE_RECIPE`), a request to any
+  connected app (`COMPOSIO_PROXY_EXECUTE`), Zapier's `execute_zapier_read_action` and
+  `execute_zapier_write_action`. An answer an older version kept for one of these covers nothing.
 - An answer given for the whole tool in an older version goes on covering only actions that surely just
   read (get, list, fetch, search, read or find right after the app's name, and no word that changes
   anything). Settings list it as "reading from your connected apps".

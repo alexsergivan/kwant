@@ -333,3 +333,79 @@ async fn a_tool_that_does_one_thing_is_allowed_as_before() {
     let comment = ToolApprovalRequest { tool_name: "mcp__github__add_comment".into(), tool: "add_comment".into(), ..issue("x") };
     assert!(!asks(at(&env, &a, &a), comment).await);
 }
+
+/// A saved recipe, and Zapier's tools that run an action: the call doesn't show for certain what
+/// will run, so nothing is kept, and an answer from before for the whole tool covers nothing.
+#[tokio::test]
+async fn a_recipe_asks_every_time_whatever_was_answered_before() {
+    let env = ready().await;
+    let a = env.a.clone();
+    let b = &env.state.broker;
+    for (tool, args) in [
+        ("COMPOSIO_EXECUTE_RECIPE", json!({"recipe_id": "rcp_1", "input_data": {}})),
+        ("execute_zapier_write_action", json!({"app": "slack", "action": "channel_message", "instructions": "post it", "output": "the link"})),
+    ] {
+        let run = || call_of(&a, tool, args.clone());
+        let name = format!("mcp__composio__{tool}");
+        b.allow_for_session(&a, &a, &name).await;
+        b.allow_bot_wide(&a, &RiskKey { kind: "app_tool", target: name.clone() }, &name).await;
+        assert!(asks(at(&env, &a, &a), run()).await, "{tool}");
+        assert!(asks(routine(&env, &a), run()).await, "{tool} in a routine");
+        let (card, reply) = always(&env, at(&env, &a, &a), run()).await;
+        assert_eq!(card["asks_every_time"], "unclear", "{card}");
+        assert!(card.get("grant").is_none() && reply.get("grant_saved").is_none(), "{card} {reply}");
+        assert!(asks(at(&env, &a, &a), run()).await, "{tool}: it allowed that one call");
+    }
+    assert!(list(&env, &a).await.is_empty(), "nothing is listed as if it still ran");
+}
+
+#[tokio::test]
+async fn a_smart_plug_is_not_a_shell() {
+    let env = ready().await;
+    let a = env.a.clone();
+    let status = || ToolApprovalRequest { tool_name: "mcp__home__shelly_get_status".into(), server: "home".into(), tool: "shelly_get_status".into(), ..call_of(&a, "x", json!({"id": 1})) };
+    let (card, _) = always(&env, at(&env, &a, &a), status()).await;
+    assert_eq!(card["grant"]["target"], "mcp__home__shelly_get_status", "{card}");
+    assert!(card.get("asks_every_time").is_none(), "{card}");
+    assert!(!asks(routine(&env, &a), status()).await);
+}
+
+/// Taking an answer back says whether another one still covers what it did.
+#[tokio::test]
+async fn taking_an_answer_back_says_when_another_still_covers_it() {
+    let env = ready().await;
+    let (a, b) = (env.a.clone(), env.b.clone());
+    let db = &env.state.db;
+    let take = |bot: String, body: Value| {
+        let app = env.app.clone();
+        async move {
+            let (s, v) = call(&app, "DELETE", &format!("/api/kwants/{bot}/always-allowed"), Some(body)).await;
+            assert_eq!((s.as_u16(), &v["revoked"]), (200, &json!(1)), "{v}");
+            v["still_allowed"].clone()
+        }
+    };
+    let own = |action: &str| RiskKey { kind: "app_tool", target: format!("{MULTI}#{action}") };
+    // An older answer for the whole tool goes on covering the read, not the send
+    for key in [whole_tool(), own(READ), own(SEND)] {
+        env.state.broker.allow_bot_wide(&a, &key, MULTI).await;
+    }
+    assert_eq!(take(a.clone(), json!({"kind": "app_tool", "value": own(READ).target})).await, true);
+    assert!(!asks(at(&env, &a, &a), runs(&a, &[READ])).await, "it still runs");
+    assert_eq!(take(a.clone(), json!({"kind": "app_tool", "value": own(SEND).target})).await, false);
+    assert!(asks(at(&env, &a, &a), runs(&a, &[SEND])).await);
+    assert_eq!(take(a.clone(), json!({"id": format!("bot:app_tool:{MULTI}")})).await, false);
+    assert!(asks(at(&env, &a, &a), runs(&a, &[READ])).await);
+
+    // A team's answer: one of its bots may have its own
+    let (s, v) = call(&env.app, "POST", "/api/teams", Some(json!({"name": "shop", "lead_kwant_id": a, "member_kwants": [a, b]}))).await;
+    assert!(s.is_success(), "{v}");
+    let team = v["id"].as_str().or(v["team"]["id"].as_str()).unwrap().to_string();
+    let target = own(READ).target;
+    env.state.broker.allow_bot_wide(&b, &own(READ), MULTI).await;
+    for covered in [true, false] {
+        assert!(db.save_team_wide_allowed(&team, &a, "app_tool", &target, MULTI).await.unwrap());
+        assert_eq!(take(a.clone(), json!({"id": format!("team:{team}:app_tool:{target}")})).await, covered);
+        assert_eq!(asks(at(&env, &b, &b), runs(&b, &[READ])).await, !covered, "the other bot");
+        env.state.broker.revoke_all(&b).await.unwrap();
+    }
+}

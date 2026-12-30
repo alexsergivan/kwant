@@ -165,7 +165,7 @@ test('team-always-allow: the list keeps team rows, says they are for every bot i
   const realFetch = globalThis.fetch;
   globalThis.fetch = async (_u, init) => { sent.push(JSON.parse(init.body)); return new Response(JSON.stringify({ revoked: 1, always_allowed: [] }), { status: 200 }); };
   try {
-    assert.deepEqual(await m.alwaysAllowedApi.revoke('k1', row), []);
+    assert.deepEqual((await m.alwaysAllowedApi.revoke('k1', row)).left, []);
   } finally {
     globalThis.fetch = realFetch;
   }
@@ -249,7 +249,7 @@ test('Take back sends {kind, value} for a bot row, the conversation and tool for
   const realFetch = globalThis.fetch;
   globalThis.fetch = async (_u, init) => { sent.push(JSON.parse(init.body)); return new Response(JSON.stringify({ revoked: 1, always_allowed: [convRow] }), { status: 200 }); };
   try {
-    const left = await m.alwaysAllowedApi.revoke('k1', m.parseAlwaysAllowed([botRow])[0]);
+    const { left } = await m.alwaysAllowedApi.revoke('k1', m.parseAlwaysAllowed([botRow])[0]);
     assert.deepEqual(left.map((r) => r.tool_name), ['mcp__github__create_issue']);
     await m.alwaysAllowedApi.revoke('k1', m.parseAlwaysAllowed([convRow])[0]);
     await m.alwaysAllowedApi.revoke('k1');
@@ -355,7 +355,7 @@ test('0.12.14: a prod_floor grant is listed by the server’s words and taken ba
   const realFetch = globalThis.fetch;
   globalThis.fetch = async (_u, init) => { sent.push(JSON.parse(init.body)); return new Response(JSON.stringify({ revoked: 1, always_allowed: [] }), { status: 200 }); };
   try {
-    assert.deepEqual(await m.alwaysAllowedApi.revoke('k1', rows[0]), []);
+    assert.deepEqual((await m.alwaysAllowedApi.revoke('k1', rows[0])).left, []);
   } finally {
     globalThis.fetch = realFetch;
   }
