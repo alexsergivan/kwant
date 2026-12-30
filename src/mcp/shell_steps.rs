@@ -1003,9 +1003,18 @@ impl Reading {
             says |= names_push_unquoted(&rest[i].text);
         }
         let runs = how.runs && RUN_TEXT.iter().any(|p| named(p));
-        // `-C` before a text may be something else (`rg -C3 '…'`)
         let folders = runs || rest.iter().any(|w| w.program().is_some_and(|p| MOVERS.contains(&p)));
-        let moved = how.moved || rest.iter().any(|w| moves_shell(&w.text) && (folders || !w.text.starts_with('-')));
+        // `pnpm -C app exec -c '…'` goes there, but `rg -C 3 '…'` shows lines around a match, and
+        // `curl -D <file>` is no folder either
+        let moved = how.moved
+            || rest.iter().enumerate().any(|(i, w)| {
+                let to = match w.text.strip_prefix("-C") {
+                    Some("") => rest.get(i + 1).map_or("", |n| n.text.as_str()),
+                    to => to.unwrap_or(""),
+                };
+                let folder = to.len() > 3 || to.bytes().any(|b| !b.is_ascii_digit());
+                moves_shell(&w.text) && (folders || folder || !w.text.starts_with('-') || w.text.starts_with("--chdir"))
+            });
         let how = How { runs, moved, ..how };
         for w in rest.iter().filter(|w| w.tells_git_to_push()) {
             if pushes(self) {
