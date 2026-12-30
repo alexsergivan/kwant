@@ -597,7 +597,7 @@ const GeneralTab: React.FC<Props> = ({ space, spaces, kwants, teams, onSpaceSave
               onChange={(e) => setName(e.target.value)}
               aria-invalid={!!nameErr}
               aria-describedby="space-rename-error"
-              className={`w-full bg-zinc-950 border rounded-lg px-3 py-2 text-ui text-zinc-100 focus:outline-none ${nameErr ? 'border-bad/70' : 'border-zinc-800 focus:border-sky-500'}`}
+              className={`w-full bg-zinc-950 border rounded-lg px-3 py-2 text-ui text-zinc-100 ${nameErr ? 'border-bad' : 'border-zinc-800 focus:border-sky-500 focus:outline-none'}`}
             />
             <p id="space-rename-error" className="mt-1 text-meta text-bad min-h-[1em]">{nameErr}</p>
           </div>

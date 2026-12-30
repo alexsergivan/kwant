@@ -112,14 +112,15 @@ fn main() {
         std::fs::copy(env!("CARGO_BIN_EXE_kwnt"), &exe).expect("copy kwnt.exe next to the fake helper");
 
         let log = tmp.path().join(format!("{helper}.log"));
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let path = std::env::join_paths(
             std::iter::once(bin.clone()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())),
         )
         .unwrap();
         let (out, err) = (tmp.path().join("kwnt.out"), tmp.path().join("kwnt.err"));
         let mut kwnt = Command::new(&exe)
-            .args(["serve", "--host", "127.0.0.1", "--port", &port.to_string(), "--no-laya"])
+            // Port 0: kwnt.exe takes any free port itself. No test here calls it
+            .args(["serve", "--host", "127.0.0.1", "--port", "0", "--no-laya"])
+            .env("KWNT_POCKET_PORT", "0")
             .env("KWNT_DATA_DIR", &data)
             .env("PATH", &path)
             .env("KWNT_TEST_FAKE_HELPER_LOG", &log)

@@ -15,10 +15,13 @@ use chrono::{DateTime, Duration as Span, Utc};
 use kwnt::{
     broker::PermissionBroker,
     config::Config,
-    db::{questions::QuestionPlace, Database},
-    drivers::engines::{EngineId, DISABLED_SETTING},
+    db::{questions::QuestionPlace, spaces::SpaceId, waiting::WaitingItem, Database},
+    drivers::{
+        engines::{EngineId, DISABLED_SETTING},
+        events::RuntimeEvent,
+    },
     router::LayaRouter,
-    server::{create_router, delegation::pause_release, engine_routes, scheduler, AppState},
+    server::{bot_budget, continuity, create_router, delegation::pause_release, engine_routes, scheduler, spend_stop, AppState},
     tools::ToolRunner,
 };
 use kwnt::server::{continuity::SelfScope, turns::Slot};
@@ -131,15 +134,20 @@ async fn setup(login: &str, worked: bool) -> Env {
 
     let tmp = tempfile::tempdir().unwrap();
     let (state, app, scheduler) = kwant_on(tmp.path()).await;
-    let off: Vec<&str> = EngineId::ALL.into_iter().filter(|e| *e != EngineId::Claude).map(EngineId::as_str).collect();
-    state.db.set_setting(DISABLED_SETTING, &json!(off).to_string()).await.unwrap();
-    engine_routes::load_disabled(&state).await;
+    only_engines(&state, &[EngineId::Claude]).await;
     ok(&app, "POST", "/api/engines/recheck", None).await;
     if worked && login == "out" {
         state.db.record_profile_failure("prf_system_claude", "auth", None).await.unwrap();
     }
     let ann = bot(&app, "Ann").await;
     Env { app, state, ann, fake: fake.clone(), scheduler, tmp, _one_at_a_time: one_at_a_time }
+}
+
+/// Turns every engine off but `on`.
+async fn only_engines(state: &AppState, on: &[EngineId]) {
+    let off: Vec<&str> = EngineId::ALL.into_iter().filter(|e| !on.contains(e)).map(EngineId::as_str).collect();
+    state.db.set_setting(DISABLED_SETTING, &json!(off).to_string()).await.unwrap();
+    engine_routes::load_disabled(state).await;
 }
 
 async fn ok(app: &Router, method: &str, uri: &str, body: Option<Value>) -> Value {
@@ -282,9 +290,63 @@ impl Env {
     /// Both kinds: the turn was refused before it started (`setup_needed`), or in the middle
     /// (`turn_failed`).
     async fn cards_in(&self, chat: &str) -> Vec<Value> {
+        self.on_cards(chat, "parked").await
+    }
+
+    /// What each card in `chat` has under `key`, oldest first.
+    async fn on_cards(&self, chat: &str, key: &str) -> Vec<Value> {
         let all = self.state.db.list_messages(chat, 100).await.unwrap();
         let metas = all.iter().filter_map(|m| serde_json::from_str::<Value>(m.meta.as_deref()?).ok());
-        metas.filter(|m| m["kind"] == "setup_needed" || m["kind"] == "turn_failed").map(|m| m["parked"].clone()).collect()
+        metas.filter(|m| m["kind"] == "setup_needed" || m["kind"] == "turn_failed").map(|m| m[key].clone()).collect()
+    }
+
+    /// Ann's message is kept behind `hold`, signed out or not, and her card says so. Once `ended`
+    /// has ended the hold, she answers the message once, and her card says nothing of it any more.
+    async fn assert_waits_for(&self, hold: &str, ended: impl Future<Output = ()>) {
+        for signed_in in [false, true] {
+            if signed_in {
+                self.sign_in().await;
+            }
+            self.assert_nothing_runs(&self.ann).await;
+            assert_eq!(self.cards().await, ["waiting"], "signed in: {signed_in}");
+            assert_eq!(self.on_cards(&self.ann, "parked_for").await, [hold], "signed in: {signed_in}");
+        }
+        ended.await;
+        self.assert_answered_once(&self.ann).await;
+        assert_eq!(self.asked().len(), 1);
+        assert_eq!(self.cards().await, ["ran"]);
+        assert_eq!(self.on_cards(&self.ann, "parked_for").await, [Value::Null]);
+    }
+
+    /// The kept messages are 24 hours old, and kwant looks at them.
+    async fn a_day_later(&self) {
+        self.set_time("UPDATE parked_turns SET retry_at = ?", Utc::now() - Span::minutes(1)).await;
+        self.pass().await;
+        assert_eq!(self.cards().await, [Value::Null], "the card offers Send again");
+    }
+
+    /// What Needs you asks the person.
+    async fn needs_you(&self) -> Vec<WaitingItem> {
+        self.state.db.list_waiting(None).await.unwrap()
+    }
+
+    /// The title and body of the notification that Ann's turn on a new message ends with.
+    async fn notice(&self) -> (String, String) {
+        let mut events = self.state.event_sender.subscribe();
+        let notifier = continuity::spawn_notifier(self.state.clone());
+        self.write("The BLUE list.").await;
+        let said = tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                if let RuntimeEvent::Notify { kind, title, body, .. } = events.recv().await.unwrap() {
+                    assert_eq!(kind, "turn_stopped", "{title}: {body}");
+                    return (title, body);
+                }
+            }
+        })
+        .await
+        .expect("a notification");
+        notifier.abort();
+        said
     }
 
     /// Runs `sql` on the database file, with `time` as its one value.
@@ -814,4 +876,117 @@ async fn a_check_while_the_next_message_is_being_answered_does_not_answer_the_fi
     let asked = env.asked();
     assert!(asked.len() == 1 && asked[0].contains("The BLUE list, again."), "{asked:?}");
     assert_eq!(env.cards().await, [Value::Null], "the card offers Send again");
+}
+
+/// A stop or a move holds a kept message as it holds any other: the card says so, not that the bot
+/// answers next.
+#[tokio::test]
+async fn a_message_kept_behind_the_spending_stop_says_so_and_is_answered_once_it_lifts() {
+    let env = setup("out", true).await;
+    env.write("The BLUE list.").await;
+    spend_stop::book(&env.state, 1500, None).await;
+    ok(&env.app, "POST", "/api/settings", Some(json!({"daily_spend_stop_tokens": 1000}))).await;
+    env.assert_waits_for("spend_stopped", async {
+        ok(&env.app, "POST", "/api/usage/today/continue", None).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_message_kept_behind_the_bots_budget_says_so_and_is_answered_once_it_may_go_on() {
+    let env = setup("out", true).await;
+    env.write("The BLUE list.").await;
+    bot_budget::book(&env.state, &env.ann, 1500, 0.0, true).await;
+    let budget = format!("/api/kwants/{}/budget", env.ann);
+    ok(&env.app, "POST", &budget, Some(json!({"budget_tokens": 1000}))).await;
+    env.assert_waits_for("bot_budget", async {
+        ok(&env.app, "POST", &format!("{budget}/continue"), None).await;
+    })
+    .await;
+}
+
+/// While the move runs, and once the space is on the other computer.
+#[tokio::test]
+async fn a_message_kept_in_a_moved_space_says_so_and_is_answered_once_it_is_back() {
+    for (there, hold) in [("", "space_moving"), ("spc_there", "space_moved")] {
+        let env = setup("out", true).await;
+        env.write("The BLUE list.").await;
+        let space = SpaceId::default_space();
+        env.state.db.set_space_moved(&space, "http://127.0.0.1:9", there).await.unwrap();
+        env.assert_waits_for(hold, async {
+            assert!(env.state.db.clear_space_moved(&space).await.unwrap());
+        })
+        .await;
+    }
+}
+
+/// The hold ends while the person is still signed out: the card asks for the sign-in alone again.
+#[tokio::test]
+async fn a_card_drops_the_hold_that_ended_before_the_sign_in() {
+    let env = setup("out", true).await;
+    env.write("The BLUE list.").await;
+    let space = SpaceId::default_space();
+    env.state.db.set_space_moved(&space, "http://127.0.0.1:9", "spc_there").await.unwrap();
+    env.pass().await;
+    assert_eq!(env.on_cards(&env.ann, "parked_for").await, ["space_moved"]);
+    env.state.db.clear_space_moved(&space).await.unwrap();
+    env.pass().await;
+    assert_eq!(env.cards().await, ["waiting"]);
+    assert_eq!(env.on_cards(&env.ann, "parked_for").await, [Value::Null]);
+}
+
+const SIGN_IN_NOTICE: (&str, &str) =
+    ("Ann is waiting for a sign-in", "Open kwant and sign in again. Ann answers your message after that.");
+
+/// The message is kept, so the notification doesn't say that Ann stopped: refused before the turn
+/// started, and in the middle of it.
+#[tokio::test]
+async fn the_notification_of_a_kept_message_asks_for_the_sign_in() {
+    for login in ["out", "expired"] {
+        let env = setup(login, true).await;
+        let (title, body) = env.notice().await;
+        assert_eq!((title.as_str(), body.as_str()), SIGN_IN_NOTICE, "{login}");
+        assert_eq!(env.cards().await, ["waiting"], "{login}");
+    }
+}
+
+/// Guard: with no account at all the message isn't kept, so Ann did stop.
+#[tokio::test]
+async fn the_notification_of_a_message_that_is_not_kept_says_the_bot_stopped() {
+    let env = setup("out", false).await;
+    let (title, body) = env.notice().await;
+    assert_eq!(title, "Ann stopped");
+    assert!(body.starts_with("Ann couldn't finish in ") && body.ends_with(" Open kwant to retry."), "{body}");
+    assert_eq!(env.cards().await, [Value::Null]);
+}
+
+/// Nothing else tells the person that no answer comes: Needs you asks once, until they write there.
+#[tokio::test]
+async fn a_message_nothing_answered_within_a_day_asks_once_in_needs_you() {
+    for login in ["out", "good"] {
+        let env = setup("out", true).await;
+        env.write("The BLUE list.").await;
+        assert!(env.needs_you().await.is_empty(), "it waits, so there is nothing to do but sign in");
+        env.a_day_later().await;
+        let asks = env.needs_you().await;
+        assert_eq!(asks.len(), 1, "{asks:?}");
+        assert_eq!((asks[0].kind.as_deref(), asks[0].direct_kwant_id.as_ref()), (Some("stopped"), Some(&env.ann)));
+        assert_eq!(asks[0].question, "Your message waited 24 hours without an answer. Send it again in the chat.");
+        env.pass().await;
+        assert_eq!(env.needs_you().await.len(), 1, "it asks once");
+        // Send again and a new message both go this way, signed in or not
+        env.sign_in_as(login).await;
+        env.write("The BLUE list.").await;
+        assert!(env.needs_you().await.is_empty(), "{login}: {:?}", env.needs_you().await);
+    }
+}
+
+/// Guard: in a space that moved, sending it again from here would be refused.
+#[tokio::test]
+async fn a_message_too_old_in_a_moved_space_asks_nothing() {
+    let env = setup("out", true).await;
+    env.write("The BLUE list.").await;
+    env.state.db.set_space_moved(&SpaceId::default_space(), "http://127.0.0.1:9", "spc_there").await.unwrap();
+    env.a_day_later().await;
+    assert!(env.needs_you().await.is_empty());
 }
