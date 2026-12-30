@@ -97,7 +97,7 @@ import {
 } from '../attachments';
 import type { Attachment } from '../attachments';
 import { dropDraftUpload, patchDraftUpload, trackUpload, useComposerDraft } from '../composerDrafts';
-import { holdsSend, newSendId } from '../sendOnce';
+import { newSendId } from '../sendOnce';
 import type { PointSink } from './PointLayer';
 import { DropRecipient, FOLDER_NOTE, dragHasFiles, dropAnnouncement, dropCard, leaveMs, modalOpen, previewDrag, splitDrop, windowDragWatch } from '../dragPreview';
 import { DropBot, DropLayer, DropPhase } from './DropLayer';
@@ -386,6 +386,8 @@ export interface ChatViewProps {
   /** errors-said-once PX-01: the last send in this chat that didn't go. Shown once, right above the composer. */
   sendFail?: PlainError | null;
   onDismissSendFail?: () => void;
+  /** Whether the send with this id arrived after all and someone took it up; a new function whenever that may have changed. */
+  sendTakenUp?: (clientId: string) => boolean;
   /** deleted-bot-says-so (#1814): this bot was deleted (another tab, the API). One calm line, composer read-only. */
   removed?: RemovedBot | null;
   /** Saves the person's thumbs on a bot reply; absent hides the thumbs. */
@@ -818,6 +820,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   streamingSpeakerName,
   onSendMessage,
   sendFail,
+  sendTakenUp,
   onDismissSendFail,
   removed = null,
   onReact,
@@ -2237,16 +2240,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
     el.style.height = 'auto';
     if (el.value) el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
   }, [composer.id, composer.draft.back]);
-  // a-message-sent-again-arrives-once: the text a failed send gave back did arrive, so the unchanged box lets it go.
+  // a-message-sent-again-arrives-once: the text a failed send gave back did arrive and was taken up, so the unchanged box lets it go.
   const firstSend = composer.draft.sent;
   useLayoutEffect(() => {
-    if (!firstSend || !holdsSend(messages, firstSend.id)) return;
+    if (!firstSend || !sendTakenUp?.(firstSend.id)) return;
     setInputVal('');
     setUploads([]);
     setReplyTo((now) => (now?.id === firstSend.replyTo ? null : now));
     setStepsPath('lead');
     if (textareaRef.current) textareaRef.current.style.height = 'auto';
-  }, [firstSend, messages]);
+  }, [firstSend, sendTakenUp]);
   // The @ list and the note under the files were about the chat that was open.
   useLayoutEffect(() => {
     chipUndo.current = null;

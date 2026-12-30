@@ -88,7 +88,7 @@ import { MissionBoardPage } from './components/MissionBoardView';
 import { WatchChatMessage } from './components/MissionWatch';
 import type { WatchMeta } from './missionWatch';
 import { MISSION_BOARD_SETTING_EVENT, emitMission, parseMissionBoardSetting, sourceChat } from './missions';
-import { deliveredBefore, holdsSend, newSendId, noteRefused } from './sendOnce';
+import { deliveredBefore, newSendId, noteRefused, tookUpSend } from './sendOnce';
 import { type ChatTarget, type NotifiedChat, notifiedPlace, planOpenTarget } from './chatTarget';
 import { ParallelPage } from './components/ParallelUniverseView';
 import { PluginsPage, type PluginsPageProps } from './components/PluginsPage';
@@ -407,10 +407,6 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const [messagesError, setMessagesError] = useState<string | null>(null);
   /** errors-said-once PX-01: the open chat's last send that didn't go; shown once, right above the composer. */
   const [sendFail, setSendFail] = useState<{ ctx: string; error: PlainError; clientId: string } | null>(null);
-  // It did arrive, only its answer was lost: the chat holds it, so the line goes.
-  useLayoutEffect(() => {
-    if (sendFail && holdsSend(messages, sendFail.clientId)) setSendFail(null);
-  }, [sendFail, messages]);
   // deleted-bot-says-so (#1814): bots deleted elsewhere (another tab, the API) while this tab had them, by id.
   // An open chat with one stays on screen with one calm "Ava was deleted" line and the composer read-only.
   const [removedBots, setRemovedBots] = useState<Record<string, string>>({});
@@ -949,6 +945,13 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   useEffect(() => saveOpenedAt(space.id, openedAt), [space.id, openedAt]);
   // H4 (#499): each bot's status from the server; null on an older server (today's lines stay).
   const [h4Status, setH4Status] = useState<Record<string, H4Status> | null>(null);
+  const h4StatusRef = useRef(h4Status);
+  h4StatusRef.current = h4Status;
+  // a-message-sent-again-arrives-once: it did arrive and someone took it up, only its answer was lost: the line goes.
+  const sendTakenUp = useCallback((clientId: string) => tookUpSend(messages, clientId, turns, h4Status), [messages, turns, h4Status]);
+  useLayoutEffect(() => {
+    if (sendFail && sendTakenUp(sendFail.clientId)) setSendFail(null);
+  }, [sendFail, sendTakenUp]);
   // H3: messages the server held instead of starting a turn (a stuck bot, or one waiting on you).
   const [heldSends, setHeldSends] = useState<HeldSend[]>([]);
   useEffect(() => {
@@ -2792,8 +2795,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       return true;
     } catch (err) {
       noteRefused(client_message_id, err);
-      // The answer was lost, but the saved message already came over the live stream.
-      const arrived = holdsSend(messagesCacheRef.current[targetId] || [], client_message_id);
+      // The answer was lost, but the live stream already showed the saved message and who took it up.
+      const arrived = tookUpSend(messagesCacheRef.current[targetId] || [], client_message_id, turnsRef.current, h4StatusRef.current);
       if (question === null && !arrived) {
         console.error('Failed sending chat:', err);
         haptic('warning');
@@ -6080,6 +6083,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           sheetTail={chatStatusBar}
           sendFail={sendFail?.ctx === openCtx ? sendFail.error : null}
           onDismissSendFail={() => setSendFail(null)}
+          sendTakenUp={sendTakenUp}
           removed={removedHere}
           onToast={pushToast}
           onOpenRoutineHistory={handleOpenRoutineHistory}
