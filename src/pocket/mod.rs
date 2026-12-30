@@ -1187,7 +1187,7 @@ pub async fn delete(state: &AppState, code: &str) -> PResult<bool> {
 /// pa13a: deletes kwant threads a kit no longer points at (a guest's conversation with the bot).
 async fn drop_threads(state: &AppState, threads: &[String]) {
     for t in threads {
-        if let Err(e) = state.db.delete_thread_with_messages(t).await {
+        if let Err(e) = crate::server::desk_turns::forget_thread(state, t).await {
             tracing::warn!("pocket apps: couldn't delete a guest's conversation: {e}");
         }
     }

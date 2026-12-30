@@ -47,7 +47,8 @@ pub const FRAME_POLICY: &str = "frame-src * data: blob: about: filesystem: chrom
 /// The policy goes in as a `<meta>` at the top of `<head>` (as soon as there is one) and the
 /// element is taken out again at once: the policy stays, and the page never sees the tag.
 pub const GUARD_JS: &str = r#"(() => {
-  if (self.__kwntAppLinks || !self.navigation) return;
+  // `true` only when the guard set it: on a page that was already open, an element can have the name
+  if (self.__kwntAppLinks === true || !self.navigation) return;
   self.__kwntAppLinks = true;
   const inBrowser = new Set(__IN_BROWSER__);
   navigation.addEventListener('navigate', (event) => {

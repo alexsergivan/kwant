@@ -147,6 +147,12 @@ export interface Routine {
   last_error?: string | null;
   /** routine-answered-later: the last run's question was answered after it ended (absent on older servers). */
   last_answered_later?: boolean;
+  /**
+   * waiting-routine-says-waiting: its time came while its account was signed out (`sign_in`) or its key no longer
+   * worked (`key`), so it runs after that; `unknown`: the server doesn't know which. Missing: it isn't waiting (or an
+   * older server). Read it with `waitsFor` (routineRow.ts).
+   */
+  waiting_for?: string | null;
   created_at: string;
   /** The schedule in the server's words, e.g. "monthly on day 1 at 09:00 Europe/Berlin". */
   schedule_text?: string;
@@ -287,6 +293,10 @@ export interface NotifyEvent {
   card_id?: string | null;
   /** The goal a goal notice is about (34d): a tap opens it on the Mission board. */
   goal_id?: string | null;
+  /** The routine a `routine_failed` notice is about (absent from older servers). */
+  routine_id?: string | null;
+  /** Only when that routine waits instead of having failed: for a `sign_in` or a `key`. */
+  waiting_for?: string | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -685,6 +695,32 @@ export function firstLine(text: string): { line: string; more: boolean } {
   return { line: lines[i].trim(), more: lines.slice(i + 1).some((l) => l.trim() !== '') };
 }
 
+const CRON_DAYS: Record<string, number> = { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 };
+
+/**
+ * A cron rule that is only "at one time, on these days of the week" ("0 8 * * 1-5"), as the Weekly schedule
+ * it equals; null for anything else, and whenever in doubt. Days read as the server reads them (`Cron::parse`
+ * in src/routines.rs): 0 and 7 are Sunday, names count in any case, and a range never runs backwards.
+ */
+export function weeklyFromCron(expression: string): { time: string; weekdays: Weekday[] } | null {
+  const fields = (expression ?? '').trim().split(/\s+/);
+  if (fields.length !== 5) return null;
+  const [minute, hour, dayOfMonth, month, dayOfWeek] = fields;
+  if (!/^\d{1,2}$/.test(minute) || Number(minute) > 59 || !/^\d{1,2}$/.test(hour) || Number(hour) > 23) return null;
+  if (dayOfMonth !== '*' || month !== '*') return null;
+  const time = `${hour.padStart(2, '0')}:${minute.padStart(2, '0')}`;
+  if (dayOfWeek === '*') return { time, weekdays: WEEKDAYS.map((d) => d.id) };
+  const on = new Set<number>();
+  for (const part of dayOfWeek.toLowerCase().split(',')) {
+    const range = /^([0-7]|[a-z]{3})(?:-([0-7]|[a-z]{3}))?$/.exec(part);
+    if (!range) return null;
+    const [from, to] = [range[1], range[2] ?? range[1]].map((d) => CRON_DAYS[d] ?? Number(d));
+    if (!(from <= to)) return null; // also an unknown name (NaN)
+    for (let d = from; d <= to; d++) on.add(d % 7);
+  }
+  return { time, weekdays: WEEKDAYS.map((d) => d.id).filter((d) => on.has(CRON_DAYS[d])) };
+}
+
 export function describeSchedule(s: Schedule): string {
   switch (s.type) {
     case 'once':
@@ -699,8 +735,11 @@ export function describeSchedule(s: Schedule): string {
         : `Every ${s.every_minutes} min`;
     case 'monthly':
       return `Every month on ${monthDaysText(s.days)} at ${wallClock(s.time)}, ${zoneLabel(s.tz)}`;
-    case 'cron':
+    case 'cron': {
+      const weekly = weeklyFromCron(s.expression);
+      if (weekly) return describeSchedule({ type: 'weekly', ...weekly, tz: s.tz });
       return `Custom rule ${s.expression}, ${zoneLabel(s.tz)}`;
+    }
     default:
       return 'Unknown schedule';
   }

@@ -14,7 +14,7 @@ export function AuditorModelSetting({ value, error, onChange }: { value: string;
           aria-describedby={error ? 'auditor-model-hint auditor-model-error' : 'auditor-model-hint'}
           aria-invalid={error ? true : undefined}
           onChange={(e) => onChange(e.target.value as AuditorModel)}
-          className={`bg-zinc-950 border rounded-lg px-2 py-1.5 text-meta text-zinc-100 focus:border-sky-500 focus:outline-none ${error ? 'border-bad/60' : 'border-zinc-800'}`}
+          className={`bg-zinc-950 border rounded-lg px-2 py-1.5 text-meta text-zinc-100 ${error ? 'border-bad' : 'border-zinc-800 focus:border-sky-500 focus:outline-none'}`}
         >
           {!isAuditorModel(value) && <option value={value}>{auditorModelLabel(value)}</option>}
           {AUDITOR_MODELS.map((o) => (

@@ -30,16 +30,8 @@
     {
       "id": "email",
       "label": "Connect email",
-      "why": "So Leads can read enquiries, portal alerts and website forms. Read-only (IMAP).",
+      "why": "So Leads can read enquiries, portal alerts and website forms. Connect Gmail or Outlook; drafts are saved there, still unsent.",
       "required": true,
-      "opens": "loose_ends_imap",
-      "done_when": "An IMAP source in Loose ends checks OK"
-    },
-    {
-      "id": "mail_app",
-      "label": "Connect Gmail or Outlook",
-      "why": "Drafts are saved in your mail app, still unsent.",
-      "required": false,
       "opens": "connections",
       "done_when": "A Gmail or Outlook app connection is active"
     },

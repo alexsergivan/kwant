@@ -452,13 +452,11 @@ async fn update(state: &AppState, scope: &SelfScope, task: &Task, args: &Value) 
     }
     let (checks, after) = run_task_checks(state, &task.id, None).await;
     let after = after.unwrap_or(task);
-    let summary = super::checks_summary(&after, &checks);
     let check_first = after.state == "failed" && super::check_first(state, &after).await.unwrap_or(false);
     let next = match after.state.as_str() {
         _ if check_first => super::autofix::BUSY_OUTWARD_FIX,
         "verified" => "Verified by its checks.",
-        "review" if summary["status"] == "not_checked" => "No checks: it stays in review (not checked) until a teammate reviews it or the person verifies it.",
-        "review" => "Waiting on checks that need the person's approval.",
+        "review" => super::held_by(&after, &checks),
         "ready" => "A check failed; the task is back in ready. Fix it and claim it again.",
         "failed" if after.attempts < after.max_attempts => "A check failed; AutoFix decides whether to retry it (see the task's autofix). Don't claim it again yourself.",
         "failed" => "A check failed on the last attempt; the task failed.",
