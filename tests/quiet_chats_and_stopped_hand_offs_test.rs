@@ -349,7 +349,7 @@ async fn goes_quiet(env: &Env, chat: &str) {
     let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect(&format!("sqlite://{}", path.display())).await.unwrap();
     for m in common::messages(env, chat).await {
         let at = m.created_at.unwrap() - chrono::Duration::hours(3);
-        sqlx::query("UPDATE messages SET created_at = ? WHERE id = ?").bind(at).bind(&m.id).execute(&pool).await.unwrap();
+        sqlx::query("UPDATE messages SET created_at = datetime(?) WHERE id = ?").bind(at).bind(&m.id).execute(&pool).await.unwrap();
     }
     pool.close().await;
 }

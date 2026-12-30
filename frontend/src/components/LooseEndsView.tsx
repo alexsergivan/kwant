@@ -1290,7 +1290,7 @@ export const LooseEndsView: React.FC<LooseEndsViewProps> = ({
                     role="tab"
                     aria-selected={tab === t.key}
                     onClick={() => onTab(t.key)}
-                    className={`shrink-0 min-h-[36px] sm:min-h-[30px] px-3 rounded-lg text-meta font-medium border ${
+                    className={`shrink-0 min-h-[36px] sm:min-h-[30px] px-3 rounded-lg text-meta font-medium border focus-visible:-outline-offset-2 ${
                       tab === t.key ? 'border-sky-500/40 bg-sky-500/10 text-sky-200' : 'border-transparent text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800'
                     }`}
                   >

@@ -159,7 +159,8 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ note, connections = [], 
   const [kind, setKind] = useState<ToolNoteKind>(note?.kind ?? 'tip');
   const [server, setServer] = useState(connections[0] ?? BUILTIN);
   const [toolName, setToolName] = useState('');
-  const [error, setError] = useState<string | null>(initialError);
+  // `at`: the field the mistake is in; null when saving failed, which is neither's fault.
+  const [error, setError] = useState<{ text: string; at: 'tool' | 'note' | null } | null>(initialError ? { text: initialError, at: null } : null);
   const [saving, setSaving] = useState(false);
   const area = useRef<HTMLTextAreaElement>(null);
   const length = [...text].length;
@@ -176,19 +177,19 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ note, connections = [], 
   const save = async () => {
     if (saving) return;
     const cleaned = cleanNoteText(text);
-    if ('error' in cleaned) return setError(cleaned.error);
+    if ('error' in cleaned) return setError({ text: cleaned.error, at: 'note' });
     let tool: string | undefined;
     if (!note) {
       const t = toolName.trim();
-      if (server === BUILTIN && !t) return setError('Name the built-in tool, like bash or browser.');
+      if (server === BUILTIN && !t) return setError({ text: 'Name the built-in tool, like bash or browser.', at: 'tool' });
       tool = server === BUILTIN ? t : t ? `${server} · ${t}` : server;
-      if ([...tool].length > NOTE_TOOL_MAX) return setError(`A tool name is ${NOTE_TOOL_MAX} characters at most.`);
+      if ([...tool].length > NOTE_TOOL_MAX) return setError({ text: `A tool name is ${NOTE_TOOL_MAX} characters at most.`, at: 'tool' });
     }
     setSaving(true);
     setError(null);
     const problem = await onSave({ tool, kind, text: cleaned.text });
     setSaving(false);
-    if (problem) setError(problem);
+    if (problem) setError({ text: problem, at: null });
   };
 
   const onKey = (e: React.KeyboardEvent) => {
@@ -235,7 +236,9 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ note, connections = [], 
               autoComplete="off"
               spellCheck={false}
               placeholder={server === BUILTIN ? 'bash' : 'create_pull_request'}
-              className={`w-full min-h-[36px] px-2.5 bg-zinc-950 border border-zinc-800 rounded-lg font-mono text-meta text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-sky-500 ${tall}`}
+              aria-invalid={error?.at === 'tool' || undefined}
+              aria-describedby={error?.at === 'tool' ? `${id}-e` : undefined}
+              className={`w-full min-h-[36px] px-2.5 bg-zinc-950 border rounded-lg font-mono text-meta text-zinc-100 placeholder:text-zinc-500 ${error?.at === 'tool' ? 'border-bad' : 'border-zinc-800 focus:outline-none focus:border-sky-500'} ${tall}`}
             />
           </div>
         </div>
@@ -259,8 +262,8 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ note, connections = [], 
           }}
           placeholder="What should the next bot know about this tool?"
           aria-describedby={`${id}-c ${id}-e`}
-          aria-invalid={error ? true : undefined}
-          className="block w-full resize-y min-h-[64px] px-3 pt-2.5 pb-6 bg-zinc-950 border border-zinc-700 rounded-lg text-ui leading-normal text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-sky-500"
+          aria-invalid={error?.at === 'note' || undefined}
+          className={`block w-full resize-y min-h-[64px] px-3 pt-2.5 pb-6 bg-zinc-950 border rounded-lg text-ui leading-normal text-zinc-100 placeholder:text-zinc-500 ${error?.at === 'note' ? 'border-bad' : 'border-zinc-700 focus:outline-none focus:border-sky-500'}`}
         />
         <span id={`${id}-c`} className={`absolute right-2.5 bottom-1.5 text-meta tabular-nums ${length > NOTE_TEXT_MAX ? 'text-bad' : 'text-zinc-400'}`} aria-live="off">
           {length} / {NOTE_TEXT_MAX}
@@ -278,7 +281,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ note, connections = [], 
         </div>
       </div>
       <p id={`${id}-e`} role="alert" className="text-meta text-bad empty:hidden">
-        {error}
+        {error?.text}
       </p>
     </div>
   );

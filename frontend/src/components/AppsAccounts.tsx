@@ -52,7 +52,7 @@ const primaryBtn = `${btnShape} kw-focus bg-sky-600 text-white hover:bg-sky-700`
 const linkBtn =
   'inline-flex items-center gap-1 min-h-[44px] sm:min-h-[32px] text-meta font-medium text-sky-300 hover:text-sky-200 underline-offset-2 hover:underline rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
 const field =
-  'w-full min-h-[40px] sm:min-h-[36px] px-2.5 py-1.5 bg-zinc-950 border border-zinc-800 rounded-lg text-meta text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-sky-500 aria-[invalid=true]:border-bad/60';
+  'w-full min-h-[40px] sm:min-h-[36px] px-2.5 py-1.5 bg-zinc-950 border border-zinc-800 rounded-lg text-meta text-zinc-100 placeholder:text-zinc-500 focus:border-sky-500 [&:not([aria-invalid=true])]:outline-none aria-[invalid=true]:border-bad';
 const sectionTitle = 'text-meta font-semibold text-zinc-300';
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : 'Something went wrong.');

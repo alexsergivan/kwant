@@ -632,6 +632,76 @@ async fn a_reply_answers_and_kwant_answers_edit_the_message() {
     assert!(edit.buttons().is_empty());
 }
 
+const HOW_TO_ANSWER: &str = "\n\n<i>Reply to this message to answer.</i>";
+
+/// telegram-question-says-how-to-answer: only a reply to its message answers a question without
+/// choices, so the message says so. The line goes once the question is answered or closed.
+#[tokio::test]
+async fn a_question_without_choices_says_how_to_answer_it() {
+    let env = setup().await;
+    let tg = mock_telegram::shared();
+    let bot = paired(&env, tg, 82).await;
+
+    // Answered by a reply
+    let q = ask(&env, "What should the headline say?", &[]).await;
+    let msg = tg.wait_send(&bot, |c| c.text().contains("the headline")).await;
+    assert!(msg.text().ends_with(&format!("What should the headline say?{HOW_TO_ANSWER}")), "{}", msg.text());
+    tg.reply_to(&bot, &PERSON, msg.message_id(), "Spring is here");
+    let edit = tg.wait_edit(&bot, |c| c.message_id() == msg.message_id()).await;
+    assert!(edit.text().contains("What should the headline say?\n\n✓ You answered · "), "{}", edit.text());
+    assert!(!edit.text().contains("Reply to this message"), "{}", edit.text());
+    assert_eq!(env.state.db.get_question(&q.id).await.unwrap().unwrap().answer.as_deref(), Some("Spring is here"));
+
+    // Answered in kwant
+    let q = ask(&env, "Who is the post for?", &[]).await;
+    let msg = tg.wait_send(&bot, |c| c.text().contains("Who is the post for?")).await;
+    assert!(msg.text().ends_with(HOW_TO_ANSWER), "{}", msg.text());
+    let (s, v) = call(&env.app, "POST", &format!("/api/questions/{}/answer", q.id), Some(json!({"text": "Florists"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let edit = tg.wait_edit(&bot, |c| c.message_id() == msg.message_id()).await;
+    assert!(edit.text().contains("Who is the post for?\n\n✓ Answered in kwant · "), "{}", edit.text());
+    assert!(!edit.text().contains("Reply to this message"), "{}", edit.text());
+
+    // Answered in kwant while the message was on its way: it arrives with the line and loses it
+    let held = tg.hold(&bot, "sendMessage", "Which photo goes on top?");
+    let q = ask(&env, "Which photo goes on top?", &[]).await;
+    tg.wait_held(&bot, "sendMessage", "Which photo goes on top?").await;
+    let (s, v) = call(&env.app, "POST", &format!("/api/questions/{}/answer", q.id), Some(json!({"text": "The tulips"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    closed_on_its_way(&env, "question", &q.id).await;
+    held.release();
+    let msg = tg.wait_send(&bot, |c| c.text().contains("Which photo goes on top?")).await;
+    assert!(msg.text().ends_with(HOW_TO_ANSWER), "{}", msg.text());
+    let edit = tg.wait_edit(&bot, |c| c.message_id() == msg.message_id()).await;
+    assert!(edit.text().contains("✓ Answered in kwant · ") && !edit.text().contains("Reply to this message"), "{}", edit.text());
+
+    // A question too long for one message is cut, the line isn't
+    ask(&env, &format!("Is this text fine? {}", "word ".repeat(1500)), &[]).await;
+    let msg = tg.wait_send(&bot, |c| c.text().contains("Is this text fine?")).await;
+    assert!(msg.text().ends_with(&format!("…{HOW_TO_ANSWER}")), "{}", msg.text());
+    assert!(msg.text().encode_utf16().count() <= 4096, "{}", msg.text().len());
+
+    // Unpaired while a question is open: a reply wouldn't answer it any more
+    let last = msg.message_id();
+    wait_for("the message's id stored", || async { env.state.db.telegram_open_asks(kwnt::db::spaces::SpaceId::default_space().as_str(), "question", false).await.unwrap().iter().any(|a| a.message_id == Some(last)) }).await;
+    let (s, v) = call(&env.app, "POST", &format!("{BASE}/unpair"), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let edit = tg.wait_edit(&bot, |c| c.message_id() == last).await;
+    assert!(edit.text().ends_with("…\n\n<i>Unpaired. Pair again from kwant › Connections.</i>"), "{}", edit.text());
+}
+
+/// A question with choices has its buttons, and no line about replying.
+#[tokio::test]
+async fn a_question_with_choices_has_no_line_about_replying() {
+    let env = setup().await;
+    let tg = mock_telegram::shared();
+    let bot = paired(&env, tg, 83).await;
+    ask(&env, "Which envelope?", &["White", "Kraft"]).await;
+    let msg = tg.wait_send(&bot, |c| c.text().contains("Which envelope?")).await;
+    assert!(msg.text().ends_with("Which envelope?"), "{}", msg.text());
+    assert_eq!(msg.callbacks().len(), 2);
+}
+
 /// review-card-takes-a-question: a reply that asks something leaves the review's card open, here
 /// too; the next reply to the same message answers it.
 #[tokio::test]
@@ -822,6 +892,34 @@ async fn an_answer_to_a_message_that_cant_be_closed_says_so() {
     tg.reply_to(&bot, &PERSON, msg.message_id(), "Ann, please");
     tg.wait_edit(&bot, |c| c.message_id() == msg.message_id() && c.text().contains("✓ You answered · ")).await;
     assert_eq!(env.state.db.get_question(&q.id).await.unwrap().unwrap().answer.as_deref(), Some("Ann, please"));
+}
+
+/// telegram-question-says-how-to-answer: the line about an answer that wasn't saved is a Telegram
+/// reply to the question's message, so one tap jumps to it. Telegram sends it without the link when
+/// the person deleted that message.
+#[tokio::test]
+async fn the_line_about_an_answer_not_saved_replies_to_the_question() {
+    let env = setup().await;
+    let tg = mock_telegram::shared();
+    let bot = paired(&env, tg, 84).await;
+    let q = ask(&env, "Which ribbon?", &["Red", "Green"]).await;
+    let msg = tg.wait_send(&bot, |c| c.text().contains("Which ribbon?")).await;
+    assert!(msg.body.get("reply_parameters").is_none(), "the question itself is no reply");
+    let to_the_question = json!({"message_id": msg.message_id(), "allow_sending_without_reply": true});
+
+    unreadable(&env, &q.id).await;
+    tg.tap(&bot, &PERSON, msg.message_id(), &msg.callbacks()[0]);
+    told(tg, &bot, NOT_SAVED, 1).await;
+    tg.reply_to(&bot, &PERSON, msg.message_id(), "Red, please");
+    told(tg, &bot, NOT_SAVED, 2).await;
+    refuse_copies(&env, "open").await;
+    tg.tap(&bot, &PERSON, msg.message_id(), &msg.callbacks()[0]);
+    told(tg, &bot, NOT_SAVED_HERE, 1).await;
+    let lines: Vec<_> = tg.sent(&bot).into_iter().filter(|c| c.text() == NOT_SAVED || c.text() == NOT_SAVED_HERE).collect();
+    assert_eq!(lines.len(), 3);
+    for line in lines {
+        assert_eq!(line.body["reply_parameters"], to_the_question, "{}", line.text());
+    }
 }
 
 /// What stays as it was: a question answered in kwant a moment before the tap or the reply says

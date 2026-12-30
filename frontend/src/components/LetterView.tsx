@@ -43,7 +43,7 @@ const actionBtn = `${btnShape} focus-visible:outline focus-visible:outline-2 foc
 const quietBtn = `${actionBtn} border border-zinc-700 bg-zinc-800/80 text-zinc-100 hover:bg-zinc-700 hover:border-zinc-600`;
 const primaryBtn = `${btnShape} kw-focus bg-sky-500 hover:bg-sky-400 text-zinc-950 font-semibold`;
 const input =
-  'w-full min-w-0 min-h-[36px] px-2.5 py-1.5 bg-zinc-950 border border-zinc-800 rounded-lg text-meta text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-sky-500';
+  'w-full min-w-0 min-h-[36px] px-2.5 py-1.5 bg-zinc-950 border border-zinc-800 rounded-lg text-meta text-zinc-100 placeholder:text-zinc-500 focus:border-sky-500 [&:not([aria-invalid=true])]:outline-none aria-[invalid=true]:border-bad';
 const sectionTitle = 'text-meta font-semibold text-zinc-500';
 
 const STATE_TONE: Record<string, string> = {
@@ -289,7 +289,8 @@ export const FieldRow: React.FC<{ fkey: SingleKey; label: string; hint: string; 
   const id = useId();
   const [editing, setEditing] = useState(initialEditing);
   const [value, setValue] = useState(field?.value ?? '');
-  const [error, setError] = useState<string | null>(null);
+  // `wrong`: the value itself, not the saving of it.
+  const [error, setError] = useState<{ text: string; wrong: boolean } | null>(null);
   const [saving, setSaving] = useState(false);
   const state = fieldState(field);
   const isDate = fkey === 'deadline';
@@ -301,14 +302,14 @@ export const FieldRow: React.FC<{ fkey: SingleKey; label: string; hint: string; 
     setError(null);
     const err = await onSave(body);
     setSaving(false);
-    if (err) setError(err);
+    if (err) setError({ text: err, wrong: false });
     else setEditing(false);
   };
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
     const why = fieldValueError(fkey, value);
-    if (why) return setError(why);
+    if (why) return setError({ text: why, wrong: true });
     save(setBody(fkey, value));
   };
 
@@ -363,6 +364,7 @@ export const FieldRow: React.FC<{ fkey: SingleKey; label: string; hint: string; 
           {fkey === 'request' ? (
             <textarea
               aria-labelledby={`${id}-l`}
+              aria-invalid={!!error?.wrong}
               className={`${input} min-h-[72px]`}
               value={value}
               onChange={(e) => setValue(e.target.value)}
@@ -374,7 +376,7 @@ export const FieldRow: React.FC<{ fkey: SingleKey; label: string; hint: string; 
             <input
               aria-labelledby={`${id}-l`}
               aria-describedby={isDate ? `${id}-fmt` : undefined}
-              aria-invalid={!!error}
+              aria-invalid={!!error?.wrong}
               className={`${input} ${isDate ? 'font-mono' : ''}`}
               value={value}
               onChange={(e) => setValue(e.target.value)}
@@ -393,7 +395,7 @@ export const FieldRow: React.FC<{ fkey: SingleKey; label: string; hint: string; 
           )}
           {error && (
             <p role="alert" className="text-meta text-bad break-words">
-              {error}
+              {error.text}
             </p>
           )}
           <div className="flex flex-wrap gap-2">
@@ -408,7 +410,7 @@ export const FieldRow: React.FC<{ fkey: SingleKey; label: string; hint: string; 
       )}
       {!editing && error && (
         <p role="alert" className="text-meta text-bad break-words">
-          {error}
+          {error.text}
         </p>
       )}
     </div>
@@ -576,11 +578,11 @@ export const LetterPages: React.FC<{ extraction: Extraction | null }> = ({ extra
         {pages.map((p, i) => (
           <li key={p.id} className="rounded-lg border border-zinc-800 bg-zinc-900/40 overflow-hidden">
             {isInlineImage(p.mime) ? (
-              <a href={p.url} target="_blank" rel="noopener noreferrer" title="Open full size">
+              <a href={p.url} target="_blank" rel="noopener noreferrer" title="Open full size" className="block focus-visible:-outline-offset-2">
                 <img src={p.url} alt={`Page ${i + 1} of the letter`} loading="lazy" className="block w-full max-h-[75vh] object-contain bg-zinc-950" />
               </a>
             ) : (
-              <a href={p.url} target="_blank" rel="noopener noreferrer" className="flex items-center gap-2 p-3 text-meta text-sky-300 hover:text-sky-200 hover:bg-zinc-800/60">
+              <a href={p.url} target="_blank" rel="noopener noreferrer" className="flex items-center gap-2 p-3 text-meta text-sky-300 hover:text-sky-200 hover:bg-zinc-800/60 focus-visible:-outline-offset-2">
                 <FileText size={18} className="shrink-0" aria-hidden="true" />
                 <span className="min-w-0 break-all">{p.name}</span>
                 <span className="ml-auto shrink-0 inline-flex items-center gap-1 text-meta">
