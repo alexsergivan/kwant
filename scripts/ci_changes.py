@@ -63,6 +63,7 @@ SCREEN_READS = (
     "apps/mac/src/main.rs",
     "apps/mac/src/switcher.rs",
     "docs/agents-connect.md",
+    "packs/methods/",
     "scripts/ci_changes.py",
     "scripts/release_required_checks.txt",
     "site/docs/phone.html",
