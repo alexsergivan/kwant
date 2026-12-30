@@ -206,7 +206,7 @@ test('B1: the frontend fallback points at Settings › All spaces › Bots', () 
 
 test('the dialog renders the row under "Bots can use their own tools" and leaves pocket_apps out of its Save', () => {
   const src = readFileSync(new URL('../src/components/SettingsModal.tsx', import.meta.url), 'utf8');
-  const tools = src.indexOf('id="agent-tools-label"');
+  const tools = src.indexOf('Bots can use their own tools');
   const row = src.indexOf('<PocketAppsSetting');
   const next = src.indexOf('data-testid="proactive-settings"');
   assert.ok(tools > 0 && row > tools && row < next, 'right under the tools row');

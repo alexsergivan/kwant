@@ -27,7 +27,7 @@ const m = await loadBundled(`
   export { MarkdownRenderer } from './src/components/MarkdownRenderer';
   export { COMPOSE_PREFILL_EVENT } from './src/components/results/SmartResult';
   export { Pocket, validPocket, showsQr, earnedChecked, budgetLine, LATER, WARN_FILL } from './src/components/results/Pocket';
-  export { POCKET_FIXTURES, FIXTURES } from './src/components/results/fixtures';
+  export { POCKET_FIXTURES, GATHER_FIXTURES, FIXTURES } from './src/components/results/fixtures';
   export { REGISTRY, resolveBlock } from './src/components/results/registry';
   export { blockMarkdown, blockRows } from './src/components/results/exporters';
   export { pocketApi, PocketApiError, linkUrl } from './src/pocketApi';
@@ -592,3 +592,176 @@ test('pa11: join.quick_tunnel false puts the box’s line where the quick link g
   assert.equal('quick_tunnel' in m.validPocket({ ...raw('readyAnywhere'), join: { ...j, quick_tunnel: true } }).join, false);
 });
 
+// ---------------------------------------------------------------------------------------------------
+// quiz-ends-look-right: "Maya wins", "Quizzly Bears win"
+
+test('results card: one player "wins" by name, and as "Player 1" once names are gone; two at the top and teams "win"', async () => {
+  const row = (name, points, members = [], players = 1) => ({ name, players, points, palette: null, members });
+  const says = async (...teams) => {
+    const v = await card('results', { results: { teams, margin: teams[1] ? teams[0].points - teams[1].points : null, missed: [], near_misses: null, near_misses_accepted: null } });
+    const [line, under] = [...v.host.querySelectorAll('[data-winner] p')].map((p) => p.textContent);
+    return [line, under, v.host.querySelector('[data-winner] [aria-label^="Winners"]').getAttribute('aria-label')];
+  };
+  assert.deepEqual(await says(row('Player 1', 3, ['Maya']), row('Player 2', 1, ['Ben'])), ['Maya wins', 'Player 1 · 3 points · 2 ahead', 'Winners: Maya']);
+  assert.deepEqual(await says(row('Player 1', 3), row('Player 2', 1)), ['Player 1 wins', '3 points · 2 ahead', 'Winners: Player 1']);
+  assert.deepEqual(await says(row('Player 1', 3, ['Maya']), row('Player 2', 3, ['Ben']), row('Player 3', 1, ['Theo'])), ['Maya and Ben win', '3 points each', 'Winners: Maya and Ben']);
+  assert.deepEqual((await says(row('Player 1', 3), row('Player 2', 3))).slice(0, 2), ['Player 1 and Player 2 win', '3 points each']);
+  assert.deepEqual(await says(row('Quizzly Bears', 7, ['Ana', 'Ben'], 2), row('Table 6', 3, ['Dev'])), ['Quizzly Bears win', 'Ana, Ben · 7 points · 4 ahead', 'Winners: Quizzly Bears']);
+  assert.deepEqual(await says(row('Table 6', 7, ['Dev']), row('Quizzly Bears', 3, ['Ana', 'Ben'], 2)), ['Table 6 win', 'Dev · 7 points · 4 ahead', 'Winners: Table 6'], 'a team of one');
+  assert.deepEqual((await says(row('Table 6', 7, ['Dev']), row('Quizzly Bears', 7, ['Ana', 'Ben'], 2))).slice(0, 2), ['Table 6 and Quizzly Bears win', '7 points each']);
+});
+
+const scoreRow = (name, points, members = [], players = 1) => ({ name, players, points, palette: null, members });
+const resultsOf = (...teams) => card('results', { results: { teams, margin: teams[1] ? teams[0].points - teams[1].points : null, missed: [], near_misses: null, near_misses_accepted: null } });
+const strip = (v) => v.host.querySelector('[data-winner]');
+const marked = (v) => [...v.host.querySelectorAll('tbody tr')].map((tr) => tr.classList.contains('font-semibold'));
+
+for (const [who, teams] of [
+  ['players', [scoreRow('Player 1', 0, ['Maya']), scoreRow('Player 2', 0, ['Ben'])]],
+  ['teams', [scoreRow('Quizzly Bears', 0, ['Ana', 'Ben'], 2), scoreRow('Table 6', 0, ['Dev'])]],
+  ['one player only', [scoreRow('Player 1', 0, ['Maya'])]],
+  ['all below 0', [scoreRow('Player 1', -1, ['Maya']), scoreRow('Player 2', -3, ['Ben'])]],
+])
+  test(`results card, nobody scored, ${who}: "Final scores", no winner, no sticker, no marked row`, async () => {
+    const v = await resultsOf(...teams);
+    assert.deepEqual([...strip(v).querySelectorAll('p')].map((p) => p.textContent), ['Final scores', 'Nobody scored a point.']);
+    assert.equal(strip(v).textContent, 'Final scoresNobody scored a point.', 'nothing else in the strip');
+    assert.equal(strip(v).querySelector('svg'), null, 'no creature');
+    assert.equal(holos(v), 0);
+    assert.deepEqual(marked(v), teams.map(() => false));
+  });
+
+test('results card: one point is "1 point", also when shared', async () => {
+  const under = async (...teams) => strip(await resultsOf(...teams)).querySelectorAll('p')[1].textContent;
+  assert.equal(await under(scoreRow('Player 1', 1, ['Maya']), scoreRow('Player 2', 0, ['Ben'])), 'Player 1 · 1 point · 1 ahead');
+  assert.equal(await under(scoreRow('Player 1', 1, ['Maya']), scoreRow('Player 2', 1, ['Ben'])), '1 point each');
+});
+
+/** The strip's creatures and the table's marked rows, each as its team's colour. */
+const hexOf = (rgb) => `#${rgb.match(/\d+/g).slice(0, 3).map((n) => Number(n).toString(16).padStart(2, '0')).join('')}`;
+const rowColours = (v) => [...v.host.querySelectorAll('tbody tr')].map((tr) => hexOf(tr.querySelector('[style]').style.backgroundColor));
+const creatures = (v) => [...strip(v).querySelectorAll('span[aria-hidden="true"] > svg')].filter((x) => x.getAttribute('viewBox') === '5 2.5 16 17');
+
+test('results card: a tie above 0 shows one creature per winner in its row\'s colour, and marks every top row', async () => {
+  const v = await resultsOf(scoreRow('Player 1', 3, ['Maya']), scoreRow('Player 2', 3, ['Ben']), scoreRow('Player 3', 0, ['Theo']));
+  assert.deepEqual([...strip(v).querySelectorAll('p')].map((p) => p.textContent), ['Maya and Ben win', '3 points each']);
+  assert.equal(holos(v), 1);
+  assert.deepEqual(marked(v), [true, true, false]);
+  const same = (w, n) => {
+    assert.equal(creatures(w).length, n);
+    creatures(w).forEach((c, i) => assert.ok(c.outerHTML.toLowerCase().includes(rowColours(w)[i]), `creature ${i + 1} has the colour of row ${i + 1}`));
+  };
+  same(v, 2);
+  // Teams: one creature per winning team, not one per member of the first.
+  same(await resultsOf(scoreRow('Quizzly Bears', 7, ['Ana', 'Ben', 'Chloe'], 3), scoreRow('Table 6', 7, ['Dev'])), 2);
+  const five = await resultsOf(...['Ana', 'Ben', 'Chloe', 'Dev', 'Eli'].map((n, i) => scoreRow(`Player ${i + 1}`, 2, [n])), scoreRow('Player 6', 1, ['Fay']));
+  same(five, 4);
+  assert.deepEqual(marked(five), [true, true, true, true, true, false], 'at most four creatures, but every winner is marked');
+});
+
+test('results card: one winner is unchanged, a creature per member and one marked row', async () => {
+  const v = await resultsOf(scoreRow('Quizzly Bears', 7, ['Ana', 'Ben', 'Chloe'], 3), scoreRow('Table 6', 3, ['Dev']));
+  assert.equal(creatures(v).length, 3);
+  assert.equal(holos(v), 1);
+  assert.deepEqual(marked(v), [true, false]);
+  const solo = await resultsOf(scoreRow('Player 1', 1, ['Maya']), scoreRow('Player 2', 0, ['Ben']));
+  assert.equal(creatures(solo).length, 1);
+  assert.deepEqual(marked(solo), [true, false]);
+});
+
+/** Each row's place, on the card and in Show as text. */
+const placesFor = async (points) => {
+  const results = { teams: points.map((n, i) => scoreRow(`Team ${'ABCDE'[i]}`, n)), margin: null, missed: [], near_misses: null, near_misses_accepted: null };
+  const v = await card('results', { results });
+  const text = m.blockRows(m.validPocket({ ...raw('results'), results })).filter((r) => /^\d+\. Team/.test(r.what));
+  assert.deepEqual(text.map((r) => r.what.slice(-1)), [...'ABCDE'].slice(0, points.length), 'the rows keep their order');
+  return { card: [...v.host.querySelectorAll('tbody tr')].map((tr) => Number(tr.children[0].textContent)), text: text.map((r) => parseInt(r.what, 10)) };
+};
+
+for (const [who, points, places] of [
+  ['a tie on top', [3, 3, 1], [1, 1, 3]],
+  ['a tie below the top', [5, 2, 2, 0], [1, 2, 2, 4]],
+  ['two ties', [4, 4, 1, 1, 0], [1, 1, 3, 3, 5]],
+  ['a tie at 0', [0, 0, 0], [1, 1, 1]],
+  ['a tie at 0 under a winner', [2, 0, 0], [1, 2, 2]],
+  ['a tie below 0', [0, -1, -1], [1, 2, 2]],
+])
+  test(`shared places, ${who}: ${places.join(', ')} on the results card and in Show as text`, async () => {
+    assert.deepEqual(await placesFor(points), { card: places, text: places });
+  });
+
+test('places without a tie stay 1, 2, 3, also below 0', async () => {
+  for (const points of [[3, 2, 0], [-1, -3, -4]]) assert.deepEqual(await placesFor(points), { card: [1, 2, 3], text: [1, 2, 3] });
+});
+
+test('End quiz: after it the card promises the results, true at any score', async () => {
+  g.fetch = async () => new Response(JSON.stringify({ pocket: { code: 'fq7k2m' } }), { status: 200 });
+  const v = await card('live');
+  await click(button(v, 'End quiz'));
+  await click(v.host.querySelector('[data-confirm="end"] button'));
+  assert.equal(v.host.querySelector('[data-done="ok"]').textContent, 'Ended. Quizmaster is posting the results in this chat.');
+});
+
+/** The ended card and its Show as text, for a quiz whose results have no list. */
+const endedWith = async (winner, over = {}) => {
+  const block = { ...raw('ended'), ended: { ...raw('ended').ended, winner }, ...over };
+  const v = await card('ended', block);
+  return { v, text: m.blockRows(m.validPocket(block)).filter((r) => r.what === 'Winners').map((r) => r.value), words: v.host.textContent };
+};
+
+for (const [who, points] of [['0', 0], ['below 0', -2]])
+  test(`ended card and Show as text: a best score of ${who} has no winners`, async () => {
+    const { v, text, words } = await endedWith({ name: 'Maya', points });
+    assert.doesNotMatch(words, /Winners|Maya/);
+    assert.equal(holos(v), 0);
+    assert.match(words, /23 players in 6 teams.*The link is closed/, 'the other lines stay');
+    assert.deepEqual(text, []);
+  });
+
+test('ended card and Show as text: 1 point is "1 point"', async () => {
+  const { text, words } = await endedWith({ name: 'Maya', points: 1 });
+  assert.match(words, /Winners: Maya, 1 point(?!s)/);
+  assert.deepEqual(text, ['Maya, 1 point']);
+  const list = m.validPocket({ ...raw('results'), results: { ...raw('results').results, teams: [scoreRow('Player 1', 1), scoreRow('Player 2', 0), scoreRow('Player 3', -2)] } });
+  assert.deepEqual(m.blockRows(list).filter((r) => /^\d\./.test(r.what)).map((r) => r.value), ['1 point', '0 points', '-2 points']);
+});
+
+test('ended card and Show as text: a winner above 0 is unchanged, and a decided vote keeps its winner at 0', async () => {
+  const { v, text, words } = await endedWith({ name: 'Quizzly Bears', points: 3420 });
+  assert.match(words, /Winners: Quizzly Bears, 3,420 points/);
+  assert.equal(holos(v), 1);
+  assert.deepEqual(text, ['Quizzly Bears, 3420 points']);
+  const vote = structuredClone(m.GATHER_FIXTURES.voteClosed.results.blocks[0]);
+  const decided = m.validPocket({ ...vote, ended: { ...raw('ended').ended, winner: { name: 'Pizza', points: 0 } } });
+  assert.deepEqual(m.blockRows(decided).filter((r) => r.what === 'Winners').map((r) => r.value), ['Pizza, 0 points']);
+});
+
+test('End the quiz now?: a leader in a quiz without teams "wins", a team "win"', async () => {
+  const says = async (live) => {
+    const v = await card('live', { live: { ...raw('live').live, ...live } });
+    await click(button(v, 'End quiz'));
+    return v.host.querySelector('[data-confirm="end"] p').textContent.match(/final results: (.*?)\. Everyone/)?.[1];
+  };
+  assert.equal(await says({ teams: 0, leader: { name: 'Maya', points: 3 } }), 'Maya wins with 3');
+  assert.equal(await says({}), 'Quizzly Bears win with 1,840');
+});
+
+/** The question's words and its red button. */
+const endAsks = async (live) => {
+  const v = await card('live', { live: { ...raw('live').live, ...live } });
+  await click(button(v, 'End quiz'));
+  const box = v.host.querySelector('[data-confirm="end"]');
+  return [box.querySelector('p').textContent, box.querySelector('button').textContent];
+};
+
+test('End the quiz now?: a leader at 0 is not named, and the question promises scores, not winners', async () => {
+  const none = ['End the quiz now? Scores so far become the final results. Everyone sees the final scores, the link closes, and the results go to your chat.', 'End and show scores'];
+  assert.deepEqual(await endAsks({ teams: 0, leader: { name: 'Maya', points: 0 } }), none);
+  assert.deepEqual(await endAsks({ leader: { name: 'Quizzly Bears', points: 0 } }), none);
+});
+
+test('End the quiz now?: above 0, or with no leader sent, it still says winners', async () => {
+  const says = (part) => [`End the quiz now? Scores so far become the final results${part}. Everyone sees the winners, the link closes, and the results go to your chat.`, 'End and show winners'];
+  assert.deepEqual(await endAsks({ teams: 0, leader: { name: 'Maya', points: 1 } }), says(': Maya wins with 1'));
+  assert.deepEqual(await endAsks({ leader: null }), says(''));
+});

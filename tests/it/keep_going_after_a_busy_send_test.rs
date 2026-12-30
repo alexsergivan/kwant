@@ -21,7 +21,7 @@ fn send() -> Value {
 }
 
 /// A request that `path` accepts; its answer.
-async fn post(env: &Env, path: &str, body: Value) -> Value {
+pub(crate) async fn post(env: &Env, path: &str, body: Value) -> Value {
     let (s, v) = call(&env.app, "POST", path, Some(body)).await;
     assert!(s.is_success(), "{path}: {s} {v}");
     v
@@ -39,7 +39,7 @@ fn runs_with(words: &str, tag: &str) -> usize {
 
 /// [`setup`] with `turns` keep-going turns per message, and the Mission board off: with it on, the
 /// lead's review of the result is a turn too.
-async fn setup_chain(turns: &str) -> Env {
+pub(crate) async fn setup_chain(turns: &str) -> Env {
     let env = setup().await;
     env.state.db.set_setting(keep_going::SETTING, turns).await.unwrap();
     env.state.db.set_setting("mission_board", "false").await.unwrap();
@@ -48,7 +48,7 @@ async fn setup_chain(turns: &str) -> Env {
 
 /// Bot A hands bot B a task and gets the result, whose text goes on into A's turns: they answer
 /// `plan` in turn, and with `hangs` the first of them takes a while.
-async fn results_turn(env: &Env, tag: &str, hangs: bool, plan: &[&str]) {
+pub(crate) async fn results_turn(env: &Env, tag: &str, hangs: bool, plan: &[&str]) {
     plan_replies(tag, plan);
     let wait = if hangs { format!("HANGONCE:{tag}:2500 ") } else { String::new() };
     let body = json!({"lead_kwant_id": env.a, "specialist_kwant_id": env.b, "kwant_id": env.a, "title": format!("Post {tag}"),
@@ -59,7 +59,7 @@ async fn results_turn(env: &Env, tag: &str, hangs: bool, plan: &[&str]) {
 }
 
 /// Everything that follows in `chat` is over.
-async fn chain_over(env: &Env, chat: &str) {
+pub(crate) async fn chain_over(env: &Env, chat: &str) {
     wait_for("the chain to end", || async { !env.state.turns.has_job(chat) && env.state.turns.active_turns().is_empty() }).await;
 }
 

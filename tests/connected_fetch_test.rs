@@ -204,6 +204,7 @@ async fn bash(env: &Env, token: &str, command: &str, folder: &Path) -> (Value, O
         records: Default::default(),
         kwnt_only: false,
         media: None,
+        sign_ins: None,
     };
     let session = PermissionSession::new(env.a.clone(), "StudioFrontend".into(), format!("turn-{token}"), ctx, Some(folder.to_path_buf()));
     env.state.mcp_sessions.lock().await.insert(token.into(), session);
