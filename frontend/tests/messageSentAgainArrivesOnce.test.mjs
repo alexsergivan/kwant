@@ -1,6 +1,6 @@
 // A send whose answer is lost isn't a second message. The text it gives back goes out with the same client_message_id
-// until it is changed, "already_delivered" counts as sent, and once the chat holds the message the "Not sent" line and
-// the box let it go. Real SpaceApp in jsdom with a faked server. Made-up words.
+// until it is changed, "already_delivered" counts as sent, and once the chat shows that someone took the message up, the
+// "Not sent" line and the box let it go. Real SpaceApp in jsdom with a faked server. Made-up words.
 // Tests named "guard:" hold with and without the change.
 import assert from 'node:assert/strict';
 import test, { afterEach } from 'node:test';
@@ -57,14 +57,22 @@ const START = [row('m1', 'user', 'Good morning'), row('m2', 'kwant', 'Good morni
 
 let chat = [];
 let waiting = [];
+let turns = []; // what runs on the server
 let sends = [];
 let reads = 0; // how often the chat was read
 let keepsIds = true; // the server gives the id back with the message
 let answers = []; // what the server says to each send in turn; the last one stays
 const json = (b, status = 200) => new Response(JSON.stringify(b), { status, headers: { 'Content-Type': 'application/json' } });
 const saved = (body) => row('m5', 'user', body.prompt, keepsIds ? { client_message_id: body.client_message_id } : null);
-/** The message is saved, and the connection is gone before the answer. */
+const turn = (since = new Date().toISOString()) => ({ turn_id: 't1', kwant_id: 'k1', context_id: 'k1', thread_id: null, state: 'running', since });
+/** The message is saved and its turn begins, and the connection is gone before the answer. */
 const lostAnswer = (body) => {
+  chat = [...chat, saved(body)];
+  turns = [turn()];
+  throw new TypeError('Failed to fetch');
+};
+/** kwant stops right after saving the message: nobody starts on it. */
+const cutOff = (body) => {
   chat = [...chat, saved(body)];
   throw new TypeError('Failed to fetch');
 };
@@ -99,6 +107,7 @@ g.fetch = g.window.fetch = async (url, init) => {
     reads += 1;
     return json(chat);
   }
+  if (pathname === '/api/turns') return json({ turns });
   if (pathname === '/api/away') return json({ since: at(0), last_seen: at(0), now: at(9), stuck_after_minutes: 30, waiting, finished: [], failed: [], unseen: { total: waiting.length, waiting: waiting.length, failed: 0, finished: 0 } });
   return json(pathname in routes ? routes[pathname] : init?.method === 'PUT' ? {} : []);
 };
@@ -126,6 +135,7 @@ const open = async (says, list = START, asks = []) => {
   sends = [];
   answers = says;
   waiting = asks;
+  turns = [];
   keepsIds = true;
   streams.length = 0;
   const host = document.createElement('div');
@@ -177,10 +187,13 @@ const comesBack = async () => {
   await until('the chat read again', () => reads > before);
   await settle();
 };
-const live = async (message) => {
-  streams.at(-1).onmessage({ data: JSON.stringify({ type: 'MessageAdded', data: { message } }) });
+const event = async (type, data) => {
+  streams.at(-1).onmessage({ data: JSON.stringify({ type, data }) });
   await settle();
 };
+const live = (message) => event('MessageAdded', { message });
+const begins = () => event('turn_started', { turn_id: 't1', kwant_id: 'k1', context_id: 'k1', thread_id: null });
+const holds = (id) => event('bot_status', { kwant_id: 'k1', status: { kwant_id: 'k1', status: 'stuck', reason_code: 'stalled_gave_up', held: [{ kind: 'message', id, context_id: 'k1' }] } });
 const failOnce = async (text = TEXT) => {
   await type(text);
   await enter();
@@ -291,7 +304,7 @@ test('Retry on a stopped reply gets a new id each time', async () => {
   assert.deepEqual(sends.map((s) => s.prompt), [TEXT, TEXT]);
 });
 
-test('the connection returns and the chat holds the message: the line goes, the box is empty, nothing is sent', async () => {
+test('the connection returns and the message is being worked on: the line goes, the box is empty, nothing is sent', async () => {
   await open([lostAnswer]);
   await failOnce();
   await comesBack();
@@ -328,6 +341,7 @@ test('the message came over the live stream before its answer was lost: nothing 
   await type(TEXT);
   await enter();
   await live(chat.at(-1));
+  await begins();
   drop();
   await settle();
   assert.equal(bubbles(), 1);
@@ -344,6 +358,7 @@ test('the first try isn’t saved yet: the text stays with the same id, and goes
   assert.equal(bubbles(), 0, 'no bubble for a message nobody has');
   assert.equal(box().value, TEXT);
   await live(saved(sends[0]));
+  await begins();
   assert.equal(bubbles(), 1);
   assert.equal(notSent(), false);
   assert.equal(box().value, '');
@@ -367,8 +382,8 @@ test('saved, but kwant answered with an error: line and text stay, and the next 
   assert.equal(box().value, '');
 });
 
-test('a gateway’s 502 is a lost answer: the line and the text go when the chat holds the message', async () => {
-  await open([(body) => ((chat = [...chat, saved(body)]), json({}, 502))]);
+test('a gateway’s 502 is a lost answer: the line and the text go once the message is being worked on', async () => {
+  await open([(body) => ((chat = [...chat, saved(body)]), (turns = [turn()]), json({}, 502))]);
   await type(TEXT);
   await enter();
   await until('the text back', () => box().value === TEXT);
@@ -376,6 +391,51 @@ test('a gateway’s 502 is a lost answer: the line and the text go when the chat
   assert.equal(bubbles(), 1);
   assert.equal(notSent(), false);
   assert.equal(box().value, '');
+});
+
+for (const [name, answer] of [
+  ['starts it', { status: 'dispatched', user_message_id: 'm5' }],
+  ['holds it for its bot', { status: 'held', user_message_id: 'm5', held: { kwant_id: 'k1', kwant_name: 'Ann', reason_code: 'stuck' } }],
+]) {
+  test(`kwant stopped right after saving it: line and text stay, and the next try ${name}, in one bubble`, async () => {
+    await open([cutOff, () => json(answer)]);
+    await failOnce();
+    await comesBack();
+    assert.equal(bubbles(), 1);
+    assert.equal(notSent(), true, 'nobody started on it');
+    assert.equal(box().value, TEXT);
+    assert.equal(sends.length, 1, 'nothing is sent by itself');
+    await press(sendAgain());
+    sameId();
+    assert.equal(bubbles(), 1);
+    assert.equal(notSent(), false);
+    assert.equal(box().value, '');
+  });
+}
+
+test('saved, and taken up a moment later: line and text go together, on a turn, a reply or a held message', async () => {
+  for (const takesUp of [begins, () => holds('m5'), () => live(row('m6', 'kwant', 'Here is a plan.'))]) {
+    await open([cutOff]);
+    await failOnce();
+    await comesBack();
+    assert.deepEqual([notSent(), box().value], [true, TEXT]);
+    await takesUp();
+    assert.deepEqual([notSent(), box().value, bubbles(), sends.length], [false, '', 1, 1]);
+    unmount();
+    document.body.replaceChildren();
+  }
+});
+
+test('work that already ran before the message, or a held other message, doesn’t count: line and text stay', async () => {
+  await open([(body) => ((turns = [turn(at(4))]), cutOff(body))]);
+  await failOnce();
+  await comesBack();
+  await holds('m1');
+  assert.equal(bubbles(), 1);
+  assert.equal(notSent(), true);
+  assert.equal(box().value, TEXT);
+  await enter();
+  sameId();
 });
 
 test('guard: the connection returns without the message: the line and the text stay, and nothing is sent by itself', async () => {
