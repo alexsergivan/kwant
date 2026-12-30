@@ -14,6 +14,7 @@ use kwnt::{
     broker::PermissionBroker,
     config::Config,
     db::{mcp_suggestions::NewMcpSuggestion, models::Kwant, spaces::SpaceId, Database},
+    drivers::events::RuntimeEvent,
     mcp::{self, registry::McpRegistry, McpClient, McpServerInput, SECRET_MASK},
     router::LayaRouter,
     server::{
@@ -24,8 +25,10 @@ use kwnt::{
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tempfile::{tempdir, TempDir};
 use tokio::sync::Notify;
 use tower::ServiceExt;
@@ -598,11 +601,19 @@ async fn a_value_the_tool_does_not_take_is_refused_in_kwants_words() {
 
 /// A stand-in for a tool whose test takes a while: it says when the test has started, and answers only once it is let go.
 async fn slow_mcp() -> (String, Arc<Notify>, Arc<Notify>) {
-    async fn mcp(State((started, go)): State<(Arc<Notify>, Arc<Notify>)>, Json(msg): Json<Value>) -> Response {
+    slow_mcp_that(StatusCode::OK).await
+}
+
+/// The same, with how its test ends: 500 for a tool that doesn't start, 401 for one that needs a sign-in.
+async fn slow_mcp_that(ends: StatusCode) -> (String, Arc<Notify>, Arc<Notify>) {
+    async fn mcp(State((started, go, ends)): State<(Arc<Notify>, Arc<Notify>, StatusCode)>, Json(msg): Json<Value>) -> Response {
         let result = match msg["method"].as_str().unwrap_or("") {
             "initialize" => {
                 started.notify_one();
                 go.notified().await;
+                if ends != StatusCode::OK {
+                    return ends.into_response();
+                }
                 json!({"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "slow", "version": "1.0.0"}})
             }
             "tools/list" => json!({"tools": []}),
@@ -612,14 +623,17 @@ async fn slow_mcp() -> (String, Arc<Notify>, Arc<Notify>) {
     }
     let (started, go) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
     let (listener, base) = listen().await;
-    let app = Router::new().route("/mcp", post(mcp)).with_state((started.clone(), go.clone()));
+    let app = Router::new().route("/mcp", post(mcp)).with_state((started.clone(), go.clone(), ends));
     tokio::spawn(async move { axum::serve(listener, app).await });
     (format!("{base}/mcp"), started, go)
 }
 
 /// Suggests the slow tool, which takes a key; its suggestion's id.
 async fn suggest_slow(e: &Env, url: &str) -> String {
-    let key = json!([{"name": "Authorization", "value": "Bearer {api_key}", "isRequired": true, "isSecret": true}]);
+    suggest_slow_with(e, url, json!([{"name": "Authorization", "value": "Bearer {api_key}", "isRequired": true, "isSecret": true}])).await
+}
+
+async fn suggest_slow_with(e: &Env, url: &str, key: Value) -> String {
     e.reg.entries.lock().unwrap().push(entry(
         "io.github.kwnt-test/echo-slow",
         json!({"description": "Takes a while.", "remotes": [{"type": "streamable-http", "url": url, "headers": key}]}),
@@ -683,6 +697,332 @@ async fn an_install_the_database_refuses_leaves_no_tool_and_can_be_tried_again()
     e.state.db.exec_raw_for_test("DROP TRIGGER no_install").await.unwrap();
     let (status, v) = install_while(&e, &id, (&started, &go), async {}).await;
     assert_eq!((status, &v["suggestion"]["status"]), (StatusCode::OK, &json!("installed")), "{v}");
+}
+
+// ---- an-install-finishes-on-its-own: closing the window or stopping kwant doesn't leave a tool half installed ----
+
+fn with_key() -> Value {
+    json!({"headers": {"Authorization": SECRET}})
+}
+
+/// Presses Install and closes the window while the tool is being tested: the request is dropped, as a server drops it then.
+async fn install_and_close(e: &Env, id: &str, body: Value, started: &Notify) {
+    tokio::select! {
+        answer = press(e, id, "install", body) => panic!("answered before the window closed: {answer:?}"),
+        _ = started.notified() => {}
+    }
+}
+
+/// The suggestion once its install has ended, or as it is after ten seconds.
+async fn ended(e: &Env, id: &str) -> Value {
+    for _ in 0..200 {
+        match e.state.db.get_mcp_suggestion(id).await.unwrap() {
+            Some(s) if s.status == "installing" => tokio::time::sleep(Duration::from_millis(50)).await,
+            _ => break,
+        }
+    }
+    suggestions(e).await.into_iter().find(|s| s["id"] == id).unwrap_or(Value::Null)
+}
+
+/// What another window hears about the suggestion next.
+async fn heard(rx: &mut tokio::sync::broadcast::Receiver<RuntimeEvent>) -> Value {
+    let next = async {
+        loop {
+            if let RuntimeEvent::McpSuggestionUpdated { suggestion } = rx.recv().await.unwrap() {
+                return suggestion;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), next).await.expect("the other windows hear how it ended")
+}
+
+#[tokio::test]
+async fn a_closed_window_doesnt_stop_its_install() {
+    let e = setup().await;
+    let (url, started, go) = slow_mcp().await;
+    let id = suggest_slow(&e, &url).await;
+    let mut other_window = e.state.event_sender.subscribe();
+    install_and_close(&e, &id, with_key(), &started).await;
+    go.notify_one();
+    let now = ended(&e, &id).await;
+    assert_eq!(now["status"], "installed", "{now}");
+    let there = servers(&e).await;
+    assert_eq!(there.len(), 1);
+    assert_eq!(now["server_id"], json!(there[0].id));
+    assert!(!e.state.db.list_active_mcp_servers_for_kwant(&e.bot.id).await.unwrap().is_empty(), "its bot has it");
+    assert!(e.state.db.list_active_mcp_servers_for_kwant(&e.other.id).await.unwrap().is_empty(), "no other bot has it");
+    let told = heard(&mut other_window).await;
+    assert_eq!((&told["status"], &told["server_id"]), (&json!("installed"), &now["server_id"]));
+    assert!(!format!("{now}{told}").contains(SECRET), "the typed key is never shown");
+}
+
+#[tokio::test]
+async fn a_closed_window_hears_later_that_the_tool_didnt_start() {
+    let e = setup().await;
+    let (url, started, go) = slow_mcp_that(StatusCode::INTERNAL_SERVER_ERROR).await;
+    let id = suggest_slow(&e, &url).await;
+    let mut other_window = e.state.event_sender.subscribe();
+    install_and_close(&e, &id, with_key(), &started).await;
+    go.notify_one();
+    let now = ended(&e, &id).await;
+    assert_eq!((&now["status"], &now["server_id"]), (&json!("pending"), &Value::Null), "{now}");
+    assert!(now["last_error"].as_str().unwrap().contains("didn't start"), "{now}");
+    assert_eq!(e.state.db.get_mcp_suggestion(&id).await.unwrap().unwrap().server_id, None);
+    nothing_left(&e).await;
+    let told = heard(&mut other_window).await;
+    assert_eq!((&told["status"], &told["last_error"]), (&json!("pending"), &now["last_error"]));
+    assert!(!format!("{now}{told}").contains(SECRET), "the typed key is never shown");
+    let (status, v) = press(&e, &id, "dismiss", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "the card works again: {v}");
+}
+
+#[tokio::test]
+async fn a_closed_window_keeps_a_tool_that_needs_a_sign_in() {
+    let e = setup().await;
+    let (url, started, go) = slow_mcp_that(StatusCode::UNAUTHORIZED).await;
+    let id = suggest_slow_with(&e, &url, json!([])).await;
+    install_and_close(&e, &id, json!({}), &started).await;
+    go.notify_one();
+    let now = ended(&e, &id).await;
+    assert_eq!(now["status"], "installed", "{now}");
+    assert_eq!(now["server_id"], json!(servers(&e).await[0].id));
+}
+
+#[tokio::test]
+async fn a_tool_being_tested_is_saved_with_its_suggestion_and_not_shown_yet() {
+    let e = setup().await;
+    let (url, started, go) = slow_mcp().await;
+    let id = suggest_slow(&e, &url).await;
+    let (status, v) = install_while(&e, &id, (&started, &go), async {
+        let saved = e.state.db.get_mcp_suggestion(&id).await.unwrap().unwrap();
+        assert_eq!(saved.server_id, Some(servers(&e).await[0].id.clone()), "a restart knows which tool to remove");
+        let shown = &suggestions(&e).await[0];
+        assert_eq!((&shown["status"], &shown["server_id"], &shown["card"]["server_id"]), (&json!("installing"), &Value::Null, &Value::Null));
+    })
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    for shown in [&v["suggestion"], &v["suggestion"]["card"]] {
+        assert_eq!(shown["server_id"], v["server"]["id"]);
+    }
+}
+
+#[tokio::test]
+async fn a_tool_its_suggestion_cant_name_is_not_saved() {
+    let e = setup().await;
+    let (url, _started, _go) = slow_mcp().await;
+    let id = suggest_slow(&e, &url).await;
+    e.state
+        .db
+        .exec_raw_for_test(
+            "CREATE TRIGGER no_link BEFORE UPDATE ON mcp_suggestions WHEN NEW.status = 'installing' AND NEW.server_id IS NOT NULL
+             BEGIN SELECT RAISE(ABORT, 'no'); END",
+        )
+        .await
+        .unwrap();
+    let answer = tokio::time::timeout(Duration::from_secs(10), press(&e, &id, "install", with_key())).await;
+    let (status, v) = answer.expect("answered without testing a tool that isn't saved");
+    assert_eq!((status, &v["error"], &v["suggestion"]["status"]), (StatusCode::INTERNAL_SERVER_ERROR, &json!("The tool couldn't be saved."), &json!("pending")));
+    nothing_left(&e).await;
+}
+
+#[tokio::test]
+async fn install_pressed_twice_adds_one_tool() {
+    let e = setup().await;
+    let (url, started, go) = slow_mcp().await;
+    let id = suggest_slow(&e, &url).await;
+    let (status, v) = install_while(&e, &id, (&started, &go), async {
+        let (status, v) = press(&e, &id, "install", with_key()).await;
+        assert_eq!((status, &v["error"]), (StatusCode::CONFLICT, &json!("This tool is being installed right now.")));
+    })
+    .await;
+    assert_eq!((status, &v["suggestion"]["status"]), (StatusCode::OK, &json!("installed")), "{v}");
+    assert_eq!(servers(&e).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_bot_deleted_after_the_window_closed_leaves_no_tool_and_no_key() {
+    let e = setup().await;
+    let (url, started, go) = slow_mcp().await;
+    let id = suggest_slow(&e, &url).await;
+    install_and_close(&e, &id, with_key(), &started).await;
+    assert!(e.state.db.delete_kwant_and_history(&e.bot.id, &e.other.id).await.unwrap());
+    go.notify_one();
+    for _ in 0..200 {
+        if servers(&e).await.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    nothing_left(&e).await;
+    assert!(suggestions(&e).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_tool_the_person_deletes_during_its_install_stays_deleted() {
+    let e = setup().await;
+    let (url, started, go) = slow_mcp().await;
+    let id = suggest_slow(&e, &url).await;
+    install_and_close(&e, &id, with_key(), &started).await;
+    let there = servers(&e).await[0].id.clone();
+    let (status, _) = call(&e.app, "DELETE", &format!("/api/mcp/servers/{there}"), None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    go.notify_one();
+    let now = ended(&e, &id).await;
+    // As for a tool removed later: the card says it was removed in Settings
+    assert_eq!((&now["status"], &now["server_id"]), (&json!("installed"), &json!(there)));
+    nothing_left(&e).await;
+}
+
+#[tokio::test]
+async fn an_install_the_database_refuses_ends_without_its_window_too() {
+    let e = setup().await;
+    let (url, started, go) = slow_mcp().await;
+    let id = suggest_slow(&e, &url).await;
+    e.state
+        .db
+        .exec_raw_for_test("CREATE TRIGGER no_install BEFORE UPDATE ON mcp_suggestions WHEN NEW.status = 'installed' BEGIN SELECT RAISE(ABORT, 'no'); END")
+        .await
+        .unwrap();
+    install_and_close(&e, &id, with_key(), &started).await;
+    go.notify_one();
+    let now = ended(&e, &id).await;
+    assert_eq!((&now["status"], &now["last_error"]), (&json!("pending"), &json!("The tool couldn't be saved.")));
+    nothing_left(&e).await;
+}
+
+/// `kwnt agents` opens and migrates the database of a kwant that runs.
+#[tokio::test]
+async fn another_command_on_the_same_folder_doesnt_end_an_install() {
+    let e = setup().await;
+    let (url, started, go) = slow_mcp().await;
+    let id = suggest_slow(&e, &url).await;
+    let (status, v) = install_while(&e, &id, (&started, &go), async {
+        drop(Database::init(e._tmp.path()).await.unwrap());
+        assert_eq!(suggestions(&e).await[0]["status"], "installing");
+    })
+    .await;
+    assert_eq!((status, &v["suggestion"]["status"]), (StatusCode::OK, &json!("installed")), "{v}");
+    assert_eq!(servers(&e).await.len(), 1);
+}
+
+/// The real program on a folder of its own.
+struct Program {
+    child: Child,
+    base: String,
+}
+
+impl Drop for Program {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+fn start_kwant(home: &std::path::Path, port: u16) -> Program {
+    let log = std::fs::OpenOptions::new().create(true).append(true).open(home.join("serve.log")).unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_kwnt"));
+    for unset in ["KWNT_DOMAIN", "KWNT_HOSTED", "KWNT_AI_URL", "KWNT_AI_KEY", "KWNT_CLOUD_URL", "KWNT_CLOUD_TOKEN", "KWNT_API_TOKEN", "RUST_LOG"] {
+        cmd.env_remove(unset);
+    }
+    cmd.args(["serve", "--no-laya"])
+        .env("HOME", home)
+        .env("KWNT_DATA_DIR", home.join("data"))
+        .env("KWNT_HOST", "127.0.0.1")
+        .env("KWNT_PORT", port.to_string())
+        .env("KWNT_POCKET_PORT", free_port().to_string())
+        .env("KWNT_BROWSER_CDP_URL", "http://127.0.0.1:9")
+        .env("KWNT_UPDATE_CHECK", "off")
+        .env("KWNT_SCHEDULER", "off")
+        .stdin(Stdio::null())
+        .stdout(log.try_clone().unwrap())
+        .stderr(log);
+    Program { child: cmd.spawn().unwrap(), base: format!("http://127.0.0.1:{port}") }
+}
+
+fn local() -> reqwest::Client {
+    reqwest::Client::builder().no_proxy().build().unwrap()
+}
+
+impl Program {
+    async fn healthy(&mut self, home: &std::path::Path) {
+        let end = Instant::now() + Duration::from_secs(60);
+        while !local().get(format!("{}/api/health", self.base)).send().await.is_ok_and(|r| r.status() == 200) {
+            let up = self.child.try_wait().unwrap().is_none() && Instant::now() < end;
+            assert!(up, "kwnt didn't start\n{}", std::fs::read_to_string(home.join("serve.log")).unwrap_or_default());
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+
+    fn install(&self, id: &str) -> tokio::task::JoinHandle<reqwest::Result<reqwest::Response>> {
+        let url = format!("{}/api/mcp/suggestions/{id}/install", self.base);
+        tokio::spawn(async move { local().post(url).json(&with_key()).send().await })
+    }
+}
+
+/// Waits until the tool is asked. An install that never gets there fails the test instead of hanging it.
+async fn asked(started: &Notify) {
+    tokio::time::timeout(Duration::from_secs(30), started.notified()).await.expect("the install never asked the tool");
+}
+
+/// kwant stopped in the middle of an install: the next start removes that tool, its key and its switches, and Install adds
+/// one copy. A second `kwnt serve` on the same folder, which finds the port taken, removes nothing.
+#[tokio::test]
+async fn a_restart_during_an_install_leaves_nothing_and_a_second_kwant_ends_nothing() {
+    let tmp = tempdir().unwrap();
+    let (home, port, space) = (tmp.path(), free_port(), SpaceId::default_space());
+    let db = Database::init(&home.join("data")).await.unwrap();
+    let (url, started, go) = slow_mcp().await;
+    let bot = db.list_kwants(&space).await.unwrap()[0].id.clone();
+    let plan = json!({"transport": "http", "url": url, "command": null, "args": [], "fixed_env": {}, "fixed_headers": {}, "runs_on_your_computer": false,
+                      "package": null, "inputs": [{"name": "Authorization", "kind": "header", "description": "Key", "required": true, "secret": true,
+                                                   "template": "Bearer {api_key}", "placeholder": null}]});
+    let new = NewMcpSuggestion {
+        space_id: space.as_str().into(),
+        kwant_id: bot,
+        registry_name: "io.github.kwnt-test/echo-slow".into(),
+        registry_version: "1.0.0".into(),
+        title: "Slow".into(),
+        plan: plan.to_string(),
+        ..Default::default()
+    };
+    let id = db.create_mcp_suggestion_with_card(&new, |_| None).await.unwrap().0.id;
+
+    let mut first = start_kwant(home, port);
+    first.healthy(home).await;
+    let cut_off = first.install(&id);
+    asked(&started).await;
+
+    let mut second = start_kwant(home, port);
+    let end = Instant::now() + Duration::from_secs(60);
+    while second.child.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < end, "the second kwant should find the port taken");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(db.list_mcp_servers(&space).await.unwrap().len(), 1);
+    assert_eq!(db.get_mcp_suggestion(&id).await.unwrap().unwrap().status, "installing", "it goes on in the first one");
+
+    drop(first);
+    assert!(cut_off.await.unwrap().is_err(), "kwant stopped before it answered");
+    // Lets go of the first one's question, if the tool still holds it
+    go.notify_one();
+    let mut again = start_kwant(home, port);
+    again.healthy(home).await;
+    let s = db.get_mcp_suggestion(&id).await.unwrap().unwrap();
+    assert_eq!((s.status.as_str(), s.server_id), ("pending", None));
+    assert!(db.list_mcp_servers(&space).await.unwrap().is_empty(), "the tool goes, with its key");
+    assert!(db.list_mcp_kwant_opt_outs(&space).await.unwrap().is_empty(), "and its switches");
+
+    let answer = again.install(&id);
+    asked(&started).await;
+    go.notify_one();
+    assert_eq!(answer.await.unwrap().unwrap().status(), 200);
+    let names: Vec<String> = db.list_mcp_servers(&space).await.unwrap().into_iter().map(|s| s.name).collect();
+    assert_eq!(names, ["echo-slow"], "one copy, not echo-slow-2");
+    assert!(!std::fs::read_to_string(home.join("serve.log")).unwrap().contains(SECRET), "the typed key is in no log");
 }
 
 // ---- The public directory (Find a tool): GET /api/mcp/registry/search, POST /api/mcp/registry/install ----

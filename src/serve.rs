@@ -126,11 +126,19 @@ pub async fn run(mut config: Config, shutdown: impl Future<Output = ()>) -> Resu
     }
     let api_token = state.api_token.clone();
     let pocket = state.pocket.clone();
+    let db = state.db.clone();
     let app = create_router(state);
 
     let addr = format!("{}:{}", config.host, config.port);
     crate::mcp::shell_risk::set_serve_port(config.port);
     let listener = tokio::net::TcpListener::bind(&addr).await?;
+    // Suggested tools whose install the last stop cut off. Only here, with the port taken and nothing served yet: a
+    // second `kwnt serve` ends on the line above, so it can't remove a tool the running one is just installing
+    match db.clear_unfinished_mcp_installs().await {
+        Ok(0) => {}
+        Ok(count) => tracing::info!(count, "a suggested tool's install was cut off when kwant stopped; it can be installed again"),
+        Err(e) => tracing::warn!(error = %e, "couldn't tidy up after a suggested tool's install that was cut off"),
+    }
 
     tracing::info!(
         host = %config.host,
