@@ -17,14 +17,14 @@ use serde_json::json;
 use std::time::Duration as Wait;
 
 /// Mission Control follows the hand-offs, and no third bot looks at a result.
-async fn board(env: &Env) {
+pub(crate) async fn board(env: &Env) {
     let (s, v) = call(&env.app, "POST", "/api/settings", Some(json!({"mission_board": true, "auditor": "off"}))).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     listener::spawn(env.state.clone(), tokio_util::sync::CancellationToken::new());
 }
 
 /// Nothing of `d` runs any more, nor any other turn, also not one that starts a moment later.
-async fn settled(env: &Env, d: &Delegation) {
+pub(crate) async fn settled(env: &Env, d: &Delegation) {
     for _ in 0..2 {
         wait_for("every turn to end", || async { !env.state.turns.has_job(&d.id) && env.state.turns.active_turns().is_empty() }).await;
         tokio::time::sleep(Wait::from_millis(700)).await;
@@ -65,7 +65,7 @@ async fn step_in(env: &Env, by: &str, thread: Option<&str>, kind: &str) -> Strin
 }
 
 /// The person presses Done (`done`) or Skip (`decline`), which starts a new turn.
-async fn press(env: &Env, step: &str, button: &str) {
+pub(crate) async fn press(env: &Env, step: &str, button: &str) {
     let (s, v) = call(&env.app, "POST", &format!("/api/human-steps/{step}/{button}"), None).await;
     assert_eq!((s, v["resumed"].as_str()), (StatusCode::OK, Some("new_turn")), "{v}");
 }
@@ -79,13 +79,13 @@ async fn closed_with(env: &Env, id: &str) -> String {
     s.closed_reason.unwrap_or_default()
 }
 
-async fn card(env: &Env, d: &Delegation) -> Task {
+pub(crate) async fn card(env: &Env, d: &Delegation) -> Task {
     env.state.db.task_by_source("delegation", &d.id).await.unwrap().expect("a card on the board")
 }
 
 /// What Mission Control does by itself over a long time: it brings the cards up to date and asks
 /// leads for the reviews that are due.
-async fn time_passes(env: &Env, d: &Delegation) {
+pub(crate) async fn time_passes(env: &Env, d: &Delegation) {
     for _ in 0..3 {
         listener::reconcile(&env.state).await;
         listener::sweep_unreviewed(&env.state, Wait::ZERO).await;
@@ -94,7 +94,7 @@ async fn time_passes(env: &Env, d: &Delegation) {
 }
 
 /// The turns that asked the lead to review `title`.
-fn reviews(title: &str) -> usize {
+pub(crate) fn reviews(title: &str) -> usize {
     invocations_with("Review each one now").iter().filter(|p| p.contains(title)).count()
 }
 
@@ -104,7 +104,7 @@ fn went_on(reason: &str) -> usize {
 }
 
 /// The hand-off's card waits for the person: no review, no reminder and no try used up.
-async fn waits_for_the_person(env: &Env, d: &Delegation) {
+pub(crate) async fn waits_for_the_person(env: &Env, d: &Delegation) {
     time_passes(env, d).await;
     let card = card(env, d).await;
     assert_eq!((card.state.as_str(), card.attempts), ("needs_you", 0));
@@ -114,7 +114,7 @@ async fn waits_for_the_person(env: &Env, d: &Delegation) {
 }
 
 /// The card is in review with the one result that holds `text`, and the lead is asked once.
-async fn reviewed_once(env: &Env, d: &Delegation, text: &str) {
+pub(crate) async fn reviewed_once(env: &Env, d: &Delegation, text: &str) {
     wait_for("the card in review", || async { card(env, d).await.state == "review" }).await;
     wait_for("the lead's review", || async { reviews(&d.title) > 0 }).await;
     settled(env, d).await;
