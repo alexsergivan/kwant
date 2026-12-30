@@ -2586,18 +2586,37 @@ mod tests {
     }
 
     #[test]
-    fn git_options_end_at_the_subcommand() {
-        let read = |text: &str| {
-            let o = git_options(text);
-            (o.words.join("|"), text[o.rest..].to_string(), o.odd_folder, o.unsure)
-        };
-        let ok = |words: &str, rest: &str| (words.to_string(), rest.to_string(), false, false);
-        assert_eq!(read(" push origin main"), ok("", "push origin main"));
-        assert_eq!(read(" -C \"my app\" push"), ok("-C|my app", "push"));
-        assert_eq!(read(" -C 'my app' -c a.b=c --no-pager push; ls"), ok("-C|my app|-c|a.b=c|--no-pager", "push; ls"));
-        assert_eq!(read(" --version' && ls"), ok("--version", "' && ls"), "the quote was opened before `git`");
-        assert!(read(" -C \"\" push").2 && read(" -C \"a & b\" push").2 && read(" -C my\" \"app push").2);
-        assert!(read(" -C \"my app push").3 && read(" -C my\\ app push").3 && read(" -c a.b=\"x \\\" y\" push").3);
+    fn a_push_is_judged_as_the_shell_reads_it() {
+        use FloorKind::*;
+        let c = ctx();
+        for (cmd, want) in [
+            ("git pu\"sh\" origin main", Some(PushMain)),
+            ("g\"it\" push origin ma'in'", Some(PushMain)),
+            ("git \\\npush origin main", Some(PushMain)),
+            ("git push>log origin main", Some(PushMain)),
+            ("git push origin main>log", Some(PushMain)),
+            ("git push origin main&>log", Some(PushMain)),
+            ("env -iC app git push -f origin main", Some(ForcePush)),
+            ("bash -ec 'git push origin main'", Some(PushMain)),
+            ("bash <<'X'\ngit pu\"sh\" origin main\nX", Some(PushMain)),
+            ("echo $(git -C app pu\"sh\" origin main)", Some(PushMain)),
+            // Run by another program
+            ("ssh host \"git -C 'my app' push -f origin main\"", Some(ForcePush)),
+            ("flock lock git -C \"my app\" push origin main", Some(PushMain)),
+            ("su -c \"git -C 'my app' push origin main\" demo", Some(PushMain)),
+            ("su -c 'git push origin :main' demo", Some(DeleteRef)),
+            ("docker exec app sh -c \"git -C \\\"$D\\\" push origin main\"", Some(PushMain)),
+            ("find . -name app -exec git -C \"my app\" push origin main \\;", Some(PushMain)),
+            // Another branch, or words that don't run here
+            ("git pu\"sh\" origin juno-x>log", None),
+            ("gh pr create --title 'git push origin main'", None),
+            ("git commit -m \"git push origin main\"", None),
+            ("cat <<X\ngit commit\nX", None),
+        ] {
+            assert_eq!(kind(cmd, &c), want, "{cmd}");
+        }
+        let f = shell_reason("fly deploy && git pu\"sh\" origin main", &c).unwrap();
+        assert_eq!(f.blast.iter().filter(|(l, _)| l == "What changes").count(), 0, "its \"Also\" row says it");
     }
 
     #[test]
@@ -2923,7 +2942,8 @@ mod tests {
     fn one_step_names_no_other() {
         for cmd in [
             "git push heroku main",
-            "git push origin main v1.2.0",
+            "git push heroku main v1.2.0",
+            "git push origin juno-x v1.2.0",
             "git push -f origin main",
             "fly deploy",
             "rm -rf /srv/app/data",
@@ -2941,6 +2961,17 @@ mod tests {
         ] {
             let f = shell_reason(cmd, &ctx()).unwrap_or_else(|| panic!("no floor for {cmd}"));
             assert_eq!(also(&f), vec![], "{cmd}");
+        }
+    }
+
+    /// A tag can start a release whatever the branch beside it does, so Always allow for deploys
+    /// doesn't cover the branch.
+    #[test]
+    fn each_thing_a_push_sends_is_a_step() {
+        for cmd in ["git push origin main v1.2.0", "git push origin v1.2.0 main", "git push origin main --tags", "git push --tags origin HEAD:main 2>&1", "git -C app push origin main refs/tags/v1"] {
+            let f = shell_reason(cmd, &ctx()).unwrap_or_else(|| panic!("no floor for {cmd}"));
+            assert_eq!(f.kind, FloorKind::DeployMigration, "{cmd}");
+            assert_eq!(also(&f), vec![("push_main".to_string(), "git push sends new commits to main".to_string())], "{cmd}");
         }
     }
 

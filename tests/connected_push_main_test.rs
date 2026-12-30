@@ -571,6 +571,8 @@ async fn a_push_after_another_step_goes_back_to_be_run_on_its_own() {
         "fly deploy && git push origin main",
         "cargo test && git push origin main",
         "git -C \"my app\" push origin main; rm -rf node_modules; git -C 'my app' push -f origin HEAD",
+        "git -C app push origin HEAD && git push origin feature",
+        "git push origin feature; git push --tags",
     ] {
         let why = w.sent_back(command).await.unwrap_or_else(|| panic!("{command} went on"));
         assert_eq!(why, prepush::RUN_ALONE, "{command}");
@@ -596,9 +598,28 @@ async fn a_push_beside_a_card_about_another_step_is_still_checked() {
     assert!(!rows.is_empty() && rows.iter().all(|r| r.branch == "side"), "a check of that push, and of nothing else");
 
     // The card is about the push, first or beside the deploy: it asks, and the check leaves it to it
-    for command in ["git push origin main", "git push origin main && fly deploy", "git push heroku main", "sleep 5; git push origin main", "git push origin side && git push origin main"] {
+    for command in ["git push origin main", "git push origin main && fly deploy", "git push heroku main", "sleep 5; git push origin main", "git push origin main v1.2.0"] {
         assert_eq!(w.sent_back(command).await, None, "{command}");
     }
+}
+
+/// A step that may be a push and is only known when it runs goes back to the bot, with no card and
+/// whatever the person has always allowed; words about a push go on.
+#[tokio::test]
+async fn a_push_only_the_shell_can_read_goes_back() {
+    let _turn = TURN.lock().await;
+    let w = world(true, "app").await;
+    git(&w.folder, &["init", "-q", "-b", "notes"]);
+    commit(&w.folder, "notes.md", "Notes\n", "Notes");
+    w.always_allowed(&["push_main", "force_push"]).await;
+    for command in ["P=push; git -C app $P", "G=git; $G -C app push origin main", "echo push | xargs git -C app", "cd `echo app` && git push", "cd ~ && git push origin main"] {
+        let why = w.sent_back(command).await.unwrap_or_else(|| panic!("{command} went on"));
+        assert!(why.contains("can't read the folder or the options before `push`"), "{command}: {why}");
+    }
+    for command in ["echo 'git push origin main'", "git stash push", "git log | grep push"] {
+        assert_eq!(w.sent_back(command).await, None, "{command}");
+    }
+    assert!(w.env.state.db.prepush_cards(&w.space, 50).await.unwrap().is_empty(), "nothing was checked");
 }
 
 /// Where a push's output goes is no branch: the push is the one without it.
@@ -642,7 +663,10 @@ async fn a_push_is_judged_where_it_runs() {
         "cd \"my app\" && git push origin HEAD",
         "git -C \"my app\" push origin HEAD",
         "git -C 'my app' push origin main",
-        "git -C side push origin HEAD && git -C app push origin HEAD",
+        "git -C app pu\"sh\" origin HEAD",
+        "git -C app \\\npush",
+        "env -C app git push",
+        "git -C app push>/dev/null",
     ] {
         let (answer, card) = w.answered(command, "deny", || {}).await;
         assert_eq!(card["prod_floor"]["kind"], "push_main", "{command}: {card}");

@@ -4558,15 +4558,395 @@ mod tests {
             "git stash push -m wip && git push",
             "cd kwant && git commit -am x && git push",
             "git push origin a && git commit -am x && git push origin b",
+            // One push at a time
+            "git push origin a && git push origin b",
+            "git push origin a; git push --tags",
+            "git push --tags && git push origin a",
+            "git push --all; git push origin a",
+            "ssh host 'git push' && git push origin a",
+            "git push origin a || git push origin a",
+            "git push origin a 2>&1 && git push origin b 2>&1",
         ] {
             assert_eq!(pushes(cmd), Parsed::Refused(RUN_ALONE.into()), "{cmd}");
         }
-        // cd, pushd and other pushes may come first; anything may come after
+        // cd and pushd may come first; anything but another push may come after
         assert_eq!(pushes("cd kwant && pushd sub && git push origin juno-x"), Parsed::Pushes(vec![Push { dir: PathBuf::from("kwant/sub"), src: "juno-x".into(), dst: Some("juno-x".into()) }]));
-        assert_eq!(pushes("git push origin a && git push origin b"), Parsed::Pushes(vec![one("a", Some("a")), one("b", Some("b"))]));
         assert_eq!(pushes("git push origin juno-x && git log -1"), Parsed::Pushes(vec![one("juno-x", Some("juno-x"))]));
         // A push that sends no code isn't gated, whatever runs first
         assert_eq!(pushes("git commit -am x && git push --dry-run"), Parsed::NoPush);
+        assert_eq!(pushes("git push --dry-run origin a && git push origin a"), Parsed::Pushes(vec![one("a", Some("a"))]));
+        assert_eq!(pushes("git push origin :old; git push origin :older"), Parsed::NoPush);
+    }
+
+    #[test]
+    fn a_push_is_read_as_the_shell_reads_it() {
+        let named = Parsed::Pushes(vec![one("juno-x", Some("juno-x"))]);
+        for cmd in [
+            "git pu\"sh\" origin juno-x",
+            "g\"it\" p'us'h origin 'juno'-x",
+            "\"/usr/bin/git\" push origin \"juno-x\"",
+            "git \\\n  push origin \\\n  juno-x",
+            "git push>/dev/null origin juno-x",
+            "git push origin juno-x>log",
+            "git push origin juno-x &>log",
+            "git push origin juno-x >& log",
+            "2>&1 git push origin juno-x",
+            "env 2>&1 git push origin juno-x",
+            "git -c user.name=\"A \\\"B\\\"\" push origin juno-x",
+            "$HOME/bin/git push origin juno-x",
+            "git push origin juno-x # then git push origin main",
+            "if git push origin juno-x; then echo sent; fi",
+            "bash -ec 'git push origin juno-x'",
+            "eval \"git push origin 'juno-x'\"",
+            "git push origin juno-x && \"$NOTIFY\" sent",
+        ] {
+            assert_eq!(pushes(cmd), named, "{cmd}");
+        }
+    }
+
+    /// A step whose program, folder or git command only the running shell knows, in a command that
+    /// names a push.
+    #[test]
+    fn a_step_only_the_shell_knows_goes_back_when_it_may_be_a_push() {
+        for cmd in [
+            "G=git; $G push origin main",
+            "P=push; git $P origin main",
+            "O='-C app'; git $O push",
+            "git${IFS}push${IFS}origin${IFS}main",
+            "{git,push,origin,main}",
+            "f() { git \"$@\"; }; f push origin main",
+            "for c in push; do git $c origin main; done",
+            "echo 'push origin main' | xargs git",
+            "printf 'git push' > p.sh; bash < p.sh",
+            "echo push | sh",
+            "export P=push; echo 'git $P origin main' > p.sh; sh p.sh",
+            "bash <(echo push)",
+            "find app -name .git -execdir git push \\;",
+            "ls | xargs -I{} git -C {} push",
+            "git -c alias.up=push up origin main",
+            "git submodule foreach 'git push origin main'",
+            "env -S 'git push origin main'",
+            "cd && git push",
+            "cd ~ && git push origin juno-x",
+            "cd $(git rev-parse --show-toplevel) && git push",
+            "cd `echo app` && git push",
+            "cd \"$(pwd)\" && cd app && git push origin juno-x",
+            "git -C $(pwd) push",
+            "git push origin \"juno-x",
+        ] {
+            assert_eq!(pushes(cmd), Parsed::Refused(C_UNREAD.into()), "{cmd}");
+        }
+        // Nested deeper than kwant reads
+        assert_eq!(pushes(&format!("{}git push{}", "$(".repeat(5000), ")".repeat(5000))), Parsed::Refused(C_UNREAD.into()));
+        for cmd in ["ssh host git push", "ssh host 'git push origin HEAD'", "docker exec app sh -c 'git push'"] {
+            assert_eq!(pushes(cmd), Parsed::Refused(NO_BRANCH_READ.into()), "{cmd}");
+        }
+        assert_eq!(pushes("ssh host git push origin juno-x"), Parsed::Pushes(vec![one("juno-x", Some("juno-x"))]));
+        // The push that can be read says what to do first
+        for cmd in ["$PYTHON -m pytest && git push origin juno-x", "curl -s https://example.com/x | sh; git push", "$(echo git push origin main)"] {
+            assert_eq!(pushes(cmd), Parsed::Refused(RUN_ALONE.into()), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn words_about_a_push_are_no_push() {
+        for cmd in [
+            "echo \"git push\"",
+            "printf 'run git push origin main\\n'",
+            "grep -rn 'git push' src",
+            "git log | grep push",
+            "git log --grep 'git push'",
+            "git stash push -m \"$MSG\" && $EDITOR notes.md",
+            "git commit -m \"Don't git push yet\"",
+            "git commit -F - <<'EOF'\nDon't hold it.\ngit push origin main\nEOF",
+            "cat <<EOF\ngit push origin main\nEOF",
+            "git status # git push origin main",
+            "\"$PYTHON\" -m pytest tests/push/test_push.py",
+            "$NPM run build -- --push",
+        ] {
+            assert_eq!(pushes(cmd), Parsed::NoPush, "{cmd}");
+        }
+        let named = Parsed::Pushes(vec![one("juno-x", Some("juno-x"))]);
+        for cmd in ["echo '=== git push ===' && git push origin juno-x", "git push origin juno-x && echo 'git push done'"] {
+            assert_eq!(pushes(cmd), named, "{cmd}");
+        }
+    }
+
+    /// A bot that looks for a running push, or for the words, pushes nothing, and neither does a
+    /// plain filter after it.
+    #[test]
+    fn a_search_for_a_push_is_no_push() {
+        for cmd in [
+            "pgrep -af 'a.py|git push'",
+            "cd side; pgrep -af 'a.py|git push|x'; which y",
+            "pgrep -f 'git push'",
+            "pkill -f 'git push'",
+            "pgrep -af 'a.py|git push' | grep -v pgrep | cut -c1-120",
+            "pgrep -af 'git push' 2>/dev/null | wc -l",
+            "pgrep -af 'git push' |& head -5 2>&1",
+            "ps aux | grep 'git push'",
+            "ps aux | grep 'git push' | grep -v grep",
+            "grep -rn 'git push' docs | head -5",
+            "grep -h 'git push' notes.txt | uniq -c | tr a b | tail -1",
+            "cat <<X | grep x\ngit push origin main\nX",
+            "if [ -d .git ]; then ls; fi; echo 'git push' | head -1",
+        ] {
+            assert_eq!(pushes(cmd), Parsed::NoPush, "{cmd}");
+        }
+    }
+
+    /// What is printed counts as long as anything but those filters may get it.
+    #[test]
+    fn printed_words_are_judged_with_the_whole_command() {
+        for cmd in [
+            "SAY | sh",
+            "SAY | bash",
+            "SAY | head -1 | tail -1 | sh",
+            "SAY | grep x | xargs -0 sh -c",
+            "SAY | tee f | sh",
+            "SAY | head | tee f; sh f",
+            "SAY | tee >(sh) | head",
+            "SAY > f; sh f",
+            "SAY | head > f; sh f",
+            "SAY | cat > f; . ./f",
+            "{ SAY; } | dd of=f; sh f",
+            "{ \\SAY; } | dd of=f; sh f",
+            "trap 'sh f' EXIT; SAY > f",
+            "for i in 1; do SAY; done | tail -1 > f; bash f",
+            "grep -h 'git push' notes.txt | sort -o f; sh f",
+            "grep -h 'git push' notes.txt | head -1 | xargs -0 sh -c",
+            // `uniq` writes to its second file
+            "SAY | uniq - f; sh f",
+            "SAY | (head; sh)",
+            "SAY | { sh; }",
+            "SAY | while read l; do eval \"$l\"; done",
+            "SAY | $X",
+            "(SAY | head) | sh",
+            "{ SAY | head; } | sh",
+            // A block inside a block, or after another word
+            "{ if true; then :; fi; SAY; } | sh",
+            "if true; then if true; then :; fi; SAY; fi | sh",
+            "for i in 1; do for j in 1; do :; done; SAY; done > f; sh f",
+            "time { :; SAY; } | sh",
+            "! { :; SAY | head; } | sh",
+            "function f { if true; then :; fi; SAY; }; f | sh",
+            "case x in\n done) :;;\n x) SAY;; esac | sh",
+            "case x in (esac) :;; x) SAY;; esac | sh",
+            "coproc { :; SAY; }; sh <&\"${COPROC[0]}\"",
+            // Its output goes somewhere else from here on
+            "exec >f; SAY; sh f",
+            "exec 3>f; SAY >&3; sh f",
+            "eval 'exec >f'; SAY; sh f",
+            "f() { exec >f; }; f; SAY; sh f",
+            "exec >f; printf 'cd app && git push\\n'; sh f",
+            // The name means something else in this command
+            "echo() { sh -c \"$1\"; }; SAY",
+            "function echo { sh -c \"$1\"; }; SAY",
+            "alias echo='sh -c'\nSAY",
+            "head() { sh; }; SAY | head",
+            "eval 'head() { sh; }'; SAY | head",
+            // The next step gets it by another way
+            "SAY; eval \"$_\"",
+            "SAY; eval \"${_}\"",
+            "printf -v X 'cd app && git push'; eval \"$X\"",
+        ] {
+            let cmd = cmd.replace("SAY", "echo 'cd app && git push'");
+            assert!(matches!(pushes(&cmd), Parsed::Refused(_)), "{cmd}: {:?}", pushes(&cmd));
+        }
+        for end in ["xargs", "sed p", "sort", "rg x", "./head"] {
+            let cmd = format!("grep -h 'git push' notes.txt | {end}");
+            assert_ne!(pushes(&cmd), Parsed::NoPush, "{cmd}");
+        }
+    }
+
+    /// What stands before a shell counts for the push it runs: the folder, or git's own variables.
+    #[test]
+    fn a_push_from_a_shell_that_was_moved_goes_back() {
+        for cmd in [
+            "env -C app sh -c 'git push'",
+            "env --chdir=app nice bash -c 'git push origin HEAD'",
+            "env -C app timeout 5 bash -c 'if true; then git push; fi'",
+            "GIT_DIR=app/.git bash -c 'git push'",
+            "GIT_DIR=app/.git bash -c 'git pu\"sh\"'",
+            "env GIT_DIR=app/.git sh -c 'sh -c \"git push\"'",
+            "GIT_DIR=app/.git eval 'git push'",
+            "GIT_WORK_TREE=app bash -c \"trap 'git push' EXIT\"",
+            "sudo -D app sh -c 'git push'",
+            "env -C app flock f -c 'git push'",
+            "env -C app flock f git push",
+            "env -C app find . -maxdepth 0 -exec sh -c 'git push' \\;",
+            "env -C app sh <<'E'\ngit push\nE",
+            "GIT_DIR=app/.git sh retry.sh git push",
+            "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.worktree GIT_CONFIG_VALUE_0=app sh -c 'git push'",
+        ] {
+            assert!(matches!(pushes(cmd), Parsed::Refused(_)), "{cmd}: {:?}", pushes(cmd));
+        }
+        // Another variable moves nothing, and another word is no push
+        for cmd in ["GIT_TERMINAL_PROMPT=0 bash -c 'git push'", "GIT_SSH_COMMAND='ssh -i k' sh -c 'git push'", "NODE_ENV=production bash -c 'git push'", "bash -c 'env X=1 git push'"] {
+            assert_eq!(pushes(cmd), Parsed::Pushes(vec![one("HEAD", None)]), "{cmd}");
+        }
+        for cmd in ["env -C app bash -c 'npm run push-docs'", "env -C app bash -c 'git status'", "GIT_DIR=app/.git bash -c 'git log | head'", "env -C app bash -c 'git stash push -m x'", "env -C app docker push x/y"] {
+            assert_eq!(pushes(cmd), Parsed::NoPush, "{cmd}");
+        }
+    }
+
+    /// So does what stands behind a program kwant doesn't know, but before the shell.
+    #[test]
+    fn a_push_from_a_moved_shell_behind_another_program_goes_back() {
+        for cmd in [
+            "./retry.sh env -C app bash -c 'git push'",
+            "./retry.sh env GIT_DIR=app/.git bash -c 'git push'",
+            "bash retry.sh env --chdir app sh -ec 'git push origin HEAD'",
+            "nice ./retry.sh env -Capp bash -c 'git push'",
+            "./retry.sh env -Capp git push",
+            "env -Capp ./retry.sh bash -c 'git push'",
+            "npx retry -- env -C app nice bash -c 'git push'",
+            "./retry.sh env -C app bash ci.sh sh -c 'git push'",
+            "./retry.sh env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.worktree GIT_CONFIG_VALUE_0=app sh -c 'git push'",
+            // The shell gets a text, or another program gets it
+            "./retry.sh env -C app bash <<< 'git push'",
+            "./retry.sh env GIT_DIR=app/.git sh <<< 'git push'",
+            "./retry.sh env -C app flock f -c 'git push'",
+            "./retry.sh env -C app watch 'git push'",
+            "flock f -C app 'git push'",
+            "./retry.sh env P='git push origin main' bash -c '$P'",
+        ] {
+            assert!(matches!(pushes(cmd), Parsed::Refused(_)), "{cmd}: {:?}", pushes(cmd));
+        }
+        for cmd in ["./retry.sh bash -c 'git push'", "./retry.sh env X=1 bash -c 'git push'", "npx retry -- env GIT_TERMINAL_PROMPT=0 sh -c 'git push'"] {
+            assert_eq!(pushes(cmd), Parsed::Pushes(vec![one("HEAD", None)]), "{cmd}");
+        }
+        for cmd in ["./retry.sh env -C app bash -c 'npm run push-docs'", "./retry.sh env -C app git status", "./retry.sh push env -C app bash -c 'npm test'"] {
+            assert_eq!(pushes(cmd), Parsed::NoPush, "{cmd}");
+        }
+        // Lines around a match, not a folder
+        let read = pushes("rg 'git push origin juno-x' src");
+        for cmd in ["rg -C3 'git push origin juno-x' src", "env X=1 rg -C 3 'git push origin juno-x' src"] {
+            assert_eq!(pushes(cmd), read, "{cmd}");
+        }
+    }
+
+    /// So does a text another program runs in the folder it is told to go to.
+    #[test]
+    fn a_push_in_a_text_that_runs_in_another_folder_goes_back() {
+        for cmd in [
+            "pnpm -C app exec -c 'git push'",
+            "./at.sh -C app 'git push'",
+            "./at.sh -Capp 'git push'",
+            "./at.sh --chdir app 'git push'",
+            "./at.sh --chdir=app 'git push'",
+            "just -C \"$D\" 'git push'",
+            // A folder can be a year
+            "just -C 2024 'git push'",
+        ] {
+            assert!(matches!(pushes(cmd), Parsed::Refused(_)), "{cmd}: {:?}", pushes(cmd));
+        }
+        // Lines around a match, or a file for the headers
+        for cmd in ["rg -C 3 'git push' src", "rg -C3 'git push' src", "rg -C 120 'git push' src", "curl -D h.txt -d 'git push' http://localhost:3000"] {
+            assert_eq!(pushes(cmd), Parsed::Pushes(vec![one("HEAD", None)]), "{cmd}");
+        }
+        assert_eq!(pushes("pnpm -C app exec -c 'npm run push-docs'"), Parsed::NoPush);
+    }
+
+    /// The words behind a script are the script's to run.
+    #[test]
+    fn a_push_in_the_words_a_script_gets_counts() {
+        for cmd in [
+            "timeout 9 bash -c 'until \"$@\"; do sleep 1; done' -- git push origin main",
+            "bash -c 'exec \"$@\"' _ git push origin main",
+            "sh -c '\"$@\"' _ git push origin juno-x",
+            "sh -c 'cd app && \"$@\"' _ git push",
+            "bash -c '$0 \"$@\"' git push origin main",
+            "bash -c 'git \"$@\"' _ push origin main",
+            "bash -c 'eval \"$1\"' _ 'git push origin main'",
+            "bash -o pipefail -ec '\"$@\"' _ git pu'sh' origin main",
+            "bash -c 'echo \"$@\" > f; sh f' _ git push origin main",
+            "bash -s git push origin main <<< '\"$@\"'",
+            "bash /dev/stdin git push origin main <<< '\"$@\"'",
+            "find . -maxdepth 0 -exec sh -c '\"$@\"' _ git push origin main \\;",
+            // Or in what it is sent, or in a variable it is given
+            "bash -c 'sh' <<< 'git push origin main'",
+            "( sh ) <<< 'git push origin main'",
+            "P='git push origin main' bash -c '$P'",
+            "P='git push origin main' ./retry.sh bash -c '$P'",
+            "BASH_ENV=/dev/stdin bash -c : <<< 'git push origin main'",
+        ] {
+            assert_eq!(pushes(cmd), Parsed::Refused(C_UNREAD.into()), "{cmd}");
+        }
+        // A script from before is read like any other program that is given a command
+        let named = Parsed::Pushes(vec![one("juno-x", Some("juno-x"))]);
+        for cmd in ["sh retry.sh git push origin juno-x", "./retry.sh git push origin juno-x", "bash -x retry.sh git push origin juno-x", "sh retry.sh bash ci.sh git -c a=b push origin juno-x", "sh retry.sh sh ci.sh bash -c 'git push origin juno-x'", ". ./retry.sh git push origin juno-x"] {
+            assert_eq!(pushes(cmd), named, "{cmd}");
+        }
+        // However many hand it on
+        assert_eq!(pushes(&format!("{}git push origin juno-x -c", "sh x ".repeat(6000))), named);
+        for cmd in [
+            "bash -c 'npm run \"$1\"' _ test",
+            "sh -c 'cd \"$1\" && npm run \"$2\"' _ app push-docs",
+            "bash scripts/release.sh push",
+            "bash scripts/notify.sh 'pushed to main'",
+            "bash -c 'cat > notes.md' <<'E'\nrun git push later\nE",
+            "bash -s <<'E'\nnpm test\nE",
+        ] {
+            assert_eq!(pushes(cmd), Parsed::NoPush, "{cmd}");
+        }
+    }
+
+    /// `.` runs what it is sent, like a shell.
+    #[test]
+    fn a_push_in_a_text_that_is_sourced_goes_back() {
+        for cmd in [
+            ". /dev/stdin <<< 'git -C app push'",
+            "source /dev/stdin <<'E'\ngit -C app push origin HEAD\nE",
+            ". /dev/fd/0 <<< 'cd app; git push'",
+            ". /dev/stdin <<< 'git -C app pu\"sh\"'",
+            ". -- /dev//stdin <<< 'git push origin main'",
+            ". /proc/$$/fd/0 <<< 'git push origin main'",
+            "builtin source /dev/stdin <<< 'git push origin main'",
+            "( . /dev/stdin ) <<< 'git push origin main'",
+            ". /dev/stdin git push origin main <<< '\"$@\"'",
+        ] {
+            assert_eq!(pushes(cmd), Parsed::Refused(C_UNREAD.into()), "{cmd}");
+        }
+        for cmd in [". /dev/stdin <<< 'export A=1'", ". ./.env && npm run push-docs", "source venv/bin/activate && python push.py"] {
+            assert_eq!(pushes(cmd), Parsed::NoPush, "{cmd}");
+        }
+        assert_eq!(pushes("git push origin juno-x && . ./.env"), Parsed::Pushes(vec![one("juno-x", Some("juno-x"))]));
+    }
+
+    /// A bot can write anything: cut off anywhere, a command is still read.
+    #[test]
+    fn any_text_is_read_to_its_end() {
+        let odd = "env -\u{1f642}u\u{e9} A=\u{a0}'b\" git -C \"my \u{e9}pp\" push o$'r\\'i`g`in $((1<<2)) ${a:-$(git push)} <<'E' >&2 <(x) {a,b}\\\n\u{1f642}\nE\n#\u{e9} git push";
+        for (i, _) in odd.char_indices() {
+            for (from, to) in [(0, i), (i, odd.len())] {
+                pushes(&odd[from..to]);
+                prod_floor::shell_reason(&odd[from..to], &prod_floor::DevCtx::default());
+            }
+        }
+        assert!(matches!(pushes("env -\u{1f642} git push origin juno-x"), Parsed::Pushes(_)));
+    }
+
+    /// A long command is read once, not again at every step: eight times the text takes about
+    /// eight times as long, where reading it again took over fifty.
+    #[test]
+    fn a_long_command_is_read_in_time() {
+        for step in ["git push origin juno-x && ", "cd app; git push; ", "git -C \"my app\" push; ", "bash -c 'git push'; ", "`git push` ", "git push origin release/1; ", "cat <<E\ngit push\nE\n"] {
+            // The quickest of three, so a busy machine doesn't count
+            let took = |kb: usize| {
+                let command = step.repeat(kb * 1024 / step.len());
+                let once = || {
+                    let start = std::time::Instant::now();
+                    pushes(&command);
+                    prod_floor::shell_reason(&command, &prod_floor::DevCtx::default());
+                    start.elapsed()
+                };
+                (0..3).map(|_| once()).min().unwrap()
+            };
+            let fine = |(short, long): (Duration, Duration)| long < short * 24 || long < Duration::from_secs(1);
+            let first = (took(2), took(16));
+            assert!(fine(first) || fine((took(2), took(16))), "{step:?}: {first:?}, and too long again");
+        }
     }
 
     /// Where a redirect goes is no branch, and a copied stream (`2>&1`) is no step of its own.
@@ -4580,7 +4960,6 @@ mod tests {
         for cmd in ["git push origin juno-x 2>&1", "git push origin 2>&1 juno-x", "git push 2>&1 origin juno-x", "git push > log origin juno-x", "git push origin >&2 juno-x"] {
             assert_eq!(pushes(cmd), named, "{cmd}");
         }
-        assert_eq!(pushes("git push origin a 2>&1 && git push origin b 2>&1"), Parsed::Pushes(vec![one("a", Some("a")), one("b", Some("b"))]));
         assert_eq!(pushes("cd app 2>&1 && git push origin juno-x"), Parsed::Pushes(vec![Push { dir: PathBuf::from("app"), src: "juno-x".into(), dst: Some("juno-x".into()) }]));
         // What runs before it still counts
         for cmd in ["make fmt 2>&1 && git push origin juno-x", "echo x 2>&1 && git push origin juno-x"] {
@@ -5170,6 +5549,8 @@ mod friction_tests {
             let (cds, remote) = pin_parts(&cmd, sha, "feat/x", true, Some(&folder)).unwrap_or_else(|| panic!("{cmd}"));
             assert_eq!(pinned_text(&cds, &remote, sha, "feat/x"), format!("{pinned} && git push origin {sha}:refs/heads/feat/x"), "{cmd}");
         }
+        assert_eq!(pushes_in("cd \"my app && git push origin feat/x", Some(&folder)), Parsed::Refused(C_UNREAD.into()), "a quote that never closes");
+        assert_eq!(pushes_in("cd my\\ app && git push origin feat/x", Some(&folder)), push_in("my app"));
         // Out of the folder, or a path the shell would expand or read another way: still refused
         std::fs::create_dir_all(base.join("other app")).unwrap();
         for cd in [
@@ -5179,7 +5560,6 @@ mod friction_tests {
             "cd \"my `pwd`\"".to_string(),
             "cd 'my \"app'".to_string(),
             "cd \"my\\ app\"".to_string(),
-            "cd \"my app".to_string(),
             "cd \"my app\"\u{a0}".to_string(),
         ] {
             let cmd = format!("{cd} && git push origin feat/x");
@@ -5247,7 +5627,10 @@ mod friction_tests {
                 assert_eq!(pushes_in(&cmd, Some(&folder)), Parsed::Refused(C_UNREAD.into()), "{cmd}");
             }
         }
-        for cmd in ["env -C web git push origin feat/x", "GIT_DIR=web/.git git push origin feat/x"] {
+        for cmd in ["env -C web git push origin feat/x", "env -iCweb git push origin feat/x", "env --chdir=web A=1 git push origin feat/x", "nice env --chdir web git push origin feat/x", "git -C w'eb' push origin feat/x"] {
+            assert_eq!(pushes_in(cmd, Some(&folder)), push_in("web"), "{cmd}");
+        }
+        for cmd in ["GIT_DIR=web/.git git push origin feat/x", "sudo -D web git push origin feat/x"] {
             assert!(matches!(pushes_in(cmd, Some(&folder)), Parsed::Refused(why) if why.contains("run `git push` from inside the repo folder")), "{cmd}");
         }
         for cmd in ["git -C \"my app\" status", "git -C \"my app\" commit -m 'push it'", "git -C \"my app status"] {
