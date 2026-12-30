@@ -326,7 +326,11 @@ export const ProdFloorCard: React.FC<ProdFloorCardProps> = ({
         </pre>
       </div>
 
-      {floor.blast.length > 0 && <BlastRadius rows={floor.blast.map(([label, value]) => ({ key: label, label, value: <BlastValue label={label} value={value} /> }))} />}
+      {floor.blast.length > 0 && <BlastRadius rows={floor.blast.map(([label, value], i) => {
+        // A command with several other steps has several "Also" rows: Also, Also 2, …
+        const before = floor.blast.slice(0, i).filter(([l]) => l === label).length;
+        return { key: before ? `${label} ${before + 1}` : label, label, value: <BlastValue label={label} value={value} /> };
+      })} />}
 
       <div data-backup-row={view.case} aria-live="polite" className={`mb-3 flex items-start gap-2 rounded-lg border px-3 py-2 text-meta ${ROW[view.tone]}`}>
         <span className="dv-led mt-[5px]" data-s={floorLed(view.tone, view.case)} data-backup-led aria-hidden="true" />
