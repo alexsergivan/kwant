@@ -3184,6 +3184,12 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     };
   }, []);
   const [stripFocusKey, setStripFocusKey] = useState(0);
+  // The question a tapped card or row named, for the strip to open on. It lasts one render, the one that opens the chat:
+  // so it counts once, the same card works again, and nothing waits for a later chat.
+  const [stripOpensOn, setStripOpensOn] = useState<string | null>(null);
+  useEffect(() => {
+    if (stripOpensOn !== null) setStripOpensOn(null);
+  }, [stripOpensOn]);
   // The messages the chat shows now (the latest page, or a history window), and the pending landing.
   const shownMessagesRef = useRef<ChatMessage[]>([]);
   const highlightRef = useRef<string | null>(null);
@@ -3234,6 +3240,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     // not only approvals, and the landing gets the ring.
     if (!openPlace({ channel_id: t.channel_id, kwant_id: t.kwant_id, thread_id: t.thread_id, card_id: t.focus })) return;
     setRingId(t.focus);
+    setStripOpensOn(item.id);
     // Enter on a row: focus goes to the strip, so a screen reader reads the ask and Tab reaches its button.
     if (keyboardOpenRef.current) setStripFocusKey((k) => k + 1);
     // Older than the latest page: once the chat has loaded, load the messages around it and ring it. Not
@@ -5469,6 +5476,11 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     }
     setPhoneView('chat');
   };
+  /** A bot's own row opens its chat, the strip on the question the row names. */
+  const openBotRow = (k: Kwant) => {
+    handleSelectKwant(k);
+    setStripOpensOn(attention?.find((a) => a.kwant.id === k.id)?.needs?.item?.id ?? null);
+  };
   /** Where a waiting bot's ask opens, as its sidebar row does (Sidebar openAttention). */
   const openAttention = (a: AttentionRow<Kwant>) => {
     if (a.needs) return openNeedsRow(a.needs);
@@ -5590,7 +5602,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       needsYouRows={isPhone && section === 'chats' ? needsYouRows(awayItems, needsYouByKwant, new Set(kwants.map((k) => k.id)), needsYouToolsByKwant) : undefined}
       attention={attention}
       onOpenNeedsYou={openNeedsRow}
-      onSelectKwant={handleSelectKwant}
+      onSelectKwant={openBotRow}
       onSelectChannel={handleSelectChannel}
       onSelectTeam={handleSelectTeam}
       onUpdateTeamMembers={handleUpdateTeamMembers}
@@ -5879,6 +5891,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       onShow={(item, o) => findAsk(item, o?.quiet)}
       onOpenInbox={() => showPage('inbox', 'new')}
       focusKey={stripFocusKey}
+      opensOn={stripOpensOn}
       hereKey={askHereKey}
       phone={isPhone}
     />
