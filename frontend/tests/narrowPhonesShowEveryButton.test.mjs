@@ -67,8 +67,8 @@ describe('narrow phones show every button', { skip }, () => {
   const errors = [];
   before(async () => {
     assert.ok(chrome, 'no Chrome or Chromium on this computer: set CHROMIUM to its path');
-    const [app, list, opened] = await Promise.all([buildApp(ENTRY), buildPage(), chromium.launch({ executablePath: chrome, args: ['--no-sandbox'] })]);
-    browser = opened;
+    browser = await chromium.launch({ executablePath: chrome, args: ['--no-sandbox'] }); // first, so that it is closed when a build fails
+    const [app, list] = await Promise.all([buildApp(ENTRY), buildPage()]);
     accounts = await openPage(browser, list, { width: 390, touch: true });
     [phone, desk] = await Promise.all([true, false].map((hasTouch) => open(app, hasTouch)));
   });
