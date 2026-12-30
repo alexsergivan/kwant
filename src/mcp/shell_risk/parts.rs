@@ -1319,7 +1319,10 @@ mod tests {
 
     #[test]
     fn versions_and_double_colons_run() {
-        all_run(&["node --version", "node -v", "python3 --version", "python3 -V", "git commit -m 'std::string'", "git log --grep a::b"]);
+        all_run(&["node --version", "node -v", "python3 --version", "python3 -V", "git commit -m 'std::string'", "git log --grep std::string"]);
+        // On Windows one letter and a colon is a drive (`a:`), so there the word is a path elsewhere
+        let one_letter = &["git log --grep a::b"];
+        if cfg!(windows) { all_ask(one_letter) } else { all_run(one_letter) }
         all_ask(&["python3 -v", "node", "git clone ext::sh", "git fetch ext::sh"]);
     }
 
