@@ -13,5 +13,9 @@ export const endedWinner = <W extends { points: number }>(b: { kit: string; ende
   return w && (b.kit === 'gather' || somebodyWon(w.points)) ? w : null;
 };
 
+/** The place of each row: equal points share one and the next skips, 1, 1, 3, as the quiz engine ranks
+ * (engine.rs). Only a quiz has such a list: a block with a vote's part and results is refused (validPocket). */
+export const placesOf = (rows: { points: number }[]): number[] => rows.map((r) => 1 + rows.filter((o) => o.points > r.points).length);
+
 /** "1 point", "0 points", "3 points": the word after the number. */
 export const pointWord = (n: number): 'point' | 'points' => (n === 1 ? 'point' : 'points');

@@ -55,7 +55,7 @@ import { DeskCard, validDesk } from './PocketDesk';
 import { QueueCard, validQueue } from './PocketQueue';
 import { SplitCard, validSplit } from './PocketSplit';
 import { MadeChips, MadeSection, madeView, useMadeApp } from './PocketMade';
-import { endedWinner, pointWord, somebodyWon, winVerb } from '../../winVerb';
+import { endedWinner, placesOf, pointWord, somebodyWon, winVerb } from '../../winVerb';
 import type { RendererProps } from './registry';
 
 // ---------------------------------------------------------------------------------------------------
@@ -1236,6 +1236,7 @@ const ResultsCard: React.FC<{ block: PocketBlock; results: PocketResults; ask: (
   const deleted = done?.kind === 'ok';
   const [win, ...rest] = results.teams;
   const line = winLine(results.teams);
+  const places = placesOf(results.teams);
   const winPalette = teamPalette(win, 0);
   const startAt = Math.max(0, TEAM_PALETTES.indexOf(winPalette as (typeof TEAM_PALETTES)[number]));
   // One winner: a creature per member of the team. A tie: one per winner, each in its own row's colour. At most four.
@@ -1299,7 +1300,7 @@ const ResultsCard: React.FC<{ block: PocketBlock; results: PocketResults; ask: (
             <tbody>
               {[win, ...rest].map((t, i) => (
                 <tr key={`${t.name}-${i}`} className={`border-b border-hairline ${line && t.points === win.points ? 'bg-sky-500/[0.10] font-semibold text-zinc-50' : 'text-zinc-200'}`}>
-                  <td className="py-2 pl-2 tabular-nums">{i + 1}</td>
+                  <td className="py-2 pl-2 tabular-nums">{places[i]}</td>
                   <td className="py-2">
                     <span className="flex items-center gap-2">
                       {/* The team's colour: its creature's body colour, from the avatar palettes. */}
@@ -1550,7 +1551,7 @@ const QuizPocket: React.FC<RendererProps<PocketBlock>> = ({ block: chatBlock, as
       await pocketApi.end(block.code);
       // The chip turns Ended with the line, not at the next read (Mira D3).
       if (kind === 'end') setBox({ code: block.code, state: 'ended', endedAt: new Date().toISOString(), join: null });
-      setDone({ kind: 'ok', text: kind === 'end' ? (made ? `Ended. Nobody can open ${block.name} now.` : 'Ended. Quizmaster is posting the winners in this chat.') : `Stopped. Nobody can join ${block.name} now.` });
+      setDone({ kind: 'ok', text: kind === 'end' ? (made ? `Ended. Nobody can open ${block.name} now.` : 'Ended. Quizmaster is posting the results in this chat.') : `Stopped. Nobody can join ${block.name} now.` });
       setConfirm(null);
     } catch (e) {
       setDone({ kind: 'error', text: `Couldn't ${kind === 'end' ? (made ? 'end it' : 'end the quiz') : 'stop it'}: ${e instanceof PocketApiError ? e.message : 'something went wrong.'} Try again.` });
