@@ -423,18 +423,23 @@ pub fn grok_edit_rules(folder: Option<&Path>, plan_lock: Option<&[String]>) -> V
 
 /// claude's own product features that would work outside kwnt, where the person can't see or
 /// undo them: its scheduler (cron, wake-ups, the `schedule`/`loop` skills, cloud routines), push
-/// notifications, and messaging other claude sessions. kwnt has its own routines and teammates.
+/// notifications, messaging other claude sessions, and its background watches (`Monitor`). kwnt
+/// has its own routines, follow-ups and teammates.
 pub const CLAUDE_DISALLOWED_TOOLS: &[&str] = &[
     "CronCreate",
     "CronDelete",
     "CronList",
     "ScheduleWakeup",
     "RemoteTrigger",
+    "Monitor",
     "PushNotification",
     "ListAgents",
     "SendMessage",
     "Skill(schedule)",
     "Skill(loop)",
+    // Its git worktrees: a bot works in its own folder. Goes with `mcp::own_folder`: change both or neither
+    "EnterWorktree",
+    "ExitWorktree",
 ];
 
 /// grok's own scheduler, for the same reason. Its subagents are already off (`--no-subagents`).
@@ -447,9 +452,45 @@ pub const GROK_DISALLOWED_TOOLS: &[&str] = &["SchedulerCreate", "SchedulerDelete
 /// drops and would stop every turn.
 pub const CODEX_DISABLED_FEATURES: &[&str] = &["in_app_local_automation", "memories"];
 
+/// claude's second shell on Windows. kwant's bots run their commands in Git's bash, so it is off
+/// there, with Git installed or not. Goes with the hooks' form on Windows (`cli_hooks::settings`):
+/// change both or neither.
+const CLAUDE_POWERSHELL: &str = "PowerShell";
+
+/// Tells claude on Windows which bash is Git's (it also looks for one itself).
+const CLAUDE_BASH_ENV: &str = "CLAUDE_CODE_GIT_BASH_PATH";
+
+/// On Windows, Git's bash, when it is there: claude runs a bot's commands in it, as kwant's own
+/// shell does. `None` on other systems, where claude uses the system's bash.
+fn claude_bash() -> Option<std::path::PathBuf> {
+    #[cfg(windows)]
+    return crate::tools::shell::git_bash();
+    #[cfg(not(windows))]
+    None
+}
+
 /// One `--disallowedTools` value: claude reads a comma-separated list.
 pub fn claude_disallowed_args() -> [String; 2] {
-    ["--disallowedTools".into(), CLAUDE_DISALLOWED_TOOLS.join(",")]
+    claude_disallowed_on(cfg!(windows))
+}
+
+/// [`claude_disallowed_args`] on Windows or not, so both are tested everywhere.
+fn claude_disallowed_on(windows: bool) -> [String; 2] {
+    let more = windows.then_some(CLAUDE_POWERSHELL);
+    ["--disallowedTools".into(), CLAUDE_DISALLOWED_TOOLS.iter().copied().chain(more).collect::<Vec<_>>().join(",")]
+}
+
+/// The prompt's line for a claude turn with its own tools on a Windows computer without Git's bash:
+/// it has no shell, so the bot can tell the person what to install.
+fn no_shell_line(windows: bool, gits_bash: bool, own_tools: bool) -> String {
+    if !windows || gits_bash || !own_tools {
+        return String::new();
+    }
+    format!(
+        "\n\nThis computer has no shell for you yet, so you can't run commands (Bash); your other tools work. \
+When a step needs a command, tell the person: {}",
+        crate::tools::shell::GIT_MISSING
+    )
 }
 
 pub fn grok_disallowed_args() -> [String; 2] {
@@ -968,6 +1009,17 @@ impl CliDriver {
         self
     }
 
+    /// The Claude home of the sign-in profile the turn runs on, if it runs on one.
+    fn profile_claude_home(&self) -> Option<std::path::PathBuf> {
+        let env = self.profile_env.as_ref()?;
+        env.set.iter().find(|(k, _)| k == "CLAUDE_CONFIG_DIR").map(|(_, v)| std::path::PathBuf::from(v))
+    }
+
+    /// Where claude keeps its files when it runs on this computer.
+    fn claude_home(&self) -> Option<std::path::PathBuf> {
+        self.profile_claude_home().or_else(|| crate::profiles::Engine::Claude.system_home())
+    }
+
     /// Arguments for a turn on this computer (not in the VM): the profile's overrides and, for
     /// Claude on a Mac, the local hardening ([`super::mac_local`]), as one `--settings` object.
     fn local_settings_args(&self, is_mac: bool) -> Vec<String> {
@@ -975,10 +1027,7 @@ impl CliDriver {
         if !super::mac_local::applies(is_mac, &self.tool_kind, false) {
             return args;
         }
-        let profile_home = self.profile_env.as_ref().and_then(|e| {
-            e.set.iter().find(|(k, _)| k == "CLAUDE_CONFIG_DIR").map(|(_, v)| std::path::PathBuf::from(v))
-        });
-        let Some(places) = super::mac_local::Places::here(profile_home) else {
+        let Some(places) = super::mac_local::Places::here(self.profile_claude_home()) else {
             tracing::warn!("no home folder: Claude runs without the Mac hardening");
             return args;
         };
@@ -1439,6 +1488,8 @@ const CLAUDE_PLAIN_MAX: usize = 8 * 1024 * 1024;
 const CLAUDE_SHOWN_ARGS_MAX: usize = 2000;
 /// Turns on claude's task tools (Claude Code 2.1): checked in its 2.1.353 build, Dec 19 2026.
 pub const CLAUDE_TASK_TOOLS_ENV: &str = "CLAUDE_CODE_ENABLE_TODO_TOOLS";
+/// Each of claude's Bash calls starts in the bot's folder, wherever the last one went.
+pub const CLAUDE_STAY_IN_FOLDER_ENV: &str = "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR";
 /// Longest input kept on a plan tool's call (`TodoWrite`), so a long to-do list reaches the plan
 /// whole: 50 items of a 160-character text and active form, with room to spare.
 const CLAUDE_PLAN_ARGS_MAX: usize = 24_000;
@@ -2074,6 +2125,8 @@ impl Driver for CliDriver {
         // What claude and codex read from stdin: Linux refuses a single argument of 128 KiB or
         // more, and a long chat's prompt can be longer
         let mut stdin_prompt: Option<String> = None;
+        // Claude's own copy of this turn (`session_files`): deleted when the turn ends, however it does
+        let mut session_files: Option<super::session_files::SessionFiles> = None;
         // Lives until the CLI exits; dropping it deletes the per-turn MCP config file.
         let mut _mcp_config: Option<crate::mcp::cli_config::ConfigFile> = None;
         // 21d: the curl config claude's repeat-guard hooks post through; lives as long as the CLI
@@ -2274,9 +2327,19 @@ impl Driver for CliDriver {
                 // config) would approve Bash itself and never ask kwnt, so no card and no record.
                 // A held run (no-tools-unblocks L4) denies every call that would ask instead
                 cmd.arg("--permission-mode").arg(if held { CLAUDE_HELD_PERMISSION_MODE } else { "default" });
+                if self.tool_kind == "claude" {
+                    let home = match &isolated {
+                        Some(t) => Some(t.claude_home()),
+                        None => self.claude_home(),
+                    };
+                    session_files = home.map(super::session_files::SessionFiles::new);
+                    if let Some(files) = &session_files {
+                        cmd.args(files.args());
+                    }
+                }
                 // Each Bash call starts in the bot's folder, so a `cd` kwnt approved once doesn't
                 // carry later commands somewhere "Ask only when risky" never judged
-                cmd.env("CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR", "1");
+                cmd.env(CLAUDE_STAY_IN_FOLDER_ENV, "1");
                 // Work transparency: claude's task tools (TaskCreate, TaskUpdate, TaskList,
                 // TaskGet) keep its plan one task per call, and kwnt shows it (`task_tools`).
                 // Tracking only, like TodoWrite; deferred, so the tool list grows ~26 tokens
@@ -2292,6 +2355,13 @@ impl Driver for CliDriver {
                 }
                 // kwnt's routines and teammates, never claude's own scheduler or sessions
                 cmd.args(claude_disallowed_args());
+                // The bash kwant found, so both use the same one. A VM turn has the VM's own
+                let gits_bash = if isolated.is_none() { claude_bash() } else { None };
+                if let Some(bash) = &gits_bash {
+                    cmd.env(CLAUDE_BASH_ENV, bash);
+                }
+                let own_tools = !input.no_tools && !input.mcp.as_ref().is_some_and(|c| c.kwnt_only);
+                let no_shell = no_shell_line(cfg!(windows) && isolated.is_none(), gits_bash.is_some(), own_tools);
                 if input.no_tools || input.mcp.as_ref().is_some_and(|c| c.kwnt_only) {
                     // No built-in tools or skills; no MCP server either, as `input.mcp` is None.
                     // B1: a customer's turn keeps only kwnt's own servers (`--strict-mcp-config`
@@ -2380,7 +2450,7 @@ impl Driver for CliDriver {
                         }
                     }
                 }
-                cmd.arg("--append-system-prompt").arg(claude_system_prompt(&system_prompt, &input));
+                cmd.arg("--append-system-prompt").arg(claude_system_prompt(&system_prompt, &input) + &no_shell);
                 // JSON lines as claude works, ending in one result that tells a usage limit or
                 // sign-out apart from a reply; partial messages keep a long answer from looking stalled
                 cmd.arg("--output-format").arg("stream-json").arg("--verbose").arg("--include-partial-messages");
@@ -2388,6 +2458,8 @@ impl Driver for CliDriver {
                 // and any prompt after it (QA 21d round 3)
                 if isolated.is_none() {
                     let mut settings = self.local_settings_args(cfg!(target_os = "macos"));
+                    // Here too: the `env` in the person's own claude settings beats the environment
+                    super::mac_local::merge_settings_arg(&mut settings, serde_json::json!({ "env": { CLAUDE_STAY_IN_FOLDER_ENV: "1" } }));
                     if let Some(hook) = &repeat_hook {
                         // 21d: in the same one `--settings`, joined with any hooks already there
                         super::mac_local::merge_settings_arg(&mut settings, crate::mcp::cli_hooks::settings(&hook.path, builtins_hook, media_hook));
@@ -2466,6 +2538,9 @@ impl Driver for CliDriver {
                 group.disarm();
                 // Something the CLI left running may still hold its stdin open, unread
                 drop(feed);
+                if let Some(files) = session_files.take() {
+                    files.clear().await;
+                }
                 if input.no_tools {
                     let problem = if is_codex {
                         codex_stream.used_tools().then(|| "used a tool".to_string())
@@ -3409,7 +3484,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
         let [flag, list] = claude_disallowed_args();
         assert_eq!(flag, "--disallowedTools");
         let tools: Vec<&str> = list.split(',').collect();
-        for tool in ["CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "RemoteTrigger", "PushNotification", "Skill(schedule)", "Skill(loop)"] {
+        for tool in ["CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "RemoteTrigger", "Monitor", "PushNotification", "Skill(schedule)", "Skill(loop)"] {
             assert!(tools.contains(&tool), "{tool} missing from {list}");
         }
         // kwnt's own tools and claude's lookups stay usable
@@ -3424,6 +3499,39 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             let table: toml::Table = pair.parse().unwrap();
             assert_eq!(table["features"].as_table().unwrap().values().next(), Some(&toml::Value::Boolean(false)), "{pair}");
         }
+    }
+
+    #[test]
+    fn claude_starts_no_worktree_of_its_own() {
+        for windows in [false, true] {
+            let [_, list] = claude_disallowed_on(windows);
+            let off: Vec<&str> = list.split(',').collect();
+            assert!(off.contains(&"EnterWorktree") && off.contains(&"ExitWorktree"), "{list}");
+            // Helpers stay
+            assert!(!off.iter().any(|t| ["Bash", "Task", "Agent", "Workflow"].contains(t)), "{list}");
+        }
+    }
+
+    #[test]
+    fn claude_runs_commands_in_bash_only_on_windows_too() {
+        let off = |windows: bool| claude_disallowed_on(windows)[1].split(',').map(str::to_string).collect::<Vec<_>>();
+        assert!(off(true).contains(&"PowerShell".to_string()), "with Git's bash or without");
+        assert_eq!(off(false), CLAUDE_DISALLOWED_TOOLS, "Linux and Mac: as before");
+        assert!(!off(true).contains(&"Bash".to_string()));
+        for tool in CLAUDE_DISALLOWED_TOOLS {
+            assert!(off(true).contains(&tool.to_string()), "{tool}");
+        }
+        assert_eq!(claude_disallowed_args(), claude_disallowed_on(cfg!(windows)));
+        assert!(cfg!(windows) || claude_bash().is_none());
+    }
+
+    #[test]
+    fn a_claude_bot_without_gits_bash_can_say_what_to_install() {
+        let line = no_shell_line(true, false, true);
+        assert!(line.contains(crate::tools::shell::GIT_MISSING), "{line}");
+        assert_eq!(no_shell_line(true, true, true), "", "Git's bash is there");
+        assert_eq!(no_shell_line(false, false, true), "", "Linux, Mac and a VM have their own bash");
+        assert_eq!(no_shell_line(true, false, false), "", "a turn without claude's own tools");
     }
 
     #[test]
@@ -3899,20 +4007,124 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             assert_eq!(one("grok", false, true), Vec::<String>::new());
         }
 
-        /// The flag reaches the CLI: on macOS the fake claude sees one `--settings` with the deny
-        /// rules; elsewhere it sees none (no profile)
+        /// The flag reaches the CLI: the fake claude sees one `--settings`, on macOS with the deny
+        /// rules
         #[tokio::test]
         async fn the_hardening_reaches_claudes_command_line_on_a_mac_only() {
             let fake = Fake::new("claude", &format!("{RECORD}\necho '{CLAUDE_RESULT}'"));
             fake.run(turn(false)).await.unwrap();
             let argv = fake.argv();
             let settings: Vec<&String> = argv.windows(2).filter(|w| w[0] == "--settings").map(|w| &w[1]).collect();
+            assert_eq!(settings.len(), 1, "{argv:?}");
             if cfg!(target_os = "macos") {
-                assert_eq!(settings.len(), 1, "{argv:?}");
                 assert!(settings[0].contains("\"deny\"") && settings[0].contains(".claude/**"), "{argv:?}");
             } else {
-                assert!(settings.is_empty(), "{argv:?}");
+                assert!(!settings[0].contains("\"deny\""), "{argv:?}");
             }
+        }
+
+        /// Every claude turn on this computer hands over the folder switch in its one `--settings`,
+        /// with or without hooks and tools; a profile's overrides and the hooks stay in it.
+        #[tokio::test]
+        async fn every_claude_turn_here_stays_in_the_bots_folder() {
+            let (cfg, profile) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let with_mcp = |kwnt_only: bool| TurnInput {
+                mcp: Some(crate::mcp::McpTurnContext {
+                    permission_url: Some("http://127.0.0.1:8790/api/mcp/permission/tokTOK123".into()),
+                    kwnt_only,
+                    ..mcp_context(cfg.path())
+                }),
+                ..turn(false)
+            };
+            for (name, input, hooks) in [
+                ("with hooks", with_mcp(false), true),
+                ("no MCP", turn(false), false),
+                ("a customer's", with_mcp(true), false),
+                ("no tools", turn(true), false),
+            ] {
+                for with_profile in [false, true] {
+                    let fake = Fake::new("claude", &format!("{RECORD}\necho '{CLAUDE_INIT_EMPTY}'\necho '{CLAUDE_RESULT}'"));
+                    let mut driver = fake.driver();
+                    if with_profile {
+                        driver = driver.with_profile_home(crate::profiles::Engine::Claude, profile.path().to_path_buf());
+                    }
+                    let (tx, mut rx) = mpsc::channel(256);
+                    let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
+                    // Only the command line counts here, not what each kind of turn makes of the reply
+                    let _ = driver.stream_turn(input.clone(), tx).await;
+                    drain.await.unwrap();
+                    let argv = fake.argv();
+                    let settings: Vec<&String> = argv.windows(2).filter(|w| w[0] == "--settings").map(|w| &w[1]).collect();
+                    assert_eq!(settings.len(), 1, "{name}: {argv:?}");
+                    let v: serde_json::Value = serde_json::from_str(settings[0]).unwrap();
+                    assert_eq!(v["env"][CLAUDE_STAY_IN_FOLDER_ENV], "1", "{name}: {v}");
+                    assert_eq!(v["env"].get("ANTHROPIC_BASE_URL").is_some(), with_profile, "{name}, the profile's overrides: {v}");
+                    assert_eq!(v["hooks"]["PreToolUse"].is_array(), hooks, "{name}: {v}");
+                }
+            }
+        }
+
+        /// A claude (or other CLI) that leaves a session file, tool output and a plan in its home,
+        /// under the id it was given or one of its own (`own-id`), then runs `end`.
+        fn keeps_sessions(kind: &'static str, end: &str) -> Fake {
+            let body = r#"
+                id=own-id; prev=
+                for a in "$@"; do [ "$prev" = --session-id ] && id=$a; prev=$a; done
+                h={dir}/home
+                mkdir -p "$h/projects/-w/$id/tool-results" "$h/tasks/$id"
+                echo said > "$h/projects/-w/$id.jsonl"; echo long > "$h/projects/-w/$id/tool-results/a.txt"; echo plan > "$h/tasks/$id/1.json"
+                echo "$id" >> {dir}/ids
+            "#;
+            Fake::new(kind, &format!("{RECORD}\n{READ_PROMPT}\n{body}\n{end}"))
+        }
+
+        /// claude-keeps-no-session-files: claude's own copy of the turn goes when the turn ends,
+        /// after a reply, an error result or a crash; a session that was there before stays
+        #[tokio::test]
+        async fn a_claude_turn_leaves_no_session_files_however_it_ends() {
+            let error = r#"echo '{"type":"result","is_error":true,"num_turns":2,"result":"API Error: 400"}'"#;
+            let reply = format!("echo '{CLAUDE_RESULT}'");
+            for end in [reply.as_str(), error, "exit 3"] {
+                let fake = keeps_sessions("claude", end);
+                let home = fake.path("home");
+                std::fs::create_dir_all(home.join("projects/-w")).unwrap();
+                std::fs::write(home.join("projects/-w/mine.jsonl"), "mine").unwrap();
+                let driver = fake.driver().with_profile_home(crate::profiles::Engine::Claude, home.clone());
+                let (tx, mut rx) = mpsc::channel(256);
+                let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
+                let _ = driver.stream_turn(turn(false), tx).await;
+                drain.await.unwrap();
+                assert!(fake.path("ids").exists(), "it ran and wrote its files: {end}");
+                let left = |d: &str| -> Vec<_> { std::fs::read_dir(home.join(d)).unwrap().flatten().map(|e| e.file_name()).collect() };
+                assert_eq!(left("projects/-w"), ["mine.jsonl"], "{end}");
+                assert!(left("tasks").is_empty(), "{end}: {:?}", left("tasks"));
+            }
+        }
+
+        /// Each claude run gets an id of its own. Never `--no-session-persistence`: with it claude
+        /// 2.1.358 saves a connected tool's files where kwnt can't find them
+        #[tokio::test]
+        async fn each_claude_run_gets_a_session_id_of_its_own() {
+            let mut ids = std::collections::HashSet::new();
+            for _ in 0..2 {
+                let fake = Fake::new("claude", &format!("{RECORD}\necho '{CLAUDE_RESULT}'"));
+                fake.run(turn(false)).await.unwrap();
+                let argv = fake.argv();
+                let at = argv.iter().position(|a| a == "--session-id").unwrap_or_else(|| panic!("no session id: {argv:?}"));
+                assert!(uuid::Uuid::parse_str(&argv[at + 1]).is_ok(), "{argv:?}");
+                assert!(!argv.iter().any(|a| a == "--no-session-persistence"), "{argv:?}");
+                ids.insert(argv[at + 1].clone());
+            }
+            assert_eq!(ids.len(), 2, "{ids:?}");
+        }
+
+        /// Another CLI started the same way may not know the option, and its files are its own
+        #[tokio::test]
+        async fn another_cli_gets_no_session_id_and_keeps_its_files() {
+            let fake = keeps_sessions("other", "echo hello");
+            fake.run(turn(false)).await.unwrap();
+            assert!(!fake.argv().iter().any(|a| a == "--session-id"), "{:?}", fake.argv());
+            assert!(fake.path("home/projects/-w/own-id.jsonl").exists());
         }
 
         /// 21d: a claude turn with kwnt's tools gets the repeat guard's three hooks in its one

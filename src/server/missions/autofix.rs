@@ -314,6 +314,8 @@ fn fix_text(class: &str) -> Option<&'static str> {
 
 const MASK: &str = "[redacted]";
 
+const KEY_PREFIXES: [&str; 8] = ["sk-", "xai-", "sess-", "ghp_", "gho_", "github_pat_", "xox", "AKIA"];
+
 /// Masks anything that looks like a key, token or password, line by line, and is safe to run
 /// twice. Three rules, each kept narrow so that command names, paths and ids stay readable:
 /// a labelled value of any length (`password=x`, `--token x`, `Authorization: Basic x`,
@@ -334,7 +336,7 @@ pub fn redact(text: &str) -> String {
                 let tail = &rest[start..];
                 let end = tail.find(|c: char| !word(c)).unwrap_or(tail.len());
                 let w = &tail[..end];
-                let prefixed = ["sk-", "xai-", "sess-", "ghp_", "gho_", "github_pat_", "xox", "AKIA"].iter().any(|p| w.starts_with(p)) && w.len() > 8;
+                let prefixed = KEY_PREFIXES.iter().any(|p| w.starts_with(p)) && w.len() > 8;
                 out.push_str(if prefixed || bare_secret(w) { MASK } else { w });
                 rest = &tail[end..];
             }
@@ -343,6 +345,36 @@ pub fn redact(text: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// [`redact`] for what a second bot is given to check, also where a key is only a part of a word, as
+/// in a link ([`mask_key_parts`]).
+pub(super) fn redact_quoted(text: &str) -> String {
+    mask_key_parts(&redact(text))
+}
+
+/// [`redact_quoted`] for the path of a file, where a part that only reads as random stays: a hashed
+/// name is how its reader finds the file.
+pub(super) fn redact_path(path: &str) -> String {
+    mask_key_parts(&crate::profiles::classify::mask_credentials(path))
+}
+
+/// Masks every part of a word, link or path that starts like a key and has a long run of letters and
+/// digits. `sk-notes-2026` is a name.
+fn mask_key_parts(text: &str) -> String {
+    let part = |c: char| c.is_ascii_alphanumeric() || "-_".contains(c);
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find(part) {
+        let (before, tail) = rest.split_at(start);
+        let (p, after) = tail.split_at(tail.find(|c: char| !part(c)).unwrap_or(tail.len()));
+        let key = KEY_PREFIXES.iter().any(|k| p.starts_with(k)) && p.split(['-', '_']).any(|run| run.len() >= 16);
+        out.push_str(before);
+        out.push_str(if key { MASK } else { p });
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 /// [`redact`] for a text shown as a failure: its links are masked too ([`mask_links`]). Not part of
@@ -669,9 +701,10 @@ fn bare_secret(w: &str) -> bool {
 /// (`Zq8VwK3mT9pL2rX7nB4c`, a hex key), while names built from words and a number
 /// (`nonexistent_cmd_xyz_ev10`, `MyServiceV2HealthCheck2026`) break into long ones. A piece ends
 /// where digits meet letters or a lower-case letter meets an upper-case one; a capital followed
-/// by lower case letters is one piece (`Health`). A UUID is an id, not a secret.
+/// by lower case letters is one piece (`Health`). A UUID is an id, not a secret, also at the end of a
+/// sentence.
 fn looks_random(w: &str) -> bool {
-    !is_uuid(w) && breaks_into_pieces(w, 3)
+    !is_uuid(w.trim_end_matches('.')) && breaks_into_pieces(w, 3)
 }
 
 /// At least 20 letters and digits, both among them, in pieces shorter than `len` on average.
@@ -1751,11 +1784,11 @@ mod tests {
 
     #[tokio::test]
     async fn an_http_check_on_a_closed_port_is_transient_and_waits() {
-        let port = {
-            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            l.local_addr().unwrap().port()
-        };
-        let spec = json!({"url": format!("http://127.0.0.1:{port}/health")});
+        // Held without listening until the test ends, so nothing else gets the port
+        let held = tokio::net::TcpSocket::new_v4().unwrap();
+        held.set_reuseaddr(false).unwrap();
+        held.bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let spec = json!({"url": format!("http://{}/health", held.local_addr().unwrap())});
         let (status, out) = super::super::checks::run_spec("http", &spec, None, true).await;
         assert_eq!(status, "error", "{out}");
         assert!(out.contains("network error"), "{out}");
@@ -1933,6 +1966,34 @@ mod tests {
             assert!(!once.contains("]]"), "{once}");
             assert_eq!(redact_value(&redact_value(&json!({"c": text}))), redact_value(&json!({"c": text})));
         }
+    }
+
+    #[test]
+    fn a_quoted_link_or_path_keeps_its_address() {
+        let random = ["Zq8VwK3m", "T9pL2rX7nB4c"].concat();
+        let key = ["sk", "ant", "abcdefghijklmnopqrstuvwxyz0123"].join("-");
+        for text in [
+            "https://example.com/kwant/commit/2261d6e3ae89dafa020e04abbbeebda2e7358e4e?tab=files#L10".to_string(),
+            format!("Saw it (https://docs.example.com/document/d/{random}/edit), é"),
+            "https://example.com/sk-notes-2026/71579df3-4d9b-4edc-9d88-20e540399f9c.html".to_string(),
+            "It waits on 71579df3-4d9b-4edc-9d88-20e540399f9c.".to_string(),
+        ] {
+            assert_eq!(redact_quoted(&text), text);
+        }
+        for path in ["shots/9f86d081884c7d659a2feaa0c55ad015.png".to_string(), format!("/srv/out/{random}/My report.csv")] {
+            assert_eq!(redact_path(&path), path);
+        }
+        for (text, want) in [
+            (format!("https://example.com/x?run={key}&page=2"), "https://example.com/x?run=[redacted]&page=2"),
+            (format!("https://example.com/{key}/x"), "https://example.com/[redacted]/x"),
+            (format!("https://example.com/x?a=1&key={random}#top"), "https://example.com/x?a=1&[redacted]#top"),
+            ("https://bob:hunter2@example.com/x?token=abc".to_string(), "https://bob:[redacted]@example.com/x?token=[redacted]"),
+            (format!("{random} RUN={key}"), "[redacted] RUN=[redacted]"),
+        ] {
+            assert_eq!(redact_quoted(&text), want, "{text}");
+            assert_eq!(redact_quoted(want), want, "twice: {text}");
+        }
+        assert_eq!(redact_path(&format!("out/{key}.txt")), "out/[redacted].txt");
     }
 
     #[test]
