@@ -203,8 +203,8 @@ export const NewConnectionForm: React.FC<{
           spellCheck={false}
           aria-invalid={!!nErr}
           aria-describedby={`${uid}-name-hint`}
-          className={`w-full bg-zinc-950 border rounded-lg px-3 py-2 text-meta text-zinc-100 placeholder-zinc-600 focus:outline-none ${
-            nErr ? 'border-bad/60 focus:border-bad' : 'border-zinc-800 focus:border-sky-500'
+          className={`w-full bg-zinc-950 border rounded-lg px-3 py-2 text-meta text-zinc-100 placeholder-zinc-600 ${
+            nErr ? 'border-bad' : 'border-zinc-800 focus:border-sky-500 focus:outline-none'
           }`}
         />
         <p id={`${uid}-name-hint`} className={`text-meta ${nErr ? 'text-bad' : 'text-zinc-500'}`}>

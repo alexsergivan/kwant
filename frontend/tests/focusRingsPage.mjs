@@ -40,6 +40,38 @@ import { showOnceStore } from './src/showOnce';
 import { rec, STEPS } from './tests/fixtures/showOnce.mjs';
 import { DevStatusLine } from './src/components/DevStatusLine';
 import { parseDevMode } from './src/devMode';
+import { SpaceSettings } from './src/components/SpaceSettings';
+import { SettingsModal } from './src/components/SettingsModal';
+import { GoalDescribe, GoalForm, GoalPanel } from './src/components/GoalsStrip';
+import { ParallelPage } from './src/components/ParallelUniverseView';
+import { APP_TILES } from './src/appsAccounts';
+import { ConnectSheet } from './src/components/AppsAccounts';
+import { BotBudgetSection } from './src/components/BotBudget';
+import { ChannelInstructionsModal } from './src/components/ChannelInstructionsModal';
+import { ImportDialog } from './src/components/ImportDialog';
+import { NewChannelModal } from './src/components/NewChannelModal';
+import { SetupSheet } from './src/components/TelegramCard';
+import { IdeaQuickAdd } from './src/components/ideas/IdeaQuickAdd';
+import { ComposioTile } from './src/components/ComposioTile';
+import { DevModeSettings } from './src/components/DevModeSettings';
+import { DevModeSetup } from './src/components/DevModeSetup';
+import { devStore } from './src/devMode';
+import { LimitEditor } from './src/components/MissionBoardView';
+import { SplitCard } from './src/components/results/PocketSplit';
+import { splitBlock } from './src/components/results/splitFixtures';
+import { WorktreesPanel } from './src/components/dev/WorktreesTab';
+import { parseList } from './src/dev/worktrees';
+import * as trees from './src/dev/worktreeFixtures';
+import { TokenForm } from './src/components/AuthGate';
+import { IdeaJarRow } from './src/components/IdeaJarRow';
+import { FieldRow } from './src/components/LetterView';
+import { NoteEditor } from './src/components/ToolNotesSection';
+import { ProdFloorCard } from './src/components/dev/ProdFloorCard';
+import { FLOOR_NO_COMMAND } from './src/dev/fixtures';
+import { TagListInput } from './src/components/TagListInput';
+import { JiraSetupHost, openJiraSetup } from './src/components/JiraSetup';
+import { HomeAssistantSheet } from './src/components/HomeAssistantSheet';
+import { FindTool } from './src/components/FindTool';
 import { applyAppearance } from './src/appearance';
 const q = new URLSearchParams(location.search), noop = () => {};
 localStorage.setItem('kwant_theme', q.get('theme'));
@@ -54,6 +86,11 @@ const Steps = () => { useState(() => showOnceStore.set({ kwantId: 'k_rook', botN
 const Desk = ({ children }) => <main className="relative flex h-full kw-main-sheet flex-col overflow-hidden kw-blueprint"><div>{children}</div></main>;
 const Watched = ({ repos }) => <Desk><DevStatusLine spaceId="spc" remove={() => Promise.reject(new Error('Couldn’t remove the repo.'))}
   state={parseDevMode({ on: true, repo: 'ann/' + repos[0], status: 'watching', sources: [], repos: repos.map((name) => ({ key: 'github.com/ann/' + name, repo: 'ann/' + name, host: 'github.com', team: null, team_id: null, from: 'hand', branch: 'main', status: 'watching', added_by: 'hand' })) })} /></Desk>;
+// fields-with-a-mistake-look-the-same: Settings as the app shows it, on "Find a setting" (every page of it at once).
+const HOME = { id: 'spc', name: 'Home', icon: '', color: null, is_default: true, approvals: 'on', archived: false };
+const Settings = ({ scope }) => <div className="flex h-full"><SpaceSettings space={HOME} spaces={[HOME]} scope={scope} onScope={noop} tab="general" onTab={noop} onClose={noop} onOpenPlugins={noop} pluginCounts={null} kwants={[]} channels={[]} teams={[]} isPhone={innerWidth < 640}
+  appSettings={() => <SettingsModal embedded isOpen onClose={noop} page={null} />} onOpenArchived={noop} onSpaceSaved={noop} onArchived={noop} onNewBot={noop} onEditBot={noop} onOpenSkills={noop} onNewTeam={noop} onManageTeam={noop} onOpenTools={noop} /></div>;
+const BOTS = [{ id: 'k1', name: 'Ann' }];
 const PAGES = {
   space: () => <NewSpaceModal spaces={[]} onClose={noop} onCreated={noop} />,
   tools: () => <McpServersModal isOpen onClose={noop} kwants={[{ id: 'k1', name: 'Ann' }]} />,
@@ -81,10 +118,43 @@ const PAGES = {
   // repo-error-reads-in-light: a repo that can't be removed, on the single line and in the list.
   'repo-kept': () => <Watched repos={['docs']} />,
   'repos-kept': () => <Watched repos={['docs', 'shop']} />,
+  'space-settings': () => <Settings scope="space" />,
+  'app-settings': () => <Settings scope="app" />,
+  goal: () => <GoalPanel title="New goal" onClose={noop}><GoalForm goal={null} bots={BOTS} onSave={noop} onCancel={noop} /></GoalPanel>,
+  describe: () => <GoalPanel title="New goal" onClose={noop}><GoalDescribe bots={BOTS} drafts={0} onDraft={noop} onManual={noop} onCancel={noop} /></GoalPanel>,
+  parallel: () => <ParallelPage onBack={noop} />,
+  connect: () => <ConnectSheet app={APP_TILES[0]} composio={{ id: 'composio', kind: 'mcp', name: 'Composio', description: '', optional: true, added: false, connection_id: null, enabled: false, logins_stored: 'composio', warning: '', add: '' }} kwants={[{ id: 'k1', name: 'Ann', color: 'sky', avatar: '' }]} spaceName="Home" spaceMode="ask" onClose={noop} onDone={noop} phone={innerWidth < 640} initial={{ key: 'ck_bad', error: 'Composio didn’t accept this key. Copy it again.' }} />,
+  budget: () => <div className="p-4"><BotBudgetSection kwantId="k1" kwantName="Ann" /></div>,
+  instructions: () => <ChannelInstructionsModal channelLabel="#orders" initial="" onClose={noop} onSave={async () => {}} />,
+  import: () => <ImportDialog spaceName="Home" onClose={noop} onChanged={noop} localSources={[{ kind: 'off' }, async () => null]} />,
+  channel: () => <NewChannelModal isOpen onClose={noop} kwants={[{ id: 'k1', name: 'Ann' }]} channels={[]} onCreate={noop} />,
+  telegram: () => <SetupSheet status={{ state: 'off', bot: null, paired: null, kinds: {}, allow_approvals: false, allow_since: null, status: 'off', queued: 0, last_message_at: null, pair_expires_at: null, pair_locked: false, undo_until: null, error: null, app_url: null, strangers: 0 }} api={{}} start="token" onStatus={noop} onClose={noop} initialToken="123" initialStep={{ kind: 'token', error: { text: 'Telegram didn’t accept this token.', net: false }, checking: false }} />,
+  idea: () => <div className="p-4"><IdeaQuickAdd spaceId="spc" variant={innerWidth < 640 ? 'phone' : 'hero'} /></div>,
+  // wrong-value-has-a-red-border: saving never works here, so a good value can fail too.
+  'repo-team': () => <Desk><DevStatusLine spaceId="spc" teams={[{ id: 't1', name: 'Shop' }, { id: 't2', name: 'Site' }]}
+    state={parseDevMode({ on: true, repo: 'ann/docs', status: 'watching', sources: [], repos: [{ key: 'github.com/ann/docs', repo: 'ann/docs', host: 'github.com', team: null, team_id: null, from: 'hand', branch: 'main', status: 'watching', added_by: 'hand' }] })} /></Desk>,
+  'composio-link': () => <ul className="p-4 max-w-xl"><ComposioTile entry={{ id: 'composio', kind: 'mcp', name: 'Composio', description: '', optional: true, added: false, connection_id: null, enabled: false, logins_stored: 'composio', warning: '', add: '' }} usedBy={[]} initialOpen="add" onAddLink={async () => 'Something went wrong.'} /></ul>,
+  'dev-repo': () => { useState(() => devStore.set('spc', parseDevMode({ on: true, repo: null, status: 'no_repo', sources: [] }))); return <div className="p-4 max-w-xl"><DevModeSettings spaceId="spc" spaceName="Home" /></div>; },
+  'dev-setup': () => <DevModeSetup space={{ id: 'spc', name: 'Home' }} onCancel={noop} onDone={noop} check={async () => ({ state: 'not_found' })} />,
+  limit: () => <div className="p-4 max-w-xl"><LimitEditor budget={0} spent={0} scope="task" startOpen onSet={noop} /></div>,
+  trip: () => <div className="p-4 max-w-xl"><SplitCard block={splitBlock('on')} /></div>,
+  branch: () => <Trees />,
+  branches: () => <Trees />,
+  token: () => <div className="p-6 max-w-md"><TokenForm notice={null} onSignedIn={noop} signinHint="Your token is in the app's settings." /></div>,
+  jar: () => <div className="p-4 w-[280px]"><IdeaJarRow active={false} count={0} onOpen={noop} onDrop={async () => { throw new Error('Couldn’t drop it in the jar. Try again.'); }} className="w-full flex items-center gap-2 px-2 h-9" /></div>,
+  'letter-date': () => <div className="p-4 max-w-md"><FieldRow fkey="deadline" label="Deadline" hint="2026-11-14" field={null} disabled={false} initialEditing onSave={async () => 'Couldn’t save it.'} /></div>,
+  'letter-request': () => <div className="p-4 max-w-md"><FieldRow fkey="request" label="What they ask" hint="Pay the bill" field={null} disabled={false} initialEditing onSave={async () => 'Couldn’t save it.'} /></div>,
+  'tool-note': () => <div className="p-4 max-w-xl"><NoteEditor phone={innerWidth < 640} onCancel={noop} onSave={async () => 'Couldn’t save the note. Try again.'} /></div>,
+  floor: () => <div className="p-4"><ProdFloorCard id="ap_6" floor={FLOOR_NO_COMMAND.details.prod_floor} bot="Lin" command="psql" cwd={null} onResolve={noop} onSetCommand={async () => { throw new Error('Couldn’t save the command.'); }} onLoadBackup={async () => null} /></div>,
+  tags: () => <div className="p-4 max-w-md"><TagListInput label="Good for" hint="what to send this bot" placeholder="e.g. taxes" value={['invoices']} onChange={noop} /></div>,
+  jira: () => <div className="p-4"><button type="button" onClick={(e) => openJiraSetup({ space: 'spc', anchor: e.currentTarget })}>Connect Jira</button><JiraSetupHost /></div>,
+  house: () => <HomeAssistantSheet req={{ door: 'tools' }} onClose={noop} />,
+  'find-key': () => <div className="p-4 max-w-2xl"><FindTool browseWhenEmpty={false} initialQuery="gmail" onAddPreset={noop} onChooseBots={noop} phone={innerWidth < 640} /></div>,
   // The shared button (a ring of its own) and a dialog's own panel, which takes focus and shows none.
   kit: () => <div className="p-6 space-y-6"><Button id="own">Save</Button><button id="own-near" type="button" className="block rounded-lg px-3 py-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500">Near</button>
     <input id="own-field" aria-label="Name" className="block border border-zinc-700 focus:border-sky-500 focus:outline-none" /><div id="panel" tabIndex={-1} data-escape-focus="">Panel</div></div>,
 };
+const Trees = () => <div className="p-4"><WorktreesPanel space="sp1" data={{ list: parseList(trees.LIST), loading: false, error: null, missing: false }} bots={trees.BOTS} now={trees.NOW} home="/home/ann" phone={innerWidth < 640} /></div>;
 const View = PAGES[q.get('view')];
 createRoot(document.getElementById('root')).render(<div className="kw-canvas h-screen w-screen text-zinc-100 overflow-y-auto font-sans"><View /></div>);
 `;
@@ -98,7 +168,12 @@ const API = {
   '/api/sandbox/t1/screenshot': { image_base64: 'R0lGODlhAQABAIAAAMLCwgAAACH5BAAAAAAALAAAAAABAAEAAAICRAEAOw==', url: 'https://example.com', title: 'Example' },
   '/api/system/directories': { current_path: '/home/ann/shop', parent_path: '/home/ann', directories: ['orders', 'prices'], quick_paths: [{ name: 'Home', path: '/home/ann' }] },
 };
-const READY = { space: '#space-name', tools: '[data-server-card="calendar"]', picker: '#agent-more-options li [role="switch"]', folder: '[title="/home/ann/shop"]', loose: '[role="tablist"]', letter: 'a[href="/bill.pdf"]', computer: 'button', review: 'figure pre', kit: '#own',
+const VIEW_API = { branches: { '/api/spaces/sp1/dev/worktrees/branches': { branches: ['main', 'lin/worktree-routes'].map((name) => ({ name, remote: false, checked_out_at: null })) } },
+   'app-settings': { '/api/settings': { notify_webhook_url: '', notify_on: ['approval'], max_turns_per_agent: 2, max_turns_global: 6, delegation_follow_up_minutes: 10, agent_tools: true, timezone: 'UTC', chain_token_budget: 300000, daily_spend_stop_tokens: 0, daily_spend_stop_usd: 0, work_ahead: true, work_ahead_daily_cap: 3, idea_jar_daily_cap: 0, mission_board: true, auditor_model: 'sonnet' }, '/api/agent-connections': { connections: [], max: 20 } },
+  budget: { '/api/kwants/k1/budget': { kwant_id: 'k1', kwant_name: 'Ann', budget_tokens: null, budget_usd: null, used_tokens: 0, used_usd: 0, month: '2026-12', state: 'off', percent: null, resets_at: '2027-01-01T00:00:00Z', timezone: 'UTC' } }, parallel: { '/api/parallel/scenarios': { scenarios: [] }, '/api/parallel/prices': { prices: [], stale_after_days: 30 } } };
+const READY = { 'space-settings': '#space-rename', 'app-settings': '#notify-webhook', goal: '[data-goal-form]', describe: '[data-goal-describe]', parallel: 'button', connect: 'input[aria-invalid="true"]', budget: 'button', instructions: 'textarea', import: '[role="dialog"] button', channel: '[role="dialog"] input', telegram: '[data-tg-token]', idea: 'input',
+  'repo-team': '[data-dv-norepo-action]', 'composio-link': '[data-composio-link-toggle]', 'dev-repo': '#dv-set-repo', 'dev-setup': '#dv-repo', limit: '[data-limit-custom]', trip: 'button:text-is("People")', branch: '[data-wt-new]', branches: '[data-wt-new]', token: '#kwnt-token', jar: '[data-jar-add]', 'letter-date': 'input', 'letter-request': 'textarea', 'tool-note': 'textarea', floor: '[data-floor-main]', tags: 'input', jira: 'button', house: '[data-ha-address]', 'find-key': '[data-find-input]',
+  space: '#space-name', tools: '[data-server-card="calendar"]', picker: '#agent-more-options li [role="switch"]', folder: '[title="/home/ann/shop"]', loose: '[role="tablist"]', letter: 'a[href="/bill.pdf"]', computer: 'button', review: 'figure pre', kit: '#own',
   search: '[role="combobox"]', names: '[aria-label="Add a name"]', plus: '[aria-label="Add"]', switcher: '[data-browser-switcher]', rename: '[data-bot]', charts: 'svg rect[tabindex]', popup: '[role="listbox"]', sandbox: 'main [tabindex]',
   need: 'textarea', note: '[data-ln-point] button', later: '[aria-haspopup="menu"]', steps: '.so-rv', repo: 'button', 'repo-kept': '[aria-label^="Stop watching"]', 'repos-kept': '[aria-label^="Stop watching"]' };
 
@@ -118,7 +193,8 @@ export async function openRings(browser, { js, css }, { view, width, height = 90
     if (path === '/app.css') return route.fulfill({ contentType: 'text/css', body: `${css}\n*, ::before, ::after { transition: none !important; caret-color: transparent !important; }` });
     if (path === '/page-2.png') return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="200"><rect width="300" height="200" fill="#888"/></svg>' });
     if (file.endsWith('.woff2') && readdirSync(fonts).includes(file)) return route.fulfill({ contentType: 'font/woff2', body: readFileSync(fonts + file) });
-    if (API[path]) return route.fulfill({ contentType: 'application/json', body: JSON.stringify(API[path]) });
+    const known = VIEW_API[view]?.[path] ?? API[path];
+    if (known) return route.fulfill({ contentType: 'application/json', body: JSON.stringify(known) });
     return route.fulfill({ status: 404, contentType: 'application/json', body: '{"error":"not found"}' });
   });
   await page.goto(`http://localhost/?${new URLSearchParams({ theme, view })}`, { waitUntil: 'commit' });
@@ -128,9 +204,9 @@ export async function openRings(browser, { js, css }, { view, width, height = 90
   return page;
 }
 
-/** In the page: the control with focus, its ring, and what cuts the ring off. Null when nothing has focus. */
-export function readRing() {
-  const e = document.activeElement;
+/** In the page: the control with focus, or `at` (the box around it), its ring, and what cuts the ring off. Null when nothing has focus. */
+export function readRing(at) {
+  const e = at ? document.querySelector(at) : document.activeElement;
   if (!e || e === document.body) return null;
   const s = getComputedStyle(e), b = e.getBoundingClientRect(), shown = s.outlineStyle !== 'none' && s.outlineColor !== 'rgba(0, 0, 0, 0)'; // Tailwind's outline-none is a see-through one
   const out = shown ? parseFloat(s.outlineOffset) + parseFloat(s.outlineWidth) : 0, cut = [];

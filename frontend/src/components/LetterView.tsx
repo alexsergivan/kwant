@@ -42,7 +42,7 @@ const actionBtn =
 const quietBtn = `${actionBtn} border border-zinc-700 bg-zinc-800/80 text-zinc-100 hover:bg-zinc-700 hover:border-zinc-600`;
 const primaryBtn = `${actionBtn} bg-sky-500 hover:bg-sky-400 text-zinc-950 font-semibold`;
 const input =
-  'w-full min-w-0 min-h-[36px] px-2.5 py-1.5 bg-zinc-950 border border-zinc-800 rounded-lg text-meta text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-sky-500';
+  'w-full min-w-0 min-h-[36px] px-2.5 py-1.5 bg-zinc-950 border border-zinc-800 rounded-lg text-meta text-zinc-100 placeholder:text-zinc-500 focus:border-sky-500 [&:not([aria-invalid=true])]:outline-none aria-[invalid=true]:border-bad';
 const sectionTitle = 'text-meta font-semibold text-zinc-500';
 
 const STATE_TONE: Record<string, string> = {
@@ -288,7 +288,8 @@ export const FieldRow: React.FC<{ fkey: SingleKey; label: string; hint: string; 
   const id = useId();
   const [editing, setEditing] = useState(initialEditing);
   const [value, setValue] = useState(field?.value ?? '');
-  const [error, setError] = useState<string | null>(null);
+  // `wrong`: the value itself, not the saving of it.
+  const [error, setError] = useState<{ text: string; wrong: boolean } | null>(null);
   const [saving, setSaving] = useState(false);
   const state = fieldState(field);
   const isDate = fkey === 'deadline';
@@ -300,14 +301,14 @@ export const FieldRow: React.FC<{ fkey: SingleKey; label: string; hint: string; 
     setError(null);
     const err = await onSave(body);
     setSaving(false);
-    if (err) setError(err);
+    if (err) setError({ text: err, wrong: false });
     else setEditing(false);
   };
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
     const why = fieldValueError(fkey, value);
-    if (why) return setError(why);
+    if (why) return setError({ text: why, wrong: true });
     save(setBody(fkey, value));
   };
 
@@ -362,6 +363,7 @@ export const FieldRow: React.FC<{ fkey: SingleKey; label: string; hint: string; 
           {fkey === 'request' ? (
             <textarea
               aria-labelledby={`${id}-l`}
+              aria-invalid={!!error?.wrong}
               className={`${input} min-h-[72px]`}
               value={value}
               onChange={(e) => setValue(e.target.value)}
@@ -373,7 +375,7 @@ export const FieldRow: React.FC<{ fkey: SingleKey; label: string; hint: string; 
             <input
               aria-labelledby={`${id}-l`}
               aria-describedby={isDate ? `${id}-fmt` : undefined}
-              aria-invalid={!!error}
+              aria-invalid={!!error?.wrong}
               className={`${input} ${isDate ? 'font-mono' : ''}`}
               value={value}
               onChange={(e) => setValue(e.target.value)}
@@ -392,7 +394,7 @@ export const FieldRow: React.FC<{ fkey: SingleKey; label: string; hint: string; 
           )}
           {error && (
             <p role="alert" className="text-meta text-bad break-words">
-              {error}
+              {error.text}
             </p>
           )}
           <div className="flex flex-wrap gap-2">
@@ -407,7 +409,7 @@ export const FieldRow: React.FC<{ fkey: SingleKey; label: string; hint: string; 
       )}
       {!editing && error && (
         <p role="alert" className="text-meta text-bad break-words">
-          {error}
+          {error.text}
         </p>
       )}
     </div>
