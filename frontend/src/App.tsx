@@ -2682,9 +2682,12 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     }
 
     const attachment_ids = attachments.map((a) => a.id);
-    const retry = opts.retry ? { retry: true } : {};
+    // Which "needs you" item it retries, on "Send again" too: one that is closed by now sends nothing.
+    const retry = { ...(opts.retry ? { retry: true } : {}), ...(opts.waitingId ? { waiting_id: opts.waitingId } : {}) };
     // Retry while this chat asks the person to check a step first: that question. Nothing was saved or started.
     let question: string | null = null;
+    // Its item was closed meanwhile: the server's sentence, for the caller to show. Nothing was saved or started.
+    let handled: string | false = false;
     const given = opts;
     // A read without live updates that began before this send doesn't take its message or its working line away.
     if (withoutLiveRef.current?.reading()) chatLoadsRef.current.noteLive(targetId, userMsg);
@@ -2718,9 +2721,12 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           const data = await res.json();
           if (typeof data?.error === 'string') message = data.error;
           if (typeof data?.code === 'string') code = data.code;
-          if (opts.retry && code === 'check_first') {
+          if ((opts.retry || opts.waitingId) && code === 'check_first') {
             question = String(data.question ?? message);
             opts = { ...opts, quiet: true }; // it asks, so no "Not sent" line or toast
+          } else if (opts.waitingId && code === 'already_handled') {
+            handled = message;
+            opts = { ...opts, quiet: true }; // the caller says it, so no "Not sent" line or toast
           }
         } catch {
           // no JSON body
@@ -2786,7 +2792,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         streamingContextIdRef.current = null;
       }
       chatLoadsRef.current.forgetLive(targetId, tempId); // or a read still on its way would bring it back
-      if (question === null) return false;
+      if (question === null && !handled) return false;
+      if (question === null) return handled;
     } finally {
       sendingRef.current -= 1;
     }
@@ -5745,7 +5752,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           if (!waiting.some((w) => w.id === item.id && w.check_question)) throw new RetryStopped('This is already handled, so your message wasn’t sent again.');
         }
         let notNow = false;
-        const sent = await handleSendMessage(target.text, target.attachments, { retry: true, onNotNow: () => (notNow = true) });
+        const sent = await handleSendMessage(target.text, target.attachments, { retry: true, waitingId: item.id, onNotNow: () => (notNow = true) });
         if (notNow) return 'skipped';
         if (sent === false) throw new Error('your message wasn’t sent');
         if (typeof sent === 'string') throw new Error(sent);

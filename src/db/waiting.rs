@@ -2,6 +2,7 @@
 //! asking the person something. Each gets at most one reminder, `due_at` after the turn ended
 //! (none when reminders are off). The person writing in that chat, or the question closing, ends it.
 
+use super::models::{Message, MessageExtra, NewMessage};
 use super::{Database, DbError};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -46,6 +47,19 @@ pub struct WaitingItem {
     #[sqlx(default)]
     #[serde(skip)]
     pub check_step: Option<String>,
+}
+
+impl WaitingItem {
+    /// Whether it waits in that chat, matched as [`Database::close_waiting_in_chat`] matches it: a
+    /// thread, else a channel's main chat, else the direct chat with a bot.
+    pub fn is_in_chat(&self, channel_id: Option<&str>, direct_kwant_id: Option<&str>, thread_id: Option<&str>) -> bool {
+        match (thread_id, channel_id, direct_kwant_id) {
+            (Some(t), _, _) => self.thread_id.as_deref() == Some(t),
+            (None, Some(c), _) => self.thread_id.is_none() && self.channel_id.as_deref() == Some(c),
+            (None, None, Some(k)) => self.thread_id.is_none() && self.channel_id.is_none() && self.direct_kwant_id.as_deref() == Some(k),
+            (None, None, None) => false,
+        }
+    }
 }
 
 /// The `kind` of an item that says a bot's work stopped.
@@ -290,6 +304,37 @@ impl Database {
             "SELECT question FROM waiting_on_person WHERE status != 'closed' AND {chat} AND {CHECK_FIRST} ORDER BY created_at DESC, rowid DESC LIMIT 1"
         );
         Ok(sqlx::query_scalar(&sql).bind(id).fetch_optional(&self.pool).await?)
+    }
+
+    /// The person's Retry of item `item`: saves their message and closes the item in one
+    /// transaction. `None`: the item was closed already, and nothing is saved. A message that can't
+    /// be saved leaves the item open. The write lock is held from the start, so of two at once the
+    /// second finds the item closed. `id` is as in [`Database::insert_message_as`].
+    pub async fn insert_message_closing(
+        &self,
+        item: &str,
+        id: Option<&str>,
+        input: &NewMessage,
+        extra: &MessageExtra,
+    ) -> Result<Option<(Message, WaitingItem)>, DbError> {
+        let root = self.data_dir.join("attachments");
+        let mut tx = self.begin_write().await?;
+        let done = async {
+            let closed = sqlx::query_as::<_, WaitingItem>("UPDATE waiting_on_person SET status = 'closed' WHERE id = ? AND status != 'closed' RETURNING *")
+                .bind(item)
+                .fetch_optional(&mut *tx)
+                .await?;
+            let Some(closed) = closed else { return Ok(None) };
+            let saved = super::insert_message_core(&mut tx, id, input, extra, Some(&root)).await?;
+            Ok::<_, DbError>(Some((saved, closed)))
+        }
+        .await;
+        if matches!(done, Ok(Some(_))) {
+            tx.commit().await?;
+        } else if let Err(e) = tx.rollback().await {
+            tracing::warn!(waiting_id = item, "couldn't roll back a Retry that wasn't sent: {e}");
+        }
+        done
     }
 
     async fn close_in_chat(
