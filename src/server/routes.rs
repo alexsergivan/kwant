@@ -2663,6 +2663,28 @@ async fn run_discussion(scope: &TurnScope, team: &Team, planned: Vec<Kwant>, use
     waiting_for_user || !contributors.is_empty()
 }
 
+/// The card a bot's question or step stands on: it leads to the turn that asked.
+#[derive(Debug, Clone)]
+pub struct AskedBy {
+    /// Its chat message.
+    card: Option<String>,
+    /// A turn of the bot put it up and went on after it. `false`: kwant made it after a finished reply.
+    mid_turn: bool,
+}
+
+impl AskedBy {
+    pub(super) fn new(card: Option<&str>, mid_turn: bool) -> Box<Self> {
+        Box::new(AskedBy { card: card.map(str::to_string), mid_turn })
+    }
+
+    /// The effort (or the tier, read as one) of the turn of `kwant_id` that asked in `context_id`.
+    /// `None` when that turn can't be found.
+    async fn effort(&self, db: &crate::db::Database, context_id: &str, kwant_id: &str) -> Option<String> {
+        let meta = db.asking_reply_meta(context_id, kwant_id, self.card.as_deref()?, self.mid_turn).await.ok()??;
+        crate::router::fallback::ran_on_effort(&meta)
+    }
+}
+
 /// Per-turn tweaks for turns that kwnt drives itself (team discussions).
 #[derive(Default)]
 pub(super) struct TurnOpts {
@@ -2749,6 +2771,9 @@ pub(super) struct TurnOpts {
     pub(super) audit: Option<Box<super::turns::AuditTurn>>,
     /// The model tier this turn runs on whatever Laya's effort says (see [`crate::router::with_tier`]).
     pub(super) tier: Option<crate::drivers::engines::Tier>,
+    /// The turn carries the person's answer to what an earlier turn asked: it never runs below that
+    /// turn's tier (see [`crate::router::fallback::answer_effort`]).
+    pub(super) asked_by: Option<Box<AskedBy>>,
     /// The part of the work this turn does for a teammate or a mission that planned it, without
     /// kwant's own words around it: it decides the effort instead of the whole prompt
     /// (see [`crate::router::runs_on`]).
@@ -3341,6 +3366,7 @@ struct Carried {
     routed: Option<(String, String)>,
     routing: Option<serde_json::Value>,
     tier: Option<crate::drivers::engines::Tier>,
+    asked_by: Option<Box<AskedBy>>,
     brief: Option<String>,
     purpose: Option<String>,
     task: Option<super::missions::lessons::TaskHint>,
@@ -3370,6 +3396,7 @@ impl Carried {
             routed: o.routed.clone(),
             routing: o.routing.clone(),
             tier: o.tier,
+            asked_by: o.asked_by.clone(),
             brief: o.brief.clone(),
             purpose: o.purpose.clone(),
             task: o.task.clone(),
@@ -3383,8 +3410,8 @@ impl Carried {
     }
 
     fn into_opts(self) -> TurnOpts {
-        let Carried { always_ask, every_call, strict_ask, started_by, delegation_id, routed, routing, tier, brief, purpose, task, beside_running, lead_resume, delivery_seen: _, source, mention_push, error_result_fails } = self;
-        TurnOpts { always_ask, every_call, strict_ask, started_by, delegation_id, routed, routing, tier, brief, purpose, task, beside_running, lead_resume, source, mention_push, error_result_fails, ..Default::default() }
+        let Carried { always_ask, every_call, strict_ask, started_by, delegation_id, routed, routing, tier, asked_by, brief, purpose, task, beside_running, lead_resume, delivery_seen: _, source, mention_push, error_result_fails } = self;
+        TurnOpts { always_ask, every_call, strict_ask, started_by, delegation_id, routed, routing, tier, asked_by, brief, purpose, task, beside_running, lead_resume, source, mention_push, error_result_fails, ..Default::default() }
     }
 
     /// The delivery check's continuation of the turn: checked against the first turn's `plan`
@@ -4174,6 +4201,16 @@ async fn run_kwant_turn_inner(
             if let Some(raised) = crate::router::analyzer::planning_effort(plan.as_ref(), &target_kwant.id, leads, message, &route.effort_level) {
                 route.reasoning = format!("{} · effort raised to {raised}: it plans the work its teammates do", route.reasoning);
                 route.effort_level = raised.into();
+            }
+        }
+        // The person's answer goes on with the work of the turn that asked, on its tier or above: the
+        // prompt around it is kwant's own, which says little about that work. Read here, once the
+        // turn has its place: an answer may arrive while the asking turn still writes its last line
+        if let Some(asked_by) = opts.asked_by.as_deref().filter(|_| crate::router::parse_pin(pin).model.is_none()) {
+            let asked = Box::pin(asked_by.effort(&db, &tag.context_id, &target_kwant.id)).await;
+            if let Some(kept) = crate::router::fallback::answer_effort(&route.effort_level, asked.as_deref()) {
+                route.reasoning = format!("{} · effort raised to {kept}: the turn that asked the person ran on it", route.reasoning);
+                route.effort_level = kept.into();
             }
         }
         let route = crate::router::apply_preferred_model(route, pin);
@@ -5687,6 +5724,7 @@ async fn run_kwant_turn_inner(
                                 delivery_next: opts.delivery_next.clone().filter(|_| !may_have_sent),
                                 delivery_seen: opts.delivery_seen.clone(),
                                 failed_before,
+                                asked_by: opts.asked_by.clone(),
                             });
                         }
                     }
@@ -9920,7 +9958,7 @@ mod tests {
 
     use super::{
         is_persons, is_reply_by, person_words, scrub_urls, stop_leaves_a_line, turn_failed_text, turn_plan, with_failure_meta,
-        Carried, ChatHandover, TurnOpts, CONTINUES_KEY, CONTINUE_REASON_KEY, STOPPED_BY_PERSON,
+        AskedBy, Carried, ChatHandover, TurnOpts, CONTINUES_KEY, CONTINUE_REASON_KEY, STOPPED_BY_PERSON,
     };
     use crate::db::models::Message;
     use crate::router::delivery::{keyword_plan, Deliverable, DeliveryPlan, PlanSource};
@@ -10255,6 +10293,7 @@ mod tests {
             strict_ask: true,
             started_by: Some("Watch".into()),
             delegation_id: Some("d1".into()),
+            asked_by: Some(AskedBy::new(Some("m1"), true)),
             nav_prompt: Some("open https://example.org".into()),
             fresh_eyes: false,
             source: Some(super::super::bot_status::TurnSource::person()),
@@ -10271,6 +10310,7 @@ mod tests {
         assert!(next.strict_ask, "a strict turn's continuation stays strict");
         assert_eq!(next.started_by.as_deref(), Some("Watch"), "and its cards still say what started it");
         assert_eq!(next.delegation_id.as_deref(), Some("d1"));
+        assert_eq!(next.asked_by.and_then(|a| a.card).as_deref(), Some("m1"), "and it keeps to the tier of the turn that asked");
         assert!(next.nav_prompt.is_none(), "the continuation's prompt is kwnt's, it never moves the browser");
     }
 

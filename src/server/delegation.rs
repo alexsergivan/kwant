@@ -2235,8 +2235,16 @@ pub(super) async fn card_closed(state: &AppState, id: &str, cancelled: bool) {
 /// delegation again until its retry has run ([`wait_late`]). `false` when the delegation can't
 /// continue (a bot is gone, or it is still running and the answer is just a new turn in its thread).
 /// `question_id`: what was answered, a browser step's id too; `asked`: the question itself, whose chat
-/// hears it when the turn can't begin.
-pub async fn resume_after_answer(state: &AppState, d: Delegation, question_id: &str, asked: Option<&Question>, prompt: String) -> bool {
+/// hears it when the turn can't begin. `asked_by`: what they answered, so the turn keeps to the tier of
+/// the one that asked.
+pub async fn resume_after_answer(
+    state: &AppState,
+    d: Delegation,
+    question_id: &str,
+    asked: Option<&Question>,
+    prompt: String,
+    asked_by: Option<Box<super::routes::AskedBy>>,
+) -> bool {
     if d.is_open() {
         return false;
     }
@@ -2269,6 +2277,7 @@ pub async fn resume_after_answer(state: &AppState, d: Delegation, question_id: &
             // #1480, as in `run`: an engine result flagged as an error (a provider's 400) fails this
             // turn, so it's posted as "Couldn't finish … after your reply", never as the result
             opts.error_result_fails = true;
+            opts.asked_by = asked_by.clone().filter(|_| follow.is_own());
             follow.apply(&mut opts);
             let (scope, specialist, follow) = (&scope, &specialist, &follow);
             async move {

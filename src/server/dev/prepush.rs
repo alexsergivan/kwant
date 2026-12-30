@@ -2050,7 +2050,7 @@ async fn resume_author(
     let job = state.turns.start_job([origin.context_id.clone(), row.id.clone()]);
     let scope = crate::server::routes::scope_for(state, &kwant, channel_id, thread_id, &job, 0).await.ok()?;
     let turn = job.token.clone();
-    crate::server::human_steps::spawn_turn(scope, kwant, prompt, job, Some(origin.turn_id.clone()), false);
+    crate::server::human_steps::spawn_turn(scope, kwant, prompt, job, Some(origin.turn_id.clone()), false, None);
     Some(turn)
 }
 
