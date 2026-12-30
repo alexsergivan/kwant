@@ -258,6 +258,9 @@ async fn after_move(state: &AppState, task: &Task, to: &str, actor: Actor) {
     if to == "ready" {
         listener::kick_handoff(state, task);
     }
+    if matches!(to, "verified" | "cancelled") {
+        listener::close_what_it_asked(state, task, to);
+    }
     // The Swarm Auditor challenges a high-impact or low-confidence task in review (on unless the person saved it off; capped per day)
     if to == "review" {
         auditor::on_review(state, task);

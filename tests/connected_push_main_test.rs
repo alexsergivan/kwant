@@ -19,6 +19,7 @@ use kwnt::db::models::McpServer;
 use kwnt::db::spaces::SpaceId;
 use kwnt::drivers::events::RuntimeEvent;
 use kwnt::mcp::prod_floor::FloorKind;
+use kwnt::mcp::risk_key::RiskKey;
 use kwnt::mcp::{ApprovalOutcome, FixedApprover, McpTurnContext, ToolApprovalRequest, ToolApprover};
 use kwnt::server::computer;
 use kwnt::server::dev::{connected_push, floor, prepush};
@@ -526,6 +527,96 @@ async fn a_push_goes_to_main_only_after_the_card_about_main() {
     assert_eq!(card["prod_floor"]["kind"], "push_main", "{card}");
     assert_eq!(answer["behavior"], "deny", "{answer}");
     assert_eq!(w.on_github("main"), before);
+}
+
+impl World {
+    /// The person's Always allow for these kinds of step, from this bot in this space.
+    async fn always_allowed(&self, kinds: &[&str]) {
+        for kind in kinds {
+            let key = RiskKey::new("prod_floor", &format!("{}:{kind}", self.space)).unwrap();
+            self.env.state.broker.allow_bot_wide(&self.env.a, &key, "Bash").await;
+        }
+    }
+
+    /// What `command` is told before anyone is asked: None when the check lets it go on to its card.
+    /// Claude's `Bash` and kwant's own shell tool send back the same ones.
+    async fn sent_back(&self, command: &str) -> Option<String> {
+        let answer = self.ask(command, Arc::new(FixedApprover(true))).await;
+        let own = prepush::check_command(&self.env.state, &self.env.a, command, &self.folder).await.err();
+        assert_eq!(answer["behavior"] == "deny", own.is_some(), "{command}: {answer} {own:?}");
+        // A check may end between the two, and then the second answer says how
+        if own.as_deref() == Some(prepush::RUN_ALONE) {
+            assert_eq!(answer["message"].as_str(), Some(prepush::RUN_ALONE), "{command}");
+        }
+        own
+    }
+}
+
+/// A push that something else runs before goes back to the bot, whatever a card would ask about
+/// and whatever the person has always allowed.
+#[tokio::test]
+async fn a_push_after_another_step_goes_back_to_be_run_on_its_own() {
+    let _turn = TURN.lock().await;
+    let w = world(true, "app").await;
+    git(&w.folder, &["init", "-q", "-b", "notes"]);
+    commit(&w.folder, "notes.md", "Notes\n", "Notes");
+    let mine = w.folder.join("my app");
+    std::fs::create_dir_all(&mine).unwrap();
+    git(&mine, &["init", "-q", "-b", "main"]);
+    commit(&mine, "notes.md", "Notes\n", "Notes");
+    w.always_allowed(&["destructive", "deploy_migration", "push_main"]).await;
+    for command in [
+        "rm -rf uploads; git -C app push",
+        "rm -rf uploads && git push origin feature",
+        "fly deploy && git push origin main",
+        "cargo test && git push origin main",
+        "git -C \"my app\" push origin main; rm -rf node_modules; git -C 'my app' push -f origin HEAD",
+    ] {
+        let why = w.sent_back(command).await.unwrap_or_else(|| panic!("{command} went on"));
+        assert_eq!(why, prepush::RUN_ALONE, "{command}");
+    }
+    let asked = w.env.state.db.list_approvals(&SpaceId::new(&w.space), None, Some(&w.env.a)).await.unwrap();
+    assert!(asked.is_empty(), "no card, and nothing ran on a grant: {}", asked.len());
+}
+
+/// A push is checked unless the card is about that push.
+#[tokio::test]
+async fn a_push_beside_a_card_about_another_step_is_still_checked() {
+    let _turn = TURN.lock().await;
+    let w = world(true, "").await;
+    git(&w.folder, &["checkout", "-q", "-b", "side"]);
+    commit(&w.folder, "src/more.rs", "pub fn more() {}\n", "Count more");
+    w.always_allowed(&["destructive", "deploy_migration"]).await;
+    for command in ["git push origin side; rm -rf uploads", "git push origin side && fly deploy"] {
+        let why = w.sent_back(command).await.unwrap_or_else(|| panic!("{command} went on"));
+        assert!(why.contains("push of side"), "{command}: {why}");
+        assert_ne!(why, prepush::RUN_ALONE, "{command}");
+    }
+    let rows = w.env.state.db.prepush_cards(&w.space, 50).await.unwrap();
+    assert!(!rows.is_empty() && rows.iter().all(|r| r.branch == "side"), "a check of that push, and of nothing else");
+
+    // The card is about the push, first or beside the deploy: it asks, and the check leaves it to it
+    for command in ["git push origin main", "git push origin main && fly deploy", "git push heroku main", "sleep 5; git push origin main", "git push origin side && git push origin main"] {
+        assert_eq!(w.sent_back(command).await, None, "{command}");
+    }
+}
+
+/// Where a push's output goes is no branch: the push is the one without it.
+#[tokio::test]
+async fn a_push_with_a_redirect_asks_like_the_same_push() {
+    let _turn = TURN.lock().await;
+    let w = world(true, "").await;
+    let (state, bot) = (&w.env.state, w.env.a.as_str());
+    for command in ["git push origin 2>&1", "git push > log", "git push 2>&1 origin main"] {
+        assert_eq!(w.sent_back(command).await, None, "{command}: left to its card");
+        let (answer, card) = w.answered(command, "deny", || {}).await;
+        assert_eq!(card["prod_floor"]["kind"], "push_main", "{command}: {card}");
+        assert_eq!(answer["behavior"], "deny", "{command}: {answer}");
+        state.broker.declined.clear(bot, bot);
+        let (found, _) = floor::for_shell(&state.db, bot, command, &w.folder).await.expect(command);
+        assert_eq!(found.kind, FloorKind::PushMain, "{command}");
+    }
+    assert!(state.db.prepush_cards(&w.space, 50).await.unwrap().is_empty(), "no branch named after a file was checked");
 }
 
 /// The production card asks about the branch checked out where the push runs, for claude's `Bash`

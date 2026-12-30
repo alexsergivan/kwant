@@ -73,11 +73,11 @@ export function server({ name = 'Roblox Studio', turns = [turn('economy', 13), t
   };
 }
 
-/** Opens the app at `width` on a chat. The page has reduced motion unless `motion` is set. */
-export async function openApp(browser, { js, css }, { width, height = 800, theme = 'dark', chat = 'studio', panel = false, side = 0, motion = false, api = server(), scale = 1 }) {
+/** Opens the app at `width` on a chat. The page has reduced motion unless `motion` is set; `touch` makes it a phone's. */
+export async function openApp(browser, { js, css }, { width, height = 800, theme = 'dark', chat = 'studio', panel = false, side = 0, motion = false, touch = false, api = server(), scale = 1 }) {
   const fonts = `${root}src/assets/fonts/`;
   const html = readFileSync(`${root}index.html`, 'utf8').replace(/<script type="module"[^>]*><\/script>/, '<link rel="stylesheet" href="/app.css"><script src="/app.js"></script>');
-  const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: scale, colorScheme: theme, reducedMotion: motion ? 'no-preference' : 'reduce', timezoneId: 'UTC', locale: 'en-US' });
+  const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: scale, colorScheme: theme, reducedMotion: motion ? 'no-preference' : 'reduce', isMobile: touch, hasTouch: touch, timezoneId: 'UTC', locale: 'en-US' });
   const page = await context.newPage();
   page.errors = [];
   page.on('pageerror', (e) => page.errors.push(e.message));

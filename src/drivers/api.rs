@@ -615,6 +615,42 @@ fn volatile(role: &str, content: &str) -> Value {
     m
 }
 
+/// On an assistant message in the list `anthropic_body` takes: the reply's own content blocks, sent in
+/// place of the ones made from its text and `tool_calls`. Only for the turn in progress and only in
+/// memory: thinking and its signatures are never saved or logged.
+const KEPT: &str = "kwant_kept";
+
+/// The content of a reply Claude thought in, as it came, to send back with its tools' results. The
+/// API wants every block of the turn in progress, also the empty and the redacted ones, unchanged
+/// and in order; without them Claude starts its reasoning again at every step. `None` for a reply
+/// without thinking (its text and calls say it all), or with a call whose result couldn't name it.
+fn kept_content(reply: &Value) -> Option<Value> {
+    let blocks = reply["content"].as_array()?;
+    let calls_have_ids =
+        blocks.iter().filter(|b| b["type"] == "tool_use").all(|b| b["id"].as_str().is_some_and(|id| !id.is_empty()));
+    (calls_have_ids && blocks.iter().any(is_thinking)).then(|| json!(blocks))
+}
+
+fn is_thinking(block: &Value) -> bool {
+    matches!(block["type"].as_str(), Some("thinking" | "redacted_thinking"))
+}
+
+/// Takes every reply's own blocks out of `messages`, so each is sent as its text and calls. Whether
+/// there were any.
+fn drop_kept(messages: &mut [Value]) -> bool {
+    messages.iter_mut().filter_map(Value::as_object_mut).filter_map(|m| m.remove(KEPT)).count() > 0
+}
+
+/// Whether the API refused a request over the blocks in [`KEPT`]: its errors about thinking blocks
+/// name `thinking` or `redacted_thinking`, or have it in the path (`content.0.thinking.signature`).
+/// A blank text block counts too: a reply can hold one next to its thinking, and it may be refused.
+/// An error about the effort or the thinking setting isn't one.
+fn refuses_kept(e: &ApiError) -> bool {
+    let says = e.message.to_lowercase();
+    e.status == Some(400)
+        && ["`thinking`", "redacted_thinking", "thinking block", ".thinking.", "text content blocks"].iter().any(|w| says.contains(w))
+}
+
 /// How long the Anthropic API keeps a cached prefix after its last use (`ephemeral`'s default).
 const CACHE_TTL_SECS: i64 = 5 * 60;
 
@@ -851,14 +887,16 @@ fn summary_request(bot: &str, earlier: Option<&str>, messages: &[crate::db::mode
 /// Turns the OpenAI-style message list into an Anthropic Messages body: system prompts move to
 /// the top-level `system`, same-role neighbours share one message and the first message is the
 /// user's. An assistant message's `tool_calls` become `tool_use` blocks and `tool` messages become
-/// the next user message's `tool_result` blocks, so a tool loop can keep the OpenAI shape.
+/// the next user message's `tool_result` blocks, so a tool loop can keep the OpenAI shape. One with
+/// [`KEPT`] blocks is sent as those, unchanged.
 ///
 /// Prompt caching: system prompts become one block each, stable ones first, with a
 /// `cache_control` breakpoint on the last stable one (the tools, which come before the system
 /// prompt, are cached with it). In `messages` the breakpoint is on the last block that isn't
 /// `VOLATILE` before the volatile ones, which become their own blocks after it; a tool round adds
 /// one on its last tool result. That is three breakpoints at most (the API allows 4), and each
-/// call reads the prefix the previous one wrote.
+/// call reads the prefix the previous one wrote. A thinking block never gets one (the API refuses
+/// that): the block before it does.
 fn anthropic_body(model: &str, messages: &[Value], max_tokens: i64) -> Value {
     let mut stable_system = Vec::new();
     let mut volatile_system = Vec::new();
@@ -880,8 +918,11 @@ fn anthropic_body(model: &str, messages: &[Value], max_tokens: i64) -> Value {
             continue;
         }
         let mut blocks = Vec::new();
-        let calls = m["tool_calls"].as_array().filter(|c| !c.is_empty());
-        if role == "tool" {
+        let kept = m[KEPT].as_array();
+        let calls = m["tool_calls"].as_array().filter(|c| !c.is_empty() && kept.is_none());
+        if let Some(kept) = kept {
+            blocks.extend(kept.iter().cloned());
+        } else if role == "tool" {
             blocks.push(json!({
                 "type": "tool_result",
                 "tool_use_id": m["tool_call_id"].as_str().unwrap_or_default(),
@@ -928,15 +969,15 @@ fn anthropic_body(model: &str, messages: &[Value], max_tokens: i64) -> Value {
     } else {
         model
     };
-    // (turn, block) of every block in order
-    let order: Vec<(usize, usize, bool)> = turns
+    // (turn, block, volatile, may carry a breakpoint) of every block in order
+    let order: Vec<(usize, usize, bool, bool)> = turns
         .iter()
         .enumerate()
-        .flat_map(|(i, (_, blocks))| blocks.iter().enumerate().map(move |(j, (_, v))| (i, j, *v)))
+        .flat_map(|(i, (_, blocks))| blocks.iter().enumerate().map(move |(j, (b, v))| (i, j, *v, !*v && !is_thinking(b))))
         .collect();
     let first_volatile = order.iter().position(|b| b.2).unwrap_or(order.len());
-    let before_volatile = order[..first_volatile].iter().rposition(|b| !b.2);
-    let last_stable = order.iter().rposition(|b| !b.2);
+    let before_volatile = order[..first_volatile].iter().rposition(|b| b.3);
+    let last_stable = order.iter().rposition(|b| b.3);
     let breakpoints: Vec<(usize, usize)> =
         [before_volatile, last_stable].into_iter().flatten().map(|k| (order[k].0, order[k].1)).collect();
     let messages = turns
@@ -2422,6 +2463,10 @@ impl ApiDriver {
         };
         let mut told_to_write = false;
         let mut ran_tools = false;
+        // Claude's thinking goes back with each step's results, until the API refuses it. Its blocks are
+        // tied to all that was sent before them, so a turn that keeps them only ever adds at the end:
+        // that holds on the plain Anthropic API, where nothing is trimmed or folded
+        let mut keeps_thinking = is_anthropic(request.url) && !request.hosted && self.custom_base.is_none();
         if request.stream && tools.is_empty() {
             if request.hosted && !fit_budget(&mut messages, &[], &mut history, &mut results, Budget::now()) {
                 return Ok((TOO_LONG_TO_SEND.into(), 0, false));
@@ -2487,7 +2532,14 @@ impl ApiDriver {
             let shape = RoundShape { tools, last_word, strict_roles };
             let mut body = round_body(request, &messages, &shape, &asked, &mut wire_ids);
             let mut sent = self.post_with_retry(request, &body).await;
-            while sent.as_ref().is_err_and(|e| asked.give_way(&mut body, e)) {
+            while let Err(e) = &sent {
+                if keeps_thinking && refuses_kept(e) && drop_kept(&mut messages) {
+                    tracing::warn!("the model API refused the turn's own thinking; sending the rest of the turn without it");
+                    keeps_thinking = false;
+                    body = round_body(request, &messages, &shape, &asked, &mut wire_ids);
+                } else if !asked.give_way(&mut body, e) {
+                    break;
+                }
                 sent = self.post_with_retry(request, &body).await;
             }
             // Too long for the gateway after all: compacted once a turn, sent once more
@@ -2585,6 +2637,9 @@ impl ApiDriver {
                 }
             }
             let calls = assistant["tool_calls"].as_array().cloned().unwrap_or_default();
+            if let Some(kept) = keeps_thinking.then(|| kept_content(&reply)).flatten() {
+                assistant[KEPT] = kept;
+            }
             messages.push(assistant);
             results.start_round();
             let step = Instant::now();
@@ -2635,7 +2690,7 @@ impl ApiDriver {
                 }
             };
             tracing::info!(kwant = %caller.kwant_id, stopped = last_word, "the turn's last steps brought nothing new");
-            let _ = event_tx.send(RuntimeEvent::ThinkingDelta(told.to_string())).await;
+            let _ = event_tx.send(RuntimeEvent::ThinkingDelta(format!("{told}\n"))).await;
             if last_word && !strict_roles {
                 messages.push(json!({"role": "user", "content": told}));
             } else if let Some(last) = messages.last_mut() {
@@ -3772,6 +3827,82 @@ mod tests {
         assert!(strict_turns(vec![]).is_empty());
         let out = strict_turns(vec![json!({"role": "system", "content": "rules"}), json!({"role": "user", "content": "hi"})]);
         assert_eq!(out, [json!({"role": "system", "content": "rules"}), json!({"role": "user", "content": "hi"})]);
+    }
+
+    #[test]
+    fn a_breakpoint_never_lands_on_a_thinking_block() {
+        let kept = |blocks: Value| {
+            let mut m = json!({"role": "assistant", "content": "made from its text"});
+            m[KEPT] = blocks;
+            m
+        };
+        let (empty, sealed) = (json!({"type": "thinking", "thinking": "", "signature": "s"}), json!({"type": "redacted_thinking", "data": "d"}));
+        let said = json!({"type": "text", "text": "on it"});
+        let start = [json!({"role": "system", "content": "rules"}), json!({"role": "user", "content": "hi"})];
+        for (blocks, marked) in [(json!([said, empty, sealed]), "on it"), (json!([empty, sealed]), "hi")] {
+            for end in [vec![], vec![volatile("user", "[Current date]")]] {
+                let messages = [start.to_vec(), vec![kept(blocks.clone())], end].concat();
+                let body = anthropic_body("claude-opus-5-5", &messages, 100);
+                let mut all = body["system"].as_array().unwrap().clone();
+                for m in body["messages"].as_array().unwrap() {
+                    all.extend(m["content"].as_array().unwrap().iter().cloned());
+                }
+                let marks: Vec<&str> =
+                    all.iter().filter(|b| b.get("cache_control").is_some()).map(|b| b["text"].as_str().unwrap_or("thinking")).collect();
+                assert_eq!(marks, ["rules", marked]);
+                let sent = body["messages"][1]["content"].as_array().unwrap();
+                assert_eq!(sent.len(), blocks.as_array().unwrap().len());
+                assert_eq!(sent[sent.len() - 2..], [empty.clone(), sealed.clone()], "the thinking goes out as it came");
+                assert!(!body.to_string().contains(KEPT), "the marker never reaches the API");
+            }
+        }
+    }
+
+    #[test]
+    fn a_reply_is_kept_whole_only_when_claude_thought_in_it() {
+        let call = |id: Value| json!({"type": "tool_use", "id": id, "name": "t", "input": {}});
+        let (thought, text) = (json!({"type": "thinking", "thinking": "", "signature": "s"}), json!({"type": "text", "text": "hi"}));
+        let whole = json!([thought, text, call(json!("c1"))]);
+        assert_eq!(kept_content(&json!({"content": whole})), Some(whole));
+        let sealed = json!([{"type": "redacted_thinking", "data": "d"}, call(json!("c1"))]);
+        assert_eq!(kept_content(&json!({"content": sealed})), Some(sealed));
+        assert_eq!(kept_content(&json!({"content": [text, call(json!("c1"))]})), None, "no thinking");
+        for id in [json!(""), Value::Null] {
+            assert_eq!(kept_content(&json!({"content": [thought, call(id)]})), None, "its result would name another call");
+        }
+        assert_eq!(kept_content(&json!({"choices": [{"message": {"content": "hi", "reasoning_content": "hm"}}]})), None);
+    }
+
+    /// The API's messages as its docs give them (Dec 28 2026).
+    #[test]
+    fn only_an_error_about_the_kept_blocks_drops_them() {
+        let refuses = |status: u16, message: &str| {
+            let body = json!({"type": "error", "error": {"type": "invalid_request_error", "message": message}}).to_string();
+            refuses_kept(&ApiError { status: Some(status), message: error_message(&body), retry_after: None, unreachable: None })
+        };
+        let bound = "messages.1.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation.";
+        for message in [
+            bound,
+            "messages.3.content.1: `thinking` or `redacted_thinking` blocks in the latest assistant message cannot be modified.",
+            "messages.1.content.0.thinking.signature: Field required",
+            "messages.1.content.0.thinking.cache_control: Extra inputs are not permitted",
+            "messages.1.content: thinking blocks may only be in `assistant` messages",
+            "messages: text content blocks must be non-empty",
+        ] {
+            assert!(refuses(400, message), "{message}");
+        }
+        for message in [
+            "adaptive thinking is not supported on this model",
+            "\"thinking.type.enabled\" is not supported for this model. Use \"thinking.type.adaptive\" and \"output_config.effort\".",
+            "output_config.effort 'xhigh' is not supported when thinking is disabled on this model.",
+            "max_tokens: 200000 > 128000, which is the maximum allowed number of output tokens",
+            "messages.2.content.0.tool_result.content: Input should be a valid string",
+        ] {
+            assert!(!refuses(400, message), "{message}");
+        }
+        for status in [422, 429, 500, 529] {
+            assert!(!refuses(status, bound), "{status}");
+        }
     }
 
     #[test]
