@@ -26,6 +26,8 @@ const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh", "mksh", "ash"];
 const ELSEWHERE: &[&str] = &["ssh", "docker", "podman", "nerdctl", "kubectl"];
 /// Programs, other than wrappers, that run a text they are given as a command.
 const RUN_TEXT: &[&str] = &["ssh", "su", "runuser", "flock", "parallel", "tmux", "screen", "script"];
+/// Wrappers that go to the folder a `-C`, `-D` or `--chdir` names.
+const MOVERS: &[&str] = &["env", "sudo", "doas"];
 /// git commands that run a command they are given.
 const GIT_RUNS: &[&str] = &["submodule", "rebase", "bisect", "filter-branch"];
 
@@ -119,9 +121,15 @@ fn names_push_unquoted(text: &str) -> bool {
     says_push(&text.replace("\\\n", "").replace(['\'', '"', '\\', '$'], ""))
 }
 
-/// A word before a program that makes git work in another folder: `GIT_DIR=<path>`, `sudo -D <path>`.
+/// A word before a program that makes git work in another folder: `GIT_DIR=<path>`, `sudo -D
+/// <path>`, `env -C<path>`.
 pub(crate) fn moves_git(word: &str) -> bool {
-    ["GIT_DIR=", "GIT_WORK_TREE=", "GIT_COMMON_DIR=", "--chdir="].iter().any(|p| word.starts_with(p)) || matches!(word, "-C" | "-D" | "--chdir")
+    ["GIT_DIR=", "GIT_WORK_TREE=", "GIT_COMMON_DIR=", "--chdir=", "-C", "-D"].iter().any(|p| word.starts_with(p)) || word == "--chdir"
+}
+
+/// The same before a shell, where git's settings may name the folder too.
+fn moves_shell(word: &str) -> bool {
+    moves_git(word) || word.starts_with("GIT_CONFIG_KEY_") || word.starts_with("GIT_CONFIG_PARAMETERS=")
 }
 
 pub(crate) fn read(command: &str) -> Steps {
@@ -873,8 +881,7 @@ impl Reading {
     /// among them gets both, and so does a `$VAR`.
     fn after(&mut self, how: How, git: &Git, before: &[String]) -> How {
         self.names_push |= before.iter().any(|w| names_push_unquoted(w));
-        let config = |w: &String| w.starts_with("GIT_CONFIG_KEY_") || w.starts_with("GIT_CONFIG_PARAMETERS=");
-        How { moved: how.moved || !git.moved.is_empty() || before.iter().any(|w| moves_git(w) || config(w)), ..how }
+        How { moved: how.moved || !git.moved.is_empty() || before.iter().any(|w| moves_shell(w)), ..how }
     }
 
     /// `words` as a command, after what stands before its program.
@@ -983,12 +990,23 @@ impl Reading {
         let pushes = |r: &Self| r.steps[steps..].iter().any(|s| matches!(&s.does, Does::Unread) || matches!(&s.does, Does::Git(g) if g.pushes()));
         // `docker exec app sh -c '…'`
         let flag = rest.iter().rposition(|w| w.text.starts_with('-') && !w.text.starts_with("--") && w.text.contains('c')).unwrap_or(0);
+        // What stands before that shell counts for it (`./retry.sh env -C app sh -c '…'`)
+        let (mut inside, mut says) = (how, false);
         for i in 0..flag {
-            if rest[i].program().is_some_and(|p| SHELLS.contains(&p)) && self.shell(all, &rest[i + 1..], input, at, how) {
-                return;
+            if rest[i].program().is_some_and(|p| SHELLS.contains(&p)) {
+                self.names_push |= says;
+                if self.shell(all, &rest[i + 1..], input, at, inside) {
+                    return;
+                }
             }
+            inside.moved |= moves_shell(&rest[i].text);
+            says |= names_push_unquoted(&rest[i].text);
         }
-        let how = How { runs: how.runs && RUN_TEXT.iter().any(|p| named(p)), ..how };
+        let runs = how.runs && RUN_TEXT.iter().any(|p| named(p));
+        // `-C` before a text may be something else (`rg -C3 '…'`)
+        let folders = runs || rest.iter().any(|w| w.program().is_some_and(|p| MOVERS.contains(&p)));
+        let moved = how.moved || rest.iter().any(|w| moves_shell(&w.text) && (folders || !w.text.starts_with('-')));
+        let how = How { runs, moved, ..how };
         for w in rest.iter().filter(|w| w.tells_git_to_push()) {
             if pushes(self) {
                 break;

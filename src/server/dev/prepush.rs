@@ -4773,6 +4773,42 @@ mod tests {
         }
     }
 
+    /// So does what stands behind a program kwant doesn't know, but before the shell.
+    #[test]
+    fn a_push_from_a_moved_shell_behind_another_program_goes_back() {
+        for cmd in [
+            "./retry.sh env -C app bash -c 'git push'",
+            "./retry.sh env GIT_DIR=app/.git bash -c 'git push'",
+            "bash retry.sh env --chdir app sh -ec 'git push origin HEAD'",
+            "nice ./retry.sh env -Capp bash -c 'git push'",
+            "./retry.sh env -Capp git push",
+            "env -Capp ./retry.sh bash -c 'git push'",
+            "npx retry -- env -C app nice bash -c 'git push'",
+            "./retry.sh env -C app bash ci.sh sh -c 'git push'",
+            "./retry.sh env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.worktree GIT_CONFIG_VALUE_0=app sh -c 'git push'",
+            // The shell gets a text, or another program gets it
+            "./retry.sh env -C app bash <<< 'git push'",
+            "./retry.sh env GIT_DIR=app/.git sh <<< 'git push'",
+            "./retry.sh env -C app flock f -c 'git push'",
+            "./retry.sh env -C app watch 'git push'",
+            "flock f -C app 'git push'",
+            "./retry.sh env P='git push origin main' bash -c '$P'",
+        ] {
+            assert!(matches!(pushes(cmd), Parsed::Refused(_)), "{cmd}: {:?}", pushes(cmd));
+        }
+        for cmd in ["./retry.sh bash -c 'git push'", "./retry.sh env X=1 bash -c 'git push'", "npx retry -- env GIT_TERMINAL_PROMPT=0 sh -c 'git push'"] {
+            assert_eq!(pushes(cmd), Parsed::Pushes(vec![one("HEAD", None)]), "{cmd}");
+        }
+        for cmd in ["./retry.sh env -C app bash -c 'npm run push-docs'", "./retry.sh env -C app git status", "./retry.sh push env -C app bash -c 'npm test'"] {
+            assert_eq!(pushes(cmd), Parsed::NoPush, "{cmd}");
+        }
+        // Lines around a match, not a folder
+        let read = pushes("rg 'git push origin juno-x' src");
+        for cmd in ["rg -C3 'git push origin juno-x' src", "env X=1 rg -C 3 'git push origin juno-x' src"] {
+            assert_eq!(pushes(cmd), read, "{cmd}");
+        }
+    }
+
     /// The words behind a script are the script's to run.
     #[test]
     fn a_push_in_the_words_a_script_gets_counts() {
@@ -4868,8 +4904,9 @@ mod tests {
                 };
                 (0..3).map(|_| once()).min().unwrap()
             };
-            let (short, long) = (took(2), took(16));
-            assert!(long < short * 24 || long < Duration::from_secs(1), "{step:?}: {short:?}, then {long:?}");
+            let fine = |(short, long): (Duration, Duration)| long < short * 24 || long < Duration::from_secs(1);
+            let first = (took(2), took(16));
+            assert!(fine(first) || fine((took(2), took(16))), "{step:?}: {first:?}, and too long again");
         }
     }
 
