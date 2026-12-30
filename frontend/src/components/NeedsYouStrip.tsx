@@ -133,6 +133,15 @@ const left = (states: AskStates, id: string): AskStates => {
   return acting || clearing || started || sent ? { ...rest, [id]: { ...FRESH, acting, clearing, started, sent } } : rest;
 };
 
+/**
+ * The ask on screen in each chat, and what its last press said. Turning a phone past 768 px draws the chat anew: the new
+ * strip mounts before the old one has cleaned up, finds this, and goes on with the same ask. After any other way out of
+ * the chat it is gone, and the strip starts at its first ask.
+ */
+const onScreenIn = new Map<string, { id: string; state?: AskState }>();
+/** A press on its way ends in the strip that sent it, so the new one doesn't wait for it. */
+const keptStates = (kept?: { id: string; state?: AskState }): AskStates => (kept?.state ? { [kept.id]: { ...kept.state, acting: false, clearing: false, started: false } } : {});
+
 /** About two lines of the ask. With less room than this for the text, the whole strip scrolls instead. */
 const MIN_TEXT_PX = 44;
 /** The fade at the top of scrolled text (--kw-fade-t in modern.css). */
@@ -230,8 +239,9 @@ const StripText: React.FC<{
 export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCards, onAction, onDismiss, onShow, onOpenInbox, focusKey, hereKey, phone, waitTurn, elsewhere, now, sentWaitMs = SENT_WAIT_MS }) => {
   const asks = onCards?.length ? open.filter((a) => !(a.kind === 'stopped' && a.message_id && onCards.includes(a.message_id))) : open;
   const [index, setIndex] = useState(0);
-  const shownId = useRef<string | null>(null);
-  const [states, setStates] = useState<AskStates>({});
+  const [kept] = useState(() => onScreenIn.get(hereKey ?? ''));
+  const shownId = useRef<string | null>(kept?.id ?? null);
+  const [states, setStates] = useState(() => keptStates(kept));
   // A second press before the first re-renders: the state isn't set yet, so refs hold the locks, by ask.
   const actLocks = useRef(new Set<string>());
   const clearLocks = useRef(new Set<string>());
@@ -313,6 +323,12 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCard
   useEffect(() => () => {
     for (const timer of sentTimers.current.values()) window.clearTimeout(timer);
   }, []);
+  const onScreenState = itemId ? states[itemId] : undefined;
+  useEffect(() => {
+    if (!hereKey || !itemId) return;
+    onScreenIn.set(hereKey, { id: itemId, state: onScreenState });
+    return () => void onScreenIn.delete(hereKey);
+  }, [hereKey, itemId, onScreenState]);
   /** Notes a press on its own ask, on screen or not. */
   const note = (id: string, change: Partial<AskState>) => setStates((was) => ({ ...was, [id]: { ...(was[id] ?? FRESH), ...change } }));
 
