@@ -21,8 +21,9 @@ import { isPhoneLayout } from '../layout';
 import { useAfterRender } from '../focusAfterRender';
 import { MemoryTidyCard } from './MemoryTidyCard';
 
-const smallBtn =
-  'inline-flex items-center gap-1 px-2 py-1 rounded-md text-meta font-medium border transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
+const btnShape =
+  'inline-flex items-center gap-1 px-2 py-1 rounded-md text-meta font-medium border transition-colors disabled:opacity-50';
+const smallBtn = `${btnShape} focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500`;
 const quietBtn = `${smallBtn} border-zinc-700/70 bg-zinc-800/70 text-zinc-200 hover:bg-zinc-700`;
 const inputClass =
   'w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-meta text-zinc-100 placeholder-zinc-600 focus:border-sky-500 focus:outline-none transition-colors resize-none';
@@ -213,7 +214,7 @@ export const MemoryRow: React.FC<{
               type="button"
               onClick={save}
               disabled={busy || !text.trim() || text.length > MAX_MEMORY}
-              className={`${smallBtn} border-sky-500/50 bg-sky-600 text-white hover:bg-sky-700`}
+              className={`${btnShape} kw-focus border-sky-500/50 bg-sky-600 text-white hover:bg-sky-700`}
             >
               <Check size={11} /> Save
             </button>
@@ -491,7 +492,7 @@ export const MemoryPanel: React.FC<{
           <button
             type="submit"
             disabled={adding || full || !draft.trim() || draft.length > MAX_MEMORY}
-            className={`${smallBtn} ml-auto border-sky-500/50 bg-sky-600 text-white hover:bg-sky-700`}
+            className={`${btnShape} kw-focus ml-auto border-sky-500/50 bg-sky-600 text-white hover:bg-sky-700`}
           >
             {adding ? <Loader2 size={11} className="animate-spin motion-reduce:animate-none" /> : <Plus size={11} />} Add
           </button>

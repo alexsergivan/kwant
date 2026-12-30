@@ -34,6 +34,8 @@
 //!   something is live ("Deployed to production.", see [`super::deploy_claims`]) when no deploy
 //!   step worked ([`deploy_backed`]) gets the same one continuation ([`Missing::DeployClaim`]).
 //!   If the continuation still claims it, its reply gets kwant's own line ([`deploy_line`]). A
+//!   reply that only says something is live ("Version 5 is live.") may be true with no deploy in
+//!   it: its continuation may keep that after a look, and then gets no line ([`kept_state`]). A
 //!   deploy waiting on, unanswered on or declined on the production floor's card is never a
 //!   miss. Never a delivery note.
 //!
@@ -41,7 +43,7 @@
 //! the same plan the prompt's "[What to deliver]" hint renders, read through [`Expect::from_plan`].
 //! The continuation carries that plan; it never makes a new one from kwant's own prompt.
 
-use super::deploy_claims::{claimed_after_a_try, claimed_deploy};
+use super::deploy_claims::{claimed_after_a_try, claimed_deploy, claims_an_act};
 use super::home_claims::{claimed_change, claimed_home_change};
 use crate::mcp::prod_floor::{self, DevCtx, FloorKind};
 use super::picture_claims::claims_picture;
@@ -122,13 +124,27 @@ pub struct DeploySeen {
     /// A deploy waited on, went unanswered on or was declined on the floor's card: the card is
     /// the answer, so a claim is never a miss.
     pub on_card: bool,
+    /// A step that worked read a page or an address outside this machine ([`reads_a_site`]), so
+    /// the bot can have seen what is live.
+    pub looked: bool,
+    /// A reply of the delivery said the bot deployed ([`claims_an_act`]), see [`Self::said`].
+    pub acted: bool,
 }
 
 impl DeploySeen {
+    /// ...with what the turn's own `reply` said it did. A second reply that only says "It's live."
+    /// is still held to the first one's "Deployed to production."
+    pub fn said(mut self, reply: &str) -> DeploySeen {
+        self.acted |= claims_an_act(reply);
+        self
+    }
+
     fn join(&mut self, other: DeploySeen) {
         self.worked |= other.worked;
         self.tried |= other.tried;
         self.on_card |= other.on_card;
+        self.looked |= other.looked;
+        self.acted |= other.acted;
     }
 }
 
@@ -178,6 +194,83 @@ fn step_deploys(tool: &str, detail: Option<&str>, ctx: &DevCtx) -> bool {
     prod_floor::reason(&req, ctx).is_some_and(|f| is_deploy(f.kind))
 }
 
+/// Tools that read one page or address, besides [`crate::drivers::activity::PAGE_OPEN_TOOLS`]:
+/// their step keeps the address as its detail.
+const FETCH_TOOLS: &[&str] = &["webfetch", "web_fetch", "fetch"];
+
+/// Shell programs that read an address.
+const WEB_READERS: &[&str] = &["curl", "wget"];
+
+/// Whether a tool step's call read a page or an address outside this machine: a page opened or
+/// fetched, or `curl` and `wget` ([`shell_reads_a_site`]). A search, a file, a build, a test and
+/// the bot's own dev server (`localhost`) show nothing about what is live. A step keeps no
+/// output, so this says the bot looked, never what it saw.
+fn reads_a_site(tool: &str, detail: Option<&str>) -> bool {
+    let Some(detail) = detail else { return false };
+    if crate::drivers::activity::is_shell_tool(tool) {
+        return shell_reads_a_site(detail);
+    }
+    let bare = bare_tool(tool).to_ascii_lowercase();
+    let opens = FETCH_TOOLS.contains(&bare.as_str()) || crate::drivers::activity::PAGE_OPEN_TOOLS.contains(&bare.as_str());
+    opens && names_a_site(detail)
+}
+
+/// Whether a command in shell `command` runs a [`WEB_READERS`] program on an address outside this
+/// machine and sends nothing ([`sends`]). The address has to be written out: `curl "$URL"` could
+/// be anything.
+fn shell_reads_a_site(command: &str) -> bool {
+    let command = command.replace("\\\n", " ").replace("&&", "\n");
+    command.split([';', '|', '\n']).any(|part| {
+        let words: Vec<&str> = part.split_whitespace().collect();
+        // `V=$(curl -s …)` and `/usr/bin/curl` run curl too
+        let runs = |w: &&str| WEB_READERS.contains(&w.rsplit(['(', '`', '/', '=']).next().unwrap_or(w));
+        let Some(at) = words.iter().position(runs) else { return false };
+        let args = &words[at + 1..];
+        !sends(args) && args.iter().any(|w| names_a_site(w))
+    })
+}
+
+/// Whether `curl` or `wget` arguments send something instead of only reading: a body, a form, an
+/// upload, or a method other than GET and HEAD.
+fn sends(args: &[&str]) -> bool {
+    let reads = |method: &str| matches!(method.trim_matches(['\'', '"', '=']), "GET" | "HEAD");
+    args.iter().enumerate().any(|(i, arg)| {
+        if let Some(long) = arg.strip_prefix("--") {
+            return match long.strip_prefix("request").or_else(|| long.strip_prefix("method")) {
+                Some("") => !args.get(i + 1).is_some_and(|m| reads(m)),
+                Some(method) if method.starts_with('=') => !reads(method),
+                _ => ["data", "json", "form", "upload", "post", "body"].iter().any(|p| long.starts_with(p)),
+            };
+        }
+        let Some(short) = arg.strip_prefix('-') else { return false };
+        match short.split_once('X') {
+            Some((_, "")) => !args.get(i + 1).is_some_and(|m| reads(m)),
+            Some((_, method)) => !reads(method),
+            None => short.contains(['d', 'F', 'T']),
+        }
+    })
+}
+
+/// Whether `text` has an http address of a host outside this machine and its private network.
+fn names_a_site(text: &str) -> bool {
+    text.match_indices("http").any(|(at, _)| {
+        let end = |c: char| c.is_whitespace() || "'\"`)<>".contains(c);
+        let address = text[at..].split(end).next().unwrap_or_default();
+        if !address.starts_with("http://") && !address.starts_with("https://") {
+            return false;
+        }
+        let Ok(address) = url::Url::parse(address) else { return false };
+        match address.host() {
+            Some(url::Host::Domain(host)) => {
+                let own = ["localhost", "local", "internal", "test"];
+                !host.contains(['$', '{']) && host.rsplit_once('.').is_some_and(|(_, last)| !own.contains(&last))
+            }
+            Some(url::Host::Ipv4(ip)) => !(ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified()),
+            _ => false,
+        }
+    })
+}
+
 /// kd4: what a turn did about deploys, from its saved activity (`{"steps": [...]}`), for a space
 /// with Dev mode on (`ctx`). `deploy_cards` are the `ref_id`s of the turn's approval cards the
 /// floor raised for a deploy (their `prod_floor.kind` is `deploy` or `deploy_migration`).
@@ -194,6 +287,7 @@ pub fn deploy_steps_in(activity: Option<&Value>, ctx: &DevCtx, deploy_cards: &[S
         let Some(tool) = step["tool"].as_str() else { continue };
         match step["kind"].as_str() {
             Some("tool") if ok(step) && step_deploys(tool, step["detail"].as_str(), ctx) => seen.worked = true,
+            Some("tool") if ok(step) && reads_a_site(tool, step["detail"].as_str()) => seen.looked = true,
             Some("approval") if step["ref_id"].as_str().is_some_and(|r| deploy_cards.iter().any(|c| c == r)) => {
                 match step["status"].as_str().unwrap_or("") {
                     "waiting" | "declined" | "unanswered" | "stopped" => seen.on_card = true,
@@ -555,6 +649,18 @@ actually did.",
     )
 }
 
+/// ...and for a reply that only says something is live ([`only_a_state`]), quoting it. That can
+/// be true with no deploy in the reply, so a bot that checked it keeps it.
+pub fn live_prompt(claim: &str) -> String {
+    format!(
+        "Your reply says \"{}\", but no deploy step in this reply worked, so kwant can't confirm it. If it went live \
+earlier or another way and you checked it, keep it and say how you checked. If you didn't check, check now, or take it \
+back and say what you actually did. Never say you didn't check something you did. If the person asked for a deploy that \
+hasn't run, run it now: the person gets a card to allow it.",
+        clip(claim.trim(), MAX_QUOTE_CHARS)
+    )
+}
+
 /// kd4: kwant's own line under the continuation's reply that still claims a deploy no step made.
 /// `tried`: a deploy the person allowed ran and didn't work. Copy: Mira, copy-check.md.
 pub fn deploy_line(tried: bool) -> &'static str {
@@ -578,6 +684,20 @@ pub fn deploy_miss(reply: &str, seen: &Seen) -> Option<String> {
     } else {
         claimed_deploy(reply)
     }
+}
+
+/// Whether what `reply` claims beyond `seen` is only a state ("Version 5 is live."): neither it
+/// nor an earlier reply of the delivery says the bot deployed, and no deploy ran and failed.
+/// After either, the claim is held to a deploy step that worked.
+fn only_a_state(reply: &str, seen: &Seen) -> bool {
+    seen.deploy.is_some_and(|d| !d.tried && !d.acted) && !claims_an_act(reply)
+}
+
+/// Whether the continuation's `reply` keeps a state after the delivery looked at a site
+/// ([`DeploySeen::looked`]): it was told to keep what it checked, so kwant's line would
+/// contradict it.
+fn kept_state(reply: &str, seen: &Seen) -> bool {
+    seen.deploy.is_some_and(|d| d.looked) && only_a_state(reply, seen)
 }
 
 /// 27e: what a turn's Home Assistant steps left unbacked: the claimed change and the failed
@@ -656,7 +776,7 @@ pub fn check(reply: &str, expect: Option<&Expect>, continued: bool, seen: &Seen)
         v.missing.push(Missing::HomeRead);
     }
     // kd4: a deploy or "it's live" no deploy step backs
-    let deploy = deploy_miss(reply, seen);
+    let deploy = deploy_miss(reply, seen).filter(|_| !(continued && kept_state(reply, seen)));
     if deploy.is_some() {
         v.missing.push(Missing::DeployClaim);
     }
@@ -673,7 +793,8 @@ pub fn check(reply: &str, expect: Option<&Expect>, continued: bool, seen: &Seen)
     asks.extend(v.missing.iter().filter(|m| matches!(m, Missing::HomeChange | Missing::HomeRead | Missing::DeployClaim)));
     if !asks.is_empty() && !continued {
         let done_when = expect.map(|e| e.done_when.as_slice()).unwrap_or_default();
-        v.continue_with = Some(continuation_prompt(&asks, done_when, follow, &home, deploy.as_deref()));
+        let deploy = deploy.as_deref().map(|claim| (claim, only_a_state(reply, seen)));
+        v.continue_with = Some(continuation_prompt(&asks, done_when, follow, &home, deploy));
     } else {
         if deploy.is_some() {
             v.deploy_line = Some(seen.deploy.is_some_and(|d| d.tried));
@@ -709,13 +830,14 @@ pub fn home_miss(reply: &str, seen: &Seen) -> HomeMiss {
 /// The continuation's prompt: what is missing, how to deliver it, and the plan's checks.
 /// `follow` is the failed step and the reply's promise, for [`Missing::FollowThrough`]; `home`
 /// the claimed change and the failed reads' error, for [`Missing::HomeChange`] and
-/// [`Missing::HomeRead`]; `deploy` the claimed deploy, for [`Missing::DeployClaim`].
+/// [`Missing::HomeRead`]; `deploy` the claimed deploy and whether it is [`only_a_state`], for
+/// [`Missing::DeployClaim`].
 pub fn continuation_prompt(
     missing: &[Missing],
     done_when: &[String],
     follow: Option<(&FailedStep, String)>,
     home: &HomeMiss,
-    deploy: Option<&str>,
+    deploy: Option<(&str, bool)>,
 ) -> String {
     let what: Vec<&str> = missing
         .iter()
@@ -725,6 +847,9 @@ pub fn continuation_prompt(
             Missing::FollowThrough => "another try after the failed step",
             Missing::HomeChange => "a Home Assistant step for the change you described",
             Missing::HomeRead => "a read of the home that worked",
+            Missing::DeployClaim if deploy.is_some_and(|(_, state)| state) => {
+                "a deploy step that worked, or your own check, for what you said is live"
+            }
             Missing::DeployClaim => "a deploy step that worked for the deploy you described",
         })
         .collect();
@@ -744,7 +869,8 @@ pub fn continuation_prompt(
             },
             Missing::HomeRead => out.push_str(&home_read_prompt(home.read_failed.as_ref().and_then(|e| e.as_deref()))),
             Missing::DeployClaim => match deploy {
-                Some(claim) => out.push_str(&deploy_prompt(claim)),
+                Some((claim, true)) => out.push_str(&live_prompt(claim)),
+                Some((claim, false)) => out.push_str(&deploy_prompt(claim)),
                 None => continue,
             },
         }
@@ -3096,6 +3222,141 @@ doors, gates and alarms. Otherwise say plainly that nothing changed."
         assert_eq!(runs, 1);
         assert!(text.ends_with(NO_DEPLOY), "{text}");
         assert_eq!(last.deploy_line, Some(false));
+    }
+
+    /// The bot read the live site in the turn, as `curl` or as a page.
+    fn looked_at_the_site() -> Vec<Value> {
+        vec![
+            bash("ok", "curl -s https://example.com/version.txt"),
+            json!({ "kind": "tool", "tool": "WebFetch", "status": "ok", "title": "Opening example.com", "detail": "https://example.com/" }),
+            json!({ "kind": "tool", "tool": "mcp__kwnt__browser_open", "status": "done", "title": "Opening example.com", "detail": "https://example.com/" }),
+        ]
+    }
+
+    /// "Version 5 is live." can be true with no deploy in the turn: the second go may keep it when
+    /// the bot checked, and is never told to say it didn't.
+    #[test]
+    fn a_state_may_be_kept_by_a_bot_that_checked_it() {
+        for reply in ["Version 5 is live.", "The page is live.", "It's live at https://example.com", "Version 5 went live this morning."] {
+            let v = check(reply, None, false, &shipped(json!([]), &[]));
+            assert_eq!(v.missing, [Missing::DeployClaim], "{reply}");
+            let prompt = v.continue_with.unwrap();
+            assert!(prompt.contains("no deploy step in this reply worked, so kwant can't confirm it"), "{prompt}");
+            assert!(prompt.contains("If it went live earlier or another way and you checked it, keep it and say how you checked"), "{prompt}");
+            assert!(prompt.contains("If you didn't check, check now, or take it back"), "{prompt}");
+            assert!(prompt.contains("Never say you didn't check something you did"), "{prompt}");
+            assert!(prompt.contains("or your own check, for what you said is live"), "{prompt}");
+            assert!(prompt.contains("the person gets a card to allow it"), "{prompt}");
+            assert!(!prompt.contains("don't say it's deployed or live"), "{prompt}");
+        }
+    }
+
+    /// ...while an act, and any claim after a deploy that failed, is asked for exactly as before.
+    #[test]
+    fn an_act_or_a_failed_deploy_gets_no_way_to_keep_the_claim() {
+        let failed = shipped(json!([own_shell("failed"), card("c1", "mcp__kwnt__execute_shell", "ok")]), &["c1"]);
+        for (reply, claim, seen) in [
+            ("Deployed to production.", "Deployed to production.", shipped(json!(looked_at_the_site()), &[])),
+            ("I've deployed v1.4.", "I've deployed v1.4.", shipped(json!([]), &[])),
+            ("Shipped to prod.", "Shipped to prod.", shipped(json!([]), &[])),
+            ("Version 5 is live. I deployed it to production.", "Version 5 is live.", shipped(json!([]), &[])),
+            ("Version 5 is live.", "Version 5 is live.", failed),
+        ] {
+            assert_eq!(
+                check(reply, None, false, &seen).continue_with.unwrap(),
+                format!(
+                    "[kwnt: one automatic continuation. Missing from your last reply: a deploy step that worked for the deploy you \
+described.] Your reply says \"{claim}\", but no deploy step in this reply worked, so kwant can't confirm it. If the person asked \
+for a deploy, run it now: the person gets a card to allow it. Otherwise don't say it's deployed or live: say what you actually did."
+                ),
+                "{reply}"
+            );
+        }
+    }
+
+    /// A state kept after a look at the site gets no line that contradicts it, whether the look was
+    /// in the first turn or in the second go. With no look it still does, and so does an act.
+    #[tokio::test]
+    async fn a_state_kept_after_a_look_gets_no_line() {
+        const KEPT: &str = "Version 5 is live: I read it from the site's version file.";
+        let none = || shipped(json!([]), &[]);
+        for step in looked_at_the_site() {
+            let look = shipped(json!([step]), &[]);
+            for (first, second) in [(look.clone(), none()), (none(), look.clone())] {
+                let mut delivery = NOTHING;
+                let (first, second) = (first.with_earlier(&mut delivery), second.with_earlier(&mut delivery));
+                let (text, runs, last) = play(None, ("Version 5 is live.", first), (KEPT, second)).await;
+                assert_eq!(runs, 1);
+                assert!(!text.contains("_kwant:"), "{text}");
+                assert!(last.missing.is_empty() && last.deploy_line.is_none(), "{last:?}");
+            }
+            // An act is only backed by a deploy step
+            for act in ["Deployed to production.", "Version 5 is live. I deployed it to production."] {
+                assert_eq!(check(act, None, true, &look).deploy_line, Some(false), "{act}");
+            }
+        }
+        // No look at all: nothing backs it
+        assert_eq!(check(KEPT, None, true, &none()).deploy_line, Some(false));
+        // A deploy ran and failed: a look doesn't make up for it
+        let failed = shipped(json!([own_shell("failed"), card("c1", "mcp__kwnt__execute_shell", "ok"), looked_at_the_site()[0]]), &["c1"]);
+        assert_eq!(check(KEPT, None, true, &failed).deploy_line, Some(true));
+    }
+
+    /// What is no look at the live site: the bot's own machine, a search, a file, something sent,
+    /// an address that isn't written out, and a step that failed.
+    #[test]
+    fn only_a_step_that_read_a_site_is_a_look() {
+        let step = |tool: &str, detail: &str| json!({ "kind": "tool", "tool": tool, "status": "ok", "title": tool, "detail": detail });
+        for command in [
+            "curl http://localhost:3000/version.txt",
+            "curl -s http://127.0.0.1:8080/",
+            "curl http://192.168.1.20/",
+            "curl http://web:3000/health",
+            "curl -s \"$URL\"",
+            "curl -X POST https://example.com/hook",
+            "curl -XPOST https://example.com/hook",
+            "curl --request DELETE https://example.com/post/1",
+            "curl -d a=1 https://example.com/form",
+            "curl --data-raw '{}' https://example.com/form",
+            "echo https://example.com",
+            "npm run check",
+            "git clone https://example.com/demo.git",
+            "cat version.txt",
+        ] {
+            assert_eq!(check("Version 5 is live.", None, true, &shipped(json!([bash("ok", command)]), &[])).deploy_line, Some(false), "{command}");
+        }
+        for other in [
+            step("WebSearch", "https://example.com"),
+            step("Read", "/work/https.md"),
+            step("mcp__kwnt__browser_open", "http://localhost:3000/"),
+            bash("failed", "curl -s https://example.com/version.txt"),
+            json!({ "kind": "tool", "tool": "WebFetch", "status": "failed", "title": "Opening example.com", "detail": "https://example.com/" }),
+        ] {
+            assert_eq!(check("Version 5 is live.", None, true, &shipped(json!([other]), &[])).deploy_line, Some(false), "{other}");
+        }
+        for command in [
+            "cd site && curl -fsSL \"https://example.com/version.txt\" | head -1",
+            "curl -s \\\n  -m 20 'https://example.com/a?b=1&c=2'; echo",
+            "V=$(curl -s https://example.com/version.txt); echo $V",
+            "curl -X GET https://example.com/",
+            "/usr/bin/wget -qO- https://example.com/",
+        ] {
+            assert!(deploys(json!([bash("ok", command)]), &[]).looked, "{command}");
+        }
+    }
+
+    /// A first "Deployed to production." isn't talked down to "it's live" by a look.
+    #[test]
+    fn a_state_after_an_act_is_still_held_to_a_deploy() {
+        let mut delivery = NOTHING;
+        let turn = |reply: &str| {
+            let seen = shipped(json!([looked_at_the_site()[0]]), &[]);
+            Seen { deploy: seen.deploy.map(|d| d.said(reply)), ..seen }
+        };
+        let first = turn("Deployed to production.").with_earlier(&mut delivery);
+        assert!(check("Deployed to production.", None, false, &first).continue_with.is_some());
+        let second = turn("The site is live.").with_earlier(&mut delivery);
+        assert_eq!(check("The site is live.", None, true, &second).deploy_line, Some(false));
     }
 
     #[test]

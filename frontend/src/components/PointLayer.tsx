@@ -437,7 +437,7 @@ export const PointLayer: React.FC<PointLayerProps> = ({ request, page, frameId, 
                 <button
                   type="button"
                   onClick={() => pick(sel, false)}
-                  className="flex-1 h-11 rounded-[10px] bg-sky-600 text-white text-ui font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                  className="flex-1 h-11 rounded-[10px] bg-sky-600 text-white text-ui font-semibold kw-focus"
                 >
                   {POINT_COPY.add}
                 </button>
@@ -461,7 +461,7 @@ export const PointLayer: React.FC<PointLayerProps> = ({ request, page, frameId, 
                 <button
                   type="button"
                   onClick={() => (onBackToChat ?? onExit)()}
-                  className="flex-1 h-11 rounded-[10px] bg-sky-600 text-white text-ui font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                  className="flex-1 h-11 rounded-[10px] bg-sky-600 text-white text-ui font-semibold kw-focus"
                 >
                   {POINT_COPY.back}
                 </button>

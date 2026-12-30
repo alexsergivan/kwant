@@ -1065,6 +1065,7 @@ async fn fails_after_a_tool(hosted: bool, then: Answer) -> TurnOutput {
         records: Default::default(),
         kwnt_only: false,
         media: None,
+        sign_ins: None,
     };
     let input = TurnInput {
         linked_dirs: Vec::new(),
