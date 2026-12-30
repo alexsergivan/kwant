@@ -32,8 +32,9 @@ createRoot(document.getElementById('root')).render(<div className="kw-canvas h-[
 `;
 
 /** The app's script and stylesheet. `entry` is what the page runs: one space, unless a test brings its own. `whatsNew` is
- *  made-up "What's new" content instead of the real files. */
-export async function buildApp(entry = ENTRY, whatsNew) {
+ *  made-up "What's new" content instead of the real files. `dev`: with React's own warnings in the console, which the app
+ *  people get doesn't have. */
+export async function buildApp(entry = ENTRY, whatsNew, { dev = false } = {}) {
   const stubs = { name: 'real-app', setup(b) {
     b.onResolve({ filter: /^virtual:kwant-whatsnew$/ }, (a) => ({ path: a.path, namespace: 'whatsnew' }));
     b.onLoad({ filter: /.*/, namespace: 'whatsnew' }, () => ({ contents: whatsNewModule(whatsNew), loader: 'js' }));
@@ -45,7 +46,7 @@ export async function buildApp(entry = ENTRY, whatsNew) {
   tailwind.child.stdin.end(sheets.join('\n'));
   const [js, css] = await Promise.all([
     build({ stdin: { contents: entry, resolveDir: root, loader: 'tsx' }, bundle: true, minify: true, write: false, format: 'iife', platform: 'browser', jsx: 'automatic', logLevel: 'silent',
-      define: { 'process.env.NODE_ENV': '"production"', 'import.meta.env': '{}' }, loader: { '.css': 'empty' }, plugins: [stubs] }).then((r) => r.outputFiles[0].text),
+      define: { 'process.env.NODE_ENV': dev ? '"development"' : '"production"', 'import.meta.env': '{}' }, loader: { '.css': 'empty' }, plugins: [stubs] }).then((r) => r.outputFiles[0].text),
     tailwind.then((r) => r.stdout),
   ]);
   return { js, css };
