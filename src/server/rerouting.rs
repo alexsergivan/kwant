@@ -432,7 +432,7 @@ mod tests {
             assert!(note.contains(HAND_BACK), "{note}");
             assert_eq!(routed_note(&routing(basis, "matched"), true), None, "a team channel");
         }
-        for basis in ["several", "lead", "last", "team", "only", "concierge", "ask", "asked", "handback"] {
+        for basis in ["several", "lead", "last", "team", "only", "concierge", "ask", "asked", "handback", "followup"] {
             assert_eq!(routed_note(&routing(basis, "matched"), false), None, "{basis}");
         }
         for named in [
