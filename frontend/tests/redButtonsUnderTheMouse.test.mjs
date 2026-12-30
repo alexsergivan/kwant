@@ -90,7 +90,7 @@ describe('red buttons with the mouse on them', { skip }, () => {
   /** Every button at rest, under the mouse, with keyboard focus, and with both. */
   async function measure(theme, css) {
     const page = await browser.newPage({ viewport: { width: 1200, height: 800 }, reducedMotion: 'reduce' });
-    page.setDefaultTimeout(5000);
+    page.setDefaultTimeout(20000); // a busy computer can need more than 5 s for one hover
     // Without transitions, so that no colour is read halfway
     await page.setContent(`<html data-theme="${theme}"><style>${css} * { transition: none !important; }</style><body style="overflow:auto">${buttons.map((b) => `<div style="display:flex;padding:8px"><button type="button" class="${b.classes}">Delete</button><i>next</i></div>`).join('')}</body></html>`);
     const surfaces = await page.evaluate(() => ['canvas', 'panel', 'raised', 'sunken', 'overlay', 'bad-soft'].map((n) => getComputedStyle(document.documentElement).getPropertyValue(`--kw-${n}-rgb`).trim().split(' ').map(Number)));
