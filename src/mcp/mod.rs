@@ -21,6 +21,7 @@ pub mod registry;
 pub mod repeat_guard;
 pub mod risk_key;
 pub mod session;
+pub(crate) mod shell_steps;
 pub mod shell_risk;
 pub mod sign_in;
 

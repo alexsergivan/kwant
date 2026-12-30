@@ -11,6 +11,7 @@
 //! The lists err on the side of asking: an extra card costs a tap, a missed deploy can cost a
 //! site. What the floor can't see is written down in docs/dev-mode.md.
 
+use super::shell_steps::{self, Does};
 use super::ToolApprovalRequest;
 use serde::Serialize;
 use serde_json::Value;
@@ -189,9 +190,6 @@ impl Floor {
             keep.blast.retain(|(l, _)| l != "Database");
         }
         let weaker = Step { kind: extra.kind, why: extra.why, at: extra.at, push: extra.push };
-        for step in std::mem::take(&mut keep.also) {
-            keep.name(step);
-        }
         let named = keep.name(weaker);
         for step in extra.also {
             keep.name(step);
@@ -791,6 +789,8 @@ fn shell_reason_at(command: &str, ctx: &DevCtx, depth: usize, over_ssh: bool) ->
     // 0.12.14: where a `cd` earlier in this `&&` chain moved to (`Some("")`: where the command
     // started; `None`: can't tell), and the folders a plain `mkdir` made in it
     let mut dir = Workdir::new();
+    let (gits, printed) = gits_that_run(command);
+    let mut gits = gits.into_iter().peekable();
     for (n, segment) in command.split(CUTS).enumerate() {
         let at = segment.as_ptr() as usize - command.as_ptr() as usize;
         dir.step(command, at, segment);
@@ -810,10 +810,13 @@ fn shell_reason_at(command: &str, ctx: &DevCtx, depth: usize, over_ssh: bool) ->
             .map(|w| w.trim_matches(|c| c == '\'' || c == '"').to_string())
             .filter(|w| !w.is_empty())
             .collect();
-        // A `git` with a quoted text in its options or before it, or after a `{`, is read as the
-        // shell reads it too
-        if let Some(f) = quoted_git_reason(command, segment, &cur, &vars) {
-            add(n, f);
+        // Every `git` that starts in this segment, as the shell reads it
+        let mut read_gits: Vec<shell_steps::Git> = Vec::new();
+        while let Some((_, git)) = gits.next_if(|(git_at, _)| *git_at < at + segment.len()) {
+            if let Some(f) = git_step_reason(&git, &cur, &vars) {
+                add(n, f);
+            }
+            read_gits.push(git);
         }
         // Env assignments, and wrappers that run the rest of the line (with their own flags)
         let mut i = 0;
@@ -902,6 +905,16 @@ fn shell_reason_at(command: &str, ctx: &DevCtx, depth: usize, over_ssh: bool) ->
                     cur.head_branch = head;
                     continue;
                 }
+                // Judged above, by the same words
+                let same = strip_redirects(&a);
+                if read_gits.iter().any(|g| g.words == same) {
+                    continue;
+                }
+                // Cut out of a text that is only printed or looked for (`pgrep -f 'x|git push'`)
+                let starts = at + segment.len() - segment.trim_start().len();
+                if printed.iter().any(|(from, to)| (*from..=*to).contains(&starts)) {
+                    continue;
+                }
             }
             // lftp's own script (`-e 'mirror -R dist /www; quit'`, a here-document) has `;` and
             // newlines of its own, so it's read from the command text, not this segment's words
@@ -936,6 +949,9 @@ struct Workdir {
     links: bool,
     /// Where the last segment with words in it ended.
     end: usize,
+    /// How far the command has been read for `links`, and the quote open there.
+    seen: usize,
+    quote: Option<char>,
     /// This segment starts inside a quote: it is text, not a command of its own.
     in_quote: bool,
     /// This segment follows a `||` or a `|`: it may not run, or runs in a subshell, so a `cd` or
@@ -945,7 +961,7 @@ struct Workdir {
 
 impl Workdir {
     fn new() -> Self {
-        Self { cwd: Some(String::new()), made: Vec::new(), links: false, end: 0, in_quote: false, cond: false }
+        Self { cwd: Some(String::new()), made: Vec::new(), links: false, end: 0, seen: 0, quote: None, in_quote: false, cond: false }
     }
 
     /// Before each segment: anything but `&&` since the last one, or a quote still open, loses
@@ -955,7 +971,11 @@ impl Workdir {
             return;
         }
         let link = command[self.end..at].trim();
-        self.in_quote = open_quote(&command[..at]);
+        // Read on from the last segment's start, so a long command is read once. A `\` right
+        // before a cut escapes it
+        let from = self.seen;
+        self.quote = quote_after(&command[from..at], self.quote);
+        self.in_quote = self.quote.is_some();
         self.cond = self.end > 0 && link.contains('|');
         if self.in_quote {
             self.cwd = None;
@@ -969,10 +989,11 @@ impl Workdir {
         self.end = at + segment.len();
         // Any `ln`, `mount` or `bindfs` word before here, quoted or not, or anything up to and
         // including this segment that moves the folder some other way
-        self.links = command[..at]
+        self.links |= command[from..at]
             .split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')' | '`' | '\'' | '"'))
             .any(|w| matches!(w.rsplit('/').next().unwrap_or(w), "ln" | "mount" | "bindfs"))
-            || moves_elsewhere(&command[..at + segment.len()]);
+            || moves_elsewhere(&command[from..at + segment.len()]);
+        self.seen = at;
     }
 
     /// Follows `cd`/`pushd` and a plain `mkdir`; true when the segment was a `cd` (nothing else
@@ -1061,15 +1082,15 @@ fn moves_elsewhere(text: &str) -> bool {
 }
 
 /// `NAME=value`: a variable set before the command word.
-fn is_assignment(w: &str) -> bool {
+pub(crate) fn is_assignment(w: &str) -> bool {
     w.split_once('=').is_some_and(|(name, _)| {
         !name.is_empty() && name.chars().all(|c| c == '_' || c.is_ascii_alphanumeric()) && !name.starts_with(|c: char| c.is_ascii_digit())
     })
 }
 
-/// Whether a `'` or `"` is still open at the end of `text` (a backslash escapes outside `'…'`).
-fn open_quote(text: &str) -> bool {
-    let mut quote: Option<char> = None;
+/// The quote still open at the end of `text`, which starts inside `quote` (a backslash escapes
+/// outside `'…'`).
+fn quote_after(text: &str, mut quote: Option<char>) -> Option<char> {
     let mut chars = text.chars();
     while let Some(c) = chars.next() {
         match (quote, c) {
@@ -1083,13 +1104,13 @@ fn open_quote(text: &str) -> bool {
             _ => {}
         }
     }
-    quote.is_some()
+    quote
 }
 
 /// How many words a wrapper that runs the rest of the line takes (itself, its flags and their
 /// values, and `timeout`'s duration), or `None` when `w` isn't one: `timeout 60 git push`,
 /// `nice -n 10 …`, `sudo -u deploy …`, `watch -n1 '…'`, `eval '…'`.
-fn wrapper_len(w: &str, rest: &[String]) -> Option<usize> {
+pub(crate) fn wrapper_len<W: AsRef<str>>(w: &str, rest: &[W]) -> Option<usize> {
     // Flags that take the next word as their value
     let takes: &[&str] = match w {
         "sudo" => &["-u", "-g", "-h", "-p", "-C", "-U", "-r", "-t", "-D", "--user", "--group", "--host", "--prompt", "--chdir"],
@@ -1108,17 +1129,17 @@ fn wrapper_len(w: &str, rest: &[String]) -> Option<usize> {
         _ => return None,
     };
     let mut n = 1;
-    while let Some(x) = rest.get(n - 1) {
+    while let Some(x) = rest.get(n - 1).map(AsRef::as_ref) {
         if !x.starts_with('-') || x == "-" {
             break;
         }
-        n += if takes.contains(&x.as_str()) { 2 } else { 1 };
+        n += if takes.contains(&x) { 2 } else { 1 };
         if x == "--" {
             break;
         }
     }
     // `timeout [flags] DURATION command`
-    if w == "timeout" && rest.get(n - 1).is_some_and(|d| d.starts_with(|c: char| c.is_ascii_digit() || c == '.')) {
+    if w == "timeout" && rest.get(n - 1).is_some_and(|d| d.as_ref().starts_with(|c: char| c.is_ascii_digit() || c == '.')) {
         n += 1;
     }
     Some(n)
@@ -1844,155 +1865,34 @@ pub(crate) fn says_push(text: &str) -> bool {
     text.split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_')).any(|w| w == "push")
 }
 
-/// The options between `git` and its subcommand, a quoted value read whole ([`git_options`]).
-#[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct GitOptions {
-    pub words: Vec<String>,
-    /// Where the subcommand starts in the text.
-    pub rest: usize,
-    /// A value has a space in it, or is empty: a split on spaces reads it another way.
-    pub spaced: bool,
-    /// A `-C` folder kwant can't read whole (`"my $APP"`, `"a & b"`).
-    pub odd_folder: bool,
-    /// A quote left open, or an escaped space or quote: where the options end can't be told.
-    pub unsure: bool,
-}
-
-/// Reads git's options from `text`, what follows the word `git` to the end of the command.
-pub(crate) fn git_options(text: &str) -> GitOptions {
-    let mut o = GitOptions::default();
-    let mut takes: Option<bool> = None; // the last word takes a value (true: `-C`'s folder)
-    loop {
-        let at = o.rest + (text[o.rest..].len() - text[o.rest..].trim_start_matches([' ', '\t']).len());
-        let (len, open, escape) = git_word(&text[at..]);
-        let raw = &text[at..at + len];
-        let bare = raw.trim_matches(['\'', '"']);
-        if len == 0 || (takes.is_none() && !bare.starts_with('-')) {
-            o.rest = at;
-            return o;
-        }
-        if open || escape {
-            o.rest = at;
-            o.unsure = true;
-            return o;
-        }
-        o.rest = at + len;
-        o.spaced |= raw.contains(char::is_whitespace) || bare.is_empty();
-        if takes == Some(true) {
-            let quoted = ['"', '\''].iter().find_map(|q| raw.strip_prefix(*q)?.strip_suffix(*q));
-            let inner = quoted.unwrap_or(raw);
-            o.odd_folder |= inner.is_empty() || inner.contains(['"', '\'']) || (inner.contains(char::is_whitespace) && !(quoted.is_some() && plain_folder(inner)));
-            o.words.push(inner.to_string());
-        } else {
-            o.words.push(bare.to_string());
-        }
-        takes = match takes {
-            None if GIT_TAKES.contains(&bare) => Some(bare == "-C"),
-            _ => None,
-        };
-    }
-}
-
-/// The shell word `text` starts with: its length, whether a quote in it stays open, and whether it
-/// escapes a space or a quote. A quote that closes one opened before `text` ends the word
-/// (`--version'` of `sh -c 'git --version'`).
-fn git_word(text: &str) -> (usize, bool, bool) {
-    let mut quote: Option<(char, usize)> = None;
-    let mut escape = false;
-    let mut it = text.char_indices().peekable();
-    while let Some((i, c)) = it.next() {
-        match quote {
-            Some((q, _)) if c == q => quote = None,
-            _ if c == '\\' && it.peek().is_some_and(|(_, n)| n.is_whitespace() || matches!(n, '"' | '\'')) && quote.is_none_or(|(q, _)| q == '"') => {
-                escape = true;
-                it.next();
-            }
-            Some(_) => {}
-            None if matches!(c, '"' | '\'') => quote = Some((c, i)),
-            None if matches!(c, ' ' | '\t') || CUTS.contains(&c) => return (i, false, escape),
-            None => {}
-        }
-    }
-    match quote {
-        Some((_, i)) if i > 0 && text[i + 1..].chars().next().is_none_or(|n| n.is_whitespace() || CUTS.contains(&n)) => (i, false, escape),
-        q => (text.len(), q.is_some(), escape),
-    }
-}
-
 /// The shell's own words that a command can follow (`{ git push; }`, `! git push`).
-const SHELL_WORDS: [&str; 10] = ["{", "!", "if", "then", "elif", "else", "while", "until", "do", "coproc"];
+pub(crate) const SHELL_WORDS: [&str; 10] = ["{", "!", "if", "then", "elif", "else", "while", "until", "do", "coproc"];
 
-/// Whether `git` is the command that runs after `before`, and `before` has something the words of
-/// [`shell_reason_at`] don't show: a space in the quoted value of a variable or a wrapper
-/// (`NAME="My Bot"`, `env -C "my app"`), or one of [`SHELL_WORDS`]. Inside an open quote
-/// (`sh -c "NAME='My Bot' `) the text in it is read.
-fn runs_git_after(before: &str) -> bool {
-    let mut words: Vec<String> = Vec::new();
-    let mut word: Option<String> = None;
-    let mut quote: Option<(char, usize)> = None;
-    let mut it = before.char_indices();
-    while let Some((i, c)) = it.next() {
-        match quote {
-            Some((q, _)) if c == q => quote = None,
-            _ if c == '\\' && quote.is_none_or(|(q, _)| q == '"') => word.get_or_insert_default().extend(it.next().map(|(_, n)| n)),
-            Some(_) => word.get_or_insert_default().push(c),
-            None if matches!(c, '"' | '\'') => {
-                quote = Some((c, i));
-                word.get_or_insert_default();
-            }
-            None if matches!(c, ' ' | '\t') => words.extend(word.take()),
-            None => word.get_or_insert_default().push(c),
-        }
+/// Each `git` that `command` runs here and where it stands, read as the shell reads it
+/// ([`shell_steps`]), and the texts that are only printed ([`shell_steps::Steps::printed`]).
+fn gits_that_run(command: &str) -> (Vec<(usize, shell_steps::Git)>, Vec<shell_steps::Span>) {
+    if !["push", "ftp"].iter().any(|w| shell_steps::may_say(command, w)) {
+        return Default::default();
     }
-    if let Some((q, i)) = quote {
-        let inner = &before[i + 1..];
-        return if q == '"' { runs_git_after(&inner.replace("\\\"", "\"")) } else { runs_git_after(inner) };
-    }
-    words.extend(word);
-    let mut i = 0;
-    let mut shell = false;
-    while let Some(w) = words.get(i) {
-        if w.contains('=') && !w.starts_with('-') {
-            i += 1;
-        } else if let Some(n) = wrapper_len(w.trim_start_matches('\\'), &words[i + 1..]) {
-            i += n;
-        } else if SHELL_WORDS.contains(&w.as_str()) || w == "function" {
-            shell = true;
-            i += if w == "function" { 2 } else { 1 };
-        } else {
-            return false;
-        }
-    }
-    shell || words.iter().any(|w| w.is_empty() || w.contains(char::is_whitespace))
+    let steps = shell_steps::read(command);
+    let gits = steps.list.into_iter().filter(|s| s.runs);
+    let mut gits: Vec<_> = gits.filter_map(|s| if let Does::Git(g) = s.does { Some((s.at, g)) } else { None }).collect();
+    gits.sort_by_key(|(at, _)| *at);
+    (gits, steps.printed)
 }
 
-/// [`git_reason`] for the first `git` in `segment` (a slice of `command`) when a quoted text with a
-/// space stands in its options or before it, or a shell word before it ([`runs_git_after`]). `None`
-/// for any other `git`. Options that can't be read count as a push of an unknown branch when the
-/// command goes on to say `push`.
-fn quoted_git_reason(command: &str, segment: &str, ctx: &DevCtx, vars: &[(String, Option<String>)]) -> Option<Floor> {
-    let word = |w: &str| w.trim_matches(['\'', '"']).trim_start_matches('\\').to_string();
-    let git = segment.split_whitespace().find(|w| word(w).rsplit('/').next().is_some_and(|name| name == "git"))?;
-    let start = git.as_ptr() as usize - segment.as_ptr() as usize;
-    let text = &command[segment.as_ptr() as usize - command.as_ptr() as usize + start + git.len()..];
-    let o = git_options(text);
+/// [`git_reason`] for one of [`gits_that_run`]. A push from a folder that can't be read whole
+/// counts as one of an unknown branch too, and so do options that can't be read before a `push`.
+fn git_step_reason(git: &shell_steps::Git, ctx: &DevCtx, vars: &[(String, Option<String>)]) -> Option<Floor> {
     let unknown = || git_reason(&["push"], &DevCtx { head_branch: None, ..ctx.clone() }, vars);
-    if o.unsure {
-        return says_push(&text[o.rest..]).then(unknown).flatten();
+    if git.open {
+        return git.words.iter().any(|w| says_push(w)).then(unknown).flatten();
     }
-    if !o.spaced && !o.odd_folder && !runs_git_after(&segment[..start]) {
-        return None;
+    let found = git_reason(&git.words.iter().map(String::as_str).collect::<Vec<_>>(), ctx, vars);
+    match (found, (git.odd_folder && git.pushes()).then(unknown).flatten()) {
+        (Some(a), Some(b)) => Some(a.merge(b)),
+        (a, b) => a.or(b),
     }
-    let rest = rest_of_step(&text[o.rest..]);
-    let words: Vec<String> = o.words.into_iter().chain(rest.split_whitespace().map(word).filter(|w| !w.is_empty())).collect();
-    let found = git_reason(&words.iter().map(String::as_str).collect::<Vec<_>>(), ctx, vars);
-    if o.odd_folder && rest.split_whitespace().next().map(word).as_deref() == Some("push") {
-        return match (found, unknown()) {
-            (Some(a), Some(b)) => Some(a.merge(b)),
-            (a, b) => a.or(b),
-        };
-    }
-    found
 }
 
 /// `git push` to a protected branch, a force-push, a ref deletion, a tag or a deploy remote.
@@ -2047,17 +1947,23 @@ fn git_reason(a: &[&str], ctx: &DevCtx, vars: &[(String, Option<String>)]) -> Op
     let remote = pos.first().copied();
     let refspecs: Vec<&str> = pos.iter().skip(1).copied().collect();
     let mut best: Option<Floor> = None;
-    let mut add = |f: Floor| best = Some(match best.take() { Some(b) => b.merge(f), None => f });
+    // The branches are one step and the tags beside them another, as a tag can start a release of
+    // its own; to a deploy remote it is all one deploy
+    let to_deploy = remote.is_some_and(|r| DEPLOY_REMOTES.contains(&r.to_lowercase().as_str()));
+    let mut add = |tag: bool, f: Floor| {
+        let f = f.under(usize::from(tag && !to_deploy));
+        best = Some(match best.take() { Some(b) => b.merge(f), None => f })
+    };
     if let Some(r) = remote {
-        if DEPLOY_REMOTES.contains(&r.to_lowercase().as_str()) {
-            add(ctx.deploy(format!("git push {r} deploys the app")).row("Where", format!("the {r} remote")));
+        if to_deploy {
+            add(false, ctx.deploy(format!("git push {r} deploys the app")).row("Where", format!("the {r} remote")));
         }
     }
     if tags {
-        add(ctx.deploy("git push --tags pushes tags, which can start a release".into()));
+        add(true, ctx.deploy("git push --tags pushes tags, which can start a release".into()));
     }
     if all {
-        add(Floor::new(if force { FloorKind::ForcePush } else { FloorKind::PushMain }, "git push --all pushes every branch, the protected ones too"));
+        add(false, Floor::new(if force { FloorKind::ForcePush } else { FloorKind::PushMain }, "git push --all pushes every branch, the protected ones too"));
     }
     // The branches this push writes, and how
     let mut targets: Vec<(String, bool, bool)> = Vec::new(); // (dst, force, delete)
@@ -2082,13 +1988,13 @@ fn git_reason(a: &[&str], ctx: &DevCtx, vars: &[(String, Option<String>)]) -> Op
         let protected = dst.is_empty() || ctx.is_protected(&dst);
         let shown = if dst.is_empty() { "the checked-out branch (kwant can't tell which)".to_string() } else { dst.trim_start_matches("refs/heads/").to_string() };
         if del && (protected || tag) {
-            add(Floor::new(FloorKind::DeleteRef, format!("git push deletes {shown} on the remote")).row("What changes", format!("{shown} is deleted on GitHub.")));
+            add(false, Floor::new(FloorKind::DeleteRef, format!("git push deletes {shown} on the remote")).row("What changes", format!("{shown} is deleted on GitHub.")));
         } else if tag {
-            add(ctx.deploy(format!("git push sends the tag {shown}, which can start a release")));
+            add(true, ctx.deploy(format!("git push sends the tag {shown}, which can start a release")));
         } else if protected && force {
-            add(Floor::new(FloorKind::ForcePush, format!("This force-push rewrites {shown}")).row("What changes", format!("{shown} is rewritten; commits others have can be lost.")));
+            add(false, Floor::new(FloorKind::ForcePush, format!("This force-push rewrites {shown}")).row("What changes", format!("{shown} is rewritten; commits others have can be lost.")));
         } else if protected {
-            add(Floor::new(FloorKind::PushMain, format!("git push sends new commits to {shown}")).row("What changes", format!("New commits land on {shown}.")));
+            add(false, Floor::new(FloorKind::PushMain, format!("git push sends new commits to {shown}")).row("What changes", format!("New commits land on {shown}.")));
         }
     }
     best.map(|f| Floor { push: true, ..f })
@@ -2586,18 +2492,37 @@ mod tests {
     }
 
     #[test]
-    fn git_options_end_at_the_subcommand() {
-        let read = |text: &str| {
-            let o = git_options(text);
-            (o.words.join("|"), text[o.rest..].to_string(), o.odd_folder, o.unsure)
-        };
-        let ok = |words: &str, rest: &str| (words.to_string(), rest.to_string(), false, false);
-        assert_eq!(read(" push origin main"), ok("", "push origin main"));
-        assert_eq!(read(" -C \"my app\" push"), ok("-C|my app", "push"));
-        assert_eq!(read(" -C 'my app' -c a.b=c --no-pager push; ls"), ok("-C|my app|-c|a.b=c|--no-pager", "push; ls"));
-        assert_eq!(read(" --version' && ls"), ok("--version", "' && ls"), "the quote was opened before `git`");
-        assert!(read(" -C \"\" push").2 && read(" -C \"a & b\" push").2 && read(" -C my\" \"app push").2);
-        assert!(read(" -C \"my app push").3 && read(" -C my\\ app push").3 && read(" -c a.b=\"x \\\" y\" push").3);
+    fn a_push_is_judged_as_the_shell_reads_it() {
+        use FloorKind::*;
+        let c = ctx();
+        for (cmd, want) in [
+            ("git pu\"sh\" origin main", Some(PushMain)),
+            ("g\"it\" push origin ma'in'", Some(PushMain)),
+            ("git \\\npush origin main", Some(PushMain)),
+            ("git push>log origin main", Some(PushMain)),
+            ("git push origin main>log", Some(PushMain)),
+            ("git push origin main&>log", Some(PushMain)),
+            ("env -iC app git push -f origin main", Some(ForcePush)),
+            ("bash -ec 'git push origin main'", Some(PushMain)),
+            ("bash <<'X'\ngit pu\"sh\" origin main\nX", Some(PushMain)),
+            ("echo $(git -C app pu\"sh\" origin main)", Some(PushMain)),
+            // Run by another program
+            ("ssh host \"git -C 'my app' push -f origin main\"", Some(ForcePush)),
+            ("flock lock git -C \"my app\" push origin main", Some(PushMain)),
+            ("su -c \"git -C 'my app' push origin main\" demo", Some(PushMain)),
+            ("su -c 'git push origin :main' demo", Some(DeleteRef)),
+            ("docker exec app sh -c \"git -C \\\"$D\\\" push origin main\"", Some(PushMain)),
+            ("find . -name app -exec git -C \"my app\" push origin main \\;", Some(PushMain)),
+            // Another branch, or words that don't run here
+            ("git pu\"sh\" origin juno-x>log", None),
+            ("gh pr create --title 'git push origin main'", None),
+            ("git commit -m \"git push origin main\"", None),
+            ("cat <<X\ngit commit\nX", None),
+        ] {
+            assert_eq!(kind(cmd, &c), want, "{cmd}");
+        }
+        let f = shell_reason("fly deploy && git pu\"sh\" origin main", &c).unwrap();
+        assert_eq!(f.blast.iter().filter(|(l, _)| l == "What changes").count(), 0, "its \"Also\" row says it");
     }
 
     #[test]
@@ -2923,7 +2848,8 @@ mod tests {
     fn one_step_names_no_other() {
         for cmd in [
             "git push heroku main",
-            "git push origin main v1.2.0",
+            "git push heroku main v1.2.0",
+            "git push origin juno-x v1.2.0",
             "git push -f origin main",
             "fly deploy",
             "rm -rf /srv/app/data",
@@ -2941,6 +2867,17 @@ mod tests {
         ] {
             let f = shell_reason(cmd, &ctx()).unwrap_or_else(|| panic!("no floor for {cmd}"));
             assert_eq!(also(&f), vec![], "{cmd}");
+        }
+    }
+
+    /// A tag can start a release whatever the branch beside it does, so Always allow for deploys
+    /// doesn't cover the branch.
+    #[test]
+    fn each_thing_a_push_sends_is_a_step() {
+        for cmd in ["git push origin main v1.2.0", "git push origin v1.2.0 main", "git push origin main --tags", "git push --tags origin HEAD:main 2>&1", "git -C app push origin main refs/tags/v1"] {
+            let f = shell_reason(cmd, &ctx()).unwrap_or_else(|| panic!("no floor for {cmd}"));
+            assert_eq!(f.kind, FloorKind::DeployMigration, "{cmd}");
+            assert_eq!(also(&f), vec![("push_main".to_string(), "git push sends new commits to main".to_string())], "{cmd}");
         }
     }
 

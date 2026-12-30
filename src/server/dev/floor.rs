@@ -11,10 +11,11 @@ use crate::db::Database;
 use crate::mcp::prod_floor::{self, DevCtx, Floor, WorkFolders};
 use crate::mcp::risk_key::RiskKey;
 use crate::mcp::ToolApprovalRequest;
-use crate::server::dev::prepush::{pushes_in, quoted_cd, Parsed};
+use crate::server::dev::prepush::{pushes_seen, quoted_cd, Parsed};
 use crate::server::gitfile::{self, plain_ref};
 use serde_json::{json, Value};
 use crate::sandbox::safe_fs::Dir;
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 
@@ -221,21 +222,28 @@ pub async fn payload(db: &Database, space_id: &str, floor: &Floor, ctx: &DevCtx)
     v
 }
 
-/// The branches checked out where the pushes in `command` run (`parsed` is [`pushes_in`] of it in
-/// `folder`, the bot's own), each once; the bot's folder's when there are none kwant can follow.
-/// Also whether `command` is one push after plain `cd`s joined by `&&`, so that it can run nowhere
-/// else.
-pub fn push_heads(parsed: &Parsed, command: &str, folder: &Path) -> (Vec<Option<String>>, bool) {
-    let Parsed::Pushes(list) = parsed else { return (vec![head_branch(folder, folder)], false) };
+/// The branches checked out in `dirs` (relative to `folder`), each once.
+fn heads_in<'a>(folder: &Path, dirs: impl Iterator<Item = &'a Path>) -> Vec<Option<String>> {
     let mut heads: Vec<Option<String>> = Vec::new();
-    for push in list {
+    for dir in dirs {
         // A name the shell or git may read another way (`$APP`, `my\ app`) is no folder to look in
-        let dir = push.dir.to_str().filter(|d| !d.contains(['$', '~', '*', '?', '[', '{', '"', '\'']) && !(cfg!(unix) && d.contains('\\')));
+        let dir = dir.to_str().filter(|d| !d.contains(['$', '~', '*', '?', '[', '{', '"', '\'']) && !(cfg!(unix) && d.contains('\\')));
         let head = dir.and_then(|d| head_branch(folder, &folder.join(d)));
         if !heads.contains(&head) {
             heads.push(head);
         }
     }
+    heads
+}
+
+/// The branches checked out where the pushes in `command` run (`parsed` is the check's reading of it in
+/// `folder`, the bot's own), each once; the bot's folder's when there are none kwant can follow.
+/// Also whether `command` is one push after plain `cd`s joined by `&&`, so that it can run nowhere
+/// else.
+pub fn push_heads(parsed: &Parsed, command: &str, folder: &Path) -> (Vec<Option<String>>, bool) {
+    let Parsed::Pushes(list) = parsed else { return (vec![head_branch(folder, folder)], false) };
+    let dirs: BTreeSet<&Path> = list.iter().map(|push| push.dir.as_path()).collect();
+    let heads = heads_in(folder, dirs.into_iter());
     let plain = |c: char| c.is_ascii_alphanumeric() || " \t-_./@+:=\"'&".contains(c);
     let steps: Vec<&str> = command.split("&&").collect();
     let cds = steps[..steps.len() - 1].iter().all(|s| {
@@ -248,9 +256,14 @@ pub fn push_heads(parsed: &Parsed, command: &str, folder: &Path) -> (Vec<Option<
 }
 
 /// The branches a card judges `command` by: those of [`push_heads`], and the bot's own folder's
-/// (in `ctx`) unless the push can't run there.
+/// (in `ctx`) unless the push can't run there. A command that goes back to the bot is judged by
+/// every folder it pushes from.
 fn card_heads(command: &str, folder: &Path, ctx: &DevCtx) -> Vec<Option<String>> {
-    let (mut heads, only) = push_heads(&pushes_in(command, Some(folder)), command, folder);
+    let (parsed, dirs) = pushes_seen(command, Some(folder));
+    let (mut heads, only) = push_heads(&parsed, command, folder);
+    if !matches!(parsed, Parsed::Pushes(_)) {
+        heads = heads_in(folder, dirs.iter().map(PathBuf::as_path));
+    }
     if !only && !heads.contains(&ctx.head_branch) {
         heads.push(ctx.head_branch.clone());
     }
@@ -437,6 +450,7 @@ pub async fn backup_state(db: &Database, space_id: &str) -> Value {
 mod tests {
     use super::*;
     use crate::mcp::prod_floor::FloorKind;
+    use crate::server::dev::prepush::{pushes_in, RUN_ALONE};
 
     #[test]
     fn marks_become_server_names_and_slugs() {
@@ -546,6 +560,13 @@ mod tests {
                 format!("cd side && cd ../app && git {end}"),
                 format!("cd app; git {end}"),
                 format!("(cd app && git {end})"),
+                format!("git -C a\"pp\" {end}"),
+                format!("g'it' -C app {end}"),
+                format!("git -C app \\\n{end}"),
+                format!("env -C app git {end}"),
+                format!("env -i -Capp git {end}"),
+                format!("git -C app 2>/dev/null {end}"),
+                format!("git -C app {end}>/dev/null"),
             ] {
                 assert_eq!(asked(&cmd, &folder), (MAIN, MAIN), "{cmd}");
             }
@@ -558,6 +579,32 @@ mod tests {
             }
             if cfg!(unix) {
                 assert_eq!(asked(&format!("cd my\\ app && git {end}"), &folder).0, MAIN, "{end}");
+            }
+        }
+    }
+
+    /// Nobody is asked about a push when a bot only looks for one, whichever branch it is on.
+    #[test]
+    fn a_search_for_a_push_asks_nothing() {
+        for (own, app) in [("main", "feat/x"), ("feat/x", "main")] {
+            let (_d, folder) = repos(own, app);
+            for cmd in [
+                "pgrep -af 'a.py|git push'",
+                "cd side; pgrep -af 'a.py|git push|x'; which y",
+                "pgrep -af 'a.py|git push origin main' | grep -v pgrep | cut -c1-120",
+                "ps aux | grep 'a.py|git push -f origin main' | grep -v grep",
+                "cat <<X | head -3\ngit push origin main\nX",
+                "echo 'first; git push origin main'",
+            ] {
+                assert_eq!(asked(cmd, &folder), (None, None), "{own}: {cmd}");
+            }
+            for cmd in [
+                "pgrep -af 'a.py|git push'; git push origin main",
+                "echo \"a; $(git push origin main)\"",
+                "echo 'a; git push origin main' | sh",
+                "gh pr create --body 'a; git push origin main'",
+            ] {
+                assert_eq!(asked(cmd, &folder).0, MAIN, "{own}: {cmd}");
             }
         }
     }
@@ -592,7 +639,9 @@ mod tests {
             "git -C app push && git -C side push",
             "git push origin HEAD && git -C \"my app\" push origin HEAD",
         ] {
-            assert_eq!(asked(cmd, &folder), (MAIN, MAIN), "{cmd}");
+            // They go back to be run one at a time; a card would still ask about main
+            assert_eq!(pushes_in(cmd, Some(&folder)), Parsed::Refused(RUN_ALONE.into()), "{cmd}");
+            assert_eq!(asked(cmd, &folder).0, MAIN, "{cmd}");
         }
         assert_eq!(asked("git push origin HEAD && git -C side push origin HEAD", &folder), (None, None));
     }

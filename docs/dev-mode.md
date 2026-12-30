@@ -541,7 +541,8 @@ deploy can cost a site.
   command, or in the `/tmp` of an isolated agent, isn't seen.
 - **Indirection.** A command built from variables (`$CMD`, `git push origin $BRANCH`), piped into
   a shell (`curl … | sh`, `echo … | bash`), loaded from a file, or run through another language
-  (`python -c "subprocess…"`) isn't seen. `eval '…'` with literal text is read, and so are
+  (`python -c "subprocess…"`) isn't seen, except for a `git push`: when a step only the shell can
+  read may be one, the command goes back to the bot. `eval '…'` with literal text is read, and so are
   wrappers that run the rest of the line with their own flags (`sudo -u`, `env`, `timeout 60`,
   `nice -n 10`, `ionice`, `stdbuf`, `setsid`, `nohup`, `watch -n1`, `xargs`). Nesting deeper than
   3 levels of `ssh` or `sh -c` isn't read, and neither are quotes nested inside quotes.
@@ -581,8 +582,9 @@ tamper, the risk rules and one review by another bot that sees only the diff (fr
 runs only when it is installed and the repo has its own `.semgrep.yml`. The push waits until the
 card is clear, or until the person overrides it with a reason. A push the production floor already
 asks about (a protected branch, a force-push, a deploy remote) gets the floor card instead; a floor
-card about another step leaves the push to this check. A push with another command before it goes
-back to the bot to be run on its own, before any card.
+card about another step leaves the push to this check. A push with another command or another push
+before it goes back to the bot to be run on its own, before any card, and so does a push kwant
+can't read from the text.
 
 - **Where it runs:** claude's `Bash` (through kwant's permission prompt), kwant's own
   `execute_shell` in Local mode, and kwant's own GitHub tools that write files to a branch (above).
