@@ -15,7 +15,9 @@ use super::{
 use crate::server::dev::web_guidance::{PACKAGE, VERSION};
 use std::path::{Path, PathBuf};
 
+mod parts;
 mod steps;
+pub(crate) use parts::starts_another;
 pub use steps::{beyond_steps, remote_beyond, Floored, UNREADABLE};
 
 /// One word as the shell will pass it on, quotes removed.
@@ -382,6 +384,10 @@ struct Ctx<'a> {
     /// Set by [`beyond_steps`]: a production step the person's answer covers doesn't ask, and
     /// everything else that would is noted there.
     steps: Option<&'a steps::Steps>,
+    /// Set by [`parts::judge`]: each program gets the rules there too.
+    split: bool,
+    /// What the command reads as its input, when the line holds it (`<<EOF`); with `split` only.
+    fed: Option<String>,
 }
 
 /// A host name lookup, as [`super::fetch_risk::fetch_risk_with`] takes it.
@@ -392,7 +398,8 @@ pub type Resolver = dyn Fn(&str, u16) -> Option<Vec<std::net::IpAddr>>;
 /// (anywhere but a secret place), writes only inside the space's folders, installs only into the
 /// project, fetches only with a public GET, and names no email address, outside web address or
 /// path outside the space. One kwnt can't fully read (`$VAR`, subshells, heredocs) gets a
-/// looser word-by-word look ([`loose_scan`]). Never weaker than kwnt's other checks: a push,
+/// looser word-by-word look ([`loose_scan`]). What passes is then judged part by part
+/// ([`parts::judge`]), so a step that asks alone asks in a longer line too. Never weaker than kwnt's other checks: a push,
 /// a publish, a global install, kwnt's own address and the local network still ask.
 pub fn classify_in(command: &str, places: &Places) -> SmartVerdict {
     classify_in_with(command, places, &super::fetch_risk::system_resolve)
@@ -405,13 +412,20 @@ pub fn classify_in_with(command: &str, places: &Places, resolve: &Resolver) -> S
 
 /// [`classify_in_with`], judged as on Windows or not (tests).
 fn classify_in_on(command: &str, places: &Places, resolve: &Resolver, windows: bool) -> SmartVerdict {
-    let strict = classify_on(command, &places.folder, windows);
-    if matches!(strict, SmartVerdict::Allow(_)) {
-        return strict;
+    let verdict = match classify_on(command, &places.folder, windows) {
+        SmartVerdict::Ask(_) => match check_light(command, places, resolve, 0, windows, None) {
+            Ok(()) => SmartVerdict::Allow("works in the space's folders and does nothing risky".into()),
+            Err(why) => SmartVerdict::Ask(why),
+        },
+        allowed => allowed,
+    };
+    if !verdict.is_allowed() || is_web_guidance_lookup(command) {
+        return verdict;
     }
-    match check_light(command, places, resolve, 0, windows, None) {
-        Ok(()) => SmartVerdict::Allow("works in the space's folders and does nothing risky".into()),
-        Err(why) => SmartVerdict::Ask(why),
+    let ctx = Ctx { folder: &places.folder, cwd: places.folder.clone(), light: Some(places), reading: false, resolve, depth: 0, windows, steps: None, split: true, fed: None };
+    match parts::judge(command, &ctx) {
+        Ok(()) => verdict,
+        Err(why) => SmartVerdict::Ask(why.replace(parts::UNKNOWN, "$…")),
     }
 }
 
@@ -427,7 +441,7 @@ fn check_light(command: &str, places: &Places, resolve: &Resolver, depth: u8, wi
     }
     match lex(command) {
         Ok(toks) => {
-            let ctx = Ctx { folder: &places.folder, cwd: places.folder.clone(), light: Some(places), reading: false, resolve, depth, windows, steps };
+            let ctx = Ctx { folder: &places.folder, cwd: places.folder.clone(), light: Some(places), reading: false, resolve, depth, windows, steps, split: false, fed: None };
             walk(toks, ctx)
         }
         // Which part is the production step can't be told
@@ -552,7 +566,7 @@ fn check(command: &str, folder: &Path, windows: bool, steps: Option<&steps::Step
 /// [`check`] of a command read as `toks`.
 fn check_toks(toks: Vec<Tok>, folder: &Path, windows: bool, steps: Option<&steps::Steps>) -> Verdict {
     let no_lookup = |_: &str, _: u16| None;
-    let ctx = Ctx { folder, cwd: folder.to_path_buf(), light: None, reading: false, resolve: &no_lookup, depth: 0, windows, steps };
+    let ctx = Ctx { folder, cwd: folder.to_path_buf(), light: None, reading: false, resolve: &no_lookup, depth: 0, windows, steps, split: false, fed: None };
     walk(toks, ctx)
 }
 
@@ -677,7 +691,10 @@ fn program(words: &[Word], ctx: &Ctx) -> Verdict {
         // A step the card doesn't name asks, also where the rules below would let it go
         Some(Err(why)) => Err(why),
         Some(Ok(true)) => Ok(()),
-        _ => program_alone(words, ctx),
+        _ => {
+            program_alone(words, ctx)?;
+            if ctx.split { parts::more(words, ctx) } else { Ok(()) }
+        }
     }
 }
 
@@ -814,8 +831,8 @@ fn program_alone(words: &[Word], ctx: &Ctx) -> Verdict {
             all_paths_inside(args, ctx)
         }
         "grep" | "egrep" | "fgrep" | "rg" | "ag" | "ack" => search(name, args, ctx),
-        "sed" => sed(args, ctx),
-        "awk" | "gawk" | "mawk" | "nawk" => awk(args, ctx),
+        "sed" => sed(&parts::filled_in(args), ctx),
+        "awk" | "gawk" | "mawk" | "nawk" => awk(&parts::filled_in(args), ctx),
         "tar" | "gtar" | "bsdtar" => tar(args, ctx),
         "rm" => rm(args, ctx),
         "cd" | "pushd" => match args.iter().find(|a| !a.text.starts_with('-') || a.text == "-") {
@@ -931,6 +948,11 @@ fn wrapped(name: &str, args: &[Word], flags: &[&str], valued: &[&str], positiona
 
 /// `python x.py` runs a file kwnt can place; `python -c …` or code on stdin it can't judge.
 fn interpreter(name: &str, args: &[Word], ctx: &Ctx) -> Verdict {
+    // Only says its version. Not `python -v`, which reads code
+    let version = |t: &str| t == "--version" || t == if name.starts_with("python") { "-V" } else { "-v" };
+    if ctx.light.is_some() && matches!(args, [a] if version(&a.text)) {
+        return Ok(());
+    }
     let inline = args.iter().any(|a| {
         let t = a.text.as_str();
         match name {
@@ -956,7 +978,8 @@ fn interpreter(name: &str, args: &[Word], ctx: &Ctx) -> Verdict {
             return script_args(name, args, ctx);
         }
     }
-    if !args.iter().any(|a| !a.text.starts_with('-')) {
+    // Code the line itself holds was looked at with it
+    if ctx.fed.is_none() && !args.iter().any(|a| !a.text.starts_with('-')) {
         return Err(format!("`{name}` reads code kwnt can't see"));
     }
     script_args(name, args, ctx)
@@ -1133,7 +1156,8 @@ fn git(args: &[Word], ctx: &Ctx) -> Verdict {
             || long("--extcmd")
             || long("--config")
             || long("--template")
-            || t.contains("::")
+            // An address (`ext::sh …`); elsewhere `std::string` in a message
+            || (t.contains("::") && (ctx.light.is_none() || matches!(sub, "clone" | "fetch" | "pull" | "ls-remote" | "remote" | "submodule" | "config")))
             || match sub {
                 "rebase" => short('x'),
                 "clone" | "fetch" | "pull" => short('u') || short('c'),
@@ -2127,6 +2151,9 @@ fn shell_inline(name: &str, args: &[Word], ctx: &Ctx) -> Verdict {
     let script = args.get(i).ok_or_else(|| format!("`{name} -c` has no command"))?;
     let read = || check_light(&script.text, places, ctx.resolve, ctx.depth + 1, ctx.windows, ctx.steps);
     ctx.steps.map_or_else(read, |s| s.inside(read))?;
+    if ctx.split {
+        parts::judge(&script.text, &Ctx { depth: ctx.depth + 1, ..ctx.clone() })?;
+    }
     script_args(name, &args[i + 1..], ctx)
 }
 
@@ -2334,7 +2361,8 @@ fn light_path(word: &Word, ctx: &Ctx, places: &Places) -> Verdict {
     // path's text can hold a `?` of its own before the wildcard (Windows' `\\?\C:\` prefix,
     // or a folder named `a?b`), and a folder of "." would be judged from kwnt's own folder
     let dir_text = glob_dir(candidate);
-    let after = &candidate[dir_text.len().min(candidate.len())..];
+    // The folder can be a `.` the word doesn't have, and its first letter longer than that
+    let after = candidate.get(dir_text.len()..).unwrap_or(candidate);
     if after.starts_with('.') || after.split('/').any(|p| p == ".." || p.starts_with('.')) {
         return Err("its wildcard could match hidden files, which can hold passwords or keys".into());
     }
