@@ -33,6 +33,7 @@ pub mod model_usage;
 mod ollama_window;
 pub mod budget;
 pub mod spend_stop;
+pub mod step_pass;
 pub mod bot_budget;
 pub mod sign_in_hold;
 pub mod kept_messages;

@@ -596,10 +596,11 @@ impl BrokerApprover {
         }
         // 0.12.14: a production step's own Always allow (this bot, this space, this floor kind).
         // Never with a payment, a tier, a lock, or in a strict or customer turn: those stay once
-        let floor_grant = floor
+        let grantable = floor
             .as_ref()
             .filter(|_| payment.is_none() && tier.is_none() && !home && !strict && !every_call(&req.turn_id))
-            .and_then(|(_, card)| super::dev::floor::grant_key(card));
+            .map(|(_, card)| card);
+        let floor_grant = grantable.and_then(super::dev::floor::grant_key);
         if let Some(key) = &floor_grant {
             details["grant"] = key.details();
         }
@@ -658,15 +659,12 @@ impl BrokerApprover {
         if payment.is_some() {
             tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, reason = ?payment, "a payment: asking whatever the approvals say");
         } else if let Some((f, _)) = &floor {
-            if let Some(key) = &floor_grant {
-                let mine = self.broker.is_allowed_bot_wide(&req.kwant_id, key).await;
-                if mine || self.broker.is_allowed_team_wide(&req.kwant_id, key).await {
-                    tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, kind = ?f.kind, grant = %key.target, team = !mine, "ran without a card: production step always allowed for this bot in this space");
+            // Every kind of step it takes, not only the card's own
+            if let Some(card) = grantable {
+                if let Some(audit) = super::dev::floor::allowed_by_grants(&self.broker, &req.kwant_id, card).await {
+                    tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, kind = ?f.kind, grant = %audit, "ran without a card: production step always allowed for this bot in this space");
                     let mut record = record.clone();
-                    record.parameters["prod_floor"]["allowed_by_grant"] = super::dev::floor::grant_audit(key);
-                    if !mine {
-                        record.parameters["prod_floor"]["allowed_by_grant"]["scope"] = json!("team");
-                    }
+                    record.parameters["prod_floor"]["allowed_by_grant"] = audit;
                     if let Err(e) = self.db.save_auto_allowed(&record).await {
                         tracing::warn!(error = %e, "could not record a production step that ran on its grant");
                     }
@@ -1622,6 +1620,7 @@ pub async fn finish_turn(state: &AppState, token: &str) {
     if let Some(session) = session {
         mark_every_call(&session.turn_id, false);
         super::plan_lock::release(&session.turn_id);
+        super::step_pass::end_turn(&session.turn_id);
         super::missions::truth_ledger::end_turn(&session.turn_id);
         session.close().await;
     }
@@ -2002,6 +2001,7 @@ pub const HOOK_BODY_LIMIT: usize = 64 * 1024 * 1024;
 /// (204). An unknown token is a 404, which the hook's `curl -f` turns into no output: the call runs.
 /// 26h D3: a PostToolUse for one of the bot's MCP tools saves the files in its result in the
 /// turn's chat ([`mcp::media::finish_claude`]) and answers the text the model reads instead.
+/// A command that would start outside the bot's own folder is denied too ([`mcp::own_folder`]).
 pub async fn permission_hook_endpoint(State(state): State<AppState>, Path(token): Path<String>, Json(msg): Json<Value>) -> Response {
     let session = state.mcp_sessions.lock().await.get(&token).cloned();
     let Some(session) = session else {
@@ -2026,6 +2026,23 @@ pub async fn permission_hook_endpoint(State(state): State<AppState>, Path(token)
             }
             None => StatusCode::NO_CONTENT.into_response(),
         };
+    }
+    // A command that would start outside the bot's own folder doesn't run, whatever its rules say
+    if msg["hook_event_name"] == "PreToolUse" && msg["tool_name"] == "Bash" {
+        let (folder, asked) = (session.cwd.clone(), msg.clone());
+        let why = tokio::task::spawn_blocking(move || mcp::own_folder::refusal(folder.as_deref(), &asked)).await.unwrap_or_default();
+        if let Some(why) = why {
+            tracing::info!(kwant = %session.kwant_id, turn = %session.turn_id, cwd = %msg["cwd"], "refused a claude command outside the bot's folder");
+            super::activity::refused(&session.turn_id, "Bash", msg["tool_use_id"].as_str(), &msg["tool_input"], mcp::BLOCKED_STEP_DETAIL);
+            return Json(json!({
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": why,
+                }
+            }))
+            .into_response();
+        }
     }
     // #1782: the plan waits for the person, so no code edit or commit yet. The hook runs before
     // claude's own permission check, so this also beats allow rules in the person's settings

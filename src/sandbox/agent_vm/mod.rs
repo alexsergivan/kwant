@@ -991,7 +991,7 @@ fn primary_api_key(path: &Path) -> Option<String> {
 
 /// Environment the CLI keeps inside the container; everything else kwnt set is dropped.
 const PASS_ENV: &[&str] = &[
-    "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR",
+    crate::drivers::cli::CLAUDE_STAY_IN_FOLDER_ENV,
     // work transparency: claude's task tools, so an isolated turn shows its plan too
     crate::drivers::cli::CLAUDE_TASK_TOOLS_ENV,
     "MCP_TOOL_TIMEOUT",
@@ -1044,6 +1044,11 @@ impl IsolatedTurn {
 
     pub fn workdir(&self) -> &Path {
         &self.workdir
+    }
+
+    /// The bot's own Claude home as this computer sees it (`~/.claude` in the container).
+    pub fn claude_home(&self) -> PathBuf {
+        self.run_dir.with_file_name("home").join(".claude")
     }
 
     /// Whether the turn asked for more model calls than its cap (the CLI then got a 429).
@@ -1772,6 +1777,8 @@ mod tests {
         let vm = AgentVm::with_parts(d.path(), BrokerConfig::new(d.path().join("broker.log")), None, AgentsInVmConfig::default(), None);
         let mut turn = test_turn(&vm, None, d.path());
         let key = turn.lease.key().to_string();
+        // The folder mounted as the container's home holds claude's own (`home` next to `run`)
+        assert_eq!(turn.claude_home(), d.path().join("home/.claude"));
         let mut cmd = Command::new("/host/claude");
         cmd.env("CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR", "1")
             .env("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1")

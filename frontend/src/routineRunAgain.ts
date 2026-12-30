@@ -2,6 +2,7 @@
 // Needs you and in its Inbox row, and the routine_failed toast opens the routine. Pure, so node tests cover it.
 import type { AwayItem } from './away';
 import { continuityApi, type NotifyEvent, type Routine, type RoutineRun } from './continuity';
+import { waitsFor } from './routineRow';
 import { isWaitingRun } from './spendStop';
 
 /** The run statuses that leave a routine run in Needs you (`FAILED_RUNS`, src/db/away.rs). */
@@ -47,12 +48,24 @@ function titleInSpace(n: Pick<NotifyEvent, 'title' | 'space_name'>): string {
   return title.startsWith(lead) ? title.slice(lead.length) : title;
 }
 
-/** An in-app notice's tone: red only for a routine that failed. */
-export const noticeTone = (n: Pick<NotifyEvent, 'kind' | 'title' | 'space_name'>): 'bad' | 'news' =>
-  n.kind === 'routine_failed' && !isWaitingTitle(titleInSpace(n)) ? 'bad' : 'news';
+/** What tells a waiting routine's notice from a failed one's. */
+type RoutineNotice = Pick<NotifyEvent, 'title' | 'space_name' | 'routine_id' | 'waiting_for'>;
+
+/** The routine the notice names by id; null from an older server. */
+const idInNotice = (n: Pick<NotifyEvent, 'routine_id'>): string | null => (typeof n.routine_id === 'string' && n.routine_id ? n.routine_id : null);
 
 /**
- * The routine a `routine_failed` notice is about. The notice carries no routine id, so: its bot, and the name in
+ * Whether a `routine_failed` notice is about a routine that waits: `waiting_for` says so. A server that names the
+ * routine by id would have sent it, so the title only counts on an older one, which sends neither.
+ */
+export const isWaitingNotice = (n: RoutineNotice): boolean => !!waitsFor(n) || (!idInNotice(n) && isWaitingTitle(titleInSpace(n)));
+
+/** An in-app notice's tone: red only for a routine that failed, the amber clock for one that waits. */
+export const noticeTone = (n: Pick<NotifyEvent, 'kind'> & RoutineNotice): 'bad' | 'warn' | 'news' =>
+  n.kind !== 'routine_failed' ? 'news' : isWaitingNotice(n) ? 'warn' : 'bad';
+
+/**
+ * The routine a `routine_failed` notice from an older server is about. It carries no routine id, so: its bot, and the name in
  * its title (`Routine "<name>" failed`, src/server/scheduler.rs, or `… is waiting`). Two of that bot's routines with
  * the same name: the one whose last run failed (or, for a waiting title, waits), newest first. Null when none matches
  * (Routines then opens unfocused).
@@ -107,15 +120,16 @@ export interface OpenRoutineDeps {
   focusRoutine: (id: string, mode: 'run' | 'history') => void;
 }
 
-export async function openFailedRoutine(n: Pick<NotifyEvent, 'kwant_id' | 'title' | 'space_name'>, deps: OpenRoutineDeps): Promise<string | null> {
+/** The notice's own routine id decides; without one (an older server), the name in its title. */
+export async function openFailedRoutine(n: Pick<NotifyEvent, 'kwant_id'> & RoutineNotice, deps: OpenRoutineDeps): Promise<string | null> {
   deps.openRoutines();
-  let id: string | null = null;
+  let id = idInNotice(n);
   try {
-    id = routineOfNotice(n, await deps.routines());
+    id ??= routineOfNotice(n, await deps.routines());
   } catch {
     // The list didn't load: Routines stays open, unfocused.
   }
-  if (id) deps.focusRoutine(id, isWaitingTitle(titleInSpace(n)) ? 'history' : 'run');
+  if (id) deps.focusRoutine(id, isWaitingNotice(n) ? 'history' : 'run');
   return id;
 }
 
