@@ -873,7 +873,7 @@ test('routines: the preview line and the Needs card count every one', () => {
   for (const [what, wire, words] of COUNTS) {
     const t = m.normTemplate(wire);
     assert.equal(m.summaryLine(t), words ? `3 bots · 2 skills · ${words}, off` : '3 bots · 2 skills', `line: ${what}`);
-    const prose = words ? `3 bots, 2 skills and ${words} (off)` : '3 bots and 2 skills';
+    const prose = words ? `3 bots, 2 skills and ${words}` : '3 bots and 2 skills';
     assert.equal(m.summaryProse(t), prose, `prose: ${what}`);
     assert.ok(m.needsSub(t, ctx).startsWith(`${prose}. `), `Needs card: ${what}`);
   }
@@ -931,6 +931,29 @@ test('routines: the line after creating counts every one the server made', async
     } finally {
       v.unmount();
     }
+  }
+});
+
+// routine-words-leftovers: the card stays for days, so a routine may be on by now.
+for (const [what, wire, words] of COUNTS.slice(0, 3)) {
+  test(`routines: the setup card with ${words ?? 'no routine'} doesn’t say whether it is on`, async () => {
+    const ctx = { canRun: true, imap: { state: 'none' }, apps: [], repo: { state: 'none' }, needsDone: [] };
+    const v = await mount(h(m.TeamNeedsCard, { template: m.normTemplate(wire), handle: 'inbox', teamId: 'team_w', createdAt: Date.now(), ctx, onOpen() {}, onAddAccount() {}, onFill() {}, onUndo() {} }));
+    try {
+      const line = document.querySelector('[data-needs-card="team_w"] header p').textContent;
+      assert.equal(line, `${words ? `3 bots, 2 skills and ${words}` : '3 bots and 2 skills'}. One thing before it can do the job:`, String(what));
+    } finally {
+      v.unmount();
+    }
+  });
+}
+
+test('Undo says it removes the team and what its bots have, not only what the template made', async () => {
+  const v = await mount(h(m.UndoTeamConfirm, { label: 'Inbox', handle: 'inbox', botNames: ['Drafter'], skills: 2, routines: 4, messages: 1, teamName: 'inbox', onKeep() {}, onUndo() {} }));
+  try {
+    assert.equal(document.querySelector('[data-undo-confirm] #undo-team-b > p').textContent, 'This removes the team and what its bots have:');
+  } finally {
+    v.unmount();
   }
 });
 
