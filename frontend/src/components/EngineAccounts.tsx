@@ -215,7 +215,8 @@ export const AccountUsageBars: React.FC<{ profile: Profile; canCheck: boolean; d
   };
   const spin = checking ? 'animate-spin motion-reduce:animate-none' : '';
   return (
-    <div data-usage data-usage-stale={stale || undefined} className={`space-y-1.5 ${dim ? 'opacity-70' : ''}`}>
+    <div data-usage data-usage-stale={stale || undefined} className={`space-y-1.5 max-sm:pt-2 ${dim ? 'opacity-70' : ''}`}>
+      {/* On phones Check now is 44 px tall and reaches above this line: the room over it keeps it off the account's switch. */}
       <div className="flex items-center gap-1 min-h-6 text-meta">
         <span className="font-medium text-zinc-300">Usage</span>
         <span role="status" data-usage-note className={failed !== null && !checking ? 'text-bad' : 'text-zinc-500'}>
@@ -246,7 +247,7 @@ export const AccountUsageBars: React.FC<{ profile: Profile; canCheck: boolean; d
   );
 };
 
-/** A small on/off switch with its name for screen readers. */
+/** A small on/off switch with its name for screen readers. On phones it's at the right edge and 44 px to the touch. */
 const Switch: React.FC<{ on: boolean; label: string; disabled?: boolean; onChange: (on: boolean) => void }> = ({ on, label, disabled, onChange }) => (
   <button
     type="button"
@@ -259,7 +260,7 @@ const Switch: React.FC<{ on: boolean; label: string; disabled?: boolean; onChang
       playSfx('click');
       onChange(!on);
     }}
-    className={`relative shrink-0 w-8 h-[18px] rounded-full transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400 ${
+    className={`relative shrink-0 max-sm:ml-auto max-sm:before:absolute max-sm:before:-inset-x-1.5 max-sm:before:-inset-y-[13px] max-sm:before:content-[''] w-8 h-[18px] rounded-full transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400 ${
       on ? 'bg-sky-600' : 'bg-zinc-700'
     }`}
   >
@@ -713,6 +714,9 @@ const AccountRow: React.FC<{
   const hasKeySlot = p.kind === 'api_key' || isCustom;
   const isSystem = p.kind === 'system';
   const nameId = `account-${p.id}-name`;
+  // One main button at a time: with a refused or missing key that's the key's, since checking again can't help until
+  // it's fixed. A key is optional only on servers not known to need one.
+  const keyIsMain = p.custom?.status === 'key_rejected' || status.label === 'Key rejected' || lacksKey(p);
 
   useEffect(() => setName(p.name), [p.name]);
   useEffect(() => setPriority(String(p.priority)), [p.priority]);
@@ -772,8 +776,10 @@ const AccountRow: React.FC<{
         inUse ? 'border-ok/35 bg-ok/[0.05]' : off ? 'border-zinc-800/70 bg-zinc-950/30' : 'border-zinc-800 bg-zinc-950/50'
       }`}
     >
-      <div className="flex items-start gap-2">
-        <div className={`flex-1 min-w-0 space-y-0.5 ${off ? 'opacity-70' : ''}`}>
+      {/* On phones the name has the full width, with the chip and the switch on the next line. The room below keeps the
+          switch's touch area off the buttons under it (padding: a margin would collapse into the list's own). */}
+      <div className="flex flex-wrap items-start gap-2 max-sm:pb-1">
+        <div className={`grow basis-full sm:basis-0 min-w-0 space-y-0.5 ${off ? 'opacity-70' : ''}`}>
           <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
             {editingName ? (
               <form
@@ -801,7 +807,7 @@ const AccountRow: React.FC<{
               </form>
             ) : (
               <span className="inline-flex items-center gap-1 min-w-0">
-                <span id={nameId} className={`text-meta font-semibold ${isSystem ? 'break-words' : 'truncate max-w-[12rem]'} ${off ? 'text-zinc-400' : 'text-zinc-100'}`}>
+                <span id={nameId} className={`text-meta font-semibold ${isSystem ? 'break-words' : 'truncate sm:max-w-[12rem]'} ${off ? 'text-zinc-400' : 'text-zinc-100'}`}>
                   {isSystem ? systemTitle(p, status) : p.name}
                 </span>
                 {!isSystem && (
@@ -893,8 +899,7 @@ const AccountRow: React.FC<{
               type="button"
               disabled={busy}
               onClick={() => run(() => profilesApi.check(p.id))}
-              // Checking again can't help while the key it needs is missing: Add key is the main button then.
-              className={p.custom?.status && p.custom.status !== 'ready' && !lacksKey(p) ? primaryBtn : quietBtn}
+              className={p.custom?.status && p.custom.status !== 'ready' && !keyIsMain ? primaryBtn : quietBtn}
             >
               <RefreshCw size={11} aria-hidden="true" /> Check again
             </button>
@@ -908,8 +913,7 @@ const AccountRow: React.FC<{
             type="button"
             disabled={busy}
             onClick={() => setKeyOpen((v) => !v)}
-            // The main button when the key is refused or missing. A key is optional only on servers not known to need one.
-            className={p.custom?.status === 'key_rejected' || lacksKey(p) || (!isCustom && status.label === 'Key rejected') ? primaryBtn : quietBtn}
+            className={keyIsMain ? primaryBtn : quietBtn}
             aria-expanded={keyOpen}
             data-key-button
           >

@@ -25,7 +25,7 @@ const noop = () => {};
 // The two real sentences, word for word: `outward_line` (src/server/restart_resume.rs) and `ask_line` for
 // `Exit::Outward` (src/server/busy_retry.rs). A test in restart_resume.rs ties both to their question.
 const RESTART = (n) => `${n}'s reply was cut off when kwant restarted, in the middle of sending a message on Slack, which may already have gone out. kwant won't run it again by itself. Check whether it went out, then tell ${n} in the chat whether to do it again.`;
-const BUSY = (n) => `${n}'s browser step \`browser_act\` failed because the browser was busy, and it may reach outside (a send, a post, a payment), so kwant won't run it again by itself. Check whether it went through, then tell ${n} in the chat whether to do it again.`;
+const BUSY = (n) => `${n}'s browser step failed because the browser was busy, and it may reach outside (a send, a post, a payment), so kwant won't run it again by itself. Check whether it went through, then tell ${n} in the chat whether to do it again.`;
 const ASKS_OUT = (n) => `Check whether it went out, then tell ${n} in the chat whether to do it again.`;
 const ASKS_THROUGH = (n) => `Check whether it went through, then tell ${n} in the chat whether to do it again.`;
 const STOP = "Ann's reply was cut off when kwant restarted. Retry in the chat sends your message again.";
@@ -87,7 +87,6 @@ test('the question is found with a full stop, an apostrophe or many words in the
 const LONG_NAMES = ['Newsletter and Release Notes Desk Writer', 'Dr. Ann of the Newsletter and Notes Desk'];
 const LONG = (n) => [
   [kept(RESTART(n).replace('sending a message on Slack', 'using send the monthly newsletter to every subscriber of the list (customer-newsletter-service)')), ASKS_OUT(n)],
-  [kept(BUSY(n).replace('browser_act', 'mcp__customer-newsletter-service__send_the_monthly_newsletter')), ASKS_THROUGH(n)],
 ];
 
 test('the question is found after "…", where the server cut a long explanation', () => {
@@ -98,6 +97,10 @@ test('the question is found after "…", where the server cut a long explanation
       assert.equal(detail(row(check(sentence), { name: n })), asks);
     }
   }
+});
+
+test('the busy sentence names no tool, so the server keeps it whole for the longest name', () => {
+  for (const n of LONG_NAMES) assert.equal(kept(BUSY(n)), BUSY(n));
 });
 
 test('the strip and the tooltip have all that is left of a cut sentence', () => {

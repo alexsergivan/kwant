@@ -122,6 +122,9 @@ async fn kwant_on(dir: &Path) -> (AppState, Router, (CancellationToken, JoinHand
 }
 
 /// Ann on Claude, signed out, with only the engines `on` turned on. `lost`: Claude worked before.
+///
+/// The scheduler's start is over when this returns. A routine that comes due before that counts as one
+/// missed while kwant was off: it says so in its History, or is skipped.
 async fn setup(on: &[EngineId], lost: bool) -> Env {
     static ONE: Mutex<()> = Mutex::const_new(());
     static DIR: OnceLock<PathBuf> = OnceLock::new();
@@ -166,7 +169,9 @@ async fn setup(on: &[EngineId], lost: bool) -> Env {
         "driver_type": "cli", "preferred_model": "claude"});
     let ann = id(&ok(&app, "POST", "/api/kwants", Some(bot)).await);
     let notices = state.event_sender.subscribe();
-    Env { app, state, ann, fake: fake.clone(), scheduler, notices, tmp, _one_at_a_time: one_at_a_time }
+    let env = Env { app, state, ann, fake: fake.clone(), scheduler, notices, tmp, _one_at_a_time: one_at_a_time };
+    env.pass().await;
+    env
 }
 
 async fn ok(app: &Router, method: &str, uri: &str, body: Option<Value>) -> Value {
@@ -327,7 +332,9 @@ impl Env {
         }
     }
 
-    /// kwant stops and starts again on the same data.
+    /// kwant stops and starts again on the same data. Unlike [`setup`] this doesn't wait for the start to
+    /// be over: with a routine that waits, the first pass checks the sign-in, and tests here need a routine
+    /// to come due before that.
     async fn restart(self) -> Env {
         self.scheduler.0.cancel();
         self.scheduler.1.await.unwrap();
