@@ -1658,8 +1658,8 @@ export const WorkflowChangeBox: React.FC<{
   const same = rows.filter((r) => !r.changed);
   const by = change ? (change.proposed_by === 'kwant' ? 'AutoFix' : change.proposed_by_name || names[change.proposed_by] || 'A bot') : null;
   const Cell: React.FC<{ label: string; value: string; tone: 'before' | 'after' }> = ({ label, value, tone }) => (
-    <div className={`min-w-0 rounded-md px-2 py-1.5 ${tone === 'before' ? 'bg-zinc-950/60 text-zinc-400' : 'bg-ok/10 text-ok'}`}>
-      <p className="text-meta opacity-70">{label}</p>
+    <div className={`min-w-0 rounded-md px-2 py-1.5 ${tone === 'before' ? 'bg-zinc-950/60 text-zinc-400' : 'bg-ok-soft text-ok'}`}>
+      <p className="text-meta">{label}</p>
       <p className="whitespace-pre-wrap break-words font-mono text-meta">{value}</p>
     </div>
   );

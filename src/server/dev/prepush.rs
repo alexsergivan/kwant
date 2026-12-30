@@ -129,6 +129,10 @@ pub fn pushes_in(command: &str, folder: Option<&Path>) -> Parsed {
             }
             continue;
         }
+        // The `1` of `2>&1` belongs to the step before it
+        if copies_stream(command, segment) {
+            continue;
+        }
         let Some(at) = words.iter().position(|w| is_git(w)) else {
             // `sleep 90; git push` waits, `echo pushing; git push` prints: neither moves what is
             // sent. Piped into the push it would be the push's input, so that still counts
@@ -143,11 +147,13 @@ pub fn pushes_in(command: &str, folder: Option<&Path>) -> Parsed {
         if options.unsure && prod_floor::says_push(rest) {
             return Parsed::Refused(C_UNREAD.into());
         }
-        let rest = flat_words(rest.split(SEGMENT_SPLIT).next().unwrap_or_default());
-        if options.odd_folder && rest.first().map(String::as_str) == Some("push") {
+        // Where its output goes is no branch, and the words after a copied stream are still git's
+        let rest = flat_words(&prod_floor::rest_of_step(rest));
+        let rest = prod_floor::strip_redirects(&rest.iter().map(String::as_str).collect::<Vec<_>>());
+        if options.odd_folder && rest.first() == Some(&"push") {
             return Parsed::Refused(C_UNREAD.into());
         }
-        let a: Vec<&str> = options.words.iter().chain(&rest).map(String::as_str).collect();
+        let a: Vec<&str> = options.words.iter().map(String::as_str).chain(rest).collect();
         let mut i = 0;
         let mut refused = words[..at].iter().find(|w| moves_git(w)).map(|w| {
             let name = w.split('=').next().unwrap_or(w);
@@ -269,6 +275,13 @@ fn piped_on(command: &str, segment: &str) -> bool {
     let end = segment.as_ptr() as usize - command.as_ptr() as usize + segment.len();
     let rest = &command[end.min(command.len())..];
     rest.starts_with('|') && !rest.starts_with("||")
+}
+
+/// Whether `segment` (a slice of `command`) is only the stream a redirect before it copies.
+fn copies_stream(command: &str, segment: &str) -> bool {
+    let before = &command[..segment.as_ptr() as usize - command.as_ptr() as usize];
+    let after = |op: &str| before.ends_with(op) && prod_floor::copied_stream(segment).is_some_and(|n| segment[n..].trim_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\'')).is_empty());
+    after(">&") || after("<&")
 }
 
 /// Whether all that runs before `segment` (a slice of `command`) is joined by `&&`, so each step
@@ -1051,13 +1064,18 @@ pub async fn check_command_held(state: &AppState, kwant_id: &str, command: &str,
     let Some((space_id, ctx)) = super::floor::ctx_for_kwant(&state.db, kwant_id, Some((folder, folder))).await else {
         return Ok(Pass::default());
     };
-    if parsed == Parsed::Refused(C_UNREAD.into()) {
-        return Err(C_UNREAD.to_string().into());
+    // Before the floor: a push kwant can't read, and one that something else runs before, go back to
+    // the bot whatever a card would ask about
+    if let Parsed::Refused(why) = &parsed {
+        if why == C_UNREAD || why == RUN_ALONE {
+            return Err(why.clone().into());
+        }
     }
-    // The production floor's card asks the person about this command already. It reads the same
-    // branches ([`super::floor::push_heads`]), and may read the bot's own folder's too
+    // The production floor's card asks the person about this push already. It reads the same
+    // branches ([`super::floor::push_heads`]), and may read the bot's own folder's too. A card
+    // about other steps only leaves the push to be checked here
     let (heads, _) = super::floor::push_heads(&parsed, command, folder);
-    if let Some(floor) = super::floor::over_heads(&heads, &ctx, |c| prod_floor::shell_reason(command, c)) {
+    if let Some(floor) = super::floor::over_heads(&heads, &ctx, |c| prod_floor::shell_reason(command, c)).filter(prod_floor::Floor::asks_push) {
         let mut pass = Pass::default();
         if let (prod_floor::FloorKind::PushMain, Parsed::Pushes(list)) = (floor.kind, &parsed) {
             if let [push] = list.as_slice() {
@@ -2434,7 +2452,7 @@ pub fn write_id(tool: &str, args: &Value) -> String {
 }
 
 /// [`check_command`] for an MCP call: `Ok` when it writes to no GitHub branch, Dev mode is off,
-/// or the production floor asks instead; else its card must be `clear` or `overridden`. Call
+/// or the production floor asks about that write instead; else its card must be `clear` or `overridden`. Call
 /// [`use_up`] once the call is allowed. The card's folder is `mcp:<server>/<owner>/<repo>`.
 pub async fn check_mcp(state: &AppState, kwant_id: &str, server: &str, tool: &str, args: &Value) -> Result<Pass, String> {
     Box::pin(check_mcp_held(state, kwant_id, server, tool, args)).await.map_err(|h| h.text)
@@ -2465,7 +2483,7 @@ pub async fn check_mcp_held(state: &AppState, kwant_id: &str, server: &str, tool
         payment: None,
         click: None,
     };
-    if prod_floor::reason(&req, &ctx).is_some() {
+    if prod_floor::reason(&req, &ctx).is_some_and(|f| f.asks_push()) {
         return Ok(Pass::default());
     }
     if writes.len() > 1 {
@@ -4570,6 +4588,25 @@ mod tests {
         assert_eq!(pushes("git push origin juno-x && git log -1"), Parsed::Pushes(vec![one("juno-x", Some("juno-x"))]));
         // A push that sends no code isn't gated, whatever runs first
         assert_eq!(pushes("git commit -am x && git push --dry-run"), Parsed::NoPush);
+    }
+
+    /// Where a redirect goes is no branch, and a copied stream (`2>&1`) is no step of its own.
+    #[test]
+    fn a_push_with_a_redirect_is_the_same_push() {
+        let bare = Parsed::Pushes(vec![one("HEAD", None)]);
+        for cmd in ["git push origin 2>&1", "git push > log", "git push origin > push.log 2>&1", "git push origin 2> err.log", "git push 2>/dev/null", "git push origin 2>&1 | tail -3", "bash -c \"git push origin 2>&1\""] {
+            assert_eq!(pushes(cmd), bare, "{cmd}");
+        }
+        let named = Parsed::Pushes(vec![one("juno-x", Some("juno-x"))]);
+        for cmd in ["git push origin juno-x 2>&1", "git push origin 2>&1 juno-x", "git push 2>&1 origin juno-x", "git push > log origin juno-x", "git push origin >&2 juno-x"] {
+            assert_eq!(pushes(cmd), named, "{cmd}");
+        }
+        assert_eq!(pushes("git push origin a 2>&1 && git push origin b 2>&1"), Parsed::Pushes(vec![one("a", Some("a")), one("b", Some("b"))]));
+        assert_eq!(pushes("cd app 2>&1 && git push origin juno-x"), Parsed::Pushes(vec![Push { dir: PathBuf::from("app"), src: "juno-x".into(), dst: Some("juno-x".into()) }]));
+        // What runs before it still counts
+        for cmd in ["make fmt 2>&1 && git push origin juno-x", "echo x 2>&1 && git push origin juno-x"] {
+            assert_eq!(pushes(cmd), Parsed::Refused(RUN_ALONE.into()), "{cmd}");
+        }
     }
 
     /// Must-fix 3: a matching `:` refspec and `--repo` push branches kwant didn't pin, so they're

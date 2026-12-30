@@ -97,9 +97,13 @@ install_linux() {
     old=${old#kwnt }
   fi
   mkdir -p "$bindir" "$data" || fail "Couldn't create $bindir or $data."
-  # A new file renamed over the old one: a running kwnt keeps its own copy until it restarts
-  cp "$TMP/x/kwnt" "$bindir/.kwnt.new" && chmod 755 "$bindir/.kwnt.new" && mv -f "$bindir/.kwnt.new" "$bindir/kwnt" ||
-    fail "Couldn't write $bindir/kwnt."
+  # The same program stays as it is: a new file would lose the setcap that lets it use ports 80 and 443.
+  # Otherwise (another version, a link, or no cmp here) a new file is renamed over the old one: a running
+  # kwnt keeps its own copy until it restarts
+  if [ -L "$bindir/kwnt" ] || [ ! -x "$bindir/kwnt" ] || ! cmp -s "$TMP/x/kwnt" "$bindir/kwnt" 2>/dev/null; then
+    cp "$TMP/x/kwnt" "$bindir/.kwnt.new" && chmod 755 "$bindir/.kwnt.new" && mv -f "$bindir/.kwnt.new" "$bindir/kwnt" ||
+      fail "Couldn't write $bindir/kwnt."
+  fi
   run_path="$bindir:$HOME/.grok/bin:/usr/local/bin:/usr/bin:/bin"
   ask_domain
 
@@ -140,6 +144,10 @@ install_linux() {
     if [ "$tries" -ge 60 ]; then
       if [ "$mode" = service ]; then logs="journalctl --user -u kwnt"; else logs="tail $data/kwnt.log"; fi
       if [ -n "$domain" ] && [ -n "$setcap_cmd" ]; then
+        # The service tries again every 5 seconds by itself; in the background nothing does
+        if [ "$mode" = service ]; then
+          fail "kwant was installed but didn't start. For HTTPS on $domain it needs ports 80 and 443: run $setcap_cmd, and kwant starts by itself within a few seconds. See what it says with: $logs. When it's up, run: $bindir/kwnt signin-link"
+        fi
         fail "kwant was installed but didn't start. For HTTPS on $domain it needs ports 80 and 443: run $setcap_cmd, then run this again. See what it says with: $logs"
       fi
       fail "kwant was installed but didn't answer on port $port within a minute. See what it says with: $logs. When it's up, run: $bindir/kwnt signin-link"

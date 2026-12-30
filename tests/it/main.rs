@@ -49,6 +49,9 @@ mod dev_verified_test;
 mod dev_web_guidance_test;
 mod dev_worktrees_route_test;
 
+// Group 8: what a turn leaves on disk
+mod claude_session_files_test;
+
 // Group 2: usage limits
 mod limit_5_hour_wording_test;
 
@@ -56,7 +59,11 @@ mod limit_5_hour_wording_test;
 mod settings_save_failure_test;
 mod team_repo_link_test;
 
+// Group 8: a deleted guest's chat takes everything kept from it along
+mod deleted_chats_test;
+
 // Group 7: hand-offs between bots
+mod unread_list_still_reports_test;
 mod waiting_hand_off_keeps_its_place_test;
 
 // Group 4: signing in
@@ -67,6 +74,7 @@ mod chat_busy_send_test;
 mod restart_browser_step_test;
 mod unread_page_test;
 mod retry_asks_first_test;
+mod retry_names_its_item_test;
 
 // Group 6: work that runs by itself
 mod task_after_a_send_test;
@@ -80,6 +88,7 @@ mod next_step_after_a_busy_send_test;
 mod busy_send_other_turns_test;
 mod check_question_stays_test;
 mod dropped_retry_says_so_test;
+mod busy_promise_in_plain_words_test;
 
 // Groups 5 and 6: a browser step whose answer never came
 mod click_by_number_test;
@@ -102,6 +111,9 @@ mod stuck_routine_says_went_silent_test;
 // Groups 5 and 6: a routine run AutoFix starts again, told what the earlier runs did
 mod routine_retry_says_what_was_done_test;
 
+// Groups 5 and 6: which failed routine runs AutoFix starts again
+mod routine_runs_again_when_safe_test;
+
 // Groups 5 and 6: a Framework review whose rounds are used up
 mod review_rounds_used_up_test;
 
@@ -110,3 +122,9 @@ mod parked_task_moves_on_test;
 
 // Groups 5 and 6: a question kwant answers from the person's standing yes to the same update
 mod yes_once_for_the_same_update_test;
+
+// Groups 5 and 6: the turn with the person's answer can't begin, and what waits for its result
+mod answer_whose_turn_cant_begin_test;
+
+// Groups 5 and 6: a hand-off whose teammate waits for a step only the person can do
+mod hand_off_waits_for_your_step_test;

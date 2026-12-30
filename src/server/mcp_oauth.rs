@@ -6,6 +6,7 @@ use super::AppState;
 use crate::db::models::{McpOAuthClient, McpOAuthToken, McpServer};
 use crate::db::DbError;
 use crate::mcp::oauth::{self, ClientAuth, OAuthError, OAuthStatus, PendingStore};
+use crate::mcp::sign_in::SignIns;
 use axum::{
     extract::{Path, Query, State},
     http::{header, HeaderMap, StatusCode},
@@ -15,6 +16,9 @@ use axum::{
 use chrono::Utc;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 /// Process-wide sign-in state: open sign-ins and the lock that serializes refreshes, so two
 /// turns never spend the same (rotating) refresh token.
@@ -61,11 +65,27 @@ fn db_err(e: DbError) -> ApiError {
     err(StatusCode::INTERNAL_SERVER_ERROR, "database error")
 }
 
-async fn refresh_stored(state: &AppState, server_id: &str, force: bool) -> Result<Option<McpOAuthToken>, DbError> {
+/// Why a stored token is looked at, which decides whether it is renewed.
+#[derive(Debug, Clone, Copy)]
+enum Renew<'a> {
+    /// Only when it is about to run out.
+    WhenDue,
+    /// Whatever its expiry says.
+    Now,
+    /// A server refused this token: now, unless another turn has replaced it already.
+    Refused(&'a str),
+}
+
+async fn refresh_stored(state: &AppState, server_id: &str, renew: Renew<'_>) -> Result<Option<McpOAuthToken>, DbError> {
     let _guard = state.mcp_oauth.refresh_lock.lock().await;
     // Re-read under the lock: another turn may have refreshed already
     let Some(token) = state.db.get_mcp_oauth_token(server_id).await? else {
         return Ok(None);
+    };
+    let force = match renew {
+        Renew::WhenDue => false,
+        Renew::Now => true,
+        Renew::Refused(refused) => refused == token.access_token,
     };
     let now = Utc::now();
     if !force && !oauth::needs_refresh(token.expires_at, now) {
@@ -73,11 +93,12 @@ async fn refresh_stored(state: &AppState, server_id: &str, force: bool) -> Resul
     }
     let expired = token.expires_at.is_some_and(|t| t <= now);
     let Some(refresh_token) = token.refresh_token.clone() else {
-        if force || expired {
+        if expired || matches!(renew, Renew::Now) {
             state.db.delete_mcp_oauth_token(server_id).await?;
             return Ok(None);
         }
-        return Ok(Some(token));
+        // One refused call isn't proof that a sign-in kwnt can't renew is gone: it stays stored
+        return Ok((!force).then_some(token));
     };
     let client = ClientAuth {
         client_id: &token.client_id,
@@ -112,33 +133,138 @@ async fn refresh_stored(state: &AppState, server_id: &str, force: bool) -> Resul
 /// Adds the stored access token to an http server's headers, refreshing it first if it
 /// expires within a minute. A user-set Authorization header wins.
 pub async fn authorize_server(state: &AppState, server: &mut McpServer) -> TokenUse {
+    authorize(state, server).await.0
+}
+
+/// [`authorize_server`], with the token kwnt added.
+async fn authorize(state: &AppState, server: &mut McpServer) -> (TokenUse, Option<McpOAuthToken>) {
     if server.transport != "http" {
-        return TokenUse::None;
+        return (TokenUse::None, None);
     }
     if oauth::has_user_authorization(&server.headers) {
-        return TokenUse::UserHeader;
+        return (TokenUse::UserHeader, None);
     }
-    match refresh_stored(state, &server.id, false).await {
-        Ok(Some(token)) if oauth::apply_bearer(&mut server.headers, &token.access_token) => TokenUse::Injected,
-        Ok(_) => TokenUse::None,
+    match refresh_stored(state, &server.id, Renew::WhenDue).await {
+        Ok(Some(token)) if oauth::apply_bearer(&mut server.headers, &token.access_token) => (TokenUse::Injected, Some(token)),
+        Ok(_) => (TokenUse::None, None),
         Err(e) => {
             tracing::warn!(error = %e, "could not load MCP OAuth token");
-            TokenUse::None
+            (TokenUse::None, None)
         }
     }
 }
 
-/// [`authorize_server`] for every server of a turn.
-pub async fn authorize_servers(state: &AppState, servers: &mut [McpServer]) {
+/// [`authorize_server`] for every server of the turn `turn_id`. Returns what keeps the headers
+/// kwnt added good while the turn runs; `None` when it added none.
+pub async fn authorize_servers(state: &AppState, servers: &mut [McpServer], turn_id: &str) -> Option<Arc<dyn SignIns>> {
+    let mut signed_in = TurnSignIns {
+        state: state.clone(),
+        turn_id: turn_id.to_string(),
+        resources: HashMap::new(),
+        helper: AtomicBool::new(false),
+        tokens: Mutex::default(),
+    };
     for server in servers {
-        authorize_server(state, server).await;
+        if let (TokenUse::Injected, Some(token)) = authorize(state, server).await {
+            signed_in.resources.insert(server.id.clone(), token.resource);
+            signed_in.tokens.get_mut().unwrap_or_else(|e| e.into_inner()).push(token.access_token);
+        }
+    }
+    if signed_in.resources.is_empty() {
+        return None;
+    }
+    Some(Arc::new(signed_in))
+}
+
+/// One turn's [`SignIns`]: the servers whose header kwnt added when the turn started.
+struct TurnSignIns {
+    state: AppState,
+    turn_id: String,
+    /// Server id → the address its sign-in was for when the turn started.
+    resources: HashMap<String, String>,
+    /// The turn's engine was given the helper ([`SignIns::allow_helper`]).
+    helper: AtomicBool,
+    /// Every token this turn has used, for masking.
+    tokens: Mutex<Vec<String>>,
+}
+
+impl TurnSignIns {
+    /// The token for `server_id`, renewed when it is due or was `refused`.
+    async fn token(&self, server_id: &str, refused: Option<&str>) -> Option<String> {
+        let resource = self.resources.get(server_id)?;
+        let (state, id, refused) = (self.state.clone(), server_id.to_string(), refused.map(str::to_string));
+        // On its own task: a call dropped half-way (its turn ended, the helper gave up) must not
+        // lose the new refresh token, as the old one may be spent by then
+        let stored = tokio::spawn(async move {
+            let renew = refused.as_deref().map_or(Renew::WhenDue, Renew::Refused);
+            refresh_stored(&state, &id, renew).await
+        })
+        .await;
+        let token = match stored {
+            Ok(Ok(token)) => token?,
+            Ok(Err(e)) => {
+                tracing::warn!(error = %e, "could not renew an MCP sign-in during a turn");
+                return None;
+            }
+            Err(_) => return None,
+        };
+        // The person pointed the server somewhere else meanwhile and signed in there: this turn
+        // still talks to the old address, which must not get that sign-in
+        if &token.resource != resource {
+            return None;
+        }
+        self.note(&token.access_token);
+        Some(token.access_token)
+    }
+
+    /// Masks a new token wherever the turn's text is shown.
+    fn note(&self, token: &str) {
+        {
+            let mut tokens = self.tokens.lock().unwrap_or_else(|e| e.into_inner());
+            if tokens.iter().any(|t| t == token) {
+                return;
+            }
+            tokens.push(token.to_string());
+        }
+        if let Some(turn) = super::activity::TurnActivity::find(&self.turn_id) {
+            turn.add_secrets(vec![token.to_string()]);
+        }
+        if let Some(watch) = super::tool_failures::TurnWatch::find(&self.turn_id) {
+            watch.add_secret(token.to_string());
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl SignIns for TurnSignIns {
+    fn manages(&self, server_id: &str) -> bool {
+        self.resources.contains_key(server_id)
+    }
+
+    async fn current(&self, server_id: &str) -> Option<String> {
+        if !self.helper.load(Ordering::SeqCst) {
+            return None;
+        }
+        self.token(server_id, None).await
+    }
+
+    async fn renew(&self, server_id: &str, refused: &str) -> Option<String> {
+        self.token(server_id, Some(refused)).await.filter(|token| token != refused)
+    }
+
+    fn allow_helper(&self) {
+        self.helper.store(true, Ordering::SeqCst);
+    }
+
+    fn secrets(&self) -> Vec<String> {
+        self.tokens.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 }
 
 /// After a 401 with kwnt's token: refresh once and return the server with the new token, or
 /// drop the token (the server then needs sign-in) and return `None`.
 pub async fn retry_after_unauthorized(state: &AppState, original: &McpServer) -> Option<McpServer> {
-    match refresh_stored(state, &original.id, true).await {
+    match refresh_stored(state, &original.id, Renew::Now).await {
         Ok(Some(token)) => {
             let mut server = original.clone();
             oauth::apply_bearer(&mut server.headers, &token.access_token);

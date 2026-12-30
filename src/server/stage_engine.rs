@@ -2060,10 +2060,13 @@ pub(super) async fn before_turn(scope: &TurnScope, kwant: &Kwant, person: Option
     let _one = LOCK.lock().await;
     let mut open = state.db.open_framework_change(&tt.context_id).await.ok().flatten().filter(|c| c.team_id == tt.team.id);
     // Only the person's own message in the team chat starts a change; a standing rule ("always
-    // merge your code") or a request to land done work ("push everything to main") starts none,
-    // whatever read it as a change. An open change still takes it.
+    // merge your code"), a request to land done work ("push everything to main") or words to write
+    // in the chat ("just write instructions here") starts none, whatever read it as a change. An
+    // open change still takes it.
     let person = person.filter(|_| scope.channel_id.is_some() && scope.delegation_depth == 0);
-    let asks_change = asks_change && person.is_none_or(|m| !standing_rule(&m.text) && !landing_request(&m.text));
+    let asks_change = asks_change && person.is_none_or(|m| {
+        !standing_rule(&m.text) && !landing_request(&m.text) && !crate::router::delivery::words_for_the_chat(&m.text)
+    });
     if let Some(msg) = person {
         if let Some(mut old) = open.take_if(|c| replaceable(c, chrono::Utc::now()) && asks_change) {
             end_change(state, &mut old, false).await;
