@@ -1024,6 +1024,12 @@ impl Database {
         Ok(res.rows_affected() > 0)
     }
 
+    /// Keeps `task`, with what a queued delegation waited for added; one that ended keeps its own.
+    pub async fn set_delegation_task(&self, id: &str, task: &str) -> Result<(), DbError> {
+        sqlx::query("UPDATE delegations SET task = ? WHERE id = ? AND status = 'queued'").bind(task).bind(id).execute(&self.pool).await?;
+        Ok(())
+    }
+
     /// Parks a delegation that waited for `after` behind `next` instead, with that one's result added to
     /// its `task`; `false` when it doesn't wait for `after` any more.
     pub async fn park_delegation_on(&self, id: &str, after: &str, task: &str, next: &str) -> Result<bool, DbError> {
