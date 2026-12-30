@@ -21,6 +21,15 @@ test('a view that moved up by no more than the chat got shorter was not scrolled
   assert.equal(moved(1040, 1927), false, 'the view moved down');
 });
 
+// strip-follows-its-last-room: numbers from a real run. The strip took 104 px along and a row settled 73 px lower, while
+// a row above the card was drawn at its 160 px estimate for one frame, 54 px too tall.
+test('a row too tall for a frame doesn’t hide what the chat lost', () => {
+  const was = { scrollTop: 2945, scrollHeight: 3744 }, now = { scrollTop: 2768, scrollHeight: 3621 };
+  assert.equal(m.movedByShrinking(was, now, 54), true, '177 px up, 123 px shorter, and 54 px of rows on top');
+  assert.equal(m.movedByShrinking(was, now), false, 'without the row it is further than the chat lost: a scroll');
+  assert.equal(m.movedByShrinking(was, { scrollTop: 2925, scrollHeight: 3798 }, 54), false, 'a row grew and nothing was lost: a scroll');
+});
+
 test('room that leaves with the strip is no distance to the newest message', () => {
   const at = (gap) => ({ scrollHeight: 2000, clientHeight: 700, scrollTop: 1300 - gap });
   assert.deepEqual([79, 80, 200].map((gap) => m.isNearBottom(at(gap))), [true, false, false]);
@@ -148,6 +157,55 @@ describe('in a real browser', { skip, concurrency: 3 }, () => {
         assert.deepEqual([seen.strip, seen.changes], ['shown', []]);
       });
     }
+
+  /** Scrolls to the end, and in the moment the strip's room has left the chat runs `then` in the page, before the next frame. */
+  const asTheRoomLeaves = async (page, then, arg) => {
+    await up(page);
+    await page.evaluate(([then, arg]) => {
+      const log = document.querySelector('.kw-chat-log'), room = Number(log.dataset.composerRoom);
+      const seen = new MutationObserver(() => {
+        if (Number(log.dataset.composerRoom) >= room) return;
+        seen.disconnect();
+        window.__then = new Function('log', 'arg', `return (${then})(log, arg)`)(log, arg);
+      });
+      seen.observe(log, { attributeFilter: ['data-composer-room'] });
+      const row = log.querySelector('[data-message-id="old6"]');
+      row.style.transition = log.querySelector('[data-message-id="old20"]').style.transition = 'none';
+      row.style.paddingBottom = '73px';
+    }, [String(then), arg]);
+    await page.mouse.wheel(0, 5000);
+    await page.waitForFunction(() => window.__then !== undefined);
+    return look(page);
+  };
+
+  test('a wide window, a held push: a row too tall for a frame as the strip’s room leaves keeps the chat at its newest message', async (t) => {
+    const page = await open(t, SIZES[1][1], ASKS['a held push']);
+    const seen = await asTheRoomLeaves(page, (log) => {
+      const [settles, tall] = ['old6', 'old20'].map((id) => log.querySelector(`[data-message-id="${id}"]`));
+      settles.style.paddingBottom = '';
+      const top = log.scrollTop;
+      tall.style.paddingBottom = '54px';
+      requestAnimationFrame(() => requestAnimationFrame(() => (tall.style.paddingBottom = '')));
+      return top;
+    });
+    assert.deepEqual([seen.short, seen.strip, seen.changes], [0, 'aside', ['aside']]);
+  });
+
+  for (const by of ['wheel', 'touch', 'key'])
+    test(`a wide window, a held push: a short scroll up by ${by} as the strip’s room leaves stops the following`, async (t) => {
+      const page = await open(t, SIZES[1][1], ASKS['a held push']);
+      const seen = await asTheRoomLeaves(page, (log, by) => {
+        const touch = (type, clientY) => log.dispatchEvent(new TouchEvent(type, { bubbles: true, touches: [new Touch({ identifier: 1, target: log, clientY })] }));
+        if (by === 'wheel') log.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -30 }));
+        if (by === 'touch') touch('touchstart', 300), touch('touchmove', 330);
+        if (by === 'key') document.body.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowUp' }));
+        // What the browser does with it. The row settles in the same moment.
+        log.scrollTop -= 30;
+        log.querySelector('[data-message-id="old6"]').style.paddingBottom = '';
+        return log.scrollTop;
+      }, by);
+      assert.equal(seen.short, 30, 'the chat stays where the person put it');
+    });
 
   test('reading a little above the end stays where it is', async (t) => {
     const page = await open(t, SIZES[0][1], ASKS['an approval']);

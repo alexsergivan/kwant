@@ -255,19 +255,21 @@ async fn a_late_answer_waits_for_the_bots_budget_too() {
 }
 
 #[tokio::test]
-async fn a_late_answer_that_waits_takes_its_card_out_of_review() {
+async fn a_late_answer_that_waits_keeps_its_card_at_work() {
     let env = setup().await;
     let (s, v) = call(&env.app, "POST", "/api/settings", Some(json!({"mission_board": true}))).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     missions::listener::spawn(env.state.clone(), tokio_util::sync::CancellationToken::new());
     let d = asked(&env, "lawcard", "Region card").await;
     let card = || async { env.state.db.task_by_source("delegation", &d.id).await.unwrap().map(|t| t.state).unwrap_or_default() };
-    wait_for("the card in review", || async { card().await == "review" }).await;
+    missions::listener::reconcile(&env.state).await;
+    assert_eq!(card().await, "needs_you", "it waits for the person's answer");
     let now = answered(&env, &d, "eu QUOTAONCE:lawcard REPLYTAG:lawcard").await;
     assert_eq!(now.status, "running", "{:?}", now.error);
-    wait_for("the card at work", || async { card().await == "working" }).await;
+    missions::listener::reconcile(&env.state).await;
+    assert_eq!(card().await, "working");
     assert_eq!(reset(&env).await, 1);
-    wait_for("the card in review again", || async { card().await == "review" }).await;
+    wait_for("the card in review", || async { card().await == "review" }).await;
     assert_eq!(row(&env, &d.id).await.status, "completed");
 }
 

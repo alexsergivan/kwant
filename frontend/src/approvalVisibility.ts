@@ -17,15 +17,17 @@ export const isNearBottom = (el: { scrollHeight: number; scrollTop: number; clie
  * - Reading, it follows again only at the very bottom, or when the person's own scroll (`user`) moves down into
  *   STICK_THRESHOLD. A move made by the page (the chat holding the reader's place, the browser's scroll anchoring)
  *   never starts following.
+ * - `resized`: the chat's box changed size since the last scroll event (a phone turned, a window resized). Its text wraps
+ *   anew and the browser moves the view up to hold a row in place: not reading. The person's own scroll still stops it.
  * `user` defaults to true (a scroll with no known source counts as the person's); `atBottom` to `gap <= 2`.
  */
 export const nextFollowing = (
   wasFollowing: boolean,
-  s: { nearBottom: boolean; scrollTop: number; lastScrollTop: number; user?: boolean; atBottom?: boolean },
+  s: { nearBottom: boolean; scrollTop: number; lastScrollTop: number; user?: boolean; atBottom?: boolean; resized?: boolean },
 ): boolean => {
   const user = s.user ?? true;
   const atBottom = s.atBottom ?? false;
-  if (s.scrollTop < s.lastScrollTop - 1) return wasFollowing && atBottom && !user;
+  if (s.scrollTop < s.lastScrollTop - 1) return wasFollowing && (atBottom || !!s.resized) && !user;
   if (wasFollowing || atBottom) return true;
   return user && s.nearBottom && s.scrollTop > s.lastScrollTop + 1;
 };
@@ -40,10 +42,12 @@ export const isAtBottom = (el: { scrollHeight: number; scrollTop: number; client
  * strip-holds-still: whether the view moved up only because the chat got shorter: a row settling below its estimate (the
  * browser's scroll anchoring moves the view along), or the "needs you" strip leaving (the end of the chat comes up). The
  * view then moves up by no more than the chat lost. Someone scrolling up moves it further, or loses nothing.
+ * strip-follows-its-last-room: `grown` is what rows gained in the same move (px). A row drawn at its estimate for a frame
+ * hides that much of what the chat lost: 177 px gone and a row 54 px too tall look like 123.
  */
-export const movedByShrinking = (was: { scrollTop: number; scrollHeight: number }, now: { scrollTop: number; scrollHeight: number }): boolean => {
+export const movedByShrinking = (was: { scrollTop: number; scrollHeight: number }, now: { scrollTop: number; scrollHeight: number }, grown = 0): boolean => {
   const up = was.scrollTop - now.scrollTop;
-  return up > 1 && up <= was.scrollHeight - now.scrollHeight + 1;
+  return up > 1 && up <= was.scrollHeight - now.scrollHeight + grown + 1;
 };
 
 /** Keys that scroll the chat when focus is in it or on the page, and which way: 1 up (towards older), -1 down. */
