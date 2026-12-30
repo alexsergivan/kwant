@@ -241,6 +241,18 @@ test('winners: tied teams both stand on the tall block; the order stays 2-1-3 (u
   assert.equal(t.$$('.kw-sticker-holo').length, 1);
 });
 
+test('winners: one player "wins", two "win", and a team of one keeps "win"', async () => {
+  const t = await open('winners');
+  const row = (name, score, rank) => ({ name, team: null, score, rank, tied: false });
+  const solo = (...rows) => ({ ...scenes.winners, teams: false, team_board: [], leaderboard: rows });
+  t.push(solo(row('Maya', 3, 1), row('Ben', 1, 2)));
+  assert.equal(t.$('.winner').textContent, 'Maya wins!');
+  t.push(solo(row('Maya', 3, 1), row('Ben', 3, 1)));
+  assert.equal(t.$('.winner').textContent, 'Maya and Ben win!');
+  t.push({ ...scenes.winners, team_board: [{ ...scenes.winners.team_board[0], members: 1 }] });
+  assert.equal(t.$('.winner').textContent, 'Quizzly Bears win!');
+});
+
 test('winners: a 0-0 final has no holo sticker, no stars and reads Final scores; a real win keeps them (ux-pass-0952 e, D1)', async () => {
   const t = await open('winners');
   assert.equal(t.$$('.kw-sticker-holo').length, 1);

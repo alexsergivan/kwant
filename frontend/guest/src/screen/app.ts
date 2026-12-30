@@ -6,6 +6,7 @@
 import { Api, Env, Live, backoff, screenSignIn } from '../api';
 import { AVATARS, Kid, creature, fmt, h, icon, quizmaster, svg } from '../dom';
 import { Rects } from '../art';
+import { winVerb } from '../../../src/winVerb';
 import { qrPath } from './qr';
 import { ScreenView, screenFrom } from './view';
 
@@ -455,7 +456,7 @@ export class ScreenApp {
     const tops = rows.filter((r) => r.rank === 1);
     // Holo means earned: a final where nobody scored has no winners, only scores (ux-pass-0952 Minor e).
     const names = tops.some((r) => r.score > 0) ? tops.map((r) => r.name) : [];
-    const head = !names.length ? 'Final scores' : names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]} win!` : `${names[0] ?? ''} ${v.teams ? 'win!' : 'wins!'}`;
+    const head = !names.length ? 'Final scores' : names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]} ${winVerb(names.length, v.teams)}!` : `${names[0]} ${winVerb(1, v.teams)}!`;
     const order = [rows[1], rows[0], rows[2]];
     const stars = [0, 1, 2, 3, 4].map((i) => icon('star', `pi tvstar s${i}`));
     const sticker = h('span', { class: 'kw-sticker kw-sticker-holo tvsticker' }, svg('0 0 9 9', TROPHY, 'pi'), h('span', null, 'Winners'));

@@ -376,7 +376,7 @@ export class GuestApp {
   private barRight(scr: string): string {
     const v = this.view;
     if (!v || scr === 'removed' || scr === 'full' || scr === 'ended' || scr === 'loading') return '';
-    if (v.me && scr !== 'lobby' && scr !== 'join') return `${fmt(v.me.score)} pts`;
+    if (v.me && scr !== 'lobby' && scr !== 'join') return `${fmt(v.me.score)} ${v.me.score === 1 ? 'pt' : 'pts'}`;
     if (!v.starts_at) return '';
     const t = when(v.starts_at, this.env.now()).text;
     return v.me ? `Starts ${t}` : t;

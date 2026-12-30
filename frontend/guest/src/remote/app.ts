@@ -6,6 +6,7 @@
 import { Api, Env, Fail, Live, backoff } from '../api';
 import type { Tg } from '../tg/launch';
 import { Kid, add, fmt, h, quizmaster, svg } from '../dom';
+import { winVerb } from '../../../src/winVerb';
 import { R_ICONS } from './icons';
 import { HostPlayer, Pending, RemoteView, nextStep, paused, remoteFrom } from './view';
 
@@ -529,12 +530,13 @@ export class RemoteApp {
     );
   }
 
-  private leader(v: RemoteView): { names: string; score: number; many: boolean } | undefined {
-    const rows = v.teams && v.teamBoard.length ? v.teamBoard.map((t) => ({ name: t.team, score: t.score })) : v.players.filter((p) => !p.removed).map((p) => ({ name: p.name, score: p.score }));
+  private leader(v: RemoteView): { names: string; score: number; many: boolean; verb: string } | undefined {
+    const teams = v.teams && v.teamBoard.length > 0;
+    const rows = teams ? v.teamBoard.map((t) => ({ name: t.team, score: t.score })) : v.players.filter((p) => !p.removed).map((p) => ({ name: p.name, score: p.score }));
     if (!rows.length) return undefined;
     const top = Math.max(...rows.map((r) => r.score));
     const first = rows.filter((r) => r.score === top).map((r) => r.name);
-    return { names: first.length > 1 ? `${first.slice(0, -1).join(', ')} and ${first[first.length - 1]}` : first[0], score: top, many: first.length > 1 };
+    return { names: first.length > 1 ? `${first.slice(0, -1).join(', ')} and ${first[first.length - 1]}` : first[0], score: top, many: first.length > 1, verb: winVerb(first.length, teams) };
   }
 
   // ---- Teams tab --------------------------------------------------------------------------------
@@ -628,7 +630,7 @@ export class RemoteApp {
       const lead = this.leader(v);
       inner = [
         h('h2', { id: 'sheet-h' }, 'End the quiz now?'),
-        h('p', { class: 'sh-text' }, `Scores so far become the final results${lead ? `: ${lead.names} ${lead.many ? 'share first' : lead.names.includes(' and ') ? 'win' : 'win'} with ${fmt(lead.score)}` : ''}. Everyone sees the winners, the link closes, and the results go to your chat.`),
+        h('p', { class: 'sh-text' }, `Scores so far become the final results${lead ? `: ${lead.names} ${lead.many ? 'share first' : lead.verb} with ${fmt(lead.score)}` : ''}. Everyone sees the winners, the link closes, and the results go to your chat.`),
         h('button', { type: 'button', class: 'rbtn badfill', 'data-k': 'sheet-end', 'data-first': true, 'aria-disabled': this.busy ? 'true' : null, onclick: () => !this.busy && void this.end() }, ic('flag'), 'End and show winners'),
         h('button', { type: 'button', class: 'rbtn ghost', 'data-k': 'sheet-keep', onclick: () => this.closeSheet() }, 'Keep playing'),
       ];

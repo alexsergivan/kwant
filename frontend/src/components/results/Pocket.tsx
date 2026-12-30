@@ -55,6 +55,7 @@ import { DeskCard, validDesk } from './PocketDesk';
 import { QueueCard, validQueue } from './PocketQueue';
 import { SplitCard, validSplit } from './PocketSplit';
 import { MadeChips, MadeSection, madeView, useMadeApp } from './PocketMade';
+import { winVerb } from '../../winVerb';
 import type { RendererProps } from './registry';
 
 // ---------------------------------------------------------------------------------------------------
@@ -690,7 +691,7 @@ const ConfirmBox: React.FC<{ block: PocketBlock; kind: 'stop' | 'end'; busy: boo
     kind === 'end' && made
       ? "The link closes now, and guests can't open the app any more."
       : kind === 'end'
-      ? `Scores so far become the final results${leader ? `: ${leader.name} win with ${num(leader.points)}` : ''}. Everyone sees the winners, the link closes, and the results go to your chat.`
+      ? `Scores so far become the final results${leader ? `: ${leader.name} ${winVerb(1, (block.live?.teams ?? 0) > 0)} with ${num(leader.points)}` : ''}. Everyone sees the winners, the link closes, and the results go to your chat.`
       : `${block.name} stops here: nothing more gets written or checked, and nobody can join. You can ask Quizmaster for a new one any time.`;
   return (
     <div
@@ -1189,6 +1190,17 @@ const ResultsDeleteConfirm: React.FC<{ block: PocketBlock; busy: boolean; onYes:
   );
 };
 
+/** Who won, as the card says it. A quiz without teams calls its rows "Player 1", "Player 2", … and keeps each name in
+ * `members` until it is deleted (quiz_kit.rs results); a team, also a team of one, has a name of its own. Everyone at
+ * the top is named, unless nobody scored. */
+export function winLine(teams: PocketTeam[]): { who: string; verb: 'win' | 'wins'; players: boolean; tied: boolean } {
+  const players = teams.every((t, i) => t.players === 1 && t.name === `Player ${i + 1}`);
+  const top = teams.filter((t, i) => i === 0 || (t.points > 0 && t.points === teams[0].points));
+  const names = top.map((t) => (players && t.members[0]) || t.name);
+  const who = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0];
+  return { who, verb: winVerb(names.length, !players), players, tied: names.length > 1 };
+}
+
 const ResultsCard: React.FC<{ block: PocketBlock; results: PocketResults; ask: (t: string) => void }> = ({ block, results, ask }) => {
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -1219,6 +1231,7 @@ const ResultsCard: React.FC<{ block: PocketBlock; results: PocketResults; ask: (
   };
   const deleted = done?.kind === 'ok';
   const [win, ...rest] = results.teams;
+  const line = winLine(results.teams);
   const winPalette = teamPalette(win, 0);
   const startAt = Math.max(0, TEAM_PALETTES.indexOf(winPalette as (typeof TEAM_PALETTES)[number]));
   const faces = Math.max(1, Math.min(4, win.members.length || win.players || 1));
@@ -1240,15 +1253,16 @@ const ResultsCard: React.FC<{ block: PocketBlock; results: PocketResults; ask: (
           ))}
         </span>
         <div className="min-w-[10rem] flex-1">
-          <p className="text-body font-bold text-zinc-50">{win.name} win</p>
+          <p className="text-body font-bold text-zinc-50">{line.who} {line.verb}</p>
           <p className="text-ui text-zinc-400 sm:text-meta">
-            {win.members.length > 0 ? `${win.members.join(', ')} · ` : ''}
-            {num(win.points)} points{results.margin !== null ? ` · ${num(results.margin)} ahead` : ''}
+            {/* One player by name keeps the table's "Player 1" here; a tie is all named above, and nobody is ahead. */}
+            {line.tied || win.members.length === 0 ? '' : `${line.players ? win.name : win.members.join(', ')} · `}
+            {num(win.points)} points{line.tied ? ' each' : results.margin ? ` · ${num(results.margin)} ahead` : ''}
           </p>
         </div>
         {/* Phone: the sticker takes its own line, so the team name keeps the width. */}
         <span className="basis-full sm:basis-auto">
-          <Sticker tone="holo" icon={<Trophy size={12} aria-hidden="true" />} ariaLabel={`Winners: ${win.name}`}>
+          <Sticker tone="holo" icon={<Trophy size={12} aria-hidden="true" />} ariaLabel={`Winners: ${line.who}`}>
             Winners
           </Sticker>
         </span>
