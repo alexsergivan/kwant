@@ -304,7 +304,7 @@ const SECRETS: &str = "Keys, tokens, passwords and webhook addresses are secrets
     themselves: API keys and engine accounts in Settings › This space › Apps & accounts, the notification webhook in Settings › All spaces › Notifications.";
 const ENGINES: &str = "Engines and their sign-in are the person's. Ask them to sign in, sign out or point to Ollama in Settings › This space › Apps & accounts \
     or Settings › All spaces.";
-const AUTH: &str = "How people sign in to kwnt is the person's alone; ask them to change it on the computer kwnt runs on.";
+const AUTH: &str = "How people sign in to kwant is the person's alone; ask them to change it on the computer kwant runs on.";
 const APPROVALS: &str = "Approvals and questions are answered by the person, never by a bot: ask them to answer the card in the chat.";
 const APPROVALS_MODE: &str = "Whether bots ask before their tools run is the person's choice alone: only they can change it, in the app.";
 const COMPUTER: &str = "Where bots browse and run commands is the person's choice: ask them in Settings › All spaces › Computer for browsing and commands.";
@@ -1583,7 +1583,7 @@ impl Ctx<'_> {
         };
         if let Ok(Some(why)) = self.db().kwant_in_use(&target.id).await {
             return fail(format!(
-                "{} can't be deleted: {why}, and deleting would lose it. kwnt only deletes bots with no history yet.",
+                "{} can't be deleted: {why}, and deleting would lose it. kwant only deletes bots with no history yet.",
                 target.name
             ));
         }
@@ -2360,8 +2360,15 @@ async fn undo_template(state: &AppState, a: &BotAction) -> Result<(), Response> 
                 }
                 (StatusCode::CONFLICT, Json(body)).into_response()
             };
+            let mut steps = Vec::new();
+            if let Ok(Some(c)) = state.db.team_creation_by_action(&a.id).await {
+                for b in c.created.bots.iter().filter(|b| !b.existing) {
+                    steps.extend(state.db.open_human_steps_in_chats_of(&b.id).await.unwrap_or_default());
+                }
+            }
             match state.db.undo_team_creation(&a.id).await {
                 Ok(created) => {
+                    super::human_steps::chats_deleted(state, steps).await;
                     let mut gone: Vec<&str> = created.bots.iter().filter(|b| !b.existing).map(|b| b.id.as_str()).collect();
                     if created.new_team {
                         gone.push(&created.team_id);
@@ -2432,7 +2439,7 @@ mod tests {
         assert!(refused_setting("notify_webhook_url").unwrap().contains("Notifications"));
         assert!(refused_setting("ollama_url").unwrap().contains("Apps & accounts"));
         assert!(refused_setting("auth_token").unwrap().contains("secret"));
-        assert!(refused_setting("auth_mode").unwrap().contains("sign in to kwnt"));
+        assert!(refused_setting("auth_mode").unwrap().contains("sign in to kwant is the person's alone; ask them to change it on the computer kwant runs on"));
         assert!(refused_setting("auto_approve").unwrap().contains("Approvals"));
         assert!(refused_setting("computer_mode").unwrap().contains("Computer"));
         assert!(refused_setting("agent_tools").unwrap().contains("own tools"));

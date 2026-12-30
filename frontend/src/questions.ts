@@ -46,6 +46,9 @@ export interface QuestionMeta {
 
 export const ANSWER_MAX = 2000;
 
+/** How an answer went: an error message, or `stillOpen` when it picked neither choice of a review's card (a question, "wait"). */
+export type AnswerOutcome = string | { stillOpen: boolean } | void;
+
 /** Message `meta` comes as a JSON string (or, from some paths, already parsed). */
 export function parseMetaObject(raw: unknown): Record<string, unknown> | null {
   if (!raw) return null;

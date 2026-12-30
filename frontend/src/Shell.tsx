@@ -333,7 +333,7 @@ export const App: React.FC<{ readLimit?: number }> = ({ readLimit = READ_LIMIT_M
 
   if (!spaces || !current) {
     return (
-      <div ref={startScreen} tabIndex={-1} className="h-[var(--kwnt-app-height,100dvh)] w-screen flex items-center justify-center p-4 bg-zinc-950 text-zinc-400 text-meta outline-none">
+      <div ref={startScreen} tabIndex={-1} className="h-[var(--kwnt-app-height,100dvh)] w-screen flex items-center justify-center transition-none p-4 bg-zinc-950 text-zinc-400 text-meta outline-none">
         {loadError ? (
           <div role="alert" className="flex flex-col items-center gap-3 min-w-0 max-w-md">
             <p className="max-w-full break-words text-balance text-center text-bad">
@@ -355,7 +355,7 @@ export const App: React.FC<{ readLimit?: number }> = ({ readLimit = READ_LIMIT_M
   }
 
   return (
-    <div className="kw-canvas h-[var(--kwnt-app-height,100dvh)] w-screen flex flex-col text-zinc-100 overflow-hidden font-sans pt-[env(safe-area-inset-top)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
+    <div className="kw-canvas h-[var(--kwnt-app-height,100dvh)] w-screen flex flex-col transition-none text-zinc-100 overflow-hidden font-sans pt-[env(safe-area-inset-top)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
       <a
         href="#main-pane"
         data-skip-link
