@@ -143,7 +143,7 @@ import { IDEA_MAX, isIdeaCommand } from '../ideas';
 import { ideaBlockedLine, ideaLength } from '../ideaShell';
 import { JarIcon } from './JarIcon';
 import { consultedNames, hideStreamingDecisions, messageDecisions, parseWorkAhead } from '../decideFirst';
-import { approvalScrollAction, fullyVisible, streamView, holdPlaceBy, inputStopsFollowing, isAtBottom, isNearBottom, lazyRowsHold, nextFollowing, roomForCards, scrollIntent } from '../approvalVisibility';
+import { approvalScrollAction, fullyVisible, streamView, holdPlaceBy, inputStopsFollowing, isAtBottom, isNearBottom, lazyRowsHold, movedByShrinking, nextFollowing, roomForCards, scrollIntent } from '../approvalVisibility';
 import { approvalPillShows, isBlockedOnPerson, isolationCardAsks, replyPlaceholder, stripOnlyGaveUpNotice, stripStepsAside } from '../askHere';
 import { DecidingLine, DecisionChips, WorkAheadBody } from './Proactive';
 import { RouteChoiceMeta, parseRouteChoiceMeta, questionsOfReplies } from '../routeChoice';
@@ -1499,7 +1499,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const pinToBottom = (el: HTMLDivElement) => {
     el.scrollTop = homeShowingRef.current ? 0 : el.scrollHeight;
     lastScrollTopRef.current = el.scrollTop;
+    lastHeightRef.current = el.scrollHeight;
   };
+  // The chat's height when it last scrolled: a view that moves up as the chat gets shorter wasn't scrolled by anyone.
+  const lastHeightRef = useRef(0);
   // C1: the composer grew or shrank (its room is the stream's bottom padding): keep following the bottom.
   useLayoutEffect(() => {
     if (scrollRef.current && stickRef.current) pinToBottom(scrollRef.current);
@@ -1633,6 +1636,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const cardsSoonRef = useRef(false);
   const stripAtBottomRef = useRef<{ asks: string; height: number } | null>(null);
   const approvalKey = pendingApprovals.map((a) => a.id).join(',');
+  /** What the strip above the box takes up now, with its margins. */
+  const stripHeight = () => {
+    const strip = stripSlotRef.current?.querySelector<HTMLElement>('[data-needs-you-strip]');
+    const css = strip?.offsetHeight ? getComputedStyle(strip) : null;
+    return css ? strip!.offsetHeight + parseFloat(css.marginTop) + parseFloat(css.marginBottom) : 0;
+  };
+  /** The held push's button row, while its card is in this chat. */
+  const holdActions = () => {
+    const id = holdCardRef.current;
+    const row = id ? document.getElementById(`prepush-${id}`)?.querySelector<HTMLElement>('[data-prepush-actions]') : null;
+    return row && scrollRef.current?.contains(row) ? row : null;
+  };
   const checkApprovalVisible = (from?: 'scroll' | 'resize') => {
     const el = scrollRef.current;
     if (!el) return;
@@ -1640,29 +1655,29 @@ export const ChatView: React.FC<ChatViewProps> = ({
     // on screen (and the "Approval waiting" pointer shows for it).
     const view = streamView(el.getBoundingClientRect(), composerRoomRef.current);
     const rows = Array.from(el.querySelectorAll<HTMLElement>('[data-approval-actions]'));
+    const holdRow = holdActions();
+    // Rows coming into view have an estimated height until the frame is drawn, and settling to the height they had before
+    // tells no observer. So after a scroll, and when the composer changes (rows above may have settled and not be held in
+    // place yet), whether a card is on screen is judged right after the frame. One way for every card the strip leaves to.
+    if (from && (rows.length || holdRow || isolationCardsRef.current.length)) {
+      if (!cardsSoonRef.current) {
+        cardsSoonRef.current = true;
+        requestAnimationFrame(() =>
+          setTimeout(() => {
+            cardsSoonRef.current = false;
+            checkApprovalVisible();
+          }),
+        );
+      }
+      if (from === 'scroll') return;
+    }
     const buttonsVisible = rows.some((r) => fullyVisible(r.getBoundingClientRect(), view));
     const action = approvalScrollAction({ waiting: rows.length, following: stickRef.current, buttonsVisible });
     setApprovalOffscreen(action === 'notify');
     setApprovalCardInView(buttonsVisible);
     setFollowingCard(stickRef.current && rows.length > 0);
-    const holdId = holdCardRef.current;
-    const holdRow = holdId ? document.getElementById(`prepush-${holdId}`)?.querySelector<HTMLElement>('[data-prepush-actions]') : null;
-    const holdHere = !!holdRow && el.contains(holdRow);
-    setHoldInView(holdHere && fullyVisible(holdRow!.getBoundingClientRect(), view));
-    setFollowingHold(holdHere && stickRef.current);
-    // Rows coming into view have an estimated height until the frame is drawn, and settling to the height they had before
-    // tells no observer. So after a scroll, and when the composer changes (rows above may have settled and not be held in
-    // place yet), whether a card is on screen is judged right after the frame.
-    if (from && isolationCardsRef.current.length && !cardsSoonRef.current) {
-      cardsSoonRef.current = true;
-      requestAnimationFrame(() =>
-        setTimeout(() => {
-          cardsSoonRef.current = false;
-          checkApprovalVisible();
-        }),
-      );
-    }
-    if (from === 'scroll' && isolationCardsRef.current.length) return;
+    setHoldInView(!!holdRow && fullyVisible(holdRow.getBoundingClientRect(), view));
+    setFollowingHold(!!holdRow && stickRef.current);
     // isolation-notice-once: the strip leaves its cards' failures out while they're on screen, and the room under the
     // chat stays the same as it comes and goes.
     // Measured now, with the strip below: a strip that just left is still in the last measure.
@@ -1676,9 +1691,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       return box ? [{ id, top: box.top - top, bottom: box.bottom - top }] : [];
     });
     if (cards.length) {
-      const strip = stripSlotRef.current?.querySelector<HTMLElement>('[data-needs-you-strip]');
-      const css = strip?.offsetHeight ? getComputedStyle(strip) : null;
-      const height = css ? strip!.offsetHeight + parseFloat(css.marginTop) + parseFloat(css.marginBottom) : 0;
+      const height = stripHeight();
       const now = stripNowRef.current;
       const known = stripAtBottomRef.current;
       const at = roomForCards({
@@ -1706,8 +1719,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (el) {
       // 33q: during a jump up, a move down at the bottom is the reader taking over (the jump itself only goes up).
       const backDown = jumpingRef.current && jumpUpRef.current && isNearBottom(el) && el.scrollTop > lastScrollTopRef.current + 1;
+      // The chat got shorter under a reader who follows it, and that moved the view: back to the newest message.
+      if (stickRef.current && !jumpingRef.current && movedByShrinking({ scrollTop: lastScrollTopRef.current, scrollHeight: lastHeightRef.current }, el)) pinToBottom(el);
+      lastHeightRef.current = el.scrollHeight;
       stickRef.current = nextFollowing(stickRef.current, {
-        nearBottom: isNearBottom(el),
+        // The strip leaves once the chat follows its card, and takes its room along: that much is no distance to scroll.
+        nearBottom: isNearBottom(el, (stripOnlyApproval && el.querySelector('[data-approval-actions]')) || holdActions() ? stripHeight() : 0),
         atBottom: isAtBottom(el),
         scrollTop: el.scrollTop,
         lastScrollTop: lastScrollTopRef.current,

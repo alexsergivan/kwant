@@ -3,8 +3,9 @@
 /** How close to the bottom (px) still counts as "following the chat". */
 export const STICK_THRESHOLD = 80;
 
-export const isNearBottom = (el: { scrollHeight: number; scrollTop: number; clientHeight: number }) =>
-  el.scrollHeight - el.scrollTop - el.clientHeight < STICK_THRESHOLD;
+/** `leaving`: room (px) at the end of the chat that goes as soon as it follows its bottom (the "needs you" strip's). */
+export const isNearBottom = (el: { scrollHeight: number; scrollTop: number; clientHeight: number }, leaving = 0) =>
+  el.scrollHeight - el.scrollTop - el.clientHeight - leaving < STICK_THRESHOLD;
 
 /**
  * Whether the chat keeps following its bottom after a scroll event.
@@ -36,6 +37,16 @@ export const AT_BOTTOM = 2;
 
 export const isAtBottom = (el: { scrollHeight: number; scrollTop: number; clientHeight: number }) =>
   el.scrollHeight - el.scrollTop - el.clientHeight <= AT_BOTTOM;
+
+/**
+ * strip-holds-still: whether the view moved up only because the chat got shorter: a row settling below its estimate (the
+ * browser's scroll anchoring moves the view along), or the "needs you" strip leaving (the end of the chat comes up). The
+ * view then moves up by no more than the chat lost. Someone scrolling up moves it further, or loses nothing.
+ */
+export const movedByShrinking = (was: { scrollTop: number; scrollHeight: number }, now: { scrollTop: number; scrollHeight: number }): boolean => {
+  const up = was.scrollTop - now.scrollTop;
+  return up > 1 && up <= was.scrollHeight - now.scrollHeight + 1;
+};
 
 /** Keys that scroll the chat when focus is in it or on the page, and which way: 1 up (towards older), -1 down. */
 const SCROLL_KEYS: Record<string, 1 | -1> = { PageUp: 1, ArrowUp: 1, Home: 1, PageDown: -1, ArrowDown: -1, End: -1, ' ': -1 };
