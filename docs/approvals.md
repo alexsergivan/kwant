@@ -9,7 +9,7 @@ refuse it.
 |---|---|---|
 | `ask` | Ask before running commands | Every tool call outside the bot's folder shows an approval card. |
 | `smart` (default for new spaces) | Ask only when risky | Ordinary work runs without a card; anything risky or unclear shows the card, with the reason. |
-| `off` | Don’t ask | Everything runs, except payments: they always ask (see [payments.md](payments.md)). |
+| `off` | Don’t ask | Everything runs, except what always asks: payments (see [payments.md](payments.md)) and the calls below. |
 
 A new space, and a fresh install's Default space, start on `smart`. A space made before that
 default (it has no approvals row) keeps asking after an upgrade, so updating kwnt never loosens
@@ -34,6 +34,13 @@ and an earlier one for the tool, cover that one call; the lights still run on th
 What the server is comes from what it said on kwnt's own connections, stored at its test
 (`POST /api/mcp/servers/:id/test`) so it holds after a restart, never from its address; a server
 kwnt never heard from asks for these calls.
+
+Whatever the mode, a bot's change to a file that sets what its tools may do in a folder shows a
+card, by a file tool or by a shell command: `settings.json`, `settings.local.json`, `hooks/`,
+`skills/`, `commands/` and `agents/` in a `.claude` folder, `config.toml`, `hooks.json`, `hooks/`
+and `rules/` in a `.codex` folder, those folders themselves, and `.claude.json`. Allow and "Always
+this session" on such a card cover that one call, and the card carries `details.settings_reason`.
+Reading these files doesn't ask for this.
 
 Whatever the mode, a call that names kwnt's own secret files (the vault, its key, the API token)
 is refused and recorded as `denied`. Calls that run without a card are recorded as
@@ -150,6 +157,35 @@ person takes it back (`DELETE /api/kwants/:id/always-allowed`, see [mcp-api.md](
 `execute_shell` is remembered the same way, per conversation; under `ask` it covers that one
 command only. Neither covers a payment or a Home Assistant lock, door or alarm, and "Always this
 session" on such a card allows that one call.
+
+## "Always allow" on a connected app's tool
+
+It covers that tool for the bot in every chat and routine, or for every bot in the team when the
+card is in a team's chat. A tool that runs other actions is different (`src/mcp/app_actions.rs`):
+
+- `COMPOSIO_MULTI_EXECUTE_TOOL` runs the app actions in its arguments, so the answer covers the one
+  action on the card ("using Gmail: fetch emails"), kept as `<tool>#<action>`. A later call runs
+  without a card only when every action in it is covered. A call with several different actions, or
+  one whose actions kwnt can't read for certain, offers no "Always allow".
+- A tool that runs any code (a workbench, a remote shell) never offers one. Nor does a tool whose call
+  doesn't show for certain what will run: a saved recipe (`COMPOSIO_EXECUTE_RECIPE`), a request to any
+  connected app (`COMPOSIO_PROXY_EXECUTE`), Zapier's `execute_zapier_read_action` and
+  `execute_zapier_write_action`. An answer an older version kept for one of these covers nothing.
+- An answer given for the whole tool in an older version goes on covering only actions that surely just
+  read (get, list, fetch, search, read or find right after the app's name, and no word that changes
+  anything). Settings list it as "reading from your connected apps".
+
+Such a card has `details.app_actions` (the actions in words) and, when no answer can be kept,
+`details.asks_every_time`: `several_actions`, `unclear` or `any_code`. An `always_allow` sent
+anyway allows that one call.
+
+A card with a reason and no `app_actions` names the kind of step and the server, then what the call
+itself says, in quotes: "send a DELETE request through Composio to “Gmail”"
+(`frontend/src/appSteps.ts`). A request whose `endpoint` is a whole address names its host, as a browser
+reads it: "to “api.example.com”, with the “Gmail” sign-in". Both cards show it in an "address" row; one that
+isn't surely a path or a readable address is called "an unclear address". The words in quotes are the bot's: cleaned to one plain line and cut. A new
+name in `HIDES_STEPS` needs its words there too. The small "Waiting for your OK" card with a reason has
+"Show details".
 
 ## A no stays a no
 
