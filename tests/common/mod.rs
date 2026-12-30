@@ -50,7 +50,9 @@
 //!   (a turn stopped mid-step).
 //! - `LATEERROR:<base64 text>`: after any `STREAMLINES` and `HANGONCE`, end with that text as claude's
 //!   error result ([`late_error_marker`]); an empty text dies with no result at all.
-//! - `ENDERROR:<base64 text>`: the same, but after any `CALLTOOL`, in place of the reply
+//!   `LATEERRONCE:<base64 text>`: once per marker ([`late_error_once_marker`]), so a later turn that has it
+//!   in its history answers.
+//! - `ENDERROR:<base64 text>`: `LATEERROR`, but after any `CALLTOOL`, in place of the reply
 //!   ([`end_error_marker`]).
 //!
 //! Each "once" above is once per kwant instance (the test's own `setup()`), never shared with
@@ -221,6 +223,16 @@ if le:
         print(json.dumps({"type": "result", "is_error": True, "num_turns": 1,
             "result": base64.b64decode(le[-1]).decode()}))
     sys.exit(1)
+# LATEERRONCE:<base64>: the same with a text, once per marker (a later turn sees it in its history)
+lo = re.findall(r"LATEERRONCE:([A-Za-z0-9+/=]+)", prompt)
+if lo:
+    import hashlib
+    lo_flag = os.path.join(flags, "erred-" + hashlib.sha1(lo[-1].encode()).hexdigest())
+    if not os.path.exists(lo_flag):
+        open(lo_flag, "w").close()
+        print(json.dumps({"type": "result", "is_error": True, "num_turns": 1,
+            "result": base64.b64decode(lo[-1]).decode()}))
+        sys.exit(1)
 # REPLYSEQ:<tag>: the next planned answer, seq-<tag>-1, seq-<tag>-2, ... (the last one repeats)
 sq = re.findall(r"REPLYSEQ:([A-Za-z0-9_]+)", prompt)
 if sq:
@@ -437,6 +449,11 @@ pub fn stream_lines_marker(lines: &[Value]) -> String {
 pub fn late_error_marker(text: &str) -> String {
     use base64::Engine;
     format!("LATEERROR:{}", base64::engine::general_purpose::STANDARD.encode(text))
+}
+
+/// [`late_error_marker`] for one turn only: a later one, which reads the marker in its history, answers.
+pub fn late_error_once_marker(text: &str) -> String {
+    late_error_marker(text).replacen("LATEERROR", "LATEERRONCE", 1)
 }
 
 /// [`late_error_marker`], but after the prompt's `CALLTOOL`.

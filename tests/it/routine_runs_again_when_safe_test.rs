@@ -212,7 +212,7 @@ async fn an_overloaded_model_fails_the_run_and_the_next_one_is_planned() {
 #[tokio::test]
 async fn an_engines_error_after_reading_is_run_again_and_can_end_well() {
     let env = with_autofix().await;
-    let first = format!("Write the digest RASEARLY {} HANGONCE:rasearly:2000 {}", stream_lines_marker(&reads("rasearly")), late_error_marker(EARLY));
+    let first = format!("Write the digest RASEARLY {} HANGONCE:rasearly:2000 {}", stream_lines_marker(&reads("rasearly")), late_error_once_marker(EARLY));
     let id = start(&env, &first).await;
     wait_for("the first run's turn", || async { !invocations_with("RASEARLY").is_empty() }).await;
     let next = json!({"instructions": "Write the digest RASWELL REPLYTAG:raswell"});
