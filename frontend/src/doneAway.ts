@@ -8,10 +8,10 @@ import { parseActivityMeta, plainTitle } from './activity';
 import { readableStepTitle } from './toolLabel';
 import type { DoneTrailStep, InboxGroup, InboxItem, InboxResponse, FoldedHandoff, ReviewItem, TeamMember } from './api/inbox';
 import { inboxBadge, isBeingChecked, isRechecking, isReview } from './api/inbox';
-import { type Routine, type RoutineRun, type Schedule, WEEKDAYS, monthDaysText, weeklyFromCron } from './continuity';
+import { type Routine, type RoutineRun, type Schedule, WEEKDAYS, monthDaysText, weeklyFromCron, zoneLabel } from './continuity';
 import { parseMetaObject } from './questions';
 import { relativeTime } from './away';
-import { atClock, dateText, localClock, secondsText, timeText, wallClock } from './clock';
+import { atClock, dateClock, dateText, localClock, secondsText, timeText, wallClock } from './clock';
 
 export const NEEDS_GROUPS: InboxGroup[] = ['waiting_on_you', 'failed_or_stuck'];
 export const DONE_GROUPS: InboxGroup[] = ['to_review', 'finished'];
@@ -311,25 +311,41 @@ export function monthDay(ts: string | null | undefined): string {
 
 // ---------- Meta line ----------
 
-/** The schedule as the meta line says it: "every Mon 09:00", "every day 08:30", "every 2 h". */
-export function scheduleShort(s: Schedule | null | undefined): string {
+/**
+ * " UTC", " Kyiv time": the routine's zone, when its clock and this device's differ at the moment `at`. '' when both
+ * show the same (Berlin and Vienna), and for a missing moment or a zone that is missing or unknown here.
+ */
+function otherZone(tz: string, at: string | null | undefined): string {
+  try {
+    // The day counts too: two zones can show the same time a whole day apart.
+    return dateClock(at, { timeZone: tz, year: true }) === dateClock(at, { year: true }) ? '' : ` ${zoneLabel(tz)}`;
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * The schedule as the meta line says it: "every Mon 09:00", "every day 08:30", "every 2 h". Its time is on the
+ * routine's own clock; with the moment it ran, it names the zone when this device's clock differed then.
+ */
+export function scheduleShort(s: Schedule | null | undefined, ranAt?: string | null): string {
   if (!s || typeof s !== 'object') return '';
   switch (s.type) {
     case 'once':
       return 'once';
     case 'daily':
-      return `every day ${wallClock(s.time)}`;
+      return `every day ${wallClock(s.time)}${otherZone(s.tz, ranAt)}`;
     case 'weekly': {
       const days = s.weekdays.length === 7 ? 'day' : s.weekdays.map((d) => WEEKDAYS.find((w) => w.id === d)?.label ?? d).join(', ');
-      return `every ${days} ${wallClock(s.time)}`;
+      return `every ${days} ${wallClock(s.time)}${otherZone(s.tz, ranAt)}`;
     }
     case 'interval':
       return s.every_minutes % 60 === 0 ? `every ${s.every_minutes / 60} h` : `every ${s.every_minutes} min`;
     case 'monthly':
-      return `monthly on ${monthDaysText(s.days)} ${wallClock(s.time)}`;
+      return `monthly on ${monthDaysText(s.days)} ${wallClock(s.time)}${otherZone(s.tz, ranAt)}`;
     case 'cron': {
       const weekly = weeklyFromCron(s.expression);
-      return weekly ? scheduleShort({ type: 'weekly', ...weekly, tz: s.tz }) : 'on a custom rule';
+      return weekly ? scheduleShort({ type: 'weekly', ...weekly, tz: s.tz }, ranAt) : 'on a custom rule';
     }
     default:
       return '';
@@ -337,7 +353,8 @@ export function scheduleShort(s: Schedule | null | undefined): string {
 }
 
 /**
- * "Ben · routine, every Mon 09:00 · ran 22:51 because you pressed Run now". Without the routine it says what
+ * "Ben · routine, every Mon 09:00 · ran 22:51 because you pressed Run now", with the routine's zone after its time
+ * ("every Mon 09:00 UTC") when that clock and this device's differed at the run. Without the routine it says what
  * the item says ("Ben · finished 22:45"); without the run it leaves the why out rather than guess it.
  */
 export function metaLine(item: InboxItem, routine: Routine | null, run: RoutineRun | null, now: number = Date.now()): string {
@@ -348,9 +365,10 @@ export function metaLine(item: InboxItem, routine: Routine | null, run: RoutineR
     const at = day(item.timestamp);
     return at ? `${bot} · finished ${at}` : bot;
   }
-  const sched = routine ? scheduleShort(routine.schedule) : '';
+  const ran = day(run?.started_at) ? run?.started_at : item.timestamp;
+  const sched = routine ? scheduleShort(routine.schedule, ran) : '';
   const parts = [bot, sched ? `routine, ${sched}` : 'routine'];
-  const ranAt = day(run?.started_at) || day(item.timestamp);
+  const ranAt = day(ran);
   if (ranAt) parts.push(`ran ${ranAt}${triggerWords(run?.trigger ?? servedTrigger(item))}`);
   return parts.join(' · ');
 }
