@@ -108,8 +108,37 @@ test('“Sent” stays behind too', async (t) => {
   await s.retry();
   await s.endWait();
   assert.equal(s.hint(), 'Sent. This clears once Ann answers.');
+  // It is true until Ann's question closes, so it is there again after every step back.
+  for (let i = 0; i < 2; i += 1) {
+    await s.next();
+    clean(s, 'w2');
+    await s.back();
+    assert.equal(s.on(), 'w1');
+    assert.equal(s.hint(), 'Sent. This clears once Ann answers.');
+    assert.equal(s.q('[data-strip-action]').disabled, false);
+  }
+});
+
+test('“Sent” comes back without the error of a later press', async (t) => {
+  const s = strip(t, { onDismiss: fails });
+  await s.retry();
+  await s.endWait();
+  await s.handled();
+  assert.match(s.error(), /Couldn’t mark it handled/);
   await s.next();
   clean(s, 'w2');
+  await s.back();
+  assert.equal(s.error(), null);
+  assert.equal(s.hint(), 'Sent. This clears once Ann answers.');
+});
+
+test('guard: a question that closes takes its “Sent” along', async (t) => {
+  const s = strip(t);
+  await s.retry();
+  await s.endWait();
+  await s.next();
+  await s.draw([ben]);
+  await s.draw([ann, ben]);
   await s.back();
   clean(s, 'w1');
 });

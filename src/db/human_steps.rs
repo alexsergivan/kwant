@@ -416,6 +416,18 @@ impl Database {
             .await?)
     }
 
+    /// The open steps in the direct chat and the threads of bot `kwant_id`, which go with it when it
+    /// is deleted. Not its steps in a channel: that chat stays.
+    pub async fn open_human_steps_in_chats_of(&self, kwant_id: &str) -> Result<Vec<HumanStep>, DbError> {
+        Ok(sqlx::query_as::<_, HumanStep>(
+            "SELECT * FROM human_steps WHERE status = 'open' AND ((thread_id IS NULL AND direct_kwant_id = ?1) \
+               OR thread_id IN (SELECT id FROM threads WHERE kwant_id = ?1)) ORDER BY created_at",
+        )
+        .bind(kwant_id)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
     /// Steps, newest first, at most 100: by status and/or chat (channel, thread or direct-chat
     /// kwant id); `space` keeps the steps of that space's kwants (all when `None`).
     pub async fn list_human_steps(
