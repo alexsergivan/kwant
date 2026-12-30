@@ -447,6 +447,72 @@ async fn claude_cli_gets_mcp_config_without_secrets_in_argv() {
     assert!(plain.contains("--permission-mode default"), "{plain}");
 }
 
+/// The settings claude is started with.
+#[cfg(target_os = "linux")]
+async fn claude_settings(dir: &std::path::Path) -> Value {
+    let out = fake_cli_run("claude", Some(ctx(dir, Arc::new(FixedApprover(true))))).await;
+    let from = out.split_once("--settings ").unwrap_or_else(|| panic!("no settings: {out}")).1;
+    serde_json::Deserializer::from_str(from).into_iter::<Value>().next().unwrap().unwrap()
+}
+
+/// The hooks it runs before a call.
+#[cfg(target_os = "linux")]
+async fn hooks_before_a_call(dir: &std::path::Path) -> Vec<Value> {
+    claude_settings(dir).await["hooks"]["PreToolUse"].as_array().unwrap().clone()
+}
+
+/// The turn's settings say so in words.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn claude_starts_with_hooks_on() {
+    let tmp = tempdir().unwrap();
+    assert_eq!(claude_settings(tmp.path()).await["disableAllHooks"], false);
+}
+
+/// The hook for Bash (the last one that takes it): "ask" when kwnt is slow, answers with an error or
+/// is gone, and nothing when kwnt has no question.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_hook_has_an_answer_of_its_own() {
+    use axum::{http::StatusCode, routing::post, Router};
+    let tmp = tempdir().unwrap();
+    let hook = hooks_before_a_call(tmp.path()).await.pop().unwrap()["hooks"][0]["command"].as_str().unwrap().to_string();
+    let app = Router::new()
+        .route("/quiet/hook", post(|| async { StatusCode::NO_CONTENT }))
+        .route("/error/hook", post(|| async { StatusCode::INTERNAL_SERVER_ERROR }))
+        .route("/slow/hook", post(|| async { tokio::time::sleep(Duration::from_secs(20)).await }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    for (url, asks) in [
+        (format!("{base}/quiet"), false),
+        (format!("{base}/error"), true),
+        (format!("{base}/finished-turn"), true),
+        (format!("{base}/slow"), true),
+        ("http://127.0.0.1:1".to_string(), true),
+    ] {
+        // The turn's own config went with the turn, so the hook gets another; and a shorter wait
+        let curl = kwnt::mcp::cli_hooks::write_curl_config(&tmp.path().join("other"), &url).unwrap();
+        let (before, rest) = hook.split_once("-K '").unwrap();
+        let after = rest.split_once('\'').unwrap().1;
+        let cmd = format!("echo '{{}}' | {{ {before}-K '{}'{after}; }}", curl.path.display()).replace("-m 10 ", "-m 1 ");
+        let out = tokio::process::Command::new("sh").arg("-c").arg(&cmd).output().await.unwrap();
+        assert_eq!(out.status.code(), Some(0), "{cmd}");
+        let answer: Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+        assert_eq!(answer["hookSpecificOutput"]["permissionDecision"], if asks { json!("ask") } else { Value::Null }, "{url}");
+    }
+}
+
+/// The bot's servers have the hook too, kwnt's own tools don't.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_bots_servers_have_the_hook_before_a_call() {
+    let tmp = tempdir().unwrap();
+    let hooks = hooks_before_a_call(tmp.path()).await;
+    let matchers: Vec<&str> = hooks.iter().map(|h| h["matcher"].as_str().unwrap()).collect();
+    assert!(matchers.iter().any(|m| m.contains("mcp__(?!kwnt(?:_tools)?__)")), "{matchers:?}");
+}
+
 /// `ctx()` with its first server at the longest "Give up after" a server may have (30 min).
 fn slow_ctx(dir: &std::path::Path) -> McpTurnContext {
     let mut c = ctx(dir, Arc::new(FixedApprover(true)));

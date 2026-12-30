@@ -101,6 +101,7 @@ mod busy_promise_in_plain_words_test;
 mod click_by_number_test;
 mod control_a_step_hits_test;
 mod enter_can_send_test;
+mod hook_says_ask_test;
 mod lost_browser_answer_test;
 mod open_page_is_picked_up_test;
 mod page_is_read_once_per_step_test;
