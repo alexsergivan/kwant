@@ -33,7 +33,7 @@ import { moodNoticed } from '../kwantMood';
 import { perkBot } from '../avatarLife';
 import { newestReplyIds } from '../avatarFaces';
 import { ComposerPlusMenu } from './ComposerPlusMenu';
-import { PHONE_QUERY, SM_QUERY, TOUCH_QUERY } from '../layout';
+import { LOW_QUERY, PHONE_QUERY, SM_QUERY, TOUCH_QUERY } from '../layout';
 import { useMedia } from '../useMedia';
 import { accountNeededPlaceholder, answersChip, composerStacked, fitPlaceholder, hintLearned, hintLineShows, keyboardMode, markHintLearned, measureText16, phonePlaceholder, suggestedShows } from '../composer';
 import { ModernApprovalCard, PendingApproval, approvalAction } from './ModernApprovalCard';
@@ -1071,6 +1071,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // rows while in use. Desktop never changes.
   const phone = useMedia(PHONE_QUERY);
   const touch = useMedia(TOUCH_QUERY);
+  const low = useMedia(LOW_QUERY);
   // 33q: a row draws only the avatar this width shows (gutter from `sm` up, name line below), not both behind CSS.
   const wideRows = useMedia(SM_QUERY);
 
@@ -1836,6 +1837,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     holdInView,
     followingHold,
   }) || gaveUpInChat;
+  // The strip's line to another place stays without it, except where that takes the room the card's buttons need.
+  const lineAside = stripAside && (kbd || low);
   // thread-waiting-once (Mira's m6): the strip shows the same question, so the banner isn't drawn; the strip takes
   // its Stop (not in a thread: the thread header has Stop) and the team rail. Without the strip the banner stays.
   const bannerYields = bannerYieldsToStrip({ askOnly, askerId: awaitingBot?.id, stripQuestionBots, stripAside });
@@ -1854,10 +1857,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // composer (as when the strip leaves), never to the page body.
   useLayoutEffect(() => {
     if (!stripAside || !stripHadFocusRef.current) return;
-    stripHadFocusRef.current = false;
     const a = document.activeElement;
+    // The line to another place stays on screen, and so does focus on its Open, until the line goes too.
+    if (!lineAside && a?.closest('[data-needs-elsewhere]')) return;
+    stripHadFocusRef.current = false;
     if (!a || a === document.body || stripSlotRef.current?.contains(a)) textareaRef.current?.focus({ preventScroll: true });
-  }, [stripAside]);
+  }, [stripAside, lineAside]);
   // The running turn's summary line (WorkingStrip): inside the composer section, right above the box.
   const budgetBanner = chatBudget?.state === 'paused' ? <BudgetPausedBanner budget={chatBudget} onRaise={onRaiseBudget} /> : null;
   // Waiting state: the banner says whose move it is, so no strip and no running clock.
@@ -4452,8 +4457,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
         {budgetBanner}
         {workingStrip}
         {/* 22i: below the working line, right above the box (design.md §2 order). */}
-        {/* 29w: it steps aside (instantly, kept mounted) while it only repeats the approval card on screen. */}
-        <div ref={stripSlotRef} className={stripAside ? 'hidden' : 'contents'} data-needs-you-slot={stripAside ? 'aside' : 'shown'} onFocus={(e) => (stripHadFocusRef.current = (e.target as HTMLElement).matches(':focus-visible'))} onBlur={() => (stripHadFocusRef.current = false)}>
+        {/* 29w: it steps aside (instantly, kept mounted) while it only repeats the approval card on screen.
+            Its line to another place (data-needs-elsewhere) stays: nothing else in the chat leads there. Only over an
+            open phone keyboard and in a low window it goes too, so the card's buttons and command have the room. */}
+        <div ref={stripSlotRef} className={lineAside ? 'hidden' : stripAside ? 'contents [&>:not([data-needs-elsewhere])]:hidden' : 'contents'} data-needs-you-slot={stripAside ? 'aside' : 'shown'} onFocus={(e) => (stripHadFocusRef.current = (e.target as HTMLElement).matches(':focus-visible'))} onBlur={() => (stripHadFocusRef.current = false)}>
           {stripNode}
         </div>
 
