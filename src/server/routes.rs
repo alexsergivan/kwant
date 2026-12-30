@@ -1376,6 +1376,7 @@ fn execute_single_turn(
         // A full link in the person's own message may open the bot browser first
         let opts = TurnOpts { routing, nav_prompt: Some(prompt.clone()), source: Some(source), held_place, mention_push, ..TurnOpts::default() };
         let reply = run_kwant_turn(&scope, &target_kwant, turn_prompt, opts).await;
+        scope.state.turns.answered(&scope.job_id);
         let answered = reply.is_some();
         if let Some(reply) = reply {
             // The person's @names nobody has. One the reply repeats gets its line from the hand-offs below
@@ -6163,6 +6164,8 @@ async fn send_chat_routed(
     if let Some(target) = &payload.reply_to_message_id {
         state.db.set_reply_to(&saved_user_msg.id, target).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     }
+    // two-quick-messages-one-bot: their next message may belong to this one
+    let mut sent = payload.channel_id.as_deref().filter(|_| from_person).map(|chat| state.turns.note_sent(chat, &payload.sender_id, payload.source.as_deref()));
     // The person wrote here: the bots waiting on them in this chat don't need to remind them
     super::waiting::person_wrote(&state, payload.channel_id.as_deref(), payload.kwant_id.as_deref(), None, from_person).await;
     // P10: how they took the last reply's delivery ("show me" after a text-only reply is a miss)
@@ -6238,6 +6241,24 @@ async fn send_chat_routed(
     }
     let job = state.turns.start_job(keys);
 
+    // two-quick-messages-one-bot: the person's message right after their last one here goes to the
+    // bot still answering that one, unless it names a bot or answers one's question. Waits while
+    // the last one is being routed itself
+    let quick: Option<Kwant> = match sent.as_mut() {
+        Some(sent)
+            if kwant_mention.is_none()
+                && team_mention.is_none()
+                && payload.kwant_id.is_none()
+                && awaiting.is_none()
+                && asked.is_none()
+                && !crate::router::team::names_a_bot(&saved_user_msg.text, &chat_teammates) =>
+        {
+            let wait = crate::router::laya::routing_timeout() + std::time::Duration::from_secs(2);
+            state.turns.still_answering(sent, wait).await.and_then(|id| all_kwants.iter().find(|k| k.id == id).cloned())
+        }
+        _ => None,
+    };
+
     // Branch: Team routing vs Single Kwant routing
     if let Some(team) = target_team {
         let member_ids: Vec<String> = serde_json::from_str(&team.member_kwants).unwrap_or_default();
@@ -6255,14 +6276,17 @@ async fn send_chat_routed(
             candidates: routing_candidates(&members),
         });
 
-        let team_decision = state
-            .router
-            .route_team_query(&payload.prompt, &team, &members)
-            .await;
+        let team_decision = match &quick {
+            Some(bot) => {
+                let route = crate::router::team::follow_up(bot);
+                TeamDecision::Direct { kwant_id: route.kwant_id, reason: route.reason, basis: route.basis, matched_terms: route.matched_terms }
+            }
+            None => state.router.route_team_query(&payload.prompt, &team, &members).await,
+        };
         // #1785: a new request in a team that walks Framework steps goes to its lead, who starts them
         let lead_name = all_kwants.iter().find(|k| k.id == team.lead_kwant_id).map_or("", |k| k.name.as_str());
         let team_decision = match (crate::router::team::to_lead_for_new_change(&team_decision, &team, lead_name), payload.channel_id.as_deref()) {
-            (Some(to_lead), Some(cid)) if from_person => {
+            (Some(to_lead), Some(cid)) if from_person && quick.is_none() => {
                 if super::stage_engine::starts_change(&state, &team.id, cid, &payload.prompt).await {
                     to_lead
                 } else {
@@ -6288,7 +6312,7 @@ async fn send_chat_routed(
                     .clone();
 
                 // The team router doesn't say which path it took; Laya being down means keywords did
-                let fallback = !state.router.status().is_up();
+                let fallback = quick.is_none() && !state.router.status().is_up();
                 let basis = if basis.is_empty() { "skills".to_string() } else { basis };
                 let routing = routing_meta(&target_kwant, &reason, members.len(), fallback, &matched_terms, &basis, &saved_user_msg.id);
                 let _ = state.event_sender.send(RuntimeEvent::RoutingDecided {
@@ -6307,6 +6331,10 @@ async fn send_chat_routed(
                 // 32d: RoutingDecided above is what the person sees; this line is for the server log
                 tracing::info!(kwant = %target_kwant.id, name = %target_kwant.name, reason = %reason, "Laya Team Router routed the message");
 
+                // A bot an @mentioned team picked works in that team's folder, so nothing follows it
+                if let Some(sent) = sent.as_ref().filter(|_| team_mention.is_none()) {
+                    state.turns.note_pick(sent, &job.id, &target_kwant.id);
+                }
                 file_wakes_browser_wait(&state, &target_kwant.id, direct_chat(&payload), !uploads.is_empty(), from_person).await;
                 let held = held_send(&state, &target_kwant, &payload, &saved_user_msg.id, from_person).await;
                 execute_single_turn(
@@ -6443,9 +6471,11 @@ async fn send_chat_routed(
                 let left_out = not_routed(&state, &space, &all_kwants).await;
                 let members = routing_members(&channel, &all_kwants, &left_out);
                 let general = channel.name == "general";
+                // A real question about the app is still Pip's
+                let quick = quick.filter(|_| !(general && super::guide::asks_about_the_app(&payload.prompt)));
                 // kg4: a question about kwant itself in #general goes to Pip, the guide, before
                 // any routing; everything else routes as before (Pip is never a candidate)
-                let guide = if general && channel.routing_mode == "auto" && !not_for_pip {
+                let guide = if general && channel.routing_mode == "auto" && !not_for_pip && quick.is_none() {
                     super::guide::for_question(&state, &space, &payload.prompt, &all_kwants).await
                 } else {
                     None
@@ -6458,10 +6488,11 @@ async fn send_chat_routed(
                         context_id: context_id.clone(),
                         candidates: routing_candidates(&members),
                     });
-                    let route = match (guide.as_ref(), pre_route.take()) {
-                        (Some(pip), _) => super::guide::route(pip),
-                        (None, Some(route)) => route,
-                        (None, None) => {
+                    let route = match (quick.as_ref(), guide.as_ref(), pre_route.take()) {
+                        (Some(bot), _, _) => crate::router::team::follow_up(bot),
+                        (None, Some(pip), _) => super::guide::route(pip),
+                        (None, None, Some(route)) => route,
+                        (None, None, None) => {
                             state
                                 .router
                                 .route_channel_query_hinted(
@@ -6485,6 +6516,7 @@ async fn send_chat_routed(
                         .find(|k| k.id == route.kwant_id)
                         .cloned()
                         .or_else(|| guide.clone().filter(|g| g.id == route.kwant_id))
+                        .or_else(|| quick.clone().filter(|q| q.id == route.kwant_id))
                         .or(lead);
                     let removed = matches!(super::concierge::state(&state, &space, &all_kwants).await, super::concierge::State::Removed);
                     // #1796: a lead that takes everyday questions answers what nothing fits instead
@@ -6566,6 +6598,12 @@ async fn send_chat_routed(
             return Ok(Json(v));
         }
         let team_keys = active_team.as_ref().map(|t| (t.id.clone(), t.name.clone()));
+        // Pip answers only what is about kwant, so nothing follows it
+        if let Some(sent) = &sent {
+            if super::guide::id(&state, &space, &all_kwants).await.as_deref() != Some(target_kwant.id.as_str()) {
+                state.turns.note_pick(sent, &job.id, &target_kwant.id);
+            }
+        }
         file_wakes_browser_wait(&state, &target_kwant.id, direct_chat(&payload), !uploads.is_empty(), from_person).await;
         let held = held_send(&state, &target_kwant, &payload, &saved_user_msg.id, from_person).await;
         execute_single_turn(
