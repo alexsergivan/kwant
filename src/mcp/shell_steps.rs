@@ -8,6 +8,8 @@
 //! it runs is [`Does::Unread`], and [`Steps::unread`] says when such a step could be a push.
 //! One pass over the text; each text inside another is read once more, [`DEEP`] levels at most.
 
+use std::collections::BTreeSet;
+
 use super::prod_floor::{is_assignment, plain_folder, says_push, wrapper_len, GIT_TAKES, SHELL_WORDS};
 
 /// Stands for what a shell put into a text it hands to another one, so that text can't be read as
@@ -15,8 +17,10 @@ use super::prod_floor::{is_assignment, plain_folder, says_push, wrapper_len, GIT
 const PUT_IN: char = '\u{f8ff}';
 /// How many texts inside each other are read; a deeper one is unread.
 const DEEP: usize = 8;
-/// Programs that only print their words.
-const PRINTS: &[&str] = &["echo", "printf", "cat", "grep", "egrep", "fgrep"];
+/// Programs that only print their words, or look for them.
+const PRINTS: &[&str] = &["echo", "printf", "cat", "grep", "egrep", "fgrep", "pgrep", "pkill"];
+/// Programs that only pass on what they are piped.
+const FILTERS: &[&str] = &["grep", "egrep", "fgrep", "cut", "head", "tail", "wc", "uniq", "tr"];
 const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh", "mksh", "ash"];
 /// Programs that run what they are given on another machine or in a container.
 const ELSEWHERE: &[&str] = &["ssh", "docker", "podman", "nerdctl", "kubectl"];
@@ -25,12 +29,18 @@ const RUN_TEXT: &[&str] = &["ssh", "su", "runuser", "flock", "parallel", "tmux",
 /// git commands that run a command they are given.
 const GIT_RUNS: &[&str] = &["submodule", "rebase", "bisect", "filter-branch"];
 
+/// The first and last byte of a part of a command.
+pub(crate) type Span = (usize, usize);
+
 /// The steps of a command, in the order they stand in it.
 #[derive(Debug, Default)]
 pub(crate) struct Steps {
     pub list: Vec<Step>,
     /// A step kwant can't read may be a push: the command names one apart from the pushes read.
     pub unread: bool,
+    /// Each text that is only printed or looked for: nothing in it runs, but for the commands the
+    /// shell puts in, which are steps of their own.
+    pub printed: Vec<Span>,
 }
 
 #[derive(Debug)]
@@ -104,10 +114,13 @@ fn may_tell_git_to_push(text: &str) -> bool {
 }
 
 pub(crate) fn read(command: &str) -> Steps {
-    let mut r = Reading::default();
+    let mut r = Reading { caught: reads_last_word(command), ..Default::default() };
     r.text(command, Map { base: 0, of: None }, How { runs: true, chained: true, level: 0, fed: false, elsewhere: false });
+    while let Some((script, how)) = r.last.pop() {
+        r.inner(&script, how.runs, how);
+    }
     let cut_short = r.open && may_tell_git_to_push(command);
-    Steps { unread: cut_short || (r.unread && r.names_push), list: r.steps }
+    Steps { unread: cut_short || (r.unread && r.names_push), list: r.steps, printed: r.printed }
 }
 
 /// Where each byte of a text stands in the whole command.
@@ -236,9 +249,66 @@ struct Written {
     inside: bool,
     /// In `$(…)`: it runs before the step it stands in.
     called: bool,
+    /// A `(` follows its words: `echo() { …; }` makes a function.
+    defines: bool,
     chained: bool,
     /// What a here-document or a here-string gives it.
     input: Option<Word>,
+}
+
+impl Written {
+    /// Whether it only passes on what it is piped. `uniq - f` writes to `f`.
+    fn filters(&self) -> bool {
+        let Some((first, rest)) = self.words.split_first() else { return false };
+        FILTERS.contains(&first.text.as_str())
+            && !self.inside
+            && !self.to_file
+            && self.words.iter().all(Word::known)
+            && (first.text != "uniq" || rest.iter().all(|w| w.text.starts_with('-') && w.text.len() > 1))
+    }
+
+    /// What closes the blocks it opens (`then if`, `time {`).
+    fn opens(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        let mut words = self.words.iter();
+        while let Some(w) = words.next().filter(|w| w.quotes == 0 && !w.escaped) {
+            match w.text.as_str() {
+                "if" => out.push("fi"),
+                "while" | "until" => out.push("done"),
+                "{" => out.push("}"),
+                "for" | "select" => return [out, vec!["done"]].concat(),
+                "case" => return [out, vec!["esac"]].concat(),
+                // What it prints can be read to the end
+                "coproc" => return [out, vec![""]].concat(),
+                "function" => _ = words.next(),
+                "time" | "-p" => {}
+                word if SHELL_WORDS.contains(&word) => {}
+                _ => break,
+            }
+        }
+        out
+    }
+
+    /// The names it gives another meaning (`echo() { …; }`, `alias echo=sh`).
+    fn names(&self) -> impl Iterator<Item = &str> {
+        let alias = self.words.first().is_some_and(|w| w.text == "alias");
+        let made = self.words.last().filter(|_| self.defines).or_else(|| self.words.iter().skip_while(|w| w.text != "function").nth(1));
+        made.into_iter().chain(self.words.iter().filter(move |_| alias)).map(|w| w.text.split('=').next().unwrap_or_default())
+    }
+}
+
+/// Whether each step's output is only shown: all that it is piped to are [`FILTERS`].
+fn only_shown(steps: &[Written]) -> Vec<bool> {
+    let mut out = vec![true; steps.len()];
+    for i in (0..steps.len()).rev() {
+        out[i] = !steps[i].piped_on || steps.get(i + 1).is_some_and(|next| next.filters() && out[i + 1]);
+    }
+    out
+}
+
+/// Whether `text` uses the last word of the step before (`$_`), which may be one that was printed.
+fn reads_last_word(text: &str) -> bool {
+    ["$_", "${_"].iter().any(|name| text.match_indices(name).any(|(i, _)| !text[i + name.len()..].starts_with(|c: char| c == '_' || c.is_ascii_alphanumeric())))
 }
 
 /// A here-document whose text comes after the line.
@@ -332,6 +402,7 @@ impl<'a> Lexer<'a> {
                 }
                 '(' => {
                     self.i += 1;
+                    step.defines = !step.words.is_empty();
                     self.end_step(&mut step, &mut docs);
                     self.broken_chain = true;
                     self.groups += 1;
@@ -653,6 +724,16 @@ struct Reading {
     names_push: bool,
     /// One wrote words that name git or a push to a file, which a later step may run.
     wrote_git: bool,
+    /// One printed such words where something else may get them.
+    said: bool,
+    /// Something later in the command may get what is printed (`exec >f`, `$_`).
+    caught: bool,
+    /// The names the command gives another meaning.
+    named: BTreeSet<String>,
+    /// What `trap` runs when the shell ends.
+    last: Vec<(Word, How)>,
+    /// [`Steps::printed`].
+    printed: Vec<Span>,
     open: bool,
 }
 
@@ -679,22 +760,35 @@ impl Reading {
         let mut lexer = Lexer::new(s, map, 0);
         lexer.steps(false);
         self.open |= lexer.open && runs;
-        let mut blocks = 0usize;
+        // What closes each open block, and whether that is in a subshell
+        let mut blocks: Vec<(&str, bool)> = Vec::new();
         let mut called = false;
-        for step in lexer.out {
+        let mut body = false;
+        let shown = only_shown(&lexer.out);
+        for (step, shown) in lexer.out.into_iter().zip(shown) {
             if step.called && !std::mem::replace(&mut called, true) {
                 self.add(Does::Other, step.words.first().map_or(0, Word::at), How { runs, chained: false, level, fed: false, elsewhere });
             }
             let level = level + usize::from(step.called);
-            match step.words.first().map(|w| w.text.as_str()) {
-                Some("if" | "for" | "while" | "until" | "case" | "select" | "{" | "function") => blocks += 1,
-                Some("fi" | "done" | "esac" | "}") => blocks = blocks.saturating_sub(1),
-                _ => {}
+            if let (Some(w), Some(last)) = (step.words.first(), blocks.last()) {
+                if (w.text.as_str(), step.inside) == *last {
+                    blocks.pop();
+                }
             }
-            let prints = blocks == 0 && !step.inside && !step.piped_on && !step.to_file && level == 0;
+            blocks.extend(step.opens().into_iter().map(|closes| (closes, step.inside)));
+            self.caught |= step.redirects && step.words.iter().any(|w| w.text == "exec");
+            self.named.extend(step.names().map(String::from));
+            let own = !step.piped_on || !FILTERS.iter().any(|f| self.named.contains(*f));
+            let prints = shown && own && blocks.is_empty() && !body && !step.inside && !step.to_file && level == 0 && !self.caught;
+            body = step.defines;
             let how = How { runs, chained: step.chained && level == 0, level, fed: false, elsewhere };
             self.step(&step, prints, how);
-            if step.to_file {
+            if self.said && (step.to_file || (step.piped_on && !shown)) {
+                // `echo '…' | cat > f`, `{ echo '…'; } | tee f`
+                self.names_push = true;
+                self.wrote_git = true;
+            }
+            if step.to_file || self.caught {
                 let mut texts = step.words.iter().chain(&step.input);
                 self.names_push |= texts.clone().any(|w| may_say(&w.text, "push"));
                 self.wrote_git |= texts.any(|w| may_say(&w.text, "push") || may_say_git(&w.text));
@@ -722,7 +816,12 @@ impl Reading {
         let at = words.first().map_or(0, Word::at);
         let first = words.first().map_or("", |w| w.text.as_str());
         let program = words.first().and_then(Word::program);
-        if prints && program.is_some_and(|p| PRINTS.contains(&p)) {
+        // `printf -v X …` keeps it in a variable
+        let keeps = program == Some("printf") && words.get(1).is_some_and(|w| w.text.starts_with("-v"));
+        if prints && !keeps && program.is_some_and(|p| PRINTS.contains(&p) && !self.named.contains(p)) {
+            let end = |w: &Word| w.from.last().copied().unwrap_or(0);
+            self.printed.push((at, words.iter().map(end).max().unwrap_or(at)));
+            self.printed.extend(step.input.iter().map(|w| (w.at(), end(w))));
             let idle = first == "echo" && !step.redirects && words.iter().all(Word::known);
             return self.add(if idle { Does::Idle } else { Does::Other }, at, how);
         }
@@ -772,6 +871,9 @@ impl Reading {
                 // `watch 'git push'`
                 return self.inner(&joined(words), how.runs, how);
             }
+            if PRINTS.contains(&name) {
+                self.said |= rest.iter().chain(input).any(|w| may_say(&w.text, "push") || may_say_git(&w.text));
+            }
             match name {
                 "git" => {
                     git.before = before;
@@ -796,11 +898,11 @@ impl Reading {
                     let fed = self.wrote_git || rest.first().is_some_and(from_input);
                     return self.other(if fed { Does::Unread } else { Does::Other }, all, at, how);
                 }
-                // Runs when the shell ends
+                // Runs when the shell ends, so it is read last
                 "trap" => {
                     self.add(Does::Other, at, how);
                     if let Some(w) = rest.iter().find(|w| w.text != "--") {
-                        self.inner(&w.script(), how.runs, how);
+                        self.last.push((w.script(), how));
                     }
                     return;
                 }
@@ -891,7 +993,8 @@ impl Reading {
                 // Its words come from somewhere else
                 Some(w) if how.fed && may_say(&w.text, "push") => self.other(Does::Unread, all, at, how),
                 Some(w) => self.inner(&w.script(), how.runs, how),
-                None => self.other(Does::Other, all, at, how),
+                // `xargs sh -c`: what it is piped is the script
+                None => self.other(if how.fed { Does::Unread } else { Does::Other }, all, at, how),
             };
         }
         match (operand, input) {

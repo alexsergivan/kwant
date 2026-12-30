@@ -789,7 +789,8 @@ fn shell_reason_at(command: &str, ctx: &DevCtx, depth: usize, over_ssh: bool) ->
     // 0.12.14: where a `cd` earlier in this `&&` chain moved to (`Some("")`: where the command
     // started; `None`: can't tell), and the folders a plain `mkdir` made in it
     let mut dir = Workdir::new();
-    let mut gits = gits_that_run(command).into_iter().peekable();
+    let (gits, printed) = gits_that_run(command);
+    let mut gits = gits.into_iter().peekable();
     for (n, segment) in command.split(CUTS).enumerate() {
         let at = segment.as_ptr() as usize - command.as_ptr() as usize;
         dir.step(command, at, segment);
@@ -907,6 +908,11 @@ fn shell_reason_at(command: &str, ctx: &DevCtx, depth: usize, over_ssh: bool) ->
                 // Judged above, by the same words
                 let same = strip_redirects(&a);
                 if read_gits.iter().any(|g| g.words == same) {
+                    continue;
+                }
+                // Cut out of a text that is only printed or looked for (`pgrep -f 'x|git push'`)
+                let starts = at + segment.len() - segment.trim_start().len();
+                if printed.iter().any(|(from, to)| (*from..=*to).contains(&starts)) {
                     continue;
                 }
             }
@@ -1863,15 +1869,16 @@ pub(crate) fn says_push(text: &str) -> bool {
 pub(crate) const SHELL_WORDS: [&str; 10] = ["{", "!", "if", "then", "elif", "else", "while", "until", "do", "coproc"];
 
 /// Each `git` that `command` runs here and where it stands, read as the shell reads it
-/// ([`shell_steps`]).
-fn gits_that_run(command: &str) -> Vec<(usize, shell_steps::Git)> {
+/// ([`shell_steps`]), and the texts that are only printed ([`shell_steps::Steps::printed`]).
+fn gits_that_run(command: &str) -> (Vec<(usize, shell_steps::Git)>, Vec<shell_steps::Span>) {
     if !["push", "ftp"].iter().any(|w| shell_steps::may_say(command, w)) {
-        return Vec::new();
+        return Default::default();
     }
-    let gits = shell_steps::read(command).list.into_iter().filter(|s| s.runs);
+    let steps = shell_steps::read(command);
+    let gits = steps.list.into_iter().filter(|s| s.runs);
     let mut gits: Vec<_> = gits.filter_map(|s| if let Does::Git(g) = s.does { Some((s.at, g)) } else { None }).collect();
     gits.sort_by_key(|(at, _)| *at);
-    gits
+    (gits, steps.printed)
 }
 
 /// [`git_reason`] for one of [`gits_that_run`]. A push from a folder that can't be read whole
