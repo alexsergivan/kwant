@@ -421,6 +421,17 @@ pub fn grok_edit_rules(folder: Option<&Path>, plan_lock: Option<&[String]>) -> V
     rules
 }
 
+/// grok's deny rules for the files that set what a bot's tools may do, from the one list in
+/// [`crate::mcp::tool_settings`]. A deny wins over the allow of [`grok_edit_rules`], in any case and
+/// through links, and grok tells the model which rule refused, so the turn goes on. With such rules
+/// headless grok also refuses a shell command whose files it can't tell (`grep -r`, `cat *.txt`);
+/// its own read and grep tools do that work. Checked on grok 1.0.62.
+pub fn grok_settings_rules(folder: Option<&Path>) -> Vec<String> {
+    let globs = crate::mcp::tool_settings::deny_globs(folder);
+    let rule = |tool: &str, glob: &str| ["--deny".to_string(), format!("{tool}({})", glob.replace(')', "\\)"))];
+    globs.iter().flat_map(|g| ["Edit", "Write"].into_iter().flat_map(move |t| rule(t, g))).collect()
+}
+
 /// claude's own product features that would work outside kwnt, where the person can't see or
 /// undo them: its scheduler (cron, wake-ups, the `schedule`/`loop` skills, cloud routines), push
 /// notifications, messaging other claude sessions, and its background watches (`Monitor`). kwnt
@@ -1354,6 +1365,9 @@ impl CliDriver {
             .map(std::path::PathBuf::from)
             .or_else(|| user_home.map(|h| h.join("auth.json")))
             .filter(|p| p.is_file());
+        if !input.no_tools {
+            args.extend(grok_settings_rules(input.workspace_dir.as_deref()));
+        }
         let gateway = input
             .mcp
             .as_ref()
