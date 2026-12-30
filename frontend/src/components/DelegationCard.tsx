@@ -190,7 +190,7 @@ export const DelegationCard: React.FC<DelegationCardProps> = ({ meta, text, mess
             type="button"
             onClick={() => onOpenThread(meta)}
             aria-label={asks ? `Go to ${meta.specialist_name}'s thread` : undefined}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-meta font-medium text-sky-300 bg-sky-500/10 border border-sky-500/30 hover:bg-sky-500/20 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 ${asks ? 'max-sm:min-h-[44px] max-sm:px-3.5' : ''}`}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-meta font-medium text-sky-300 bg-sky-500/10 border border-sky-500/30 hover:bg-sky-500/20 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 max-sm:min-h-[44px] ${asks ? 'max-sm:px-3.5' : ''}`}
           >
             <ExternalLink size={12} aria-hidden="true" />
             {asks ? 'Go to it' : `Open ${meta.specialist_name}'s thread`}
@@ -201,7 +201,7 @@ export const DelegationCard: React.FC<DelegationCardProps> = ({ meta, text, mess
               onClick={stop}
               disabled={stopping}
               aria-label={`Stop “${meta.title}”`}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-meta font-medium text-bad bg-bad/10 border border-bad/30 kw-hover-bad transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-bad ${asks ? 'max-sm:min-h-[44px] max-sm:px-3.5' : ''}`}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-meta font-medium text-bad bg-bad-soft border border-bad/30 kw-hover-bad transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-bad max-sm:min-h-[44px] ${asks ? 'max-sm:px-3.5' : ''}`}
             >
               <Square size={10} fill="currentColor" aria-hidden="true" />
               {stopping ? 'Stopping…' : 'Stop'}
