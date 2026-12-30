@@ -67,6 +67,11 @@ pub const REASON_2: &str = "browser_busy_2";
 /// The header the retry's prompt starts with (stripped again if that retry ends busy too).
 const PROMPT_HEAD: &str = "[kwnt: the browser was busy";
 
+/// The request in a busy retry's [`prompt`]; `None` for any other prompt.
+pub(super) fn request(prompt: &str) -> Option<&str> {
+    prompt.strip_prefix(PROMPT_HEAD)?.split_once("]\n\n").map(|(_, request)| request)
+}
+
 /// Longest step arguments kept, in characters (as the restart record does).
 const MAX_ARGS_CHARS: usize = 200;
 
@@ -475,10 +480,7 @@ fn step_line(step: &Step) -> String {
 /// The retry's prompt: the same step again, then the original request. A request that is
 /// already a busy retry keeps only its original part.
 pub fn prompt(step: &Step, original: &str) -> String {
-    let original = match original.strip_prefix(PROMPT_HEAD) {
-        Some(rest) => rest.split_once("]\n\n").map_or(original, |(_, o)| o),
-        None => original,
-    };
+    let original = request(original).unwrap_or(original);
     format!(
         "{PROMPT_HEAD} (overloaded, not gone) when you ran {step}, so that step didn't happen. \
          Run that same step again now, then carry on with the request below. If the browser is \
@@ -576,20 +578,25 @@ pub(super) async fn after_turn(
 
 /// A turn of `kwant` got through and dropped what waited in its chat. For a busy retry, which the
 /// chat was promised, it says so once, and the job's reply may be continued again. For a usage
-/// limit's, see [`super::parked::after_drop`]; `newer` is the turn's prompt, `None` for a retry's.
+/// limit's, see [`super::parked::after_drop`], also for `prompt` and `older`.
 pub(super) async fn after_drop(
     scope: &super::routes::TurnScope,
     kwant: &crate::db::models::Kwant,
     dropped: &[crate::db::parked::ParkedTurn],
-    newer: Option<&str>,
+    prompt: &str,
+    older: bool,
 ) {
-    if !dropped.iter().any(|p| retries_of(&p.reason).is_some()) {
-        return super::parked::after_drop(scope, kwant, dropped, newer).await;
-    }
+    let Some(p) = dropped.iter().find(|p| retries_of(&p.reason).is_some()) else {
+        return super::parked::after_drop(scope, kwant, dropped, prompt, older).await;
+    };
     scope.state.turns.retry_dropped(&scope.job_id, &kwant.id);
-    let note = scope.message("system", "kwnt", dropped_note(&kwant.name));
+    if older && super::parked::answers_it(prompt, &p.prompt) {
+        return;
+    }
+    let text = if older { super::parked::went_back_note(&kwant.name) } else { dropped_note(&kwant.name) };
+    let note = scope.message("system", "kwnt", text);
     scope.save(&note, Some(serde_json::json!({"kind": "browser_busy_dropped"}))).await;
-    tracing::info!(kwant = %kwant.id, "a newer turn dropped the busy browser step's retry");
+    tracing::info!(kwant = %kwant.id, older, "another turn dropped the busy browser step's retry");
 }
 
 /// The `kind` in the meta of the note that asks the person to check a step.

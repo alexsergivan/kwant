@@ -185,39 +185,58 @@ pub fn dropped_note(name: &str) -> String {
     format!("{name} went on with something newer here, so the earlier message isn't tried again by itself. Ask {name} if you still need it.")
 }
 
-/// `prompt` without the notes kwant puts after the person's words (routing, their yes, the list a
-/// message answers, why AutoFix runs it again): the same message sent again can get other ones.
-/// Attached files stay.
+/// The chat line when the run of an earlier turn that waited dropped the retry the chat was promised
+/// for a newer message, after a usage limit or a busy browser step.
+pub(super) fn went_back_note(name: &str) -> String {
+    format!("{name} went back to an earlier message here, so the newer one isn't tried again by itself. Ask {name} if you still need it.")
+}
+
+/// `prompt` without what kwant puts before the request when it runs it again: after a usage limit, a
+/// busy browser step or a restart, also one inside the other.
+fn request(prompt: &str) -> &str {
+    let limit = retry_prompt("");
+    let mut own = prompt;
+    while let Some(rest) = own.strip_prefix(&limit).or_else(|| super::busy_retry::request(own)).or_else(|| super::restart_resume::request(own)) {
+        own = rest;
+    }
+    own
+}
+
+/// `prompt` without the notes kwant puts around the person's words (why it runs again, routing,
+/// their yes, the list a message answers, why AutoFix runs it again): the same message sent again
+/// can get other ones. Attached files stay.
 fn without_notes(prompt: &str) -> String {
     const NOTES: [&str; 3] = [crate::drivers::ROUTING_NOTE, "(kwant: ", "[kwnt: this message answers the list"];
     // AutoFix's note is all the rest, see `missions::autofix::why_again`
+    let prompt = request(prompt);
     let prompt = prompt.split_once("\n\n[AutoFix] This is attempt ").map_or(prompt, |(own, _)| own);
     let own: Vec<&str> = prompt.split("\n\n").filter(|p| !NOTES.iter().any(|n| p.starts_with(n))).collect();
     own.join("\n\n").trim().to_string()
 }
 
-/// Whether a turn with prompt `newer` answers the very message `waited` held: the person sent it
-/// again, or it was among those kept for a sign-in ([`super::kept_messages::answer_prompt`]).
-fn answers_it(newer: &str, waited: &str) -> bool {
-    let (new, old) = (without_notes(newer), without_notes(waited));
-    let kept = new.strip_prefix(&super::kept_messages::answer_prompt(""));
-    new == old || kept.is_some_and(|kept| format!("\n\n{kept}\n\n").contains(&format!("\n\n{old}\n\n")))
+/// Whether a turn with prompt `run` answers the very message `waited` held: the person sent it
+/// again, or it was among those kept for a sign-in ([`super::kept_messages::answer_prompt`]) or held
+/// at a budget ([`budget_retry_prompt`]).
+pub(super) fn answers_it(run: &str, waited: &str) -> bool {
+    let (run, old) = (without_notes(run), without_notes(waited));
+    let held = run.strip_prefix(&super::kept_messages::answer_prompt("")).or_else(|| run.strip_prefix(&budget_retry_prompt("")));
+    run == old || held.is_some_and(|held| format!("\n\n{held}\n\n").contains(&format!("\n\n{old}\n\n")))
 }
 
-/// The usage-limit retry among `dropped` that a turn with prompt `newer` left behind. `None` when
+/// The usage-limit retry among `dropped` that a turn with prompt `run` left behind. `None` when
 /// that turn answers the same message, and beside a busy browser's retry, which has its own line.
-fn left_behind<'a>(dropped: &'a [ParkedTurn], newer: &str) -> Option<&'a ParkedTurn> {
+fn left_behind<'a>(dropped: &'a [ParkedTurn], run: &str) -> Option<&'a ParkedTurn> {
     if dropped.iter().any(|p| super::busy_retry::retries_of(&p.reason).is_some()) {
         return None;
     }
-    dropped.iter().find(|p| p.reason == USAGE_LIMIT && !answers_it(newer, &p.prompt))
+    dropped.iter().find(|p| p.reason == USAGE_LIMIT && !answers_it(run, &p.prompt))
 }
 
-/// A turn of `kwant` with prompt `newer` got through and dropped what waited in its chat. When that
+/// A turn of `kwant` with this `prompt` got through and dropped what waited in its chat. When that
 /// chat was told a usage limit's retry would come, it says once that it won't. A budget hold has
-/// its own card. `newer` is `None` for the run of a turn that waited itself: nothing newer.
-pub(super) async fn after_drop(scope: &TurnScope, kwant: &Kwant, dropped: &[ParkedTurn], newer: Option<&str>) {
-    let Some(p) = newer.and_then(|n| left_behind(dropped, n)) else {
+/// its own card. `older`: the turn is the run of one that waited itself, so what it dropped is newer.
+pub(super) async fn after_drop(scope: &TurnScope, kwant: &Kwant, dropped: &[ParkedTurn], prompt: &str, older: bool) {
+    let Some(p) = left_behind(dropped, prompt) else {
         return;
     };
     // A turn that saves no failure notice can have set it: then nobody was promised anything
@@ -225,9 +244,10 @@ pub(super) async fn after_drop(scope: &TurnScope, kwant: &Kwant, dropped: &[Park
     if !said.iter().any(|t| is_promise(t)) {
         return;
     }
-    let note = scope.message("system", "kwnt", dropped_note(&kwant.name));
+    let text = if older { went_back_note(&kwant.name) } else { dropped_note(&kwant.name) };
+    let note = scope.message("system", "kwnt", text);
     scope.save(&note, Some(serde_json::json!({"kind": "limit_retry_dropped"}))).await;
-    tracing::info!(kwant = %kwant.id, parked = %p.id, "a newer turn dropped the usage limit's retry");
+    tracing::info!(kwant = %kwant.id, parked = %p.id, older, "another turn dropped the usage limit's retry");
 }
 
 /// Runs the parked turns due by `now`, each once. Returns how many it started.
@@ -406,6 +426,36 @@ mod tests {
         ] {
             assert!(left_behind(&[waited(USAGE_LIMIT, &held)], &newer).is_some(), "{newer:?} / {held:?}");
         }
+    }
+
+    #[test]
+    fn a_run_again_is_told_by_the_request_it_holds() {
+        use super::super::{busy_retry, restart_resume};
+        let busy = |of: &str| busy_retry::prompt(&busy_retry::Step { tool: "browser_open".into(), args: r#"{"url":"a.com"}"#.into(), sends: false }, of);
+        let restarted = |of: &str| {
+            let t = crate::db::continuity::RunningTurn { prompt: Some(of.into()), ..Default::default() };
+            restart_resume::prompt(&t).expect("continued")
+        };
+        let two = "Plan my week\n\nWith the gym";
+        for run in [retry_prompt(two), busy(two), restarted(two), busy(&retry_prompt(two)), busy(&restarted(two)), retry_prompt(&format!("{two}\n\n(kwant: the push goes ahead now.)"))] {
+            for held in [two.to_string(), busy(two)] {
+                assert!(answers_it(&run, &held), "{run:?} / {held:?}");
+            }
+            for other in ["Plan my week", "With the gym", "Something else"] {
+                assert!(!answers_it(&run, other) && !answers_it(&run, &busy(other)), "{run:?} / {other:?}");
+            }
+        }
+        // A budget hold can carry several messages
+        let held = budget_retry_prompt(&format!("Book it\n\n[another message arrived while the bot was paused]\n\n{two}"));
+        assert!(answers_it(&held, two) && answers_it(&held, "Book it") && !answers_it(&held, "Something else"));
+    }
+
+    #[test]
+    fn the_line_about_a_newer_message_says_which_one_is_left() {
+        assert_eq!(
+            went_back_note("Ann"),
+            "Ann went back to an earlier message here, so the newer one isn't tried again by itself. Ask Ann if you still need it."
+        );
     }
 
     #[test]

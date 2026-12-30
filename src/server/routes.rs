@@ -2945,12 +2945,12 @@ impl TurnOpts {
         self.for_the_person() && !self.no_park() && !self.unsaved && !self.quiet_failure && self.purpose.is_none() && self.delegation_id.is_none()
     }
 
-    /// The turn's `prompt`, when it can be something newer than what waits in its chat. `None` for
-    /// kwant's own run of a turn that waited: that one is the older of the two. A message kept for
-    /// a sign-in has the person as its source, and is given up when they wrote again since.
-    fn newer_prompt<'a>(&self, prompt: &'a str) -> Option<&'a str> {
+    /// The turn is kwant's own run of a turn that waited: what waits in its chat now is newer. Not so
+    /// for a message kept for a sign-in, which has the person as its source and is given up when they
+    /// wrote again since.
+    fn older_run(&self) -> bool {
         let persons = self.source.as_ref().is_some_and(|s| s.kind == "person");
-        (!self.retried || self.unsaved || persons).then_some(prompt)
+        self.retried && !self.unsaved && !persons
     }
 
     /// The link to open in the bot browser before the turn: only a full link in the person's own
@@ -5281,7 +5281,7 @@ async fn run_kwant_turn_inner(
                 .await
                 .unwrap_or_default();
             // Boxed: this turn's future is large already (#1262). Before the reply, which stays last
-            Box::pin(super::busy_retry::after_drop(scope, target_kwant, &dropped, opts.newer_prompt(&park_prompt))).await;
+            Box::pin(super::busy_retry::after_drop(scope, target_kwant, &dropped, &park_prompt, opts.older_run())).await;
             // A bot reply never moves the browser: the first domain-like word in it (e.g. Docker's
             // registry-1.docker.io) opened as a 404. The bot opens pages itself with its browser tools.
 
@@ -10089,6 +10089,17 @@ mod tests {
         assert!(TurnOpts { no_tools: true, ..TurnOpts::default() }.no_park());
         // A fresh-eyes turn's retry would lose its Guard and run with every tool and the history
         assert!(TurnOpts { fresh_eyes: true, ..TurnOpts::default() }.no_park());
+    }
+
+    #[test]
+    fn only_kwants_own_run_of_a_turn_that_waited_is_the_older_one() {
+        use super::super::bot_status::TurnSource;
+        let again = || TurnOpts { retried: true, ..TurnOpts::default() };
+        assert!(again().older_run());
+        assert!(TurnOpts { delegation_id: Some("d1".into()), source: Some(TurnSource::bot("Ann")), ..again() }.older_run(), "a hand-off's");
+        assert!(!TurnOpts::default().older_run(), "a new message");
+        assert!(!TurnOpts { source: Some(TurnSource::person()), ..again() }.older_run(), "kept for a sign-in");
+        assert!(!TurnOpts { unsaved: true, ..again() }.older_run(), "a hidden take, which never waited");
     }
 
     /// The parked row keeps only the prompt, so a turn with its own approval options is not
