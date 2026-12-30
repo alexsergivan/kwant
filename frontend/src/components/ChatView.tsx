@@ -10,7 +10,7 @@ import { queuedText } from '../claudeVm';
 import { stepsWho } from '../toolLabel';
 import { QueuedBeside } from './QueuedBeside';
 import { WaitingBanner } from './WaitingBanner';
-import type { NeedsYouStripProps } from './NeedsYouStrip';
+import { StripAside, type NeedsYouStripProps } from './NeedsYouStrip';
 import { answerPlaceholder, bannerYieldsToStrip, isTeamTurn, onlyAskOpen, turnRail, waitingStopLabel } from '../waitingState';
 import type { SwitchEntry } from '../watchLive';
 import { emptyTrialReplyLine, trialCardsAfter, trialOf } from '../showOnce';
@@ -144,7 +144,7 @@ import { ideaBlockedLine, ideaLength } from '../ideaShell';
 import { JarIcon } from './JarIcon';
 import { consultedNames, hideStreamingDecisions, messageDecisions, parseWorkAhead } from '../decideFirst';
 import { approvalScrollAction, fullyVisible, streamView, holdPlaceBy, inputStopsFollowing, isAtBottom, isNearBottom, lazyRowsHold, movedByShrinking, nextFollowing, roomForCards, scrollIntent } from '../approvalVisibility';
-import { approvalPillShows, isBlockedOnPerson, isolationCardAsks, replyPlaceholder, stripOnlyGaveUpNotice, stripStepsAside } from '../askHere';
+import { HOLD_SETTLE_MS, approvalPillShows, isBlockedOnPerson, isolationCardAsks, replyPlaceholder, stripOnlyGaveUpNotice, stripStepsAside } from '../askHere';
 import { DecidingLine, DecisionChips, WorkAheadBody } from './Proactive';
 import { RouteChoiceMeta, parseRouteChoiceMeta, questionsOfReplies } from '../routeChoice';
 import { SmartActionsSlot } from './results/SmartActions';
@@ -1838,13 +1838,28 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const stripAsks = React.isValidElement<NeedsYouStripProps>(needsYouStrip) ? needsYouStrip.props.asks ?? [] : [];
   // #1798: the gave-up notice in the chat already carries Update key and Retry: said once, there.
   const gaveUpInChat = !!onOpenAccounts && stripOnlyGaveUpNotice(stripAsks, messages);
+  // The one ask the strip left to its held push card. When that card moves on first, the strip stays aside for it a moment.
+  const leftToHoldRef = useRef<string | null>(null);
+  const [, holdSettled] = useState(0);
+  const onlyAsk = stripAsks.length === 1 ? stripAsks[0].id : null;
+  if (stripHoldCard) leftToHoldRef.current = holdInView || followingHold ? onlyAsk : null;
+  else if (leftToHoldRef.current !== onlyAsk) leftToHoldRef.current = null;
+  const holdSettling = !stripHoldCard && leftToHoldRef.current !== null;
+  useEffect(() => {
+    if (!holdSettling) return;
+    const t = window.setTimeout(() => {
+      leftToHoldRef.current = null;
+      holdSettled((n) => n + 1);
+    }, HOLD_SETTLE_MS);
+    return () => window.clearTimeout(t);
+  }, [holdSettling]);
   const stripAside = stripStepsAside({
     strip: !!needsYouStrip,
     onlyApproval: stripOnlyApproval,
     cardInView: approvalCardInView,
     followingCard,
-    onlyHold: !!stripHoldCard,
-    holdInView,
+    onlyHold: !!stripHoldCard || holdSettling,
+    holdInView: holdInView || holdSettling,
     followingHold,
   }) || gaveUpInChat;
   // The strip's line to another place stays without it, except where that takes the room the card's buttons need.
@@ -1852,7 +1867,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // thread-waiting-once (Mira's m6): the strip shows the same question, so the banner isn't drawn; the strip takes
   // its Stop (not in a thread: the thread header has Stop) and the team rail. Without the strip the banner stays.
   const bannerYields = bannerYieldsToStrip({ askOnly, askerId: awaitingBot?.id, stripQuestionBots, stripAside });
-  const stripNode =
+  const stripDrawn =
     (bannerYields || isolationInView) && React.isValidElement<NeedsYouStripProps>(needsYouStrip)
       ? React.cloneElement(needsYouStrip, {
           ...(isolationInView && { onCards: isolationInView.split(' ') }),
@@ -1861,6 +1876,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           }),
         })
       : needsYouStrip;
+  const stripNode = <StripAside.Provider value={stripAside}>{stripDrawn}</StripAside.Provider>;
   const stripSlotRef = useRef<HTMLDivElement | null>(null);
   const stripHadFocusRef = useRef(false);
   // Its "Go to the approval" brings the card into view and the strip goes: focus that was in it goes to the
@@ -4102,7 +4118,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               <button
                 type="button"
                 onClick={onCancelDiscussion}
-                className="shrink-0 flex items-center gap-1 px-2.5 py-1 bg-bad/20 hover:bg-bad/30 text-bad rounded border border-bad/30 transition-colors cursor-pointer"
+                className="shrink-0 flex items-center gap-1 px-2.5 py-1 max-sm:min-h-[44px] bg-bad-soft kw-hover-bad text-bad rounded border border-bad/30 transition-colors cursor-pointer"
               >
                 <Square size={11} fill="currentColor" />
                 {/* 32n: a handoff has no discussion, so it just says Stop, like its cards in the stream */}
@@ -4738,7 +4754,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 stopPressedRef.current = true;
                 onCancelDiscussion?.();
               }}
-              className="w-11 h-11 sm:w-9 sm:h-9 rounded-xl flex items-center justify-center transition-colors flex-shrink-0 bg-bad/20 hover:bg-bad/30 text-bad border border-bad/30 cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-bad"
+              className="w-11 h-11 sm:w-9 sm:h-9 rounded-xl flex items-center justify-center transition-colors flex-shrink-0 bg-bad-soft kw-hover-bad text-bad border border-bad/30 cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-bad"
               title={discussionState?.inProgress && discussionState.kind !== 'handoff' ? 'Stop Discussion' : 'Stop'}
               aria-label={discussionState?.inProgress && discussionState.kind !== 'handoff' ? 'Stop discussion' : 'Stop'}
             >

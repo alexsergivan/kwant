@@ -276,7 +276,7 @@ export interface StopFields {
 }
 
 const field = (err: boolean) =>
-  `w-full bg-zinc-950 border rounded-lg px-3 py-2 min-h-[40px] sm:min-h-[36px] text-meta text-zinc-100 focus:outline-none ${err ? 'border-bad/60 focus:border-bad' : 'border-zinc-800 focus:border-sky-500'}`;
+  `w-full bg-zinc-950 border rounded-lg px-3 py-2 min-h-[40px] sm:min-h-[36px] text-meta text-zinc-100 ${err ? 'border-bad' : 'border-zinc-800 focus:border-sky-500 focus:outline-none'}`;
 
 /** Two optional daily limits; empty is off. Today's use from the server sits beside them. */
 export const SpendStopFields: React.FC<{

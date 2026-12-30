@@ -524,7 +524,7 @@ test('F1 DOM: Move to Bitwarden first (the approvals confirm) has no form in a f
 
 // ---------------------------------------------------------------- F2: restoring an archived space
 
-test('F2 DOM: restore 409 → the one-time choice (A3 copy) → Save it on this server restores with accept_risk', async () => {
+test('F2 DOM: restore 409 → the one-time choice (A3 copy) → Keep them here and restore sends accept_risk', async () => {
   reset({ store: { ...STORE_OFF, local_count: 2 } });
   const restored = [];
   const { root } = await mount(h(m.ArchivedSpacesModal, { onClose: noop, onRestored: (s) => restored.push(s) }));
@@ -535,7 +535,7 @@ test('F2 DOM: restore 409 → the one-time choice (A3 copy) → Save it on this 
   assert.ok(card, 'the choice, not the raw 409 sentence');
   assert.equal(document.querySelector('[role="alert"]'), null, 'no error line');
   assert.match(card.textContent, new RegExp(m.acceptRiskText(2).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
-  assert.equal(card.querySelector('[data-restore-save]').textContent, 'Save it on this server');
+  assert.equal(card.querySelector('[data-restore-save]').textContent, 'Keep them here and restore');
   assert.ok([...card.querySelectorAll('button')].some((b) => b.textContent.includes('Use Bitwarden')), 'Use Bitwarden');
   assert.equal(restored.length, 0);
   await click(card.querySelector('[data-restore-save]'));

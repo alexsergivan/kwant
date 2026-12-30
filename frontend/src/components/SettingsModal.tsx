@@ -574,7 +574,7 @@ const DefaultLimitField: React.FC<{ id: string; label: string; scope: LimitScope
             onChange={(e) => onChange(e.target.value)}
             aria-invalid={!!err}
             aria-describedby={`${id}-err`}
-            className={`w-32 bg-zinc-950 border rounded-lg px-3 py-2 text-meta text-zinc-100 focus:outline-none ${err ? 'border-bad/60 focus:border-bad' : 'border-zinc-800 focus:border-sky-500'}`}
+            className={`w-32 bg-zinc-950 border rounded-lg px-3 py-2 text-meta text-zinc-100 ${err ? 'border-bad' : 'border-zinc-800 focus:border-sky-500 focus:outline-none'}`}
           />
         )}
       </div>
@@ -1398,8 +1398,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
                           onChange={(e) => setLimits((prev) => (prev ? { ...prev, [key]: e.target.value } : prev))}
                           aria-invalid={!!err}
                           aria-describedby={`limit-${key}-hint`}
-                          className={`w-full bg-zinc-950 border rounded-lg px-3 py-2 text-meta text-zinc-100 focus:outline-none transition-colors ${
-                            err ? 'border-bad/60 focus:border-bad' : 'border-zinc-800 focus:border-sky-500'
+                          className={`w-full bg-zinc-950 border rounded-lg px-3 py-2 text-meta text-zinc-100 transition-colors ${
+                            err ? 'border-bad' : 'border-zinc-800 focus:border-sky-500 focus:outline-none'
                           }`}
                         />
                         <p id={`limit-${key}-hint`} className={`text-meta ${err ? 'text-bad' : 'text-zinc-500'}`}>
@@ -1573,8 +1573,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, t
                     aria-describedby="notify-webhook-hint"
                     autoComplete="off"
                     spellCheck={false}
-                    className={`flex-1 min-w-0 bg-zinc-950 border rounded-lg px-3 py-2 text-meta text-zinc-100 placeholder-zinc-600 focus:outline-none transition-colors ${
-                      webhookError ? 'border-bad/70' : 'border-zinc-800 focus:border-sky-500'
+                    className={`flex-1 min-w-0 bg-zinc-950 border rounded-lg px-3 py-2 text-meta text-zinc-100 placeholder-zinc-600 transition-colors ${
+                      webhookError ? 'border-bad' : 'border-zinc-800 focus:border-sky-500 focus:outline-none'
                     }`}
                   />
                   {settings?.notify_webhook_url === MASK && (

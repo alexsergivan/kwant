@@ -1434,6 +1434,10 @@ impl ToolApprover for RehearseApprover {
         ApprovalOutcome::Rehearsed
     }
 
+    fn refuses_subagents(&self) -> bool {
+        true
+    }
+
     /// Subagents are refused too: their own calls aren't held to the scratch folder.
     async fn tier_gate(&self, req: &ToolApprovalRequest) -> Option<String> {
         mcp::builtin_tools::SUBAGENT_TOOLS.contains(&req.tool_name.as_str()).then(|| "a replay starts no subagents".into())
@@ -1463,6 +1467,10 @@ impl ToolApprover for PrepushApprover {
 
     async fn tier_gate(&self, req: &ToolApprovalRequest) -> Option<String> {
         self.inner.tier_gate(req).await
+    }
+
+    fn refuses_subagents(&self) -> bool {
+        self.inner.refuses_subagents()
     }
 
     async fn prepush_gate(&self, req: &ToolApprovalRequest) -> Result<mcp::PrepushPass, String> {
@@ -1643,6 +1651,7 @@ pub async fn finish_turn(state: &AppState, token: &str) {
     if let Some(session) = session {
         mark_every_call(&session.turn_id, false);
         super::plan_lock::release(&session.turn_id);
+        super::step_pass::end_turn(&session.turn_id);
         super::missions::truth_ledger::end_turn(&session.turn_id);
         session.close().await;
     }
@@ -2023,6 +2032,7 @@ pub const HOOK_BODY_LIMIT: usize = 64 * 1024 * 1024;
 /// (204). An unknown token is a 404, which the hook's `curl -f` turns into no output: the call runs.
 /// 26h D3: a PostToolUse for one of the bot's MCP tools saves the files in its result in the
 /// turn's chat ([`mcp::media::finish_claude`]) and answers the text the model reads instead.
+/// A command that would start outside the bot's own folder is denied too ([`mcp::own_folder`]).
 pub async fn permission_hook_endpoint(State(state): State<AppState>, Path(token): Path<String>, Json(msg): Json<Value>) -> Response {
     let session = state.mcp_sessions.lock().await.get(&token).cloned();
     let Some(session) = session else {
@@ -2047,6 +2057,23 @@ pub async fn permission_hook_endpoint(State(state): State<AppState>, Path(token)
             }
             None => StatusCode::NO_CONTENT.into_response(),
         };
+    }
+    // A command that would start outside the bot's own folder doesn't run, whatever its rules say
+    if msg["hook_event_name"] == "PreToolUse" && msg["tool_name"] == "Bash" {
+        let (folder, asked) = (session.cwd.clone(), msg.clone());
+        let why = tokio::task::spawn_blocking(move || mcp::own_folder::refusal(folder.as_deref(), &asked)).await.unwrap_or_default();
+        if let Some(why) = why {
+            tracing::info!(kwant = %session.kwant_id, turn = %session.turn_id, cwd = %msg["cwd"], "refused a claude command outside the bot's folder");
+            super::activity::refused(&session.turn_id, "Bash", msg["tool_use_id"].as_str(), &msg["tool_input"], mcp::BLOCKED_STEP_DETAIL);
+            return Json(json!({
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": why,
+                }
+            }))
+            .into_response();
+        }
     }
     // #1782: the plan waits for the person, so no code edit or commit yet. The hook runs before
     // claude's own permission check, so this also beats allow rules in the person's settings

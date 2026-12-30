@@ -54,10 +54,14 @@ mod claude_session_files_test;
 
 // Group 2: usage limits
 mod limit_5_hour_wording_test;
+mod short_claude_limit_test;
 
 // Group 3: Settings
 mod settings_save_failure_test;
 mod team_repo_link_test;
+
+// A mark kwant puts on a reply that is already in the chat
+mod a_mark_keeps_the_table_test;
 
 // Group 8: a deleted guest's chat takes everything kept from it along
 mod deleted_chats_test;
@@ -98,6 +102,9 @@ mod click_by_number_test;
 mod control_a_step_hits_test;
 mod enter_can_send_test;
 mod lost_browser_answer_test;
+mod open_page_is_picked_up_test;
+mod page_is_read_once_per_step_test;
+mod step_waits_for_the_page_test;
 
 // Groups 5 and 6: a hand-off whose turn after a late answer fails, and what waits for it
 mod late_answer_fails_test;
@@ -128,3 +135,6 @@ mod answer_whose_turn_cant_begin_test;
 
 // Groups 5 and 6: a hand-off whose teammate waits for a step only the person can do
 mod hand_off_waits_for_your_step_test;
+
+// Groups 5 and 6: a hand-off whose teammate asked in the team chat, not in the hand-off's thread
+mod question_in_the_chat_holds_the_review_test;

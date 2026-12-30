@@ -287,6 +287,55 @@ async fn permission_endpoint_answers_claude_prompts_over_http() {
     assert!(McpClient::connect(&http_server(format!("{base}/api/mcp/permission/gone")), None).await.is_err());
 }
 
+/// A command that would start in a subagent's own git worktree is denied by the hook, before
+/// claude asks; in the bot's folder, for another tool, or in a turn without a folder it goes on.
+#[tokio::test]
+async fn a_claude_command_outside_the_bots_folder_is_denied() {
+    let (state, tmp) = state().await;
+    let base = serve(state.clone()).await;
+    let folder = tmp.path().join("bot");
+    let tree = folder.join(".claude/worktrees/agent-1");
+    std::fs::create_dir_all(folder.join("src")).unwrap();
+    std::fs::create_dir_all(&tree).unwrap();
+    std::fs::write(tree.join(".git"), "gitdir: elsewhere\n").unwrap();
+    for (token, cwd) in [("in-folder", Some(folder.clone())), ("no-folder", None)] {
+        let c = ctx(tmp.path(), Arc::new(FixedApprover(true)));
+        state.mcp_sessions.lock().await.insert(token.into(), PermissionSession::new("k1".into(), "Ada".into(), "t1".into(), c, cwd));
+    }
+    let http = reqwest::Client::new();
+    let hook = |token: &str, event: &str, tool: &str, cwd: Option<&std::path::Path>| {
+        let mut body = json!({"hook_event_name": event, "tool_name": tool, "tool_input": {"command": "git status"}, "tool_use_id": "toolu_1"});
+        if let Some(cwd) = cwd {
+            body["cwd"] = json!(cwd);
+        }
+        let sent = http.post(format!("{base}/api/mcp/permission/{token}/hook")).json(&body).send();
+        async move {
+            let r = sent.await.unwrap();
+            (r.status().as_u16(), r.text().await.unwrap())
+        }
+    };
+    let (status, out) = hook("in-folder", "PreToolUse", "Bash", Some(&tree)).await;
+    assert_eq!(status, 200, "{out}");
+    let out: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(out["hookSpecificOutput"]["hookEventName"], "PreToolUse");
+    assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
+    let why = out["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap();
+    assert!(why.contains("the bot's own folder") && why.ends_with("Nothing ran."), "{why}");
+
+    let goes_on = (204, String::new());
+    let src = folder.join("src");
+    for (token, event, tool, cwd) in [
+        ("in-folder", "PreToolUse", "Bash", Some(folder.as_path())),
+        ("in-folder", "PreToolUse", "Bash", Some(src.as_path())),
+        ("in-folder", "PreToolUse", "Bash", None),
+        ("in-folder", "PreToolUse", "Read", Some(tree.as_path())),
+        ("in-folder", "PostToolUse", "Bash", Some(tree.as_path())),
+        ("no-folder", "PreToolUse", "Bash", Some(tree.as_path())),
+    ] {
+        assert_eq!(hook(token, event, tool, cwd).await, goes_on, "{token} {event} {tool} {cwd:?}");
+    }
+}
+
 /// 21d: claude's hooks for its own tools, through the real route and the real hook command
 /// (`sh -c "curl … || true"` with the payload on stdin, as claude runs it): 3 identical failures
 /// deny the 4th call with the stop text, a different error starts again, an ok clears the call,

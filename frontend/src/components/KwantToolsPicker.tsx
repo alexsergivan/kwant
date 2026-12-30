@@ -125,7 +125,7 @@ export const KwantToolsPicker: React.FC<KwantToolsPickerProps> = ({ model, selec
                   disabled={paused}
                   aria-label={paused ? `${s.name}, paused in Tools` : undefined}
                   onClick={() => toggle(s.id)}
-                  className={`w-full flex items-center gap-2.5 px-3 py-2 max-sm:min-h-11 text-left transition-colors ${
+                  className={`w-full flex items-center gap-2.5 px-3 py-2 max-sm:min-h-11 text-left transition-colors focus-visible:-outline-offset-2 focus-visible:rounded-lg ${
                     paused ? 'cursor-not-allowed opacity-60' : 'hover:bg-zinc-900/60'
                   }`}
                 >

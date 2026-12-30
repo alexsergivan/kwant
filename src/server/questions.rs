@@ -577,6 +577,8 @@ pub async fn answer_from(state: &AppState, id: &str, text: &str, via: Option<&st
     }
     // Until this returns: by then `resume` has started the job of the turn with the answer, if it can
     let _answering = asked.thread_id.as_deref().map(|t| state.questions.hold_answer(t));
+    // The same for the hand-offs that wait for it in the chat they came from
+    let held = hold_in_chat(state, &asked).await;
     let Some(q) = close_via(state, id, Some(asked), "answered", Some(&text), via, None).await.map_err(not_saved)? else { return Ok(None) };
     // The same for a message kept in this chat: the answer decides nothing about it yet
     let _arriving = state.turns.arriving(&q.id);
@@ -599,7 +601,17 @@ pub async fn answer_from(state: &AppState, id: &str, text: &str, via: Option<&st
     {
         resume(state, &q, &told).await;
     }
+    super::delegation::follow_in_chat(state, held, &q.id, q.turn_id.as_deref());
     Ok(Some((q, live)))
+}
+
+/// Holds the hand-offs that wait for open question `q` in the chat they came from, before it is
+/// answered (see [`super::delegation::follow_in_chat`]).
+async fn hold_in_chat(state: &AppState, q: &Question) -> Option<super::delegation::HeldInChat> {
+    if q.status != "open" {
+        return None;
+    }
+    super::delegation::hold_in_chat(state, &q.kwant_id, &q.context_id(), q.created_at).await
 }
 
 /// The person wrote `whole` on the open card of `q` without picking a choice: it goes in the chat
@@ -648,6 +660,10 @@ pub async fn answer_typed(state: &AppState, id: &str, text: &str, person: bool) 
     if typed_keeps_open(state, id, &text).await {
         return (false, None);
     }
+    let held = match state.db.get_question(id).await {
+        Ok(Some(asked)) => hold_in_chat(state, &asked).await,
+        _ => None,
+    };
     let Some(q) = close(state, id, "answered", Some(&text)).await else {
         return (false, None);
     };
@@ -657,6 +673,7 @@ pub async fn answer_typed(state: &AppState, id: &str, text: &str, person: bool) 
         Some(tx) => tx.send(Reply::Answer(told)).is_ok(),
         None => false,
     };
+    super::delegation::follow_in_chat(state, held, &q.id, q.turn_id.as_deref());
     (live, note)
 }
 
