@@ -545,6 +545,10 @@ body:not(:has([data-main-pane])) [data-skip-link] {
 .kw-tip-in { animation: kw-opacity-in 120ms ease-out both; }
 @media (prefers-reduced-motion: reduce) { .kw-tip-in { animation: none; } }
 :root[data-motion='reduce'] .kw-tip-in { animation: none; }
+/* Under reduced motion look.css gives everything a 0.01ms transition, visibility too. The tooltip is hidden until it is
+   placed, so its box turned visible first and its words a frame later: an empty box flashed. */
+:root[data-motion='reduce'] [data-row-tip],
+:root[data-motion='reduce'] [data-row-tip] * { transition: none !important; }
 
 /* Bot home: the avatar floats and the glow breathes. Transform and opacity only. */
 @keyframes kw-float {
