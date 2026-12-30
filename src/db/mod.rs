@@ -68,7 +68,6 @@ pub mod spend;
 pub mod bot_budget;
 pub mod sign_in_hold;
 pub mod kept_messages;
-pub mod sent_once;
 pub mod thread_words;
 pub mod agent_connections;
 pub mod dev_jira;
