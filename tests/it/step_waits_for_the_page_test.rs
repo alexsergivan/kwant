@@ -11,7 +11,7 @@ use kwnt::server::{busy_retry, routes};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::future::Future;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -44,6 +44,8 @@ pub(crate) struct Browser {
     /// All of them so far: the page reads differently after each, so kwnt doesn't take a few steps
     /// in a row for a loop.
     reached: Arc<AtomicUsize>,
+    /// The page answers nothing, not even its address.
+    pub(crate) hangs: Arc<AtomicBool>,
 }
 
 impl Browser {
@@ -57,6 +59,11 @@ impl Browser {
 
     pub(crate) fn looked(&self) -> usize {
         self.looked.swap(0, Ordering::SeqCst)
+    }
+
+    /// Its pages are gone, as after the browser itself restarted.
+    pub(crate) fn loses_its_pages(&self) {
+        self.targets.lock().unwrap().clear();
     }
 
     fn look(&self) -> Look {
@@ -79,6 +86,7 @@ impl Browser {
             "Target.getTargets" => json!({"targetInfos": *self.targets.lock().unwrap()}),
             "Browser.getVersion" => json!({"product": "HeadlessChrome/156"}),
             "Page.captureScreenshot" => json!({"data": "aGVsbG8="}),
+            "Runtime.evaluate" if self.hangs.load(Ordering::SeqCst) => return Ok(None),
             "Runtime.evaluate" if script.contains("card_fields") => match self.look() {
                 Look::Answers(value) => json!({"result": {"value": value}}),
                 Look::Fails => json!({"result": {"type": "object"}, "exceptionDetails": {"text": "Uncaught"}}),
@@ -111,7 +119,7 @@ impl Browser {
         json!({})
     }
 
-    async fn serve(&self) -> String {
+    pub(crate) async fn serve(&self) -> String {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let app = Router::new()

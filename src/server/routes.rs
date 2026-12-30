@@ -9106,7 +9106,7 @@ pub fn unchanged_read(page: &serde_json::Value) -> serde_json::Value {
 /// performs one action and returns the resulting page state, so an agent can act and answer
 /// without extra round-trips. This path has no approval card to show, so an action that looks
 /// like a payment (D8, `continuity::browser_act_check`) is not done here: the bot is told to
-/// leave that step to the person. Nor is a click or key on a page that couldn't be read first. `browser_act` asks with a card and then runs [`act_sandbox_allowed`].
+/// leave that step to the person. Nor is a click or key on a page that couldn't be opened or read first. `browser_act` asks with a card and then runs [`act_sandbox_allowed`].
 pub async fn act_sandbox(
     State(state): State<AppState>,
     Path(team_id): Path<String>,
@@ -9120,6 +9120,9 @@ pub async fn act_sandbox(
         let mut page = sandbox_page_state(&ctrl).await;
         page["error"] = json!(crate::mcp::UNREAD_TEXT);
         return Ok(Json(page));
+    }
+    if let super::continuity::ActCheck::NotOpened(refusal) = check {
+        return Err(page_refused(&state, refusal));
     }
     if let super::continuity::ActCheck::Pays(why) = check {
         return Ok(Json(payment_not_done(Some(&ctrl), &why).await));
