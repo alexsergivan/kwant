@@ -79,7 +79,13 @@ test('nested too deeply or mostly blanks: printed as it came; anything else as b
   const wide = `${'['.repeat(100)}${Array(20_000).fill(1)}${']'.repeat(100)}`;
   assert.equal(m.formatArgs(wide), wide);
   assert.equal(m.formatArgs(JSON.parse(wide)), wide, 'a list, not a text: on one line');
-  assert.equal(m.formatArgs(JSON.parse(nested(200_000))), 'Nested too deeply to show.');
+  // Whether an engine still prints a list nested this deeply is its own affair (Node 26 does, 24 throws): never an error
+  const tooDeep = 'Nested too deeply to show.';
+  assert.ok([nested(200_000), tooDeep].includes(m.formatArgs(JSON.parse(nested(200_000)))));
+  // A list that holds itself: every engine throws
+  const endless = [];
+  endless.push(endless);
+  assert.equal(m.formatArgs(endless), tooDeep);
   const rows = Array.from({ length: 5000 }, (_, i) => ({ id: i, name: `n${i}`, tags: ['a', 'b'] }));
   assert.equal(m.formatArgs({ rows }), JSON.stringify({ rows }, null, 2), 'a long, normal list');
 });
