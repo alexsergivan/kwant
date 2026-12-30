@@ -475,7 +475,7 @@ export const ThreadHeader: React.FC<ThreadHeaderProps> = ({ thread, badge, deleg
         <ArrowLeft size={13} aria-hidden="true" />
         <span>Direct chat</span>
       </button>
-      <div className="flex items-center gap-2 min-w-0 flex-1">
+      <div className="flex max-sm:flex-wrap items-center gap-2 min-w-0 flex-1 max-sm:basis-40">
         {draft !== null ? (
           <input
             type="text"
@@ -498,11 +498,11 @@ export const ThreadHeader: React.FC<ThreadHeaderProps> = ({ thread, badge, deleg
               }
             }}
             onBlur={() => finishRename(true)}
-            className="min-w-0 flex-1 max-w-xs -my-px px-1.5 py-0 rounded-md bg-zinc-950/60 border border-sky-500/60 text-zinc-100 font-medium leading-[inherit] outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40"
+            className="min-w-0 flex-1 max-sm:basis-20 max-w-xs -my-px px-1.5 py-0 rounded-md bg-zinc-950/60 border border-sky-500/60 text-zinc-100 font-medium leading-[inherit] outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40"
           />
         ) : (
           <>
-            <h3 className="min-w-0 truncate text-zinc-200 font-medium" title={saving ?? thread.title} aria-busy={saving !== null || undefined}>
+            <h3 className="min-w-0 max-sm:grow max-sm:basis-[4.5rem] max-sm:max-w-max truncate text-zinc-200 font-medium" title={saving ?? thread.title} aria-busy={saving !== null || undefined}>
               {saving ?? thread.title}
             </h3>
             {onRename && (
@@ -528,7 +528,7 @@ export const ThreadHeader: React.FC<ThreadHeaderProps> = ({ thread, badge, deleg
         {badge && <StatusBadge badge={badge} />}
         {thread.archived && <span className="text-meta text-zinc-500">Archived</span>}
       </div>
-      <div className="flex items-center gap-1.5">
+      <div className="flex max-sm:basis-full max-sm:flex-wrap items-center justify-end gap-1.5">
         {running && (
           <button
             type="button"
