@@ -604,9 +604,11 @@ export const NewSpaceModal: React.FC<NewSpaceProps> = ({ spaces, onClose, onCrea
             aria-checked={thisMachine}
             aria-labelledby="space-this-machine"
             onClick={() => setThisMachine((v) => !v)}
-            className={`relative shrink-0 w-9 h-5 rounded-full transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 ${thisMachine ? 'bg-sky-600' : 'bg-zinc-700'}`}
+            className="shrink-0 -m-3 p-3 rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
           >
-            <span className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform motion-reduce:transition-none ${thisMachine ? 'translate-x-4' : ''}`} />
+            <span className={`relative block w-9 h-5 rounded-full transition-colors ${thisMachine ? 'bg-sky-600' : 'bg-zinc-700'}`}>
+              <span className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform motion-reduce:transition-none ${thisMachine ? 'translate-x-4' : ''}`} />
+            </span>
           </button>
         </div>
 
