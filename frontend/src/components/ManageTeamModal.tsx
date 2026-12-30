@@ -625,9 +625,9 @@ export const ManageTeamModal: React.FC<ManageTeamModalProps> = ({
               aria-describedby={confirmDelete && archivedChatId ? 'team-delete-effect' : undefined}
               onClick={handleDelete}
               disabled={isDeleting}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-meta font-medium border transition-all ${
+              className={`flex items-center gap-1.5 px-3 py-1.5 max-sm:min-h-[44px] rounded-lg text-meta font-medium border transition-all ${
                 confirmDelete
-                  ? 'bg-bad-soft text-bad border-bad animate-pulse motion-reduce:animate-none'
+                  ? 'bg-bad-soft text-bad border-bad kw-hover-bad animate-pulse motion-reduce:animate-none'
                   : 'text-bad hover:text-bad bg-bad-soft kw-hover-bad border-bad/20'
               }`}
             >

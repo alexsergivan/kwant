@@ -201,7 +201,7 @@ export const DelegationCard: React.FC<DelegationCardProps> = ({ meta, text, mess
               onClick={stop}
               disabled={stopping}
               aria-label={`Stop “${meta.title}”`}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-meta font-medium text-bad bg-bad/10 border border-bad/30 kw-hover-bad transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-bad ${asks ? 'max-sm:min-h-[44px] max-sm:px-3.5' : ''}`}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-meta font-medium text-bad bg-bad-soft border border-bad/30 kw-hover-bad transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-bad max-sm:min-h-[44px] ${asks ? 'max-sm:px-3.5' : ''}`}
             >
               <Square size={10} fill="currentColor" aria-hidden="true" />
               {stopping ? 'Stopping…' : 'Stop'}

@@ -534,7 +534,7 @@ export const ThreadHeader: React.FC<ThreadHeaderProps> = ({ thread, badge, deleg
             type="button"
             onClick={() => act('stop', onStop)}
             disabled={busy !== null && busy !== 'rename'}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium text-bad bg-bad/10 border border-bad/30 kw-hover-bad disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-bad"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium text-bad bg-bad-soft border border-bad/30 kw-hover-bad max-sm:min-h-[44px] disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-bad"
           >
             <Square size={10} fill="currentColor" aria-hidden="true" />
             {busy === 'stop' ? 'Stopping…' : 'Stop'}
