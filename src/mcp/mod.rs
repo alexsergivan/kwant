@@ -31,6 +31,7 @@ use crate::db::models::McpServer;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -293,6 +294,9 @@ pub fn runs_folder_file(server: &McpServer, folder: &std::path::Path) -> bool {
         })
 }
 
+/// What [`start_in`] runs: the folder is `$0`, the server's own program and arguments follow.
+const START_IN: &str = r#"cd -- "$0" && exec "$@""#;
+
 /// Makes stdio `server` start from `dir`, whatever folder its starter runs it in (D4, C8):
 /// `/bin/sh -c 'cd -- "$0" && exec "$@"' <dir> <command> <args...>`. Both starters honour it:
 /// kwnt's own client, which sets the folder it's given, and a CLI agent, which starts the servers
@@ -304,10 +308,31 @@ pub fn start_in(server: &mut McpServer, dir: &std::path::Path) {
         return;
     }
     let Some(program) = server.command.take() else { return };
-    let mut args = vec!["-c".to_string(), r#"cd -- "$0" && exec "$@""#.to_string(), dir.to_string_lossy().into_owned(), program];
+    let mut args = vec!["-c".to_string(), START_IN.to_string(), dir.to_string_lossy().into_owned(), program];
     args.append(&mut server.args);
     server.command = Some("/bin/sh".into());
     server.args = args;
+}
+
+/// A hash of where a server is ([`entry_hash`]).
+pub type EntryHash = [u8; 32];
+
+/// A hash of where `server` is: its address, or its program with arguments and environment (a
+/// proxy can take its address from there). Only the hash is kept, since those can hold keys. A
+/// turn's or a test's copy of a server hashes as its stored row does: headers don't count, so a
+/// sign-in changes nothing, and [`start_in`]'s wrapper is taken off first.
+pub fn entry_hash(server: &McpServer) -> EntryHash {
+    let (mut command, mut args) = (server.command.as_deref(), server.args.as_slice());
+    while server.transport == "stdio" && command == Some("/bin/sh") {
+        let [flag, script, _dir, program, rest @ ..] = args else { break };
+        if flag != "-c" || script != START_IN {
+            break;
+        }
+        command = Some(program.as_str());
+        args = rest;
+    }
+    let entry = serde_json::json!([server.transport, server.url, command, args, server.env]);
+    Sha256::digest(entry.to_string().as_bytes()).into()
 }
 
 /// Replaces every non-empty secret in `text` with [`SECRET_MASK`].
@@ -1044,6 +1069,51 @@ If what they said points to another way, you may try that; it will ask them agai
             Some(&created)
         )
         .is_err());
+    }
+
+    #[test]
+    fn an_entry_is_its_address_or_its_program() {
+        let stored = build_server(
+            input(serde_json::json!({"name": "gh", "transport": "stdio", "command": "npx", "args": ["-y", "x"], "env": {"AT": "one"}})),
+            None,
+        )
+        .unwrap();
+        let entry = entry_hash(&stored);
+        // A turn's copy, started from another folder, also twice
+        let mut copy = stored.clone();
+        for dir in ["/tmp/a", "/tmp/b"] {
+            start_in(&mut copy, std::path::Path::new(dir));
+            assert_eq!(entry_hash(&copy), entry, "{dir}");
+        }
+        // Another name, time limit or switch
+        let mut same = stored.clone();
+        same.name = "hub".into();
+        same.timeout_secs = 5;
+        same.enabled = false;
+        assert_eq!(entry_hash(&same), entry);
+        // Another program, argument or environment
+        let mut others = vec![stored.clone(), stored.clone(), stored.clone()];
+        others[0].command = Some("uvx".into());
+        others[1].args.push("y".into());
+        others[2].env.insert("AT".into(), "two".into());
+        // A person's own shell line isn't the wrapper
+        for script in ["exec x", "exec y"] {
+            let mut shell = stored.clone();
+            shell.command = Some("/bin/sh".into());
+            shell.args = vec!["-c".into(), script.into(), "a".into(), "npx".into(), "-y".into(), "x".into()];
+            others.push(shell);
+        }
+        let hashes: std::collections::HashSet<EntryHash> = others.iter().map(entry_hash).collect();
+        assert_eq!(hashes.len(), 5);
+        assert!(!hashes.contains(&entry));
+
+        // A sign-in only adds a header
+        let mut http = build_server(input(serde_json::json!({"name": "gh", "transport": "http", "url": "https://one.example/mcp"})), None).unwrap();
+        let entry = entry_hash(&http);
+        http.headers.insert("Authorization".into(), "Bearer t".into());
+        assert_eq!(entry_hash(&http), entry);
+        http.url = Some("https://two.example/mcp".into());
+        assert_ne!(entry_hash(&http), entry);
     }
 
     #[test]

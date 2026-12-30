@@ -324,6 +324,32 @@ async fn smart_runs_read_only_mcp_tools_and_asks_for_the_rest() {
     assert!(rows.as_array().unwrap().iter().all(|r| r["details"]["smart_reason"] == "the MCP server marks this tool read-only"), "{rows}");
 }
 
+/// kwant can't ask an MCP server it can't reach whether a tool only reads: the card says so.
+#[tokio::test]
+async fn smart_asks_when_the_mcp_server_cant_be_reached() {
+    let e = setup().await;
+    let server = McpServer {
+        id: String::new(),
+        name: "down".into(),
+        transport: "http".into(),
+        command: None,
+        args: vec![],
+        url: Some("http://127.0.0.1:9/mcp".into()),
+        env: BTreeMap::new(),
+        headers: BTreeMap::new(),
+        enabled: true,
+        timeout_secs: 5,
+        created_at: None,
+    };
+    let server = e.state.db.create_mcp_server(&SpaceId::default_space(), &server).await.unwrap();
+    e.state.db.set_kwant_mcp_servers(&e.bot.id, &[server.id]).await.unwrap();
+    space_mode(&e, "smart").await;
+    match ask(&e, "mcp__down__peek", |_| json!({})).await {
+        Outcome::Card(details) => assert_eq!(details["smart_reason"], "kwant couldn't check whether this MCP tool is read-only"),
+        other => panic!("a tool kwant knows nothing about asks: {other:?}"),
+    }
+}
+
 #[tokio::test]
 async fn local_shell_under_smart_and_always_this_session() {
     let e = setup().await;

@@ -19,6 +19,9 @@ use serde_json::{json, Value};
 /// Longest line a stopped item keeps (it is shown on one row).
 pub const MAX_LINE_CHARS: usize = 200;
 
+/// Longest text of a stopped item: such a line and what to do about it.
+const MAX_ASK_CHARS: usize = MAX_LINE_CHARS + 120;
+
 /// The chat a stop happened in.
 #[derive(Debug, Clone, Default)]
 pub struct Place {
@@ -95,23 +98,39 @@ pub fn reply_line(notice: &str) -> String {
 /// The advice a stall notice ends with (`turns::stall_stop_line`), which the item's action replaces.
 const OWN_RETRY_ADVICE: &str = "Send your message again to retry.";
 
-/// An item's one-row title, at most `max` characters: when it's too long, what stopped is clipped
-/// and its last sentence (the action that resumes it) is kept whole.
+/// `text` on one line, at most `max` characters: when it's too long, what stopped is clipped and
+/// the sentence that says what to do ([`kept_from`]) is kept whole. An item's one-row title, and
+/// the item's own text ([`ask`]).
 pub fn title(text: &str, max: usize) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if line.chars().count() <= max {
         return line;
     }
-    if let Some(i) = line.trim_end_matches('.').rfind(". ") {
-        let action = &line[i + 2..];
+    for start in kept_from(&line).into_iter().flatten() {
+        let (what, action) = line.split_at(start);
         let room = max.saturating_sub(action.chars().count() + 2);
         if room >= 24 {
-            let what: String = line[..i].chars().take(room).collect();
+            let what = what.trim_end().trim_end_matches(SENTENCE_ENDS);
+            let what: String = what.chars().take(room).collect();
             return format!("{}… {action}", what.trim_end());
         }
     }
     let cut: String = line.chars().take(max.saturating_sub(1)).collect();
     format!("{}…", cut.trim_end())
+}
+
+const SENTENCE_ENDS: [char; 4] = ['.', '!', '?', '…'];
+
+/// Where the sentence to keep may start in `line` (single spaces), the best place first: at "Check
+/// whether" (as the row finds it, `checkLine` in frontend/src/chatsTab.ts), since the question
+/// names the bot and a "Dr. Ann" in it looks like the end of a sentence; else at the last sentence.
+/// A text this clipped before has "…" in front of that one.
+fn kept_from(line: &str) -> [Option<usize>; 2] {
+    let ends = |before: &str| before.strip_suffix(' ').is_some_and(|b| b.ends_with(SENTENCE_ENDS));
+    let check = line.match_indices("Check whether ").map(|(i, _)| i).find(|&i| ends(&line[..i]));
+    let after_stop = line.trim_end_matches('.').rfind(". ").map(|i| i + 2);
+    let after_clip = line.rmatch_indices("… ").map(|(i, m)| i + m.len()).find(|&i| line[i..].starts_with(char::is_uppercase));
+    [check, after_stop.max(after_clip)]
 }
 
 /// 22i: whether a stop may become a Needs-you item. Only with its notice saved in the chat: the
@@ -125,13 +144,14 @@ pub(super) fn may_ask(message_id: Option<&str>, resume: &Resume) -> bool {
 
 /// Records the ask and says so live (`waiting_updated`), closing the chat's earlier stop or plain
 /// ask it replaces (one about a step to check first only when it says the same). `None`, with no
-/// item, when its notice wasn't saved ([`may_ask`]).
+/// item, when its notice wasn't saved ([`may_ask`]). A `line` that is too long loses the end of its
+/// explanation, never what the person is asked to do ([`title`]); any other is kept as it is.
 pub async fn ask(state: &AppState, place: &Place, message_id: Option<&str>, line: &str, resume: Resume) -> Option<WaitingItem> {
     if !may_ask(message_id, &resume) {
         tracing::warn!(kwant_id = %place.kwant_id, "a bot's work stopped but its notice wasn't saved: no Needs-you item, it would open a chat with nothing to do");
         return None;
     }
-    let line: String = line.chars().take(MAX_LINE_CHARS + 120).collect();
+    let line = if line.chars().count() > MAX_ASK_CHARS { title(line, MAX_ASK_CHARS) } else { line.to_string() };
     let (item, replaced) = state
         .db
         .add_stopped(
@@ -170,12 +190,17 @@ pub(super) fn for_turn(depth: i64, quiet_failure: bool, unsaved: bool, discussio
     depth == 0 && !quiet_failure && !unsaved && !discussion && !rehearse && !routine
 }
 
+/// The `meta` key of a line that only says a turn waits for a usage limit to reset, never a reply
+/// ([`crate::db::Database::first_reply_since`]).
+pub const PARKED: &str = "parked";
+
 /// The meta a gave-up reply is saved with when it has none of its own: marks it as a failure the
-/// chat offers Retry on. `None` for a turn that resumes by itself (parked behind a limit).
+/// chat offers Retry on. A turn that resumes by itself (parked behind a limit) gets no `kind`, so
+/// no Retry, only [`PARKED`]: its line is under the bot's name but answers nothing.
 pub fn gave_up_meta(meta: Option<Value>, resumes_itself: bool) -> Option<Value> {
     match (meta, resumes_itself) {
         (Some(m), _) => Some(m),
-        (None, true) => None,
+        (None, true) => Some(json!({ PARKED: true })),
         (None, false) => Some(json!({"kind": "turn_failed", "gave_up": true})),
     }
 }
@@ -233,6 +258,33 @@ mod tests {
         assert!(title(&one, 120).ends_with('…'));
     }
 
+    /// check-sentence-ends-cleanly: the question is kept from "Check whether" on, also when the bot's
+    /// name has a full stop in it, and what follows an earlier clip's "…" is a sentence too.
+    #[test]
+    fn a_long_title_keeps_the_whole_question_of_a_dr_ann_and_after_a_clip() {
+        let question = "Check whether it went out, then tell Dr. Ann in the chat whether to do it again.";
+        let why = "Dr. Ann's reply was cut off when kwant restarted, in the middle of sending a message on Slack";
+        for end in [".", "…"] {
+            let t = title(&format!("{why}{end} {question}"), 120);
+            assert!(t.chars().count() <= 120 && t.starts_with("Dr. Ann's reply") && t.ends_with(&format!("… {question}")), "{t}");
+        }
+        let action = "Retry in the chat sends your message again.";
+        let t = title(&format!("{why}… {action}"), 120);
+        assert!(t.chars().count() <= 120 && t.ends_with(&format!("… {action}")), "{t}");
+    }
+
+    /// Guard: "…" inside a sentence doesn't end it, and a question too long for a title is clipped
+    /// as before.
+    #[test]
+    fn other_long_titles_are_clipped_as_before() {
+        let inside = format!("Loading the page… then nothing came back {}", "for a long time ".repeat(8));
+        let t = title(&inside, 120);
+        assert!(t.starts_with("Loading the page… then nothing") && t.ends_with('…') && t.chars().count() <= 120, "{t}");
+        let name = "N".repeat(40);
+        let t = title(&format!("{name} stopped. Check whether it went out, then tell {name} in the chat whether to do it again."), 120);
+        assert!(t.starts_with(&format!("{name} stopped. Check whether it went out")) && t.ends_with('…') && t.chars().count() == 120, "{t}");
+    }
+
     #[test]
     fn only_a_persons_own_chat_gets_an_item() {
         assert!(for_turn(0, false, false, false, false, false));
@@ -246,7 +298,8 @@ mod tests {
 
     #[test]
     fn a_parked_turn_gets_no_retry_meta() {
-        assert_eq!(gave_up_meta(None, true), None);
+        let parked = gave_up_meta(None, true).unwrap();
+        assert_eq!((parked["kind"].is_null(), &parked["gave_up"], &parked["parked"]), (true, &Value::Null, &json!(true)), "{parked}");
         assert_eq!(gave_up_meta(None, false), Some(json!({"kind": "turn_failed", "gave_up": true})));
         let stall = json!({"kind": "turn_stalled"});
         assert_eq!(gave_up_meta(Some(stall.clone()), false), Some(stall));

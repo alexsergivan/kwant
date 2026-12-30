@@ -304,6 +304,8 @@ pub struct McpClient {
     /// The stored server's id, for what kwnt notes about it ([`super::home_floor`]); empty for
     /// a server that isn't stored.
     server_id: String,
+    /// Where it is reached, for what it says about itself ([`super::home_floor`]).
+    entry: super::EntryHash,
     pub server_info: Value,
     timeout: Duration,
     /// Longest a call may run while its server keeps sending progress: [`super::MAX_TIMEOUT_SECS`].
@@ -405,6 +407,7 @@ impl McpClient {
         let mut client = Self {
             server_name: server.name.clone(),
             server_id: server.id.clone(),
+            entry: super::entry_hash(server),
             server_info: Value::Null,
             timeout,
             ceiling: Duration::from_secs(super::MAX_TIMEOUT_SECS as u64),
@@ -560,7 +563,7 @@ impl McpClient {
         let result = self.request("initialize", Self::initialize_params()).await?;
         self.server_info = result.get("serverInfo").cloned().unwrap_or(Value::Null);
         // 26f: what the server says it is decides whether its locks always ask
-        super::home_floor::note_server_info(&self.server_id, &self.server_info);
+        super::home_floor::note_info_of(&self.server_id, &self.entry, &self.server_info);
         if let Transport::Http(ref http) = self.transport {
             let version = result["protocolVersion"].as_str().unwrap_or(PROTOCOL_VERSION).to_string();
             *http.protocol_version.lock().unwrap() = Some(version);
@@ -592,7 +595,7 @@ impl McpClient {
                 break;
             }
         }
-        super::home_floor::note_tools(&self.server_id, tools.iter().map(|t| (t.name.as_str(), t.read_only)));
+        super::home_floor::note_tools_of(&self.server_id, &self.entry, tools.iter().map(|t| (t.name.as_str(), t.read_only)));
         Ok(tools)
     }
 

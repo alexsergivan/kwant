@@ -398,6 +398,8 @@ mod tests {
                 thread_id: None,
                 card_id: None,
                 goal_id: None,
+                routine_id: None,
+                waiting_for: None,
             },
         ];
         for e in &all {
