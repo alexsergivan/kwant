@@ -185,7 +185,10 @@ when the person takes it back:
 - **If it can't be stored** (the database refused), a bot's answer holds until kwnt restarts, and
   the server log says so.
 - **Cards without it:** payments, Home Assistant locks, doors and alarms, a turn kwnt started on its
-  own, a production card about several kinds of step, and a card answered after its turn ended.
+  own, a change to a file that sets what a bot's tools may do, a connected app's call with several
+  different actions or one that runs any code or doesn't show for certain what will run, a production
+  card about several kinds of step or a call that does more than its step, and a card answered after
+  its turn ended.
   Payments, locks, doors, alarms and production steps also ask over an earlier answer for the tool.
 - "Always this session" is the widest for commands: after it, other commands in that conversation run
   without a card too. Allow once covers only the one on the card.
