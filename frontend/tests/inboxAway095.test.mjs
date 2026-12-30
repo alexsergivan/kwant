@@ -89,6 +89,40 @@ test('meta line: what ran, when, and why; without the run it leaves the why out'
   assert.equal(a.scheduleShort(null), '');
 });
 
+// routine-words-leftovers: a rule that is one time on some weekdays reads like the weekly schedule it equals.
+const ruleShort = (expression) => a.scheduleShort({ type: 'cron', expression, tz: 'Europe/Berlin' });
+const weeklyShort = (time, ...weekdays) => a.scheduleShort({ type: 'weekly', time, weekdays, tz: 'Europe/Berlin' });
+
+test('a rule on weekdays reads like the same weekly schedule', () => {
+  assert.equal(ruleShort('0 8 * * 1-5'), 'every Mon, Tue, Wed, Thu, Fri 8:00\u00a0AM');
+  assert.equal(ruleShort('0 8 * * 1-5'), weeklyShort('08:00', 'mon', 'tue', 'wed', 'thu', 'fri'));
+});
+
+test('a rule on every day reads "every day"', () => {
+  for (const rule of ['30 18 * * *', '30 18 * * 0-6', '30 18 * * 1-7']) assert.equal(ruleShort(rule), 'every day 6:30\u00a0PM', rule);
+});
+
+test('a rule on one day names the day; Sunday is 0 or 7', () => {
+  assert.equal(ruleShort('5 9 * * 1'), 'every Mon 9:05\u00a0AM');
+  for (const rule of ['0 9 * * 0', '0 9 * * 7']) assert.equal(ruleShort(rule), 'every Sun 9:00\u00a0AM', rule);
+});
+
+test('a rule with day names reads the same, always Monday first', () => {
+  assert.equal(ruleShort('0 9 * * FRI,mon'), 'every Mon, Fri 9:00\u00a0AM');
+  assert.equal(ruleShort('0 8 * * MON-FRI'), weeklyShort('08:00', 'mon', 'tue', 'wed', 'thu', 'fri'));
+});
+
+test('any other rule stays "on a custom rule"', () => {
+  for (const rule of ['0 9 * * MON#2', '*/15 9 * * 1-5', '0 9 1 * *', '0 9,17 * * 1', '0 9 * 6 1', '', undefined]) assert.equal(ruleShort(rule), 'on a custom rule', String(rule));
+});
+
+test('the opened Inbox item says the days of its routine’s rule', async () => {
+  const routine = { ...fx.AWAY_ROUTINE, schedule: { type: 'cron', expression: '0 9 * * 1,2', tz: 'UTC' } };
+  const { q, root } = await mountInbox({ initialSelected: 'r-prices', doneDetails: { 'r-prices': { ...fx.AWAY_DETAIL, routine } } });
+  assert.match(q('[data-done-meta]').textContent, /^Ben · routine, every Mon, Tue 9:00\u00a0AM · ran /);
+  root.unmount();
+});
+
 test('trail: tool steps at their own time, thinking left out, then where the answer was written', () => {
   const rows = a.trailFrom(fx.AWAY_MESSAGE, '@Spring launch');
   assert.deepEqual(rows.map((r) => `${r.at} ${r.what}${r.detail ? ' · ' + r.detail : ''}`), [
