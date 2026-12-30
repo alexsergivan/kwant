@@ -4287,6 +4287,21 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             assert!(!argv.iter().any(|a| a == "--tools" || a == "--disable-slash-commands"), "{argv:?}");
         }
 
+        /// short-claude-limit-isnt-out-of-usage: Claude Code's words for a short rate limit contain
+        /// "usage limit". On the first call and after a tool, they are the turn's error, never a
+        /// refusal that marks the account.
+        #[tokio::test]
+        async fn a_short_rate_limit_is_the_turns_error_not_a_refusal() {
+            let said = "API Error: Server is temporarily limiting requests (not your usage limit) · This request would exceed your rate limit.";
+            for turns in [1, 2] {
+                let line = serde_json::json!({"type": "result", "subtype": "success", "is_error": true, "num_turns": turns, "api_error_status": 429, "result": said});
+                let fake = Fake::new("claude", &format!("printf '%s\\n' '{line}'\nexit 1"));
+                let out = fake.run(turn(false)).await.unwrap();
+                assert_eq!(out.failure, None, "num_turns {turns}");
+                assert_eq!((out.text.as_str(), out.is_error), (said, true), "num_turns {turns}");
+            }
+        }
+
         /// A result Claude flags as an error after it did something (so no refusal to move on
         /// from) comes back as text, flagged: a caller can tell it from a reply (#513 S-2)
         #[tokio::test]
