@@ -4672,6 +4672,93 @@ mod tests {
         }
     }
 
+    /// A bot that looks for a running push, or for the words, pushes nothing, and neither does a
+    /// plain filter after it.
+    #[test]
+    fn a_search_for_a_push_is_no_push() {
+        for cmd in [
+            "pgrep -af 'a.py|git push'",
+            "cd side; pgrep -af 'a.py|git push|x'; which y",
+            "pgrep -f 'git push'",
+            "pkill -f 'git push'",
+            "pgrep -af 'a.py|git push' | grep -v pgrep | cut -c1-120",
+            "pgrep -af 'git push' 2>/dev/null | wc -l",
+            "pgrep -af 'git push' |& head -5 2>&1",
+            "ps aux | grep 'git push'",
+            "ps aux | grep 'git push' | grep -v grep",
+            "grep -rn 'git push' docs | head -5",
+            "grep -h 'git push' notes.txt | uniq -c | tr a b | tail -1",
+            "cat <<X | grep x\ngit push origin main\nX",
+            "if [ -d .git ]; then ls; fi; echo 'git push' | head -1",
+        ] {
+            assert_eq!(pushes(cmd), Parsed::NoPush, "{cmd}");
+        }
+    }
+
+    /// What is printed counts as long as anything but those filters may get it.
+    #[test]
+    fn printed_words_are_judged_with_the_whole_command() {
+        for cmd in [
+            "SAY | sh",
+            "SAY | bash",
+            "SAY | head -1 | tail -1 | sh",
+            "SAY | grep x | xargs -0 sh -c",
+            "SAY | tee f | sh",
+            "SAY | head | tee f; sh f",
+            "SAY | tee >(sh) | head",
+            "SAY > f; sh f",
+            "SAY | head > f; sh f",
+            "SAY | cat > f; . ./f",
+            "{ SAY; } | dd of=f; sh f",
+            "{ \\SAY; } | dd of=f; sh f",
+            "trap 'sh f' EXIT; SAY > f",
+            "for i in 1; do SAY; done | tail -1 > f; bash f",
+            "grep -h 'git push' notes.txt | sort -o f; sh f",
+            "grep -h 'git push' notes.txt | head -1 | xargs -0 sh -c",
+            // `uniq` writes to its second file
+            "SAY | uniq - f; sh f",
+            "SAY | (head; sh)",
+            "SAY | { sh; }",
+            "SAY | while read l; do eval \"$l\"; done",
+            "SAY | $X",
+            "(SAY | head) | sh",
+            "{ SAY | head; } | sh",
+            // A block inside a block, or after another word
+            "{ if true; then :; fi; SAY; } | sh",
+            "if true; then if true; then :; fi; SAY; fi | sh",
+            "for i in 1; do for j in 1; do :; done; SAY; done > f; sh f",
+            "time { :; SAY; } | sh",
+            "! { :; SAY | head; } | sh",
+            "function f { if true; then :; fi; SAY; }; f | sh",
+            "case x in\n done) :;;\n x) SAY;; esac | sh",
+            "case x in (esac) :;; x) SAY;; esac | sh",
+            "coproc { :; SAY; }; sh <&\"${COPROC[0]}\"",
+            // Its output goes somewhere else from here on
+            "exec >f; SAY; sh f",
+            "exec 3>f; SAY >&3; sh f",
+            "eval 'exec >f'; SAY; sh f",
+            "f() { exec >f; }; f; SAY; sh f",
+            "exec >f; printf 'cd app && git push\\n'; sh f",
+            // The name means something else in this command
+            "echo() { sh -c \"$1\"; }; SAY",
+            "function echo { sh -c \"$1\"; }; SAY",
+            "alias echo='sh -c'\nSAY",
+            "head() { sh; }; SAY | head",
+            "eval 'head() { sh; }'; SAY | head",
+            // The next step gets it by another way
+            "SAY; eval \"$_\"",
+            "SAY; eval \"${_}\"",
+            "printf -v X 'cd app && git push'; eval \"$X\"",
+        ] {
+            let cmd = cmd.replace("SAY", "echo 'cd app && git push'");
+            assert!(matches!(pushes(&cmd), Parsed::Refused(_)), "{cmd}: {:?}", pushes(&cmd));
+        }
+        for end in ["xargs", "sed p", "sort", "rg x", "./head"] {
+            let cmd = format!("grep -h 'git push' notes.txt | {end}");
+            assert_ne!(pushes(&cmd), Parsed::NoPush, "{cmd}");
+        }
+    }
+
     /// A bot can write anything: cut off anywhere, a command is still read.
     #[test]
     fn any_text_is_read_to_its_end() {

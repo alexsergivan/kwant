@@ -570,6 +570,32 @@ mod tests {
         }
     }
 
+    /// Nobody is asked about a push when a bot only looks for one, whichever branch it is on.
+    #[test]
+    fn a_search_for_a_push_asks_nothing() {
+        for (own, app) in [("main", "feat/x"), ("feat/x", "main")] {
+            let (_d, folder) = repos(own, app);
+            for cmd in [
+                "pgrep -af 'a.py|git push'",
+                "cd side; pgrep -af 'a.py|git push|x'; which y",
+                "pgrep -af 'a.py|git push origin main' | grep -v pgrep | cut -c1-120",
+                "ps aux | grep 'a.py|git push -f origin main' | grep -v grep",
+                "cat <<X | head -3\ngit push origin main\nX",
+                "echo 'first; git push origin main'",
+            ] {
+                assert_eq!(asked(cmd, &folder), (None, None), "{own}: {cmd}");
+            }
+            for cmd in [
+                "pgrep -af 'a.py|git push'; git push origin main",
+                "echo \"a; $(git push origin main)\"",
+                "echo 'a; git push origin main' | sh",
+                "gh pr create --body 'a; git push origin main'",
+            ] {
+                assert_eq!(asked(cmd, &folder).0, MAIN, "{own}: {cmd}");
+            }
+        }
+    }
+
     #[test]
     fn a_push_elsewhere_is_not_about_the_bots_own_folder() {
         let (_d, folder) = repos("main", "feat/x");
