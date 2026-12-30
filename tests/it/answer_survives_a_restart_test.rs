@@ -152,7 +152,7 @@ async fn an_answer_told_as_not_started_in_the_team_chat_is_not_told_again_at_a_s
     let question = env.state.db.create_question(&place, "May I upload the cup?", &[]).await.unwrap().id;
     end_with(&env, &d, "The cup is ready.").await;
     let (waits_for, _) = env.state.db.waits_in_chat(&d.id, Utc::now(), false).await.unwrap();
-    assert_eq!(waits_for, [question.clone()], "the hand-off waits for it");
+    assert_eq!(waits_for, std::slice::from_ref(&question), "the hand-off waits for it");
 
     garble_bot(&env, &asker).await;
     assert!(questions::answer_with(&env.state, &question, "Yes").await.is_some(), "it was open");
