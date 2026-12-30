@@ -108,6 +108,12 @@ test('zone: without the run’s own start, the item’s time decides', () => {
   assert.equal(line(weekly('07:08', 'Africa/Lagos'), JANUARY, { ...july, run: { started_at: null } }), want);
 });
 
+test('zone: the run’s own start decides, not the later time of its item', () => {
+  // The run starts a minute before Berlin's clock goes forward; its item is stamped after that.
+  const item = { timestamp: '2026-03-29T01:05:00Z' };
+  assert.equal(line(weekly('01:59', 'Africa/Lagos', 'sun'), '2026-03-29T00:59:00Z', { item, now: Date.parse('2026-03-29T01:06:00Z') }), 'Ben · routine, every Sun 1:59\u00a0AM · ran 1:59\u00a0AM on schedule');
+});
+
 test('zone: a run you started yourself names it too', () => {
   assert.equal(line(weekly('09:00', 'UTC'), JANUARY, { run: { trigger: 'manual' } }), 'Ben · routine, every Wed 9:00\u00a0AM UTC · ran 7:08\u00a0AM because you pressed Run now');
 });
