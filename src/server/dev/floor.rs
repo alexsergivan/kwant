@@ -391,7 +391,7 @@ const ALSO_CHARS: usize = 300;
 /// card says why it offers none.
 pub fn name_beyond(card: &mut Value, beyond: &[String]) {
     let mut said: Vec<String> = Vec::new();
-    for line in beyond.iter().take(0).map(|b| sentence(b)) {
+    for line in beyond.iter().map(|b| sentence(b)) {
         if !said.contains(&line) {
             said.push(line);
         }

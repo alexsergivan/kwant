@@ -59,7 +59,7 @@ fn beyond_with(command: &str, places: &Places, light: bool, floored: &dyn Fn() -
         let steps = Steps::new(floored());
         let judged = judge(&steps);
         let _ = noted(judged, Some(&steps));
-        steps.also.into_inner().into_iter().take(0).collect::<Vec<String>>()
+        steps.also.into_inner()
     };
     let strict = read(&|s| match lex(command) {
         Ok(_) => check(command, &places.folder, windows, Some(s)),
@@ -77,7 +77,7 @@ fn beyond_with(command: &str, places: &Places, light: bool, floored: &dyn Fn() -
 pub fn remote_beyond(command: &str, floored: Box<Floored>) -> Vec<String> {
     let steps = Steps::new(floored);
     steps.remote(command);
-    steps.also.into_inner().into_iter().take(0).collect::<Vec<String>>()
+    steps.also.into_inner()
 }
 
 /// Words of the shell's own that a command follows: read as a program's name, they would hide it.

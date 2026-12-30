@@ -326,6 +326,12 @@ async fn approve_local_shell_with(
     if let Some(why) = &payment {
         details["payment_reason"] = json!(why);
     }
+    // A command that changes a file which sets what a bot's tools may do asks the same way
+    let folder = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+    let settings = crate::mcp::tool_settings::shell_call(command, Some(&folder)).then_some(crate::mcp::tool_settings::REASON);
+    if let Some(why) = settings {
+        details["settings_reason"] = json!(why);
+    }
     // Flight School (C3): below act, a command kwant runs always asks, approvals off or not
     let tier = match payment {
         Some(_) => None,
@@ -364,7 +370,7 @@ async fn approve_local_shell_with(
         details["grant_team"] = json!({"id": id, "name": name});
     }
     // "Always this session" under smart: per bot and conversation, like claude's tools
-    let remembered = conversation.filter(|_| mode == SMART && payment.is_none() && floor.is_none());
+    let remembered = conversation.filter(|_| mode == SMART && payment.is_none() && floor.is_none() && settings.is_none());
     if crate::sandbox::credentials::call_touches_kwnt_secrets(&details["arguments"], Some(cwd)) {
         tracing::warn!(target = %target_id, "refused a shell command that names kwnt's secret files");
         let record = NewApproval {
@@ -379,7 +385,7 @@ async fn approve_local_shell_with(
         return false;
     }
     // The person's Retry or Override approved this push already: no card, and the grant is used up
-    if let Some(g) = grant.filter(|_| payment.is_none() && tier.is_none() && floor.is_none()) {
+    if let Some(g) = grant.filter(|_| payment.is_none() && tier.is_none() && floor.is_none() && settings.is_none()) {
         if super::dev::prepush::use_grant(&state.db, &state.event_sender, g).await {
             tracing::info!(target = %target_id, grant = %g.id, card = %g.pressed_card_id, "ran a local push the person's {} approved", g.kind);
             details["prepush_grant"] = super::mcp_runtime::grant_details(g);
@@ -407,7 +413,7 @@ async fn approve_local_shell_with(
             return true;
         }
     }
-    if payment.is_none() && tier.is_none() && floor.is_none() && (mode == OFF || verdict.as_ref().is_some_and(|v| v.is_allowed())) {
+    if payment.is_none() && tier.is_none() && floor.is_none() && settings.is_none() && (mode == OFF || verdict.as_ref().is_some_and(|v| v.is_allowed())) {
         if verdict.is_some() {
             tracing::info!(target = %target_id, "ran a local command without a card: not risky");
         }
