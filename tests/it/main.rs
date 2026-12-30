@@ -120,6 +120,9 @@ mod late_answer_keeps_the_tier_test;
 // Groups 5 and 6: a hand-off whose turn after a late answer waits for a limit
 mod late_answer_waits_test;
 
+// Groups 5 and 6: kwant stops after the person's answer is saved and before its turn begins
+mod answer_survives_a_restart_test;
+
 // Groups 5 and 6: work kwant stopped because it went silent, right after a send it may have made
 mod stuck_work_says_check_first_test;
 
