@@ -968,6 +968,17 @@ impl CliDriver {
         self
     }
 
+    /// The Claude home of the sign-in profile the turn runs on, if it runs on one.
+    fn profile_claude_home(&self) -> Option<std::path::PathBuf> {
+        let env = self.profile_env.as_ref()?;
+        env.set.iter().find(|(k, _)| k == "CLAUDE_CONFIG_DIR").map(|(_, v)| std::path::PathBuf::from(v))
+    }
+
+    /// Where claude keeps its files when it runs on this computer.
+    fn claude_home(&self) -> Option<std::path::PathBuf> {
+        self.profile_claude_home().or_else(|| crate::profiles::Engine::Claude.system_home())
+    }
+
     /// Arguments for a turn on this computer (not in the VM): the profile's overrides and, for
     /// Claude on a Mac, the local hardening ([`super::mac_local`]), as one `--settings` object.
     fn local_settings_args(&self, is_mac: bool) -> Vec<String> {
@@ -975,10 +986,7 @@ impl CliDriver {
         if !super::mac_local::applies(is_mac, &self.tool_kind, false) {
             return args;
         }
-        let profile_home = self.profile_env.as_ref().and_then(|e| {
-            e.set.iter().find(|(k, _)| k == "CLAUDE_CONFIG_DIR").map(|(_, v)| std::path::PathBuf::from(v))
-        });
-        let Some(places) = super::mac_local::Places::here(profile_home) else {
+        let Some(places) = super::mac_local::Places::here(self.profile_claude_home()) else {
             tracing::warn!("no home folder: Claude runs without the Mac hardening");
             return args;
         };
@@ -2074,6 +2082,8 @@ impl Driver for CliDriver {
         // What claude and codex read from stdin: Linux refuses a single argument of 128 KiB or
         // more, and a long chat's prompt can be longer
         let mut stdin_prompt: Option<String> = None;
+        // Claude's own copy of this turn (`session_files`): deleted when the turn ends, however it does
+        let mut session_files: Option<super::session_files::SessionFiles> = None;
         // Lives until the CLI exits; dropping it deletes the per-turn MCP config file.
         let mut _mcp_config: Option<crate::mcp::cli_config::ConfigFile> = None;
         // 21d: the curl config claude's repeat-guard hooks post through; lives as long as the CLI
@@ -2274,6 +2284,16 @@ impl Driver for CliDriver {
                 // config) would approve Bash itself and never ask kwnt, so no card and no record.
                 // A held run (no-tools-unblocks L4) denies every call that would ask instead
                 cmd.arg("--permission-mode").arg(if held { CLAUDE_HELD_PERMISSION_MODE } else { "default" });
+                if self.tool_kind == "claude" {
+                    let home = match &isolated {
+                        Some(t) => Some(t.claude_home()),
+                        None => self.claude_home(),
+                    };
+                    session_files = home.map(super::session_files::SessionFiles::new);
+                    if let Some(files) = &session_files {
+                        cmd.args(files.args());
+                    }
+                }
                 // Each Bash call starts in the bot's folder, so a `cd` kwnt approved once doesn't
                 // carry later commands somewhere "Ask only when risky" never judged
                 cmd.env("CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR", "1");
@@ -2466,6 +2486,9 @@ impl Driver for CliDriver {
                 group.disarm();
                 // Something the CLI left running may still hold its stdin open, unread
                 drop(feed);
+                if let Some(files) = session_files.take() {
+                    files.clear().await;
+                }
                 if input.no_tools {
                     let problem = if is_codex {
                         codex_stream.used_tools().then(|| "used a tool".to_string())
@@ -3913,6 +3936,69 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             } else {
                 assert!(settings.is_empty(), "{argv:?}");
             }
+        }
+
+        /// A claude (or other CLI) that leaves a session file, tool output and a plan in its home,
+        /// under the id it was given or one of its own (`own-id`), then runs `end`.
+        fn keeps_sessions(kind: &'static str, end: &str) -> Fake {
+            let body = r#"
+                id=own-id; prev=
+                for a in "$@"; do [ "$prev" = --session-id ] && id=$a; prev=$a; done
+                h={dir}/home
+                mkdir -p "$h/projects/-w/$id/tool-results" "$h/tasks/$id"
+                echo said > "$h/projects/-w/$id.jsonl"; echo long > "$h/projects/-w/$id/tool-results/a.txt"; echo plan > "$h/tasks/$id/1.json"
+                echo "$id" >> {dir}/ids
+            "#;
+            Fake::new(kind, &format!("{RECORD}\n{READ_PROMPT}\n{body}\n{end}"))
+        }
+
+        /// claude-keeps-no-session-files: claude's own copy of the turn goes when the turn ends,
+        /// after a reply, an error result or a crash; a session that was there before stays
+        #[tokio::test]
+        async fn a_claude_turn_leaves_no_session_files_however_it_ends() {
+            let error = r#"echo '{"type":"result","is_error":true,"num_turns":2,"result":"API Error: 400"}'"#;
+            let reply = format!("echo '{CLAUDE_RESULT}'");
+            for end in [reply.as_str(), error, "exit 3"] {
+                let fake = keeps_sessions("claude", end);
+                let home = fake.path("home");
+                std::fs::create_dir_all(home.join("projects/-w")).unwrap();
+                std::fs::write(home.join("projects/-w/mine.jsonl"), "mine").unwrap();
+                let driver = fake.driver().with_profile_home(crate::profiles::Engine::Claude, home.clone());
+                let (tx, mut rx) = mpsc::channel(256);
+                let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
+                let _ = driver.stream_turn(turn(false), tx).await;
+                drain.await.unwrap();
+                assert!(fake.path("ids").exists(), "it ran and wrote its files: {end}");
+                let left = |d: &str| -> Vec<_> { std::fs::read_dir(home.join(d)).unwrap().flatten().map(|e| e.file_name()).collect() };
+                assert_eq!(left("projects/-w"), ["mine.jsonl"], "{end}");
+                assert!(left("tasks").is_empty(), "{end}: {:?}", left("tasks"));
+            }
+        }
+
+        /// Each claude run gets an id of its own. Never `--no-session-persistence`: with it claude
+        /// 2.1.358 saves a connected tool's files where kwnt can't find them
+        #[tokio::test]
+        async fn each_claude_run_gets_a_session_id_of_its_own() {
+            let mut ids = std::collections::HashSet::new();
+            for _ in 0..2 {
+                let fake = Fake::new("claude", &format!("{RECORD}\necho '{CLAUDE_RESULT}'"));
+                fake.run(turn(false)).await.unwrap();
+                let argv = fake.argv();
+                let at = argv.iter().position(|a| a == "--session-id").unwrap_or_else(|| panic!("no session id: {argv:?}"));
+                assert!(uuid::Uuid::parse_str(&argv[at + 1]).is_ok(), "{argv:?}");
+                assert!(!argv.iter().any(|a| a == "--no-session-persistence"), "{argv:?}");
+                ids.insert(argv[at + 1].clone());
+            }
+            assert_eq!(ids.len(), 2, "{ids:?}");
+        }
+
+        /// Another CLI started the same way may not know the option, and its files are its own
+        #[tokio::test]
+        async fn another_cli_gets_no_session_id_and_keeps_its_files() {
+            let fake = keeps_sessions("other", "echo hello");
+            fake.run(turn(false)).await.unwrap();
+            assert!(!fake.argv().iter().any(|a| a == "--session-id"), "{:?}", fake.argv());
+            assert!(fake.path("home/projects/-w/own-id.jsonl").exists());
         }
 
         /// 21d: a claude turn with kwnt's tools gets the repeat guard's three hooks in its one
