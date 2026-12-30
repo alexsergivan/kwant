@@ -40,13 +40,21 @@ enum Tok {
 
 type Verdict = Result<(), String>;
 
-/// Splits `command` into words and operators, or says why it can't be read.
+/// Splits `command` into words and operators, or says why it can't be read. More than one line can't
+/// be read; empty lines and lines that are only a comment don't count.
 fn lex(command: &str) -> Result<Vec<Tok>, String> {
+    lex_lines(command, false)
+}
+
+/// [`lex`]; with `lines`, a new line ends a command like `;` does.
+fn lex_lines(command: &str, lines: bool) -> Result<Vec<Tok>, String> {
     let chars: Vec<char> = command.chars().collect();
     let mut toks = Vec::new();
     let mut word = Word::default();
     // Whether `word` has started (an empty quoted string is still a word)
     let mut started = false;
+    // Without `lines`: a line with something in it is over
+    let mut line_over = false;
     let mut i = 0;
     let flush = |toks: &mut Vec<Tok>, word: &mut Word, started: &mut bool| {
         if *started {
@@ -56,10 +64,29 @@ fn lex(command: &str) -> Result<Vec<Tok>, String> {
     };
     while i < chars.len() {
         let c = chars[i];
+        if line_over && !matches!(c, ' ' | '\t' | '\n' | '#') {
+            return Err("it has more than one line".into());
+        }
         match c {
             ' ' | '\t' => flush(&mut toks, &mut word, &mut started),
-            '\n' | '\r' => return Err("it has more than one line".into()),
-            '#' if !started => break, // a comment runs to the end of the line
+            '\n' => {
+                flush(&mut toks, &mut word, &mut started);
+                if lines {
+                    toks.push(Tok::Sep);
+                } else {
+                    line_over = !toks.is_empty();
+                }
+            }
+            '\r' => return Err("it has more than one line".into()),
+            // A comment ends with its line (a Windows line end too)
+            '#' if !started => {
+                while chars.get(i + 1).is_some_and(|c| !matches!(c, '\n' | '\r')) {
+                    i += 1;
+                }
+                if chars[i + 1..].starts_with(&['\r', '\n']) {
+                    i += 1;
+                }
+            }
             '\'' => {
                 started = true;
                 let end = chars[i + 1..].iter().position(|&c| c == '\'').ok_or("it has an unclosed quote")?;
@@ -147,7 +174,9 @@ fn lex(command: &str) -> Result<Vec<Tok>, String> {
                     while chars.get(j).is_some_and(|c| c.is_ascii_digit() || *c == '-') {
                         j += 1;
                     }
-                    if j == start {
+                    // `>&1x` is a file's name
+                    let ends = chars.get(j).is_none_or(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | ';' | '|' | '&' | '<' | '>'));
+                    if j == start || !ends {
                         return Err("it has a redirect kwnt can't read".into());
                     }
                     toks.push(Tok::Dup);
@@ -462,10 +491,10 @@ const GIT_READS: &[&str] = &[
 /// that writes a file or runs a program, there are no `VAR=` assignments, and output goes nowhere
 /// but `/dev/null`. Anything else is `false` (and goes on to ask).
 pub fn reads_only(command: &str, folder: &Path) -> bool {
-    if check(command, folder, cfg!(windows)).is_err() {
+    let Ok(toks) = lex_lines(command, true) else { return false };
+    if command.trim().is_empty() || check_toks(toks.clone(), folder, cfg!(windows)).is_err() {
         return false;
     }
-    let Ok(toks) = lex(command) else { return false };
     let mut simple: Vec<Word> = Vec::new();
     let mut iter = toks.into_iter();
     while let Some(tok) = iter.next() {
@@ -509,7 +538,11 @@ fn check(command: &str, folder: &Path, windows: bool) -> Verdict {
     if command.trim().is_empty() {
         return Err("the command is empty".into());
     }
-    let toks = lex(command)?;
+    check_toks(lex(command)?, folder, windows)
+}
+
+/// [`check`] of a command read as `toks`.
+fn check_toks(toks: Vec<Tok>, folder: &Path, windows: bool) -> Verdict {
     let no_lookup = |_: &str, _: u16| None;
     let ctx = Ctx { folder, cwd: folder.to_path_buf(), light: None, reading: false, resolve: &no_lookup, depth: 0, windows };
     walk(toks, ctx)
@@ -771,6 +804,8 @@ fn program(words: &[Word], ctx: &Ctx) -> Verdict {
         },
         // Options of otherwise plain tools that run another program
         "sort" if args.iter().any(|a| a.text.starts_with("--compress-program")) => Err("`sort --compress-program` runs another program".into()),
+        "printf" if args.first().is_some_and(|a| a.text.starts_with("-v")) => Err("`printf -v` sets a variable".into()),
+        "test" | "[" if args.iter().any(|a| matches!(a.text.as_str(), "-v" | "-R")) => Err(format!("`{name}` looks at a variable")),
         "zip" if args.iter().any(|a| a.text.starts_with("--unzip-command") || (a.text.starts_with("-T") && a.text.contains("TT"))) => {
             Err("`zip -TT` runs another program".into())
         }
@@ -1064,7 +1099,8 @@ fn git(args: &[Word], ctx: &Ctx) -> Verdict {
     // Options that make git run a command it is given
     let runs = |a: &Word| {
         let t = a.text.as_str();
-        let long = |o: &str| t == o || t.starts_with(&format!("{o}="));
+        // git also takes the start of a long option's name
+        let long = |o: &str| t.split('=').next().is_some_and(|name| name.len() > 3 && o.starts_with(name));
         let short = |c: char| t.starts_with('-') && !t.starts_with("--") && t[1..].contains(c);
         long("--exec")
             || long("--upload-pack")
@@ -3290,6 +3326,80 @@ mod tests {
             "uv run x.py left-pad@1.2.3",
         ] {
             assert!(classify(cmd, &ws).is_allowed(), "should run: {cmd:?} → {:?}", classify(cmd, &ws));
+        }
+    }
+
+    /// A comment changes nothing about the command below it.
+    #[test]
+    fn a_comment_above_a_command_changes_no_answer() {
+        let (_tmp, ws) = folder();
+        let places = Places::around(&ws);
+        let no_lookup = |_: &str, _: u16| None;
+        for cmd in ALLOWED.iter().chain(ASKED).filter(|c| !c.is_empty()) {
+            for above in ["# A look\n", "#\n\n  # Two of them\n", "# A Windows line\r\n"] {
+                let with = format!("{above}{cmd}");
+                assert_eq!(classify(&with, &ws), classify(cmd, &ws), "{with:?}");
+                assert_eq!(reads_only(&with, &ws), reads_only(cmd, &ws), "{with:?}");
+                assert_eq!(simple_commands(&with), simple_commands(cmd), "{with:?}");
+                assert_eq!(plain_commands(&with), plain_commands(cmd), "{with:?}");
+                // A command kwnt can't fully read is judged word by word, the comment's words too
+                if lex(cmd).is_ok() {
+                    assert_eq!(classify_in_with(&with, &places, &no_lookup), classify_in_with(cmd, &places, &no_lookup), "{with:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_comment_ends_with_its_line() {
+        let (_tmp, ws) = folder();
+        let places = Places::around(&ws);
+        for cmd in [
+            "ls # all\ntouch ../a",
+            "ls;# all\ntouch ../a",
+            "ls | # all\ntouch ../a",
+            "ls && # all\ntouch ../a",
+            "# all \\\ntouch ../a",
+            "# all\r\ntouch ../a",
+            "# all\rtouch ../a",
+            "ls # it's all\n# 'more'\ntouch ../a",
+        ] {
+            assert!(!reads_only(cmd, &ws), "{cmd:?} is more than a read");
+            assert!(!classify(cmd, &ws).is_allowed(), "{cmd:?} asks");
+            assert!(!classify_in(cmd, &places).is_allowed(), "{cmd:?} asks");
+        }
+        for cmd in ["ls # all of it", "ls #", "# The list\nls -la", "ls # all\ncat src/a.rs", "# a\nls\n\n# b\ncat src/a.rs\n", "cd src\nls"] {
+            assert!(reads_only(cmd, &ws), "{cmd:?} only reads");
+        }
+        for cmd in ["ls\ntouch a", "ls # a\ntouch a", "# a\n# b\ntouch a", "ls >\na", ""] {
+            assert!(!reads_only(cmd, &ws), "{cmd:?} isn't only a read");
+        }
+        for cmd in ["# Run the tests\nnpm test", "# Build\nnpm run build && ls dist\n", "ls # a\nnpm test"] {
+            assert!(classify_in(cmd, &places).is_allowed(), "{cmd:?} runs");
+        }
+    }
+
+    #[test]
+    fn a_hash_inside_a_word_is_no_comment() {
+        let (_tmp, ws) = folder();
+        for cmd in ["ls a#b; touch ../a", "ls ''#; touch ../a", "ls '#'; touch ../a", "ls \\#; touch ../a", "ls >&1#a; touch ../a", "ls 2>&1#a; touch ../a"] {
+            assert!(!reads_only(cmd, &ws), "{cmd} is more than a read");
+            assert!(!classify(cmd, &ws).is_allowed(), "{cmd} asks");
+        }
+        for cmd in ["ls 2>&1 # all", "ls 2>&1; pwd", "ls 2>&1|head", "ls 2>&1\npwd", "ls >/dev/null 2>&1", "ls 2>&-"] {
+            assert!(reads_only(cmd, &ws), "{cmd:?} only reads");
+        }
+    }
+
+    #[test]
+    fn options_that_do_more_than_look_ask() {
+        let (_tmp, ws) = folder();
+        for cmd in ["git grep --open=less a", "git grep --op less a", "printf -v a b", "printf -va b", "test -v a", "[ ! -v a ]"] {
+            assert!(!reads_only(cmd, &ws), "{cmd} is more than a read");
+            assert!(!classify(cmd, &ws).is_allowed(), "{cmd} asks");
+        }
+        for cmd in ["git grep --only-matching a", "git grep -n a", "git log --oneline", "printf '%s' -v", "test -f a", "test -n a"] {
+            assert!(reads_only(cmd, &ws), "{cmd} only reads");
         }
     }
 

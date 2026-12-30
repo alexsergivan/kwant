@@ -68,10 +68,25 @@ const ENGINES = [
   engine('claude', 'Claude Code', { kind: 'cli', status: 'ready', detail: 'Signed in', version: '2.1', ready: true, uses: { profile_id: 'home', label: 'Home' } }),
   engine('anthropic_api', 'Anthropic API'), engine('custom_api', 'Custom API'),
 ];
+const machine = account('machine', 'This machine', { kind: 'system', has_key: false, signed_in: true, account_label: 'ann@example.test', is_default: true });
+/** Claude Code with nothing but "This machine", on or off. */
+export const ONE = { profiles: [machine], engines: [ENGINES[0]] };
+export const ONE_OFF = { profiles: [{ ...machine, enabled: false }], engines: [ENGINES[0]] };
+/** Limits read hours ago: the bars are dim and Check now is a whole button. */
+const usage = { checked_at: '2026-12-28T04:00:00Z', source: 'turn', status: 'ok', windows: [{ kind: 'five_hour', used_pct: 40, resets_at: '2026-12-28T15:00:00Z' }, { kind: 'weekly', used_pct: 20, resets_at: '2026-12-31T08:00:00Z' }] };
+/** "This machine" and two sign-ins on one card, one of them off, one more that isn't signed in, and accounts with a key. */
+export const MANY = {
+  profiles: [
+    machine, account('home', 'Home', { kind: 'cli_home', has_key: false, signed_in: true, account_label: 'ben@example.test', usage }),
+    account('old', 'Old laptop', { kind: 'cli_home', has_key: false, signed_in: true, enabled: false, priority: 15 }),
+    account('out', 'Signed out', { kind: 'cli_home', has_key: false, signed_in: false, priority: 16 }), ...ACCOUNTS.slice(1),
+  ],
+  engines: ENGINES,
+};
 /** For the bot's settings: Claude Code isn't installed and the only key was refused, so nothing can run. */
 const STOPPED = { profiles: [ACCOUNTS[1]], engines: [engine('claude', 'Claude Code', { kind: 'cli', detail: "Claude Code isn't installed" }), engine('anthropic_api', 'Anthropic API')] };
 
-export async function openPage(browser, { js, css }, { width, height = 900, theme = 'dark', view = 'accounts', touch = false, scale = 1 }) {
+export async function openPage(browser, { js, css }, { width, height = 900, theme = 'dark', view = 'accounts', touch = false, scale = 1, data = { profiles: ACCOUNTS, engines: ENGINES } }) {
   const fonts = `${root}src/assets/fonts/`;
   const html = readFileSync(`${root}index.html`, 'utf8').replace(/<script type="module"[^>]*><\/script>/, '<link rel="stylesheet" href="/app.css"><script src="/app.js"></script>');
   const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: scale, hasTouch: touch, colorScheme: theme, reducedMotion: 'reduce', timezoneId: 'UTC', locale: 'en-US' });
@@ -79,7 +94,7 @@ export async function openPage(browser, { js, css }, { width, height = 900, them
   page.errors = [];
   page.on('pageerror', (e) => page.errors.push(e.message));
   await page.clock.setFixedTime(NOW);
-  await page.addInitScript((data) => { window.PAGE = data; }, { now: NOW, ...(view === 'bot' ? STOPPED : { profiles: ACCOUNTS, engines: ENGINES }) });
+  await page.addInitScript((d) => { window.PAGE = d; }, { now: NOW, ...(view === 'bot' ? STOPPED : data) });
   await page.route('**/*', (route) => {
     const path = new URL(route.request().url()).pathname, file = path.split('/').pop();
     if (path === '/') return route.fulfill({ contentType: 'text/html', body: html });
@@ -89,7 +104,7 @@ export async function openPage(browser, { js, css }, { width, height = 900, them
     return route.fulfill({ status: 404, contentType: 'application/json', body: '{}' });
   });
   await page.goto(`http://localhost/?${new URLSearchParams({ theme, view })}`, { waitUntil: 'commit' });
-  await page.locator(view === 'bot' ? '[data-bot="claude"] [role="status"]' : '[data-manage-accounts] [data-profile-id="server"]').waitFor();
+  await page.locator(view === 'bot' ? '[data-bot="claude"] [role="status"]' : `[data-manage-accounts] [data-profile-id="${data.profiles.at(-1).id}"]`).waitFor();
   await page.evaluate(() => document.fonts.ready);
   return page;
 }

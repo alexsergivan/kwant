@@ -1,6 +1,7 @@
 //! refused-key-is-not-ready: an account whose API key the provider refused isn't shown as ready, in the sidebar's
 //! engine list or in the space's count of accounts, until an answered turn or a new key. What may run stays as it was:
 //! a message, a one-off call and a routine still try the key, as nothing else finds out that it works again.
+//! kept-message-loose-ends: a message that met only a refused key is kept, and answered once the key is replaced.
 //!
 //! The real server and its real driver for API keys, with a stand-in for the provider. The driver only calls
 //! `https://api.anthropic.com`, so the stand-in is this process's HTTPS proxy and has a certificate for that name that
@@ -16,7 +17,7 @@ use axum::{
     http::{Request, Response},
     Router,
 };
-use chrono::{Duration as Span, Utc};
+use chrono::{DateTime, Duration as Span, Utc};
 use http_body_util::{BodyExt, Full};
 use hyper::body::{Bytes, Incoming};
 use hyper_util::rt::TokioIo;
@@ -34,7 +35,7 @@ use kwnt::{
     },
     profiles::ProfileStatus,
     router::LayaRouter,
-    server::{create_router, engine_routes, scheduler, AppState},
+    server::{continuity, create_router, engine_routes, scheduler, AppState},
     tools::ToolRunner,
 };
 use serde_json::{json, Value};
@@ -300,6 +301,34 @@ impl Env {
         assert!(calls > 0, "the provider was asked");
         calls
     }
+
+    /// What each card of a failed reply in Ann's chat says about its message, oldest first.
+    async fn cards(&self) -> Vec<Value> {
+        let all = self.state.db.list_messages(&self.ann, 100).await.unwrap();
+        let metas = all.iter().filter_map(|m| serde_json::from_str::<Value>(m.meta.as_deref()?).ok());
+        metas.filter(|m| m["kind"] == "setup_needed" || m["kind"] == "turn_failed").map(|m| m["parked"].clone()).collect()
+    }
+
+    /// One whole scheduler pass that started after this call, and every turn it started in Ann's chat to its end.
+    async fn pass(&self) {
+        let asked = Utc::now();
+        let time = |t: Option<String>| t.and_then(|t| DateTime::parse_from_rfc3339(&t).ok());
+        let done = || {
+            let s = self.state.scheduler_heartbeat.status_at(Utc::now().timestamp_millis());
+            matches!((time(s.pass_started_at), time(s.last_tick_at)), (Some(from), Some(to)) if from > asked && to >= from)
+        };
+        tokio::time::timeout(Duration::from_secs(60), async {
+            while !done() {
+                self.state.scheduler_wake.notify_one();
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            while self.state.turns.has_job(&self.ann) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("a scheduler pass in 60 s");
+    }
 }
 
 fn ready_on(name: &str, accounts: usize) -> (Value, Value, Value) {
@@ -370,6 +399,51 @@ async fn the_sidebars_answer_for_a_refused_key() {
     let expected = json!({"engine": "claude", "kind": "api_key", "enabled": true, "has_key": true, "signed_in": true,
         "account_label": "API key", "last_error": "auth"});
     assert_eq!(account, expected);
+}
+
+/// The message is kept, so the notification asks for a new key instead of saying that Ann stopped.
+#[tokio::test]
+async fn the_notification_of_a_message_kept_for_a_refused_key_asks_for_a_new_key() {
+    let Some(env) = setup(&[EngineId::AnthropicApi]).await else { return };
+    let mut events = env.state.event_sender.subscribe();
+    let notifier = continuity::spawn_notifier(env.state.clone());
+    env.refused("made-up-key-notice").await;
+    let (title, body) = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if let RuntimeEvent::Notify { title, body, .. } = events.recv().await.unwrap() {
+                return (title, body);
+            }
+        }
+    })
+    .await
+    .expect("a notification");
+    notifier.abort();
+    assert_eq!(title, "Ann is waiting for a new key");
+    assert_eq!(body, "Open kwant and update the key. Ann answers your message after that.");
+    assert_eq!(env.cards().await, ["waiting"]);
+}
+
+/// The refused key alone doesn't start the kept message: it would only be refused again, and be lost.
+#[tokio::test]
+async fn a_message_that_met_a_refused_key_is_answered_once_after_the_new_key() {
+    let Some(env) = setup(&[EngineId::AnthropicApi]).await else { return };
+    let stop = CancellationToken::new();
+    let running = scheduler::spawn(env.state.clone(), stop.clone());
+    env.refused("made-up-key-kept").await;
+    for _ in 0..2 {
+        env.pass().await;
+        assert_eq!(env.cards().await, ["waiting"], "it waits for the new key");
+    }
+    let id = env.account("Work").await["id"].as_str().unwrap().to_string();
+    ok(&env.app, "PUT", &format!("/api/profiles/{id}/key"), Some(json!({"api_key": "made-up-key-kept-new"}))).await;
+    for _ in 0..2 {
+        env.pass().await;
+    }
+    stop.cancel();
+    running.await.unwrap();
+    assert_eq!(env.cards().await, ["ran"]);
+    let chat = env.state.db.list_messages(&env.ann, 100).await.unwrap();
+    assert_eq!(chat.iter().filter(|m| m.sender_role == "kwant" && m.text.contains(ANSWER)).count(), 1);
 }
 
 /// Guard: a message still tries a refused key, every time.
