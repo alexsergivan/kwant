@@ -222,10 +222,12 @@ async fn a_change_to_tool_settings_asks_in_the_approval_and_in_the_hook() {
 async fn a_bots_tier_asks_in_the_approval_only() {
     let turn = Turn::start(false, Default::default()).await;
     let (db, bot) = (&turn.env.state.db, &turn.env.a);
-    let task = NewTask { title: "Demo".into(), state: "working".into(), owner_kwant_id: Some(bot.clone()), max_attempts: 3, source_kind: "mission".into(), created_by: "person".into(), ..Default::default() };
+    let task = NewTask { title: "Demo".into(), state: "ready".into(), owner_kwant_id: Some(bot.clone()), max_attempts: 3, source_kind: "mission".into(), created_by: "person".into(), ..Default::default() };
     let task = db.create_task(&SpaceId::default_space(), &task).await.unwrap().id;
     let claim = format!("INSERT INTO agent_claims (id, task_id, kwant_id, claimed_at, expires_at) VALUES ('c1', '{task}', '{bot}', 1, 9999999999999)");
     db.exec_raw_for_test(&claim).await.unwrap();
+    // A new task can't start as working; it moves there under the claim above.
+    db.exec_raw_for_test(&format!("UPDATE tasks SET state = 'working' WHERE id = '{task}'")).await.unwrap();
     let tier = json!({"kwant_id": bot, "task_class": "*", "tier": "observe"});
     let (status, v) = call(&turn.env.app, "POST", "/api/capabilities", Some(tier)).await;
     assert!(status.is_success(), "{status} {v}");
