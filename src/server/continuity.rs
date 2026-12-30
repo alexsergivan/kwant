@@ -1444,7 +1444,12 @@ async fn use_browser(state: &AppState, scope: &SelfScope, target: &str, name: &s
     if let Err(refusal) = &opened {
         let (status, Json(body)) = super::routes::page_refused(state, *refusal);
         let step = super::busy_retry::Step::of(name, args);
-        super::busy_retry::step_ended(&state.db, &reader, &step, Ended::refused(name, status, &body)).await;
+        let ended = Ended::refused(name, status, &body);
+        // Refused before it began. The one below may be busy after an address was already sent
+        if ended == Ended::Busy {
+            super::busy_retry::note_not_taken(&reader, &step);
+        }
+        super::busy_retry::step_ended(&state.db, &reader, &step, ended).await;
     }
     match &opened {
         Ok(ctrl) => ctrl.site_guard.set_driver(&scope.kwant_id),

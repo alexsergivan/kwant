@@ -1502,10 +1502,20 @@ async fn run_turn_with(
             // boxed, so the retry loop around the turn adds no stack to it
             async move {
                 let reply = Box::pin(try_kwant_turn(scope, kwant, p, o)).await;
-                Box::pin(continue_once_if_capped_into(scope, kwant, reply, None, Some(&slot), extra_meta)).await
+                let reply = Box::pin(continue_once_if_capped_into(scope, kwant, reply, None, Some(&slot), extra_meta)).await;
+                // What the run did outside this turn counts too (a held reply's second go, the
+                // teammates it asks)
+                if let Some(run) = run_id.filter(|_| slot.is_left()) {
+                    if super::run_again::acted(state, run).await {
+                        slot.note_acted();
+                    }
+                }
+                reply
             }
         })
         .await
+        // The run's end says what to check first ([`super::scheduler`]), so only the reason goes on
+        .map_err(|e| super::run_again::reason_in(&e).map(str::to_string).unwrap_or(e))
     } else {
         let reply = try_kwant_turn(&scope, kwant, asked, opts()).await;
         continue_once_if_capped(&scope, kwant, reply, None).await
@@ -4622,8 +4632,9 @@ async fn run_kwant_turn_inner(
         let mut stall_retried: Option<u64> = None;
         // Its tool steps, kept with its running record so a restart knows what it cut off (0.9.5)
         let mut restart_steps = super::restart_resume::Steps::default();
-        // Whether a routine's run may be started again by itself goes by what its steps did
-        let mut run_steps = opts.routine_run().map(|run| super::run_again::RunSteps::new(run, &tag.turn_id, workspace_dir.as_deref()));
+        // Whether work nobody watches may be run again by itself goes by what its steps did
+        let mut run_steps = (opts.routine_run().is_some() || opts.busy_slot.is_some())
+            .then(|| super::run_again::RunSteps::new(opts.routine_run(), &tag.turn_id, workspace_dir.as_deref()));
         let mut next_attempt = 0;
         while next_attempt < attempts.len() {
             let i = next_attempt;
@@ -4835,7 +4846,8 @@ async fn run_kwant_turn_inner(
             // or dropped when the turn moves to another profile.
             let mut held_complete = None;
             let mut side_effects = false;
-            // Ran a tool or raised a card: starting it over after a stall could do that twice
+            // Ran a tool (or a step of a kind kwant doesn't know) or raised a card, so the turn isn't
+            // started over after a stall
             let mut acted = false;
             loop {
                 let stall_at = stall_clock.deadline();
@@ -4869,8 +4881,10 @@ async fn run_kwant_turn_inner(
                             }
                             // Only resets the stall clock (above)
                             Some(RuntimeEvent::Progress) => {}
-                            // Only a routine's run asks about it
+                            // Not shown, but it may have done something, so nothing starts the turn over
                             Some(event @ RuntimeEvent::UnknownStep { .. }) => {
+                                side_effects = true;
+                                acted = true;
                                 if let Some(steps) = &mut run_steps {
                                     Box::pin(steps.saw(&state.db, &event_broadcast.activity, &event)).await;
                                 }
@@ -5584,6 +5598,15 @@ async fn run_kwant_turn_inner(
             // 0.9.5 (#9): the reply ended with its page on a sign-in form it asked nobody about
             // (and no continuation of it is coming): the person gets one sign-in step for it
             let continues = opts.delivery_next.as_ref().is_some_and(|n| n.lock().is_ok_and(|n| n.is_some()));
+            // A busy step below is run again in work nobody watches only when the turn did nothing
+            // else. Read here, before the busy step is taken
+            if let Some(steps) = &mut run_steps {
+                if Box::pin(steps.ended(&state.db)).await {
+                    if let Some(slot) = &opts.busy_slot {
+                        slot.note_acted();
+                    }
+                }
+            }
             // 0.9.5: the reply ended with its last browser step refused because the browser was
             // busy (by code): kwnt runs that step again by itself, bounded, or asks once
             let busy_step = super::busy_retry::take(&tag.turn_id);

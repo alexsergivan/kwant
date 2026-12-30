@@ -24,15 +24,15 @@ use std::sync::atomic::Ordering;
 const CHECK: &str = "Check whether it went through";
 
 /// A mission in #general whose tasks bot A does, with its browser at `browser`.
-struct Board {
-    env: Env,
+pub(crate) struct Board {
+    pub(crate) env: Env,
     browser: FakeBrowser,
-    mission: Mission,
-    channel: String,
+    pub(crate) mission: Mission,
+    pub(crate) channel: String,
 }
 
 /// One turn of bot A.
-struct Turn {
+pub(crate) struct Turn {
     id: String,
     token: String,
     started_ms: i64,
@@ -42,7 +42,7 @@ fn scroll() -> Value {
     json!({"action": "scroll"})
 }
 
-async fn board(autofix: &str) -> Board {
+pub(crate) async fn board(autofix: &str) -> Board {
     let browser = FakeBrowser::default();
     let env = env_with(&browser).await;
     let (status, v) = call(&env.app, "POST", "/api/settings", Some(json!({"mission_board": true, "autofix": autofix}))).await;
@@ -85,12 +85,12 @@ impl Board {
         self.env.state.db.get_task(task).await.unwrap().unwrap()
     }
 
-    async fn state(&self, task: &str) -> String {
+    pub(crate) async fn state(&self, task: &str) -> String {
         self.now(task).await.state
     }
 
     /// The task as the board shows it.
-    async fn shown(&self, task: &str) -> Value {
+    pub(crate) async fn shown(&self, task: &str) -> Value {
         let (status, v) = call(&self.env.app, "GET", &format!("/api/tasks/{task}"), None).await;
         assert_eq!(status, StatusCode::OK, "{v}");
         v["task"].clone()
@@ -134,7 +134,7 @@ impl Board {
     }
 
     /// Bot A's browser step `args`, met by a busy browser or an answering one.
-    async fn step(&self, turn: &Turn, args: Value, busy: bool) {
+    pub(crate) async fn step(&self, turn: &Turn, args: Value, busy: bool) {
         self.browser.busy.store(busy, Ordering::SeqCst);
         let (text, failed) = self.tool(&turn.token, "browser_act", args).await;
         assert_eq!(failed, busy, "{text}");
@@ -505,19 +505,19 @@ async fn a_watcher_restarts_a_task_a_newer_run_blocked_another_way() {
 // The person's Stop (stopped-task-stays-stopped) while the run's browser step is open
 
 /// How many real turns the board has started for `task`.
-fn turns_of(task: &str) -> usize {
+pub(crate) fn turns_of(task: &str) -> usize {
     invocations_with(&format!("You hold task {task}")).len()
 }
 
 /// The `fix_needed` items the board shows on `task`.
-fn fixes(shown: &Value) -> Vec<&Value> {
+pub(crate) fn fixes(shown: &Value) -> Vec<&Value> {
     shown["needs_you"].as_array().unwrap().iter().filter(|i| i["kind"] == "fix_needed").collect()
 }
 
 impl Board {
     /// The board starts a new task of bot A in a real turn; `markers` in its title tell the
     /// stand-in CLI what to do. Returns the task and the turn once the CLI is at work.
-    async fn starts(&self, markers: &str) -> (String, Turn) {
+    pub(crate) async fn starts(&self, markers: &str) -> (String, Turn) {
         let (env, space) = (&self.env, SpaceId::default_space());
         std::fs::create_dir_all(&self.mission.workspace_path).unwrap();
         env.state.db.set_space_approvals(&space, "off").await.unwrap();

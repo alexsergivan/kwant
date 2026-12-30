@@ -887,11 +887,11 @@ pub fn blocked_line(title: &str, reason: Option<&str>) -> String {
 /// The chat line for a task that ended failed. One a usage limit stopped (`why`, the reason it
 /// failed, classed `quota` like AutoFix classes it) didn't fail a check: it says who hit the limit
 /// and that Retry sends it again, back to `lead` (Mira's phone-day pass, fix #2). One whose last
-/// browser step may have reached outside says to check that first, as the board does. `bot`: the
+/// browser step, or one before it, may have reached outside says to check that first, as the board does. `bot`: the
 /// task owner's name; `lead`: who gets the result, left out when it's the owner itself.
 pub fn failed_line(title: &str, attempts: i64, why: Option<&str>, bot: Option<&str>, lead: Option<&str>) -> String {
-    if why == Some(autofix::BUSY_OUTWARD_FIX) {
-        return format!("Failed: \"{title}\". {}", autofix::BUSY_OUTWARD_FIX);
+    if let Some(check) = why.filter(|w| [autofix::BUSY_OUTWARD_FIX, crate::server::run_again::CHECK_FIRST].contains(w)) {
+        return format!("Failed: \"{title}\". {check}");
     }
     if !why.is_some_and(|w| autofix::classify("handoff", "error", w) == "quota") {
         return format!("Failed: \"{title}\" didn't pass its checks after {attempts} attempts. Retry it on the board.");
@@ -944,8 +944,9 @@ pub(crate) async fn ended_by_person(state: &AppState, task: &Task) -> Result<Opt
 }
 
 /// Whether only the person can tell if the last step of `task` went through: it failed, or ended
-/// blocked on its last attempt, on a browser step that may have reached outside. An error when
-/// that can't be told now: a read failed, or how its run ended isn't recorded yet.
+/// blocked on its last attempt, on a browser step when that or an earlier one may have reached
+/// outside. An error when that can't be told now: a read failed, or how its run ended isn't
+/// recorded yet.
 pub(crate) async fn check_first(state: &AppState, task: &Task) -> Result<bool, DbError> {
     if !matches!(task.state.as_str(), "failed" | "blocked") {
         return Ok(false);
