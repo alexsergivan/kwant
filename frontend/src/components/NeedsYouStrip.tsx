@@ -450,8 +450,19 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCard
   // screen takes the focus or is spoken.
   const id = item.id;
   const onScreen = () => shownId.current === id;
-  const clear = async () => {
+  /**
+   * A button is switched off while it works, and the browser takes the focus off it. After a failure it gets the focus
+   * back, if it had it before and the person didn't move it or step on. Nothing scrolls for it: the error comes into view.
+   */
+  const keepPlace = (button: HTMLButtonElement) => {
+    const had = document.activeElement === button;
+    return () => {
+      if (had) focusAfterRender(() => (onScreen() && document.activeElement === document.body ? button : null), { preventScroll: true });
+    };
+  };
+  const clear = async (button: HTMLButtonElement) => {
     if (clearLocks.current.has(id) || leaving) return;
+    const giveBack = keepPlace(button);
     clearLocks.current.add(id);
     note(id, { error: null, clearing: true });
     cleared.current.add(id);
@@ -467,16 +478,18 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCard
     } catch (e) {
       cleared.current.delete(id);
       note(id, { error: { plain: failPlain('dismiss', e, bot), problem: 'strip-mark-handled' } });
+      giveBack();
     } finally {
       clearLocks.current.delete(id);
       note(id, { clearing: false });
     }
   };
-  const act = async () => {
+  const act = async (button: HTMLButtonElement) => {
     if (actLocks.current.has(id) || clearLocks.current.has(id) || leaving || !action) return;
     if (gone) return onOpenInbox?.(item);
     // A bot blocked on the person's answer: nothing to send, the answer goes in the message box (bot-remembers-minors d).
     if (action === 'reply') return focusComposer();
+    const giveBack = keepPlace(button);
     actLocks.current.add(id);
     note(id, { error: null, sent: false, skipped: false, acting: true });
     let waiting = false;
@@ -511,6 +524,7 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCard
       }
     } catch (e) {
       note(id, { error: { plain: failPlain(action, e, bot), problem: 'strip-action-failed' } });
+      giveBack();
     } finally {
       if (!waiting) {
         actLocks.current.delete(id);
@@ -545,6 +559,10 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCard
   const buttons = (
     <div
       data-strip-buttons
+      // A held Enter keeps pressing. After a failure the button has the focus again, so each repeat would send once more.
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' && e.repeat) e.preventDefault();
+      }}
       className={phone ? `mt-2.5 flex shrink-0 gap-2 ${(action === 'browser' || action === 'tools') && !gone ? 'flex-col-reverse min-[480px]:flex-row' : ''}` : stacked ? 'mt-2 flex shrink-0 justify-end gap-2' : 'flex items-center gap-2 self-center row-start-2 col-start-2'}
     >
       {clearable && (
@@ -555,7 +573,7 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCard
           aria-busy={clearing || undefined}
           aria-label={markHandledName(bot, !!item.prepush_hold)}
           title={markHandledHint(bot, !!item.prepush_hold)}
-          onClick={() => void clear()}
+          onClick={(e) => void clear(e.currentTarget)}
           className={`kw-btn-ghost ${btnH} ${phone ? 'flex-1' : ''} ${even ? 'px-2' : tight ? 'max-[389px]:px-2' : ''} disabled:opacity-60 disabled:cursor-default`}
         >
           {clearing ? <Loader2 size={13} aria-hidden="true" className="kw-dict-spin shrink-0" /> : <Check size={13} aria-hidden="true" className={even ? 'shrink-0' : tight ? 'max-[389px]:shrink-0' : undefined} />}
@@ -583,7 +601,7 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCard
           aria-busy={busyAct || undefined}
           aria-label={gone ? 'Open in Inbox' : actionName(action, bot)}
           aria-describedby={`${lineId} ${hintId}`}
-          onClick={() => void act()}
+          onClick={(e) => void act(e.currentTarget)}
           // Neither button is filled until the person has checked: Retry could send it a second time.
           className={`${!gone && checkBeforeRetry(item, action) ? 'kw-btn-ghost' : 'kw-btn-primary'} ${btnH} ${even ? 'flex-1 px-2' : phone ? `flex-[1.4] ${tight ? 'max-[389px]:flex-1 max-[389px]:px-2' : ''}` : ''} whitespace-nowrap`}
         >
