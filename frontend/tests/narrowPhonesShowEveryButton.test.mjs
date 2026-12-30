@@ -116,6 +116,7 @@ describe('narrow phones show every button', { skip }, () => {
     for (const width of PHONES) {
       const [busy, idle] = [await bar(width, 'working'), await bar(width, 'done')];
       assert.equal(busy.height, idle.height, `${width} px`);
+      if (width === 320) assert.ok(busy.height <= 112, `the chip isn't beside the name: ${busy.height} px high`);
       for (const what of ['Direct chat', 'Archive']) assert.deepEqual(part(busy, what), part(idle, what), `${width} px: ${what}`);
     }
   });
@@ -207,6 +208,7 @@ describe('narrow phones show every button', { skip }, () => {
         clean(r, at);
         assert.ok(part(r, at).height < 45, `${at} stands on two lines`);
         assert.ok(sameLine(save, part(r, 'Cancel')), at);
+        assert.ok(save.right >= width - 40, `${at}: "Save Changes" ends ${width - save.right} px before the edge`);
         const gap = await page.locator('[data-form-footer]').evaluate((f) => { let box = f.parentElement; while (!/auto|scroll/.test(getComputedStyle(box).overflowY)) box = box.parentElement; return box.getBoundingClientRect().bottom - f.getBoundingClientRect().bottom; });
         assert.ok(gap <= 17, `${at}: the footer ends ${gap} px above the bottom`); // the panel's own padding
       }

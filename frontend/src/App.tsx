@@ -419,6 +419,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const [messagesLoadedFor, setMessagesLoadedFor] = useState<string | null>(null);
   // The open thread of the selected bot; null for its direct chat (and for channels).
   const [openThreadId, setOpenThreadId] = useState<string | null>(null);
+  const openThreadIdRef = useRef(openThreadId);
+  openThreadIdRef.current = openThreadId;
   const openCtx = openThreadId || selectedId;
   const openCtxRef = useRef(openCtx);
   openCtxRef.current = openCtx;
@@ -3396,10 +3398,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const handleArchiveThread = async (t: Thread, archived: boolean): Promise<string | void> => {
     try {
       const next = await threadsApi.patch(t.id, { archived });
-      setThreadsByKwant((prev) => ({ ...prev, [next.kwant_id]: upsertThread(prev[next.kwant_id], next) }));
+      setThreadsByKwant((prev) => ({ ...prev, [next.kwant_id]: upsertThread(prev[next.kwant_id], next, 'archived') }));
       if (archived && openThreadId === t.id) {
         setOpenThreadId(null);
-        pushToast(`Archived “${t.title}”`, 'Find it under Archived in the conversation list.', 'ok');
+        pushToast(`Archived “${next.title}”`, 'Find it under Archived in the conversation list.', 'ok');
       }
     } catch (err) {
       return `Couldn't ${archived ? 'archive' : 'unarchive'} it: ${errText(err)}`;
@@ -3409,8 +3411,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const handleRenameThread = async (t: Thread, title: string): Promise<string | void> => {
     try {
       const next = await threadsApi.patch(t.id, { title });
-      setThreadsByKwant((prev) => ({ ...prev, [next.kwant_id]: upsertThread(prev[next.kwant_id], next) }));
+      setThreadsByKwant((prev) => ({ ...prev, [next.kwant_id]: upsertThread(prev[next.kwant_id], next, 'title') }));
     } catch (err) {
+      // The same tap can leave the conversation (Direct chat, Archive); its bar can't say it then.
+      if (openThreadIdRef.current !== t.id) return failToast(err, { what: `rename “${t.title}”`, unchanged: 'It keeps its old name.' }, 'rename-thread');
       return `Couldn't rename it: ${errText(err)}`;
     }
   };
