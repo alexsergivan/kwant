@@ -574,6 +574,50 @@ async fn answered_findings(state: &AppState, row: &PrepushRow, message: &str) ->
     out
 }
 
+/// How many earlier answers a review is given ([`cleared_before`]).
+const CLEARED_BEFORE: usize = 10;
+
+/// The review findings answered on earlier pushes of `row`'s branch, from any checkout of its repo
+/// ([`cards_before`]), that the review which read the answer let go: see [`cleared_in`].
+async fn cleared_before(state: &AppState, row: &PrepushRow, answered: &[Answered]) -> Vec<super::facts::PriorAnswer> {
+    match cards_before(state, row).await {
+        Ok(cards) => cleared_in(&cards, answered),
+        Err(e) => {
+            tracing::warn!(card = %row.id, "dev: could not read what was answered earlier on a pushed branch: {e}");
+            Vec::new()
+        }
+    }
+}
+
+/// The answers `cards` (newest first) saved as `cleared` for a finding of the review itself, at most
+/// [`CLEARED_BEFORE`]. The newest word on a title counts, so one that a later review raised again is
+/// left out, and so is one this push answers itself (`answered`). A card whose review didn't run says
+/// nothing: its answers are `cleared` though nobody judged them. Only a row saved with its `source`
+/// counts, so never a secret, a package, a test or a risk rule, nor a card from before `source`.
+fn cleared_in(cards: &[PrepushRow], answered: &[Answered]) -> Vec<super::facts::PriorAnswer> {
+    let norm = |t: &str| t.trim().to_ascii_lowercase();
+    let mut settled: std::collections::HashSet<String> = answered.iter().map(|a| norm(&a.title)).collect();
+    let mut out = Vec::new();
+    for card in cards.iter().filter_map(|c| serde_json::from_str::<Value>(c.card.as_deref()?).ok()) {
+        if card["fresh_eyes"]["checked"] != json!(true) {
+            continue;
+        }
+        let raised = card["blockers"].as_array().into_iter().flatten().filter(|b| b["source"] == "review" && !is_failed_check(&card, b));
+        settled.extend(raised.filter_map(|b| b["title"].as_str()).map(norm));
+        for a in card["answers"].as_array().into_iter().flatten().filter(|a| a["source"] == "review") {
+            let (Some(finding), Some(answer)) = (a["finding"].as_str(), a["answer"].as_str()) else { continue };
+            if !settled.insert(norm(finding)) || a["verdict"] != "cleared" {
+                continue;
+            }
+            out.push(super::facts::PriorAnswer { finding: finding.to_string(), answer: answer.to_string() });
+            if out.len() == CLEARED_BEFORE {
+                return out;
+            }
+        }
+    }
+    out
+}
+
 /// Sets `card["answers"]`, one row per [`Answered`], and drops a cleared one from `card["blockers"]`
 /// so the push can actually go. A "review" finding clears when the new card no longer has an open
 /// blocker of the same title — the fresh-eyes reviewer judged it, in spirit, by not re-raising it —
@@ -586,8 +630,9 @@ async fn answered_findings(state: &AppState, row: &PrepushRow, message: &str) ->
 /// the bypass this gate exists to stop (Dec 14 re-QA, D5), so it stays `still_open` for as long as the
 /// scanner still finds it, same as a review finding the reviewer raises again. [`NOT_ANSWERABLE`]
 /// regardless, for one a trailer can't clear at all (a possible secret, a missing package). Each row
-/// also carries `why` (one line on what decided it, for the hand-off lines Iris's card shows) and,
-/// when this try had a reviewer, `reviewer` (its name).
+/// also carries `why` (one line on what decided it, for the hand-off lines Iris's card shows), the
+/// finding's `source` (what [`cleared_in`] goes by at a later push) and, when this try had a
+/// reviewer, `reviewer` (its name).
 fn apply_answers(card: &mut Value, answered: &[Answered]) {
     if answered.is_empty() {
         return;
@@ -640,6 +685,7 @@ fn apply_answers(card: &mut Value, answered: &[Answered]) {
                 "answer": a.answer,
                 "verdict": verdict,
                 "why": why,
+                "source": a.source,
             });
             if let Some(name) = reviewer {
                 row["reviewer"] = json!(name);
@@ -2288,7 +2334,8 @@ fn add_structure(card: &mut Value, structure: super::structure::Outcome) {
 
 /// The checks every card gets once its files are read: the review card's rules over `files`
 /// and `security`, then one reviewer turn by another bot that sees only the diff. `answered`:
-/// this push's `Prepush-Answer:` trailers, given to the reviewer as prior answers to judge.
+/// this push's `Prepush-Answer:` trailers, given to the reviewer as prior answers to judge. What
+/// was answered on the branch's earlier pushes goes along as a list of its own ([`cleared_before`]).
 async fn judge(state: &AppState, row: &PrepushRow, base: &str, title: String, files: Vec<FileDiff>, security: scan::Security, answered: &[Answered]) -> Value {
     let kwant = state.db.get_kwant(&row.kwant_id).await.ok().flatten();
     let author = Author {
@@ -2325,6 +2372,7 @@ async fn judge(state: &AppState, row: &PrepushRow, base: &str, title: String, fi
         forge: None,
         no_forge: true,
         prior_answers: answered.iter().map(|a| super::facts::PriorAnswer { finding: a.title.clone(), answer: a.answer.clone() }).collect(),
+        cleared_before: cleared_before(state, row, answered).await,
     };
     // review-runs-elsewhere A2: a reviewer that can't run with no tools hands it to the next one
     let cands = super::review::pick_reviewers(state, &row.space_id, &facts.author).await;
