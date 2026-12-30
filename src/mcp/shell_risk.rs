@@ -15,8 +15,10 @@ use super::{
 use crate::server::dev::web_guidance::{PACKAGE, VERSION};
 use std::path::{Path, PathBuf};
 
+#[allow(dead_code)]
 mod parts;
 mod steps;
+#[allow(unused_imports)]
 pub(crate) use parts::starts_another;
 pub use steps::{beyond_steps, remote_beyond, Floored, UNREADABLE};
 
@@ -419,14 +421,7 @@ fn classify_in_on(command: &str, places: &Places, resolve: &Resolver, windows: b
         },
         allowed => allowed,
     };
-    if !verdict.is_allowed() || is_web_guidance_lookup(command) {
-        return verdict;
-    }
-    let ctx = Ctx { folder: &places.folder, cwd: places.folder.clone(), light: Some(places), reading: false, resolve, depth: 0, windows, steps: None, split: true, fed: None };
-    match parts::judge(command, &ctx) {
-        Ok(()) => verdict,
-        Err(why) => SmartVerdict::Ask(why.replace(parts::UNKNOWN, "$…")),
-    }
+    verdict
 }
 
 /// How many `bash -c "…"` levels [`check_light`] reads into.
@@ -948,11 +943,6 @@ fn wrapped(name: &str, args: &[Word], flags: &[&str], valued: &[&str], positiona
 
 /// `python x.py` runs a file kwnt can place; `python -c …` or code on stdin it can't judge.
 fn interpreter(name: &str, args: &[Word], ctx: &Ctx) -> Verdict {
-    // Only says its version. Not `python -v`, which reads code
-    let version = |t: &str| t == "--version" || t == if name.starts_with("python") { "-V" } else { "-v" };
-    if ctx.light.is_some() && matches!(args, [a] if version(&a.text)) {
-        return Ok(());
-    }
     let inline = args.iter().any(|a| {
         let t = a.text.as_str();
         match name {
@@ -1156,8 +1146,7 @@ fn git(args: &[Word], ctx: &Ctx) -> Verdict {
             || long("--extcmd")
             || long("--config")
             || long("--template")
-            // An address (`ext::sh …`); elsewhere `std::string` in a message
-            || (t.contains("::") && (ctx.light.is_none() || matches!(sub, "clone" | "fetch" | "pull" | "ls-remote" | "remote" | "submodule" | "config")))
+            || t.contains("::")
             || match sub {
                 "rebase" => short('x'),
                 "clone" | "fetch" | "pull" => short('u') || short('c'),
@@ -2362,7 +2351,7 @@ fn light_path(word: &Word, ctx: &Ctx, places: &Places) -> Verdict {
     // or a folder named `a?b`), and a folder of "." would be judged from kwnt's own folder
     let dir_text = glob_dir(candidate);
     // The folder can be a `.` the word doesn't have, and its first letter longer than that
-    let after = candidate.get(dir_text.len()..).unwrap_or(candidate);
+    let after = &candidate[dir_text.len().min(candidate.len())..];
     if after.starts_with('.') || after.split('/').any(|p| p == ".." || p.starts_with('.')) {
         return Err("its wildcard could match hidden files, which can hold passwords or keys".into());
     }
