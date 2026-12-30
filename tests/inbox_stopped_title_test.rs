@@ -247,30 +247,30 @@ async fn asked(app: &Router, state: &AppState, k: &Kwant, line: &str) -> String 
     away_row(app, &item.id).await["summary"].as_str().unwrap().to_string()
 }
 
-/// kwant's two sentences that ask to check whether a step went out, for a bot called `name` and a
-/// tool with a long name, each with its question.
-fn check_sentences(name: &str) -> [(String, String); 2] {
+/// kwant's sentence about a step a restart cut off, for a bot called `name` and a tool with a long
+/// name, and the question it ends with.
+fn restart_sentence(name: &str) -> (String, String) {
     let tool = "mcp__customer-newsletter-service__send_the_monthly_newsletter_to_every_subscriber";
     let step = json!({"id": "", "name": tool, "read_only": false, "done": false});
     let turn = RunningTurn { kwant_name: name.into(), ..Default::default() };
-    let restart = restart_resume::outward_line(&turn, &serde_json::from_value(step).unwrap());
-    let step = busy_retry::Step { tool: tool.into(), args: String::new(), sends: true };
-    let busy = busy_retry::ask_line(name, &step, &busy_retry::Exit::Outward);
-    [(restart, "out"), (busy, "through")]
-        .map(|(line, went)| (line, format!("Check whether it went {went}, then tell {name} in the chat whether to do it again.")))
+    let line = restart_resume::outward_line(&turn, &serde_json::from_value(step).unwrap());
+    (line, format!("Check whether it went out, then tell {name} in the chat whether to do it again."))
 }
 
-/// Both sentences for `name` are too long, and lose the end of their explanation only.
+/// The restart sentence for `name` is too long, and loses the end of its explanation only. The one
+/// about a busy browser names no tool, so it stays whole even for the longest name.
 async fn keeps_the_question(name: &str) {
     assert_eq!(name.chars().count(), MAX_NAME_CHARS, "the longest name a bot can have");
     let (app, state, _tmp, k) = setup().await;
-    for (line, question) in check_sentences(name) {
-        assert!(line.chars().count() > MAX_REASON && line.ends_with(&question), "{line}");
-        let kept = asked(&app, &state, &k, &line).await;
-        assert!(kept.chars().count() <= MAX_REASON, "{} characters: {kept}", kept.chars().count());
-        let why = kept.strip_suffix(&format!("… {question}")).unwrap_or_else(|| panic!("the question isn't whole: {kept}"));
-        assert!(why.chars().count() > 100 && line.starts_with(why), "{kept}");
-    }
+    let (line, question) = restart_sentence(name);
+    assert!(line.chars().count() > MAX_REASON && line.ends_with(&question), "{line}");
+    let kept = asked(&app, &state, &k, &line).await;
+    assert!(kept.chars().count() <= MAX_REASON, "{} characters: {kept}", kept.chars().count());
+    let why = kept.strip_suffix(&format!("… {question}")).unwrap_or_else(|| panic!("the question isn't whole: {kept}"));
+    assert!(why.chars().count() > 100 && line.starts_with(why), "{kept}");
+
+    let busy = busy_retry::ask_line(name, &busy_retry::Exit::Outward);
+    assert_eq!(asked(&app, &state, &k, &busy).await, busy);
 }
 
 #[tokio::test]
@@ -286,8 +286,8 @@ async fn so_does_one_whose_bot_has_a_full_stop_in_its_name() {
 #[tokio::test]
 async fn any_other_long_reason_keeps_its_last_sentence() {
     let (app, state, _tmp, k) = setup().await;
-    let step = busy_retry::Step { tool: "t".repeat(400), args: String::new(), sends: false };
-    let kept = asked(&app, &state, &k, &busy_retry::ask_line("Dr. Ann", &step, &busy_retry::Exit::Exhausted)).await;
+    let line = format!("Dr. Ann couldn't finish: {}. Retry in the chat sends your message again.", "t".repeat(400));
+    let kept = asked(&app, &state, &k, &line).await;
     assert!(kept.chars().count() <= MAX_REASON, "{kept}");
     assert!(kept.starts_with("Dr. Ann couldn't finish: ") && kept.ends_with("ttt… Retry in the chat sends your message again."), "{kept}");
 }

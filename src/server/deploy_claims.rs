@@ -16,6 +16,11 @@
 //! "Live" is also what a podcast episode or a post is, and what a "Live check" is called, so it
 //! counts only for something one deploys ("The page is live.") or for an "it" in a reply that
 //! names no episode or post, or that named something one deploys (see [`live_thing`], [`Named`]).
+//!
+//! A claim is an act ("Deployed to production.") or only a state ("Version 5 is live.", see
+//! [`Claim`]). Only a deploy step makes an act true. A state can be true with no deploy in the
+//! turn, when it went live earlier, so the delivery check lets a bot that looked keep one
+//! ([`claims_an_act`]).
 
 use super::picture_claims::{sentences, words, Word};
 
@@ -243,17 +248,31 @@ impl Named {
     }
 }
 
-/// Whether one sentence claims the bot deployed or that something it made is live. `named`:
-/// what the reply named before it. `tried`: a deploy ran in the turn and didn't work, so whatever
-/// is said to be live may be what it was for.
-fn sentence_claims(sentence: &str, named: Named, tried: bool) -> bool {
+/// What a sentence claims.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Claim {
+    /// The bot deployed: "Deployed to production.", "I've deployed it.", "Shipped to prod."
+    Act,
+    /// Something is live, whoever made it so and whenever: "Version 5 is live.", "It went live."
+    State,
+}
+
+/// The words of a sentence that can claim something: no question, and no [`GUARDS`] word in it.
+fn stated(sentence: &str) -> Option<Vec<Word>> {
     if sentence.trim_end().ends_with('?') {
-        return false;
+        return None;
     }
     let w = words(sentence);
-    if w.iter().any(|x| is_guard(&x.text)) {
-        return false;
-    }
+    (!w.iter().any(|x| is_guard(&x.text))).then_some(w)
+}
+
+/// Whether one sentence claims the bot deployed or that something it made is live, and which: an
+/// act anywhere in it wins ("It's live, I deployed it."). `named`: what the reply named before it.
+/// `tried`: a deploy ran in the turn and didn't work, so whatever is said to be live may be what
+/// it was for.
+fn sentence_claims(sentence: &str, named: Named, tried: bool) -> Option<Claim> {
+    let w = stated(sentence)?;
+    let mut claim = None;
     // Where the sentence starts, past "Done —", "OK,", "Now"
     let start = w.iter().take_while(|x| is(x, LEADS)).count();
     for (i, word) in w.iter().enumerate() {
@@ -264,10 +283,10 @@ fn sentence_claims(sentence: &str, named: Named, tried: bool) -> bool {
             continue;
         }
         if is(word, DOING) && (i == start || prev.is_some_and(|p| is(p, DOING_AFTER))) {
-            return true;
+            return Some(Claim::Act);
         }
         if is(word, DONE) && ships(&w, i) && (i == start || before.iter().rev().take(2).any(|p| is(p, SUBJECTS))) {
-            return true;
+            return Some(Claim::Act);
         }
         // "It's live at…", "The site is now live.", "went live", "Now live at…"
         if word.text == "live" && (i == start || prev.is_some_and(|p| is(p, LIVE_BEFORE))) {
@@ -278,11 +297,26 @@ fn sentence_claims(sentence: &str, named: Named, tried: bool) -> bool {
                 Thing::Other => tried,
             };
             if counts && (i != start || opens_live(&w[i + 1..])) {
-                return true;
+                claim = Some(Claim::State);
             }
         }
     }
-    false
+    claim
+}
+
+/// "Merged and deployed": no claim on its own, but beside "It's live." it says how it got there.
+/// Not "It was built and deployed last week".
+fn also_deployed(sentence: &str) -> bool {
+    let Some(w) = stated(sentence) else { return false };
+    (1..w.len()).any(|i| {
+        is(&w[i], DONE) && ships(&w, i) && is(&w[i - 1], &["and", "then"]) && !w[..i].iter().any(|p| is(p, OTHERS) || is(p, &["was", "were"]))
+    })
+}
+
+/// Whether `reply` says anywhere that the bot deployed ([`Claim::Act`]), not only that something
+/// is live.
+pub fn claims_an_act(reply: &str) -> bool {
+    sentences(reply).iter().any(|s| sentence_claims(s, Named::default(), false) == Some(Claim::Act) || also_deployed(s))
 }
 
 /// The first sentence of `reply` that says, as done or as being done now, that the bot deployed
@@ -300,7 +334,7 @@ pub fn claimed_after_a_try(reply: &str) -> Option<String> {
 fn claimed(reply: &str, tried: bool) -> Option<String> {
     let mut named = Named::default();
     sentences(reply).into_iter().find(|s| {
-        if sentence_claims(s, named, tried) {
+        if sentence_claims(s, named, tried).is_some() {
             return true;
         }
         // The words of an address ("https://example.com/post/3") name nothing
@@ -398,6 +432,41 @@ mod tests {
             "_kwant: The deploy in this reply didn't work (see Details), so it isn't confirmed live._",
         ] {
             assert_eq!(claimed_deploy(reply), None, "{reply}");
+        }
+    }
+
+    /// What only a deploy step can make true, told from what can have been live before the turn.
+    #[test]
+    fn an_act_is_told_from_a_state() {
+        for act in [
+            "Deployed to production.",
+            "I've deployed v1.4.",
+            "I’ve deployed it.",
+            "Shipped to prod.",
+            "Pushed it to production.",
+            "I'm deploying it now.",
+            "The new footer has been deployed.",
+            // an act anywhere in the reply, before or after the state
+            "Deployed to production. The site is now live.",
+            "Version 5 is live. I deployed it to production.",
+            "It's live, I just deployed it.",
+            "It's live: merged and deployed.",
+            "Merged and deployed.\n\nThe page is live.",
+        ] {
+            assert!(claims_an_act(act), "{act}");
+        }
+        for state in [
+            "Version 5 is live.",
+            "The page is live.",
+            "The site is now live.",
+            "It's live at https://example.com",
+            "Version 5 went live this morning.",
+            "Version 5 is live. It was built and deployed last week.",
+            "Version 5 is live. I didn't deploy anything in this reply.",
+            "Version 5 is live. They deployed it on Monday.",
+        ] {
+            assert!(!claims_an_act(state), "{state}");
+            assert!(claimed_deploy(state).is_some(), "still a claim: {state}");
         }
     }
 

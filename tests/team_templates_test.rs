@@ -193,6 +193,35 @@ async fn one_create_makes_everything_and_one_undo_removes_it() {
     assert_eq!((s, t["code"].as_str()), (StatusCode::NOT_FOUND, Some("not_a_template_team")));
 }
 
+/// a-deleted-bot-leaves-nothing-in-any-chat: Undo removes the new bots as a delete does, with what is
+/// kept about their chats. What they left in the team's chat stays with it.
+#[tokio::test]
+async fn undo_takes_what_is_kept_about_the_new_bots_chats_along() {
+    let e = setup().await;
+    let (s, v) = create(&e, json!({"template_id": "sales"})).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let bot = v["bots"][0]["id"].as_str().unwrap();
+    let chat = v["channel_id"].as_str().unwrap();
+    let thread = e.state.db.create_thread(bot, "apricot", "chat", None, "user").await.unwrap().id;
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", e.state.config.data_dir.join("kwnt.db").display())).await.unwrap();
+    for (n, column, place, word) in [(1, "thread_id", thread.as_str(), "apricot"), (2, "direct_kwant_id", bot, "apricot"), (3, "channel_id", chat, "walnut")] {
+        for sql in [
+            format!("INSERT INTO messages (id, {column}, sender_role, sender_id, text) VALUES ('m{n}', '{place}', 'user', 'user', '{word}')"),
+            format!("INSERT INTO human_steps (id, kwant_id, {column}, kind, reason, source, status, created_at) VALUES ('h{n}', '{bot}', '{place}', 'other', '{word}', 'bot', 'done', '2026-12-27 10:00:00')"),
+            format!("INSERT INTO watchdog_findings (kwant_id, rule, dedupe_key, at, {column}, evidence) VALUES ('{bot}', 'secret_out', 'w{n}', 'now', '{place}', '{word}')"),
+        ] {
+            sqlx::query(&sql).execute(&pool).await.unwrap();
+        }
+    }
+
+    let (s, u) = undo(&e, v["action_id"].as_str().unwrap()).await;
+    assert!(s.is_success(), "{s} {u}");
+    for (table, column) in [("messages", "text"), ("human_steps", "reason"), ("watchdog_findings", "evidence")] {
+        let left: Vec<String> = sqlx::query_scalar(&format!("SELECT {column} FROM {table} WHERE {column} IN ('apricot', 'walnut')")).fetch_all(&pool).await.unwrap();
+        assert_eq!(left, ["walnut"], "{table}");
+    }
+}
+
 #[tokio::test]
 async fn undo_keeps_a_chat_with_history_archived() {
     let e = setup().await;

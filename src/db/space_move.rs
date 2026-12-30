@@ -1013,6 +1013,11 @@ impl Database {
         for sql in &life {
             sqlx::query(sql).bind(s).execute(&mut *tx).await?;
         }
+        // What the hunt for loose ends wrote about its unanswered chats: it needs no new message, so
+        // the check above doesn't see it
+        for (k,) in &bots {
+            super::deleted_chats::forget_bots_chats(&mut tx, k).await?;
+        }
         for sql in [
             &format!("DELETE FROM messages WHERE {}", owned_where("messages").unwrap_or_default()),
             &format!("DELETE FROM threads WHERE {}", owned_where("threads").unwrap_or_default()),
