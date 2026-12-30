@@ -28,9 +28,21 @@ const idOf = (meta: string): unknown => {
   }
 };
 
-/** Whether the chat holds the person's message that went out with this id. Never on a server that doesn't keep the id. */
+const refused = new Set<string>();
+
+/**
+ * Notes a send that kwant itself answered with an error. Its message can be saved all the same, but then nobody
+ * started on it: the next try with this id does that, so finding it in the chat doesn't make it sent. A gateway's
+ * answer (502 to 504, 520 to 524) says nothing about the message, so it counts as a lost one.
+ */
+export function noteRefused(id: string, err: unknown): void {
+  const status = (err as { status?: unknown } | null)?.status;
+  if (typeof status === 'number' && !(status >= 502 && status <= 504) && !(status >= 520 && status <= 524)) refused.add(id);
+}
+
+/** Whether the chat shows that the message with this id arrived. Never on a server that doesn't keep the id. */
 export const holdsSend = (messages: readonly Sent[], id: string): boolean =>
-  messages.some((m) => m.sender_role === 'user' && (m.client_message_id === id || (!!m.meta?.includes(id) && idOf(m.meta) === id)));
+  !refused.has(id) && messages.some((m) => m.sender_role === 'user' && (m.client_message_id === id || (!!m.meta?.includes(id) && idOf(m.meta) === id)));
 
 /** `/api/chat/send` answered that an earlier try already brought the message: the saved message's id. */
 export function deliveredBefore(reply: unknown): { messageId: string | null; pending: boolean } | null {

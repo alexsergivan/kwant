@@ -88,7 +88,7 @@ import { MissionBoardPage } from './components/MissionBoardView';
 import { WatchChatMessage } from './components/MissionWatch';
 import type { WatchMeta } from './missionWatch';
 import { MISSION_BOARD_SETTING_EVENT, emitMission, parseMissionBoardSetting, sourceChat } from './missions';
-import { deliveredBefore, holdsSend, newSendId } from './sendOnce';
+import { deliveredBefore, holdsSend, newSendId, noteRefused } from './sendOnce';
 import { type ChatTarget, type NotifiedChat, notifiedPlace, planOpenTarget } from './chatTarget';
 import { ParallelPage } from './components/ParallelUniverseView';
 import { PluginsPage, type PluginsPageProps } from './components/PluginsPage';
@@ -2766,6 +2766,13 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         if (streamingContextIdRef.current === targetId) streamingContextIdRef.current = null;
         return true;
       }
+      // A second try can start the message that is already in the chat: then this copy goes.
+      const inChat = messagesCacheRef.current[targetId] || [];
+      if (inChat.some((m) => m.id === tempId) && inChat.some((m) => m.id === reply?.user_message_id)) {
+        const once = inChat.filter((m) => m.id !== tempId);
+        messagesCacheRef.current[targetId] = once;
+        if (openCtxRef.current === targetId) setMessages(once);
+      }
       const held = heldFromReply(reply, tempId);
       if (held) {
         // H3: saved, but no turn starts yet, so no "thinking" for it; the line under the message says why.
@@ -2784,6 +2791,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       }
       return true;
     } catch (err) {
+      noteRefused(client_message_id, err);
       // The answer was lost, but the saved message already came over the live stream.
       const arrived = holdsSend(messagesCacheRef.current[targetId] || [], client_message_id);
       if (question === null && !arrived) {

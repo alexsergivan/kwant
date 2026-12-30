@@ -349,6 +349,35 @@ test('the first try isn’t saved yet: the text stays with the same id, and goes
   assert.equal(box().value, '');
 });
 
+test('saved, but kwant answered with an error: line and text stay, and the next try starts that same message', async () => {
+  const error = (body) => {
+    chat = [...chat, saved(body)];
+    return json({ error: 'Something broke.' }, 500);
+  };
+  await open([error, () => json({ status: 'dispatched', user_message_id: 'm5' })]);
+  await failOnce();
+  await comesBack();
+  assert.equal(bubbles(), 1);
+  assert.equal(notSent(), true, 'nobody started on it yet');
+  assert.equal(box().value, TEXT);
+  await enter();
+  sameId();
+  assert.equal(bubbles(), 1);
+  assert.equal(notSent(), false);
+  assert.equal(box().value, '');
+});
+
+test('a gateway’s 502 is a lost answer: the line and the text go when the chat holds the message', async () => {
+  await open([(body) => ((chat = [...chat, saved(body)]), json({}, 502))]);
+  await type(TEXT);
+  await enter();
+  await until('the text back', () => box().value === TEXT);
+  await comesBack();
+  assert.equal(bubbles(), 1);
+  assert.equal(notSent(), false);
+  assert.equal(box().value, '');
+});
+
 test('guard: the connection returns without the message: the line and the text stay, and nothing is sent by itself', async () => {
   await open([neverArrived]);
   await failOnce();
