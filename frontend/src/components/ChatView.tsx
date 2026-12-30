@@ -228,6 +228,8 @@ export interface SendOptions {
   stepsPath?: 'all' | 'fewer';
   /** Retry: the person's last message again. The server refuses it while the chat asks to check a step first, and the app asks. */
   retry?: boolean;
+  /** Retry above the message box: the "needs you" item it belongs to. If that was closed meanwhile, nothing is sent and the server's sentence comes back. */
+  waitingId?: string;
   /** The person answered that question with Not now: nothing was sent, and that is no failure. */
   onNotNow?: () => void;
 }
