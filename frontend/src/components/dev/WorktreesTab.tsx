@@ -821,7 +821,7 @@ const CreateDialog: React.FC<{
                 autoComplete="off"
                 aria-invalid={!!fieldErr || undefined}
                 aria-describedby={fieldErr ? `${ids.err} ${ids.hint}` : ids.hint}
-                className={`${field} font-mono ${fieldErr ? 'border-bad/70' : 'border-sky-400/60'}`}
+                className={`${field} font-mono ${fieldErr ? 'border-bad' : 'border-sky-400/60'}`}
                 data-wt-branch-input
               />
               {fieldErr && (
@@ -856,7 +856,7 @@ const CreateDialog: React.FC<{
               Branch
             </label>
             {branches && branches.length ? (
-              <select id={ids.pick} value={pick} onChange={(e) => (setPick(e.target.value), setServerErr(null))} aria-invalid={!!fieldErr || undefined} aria-describedby={fieldErr ? ids.err : undefined} className={`${field} font-mono border-hairline-strong`} data-wt-pick>
+              <select id={ids.pick} value={pick} onChange={(e) => (setPick(e.target.value), setServerErr(null))} aria-invalid={!!fieldErr || undefined} aria-describedby={fieldErr ? ids.err : undefined} className={`${field} font-mono ${fieldErr ? 'border-bad' : 'border-hairline-strong'}`} data-wt-pick>
                 <option value="">Pick a branch</option>
                 {pickableBranches(branches).map((b) => (
                   <option key={`${b.remote}-${b.name}`} value={b.name} disabled={!!b.checked_out_at}>
@@ -867,7 +867,7 @@ const CreateDialog: React.FC<{
                 ))}
               </select>
             ) : (
-              <input id={ids.pick} value={pick} onChange={(e) => (setPick(e.target.value), setServerErr(null))} placeholder="the branch name" spellCheck={false} autoCapitalize="off" aria-invalid={!!fieldErr || undefined} aria-describedby={fieldErr ? ids.err : undefined} className={`${field} font-mono border-hairline-strong`} data-wt-pick />
+              <input id={ids.pick} value={pick} onChange={(e) => (setPick(e.target.value), setServerErr(null))} placeholder="the branch name" spellCheck={false} autoCapitalize="off" aria-invalid={!!fieldErr || undefined} aria-describedby={fieldErr ? ids.err : undefined} className={`${field} font-mono ${fieldErr ? 'border-bad' : 'border-hairline-strong'}`} data-wt-pick />
             )}
             {fieldErr && (
               <p id={ids.err} className="mt-1.5 text-meta text-bad break-words" data-wt-field-error>

@@ -803,6 +803,9 @@ pub async fn get(State(state): State<AppState>, headers: HeaderMap, Scope(space)
 #[derive(Deserialize)]
 pub struct TokenBody {
     pub token: String,
+    /// The person accepts the built-in password store's risk (`passwords::accept_risk`).
+    #[serde(default)]
+    pub accept_risk: bool,
 }
 
 /// The pasted token is wiped from memory when the body goes, on every path.
@@ -813,7 +816,8 @@ impl Drop for TokenBody {
 }
 
 /// PUT `…/customers/token`: checks the token with Telegram (getMe), refuses the person's own
-/// paired bot, saves it to the vault and starts listening when a bot answers.
+/// paired bot, saves it to the vault and starts listening when a bot answers. 409 `{error,
+/// needs_bitwarden, can_accept}` as for the person's own bot.
 pub async fn put_token(State(state): State<AppState>, headers: HeaderMap, Scope(space): Scope, Json(body): Json<TokenBody>) -> Response {
     if let Err(r) = refuse_agent_tokens(&state, &headers, REFUSAL).await {
         return r;
@@ -822,6 +826,13 @@ pub async fn put_token(State(state): State<AppState>, headers: HeaderMap, Scope(
     let Some(token) = api::clean_token(&body.token) else {
         return fail(StatusCode::BAD_REQUEST, "token_shape", "That doesn't look like a bot token from BotFather.");
     };
+    // The built-in store's rule, before Telegram is asked anything
+    if let Err(r) = crate::server::passwords::accept_risk(&state, &headers, body.accept_risk).await {
+        return r;
+    }
+    if let Some(r) = crate::server::passwords::refuse_local_save(&state).await {
+        return r;
+    }
     let me = match api::Client::new(token.clone()) {
         Ok(c) => c.get_me().await,
         Err(e) => Err(e),

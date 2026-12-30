@@ -6,6 +6,7 @@ A message in a channel without an @mention goes to the member that fits it best.
 ## Fit
 
 A bot that waits for the person's answer comes first, before the table below: see "Answers".
+Next comes the bot that still answers the person's last message: see "Two quick messages".
 
 Each pick has a `fit` from 0 to 1, saved on the reply as `meta.routing.fit`. Every routed reply
 also saves `meta.routing.message_id`, the person's message it answers (for an ask card, the
@@ -64,6 +65,22 @@ goes to the bot that asked, in #general too, also when a routine's run asked it.
 A routine's text is saved as a "user" message, but the person didn't write it, so a routine that ran
 in between doesn't end the wait. When a bot other than the asker has posted after that routine, the
 person may be talking about that: the message is routed as usual and the card stays open.
+
+## Two quick messages
+
+People often send one request in two parts: a line, then a pasted text. A person's message that comes
+within a minute of their last one in the same chat goes to the same bot while that bot still answers
+(basis `followup`, fit 1), so one bot sees both, one after the other. This also holds in a team chat,
+where a new request would otherwise go to the lead. Code: `TurnRegistry::note_sent` and
+`still_answering` in `src/server/turns.rs`, `follow_up` in `src/router/team.rs`.
+
+- While the first message is still being routed, the second waits for its bot, a little longer than
+  routing may take.
+- Routed by its own words as before: a message that @mentions or names a bot, a reply to a bot's
+  message, an answer to an open question, a message from someone else, from a bot or a routine, and
+  one sent after the bot answered or was stopped. In #general, so is a real question about the app.
+- Nothing follows a first message that went to a whole team by @mention, became a discussion or an
+  "ask" card, or was Pip's.
 
 ## covers / avoids
 

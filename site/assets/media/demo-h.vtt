@@ -1,38 +1,89 @@
 WEBVTT
 
 1
-00:00:00.000 --> 00:00:03.643
+00:00:00.360 --> 00:00:03.500
 This is kwant: your own team of AI bots.
 
 2
-00:00:03.793 --> 00:00:08.651
-They share one chat and hand work to each other, like a real team.
+00:00:04.180 --> 00:00:08.000
+Ask the lead for something, and it hands the job to the right teammate.
 
 3
-00:00:08.801 --> 00:00:12.039
-And "done" means checked, not just a tick.
+00:00:08.460 --> 00:00:12.460
+They talk to each other, so you don't have to carry messages between them.
 
 4
-00:00:19.160 --> 00:00:22.803
-Anything risky waits for you, with the exact command.
+00:00:12.560 --> 00:00:14.340
+And done means checked.
 
 5
-00:00:27.160 --> 00:00:29.993
-Even when you're away from your desk.
+00:00:14.720 --> 00:00:16.580
+A bot can't just say it finished.
 
 6
-00:00:35.160 --> 00:00:41.232
-Ask for a quiz, a sign-up sheet or a Secret Santa, and friends join with a QR code.
+00:00:17.200 --> 00:00:21.300
+A task turns Verified only after a check: by kwant,
 
 7
-00:00:45.160 --> 00:00:50.018
-Or start from a ready-made team for your shop, your inbox or your code.
+00:00:21.400 --> 00:00:23.440
+by a teammate, or by you.
 
 8
-00:00:53.160 --> 00:00:59.232
-It runs on your Mac, your PC, your own server or on Railway in one click.
+00:00:24.280 --> 00:00:28.220
+When bots write code, kwant can check a push before it goes out:
 
 9
-00:01:02.160 --> 00:01:03.777
-kwant. Free and open source.
+00:00:28.680 --> 00:00:34.380
+leaked keys, new packages, weakened tests, and a fresh review by another bot.
 
+10
+00:00:35.040 --> 00:00:36.880
+Here, a test was switched off.
+
+11
+00:00:37.300 --> 00:00:40.940
+kwant held the push, and the bot turned the test back on.
+
+12
+00:00:41.680 --> 00:00:45.500
+Risky steps wait for you, with the exact command on screen.
+
+13
+00:00:46.120 --> 00:00:49.460
+Answer at your desk, on your phone, or in Telegram.
+
+14
+00:00:50.100 --> 00:00:51.920
+Want something done every morning?
+
+15
+00:00:52.300 --> 00:00:54.140
+Just ask in plain words.
+
+16
+00:00:54.680 --> 00:00:57.140
+It becomes a routine that runs on its own.
+
+17
+00:00:57.700 --> 00:00:59.960
+Ask for a quiz or a sign-up sheet.
+
+18
+00:01:00.480 --> 00:01:03.120
+Friends scan a QR code and they're in.
+
+19
+00:01:03.620 --> 00:01:04.820
+No account needed.
+
+20
+00:01:05.460 --> 00:01:07.660
+kwant is free and open source.
+
+21
+00:01:08.240 --> 00:01:11.600
+Run it on your Mac, your PC, or your own server,
+
+22
+00:01:11.640 --> 00:01:16.040
+with the Claude, ChatGPT, or Grok account you already have.

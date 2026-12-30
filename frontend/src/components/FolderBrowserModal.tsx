@@ -164,7 +164,7 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
             <button
               type="button"
               onClick={() => fetchDirectories('/')}
-              className="hover:text-warn text-zinc-500 px-1 py-0.5 rounded transition-colors"
+              className="hover:text-warn text-zinc-500 px-1 py-0.5 rounded transition-colors focus-visible:-outline-offset-2"
             >
               /
             </button>
@@ -178,7 +178,7 @@ export const FolderBrowserModal: React.FC<FolderBrowserModalProps> = ({
                   <button
                     type="button"
                     onClick={() => fetchDirectories(fullSegmentPath)}
-                    className={`px-1 py-0.5 rounded transition-colors truncate max-w-[140px] ${
+                    className={`px-1 py-0.5 rounded transition-colors truncate max-w-[140px] focus-visible:-outline-offset-2 ${
                       isLast ? 'text-warn font-semibold bg-warn/10' : 'text-zinc-400 hover:text-zinc-200'
                     }`}
                     title={fullSegmentPath}
