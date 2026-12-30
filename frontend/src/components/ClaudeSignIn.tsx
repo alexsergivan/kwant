@@ -402,7 +402,7 @@ export const ClaudeSignOut: React.FC<{ onSignedOut: (engines: EngineInfo[]) => v
                 type="button"
                 onClick={confirm}
                 disabled={busy}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-meta font-medium text-bad bg-bad-soft hover:bg-bad/25 disabled:opacity-50 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-bad"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-meta font-medium text-bad bg-bad-soft kw-hover-bad disabled:opacity-50 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-bad"
               >
                 {busy && <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />}
                 {busy ? 'Signing out…' : 'Sign out'}

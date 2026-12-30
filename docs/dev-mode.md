@@ -451,10 +451,13 @@ kinds, never required:
 | `destructive` | `DROP`, `TRUNCATE`, or `DELETE`/`UPDATE` with no `WHERE` through a database client, `rm -r` on data folders, on a whole work folder (the bot's, another team's, or the folder that holds them), `rm` of database files (not of one below `/tmp`), `docker volume rm`, `compose down -v`, `terraform destroy`, delete tools on infrastructure apps | **yes** |
 | `prod_key` | any tool on a connection the person marked **production** (D10) | no |
 
-- The card's `details.prod_floor` is `{kind, why, blast, needs_backup, space_id, space_name, backup}`
-  (`space_name` from 0.12.14, for the card's Always allow; null when the space has none).
+- A card names every step a command takes, and Always allow covers one kind of step.
+- The card's `details.prod_floor` is `{kind, why, also, blast, needs_backup, space_id, space_name,
+  backup}` (`space_name` from 0.12.14, for the card's Always allow; null when the space has none).
+  `kind` and `why` are the most serious step's; `also` is the other steps, each `{kind, why}`.
   - `blast` is a list of `[label, value]` rows, and only rows that are known: Where, What changes,
-    Downtime, Data, Key used, Migration, If it fails.
+    Downtime, Data, Key used, Migration, If it fails, and one Also per step in `also`.
+    An Also that says what changes stands alone: that step's What changes row is left out.
   - `backup` is the space's backup state: `{state, age_s, bytes, path, error}`, where `state` is
     `fresh`, `old`, `none`, `no_data`, `no_command`, `taking` or `failed`.
 - **Always allow** (0.12.14, Oleks: "it should allow to always allow things related to production
@@ -466,7 +469,9 @@ kinds, never required:
   with `{id: "bot:prod_floor:<target>"}` or `{kind, value}`). Later steps of that kind from that bot
   in that space then run with no card and no backup; the auto-allowed record carries
   `prod_floor.allowed_by_grant` for the audit. Anything else (another kind, another bot, another
-  space) still asks. No grant is offered or honoured on a payment, a tier, a home device, a strict
+  space) still asks. A command with several kinds of step offers no grant, and runs without a card
+  only when each kind has one; the other kinds' are in `allowed_by_grant.also`. No grant is offered
+  or honoured on a payment, a tier, a home device, a strict
   approver or a customer's turn, and only the person can answer (`auth::person_only`). A floor kind
   includes `prod_key`, so a production connection follows the same rule.
 - **Allow** on a card that needs a backup, with no fresh one, is sent back by the server (`409`,
@@ -575,7 +580,9 @@ Before a bot pushes its own branch, kwant checks what the push sends: gitleaks, 
 tamper, the risk rules and one review by another bot that sees only the diff (fresh eyes). Semgrep
 runs only when it is installed and the repo has its own `.semgrep.yml`. The push waits until the
 card is clear, or until the person overrides it with a reason. A push the production floor already
-asks about (a protected branch, a force-push, a deploy remote) gets the floor card instead.
+asks about (a protected branch, a force-push, a deploy remote) gets the floor card instead; a floor
+card about another step leaves the push to this check. A push with another command before it goes
+back to the bot to be run on its own, before any card.
 
 - **Where it runs:** claude's `Bash` (through kwant's permission prompt), kwant's own
   `execute_shell` in Local mode, and kwant's own GitHub tools that write files to a branch (above).

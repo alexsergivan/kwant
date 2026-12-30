@@ -564,24 +564,23 @@ impl Database {
         self.get_thread(id).await
     }
 
-    /// Deletes one thread and everything in it (pa13a: a front desk guest's conversation with the
-    /// bot, when the guest's data expires or the pocket goes). Same order as deleting a bot:
-    /// files, messages, delegations, its waits closed, its questions, then the thread.
+    /// Deletes one thread and everything kwant kept from it (pa13a: a front desk guest's
+    /// conversation with the bot, when the guest's data expires or the pocket goes): see
+    /// [`super::deleted_chats`]. A turn that still runs in it leaves nothing either. `true` when
+    /// the thread was there. A browser step still open in it is the caller's to close first
+    /// (`server::desk_turns::forget_thread`).
     pub async fn delete_thread_with_messages(&self, id: &str) -> Result<bool, DbError> {
-        let mut tx = self.pool.begin().await?;
-        for sql in [
-            "DELETE FROM attachments WHERE thread_id = ?1",
-            "DELETE FROM messages WHERE thread_id = ?1",
-            "DELETE FROM delegations WHERE thread_id = ?1",
-            "UPDATE waiting_on_person SET status = 'closed' WHERE status != 'closed' AND thread_id = ?1",
-            "DELETE FROM questions WHERE thread_id = ?1",
-            "DELETE FROM outsider_thread_turns WHERE thread_id = ?1",
-        ] {
-            sqlx::query(sql).bind(id).execute(&mut *tx).await?;
+        let mut tx = self.begin_write().await?;
+        match super::deleted_chats::delete_chat(&mut tx, id).await {
+            Ok(was_there) => {
+                tx.commit().await?;
+                Ok(was_there)
+            }
+            Err(e) => {
+                let _ = tx.rollback().await;
+                Err(e)
+            }
         }
-        let done = sqlx::query("DELETE FROM threads WHERE id = ?1").bind(id).execute(&mut *tx).await?;
-        tx.commit().await?;
-        Ok(done.rows_affected() > 0)
     }
 
     /// pa13a: where `thread_id`'s messages end now (a row mark for [`Self::reply_cost_after`]).
@@ -924,6 +923,33 @@ impl Database {
             .bind(turn_id)
             .fetch_all(&self.pool)
             .await?)
+    }
+
+    /// The ended hand-offs [`Self::list_delegations_for_turn`] lists. Ids only: a row that can't be read
+    /// doesn't hide the others.
+    pub async fn list_ended_ids_for_turn(&self, turn_id: &str) -> Result<Vec<String>, DbError> {
+        Ok(sqlx::query_scalar(
+            "SELECT id FROM delegations WHERE lead_turn_id = ? AND status NOT IN ('queued', 'running') ORDER BY created_at, rowid",
+        )
+        .bind(turn_id)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// The hand-offs whose results go back to the chat `context` (see [`Delegation::origin_context`];
+    /// one that names no chat goes to its lead's own), newest first; `lead` narrows it down. Only that
+    /// chat's rows are read: one elsewhere that can't be read doesn't matter here.
+    pub async fn list_delegations_from(&self, context: &str, lead: Option<&str>, limit: i64) -> Result<Vec<Delegation>, DbError> {
+        Ok(sqlx::query_as::<_, Delegation>(&format!(
+            "{WITH_RETRY} WHERE COALESCE(d.origin_channel_id, d.origin_thread_id, d.origin_kwant_id, d.lead_kwant_id) = ? \
+             AND (? IS NULL OR d.lead_kwant_id = ?) ORDER BY d.created_at DESC, d.rowid DESC LIMIT ?"
+        ))
+        .bind(context)
+        .bind(lead)
+        .bind(lead)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?)
     }
 
     /// Every parked delegation, whatever it waits for.

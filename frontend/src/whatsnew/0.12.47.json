@@ -1,0 +1,101 @@
+{
+  "version": "0.12.47",
+  "date": "2026-12-30",
+  "highlights": [
+    {
+      "id": "follow-ups-go-to-the-same-bot",
+      "title": "Follow-ups go to the same bot",
+      "icon": "answer",
+      "text": "Send a second message within a minute, and it goes to the bot still answering your first, unless you name another bot.",
+      "image": "follow-ups-go-to-the-same-bot.webp",
+      "open": null
+    },
+    {
+      "id": "claude-keeps-its-train-of-thought",
+      "title": "Claude keeps its train of thought",
+      "icon": "model",
+      "text": "With an Anthropic API key, Claude now keeps its reasoning while a bot works through several steps, so it doesn't start thinking again after each one.",
+      "image": "claude-keeps-its-train-of-thought.webp",
+      "open": null
+    },
+    {
+      "id": "switches-that-are-easy-to-tap",
+      "title": "Switches that are easy to tap",
+      "icon": "approval",
+      "text": "On a phone, the small switches in Settings, for AI accounts, skills and a bot's tools now have more room, and a tap just beside one counts too.",
+      "image": "switches-that-are-easy-to-tap.webp",
+      "open": null
+    },
+    {
+      "id": "a-more-thorough-delete",
+      "title": "A more thorough delete",
+      "icon": "lock",
+      "text": "Delete a bot or a guest's chat, and what kwant kept from those chats goes too, such as summaries, to-do lists and the bot's questions to you.",
+      "image": "a-more-thorough-delete.webp",
+      "open": null
+    }
+  ],
+  "fixes": [
+    {
+      "text": "Ask a bot to just write instructions or a summary in the chat, and you get that, without a code change.",
+      "area": "chat"
+    },
+    {
+      "text": "When a bot finishes something and asks you to try it and say what's wrong, you get its answer right away.",
+      "area": "chat"
+    },
+    {
+      "text": "When a bot needs you, one quick scroll down now takes you all the way to its chat's newest message.",
+      "area": "chat"
+    },
+    {
+      "text": "Approval cards can now list each step a command takes, so you see more before you allow it.",
+      "area": "bots"
+    },
+    {
+      "text": "On Telegram, a bot's question without choices now says how to answer it: reply to its message.",
+      "area": "chat"
+    },
+    {
+      "text": "In Routines, a routine that waits for a sign-in or a new key now says Waiting.",
+      "area": "bots"
+    },
+    {
+      "text": "A routine that ends in an error now counts as failed, and kwant runs it again only when that is safe.",
+      "area": "bots"
+    },
+    {
+      "text": "When a team's change is stuck, its chat now says \"Stuck\" and why, and Needs you shows more of the reason.",
+      "area": "bots"
+    },
+    {
+      "text": "When a model on an API key declines a request, the chat now says so and tells you what you can do.",
+      "area": "models"
+    },
+    {
+      "text": "When the browser is busy, the chat now tells you, in your own time, when your bot tries again.",
+      "area": "chat"
+    },
+    {
+      "text": "While your message waits for a sign-in, its card also says if a spending stop or a budget holds it.",
+      "area": "chat"
+    },
+    {
+      "text": "When a newer message replaces one kwant promised to retry after a usage limit, the chat says so.",
+      "area": "chat"
+    },
+    {
+      "text": "When a bot can't start on your answer, the chat says so and asks you to write it again.",
+      "area": "bots"
+    },
+    {
+      "text": "When an item above the message box was already handled, Retry says so and sends nothing.",
+      "area": "chat"
+    },
+    {
+      "text": "When a bot asks you to check something, its row can now say what to look for, such as a Slack message.",
+      "area": "chat"
+    }
+  ],
+  "more": 20
+}

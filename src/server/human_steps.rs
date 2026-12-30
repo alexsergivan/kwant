@@ -468,6 +468,17 @@ async fn release_browser(state: &AppState, target: Option<&str>) {
     }
 }
 
+/// Hands back the browser pages of `steps`, which were open in a deleted bot's chats and are gone with
+/// them (read before the delete, `Database::open_human_steps_in_chats_of`). Nobody can close them
+/// any more, and bots that share the browser would be refused until kwant restarts.
+pub async fn chats_deleted(state: &AppState, steps: Vec<HumanStep>) {
+    for s in steps {
+        drop(state.human_steps.take(&s.id));
+        state.human_steps.forget_wall(&s.id);
+        release_browser(state, s.page()).await;
+    }
+}
+
 /// Closes an open step, hands the browser back and announces it; `None` if it wasn't open.
 async fn close(state: &AppState, id: &str, status: &'static str) -> Option<HumanStep> {
     close_with(state, id, status, None).await
@@ -1446,11 +1457,7 @@ const SIGN_IN_LOOK_GAP: Duration = Duration::from_millis(500);
 /// One look at a page for [`past_sign_in`]: its address and the wall it shows. `None` when it
 /// couldn't be read or hasn't finished loading: unknown, never "gone".
 async fn sign_in_look(ctrl: &BrowserController) -> Option<(String, Option<&'static str>)> {
-    let ready = ctrl
-        .send_cdp_command("Runtime.evaluate", json!({"expression": "document.readyState", "returnByValue": true}))
-        .await
-        .ok()?;
-    if ready["result"]["value"].as_str() != Some("complete") {
+    if !ctrl.has_loaded().await {
         return None;
     }
     let wall = ctrl.probe_sign_in().await.ok()?;

@@ -1545,6 +1545,7 @@ async fn finish(
         return report_to_lead(state, &done, None, stop).await;
     }
     // Its batch already went to the lead: this result goes on its own (a stop was the person's)
+    waits_no_more(&[done.id.as_str()]);
     if done.continue_lead && status != "cancelled" {
         let opening = format!("{} carried on with the task you delegated (“{}”) after it was sent back.", specialist.name, done.title);
         continue_lead(state, &done, std::slice::from_ref(&done), Some(opening), stop).await;
@@ -1676,11 +1677,33 @@ pub(super) fn release_held(state: &AppState, turn_id: &str, held: Vec<String>) {
     let state = state.clone();
     rt.spawn(async move {
         for id in held {
-            if let Ok(Some(d)) = state.db.get_delegation(&id).await {
-                spawn_report_to_lead(&state, d);
+            match read_again(|| state.db.get_delegation(&id)).await {
+                Ok(Some(d)) => spawn_report_to_lead(&state, d),
+                Ok(None) => {}
+                Err(why) => tracing::warn!(delegation = %id, "a held hand-off can't be read, so the lead isn't told of it: {why}"),
             }
         }
     });
+}
+
+/// How long to wait before each further try of [`read_again`].
+const READ_AGAIN: [std::time::Duration; 3] =
+    [std::time::Duration::from_millis(300), std::time::Duration::from_millis(900), std::time::Duration::from_secs(2)];
+
+/// `read`, tried again a few times over a few seconds when it fails: a busy database is soon free
+/// again. The last error when it never works.
+async fn read_again<T, F, Fut>(mut read: F) -> Result<T, DbError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, DbError>>,
+{
+    for wait in READ_AGAIN {
+        if let Ok(got) = read().await {
+            return Ok(got);
+        }
+        tokio::time::sleep(wait).await;
+    }
+    read().await
 }
 
 /// Past the hold limit the held hand-offs go to the lead even though the turn that started them
@@ -1699,20 +1722,16 @@ fn spawn_hold_limit(state: &AppState, turn_id: String) {
 
 /// After a restart: the hand-offs of turns it cut short waited for those turns to end, which
 /// they never will now. Each such turn's batch goes to its lead (one still open reports when
-/// it ends, as usual).
+/// it ends, as usual). In the background: a list that can't be read is tried again.
 pub async fn release_cut_short(state: &AppState, turns: &[crate::db::continuity::RunningTurn]) {
-    for t in turns {
-        let held = state
-            .db
-            .list_delegations(Some(&t.kwant_id), None, 50)
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .find(|d| d.lead_turn_id.as_deref() == Some(t.turn_id.as_str()) && !d.is_open());
-        if let Some(d) = held {
-            tracing::info!(turn_id = %t.turn_id, delegation = %d.id, "a restart cut short the lead's turn: reporting the hand-offs it held");
-            spawn_report_to_lead(state, d);
-        }
+    for turn_id in turns.iter().map(|t| t.turn_id.clone()) {
+        let state = state.clone();
+        tokio::spawn(async move {
+            match read_again(|| state.db.list_ended_ids_for_turn(&turn_id)).await {
+                Ok(held) => release_held(&state, &turn_id, held),
+                Err(why) => tracing::warn!(turn_id, "the hand-offs of a turn a restart cut short can't be read, so its lead isn't told of them: {why}"),
+            }
+        });
     }
 }
 
@@ -2293,6 +2312,10 @@ pub async fn resume_after_answer(state: &AppState, d: Delegation, question_id: &
         let released = release_dependents(&state, &d.id).await;
         // A teammate waited for this result: it starts now, and the lead hears from both when it ends
         if released.started > 0 {
+            if d.continue_lead {
+                forget_batches(&d.id);
+                waits_for_others(&d);
+            }
             return;
         }
         if d.continue_lead {
@@ -2437,15 +2460,46 @@ enum Ended {
 }
 
 /// Batches whose lead was already resumed, by their sorted ids, and with [`ALL_STOPPED`] before
-/// them those given out as [`Ended::Stopped`] (see [`finished_batch`]).
+/// them those given out as [`Ended::Stopped`] (see [`finished_batch`]). A hand-off whose result went to
+/// the lead without the rest of its batch (see [`without_the_list`]) is in here with [`ALONE`] before it.
 static RESUMED_BATCHES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
 const ALL_STOPPED: &str = "stopped:";
+const ALONE: &str = "alone:";
+
+/// Hand-offs that ended while another of their batch still ran (or the lead's turn that started one),
+/// so the last one to end reports them, by id. Kept for when that one can't read the list (see
+/// [`without_the_list`]).
+static WAITING_RESULTS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, Delegation>>> = std::sync::OnceLock::new();
+
+fn waiting_results() -> std::sync::MutexGuard<'static, std::collections::HashMap<String, Delegation>> {
+    WAITING_RESULTS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn waits_for_others(d: &Delegation) {
+    let mut waiting = waiting_results();
+    if waiting.len() >= 1_000 {
+        waiting.clear();
+    }
+    waiting.insert(d.id.clone(), d.clone());
+}
+
+fn waits_no_more(ids: &[&str]) {
+    waiting_results().retain(|id, _| !ids.contains(&id.as_str()));
+}
+
+/// Whether the lead was already resumed with hand-off `id`, in a batch or without one.
+fn lead_has(claimed: &std::collections::HashSet<String>, id: &str) -> bool {
+    claimed
+        .iter()
+        .filter(|batch| !batch.starts_with(ALL_STOPPED))
+        .any(|batch| batch.strip_prefix(ALONE).unwrap_or(batch).split(',').any(|b| b == id))
+}
 
 /// Hand-off `id` was opened again after its lead heard of it and ended anew: the batches it was in are
 /// no longer claimed, so this end is told too.
 fn forget_batches(id: &str) {
     if let Some(claimed) = RESUMED_BATCHES.get() {
-        claimed.lock().unwrap_or_else(|e| e.into_inner()).retain(|batch| !batch.split(',').any(|b| b == id));
+        claimed.lock().unwrap_or_else(|e| e.into_inner()).retain(|batch| !batch.strip_prefix(ALONE).unwrap_or(batch).split(',').any(|b| b == id));
     }
 }
 
@@ -2457,12 +2511,19 @@ fn forget_batches(id: &str) {
 /// under write contention the latest one could check while a sibling was still open, the
 /// sibling then saw it wasn't the latest, and nobody resumed the lead (1 run in 5 of a 4-bot
 /// team on 2026-10-24: every teammate replied and the lead never answered).
+///
+/// A list that can't be read, also not a few seconds later, doesn't mean one still runs: then the
+/// lead gets what is known to have ended (see [`without_the_list`]).
 async fn finished_batch(state: &AppState, d: &Delegation) -> Option<Ended> {
-    let siblings: Vec<Delegation> = state
-        .db
-        .list_delegations(Some(&d.lead_kwant_id), None, 50)
-        .await
-        .ok()?
+    let context = d.origin_context().unwrap_or(&d.lead_kwant_id);
+    let from_here = match read_again(|| state.db.list_delegations_from(context, Some(&d.lead_kwant_id), 50)).await {
+        Ok(from_here) => from_here,
+        Err(why) => {
+            tracing::warn!(delegation = %d.id, "the lead's hand-offs can't be read, so it gets this result without the others: {why}");
+            return without_the_list(state, d).await;
+        }
+    };
+    let siblings: Vec<Delegation> = from_here
         .into_iter()
         // A task parked behind one that waits for the person, or behind its own bot's older one
         // (see `own_task_first`), isn't running: the lead reports
@@ -2507,11 +2568,15 @@ async fn finished_batch(state: &AppState, d: &Delegation) -> Option<Ended> {
     // starting while this result was still being posted), this result was never reported
     // because that task's own batch doesn't reach back to it
     if batch.iter().any(Delegation::is_open) {
+        if !batch[0].is_open() {
+            waits_for_others(&batch[0]);
+        }
         return None;
     }
     // One of them ended while the lead's turn that started it runs: that turn reports the batch
     // when it ends (see `release_held`)
     if batch.iter().any(|b| b.lead_turn_id.as_deref().is_some_and(|t| state.turns.holding(t))) {
+        waits_for_others(&batch[0]);
         return None;
     }
     let mut ids: Vec<&str> = batch.iter().map(|b| b.id.as_str()).collect();
@@ -2526,12 +2591,56 @@ async fn finished_batch(state: &AppState, d: &Delegation) -> Option<Ended> {
     // and stopped then, has had its answer
     let stopped = batch.iter().all(|b| b.status == "cancelled");
     let first = if stopped { !claimed.contains(&key) && claimed.insert(format!("{ALL_STOPPED}{key}")) } else { claimed.insert(key) };
+    waits_no_more(&ids);
+    // What the lead got without the others isn't told again; of the rest, a stopped one alone
+    // doesn't wake it
+    let all = batch.len();
+    batch.retain(|b| !claimed.contains(&format!("{ALONE}{}", b.id)));
     drop(claimed);
-    if !first {
+    if !first || (batch.len() < all && batch.iter().all(|b| b.status == "cancelled")) {
         return None;
     }
     batch.sort_by_key(|b| b.created_at);
     Some(if stopped { Ended::Stopped(batch) } else { Ended::Results(batch) })
+}
+
+/// [`finished_batch`] for `d` when the lead's hand-offs can't be read, so nobody can say what else is
+/// in its batch: `d` itself and those of the same lead and chat that ended earlier and waited for
+/// another one to report them, without any the lead already has. Whatever still runs is reported when
+/// it ends, without these. A stopped one alone doesn't resume the lead, and stays to be told with the
+/// next result.
+async fn without_the_list(state: &AppState, d: &Delegation) -> Option<Ended> {
+    let earlier: Vec<Delegation> = waiting_results()
+        .values()
+        .filter(|w| w.id != d.id && w.lead_kwant_id == d.lead_kwant_id && w.origin_context() == d.origin_context())
+        .filter(|w| !w.lead_turn_id.as_deref().is_some_and(|t| state.turns.holding(t)))
+        .cloned()
+        .collect();
+    let mut batch = vec![d.clone()];
+    for w in earlier {
+        match state.db.get_delegation(&w.id).await {
+            // Opened again (sent back, retried): it reports when it ends
+            Ok(Some(now)) if now.is_open() => {}
+            Ok(Some(now)) => batch.push(now),
+            Ok(None) => {}
+            Err(_) => batch.push(w),
+        }
+    }
+    let mut claimed = RESUMED_BATCHES.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    batch.retain(|b| !lead_has(&claimed, &b.id));
+    if batch.is_empty() {
+        return None;
+    }
+    batch.sort_by_key(|b| b.created_at);
+    if batch.iter().all(|b| b.status == "cancelled") {
+        drop(claimed);
+        batch.iter().for_each(waits_for_others);
+        return Some(Ended::Stopped(batch));
+    }
+    claimed.extend(batch.iter().map(|b| format!("{ALONE}{}", b.id)));
+    drop(claimed);
+    waits_no_more(&batch.iter().map(|b| b.id.as_str()).collect::<Vec<_>>());
+    Some(Ended::Results(batch))
 }
 
 /// What stands for the result of a specialist that wrote no message.
@@ -2825,7 +2934,7 @@ pub async fn batch_running(state: &AppState, d: &Delegation) -> bool {
     }
     state
         .db
-        .list_delegations(Some(&d.lead_kwant_id), None, 50)
+        .list_delegations_from(d.origin_context().unwrap_or(&d.lead_kwant_id), Some(&d.lead_kwant_id), 50)
         .await
         .unwrap_or_default()
         .iter()
