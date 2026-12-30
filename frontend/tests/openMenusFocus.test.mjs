@@ -190,7 +190,7 @@ describe('an open menu leaves the focus where the person moved it', { skip, conc
   });
 
   // What already worked, and has to go on working when the menu was drawn again.
-  for (const [which, name, back] of [['pip', 'Pip’s menu', 'Pip menu'], ['notes', 'a note’s menu', 'nowhere'], ['life', 'the calendar sheet', TITLE]]) {
+  for (const [which, name, back] of [['pip', 'Pip’s menu', 'Pip menu'], ['notes', 'a note’s menu', 'More actions for this note'], ['life', 'the calendar sheet', TITLE]]) {
     test(`${name}: Escape closes it after a new drawing, and the focus goes where it always went`, async () => {
       for (const times of [0, 1, 3]) {
         const p = await open(which);
