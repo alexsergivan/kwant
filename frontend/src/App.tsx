@@ -3620,8 +3620,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     if (result === undefined) setNeedsSignIn((prev) => ({ ...prev, [serverId]: false }));
     return result;
   };
-  // 34i: the open chat shows installed tool suggestions, so their cards need the servers' real state.
-  const installedHere = useMemo(() => chatInstalledServers(messages, suggestions), [messages, suggestions]);
+  // 34i: the open chat shows installed tool suggestions, so their cards need the servers' real state; also around an older
+  // message opened from search.
+  const cardsHere = historyWindow?.ctx === openCtx ? historyWindow.messages : messages;
+  const installedHere = useMemo(() => chatInstalledServers(cardsHere, suggestions), [cardsHere, suggestions]);
   // Noted during render, before the read below, so that read is the newer one.
   useMemo(() => noteInstalledServers(heardInstalledRef.current, installedHere, suggestions, () => ++serverSeqRef.current), [installedHere, suggestions]);
   // Once per opened chat, again when Settings closes, when a tool is installed here or in another window, and after a card

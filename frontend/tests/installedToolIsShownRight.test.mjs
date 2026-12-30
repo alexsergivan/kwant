@@ -41,10 +41,10 @@ describe('a tool you just installed never says "Removed"', { skip: !findChrome()
       await route?.fulfill({ contentType: 'application/json', body: JSON.stringify({ suggestion: suggestion('installed', 'notes'), server: { id: 'notes' }, test: { ok: true }, oauth_required: notes.status === 'needs_sign_in' }) });
     };
     /** Opens the chat in one more window. `reads` counts its lists of tools; `list` answers one its own way. */
-    const open = async () => {
+    const open = async (first = { id: 'tasks', says: READY }) => {
       const page = await openApp(browser, app, { width: 1280, chat: 'art', api });
       const w = { page, reads: 0, list: null, line: (id) => page.locator(`[data-message-id="m-${id}"] [role="status"]`) };
-      await w.line('tasks').getByText(READY).waitFor();
+      await w.line(first.id).getByText(first.says).waitFor();
       await page.waitForLoadState('networkidle');
       await page.route(/\/api\/connections(\?|$)/, async (route) => {
         w.reads += 1;
@@ -66,7 +66,7 @@ describe('a tool you just installed never says "Removed"', { skip: !findChrome()
       windows.push(w);
       return w;
     };
-    return { api, connections, live, install, open };
+    return { api, connections, messages, live, install, open };
   };
   const pressInstall = (w) => w.page.locator('[data-message-id="m-notes"] button:text-is("Install")').click();
   /** Waits until the card says `text`; else fails with what it says instead. */
@@ -75,6 +75,10 @@ describe('a tool you just installed never says "Removed"', { skip: !findChrome()
     assert.equal((await w.line(id).textContent()).trim(), text);
   };
   const settle = (w) => w.page.evaluate(() => new Promise((done) => requestAnimationFrame(() => setTimeout(done, 200))));
+  /** Waits until `done()`, so a slow computer isn't taken for a missing read. */
+  const until = async (done, what) => {
+    for (const end = Date.now() + 10000; !done(); await new Promise((r) => setTimeout(r, 20))) assert.ok(Date.now() < end, what);
+  };
   const openSettings = async (w) => {
     await w.page.locator('[data-space-settings-open]').click();
     await w.page.locator('[data-space-settings]').waitFor();
@@ -88,6 +92,7 @@ describe('a tool you just installed never says "Removed"', { skip: !findChrome()
     const s = standIn(), here = await s.open(), other = await s.open();
     await pressInstall(other);
     await shows(here, 'notes', READY);
+    await until(() => here.reads > 0, 'the install asks for the list again');
     await settle(here);
     assert.deepEqual([await here.lines(), here.reads], [[READY], 1]);
     await shows(here, 'tasks', READY);
@@ -117,14 +122,18 @@ describe('a tool you just installed never says "Removed"', { skip: !findChrome()
       await settle(here);
     };
     await openSettings(here);
+    await settle(here);
+    const before = held.length;
     await closeSettings(here);
+    await until(() => held.length > before, 'closing Settings asks for the list');
+    await settle(here);
     const older = held.length;
-    assert.ok(older > 0, 'closing Settings asks for the list');
     await s.install();
     await shows(here, 'notes', READY);
     for (let n = 0; n < older; n++) await release(n);
     assert.deepEqual(await here.lines(), [READY], 'after the older list');
-    assert.ok(held.length > older, 'the install asks for the list again');
+    await until(() => held.length > older, 'the install asks for the list again');
+    await settle(here);
     for (let n = older; n < held.length; n++) await release(n);
     assert.deepEqual(await here.lines(), [READY], 'after the new one');
   });
@@ -134,6 +143,7 @@ describe('a tool you just installed never says "Removed"', { skip: !findChrome()
     here.list = (route) => route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"boom"}' });
     await s.install();
     await shows(here, 'notes', READY);
+    await until(() => here.reads > 0, 'the install asks for the list again');
     await settle(here);
     assert.deepEqual([await here.lines(), here.reads], [[READY], 1]);
     await shows(here, 'tasks', READY);
@@ -149,6 +159,33 @@ describe('a tool you just installed never says "Removed"', { skip: !findChrome()
     await shows(here, 'notes', REMOVED);
   });
 
+  // A tool that was removed long ago, whose old message is opened from search.
+  const OLD = card('old', 'Old tool', 'installed', 'old');
+  const openOld = async (s, w) => {
+    s.api['/api/search'] = [{ message_id: 'm-old', channel_id: null, channel_name: null, kwant_id: 'art', author: 'GameArt', snippet: 'Suggests an <mark>old</mark> tool', created_at: at(90000) }];
+    const around = [says('m-old', 'Suggests an old tool', 90000, OLD), says('m-talk', 'Old talk', 89000)];
+    await w.page.route(/\/api\/channels\/art\/messages\?around=/, (route) => route.fulfill({ contentType: 'application/json', body: JSON.stringify(around) }));
+    await w.page.keyboard.press('Control+k');
+    await w.page.locator('input[placeholder$="…"]').first().fill('old');
+    await w.page.locator('#search-hit-m-old').click();
+    await w.line('old').waitFor();
+  };
+
+  test('an old message opened from search, in a chat whose latest messages show no installed tool: a removed tool says so', async () => {
+    const s = standIn();
+    s.messages.shift();
+    const here = await s.open({ id: 'notes', says: 'Only you can install it.' });
+    await openOld(s, here);
+    await shows(here, 'old', REMOVED);
+  });
+
+  test('guard: the same when this window hears of that tool after it asked for the list', async () => {
+    const s = standIn(), here = await s.open();
+    await s.live({ type: 'mcp_suggestion_updated', data: { suggestion: { id: 'old', kwant_id: 'art', status: 'installed', server_id: 'old', last_error: null, message_id: 'm-old', created_at: at(90000), card: OLD } } });
+    await openOld(s, here);
+    await shows(here, 'old', REMOVED);
+  });
+
   test('guard: ten ordinary messages cause no new read of the list, and closing Settings does', async () => {
     const s = standIn(), here = await s.open();
     for (let n = 1; n <= 10; n++) await s.live({ type: 'message_added', data: { message: says(`plain${n}`, `Message ${n}`, 100 - n) } });
@@ -156,8 +193,9 @@ describe('a tool you just installed never says "Removed"', { skip: !findChrome()
     await settle(here);
     assert.equal(here.reads, 0);
     await openSettings(here);
-    await closeSettings(here);
     await settle(here);
-    assert.ok(here.reads > 0);
+    const before = here.reads;
+    await closeSettings(here);
+    await until(() => here.reads > before, 'closing Settings asks for the list');
   });
 });
