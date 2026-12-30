@@ -669,10 +669,11 @@ async fn test_sandbox_interaction_errors_are_not_reported_as_success() {
         PermissionBroker::new(), LayaRouter::new(config.laya_url.clone()),
     );
     let mut events = state.event_sender.subscribe();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-    let ctrl = kwnt::sandbox::BrowserController::new(port);
+    // Held without listening until the test ends, so nothing else gets the port
+    let held = tokio::net::TcpSocket::new_v4().unwrap();
+    held.set_reuseaddr(false).unwrap();
+    held.bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let ctrl = kwnt::sandbox::BrowserController::new(held.local_addr().unwrap().port());
     *ctrl.last_screenshot.lock().await = Some("stale-image".into());
     state.browser_controllers.lock().await.insert("broken-browser".into(), ctrl);
     let app = create_router(state);
