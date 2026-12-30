@@ -700,7 +700,8 @@ test('29w: App passes stripOnlyApproval; ChatView keeps approvalCardInView from 
   // Round 3 (Rigel): followingCard comes from the same measurement, after onScroll has updated stickRef.
   assert.match(check, /setFollowingCard\(stickRef\.current && rows\.length > 0\)/);
   // Kept mounted (no re-enter animation, its state stays) and hidden at once: no new motion.
-  assert.match(chat, /className=\{stripAside \? 'hidden' : 'contents'\}.*\n\s*\{stripNode\}\n\s*<\/div>/);
+  // open-line-stays-without-the-strip: all but its line to another place, which nothing else in the chat repeats.
+  assert.match(chat, /className=\{lineAside \? 'hidden' : stripAside \? 'contents \[&>:not\(\[data-needs-elsewhere\]\)\]:hidden' : 'contents'\}.*\n\s*\{stripNode\}\n\s*<\/div>/);
   assert.doesNotMatch(chat, /\n\s*\{(?:needsYouStrip|stripNode)\}\n\n\s*<form/);
   // Round 2 (Mira): only keyboard focus hands off to the composer; a tap (Android focuses the button) must not
   // raise the soft keyboard over Allow / Deny.
@@ -848,6 +849,14 @@ test('33h: a stopped ask with Retry says the Retry advice once in the band; the 
   assert.equal(m.bandLine(crash, null), m.askLine(crash));
   // A line that is nothing but the advice keeps it.
   assert.equal(m.bandLine(item('stopped', { title: RETRY_IN_CHAT }), 'retry'), RETRY_IN_CHAT);
+});
+
+// kept-message-loose-ends: a message nothing answered in a day names no button, as its card may have another one
+test('the band with its own Retry drops "Send it again in the chat." too', () => {
+  const late = item('stopped', { title: 'Your message waited 24 hours without an answer. Send it again in the chat.', retry: null });
+  assert.equal(m.bandLine(late, 'retry'), 'Your message waited 24 hours without an answer.');
+  assert.equal(m.bandLine(late, null), m.askLine(late));
+  assert.match(m.askLine(late), /Send it again in the chat\.$/);
 });
 
 // strip-says-check-first: the strip says what to check before Run again, like the Inbox row.

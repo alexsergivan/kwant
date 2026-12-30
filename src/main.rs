@@ -156,6 +156,15 @@ pub enum Commands {
         media_tools: bool,
     },
 
+    /// Print the current sign-in header of one of a running turn's MCP servers (Claude Code runs this)
+    #[command(name = kwnt::mcp::sign_in::HELPER_COMMAND, hide = true)]
+    McpSignInHeader {
+        /// The turn's MCP config file
+        config: PathBuf,
+        /// The server's id
+        server: String,
+    },
+
     /// Run an OAuth-protected mock MCP server over HTTP (for tests and smoke checks)
     #[command(hide = true)]
     McpOauthMockServer {
@@ -200,6 +209,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(if ok { 0 } else { 1 });
     }
     kwnt::harden_process();
+    // Before logging starts: stdout carries only the header
+    if let Some(Commands::McpSignInHeader { config, server }) = &cli.command {
+        match kwnt::mcp::sign_in::print_header(config, server).await {
+            Ok(header) => println!("{header}"),
+            Err(why) => {
+                eprintln!("kwnt: {why}");
+                std::process::exit(1);
+            }
+        }
+        return Ok(());
+    }
+    kwnt::mcp::sign_in::this_binary_helps();
     if matches!(cli.command, Some(Commands::Snapshot { .. } | Commands::Restore { .. })) {
         // `snapshot --out -` writes the tar to stdout, where a log line would break it
         tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()).with_writer(std::io::stderr).init();
@@ -359,6 +380,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         },
         Some(Commands::McpEchoServer { .. }) => unreachable!("handled before config loading"),
+        Some(Commands::McpSignInHeader { .. }) => unreachable!("handled before config loading"),
         Some(Commands::McpOauthMockServer { .. }) => unreachable!("handled before config loading"),
         Some(Commands::Pack { .. }) => unreachable!("handled before config loading"),
         None => {
