@@ -539,7 +539,7 @@ const ClaudePaste: React.FC<{ api: LoginApi; phone: boolean; onDone: () => void;
               aria-invalid={bad || undefined}
               aria-describedby={bad ? `${fieldId}-err` : undefined}
               className={`flex-1 min-w-0 rounded-lg border bg-zinc-950/70 px-3 font-mono text-zinc-100 placeholder:text-zinc-500 ${phone ? 'h-11 text-body' : 'h-9 text-ui'} ${
-                bad ? 'border-bad/70' : 'border-zinc-700'
+                bad ? 'border-bad' : 'border-zinc-700'
               } ${FOCUS}`}
             />
             {phone && typeof navigator !== 'undefined' && typeof navigator.clipboard?.readText === 'function' ? (

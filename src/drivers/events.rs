@@ -18,6 +18,12 @@ pub enum RuntimeEvent {
     /// A driver is still working: it printed something that isn't reply text or a tool call.
     /// Only feeds the turn's stall watchdog; it is never broadcast.
     Progress,
+    /// The engine ran a step of a kind kwant doesn't know, so all there is to say is that there was
+    /// one: a routine's run counts it as a step that may have done something
+    /// (`server::run_again`). Once per run of the engine; never broadcast.
+    UnknownStep {
+        kind: String,
+    },
     /// The driver waits for room before its engine can start: an isolated Claude reply behind
     /// others in the VM (`reason` "vm_busy"; `position` 1 is next; `slots` run at once). The
     /// server stops the turn's stall watchdog and shows the turn as queued (`turn_queued`) until

@@ -10,7 +10,7 @@ use kwnt::{
     broker::PermissionBroker,
     config::Config,
     db::Database,
-    mcp::{cli_config, oauth_mock},
+    mcp::{cli_config, oauth_mock, FixedApprover, McpTurnContext},
     router::LayaRouter,
     server::{create_router, mcp_runtime, AppState},
     tools::ToolRunner,
@@ -25,6 +25,7 @@ const ORIGIN: &str = "https://kwnt.example.test";
 const HOST: &str = "kwnt.example.test";
 /// kwnt is addressed by a public name here, so requests need the API token.
 const TOKEN: &str = "test-token-0123456789abcdef";
+const KWNT: &str = env!("CARGO_BIN_EXE_kwnt");
 
 struct Env {
     app: Router,
@@ -602,4 +603,270 @@ async fn no_way_to_register_is_a_clear_error() {
     let (status, body) = call(&e.app, "POST", &format!("/api/mcp/servers/{id}/oauth/start"), Some(json!({"origin": ORIGIN}))).await;
     assert_eq!(status, StatusCode::BAD_GATEWAY);
     assert_eq!(body["code"], "server_error", "{body}");
+}
+
+// live-sign-in-in-a-long-turn: a sign-in that runs out while a turn runs.
+
+/// The bot of a fresh kwnt, with the server `id` switched on.
+async fn bot_with(e: &Env, id: &str) -> kwnt::db::models::Kwant {
+    let kwant = e.state.db.list_kwants(&kwnt::db::spaces::SpaceId::default_space()).await.unwrap().into_iter().next().unwrap();
+    e.state.db.set_kwant_mcp_servers(&kwant.id, &[id.to_string()]).await.unwrap();
+    kwant
+}
+
+/// The hour is over: the server refuses the token, and kwnt's copy says it has expired.
+async fn run_out(e: &Env, id: &str) {
+    e.mock.revoke_access_tokens();
+    let mut token = stored_token(e, id).await.unwrap();
+    token.expires_at = Some(chrono::Utc::now() - chrono::Duration::seconds(5));
+    e.state.db.save_mcp_oauth_token(&token).await.unwrap();
+}
+
+/// A turn whose tool calls are all approved; returns its context and token.
+async fn turn_of(e: &Env, kwant: &kwnt::db::models::Kwant) -> (McpTurnContext, String) {
+    let (ctx, turn) = mcp_runtime::prepare_turn(&e.state, kwant, None).await.unwrap();
+    e.state.mcp_sessions.lock().await.get_mut(&turn).unwrap().ctx.approver = Arc::new(FixedApprover(true));
+    (ctx, turn)
+}
+
+/// One `whoami` call through the turn's gateway, as Codex or Grok make it: `(failed, text)`.
+async fn whoami(e: &Env, turn: &str) -> (bool, String) {
+    let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "notionish__whoami", "arguments": {}}});
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/mcp/gateway")
+        .header("host", HOST)
+        .header("authorization", format!("Bearer {turn}"))
+        .header("content-type", "application/json")
+        .body(Body::from(msg.to_string()))
+        .unwrap();
+    let resp = e.app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    let answer: Value = serde_json::from_slice(&bytes).unwrap();
+    let result = &answer["result"];
+    (result["isError"] == true, result["content"][0]["text"].as_str().unwrap_or_default().to_string())
+}
+
+/// What the helper gets for `server` with the turn token `turn`.
+async fn header_for(e: &Env, turn: &str, server: &str) -> (StatusCode, Value) {
+    call(&e.app, "POST", &format!("/api/mcp/permission/{turn}/sign-in"), Some(json!({"server": server}))).await
+}
+
+fn refreshes(e: &Env) -> u64 {
+    e.mock.refreshes.load(Ordering::SeqCst)
+}
+
+/// Every 401 the server sent so far. Starting a sign-in already gets one (kwnt asks without a token
+/// to learn where to sign in), so a test counts from what it was right after the sign-in.
+fn refusals(e: &Env) -> u64 {
+    e.mock.refusals.load(Ordering::SeqCst)
+}
+
+#[tokio::test]
+async fn a_sign_in_that_runs_out_between_two_calls_is_renewed_and_the_call_sent_again() {
+    let e = env(oauth_mock::MockOptions::default()).await;
+    let id = create_http_server(&e).await;
+    sign_in(&e, &id).await;
+    let before = refusals(&e);
+    let kwant = bot_with(&e, &id).await;
+    let (ctx, turn) = turn_of(&e, &kwant).await;
+    assert_eq!(whoami(&e, &turn).await, (false, "signed in to the mock".to_string()));
+
+    run_out(&e, &id).await;
+    assert_eq!(whoami(&e, &turn).await, (false, "signed in to the mock".to_string()));
+    assert_eq!((refreshes(&e), refusals(&e) - before), (1, 1), "one refusal, one renewal");
+    // The turn goes on with the new token
+    assert!(!whoami(&e, &turn).await.0);
+    assert_eq!((refreshes(&e), refusals(&e) - before), (1, 1));
+    let new = stored_token(&e, &id).await.unwrap().access_token;
+    assert!(ctx.secret_values().contains(&new), "the new token is masked in what tools say");
+    assert_eq!(ctx.take_records().iter().filter(|r| r["status"] == "ok").count(), 3);
+    mcp_runtime::finish_turn(&e.state, &turn).await;
+}
+
+/// The gateway connects at the first call, which may come long after the turn started.
+#[tokio::test]
+async fn a_sign_in_that_ran_out_before_the_first_call_is_renewed_too() {
+    let e = env(oauth_mock::MockOptions::default()).await;
+    let id = create_http_server(&e).await;
+    sign_in(&e, &id).await;
+    let kwant = bot_with(&e, &id).await;
+    let (_, turn) = turn_of(&e, &kwant).await;
+    run_out(&e, &id).await;
+    assert!(!whoami(&e, &turn).await.0);
+    assert_eq!(refreshes(&e), 1);
+    mcp_runtime::finish_turn(&e.state, &turn).await;
+}
+
+#[tokio::test]
+async fn two_turns_that_find_it_run_out_at_once_renew_it_once() {
+    let e = env(oauth_mock::MockOptions::default()).await;
+    let id = create_http_server(&e).await;
+    sign_in(&e, &id).await;
+    let kwant = bot_with(&e, &id).await;
+    let ((_, a), (_, b)) = (turn_of(&e, &kwant).await, turn_of(&e, &kwant).await);
+    assert!(!whoami(&e, &a).await.0 && !whoami(&e, &b).await.0);
+
+    run_out(&e, &id).await;
+    let (ra, rb) = tokio::join!(whoami(&e, &a), whoami(&e, &b));
+    assert!(!ra.0 && !rb.0, "{ra:?} {rb:?}");
+    assert_eq!(refreshes(&e), 1, "both use the one new token");
+    mcp_runtime::finish_turn(&e.state, &a).await;
+    mcp_runtime::finish_turn(&e.state, &b).await;
+}
+
+#[tokio::test]
+async fn a_sign_in_that_is_gone_fails_the_call_as_before_and_is_not_retried() {
+    let e = env(oauth_mock::MockOptions::default()).await;
+    let id = create_http_server(&e).await;
+    sign_in(&e, &id).await;
+    let before = refusals(&e);
+    let kwant = bot_with(&e, &id).await;
+    let (_, turn) = turn_of(&e, &kwant).await;
+    assert!(!whoami(&e, &turn).await.0);
+
+    e.mock.revoke_all();
+    for calls in 1..=2 {
+        let (failed, text) = whoami(&e, &turn).await;
+        assert!(failed && text.contains("Tool call failed: transport error: HTTP 401 Unauthorized"), "{text}");
+        assert_eq!(refusals(&e) - before, calls, "each call is sent once");
+    }
+    assert_eq!(refreshes(&e), 0);
+    assert!(stored_token(&e, &id).await.is_none(), "the server needs a new sign-in");
+    mcp_runtime::finish_turn(&e.state, &turn).await;
+}
+
+/// A server that refuses the renewed token as well: one more try, then no more renewals.
+#[tokio::test]
+async fn a_renewed_token_that_is_refused_too_ends_the_retries() {
+    let e = env(oauth_mock::MockOptions::default()).await;
+    let id = create_http_server(&e).await;
+    sign_in(&e, &id).await;
+    let before = refusals(&e);
+    let kwant = bot_with(&e, &id).await;
+    let (_, turn) = turn_of(&e, &kwant).await;
+    assert!(!whoami(&e, &turn).await.0);
+
+    e.mock.refuse_every_token();
+    assert!(whoami(&e, &turn).await.0);
+    assert_eq!((refreshes(&e), refusals(&e) - before), (1, 2));
+    assert!(whoami(&e, &turn).await.0);
+    assert_eq!((refreshes(&e), refusals(&e) - before), (1, 3));
+    mcp_runtime::finish_turn(&e.state, &turn).await;
+}
+
+#[tokio::test]
+async fn a_header_the_person_set_is_left_alone_in_a_turn() {
+    let e = env(oauth_mock::MockOptions::default()).await;
+    let id = create_http_server(&e).await;
+    sign_in(&e, &id).await;
+    let own = json!({"name": "notionish", "transport": "http", "url": format!("{}/mcp", e.mock.base_url),
+                     "headers": {"Authorization": "Bearer user-own-key"}});
+    assert_eq!(call(&e.app, "PUT", &format!("/api/mcp/servers/{id}"), Some(own)).await.0, StatusCode::OK);
+    let kwant = bot_with(&e, &id).await;
+    let (ctx, turn) = turn_of(&e, &kwant).await;
+
+    let file = cli_config::write_claude_config_with(&ctx, Some(std::path::Path::new(KWNT))).unwrap();
+    let config: Value = serde_json::from_str(&std::fs::read_to_string(&file.path).unwrap()).unwrap();
+    assert_eq!(config["mcpServers"]["notionish"]["headers"], json!({"Authorization": "Bearer user-own-key"}));
+    assert!(config["mcpServers"]["notionish"].get("headersHelper").is_none(), "{config}");
+    assert_eq!(header_for(&e, &turn, &id).await.0, StatusCode::NOT_FOUND);
+    // The refused key isn't swapped for the sign-in, and the sign-in isn't renewed
+    whoami(&e, &turn).await;
+    assert_eq!(refreshes(&e), 0);
+    mcp_runtime::finish_turn(&e.state, &turn).await;
+}
+
+/// Claude Code's side, with the real binary: the config names a command instead of the token, and
+/// the command answers with the token that is good now, for as long as the turn runs.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_helper_in_claudes_config_gives_the_renewed_header_while_the_turn_runs() {
+    let mut e = env(oauth_mock::MockOptions::default()).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    e.state.config.port = listener.local_addr().unwrap().port();
+    e.app = create_router(e.state.clone());
+    let app = e.app.clone();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let id = create_http_server(&e).await;
+    sign_in(&e, &id).await;
+    let kwant = bot_with(&e, &id).await;
+    let (ctx, turn) = turn_of(&e, &kwant).await;
+    let first = stored_token(&e, &id).await.unwrap().access_token;
+
+    let file = cli_config::write_claude_config_with(&ctx, Some(std::path::Path::new(KWNT))).unwrap();
+    let text = std::fs::read_to_string(&file.path).unwrap();
+    assert!(!text.contains(&first), "no access token in the file");
+    let config: Value = serde_json::from_str(&text).unwrap();
+    let server = &config["mcpServers"]["notionish"];
+    assert_eq!(server["headers"], json!({}));
+    let command = server["headersHelper"].as_str().unwrap().to_string();
+    assert!(!command.contains(&turn), "the turn's own key stays out of the command line: {command}");
+
+    let ask = || async { tokio::process::Command::new("sh").arg("-c").arg(&command).output().await.unwrap() };
+    let header = |out: &std::process::Output| serde_json::from_slice::<Value>(&out.stdout).unwrap_or(Value::Null);
+    assert_eq!(header(&ask().await), json!({"Authorization": format!("Bearer {first}")}));
+    assert_eq!(refreshes(&e), 0, "a token that is still good is not renewed");
+
+    run_out(&e, &id).await;
+    let (a, b) = tokio::join!(ask(), ask());
+    let second = stored_token(&e, &id).await.unwrap().access_token;
+    assert_ne!(first, second);
+    assert_eq!((header(&a), header(&b)), (json!({"Authorization": format!("Bearer {second}")}), header(&a)));
+    assert_eq!(refreshes(&e), 1, "two asks at once renew it once");
+    assert!(ctx.secret_values().contains(&second));
+
+    // A sign-in that is gone, then a turn that is over: nothing on stdout, and no secret in the error
+    e.mock.revoke_all();
+    run_out(&e, &id).await;
+    let gone = ask().await;
+    mcp_runtime::finish_turn(&e.state, &turn).await;
+    sign_in(&e, &id).await;
+    for out in [gone, ask().await] {
+        assert!(!out.status.success() && out.stdout.is_empty());
+        assert_eq!(String::from_utf8_lossy(&out.stderr), "kwnt: no sign-in for this server\n");
+    }
+}
+
+#[tokio::test]
+async fn the_helpers_route_answers_only_for_a_running_turns_own_servers() {
+    let e = env(oauth_mock::MockOptions::default()).await;
+    let id = create_http_server(&e).await;
+    let other = json!({"name": "other", "transport": "http", "url": format!("{}/mcp", e.mock.base_url)});
+    let other = call(&e.app, "POST", "/api/mcp/servers", Some(other)).await.1["id"].as_str().unwrap().to_string();
+    sign_in(&e, &id).await;
+    sign_in(&e, &other).await;
+    let nothing = (StatusCode::NOT_FOUND, Value::Null);
+
+    // One bot has the first server, then the other: two turns with one server each
+    let kwant = bot_with(&e, &id).await;
+    let (ctx, turn) = turn_of(&e, &kwant).await;
+    let kwant = bot_with(&e, &other).await;
+    let (other_ctx, other_turn) = turn_of(&e, &kwant).await;
+
+    // An engine behind the gateway never sees a token, so its turn gets none here either
+    assert_eq!(header_for(&e, &turn, &id).await, nothing);
+    let write = |ctx: &McpTurnContext| cli_config::write_claude_config_with(ctx, Some(std::path::Path::new(KWNT))).unwrap();
+    let _files = (write(&ctx), write(&other_ctx));
+
+    let bearer = |t: kwnt::db::models::McpOAuthToken| json!({"Authorization": format!("Bearer {}", t.access_token)});
+    assert_eq!(header_for(&e, &turn, &id).await, (StatusCode::OK, bearer(stored_token(&e, &id).await.unwrap())));
+    assert_eq!(header_for(&e, &other_turn, &other).await, (StatusCode::OK, bearer(stored_token(&e, &other).await.unwrap())));
+    // Another turn's server, a server nobody has, and a made-up turn
+    assert_eq!(header_for(&e, &turn, &other).await, nothing);
+    assert_eq!(header_for(&e, &other_turn, &id).await, nothing);
+    assert_eq!(header_for(&e, &turn, "nope").await, nothing);
+    assert_eq!(header_for(&e, "not-a-turn", &id).await, nothing);
+
+    // The server's address changed and the person signed in there: the turn still talks to the old
+    // one, which doesn't get the new sign-in
+    let mut moved = stored_token(&e, &other).await.unwrap();
+    moved.resource = "https://elsewhere.example/mcp".into();
+    e.state.db.save_mcp_oauth_token(&moved).await.unwrap();
+    assert_eq!(header_for(&e, &other_turn, &other).await, nothing);
+
+    mcp_runtime::finish_turn(&e.state, &turn).await;
+    assert_eq!(header_for(&e, &turn, &id).await, nothing, "the turn is over");
+    mcp_runtime::finish_turn(&e.state, &other_turn).await;
 }

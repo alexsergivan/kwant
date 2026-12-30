@@ -1215,7 +1215,8 @@ async fn read_mail(state: &AppState, r: &Ready, open: &[MailTag], routines: &[cr
                 if tag.kind == "test" {
                     reply_check_answer(state, r, tag, &from, &text).await;
                 } else {
-                    answer(state, r, tag, &from, &text).await;
+                    let theirs = m.parsed.as_ref().map_or("", |p| p.mail.subject.as_str());
+                    answer(state, r, tag, &from, theirs, &text).await;
                 }
             }
         }
@@ -1291,7 +1292,8 @@ fn first_part(text: &str) -> String {
     format!("{kept}\n[This email was longer. kwant kept the first part.]")
 }
 
-async fn answer(state: &AppState, r: &Ready, tag: &MailTag, from: &str, text: &str) {
+/// `theirs`: the subject of the person's mail, for a reply when the question can't be read.
+async fn answer(state: &AppState, r: &Ready, tag: &MailTag, from: &str, theirs: &str, text: &str) {
     let Some(qid) = tag.question_id.as_deref() else {
         return;
     };
@@ -1316,7 +1318,7 @@ async fn answer(state: &AppState, r: &Ready, tag: &MailTag, from: &str, text: &s
         // Not taken: the address stays open for another reply
         Err(_) => {
             log("answer", Some("not_saved")).await;
-            let subject = outgoing::ask_subject("");
+            let subject = outgoing::own_subject(theirs);
             reply_to(state, r, tag, from, &subject, outgoing::not_saved_text(None), "not_saved").await;
             return;
         }

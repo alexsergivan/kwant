@@ -45,7 +45,8 @@ async fn status(env: &Env) -> Value {
 /// A fresh mock bot whose token kwant saved; kwant is polling it.
 async fn connect(env: &Env, tg: &MockTelegram, n: u32) -> Bot {
     let bot = tg.bot(n);
-    let (s, v) = call(&env.app, "PUT", &format!("{BASE}/token"), Some(json!({"token": bot.token}))).await;
+    // A fresh install asks only when risky, so the first save carries the person's yes, as the page sends it
+    let (s, v) = call(&env.app, "PUT", &format!("{BASE}/token"), Some(json!({"token": bot.token, "accept_risk": true}))).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(v["state"], "token_saved", "{v}");
     tg.wait_call(&bot, "getUpdates", |_| true).await;
@@ -147,7 +148,7 @@ async fn a_bad_token_is_refused_and_a_pasted_url_is_taken_apart() {
     assert_eq!((s, v["error"]["code"].as_str()), (StatusCode::BAD_REQUEST, Some("token_shape")));
     // Shaped right, but Telegram doesn't know it
     let (_, unknown) = mock_telegram::fake_token(9_999);
-    let (s, v) = call(&env.app, "PUT", &format!("{BASE}/token"), Some(json!({"token": unknown}))).await;
+    let (s, v) = call(&env.app, "PUT", &format!("{BASE}/token"), Some(json!({"token": unknown, "accept_risk": true}))).await;
     assert_eq!((s, v["error"]["code"].as_str()), (StatusCode::BAD_REQUEST, Some("token_rejected")), "{v}");
     assert!(!v.to_string().contains(&unknown));
     assert_eq!(status(&env).await["state"], "off", "nothing saved");
@@ -167,6 +168,78 @@ async fn a_bad_token_is_refused_and_a_pasted_url_is_taken_apart() {
     assert_eq!(v["error"]["message"], "Telegram asked kwant to slow down. Try again in 1 second.", "Telegram's own wait");
     let (s, v) = call(&env.app, "PUT", &format!("{BASE}/token"), Some(json!({"token": other.token, "app_url": "http://kwant.example.com"}))).await;
     assert_eq!((s, v["error"]["code"].as_str()), (StatusCode::BAD_REQUEST, Some("app_url_not_https")));
+}
+
+/// The answer of a save that waits for the person's yes, as the page reads it.
+fn assert_asks_first(s: StatusCode, v: &Value, token: &str) {
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert!(v["error"].as_str().is_some_and(|e| e.contains("Ask only when risky")), "a plain sentence: {v}");
+    assert_eq!((&v["needs_bitwarden"], &v["can_accept"]), (&json!(true), &json!(true)), "{v}");
+    assert!(!v.to_string().contains(token), "{v}");
+}
+
+#[tokio::test]
+async fn the_first_bot_of_a_fresh_install_waits_for_the_persons_yes() {
+    let env = setup().await;
+    let tg = mock_telegram::shared();
+    let put = |uri: String, body: Value| {
+        let app = env.app.clone();
+        async move { call(&app, "PUT", &uri, Some(body)).await }
+    };
+    let uri = format!("{BASE}/token");
+    // What can't be a token is told at once, without the question
+    let (s, v) = put(uri.clone(), json!({"token": "hello"})).await;
+    assert_eq!((s, v["error"]["code"].as_str()), (StatusCode::BAD_REQUEST, Some("token_shape")), "{v}");
+
+    let bot = tg.bot(901);
+    let (s, v) = put(uri.clone(), json!({"token": bot.token})).await;
+    assert_asks_first(s, &v, &bot.token);
+    assert!(tg.calls(&bot).is_empty(), "Telegram wasn't asked: {:?}", tg.calls(&bot));
+    assert_eq!(status(&env).await["state"], "off");
+    assert!(kwnt::server::telegram::load_token(&env.state, "spc_default").await.unwrap().is_none());
+
+    // Yes, but Telegram doesn't know this one: nothing is saved, and the yes stays
+    let (_, unknown) = mock_telegram::fake_token(9_997);
+    let (s, v) = put(uri.clone(), json!({"token": unknown, "accept_risk": true})).await;
+    assert_eq!((s, v["error"]["code"].as_str()), (StatusCode::BAD_REQUEST, Some("token_rejected")), "{v}");
+    assert_eq!(status(&env).await["state"], "off");
+    let (s, v) = put(uri.clone(), json!({"token": bot.token})).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["state"], "token_saved", "{v}");
+
+    // Once for the server: a second space isn't asked again
+    let new_space = NewSpace { name: "Side project".into(), icon: "S".into(), color: None, this_machine_enabled: true };
+    let side = env.state.db.create_space(&new_space).await.unwrap().id;
+    let (s, v) = put(format!("{uri}?space={side}"), json!({"token": tg.bot(902).token})).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+}
+
+#[tokio::test]
+async fn a_replaced_token_waits_for_the_yes_too_and_the_saved_one_keeps_listening() {
+    let env = setup().await;
+    let tg = mock_telegram::shared();
+    let uri = format!("{BASE}/token");
+    let space = SpaceId::default_space();
+    // Every bot asks before commands: saved at once
+    env.state.db.set_space_approvals(&space, "ask").await.unwrap();
+    let bot = tg.bot(903);
+    let (s, v) = call(&env.app, "PUT", &uri, Some(json!({"token": bot.token}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    tg.wait_call(&bot, "getUpdates", |_| true).await;
+
+    env.state.db.set_space_approvals(&space, "smart").await.unwrap();
+    let (s, v) = call(&env.app, "PUT", &uri, Some(json!({"token": bot.token}))).await;
+    assert_asks_first(s, &v, &bot.token);
+    assert_eq!(tg.calls_of(&bot, "getMe").len(), 1, "only the first save asked Telegram");
+    // Nothing changed for the saved one: still there, still polled
+    assert_eq!(kwnt::server::telegram::load_token(&env.state, "spc_default").await.unwrap().unwrap().as_str(), bot.token);
+    let polls = tg.calls_of(&bot, "getUpdates").len();
+    wait_for("another poll", || async { tg.calls_of(&bot, "getUpdates").len() > polls + 1 }).await;
+
+    let (s, v) = call(&env.app, "PUT", &uri, Some(json!({"token": bot.token, "accept_risk": true}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = call(&env.app, "PUT", &uri, Some(json!({"token": tg.bot(904).token}))).await;
+    assert_eq!(s, StatusCode::OK, "the yes was for good: {v}");
 }
 
 #[tokio::test]
@@ -559,6 +632,76 @@ async fn a_reply_answers_and_kwant_answers_edit_the_message() {
     assert!(edit.buttons().is_empty());
 }
 
+const HOW_TO_ANSWER: &str = "\n\n<i>Reply to this message to answer.</i>";
+
+/// telegram-question-says-how-to-answer: only a reply to its message answers a question without
+/// choices, so the message says so. The line goes once the question is answered or closed.
+#[tokio::test]
+async fn a_question_without_choices_says_how_to_answer_it() {
+    let env = setup().await;
+    let tg = mock_telegram::shared();
+    let bot = paired(&env, tg, 82).await;
+
+    // Answered by a reply
+    let q = ask(&env, "What should the headline say?", &[]).await;
+    let msg = tg.wait_send(&bot, |c| c.text().contains("the headline")).await;
+    assert!(msg.text().ends_with(&format!("What should the headline say?{HOW_TO_ANSWER}")), "{}", msg.text());
+    tg.reply_to(&bot, &PERSON, msg.message_id(), "Spring is here");
+    let edit = tg.wait_edit(&bot, |c| c.message_id() == msg.message_id()).await;
+    assert!(edit.text().contains("What should the headline say?\n\n✓ You answered · "), "{}", edit.text());
+    assert!(!edit.text().contains("Reply to this message"), "{}", edit.text());
+    assert_eq!(env.state.db.get_question(&q.id).await.unwrap().unwrap().answer.as_deref(), Some("Spring is here"));
+
+    // Answered in kwant
+    let q = ask(&env, "Who is the post for?", &[]).await;
+    let msg = tg.wait_send(&bot, |c| c.text().contains("Who is the post for?")).await;
+    assert!(msg.text().ends_with(HOW_TO_ANSWER), "{}", msg.text());
+    let (s, v) = call(&env.app, "POST", &format!("/api/questions/{}/answer", q.id), Some(json!({"text": "Florists"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let edit = tg.wait_edit(&bot, |c| c.message_id() == msg.message_id()).await;
+    assert!(edit.text().contains("Who is the post for?\n\n✓ Answered in kwant · "), "{}", edit.text());
+    assert!(!edit.text().contains("Reply to this message"), "{}", edit.text());
+
+    // Answered in kwant while the message was on its way: it arrives with the line and loses it
+    let held = tg.hold(&bot, "sendMessage", "Which photo goes on top?");
+    let q = ask(&env, "Which photo goes on top?", &[]).await;
+    tg.wait_held(&bot, "sendMessage", "Which photo goes on top?").await;
+    let (s, v) = call(&env.app, "POST", &format!("/api/questions/{}/answer", q.id), Some(json!({"text": "The tulips"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    closed_on_its_way(&env, "question", &q.id).await;
+    held.release();
+    let msg = tg.wait_send(&bot, |c| c.text().contains("Which photo goes on top?")).await;
+    assert!(msg.text().ends_with(HOW_TO_ANSWER), "{}", msg.text());
+    let edit = tg.wait_edit(&bot, |c| c.message_id() == msg.message_id()).await;
+    assert!(edit.text().contains("✓ Answered in kwant · ") && !edit.text().contains("Reply to this message"), "{}", edit.text());
+
+    // A question too long for one message is cut, the line isn't
+    ask(&env, &format!("Is this text fine? {}", "word ".repeat(1500)), &[]).await;
+    let msg = tg.wait_send(&bot, |c| c.text().contains("Is this text fine?")).await;
+    assert!(msg.text().ends_with(&format!("…{HOW_TO_ANSWER}")), "{}", msg.text());
+    assert!(msg.text().encode_utf16().count() <= 4096, "{}", msg.text().len());
+
+    // Unpaired while a question is open: a reply wouldn't answer it any more
+    let last = msg.message_id();
+    wait_for("the message's id stored", || async { env.state.db.telegram_open_asks(kwnt::db::spaces::SpaceId::default_space().as_str(), "question", false).await.unwrap().iter().any(|a| a.message_id == Some(last)) }).await;
+    let (s, v) = call(&env.app, "POST", &format!("{BASE}/unpair"), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let edit = tg.wait_edit(&bot, |c| c.message_id() == last).await;
+    assert!(edit.text().ends_with("…\n\n<i>Unpaired. Pair again from kwant › Connections.</i>"), "{}", edit.text());
+}
+
+/// A question with choices has its buttons, and no line about replying.
+#[tokio::test]
+async fn a_question_with_choices_has_no_line_about_replying() {
+    let env = setup().await;
+    let tg = mock_telegram::shared();
+    let bot = paired(&env, tg, 83).await;
+    ask(&env, "Which envelope?", &["White", "Kraft"]).await;
+    let msg = tg.wait_send(&bot, |c| c.text().contains("Which envelope?")).await;
+    assert!(msg.text().ends_with("Which envelope?"), "{}", msg.text());
+    assert_eq!(msg.callbacks().len(), 2);
+}
+
 /// review-card-takes-a-question: a reply that asks something leaves the review's card open, here
 /// too; the next reply to the same message answers it.
 #[tokio::test]
@@ -749,6 +892,34 @@ async fn an_answer_to_a_message_that_cant_be_closed_says_so() {
     tg.reply_to(&bot, &PERSON, msg.message_id(), "Ann, please");
     tg.wait_edit(&bot, |c| c.message_id() == msg.message_id() && c.text().contains("✓ You answered · ")).await;
     assert_eq!(env.state.db.get_question(&q.id).await.unwrap().unwrap().answer.as_deref(), Some("Ann, please"));
+}
+
+/// telegram-question-says-how-to-answer: the line about an answer that wasn't saved is a Telegram
+/// reply to the question's message, so one tap jumps to it. Telegram sends it without the link when
+/// the person deleted that message.
+#[tokio::test]
+async fn the_line_about_an_answer_not_saved_replies_to_the_question() {
+    let env = setup().await;
+    let tg = mock_telegram::shared();
+    let bot = paired(&env, tg, 84).await;
+    let q = ask(&env, "Which ribbon?", &["Red", "Green"]).await;
+    let msg = tg.wait_send(&bot, |c| c.text().contains("Which ribbon?")).await;
+    assert!(msg.body.get("reply_parameters").is_none(), "the question itself is no reply");
+    let to_the_question = json!({"message_id": msg.message_id(), "allow_sending_without_reply": true});
+
+    unreadable(&env, &q.id).await;
+    tg.tap(&bot, &PERSON, msg.message_id(), &msg.callbacks()[0]);
+    told(tg, &bot, NOT_SAVED, 1).await;
+    tg.reply_to(&bot, &PERSON, msg.message_id(), "Red, please");
+    told(tg, &bot, NOT_SAVED, 2).await;
+    refuse_copies(&env, "open").await;
+    tg.tap(&bot, &PERSON, msg.message_id(), &msg.callbacks()[0]);
+    told(tg, &bot, NOT_SAVED_HERE, 1).await;
+    let lines: Vec<_> = tg.sent(&bot).into_iter().filter(|c| c.text() == NOT_SAVED || c.text() == NOT_SAVED_HERE).collect();
+    assert_eq!(lines.len(), 3);
+    for line in lines {
+        assert_eq!(line.body["reply_parameters"], to_the_question, "{}", line.text());
+    }
 }
 
 /// What stays as it was: a question answered in kwant a moment before the tap or the reply says

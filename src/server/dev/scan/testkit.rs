@@ -129,13 +129,17 @@ where
     Mock { base: format!("http://127.0.0.1:{port}"), seen, task }
 }
 
-/// An address on 127.0.0.1 where nothing listens: a port the system just handed out and that
-/// was closed again, so a request there is refused.
+/// An address on 127.0.0.1 where nothing listens, so a request there is refused. Its port is held,
+/// not listening, until the test program ends: nothing else can get it.
 pub fn closed_url() -> String {
-    let l = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind 127.0.0.1:0");
-    let port = l.local_addr().expect("its address").port();
-    drop(l);
-    format!("http://127.0.0.1:{port}")
+    static HELD: std::sync::OnceLock<tokio::net::TcpSocket> = std::sync::OnceLock::new();
+    let held = HELD.get_or_init(|| {
+        let socket = tokio::net::TcpSocket::new_v4().expect("a socket");
+        socket.set_reuseaddr(false).expect("a port of its own");
+        socket.bind(([127, 0, 0, 1], 0).into()).expect("bind 127.0.0.1:0");
+        socket
+    });
+    format!("http://{}", held.local_addr().expect("its address"))
 }
 
 /// A ustar archive of `(name, mode, bytes)` entries.
