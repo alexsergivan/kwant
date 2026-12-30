@@ -348,3 +348,148 @@ async fn a_start_removes_what_older_deletions_left_and_nothing_else() {
     let _db = first_start(&pool, tmp.path()).await;
     assert_eq!(everything(&pool).await, rows, "a second time changes nothing");
 }
+
+/// Telegram copies of a card and of a browser step ([`KEPT`] has a question's).
+const COPIES: [&str; 2] = [
+    "INSERT INTO telegram_asks (id, space_id, kind, ref_id, chat_id, text, state, created_at) \
+     VALUES ('tc-{I}', 'spc_default', 'approval', 'a-{I}', 7, 'Search for {W}?', 'closed', '2026-12-27 10:00:00')",
+    "INSERT INTO telegram_asks (id, space_id, kind, ref_id, chat_id, text, state, created_at) \
+     VALUES ('ts-{I}', 'spc_default', 'alert', 'h-{I}', 7, 'Look up {W}', 'closed', '2026-12-27 10:00:00')",
+];
+
+/// The rows of [`SAID`], [`KEPT`] and [`COPIES`] in a place that isn't a thread: a direct chat
+/// (`column` is `direct_kwant_id`) or a channel (`channel_id`).
+async fn fill_place(pool: &SqlitePool, column: &str, place: &str, bot: &str, i: &str, word: &str) {
+    for sql in SAID.iter().chain(&KEPT).chain(&COPIES) {
+        if sql.contains("INTO delegations") || sql.contains("INTO outsider_thread_turns") {
+            continue; // only ever about a thread
+        }
+        // A case about a question there has no link, only the question's id
+        let sql = sql
+            .replace("'kwant://thread/{T}'", "NULL")
+            .replace("'z-{I}', 'z-{I}'", "'z-{I}', 'kwant:kwant:question:q-{I}'")
+            .replace("'thread', '{T}'", "'chat', '{T}'")
+            .replace("thread_id", column);
+        fill(pool, &[sql.as_str()], bot, place, i, word).await;
+    }
+}
+
+/// What a bot's delete takes everywhere, also in a channel or another bot's chat, as it did before.
+const ITS_OWN_ANYWHERE: [&str; 7] =
+    ["api_contexts", "approvals", "hire_proposals", "mcp_suggestions", "parked_turns", "questions", "waiting_on_person"];
+
+/// Deleting a bot takes along every row about its direct chat and its threads, a Telegram customer's
+/// too, but the space's log. No other chat loses a row about itself, and a second delete changes
+/// nothing.
+#[tokio::test]
+async fn a_deleted_bot_leaves_nothing_in_any_of_its_chats() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::init(tmp.path()).await.unwrap();
+    let pool = open(tmp.path()).await;
+    let (bot, other) = two_bots(&db).await;
+    let channel = db.list_channels(&SpaceId::default_space()).await.unwrap()[0].id.clone();
+    // Its chats: direct, a thread, a Telegram customer's
+    fill_place(&pool, "direct_kwant_id", &bot, &bot, "1", "apricot").await;
+    let own = chat(&db, &pool, &bot, "user", "3", "hazel").await;
+    fill(&pool, &COPIES, &bot, &own, "3", "hazel").await;
+    let customer = chat(&db, &pool, &bot, "telegram-customer", "4", "hazel").await;
+    exec(&pool, &format!("INSERT INTO telegram_customer_chats (space_id, chat_id, thread_id, kwant_id, first_name, created_at) VALUES ('spc_default', 9, '{customer}', '{bot}', 'Ann', '2026-12-27 10:00:00')")).await;
+    // Chats that stay: with rows of the deleted bot...
+    fill_place(&pool, "channel_id", &channel, &bot, "5", "pecan").await;
+    let teammates = chat(&db, &pool, &other, "user", "6", "walnut").await;
+    fill(&pool, &KEPT[1..], &bot, &teammates, "7", "pecan").await;
+    // ...and of another one
+    fill_place(&pool, "channel_id", &channel, &other, "8", "walnut").await;
+    fill_place(&pool, "direct_kwant_id", &other, &other, "9", "walnut").await;
+    chat(&db, &pool, &other, GUEST, "10", "walnut").await;
+    chat(&db, &pool, &other, "telegram-customer", "11", "walnut").await;
+    let walnut = rows_with(&pool, "walnut").await;
+    let pecan = rows_with(&pool, "pecan").await;
+    assert!(words_left(tmp.path(), "apricot").await.len() >= 20, "every table has a row of the direct chat");
+
+    assert!(db.delete_kwant_and_history(&bot, &other).await.unwrap());
+    assert_eq!(words_left(tmp.path(), "apricot").await, Vec::<String>::new(), "its direct chat");
+    let left = rows_with(&pool, "hazel").await;
+    assert_eq!(tables_of(&left), ["bot_actions", "bot_plans"], "its threads leave only the space's log: {left:?}");
+    assert_eq!(rows_with(&pool, "walnut").await, walnut, "no other bot's chat, nor the channel, loses a row");
+    let kept = rows_with(&pool, "pecan").await;
+    let lost: BTreeSet<String> = pecan.difference(&kept).cloned().collect();
+    assert_eq!(tables_of(&lost), ITS_OWN_ANYWHERE, "what is about it in chats that stay: {lost:?}");
+    assert!(kept.is_subset(&pecan));
+    let (chats,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM telegram_customer_chats").fetch_one(&pool).await.unwrap();
+    assert_eq!(chats, 1, "the next bot goes on with the customer");
+
+    let rows = everything(&pool).await;
+    assert!(!db.delete_kwant_and_history(&bot, &other).await.unwrap(), "a second time finds nothing");
+    assert_eq!(everything(&pool).await, rows, "and changes nothing");
+}
+
+/// The half copy a move left: the hunt for loose ends may have quoted its unanswered chat, which
+/// doesn't count as using it.
+#[tokio::test]
+async fn a_deleted_half_copy_takes_the_cases_about_its_chats_along() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::init(tmp.path()).await.unwrap();
+    let pool = open(tmp.path()).await;
+    let new = kwnt::db::spaces::NewSpace { name: "Copy".into(), icon: "box".into(), color: None, this_machine_enabled: false };
+    let space = SpaceId::new(db.create_space(&new).await.unwrap().id.to_string());
+    let bot = kwnt::db::models::NewKwant {
+        name: "Copied".into(),
+        title: "Helper".into(),
+        persona_prompt: "p".into(),
+        soul: String::new(),
+        avatar_sprite: "a".into(),
+        driver_type: "api".into(),
+        preferred_model: "auto".into(),
+    };
+    let bot = db.create_kwant(&space, &bot).await.unwrap().id;
+    let thread = db.create_thread(&bot, "apricot", "chat", None, "user").await.unwrap().id;
+    fill(&pool, &SAID[..1], &bot, &thread, "1", "apricot").await;
+    db.record_move_out(&space, &db.move_counts(&space).await.unwrap(), "2026-12-27T10:00:00Z").await.unwrap();
+    exec(&pool, "UPDATE space_moves SET direction = 'in'").await;
+    let case = KEPT.iter().find(|sql| sql.contains("INTO zombie_cases")).unwrap();
+    fill(&pool, &[case], &bot, &thread, "1", "apricot").await;
+    let (first, _) = two_bots(&db).await;
+    chat(&db, &pool, &first, "user", "2", "walnut").await;
+    let before = rows_with(&pool, "walnut").await;
+
+    assert!(db.delete_moved_in_space(&space).await.unwrap());
+    assert_eq!(words_left(tmp.path(), "apricot").await, Vec::<String>::new());
+    assert_eq!(rows_with(&pool, "walnut").await, before);
+}
+
+/// A browser step still open in a deleted bot's chat held the browser its team shares, and with
+/// the step gone nobody could hand it back. One in a channel goes on holding its page.
+#[tokio::test]
+async fn a_deleted_bot_hands_back_the_browser_it_asked_the_person_to_use() {
+    let env = crate::common::setup().await;
+    let mut pages = Vec::new();
+    let channel = env.state.db.list_channels(&SpaceId::default_space()).await.unwrap()[0].id.clone();
+    let thread = env.state.db.create_thread(&env.a, "x", "chat", None, "user").await.unwrap().id;
+    for (page, channel_id, direct, thread_id) in [
+        ("team-direct", None, Some(env.a.clone()), None),
+        ("team-thread", None, None, Some(thread)),
+        ("team-channel", Some(channel), None, None),
+    ] {
+        let place = kwnt::db::human_steps::HumanStepPlace {
+            kwant_id: env.a.clone(),
+            channel_id,
+            direct_kwant_id: direct,
+            thread_id,
+            turn_id: None,
+            sandbox_target: Some(page.into()),
+            page_key: None,
+            tools: None,
+        };
+        env.state.db.create_human_step_with_card(&place, "other", "Look at it", None, None, "bot", |_| None).await.unwrap();
+        let ctrl = kwnt::sandbox::browser::BrowserController::new(9);
+        assert!(ctrl.hold_for_person().await);
+        env.state.browser_controllers.lock().await.insert(page.into(), ctrl.clone());
+        pages.push(ctrl);
+    }
+
+    let (s, v) = crate::common::call(&env.app, "DELETE", &format!("/api/kwants/{}", env.a), None).await;
+    assert!(s.is_success(), "{s} {v}");
+    let held: Vec<bool> = pages.iter().map(|c| c.is_held_for_person()).collect();
+    assert_eq!(held, [false, false, true]);
+}
