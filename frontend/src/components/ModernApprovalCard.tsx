@@ -617,7 +617,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
   ) : (
     <>
       <p className="font-mono text-meta leading-[18px] text-zinc-500 break-words [overflow-wrap:anywhere]">{approval.tool_name}</p>
-      <pre className={`${PRE} text-zinc-300`}>{JSON.stringify(approval.details, null, 2)}</pre>
+      <pre className={`${PRE} text-zinc-300`}>{formatArgs(approval.details) || '{}'}</pre>
     </>
   );
 
