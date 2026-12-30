@@ -269,6 +269,21 @@ async fn a_board_task_that_read_or_wrote_in_its_folder_is_still_tried_again() {
     }
 }
 
+/// The project's everyday commands, in the folder the bot works in.
+#[tokio::test]
+async fn a_board_task_that_tested_and_committed_is_still_tried_again() {
+    let b = board("on").await;
+    // With no folder of its own the mission works in its bot's
+    let set = format!("UPDATE missions SET workspace_path = '' WHERE id = '{}'", b.mission.id);
+    assert_eq!(b.env.state.db.exec_raw_for_test(&set).await.unwrap(), 1);
+    let steps = step("brgwork", "Bash", json!({"command": "cargo test 2>&1 | tail -5 && git add -A && git commit -m done"}), None);
+    let task = ran(&b, "brgwork", &steps, &late_error_marker(OVERLOADED)).await;
+    let status = || async { b.env.state.db.attempts_of(&task).await.unwrap().last().map(|a| a.status.clone()) };
+    wait_for("AutoFix to decide", || async { status().await.is_some() }).await;
+    assert_eq!(status().await.as_deref(), Some("scheduled"));
+    assert!(fixes(&b.shown(&task).await).is_empty());
+}
+
 /// A check that fails sends a handed-in task back as before, whatever its run did.
 #[tokio::test]
 async fn a_hand_in_a_check_fails_after_a_script_is_still_retried() {

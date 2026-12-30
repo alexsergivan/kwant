@@ -547,7 +547,7 @@ pub fn changes_only_inside(command: &str, folder: &Path) -> bool {
         return false;
     }
     let Ok(toks) = lex(command) else { return false };
-    let known = |words: &[Word]| words.first().is_some_and(|w| CHANGES_FILES.contains(&w.text.as_str())) || simple_reads_only(words);
+    let known = simple_changes_files;
     let mut simple: Vec<Word> = Vec::new();
     let mut toks = toks.into_iter();
     while let Some(tok) = toks.next() {
@@ -566,6 +566,209 @@ pub fn changes_only_inside(command: &str, folder: &Path) -> bool {
         }
     }
     known(&simple)
+}
+
+/// One command of [`changes_only_inside`].
+fn simple_changes_files(words: &[Word]) -> bool {
+    words.first().is_some_and(|w| CHANGES_FILES.contains(&w.text.as_str())) || simple_reads_only(words)
+}
+
+/// What [`project_command`] knows of a program. Any other option makes the command unknown: it may
+/// start another program (`go test -exec`) or lead out of the folder (`npm --prefix`).
+#[derive(Clone, Copy)]
+struct Known {
+    flags: &'static [&'static str],
+    /// Take a value that names no file, in the next word or after `=`.
+    values: &'static [&'static str],
+    /// Take a file or folder, which has to be inside.
+    paths: &'static [&'static str],
+    rest: Rest,
+}
+
+/// What the words that aren't options may be.
+#[derive(Clone, Copy, PartialEq)]
+enum Rest {
+    Nothing,
+    /// Files and folders inside, or names of tests.
+    Inside,
+    /// The same, but Go code of the project: `./...`, not a package by its import path.
+    GoCode,
+}
+
+const CARGO: Known = Known {
+    flags: &[
+        "--all", "--workspace", "--all-targets", "--all-features", "--no-default-features", "--release", "-r", "--lib", "--bins", "--tests",
+        "--examples", "--benches", "--doc", "--locked", "--offline", "--frozen", "--no-run", "--no-fail-fast", "--keep-going", "--no-deps", "-q",
+        "--quiet", "-v", "-vv", "--verbose",
+    ],
+    values: &["-p", "--package", "--exclude", "-F", "--features", "--test", "--bin", "--example", "--bench", "--profile", "-j", "--jobs", "--color", "--message-format"],
+    paths: &["--manifest-path", "--target-dir"],
+    rest: Rest::Nothing,
+};
+const CARGO_TEST: Known = Known { rest: Rest::Inside, ..CARGO };
+const CARGO_FMT: Known = Known { flags: &["--all", "--check"], values: &["-p", "--package"], paths: &["--manifest-path"], rest: Rest::Nothing };
+/// After `--`: what `cargo test`, `clippy` and `fmt` hand to the program they start.
+const TEST_BINARY: Known = Known {
+    flags: &["--nocapture", "--no-capture", "--ignored", "--include-ignored", "--exact", "--show-output", "-q", "--quiet"],
+    values: &["--skip", "--test-threads", "--color"],
+    paths: &[],
+    rest: Rest::Inside,
+};
+const LINTS: Known = Known { flags: &[], values: &["-D", "--deny", "-W", "--warn", "-A", "--allow", "-F", "--forbid"], paths: &[], rest: Rest::Nothing };
+const FMT_CHECK: Known = Known { flags: &["--check"], values: &[], paths: &[], rest: Rest::Nothing };
+const GO: Known = Known {
+    flags: &["-v", "-race", "-short", "-cover", "-failfast", "-json", "-benchmem"],
+    values: &["-run", "-skip", "-count", "-timeout", "-tags", "-bench", "-parallel", "-p"],
+    paths: &["-o", "-coverprofile"],
+    rest: Rest::GoCode,
+};
+const PYTEST: Known = Known {
+    flags: &["-q", "-qq", "-v", "-vv", "-x", "-s", "-l", "-ra", "-rA", "--lf", "--ff", "--quiet", "--verbose", "--exitfirst", "--collect-only", "--no-header"],
+    values: &["-k", "-m", "-n", "--maxfail", "--tb", "--durations"],
+    paths: &["--rootdir", "--junitxml"],
+    rest: Rest::Inside,
+};
+const TSC: Known = Known {
+    flags: &["--noEmit", "-b", "--build", "--pretty", "--strict", "--skipLibCheck", "--incremental"],
+    values: &[],
+    paths: &["-p", "--project", "--outDir"],
+    rest: Rest::Inside,
+};
+const ESLINT: Known = Known {
+    flags: &["--fix", "--quiet", "--cache", "--no-error-on-unmatched-pattern"],
+    values: &["--ext", "--max-warnings"],
+    paths: &["-o", "--output-file"],
+    rest: Rest::Inside,
+};
+const PRETTIER: Known = Known {
+    flags: &["-w", "--write", "-c", "--check", "-l", "--list-different", "-u", "--ignore-unknown", "--cache"],
+    values: &["--log-level"],
+    paths: &[],
+    rest: Rest::Inside,
+};
+/// No package by name: that one is new to the project ([`new_package_in`]).
+const INSTALL: Known = Known {
+    flags: &["-s", "--silent", "--no-audit", "--no-fund", "--offline", "--prefer-offline", "--frozen-lockfile", "--immutable", "--ignore-scripts", "--legacy-peer-deps"],
+    values: &[],
+    paths: &[],
+    rest: Rest::Nothing,
+};
+/// Nothing is handed on to the script: kwnt can't tell what it does with it.
+const PACKAGE_SCRIPT: Known = Known { flags: &["-s", "--silent"], values: &[], paths: &[], rest: Rest::Nothing };
+const GIT_ADD: Known = Known {
+    flags: &["-A", "--all", "-u", "--update", "-v", "--verbose", "-n", "--dry-run", "-f", "--force", "-N", "--intent-to-add"],
+    values: &[],
+    paths: &[],
+    rest: Rest::Inside,
+};
+const GIT_COMMIT: Known = Known {
+    flags: &["-a", "--all", "-q", "--quiet", "-v", "--verbose", "-s", "--signoff", "-n", "--no-verify", "--amend", "--no-edit", "--allow-empty"],
+    values: &["-m", "-am", "-qm", "-sm", "-qam", "-aqm", "--message", "--author", "--date"],
+    paths: &["-F", "--file"],
+    rest: Rest::Inside,
+};
+/// After `--` of git.
+const FILES: Known = Known { flags: &[], values: &[], paths: &[], rest: Rest::Inside };
+/// The scripts of a project that `npm run` and the like may run, by their exact name.
+const SCRIPTS: &[&str] = &["test", "lint", "typecheck", "check", "format", "build"];
+
+/// Whether `words` are one of the few commands a bot repeats many times while it works on a project:
+/// build, check, test, lint and format it, install what it lists, commit. A fixed list.
+fn project_command(words: &[Word], ctx: &Ctx) -> bool {
+    let exact = |i: usize| words.get(i).filter(|w| !w.glob && !w.tilde && !w.escaped).map_or("", |w| w.text.as_str());
+    // How many words name the command, what is known of the rest, and of what follows `--`
+    let (named, known, handed_on) = match [exact(0), exact(1)] {
+        ["pytest", _] => (1, PYTEST, None),
+        ["tsc", _] => (1, TSC, None),
+        ["eslint", _] => (1, ESLINT, None),
+        ["prettier", _] => (1, PRETTIER, None),
+        ["cargo", "build" | "check"] => (2, CARGO, None),
+        ["cargo", "clippy"] => (2, CARGO, Some(LINTS)),
+        ["cargo", "fmt"] => (2, CARGO_FMT, Some(FMT_CHECK)),
+        ["cargo", "test"] => (2, CARGO_TEST, Some(TEST_BINARY)),
+        ["cargo", "nextest"] if exact(2) == "run" => (3, CARGO_TEST, Some(TEST_BINARY)),
+        ["go", "build" | "test" | "vet"] => (2, GO, None),
+        // `yarn ci` would run a script of that name
+        ["npm" | "pnpm" | "yarn", "install"] | ["npm" | "pnpm", "ci"] => (2, INSTALL, None),
+        ["npm" | "pnpm" | "yarn", "test"] => (2, PACKAGE_SCRIPT, None),
+        ["npm" | "pnpm" | "yarn", "run"] if SCRIPTS.contains(&exact(2)) => (3, PACKAGE_SCRIPT, None),
+        ["git", "add"] => (2, GIT_ADD, Some(FILES)),
+        ["git", "commit"] => (2, GIT_COMMIT, Some(FILES)),
+        _ => return false,
+    };
+    let args = &words[named..];
+    // With no message git starts the person's editor
+    let says = |w: &Word| ["--no-edit", "-F"].contains(&w.text.as_str()) || w.text.starts_with("--message") || w.text.starts_with("--file") || w.text.starts_with('-') && !w.text.starts_with("--") && w.text.ends_with('m');
+    if exact(0) == "git" && exact(1) == "commit" && !args.iter().any(says) {
+        return false;
+    }
+    match args.iter().position(|w| w.text == "--") {
+        None => only_known(args, &known, ctx),
+        Some(i) => only_known(&args[..i], &known, ctx) && handed_on.is_some_and(|k| only_known(&args[i + 1..], &k, ctx)),
+    }
+}
+
+/// Whether every one of `args` is in `known`, and every file they name is inside the folder.
+fn only_known(args: &[Word], known: &Known, ctx: &Ctx) -> bool {
+    let value = |w: &Word| !w.glob && !w.tilde && !w.text.is_empty() && !w.text.starts_with('-');
+    // Not `@options.txt` (options from a file) or git's `:/` (from the top of its repository)
+    let inside = |w: &Word| {
+        // pytest's `tests/a.py::test_x`
+        let file = Word { text: w.text.split("::").next().unwrap_or_default().to_string(), ..w.clone() };
+        !w.text.is_empty() && !w.text.starts_with(['-', '@', ':']) && !w.text.contains("://") && path_inside(&as_path(&file), ctx).is_ok()
+    };
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let text = arg.text.as_str();
+        let fits = if !text.starts_with('-') {
+            let project = text.starts_with('.') || text.ends_with(".go");
+            known.rest != Rest::Nothing && inside(arg) && (known.rest != Rest::GoCode || project)
+        } else if known.flags.contains(&text) {
+            true
+        } else {
+            let (name, given) = text.split_once('=').map_or((text, None), |(name, v)| (name, Some(Word { text: v.to_string(), ..arg.clone() })));
+            let (free, path) = (known.values.contains(&name), known.paths.contains(&name));
+            (free || path) && given.or_else(|| args.next().cloned()).is_some_and(|v| value(&v) && (free || inside(&v)))
+        };
+        if !fits {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether `command` only changes files inside `folder`, as in [`changes_only_inside`], or also runs
+/// the project's own everyday commands there ([`project_command`]). Those run code kwnt can't see
+/// (tests, install scripts, commit hooks), and that code could do more. They pass because a bot runs
+/// them again and again within one turn anyway. Nothing in front of them (`VAR=x`, `time`).
+pub fn works_only_inside(command: &str, folder: &Path) -> bool {
+    let Ok(toks) = lex(command) else { return false };
+    let no_lookup = |_: &str, _: u16| None;
+    let mut ctx = Ctx { folder, cwd: folder.to_path_buf(), light: None, reading: false, resolve: &no_lookup, depth: 0, windows: cfg!(windows) };
+    let mut simple: Vec<Word> = Vec::new();
+    let mut toks = toks.into_iter();
+    let mut any = false;
+    loop {
+        match toks.next() {
+            Some(Tok::Word(w)) => simple.push(w),
+            Some(Tok::Dup) => {}
+            Some(Tok::Redirect) => match toks.next() {
+                Some(Tok::Word(file)) if path_inside(&file, &ctx).is_ok() => {}
+                _ => return false,
+            },
+            end @ (Some(Tok::Sep) | None) => {
+                let words = std::mem::take(&mut simple);
+                any |= !words.is_empty();
+                // The second also follows a `cd`
+                if !project_command(&words, &ctx) && !(simple_changes_files(&words) && simple_command(&words, &mut ctx).is_ok()) {
+                    return false;
+                }
+                if end.is_none() {
+                    return any;
+                }
+            }
+        }
+    }
 }
 
 fn check(command: &str, folder: &Path, windows: bool) -> Verdict {
@@ -3521,6 +3724,48 @@ mod tests {
             "sort --compress-program=./x run.sh", "sed s/a/b/e run.sh", "tee $OUT", "RUST_LOG=1 touch x", "", "find . -delete",
         ] {
             assert!(!changes_only_inside(cmd, &ws), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn a_projects_everyday_commands_count_as_work_inside_the_folder() {
+        let (_tmp, ws) = folder();
+        for cmd in [
+            "cargo build --release", "cargo check --workspace --all-targets", "cargo test", "cargo test -p kwnt my_test -- --nocapture --test-threads=1",
+            "cargo nextest run --no-fail-fast", "cargo clippy --all-targets -- -D warnings", "cargo fmt --all -- --check", "cargo fmt",
+            "cargo test --manifest-path src/Cargo.toml --target-dir target",
+            "go build ./...", "go test -race -run 'TestX$' -count=1 ./src", "go vet ./...",
+            "pytest", "pytest -q tests/test_a.py::test_b -k 'a and not b' --maxfail=1", "tsc --noEmit -p .", "eslint . --fix --max-warnings 0", "prettier --write src",
+            "npm install", "npm ci --no-audit", "npm test", "npm run build", "pnpm install --frozen-lockfile", "pnpm run typecheck", "yarn install", "yarn test", "yarn run lint",
+            "git add -A", "git add src/main.rs run.sh", "git commit -m 'Fix the path /etc/x, see a@b.co'", "git commit -am done", "git add -- run.sh",
+            // Together with what stays in the folder anyway
+            "cd src && cargo test 2>&1 | tail -20", "cargo test > out.txt", "mkdir -p out; npm run build && git add -A && git commit -m x", "touch a.txt", "git status",
+        ] {
+            assert!(works_only_inside(cmd, &ws), "{cmd}");
+        }
+        for cmd in [
+            // Reaches others, or a command not on the list
+            "git push", "npm publish", "npm run deploy", "npm run release", "npm run test:e2e", "npm start", "yarn deploy", "yarn ci", "cargo publish", "cargo run",
+            "cargo install x", "cargo nextest", "cargo nextest archive", "go run .", "go install ./...", "go generate ./...", "npx eslint .", "make", "make test", "./run.sh",
+            "bash run.sh", "python3 -m pytest", "docker build .", "psql -c x", "curl https://example.com", "git checkout -b x", "git", "npm", "npm run", "cargo", "",
+            // One such part is enough
+            "cargo test && git push", "npm test; npm publish", "cargo test | mail a@b.co", "npm run build && ./run.sh", "cargo test & curl https://example.com",
+            // An option that starts another program, leads out, or that kwnt doesn't know
+            "git -c core.hooksPath=/tmp/h commit -m x", "git -C /tmp commit -m x", "git -C src add x", "git commit --template=/tmp/x", "git commit",
+            "git commit -F /etc/passwd", "git add ../x", "git add :/", "git add /tmp/x", "cargo --config x test", "cargo test --config build.rustc-wrapper=./x", "cargo +nightly test",
+            "cargo test --manifest-path /tmp/Cargo.toml", "cargo test --manifest-path=../Cargo.toml", "cargo build --target-dir /tmp/t", "cargo build --target-dir",
+            "cargo clippy -- -C linker=./x", "cargo fmt -- --config-path /tmp", "cargo check -- x", "go test -exec ./x ./...", "go build -toolexec=./x ./...", "go build -o /tmp/x .",
+            "go test -C /tmp ./...", "go vet -vettool=./x ./...", "go build example.com/x", "npm --prefix /tmp test", "npm test --prefix /tmp", "npm run build --prefix=/tmp",
+            "npm test -- a@b.co", "npm install left-pad", "npm install -g x", "npm install ../lib", "npm install --script-shell=./x", "pnpm -C /tmp test", "yarn --cwd /tmp test",
+            "pytest -p evil", "pytest --rootdir=/tmp", "pytest --rootdir /tmp", "pytest -c /tmp/x.ini", "pytest /tmp/t", "pytest ../t", "eslint -c /tmp/x.js .", "eslint --rulesdir x .",
+            "eslint -f ./x.js .", "eslint -o /tmp/x .", "prettier --plugin=./x.js -w .", "prettier -w ~/x", "tsc --outDir /tmp/x", "tsc @/tmp/options",
+            // Something in front, or can't be read whole
+            "RUSTC_WRAPPER=./x cargo test", "CI=1 npm test", "time cargo test", "env cargo test", "./cargo test", "/tmp/cargo test", "cargo test > /tmp/x", "cargo test > ../x",
+            "cd .. && cargo test", "cd /tmp && npm test", "git commit -m \"$(cat x)\"", "cargo test\ngit push", "cargo te*",
+            // A comment ends with its line
+            "cargo test # run the tests\ngit push", "git add -A # all of it\ngit commit -m x\n./deploy.sh",
+        ] {
+            assert!(!works_only_inside(cmd, &ws), "{cmd}");
         }
     }
 

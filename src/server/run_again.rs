@@ -120,7 +120,7 @@ const BOARD_NOTES: &[&str] = &["task_claim", "task_update", "task_attach_evidenc
 fn stays_in_the_task(name: &str, args: &Value, cwd: Option<&Path>, task_folder: &Path) -> bool {
     use crate::mcp::{builtin_tools::is_inside, is_own_server, shell_risk, split_tool_name};
     if let Some(command) = shell_command(name, args) {
-        return cwd.is_some_and(|c| c.starts_with(task_folder) && shell_risk::changes_only_inside(command, c));
+        return cwd.is_some_and(|c| c.starts_with(task_folder) && shell_risk::works_only_inside(command, c));
     }
     let inside = |path: &Value| {
         path.as_str().filter(|p| !p.is_empty()).is_some_and(|p| match cwd {
@@ -651,8 +651,12 @@ mod tests {
             ("claude attaches evidence", claude("mcp__kwnt_tools__task_attach_evidence", json!({"task_id": "t", "kind": "note"})), false),
             ("claude writes elsewhere", claude("Write", json!({"file_path": outside, "content": "x"})), true),
             ("claude writes no known file", claude("Write", json!({"content": "x"})), true),
-            ("claude runs the tests", claude("Bash", json!({"command": "cargo test"})), true),
-            ("claude commits", claude("Bash", json!({"command": "git commit -am done"})), true),
+            ("claude runs the tests", claude("Bash", json!({"command": "cargo test 2>&1 | tail -5"})), false),
+            ("claude installs what the project lists", claude("Bash", json!({"command": "npm install"})), false),
+            ("claude commits", claude("Bash", json!({"command": "git add -A && git commit -m done"})), false),
+            ("claude tests and pushes", claude("Bash", json!({"command": "cargo test && git push"})), true),
+            ("claude deploys", claude("Bash", json!({"command": "npm run deploy"})), true),
+            ("claude reads a page with curl", claude("Bash", json!({"command": "curl https://example.com"})), true),
             ("claude pushes", claude("Bash", json!({"command": "git push"})), true),
             ("claude posts", claude("Bash", json!({"command": "curl -d a=b https://example.com"})), true),
             ("claude asks for a check", claude("mcp__kwnt_tools__task_request_check", json!({"task_id": "t"})), true),
@@ -660,6 +664,8 @@ mod tests {
             ("another server's tool of the board's name", claude("mcp__x__task_update", json!({})), true),
             ("codex looks around", codex(shell("git status")), false),
             ("codex changes files there", codex(changed(&[&inside, &work.join("b.md")])), false),
+            ("codex runs the tests", codex(shell("npm test")), false),
+            ("codex pushes", codex(shell("git push")), true),
             ("codex runs a script", codex(shell("./report.sh")), true),
             ("codex changes a file elsewhere too", codex(changed(&[&inside, &outside])), true),
             ("codex says no file", codex(json!({"id": "s1", "type": "file_change", "changes": []})), true),
