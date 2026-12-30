@@ -334,13 +334,16 @@ export const AlwaysAllowedList: React.FC<{
     setError(null);
     setDone(null);
     try {
-      const left = await alwaysAllowedApi.revoke(kwantId, one);
+      const { left, stillAllowed } = await alwaysAllowedApi.revoke(kwantId, one);
       setRows(left);
       setDone(
         one
-          ? one.scope === 'team'
+          ? stillAllowed
+            ? // Another answer still covers it, so it won't ask yet
+              'Taken back.'
+            : one.scope === 'team'
             ? `Taken back. Every bot in ${one.team_name} asks again before ${grantText(grantRowParts(one))}.`
-            : one.scope === 'bot'
+            : grantRowParts(one)
             ? `Taken back. ${kwantName} asks again before ${grantText(grantRowParts(one))} ${grantWhere(one)}.`
             : `Taken back. ${kwantName} asks again before it can ${grantName(one).toLowerCase()} ${grantWhere(one)}.`
           : teams.length

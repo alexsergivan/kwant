@@ -125,3 +125,6 @@ mod answer_whose_turn_cant_begin_test;
 
 // Groups 5 and 6: a hand-off whose teammate waits for a step only the person can do
 mod hand_off_waits_for_your_step_test;
+
+// What an "Always allow" covers
+mod always_allow_app_action_test;
