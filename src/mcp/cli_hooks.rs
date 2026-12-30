@@ -21,9 +21,10 @@
 //! model reads "Image saved in this chat as …" instead of the base64. That hook waits longer
 //! ([`MEDIA_HOOK_SECS`]): a delivery download may take up to a minute.
 //!
-//! Before Bash and before the bot's own MCP servers' tools the hook also answers `ask` ([`asks`]) for a
-//! call kwnt has a question about (a payment, a production step, a lock), and when kwnt gives no answer
-//! in time it says `ask` by itself ([`asking_command`]). It never says `allow`.
+//! Before Bash, a file write and the bot's own MCP servers' tools the hook also answers `ask` ([`asks`])
+//! for a call kwnt has a question about (a payment, a production step, a lock, a bot's tool settings),
+//! and when kwnt gives no answer in time it says `ask` by itself ([`asking_command`], on Windows
+//! [`answered_hook`]). It never says `allow`.
 //!
 //! Every other hook never blocks a turn on its own error: `curl -sf -m 2 … || true` exits 0 with no output
 //! when kwnt is unreachable, slow, or answers with an error, and claude then runs the call as usual.
@@ -36,6 +37,7 @@ use super::shell_risk;
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// The hook events kwnt asks claude to post.
 pub const HOOK_EVENTS: [&str; 3] = ["PreToolUse", "PostToolUse", "PostToolUseFailure"];
@@ -44,13 +46,17 @@ pub const HOOK_EVENTS: [&str; 3] = ["PreToolUse", "PostToolUse", "PostToolUseFai
 /// have 18a's). claude's matcher is a JavaScript regular expression.
 pub const BUILTIN_MATCHER: &str = "^(?!mcp__)";
 
-/// What the hooks for every other tool match before a call: claude's own tools but Bash.
-pub const OTHERS_MATCHER: &str = "^(?!mcp__|Bash$)";
+/// What the hooks for every other tool match before a call: claude's own tools but Bash and [`WRITE_TOOLS`].
+pub const OTHERS_MATCHER: &str = "^(?!mcp__|(?:Bash|Write|Edit|MultiEdit|NotebookEdit)$)";
 
-/// Bash, and with `servers` the bot's MCP servers' tools too (not kwnt's own, [`MCP_MATCHER`]): the
-/// calls the asking hook is for.
+/// Bash and [`WRITE_TOOLS`], and with `servers` the bot's MCP servers' tools too (not kwnt's own,
+/// [`MCP_MATCHER`]): the calls the asking hook is for.
 fn asking_matcher(servers: bool) -> &'static str {
-    if servers { "^(?:Bash$|mcp__(?!kwnt(?:_tools)?__))" } else { "^Bash$" }
+    if servers {
+        "^(?:(?:Bash|Write|Edit|MultiEdit|NotebookEdit)$|mcp__(?!kwnt(?:_tools)?__))"
+    } else {
+        "^(?:Bash|Write|Edit|MultiEdit|NotebookEdit)$"
+    }
 }
 
 /// Seconds the asking hook waits for kwnt. Longer than the others: past it claude asks about a call
@@ -124,17 +130,53 @@ fn hook_entry(curl_config: &Path, secs: u64, timeout: u64, windows: bool) -> Val
     })
 }
 
-/// [`asking_command`] as a hook for claude.
+/// The hidden command the asking hook starts on Windows, with the curl config's path after it.
+pub const ASK_COMMAND: &str = "claude-hook";
+
+/// [`asking_command`] as a hook for claude. On Windows, where no shell is sure to be there and curl
+/// has no words of its own, it is this program with [`ASK_COMMAND`].
 fn asking_entry(curl_config: &Path, windows: bool) -> Value {
     let timeout = ASK_HOOK_SECS + 5;
     if windows {
-        return hook_entry(curl_config, ASK_HOOK_SECS, timeout, windows);
+        let me = std::env::current_exe().map_or_else(|_| "kwnt.exe".into(), |p| p.to_string_lossy().into_owned());
+        return json!({"type": "command", "command": me, "args": [ASK_COMMAND, curl_config.to_string_lossy()], "timeout": timeout});
     }
     json!({"type": "command", "command": asking_command(curl_config), "timeout": timeout})
 }
 
+/// Whether this program was started as [`ASK_COMMAND`], and then its answer is printed. Comes first in
+/// the `main` of both programs kwnt runs in (`kwnt` and the desktop app): it opens and logs nothing.
+pub fn answered_hook() -> bool {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_none_or(|a| a != ASK_COMMAND) {
+        return false;
+    }
+    let config = PathBuf::from(args.next().unwrap_or_default());
+    let _ = std::io::stdout().write_all(answer_or_ask(config, std::io::stdin(), Duration::from_secs(ASK_HOOK_SECS)).as_bytes());
+    true
+}
+
+/// kwnt's answer to the call in `payload`, or [`asks`] when none came whole within `wait`.
+fn answer_or_ask(curl_config: PathBuf, mut payload: impl std::io::Read + Send + 'static, wait: Duration) -> String {
+    let post = move || -> Option<String> {
+        let text = std::fs::read_to_string(curl_config).ok()?;
+        let url = text.trim().strip_prefix("url = \"")?.strip_suffix('"')?.replace("\\\"", "\"").replace("\\\\", "\\");
+        let mut body = Vec::new();
+        payload.read_to_end(&mut body).ok()?;
+        // Straight to kwnt on this computer, like the sign-in helper
+        let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(wait).build().ok()?;
+        tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?.block_on(async {
+            let answer = client.post(url).header("Content-Type", "application/json").body(body).send().await.ok()?;
+            if answer.status().is_success() { answer.text().await.ok() } else { None }
+        })
+    };
+    let (done, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done.send(post()));
+    answer.recv_timeout(wait).ok().flatten().unwrap_or_else(|| asks().to_string())
+}
+
 /// The `hooks` object merged into the turn's one `--settings`: the repeat guard's hooks for
-/// claude's own tools (`builtins`), the asking hook for Bash and, with `servers`, the bot's MCP tools,
+/// claude's own tools (`builtins`), the asking hook for Bash, file writes and, with `servers`, the bot's MCP tools,
 /// and 26h's media hook for those (`media`). With any of them the settings also say hooks are on.
 pub fn settings(curl_config: &Path, builtins: bool, servers: bool, media: bool) -> Value {
     settings_on(curl_config, builtins, servers, media, cfg!(windows))
@@ -670,12 +712,13 @@ mod tests {
         let entries = |v: &Value| -> Vec<Value> { v["hooks"].as_object().unwrap().values().flat_map(|e| e.as_array().unwrap().clone()).collect() };
         assert_eq!(entries(&v).len(), HOOK_EVENTS.len() + 2, "the repeat guard's three, the asking hook and the media hook");
         for e in entries(&v) {
-            let (secs, timeout) = match e["matcher"].as_str().unwrap() {
-                MCP_MATCHER => (MEDIA_HOOK_SECS, MEDIA_HOOK_SECS + 5),
-                m if m == asking_matcher(true) => (ASK_HOOK_SECS, ASK_HOOK_SECS + 5),
-                _ => (2, HOOK_TIMEOUT_SECS),
-            };
             let h = &e["hooks"][0];
+            if e["matcher"] == asking_matcher(true) {
+                let me = std::env::current_exe().unwrap();
+                assert_eq!(h, &json!({"type": "command", "command": me, "args": [ASK_COMMAND, path], "timeout": ASK_HOOK_SECS + 5}), "kwnt itself");
+                continue;
+            }
+            let (secs, timeout) = if e["matcher"] == MCP_MATCHER { (MEDIA_HOOK_SECS, MEDIA_HOOK_SECS + 5) } else { (2, HOOK_TIMEOUT_SECS) };
             assert!(h["command"].as_str().unwrap().ends_with("\\System32\\curl.exe"), "the program alone, by its full path: {h}");
             let secs = secs.to_string();
             let want = ["-sf", "-m", &secs, "-H", "Content-Type: application/json", "--data-binary", "@-", "-K", path.to_str().unwrap()];
@@ -730,23 +773,70 @@ mod tests {
     }
 
     #[test]
-    fn the_asking_hook_takes_bash_and_the_bots_servers() {
+    fn the_asking_hook_takes_bash_file_writes_and_the_bots_servers() {
         let path = Path::new("/d/it's/claude-hook-1.curl");
-        for (servers, matcher) in [(false, "^Bash$"), (true, "^(?:Bash$|mcp__(?!kwnt(?:_tools)?__))")] {
-            let v = settings(path, true, servers, false);
-            let pre = v["hooks"]["PreToolUse"].as_array().unwrap();
-            assert_eq!(pre.len(), 2, "{pre:?}");
-            assert_eq!(pre[1]["matcher"], matcher);
-            assert_eq!(v["disableAllHooks"], false);
-            let h = &pre[1]["hooks"][0];
-            assert!(h["timeout"].as_u64().unwrap() > ASK_HOOK_SECS, "claude waits longer than the hook: {h}");
-            assert_eq!(h["command"], asking_command(path));
+        let own = "(?:Bash|Write|Edit|MultiEdit|NotebookEdit)$";
+        for (servers, matcher) in [(false, format!("^{own}")), (true, format!("^(?:{own}|mcp__(?!kwnt(?:_tools)?__))"))] {
+            for windows in [false, true] {
+                let v = settings_on(path, true, servers, false, windows);
+                let pre = v["hooks"]["PreToolUse"].as_array().unwrap();
+                assert_eq!(pre.len(), 2, "{pre:?}");
+                assert_eq!(pre[0]["matcher"], format!("^(?!mcp__|{own})"), "every other tool of claude's");
+                assert_eq!(pre[1]["matcher"], matcher);
+                assert_eq!(v["disableAllHooks"], false);
+                let h = &pre[1]["hooks"][0];
+                assert!(h["timeout"].as_u64().unwrap() > ASK_HOOK_SECS, "claude waits longer than the hook: {h}");
+                assert_eq!(h.get("args").is_none(), !windows, "{h}");
+                assert!(windows || h["command"] == asking_command(path), "{h}");
+            }
         }
+        assert!(WRITE_TOOLS.iter().all(|t| own.contains(t)));
         assert_eq!(
             asking_command(path),
             "if out=$(curl -sf -m 10 -H 'Content-Type: application/json' --data-binary @- -K '/d/it'\\''s/claude-hook-1.curl'); then printf '%s' \"$out\"; else echo \
 '{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"ask\"}}'; fi"
         );
+    }
+
+    /// What the asking hook prints on Windows, tried on every system.
+    #[test]
+    fn the_hidden_command_prints_kwnts_answer_or_asks() {
+        use std::io::Read;
+        let dir = tempfile::tempdir().unwrap();
+        let config = |at: std::net::SocketAddr| write_curl_config(dir.path(), &format!("http://{at}/api/mcp/permission/tok")).unwrap();
+        let long = Duration::from_secs(10);
+        // One connection, answered with `reply` once the whole call is in
+        let run = |reply: &'static str| {
+            let kwnt = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let at = kwnt.local_addr().unwrap();
+            let served = std::thread::spawn(move || {
+                let (mut call, _) = kwnt.accept().unwrap();
+                let (mut seen, mut part) = (Vec::new(), [0; 1024]);
+                while !seen.ends_with(b"{\"a\":1}") {
+                    let n = call.read(&mut part).unwrap();
+                    assert!(n > 0, "cut off");
+                    seen.extend(&part[..n]);
+                }
+                call.write_all(reply.as_bytes()).unwrap();
+                String::from_utf8(seen).unwrap()
+            });
+            let said = answer_or_ask(config(at).path.clone(), &b"{\"a\":1}"[..], long);
+            // A call that never came fails the test instead of leaving it waiting
+            let _ = std::net::TcpStream::connect(at);
+            let seen = served.join().unwrap().to_lowercase();
+            assert!(seen.starts_with("post /api/mcp/permission/tok/hook http/1.1") && seen.contains("content-type: application/json"), "{seen}");
+            said
+        };
+        let ask = asks().to_string();
+        assert_eq!(run("HTTP/1.1 200 OK\r\ncontent-length: 4\r\nconnection: close\r\n\r\n{\"\"}"), "{\"\"}", "kwnt's own answer");
+        assert_eq!(run("HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n"), "", "nothing to ask");
+        assert_eq!(run("HTTP/1.1 404 Not Found\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}"), ask, "the turn is over");
+        assert_eq!(run("HTTP/1.1 200 OK\r\ncontent-length: 40\r\nconnection: close\r\n\r\n{\"\"}"), ask, "cut off");
+        let slow = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        assert_eq!(answer_or_ask(config(slow.local_addr().unwrap()).path.clone(), &b"{}"[..], Duration::from_millis(300)), ask, "too slow");
+        let gone = write_curl_config(dir.path(), "http://127.0.0.1:1/x").unwrap();
+        assert_eq!(answer_or_ask(gone.path.clone(), &b"{}"[..], long), ask, "nobody there");
+        assert_eq!(answer_or_ask(dir.path().join("none.curl"), &b"{}"[..], long), ask, "no config");
     }
 
     #[test]
