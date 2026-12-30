@@ -2394,9 +2394,13 @@ impl BrowserController {
         if self.popups.is_watching() {
             return;
         }
-        let Some(browser_ws) = self.browser_ws().await else { return };
+        // the list says in which order the pages came to the front, which the watch isn't told
+        let (browser_ws, listed) = tokio::join!(self.browser_ws(), self.devtools_json("/json/list"));
+        let Some(browser_ws) = browser_ws else { return };
+        let listed = listed.unwrap_or_default();
+        let newest_first = listed.as_array().into_iter().flatten().filter_map(|page| page["id"].as_str().map(str::to_string)).collect();
         super::identity::keep(browser_ws.clone()).await;
-        self.popups.watch(browser_ws).await;
+        self.popups.watch(browser_ws, newest_first).await;
     }
 
     /// The DevTools target id of this controller's page (the bot's page, never a popup it opened:
