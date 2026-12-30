@@ -532,8 +532,8 @@ pub enum ApprovalOutcome {
     /// 27b: the person already declined a call of this kind in this chat ([`declined`]), so it was
     /// refused with no card. Recorded as `denied`.
     DeclinedBefore,
-    /// A click or key in kwant's browser whose page couldn't be read first: the step wasn't done and
-    /// nobody was asked. Recorded as `error`: it is no answer of the person's.
+    /// A click or key in kwant's browser whose page couldn't be opened or read first: the step wasn't
+    /// done and nobody was asked. Recorded as `error`: it is no answer of the person's.
     Unread,
 }
 
@@ -1013,6 +1013,7 @@ If what they said points to another way, you may try that; it will ask them agai
         assert_eq!(ApprovalOutcome::DeclinedBefore.refusal_text(), DECLINED_BEFORE_TEXT);
         assert_eq!(ApprovalOutcome::DeclinedBefore.record_status(), "denied");
         assert!(!ApprovalOutcome::DeclinedBefore.allowed());
+        assert!(missed_status("denied") && !reminds("denied"));
     }
 
     /// A step on a page that couldn't be read ends like one on a tab that doesn't answer: a failed
@@ -1029,7 +1030,6 @@ If what they said points to another way, you may try that; it will ask them agai
         })
         .await;
         assert_eq!(outcome.refusal(text.as_deref()), "stopped");
-        assert!(missed_status("denied") && !reminds("denied"));
     }
 
     fn input(json: Value) -> McpServerInput {
