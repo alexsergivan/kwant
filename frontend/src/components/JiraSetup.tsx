@@ -180,7 +180,7 @@ const JiraSetupLayer: React.FC<{
 
 const fl = 'block mt-2.5 mb-1 text-meta leading-[18px] font-medium text-zinc-200';
 const inp = (bad: boolean) =>
-  `w-full h-9 px-2.5 rounded-lg border bg-zinc-950 text-zinc-100 font-mono text-ui placeholder:text-zinc-500 focus:outline-none focus:border-accent focus:ring-2 focus:ring-accent/55 focus:ring-offset-2 focus:ring-offset-zinc-900 ${bad ? 'border-bad/70' : 'border-zinc-800'}`;
+  `w-full h-9 px-2.5 rounded-lg border bg-zinc-950 text-zinc-100 font-mono text-ui placeholder:text-zinc-500 ${bad ? 'border-bad' : 'border-zinc-800 focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/55 focus:ring-offset-2 focus:ring-offset-zinc-900'}`;
 const help = 'mt-1.5 text-meta leading-[17px] text-zinc-400';
 const textBtn = 'text-meta font-medium text-accent-ink hover:text-accent-ink focus:outline-none focus-visible:underline';
 const ghostBtn = 'h-9 px-3 rounded-lg text-ui font-medium text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-50';
@@ -968,7 +968,7 @@ export const JiraSetupForm: React.FC<{
                     <li key={u.id} role="option" aria-selected={false}>
                       <button
                         type="button"
-                        className="w-full text-left px-2.5 py-1.5 text-ui text-zinc-200 hover:bg-zinc-800"
+                        className="w-full text-left px-2.5 py-1.5 text-ui text-zinc-200 hover:bg-zinc-800 focus-visible:-outline-offset-2"
                         onClick={() => (setAssignee({ id: u.id, name: u.display_name }), setUserQuery(''))}
                       >
                         {u.display_name}

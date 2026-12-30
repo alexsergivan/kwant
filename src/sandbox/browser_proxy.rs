@@ -294,10 +294,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_closed_port_is_reported_unreachable_with_no_addresses() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
-        let facts = probe(&ok(&format!("socks5://127.0.0.1:{port}"))).await;
+        // Held without listening until the test ends, so nothing else gets the port
+        let held = tokio::net::TcpSocket::new_v4().unwrap();
+        held.set_reuseaddr(false).unwrap();
+        held.bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let facts = probe(&ok(&format!("socks5://{}", held.local_addr().unwrap()))).await;
         assert!(!facts.reachable);
         assert_eq!(facts.proxied_ip, None);
     }
