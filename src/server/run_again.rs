@@ -1,4 +1,6 @@
-//! Whether kwant may start a failed routine run again by itself (AutoFix's `routine` retry).
+//! Whether kwant may start a failed routine run again by itself (AutoFix's `routine` retry), or run
+//! the turn of a routine, a hand-off or a board task again inside its run (after a look at a busy
+//! browser, [`super::busy_retry::unwatched`]).
 //!
 //! The rule: only when every step of the run just read something. Each turn that works for the run
 //! (its first, its busy retries, its continuations and a held reply's second go) notes its first
@@ -9,8 +11,10 @@
 //!
 //! What only reads is decided by [`only_reads`]. It fails closed: a name kwant doesn't know, or a
 //! command it didn't see whole, counts as a step that did something. A step that never ran doesn't
-//! count ([`super::activity::TurnActivity::never_ran`]).
+//! count ([`super::activity::TurnActivity::never_ran`]), nor does one the browser was too busy to take
+//! ([`RunSteps::ended`]).
 
+use super::busy_retry::Step as BusyStep;
 use super::AppState;
 use crate::db::Database;
 use crate::drivers::events::RuntimeEvent;
@@ -56,6 +60,11 @@ pub fn check_first(why: Option<&str>) -> String {
         Some(why) => format!("{CHECK_FIRST} Why it failed: {why}"),
         None => CHECK_FIRST.to_string(),
     }
+}
+
+/// The reason in a text [`check_first`] made; `None` for any other text.
+pub fn reason_in(text: &str) -> Option<&str> {
+    text.strip_prefix(CHECK_FIRST)?.strip_prefix(" Why it failed: ")
 }
 
 /// Reading tools past [`super::restart_resume::reads_by_name`]: kwant's own page fetch (a plain GET, as
@@ -168,19 +177,36 @@ pub async fn acted(state: &AppState, run_id: &str) -> bool {
     unsaved().contains(run_id) || state.db.run_acted(run_id).await.unwrap_or(true)
 }
 
-/// Watches the steps of one turn that works for a routine run.
+/// Watches the steps of one turn that nobody watches: a routine run's, a hand-off's or a board task's.
 pub(super) struct RunSteps {
-    run_id: String,
+    /// The routine run it works for, if any: the note is saved with that.
+    run_id: Option<String>,
     turn_id: String,
     folder: Option<PathBuf>,
-    /// This turn's steps that count, oldest first: the engine's id for the call, and the tool.
-    did: Vec<(String, String)>,
+    /// This turn's steps that count, oldest first.
+    did: Vec<Did>,
+}
+
+struct Did {
+    /// The engine's id for the call.
+    id: String,
+    tool: String,
+    /// Its tool and arguments as a browser call has them.
+    call: BusyStep,
+    failed: bool,
+}
+
+impl Did {
+    fn new(id: String, tool: &str, args: &Value) -> Self {
+        let call = BusyStep::of(tool.rsplit("__").next().unwrap_or(tool), args);
+        Self { id, tool: tool.to_string(), call, failed: false }
+    }
 }
 
 impl RunSteps {
-    pub(super) fn new(run_id: &str, turn_id: &str, folder: Option<&Path>) -> Self {
+    pub(super) fn new(run_id: Option<&str>, turn_id: &str, folder: Option<&Path>) -> Self {
         Self {
-            run_id: run_id.to_string(),
+            run_id: run_id.map(str::to_string),
             turn_id: turn_id.to_string(),
             folder: crate::mcp::builtin_tools::canonical_folder(folder),
             did: Vec::new(),
@@ -190,28 +216,54 @@ impl RunSteps {
     /// Takes an event of the turn, after `activity` has: a step that starts is noted with the run,
     /// and one that turned out not to run is taken back. One of a kind kwant doesn't know stays.
     pub(super) async fn saw(&mut self, db: &Database, activity: &super::activity::TurnActivity, event: &RuntimeEvent) {
-        let before = self.did.first().cloned();
+        let before = self.first();
         match event.unscoped() {
             RuntimeEvent::ToolCallPending { id, name, args } if !only_reads(name, args, self.folder.as_deref()) => {
-                self.did.push((id.clone(), name.clone()));
+                self.did.push(Did::new(id.clone(), name, args));
             }
-            RuntimeEvent::UnknownStep { kind } => self.did.push((format!("unknown {kind}"), kind.clone())),
-            RuntimeEvent::ToolCallCompleted { id, .. } if self.did.iter().any(|(d, _)| d == id) && activity.never_ran(id) => {
-                self.did.retain(|(d, _)| d != id);
+            RuntimeEvent::UnknownStep { kind } => self.did.push(Did::new(format!("unknown {kind}"), kind, &Value::Null)),
+            RuntimeEvent::ToolCallCompleted { id, .. } if self.did.iter().any(|d| &d.id == id) && activity.never_ran(id) => {
+                self.did.retain(|d| &d.id != id);
+            }
+            RuntimeEvent::ToolCallCompleted { id, result } => {
+                self.did.iter_mut().filter(|d| &d.id == id).for_each(|d| d.failed = result["status"] == "error");
+                return;
             }
             _ => return,
         }
-        let now = self.did.first().cloned();
-        if before == now {
-            return;
+        self.save(db, before).await;
+    }
+
+    /// The turn got through. Takes back the calls the browser was too busy to take
+    /// ([`super::busy_retry::never_happened`]), each once and only one the engine saw fail too, and
+    /// says whether any other step counts.
+    pub(super) async fn ended(&mut self, db: &Database) -> bool {
+        let before = self.first();
+        for step in super::busy_retry::never_happened(&self.turn_id) {
+            let same = |d: &Did| d.failed && d.call.tool == step.tool && d.call.args == step.args;
+            if let Some(i) = self.did.iter().rposition(same) {
+                self.did.remove(i);
+            }
         }
+        self.save(db, before).await;
+        !self.did.is_empty()
+    }
+
+    fn first(&self) -> Option<(String, String)> {
+        self.did.first().map(|d| (d.id.clone(), d.tool.clone()))
+    }
+
+    /// Saves this turn's first step with the routine's run, when it isn't `before` any more.
+    async fn save(&self, db: &Database, before: Option<(String, String)>) {
+        let now = self.first();
+        let Some(run_id) = self.run_id.as_deref().filter(|_| before != now) else { return };
         if let Some((_, tool)) = before {
-            if let Err(e) = db.forget_run_acted(&self.run_id, &mark(&self.turn_id, &tool)).await {
-                tracing::warn!(error = %e, run_id = %self.run_id, "could not take back a routine run's step");
+            if let Err(e) = db.forget_run_acted(run_id, &mark(&self.turn_id, &tool)).await {
+                tracing::warn!(error = %e, run_id, "could not take back a routine run's step");
             }
         }
         if let Some((_, tool)) = now {
-            note(db, &self.run_id, &self.turn_id, &tool).await;
+            note(db, run_id, &self.turn_id, &tool).await;
         }
     }
 }
@@ -281,7 +333,7 @@ mod tests {
         let run = db.start_routine_run("r1", "manual", "running", None).await.unwrap().id;
         let (tx, _) = tokio::sync::broadcast::channel(64);
         let tag = crate::drivers::events::TurnTag { turn_id: name.into(), kwant_id: "k".into(), context_id: "c".into(), thread_id: None };
-        let steps = RunSteps::new(&run, name, Some(dir));
+        let steps = RunSteps::new(Some(&run), name, Some(dir));
         (db, run, crate::server::activity::TurnActivity::start(tx, tag), steps)
     }
 
@@ -339,6 +391,55 @@ mod tests {
                 steps.saw(&db, &activity, &event).await;
             }
             assert_eq!(db.run_acted(&run).await.unwrap(), counts, "{lines:?}");
+        }
+    }
+
+    /// The engine reports the look the browser was too busy for as a call that failed.
+    #[tokio::test]
+    async fn a_call_the_busy_browser_never_took_does_not_count() {
+        let look = json!({"action": "scroll"});
+        let tool = "mcp__kwnt_tools__browser_act";
+        // Each call: its tool, its arguments and how the engine saw it end
+        type Calls<'a> = &'a [(&'a str, &'a Value, &'a str)];
+        let cases: [(&str, Calls, usize, bool); 6] = [
+            ("the look alone", &[(tool, &look, "error")], 1, false),
+            ("tried twice", &[(tool, &look, "error"), (tool, &look, "error")], 2, false),
+            ("one of two failed another way", &[(tool, &look, "error"), (tool, &look, "error")], 1, true),
+            ("the same step went through before", &[(tool, &look, "ok"), (tool, &look, "error")], 1, true),
+            ("after a script", &[("Bash", &json!({"command": "./report.sh"}), "ok"), (tool, &look, "error")], 1, true),
+            ("after a read", &[("WebSearch", &json!({"query": "news"}), "ok"), (tool, &look, "error")], 1, false),
+        ];
+        for (i, (what, calls, busy, counts)) in cases.into_iter().enumerate() {
+            let dir = tempfile::tempdir().unwrap();
+            let name = format!("run-again-busy-{i}");
+            let (db, run, activity, mut steps) = turn(dir.path(), &name).await;
+            // A hand-off's turn: the same steps, with no run to save them with
+            let mut unsaved = RunSteps::new(None, &name, Some(dir.path()));
+            for (n, (tool, args, status)) in calls.iter().enumerate() {
+                let id = format!("c{n}");
+                let start = RuntimeEvent::ToolCallPending { id: id.clone(), name: tool.to_string(), args: (*args).clone() };
+                let end = RuntimeEvent::ToolCallCompleted { id, result: json!({"status": status}) };
+                for event in [start, end] {
+                    activity.relay(&event);
+                    steps.saw(&db, &activity, &event).await;
+                    unsaved.saw(&db, &activity, &event).await;
+                }
+            }
+            for _ in 0..busy {
+                crate::server::busy_retry::note(&name, "browser_act", &look, true);
+            }
+            assert_eq!(steps.ended(&db).await, counts, "{what}");
+            assert_eq!(unsaved.ended(&db).await, counts, "{what}, not saved");
+            assert_eq!(db.run_acted(&run).await.unwrap(), counts, "{what}, with the run");
+            crate::server::busy_retry::take(&name);
+        }
+    }
+
+    #[test]
+    fn a_reason_is_read_only_from_a_text_that_says_to_check_first() {
+        assert_eq!(reason_in(&check_first(Some("it died"))), Some("it died"));
+        for other in [CHECK_FIRST, "it died", "Why it failed: it died"] {
+            assert_eq!(reason_in(other), None, "{other}");
         }
     }
 

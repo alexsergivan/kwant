@@ -213,11 +213,15 @@ pub const BUSY_FIX: &str = "The browser stayed busy. Let the other job finish or
 pub const BUSY_OUTWARD_FIX: &str = "A step that may reach outside met a busy browser. Check whether it went through, then press Retry.";
 
 /// The fix for kwnt's own give-up on a busy browser step ([`busy_retry::gave_up`]), read from a
-/// failure's summary or excerpt. Its retries already waited 1, then 2 minutes (or the step may
-/// have reached outside), so running the whole task again would only repeat that: AutoFix
-/// doesn't, whatever the class says (0.9.7, busy-retry-transient).
-fn busy_fix(summary: &str, excerpt: Option<&str>) -> Option<&'static str> {
-    Some(if busy_exit(summary, excerpt)? == busy_retry::Exit::Outward { BUSY_OUTWARD_FIX } else { BUSY_FIX })
+/// failure's summary or excerpt. Its retries already waited 1, then 2 minutes (or the step or
+/// one before it may have reached outside), so running the whole task again would only repeat
+/// that: AutoFix doesn't, whatever the class says (0.9.7, busy-retry-transient).
+pub(super) fn busy_fix(summary: &str, excerpt: Option<&str>) -> Option<&'static str> {
+    Some(match busy_exit(summary, excerpt)? {
+        busy_retry::Exit::Outward => BUSY_OUTWARD_FIX,
+        busy_retry::Exit::Acted => run_again::CHECK_FIRST,
+        _ => BUSY_FIX,
+    })
 }
 
 /// How a failure's run gave up on a busy browser step, if it did. The summary is cut short, so the
@@ -234,15 +238,15 @@ pub(super) async fn open_step(state: &AppState, task_id: &str) -> Result<Option<
 }
 
 /// Whether the task's latest run left a browser step open that may have reached outside
-/// ([`open_step`]), or failed on one, and nothing put the task back since: only the person can tell
-/// whether that step went through.
+/// ([`open_step`]), or failed on one or after a step that may have, and nothing put the task back
+/// since: only the person can tell whether that step went through.
 pub(super) async fn may_have_sent(state: &AppState, task_id: &str) -> Result<bool, DbError> {
     if state.db.open_browser_step(task_id).await?.is_some() {
         return Ok(true);
     }
     let failures = state.db.failures_of(task_id).await?;
-    let outward = failures.last().is_some_and(|f| busy_exit(&f.summary, f.excerpt.as_deref()) == Some(busy_retry::Exit::Outward));
-    Ok(outward && !state.db.put_back_since_failure(task_id).await?)
+    let check = failures.last().and_then(|f| busy_exit(&f.summary, f.excerpt.as_deref())).is_some_and(|exit| exit.check_first());
+    Ok(check && !state.db.put_back_since_failure(task_id).await?)
 }
 
 /// Whether the runner let go of `task` (`runner::after_turn`), now failed or blocked, and the
@@ -2067,6 +2071,11 @@ mod tests {
             assert_eq!(fix_of(&failure(class, "the turn failed", Some(&err))), Some(fix));
             assert!(fix.ends_with("then press Retry.") && !fix.contains("retry:"), "{fix}");
         }
+        // A look at a busy browser after a step that did something: the person checks that step first
+        let err = unwatched_failure(&step, &Exit::Acted);
+        let f = failure(classify("turn", "error", &err), &err, Some(&err));
+        assert_eq!((f.class.as_str(), f.summary.as_str()), ("transient", err.as_str()));
+        assert_eq!((strategy_of(&f), fix_of(&f)), ("none", Some(run_again::CHECK_FIRST)), "{err}");
         // Any other temporary error still waits and runs again, with no fix line
         let other = failure("transient", "rate limit exceeded, retry in 20s", None);
         assert_eq!((strategy_of(&other), fix_of(&other)), ("wait_and_retry", None));

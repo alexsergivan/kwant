@@ -427,8 +427,8 @@ fn last_attempt_reason(err: Option<&str>, denied: Option<&str>) -> String {
 /// lease is released (one attempt used). With AutoFix on, a task with attempts left parks in
 /// `failed` for it (§13), and the failure is recorded: the turn's error, a denied action since
 /// `started`, or a stall; a task left waiting on the person records `needs_input`. A turn that
-/// ended on a busy browser step that may have reached outside parks its task too, whatever
-/// AutoFix is set to: the person looks first, then retries it.
+/// ended on a busy browser step, when that or an earlier step may have reached outside, parks its
+/// task too, whatever AutoFix is set to: the person looks first, then retries it.
 pub async fn after_turn(state: &AppState, task_id: &str, err: Option<&str>, started: chrono::DateTime<chrono::Utc>) {
     super::lessons::note_self_check(state, task_id, started).await;
     // Waiting on nothing (its cards were answered or withdrawn) is still working: release it
@@ -468,10 +468,11 @@ pub async fn after_turn(state: &AppState, task_id: &str, err: Option<&str>, star
     let open = open.map(|step| format!("{step}: {}", err.unwrap_or("the runner turn ended without a review")));
     let err = open.as_deref().or(err);
     let parks = super::autofix::parks(state, &t, true).await;
-    // AutoFix wouldn't park it, but only the person can tell whether its last step went through
-    let check_first = !parks && t.attempts + 1 < t.max_attempts && err.and_then(busy_retry::gave_up) == Some(busy_retry::Exit::Outward);
-    let park = parks || check_first;
-    let reason = if check_first { super::autofix::BUSY_OUTWARD_FIX } else { "the runner turn ended without a review" };
+    // AutoFix wouldn't park it, but only the person can tell whether what it did went through
+    let to_check = err.filter(|e| busy_retry::gave_up(e).is_some_and(|exit| exit.check_first())).and_then(|e| super::autofix::busy_fix(e, None));
+    let check_first = to_check.filter(|_| !parks && t.attempts + 1 < t.max_attempts);
+    let park = parks || check_first.is_some();
+    let reason = check_first.unwrap_or("the runner turn ended without a review");
     let change = TaskChange { kind: "released".into(), reason: Some(reason.into()), attempt: true, ..Default::default() };
     let to = if park { "failed" } else { "ready" };
     if transition(state, &t.id, "working", to, Actor::Kwant, "kwant", change).await.is_err() {
