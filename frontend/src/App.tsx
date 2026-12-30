@@ -104,7 +104,7 @@ import { lifeEventOf, lifeStore, useLifeOn } from './life/lifeStore';
 import { lifeApi } from './life/settings';
 import { TG_EVENT, TelegramEventDetail, forThisSpace } from './telegram';
 import { approvalAction, grantOf } from './components/ModernApprovalCard';
-import { ChatApproval, OpenChat, addSettled, keepAllowedOnce, keepDenied, refusedFromRecords, settledByTime, settledFromRecords, withdrawApproval, approvalFromEvent, lateAnswerText, markApprovalWaiting, approvalsForChat, approvalsFromAway, awayTitle, syncApprovals, upsertApproval, withoutApproval } from './approvals';
+import { ChatApproval, OpenChat, addSettled, answeredByPerson, keepAllowedOnce, keepDenied, refusedFromRecords, settledByTime, settledFromRecords, withdrawApproval, approvalFromEvent, lateAnswerText, markApprovalWaiting, approvalsForChat, approvalsFromAway, awayTitle, syncApprovals, upsertApproval, withoutApproval } from './approvals';
 import type { AgentFormData } from './components/NewAgentModal';
 import { NewTeamModal } from './components/NewTeamModal';
 import { ReadyTeamsProvider, TeamNeedsTop, type ReadyTeam } from './components/ReadyTeams';
@@ -2295,6 +2295,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
             const { settled } = withdrawApproval(pendingRef.current, [], event.data);
             if (settled.length) setSettledApprovals((prev) => addSettled(prev, settled));
             dropApproval(event.data?.id);
+            // The server says this before it answers the press: its ask leaves the strip and the sidebar with the card.
+            if (typeof event.data?.id === 'string' && answeredByPerson(event.data)) setClearedAsks((prev) => clearAnswered(prev, event.data.id));
             break;
           }
           case 'telegram.status':

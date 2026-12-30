@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowUp, Check, ChevronLeft, ChevronRight, Globe, Hand, Inbox, Loader2, Play, Plug, Reply, RotateCcw, Square, type LucideIcon } from 'lucide-react';
 import type { AwayItem } from '../away';
 import { approvalLine } from '../approvals';
@@ -33,6 +33,9 @@ import { ModernAvatar } from './ModernAvatar';
 import { useMoreBelow } from './ScrollRow';
 import { PlainMessage } from './Message';
 import type { PlainError } from '../plainWords';
+
+/** The strip is drawn but hidden: it left its ask to a card on screen (ChatView). If that ask closes, nothing fades. */
+export const StripAside = createContext(false);
 
 export interface NeedsYouStripProps {
   /** The open asks in this chat, in the order of its bot's row (`asksHere`). Nothing shows when empty. */
@@ -255,6 +258,8 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCard
   // Leaving: the last ask fades for 120 ms (none under reduced motion) instead of vanishing mid-read.
   const [ghost, setGhost] = useState<AwayItem[] | null>(null);
   const prevAsks = useRef<AwayItem[]>(asks);
+  const aside = useContext(StripAside);
+  const wasAside = useRef(aside);
   // chat-gap-scroll: the fade's timer lives in a ref, not in the effect's cleanup. The parent passes a new `asks`
   // array on every render, so a cleanup-owned timer was cancelled by any re-render inside the 120 ms (the stream
   // starting, the inbox refetch) and the ghost stayed mounted, invisible and full height, above the composer.
@@ -283,7 +288,8 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCard
       hadFocus.current = false;
       if (!toCard || hadKeyFocus.current) focusComposer();
     }
-    if (toCard || !motionOk()) return;
+    // A strip nobody saw doesn't come back to fade: it would take its room above the composer and move the chat.
+    if (toCard || wasAside.current || !motionOk()) return;
     setGhost(before);
     stopGhostTimer();
     ghostTimer.current = window.setTimeout(() => {
@@ -291,6 +297,10 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCard
       setGhost(null);
     }, 120);
   }, [asks]);
+  // After the effect above: it asks how the strip stood before this update.
+  useLayoutEffect(() => {
+    wasAside.current = aside;
+  }, [aside]);
 
   // Another chat starts at its first ask. In an open one the ask on screen stays, whatever arrives. While the last chat's
   // strip fades out it is still that chat's, so its ask stays too.
