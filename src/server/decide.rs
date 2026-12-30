@@ -194,6 +194,25 @@ const SEEMS: &[&str] = &["is", "are", "was", "were", "look", "looks", "feel", "f
 /// Words that may stand between such a verb and "off".
 const SOFTENERS: &[&str] = &["a", "bit", "little", "slightly", "still", "quite", "really"];
 
+/// Words for what the person wants. With one, "if …, tell me" is an offer and a list isn't a test list.
+const WISHES: &[&str] = &["want", "wants", "wanted", "prefer", "preference", "rather", "pick", "choose", "decide"];
+const WISH_PHRASES: &[&str] = &["you like", "you need"];
+/// Ways to ask the person to report back.
+const REPORT_LEADS: &[&str] = &["tell me", "let me know", "send me"];
+/// An if-part that asks for a go-ahead ("if this looks good, let me know and I'll start")…
+const APPROVALS: &[&str] = &[
+    "look good", "looks good", "look right", "looks right", "look fine", "looks fine", "sounds good", "sounds right", "work for you",
+    "works for you", "you're happy", "you are happy", "you agree", "you approve", "that's fine", "okay with", "ok with", "fine with",
+];
+/// …unless it names what is wrong ("if it doesn't look right", "if it looks good but the lid sticks").
+const BUTS: &[&str] = &["not", "nothing", "never", "but", "except"];
+/// Verbs that ask the person to try the result…
+const TRIES: &[&str] = &["try", "play", "playtest", "play-test", "test", "listen"];
+/// …at the start of a clause or after one of these ("the test passed" doesn't ask for anything).
+const BEFORE_TRY: &[&str] = &["you", "and", "then", "to", "please", "now", "just", "first", "or", "can"];
+/// Verbs that start a question about how the result is.
+const STATES: &[&str] = &["is", "are", "was", "were", "do", "does", "did", "has", "have"];
+
 const UNCHECKED: &[&str] = &[
     "not checked",
     "unchecked",
@@ -318,24 +337,117 @@ fn asks_for_report(sentence: &str) -> bool {
     fault && !has(PICKS) && !PICK_PHRASES.iter().any(|p| s.contains(p)) && !which_to(&ws)
 }
 
-/// `line` (lower case) without its sentences that only ask for a report (see [`asks_for_report`]).
-fn without_reports(line: &str) -> String {
-    let mut out = String::new();
+/// Whether `s` (lower case, straight quotes) says what the person wants (see [`WISHES`]).
+fn wishes(s: &str) -> bool {
+    words(s).iter().any(|w| WISHES.contains(&w.as_str())) || WISH_PHRASES.iter().chain(PICK_PHRASES).any(|p| s.contains(p))
+}
+
+/// Whether `found` (lower case, straight quotes), an if-part, asks for a go-ahead (see [`APPROVALS`]).
+fn asks_for_a_yes(found: &str) -> bool {
+    APPROVALS.iter().any(|p| found.contains(p)) && !words(found).iter().any(|w| BUTS.contains(&w.as_str()) || w.ends_with("n't"))
+}
+
+/// Whether `sentence` (lower case) is "if <what they see or do>, tell me …": a report, whatever it
+/// names. Not when the if-part is about what they want or asks for a go-ahead, and not when they
+/// should tell what they want, which thing to do something to, or where something is ("tell me the
+/// path"). What the bot does then ("and I'll pick another") doesn't count.
+fn tells_what_they_find(sentence: &str) -> bool {
+    let s = sentence.replace('’', "'");
+    let s = s.trim_start_matches(|c: char| !c.is_alphanumeric());
+    let Some(lead) = REPORT_LEADS.iter().filter_map(|l| s.find(l)).min() else {
+        return false;
+    };
+    let (found, told) = s.split_at(lead);
+    let told = [" i'll", " i will", " i can"].iter().filter_map(|t| told.find(t)).min().map_or(told, |end| &told[..end]);
+    found.starts_with("if ")
+        && !s.contains('?')
+        && !told.contains("the path")
+        && !wishes(found)
+        && !wishes(told)
+        && !which_to(&words(told))
+        && !words(told).iter().any(|w| ["should", "better", "best", "keep"].contains(&w.as_str()))
+        && !asks_for_a_yes(found)
+        && !words(found).iter().any(|w| w == "should")
+}
+
+/// Where a line's question stands (see [`test_list`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Under {
+    /// Not in a list of test questions.
+    Nothing,
+    /// In a list whose line above asks to try the result or to report back.
+    Report,
+    /// The same, and that line leads straight into the list ("play a round, then tell me:").
+    Try,
+}
+
+/// Whether `line` is an item of a list ("- …", "* …", "2. …").
+fn is_item(line: &str) -> bool {
+    let rest = line.trim_start_matches(|c: char| c.is_ascii_digit());
+    let marks: &[&str] = if rest.len() < line.len() { &[". ", ") "] } else { &["- ", "* ", "• ", "– "] };
+    marks.iter().any(|m| rest.starts_with(m))
+}
+
+/// What the line above a list (lower case) asks for.
+fn test_list(above: &str) -> Under {
+    let above = above.replace('’', "'");
+    let tries = |s: &str| {
+        s.split([',', '.', ':', ';', '!', '?', '(', ')', '–', '—']).any(|clause| {
+            let ws = words(clause);
+            (0..ws.len()).any(|i| TRIES.contains(&ws[i].as_str()) && (i == 0 || BEFORE_TRY.contains(&ws[i - 1].as_str())))
+        })
+    };
+    let reports = |s: &str| REPORT_LEADS.iter().any(|l| s.contains(l));
+    if wishes(&above) || words(&above).iter().any(|w| w == "should") || !(tries(&above) || reports(&above)) {
+        return Under::Nothing;
+    }
+    let last = sentences(&above).into_iter().rfind(|s| !words(s).is_empty()).unwrap_or("");
+    let leads_in = above.trim_end_matches(['*', '_', ' ']).ends_with(':') && (tries(last) || reports(last));
+    if leads_in && tries(&above) {
+        Under::Try
+    } else {
+        Under::Report
+    }
+}
+
+/// Whether `sentence` (lower case) of a list item asks how the result is ("is it clear, or just
+/// noise?"). Without such a verb ("louder or quieter?") it only counts under [`Under::Try`].
+/// A question with a choice word, named options or the bot's own next step stays a choice.
+fn asks_how_it_is(sentence: &str, under: Under) -> bool {
+    let s = sentence.replace('’', "'");
+    let ws = words(&s);
+    // A list's "-" is an empty word
+    let first = |part: &str| words(part).into_iter().find(|w| !w.is_empty());
+    let states = || s.split([',', ':', '.', '–', '—']).any(|part| first(part).is_some_and(|w| STATES.contains(&w.as_str())));
+    under != Under::Nothing
+        && s.contains('?')
+        && !CHOICE_PHRASES.iter().chain(CHOICE_WORDS).any(|p| s.contains(p))
+        && !names_options(&s)
+        && !wishes(&s)
+        && !ws.iter().any(|w| w == "should" || w == "i" || w == "we")
+        && (under == Under::Try || states())
+}
+
+/// `line` split after each sentence, with nothing left out.
+fn sentences(line: &str) -> Vec<&str> {
+    let mut out = Vec::new();
     let mut start = 0;
     for (i, c) in line.char_indices() {
         // "wrong.** Next" ends a sentence too
         let ends = |rest: &str| rest.trim_start_matches(['*', '_', ')', '"', '”']).chars().next().is_none_or(char::is_whitespace);
         if matches!(c, '.' | '?' | '!') && ends(&line[i + 1..]) {
-            if !asks_for_report(&line[start..=i]) {
-                out.push_str(&line[start..=i]);
-            }
+            out.push(&line[start..=i]);
             start = i + 1;
         }
     }
-    if !asks_for_report(&line[start..]) {
-        out.push_str(&line[start..]);
-    }
+    out.push(&line[start..]);
     out
+}
+
+/// `line` (lower case) without its sentences that only ask how the result is (see
+/// [`asks_for_report`], [`tells_what_they_find`] and [`asks_how_it_is`]).
+fn without_reports(line: &str, under: Under) -> String {
+    sentences(line).into_iter().filter(|s| !(asks_for_report(s) || tells_what_they_find(s) || asks_how_it_is(s, under))).collect()
 }
 
 /// The sentences of `line` (lower case) that ask or offer something.
@@ -418,7 +530,8 @@ pub fn gate(text: &str) -> Option<Gate> {
 /// or a soft offer ("say if you want me to…", "tell me the path and I'll…"). A choice line is kept
 /// for the person when it, or the line before it in its paragraph, is about a step the person has
 /// to own (see [`HARD_WORDS`], and [`HARD_REFS`] when the person asked for one). A sentence that only
-/// asks them to try the result and say what's wrong is no choice (see [`asks_for_report`]). `None` when no
+/// asks them to try the result and say what's wrong is no choice (see [`asks_for_report`] and
+/// [`tells_what_they_find`]), nor is a question in a list of things to look at (see [`test_list`]). `None` when no
 /// reversible choice is left, or when the reply already made its choices (`ctx.decided`) and asks
 /// no question.
 pub fn gate_in(text: &str, ctx: GateCtx) -> Option<Gate> {
@@ -450,7 +563,10 @@ pub fn gate_in(text: &str, ctx: GateCtx) -> Option<Gate> {
                 out.kept.push(line.to_string());
                 continue;
             }
-            let rest = without_reports(&l);
+            // The line above the list this item is in
+            let above = is_item(line).then(|| lines[..i].iter().rfind(|(above, _)| !is_item(above))).flatten();
+            let under = above.map_or(Under::Nothing, |(above, _)| test_list(&above.to_lowercase()));
+            let rest = without_reports(&l, under);
             if !is_choice(&rest) {
                 continue;
             }
@@ -1308,6 +1424,75 @@ mod tests {
         ] {
             assert!(gate(&format!("The new version is ready.\n\n{reply}")).is_some(), "not held: {reply}");
         }
+    }
+
+    /// "If it bends too little, tell me": what they find by trying it, in whatever words.
+    #[test]
+    fn telling_what_they_find_is_no_choice() {
+        for reply in [
+            "If the lid opens but too slowly, tell me and I'll make it quicker.",
+            "- **If one page or button annoys you most, tell me which** and we'll look at that one first.",
+            "Open the demo. If the arrows are backwards, tell me which one and your phone model.",
+            "If you print it yourself, let me know. I'll then check the margins.",
+            "If fewer than three sound better to you, tell me what's off and I'll retune it.",
+            "If something doesn't look right, tell me and I'll fix it.",
+            "If it looks good but the lid sticks, tell me and I'll oil it.",
+            "If the bell stays silent, send me the page name, tell me which phone and I'll pick another sound.",
+        ] {
+            assert_eq!(gate(&format!("The new version is ready.\n\n{reply}")), None, "{reply}");
+        }
+        for reply in [
+            "If you want the green one, tell me and I'll use it.",
+            "If you’d rather keep it on the left, tell me and I'll try another way.",
+            "If you like the green one, tell me and I'll use it.",
+            "If it should be bigger, tell me and I'll change it.",
+            "If your fonts live somewhere else, tell me the path and I'll move them.",
+            "If both open, tell me which one you prefer and I'll use it.",
+            "If both open, tell me which one to use.",
+            "If some links are broken, tell me which ones to remove.",
+            "If both open, tell me which one I should keep.",
+            "If this looks good, let me know and I'll start building.",
+            "If you're happy with it, tell me and I'll add it to the menu.",
+            "If the lid opens too slowly, tell me. Round or square?",
+            "If the lid opens too slowly, tell me and I'll fix it.\nDo you want it round or square?",
+            "Tell me if you want one.",
+        ] {
+            assert!(gate(&format!("The new version is ready.\n\n{reply}")).is_some(), "not held: {reply}");
+        }
+    }
+
+    /// Questions in a list under "try it and tell me" ask how the result looks or sounds.
+    #[test]
+    fn a_list_of_test_questions_is_no_choice() {
+        for reply in [
+            "When you try it, open the menu and look at:\n- **Colour:** is any page too pale or too busy?\n- **Sound:** louder or quieter than before?",
+            "Open the first page, then tell me:\n\n1. Is the bell clear, or just a click?\n\n2. Were the steps too short or too long?",
+            "Open the first page, then tell me:\n- Is the bell too loud or too quiet?\n- **Were the steps too short or too long?**",
+            "Play a round and tell me how it feels.\n- Does the lid creak or click?",
+            "**Play two rounds and let me know:**\n* Too easy or too hard?",
+            "Try it on your phone. Look at:\n- When the lid opens, does it creak or click?",
+            "Listen to both songs, then send me:\n- Is the start or the end too long?\nI'll fix what you find.",
+        ] {
+            assert_eq!(gate(&format!("The new version is ready.\n\n{reply}")), None, "{reply}");
+        }
+        for reply in [
+            "Tell me what you prefer:\n1. Green or red?",
+            "Decisions for you:\n1. Green or red?",
+            "Before I build it, tell me:\n1. Green or red?",
+            "Try it on your phone.\n\nStill open:\n1. Green or red?",
+            "Try it on your phone. Two points are open:\n1. Green or red?",
+            "The test is green. Two points are open:\n1. Is it green or red?",
+            "Try it and look at:\n- Should the title be green or red?",
+            "Try it and look at:\n- Do you want it green or red?",
+            "Try it and look at:\n- A, B or C?",
+            "Try it and tell me:\n- Do I leave the old menu in or take it out?",
+            "Try it and look at:\n- Is it too pale or too busy?\n\nGreen or red?",
+        ] {
+            assert!(gate(&format!("The new version is ready.\n\n{reply}")).is_some(), "not held: {reply}");
+        }
+        // Next to test questions, only the choice is held
+        let g = gate("Try it and look at:\n- Is it too pale or too busy?\n- Which version do you want?").expect("held");
+        assert_eq!(g.choices, ["- Which version do you want?"]);
     }
 
     #[test]
