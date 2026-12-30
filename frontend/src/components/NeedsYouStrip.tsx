@@ -438,7 +438,8 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCard
       </button>
     </div>
   ) : null;
-  if (!item) return away ? <>{live}{away}</> : live;
+  // The line keeps its place among the children, so it isn't drawn anew (losing its focus) as the strip above it goes.
+  if (!item) return <>{live}{null}{away}</>;
   // A Retry with nowhere to go (a failed hand-off with no board task) isn't offered (Mira's fix 3).
   const base = askAction(item);
   const action = switched ?? (base === 'retry' && !retryRoute(item) ? null : base);
