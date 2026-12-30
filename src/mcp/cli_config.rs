@@ -1,19 +1,31 @@
 //! Per-turn MCP config file for the claude CLI. Secrets go in the file (mode 0600, inside the
 //! data dir), never in argv, and the file is removed when the guard drops.
 
-use super::McpTurnContext;
+use super::{sign_in::HeaderHelper, McpTurnContext};
 use serde_json::{json, Map, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// The `--mcp-config` document: the kwant's servers plus kwnt's permission endpoint.
 pub fn claude_config(ctx: &McpTurnContext) -> Value {
+    claude_config_with(ctx, None)
+}
+
+/// [`claude_config`]. With a `helper`, a server whose `Authorization` header kwnt added gets the
+/// helper's command instead of that header, so Claude Code can ask for a newer one.
+pub fn claude_config_with(ctx: &McpTurnContext, helper: Option<HeaderHelper<'_>>) -> Value {
     let mut servers = Map::new();
     for s in &ctx.servers {
-        let entry = if s.transport == "http" {
-            json!({"type": "http", "url": s.url, "headers": s.headers})
-        } else {
+        let managed = ctx.sign_ins.as_ref().is_some_and(|i| i.manages(&s.id));
+        let command = helper.filter(|_| managed).and_then(|h| h.command(&s.id));
+        let entry = if s.transport != "http" {
             json!({"type": "stdio", "command": s.command, "args": s.args, "env": s.env})
+        } else if let Some(command) = command {
+            let others: Map<String, Value> =
+                s.headers.iter().filter(|(k, _)| !k.eq_ignore_ascii_case("authorization")).map(|(k, v)| (k.clone(), json!(v))).collect();
+            json!({"type": "http", "url": s.url, "headers": others, "headersHelper": command})
+        } else {
+            json!({"type": "http", "url": s.url, "headers": s.headers})
         };
         servers.insert(s.name.clone(), entry);
     }
@@ -47,6 +59,12 @@ pub(crate) fn create_private_dir(dir: &Path) -> std::io::Result<()> {
 
 /// Writes a fresh config file for this turn in `ctx.config_dir`.
 pub fn write_claude_config(ctx: &McpTurnContext) -> std::io::Result<ConfigFile> {
+    write_claude_config_with(ctx, None)
+}
+
+/// [`write_claude_config`], with `helper` as the binary that answers for the headers kwnt added
+/// ([`super::sign_in::helper_binary`]).
+pub fn write_claude_config_with(ctx: &McpTurnContext, helper: Option<&Path>) -> std::io::Result<ConfigFile> {
     create_private_dir(&ctx.config_dir)?;
     let path = ctx.config_dir.join(format!("claude-{}.json", uuid::Uuid::new_v4().simple()));
     let mut options = std::fs::OpenOptions::new();
@@ -58,7 +76,12 @@ pub fn write_claude_config(ctx: &McpTurnContext) -> std::io::Result<ConfigFile> 
     }
     let mut file = options.open(&path)?;
     let guard = ConfigFile { path };
-    file.write_all(serde_json::to_string_pretty(&claude_config(ctx))?.as_bytes())?;
+    // The helper asks kwnt at the permission endpoint's address, so without one there is no helper
+    let helper = helper.filter(|_| ctx.permission_url.is_some()).map(|binary| HeaderHelper { binary, config: &guard.path });
+    file.write_all(serde_json::to_string_pretty(&claude_config_with(ctx, helper))?.as_bytes())?;
     file.sync_all()?;
+    if let (Some(_), Some(sign_ins)) = (helper, &ctx.sign_ins) {
+        sign_ins.allow_helper();
+    }
     Ok(guard)
 }

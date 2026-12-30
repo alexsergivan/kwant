@@ -819,7 +819,7 @@ async fn follow_ups_and_restarts_report_in_the_origin_chat() {
     })
     .await;
     let lead_chat = env.state.db.list_messages(&env.lead, 30).await.unwrap();
-    assert!(lead_chat.iter().any(|m| m.text.contains("Cut short") && m.text.contains("retrying it once now")));
+    assert!(lead_chat.iter().any(|m| m.text.contains("kwant restarted before ") && m.text.contains("“Cut short”: retrying it once now.")));
     // Its prompt warns that the cut-short run may have done part of the work; a first run's doesn't
     let rerun = prompts_with("Task: Cut short");
     assert!(!rerun.is_empty() && rerun.iter().all(|p| p.contains(delegation::RESTARTED_NOTE)), "{rerun:?}");
@@ -833,8 +833,10 @@ async fn follow_ups_and_restarts_report_in_the_origin_chat() {
     assert_eq!(delegation_status(&env, &twice.id).await, "queued");
     delegation::interrupt_open(&env.state).await;
     assert_eq!(delegation_status(&env, &twice.id).await, "interrupted");
+    let ended = env.state.db.get_delegation(&twice.id).await.unwrap().unwrap();
+    assert_eq!(ended.error.as_deref(), Some("kwant stopped before the task finished"));
     let lead_chat = env.state.db.list_messages(&env.lead, 40).await.unwrap();
-    assert!(lead_chat.iter().any(|m| m.text.contains("Cut twice") && m.text.contains("after one retry")));
+    assert!(lead_chat.iter().any(|m| m.text.contains("kwant restarted again before ") && m.text.contains("“Cut twice”, after one retry.")));
 }
 
 /// restart-release-dependents (n8n #44762's shape): the Undo of a hire that made a team removes
@@ -1289,7 +1291,7 @@ async fn a_leads_mention_that_ends_on_a_busy_browser_step_is_retried_as_a_hand_o
     })
     .await;
     let note = channel_messages(&env, &d.thread_id).await.into_iter().find(|m| meta_kind(m).as_deref() == Some("browser_busy_retry")).unwrap();
-    assert!(note.text.contains(&specialist) && note.text.contains("retry 1 of 2"), "{}", note.text);
+    assert!(note.text.contains(&specialist) && note.text.contains("(try 1 of 2)"), "{}", note.text);
     // It waits its cooldown, still running: no result, nothing failed back to the lead
     assert_eq!(delegation_status(&env, &d.id).await, "running");
     let d = env.state.db.get_delegation(&d.id).await.unwrap().unwrap();
@@ -1362,7 +1364,7 @@ async fn a_teammates_mention_that_ends_on_a_busy_browser_step_parks_a_retry_in_t
     })
     .await;
     let note = channel_messages(&env, &channel).await.into_iter().find(|m| meta_kind(m).as_deref() == Some("browser_busy_retry")).unwrap();
-    assert!(note.text.contains(&lead) && note.text.contains("retry 1 of 2"), "the retry is said in the chat: {}", note.text);
+    assert!(note.text.contains(&lead) && note.text.contains("(try 1 of 2)"), "the retry is said in the chat: {}", note.text);
     assert!(env.state.db.list_delegations(Some(&env.specialist), None, 10).await.unwrap().is_empty(), "not a delegation");
 }
 

@@ -30,11 +30,14 @@ use serde_json::{json, Value};
 use sqlx::{sqlite::SqliteConnectOptions, ConnectOptions, SqliteConnection};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tempfile::{tempdir, TempDir};
 use tower::ServiceExt;
+
+#[path = "support/own_port.rs"]
+mod own_port;
 
 /// The gateway Cloud sets, which is also the one kwant knows without being told.
 const GATEWAY: &str = "https://ai.kwant.si/v1";
@@ -129,23 +132,8 @@ async fn from_cloud() -> Folder {
 
 // --- The real program on a folder ---------------------------------------------------------------
 
-struct Kwant(Child);
-
-impl Drop for Kwant {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-}
-
 /// Starts `kwnt serve` on `dir`, waits until it answers, and stops it.
 async fn start_once(home: &Path, dir: &Path, env: &[(&str, &str)]) {
-    let (log, port) = (home.join("serve.log"), free_port());
-    let out = std::fs::File::create(&log).unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_kwnt"));
     for unset in ["KWNT_DOMAIN", "KWNT_HOSTED", "KWNT_AI_URL", "KWNT_AI_KEY", "KWNT_CLOUD_URL", "KWNT_CLOUD_TOKEN", "RUST_LOG"] {
         cmd.env_remove(unset);
@@ -153,27 +141,12 @@ async fn start_once(home: &Path, dir: &Path, env: &[(&str, &str)]) {
     cmd.args(["serve", "--no-laya"])
         .env("HOME", home)
         .env("KWNT_DATA_DIR", dir)
-        .env("KWNT_HOST", "127.0.0.1")
-        .env("KWNT_PORT", port.to_string())
-        .env("KWNT_POCKET_PORT", free_port().to_string())
         .env("KWNT_BROWSER_CDP_URL", "http://127.0.0.1:9")
         .env("KWNT_UPDATE_CHECK", "off")
         .env("KWNT_SCHEDULER", "off")
         .envs(env.iter().copied())
-        .stdin(Stdio::null())
-        .stdout(out.try_clone().unwrap())
-        .stderr(out);
-    let mut kwant = Kwant(cmd.spawn().unwrap());
-    let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().unwrap();
-    let end = Instant::now() + Duration::from_secs(60);
-    loop {
-        if client.get(format!("http://127.0.0.1:{port}/api/health")).send().await.is_ok_and(|r| r.status() == 200) {
-            return;
-        }
-        let up = kwant.0.try_wait().unwrap().is_none() && Instant::now() < end;
-        assert!(up, "kwnt didn't start\n{}", std::fs::read_to_string(&log).unwrap_or_default());
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
+        .stdin(Stdio::null());
+    drop(own_port::serve(&mut cmd, &home.join("serve.log")).await);
 }
 
 async fn open(dir: &Path) -> SqliteConnection {

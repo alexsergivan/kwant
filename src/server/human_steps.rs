@@ -1598,7 +1598,7 @@ async fn resume(state: &AppState, s: &HumanStep, outcome: Outcome) {
     // The specialist of an ended delegation asked for the step: its new result goes back to the
     // lead (a late Done in the thread used to end there, so the task just stalled for the person)
     if let Some(d) = delegation.clone().filter(|d| d.specialist_kwant_id == s.kwant_id) {
-        if super::delegation::resume_after_answer(state, d, &s.id, prompt.clone()).await {
+        if super::delegation::resume_after_answer(state, d, &s.id, None, prompt.clone()).await {
             return;
         }
     }

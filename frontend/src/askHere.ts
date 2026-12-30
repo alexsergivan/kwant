@@ -228,6 +228,9 @@ export function actionName(action: AskAction, bot: string): string {
   }
 }
 
+/** A Retry that stopped on purpose, so nothing went out twice. Not a failure: pressing it again isn't the way on. */
+export class RetryStopped extends Error {}
+
 /**
  * A failed press in plain words (errors-once IR-04/IR-18): plainError() picks the headline, a server sentence written
  * for people stays as the reason, and raw text ("database is locked", HTTP codes) goes behind Show details. The
@@ -237,7 +240,7 @@ export function failPlain(what: AskAction | 'dismiss', err: unknown, bot: string
   const verb =
     what === 'dismiss' ? 'mark it handled' : what === 'continue' ? 'continue' : what === 'ask_again' ? 'ask again' : what === 'run_again' ? 'run it again' : 'retry';
   const p = plainError(err ?? '', { what: verb });
-  if (what === 'dismiss' || p.tone !== 'bad') return p;
+  if (what === 'dismiss' || p.tone !== 'bad' || err instanceof RetryStopped) return p;
   const tail = `If it keeps failing, write to ${bot}.`;
   return { ...p, why: p.why ? `${p.why} ${tail}` : tail };
 }
@@ -248,7 +251,7 @@ export function failLine(what: AskAction | 'dismiss', err: unknown, bot: string)
 }
 
 /** The ask's full line: the item's own title, whole; its summary when the title is empty or was cut for a row. */
-export function askLine(item: Pick<AwayItem, 'kind' | 'title' | 'summary' | 'question' | 'prepush_hold' | 'kwant_name' | 'check_question'>): string {
+export function askLine(item: Pick<AwayItem, 'kind' | 'title' | 'summary' | 'question' | 'prepush_hold' | 'kwant_name' | 'check_question' | 'check_noun'>): string {
   // errors-said-once B3: the card says what holds the push; this only points there (no card id, no engine text).
   if (item.prepush_hold) return holdLine(item.kwant_name, item.prepush_hold.branch);
   const t = (s?: string | null) => (s ?? '').trim();
@@ -269,14 +272,14 @@ export function askLine(item: Pick<AwayItem, 'kind' | 'title' | 'summary' | 'que
   return bare(title);
 }
 
-/** The advice a stopped notice ends with (`src/server/stopped.rs`), which the band's hint already gives by its button. */
-const RETRY_IN_CHAT = /\s*Retry in the chat sends your message again\.\s*$/;
+/** The advice a stopped notice ends with (`src/server/stopped.rs`, `too_late` in `kept_messages.rs`), which the band's hint already gives by its button. */
+const RETRY_IN_CHAT = /\s*(?:Retry in the chat sends your message again|Send it again in the chat)\.\s*$/;
 
 /**
  * The band's line: the whole line, minus a trailing "Retry in the chat…" when the band has its own Retry (33h, minor d).
  * A run to check first says so after the routine's name; `askLine` keeps the short name for the sidebar's tooltip.
  */
-export function bandLine(item: Pick<AwayItem, 'kind' | 'status' | 'title' | 'summary' | 'question' | 'prepush_hold' | 'kwant_name' | 'check_question'>, action: AskAction | null): string {
+export function bandLine(item: Pick<AwayItem, 'kind' | 'status' | 'title' | 'summary' | 'question' | 'prepush_hold' | 'kwant_name' | 'check_question' | 'check_noun'>, action: AskAction | null): string {
   if (checkFirst(item)) {
     const name = (item.title ?? '').trim();
     return name ? `${name}: ${CHECK_LINE.charAt(0).toLowerCase()}${CHECK_LINE.slice(1)}` : CHECK_LINE;

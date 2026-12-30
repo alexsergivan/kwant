@@ -14,7 +14,7 @@ export const SystemNotice: React.FC<{ messageId: string; text: string; flash?: b
     role="note"
     className={`w-full max-w-5xl flex justify-center ${flash ? 'kw-flash rounded-xl' : ''}`}
   >
-    <p className="flex items-start gap-1.5 max-w-full px-3 py-1.5 rounded-full text-meta text-zinc-400 bg-zinc-900/60 border border-zinc-800 break-words">
+    <p className="flex items-start gap-1.5 max-w-full px-3 py-1.5 rounded-2xl text-meta text-zinc-400 bg-zinc-900/60 border border-zinc-800 break-words">
       <Info size={12} className="mt-0.5 shrink-0 text-zinc-500" aria-hidden="true" />
       <span className="min-w-0">
         <span className="sr-only">Notice: </span>
@@ -76,7 +76,7 @@ export const InterruptedNotice: React.FC<InterruptedNoticeProps> = ({ messageId,
           )}
           <span className="min-w-0 whitespace-pre-line">
             {interruptionText(interruption)}
-            {canRetry && !account && state !== 'sent' && <span className="text-warn/70" data-retry-line>{handOff ? ` Retry: ${HAND_OFF_RETRY_HINT.charAt(0).toLowerCase()}${HAND_OFF_RETRY_HINT.slice(1)}` : ' Retry sends your message again.'}</span>}
+            {canRetry && !account && state !== 'sent' && <span className="text-warn/80" data-retry-line>{handOff ? ` Retry: ${HAND_OFF_RETRY_HINT.charAt(0).toLowerCase()}${HAND_OFF_RETRY_HINT.slice(1)}` : ' Retry sends your message again.'}</span>}
           </span>
         </p>
         {account && (
@@ -153,7 +153,7 @@ export const BudgetPausedNotice: React.FC<BudgetPausedNoticeProps> = ({ messageI
             <Gauge size={15} className="mt-0.5 shrink-0 text-warn" aria-hidden="true" />
             <span className="min-w-0">{text}</span>
           </p>
-          <p className="mt-1 pl-[23px] text-meta text-warn/60 font-mono">
+          <p className="mt-1 pl-[23px] text-meta text-warn/80 font-mono">
             {compactTokens(meta.used)} of {compactTokens(meta.budget)} tokens
           </p>
         </div>
