@@ -172,6 +172,12 @@ Such a card has `details.app_actions` (the actions in words) and, when no answer
 `details.asks_every_time`: `several_actions`, `unclear` or `any_code`. An `always_allow` sent
 anyway allows that one call.
 
+A card with a reason and no `app_actions` names the kind of step and the server, then what the call
+itself says, in quotes: "send a DELETE request through Composio to “Gmail”"
+(`frontend/src/appSteps.ts`). The words in quotes are the bot's: cleaned to one plain line and cut. A new
+name in `HIDES_STEPS` needs its words there too. The small "Waiting for your OK" card with a reason has
+"Show details".
+
 ## A no stays a no
 
 When the person presses Deny, the bot is told not to try it again or another way, and for the

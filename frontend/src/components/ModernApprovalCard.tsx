@@ -11,7 +11,8 @@ import { ProdFloorCard } from './dev/ProdFloorCard';
 import { DENY_REASON_MAX } from '../away';
 import { leaveToIme } from '../ime';
 import { plainPath } from '../paths';
-import { GRANT_KINDS, RUNS_ACTIONS, andList, grantParts, grantText, type GrantKind, type GrantPart } from '../alwaysAllowed';
+import { appStep, type AppStep } from '../appSteps';
+import { GRANT_KINDS, andList, grantParts, grantText, type GrantKind, type GrantPart } from '../alwaysAllowed';
 import { GrantWords } from './GrantWords';
 
 export interface PendingApproval {
@@ -290,14 +291,18 @@ export function approvalAction(approval: PendingApproval): string {
   const actions = appActions(approval);
   // Every one is named: a hidden one could be a send or a delete (Mira)
   if (actions.length) return `use ${actions.length > 3 ? `${actions.length} app actions: ` : ''}${andList(actions)}`;
-  const why = asksEveryTime(approval);
-  if (why && mcp) {
-    const app = mcp.server.charAt(0).toUpperCase() + mcp.server.slice(1);
-    return why === 'any_code' && !RUNS_ACTIONS.test(mcp.tool) && app ? `run code through ${app}` : 'use your connected apps';
-  }
+  const step = hiddenStep(approval);
+  if (step) return step.parts.map((p) => p.text).join('');
   const home = homeView(approval);
   if (home) return homePhrase(home, 'base');
   return mcp ? toolAction(mcp.tool, mcp.server || null) : toolAction(approval.tool_name);
+}
+
+/** The sentence, in parts, of a call that asks every time because the server can't name what it runs (appSteps.ts), or null for any other. */
+function hiddenStep(approval: PendingApproval): AppStep | null {
+  const why = asksEveryTime(approval);
+  const mcp = why ? mcpView(approval) : null;
+  return why && mcp && !appActions(approval).length ? appStep(mcp.server, mcp.tool, mcp.raw, why) : null;
 }
 
 /** A Home Assistant call in house words (26e), or null for any other tool. */
@@ -556,11 +561,15 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
   // A browser click bolds the page it appended, never an " on " inside the button's label ("Turn on alerts").
   const click = home ? null : browserClick(approval);
   // Home Assistant: bold the device, never the "on" of "turn on" (design §3.3).
-  const on = mcp && !summary && !home && !click && !appActions(approval).length ? / on (.+)$/.exec(action) : null;
+  // A call that hides its steps comes in parts: the bot's own words in it are never searched, so never bold.
+  const step = mcp && !summary && !click ? hiddenStep(approval) : null;
+  const on = mcp && !summary && !home && !click && !step && !appActions(approval).length ? / on (.+)$/.exec(action) : null;
   // 26f marks lock/door/alarm calls with `home_always_ask` (`always_ask` stays the started-by turn's
   // field). Only a Home Assistant card gets the lock note, as a second guard.
   const lockNote = !!home && homeAlwaysAsk;
-  const what: React.ReactNode = home?.target ? (
+  const what: React.ReactNode = step ? (
+    step.parts.map((p, i) => (p.service ? <strong key={i} className="font-semibold text-zinc-50">{p.text}</strong> : <React.Fragment key={i}>{p.text}</React.Fragment>))
+  ) : home?.target ? (
     <>
       {home.base} <strong className="font-semibold text-zinc-50">{home.target}</strong>
       {home.rest ? ` ${home.rest}` : ''}
@@ -570,77 +579,6 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
       {action.slice(0, action.length - click.page.length - 4)} on <strong className="font-semibold text-zinc-50">{click.page}</strong>
     </>
   ) : click ? action : on ? <>{action.slice(0, on.index)} on <strong className="font-semibold text-zinc-50">{on[1]}</strong></> : action;
-
-  // Lighter approvals part 3: the bot carried on without this step and the card stays answerable until expires_at.
-  if (waiting && approval.expires_at) {
-    const until = untilClock(approval.expires_at);
-    const command = shell ? shell.command : builtin?.kind === 'shell' ? builtin.command : '';
-    return (
-      <div
-        data-approval-card={approval.id}
-        data-approval-waiting-row=""
-        role="group"
-        aria-labelledby={`apc-${approval.id}-h apc-${approval.id}-s`}
-        tabIndex={-1}
-        className="kw-focus my-3 max-w-2xl rounded-xl border border-sky-500/30 bg-sky-950/20 p-3 text-zinc-100"
-      >
-        <div className="flex items-start gap-2.5">
-          <span className="mt-0.5 shrink-0 inline-flex h-7 w-7 items-center justify-center rounded-full bg-sky-500/15 text-sky-300" aria-hidden="true">
-            <Clock size={15} />
-          </span>
-          <div className="min-w-0 flex-1">
-            <div className="flex items-baseline gap-2">
-              <h3 id={`apc-${approval.id}-h`} className="min-w-0 flex-1 text-ui font-semibold text-zinc-50">
-                Waiting for your OK
-              </h3>
-              {time && (
-                <time dateTime={approval.asked_at} className="shrink-0 text-meta text-muted tabular-nums">
-                  {time}
-                </time>
-              )}
-            </div>
-            <p id={`apc-${approval.id}-s`} className="mt-0.5 text-ui leading-5 text-zinc-200 break-words" data-approval-summary="">
-              {bot} wants to {what}
-            </p>
-            {command && (
-              <p className="mt-1.5 rounded-md bg-ink/[.04] px-2 py-1 font-mono text-meta leading-[18px] text-zinc-300 truncate" title={command} data-approval-waiting-command="">
-                {command}
-              </p>
-            )}
-            <p className="mt-1 text-meta leading-[18px] text-zinc-400">
-              {botName ?? 'The bot'} carried on without this step.{until ? ` You can answer until ${until}.` : ''} Allow runs it now.
-            </p>
-          </div>
-        </div>
-        <div className="mt-2.5 flex gap-2 sm:justify-end">
-          <button type="button" disabled={disabled} onClick={() => handleDecision('deny')} aria-label="Skip this step" className={`${SECONDARY} flex-1 sm:flex-none`}>
-            <X size={14} aria-hidden="true" />
-            <span className="whitespace-nowrap">Skip</span>
-          </button>
-          <button
-            type="button"
-            disabled={disabled}
-            onClick={() => handleDecision('allow_once')}
-            data-approval-allow=""
-            className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] px-4 rounded-lg bg-ok-soft hover:bg-ok/25 text-ui font-semibold text-ok transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-ink disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            <Check size={15} aria-hidden="true" />
-            <span className="whitespace-nowrap">Allow</span>
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  const facts: Array<[string, string]> = home
-    ? homeFacts(mcp?.raw)
-    : mcp
-    ? keyFacts(mcp.raw)
-    : builtin?.kind === 'file' && builtin.path
-      ? [['path', builtin.path]]
-      : builtin && 'args' in builtin
-        ? keyFacts((approval.details?.arguments ?? approval.details?.input) as unknown)
-        : [];
 
   // What the details disclosure holds: the raw call, for the person who wants to check it.
   const details: React.ReactNode = shell ? (
@@ -682,6 +620,79 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
       <pre className={`${PRE} text-zinc-300`}>{JSON.stringify(approval.details, null, 2)}</pre>
     </>
   );
+
+  // Lighter approvals part 3: the bot carried on without this step and the card stays answerable until expires_at.
+  if (waiting && approval.expires_at) {
+    const until = untilClock(approval.expires_at);
+    const command = shell ? shell.command : builtin?.kind === 'shell' ? builtin.command : '';
+    return (
+      <div
+        data-approval-card={approval.id}
+        data-approval-waiting-row=""
+        role="group"
+        aria-labelledby={`apc-${approval.id}-h apc-${approval.id}-s`}
+        tabIndex={-1}
+        className="kw-focus my-3 max-w-2xl rounded-xl border border-sky-500/30 bg-sky-950/20 p-3 text-zinc-100"
+      >
+        <div className="flex items-start gap-2.5">
+          <span className="mt-0.5 shrink-0 inline-flex h-7 w-7 items-center justify-center rounded-full bg-sky-500/15 text-sky-300" aria-hidden="true">
+            <Clock size={15} />
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-baseline gap-2">
+              <h3 id={`apc-${approval.id}-h`} className="min-w-0 flex-1 text-ui font-semibold text-zinc-50">
+                Waiting for your OK
+              </h3>
+              {time && (
+                <time dateTime={approval.asked_at} className="shrink-0 text-meta text-muted tabular-nums">
+                  {time}
+                </time>
+              )}
+            </div>
+            <p id={`apc-${approval.id}-s`} className="mt-0.5 text-ui leading-5 text-zinc-200 break-words" data-approval-summary="">
+              {bot} wants to {what}
+            </p>
+            {command && (
+              <p className="mt-1.5 rounded-md bg-ink/[.04] px-2 py-1 font-mono text-meta leading-[18px] text-zinc-300 truncate" title={command} data-approval-waiting-command="">
+                {command}
+              </p>
+            )}
+            <p className="mt-1 text-meta leading-[18px] text-zinc-400">
+              {botName ?? 'The bot'} carried on without this step.{until ? ` You can answer until ${until}.` : ''} Allow runs it now.
+            </p>
+            {/* A step the server can't vouch for: the call itself, closed at every width (Mira) */}
+            {everyTimeNote && details && <ApprovalDetails phone>{details}</ApprovalDetails>}
+          </div>
+        </div>
+        <div className="mt-2.5 flex gap-2 sm:justify-end">
+          <button type="button" disabled={disabled} onClick={() => handleDecision('deny')} aria-label="Skip this step" className={`${SECONDARY} flex-1 sm:flex-none`}>
+            <X size={14} aria-hidden="true" />
+            <span className="whitespace-nowrap">Skip</span>
+          </button>
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => handleDecision('allow_once')}
+            data-approval-allow=""
+            className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] px-4 rounded-lg bg-ok-soft hover:bg-ok/25 text-ui font-semibold text-ok transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-ink disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            <Check size={15} aria-hidden="true" />
+            <span className="whitespace-nowrap">Allow</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const facts: Array<[string, string]> = home
+    ? homeFacts(mcp?.raw)
+    : mcp
+    ? keyFacts(mcp.raw).filter(([k]) => !(k === 'name' && step?.name))
+    : builtin?.kind === 'file' && builtin.path
+      ? [['path', builtin.path]]
+      : builtin && 'args' in builtin
+        ? keyFacts((approval.details?.arguments ?? approval.details?.input) as unknown)
+        : [];
 
 
   return (

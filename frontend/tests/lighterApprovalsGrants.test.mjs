@@ -442,8 +442,9 @@ test('a card with several app actions names them', () => {
 test('a card for any code, or for a call that can’t be read, says so instead of a raw tool name', () => {
   const says = (tool, why) => m.approvalAction(appCard({ tool, asks_every_time: why }));
   assert.equal(says('COMPOSIO_REMOTE_WORKBENCH', 'any_code'), 'run code through Composio');
-  assert.equal(says('COMPOSIO_MULTI_EXECUTE_TOOL', 'any_code'), 'use your connected apps');
-  assert.equal(says('COMPOSIO_MULTI_EXECUTE_TOOL', 'unclear'), 'use your connected apps');
+  // Its words for a call that names something: appSteps.test.mjs
+  assert.equal(says('COMPOSIO_MULTI_EXECUTE_TOOL', 'any_code'), 'run app actions through Composio, without naming them clearly');
+  assert.equal(says('COMPOSIO_MULTI_EXECUTE_TOOL', 'unclear'), 'run app actions through Composio, without naming them clearly');
 });
 
 test('Settings list an app action by its name, and an older answer by what it still covers', () => {
