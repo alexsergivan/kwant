@@ -41,7 +41,7 @@ card_art: avatar:brand
   <li><strong>Docker only if you want VM mode or the bots' shared browser.</strong> A Docker Compose route also exists.</li>
   <li><strong>At least one AI account or key</strong>, or a local Ollama with a model pulled.</li>
   <li><strong>Room for the router.</strong> On first start, kwant sets up its Laya router, a small Python service that picks which bot answers, and downloads its routing model (about 420 MB). <code>kwnt serve</code> manages it. Until Laya is ready, bots are picked by keyword.</li>
-  <li><strong>On a server, an HTTPS reverse proxy</strong>, so you can reach the web app safely and install it on a phone or in its own window.</li>
+  <li><strong>On a server, HTTPS</strong>, so you can reach the web app safely and install it on a phone or in its own window. With a domain name, kwant <a href="docs/install.html#https">sets it up by itself</a>; Docker Compose needs an <a href="docs/install.html#proxy">HTTPS reverse proxy</a>.</li>
 </ul>
 
 <h2 id="day-to-day">How a team runs day to day</h2>
