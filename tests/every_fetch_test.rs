@@ -277,6 +277,7 @@ impl World {
             records: Default::default(),
             kwnt_only: false,
             media: None,
+            sign_ins: None,
         };
         let session = PermissionSession::new(self.env.a.clone(), "Builder".into(), format!("turn-{turn}"), ctx, Some(self.folder.clone()));
         self.env.state.mcp_sessions.lock().await.insert(turn.into(), session);
