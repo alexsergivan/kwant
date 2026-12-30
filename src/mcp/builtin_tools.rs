@@ -3,7 +3,7 @@
 //! - looking things up (web search, fetching pages, reading and searching inside the bot's
 //!   working folder, its own to-do list and sub-agents) runs without asking;
 //! - writing files runs without asking inside the working folder, and needs the person's OK
-//!   anywhere else;
+//!   anywhere else, and for the files that set what its tools may do ([`super::tool_settings`]);
 //! - reading outside the working folder, shell commands and any tool kwnt doesn't know need the
 //!   person's OK (an approval card, where "Always this session" is honoured).
 //!
@@ -47,7 +47,7 @@ const ASK_USER_TOOL: &str = "AskUserQuestion";
 /// Tools that read files: free inside the working folder.
 const READ_TOOLS: &[&str] = &["Read", "Glob", "Grep", "LS", "NotebookRead"];
 /// Tools that write files: free inside the working folder.
-const WRITE_TOOLS: &[&str] = &["Write", "Edit", "MultiEdit", "NotebookEdit"];
+pub(super) const WRITE_TOOLS: &[&str] = &["Write", "Edit", "MultiEdit", "NotebookEdit"];
 
 /// Whether `tool` is a built-in tool kwnt knows (a Skill Foundry draft may list only those).
 pub fn known(tool: &str) -> bool {
@@ -92,6 +92,11 @@ pub fn decide(tool: &str, input: &Value, folder: Option<&Path>) -> BuiltinDecisi
     if LOOKUP_TOOLS.contains(&tool) || tool == ASK_USER_TOOL {
         return BuiltinDecision::Allow;
     }
+    // A file that sets what a bot's tools may do asks, also inside the folder
+    if super::tool_settings::file_call(tool, input, folder) {
+        let outside = !folder.zip(target_path(input)).is_some_and(|(f, p)| is_inside(f, &p));
+        return BuiltinDecision::Ask { outside_folder: outside };
+    }
     let reads = READ_TOOLS.contains(&tool);
     if reads && malformed_read(tool, input).is_some() {
         return BuiltinDecision::Ask { outside_folder: true };
@@ -130,7 +135,7 @@ const BRACE_LIMIT: usize = 64;
 
 /// A glob pattern with its `{a,b}` alternatives written out, the way Glob reads them, or `None`
 /// when there are too many or the braces don't match.
-fn expand_braces(pattern: &str) -> Option<Vec<String>> {
+pub(super) fn expand_braces(pattern: &str) -> Option<Vec<String>> {
     let Some(open) = pattern.find('{') else { return Some(vec![pattern.to_string()]) };
     let (mut depth, mut close, mut commas) = (0usize, None, Vec::new());
     for (i, c) in pattern[open..].char_indices() {
@@ -205,6 +210,9 @@ fn fetch_reason(input: &Value) -> Option<String> {
 pub fn smart_verdict(tool: &str, input: &Value, folder: Option<&Path>) -> SmartVerdict {
     if tool == "WebFetch" {
         return SmartVerdict::Ask(fetch_reason(input).unwrap_or_else(|| "it fetches from this computer or the local network".into()));
+    }
+    if let Some(why) = super::tool_settings::reason(tool, input, folder) {
+        return SmartVerdict::Ask(why.into());
     }
     if tool == "Bash" {
         let Some(folder) = folder else { return SmartVerdict::Ask("the bot has no working folder this turn".into()) };
