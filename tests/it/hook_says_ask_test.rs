@@ -2,7 +2,7 @@
 //! For a call kwnt has a question about the answer is "ask", for any other call there is none.
 
 use crate::common::*;
-use kwnt::db::{models::McpServer, spaces::SpaceId};
+use kwnt::db::{missions::NewTask, models::McpServer, spaces::SpaceId};
 use kwnt::mcp::home_floor;
 use kwnt::server::continuity::SelfScope;
 use kwnt::server::mcp_runtime::{self, TurnApprovalOpts};
@@ -89,6 +89,26 @@ impl Turn {
     async fn cards(&self) -> usize {
         self.env.state.db.list_approvals(&SpaceId::default_space(), Some("waiting"), Some(&self.env.a)).await.unwrap().len()
     }
+
+    /// The card the approval makes for the call; `Null` when the call just runs.
+    async fn card(&self, tool: &str, input: &Value) -> Value {
+        let before = self.cards().await;
+        let ask = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "approve", "arguments": {"tool_name": tool, "input": input, "tool_use_id": format!("tu_{before}")}}});
+        let (status, v) = call(&self.env.app, "POST", &format!("/api/mcp/permission/{}", self.token), Some(ask)).await;
+        assert_eq!(status, 200, "{v}");
+        let waiting = self.env.state.db.list_approvals(&SpaceId::default_space(), Some("waiting"), Some(&self.env.a)).await.unwrap();
+        if waiting.len() == before { Value::Null } else { serde_json::from_str(&waiting[0].parameters).unwrap() }
+    }
+
+    /// With approvals off, each call has a card for the reason `why`, and the hook answers `hook` before it.
+    async fn both(&self, why: &str, hook: Value, calls: &[(&str, Value)]) {
+        for (tool, input) in calls {
+            assert_eq!(self.hook(tool, input).await, hook, "the hook: {tool} {input}");
+            let card = self.card(tool, input).await;
+            assert!(!card[why].is_null(), "the approval, {why}: {tool} {input}: {card}");
+        }
+    }
 }
 
 fn bash(command: &str) -> (&'static str, Value) {
@@ -140,12 +160,11 @@ async fn the_hook_says_ask_for_kwnts_own_files_and_other_servers() {
     let data = std::fs::canonicalize(&turn.env.state.config.data_dir).unwrap();
     std::fs::write(data.join("api-token"), "a").unwrap();
     let there = data.join("api-token").display().to_string();
-    let mut calls = vec![bash(&format!("cat {there}")), bash(&format!("sed -n 1p {there}")), bash("cat ../data/api-token"), bash("cd ../data && cat api-token")];
     #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(&data, turn.env.tmp.path().join("folder/side")).unwrap();
-        calls.extend([bash("cat side/api-token"), bash("cd side && head -1 api-token"), bash("find side/api-token")]);
-    }
+    std::os::unix::fs::symlink(&data, turn.env.tmp.path().join("folder/side")).unwrap();
+    let by_link: &[&str] = if cfg!(unix) { &["cat side/api-token", "cd side && head -1 api-token", "find side/api-token"] } else { &[] };
+    let by_name = [bash(&format!("cat {there}")), bash(&format!("sed -n 1p {there}")), bash("cat ../data/api-token"), bash("cd ../data && cat api-token")];
+    let calls: Vec<_> = by_name.into_iter().chain(by_link.iter().map(|c| bash(c))).collect();
     turn.all_ask(&calls).await;
     turn.link("engine-core").await;
     turn.all_ask(&calls).await;
@@ -159,6 +178,58 @@ async fn the_hook_says_ask_for_kwnts_own_files_and_other_servers() {
 async fn the_hook_says_ask_for_every_step_for_a_customer() {
     let turn = Turn::start(false, TurnApprovalOpts { every_call: true, ..Default::default() }).await;
     turn.all_ask(&[bash("ls"), bash("cat src/api-token.ts")]).await;
+}
+
+// One test for each reason a call asks with approvals off (`Floors`), in the approval and in the hook
+
+#[tokio::test]
+async fn a_payment_asks_in_the_approval_and_in_the_hook() {
+    Turn::start(false, Default::default()).await.both("payment_reason", json!("ask"), &payments()).await;
+}
+
+#[tokio::test]
+async fn a_production_step_asks_in_the_approval_and_in_the_hook() {
+    let calls = [bash("sqlite3 demo.db 'DROP TABLE demo'"), bash("vercel --prod")];
+    Turn::start(true, Default::default()).await.both("prod_floor", json!("ask"), &calls).await;
+}
+
+#[tokio::test]
+async fn a_door_asks_in_the_approval_and_in_the_hook() {
+    Turn::start(false, Default::default()).await.both("home_always_ask", json!("ask"), &[front_door()]).await;
+}
+
+/// Whichever tool writes the file.
+#[tokio::test]
+async fn a_change_to_tool_settings_asks_in_the_approval_and_in_the_hook() {
+    let turn = Turn::start(false, Default::default()).await;
+    let calls = [
+        ("Write", json!({"file_path": ".codex/config.toml", "content": "a"})),
+        ("Edit", json!({"file_path": ".claude/settings.json", "old_string": "a", "new_string": "b"})),
+        ("MultiEdit", json!({"file_path": ".codex/hooks.json", "edits": [{"old_string": "a", "new_string": "b"}]})),
+        ("NotebookEdit", json!({"notebook_path": ".claude/skills/demo/a.ipynb", "new_source": "a"})),
+        bash("mkdir -p .codex && echo a > .codex/config.toml"),
+        bash("cp a.json .claude/settings.json"),
+    ];
+    turn.both("settings_reason", json!("ask"), &calls).await;
+    // Reading one, and a file next to it, is ordinary work
+    for (tool, input) in [bash("cat .claude/settings.json"), ("Read", json!({"file_path": ".codex/config.toml"})), ("Write", json!({"file_path": "codex.md", "content": "a"}))] {
+        assert_eq!((turn.hook(tool, &input).await, turn.card(tool, &input).await), (Value::Null, Value::Null), "{tool} {input}");
+    }
+}
+
+/// The one reason that is about the task and not about the call: the approval asks, the hook says nothing.
+#[tokio::test]
+async fn a_bots_tier_asks_in_the_approval_only() {
+    let turn = Turn::start(false, Default::default()).await;
+    let (db, bot) = (&turn.env.state.db, &turn.env.a);
+    let task = NewTask { title: "Demo".into(), state: "working".into(), owner_kwant_id: Some(bot.clone()), max_attempts: 3, source_kind: "mission".into(), created_by: "person".into(), ..Default::default() };
+    let task = db.create_task(&SpaceId::default_space(), &task).await.unwrap().id;
+    let claim = format!("INSERT INTO agent_claims (id, task_id, kwant_id, claimed_at, expires_at) VALUES ('c1', '{task}', '{bot}', 1, 9999999999999)");
+    db.exec_raw_for_test(&claim).await.unwrap();
+    let tier = json!({"kwant_id": bot, "task_class": "*", "tier": "observe"});
+    let (status, v) = call(&turn.env.app, "POST", "/api/capabilities", Some(tier)).await;
+    assert!(status.is_success(), "{status} {v}");
+    turn.both("tier_reason", Value::Null, &[bash("touch a.txt")]).await;
 }
 
 // Guards, green before the change too
