@@ -46,7 +46,7 @@ test('PX-01: the chat composer gets the text and files back on a failed send, an
   assert.match(chat, /label: 'Send again'/);
   const app = src('App.tsx');
   const fail = app.slice(app.indexOf("console.error('Failed sending chat:'"), app.indexOf("console.error('Failed sending chat:'") + 1700);
-  assert.match(fail, /if \(openCtxRef\.current === targetId\) \{[\s\S]*setSendFail\(/, 'composer on screen: the line, not a toast');
+  assert.match(fail, /if \(openCtxRef\.current === targetId\) \{[\s\S]*setSendFails\(/, 'composer on screen: the line, not a toast');
   assert.doesNotMatch(fail.slice(0, fail.indexOf('} else {')), /failToast/);
 });
 

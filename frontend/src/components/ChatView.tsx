@@ -2250,6 +2250,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setStepsPath('lead');
     if (textareaRef.current) textareaRef.current.style.height = 'auto';
   }, [firstSend, sendTakenUp]);
+  // Two sends lost at once: the second waited with its reply and steps, and takes the box once the first has left it.
+  const boxEmpty = !inputVal && uploads.length === 0;
+  useEffect(() => {
+    const next = boxEmpty ? composer.takeNext() : null;
+    if (!next) return;
+    setReplyTo(next.replyTo);
+    setStepsPath(next.stepsPath ?? 'lead');
+  }, [composer.id, boxEmpty]);
   // The @ list and the note under the files were about the chat that was open.
   useLayoutEffect(() => {
     chipUndo.current = null;
@@ -2311,6 +2319,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       />
     ) : null;
   const startReply = (msg: ChatMessage) => {
+    if (msg.id !== replyTo?.id) composer.changed();
     setReplyTo(msg);
     setChangeFor(null);
     focusComposer();
@@ -2337,6 +2346,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     return null;
   }, [chatHidden, messages, knownBots]);
   const cancelReply = () => {
+    composer.changed();
     setReplyTo(null);
     setChangeFor(null);
     focusComposer();
@@ -2597,7 +2607,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (sent && typeof (sent as Promise<unknown>).then === 'function')
       void (sent as Promise<boolean | void>).then((ok) => {
         if (ok !== false) return;
-        composer.giveBack(draftText, draftUploads, first);
+        // Another failed send is in the box: this one waits, with all that belongs to it.
+        if (!composer.giveBack(draftText, draftUploads, first) && composer.wait({ text: draftText, uploads: draftUploads, sent: first, replyTo: replying, stepsPath: steps })) return;
         // Moved to another chat meanwhile: the toast says it; this chat's box stays as it is (QA F1).
         if (contextKeyRef.current !== draftKey) return;
         if (replying) setReplyTo((now) => now ?? replying);
@@ -2671,6 +2682,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
     if (e.key === 'Escape' && replyTo) {
       e.preventDefault();
+      composer.changed();
       setReplyTo(null);
       return;
     }

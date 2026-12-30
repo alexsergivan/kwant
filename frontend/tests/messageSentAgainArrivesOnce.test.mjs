@@ -58,6 +58,7 @@ const START = [row('m1', 'user', 'Good morning'), row('m2', 'kwant', 'Good morni
 let chat = [];
 let waiting = [];
 let turns = []; // what runs on the server
+let botStatus = []; // what the server says each bot does and holds
 let sends = [];
 let reads = 0; // how often the chat was read
 let keepsIds = true; // the server gives the id back with the message
@@ -108,6 +109,7 @@ g.fetch = g.window.fetch = async (url, init) => {
     return json(chat);
   }
   if (pathname === '/api/turns') return json({ turns });
+  if (pathname === '/api/bots/status') return json({ bots: botStatus });
   if (pathname === '/api/away') return json({ since: at(0), last_seen: at(0), now: at(9), stuck_after_minutes: 30, waiting, finished: [], failed: [], unseen: { total: waiting.length, waiting: waiting.length, failed: 0, finished: 0 } });
   return json(pathname in routes ? routes[pathname] : init?.method === 'PUT' ? {} : []);
 };
@@ -136,6 +138,7 @@ const open = async (says, list = START, asks = []) => {
   answers = says;
   waiting = asks;
   turns = [];
+  botStatus = [];
   keepsIds = true;
   streams.length = 0;
   const host = document.createElement('div');
@@ -193,7 +196,8 @@ const event = async (type, data) => {
 };
 const live = (message) => event('MessageAdded', { message });
 const begins = () => event('turn_started', { turn_id: 't1', kwant_id: 'k1', context_id: 'k1', thread_id: null });
-const holds = (id) => event('bot_status', { kwant_id: 'k1', status: { kwant_id: 'k1', status: 'stuck', reason_code: 'stalled_gave_up', held: [{ kind: 'message', id, context_id: 'k1' }] } });
+const holding = (id) => ({ kwant_id: 'k1', status: 'stuck', reason_code: 'stalled_gave_up', held: [{ kind: 'message', id, context_id: 'k1' }] });
+const holds = (id) => event('bot_status', { kwant_id: 'k1', status: holding(id) });
 const failOnce = async (text = TEXT) => {
   await type(text);
   await enter();
@@ -436,6 +440,98 @@ test('work that already ran before the message, or a held other message, doesn�
   assert.equal(box().value, TEXT);
   await enter();
   sameId();
+});
+
+test('held while the connection was gone: line and text go once it returns', async () => {
+  await open([(body) => ((botStatus = [holding('m5')]), cutOff(body))]);
+  await failOnce();
+  await comesBack();
+  assert.deepEqual([notSent(), box().value, bubbles(), sends.length], [false, '', 1, 1]);
+});
+
+test('the reply target changed after the failure: the text stays, as a new message', async () => {
+  for (const [first, change] of [[noop, 'Reply to Ann'], [() => press(labelled('Reply to Ann')), 'Cancel reply']]) {
+    await open([lostAnswer, goes]);
+    await first();
+    await failOnce();
+    await press(labelled(change));
+    await comesBack();
+    assert.deepEqual([notSent(), box().value, bubbles()], [false, TEXT, 1]);
+    assert.equal(!!labelled('Cancel reply'), change === 'Reply to Ann');
+    await enter();
+    newId();
+    unmount();
+    document.body.replaceChildren();
+  }
+});
+
+test('an error first, then the next try arrives but its answer is lost: line and text go', async () => {
+  for (const [status, first] of [[429, noop], [500, (body) => (chat = [...chat, saved(body)])]]) {
+    await open([(body) => (first(body), json({ error: 'Something broke.' }, status)), (body) => {
+      if (status === 429) chat = [...chat, saved(body)];
+      turns = [turn()];
+      throw new TypeError('Failed to fetch');
+    }]);
+    await failOnce();
+    await enter();
+    await until('the line again', notSent);
+    sameId();
+    await comesBack();
+    assert.deepEqual([notSent(), box().value, bubbles()], [false, '', 1]);
+    unmount();
+    document.body.replaceChildren();
+  }
+});
+
+const CAKE = 'And order the cake';
+/** Two messages go out, the second as a reply, and both lose their answer; `order` is who fails first. */
+const twoLost = async (order, then = []) => {
+  const drops = [];
+  const hangs = () => new Promise((_, no) => drops.push(() => no(new TypeError('Failed to fetch'))));
+  await open([hangs, hangs, ...then]);
+  await type(TEXT);
+  await enter();
+  await press(labelled('Reply to Ann'));
+  await type(CAKE);
+  await enter();
+  assert.equal(drops.length, 2, 'both went out');
+  for (const i of order) {
+    drops[i]();
+    await settle();
+  }
+};
+const inBox = () => [notSent(), box().value, !!labelled('Cancel reply')];
+
+for (const [name, order] of [['the first', [0, 1]], ['the second', [1, 0]]]) {
+  test(`two messages lost at once, ${name} fails first: the one that didn’t arrive stays, with its line, reply and id`, async () => {
+    for (const [arrived, left] of [[0, [true, CAKE, true]], [1, [true, TEXT, false]]]) {
+      await twoLost(order, [goes]);
+      chat = [...chat, saved(sends[arrived])];
+      turns = [turn()];
+      await comesBack();
+      assert.deepEqual(inBox(), left);
+      await press(sendAgain());
+      assert.equal(sends.length, 3);
+      assert.match(ids()[2], /^[\w.:-]{16,100}$/);
+      assert.deepEqual([ids()[2], sends[2].prompt, sends[2].reply_to_message_id], [ids()[1 - arrived], left[1], left[2] ? 'm2' : undefined]);
+      assert.deepEqual(inBox(), [false, '', false]);
+      unmount();
+      document.body.replaceChildren();
+    }
+  });
+}
+
+test('two messages lost at once and neither arrived: each goes out again with its own id, one tap each', async () => {
+  await twoLost([0, 1], [goes, (body) => ((chat = [...chat, { ...saved(body), id: 'm8' }]), json({ status: 'dispatched', user_message_id: 'm8' }))]);
+  assert.deepEqual(inBox(), [true, TEXT, false]);
+  await press(sendAgain());
+  assert.deepEqual(inBox(), [true, CAKE, true], 'the second one’s turn');
+  assert.equal(sends.length, 3, 'it waits for the person');
+  await press(sendAgain());
+  assert.deepEqual(inBox(), [false, '', false]);
+  assert.match(ids()[0], /^[\w.:-]{16,100}$/);
+  assert.deepEqual(ids().slice(2), ids().slice(0, 2));
+  assert.deepEqual([bubbles(), bubbles(CAKE)], [1, 1]);
 });
 
 test('guard: the connection returns without the message: the line and the text stay, and nothing is sent by itself', async () => {

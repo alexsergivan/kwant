@@ -46,6 +46,9 @@ export function noteRefused(id: string, err: unknown): void {
   if (typeof status === 'number' && !(status >= 502 && status <= 504) && !(status >= 520 && status <= 524)) refused.add(id);
 }
 
+/** The next try with this id is on its way: what an earlier one was answered no longer counts. */
+export const noteTrying = (id: string): void => void refused.delete(id);
+
 /**
  * Whether the message with this id arrived and someone took it up: a bot or kwant wrote after it, a turn began in its
  * chat since, or kwant holds it for its bot. In the chat alone isn't enough: kwant can stop right after saving it, and

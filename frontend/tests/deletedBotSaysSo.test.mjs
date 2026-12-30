@@ -58,7 +58,7 @@ test('App keeps the response code on a failed send and shows the chat as removed
   assert.match(app, /throw Object\.assign\(new Error\(message\), \{ status: res\.status, code \}\)/);
   assert.match(app, /const botGone = sendFoundBotGone\(err\) && !isTargetChannel && !threadId;/);
   assert.match(app, /if \(botGone\) \{\s*botWentAway\(targetId, speakerName\);\s*refreshRoster\(\);/);
-  assert.match(app, /if \(!botGone\) setSendFail\(\{ ctx: targetId, error: failed, clientId: client_message_id \}\);/);
+  assert.match(app, /if \(!botGone\) setSendFails\(\(all\) => \[\.\.\.all, \{ ctx: targetId, error: failed, clientId: client_message_id \}\]\);/);
   // The failed send still returns false, so the composer gives the text back (PX-01).
   const tail = app.slice(app.indexOf('const botGone = sendFoundBotGone'));
   assert.match(tail.slice(0, 1600), /return false;/);

@@ -88,7 +88,8 @@ import { MissionBoardPage } from './components/MissionBoardView';
 import { WatchChatMessage } from './components/MissionWatch';
 import type { WatchMeta } from './missionWatch';
 import { MISSION_BOARD_SETTING_EVENT, emitMission, parseMissionBoardSetting, sourceChat } from './missions';
-import { deliveredBefore, newSendId, noteRefused, tookUpSend } from './sendOnce';
+import { waitsForBox } from './composerDrafts';
+import { deliveredBefore, newSendId, noteRefused, noteTrying, tookUpSend } from './sendOnce';
 import { type ChatTarget, type NotifiedChat, notifiedPlace, planOpenTarget } from './chatTarget';
 import { ParallelPage } from './components/ParallelUniverseView';
 import { PluginsPage, type PluginsPageProps } from './components/PluginsPage';
@@ -405,8 +406,9 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const [selectedTeamId, setSelectedTeamId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [messagesError, setMessagesError] = useState<string | null>(null);
-  /** errors-said-once PX-01: the open chat's last send that didn't go; shown once, right above the composer. */
-  const [sendFail, setSendFail] = useState<{ ctx: string; error: PlainError; clientId: string } | null>(null);
+  /** errors-said-once PX-01: the sends that didn't go, oldest first. A chat shows one, right above the composer: the one
+   * its box holds. A second one lost at the same time waits behind it (composerDrafts.ts). */
+  const [sendFails, setSendFails] = useState<{ ctx: string; error: PlainError; clientId: string }[]>([]);
   // deleted-bot-says-so (#1814): bots deleted elsewhere (another tab, the API) while this tab had them, by id.
   // An open chat with one stays on screen with one calm "Ava was deleted" line and the composer read-only.
   const [removedBots, setRemovedBots] = useState<Record<string, string>>({});
@@ -950,8 +952,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   // a-message-sent-again-arrives-once: it did arrive and someone took it up, only its answer was lost: the line goes.
   const sendTakenUp = useCallback((clientId: string) => tookUpSend(messages, clientId, turns, h4Status), [messages, turns, h4Status]);
   useLayoutEffect(() => {
-    if (sendFail && sendTakenUp(sendFail.clientId)) setSendFail(null);
-  }, [sendFail, sendTakenUp]);
+    if (sendFails.some((f) => sendTakenUp(f.clientId))) setSendFails((all) => all.filter((f) => !sendTakenUp(f.clientId)));
+  }, [sendFails, sendTakenUp]);
   // H3: messages the server held instead of starting a turn (a stuck bot, or one waiting on you).
   const [heldSends, setHeldSends] = useState<HeldSend[]>([]);
   useEffect(() => {
@@ -1376,6 +1378,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   /** Running turns after a (re)connect; chats whose reply ended meanwhile stop spinning. */
   const hydrateFromServer = async (fresh = false) => {
     skillsApi.list({ status: 'pending' }).then(setPendingSkills, () => undefined);
+    // What each bot holds: a message held while live updates were away was taken up too.
+    h4Api.list(space.id).then((m) => m && setH4Status(m), () => undefined);
     refreshAwayCount();
     // The pre-push cards too: a push checked while live updates were away would keep its old card.
     rereadPrepush();
@@ -2652,8 +2656,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       }
     }
     const speakerName = !isTargetChannel ? (currentKwant?.name || 'Bot') : chatTitle;
-    // PX-01: a new send clears this chat's "Not sent" line; a failure below sets it again.
-    setSendFail((f) => (f?.ctx === targetId ? null : f));
+    // PX-01: a new send clears this chat's "Not sent" line; a failure below sets it again. One still waiting keeps its own.
+    setSendFails((all) => all.filter((f) => f.ctx !== targetId || waitsForBox(f.clientId)));
 
     if (!threadId) {
       discussionInProgressRef.current = false;
@@ -2685,6 +2689,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     const reply_to_message_id = opts.replyTo?.id;
     // Retry and a card's "Send again" bring none: they want a second run, so they are a new message.
     const client_message_id = opts.clientId ?? newSendId();
+    noteTrying(client_message_id);
     const cached = messagesCacheRef.current[targetId] || messages;
     const updated = [...cached, userMsg];
     messagesCacheRef.current[targetId] = updated;
@@ -2823,7 +2828,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         if (!opts.quiet) {
           const failed = notSentTo(err, speakerName);
           if (failed.raw) console.warn('[send]', failed.raw);
-          if (!botGone) setSendFail({ ctx: targetId, error: failed, clientId: client_message_id });
+          if (!botGone) setSendFails((all) => [...all, { ctx: targetId, error: failed, clientId: client_message_id }]);
         }
       } else {
         if (!opts.quiet) failToast(err, { what: 'send your message' }, 'send');
@@ -4806,6 +4811,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const isCurrentContextStreaming = openCtx in live;
   const decidingHere = deciding[openCtx] ?? null;
   const openTurns = turnsIn(turns, openCtx);
+  const sendFail = sendFails.find((f) => f.ctx === openCtx);
   // Turns paused on a question wait for the person; they don't make the bot "busy".
   // 0.9.55 (#1262): a step fixed in Tools isn't a browser step: its turns say "in Tools"
   const browserTurns = turnsAwaitingStep(humanSteps, false);
@@ -6081,8 +6087,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           headAttention={headAttention}
           movedComposer={movedComposer}
           sheetTail={chatStatusBar}
-          sendFail={sendFail?.ctx === openCtx ? sendFail.error : null}
-          onDismissSendFail={() => setSendFail(null)}
+          sendFail={sendFail?.error ?? null}
+          onDismissSendFail={() => setSendFails((all) => all.filter((f) => f !== sendFail))}
           sendTakenUp={sendTakenUp}
           removed={removedHere}
           onToast={pushToast}
