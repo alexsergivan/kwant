@@ -44,67 +44,77 @@ is refused and recorded as `denied`. Calls that run without a card are recorded 
 person accepts the risk once for the server (0.7.3): see [saved-passwords.md](saved-passwords.md).
 
 **`smart` is a guard against accidents, not a sandbox.** Scripts in the bot's folder (`./run.sh`,
-`bash x.sh`, `python data.py`), `make`, `cargo run`/`cargo build` (build scripts), a bare
-`npm install`/`npm ci` (the packages the project already lists, and their install scripts) and
-`npm run` (package scripts) run without a card, and can do anything the bot's user
-can, including the network and kwnt's own API. That includes a script the bot wrote a moment
-earlier in the same turn. Choose `ask` for bots or folders you don't trust.
+`bash x.sh`, `python data.py`), `make`, `cargo run`/`cargo build` (build scripts), `npm install`
+(install scripts, of a new package too) and `npm run` (package scripts) run without a card, and can
+do anything the bot's user can, including the network and kwnt's own API. That includes a script the
+bot wrote a moment earlier in the same turn. Choose `ask` for bots or folders you don't trust, and
+when you want to see every new package before it's installed.
 
 ## What `smart` runs without a card
 
-- **Shell commands** (claude's `Bash`, API drivers' `execute_shell` in Local mode) that
-  `src/mcp/shell_risk.rs` finds safe in the bot's folder. It is an allowlist and fails closed:
-  only programs it knows run (file and text tools like `ls`, `cat`, `cp`, `mv`, `mkdir`, `sort`,
-  `jq`; build tools like `cargo`, `npm`, `make`, `git` with checks; programs inside the folder,
-  except that a package manager there, like a venv's `v/bin/pip` or `node_modules/.bin/npm`, is
-  judged by its name like any other),
-  and anything else, or anything it can't read confidently, asks. It asks for:
-  - `$`, `$(…)`, backticks, unquoted `( ) { }`, heredocs, newlines, `eval`, `source`, `exec`,
-    shells with `-c`, a pipe into a shell, inline code (`python -c`, `node -e`, …);
-  - wrappers other than `env`, `command`/`builtin` (`-p` too), `nice`, `nohup`, `time`,
-    `timeout`, `setsid`, `stdbuf`, and wrapper options it doesn't know; the wrapped command is
-    judged;
-  - network tools (curl and wget run only for `localhost`/`127.0.0.1` URLs with options from a
-    short list: proxies `-x`/`--proxy`/`--socks*`, config files and `@file` ask), `sudo`/`su`, containers and
-    cloud CLIs, mail senders, process and system tools, credential tools, `xargs`/`parallel`,
+- **Shell commands**, meaning claude's `Bash`, judged by `classify_in` in `src/mcp/shell_risk.rs`.
+  Since 0.12.8 ("lighter approvals", #1712) ordinary work in the space's folders runs. It is still a
+  look at the command as written: it can't catch everything, and what a script or program does inside
+  isn't judged. These run:
+  - reading and changing files in the space's folders (the bot's own folder, its teammates' and the
+    shared workspace), and reading files elsewhere, away from the places listed under **Reads**;
+  - build tools, scripts in the space's folders, and programs kwnt doesn't list;
+  - commands kwnt can't fully read (`$VAR`, `$(…)`, backticks, `( )`, heredocs, several lines) and
+    inline code (`bash -c`, `python -c`, `node -e`). `bash -c "…"` is judged like the command inside
+    it. The rest get a looser look, word by word: they ask when they name a program or module that
+    goes online or to another account, a web or email address, a path outside the space, a password
+    or key, or `$HOME`;
+  - a plain GET or HEAD with `curl` or `wget` to a public address, with no data, file or login sent
+    and the result saved inside the space; also requests to this computer's own dev servers
+    (`localhost:3000`);
+  - local git, and `git clone`, `fetch`, `pull` and `ls-remote`, as long as an address in the command
+    is a public `https` or `http` one without a login in it;
+  - **adding packages to the project.** The package is downloaded and its code runs, npm-style
+    install scripts at once, the others when the project builds or runs: `npm install <pkg>`,
+    `pnpm add`, `yarn add`, `bun add`, `cargo add`, `uv add`, `uv pip install`, `uv pip sync` and
+    `go get`, and `pip install` with a virtual environment's own pip in the space
+    (`.venv/bin/pip`). A package given as a web address asks. Installing or updating what the project
+    already lists runs too (`npm ci`, `yarn`, `cargo update`, …);
+  - a leading `VAR=value`, except names that change which program runs or what it loads (`PATH`,
+    `HOME`, `LD_*`, `NODE_OPTIONS`, `GIT_SSH*`, `*_PROXY`, `NPM_CONFIG_*`, …).
+
+  These ask:
+  - packages: `deno add` and `deno install <pkg>`, `poetry add`, `dotnet add package`,
+    `gem install`, `go install`, `cargo install`, `poetry install`, `pip install` with any other pip
+    (`-r requirements.txt` too), and installs for the whole account or computer (`npm install -g`,
+    `pipx`, `conda`, `brew`, `apt`);
+  - code that is downloaded and run at once: `npx`, `bunx`, `uvx`, `npm exec`/`npm x`, `pnpm dlx`,
+    `yarn dlx`, `bun x` wherever the verb sits (so a script named `x` asks as well), starters
+    (`npm create vite`, `npm init vite`; a bare `npm init` or `npm init -y` runs), `deno run` of a URL
+    or `npm:`/`jsr:` spec, and `uv run --with <pkg>`. The one exception is the pinned lookup of the
+    [`modern-web` skill](dev-mode.md);
+  - publish and login commands of npm/pnpm/yarn/bun/cargo/pip/uv/gem/poetry/twine;
+  - anything that sends: `curl` and `wget` with data, a file, a login, a proxy, a config file or an
+    option kwnt doesn't know, `ssh`, `scp`, `rsync`, `nc`, mail senders, and a script or program that
+    is given an email address or an outside web address;
+  - the local network, and kwnt itself (see below);
+  - `sudo`/`su`, containers and cloud CLIs, process and system tools, credential tools, clipboard and
+    screen tools, `xargs`/`parallel`, `eval`, `source`, `exec`, a pipe into a shell, and
     `env`/`printenv` on their own;
-  - `git push`, `fetch`, `pull`, `clone`, `ls-remote`, `archive`, `remote` other than
-    `-v`/`get-url`/`rename`/`remove`, `submodule` other than `status`/`summary`/`init`, any git
-    argument that is a URL or `user@host:path`, and git commands that touch global config or run a
-    command (`rebase -x/--exec`, `--upload-pack`, `ext::`, `grep -O`, …); publish and login
-    commands of npm/pnpm/yarn/bun/cargo/pip/uv/gem/poetry/twine/go; `npx`, `bunx`,
-    `npm exec`/`npm x`, `pnpm dlx`, `yarn dlx`, `bun x` wherever the verb sits (`npm --prefix x
-    exec …` too; a script named `x` asks as well, because `npm run x` looks like `npm x`; any
-    other `npm run` script runs); starters (`npm create vite`, `npm init vite`,
-    `pnpm`/`yarn`/`bun create …`; a bare `npm init` or `npm init -y` runs), `deno run` of a URL
-    or `npm:`/`jsr:` spec, and `uv run --with <pkg>`, because they download and run package code;
-  - adding a package the project doesn't list yet, because it downloads the package and runs
-    its code (npm-style install scripts at once, the others when the project builds):
-    `npm install|i|add <pkg>`, `pnpm add|install <pkg>`, `yarn add <pkg>`,
-    `bun add|install <pkg>`, `deno add|install <pkg>`, `cargo add <crate>` (and `--git`),
-    `uv add <pkg>` (and `-r`), `poetry add <pkg>`, `go get <module>`, `dotnet add package <pkg>`.
-    The verb counts wherever it sits before a `--`, so an option kwnt doesn't know
-    (`npm --loglevel silent install x`) or a workspace (`yarn workspace app add x`) can't hide
-    it; that makes `cargo test add x` ask too. A package name, `user/repo`,
-    `github:…` or a URL counts; a local path (`npm install ./lib`, `cargo add --path ./x`) is
-    judged like any other path. Installing what the project already lists runs without a card:
-    a bare `npm install`/`npm i`/`npm ci`, `pnpm install`, `yarn`/`yarn install`,
-    `bun install`, `deno install`, with only options. pip and poetry always ask: every
-    `pip install` (`pip install -r requirements.txt` too), `uv pip install`, `uv pip sync` and `poetry install`
-    or `add`, even a bare one. So do `gem install`, `go install` and `cargo install` (they
-    install outside the folder, or kwnt can't tell what they add). Updating packages the project
-    already lists (`npm update`, `pnpm up`, `yarn up`, `cargo update`) runs without a card;
-  - `find -exec/-delete`, `sed` scripts beyond print/delete/substitute (`w`, `e`, `-f`), `awk`
-    programs that redirect `print`, pipe, read `ENVIRON` or call `system`/`getline`, and awk
-    options other than `-F`/`-v`; `tar` options that run a program (`--checkpoint-action`,
-    `--to-command`, `-I`, …) or a `host:file` archive; `grep`/`rg` options that run a program
-    (`--pre`) or read a pattern file outside the folder (`-f`, `-e` stuck to its value is read
-    correctly); `sort --compress-program`, `zip -TT`;
-  - `rm -r` of the whole folder or of a wildcard straight under it (`rm -rf ./*`, `rm -rf */`);
-  - any path argument, redirect target or `cd` that resolves outside the folder. Symlinks are
-    followed, also for a plain name (`cat link`) and for links a wildcard could match;
-    relative paths count from the folder after any `cd`; `/dev/null` is fine;
-  - a leading `VAR=value` other than harmless names like `RUST_LOG`, `CI`, `NODE_ENV`.
+  - `git push`, `archive`, `send-email`, a git address over ssh or with a login in it, `remote`
+    other than `-v`/`get-url`/`rename`/`remove`, `submodule` other than `status`/`summary`/`init`,
+    and git commands that change git's config or make it run a command (`-c`, `rebase -x`,
+    `--upload-pack`, `grep -O`, …);
+  - `find -delete`, and options that run another program or write files: `sed` scripts beyond
+    print/delete/substitute, `awk` programs that write, pipe or call `system`, `tar` with
+    `--checkpoint-action`, `--to-command` or `-I`, `rg --pre`, `sort --compress-program`, `zip -TT`,
+    and options kwnt doesn't know of the wrappers `env`, `command`, `nice`, `nohup`, `time`,
+    `timeout`, `setsid` and `stdbuf`;
+  - writing outside the space's folders, deleting outside the bot's own folder, and `rm -r` of that
+    whole folder or of a wildcard straight under it (`rm -rf ./*`);
+  - a password or key file outside the bot's own folder, read or written. Symlinks are followed, also
+    for links a wildcard could match.
+- **Other engines' commands.** Codex runs its own shell, which kwnt never sees, so no mode shows a
+  card for it: its sandbox keeps writes in the bot's folder and has no network unless the person's
+  own codex config allows it. Grok's shell is refused, because it can't wait for a card, and API
+  engines have no shell. kwnt's own `execute_shell` keeps the stricter rules from before 0.12.8
+  (`classify`: every new package, unknown program, inline code and network call asks), but no engine
+  offers that tool to a bot today. An MCP server's shell tool is judged as an MCP tool.
 - **Reads** (Read, Glob, Grep, LS, NotebookRead) outside the folder, unless they touch:
   - live system data: `/proc`, `/sys`, `/dev`, `/run` (`/proc/self/environ` holds the gateway
     token);
@@ -128,7 +138,8 @@ earlier in the same turn. Choose `ask` for bots or folders you don't trust.
   Known gaps, left as they are: options that follow symlinks (`grep -R`, `rg -L`, `find -L`,
   `ls -R`, `zip -r`) run without a card, so a symlink already in the folder that points out of
   it can be read through them.
-- **MCP tools** the server marks `readOnlyHint: true`. As the MCP spec says, `destructiveHint`
+- **MCP tools** the server marks `readOnlyHint: true`, or whose name starts with a lookup verb (get,
+  list, search, read, fetch, find, query) and has no word that changes, sends or pays. As the MCP spec says, `destructiveHint`
   counts only when `readOnlyHint` is false, so a tool marked both (Home Assistant's reads, like
   GetLiveContext) runs too. That is the server's own claim. If kwnt can't check it, the call asks.
 
@@ -139,7 +150,7 @@ WebFetch to a loopback host (`localhost`, `127.x`, `0.0.0.0`, `[::1]`, …) on k
 decoding `%xx` and working out `..`), shows a card. For WebFetch this holds under `ask` too.
 Other local dev servers (`localhost:3000`, `localhost:5173`) still run.
 
-Writes and edits outside the folder and unknown tools still ask. Under every mode, a Glob whose
+Writes and edits outside the space's folders and unknown tools still ask. Under every mode, a Glob whose
 `pattern` is absolute, starts with `~` or contains `..` counts as a read outside the folder.
 
 ## "Always this session"

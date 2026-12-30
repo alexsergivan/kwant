@@ -123,7 +123,7 @@ One bot answers, then hands the next step to a teammate with an @mention.
 
 ### They ask before risky steps
 
-A git push or an unknown command shows the exact command first. Payments always ask.
+A git push or sending data to a website shows the exact command first. Payments always ask.
 
 ### “Done” means checked
 
@@ -297,7 +297,7 @@ On your computer or your server, in kwant’s own data folder (~/.kwnt by defaul
 
 ### What does a bot do without asking?
 
-Ordinary work. Risky steps, like a git push or an unknown command, show you the exact command first, and payments always ask.
+Ordinary work. Risky steps, like a git push or sending data to a website, show you the exact command first, and payments always ask.
 
 ### Should I download it or deploy it?
 
