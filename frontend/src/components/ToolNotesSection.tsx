@@ -315,12 +315,15 @@ export interface NoteRowProps {
 const RowMenu: React.FC<{ n: ToolNote; onClose: () => void; onWhere?: () => void; onCopy: () => void; onDelete: () => void }> = ({ n, onClose, onWhere, onCopy, onDelete }) => {
   const ref = useRef<HTMLDivElement>(null);
   useEscapeLayer(ref, true, onClose);
+  // The newest one, so that a new drawing doesn't run the effect below again: it moves the focus.
+  const close = useRef(onClose);
+  close.current = onClose;
   useEffect(() => {
     ref.current?.querySelector<HTMLElement>('button')?.focus();
-    const down = (e: PointerEvent) => !ref.current?.parentElement?.contains(e.target as Node) && onClose();
+    const down = (e: PointerEvent) => !ref.current?.parentElement?.contains(e.target as Node) && close.current();
     window.addEventListener('pointerdown', down);
     return () => window.removeEventListener('pointerdown', down);
-  }, [onClose]);
+  }, []);
   const item = `w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-meta hover:bg-zinc-800 focus-visible:bg-zinc-800 ${focusRing}`;
   return (
     <div ref={ref} role="menu" aria-label={`Actions for ${toolLabel(n)}`} className="absolute right-0 top-full mt-1 z-30 w-56 rounded-xl border border-zinc-700 bg-zinc-900 p-1.5 shadow-xl shadow-black/40">
