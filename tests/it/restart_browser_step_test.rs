@@ -41,6 +41,10 @@ pub(crate) struct FakeBrowser {
     pub(crate) no_button: Arc<AtomicBool>,
     /// Refuses to open a page.
     pub(crate) no_page: Arc<AtomicBool>,
+    /// Takes an address to open and never answers it.
+    pub(crate) holds_the_address: Arc<AtomicBool>,
+    /// An address to open has reached it.
+    pub(crate) addressed: Arc<AtomicBool>,
     /// The page goes away as the next step reads it, before the step acts.
     pub(crate) page_vanishes: Arc<AtomicBool>,
     /// The page has no text.
@@ -86,6 +90,7 @@ impl FakeBrowser {
 
     /// The answer to one command; `None` when it never comes.
     fn answer(&self, cmd: &Value) -> Option<Value> {
+        self.addressed.fetch_or(cmd["method"] == "Page.navigate", Ordering::SeqCst);
         if self.busy.load(Ordering::SeqCst) {
             return None;
         }
@@ -116,6 +121,7 @@ impl FakeBrowser {
                 let text = if self.empty_page.load(Ordering::SeqCst) { "" } else { "A form" };
                 json!({"result": {"value": ["https://example.com/", "Example", text, "0,0|", ""]}})
             }
+            "Page.navigate" if self.holds_the_address.load(Ordering::SeqCst) => return None,
             "Target.attachToTarget" => json!({"sessionId": "guard"}),
             "Page.captureScreenshot" => json!({"data": "aGVsbG8="}),
             _ => json!({}),
