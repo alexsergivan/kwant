@@ -216,7 +216,17 @@ fn cut_note(max_tokens: i64) -> String {
     format!("{CUT_OFF_NOTE}{max_tokens} tokens before it finished.)")
 }
 
-/// What a declined turn says before and after the model's name ([`ChatRequest::declined`]).
+/// What a turn that model `name` declined says; `ran_tools`: steps of it ran before that.
+pub(crate) fn declined_line(name: &str, ran_tools: bool) -> String {
+    declined_by(name, "it differently, or pick another model for this bot.", ran_tools)
+}
+
+fn declined_by(name: &str, next: &str, ran_tools: bool) -> String {
+    let word = if ran_tools { "Steps already run weren't undone, so check them first. Then word" } else { "Word" };
+    format!("⚠️ {DECLINED_BY}{name}{NO_ANSWER} {word} {next}")
+}
+
+/// What a declined turn says before and after the model's name ([`declined_line`]).
 const DECLINED_BY: &str = "This request was declined by ";
 const NO_ANSWER: &str = ", so there's no answer.";
 
@@ -2001,13 +2011,10 @@ impl ChatRequest<'_> {
         tracing::warn!(model = self.model, category, ran_tools, "the model declined the request");
         self.tally().declined = true;
         // The hosted account's model is an alias, and the person can't pick another
-        let (name, next) = if self.hosted {
-            ("kwant AI", "it differently and try again.")
-        } else {
-            (self.model_facts().name.unwrap_or(self.model), "it differently, or pick another model for this bot.")
-        };
-        let word = if ran_tools { "Steps already run weren't undone, so check them first. Then word" } else { "Word" };
-        format!("⚠️ {DECLINED_BY}{name}{NO_ANSWER} {word} {next}")
+        if self.hosted {
+            return declined_by("kwant AI", "it differently and try again.", ran_tools);
+        }
+        declined_line(self.model_facts().name.unwrap_or(self.model), ran_tools)
     }
 
     /// The turn's usage so far for the status bar; `None` until a call reported usage.
@@ -3350,6 +3357,7 @@ mod tests {
             }
             assert!(!is_declined(&format!("The log says: {bare}")), "a quote isn't the turn's own line");
         }
+        assert!(is_declined(&declined_line("Grok", false)) && is_declined(&declined_line("Grok", true)));
         assert!(!is_declined("This request was declined by the person."));
     }
 
