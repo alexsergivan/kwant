@@ -808,6 +808,60 @@ async fn deleting_the_pocket_deletes_every_guests_thread() {
     assert!(d.env.state.db.get_thread(&thread).await.unwrap().is_none());
 }
 
+/// deleted-chats-take-their-summary-along: once her chat is deleted, none of Ann's words are left in
+/// any table, the call the host allowed for her included, and a browser step still open in it lets
+/// go of the browser.
+#[tokio::test]
+async fn a_guests_deleted_chat_leaves_none_of_their_words() {
+    let d = setup().await;
+    let (code, _) = desk(&d, json!({})).await;
+    let (_, key) = joined(&d, &code, "Ann").await;
+    let marker = call_tool_marker("memory_search", json!({ "query": "apricotcar" }));
+    let r = say(&d, &code, &key, &format!("Where does my apricotcar go? {marker} ASKFIRST REPLYTAG:deskgone")).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    allow_the_waiting_call(&d.env).await;
+    wait_msg(&d, &code, &key, "bot", "answer deskgone").await;
+    wait_idle(&d, &code, &key).await;
+    all_turns_over(&d.env).await;
+    let thread = d.env.state.db.list_threads(&d.env.a, true, 100).await.unwrap().into_iter().find(|t| t.created_by == "pocket-guest").expect("Ann's thread").id;
+    let place = kwnt::db::human_steps::HumanStepPlace {
+        kwant_id: d.env.a.clone(),
+        channel_id: None,
+        direct_kwant_id: None,
+        thread_id: Some(thread.clone()),
+        turn_id: None,
+        sandbox_target: Some("desk-browser".into()),
+        page_key: None,
+        tools: None,
+    };
+    d.env.state.db.create_human_step_with_card(&place, "other", "Look up the apricotcar", None, None, "bot", |_| None).await.unwrap();
+    assert!(d.env.state.db.human_step_open_on("desk-browser").await.unwrap());
+    let data = d.env.state.config.data_dir.clone();
+    assert!(!common::words_left(&data, "apricotcar").await.is_empty());
+
+    let (s, _) = call(&d.env.app, "DELETE", &format!("/api/pockets/{code}"), None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    assert_eq!(common::words_left(&data, "apricotcar").await, Vec::<String>::new());
+    assert!(!d.env.state.db.human_step_open_on("desk-browser").await.unwrap(), "the browser is free again");
+}
+
+/// The same when the bot is still answering her as the chat is deleted.
+#[tokio::test]
+async fn a_guests_chat_deleted_mid_reply_leaves_none_of_their_words() {
+    let d = setup().await;
+    let (code, _) = desk(&d, json!({})).await;
+    let (_, key) = joined(&d, &code, "Ann").await;
+    let r = say(&d, &code, &key, "Is there room for my apricotcar? SLEEPONCE:desklate:2500 REPLYTAG:desklate").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let (_, thread) = turn_now(&d.env).await;
+    let (s, _) = call(&d.env.app, "DELETE", &format!("/api/pockets/{code}"), None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    all_turns_over(&d.env).await;
+    tokio::time::sleep(StdDuration::from_millis(500)).await;
+    assert!(d.env.state.db.get_thread(&thread).await.unwrap().is_none());
+    assert_eq!(common::words_left(&d.env.state.config.data_dir, "apricotcar").await, Vec::<String>::new());
+}
+
 // ---- santa-public: a desk whose bot makes Secret Santas (`make: "santa"`) ----------------------
 
 fn santa_args(title: &str) -> Value {

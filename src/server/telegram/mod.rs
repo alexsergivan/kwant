@@ -208,6 +208,16 @@ pub mod copy {
     pub const UNPAIRED: &str = "Unpaired. Pair again from kwant › Connections.";
     pub const BAD_CODE: &str = "That code didn't work. Make a new one in kwant.";
     pub const ALREADY_ANSWERED: &str = "Already answered in kwant.";
+    /// A reply to a question that picked none of its answers: the bot answers it in kwant.
+    pub fn still_open(bot: &str) -> String {
+        format!("{bot} got your message and answers in kwant. The question is still open: pick an answer above when you're ready.")
+    }
+    /// Under a question without choices: only a reply to its own message answers it here.
+    pub const REPLY_TO_ANSWER: &str = "Reply to this message to answer.";
+    /// An answer kwant couldn't save: the card above still takes one.
+    pub const ANSWER_NOT_SAVED: &str = "kwant couldn't save your answer. The question is still open: pick an answer above, or reply to the question's message.";
+    /// The same when the card above can't take another one.
+    pub const ANSWER_NOT_SAVED_HERE: &str = "kwant couldn't save your answer. Please answer in kwant.";
     pub const TEST: &str = "Test from kwant. If you see this, alerts reach you.";
     pub const TEXT_ONLY: &str = "Only text works here for now. Send files in kwant.";
     pub const NO_GENERAL: &str = "This space has no #general, so your message wasn't sent. Open kwant to add one.";

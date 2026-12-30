@@ -101,8 +101,42 @@ const motionOk = () => typeof window !== 'undefined' && !!window.matchMedia && !
 
 const focusComposer = () => document.querySelector<HTMLElement>('textarea[data-composer]')?.focus();
 
+/** What the strip says about one ask's own presses. Kept per ask, so it never shows under another one. */
+interface AskState {
+  /** The action can be sending while "Mark handled" stays pressable; clearing stops both. */
+  acting: boolean;
+  clearing: boolean;
+  error: { plain: PlainError; problem: string } | null;
+  sent: boolean;
+  /** routine-run-again: Run again says "Started." at once and holds its button until the run takes the item away. */
+  started: boolean;
+  /** A Run again the server skipped because a run is still going: said in the hint, and the button comes back. */
+  skipped: boolean;
+  gone: boolean;
+  /** A dismiss the server refused (409 use_*): the ask's own button instead, and no Done. */
+  switched: AskAction | null;
+}
+const FRESH: AskState = { acting: false, clearing: false, error: null, sent: false, started: false, skipped: false, gone: false, switched: null };
+type AskStates = Record<string, AskState>;
+const without = (states: AskStates, id: string): AskStates => {
+  if (!states[id]) return states;
+  const { [id]: _, ...rest } = states;
+  return rest;
+};
+/**
+ * The ask left the screen: what its last press said goes. A press still running stays with it (its button is held), and
+ * so does "Sent": that is true until the ask closes.
+ */
+const left = (states: AskStates, id: string): AskStates => {
+  const { acting, clearing, started, sent } = states[id] ?? FRESH;
+  const rest = without(states, id);
+  return acting || clearing || started || sent ? { ...rest, [id]: { ...FRESH, acting, clearing, started, sent } } : rest;
+};
+
 /** About two lines of the ask. With less room than this for the text, the whole strip scrolls instead. */
 const MIN_TEXT_PX = 44;
+/** The fade at the top of scrolled text (--kw-fade-t in modern.css). */
+const TOP_FADE_PX = 12;
 
 /**
  * The ask's text. At the strip's height limit only this scrolls, so the heading and the buttons stay in view. It
@@ -123,10 +157,15 @@ const StripText: React.FC<{
   const [scrolls, setScrolls] = useState(false);
   // The strip's own box. Read from the page: the parent's ref isn't set yet when this mounts.
   const box = () => ref.current?.parentElement ?? null;
+  // Text above the view fades out under the heading, as the text below does at the bottom (`useMoreBelow`).
+  const markAbove = () => {
+    if (ref.current) ref.current.dataset.moreAbove = String(ref.current.scrollTop > 1);
+  };
   const measure = () => {
     const el = ref.current;
     const all = box();
     if (!el || !all) return;
+    markAbove();
     if (whole) {
       const room = all.clientHeight - (all.scrollHeight - el.offsetHeight);
       // Leaving takes a little more room than entering, so a rounded pixel can't flip it back and forth.
@@ -153,24 +192,22 @@ const StripText: React.FC<{
     for (const el of [box(), ref.current]) if (el) el.scrollTop = 0;
   }, [itemId]);
   // A new error comes into view inside the strip. Not scrollIntoView: that would move the chat too.
-  const shownError = useRef<{ error: unknown; itemId: string } | null>(null);
   useLayoutEffect(() => {
     if (!error) return;
-    if (shownError.current?.error !== error) shownError.current = { error, itemId };
-    if (shownError.current.itemId !== itemId) return;
     const scroller = whole ? box() : ref.current;
     const block = ref.current?.querySelector('[data-strip-error]');
     if (!scroller || !block) return;
     const view = scroller.getBoundingClientRect();
     const at = block.getBoundingClientRect();
-    // One taller than the view shows its start.
-    if (at.bottom > view.bottom) scroller.scrollTop += Math.min(at.bottom - view.bottom, at.top - view.top);
+    // One taller than the view shows its start, below the fade.
+    if (at.bottom > view.bottom) scroller.scrollTop += Math.min(at.bottom - view.bottom, at.top - view.top - (whole ? 0 : TOP_FADE_PX));
   }, [error, itemId, whole]);
 
   return (
     <div
       ref={ref}
       data-strip-text
+      onScroll={markAbove}
       tabIndex={scrolls ? 0 : undefined}
       role={scrolls ? 'group' : undefined}
       aria-label={scrolls ? `What ${bot} needs` : undefined}
@@ -194,23 +231,13 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCard
   const asks = onCards?.length ? open.filter((a) => !(a.kind === 'stopped' && a.message_id && onCards.includes(a.message_id))) : open;
   const [index, setIndex] = useState(0);
   const shownId = useRef<string | null>(null);
-  // The action can be sending while "Mark handled" stays pressable; clearing stops both.
-  const [acting, setActing] = useState(false);
-  const [clearing, setClearing] = useState(false);
-  // A second press before the first re-renders: the state isn't set yet, so refs hold the locks.
-  const actLock = useRef(false);
-  const clearLock = useRef(false);
-  const [error, setError] = useState<{ plain: PlainError; problem: string } | null>(null);
-  const [sent, setSent] = useState(false);
-  // routine-run-again: Run again says "Started." at once and holds its button until the run takes the item away.
-  const [started, setStarted] = useState(false);
-  // A Run again the server skipped because a run is still going: said in the hint, and the button comes back.
-  const [skipped, setSkipped] = useState(false);
-  const [gone, setGone] = useState(false);
-  // A dismiss the server refused (409 use_*): the ask's own button instead, and no Done.
-  const [switched, setSwitched] = useState<AskAction | null>(null);
+  const [states, setStates] = useState<AskStates>({});
+  // A second press before the first re-renders: the state isn't set yet, so refs hold the locks, by ask.
+  const actLocks = useRef(new Set<string>());
+  const clearLocks = useRef(new Set<string>());
+  // Sent asks waiting for their close event.
+  const sentTimers = useRef(new Map<string, number>());
   const actionRef = useRef<HTMLButtonElement | null>(null);
-  const sentTimer = useRef<number | null>(null);
   const sectionRef = useRef<HTMLElement | null>(null);
   const hadFocus = useRef(false);
   const hadKeyFocus = useRef(false);
@@ -262,27 +289,32 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCard
   useEffect(() => {
     if (i !== index) setIndex(i);
   }, [i, index]);
-  // A new ask on screen starts clean: no leftover error, spinner or "Sent" from the one before.
   const itemId = item?.id ?? null;
+  const { acting, clearing, error, sent, started, skipped, gone, switched } = (itemId && states[itemId]) || FRESH;
+  // The one place an ask's leftovers go, whether the person stepped away or the ask on screen changed by itself.
   useEffect(() => {
-    if (shownId.current !== itemId) {
-      setError(null);
-      setActing(false);
-      setClearing(false);
-      setSent(false);
-      setStarted(false);
-      setSkipped(false);
-      setGone(false);
-      setSwitched(null);
-      actLock.current = false;
-      clearLock.current = false;
-      if (sentTimer.current) window.clearTimeout(sentTimer.current);
-    }
     shownId.current = itemId;
+    if (itemId) return () => setStates((was) => left(was, itemId));
   }, [itemId]);
+  // An ask that closed (or belongs to another chat now) waits for nothing. A press still on its way keeps its lock.
+  useEffect(() => {
+    const closed = (id: string) => id !== itemId && !asks.some((a) => a.id === id);
+    for (const [id, timer] of sentTimers.current) {
+      if (!closed(id)) continue;
+      window.clearTimeout(timer);
+      sentTimers.current.delete(id);
+      actLocks.current.delete(id);
+      note(id, { acting: false, started: false, sent: false });
+    }
+    const running = (id: string) => actLocks.current.has(id) || clearLocks.current.has(id);
+    const drop = Object.keys(states).filter((id) => closed(id) && !running(id));
+    if (drop.length) setStates((was) => drop.reduce(without, was));
+  }, [asks, itemId, states]);
   useEffect(() => () => {
-    if (sentTimer.current) window.clearTimeout(sentTimer.current);
+    for (const timer of sentTimers.current.values()) window.clearTimeout(timer);
   }, []);
+  /** Notes a press on its own ask, on screen or not. */
+  const note = (id: string, change: Partial<AskState>) => setStates((was) => ({ ...was, [id]: { ...(was[id] ?? FRESH), ...change } }));
 
   // A keyboard open lands on the strip, so a screen reader reads the ask and Tab reaches its button.
   useEffect(() => {
@@ -303,7 +335,7 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCard
   // One polite line: an ask that arrives in the open chat, the last one closing, and a clear.
   const [said, setSaid] = useState('');
   const saidAt = useRef(0);
-  const cleared = useRef(false);
+  const cleared = useRef(new Set<string>());
   const seen = useRef<{ here?: string; ids: Set<string> }>({ here: hereKey, ids: new Set(open.map((a) => a.id)) });
   useEffect(() => {
     const was = seen.current;
@@ -316,8 +348,9 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCard
       saidAt.current = t;
       setSaid(text);
     };
-    if (cleared.current && ids.size < was.ids.size) {
-      cleared.current = false;
+    const handled = [...cleared.current].filter((id) => was.ids.has(id) && !ids.has(id));
+    if (handled.length) {
+      for (const id of handled) cleared.current.delete(id);
       return say('Marked handled.', true);
     }
     if (!ids.size && was.ids.size) return say('Nothing needs you here now.');
@@ -385,7 +418,8 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCard
       </button>
     </div>
   ) : null;
-  if (!item) return away ? <>{live}{away}</> : live;
+  // The line keeps its place among the children, so it isn't drawn anew (losing its focus) as the strip above it goes.
+  if (!item) return <>{live}{null}{away}</>;
   // A Retry with nowhere to go (a failed hand-off with no board task) isn't offered (Mira's fix 3).
   const base = askAction(item);
   const action = switched ?? (base === 'retry' && !retryRoute(item) ? null : base);
@@ -413,77 +447,89 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCard
     setIndex(next);
     void onShow?.(shown[next], { quiet: true });
   };
-  const clear = async () => {
-    if (clearLock.current || leaving) return;
-    clearLock.current = true;
-    setError(null);
-    setClearing(true);
-    cleared.current = true;
+  // Both can end after the person stepped to another ask: all they note goes to `id`, and only an ask still on
+  // screen takes the focus or is spoken.
+  const id = item.id;
+  const onScreen = () => shownId.current === id;
+  /**
+   * A button is switched off while it works, and the browser takes the focus off it. After a failure it gets the focus
+   * back, if it had it before and the person didn't move it or step on. Nothing scrolls for it: the error comes into view.
+   */
+  const keepPlace = (button: HTMLButtonElement) => {
+    const had = document.activeElement === button;
+    return () => {
+      if (had) focusAfterRender(() => (onScreen() && document.activeElement === document.body ? button : null), { preventScroll: true });
+    };
+  };
+  const clear = async (button: HTMLButtonElement) => {
+    if (clearLocks.current.has(id) || leaving) return;
+    const giveBack = keepPlace(button);
+    clearLocks.current.add(id);
+    note(id, { error: null, clearing: true });
+    cleared.current.add(id);
     try {
       const r = await onDismiss(item);
       const use = r && typeof r === 'object' && 'use' in r ? (r as { use: AskAction }).use : null;
       if (use) {
         // Not an error: this ask is resolved on its own card, so the button goes there.
-        cleared.current = false;
-        setSwitched(use);
-        focusAfterRender(() => actionRef.current);
+        cleared.current.delete(id);
+        note(id, { switched: use });
+        if (onScreen()) focusAfterRender(() => actionRef.current);
       }
     } catch (e) {
-      cleared.current = false;
-      setError({ plain: failPlain('dismiss', e, bot), problem: 'strip-mark-handled' });
+      cleared.current.delete(id);
+      note(id, { error: { plain: failPlain('dismiss', e, bot), problem: 'strip-mark-handled' } });
+      giveBack();
     } finally {
-      clearLock.current = false;
-      setClearing(false);
+      clearLocks.current.delete(id);
+      note(id, { clearing: false });
     }
   };
-  const act = async () => {
-    if (actLock.current || clearLock.current || leaving || !action) return;
+  const act = async (button: HTMLButtonElement) => {
+    if (actLocks.current.has(id) || clearLocks.current.has(id) || leaving || !action) return;
     if (gone) return onOpenInbox?.(item);
     // A bot blocked on the person's answer: nothing to send, the answer goes in the message box (bot-remembers-minors d).
     if (action === 'reply') return focusComposer();
-    actLock.current = true;
-    setError(null);
-    setSent(false);
-    setSkipped(false);
-    setActing(true);
+    const giveBack = keepPlace(button);
+    actLocks.current.add(id);
+    note(id, { error: null, sent: false, skipped: false, acting: true });
     let waiting = false;
     try {
       if (goTo) {
         const found = onShow ? await onShow(item) : true;
-        if (!found) setGone(true);
+        if (!found) note(id, { gone: true });
       } else {
         const r = await onAction(item, action);
         if (r === 'skipped') {
           // Nothing was sent, and the button comes back. Not now on a Retry needs no words.
           if (action === 'run_again') {
-            setSkipped(true);
-            setSaid(RUN_AGAIN_SKIPPED);
-          } else focusAfterRender(() => actionRef.current);
+            note(id, { skipped: true });
+            if (onScreen()) setSaid(RUN_AGAIN_SKIPPED);
+          } else if (onScreen()) focusAfterRender(() => actionRef.current);
         } else if (resolving) {
           // Sent: wait for the close event. Still open after 5 s, the button comes back with a note.
-          waiting = true;
+          // Closed already while another ask is on screen: nothing to wait for.
+          waiting = onScreen() || prevAsks.current.some((a) => a.id === id);
+          if (!waiting) return;
           if (action === 'run_again') {
-            setActing(false);
-            setStarted(true);
-            setSent(true);
-            setSaid('Started.');
+            note(id, { acting: false, started: true, sent: true });
+            if (onScreen()) setSaid('Started.');
           }
-          sentTimer.current = window.setTimeout(() => {
-            sentTimer.current = null;
-            actLock.current = false;
-            setActing(false);
-            setStarted(false);
-            setSent(true);
+          const timer = window.setTimeout(() => {
+            sentTimers.current.delete(id);
+            actLocks.current.delete(id);
+            note(id, { acting: false, started: false, sent: true });
           }, sentWaitMs);
+          sentTimers.current.set(id, timer);
         }
       }
     } catch (e) {
-      // Marked handled meanwhile: the strip shows the next ask, and this one's trouble isn't its own.
-      if (shownId.current === item.id) setError({ plain: failPlain(action, e, bot), problem: 'strip-action-failed' });
+      note(id, { error: { plain: failPlain(action, e, bot), problem: 'strip-action-failed' } });
+      giveBack();
     } finally {
       if (!waiting) {
-        actLock.current = false;
-        setActing(false);
+        actLocks.current.delete(id);
+        note(id, { acting: false });
       }
     }
   };
@@ -491,6 +537,9 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCard
   const stacked = phone || narrow;
   // Neither answer is the likelier one until the person has checked: on a phone both buttons get the same width.
   const even = phone && !gone && checkBeforeRetry(item, action);
+  // Below 390 px, Mark handled beside a short label: the same width for both leaves room for its whole check icon.
+  // "Answer <bot>" is too long for that, and a third button (Stop) leaves no room for it.
+  const tight = phone && resolving && !gone && !stopHere;
   const btnH = phone ? 'h-11 text-ui' : 'h-8';
   const Icon = gone ? Inbox : started ? Check : action ? ICON[action] : null;
   const busyAct = acting && resolving;
@@ -511,7 +560,11 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCard
   const buttons = (
     <div
       data-strip-buttons
-      className={phone ? `mt-2.5 flex shrink-0 gap-2 ${(action === 'browser' || action === 'tools') && !gone ? 'flex-col-reverse' : ''}` : stacked ? 'mt-2 flex shrink-0 justify-end gap-2' : 'flex items-center gap-2 self-center row-start-2 col-start-2'}
+      // A held Enter keeps pressing. After a failure the button has the focus again, so each repeat would send once more.
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' && e.repeat) e.preventDefault();
+      }}
+      className={phone ? `mt-2.5 flex shrink-0 gap-2 ${(action === 'browser' || action === 'tools') && !gone ? 'flex-col-reverse min-[480px]:flex-row' : ''}` : stacked ? 'mt-2 flex shrink-0 justify-end gap-2' : 'flex items-center gap-2 self-center row-start-2 col-start-2'}
     >
       {clearable && (
         <button
@@ -521,11 +574,11 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCard
           aria-busy={clearing || undefined}
           aria-label={markHandledName(bot, !!item.prepush_hold)}
           title={markHandledHint(bot, !!item.prepush_hold)}
-          onClick={() => void clear()}
-          className={`kw-btn-ghost ${btnH} ${phone ? 'flex-1' : ''} ${even ? 'px-2' : ''} disabled:opacity-60 disabled:cursor-default`}
+          onClick={(e) => void clear(e.currentTarget)}
+          className={`kw-btn-ghost ${btnH} ${phone ? 'flex-1' : ''} ${even ? 'px-2' : tight ? 'max-[389px]:px-2' : ''} disabled:opacity-60 disabled:cursor-default`}
         >
-          {clearing ? <Loader2 size={13} aria-hidden="true" className="kw-dict-spin" /> : <Check size={13} aria-hidden="true" className={even ? 'shrink-0' : undefined} />}
-          {clearing ? 'Marking handled…' : MARK_HANDLED}
+          {clearing ? <Loader2 size={13} aria-hidden="true" className="kw-dict-spin shrink-0" /> : <Check size={13} aria-hidden="true" className={even ? 'shrink-0' : tight ? 'max-[389px]:shrink-0' : undefined} />}
+          {clearing ? (phone ? 'Marking…' : 'Marking handled…') : MARK_HANDLED}
         </button>
       )}
       {stopHere && (
@@ -549,9 +602,9 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCard
           aria-busy={busyAct || undefined}
           aria-label={gone ? 'Open in Inbox' : actionName(action, bot)}
           aria-describedby={`${lineId} ${hintId}`}
-          onClick={() => void act()}
+          onClick={(e) => void act(e.currentTarget)}
           // Neither button is filled until the person has checked: Retry could send it a second time.
-          className={`${!gone && checkBeforeRetry(item, action) ? 'kw-btn-ghost' : 'kw-btn-primary'} ${btnH} ${even ? 'flex-1 px-2' : phone ? 'flex-[1.4]' : ''} whitespace-nowrap`}
+          className={`${!gone && checkBeforeRetry(item, action) ? 'kw-btn-ghost' : 'kw-btn-primary'} ${btnH} ${even ? 'flex-1 px-2' : phone ? `flex-[1.4] ${tight ? 'max-[389px]:flex-1 max-[389px]:px-2' : ''}` : ''} whitespace-nowrap`}
         >
           {busyAct ? <Loader2 size={14} aria-hidden="true" className="kw-dict-spin shrink-0" /> : Icon && <Icon size={14} aria-hidden="true" className="shrink-0" />}
           {label}
@@ -578,7 +631,7 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCard
           if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget as Node)) hadFocus.current = false;
         }}
         className={`${leaving ? 'kw-needs-leave' : 'kw-pin-enter'} max-w-chat mx-auto mb-2 rounded-xl border border-warn/35 bg-surface-main px-3 py-2.5 kw-focus ${
-          phone ? 'max-h-[45vh]' : 'max-h-[240px]'
+          phone ? 'max-h-[45vh]' : 'max-h-[min(240px,45vh)]'
         } ${whole ? 'overflow-y-auto' : 'overflow-hidden'} ${stacked ? 'flex flex-col' : `grid grid-cols-[1fr_auto] gap-x-4 ${whole ? '' : 'grid-rows-[auto_minmax(0,1fr)]'}`}`}
         style={{ backgroundImage: 'linear-gradient(rgb(252 211 77 / 0.06), rgb(252 211 77 / 0.06))' }}
       >
@@ -619,7 +672,7 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCard
             {!!turnHere?.rail?.length && <TurnRail rail={turnHere.rail} className="mt-1" />}
             {/* errors-once IR-04/IR-18: one plain block; the strip's own button is its one retry, so the block has none. */}
             {error && (
-              <div data-strip-error className="mt-1">
+              <div data-strip-error className="mt-1 pb-px">
                 <PlainMessage error={error.plain} problem={error.problem} />
               </div>
             )}

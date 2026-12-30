@@ -28,7 +28,19 @@ pub fn retry_line(at: DateTime<Utc>, now: DateTime<Utc>, tz: &str) -> String {
         Some((at, now)) => (day_and_time(at.date_naive(), now.date_naive(), at.time()), ""),
         None => (day_and_time(at.date_naive(), now.date_naive(), at.time()), " UTC"),
     };
-    format!("⏳ kwnt will retry this once {when}{suffix} (in {wait}), when the limit resets.")
+    format!("{RETRY_ONCE}{when}{suffix} (in {wait}), when the limit resets.")
+}
+
+/// How [`retry_line`] begins.
+const RETRY_ONCE: &str = "⏳ kwnt will retry this once ";
+/// The line instead of [`retry_line`] when one already waits in that chat.
+const ALREADY_SET: &str = "⏳ A retry for this chat is already set for when the limit resets.";
+
+/// Whether a bot's message `text` promised that a turn a usage limit stopped runs again by itself:
+/// [`retry_line`] or [`ALREADY_SET`] at its end, or `profile_turn::all_out_line`.
+fn is_promise(text: &str) -> bool {
+    let last = text.lines().last().unwrap_or_default();
+    last.starts_with(RETRY_ONCE) || last == ALREADY_SET || (text.starts_with("Every model is out until ") && text.ends_with("; I'll answer then."))
 }
 
 /// "at 16:42", "tomorrow at 09:10" or "on Mon 1 Dec at 09:10", from dates on one clock.
@@ -69,7 +81,7 @@ pub(super) async fn park(
     delegation_id: Option<String>,
     retry_at: Option<DateTime<Utc>>,
 ) -> Option<String> {
-    park_for(scope, kwant, prompt, no_park, delegation_id, retry_at, "usage_limit").await
+    park_for(scope, kwant, prompt, no_park, delegation_id, retry_at, USAGE_LIMIT).await
 }
 
 /// Whether a turn that couldn't run may run again by itself, whatever it waits for: it allows that
@@ -120,7 +132,7 @@ pub(super) async fn park_for(
         return Some(if budget {
             "⏳ Held with the earlier message: it runs when the bot can start new work again.".into()
         } else {
-            "⏳ A retry for this chat is already set for when the limit resets.".into()
+            ALREADY_SET.into()
         });
     };
     if budget {
@@ -147,6 +159,9 @@ async fn emit_delegation(state: &AppState, id: &str) {
     }
 }
 
+/// The reason a turn a usage limit stopped waits.
+const USAGE_LIMIT: &str = "usage_limit";
+
 /// The reason a reply a restart cut off waits to run again (see [`super::restart_resume`]); its
 /// parked prompt already says what was cut off.
 pub const RESTART: &str = "restart";
@@ -163,6 +178,76 @@ pub fn retry_prompt(original: &str) -> String {
     format!(
         "[kwnt is retrying your last turn: a usage limit stopped it before you could reply, and the limit has reset]\n\n{original}"
     )
+}
+
+/// The chat line when a newer turn dropped the retry the chat was promised for after a usage limit.
+pub fn dropped_note(name: &str) -> String {
+    format!("{name} went on with something newer here, so the earlier message isn't tried again by itself. Ask {name} if you still need it.")
+}
+
+/// The chat line when the run of an earlier turn that waited dropped the retry the chat was promised
+/// for a newer message, after a usage limit or a busy browser step.
+pub(super) fn went_back_note(name: &str) -> String {
+    format!("{name} went back to an earlier message here, so the newer one isn't tried again by itself. Ask {name} if you still need it.")
+}
+
+/// `prompt` without what kwant puts before the request when it runs it again: after a usage limit, a
+/// busy browser step or a restart, also one inside the other.
+fn request(prompt: &str) -> &str {
+    let limit = retry_prompt("");
+    let mut own = prompt;
+    while let Some(rest) = own.strip_prefix(&limit).or_else(|| super::busy_retry::request(own)).or_else(|| super::restart_resume::request(own)) {
+        own = rest;
+    }
+    own
+}
+
+/// `prompt` without the notes kwant puts around the person's words (why it runs again, routing,
+/// their yes, the list a message answers, why AutoFix runs it again): the same message sent again
+/// can get other ones. Attached files stay.
+fn without_notes(prompt: &str) -> String {
+    const NOTES: [&str; 3] = [crate::drivers::ROUTING_NOTE, "(kwant: ", "[kwnt: this message answers the list"];
+    // AutoFix's note is all the rest, see `missions::autofix::why_again`
+    let prompt = request(prompt);
+    let prompt = prompt.split_once("\n\n[AutoFix] This is attempt ").map_or(prompt, |(own, _)| own);
+    let own: Vec<&str> = prompt.split("\n\n").filter(|p| !NOTES.iter().any(|n| p.starts_with(n))).collect();
+    own.join("\n\n").trim().to_string()
+}
+
+/// Whether a turn with prompt `run` answers the very message `waited` held: the person sent it
+/// again, or it was among those kept for a sign-in ([`super::kept_messages::answer_prompt`]) or held
+/// at a budget ([`budget_retry_prompt`]).
+pub(super) fn answers_it(run: &str, waited: &str) -> bool {
+    let (run, old) = (without_notes(run), without_notes(waited));
+    let held = run.strip_prefix(&super::kept_messages::answer_prompt("")).or_else(|| run.strip_prefix(&budget_retry_prompt("")));
+    run == old || held.is_some_and(|held| format!("\n\n{held}\n\n").contains(&format!("\n\n{old}\n\n")))
+}
+
+/// The usage-limit retry among `dropped` that a turn with prompt `run` left behind. `None` when
+/// that turn answers the same message, and beside a busy browser's retry, which has its own line.
+fn left_behind<'a>(dropped: &'a [ParkedTurn], run: &str) -> Option<&'a ParkedTurn> {
+    if dropped.iter().any(|p| super::busy_retry::retries_of(&p.reason).is_some()) {
+        return None;
+    }
+    dropped.iter().find(|p| p.reason == USAGE_LIMIT && !answers_it(run, &p.prompt))
+}
+
+/// A turn of `kwant` with this `prompt` got through and dropped what waited in its chat. When that
+/// chat was told a usage limit's retry would come, it says once that it won't. A budget hold has
+/// its own card. `older`: the turn is the run of one that waited itself, so what it dropped is newer.
+pub(super) async fn after_drop(scope: &TurnScope, kwant: &Kwant, dropped: &[ParkedTurn], prompt: &str, older: bool) {
+    let Some(p) = left_behind(dropped, prompt) else {
+        return;
+    };
+    // A turn that saves no failure notice can have set it: then nobody was promised anything
+    let said = scope.state.db.bot_said_since(&scope.context_id(kwant), &kwant.name, p.created_at).await.unwrap_or_default();
+    if !said.iter().any(|t| is_promise(t)) {
+        return;
+    }
+    let text = if older { went_back_note(&kwant.name) } else { dropped_note(&kwant.name) };
+    let note = scope.message("system", "kwnt", text);
+    scope.save(&note, Some(serde_json::json!({"kind": "limit_retry_dropped"}))).await;
+    tracing::info!(kwant = %kwant.id, parked = %p.id, older, "another turn dropped the usage limit's retry");
 }
 
 /// Runs the parked turns due by `now`, each once. Returns how many it started.
@@ -281,5 +366,106 @@ mod tests {
             assert_eq!(line(tz), "⏳ kwnt will retry this once at 08:00 UTC (in about 60 min), when the limit resets.", "{tz:?}");
         }
         assert_eq!(retry_zone("Asia/Tokyo".into()), "Asia/Tokyo");
+    }
+
+    #[test]
+    fn a_promise_is_told_from_other_words() {
+        let now = Utc.with_ymd_and_hms(2026, 11, 3, 7, 0, 0).unwrap();
+        let line = retry_line(now + chrono::Duration::hours(1), now, "Europe/Ljubljana");
+        for text in [format!("⚠️ Ann's account is out of usage.\n\n{line}"), format!("Out.\n\n{ALREADY_SET}"), crate::server::profile_turn::all_out_line("09:00 CET")] {
+            assert!(is_promise(&text), "{text}");
+        }
+        for text in ["Every model is out until 09:00 CET.", "⚠️ Ann's account is out of usage.", "Done.", "", &format!("It said: {line}\n\nWhat now?")] {
+            assert!(!is_promise(text), "{text}");
+        }
+    }
+
+    fn waited(reason: &str, prompt: &str) -> ParkedTurn {
+        let at = Utc.with_ymd_and_hms(2026, 11, 3, 7, 0, 0).unwrap();
+        ParkedTurn {
+            id: "p1".into(),
+            kwant_id: "ann".into(),
+            channel_id: None,
+            direct_kwant_id: Some("ann".into()),
+            thread_id: None,
+            delegation_id: None,
+            depth: 0,
+            prompt: prompt.into(),
+            retry_at: at,
+            status: "dropped".into(),
+            created_at: at,
+            reason: reason.into(),
+        }
+    }
+
+    #[test]
+    fn the_same_message_again_leaves_nothing_behind() {
+        let routed = format!("Plan my week\n\n{} kwnt picked you for this message.)", crate::drivers::ROUTING_NOTE);
+        let kept = super::super::kept_messages::answer_prompt;
+        for (newer, held) in [
+            ("Plan my week".to_string(), "Plan my week".to_string()),
+            // Sent again in a channel: only one of the two was routed by its words
+            ("Plan my week".into(), routed.clone()),
+            (routed.clone(), "Plan my week".into()),
+            ("eu".into(), "eu\n\n(kwant: the push goes ahead now.)".into()),
+            // A routine AutoFix runs again
+            ("Plan my week\n\n[AutoFix] This is attempt 2 of 3 (strategy retry_same). The last attempt failed: out of usage.\nNo external calls are recorded for this task yet.".into(), "Plan my week".into()),
+            // Kept for a sign-in, alone or with the next message
+            (kept("Plan my week"), routed.clone()),
+            (kept("Plan my week\n\n[the person's next message, sent while still signed out]\n\nAnd book it"), "Plan my week".into()),
+        ] {
+            assert!(left_behind(&[waited(USAGE_LIMIT, &held)], &newer).is_none(), "{newer:?} / {held:?}");
+        }
+        let file = |id: &str| format!("Read this\n\n[Attached files]\n- a.pdf (application/pdf, 3 KB) id {id}");
+        for (newer, held) in [
+            ("Something else".to_string(), "Plan my week".to_string()),
+            ("Plan my week, and hi to all".into(), "hi".into()),
+            ("Look:\n\nhi".into(), "hi".into()),
+            (kept("Something else"), "Plan my week".into()),
+            (file("a2"), file("a1")),
+        ] {
+            assert!(left_behind(&[waited(USAGE_LIMIT, &held)], &newer).is_some(), "{newer:?} / {held:?}");
+        }
+    }
+
+    #[test]
+    fn a_run_again_is_told_by_the_request_it_holds() {
+        use super::super::{busy_retry, restart_resume};
+        let busy = |of: &str| busy_retry::prompt(&busy_retry::Step { tool: "browser_open".into(), args: r#"{"url":"a.com"}"#.into(), sends: false }, of);
+        let restarted = |of: &str| {
+            let t = crate::db::continuity::RunningTurn { prompt: Some(of.into()), ..Default::default() };
+            restart_resume::prompt(&t).expect("continued")
+        };
+        let two = "Plan my week\n\nWith the gym";
+        for run in [retry_prompt(two), busy(two), restarted(two), busy(&retry_prompt(two)), busy(&restarted(two)), retry_prompt(&format!("{two}\n\n(kwant: the push goes ahead now.)"))] {
+            for held in [two.to_string(), busy(two)] {
+                assert!(answers_it(&run, &held), "{run:?} / {held:?}");
+            }
+            for other in ["Plan my week", "With the gym", "Something else"] {
+                assert!(!answers_it(&run, other) && !answers_it(&run, &busy(other)), "{run:?} / {other:?}");
+            }
+        }
+        // A budget hold can carry several messages
+        let held = budget_retry_prompt(&format!("Book it\n\n[another message arrived while the bot was paused]\n\n{two}"));
+        assert!(answers_it(&held, two) && answers_it(&held, "Book it") && !answers_it(&held, "Something else"));
+    }
+
+    #[test]
+    fn the_line_about_a_newer_message_says_which_one_is_left() {
+        assert_eq!(
+            went_back_note("Ann"),
+            "Ann went back to an earlier message here, so the newer one isn't tried again by itself. Ask Ann if you still need it."
+        );
+    }
+
+    #[test]
+    fn only_a_limit_retry_alone_is_left_behind() {
+        let limit = waited(USAGE_LIMIT, "Plan my week");
+        for reason in ["bot_budget", RESTART, "browser_busy_1", "browser_busy_2"] {
+            assert!(left_behind(&[waited(reason, "Plan my week")], "Something else").is_none(), "{reason}");
+        }
+        // Both dropped at once: the busy step's line is the one line
+        assert!(left_behind(&[limit.clone(), waited("browser_busy_1", "Read it")], "Something else").is_none());
+        assert_eq!(left_behind(&[waited("bot_budget", "Read it"), limit.clone()], "Something else"), Some(&limit));
     }
 }

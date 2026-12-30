@@ -193,3 +193,40 @@ test('a card whose message is not kept, or no longer, still offers Send again', 
     assert.match(html, /data-setup-send-again/, JSON.stringify(over));
   }
 });
+
+// kept-message-loose-ends: `parked_for`, from the same place, and how each hold ends
+const HOLDS = {
+  spend_stopped: "today's spending stop lifts",
+  bot_budget: 'you raise its monthly budget or press Continue this month',
+  space_moving: "this space's move is over, if the space still runs here",
+  space_moved: 'this space is back on this computer',
+};
+const plain = (html) => html.replace(/&#x27;/g, "'");
+
+test('a card whose message something else holds too says what it waits for', () => {
+  const held = (parked_for, canRun, over = {}) =>
+    plain(card({ meta: m.parseSetupMeta({ ...SIGNED_OUT, parked_id: 'p1', parked: 'waiting', parked_for, ...over }), canRun }));
+  for (const [hold, until] of Object.entries(HOLDS)) {
+    // An account works: nothing to press here, and it doesn't look done
+    const back = held(hold, true);
+    assert.match(back, /Architect can't answer yet</, hold);
+    assert.ok(back.includes(`>An account works in Default now. Architect answers your message when ${until}.<`), back);
+    assert.doesNotMatch(back, /<button|answers your message next|can answer now|text-ok/, hold);
+
+    const out = held(hold, false);
+    assert.match(out, /Architect can't answer right now</, hold);
+    assert.ok(out.includes(`>${SIGNED_OUT.line} Sign in again. Architect answers your message when ${until}.<`), out);
+    assert.match(out, /<button[^>]*>.*Sign in again<\/button>/s, hold);
+  }
+  const key = held('bot_budget', false, { account: { ...SIGNED_OUT.account, fix: 'update_key' } });
+  assert.match(key, / Update it\. Architect answers your message when you raise its monthly budget or press Continue this month\./);
+});
+
+test('a hold this app does not know, or on a card whose message no longer waits, changes nothing', () => {
+  const meta = (over) => m.parseSetupMeta({ ...SIGNED_OUT, parked_id: 'p1', ...over });
+  for (const parked_for of ['later', 'toString', 7, null]) {
+    assert.deepEqual(meta({ parked: 'waiting', parked_for }), meta({ parked: 'waiting' }), String(parked_for));
+  }
+  assert.deepEqual(meta({ parked: 'ran', parked_for: 'bot_budget' }), meta({ parked: 'ran' }));
+  assert.deepEqual(meta({ parked_for: 'bot_budget' }), meta({}));
+});
