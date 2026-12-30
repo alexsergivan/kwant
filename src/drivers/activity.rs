@@ -31,7 +31,8 @@ pub const TASK_RESULT_KEY: &str = "task_result";
 /// (29k). The drivers (Claude's, grok's, Codex's) send the whole reason.
 pub const LIVE_ERROR_MAX: usize = 600;
 /// Most thinking text held back from the live stream at once (characters): the last two words of
-/// what streamed so far, so a secret split across two chunks is masked once it is whole.
+/// what streamed so far, so a secret split across two chunks is masked once it is whole. Of a longer
+/// value only the start and the end are kept ([`without_middle`]).
 pub const MAX_HELD_THINKING: usize = 256;
 
 /// One thing the bot did, or is doing, in a turn.
@@ -600,8 +601,9 @@ impl ActivityLog {
         let thinking = matches!(event.unscoped(), RuntimeEvent::ThinkingDelta(_));
         let flushed = if thinking { Vec::new() } else { self.flush_held() };
         let steps = self.observe(event);
-        // With no thinking step open (all steps used), a chunk is a status line: sent whole
-        let out = if thinking && self.thinking.is_some() {
+        // Blank text before a step starts none, and goes out as it is
+        let blank = matches!(event.unscoped(), RuntimeEvent::ThinkingDelta(t) if t.trim().is_empty());
+        let out = if thinking && (self.thinking.is_some() || !self.held.is_empty() || !blank) {
             self.hold_thinking(Vec::new(), event).into_iter().collect()
         } else {
             vec![self.redact_event(event)]
@@ -611,6 +613,8 @@ impl ActivityLog {
 
     /// A thinking chunk joined to what its scope held back, minus the new tail it holds back,
     /// redacted; `None` when all of it is held. `scope` is the chain of `Scoped` tags around it.
+    /// With no thinking step open (all steps used), a chunk is a status line that replaces the one
+    /// before, so the text goes out in whole lines.
     fn hold_thinking(&mut self, scope: Vec<TurnTag>, event: &RuntimeEvent) -> Option<RuntimeEvent> {
         match event {
             RuntimeEvent::Scoped { tag, event } => {
@@ -629,9 +633,13 @@ impl ActivityLog {
                 };
                 let buf = &mut self.held[at].1;
                 buf.push_str(text);
-                let cut = hold_from(buf);
-                let ready: String = buf.drain(..cut).collect();
-                (!ready.is_empty()).then(|| RuntimeEvent::ThinkingDelta(self.redact(&ready)))
+                let ready = take_ready(buf, self.thinking.is_none(), |text| redact(text, &self.secrets));
+                // an empty line would blank the status line, so it waits for the text behind it
+                if self.thinking.is_none() && ready.trim().is_empty() && ready.len() < MAX_HELD_THINKING {
+                    buf.insert_str(0, &ready);
+                    return None;
+                }
+                (!ready.is_empty()).then_some(RuntimeEvent::ThinkingDelta(ready))
             }
             other => Some(self.redact_event(other)),
         }
@@ -723,30 +731,100 @@ impl ActivityLog {
     }
 }
 
+/// Takes what may go out now from `held`, the text one scope holds back, and cleans it: all but the
+/// last words ([`hold_from`]), or, for `whole_lines`, the lines that ended. At most
+/// [`MAX_HELD_THINKING`] characters stay held.
+fn take_ready(held: &mut String, whole_lines: bool, clean: impl Fn(&str) -> String) -> String {
+    let line = held.rfind('\n').map_or(0, |i| i + 1);
+    let short = held[line..].chars().nth(MAX_HELD_THINKING).is_none();
+    let from = if whole_lines && short { before_pending(held, line) } else { hold_from(held) };
+    let ready: String = held.drain(..from).collect();
+    let mut ready = clean(&ready);
+    while held.chars().nth(MAX_HELD_THINKING).is_some() {
+        if let Some(short) = without_middle(held, &clean) {
+            *held = short;
+        } else {
+            let cut = cut_between_values(held, &clean);
+            ready += &clean(&held.drain(..cut).collect::<String>());
+        }
+    }
+    ready
+}
+
+/// Where `held` is cut when it is too long to be held: as near as can be to its last
+/// [`MAX_HELD_THINKING`] characters, but not inside a hidden value, so the two parts read as the whole
+/// does. Tried are the places behind punctuation, and a few in between. The short part behind one is read
+/// first: the long part before it is only read when that fits, and in a very long text not as often.
+fn cut_between_values(held: &str, clean: impl Fn(&str) -> String) -> usize {
+    let places: Vec<(usize, char)> = held.char_indices().map(|(i, c)| (i + c.len_utf8(), c)).collect();
+    let (before, after) = places.split_at(places.len().saturating_sub(MAX_HELD_THINKING));
+    let longest = before.last().map_or(held.len(), |&(at, _)| at);
+    let whole = clean(held);
+    let few = places.len() / 64 + 1;
+    let reads = if before.len() > MAX_THINKING_CHARS { 20 } else { 200 };
+    before
+        .iter()
+        .rev()
+        .chain(after)
+        .enumerate()
+        .filter(|(n, (_, c))| n % few == 0 || !(c.is_alphanumeric() || "-_".contains(*c)))
+        .map(|(_, &(at, _))| at)
+        .take(200)
+        .filter_map(|at| Some((at, whole.strip_suffix(&clean(&held[at..]))?)))
+        .take(reads)
+        .find(|&(at, start)| clean(&held[..at]) == start)
+        .map(|(at, _)| at)
+        .unwrap_or(longest)
+}
+
+/// `held` with its middle left out, when that is part of a hidden value: the cleaned text is the same,
+/// and the value can go on for as long as it likes. `None` when it would show.
+fn without_middle(held: &str, clean: impl Fn(&str) -> String) -> Option<String> {
+    let kept = MAX_HELD_THINKING / 2;
+    // by fours, because a key's length says whether it is padded
+    let out = held.chars().count().checked_sub(kept + kept / 2)? / 4 * 4;
+    let mut ends = held.char_indices().map(|(i, _)| i).skip(kept);
+    let (from, to) = (ends.next()?, ends.nth(out.checked_sub(1)?)?);
+    let short = format!("{}{}", &held[..from], &held[to..]);
+    (clean(&short) == clean(held)).then_some(short)
+}
+
 /// Byte index where the held-back tail of streamed thinking starts: the last two
 /// whitespace-separated words, moved back while the text before it ends in a credential whose
 /// value is not all there yet (see [`value_pending`]), so `password: <value>` and
-/// `Authorization: Bearer <token>` go out whole; at most [`MAX_HELD_THINKING`] characters.
+/// `Authorization: Bearer <token>` go out whole.
 fn hold_from(text: &str) -> usize {
     let mut at = text.len();
     for _ in 0..2 {
         at = text[..at].trim_end().len();
         at = text[..at].rfind(char::is_whitespace).map_or(0, |i| i + text[i..].chars().next().map_or(1, char::len_utf8));
     }
-    while let Some(key) = value_pending(&text[..at], &text[at..]).filter(|&k| k < at) {
-        at = key;
+    before_pending(text, at)
+}
+
+/// `at`, moved back while the text before it ends in a credential whose value is not all there yet.
+fn before_pending(text: &str, mut at: usize) -> usize {
+    let mut read = at;
+    let mut values = value_ends(text, at);
+    loop {
+        match value_pending(&text[..at], &text[at..], &values).filter(|&k| k < at) {
+            Some(key) => at = key,
+            None if read == at => return at,
+            // one that starts further back than was read may reach here
+            None => (read, values) = (at, value_ends(text, at)),
+        }
     }
-    let longest = text.char_indices().rev().nth(MAX_HELD_THINKING.saturating_sub(1)).map_or(0, |(i, _)| i);
-    at.max(longest)
 }
 
 /// Where the credential starts when `head`, the text about to stream, ends before its value is
 /// whole, so the key is held with it. The same pairs [`crate::profiles::classify::mask_credentials`]
 /// masks: `password:` or `password =` with the value still to come (`next`, the held text, starts
 /// it), `Authorization: Basic` (a scheme), a bare `Bearer` before a word that is no prose (so
-/// "Bearer tokens expire" goes out), and `password = "` with the closing quote still to come.
-/// A credential word on its own ("the password field") is not held.
-fn value_pending(head: &str, next: &str) -> Option<usize> {
+/// "Bearer tokens expire" goes out), `--password` before the word it takes as its value, and
+/// `password = "` with the closing quote still to come.
+/// A credential word on its own ("the password field") is not held. `values` are the [`value_ends`] of
+/// the whole text.
+fn value_pending(head: &str, next: &str, values: &[(usize, usize)]) -> Option<usize> {
     use crate::profiles::classify::{is_credential_key, is_prose_after_bearer};
     let is_key = |word: &str| -> bool {
         // `"password"` and `X-Api-Key` count; the name is the trailing run of name characters
@@ -760,7 +838,9 @@ fn value_pending(head: &str, next: &str) -> Option<usize> {
     };
     // the last words of `head` with their byte offsets; a held key is held from its word start
     let trimmed = head.trim_end();
-    if let Some(at) = bearer_pending(head, next) {
+    // the first value that reaches into `next`
+    let first = values.partition_point(|&(_, end)| end < head.len());
+    if let Some(&(at, _)) = values.get(first).filter(|v| v.0 < head.len()) {
         return Some(at);
     }
     let mut words = trimmed.split_whitespace().rev().map(|w| (w.as_ptr() as usize - head.as_ptr() as usize, w));
@@ -811,39 +891,54 @@ fn value_pending(head: &str, next: &str) -> Option<usize> {
     None
 }
 
-/// Where a bare `Bearer` in `head`, or an `Authorization` with its scheme or a label, starts whose value,
-/// also one behind a label (`Bearer token: …`), reaches into `next`. Only the part of `head` that can
-/// still be held is read.
-fn bearer_pending(head: &str, next: &str) -> Option<usize> {
-    use crate::profiles::classify::{scheme_end, words_after_bearer, words_of_authorization};
-    let from = head.char_indices().rev().nth(MAX_HELD_THINKING).map_or(0, |(i, _)| i);
-    // `next` starts a word of its own
-    let gap = if head.ends_with(char::is_whitespace) { "" } else { " " };
-    let text = format!("{}{gap}{}", &head[from..], next.trim_start());
-    let next_at = head.len() - from + gap.len();
-    let is_name = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
-    let lower = text[..next_at].to_ascii_lowercase();
-    let reaches = |at: usize, words: Option<Vec<(usize, usize)>>| {
-        let value_end = words?.last()?.1;
-        // held from the start of its word, so `secret=(Bearer` is not cut in two
-        let start = text[..at].rfind(char::is_whitespace).map_or(0, |i| i + text[i..].chars().next().map_or(1, char::len_utf8));
-        (value_end >= next_at).then_some(from + start)
-    };
-    let bearer = lower.match_indices("bearer").find_map(|(at, word)| {
-        let end = at + word.len();
-        let whole = (at == 0 || !is_name(lower.as_bytes()[at - 1])) && !is_name(lower.as_bytes()[end]);
-        whole.then(|| reaches(at, words_after_bearer(&text, end)))?
-    });
-    let authorization = lower.match_indices("authorization").find_map(|(at, word)| {
-        let rest = &text[at + word.len()..];
-        let rest = rest.strip_prefix(['"', '\'']).unwrap_or(rest).trim_start_matches(' ');
+/// Where a bare `Bearer`, an `Authorization` with its scheme or a label, a `--flag` before a space, and
+/// a `Cookie:` start in `text` before `at`, each with the furthest any of them so far reaches, also over
+/// a label (`Bearer token: …`). Only those in the last [`MAX_THINKING_CHARS`] characters before `at` are
+/// read, and none behind one that reaches `at`: the first is the one that counts.
+fn value_ends(text: &str, at: usize) -> Vec<(usize, usize)> {
+    use crate::profiles::classify::{cookie_value_end, flag_value_end, scheme_end, words_after_bearer, words_of_authorization};
+    let from = text[..at].char_indices().rev().nth(MAX_THINKING_CHARS).map_or(0, |(i, _)| i);
+    let lower = text.to_ascii_lowercase();
+    let is_name = |i: usize| lower.as_bytes().get(i).is_some_and(|&b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    let starts = |i: usize| i == 0 || !is_name(i - 1);
+    let last = |words: Option<Vec<(usize, usize)>>| Some(words?.last()?.1);
+    let bearer = |start: usize, end: usize| (starts(start) && !is_name(end)).then(|| last(words_after_bearer(text, end)))?;
+    let authorization = |_: usize, end: usize| {
+        let rest = text[end..].strip_prefix(['"', '\'']).unwrap_or(&text[end..]).trim_start_matches(' ');
         let value = rest.strip_prefix([':', '=']).unwrap_or(rest).trim_start_matches(' ');
         let value_at = text.len() - value.len();
         // a `Bearer` behind the scheme word is looked at on its own above
-        let word = scheme_end(&text, value_at).and_then(|end| text[end..].trim_start_matches(' ').get(..7)).unwrap_or("");
-        (!word.eq_ignore_ascii_case("bearer ")).then(|| reaches(at, words_of_authorization(&text, value_at)))?
-    });
-    bearer.into_iter().chain(authorization).min()
+        let word = scheme_end(text, value_at).and_then(|end| text[end..].trim_start_matches(' ').get(..7)).unwrap_or("");
+        (!word.eq_ignore_ascii_case("bearer ")).then(|| last(words_of_authorization(text, value_at)))?
+    };
+    let flag = |start: usize, end: usize| starts(start).then(|| flag_value_end(text, start, (end..).find(|&i| !is_name(i))?))?;
+    let cookie = |_: usize, end: usize| (!is_name(end)).then(|| cookie_value_end(text, end))?;
+    type ValueEnd<'a> = &'a dyn Fn(usize, usize) -> Option<usize>;
+    let kinds: [(&str, ValueEnd); 4] = [("bearer", &bearer), ("authorization", &authorization), ("--", &flag), ("cookie", &cookie)];
+    let mut values = Vec::new();
+    for (word, value_end) in kinds {
+        for (start, _) in lower[from..at].match_indices(word) {
+            let start = from + start;
+            let Some(end) = value_end(start, start + word.len()) else { continue };
+            values.push((start, end));
+            if end >= at {
+                break;
+            }
+        }
+    }
+    values.sort_unstable();
+    let word = |i: usize| text[..i].rfind(char::is_whitespace).map_or(0, |i| i + text[i..].chars().next().map_or(1, char::len_utf8));
+    let (mut seen, mut word, mut furthest) = (from, word(from), 0);
+    for (start, end) in &mut values {
+        // held from the start of its word, so `secret=(Bearer` is not cut in two
+        if let Some((i, c)) = text[seen..*start].char_indices().rev().find(|(_, c)| c.is_whitespace()) {
+            word = seen + i + c.len_utf8();
+        }
+        (seen, *start) = (*start, word);
+        furthest = furthest.max(*end);
+        *end = furthest;
+    }
+    values
 }
 
 enum Field {
@@ -1533,8 +1628,7 @@ mod tests {
         let (mut held, mut live) = (String::new(), String::new());
         for piece in pieces {
             held.push_str(piece);
-            let ready: String = held.drain(..hold_from(&held)).collect();
-            live.push_str(&redact(&ready, &[]));
+            live.push_str(&take_ready(&mut held, false, |text| redact(text, &[])));
         }
         live + &redact(&held, &[])
     }
@@ -1657,6 +1751,221 @@ mod tests {
             assert_eq!(redact(text, &[]), want);
             for live in streamed_every_way(text) {
                 assert_eq!(live, want, "{text}");
+            }
+        }
+    }
+
+    /// The live text says what the saved text says, wherever it is cut in two or three.
+    #[test]
+    fn live_text_reads_like_the_saved_text_in_more_cases() {
+        for (text, want) in [
+            ("A --token tulip7 now and more", "A --token [redacted] now and more"),
+            ("A --db-password  tulip7, then more of it", "A --db-password  [redacted], then more of it"),
+            ("A --password \"tulip7 x y z\" now and more", "A --password \"[redacted]\" now and more"),
+            ("A --pass 'tulip7 x' --api-key tulip8 now and more", "A --pass '[redacted]' --api-key [redacted] now and more"),
+            ("A (--token tulip7) now and more", "A (--token [redacted]) now and more"),
+            ("A `--token tulip7` now and more", "A `--token [redacted]` now and more"),
+            ("A --cookie a=tulip7; b=tulip8 c\nnow and more", "A --cookie [redacted]\nnow and more"),
+            ("A --authorization tulip7 now and more", "A --authorization [redacted] now and more"),
+            ("A --authorization Basic tulip7 now and more", "A --authorization Basic [redacted] now and more"),
+            ("A 日本 --token étulip7é 日本 and more", "A 日本 --token [redacted] 日本 and more"),
+            ("Then --token tulip7", "Then --token [redacted]"),
+            ("A --token Bearer tulip7 now and more", "A --token [redacted] [redacted] now and more"),
+            ("A --token api_key: tulip7 now and more", "A --token [redacted] [redacted] now and more"),
+        ] {
+            assert_eq!(redact(text, &[]), want);
+            for live in streamed_every_way(text) {
+                assert_eq!(live, want, "{text}");
+            }
+            let ends: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+            for (n, &a) in ends.iter().enumerate() {
+                for &b in &ends[n..] {
+                    assert_eq!(streamed(&[&text[..a], &text[a..b], &text[b..]]), want, "{text} at {a} and {b}");
+                }
+            }
+        }
+    }
+
+    /// An option that takes no secret, or no value, isn't held longer than any other word, and what is
+    /// held at the end of the turn comes out.
+    #[test]
+    fn ordinary_options_go_out_live_as_soon_as_other_words() {
+        for (head, next) in [
+            ("A --password-file", "notes.txt now"),
+            ("A --no-password", "notes now"),
+            ("A --token-limit", "4000 now"),
+            ("A --verbose", "notes now"),
+            ("A x--token", "notes now"),
+            ("A --token", "--verbose now"),
+            ("A --token\n", "notes now"),
+            ("A --token tulip7", "now and"),
+            ("A --password \"tulip7 x\"", "now and"),
+        ] {
+            assert_eq!(value_pending(head, next), None, "{head}");
+        }
+        for text in [
+            "A --password-file notes.txt now and more",
+            "A --no-password notes now and more",
+            "A --token-limit 4000 now and more",
+            "A --token --verbose now and more",
+            "It takes --token",
+            "It takes --password ",
+        ] {
+            assert_eq!(redact(text, &[]), text);
+            for live in streamed_every_way(text) {
+                assert_eq!(live, text);
+            }
+        }
+    }
+
+    /// What goes out live when `log` gets `pieces` as thinking text, with the rest sent at the end.
+    fn relayed(log: &mut ActivityLog, pieces: &[&str]) -> Vec<String> {
+        let mut out = Vec::new();
+        for piece in pieces {
+            let (flushed, _, sent) = log.relay(&RuntimeEvent::ThinkingDelta(piece.to_string()));
+            out.extend(flushed.into_iter().chain(sent));
+        }
+        out.extend(log.flush_held());
+        out.into_iter()
+            .map(|event| match event {
+                RuntimeEvent::ThinkingDelta(text) => text,
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    }
+
+    /// What is still pending at the end of `head`, with `next` behind it.
+    fn value_pending(head: &str, next: &str) -> Option<usize> {
+        let text = format!("{head} {next}");
+        super::value_pending(&text[..head.len() + 1], next, &value_ends(&text, head.len() + 1))
+    }
+
+    fn all_steps_used() -> ActivityLog {
+        let mut log = ActivityLog::default();
+        for i in 0..MAX_STEPS {
+            log.observe(&pending(&i.to_string(), "Read", json!({"file_path": "a.rs"})));
+            log.observe(&done(&i.to_string(), "ok"));
+        }
+        log
+    }
+
+    /// `text` cut in two at every place, in three at every `step`th, and in pieces of one and of seven.
+    fn cut_every_way(text: &str, step: usize) -> Vec<Vec<&str>> {
+        let ends: Vec<usize> = text.char_indices().map(|(i, _)| i).chain([text.len()]).collect();
+        let mut out: Vec<Vec<&str>> = ends.iter().map(|&i| vec![&text[..i], &text[i..]]).collect();
+        for (n, &a) in ends.iter().enumerate().step_by(step) {
+            out.extend(ends[n..].iter().step_by(step).map(|&b| vec![&text[..a], &text[a..b], &text[b..]]));
+        }
+        for size in [1, 7] {
+            let at: Vec<usize> = ends.iter().copied().step_by(size).chain([text.len()]).collect();
+            out.push(at.windows(2).map(|w| &text[w[0]..w[1]]).collect());
+        }
+        out
+    }
+
+    const LINES: [(&str, &str); 10] = [
+        ("A Cookie: a=tulip7; b=tulip8 c\nnow and more", "A Cookie: [redacted]\nnow and more"),
+        ("A Set-Cookie: a=tulip7; Path=/; b=tulip8  \nnow and more", "A Set-Cookie: [redacted]  \nnow and more"),
+        ("A cookie = a=tulip7; b=tulip8\r\nnow and more", "A cookie = [redacted]\r\nnow and more"),
+        ("A \"Cookie\": \"a=tulip7; b=tulip8 c\", now and more", "A \"Cookie\": \"[redacted]\", now and more"),
+        ("A curl -H 'Cookie: a=tulip7; b=tulip8' now\nand more", "A curl -H 'Cookie: [redacted]\nand more"),
+        ("A Cookie: é=tulip7; 日本=tulip8 c\n日本 and more", "A Cookie: [redacted]\n日本 and more"),
+        ("Then Cookie: a=tulip7; b=tulip8 c", "Then Cookie: [redacted]"),
+        ("A password: tulip7 now\nand more", "A password: [redacted] now\nand more"),
+        ("A password = \"tulip7 x y\" now\nand more", "A password = \"[redacted]\" now\nand more"),
+        ("A Authorization: Bearer tulip7\nnow and more", "A Authorization: Bearer [redacted]\nnow and more"),
+    ];
+
+    /// Wherever the text is cut.
+    #[test]
+    fn live_text_reads_as_saved_wherever_it_is_cut() {
+        for (text, want) in LINES {
+            assert_eq!(redact(text, &[]), want);
+            for pieces in cut_every_way(text, 1) {
+                assert_eq!(relayed(&mut ActivityLog::default(), &pieces).concat(), want, "{pieces:?}");
+            }
+        }
+    }
+
+    /// Whatever the turn did before.
+    #[test]
+    fn live_text_reads_as_saved_in_every_turn() {
+        let mut used = all_steps_used();
+        for (text, want) in LINES {
+            for pieces in cut_every_way(text, 3) {
+                assert_eq!(relayed(&mut used, &pieces).concat(), want, "{pieces:?}");
+            }
+        }
+        // an empty line comes with the text behind it
+        assert_eq!(relayed(&mut used, &["Trying again.\n", "\n", "Now ", "it works.\n"]), ["Trying again.\n", "\nNow it works.\n"]);
+    }
+
+    /// However long it is.
+    #[test]
+    fn live_text_reads_as_saved_at_any_length() {
+        let mut used = all_steps_used();
+        let long = "Tulip7-x9_".repeat(35);
+        let shown = "tulips".repeat(50);
+        let words = "a=Tulip7; b=x9 ".repeat(24);
+        for (text, want) in [
+            (format!("A Cookie: {words}c\nnow and more"), "A Cookie: [redacted]\nnow and more"),
+            (format!("A password = \"{words}c\" now and more"), "A password = \"[redacted]\" now and more"),
+            (format!("A --token \"{words}c\" now and more"), "A --token \"[redacted]\" now and more"),
+            (format!("A password: {long} now and more"), "A password: [redacted] now and more"),
+            (format!("A Authorization: Bearer {long} now and more"), "A Authorization: Bearer [redacted] now and more"),
+            (format!("A Bearer token: {long} now and more"), "A Bearer token: [redacted] now and more"),
+            (format!("A ghp_{} now and more", "Tulip7x9".repeat(45)), "A [redacted] now and more"),
+            (format!("A Cookie: {words}"), "A Cookie: [redacted] "),
+            (format!("A password = \"{words}c\",\"token\":\"{long}\" now and more"), "A password = \"[redacted]\",\"token\":\"[redacted]\" now and more"),
+            (
+                format!("{{\"access_token\":\"{long}\",\"expires_in\":3600,\"refresh_token\":\"{long}\"}} now and more"),
+                "{\"access_token\":\"[redacted]\",\"expires_in\":3600,\"refresh_token\":\"[redacted]\"} now and more",
+            ),
+            (format!("A token = Tulip7x9;{shown} now and more"), &format!("A token = [redacted];{shown} now and more")),
+        ] {
+            assert_eq!(redact(&text, &[]), want);
+            for pieces in cut_every_way(&text, 97) {
+                assert_eq!(relayed(&mut ActivityLog::default(), &pieces).concat(), want, "{pieces:?}");
+            }
+            for size in [1, 40] {
+                let pieces: Vec<&str> = (0..text.len()).step_by(size).map(|i| &text[i..text.len().min(i + size)]).collect();
+                assert_eq!(relayed(&mut used, &pieces).concat(), want, "{pieces:?}");
+            }
+        }
+    }
+
+    /// A long text in one piece doesn't keep the others waiting: this takes well under a second.
+    #[test]
+    fn a_long_text_in_one_piece_goes_out_live_in_time() {
+        let text = "--token Bearer ".repeat(2_700);
+        for mut log in [ActivityLog::default(), all_steps_used()] {
+            let start = std::time::Instant::now();
+            assert!(!relayed(&mut log, &[&text]).is_empty());
+            assert!(start.elapsed().as_secs() < 15, "{:?}", start.elapsed());
+        }
+    }
+
+    /// Ordinary text isn't held longer than before, all of it arrives, and a line that has ended goes out
+    /// whole once the steps are used up: it replaces the one before.
+    #[test]
+    fn ordinary_lines_go_out_live_as_before() {
+        for (head, next) in [
+            ("The cookie policy says", "it is fine"),
+            ("cookies: 3", "of them"),
+            ("curl --cookie-jar", "/tmp/jar now"),
+            ("A Cookie: a=tulip7\n", "now and"),
+            ("A \"Cookie\": \"a=tulip7\",", "now and"),
+        ] {
+            assert_eq!(value_pending(head, next), None, "{head}");
+        }
+        let mut used = all_steps_used();
+        let line = "The server is busy, trying again.\n";
+        assert_eq!(relayed(&mut used, &[line, line]), [line, line]);
+        let word = "日本語".repeat(120);
+        for text in ["The cookie policy says it is fine, with cookies: 3 of them\nand more", word.as_str()] {
+            for pieces in cut_every_way(text, 97) {
+                assert_eq!(relayed(&mut ActivityLog::default(), &pieces).concat(), text);
+                assert_eq!(relayed(&mut used, &pieces).concat(), text);
             }
         }
     }

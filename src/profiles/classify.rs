@@ -743,6 +743,70 @@ fn value_end(text: &str, at: usize) -> usize {
     text[at..].find(|c: char| c.is_whitespace() || ",;&)]}\"'".contains(c)).map_or(text.len(), |e| at + e)
 }
 
+/// Where the value of `name` (lowercase) that starts at `at` ends: at its closing quote, for a cookie at
+/// the line end, otherwise at [`value_end`]. An open quote goes on to the end of the text.
+fn value_to(text: &str, name: &str, at: usize) -> usize {
+    match text[at..].chars().next() {
+        Some(q @ ('"' | '\'')) => text[at + 1..].find(q).map_or(text.len(), |e| at + 1 + e),
+        _ if name.ends_with("cookie") => text[at..].find(['\n', '\r']).map_or(text.len(), |e| at + e),
+        _ => value_end(text, at),
+    }
+}
+
+/// Where the value starts that the `--flag` called `name` (lowercase), which ends at `end`, takes after a
+/// space. `None` for any other name, `--no-…`, and when another option or nothing comes next.
+fn flag_value_at(text: &str, name: &str, end: usize) -> Option<usize> {
+    let value = text[end..].trim_start_matches(' ');
+    let takes_one = name.starts_with("--") && !name.starts_with("--no-") && text[end..].starts_with(' ');
+    (takes_one && !value.is_empty() && !value.starts_with(['-', '=', ':'])).then(|| text.len() - value.len())
+}
+
+/// What [`mask_credentials`] hides as well when the value at `at` that a `--flag` takes after a space is
+/// itself a scheme word (`--token Bearer abc`) or a label with a key's name (`--token token: abc`). All
+/// but the last are labels.
+fn words_behind_flag_value(text: &str, at: usize) -> Vec<(usize, usize)> {
+    let (from, to) = word_range(text, at);
+    let word = &text[from..to];
+    // also behind a bracket or a backtick
+    if is_scheme(&word[word.trim_end_matches(|c: char| c.is_ascii_alphanumeric()).len()..]) {
+        // another option may follow a scheme word that is the value itself
+        let option = text[to..].trim_start_matches(' ').starts_with("--");
+        return words_after_bearer(text, to).filter(|_| !option).unwrap_or_default();
+    }
+    if is_credential_key(&label_name(word).to_ascii_lowercase()) {
+        return words_from(text, at).split_off(1);
+    }
+    Vec::new()
+}
+
+fn is_scheme(word: &str) -> bool {
+    ["bearer", "basic", "digest"].iter().any(|s| word.eq_ignore_ascii_case(s))
+}
+
+/// Where the text ends that [`mask_credentials`] hides behind the `--flag` in `text[start..end]` and a
+/// space, or `None` when it hides none. The live text asks this, and waits until all of it is there.
+pub(crate) fn flag_value_end(text: &str, start: usize, end: usize) -> Option<usize> {
+    let name = text[start..end].to_ascii_lowercase();
+    let mut at = flag_value_at(text, &name, end).filter(|_| is_credential_key(&name))?;
+    if let Some(end) = scheme_end(text, at).filter(|_| name.ends_with("authorization")) {
+        // the value is behind the scheme word; another word there may be the value itself
+        if !is_scheme(&text[at..end]) {
+            return None;
+        }
+        at = text.len() - text[end..].trim_start_matches(' ').len();
+    }
+    Some(words_behind_flag_value(text, at).last().map_or(0, |w| w.1).max(value_to(text, &name, at)))
+}
+
+/// Where the value ends of the name ending in `cookie` at `end`, or `None` when no `:` or `=` follows it.
+/// The live text asks this, and waits until all of it is there.
+pub(crate) fn cookie_value_end(text: &str, end: usize) -> Option<usize> {
+    let rest = &text[end..];
+    let rest = rest.strip_prefix(['"', '\'']).unwrap_or(rest).trim_start_matches(' ');
+    let value = rest.strip_prefix([':', '='])?.trim_start_matches(' ');
+    Some(value_to(text, "cookie", text.len() - value.len()))
+}
+
 /// Whether the word at `at`, right after an `Authorization` scheme, is a key or stands in for one, so it
 /// is no label although a `:` or `=` ends it: a key padded with one `=` (`dXNlcjpwYXNzMQ=`, also behind
 /// an account's name, `reports:dXNl…`), or a placeholder before a sentence's colon (`<token>`, `$TOKEN`,
@@ -833,7 +897,7 @@ fn mask_url_passwords(text: &str) -> String {
 /// hidden whole, and a password in a
 /// URL becomes `postgres://bob:[redacted]@db`. A label after a bare `Bearer` hides the value behind it
 /// (`Bearer token: [redacted]`), whatever it is called, and so does one after an `Authorization:` scheme.
-/// Right after `Authorization:` only a label with a key's name does.
+/// Right after `Authorization:` only a label with a key's name does, and so does one after a `--flag`.
 /// Only a key followed by `=` or `:` (or a `--flag`
 /// followed by a value) counts, so prose like "the password field is empty" is left alone.
 /// Where a backtick is open on the line, a value ends at the closing one: `` `token=[redacted]` ``.
@@ -909,6 +973,8 @@ pub fn mask_credentials(text: &str) -> String {
         let mut j;
         // where the scheme word before `j` ends: a bare `Bearer`, or the one after `Authorization:`
         let mut scheme = None;
+        // whether it is the value a `--flag` takes after a space
+        let mut flag = false;
         if name == "bearer" {
             j = skip_spaces(i);
             scheme = (j > i).then_some(i);
@@ -926,10 +992,10 @@ pub fn mask_credentials(text: &str) -> String {
             if j < bytes.len() && (bytes[j] == b'=' || bytes[j] == b':') {
                 j = skip_spaces(j + 1);
             } else {
-                let flag = name.starts_with("--") && !name.starts_with("--no-");
-                if !(flag && after_name == i && j > i && j < bytes.len() && bytes[j] != b'-') {
+                if after_name != i || flag_value_at(text, &name, i).is_none() {
                     continue;
                 }
+                flag = true;
             }
             // `Authorization: Bearer abc` keeps its scheme and hides the credential after it
             if name.ends_with("authorization") {
@@ -994,12 +1060,12 @@ pub fn mask_credentials(text: &str) -> String {
         // a quoted value up to its closing quote, otherwise up to whitespace or punctuation
         let value = match bytes.get(j) {
             Some(&q) if q == b'"' || q == b'\'' => {
-                let end = text[j + 1..].find(q as char).map_or(bytes.len(), |e| j + 1 + e);
+                let end = value_to(text, &name, j);
                 [(j + 1, end), (end, end)]
             }
             // a cookie header holds several `name=value; …` pairs, so it is hidden to the line end
             _ if name.ends_with("cookie") => {
-                let end = text[j..].find(['\n', '\r']).map_or(bytes.len(), |e| j + e);
+                let end = value_to(text, &name, j);
                 [(j, text[j..end].trim_end().len() + j), (end, end)]
             }
             // already masked (text that went through here once): leave it, or the `]` would be
@@ -1008,7 +1074,7 @@ pub fn mask_credentials(text: &str) -> String {
                 i = j;
                 [(j, j); 2]
             }
-            _ => split(open, j, value_end(text, j)),
+            _ => split(open, j, value_to(text, &name, j)),
         };
         for (n, (from, to)) in value.into_iter().enumerate() {
             if to > from {
@@ -1018,6 +1084,19 @@ pub fn mask_credentials(text: &str) -> String {
                     hidden.push((from, to));
                 }
                 i = to;
+            }
+        }
+        if flag {
+            let (mut ticks, mut at) = (open, counted);
+            let words = words_behind_flag_value(text, j);
+            for (n, &(from, to)) in words.iter().enumerate() {
+                ticks = open_at(ticks, at, from);
+                at = from;
+                if n + 1 < words.len() && is_listed_label(&text[from..to]) {
+                    continue;
+                }
+                let whole = text[from..to].contains(char::is_whitespace) || text[..from].ends_with(['"', '\'']);
+                hidden.extend(if whole { [(from, to), (to, to)] } else { split(ticks, from, to) });
             }
         }
     }
@@ -1537,6 +1616,38 @@ mod tests {
             ),
         ] {
             assert_eq!(redact_detail(text, 500), want, "{text}");
+        }
+    }
+
+    /// A value is hidden in more cases, once cleaned and twice.
+    #[test]
+    fn a_value_is_hidden_in_more_cases() {
+        for (text, want) in [
+            ("run --token Bearer tulip7 --id 3", "run --token [redacted] [redacted] --id 3"),
+            ("run --token Basic tulip7 --id 3", "run --token [redacted] [redacted] --id 3"),
+            ("run --token api_key: tulip7 --id 3", "run --token [redacted] [redacted] --id 3"),
+            ("run --token api_key = tulip7 --id 3", "run --token [redacted] = [redacted] --id 3"),
+            ("run --token token: cookie: a=tulip7; b=tulip8", "run --token [redacted] cookie: [redacted]"),
+            ("run --authorization Basic Bearer tulip7 now", "run --authorization Basic [redacted] [redacted] now"),
+            ("run `x --token Bearer tulip7` now", "run `x --token [redacted] [redacted]` now"),
+        ] {
+            assert_eq!(mask_credentials(text), want);
+            assert_eq!(mask_credentials(want), want, "twice: {text}");
+        }
+    }
+
+    /// What follows an ordinary value stays readable.
+    #[test]
+    fn what_follows_an_option_s_value_stays_as_it_was() {
+        for (text, want) in [
+            ("run --token tulip7 the rest", "run --token [redacted] the rest"),
+            ("run --token Bearer", "run --token [redacted]"),
+            ("run --token Bearer --id 3", "run --token [redacted] --id 3"),
+            ("run --token tulip7: no access", "run --token [redacted] no access"),
+            ("run --no-token Basic access", "run --no-token Basic access"),
+            ("run --authorization Basic tulip7 now", "run --authorization Basic [redacted] now"),
+        ] {
+            assert_eq!(mask_credentials(text), want);
         }
     }
 
