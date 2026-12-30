@@ -1083,7 +1083,7 @@ mod tests {
         }
         for r in [
             "", "<>", "sk-ant-api03-Zq7RxW2mKp9LtV4nB8cY", "eyJhbGciOiJIUzI1NiJ9.e30.abc", "ghp_Zq7RxW2mKp9LtV4nB8cY3hJ6",
-            "hunter2", "${1bad}", "$", "your-", "tokens", "<a<b>", "sk-xxxxxxxxxxxxxxxx", "`hunter2`", "abc.",
+            "hunter2", "${1bad}", "$", "your-", "tokens", "<a<b>", "sk-xxxxxxxxxxxxxxxx", "`hunter2`", "abcd.",
         ] {
             assert!(!is_placeholder(r), "{r} is not a placeholder");
         }
@@ -1469,6 +1469,43 @@ mod tests {
         assert!(only_placeholders(text, &mask(text)));
         for text in ["token = 12345678 ms", "token = a1b2c3d4e5f6g7h8"] {
             assert!(!only_placeholders(text, &mask(text)), "{text}");
+        }
+    }
+
+    /// watchdog-only-what-needs-a-look: "pass" is a label and a word, so what follows it may be prose.
+    #[test]
+    fn a_word_of_up_to_three_letters_is_no_key() {
+        for p in ["a", "the", "all", "že", "ok.", "`yes`", "\"no\"", "(all"] {
+            assert!(is_placeholder(p), "{p} is a short word");
+        }
+        for r in ["abcd", "All", "ABC", "a1", "a-b", "a b", "ab_", "tulip8"] {
+            assert!(!is_placeholder(r), "{r} is not a short word");
+        }
+        for text in [
+            "On the shelf all lamps pass: a cat sleeps under each one.",
+            "The checks pass: the lamp is on, and the door is shut.",
+            "The checks pass: all.",
+            "(checks pass: yes), next the door",
+            r#"{"pass":"yes","fail":"no"}"#,
+        ] {
+            assert_ne!(mask(text), text, "the masker still hides it: {text}");
+            assert_eq!(real_secret(text, &mask(text), &mask), None, "{text}");
+        }
+    }
+
+    /// A key next to such a word, one that only starts like it, or one the turn knows still raises.
+    #[test]
+    fn a_key_that_starts_like_a_short_word_raises() {
+        for text in [
+            "pass: hunter2", "pass: tulip8", "db_pass=abc1", "pass: abcd", "pass: ABC", "pass: abc&9kL2xQ7", "pass: ab)c9kL2xQ7",
+            "postgres://ann:abc@db.example/lamps", "The checks pass: a lamp is on. pass: tulip8", "pass=the,pass=tulip8",
+            "Authorization: Basic abc,9kL2xQ7",
+        ] {
+            assert!(real_secret(text, &mask(text), &mask).is_some(), "{text}");
+        }
+        let known = |t: &str| mask(&t.replace("fox", crate::mcp::SECRET_MASK));
+        for text in ["pass: fox", "The checks pass: fox.", "The word is fox today", "Authorization: Basic fox"] {
+            assert!(real_secret(text, &known(text), &known).is_some(), "{text}");
         }
     }
 
