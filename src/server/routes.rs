@@ -551,6 +551,7 @@ pub(super) async fn remove_bot(state: &AppState, id: &str) -> Response {
         return conflict("last_bot", format!("{} is the only bot in this space; a space needs at least one.", bot.name));
     };
     let usage = state.db.kwant_usage(&id).await.unwrap_or(serde_json::Value::Null);
+    let steps = state.db.open_human_steps_in_chats_of(&id).await.unwrap_or_default();
     match state.db.delete_kwant_and_history(&id, &fallback.id).await {
         Ok(true) => {}
         Ok(false) => return api_error(StatusCode::NOT_FOUND, "bot not found"),
@@ -561,6 +562,7 @@ pub(super) async fn remove_bot(state: &AppState, id: &str) -> Response {
             return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": "delete_failed", "message": message}))).into_response();
         }
     }
+    super::human_steps::chats_deleted(&state, steps).await;
     state.broker.forget_kwant(&id).await;
     super::passwords::forget_deleted_owners(&state, &[&id]).await;
     // pocket-orphan-bot: its open pocket apps end now (guests get the ended page), so none stays

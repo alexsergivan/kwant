@@ -1,9 +1,10 @@
 //! deleted-chats-take-their-summary-along: a chat that is deleted takes everything kwant kept from
 //! it. A front desk guest's chat goes when the guest's data expires or the pocket goes
-//! ([`Database::delete_thread_with_messages`]), or with its bot ([`super::bot_actions`]).
+//! ([`Database::delete_thread_with_messages`]), or with its bot ([`super::bot_actions`]). A bot's other
+//! chats, its direct chat and its threads, go the same way when it is deleted ([`forget_bots_chats`]).
 //!
 //! Three parts:
-//! - [`forget`] deletes the rows of a guest's chat in every table that can hold its words.
+//! - [`forget`] deletes the rows of a chat in every table that can hold its words.
 //! - `deleted_chats` keeps the ids (random ones, no words) of deleted guests' chats, their turns and their
 //!   cards for [`KEEP_DAYS`] days, so a turn that still runs when its chat goes leaves nothing: a
 //!   row for a deleted chat is dropped as it is written ([`GUARDS`]), and a message is refused
@@ -39,6 +40,14 @@ macro_rules! chats_approvals {
             card_chat!("resume"),
             " IN (SELECT value FROM json_each(?1))"
         )
+    };
+}
+
+/// A row of one of the chats `?1`, in a table with both columns. A chat is a thread, or a bot's
+/// direct chat, which has the bot's id. A row names one place, so one of a direct chat has no thread.
+macro_rules! in_chats {
+    () => {
+        "(thread_id IN (SELECT value FROM json_each(?1)) OR (thread_id IS NULL AND direct_kwant_id IN (SELECT value FROM json_each(?1))))"
     };
 }
 
@@ -116,40 +125,55 @@ const REMEMBER: [&str; 2] = [
     concat!("INSERT OR IGNORE INTO deleted_chats (id) SELECT id FROM ", chats_approvals!()),
 ];
 
-/// Everything a guest's chat leaves, in order: a row goes before what it is found by. An approval
-/// has no thread column, so it is found by its turn or by the chat its card is in.
-const FORGET: [&str; 24] = [
+/// Everything a chat leaves, in order: a row goes before what it is found by. An approval has no
+/// thread column, so it is found by its turn or by the chat its card is in. `?1` is a JSON array of
+/// chats ([`in_chats`]): thread ids, and for a direct chat its bot's id.
+const FORGET: [&str; 22] = [
     // The copies of its questions and cards on the person's own Telegram
     concat!(
-        "DELETE FROM telegram_asks WHERE ref_id IN (SELECT id FROM questions WHERE thread_id IN (SELECT value FROM json_each(?1)) \
-         UNION SELECT id FROM human_steps WHERE thread_id IN (SELECT value FROM json_each(?1)) \
-         UNION SELECT id FROM ",
+        "DELETE FROM telegram_asks WHERE ref_id IN (SELECT id FROM questions WHERE ",
+        in_chats!(),
+        " UNION SELECT id FROM human_steps WHERE ",
+        in_chats!(),
+        " UNION SELECT id FROM ",
         chats_approvals!(),
         ")"
     ),
     concat!("DELETE FROM ", chats_approvals!()),
-    "DELETE FROM decision_notes WHERE message_id IN (SELECT id FROM messages WHERE thread_id IN (SELECT value FROM json_each(?1)))",
-    "DELETE FROM delivery_notes WHERE message_id IN (SELECT id FROM messages WHERE thread_id IN (SELECT value FROM json_each(?1)))",
+    // A case about a question asked in a direct chat has no link, only the question's id in its key
+    // (zombie::kwant_source)
+    concat!(
+        "DELETE FROM zombie_cases WHERE link IN (SELECT 'kwant://thread/' || value FROM json_each(?1)) \
+         OR dedupe_key IN (SELECT 'kwant:kwant:question:' || id FROM questions WHERE ",
+        in_chats!(),
+        ")"
+    ),
+    concat!("DELETE FROM decision_notes WHERE message_id IN (SELECT id FROM messages WHERE ", in_chats!(), ")"),
+    concat!("DELETE FROM delivery_notes WHERE message_id IN (SELECT id FROM messages WHERE ", in_chats!(), ")"),
     "DELETE FROM delivery_notes WHERE context_id IN (SELECT value FROM json_each(?1))",
-    "DELETE FROM message_results WHERE message_id IN (SELECT id FROM messages WHERE thread_id IN (SELECT value FROM json_each(?1)))",
-    "DELETE FROM message_reactions WHERE message_id IN (SELECT id FROM messages WHERE thread_id IN (SELECT value FROM json_each(?1)))",
-    "DELETE FROM attachments WHERE thread_id IN (SELECT value FROM json_each(?1))",
-    "DELETE FROM messages WHERE thread_id IN (SELECT value FROM json_each(?1))",
+    concat!("DELETE FROM message_results WHERE message_id IN (SELECT id FROM messages WHERE ", in_chats!(), ")"),
+    concat!("DELETE FROM message_reactions WHERE message_id IN (SELECT id FROM messages WHERE ", in_chats!(), ")"),
+    concat!("DELETE FROM attachments WHERE ", in_chats!()),
+    concat!("DELETE FROM messages WHERE ", in_chats!()),
     "DELETE FROM delegations WHERE thread_id IN (SELECT value FROM json_each(?1))",
-    "DELETE FROM waiting_on_person WHERE thread_id IN (SELECT value FROM json_each(?1))",
-    "DELETE FROM parked_turns WHERE thread_id IN (SELECT value FROM json_each(?1))",
-    "DELETE FROM questions WHERE thread_id IN (SELECT value FROM json_each(?1))",
-    "DELETE FROM human_steps WHERE thread_id IN (SELECT value FROM json_each(?1))",
-    "DELETE FROM running_turns WHERE thread_id IN (SELECT value FROM json_each(?1))",
+    concat!("DELETE FROM waiting_on_person WHERE ", in_chats!()),
+    concat!("DELETE FROM parked_turns WHERE ", in_chats!()),
+    concat!("DELETE FROM questions WHERE ", in_chats!()),
+    concat!("DELETE FROM human_steps WHERE ", in_chats!()),
+    concat!("DELETE FROM running_turns WHERE ", in_chats!()),
     "DELETE FROM api_contexts WHERE context_id IN (SELECT value FROM json_each(?1))",
-    "DELETE FROM bot_plan_items WHERE scope_kind = 'thread' AND scope_id IN (SELECT value FROM json_each(?1))",
-    "DELETE FROM watchdog_findings WHERE thread_id IN (SELECT value FROM json_each(?1))",
-    "DELETE FROM zombie_cases WHERE link IN (SELECT 'kwant://thread/' || value FROM json_each(?1))",
+    "DELETE FROM bot_plan_items WHERE scope_id IN (SELECT value FROM json_each(?1))",
+    concat!("DELETE FROM watchdog_findings WHERE ", in_chats!()),
+    concat!("DELETE FROM hire_proposals WHERE ", in_chats!()),
+    concat!("DELETE FROM mcp_suggestions WHERE ", in_chats!()),
+    "DELETE FROM outsider_thread_turns WHERE thread_id IN (SELECT value FROM json_each(?1))",
+];
+
+/// The space's log of what bots changed. It goes with a guest's chat, whose words it can hold, and
+/// stays when a bot is deleted.
+const FORGET_LOG: [&str; 2] = [
     "DELETE FROM bot_actions WHERE thread_id IN (SELECT value FROM json_each(?1))",
     "DELETE FROM bot_plans WHERE thread_id IN (SELECT value FROM json_each(?1))",
-    "DELETE FROM hire_proposals WHERE thread_id IN (SELECT value FROM json_each(?1))",
-    "DELETE FROM mcp_suggestions WHERE thread_id IN (SELECT value FROM json_each(?1))",
-    "DELETE FROM outsider_thread_turns WHERE thread_id IN (SELECT value FROM json_each(?1))",
 ];
 
 /// The purposes of a guest's turn, which its record and its cards keep, as a JSON array.
@@ -165,10 +189,19 @@ pub(super) async fn delete_chat(conn: &mut sqlx::SqliteConnection, id: &str) -> 
     for sql in REMEMBER {
         sqlx::query(sql).bind(&ids).execute(&mut *conn).await?;
     }
-    forget(conn, &ids).await
+    forget_guests(conn, &ids).await
 }
 
-/// Deletes the threads `ids` (a JSON array) and every row of [`FORGET`]. `true` when any was there.
+/// [`forget`] for guests' chats: the space's log about them goes too.
+async fn forget_guests(conn: &mut sqlx::SqliteConnection, ids: &str) -> Result<bool, DbError> {
+    for sql in FORGET_LOG {
+        sqlx::query(sql).bind(ids).execute(&mut *conn).await?;
+    }
+    forget(conn, ids).await
+}
+
+/// Deletes every row of [`FORGET`] of the chats `ids` (a JSON array), and their threads. `true` when
+/// a thread was there.
 async fn forget(conn: &mut sqlx::SqliteConnection, ids: &str) -> Result<bool, DbError> {
     for sql in FORGET {
         sqlx::query(sql).bind(ids).execute(&mut *conn).await?;
@@ -177,26 +210,36 @@ async fn forget(conn: &mut sqlx::SqliteConnection, ids: &str) -> Result<bool, Db
     Ok(done.rows_affected() > 0)
 }
 
-/// The part of deleting bot `kwant_id` that is about its chats, before its messages and threads go:
-/// its guests' chats leave nothing, and in the person's own chats with it nothing waits any more and
-/// no summary stays. The rest of what a bot's delete keeps (the space's log of bot actions) stays.
+/// The part of deleting bot `kwant_id` that is about its chats: its direct chat and its threads leave
+/// nothing. Only the space's log of bot actions stays, except about its guests' chats. Rows about
+/// the bot in a channel or in another bot's chat stay with that chat; there only what waits, and its
+/// summaries, go.
 ///
-/// Nothing goes into `deleted_chats` here: a bot that works can't be deleted, and an outsider's chat
-/// outlives its bot. The desk or the Telegram link takes another bot, and what is written there then
-/// still has to be saved.
+/// Nothing goes into `deleted_chats` here: a bot that works can't be deleted, and a front desk
+/// guest's chat outlives its bot. The desk takes another bot, and what is written there then still
+/// has to be saved. (A Telegram customer gets a new thread with the next bot.)
 pub(super) async fn forget_bots_chats(conn: &mut sqlx::SqliteConnection, kwant_id: &str) -> Result<(), DbError> {
-    let guests: Vec<String> = sqlx::query_scalar("SELECT id FROM threads WHERE kwant_id = ?1 AND created_by = ?2")
-        .bind(kwant_id)
-        .bind(crate::server::desk_turns::SOURCE)
-        .fetch_all(&mut *conn)
-        .await?;
+    let threads: Vec<(String, String)> =
+        sqlx::query_as("SELECT id, created_by FROM threads WHERE kwant_id = ?1").bind(kwant_id).fetch_all(&mut *conn).await?;
+    let guests: Vec<&str> = threads.iter().filter(|(_, by)| by == crate::server::desk_turns::SOURCE).map(|(id, _)| id.as_str()).collect();
     if !guests.is_empty() {
-        forget(conn, &serde_json::to_string(&guests)?).await?;
+        forget_guests(conn, &serde_json::to_string(&guests)?).await?;
     }
+    // Before the approvals go: the Telegram copies of cards in the direct chat, which `FORGET` can't
+    // tell (it finds a card by its thread only)
+    sqlx::query(
+        "DELETE FROM telegram_asks WHERE kind = 'approval' AND ref_id IN (SELECT id FROM approvals WHERE kwant_id = ?1 \
+         AND CASE WHEN json_valid(resume) THEN json_extract(resume, '$.direct_kwant_id') END = ?1)",
+    )
+    .bind(kwant_id)
+    .execute(&mut *conn)
+    .await?;
+    let chats: Vec<&str> = threads.iter().map(|(id, _)| id.as_str()).chain([kwant_id]).collect();
+    forget(conn, &serde_json::to_string(&chats)?).await?;
     for sql in [
-        "DELETE FROM waiting_on_person WHERE kwant_id = ?1 OR direct_kwant_id = ?1 OR thread_id IN (SELECT id FROM threads WHERE kwant_id = ?1)",
-        "DELETE FROM parked_turns WHERE kwant_id = ?1 OR direct_kwant_id = ?1 OR thread_id IN (SELECT id FROM threads WHERE kwant_id = ?1)",
-        "DELETE FROM api_contexts WHERE kwant_id = ?1 OR context_id = ?1 OR context_id IN (SELECT id FROM threads WHERE kwant_id = ?1)",
+        "DELETE FROM waiting_on_person WHERE kwant_id = ?1 OR direct_kwant_id = ?1",
+        "DELETE FROM parked_turns WHERE kwant_id = ?1 OR direct_kwant_id = ?1",
+        "DELETE FROM api_contexts WHERE kwant_id = ?1",
     ] {
         sqlx::query(sql).bind(kwant_id).execute(&mut *conn).await?;
     }
@@ -275,7 +318,7 @@ impl Database {
         .fetch_all(&mut *tx)
         .await?;
         if !guests.is_empty() {
-            forget(&mut tx, &serde_json::to_string(&guests)?).await?;
+            forget_guests(&mut tx, &serde_json::to_string(&guests)?).await?;
         }
         let mut rows = 0;
         let known = serde_json::to_string(&gone.iter().chain(&guests).collect::<Vec<_>>())?;
