@@ -927,7 +927,8 @@ pub struct SendChatPayload {
     #[serde(skip)]
     pub meta: Option<serde_json::Value>,
     /// The composer's own id for this message, the same on every retry of it: the same id in
-    /// the same chat within 10 min is sent once (H3, `release-090/h4-contract.md` §7b).
+    /// the same chat within 24 hours is sent once (H3, `release-090/h4-contract.md` §7b). Saved as
+    /// the message's `meta.client_message_id`, so the app finds its own message in the chat.
     #[serde(default)]
     pub client_message_id: Option<String>,
     /// The id the person's message is saved under: reserved by [`send_chat_inner`] with the
@@ -5853,10 +5854,22 @@ pub(crate) async fn send_chat_inner(
     from_person: bool,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
     let Some(client_id) = payload.client_message_id.clone() else {
-        return send_chat_routed(state, payload, from_person).await;
+        return to_its_end(send_chat_routed(state, payload, from_person)).await.unwrap_or(Err(StatusCode::INTERNAL_SERVER_ERROR));
     };
     if !super::bot_status::valid_client_id(&client_id) {
         return Err(StatusCode::BAD_REQUEST);
+    }
+    // Sent before, up to a day ago and also before a restart: the saved message carries the id
+    let since = chrono::Utc::now() - chrono::Duration::hours(super::bot_status::SENT_ONCE_HOURS);
+    let before = state
+        .db
+        .message_sent_as(payload.thread_id.as_deref(), payload.channel_id.as_deref(), payload.kwant_id.as_deref(), &client_id, since)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if let Some(m) = &before {
+        if !cut_off_before_its_turn(&state, m, &payload.prompt).await? {
+            return Ok(already_delivered(m.created_at, &m.id, false));
+        }
     }
     let chat = [&payload.thread_id, &payload.channel_id, &payload.team_id, &payload.kwant_id]
         .into_iter()
@@ -5865,28 +5878,64 @@ pub(crate) async fn send_chat_inner(
     let key = format!("{chat}|{client_id}");
     // S1: the message's id is reserved with the client id, so a duplicate racing the first send
     // (a double tap, two tabs) answers with it even before the first has finished saving
-    let reserved = uuid::Uuid::new_v4().to_string();
+    let reserved = before.map_or_else(|| uuid::Uuid::new_v4().to_string(), |m| m.id);
     if let Err(first) = state.turns.board(|b| b.reserve_send(&key, chrono::Utc::now(), &reserved)) {
-        return Ok(Json(json!({
-            "status": "already_delivered",
-            "deduped": true,
-            "already_delivered_at": first.at,
-            "user_message_id": first.message_id,
-            "pending": !first.saved,
-        })));
+        return Ok(already_delivered(Some(first.at), &first.message_id, !first.saved));
     }
     payload.message_id = Some(reserved.clone());
-    let sent = send_chat_routed(state.clone(), payload, from_person).await;
-    let saved = match sent.as_ref().ok().and_then(|j| j.0["user_message_id"].as_str()) {
-        Some(id) => Some(id.to_string()),
-        // A send that failed after saving the message still delivered it: keep the id taken
-        None => state.db.get_message(&reserved).await.ok().flatten().map(|m| m.id),
-    };
-    state.turns.board(|b| match &saved {
-        Some(id) => b.send_saved(&key, id),
-        None => b.release_send(&key),
-    });
-    sent
+    merge_meta(&mut payload.meta, Some(&json!({ crate::db::sent_once::CLIENT_MESSAGE_ID: client_id })));
+    let (sending, taken) = (state.clone(), key.clone());
+    let sent = to_its_end(async move {
+        let sent = send_chat_routed(sending.clone(), payload, from_person).await;
+        let saved = match sent.as_ref().ok().and_then(|j| j.0["user_message_id"].as_str()) {
+            Some(id) => Some(id.to_string()),
+            // A send that failed after saving the message still delivered it: keep the id taken
+            None => sending.db.get_message(&reserved).await.ok().flatten().map(|m| m.id),
+        };
+        sending.turns.board(|b| match &saved {
+            Some(id) => b.send_saved(&taken, id),
+            None => b.release_send(&taken),
+        });
+        sent
+    })
+    .await;
+    sent.unwrap_or_else(|| {
+        // It broke off: the id is free again, unless its message was saved (then that one is found)
+        state.turns.board(|b| b.release_send(&key));
+        Err(StatusCode::INTERNAL_SERVER_ERROR)
+    })
+}
+
+/// What a send answers whose message arrived before (H3).
+fn already_delivered(at: Option<chrono::DateTime<chrono::Utc>>, message_id: &str, pending: bool) -> Json<serde_json::Value> {
+    Json(json!({
+        "status": "already_delivered",
+        "deduped": true,
+        "already_delivered_at": at,
+        "user_message_id": message_id,
+        "pending": pending,
+    }))
+}
+
+/// Runs a send in a task of its own and waits for its answer. When the caller's connection drops,
+/// the server drops the request where it stands; the send must go on, or a message that was just
+/// saved would never get its turn. `None`: the send panicked.
+fn to_its_end<T: Send + 'static>(send: impl std::future::Future<Output = T> + Send + 'static) -> impl std::future::Future<Output = Option<T>> {
+    let task = tokio::spawn(send);
+    async move { task.await.inspect_err(|e| tracing::error!("a send broke off: {e}")).ok() }
+}
+
+/// Whether kwant stopped between saving `m` and starting its turn, so nobody answers it: it is from
+/// before this start, nothing has taken it up since, and no bot nor kwant wrote in the chat after
+/// it. Sent again with the same text, that saved message gets its turn now
+/// ([`super::waiting::save_message`]).
+async fn cut_off_before_its_turn(state: &AppState, m: &Message, prompt: &str) -> Result<bool, StatusCode> {
+    // Messages are timed to the second
+    let before_this_start = m.created_at.is_some_and(|at| at.timestamp() < state.turns.started_at.timestamp());
+    if !before_this_start || m.text != prompt || state.turns.on_its_way(&m.id) {
+        return Ok(false);
+    }
+    Ok(!state.db.answered_since(m).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?)
 }
 
 async fn send_chat_routed(
@@ -5897,7 +5946,7 @@ async fn send_chat_routed(
     // Until this returns: by then its turn has a job, if it gets one (see `kept_messages::moved_on`)
     let message_id = payload.message_id.get_or_insert_with(|| uuid::Uuid::new_v4().to_string());
     let _arriving = state.turns.arriving(message_id);
-    let uploads = super::attachments::check_uploads(&state, &payload.attachment_ids).await?;
+    let uploads = super::attachments::check_uploads(&state, &payload.attachment_ids, Some(message_id.as_str())).await?;
     if let Some(thread_id) = payload.thread_id.clone() {
         return send_to_thread(state, thread_id, payload, uploads, from_person).await;
     }

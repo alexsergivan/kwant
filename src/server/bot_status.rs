@@ -37,8 +37,11 @@ pub const GAVE_UP_SHOWS_MIN: i64 = 30;
 pub const SNOOZE_MIN: i64 = 30;
 /// Text and thinking deltas move the last step at most this often.
 pub const STEP_BATCH_SECS: i64 = 10;
-/// The same client message id in the same chat within this window is sent once.
+/// How long a send's client message id is kept in memory: it stops a duplicate that arrives while
+/// the first is still being saved. After that the saved message says so (see [`SENT_ONCE_HOURS`]).
 pub const DEDUPE_MIN: i64 = 10;
+/// The same client message id in the same chat within this window is sent once.
+pub const SENT_ONCE_HOURS: i64 = 24;
 pub const MAX_CLIENT_ID_CHARS: usize = 100;
 /// Other turns listed beside the one the status is about.
 const MAX_ALSO: usize = 2;

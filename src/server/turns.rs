@@ -207,6 +207,8 @@ pub struct TurnRegistry {
     /// keep-working-while-away P0: every job holds this computer awake (macOS) until it ends.
     /// The same holder as pocket apps' ([`Self::with_awake`]).
     pub awake: crate::pocket::tunnel::KeepAwake,
+    /// When this kwant started: a message saved before it has no turn in here.
+    pub started_at: chrono::DateTime<chrono::Utc>,
 }
 
 impl Default for TurnRegistry {
@@ -243,7 +245,7 @@ impl Drop for Arriving {
 
 impl TurnRegistry {
     pub fn new(per_agent: usize, global: usize) -> Self {
-        Self { inner: Default::default(), limiter: Limiter::new(per_agent, global), awake: Default::default() }
+        Self { inner: Default::default(), limiter: Limiter::new(per_agent, global), awake: Default::default(), started_at: chrono::Utc::now() }
     }
 
     /// The registry with `awake` as its keep-awake holder (pocket apps' own, so one caffeinate).
