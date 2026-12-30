@@ -512,6 +512,42 @@ async fn version_of(bin: &str) -> Option<String> {
     run(bin, &["--version"]).await.ok().and_then(|o| parse_version(&o.stdout))
 }
 
+/// The first Claude Code that does with a server's `headersHelper` what a turn needs: it runs the
+/// helper again when a call is refused (2.1.193) and doesn't start a browser sign-in of its own
+/// instead (2.1.248).
+const CLAUDE_HEADER_HELPER: [u64; 3] = [2, 1, 248];
+
+/// Whether `version` ("2.1.358") is at least `least`. A version that can't be read isn't.
+fn at_least(version: &str, least: [u64; 3]) -> bool {
+    let parts: Option<Vec<u64>> = version.split(['-', '+']).next().unwrap_or("").split('.').map(|p| p.parse().ok()).collect();
+    parts.is_some_and(|p| p.len() == 3 && p[..] >= least[..])
+}
+
+/// Whether the Claude Code at `bin` renews a server's header through a helper. The version is asked
+/// once per installed file, as this runs when a turn starts; one that doesn't answer is a no.
+pub async fn claude_takes_header_helper(bin: &str) -> bool {
+    type Seen = std::collections::HashMap<std::path::PathBuf, (Option<std::time::SystemTime>, u64, bool)>;
+    static SEEN: std::sync::OnceLock<std::sync::Mutex<Seen>> = std::sync::OnceLock::new();
+    let seen = || SEEN.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    // The link's target: an update puts a new file there
+    let file = std::fs::canonicalize(bin).unwrap_or_else(|_| bin.into());
+    let Ok(meta) = std::fs::metadata(&file) else {
+        return false;
+    };
+    let (changed, len) = (meta.modified().ok(), meta.len());
+    if let Some((c, l, takes)) = seen().get(&file).copied() {
+        if (c, l) == (changed, len) {
+            return takes;
+        }
+    }
+    let Ok(Some(version)) = tokio::time::timeout(PROBE_TIMEOUT, version_of(bin)).await else {
+        return false;
+    };
+    let takes = at_least(&version, CLAUDE_HEADER_HELPER);
+    seen().insert(file, (changed, len, takes));
+    takes
+}
+
 /// First non-empty line of a failed command, redacted, for the reason shown.
 fn failure_line(out: &CmdOut) -> String {
     let text = format!("{}\n{}", out.stderr, out.stdout);
@@ -1470,6 +1506,47 @@ mod tests {
         reg.set_enabled(EngineId::Ollama, true);
         reg.store(vec![(EngineId::Ollama, Probe::ready("1 model(s) pulled", vec![EngineModel::new("m", "m", true, None)]))]);
         assert!(!reg.ollama_down(true));
+    }
+
+    #[test]
+    fn a_version_is_compared_by_number_and_an_unreadable_one_is_too_old() {
+        for (version, yes) in [
+            ("2.1.248", true),
+            ("2.1.358", true),
+            ("2.2.0", true),
+            ("3.0.0-beta.1", true),
+            ("2.1.247", false),
+            ("2.1.99", false),
+            ("1.9.999", false),
+            ("2.1", false),
+            ("2.x.300", false),
+            ("", false),
+        ] {
+            assert_eq!(at_least(version, CLAUDE_HEADER_HELPER), yes, "{version}");
+        }
+    }
+
+    /// An older Claude Code keeps the fixed header, and an update is noticed without a restart.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_header_helper_waits_for_a_claude_that_knows_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (bin, asked) = (dir.path().join("claude"), dir.path().join("asked"));
+        let install = |version: &str| {
+            let next = dir.path().join("next");
+            std::fs::write(&next, format!("#!/bin/sh\necho x >> {}\necho '{version} (Claude Code)'\n", asked.display())).unwrap();
+            std::fs::set_permissions(&next, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::rename(&next, &bin).unwrap();
+        };
+        let path = bin.to_str().unwrap();
+        assert!(!claude_takes_header_helper(path).await, "not installed");
+        install("2.1.99");
+        assert!(!claude_takes_header_helper(path).await);
+        install("2.1.358");
+        assert!(claude_takes_header_helper(path).await);
+        assert!(claude_takes_header_helper(path).await);
+        assert_eq!(std::fs::read_to_string(&asked).unwrap().lines().count(), 2, "asked once per installed version");
     }
 
     #[test]

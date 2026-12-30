@@ -735,6 +735,18 @@ async fn start(
             }
             _ => (status, err),
         };
+        // A step of the run may have done something, so it isn't started again by itself and the
+        // person hears what to check first. A run whose reply was saved keeps its own error: that
+        // reply, which Needs you shows, says how far it came. One the person stopped they know about
+        let not_again = matches!(status, "error" | "incomplete")
+            && !state.turns.run_stopped(&run_id)
+            && super::missions::autofix::runs_again_after(err.as_deref().unwrap_or_default())
+            && super::run_again::acted(&state, &run_id).await;
+        let why = err;
+        let err = match status {
+            "error" if not_again => Some(super::run_again::check_first(why.as_deref())),
+            _ => why.clone(),
+        };
         let err = err.as_deref();
         // browser-outage-cause: a run that ended not-ok while its last browser call found the
         // browser down says so (`cause`), from that error, never from text. Written with the
@@ -774,6 +786,7 @@ async fn start(
         } else {
             None
         };
+        super::run_again::decided(&run_id);
         state.turns.forget_stopped_run(&run_id);
         if let Some(retries) = retries.filter(|_| !stopped) {
             // A routine that posts in a thread opens it (routine-inbox-tidy), while it still exists
@@ -797,7 +810,10 @@ async fn start(
                     kwant_name,
                     channel_id: routine.channel_id.clone(),
                     title: format!("Routine \"{}\" failed", routine.name),
-                    body: failed_body(&routine.name, err, retries),
+                    body: match not_again {
+                        true => not_again_body(why.as_deref(), retries),
+                        false => failed_body(&routine.name, err, retries),
+                    },
                     thread_id,
                     card_id: None,
                 },
@@ -825,6 +841,20 @@ pub fn failed_body(name: &str, err: Option<&str>, retries: i64) -> String {
             None => format!("The routine \"{name}\" did not finish. Open the routine to see the run or run it again."),
         },
     };
+    with_retries(body, retries)
+}
+
+/// The notification for a failed run that isn't started again because a step of it may have done
+/// something ([`super::run_again`]): what to check, then why it failed.
+fn not_again_body(why: Option<&str>, retries: i64) -> String {
+    // Cut before it is clipped, so no half of a "Try again" is left
+    let why = why.map(super::run_again::without_try_again);
+    let why = short_why(why.as_deref()).map(|w| format!("{w}."));
+    with_retries(super::run_again::check_first(why.as_deref()), retries)
+}
+
+/// `body`, and how often AutoFix ran the routine again before it.
+fn with_retries(body: String, retries: i64) -> String {
     match retries {
         n if n <= 0 => body,
         1 => format!("{body} It was retried once."),
@@ -1058,10 +1088,12 @@ fn take(left: &mut Vec<&str>, tool: &str) -> bool {
 
 /// What a run's own replies show: their steps, the id of the last one, and the questions
 /// (`ask_user` ids) they left unanswered.
+/// `stopped`: one of its turns ended on a Stop.
 struct OwnReplies {
     steps: Vec<StepSeen>,
     last_id: Option<String>,
     questions: Vec<String>,
+    stopped: bool,
 }
 
 /// The bot's replies after the routine's message (`prompt_id`) that belong to run `run_id` (its
@@ -1076,7 +1108,7 @@ async fn own_replies(
     run_id: &str,
 ) -> OwnReplies {
     let messages = state.db.list_messages(chat, 40).await.unwrap_or_default();
-    let mut own = OwnReplies { steps: Vec::new(), last_id: None, questions: Vec::new() };
+    let mut own = OwnReplies { steps: Vec::new(), last_id: None, questions: Vec::new(), stopped: false };
     let Some(start) = messages.iter().position(|m| m.id == prompt_id) else {
         return own;
     };
@@ -1094,6 +1126,7 @@ async fn own_replies(
         }
         own.steps.extend(steps_seen(parse(&m.tool_calls).as_ref(), meta.as_ref()));
         own.questions.extend(unanswered_questions(meta.as_ref()));
+        own.stopped |= meta.as_ref().is_some_and(|v| v["kind"] == "stopped_by_person");
         own.last_id = Some(m.id.clone());
     }
     own
@@ -1275,7 +1308,7 @@ async fn execute(state: &AppState, routine: &RoutineRow, run_id: &str, event: Op
     )
     .to_string();
     let in_chat = RunInChat::new(&kwant.id, &chat, &routine.id, run_id);
-    let reply_id = super::routes::run_routine_turn(
+    let turn = super::routes::run_routine_turn(
         state,
         &kwant,
         routine.channel_id.clone(),
@@ -1285,10 +1318,17 @@ async fn execute(state: &AppState, routine: &RoutineRow, run_id: &str, event: Op
         &routine.name,
         run_id,
     )
-    .await?;
+    .await;
     drop(in_chat);
     let own = own_replies(state, &chat, &kwant.name, &saved.id, run_id).await;
     let outcome = run_outcome(&own.steps);
+    let reply_id = match turn {
+        Ok(reply_id) => reply_id,
+        // A turn that failed while a card or question of it is still open waits for the person all
+        // the same. A stopped one doesn't: whoever stopped it closed that work
+        Err(_) if outcome.0 == "needs_you" && !own.stopped => None,
+        Err(why) => return Err(why),
+    };
     // routine-answered-later: a run that ends waiting on its questions is linked to them, so
     // answering one later (on its card, in the chat or elsewhere) shows on the run's History row.
     // Linked before the run's status is written: an answer in between still counts

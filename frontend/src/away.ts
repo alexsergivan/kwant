@@ -65,6 +65,9 @@ export interface AwayItem {
   /** Stopped items only, set when the item asks the person to check whether a step went through; its bot's row shows
    * it before every other item but an approval. Left out otherwise and by older servers. */
   check_question?: boolean;
+  /** Only with `check_question`: a short word for what may have gone out ("Slack message", "email"), shown in the row
+   * as it comes. Left out when the server has no word for the step, and by older servers. */
+  check_noun?: string;
   /**
    * errors-said-once B3, set by the app (never by the server): the pre-push card in this chat that already
    * shows the hold this ask is about. The Needs-you strip then points at that card instead of repeating it.

@@ -637,6 +637,329 @@ async fn a_github_source_is_tested_saved_and_scanned() {
     assert!(left.is_empty(), "the token left the vault with the source");
 }
 
+/// A GitHub whose answers the test sets: what the list holds, and what each issue answers on its
+/// own. It keeps every path it was asked for.
+#[derive(Clone, Default)]
+struct Hub {
+    base: String,
+    listed: Arc<Mutex<Vec<Value>>>,
+    /// Path to status, headers and body. Anything else is a 404.
+    answers: Arc<Mutex<HashMap<String, HubAnswer>>>,
+    hits: Arc<Mutex<Vec<String>>>,
+}
+
+type HubAnswer = (u16, Vec<(&'static str, &'static str)>, Value);
+
+impl Hub {
+    async fn start() -> Self {
+        let mut hub = Hub::default();
+        let h = hub.clone();
+        let app = Router::new().fallback(move |uri: axum::http::Uri, Query(q): Query<HashMap<String, String>>| {
+            let h = h.clone();
+            async move {
+                let path = uri.path().to_string();
+                h.hits.lock().unwrap().push(path.clone());
+                let (status, headers, body) = match path.as_str() {
+                    "/user" => (200, vec![], json!({"login": "alex", "type": "User"})),
+                    "/issues" if q.get("filter").map(String::as_str) == Some("created") => {
+                        (200, vec![], json!(h.listed.lock().unwrap().iter().take(100).collect::<Vec<_>>()))
+                    }
+                    "/issues" => (200, vec![], json!([])),
+                    p => h.answers.lock().unwrap().get(p).cloned().unwrap_or((404, vec![], json!({"message": "Not Found"}))),
+                };
+                let mut res = axum::response::IntoResponse::into_response((StatusCode::from_u16(status).unwrap(), Json(body)));
+                for (k, v) in headers {
+                    res.headers_mut().insert(k, axum::http::HeaderValue::from_static(v));
+                }
+                res
+            }
+        });
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        hub.base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        hub
+    }
+
+    fn list(&self, issues: Vec<Value>) {
+        *self.listed.lock().unwrap() = issues;
+    }
+
+    /// What `demo-org/demo-app` answers for issue `n` on its own.
+    fn answer(&self, n: u64, status: u16, headers: Vec<(&'static str, &'static str)>, body: Value) {
+        self.answers.lock().unwrap().insert(hub_path(n), (status, headers, body));
+    }
+
+    fn comments(&self, n: u64, status: u16, body: Value) {
+        self.answers.lock().unwrap().insert(format!("{}/comments", hub_path(n)), (status, vec![], body));
+    }
+
+    /// The paths asked for since the last call.
+    fn asked(&self) -> Vec<String> {
+        std::mem::take(&mut *self.hits.lock().unwrap())
+    }
+
+    /// The single issues asked for since the last call, in order.
+    fn looked_up(&self) -> Vec<u64> {
+        self.asked().iter().filter_map(|p| p.strip_prefix("/repos/demo-org/demo-app/issues/")?.parse().ok()).collect()
+    }
+
+    async fn scan(&self, db: &Database, now: DateTime<Utc>) -> ScanReport {
+        let cfg = kwnt::zombie::github::GithubConfig { api_base: self.base.clone() };
+        let source = kwnt::zombie::github::GithubSource::new("src-hub", cfg, zeroize::Zeroizing::new(MOCK_TOKEN.to_string()));
+        let sources: Vec<Box<dyn MissionSource>> = vec![Box::new(source)];
+        let settings = Settings { kwant_source: false, ..Default::default() };
+        scan_with(db, &sources, None, &settings, now).await.unwrap()
+    }
+}
+
+fn hub_path(n: u64) -> String {
+    format!("/repos/demo-org/demo-app/issues/{n}")
+}
+
+/// An open issue of the person's in `demo-org/demo-app`, or a pull request.
+fn hub_issue(n: u64, pull: bool, created_at: DateTime<Utc>) -> Value {
+    let mut v = json!({
+        "number": n, "title": format!("Demo change {n}"), "body": "A small demo change.", "state": "open",
+        "html_url": format!("https://github.com/demo-org/demo-app/{}/{n}", if pull { "pull" } else { "issues" }),
+        "repository_url": "https://api.github.com/repos/demo-org/demo-app",
+        "user": {"login": "alex", "type": "User"}, "assignees": [], "created_at": created_at.to_rfc3339(), "comments": 0
+    });
+    if pull {
+        v["pull_request"] = json!({"merged_at": null});
+    }
+    v
+}
+
+fn hub_closed(mut issue: Value) -> Value {
+    issue["state"] = json!("closed");
+    issue
+}
+
+async fn hub_case(db: &Database, n: u64) -> CaseRow {
+    let reference = format!("demo-org/demo-app#{n}");
+    db.zombie_cases_of_source("src-hub").await.unwrap().into_iter().find(|c| c.reference.as_deref() == Some(reference.as_str())).expect("a case")
+}
+
+#[tokio::test]
+async fn finished_github_cases_close_and_leave_the_review() {
+    let e = setup().await;
+    let hub = Hub::start().await;
+    let old = Utc::now() - Duration::days(30);
+    let (closed, mut merged, issue) = (hub_issue(1, true, old), hub_issue(2, true, old), hub_issue(3, false, old));
+    hub.list(vec![closed.clone(), merged.clone(), issue.clone()]);
+    let (s, v) = e.person("POST", "/api/zombie/sources", Some(json!({"kind": "github", "label": "GitHub", "config": {"api_base": hub.base}, "secret": MOCK_TOKEN}))).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let id = v["source"]["id"].as_str().unwrap().to_string();
+    assert_eq!(kwnt::zombie::hunt::review(&e.state, "manual").await.unwrap().len(), 3);
+
+    // All three are finished on GitHub, so its list of open ones no longer holds them
+    hub.list(vec![]);
+    merged["pull_request"] = json!({"merged_at": Utc::now().to_rfc3339()});
+    merged["comments"] = json!(4);
+    for (n, v) in [(1, closed), (2, merged), (3, issue)] {
+        hub.answer(n, 200, vec![], hub_closed(v));
+    }
+    hub.asked();
+    let shown = kwnt::zombie::hunt::review(&e.state, "manual").await.unwrap();
+    let cases = e.state.db.zombie_cases_of_source(&id).await.unwrap();
+    assert_eq!(cases.len(), 3);
+    for c in &cases {
+        assert_eq!((c.status.as_str(), c.resolution.as_deref()), ("closed", Some("resolved")), "{:?}", c.reference);
+    }
+    assert!(shown.is_empty(), "the review shows none of them: {shown:?}");
+    let mut asked = hub.asked();
+    asked.sort();
+    assert_eq!(asked, ["/issues", "/issues", &hub_path(1), &hub_path(2), &hub_path(3), "/user"], "one request per case, GET only");
+
+    // Done is done: the next scan asks for none of them
+    kwnt::zombie::hunt::scan(&e.state).await.unwrap();
+    assert!(hub.looked_up().is_empty());
+}
+
+#[tokio::test]
+async fn a_quiet_github_case_past_the_list_is_refreshed() {
+    let (db, _t) = db().await;
+    let hub = Hub::start().await;
+    let now = Utc::now();
+    let mut quiet = hub_issue(7, true, now - Duration::days(40));
+    quiet["comments"] = json!(2);
+    hub.comments(
+        7,
+        200,
+        json!([
+            {"user": {"login": "sam", "type": "User"}, "body": "Looks useful.", "created_at": (now - Duration::days(30)).to_rfc3339()},
+            {"user": {"login": "alex", "type": "User"}, "body": "Could you take another look?", "created_at": (now - Duration::days(19)).to_rfc3339()}
+        ]),
+    );
+    hub.list(vec![quiet.clone()]);
+    hub.scan(&db, now).await;
+    let before = hub_case(&db, 7).await;
+    assert!(before.why.contains("@sam 19 days ago"), "{}", before.why);
+
+    // A week later 100 others were active more recently: the list ends before it
+    let later = now + Duration::days(7);
+    let mut list: Vec<Value> = (100..200).map(|n| hub_issue(n, false, later)).collect();
+    list.push(quiet.clone());
+    hub.list(list);
+    hub.answer(7, 200, vec![], quiet);
+    let r = hub.scan(&db, later).await;
+    let after = hub_case(&db, 7).await;
+    assert_eq!((after.id.as_str(), after.status.as_str()), (before.id.as_str(), "open"), "{r:?}");
+    assert!(after.why.contains("@sam 26 days ago"), "{}", after.why);
+    assert_eq!((r.opened, r.closed, r.open_total), (0, 0, 1), "{r:?}");
+}
+
+#[tokio::test]
+async fn a_github_lookup_that_fails_changes_nothing() {
+    let (db, _t) = db().await;
+    let hub = Hub::start().await;
+    let now = Utc::now();
+    let old = now - Duration::days(30);
+    hub.list((1..=8).map(|n| hub_issue(n, n % 2 == 0, old)).collect());
+    hub.scan(&db, now).await;
+    let mut before = Vec::new();
+    for n in 1..=8 {
+        before.push(hub_case(&db, n).await);
+    }
+
+    hub.list(vec![]);
+    // 1 is a 404
+    hub.answer(2, 403, vec![], json!({"message": "Resource not accessible by personal access token"}));
+    hub.answer(3, 410, vec![], json!({"message": "This issue was deleted"}));
+    hub.answer(4, 301, vec![("location", "/repositories/1/issues/4")], json!({"message": "Moved Permanently"}));
+    hub.answer(5, 500, vec![], json!({"message": "Server Error"}));
+    hub.answer(6, 200, vec![], json!({"state": "closed"}));
+    // Another issue's answer is not this one's
+    hub.answer(7, 200, vec![], hub_closed(hub_issue(70, false, old)));
+    // Open, but its comments can't be read: whether someone answered is unknown
+    let mut talked = hub_issue(8, true, old);
+    talked["comments"] = json!(1);
+    hub.answer(8, 200, vec![], talked);
+    hub.comments(8, 502, json!({}));
+    hub.asked();
+    let r = hub.scan(&db, now + Duration::days(7)).await;
+    let mut asked = hub.looked_up();
+    asked.sort();
+    assert_eq!(asked, (1..=8).collect::<Vec<u64>>(), "each one was asked for");
+    for b in before {
+        assert_eq!(db.zombie_case(&b.id).await.unwrap().as_ref(), Some(&b));
+    }
+    assert!(r.sources[0].ok && r.sources[0].error.is_none(), "{r:?}");
+    assert_eq!((r.closed, r.open_total), (0, 8), "{r:?}");
+}
+
+#[tokio::test]
+async fn a_github_rate_limit_ends_the_lookups_and_changes_nothing() {
+    let (db, _t) = db().await;
+    let hub = Hub::start().await;
+    let now = Utc::now();
+    let old = now - Duration::days(30);
+    hub.list((1..=3).map(|n| hub_issue(n, true, old)).collect());
+    hub.scan(&db, now).await;
+    let mut before = Vec::new();
+    for n in 1..=3 {
+        // 3 is the longest unseen, 1 the latest
+        let mut c = hub_case(&db, n).await;
+        c.last_seen = now - Duration::days(n as i64);
+        db.zombie_put_case(&c).await.unwrap();
+        before.push(hub_case(&db, n).await);
+    }
+
+    hub.list(vec![]);
+    hub.answer(3, 200, vec![], hub_closed(hub_issue(3, true, old)));
+    hub.answer(2, 403, vec![("x-ratelimit-remaining", "0")], json!({"message": "API rate limit exceeded"}));
+    hub.answer(1, 200, vec![], hub_closed(hub_issue(1, true, old)));
+    hub.asked();
+    let r = hub.scan(&db, now + Duration::hours(1)).await;
+    assert_eq!(hub.looked_up(), [3, 2], "nothing more is asked once GitHub says stop");
+    assert_eq!(hub_case(&db, 3).await.status, "closed", "what was read before it counts");
+    assert_eq!(hub_case(&db, 2).await, before[1]);
+    assert_eq!(hub_case(&db, 1).await, before[0]);
+    assert!(r.sources[0].ok && r.sources[0].error.is_none(), "{r:?}");
+}
+
+#[tokio::test]
+async fn snoozed_and_waiting_github_cases_close_too_and_dismissed_ones_are_left_alone() {
+    let (db, _t) = db().await;
+    let hub = Hub::start().await;
+    let now = Utc::now();
+    let old = now - Duration::days(30);
+    hub.list((1..=5).map(|n| hub_issue(n, true, old)).collect());
+    hub.scan(&db, now).await;
+    // 1 and 2 are snoozed, 3 and 4 wait for an answer, 5 is dismissed
+    for (n, status) in [(1, "snoozed"), (2, "snoozed"), (3, "waiting_reply"), (4, "waiting_reply"), (5, "dismissed")] {
+        let mut c = hub_case(&db, n).await;
+        c.status = status.into();
+        c.status_changed_at = now;
+        c.snoozed_until = (status == "snoozed").then(|| now + Duration::days(30));
+        c.waiting_since = (status == "waiting_reply").then_some(now);
+        db.zombie_put_case(&c).await.unwrap();
+    }
+    let dismissed = hub_case(&db, 5).await;
+
+    hub.list(vec![]);
+    for n in 1..=5 {
+        let issue = hub_issue(n, true, old);
+        // 1, 3 and 5 are closed there, 2 and 4 are still open
+        hub.answer(n, 200, vec![], if n % 2 == 1 { hub_closed(issue) } else { issue });
+    }
+    hub.asked();
+    let r = hub.scan(&db, now + Duration::days(7)).await;
+    let mut asked = hub.looked_up();
+    asked.sort();
+    assert_eq!(asked, [1, 2, 3, 4], "a dismissed one is not asked for");
+    for n in [1, 3] {
+        let c = hub_case(&db, n).await;
+        assert_eq!((c.status.as_str(), c.resolution.as_deref(), c.snoozed_until), ("closed", Some("resolved"), None), "{n}: {r:?}");
+    }
+    let snoozed = hub_case(&db, 2).await;
+    assert_eq!((snoozed.status.as_str(), snoozed.snoozed_until.is_some()), ("snoozed", true), "a snooze keeps its date");
+    assert!(snoozed.why.contains("37 days"), "{}", snoozed.why);
+    assert_eq!(hub_case(&db, 4).await.status, "waiting_reply", "still within the wait");
+    assert_eq!(hub_case(&db, 5).await, dismissed);
+    assert_eq!(r.closed, 2, "{r:?}");
+}
+
+#[tokio::test]
+async fn at_most_thirty_github_cases_are_looked_up_in_a_scan_longest_unseen_first() {
+    let (db, _t) = db().await;
+    let hub = Hub::start().await;
+    let now = Utc::now();
+    let old = now - Duration::days(30);
+    hub.list((1..=35).map(|n| hub_issue(n, true, old)).collect());
+    hub.scan(&db, now).await;
+    for n in 1..=35 {
+        // 35 is the longest unseen, 1 the latest
+        let mut c = hub_case(&db, n).await;
+        c.last_seen = now - Duration::hours(n as i64);
+        db.zombie_put_case(&c).await.unwrap();
+        hub.answer(n, 200, vec![], hub_issue(n, true, old));
+    }
+
+    hub.list(vec![]);
+    hub.asked();
+    hub.scan(&db, now + Duration::days(1)).await;
+    assert_eq!(hub.looked_up(), (6..=35).rev().collect::<Vec<u64>>());
+    // The five left out come first next time
+    hub.scan(&db, now + Duration::days(2)).await;
+    let asked = hub.looked_up();
+    assert_eq!(asked.len(), 30);
+    assert_eq!(asked[..5], [5, 4, 3, 2, 1]);
+}
+
+#[tokio::test]
+async fn a_mail_case_missing_from_a_scan_stays_as_it_is() {
+    let (db, _t) = db().await;
+    let src = FakeSource::default();
+    let now = Utc::now();
+    src.set(vec![asked("a", 20, now)]);
+    run(&db, &src, None, now).await;
+    let before = case(&db, "a").await;
+    src.set(vec![]);
+    run(&db, &src, None, now + Duration::days(7)).await;
+    assert_eq!(case(&db, "a").await, before);
+}
+
 /// F-10 holds for Zombie Hunter too: with approvals off, a mailbox or GitHub login is not saved
 /// on this server, where a bot that can run commands could read it. Nothing is tested or kept.
 #[tokio::test]
