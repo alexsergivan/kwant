@@ -33,7 +33,7 @@
 <link rel="preload" href="../assets/fonts/pixelify-sans.woff2?v=4840ba0cdf" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="../assets/fonts/inter-var.woff2?v=977e43492e" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="../assets/fonts/jetbrains-mono.woff2?v=8247becaf0" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="../assets/css/site.css?v=ddd7d04bfd">
+<link rel="stylesheet" href="../assets/css/site.css?v=732026d0d5">
 </head>
 <body class="page-docs">
 <a class="skip" href="#main">Skip to content</a>
@@ -243,7 +243,7 @@ docker compose exec kwnt claude auth login            <span class="c"># or codex
 docker compose exec kwnt kwnt token --raw             <span class="c"># the token to paste on the sign-in screen</span></code></pre>
 <p><strong>The released image.</strong> Since 0.7.6, <code>docker compose up -d</code> without <code>--build</code> pulls the released kwnt image, <code>ghcr.io/alexsergivan/kwnt</code>, instead of building it here. It has no AI CLIs inside, so add an API key in the app, or build with <code>KWNT_CLIS</code> as above. To pin a version, set <code>KWNT_VERSION=0.7.7</code> in <code>.env</code>. To update: <code>docker compose pull kwnt &amp;&amp; docker compose up -d</code>.</p>
 <p><strong>Disk and memory.</strong> As <code>docker image ls</code> counts them, the images take about 0.6 GB for kwnt (2.2 GB with all three CLIs), 3.2 GB for Laya and 1.2 GB for the browser. Idle, Laya uses about 2 GB of RAM, the browser about 0.5 GB and kwnt about 0.1 GB.</p>
-<p>Instead of CLIs you can add an API key in the app under <strong>Settings → This space → Accounts</strong>. CLI sign-ins persist in the <code>kwnt-home</code> volume and data in <code>kwnt-data</code>. The UI is published on <code>127.0.0.1:8799</code> only: put an <a href="#proxy">HTTPS reverse proxy</a> in front and set <code>KWNT_ALLOWED_ORIGINS=https://your.domain</code> in <code>.env</code>. With Caddy that's a two-line <code>Caddyfile</code>: <code>your.domain { reverse_proxy 127.0.0.1:8799 }</code>.</p>
+<p>Instead of CLIs you can add an API key in the app under <strong>Settings → This space → Apps &amp; accounts</strong>. CLI sign-ins persist in the <code>kwnt-home</code> volume and data in <code>kwnt-data</code>. The UI is published on <code>127.0.0.1:8799</code> only: put an <a href="#proxy">HTTPS reverse proxy</a> in front and set <code>KWNT_ALLOWED_ORIGINS=https://your.domain</code> in <code>.env</code>. With Caddy that's a two-line <code>Caddyfile</code>: <code>your.domain { reverse_proxy 127.0.0.1:8799 }</code>.</p>
 <p>Requests through Docker's published port count as remote, so sign in with a one-time link: <code>docker compose exec kwnt kwnt signin-link</code> prints a new one (and a QR code), or paste the token from <code>docker compose exec kwnt kwnt token --raw</code>. kwant's own <code>execute_shell</code> tool isn't available in this stack, because it would need the host's Docker socket; the CLIs' shell tools work. Upgrading from an older image, where kwnt ran as root? If it says <code>/data isn't writable</code>, run once: <code>docker compose run --rm -u root kwnt chown -R 10001:10001 /data</code>.</p>
 
 <h2 id="railway">On Railway, in one click</h2>
@@ -252,7 +252,7 @@ docker compose exec kwnt kwnt token --raw             <span class="c"># the toke
 <ol>
 <li><strong>Deploy.</strong> The button deploys kwant, the bots' private headless browser on Railway's private network, and a volume on <code>/data</code> for your chats and settings. Without Laya, kwant picks which bot answers by keyword. <strong>Deploy kwant + Laya</strong> also runs the Laya message router, for smarter routing, and uses about 2 GB more RAM.</li>
 <li><strong>Sign in.</strong> Railway makes the sign-in token: open the kwant service, copy <code>KWNT_API_TOKEN</code> from its <strong>Variables</strong> tab, open the service's public domain and paste the token on the sign-in screen.</li>
-<li><strong>Add an AI account.</strong> The image has no AI CLIs inside, so the simplest start is an Anthropic, OpenAI or xAI API key, under <strong>Settings → This space → Accounts</strong>.</li>
+<li><strong>Add an AI account.</strong> The image has no AI CLIs inside, so the simplest start is an Anthropic, OpenAI, xAI or Mistral API key, under <strong>Settings → This space → Apps &amp; accounts</strong>.</li>
 </ol>
 
 <h2 id="stores">Render, CasaOS, Umbrel and Coolify</h2>

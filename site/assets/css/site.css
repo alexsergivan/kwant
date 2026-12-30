@@ -37,6 +37,8 @@ img, video, canvas, svg { display: block; max-width: 100%; }
 a { color: var(--link); text-underline-offset: 3px; text-decoration-thickness: 1px; }
 a:hover { color: var(--v9); }
 h1, h2 { margin: 0; color: var(--ink); font-family: var(--display); font-weight: 600; letter-spacing: 0; line-height: 1.04; }
+/* The pixel font joins f and i into one sign that reads as an A ("first" looked like "Arst"). !important: the font: short forms below reset it. */
+h1, h2, h3, h4 { font-variant-ligatures: no-common-ligatures !important; }
 h3 { margin: 0; color: var(--ink); font: 600 19px/1.35 var(--sans); letter-spacing: -0.01em; }
 p { margin: 0; }
 code, pre, kbd { font-family: var(--mono); }
