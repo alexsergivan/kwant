@@ -23,6 +23,7 @@ pub mod risk_key;
 pub mod session;
 pub mod shell_risk;
 pub mod sign_in;
+pub mod tool_settings;
 
 pub use client::{McpClient, McpError, McpTool};
 pub use oauth::OAuthStatus;
