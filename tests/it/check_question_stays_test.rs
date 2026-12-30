@@ -172,7 +172,7 @@ async fn questions_about_two_steps_both_stay() {
     let items = open(&env).await;
     assert_eq!(items.len(), 2, "{items:?}");
     assert_eq!(items[0].id, first.id, "{items:?}");
-    assert!(items[1].question.contains(CHECK) && items[1].question.contains("browser_upload"), "{items:?}");
+    assert!(items[1].question.contains(CHECK), "{items:?}");
 }
 
 /// The person wrote it before the question came up, so it doesn't answer it.
@@ -346,4 +346,72 @@ async fn an_ordinary_stop_and_a_sign_in_step_are_not_marked() {
     let step = env.state.db.create_human_step_with_card(&place, "sign_in", "Sign in to the shop", site, None, "bot", |_| None).await.unwrap().0;
     let expected = sorted(vec![(harmless.id, None), (stop.id, None), (step.id, None)]);
     assert_eq!(marks(&env, "/api/away", "waiting").await, expected);
+}
+
+// row-names-the-step-to-check: such an item also says what may have gone out, in a fixed word or two
+
+/// A restart's notice about the step it cut off.
+fn cut_off(tool: Value) -> Value {
+    json!({"kind": "turn_interrupted", "interrupted": true, "outward_step": tool})
+}
+
+/// The card of item `id` in `path`'s list.
+async fn card(env: &Env, path: &str, list: &str, id: &str) -> Value {
+    let (s, v) = call(&env.app, "GET", path, None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    v[list].as_array().unwrap().iter().find(|i| i["id"] == id).unwrap_or_else(|| panic!("no card {id}: {v}")).clone()
+}
+
+#[tokio::test]
+async fn a_cut_off_send_says_what_may_have_gone_out() {
+    let env = setup().await;
+    for (tool, noun) in [
+        ("mcp__slack__send_message", "Slack message"),
+        ("mcp__kwnt__send_email", "email"),
+        ("mcp__github__create_pull_request", "pull request"),
+    ] {
+        let asked = item(&env, Some(&thread(&env).await), cut_off(json!(tool)), "Check whether it went out.").await;
+        for (path, list) in [("/api/away", "waiting"), ("/api/inbox", "items")] {
+            let card = card(&env, path, list, &asked.id).await;
+            assert_eq!(card["check_question"], true, "{card}");
+            assert_eq!(card["check_noun"], noun, "{path} {tool}: {card}");
+        }
+    }
+}
+
+/// A guard, green before the change too: without a word for the step the card says only that it is
+/// a check question, and nothing of the tool or its server reaches it.
+#[tokio::test]
+async fn a_step_without_a_word_for_it_gets_no_noun() {
+    let env = setup().await;
+    let unknown = [json!("mcp__acme__send_message"), json!("mcp__slack__post_thing"), json!("browser_act"), json!(7), json!({"a": "send_email"})];
+    let mut asked = Vec::new();
+    for tool in unknown {
+        asked.push(item(&env, Some(&thread(&env).await), cut_off(tool), "Check whether it went out.").await.id);
+    }
+    // A busy browser's step names none for now, even beside a tool kwant has a word for
+    let mut busy = may_have_sent();
+    busy["outward_step"] = json!("send_email");
+    asked.push(item(&env, Some(&thread(&env).await), busy, CHECK).await.id);
+    for id in asked {
+        for (path, list) in [("/api/away", "waiting"), ("/api/inbox", "items")] {
+            let card = card(&env, path, list, &id).await;
+            assert_eq!(card["check_question"], true, "{card}");
+            assert!(card.get("check_noun").is_none(), "{card}");
+            assert!(!card.to_string().contains("acme") && !card.to_string().contains("post_thing"), "{card}");
+        }
+    }
+}
+
+/// A guard, green before the change too: only a check question can have a noun.
+#[tokio::test]
+async fn an_item_that_asks_no_check_has_no_noun() {
+    let env = setup().await;
+    let failed = json!({"kind": "turn_failed", "outward_step": "send_email"});
+    let failed = item(&env, Some(&thread(&env).await), failed, "The reply stopped.").await;
+    let harmless = item(&env, Some(&thread(&env).await), json!({"kind": "turn_interrupted", "interrupted": true}), "The reply stopped.").await;
+    for id in [failed.id, harmless.id] {
+        let card = card(&env, "/api/away", "waiting", &id).await;
+        assert!(card.get("check_question").is_none() && card.get("check_noun").is_none(), "{card}");
+    }
 }

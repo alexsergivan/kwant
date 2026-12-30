@@ -2,6 +2,7 @@
 //! asking the person something. Each gets at most one reminder, `due_at` after the turn ended
 //! (none when reminders are off). The person writing in that chat, or the question closing, ends it.
 
+use super::models::{Message, MessageExtra, NewMessage};
 use super::{Database, DbError};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -40,6 +41,25 @@ pub struct WaitingItem {
     /// only [`Database::list_waiting`] works it out, everywhere else it is `false`.
     #[sqlx(default)]
     pub check_question: bool,
+    /// The tool of the step a restart cut off, as the notice of a `check_question` saved it. Not a
+    /// column, only from [`Database::list_waiting`]. Never shown or sent as it is: only
+    /// `tool_words::noun` reads it.
+    #[sqlx(default)]
+    #[serde(skip)]
+    pub check_step: Option<String>,
+}
+
+impl WaitingItem {
+    /// Whether it waits in that chat, matched as [`Database::close_waiting_in_chat`] matches it: a
+    /// thread, else a channel's main chat, else the direct chat with a bot.
+    pub fn is_in_chat(&self, channel_id: Option<&str>, direct_kwant_id: Option<&str>, thread_id: Option<&str>) -> bool {
+        match (thread_id, channel_id, direct_kwant_id) {
+            (Some(t), _, _) => self.thread_id.as_deref() == Some(t),
+            (None, Some(c), _) => self.thread_id.is_none() && self.channel_id.as_deref() == Some(c),
+            (None, None, Some(k)) => self.thread_id.is_none() && self.channel_id.is_none() && self.direct_kwant_id.as_deref() == Some(k),
+            (None, None, None) => false,
+        }
+    }
 }
 
 /// The `kind` of an item that says a bot's work stopped.
@@ -83,6 +103,11 @@ const SAME_CHAT: &str = "kwant_id = ? AND COALESCE(channel_id, '') = ? AND COALE
 const CHECK_FIRST: &str = "EXISTS (SELECT 1 FROM messages m WHERE m.id = waiting_on_person.message_id AND CASE WHEN json_valid(m.meta) THEN \
      (json_extract(m.meta, '$.kind') = 'browser_busy_stopped' AND json_extract(m.meta, '$.outward') = 1) \
      OR (json_extract(m.meta, '$.kind') = 'turn_interrupted' AND json_extract(m.meta, '$.outward_step') IS NOT NULL) ELSE 0 END)";
+
+/// The tool a restart cut off, for a [`CHECK_FIRST`] item it left. NULL for any other item, and for
+/// a busy browser's step.
+const CHECK_STEP: &str = "(SELECT CASE WHEN json_valid(m.meta) THEN CASE json_extract(m.meta, '$.kind') WHEN 'turn_interrupted' \
+     THEN CAST(json_extract(m.meta, '$.outward_step') AS TEXT) END END FROM messages m WHERE m.id = waiting_on_person.message_id)";
 
 /// The words of a question without what changes from day to day: lower case, only letters (of any
 /// language), single spaces.
@@ -221,7 +246,7 @@ impl Database {
     /// that space's bots.
     pub async fn list_waiting(&self, space: Option<&super::spaces::SpaceId>) -> Result<Vec<WaitingItem>, DbError> {
         Ok(sqlx::query_as::<_, WaitingItem>(&format!(
-            "SELECT *, {CHECK_FIRST} AS check_question FROM waiting_on_person WHERE status != 'closed'
+            "SELECT *, {CHECK_FIRST} AS check_question, {CHECK_STEP} AS check_step FROM waiting_on_person WHERE status != 'closed'
                AND (?1 IS NULL OR COALESCE((SELECT k.space_id FROM kwants k WHERE k.id = waiting_on_person.kwant_id), 'spc_default') = ?1)
              ORDER BY created_at LIMIT 200"
         ))
@@ -279,6 +304,37 @@ impl Database {
             "SELECT question FROM waiting_on_person WHERE status != 'closed' AND {chat} AND {CHECK_FIRST} ORDER BY created_at DESC, rowid DESC LIMIT 1"
         );
         Ok(sqlx::query_scalar(&sql).bind(id).fetch_optional(&self.pool).await?)
+    }
+
+    /// The person's Retry of item `item`: saves their message and closes the item in one
+    /// transaction. `None`: the item was closed already, and nothing is saved. A message that can't
+    /// be saved leaves the item open. The write lock is held from the start, so of two at once the
+    /// second finds the item closed. `id` is as in [`Database::insert_message_as`].
+    pub async fn insert_message_closing(
+        &self,
+        item: &str,
+        id: Option<&str>,
+        input: &NewMessage,
+        extra: &MessageExtra,
+    ) -> Result<Option<(Message, WaitingItem)>, DbError> {
+        let root = self.data_dir.join("attachments");
+        let mut tx = self.begin_write().await?;
+        let done = async {
+            let closed = sqlx::query_as::<_, WaitingItem>("UPDATE waiting_on_person SET status = 'closed' WHERE id = ? AND status != 'closed' RETURNING *")
+                .bind(item)
+                .fetch_optional(&mut *tx)
+                .await?;
+            let Some(closed) = closed else { return Ok(None) };
+            let saved = super::insert_message_core(&mut tx, id, input, extra, Some(&root)).await?;
+            Ok::<_, DbError>(Some((saved, closed)))
+        }
+        .await;
+        if matches!(done, Ok(Some(_))) {
+            tx.commit().await?;
+        } else if let Err(e) = tx.rollback().await {
+            tracing::warn!(waiting_id = item, "couldn't roll back a Retry that wasn't sent: {e}");
+        }
+        done
     }
 
     async fn close_in_chat(
@@ -389,7 +445,8 @@ impl Database {
 
     /// Records that a bot's work stopped in one chat: its earlier stopped item and its "waiting
     /// on a reply" item there close (this says more), and one new item opens. Never reminded. An
-    /// item that asks to check a step first stays, unless the new one says the same.
+    /// item that asks to check a step first stays, unless the new one says the same about the same
+    /// tool: the words don't name it, the notices' meta does (`busy_retry::ask_person`).
     /// Returns the new item and the ones it replaced.
     #[allow(clippy::too_many_arguments)]
     pub async fn add_stopped(
@@ -402,16 +459,20 @@ impl Database {
         line: &str,
         retry: Option<&str>,
     ) -> Result<(WaitingItem, Vec<WaitingItem>), DbError> {
+        // The tool a notice is about; NULL when its meta names none (or there is no notice)
+        let tool_of = |id: &str| format!("(SELECT CASE WHEN json_valid(n.meta) THEN json_extract(n.meta, '$.tool') END FROM messages n WHERE n.id = {id})");
+        let (old_tool, new_tool) = (tool_of("waiting_on_person.message_id"), tool_of("?"));
         let mut tx = self.begin_write().await?;
         let replaced = sqlx::query_as::<_, WaitingItem>(&format!(
             "UPDATE waiting_on_person SET status = 'closed' WHERE question_id IS NULL AND status != 'closed' AND {SAME_CHAT} \
-             AND (question = ? OR NOT {CHECK_FIRST}) RETURNING *"
+             AND ((question = ? AND {old_tool} IS {new_tool}) OR NOT {CHECK_FIRST}) RETURNING *"
         ))
         .bind(kwant_id)
         .bind(channel_id.unwrap_or(""))
         .bind(direct_kwant_id.unwrap_or(""))
         .bind(thread_id.unwrap_or(""))
         .bind(line)
+        .bind(message_id)
         .fetch_all(&mut *tx)
         .await?;
         let row = sqlx::query_as::<_, WaitingItem>(

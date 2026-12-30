@@ -105,6 +105,13 @@ test('the floor parser forces needs_backup for destructive and migration deploys
   assert.equal(m.parseProdFloor({ source: 'local_shell' }), null);
 });
 
+test('floor rows with the same label each have a key of their own', () => {
+  const d = m.parseProdFloor({ prod_floor: { kind: 'destructive', blast: [['Data', 'a'], ['Also', 'b.'], ['Also', 'c.'], ['Also', 'd.']], backup: {} } });
+  const out = html(m.ProdFloorCard, { id: 'a1', floor: d, bot: 'Pixel', command: 'x', cwd: null, onResolve() {} });
+  assert.deepEqual([...out.matchAll(/data-blast-row="([^"]*)"/g)].map((r) => r[1]), ['Data', 'Also', 'Also 2', 'Also 3']);
+  assert.equal(out.match(/<dt[^>]*>Also<\/dt>/g)?.length, 3, 'the label stays the same');
+});
+
 // ---------------------------------------------------------------------------------------------------
 // Verified sticker (§3.6 item 14)
 

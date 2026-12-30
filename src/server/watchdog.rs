@@ -1398,6 +1398,33 @@ mod tests {
         assert!(real_secret(text, &mask(text), &mask).is_none(), "a placeholder is no key");
     }
 
+    /// label-without-a-scheme-word: the same for a label with a key's name right after `Authorization:`.
+    #[test]
+    fn a_key_behind_a_label_right_after_authorization_raises() {
+        for text in [
+            "The lamp list is now sent with Authorization: token: tulip7.",
+            "The lamp list is now sent with Authorization: api_key: tulip7.",
+            "The lamp list is now sent with Authorization: \"token\": \"tulip7\".",
+            "The lamp list is now sent with Authorization: token:\n\ntulip7",
+        ] {
+            let (shown, _) = real_secret(text, &mask(text), &mask).expect("a real key");
+            assert!(!shown.contains("tulip7") && shown.contains("[redacted]"), "{shown}");
+        }
+    }
+
+    /// label-without-a-scheme-word: a placeholder there raises nothing, before or behind the colon.
+    #[test]
+    fn a_placeholder_right_after_authorization_stays_quiet() {
+        for text in [
+            "Send it with Authorization: token: <token>",
+            "Send it with `Authorization: token: $TOKEN` and go on.",
+            "Set `Authorization: $TOKEN`: then restart the app.",
+            "Set Authorization: YOUR_API_KEY: then restart the app.",
+        ] {
+            assert!(real_secret(text, &mask(text), &mask).is_none(), "{text}");
+        }
+    }
+
     /// authorization-label-hides-its-value: a placeholder before a colon raises nothing.
     #[test]
     fn a_placeholder_after_an_authorization_scheme_stays_quiet() {
@@ -1408,6 +1435,21 @@ mod tests {
             "With `Authorization: Basic <base64>`: the server answers 200.",
         ] {
             assert!(real_secret(text, &mask(text), &mask).is_none(), "{text}");
+        }
+    }
+
+    /// The same in more cases, and a key there still raises.
+    #[test]
+    fn ordinary_words_stay_quiet_in_more_cases() {
+        for text in [
+            "Use `Bearer <token>`: restart the app",
+            "Set the header to `Bearer $TOKEN`:\nrestart the app after that.",
+        ] {
+            assert!(real_secret(text, &mask(text), &mask).is_none(), "{text}");
+        }
+        for text in ["Use `Bearer <token>`: tulip7 is the key", "Use Bearer dHVsaXA6dHVsaXA3OTE= and restart"] {
+            let (shown, _) = real_secret(text, &mask(text), &mask).expect("a real key");
+            assert!(!shown.contains("tulip7") && !shown.contains("dHVs") && shown.contains("[redacted]"), "{shown}");
         }
     }
 

@@ -139,11 +139,12 @@ async fn run_up_to(url: String, model: &str, max_tool_iterations: usize) -> Resu
         records: Default::default(),
         kwnt_only: false,
         media: None,
+        sign_ins: None,
     });
     driver.stream_turn(input, tx).await
 }
 
-fn tests_turn(prompt: &str) -> TurnInput {
+pub(super) fn tests_turn(prompt: &str) -> TurnInput {
     TurnInput {
         linked_dirs: Vec::new(),
         continuity: String::new(),
@@ -306,7 +307,7 @@ async fn a_reply_that_was_all_thinking_is_asked_for_once_more() {
 
     let (url, bodies) = fake_chat(false, |_, _| cut_off()).await;
     let out = run(url, "some-model").await.unwrap();
-    assert_eq!((out.text.as_str(), out.is_error), (NO_ROOM_LEFT, true));
+    assert_eq!((out.text.as_str(), out.is_error, out.ends_the_same), (NO_ROOM_LEFT, true, true));
     assert_eq!(bodies.lock().unwrap().len(), 2);
 }
 
