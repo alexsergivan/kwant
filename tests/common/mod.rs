@@ -627,3 +627,30 @@ pub async fn send_direct(env: &Env, kwant: &str, prompt: &str, extra: Value) -> 
     assert_eq!(s, StatusCode::OK, "{v}");
     v
 }
+
+/// Where the database in `data_dir` still holds `word`, as `table.column`: every column of every
+/// table, and the chat search. For what must leave nothing behind when it is deleted.
+pub async fn words_left(data_dir: &std::path::Path, word: &str) -> Vec<String> {
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", data_dir.join("kwnt.db").display())).await.unwrap();
+    let tables: Vec<(String, String)> =
+        sqlx::query_as("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").fetch_all(&pool).await.unwrap();
+    let search: Vec<String> = tables.iter().filter(|(_, sql)| sql.starts_with("CREATE VIRTUAL")).map(|(t, _)| t.clone()).collect();
+    let mut left = Vec::new();
+    for (table, _) in tables.iter().filter(|(t, _)| !search.iter().any(|s| t == s || t.starts_with(&format!("{s}_")))) {
+        let columns: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info(?)").bind(table).fetch_all(&pool).await.unwrap();
+        for column in columns {
+            let sql = format!("SELECT EXISTS (SELECT 1 FROM \"{table}\" WHERE instr(CAST(\"{column}\" AS TEXT), ?) > 0)");
+            if sqlx::query_scalar::<_, bool>(&sql).bind(word).fetch_one(&pool).await.unwrap() {
+                left.push(format!("{table}.{column}"));
+            }
+        }
+    }
+    for index in search {
+        let sql = format!("SELECT EXISTS (SELECT 1 FROM {index} WHERE {index} MATCH ?)");
+        if sqlx::query_scalar::<_, bool>(&sql).bind(word).fetch_one(&pool).await.unwrap() {
+            left.push(index);
+        }
+    }
+    pool.close().await;
+    left
+}
