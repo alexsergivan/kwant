@@ -155,7 +155,8 @@ textarea.so-input { height: auto; padding: 8px 10px; line-height: 20px; resize: 
 .so-more { display: none !important; }
 .so-menu { position: absolute; z-index: 3; right: 8px; top: calc(100% - 4px); min-width: 200px; padding: 4px; border-radius: 10px; background: var(--kw-surface-overlay); border: 1px solid rgb(var(--kw-zinc-700)); box-shadow: 0 14px 30px -10px rgb(var(--kw-black) / 0.7); animation: so-rise 160ms var(--kw-ease) both; }
 .so-menu button { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px; padding: 0 12px; border-radius: 8px; font-size: var(--kw-fs-ui); color: var(--so-t2); text-align: left; }
-.so-menu button:hover, .so-menu button:focus-visible { background: rgb(var(--kw-ink-rgb) / 0.06); outline: none; }
+.so-menu button:hover, .so-menu button:focus-visible { background: rgb(var(--kw-ink-rgb) / 0.06); }
+.so-menu button:focus-visible { outline-offset: -2px; }
 .so-menu button.bad { color: rgb(var(--kw-bad-rgb)); }
 .so-step.gone { color: var(--so-t4); font-size: var(--kw-fs-ui); background: rgb(var(--kw-ink-rgb) / 0.02); }
 .so-step.gone .so-tx { padding-left: 34px; }

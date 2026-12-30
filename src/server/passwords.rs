@@ -38,7 +38,9 @@
 //! Approvals off and the built-in store don't mix (audit F-10): a bot that can run commands can
 //! read kwnt's data folder, and the built-in store's key and the API token sit there, so it could
 //! read every built-in saved password. So, while any space or bot has approvals off:
-//! - saving a password into the built-in store answers 409 `{error, needs_bitwarden: true}`;
+//! - saving a password into the built-in store answers 409 `{error, needs_bitwarden: true}`
+//!   ([`refuse_local_save`], asked by every route that saves there: these, the bots' mailbox,
+//!   GitHub and Jira, Telegram's two bots, a Life source with a link or a password);
 //! - going back from Bitwarden to the built-in store answers 409 `{error, needs_bitwarden: true,
 //!   local_count}` unless the built-in store is empty.
 //!
@@ -589,8 +591,8 @@ pub async fn refuse_approvals_off(state: &AppState) -> Option<Response> {
 }
 
 /// The 409 for saving into the built-in store while any space or bot is on "Ask only when risky" or
-/// "Don't ask" (both count as off here). Zombie Hunter's
-/// mailbox and GitHub logins go through it too. Never once the person accepted the risk.
+/// "Don't ask" (both count as off here). Every route that saves a secret in the store asks it.
+/// Never once the person accepted the risk.
 pub(crate) async fn refuse_local_save(state: &AppState) -> Option<Response> {
     if state.credentials.store_name() != "local" || !approvals_off_anywhere(state).await || risk_accepted(state).await {
         return None;

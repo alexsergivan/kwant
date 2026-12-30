@@ -63,7 +63,7 @@ pub(crate) async fn runs(env: &Env, routine: &str, n: usize) -> Vec<RoutineRun> 
 }
 
 /// The text of each notification that a routine failed.
-fn told(mut rx: Receiver<RuntimeEvent>) -> Vec<String> {
+pub(crate) fn told(mut rx: Receiver<RuntimeEvent>) -> Vec<String> {
     let mut told = Vec::new();
     loop {
         match rx.try_recv() {
