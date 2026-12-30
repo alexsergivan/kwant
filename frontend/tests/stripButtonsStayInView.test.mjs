@@ -159,7 +159,10 @@ test('guard: a short ask gets no fade, no name and no extra Tab stop', (t) => {
     const s = strip(t, [marked()], { phone });
     assert.equal(s.q('[data-more-below="true"]'), null);
     assert.equal(s.q('[role="group"]'), null);
-    assert.deepEqual(tabStops(s), [s.dismiss(), s.action()]);
+    const stops = tabStops(s); // not deepEqual: when that fails it prints React's whole tree
+    assert.equal(stops.length, 2);
+    assert.equal(stops[0], s.dismiss());
+    assert.equal(stops[1], s.action());
   }
 });
 
