@@ -6,7 +6,7 @@ import type { SmartBlock } from '../../smartResults';
 import { joinLine, recipeMarkdown } from '../../recipe';
 import { comparisonCsv, csvCell, plainText, previewNote, stepsMarkdown } from '../../smartResults';
 import { checkWords, formatWhen } from './Verification';
-import { endedWinner, pointWord } from '../../winVerb';
+import { endedWinner, placesOf, pointWord } from '../../winVerb';
 
 type Row = Record<string, unknown>;
 
@@ -66,7 +66,8 @@ function pocketRows(block: Extract<SmartBlock, { type: 'pocket' }>): Row[] {
   const link = passed && block.join ? (block.join.mode === 'wifi' ? block.join.wifi_url : block.join.anywhere_url) : null;
   if (link) rows.push({ what: 'Join link', value: link });
   const teams = block.results?.teams ?? [];
-  teams.forEach((t, i) => rows.push({ what: `${i + 1}. ${t.name}`, value: `${t.points} ${pointWord(t.points)}` }));
+  const places = placesOf(teams);
+  teams.forEach((t, i) => rows.push({ what: `${places[i]}. ${t.name}`, value: `${t.points} ${pointWord(t.points)}` }));
   const winner = teams.length ? null : endedWinner(block);
   if (winner) rows.push({ what: 'Winners', value: `${winner.name}, ${winner.points} ${pointWord(winner.points)}` });
   return rows;

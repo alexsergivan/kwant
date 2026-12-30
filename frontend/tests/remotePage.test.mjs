@@ -502,6 +502,29 @@ test('game: after the last question the big button says "Show final scores" when
   assert.equal(await label(teamsAt(1)), 'Show winners');
 });
 
+test('game: after the last round\'s scores the big button says "Show final scores" when nobody scored', async () => {
+  const label = async (n) => {
+    const t = await open('last');
+    // Between rounds the box sends no question, only the round that just ended.
+    t.push((b) => (teamsAt(n)(b), (b.phase = 'leaderboard')));
+    await flush();
+    const out = t.$('[data-k="next"] b').textContent;
+    t.app.gone(401);
+    return out;
+  };
+  assert.equal(await label(0), 'Show final scores');
+  assert.equal(await label(1), 'Show winners');
+});
+
+test("end: a removed player's old score doesn't count", async () => {
+  const gone = (...rows) => (b) => (scored(...rows)(b), (b.players[0].removed = true));
+  const none = await endWords('solo', gone(['Maya', 5], ['Ben', 0], ['Theo', 0]));
+  assert.equal(none.button, 'End and show scores');
+  assert.doesNotMatch(Object.values(none).flat().join(' '), /Maya|winner/);
+  const ben = await endWords('solo', gone(['Maya', 5], ['Ben', 3], ['Theo', 0]));
+  assert.equal(ben.page[1], 'Ben won with 3. Everyone sees the winners, and the results are in your chat.');
+});
+
 test('tabs: arrow keys move between Game, Teams and Players; aria-selected and tabindex follow', async () => {
   const t = await open('question');
   t.$('[data-k="tab-game"]').focus();

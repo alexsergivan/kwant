@@ -164,13 +164,64 @@ for (const name of order) {
   });
 }
 
-test('ended: a 1-point winner reads "1 point"; 0 and many stay plural', async () => {
-  for (const [points, line] of [[1, 'Sam won with 1 point. Thanks'], [0, 'Sam won with 0 points.'], [2, 'Sam won with 2 points.']]) {
-    const t = await open('ended', { overrides: { info: { ...scenarios.ended.info, ended: { winner: 'Sam', points } } } });
-    assert.equal(t.screen(), 'ended');
-    assert.ok(t.text().includes(line), t.text());
-    t.app.stop();
+/** The ended screen's title and its line, from the public info's own `ended`. */
+const endedInfo = async (ended) => {
+  const t = await open('ended', { overrides: { info: { ...scenarios.ended.info, ended } } });
+  assert.equal(t.screen(), 'ended');
+  const out = [t.root.querySelector('h2').textContent, t.root.querySelector('.lead').textContent];
+  t.app.stop();
+  return out;
+};
+
+test('ended: a 1-point winner reads "1 point"; many stay plural', async () => {
+  for (const [points, line] of [[1, 'Sam won with 1 point. Thanks for playing!'], [2, 'Sam won with 2 points. Thanks for playing!']])
+    assert.deepEqual(await endedInfo({ winner: 'Sam', points }), ['This quiz has ended', line]);
+  assert.deepEqual(await endedInfo({ winner: 'Sam' }), ['This quiz has ended', 'Sam won. Thanks for playing!'], 'no points sent: named as before');
+});
+
+test('ended: a best score of 0 or below names nobody, also from the public info', async () => {
+  for (const points of [0, -2]) assert.deepEqual(await endedInfo({ winner: 'Sam', points }), ['This quiz has ended', 'Thanks for playing!']);
+});
+
+/** A player's phone at the end, on the engine's own final view with these scores (best first, tied and ranked as the engine does). */
+const phoneEnd = async (teams, ...rows) => {
+  const box = new EngineBox('final', { code: 't' });
+  const scores = rows.map(([, score]) => score);
+  const place = (score) => ({ score, rank: scores.indexOf(score) + 1, tied: scores.filter((x) => x === score).length > 1 });
+  box.view.teams = teams;
+  if (teams) box.view.team_board = rows.map(([team, score]) => ({ team, members: 1, ...place(score) }));
+  else {
+    box.view.team_board = [];
+    box.view.leaderboard = rows.map(([name, score], i) => ({ name, me: i === 0, ...place(score) }));
+    delete box.view.me.team;
   }
+  const t = harness('final', { box });
+  await t.app.start(null);
+  await flush();
+  assert.equal(t.screen(), 'ended');
+  const out = [t.root.querySelector('h2').textContent, t.root.querySelector('.lead').textContent];
+  t.app.stop();
+  return out;
+};
+
+for (const [who, teams, rows] of [
+  ['one player at 0', false, [['Maya', 0]]],
+  ['alone on top at 0', false, [['Maya', 0], ['Ben', -1]]],
+  ['alone on top below 0', false, [['Maya', -1], ['Ben', -3]]],
+  ['one team alone on top at 0', true, [['Quizzly Bears', 0], ['Fact Hunters', -2]]],
+])
+  test(`a player's phone at the end, ${who}: nobody is named`, async () => {
+    assert.deepEqual(await phoneEnd(teams, ...rows), ['This quiz has ended', 'Thanks for playing!']);
+  });
+
+test("a player's phone at the end: a tie names nobody, and above 0 every word is as before", async () => {
+  const says = async (line, ...args) => assert.deepEqual(await phoneEnd(...args), ['This quiz has ended', line]);
+  await says('Thanks for playing!', false, ['Maya', 0], ['Ben', 0], ['Theo', 0]);
+  await says('Thanks for playing!', true, ['Quizzly Bears', 0], ['Fact Hunters', 0]);
+  await says('Thanks for playing!', false, ['Maya', 3], ['Ben', 3], ['Theo', 0]);
+  await says('Maya won with 1 point. Thanks for playing!', false, ['Maya', 1], ['Ben', 0]);
+  await says('Maya won with 1,240 points. Thanks for playing!', false, ['Maya', 1240], ['Ben', 3]);
+  await says('Quizzly Bears won with 9 points. Thanks for playing!', true, ['Quizzly Bears', 9], ['Fact Hunters', 0]);
 });
 
 test('join: with no host name the subtitle names no preset', async () => {
