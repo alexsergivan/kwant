@@ -534,13 +534,12 @@ mod tests {
     /// Reword that opening only together with the row.
     #[test]
     fn both_lines_that_ask_to_check_first_have_a_sentence_the_row_can_show() {
-        use crate::server::busy_retry::{ask_line, note, take, Exit};
+        use crate::server::busy_retry::{ask_line, Exit};
         for name in ["Ben", "Dr. Ann", "O'Neil"] {
             let mut t = turn(&[step("mcp__slack__send_message", false)], None);
             t.kwant_name = name.into();
             let restart = outward_line(&t, &cut_off_outward(&t).unwrap());
-            note("row-check", "browser_act", &json!({}), true);
-            let busy = ask_line(name, &take("row-check").unwrap(), &Exit::Outward);
+            let busy = ask_line(name, &Exit::Outward);
             for (line, went) in [(restart, "out"), (busy, "through")] {
                 let question = format!(". Check whether it went {went}, then tell {name} in the chat whether to do it again.");
                 assert!(line.ends_with(&question), "{line}");

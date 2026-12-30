@@ -82,6 +82,7 @@ mod next_step_after_a_busy_send_test;
 mod busy_send_other_turns_test;
 mod check_question_stays_test;
 mod dropped_retry_says_so_test;
+mod busy_promise_in_plain_words_test;
 
 // Groups 5 and 6: a browser step whose answer never came
 mod click_by_number_test;

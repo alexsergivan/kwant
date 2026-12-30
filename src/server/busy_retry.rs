@@ -489,13 +489,11 @@ pub fn prompt(step: &Step, original: &str) -> String {
     )
 }
 
-/// The chat note when a retry is set.
-pub fn retry_note(name: &str, step: &Step, attempt: u8, at: chrono::DateTime<chrono::Utc>) -> String {
-    format!(
-        "The browser was busy when {name} ran `{tool}` (it is overloaded, not gone), so {name} tries that same step again at {at} UTC (retry {attempt} of {MAX_RETRIES}).",
-        tool = step.tool,
-        at = at.format("%H:%M"),
-    )
+/// The chat note when a retry is set. `at` is the time on the person's clock
+/// (`profile_turn::clock_text`), written like the line about a usage limit. The bot's own prompt
+/// names the tool ([`prompt`]), this doesn't.
+pub fn retry_note(name: &str, attempt: u8, at: &str) -> String {
+    format!("The browser is busy, so {name} tries that step again at {at} (try {attempt} of {MAX_RETRIES}).")
 }
 
 /// The chat line when a newer turn dropped the retry [`retry_note`] promised.
@@ -504,16 +502,14 @@ pub fn dropped_note(name: &str) -> String {
 }
 
 /// The one ask (chat note and Needs-you line) when kwnt doesn't retry by itself.
-pub fn ask_line(name: &str, step: &Step, exit: &Exit) -> String {
+pub fn ask_line(name: &str, exit: &Exit) -> String {
     match exit {
         Exit::Outward => format!(
-            "{name}'s browser step `{tool}` failed because the browser was busy, and it may reach outside (a send, a post, a payment), \
-             so kwant won't run it again by itself. Check whether it went through, then tell {name} in the chat whether to do it again.",
-            tool = step.tool,
+            "{name}'s browser step failed because the browser was busy, and it may reach outside (a send, a post, a payment), \
+             so kwant won't run it again by itself. Check whether it went through, then tell {name} in the chat whether to do it again."
         ),
         _ => format!(
-            "{name} couldn't finish: the browser stayed busy after {MAX_RETRIES} automatic retries of `{tool}`. Retry in the chat sends your message again.",
-            tool = step.tool,
+            "{name} couldn't finish: the browser stayed busy after {MAX_RETRIES} automatic retries. Retry in the chat sends your message again."
         ),
     }
 }
@@ -558,7 +554,8 @@ pub(super) async fn after_turn(
                 // A continuation that gets through drops this retry, but not once it is due: a longer
                 // one would be followed by the retry, so there is none
                 state.turns.mark_followed_up(&scope.job_id, &kwant.id);
-                let note = scope.message("system", "kwnt", retry_note(&kwant.name, step, *attempt, at));
+                let clock = super::profile_turn::clock_text(state, at).await;
+                let note = scope.message("system", "kwnt", retry_note(&kwant.name, *attempt, &clock));
                 scope.save(&note, Some(serde_json::json!({"kind": "browser_busy_retry", "attempt": attempt}))).await;
                 tracing::info!(kwant = %kwant.id, attempt, tool = %step.tool, "the browser was busy: retrying the step by itself");
                 state.scheduler_wake.notify_one();
@@ -613,9 +610,11 @@ async fn ask_person(
 ) -> Option<crate::db::waiting::WaitingItem> {
     let state = &scope.state;
     state.turns.mark_asked_to_check(&scope.job_id, &kwant.id);
-    let line = ask_line(&kwant.name, step, exit);
+    let line = ask_line(&kwant.name, exit);
     let note = scope.message("system", "kwnt", line.clone());
-    let saved = scope.save(&note, Some(serde_json::json!({"kind": STOPPED_NOTE, "outward": *exit == Exit::Outward}))).await;
+    // `tool` isn't shown: it keeps questions about two different steps apart (`Database::add_stopped`)
+    let meta = serde_json::json!({"kind": STOPPED_NOTE, "outward": *exit == Exit::Outward, "tool": step.tool});
+    let saved = scope.save(&note, Some(meta)).await;
     if scope.delegation_depth > 0 {
         return None;
     }
@@ -825,7 +824,8 @@ where
         let quick = scope.channel_id.as_deref().and_then(|c| quick_chats().lock().unwrap_or_else(|e| e.into_inner()).get(c).copied());
         let after = quick.unwrap_or(after);
         let at = chrono::Utc::now() + chrono::Duration::from_std(after).unwrap_or_else(|_| chrono::Duration::seconds(60));
-        let note = scope.message("system", "kwnt", retry_note(name, &step, attempt, at));
+        let clock = super::profile_turn::clock_text(&scope.state, at).await;
+        let note = scope.message("system", "kwnt", retry_note(name, attempt, &clock));
         scope.save(&note, Some(serde_json::json!({"kind": "browser_busy_retry", "attempt": attempt}))).await;
         tracing::info!(bot = name, attempt, tool = %step.tool, "the browser was busy in an unwatched run: retrying the step by itself");
         tokio::select! {
@@ -1065,8 +1065,8 @@ mod tests {
         assert_eq!(decide(&pay, 0), Exit::Outward);
         // ...even with retries left, and before the cap
         assert_eq!(decide(&pay, 1), Exit::Outward);
-        assert!(ask_line("Ben", &pay, &Exit::Outward).contains("won't run it again by itself"));
-        assert!(ask_line("Ben", &pay, &Exit::Exhausted).contains("Retry in the chat"));
+        assert!(ask_line("Ben", &Exit::Outward).contains("won't run it again by itself"));
+        assert!(ask_line("Ben", &Exit::Exhausted).contains("Retry in the chat"));
     }
 
     #[test]
@@ -1109,6 +1109,39 @@ mod tests {
         assert!(!may_have_sent(&turn), "taken once");
     }
 
+    /// The promise as the chat shows it to a person whose saved zone is `tz`.
+    fn promised(tz: &str, at: &str) -> String {
+        let at = chrono::DateTime::parse_from_rfc3339(at).unwrap().with_timezone(&chrono::Utc);
+        retry_note("Ben", 1, &crate::server::profile_turn::clock_text_in(tz, at))
+    }
+
+    #[test]
+    fn the_promise_names_the_time_on_the_persons_clock() {
+        for (tz, at, clock) in [
+            ("Europe/Ljubljana", "2026-11-12T21:30:00Z", "22:30 CET"),
+            ("America/New_York", "2026-11-12T21:30:00Z", "16:30 EST"),
+            // the next day there, and the day before
+            ("Asia/Tokyo", "2026-11-12T15:05:00Z", "00:05 JST"),
+            ("America/New_York", "2026-11-12T04:55:00Z", "23:55 EST"),
+            // a zone nobody can read
+            ("Not/AZone", "2026-11-12T21:30:00Z", "21:30 UTC"),
+        ] {
+            assert_eq!(promised(tz, at), format!("The browser is busy, so Ben tries that step again at {clock} (try 1 of 2)."), "{tz}");
+        }
+    }
+
+    #[test]
+    fn the_lines_a_person_reads_have_no_tool_name() {
+        let outward = ask_line("Ben", &Exit::Outward);
+        assert!(outward.starts_with("Ben's browser step failed because the browser was busy, and it may reach outside"), "{outward}");
+        assert!(outward.ends_with(". Check whether it went through, then tell Ben in the chat whether to do it again."), "{outward}");
+        let spent = ask_line("Ben", &Exit::Exhausted);
+        assert_eq!(spent, "Ben couldn't finish: the browser stayed busy after 2 automatic retries. Retry in the chat sends your message again.");
+        for line in [promised("Europe/Ljubljana", "2026-11-12T21:30:00Z"), outward, spent] {
+            assert!(!line.contains('`') && !line.contains("browser_") && !line.contains("UTC"), "{line}");
+        }
+    }
+
     #[test]
     fn the_retry_prompt_names_the_step_and_keeps_one_copy_of_the_request() {
         let step = act(json!({"action": "click", "ref": "e9"}));
@@ -1120,11 +1153,6 @@ mod tests {
         assert_eq!(second.matches(PROMPT_HEAD).count(), 1);
         assert!(second.contains("`browser_open`"));
         assert!(second.ends_with("\n\nFind the price on example.com"));
-        let at = chrono::DateTime::parse_from_rfc3339("2026-11-12T22:30:00Z").unwrap().with_timezone(&chrono::Utc);
-        assert_eq!(
-            retry_note("Ben", &step, 1, at),
-            "The browser was busy when Ben ran `browser_act` (it is overloaded, not gone), so Ben tries that same step again at 22:30 UTC (retry 1 of 2)."
-        );
         assert_eq!(
             dropped_note("Ben"),
             "Ben went on with something newer here, so the busy browser step isn't tried again by itself. Ask Ben if you still need it."
