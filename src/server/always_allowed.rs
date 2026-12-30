@@ -5,8 +5,9 @@
 //! - `GET /api/kwants/:id/always-allowed` → `[{tool_name, conversation, conversation_kind,
 //!   conversation_label, created_at}]`, newest first.
 //! - `DELETE /api/kwants/:id/always-allowed` with `{conversation, tool_name}` takes back that one,
-//!   with `{}` all of them → `{revoked: <count>, always_allowed: [...what is left]}`. The very
-//!   next call asks again, no restart needed.
+//!   with `{}` all of them → `{revoked: <count>, always_allowed: [...what is left], still_allowed}`. The
+//!   very next call asks again, no restart needed, unless another answer still covers something the
+//!   one taken back did: then `still_allowed` is true, and the app doesn't say that it asks again.
 //!
 //! lighter-approvals: every row has `scope`. `"conversation"` rows are the ones above. `"bot"`
 //! rows are bot-wide grants keyed to what a card said was risky: `{id, scope: "bot", kind: "host"
@@ -23,6 +24,13 @@
 //! team_id, team_name, kind, target, value, label, tool_name, conversation: null, conversation_kind:
 //! "team", conversation_label: "every bot in <team>", created_at}`. `DELETE` with that `{id}` takes it
 //! back for the whole team; `{}` also takes back the team rows that cover this bot.
+//!
+//! An app's tool that runs other actions (`mcp::app_actions`) is listed by the action it was
+//! answered for: `tool_name` (a conversation row) or `target` is `<tool>#<action>`, and `label`,
+//! which such a conversation row has too, names it ("using Gmail: fetch emails"). An answer from
+//! before that, for the whole tool, says what it still covers ("reading from your connected apps");
+//! one for a tool that runs any code, or whose call doesn't show what will run, covers nothing now,
+//! so it isn't listed.
 //!
 //! yes-once-for-the-same-update: kind `"update"` is no tool's. It is the person's standing yes to
 //! updates of one public address ([`super::standing_yes`]), as a team or a bot row with `name`,
@@ -143,11 +151,58 @@ async fn space_name(state: &AppState, target: &str) -> String {
     }
 }
 
+/// Whether a kept answer still lets anything run: one for a tool that runs any code, or steps its
+/// call doesn't show, doesn't.
+fn still_covers(tool_name: &str) -> bool {
+    use crate::mcp::app_actions::{runs_named_actions, runs_other_actions, split_target};
+    let Some((server, tool)) = crate::mcp::split_tool_name(split_target(tool_name).0) else { return true };
+    server == crate::mcp::SELF_SERVER_NAME || !runs_other_actions(tool) || runs_named_actions(tool)
+}
+
+/// What a conversation row for an app's tool that runs other actions allows, in words; none for
+/// every other tool, which the app names itself.
+fn action_label(tool_name: &str) -> Option<String> {
+    use crate::mcp::app_actions::{runs_named_actions, split_target};
+    let (server, tool) = crate::mcp::split_tool_name(split_target(tool_name).0)?;
+    (server != crate::mcp::SELF_SERVER_NAME && runs_named_actions(tool)).then(|| crate::mcp::risk_key::RiskKey::new("app_tool", tool_name).map(|k| k.label()))?
+}
+
+/// Whether one of a bot's listed answers still lets something run that the one just taken back did.
+/// `conversation`: the one chat that answer was for, else it counted in every chat.
+fn another_covers(rows: &Value, kind: &str, target: &str, conversation: Option<&str>) -> bool {
+    rows.as_array().into_iter().flatten().any(|row| {
+        let (row_kind, row_target) = match row["scope"].as_str() {
+            Some("conversation") => (Some("app_tool"), row["tool_name"].as_str()),
+            _ => (row["kind"].as_str(), row["target"].as_str()),
+        };
+        let there = conversation.is_none() || row["conversation"].is_null() || row["conversation"].as_str() == conversation;
+        there && row_kind == Some(kind) && row_target.is_some_and(|t| crate::mcp::app_actions::still_lets(t, target))
+    })
+}
+
+/// [`another_covers`] for a team's answer: any bot of the team may have another one. True when
+/// that can't be read, so that nothing untrue is said.
+async fn another_covers_in_team(state: &AppState, team: &str, kind: &str, target: &str) -> bool {
+    let Ok(Some(team)) = state.db.get_team(team).await else { return true };
+    let mut bots: Vec<String> = serde_json::from_str(&team.member_kwants).unwrap_or_default();
+    bots.push(team.lead_kwant_id);
+    for bot in bots {
+        match listed(state, &bot).await {
+            Ok(rows) if !another_covers(&rows, kind, target, None) => {}
+            _ => return true,
+        }
+    }
+    false
+}
+
 #[allow(clippy::result_large_err)]
 async fn listed(state: &AppState, id: &str) -> Result<Value, Response> {
     let rows = async {
         let mut out: Vec<Value> = Vec::new();
         for row in state.db.list_team_wide_allowed(id).await? {
+            if row.kind == "app_tool" && !still_covers(&row.value) {
+                continue;
+            }
             let label = grant_label(state, &row.kind, &row.value, row.label.as_deref()).await;
             let mut v = json!({
                 "id": team_row_id(&row.team_id, &row.kind, &row.value),
@@ -168,6 +223,9 @@ async fn listed(state: &AppState, id: &str) -> Result<Value, Response> {
             out.push(v);
         }
         for row in state.db.list_bot_wide_allowed(id).await? {
+            if row.kind == "app_tool" && !still_covers(&row.value) {
+                continue;
+            }
             let label = grant_label(state, &row.kind, &row.value, row.label.as_deref()).await;
             let mut v = json!({
                 "id": bot_row_id(&row.kind, &row.value),
@@ -186,8 +244,14 @@ async fn listed(state: &AppState, id: &str) -> Result<Value, Response> {
             out.push(v);
         }
         for row in state.db.list_always_allowed(id).await? {
+            if !still_covers(&row.tool_name) {
+                continue;
+            }
             let mut v = json!(row);
             v["scope"] = json!("conversation");
+            if let Some(label) = action_label(&row.tool_name) {
+                v["label"] = json!(label);
+            }
             out.push(v);
         }
         // Newest first across both kinds (RFC 3339 times sort as text)
@@ -273,8 +337,9 @@ pub async fn revoke(State(state): State<AppState>, headers: HeaderMap, Path(id):
             super::standing_yes::taken_back(&state, &who, target).await;
         }
         tracing::info!(kwant = %id, team, revoked, "the person took back a team-wide \"always allow\"");
+        let still_allowed = another_covers_in_team(&state, team, kind, target).await;
         return match listed(&state, &id).await {
-            Ok(left) => Json(json!({"revoked": revoked, "always_allowed": left})).into_response(),
+            Ok(left) => Json(json!({"revoked": revoked, "always_allowed": left, "still_allowed": still_allowed})).into_response(),
             Err(r) => r,
         };
     }
@@ -314,7 +379,14 @@ pub async fn revoke(State(state): State<AppState>, headers: HeaderMap, Path(id):
     }
     tracing::info!(kwant = %id, revoked, one = body.id.is_some() || body.tool_name.is_some() || body.kind.is_some(), "the person took back \"always allow\" answers");
     match listed(&state, &id).await {
-        Ok(left) => Json(json!({"revoked": revoked, "always_allowed": left})).into_response(),
+        Ok(left) => {
+            let still_allowed = match (by_id, body.kind.as_deref(), body.value.as_deref(), body.tool_name.as_deref()) {
+                (Some((kind, target)), ..) | (None, Some(kind), Some(target), _) => another_covers(&left, kind, target, None),
+                (None, _, _, Some(tool_name)) => another_covers(&left, "app_tool", tool_name, body.conversation.as_deref()),
+                _ => false,
+            };
+            Json(json!({"revoked": revoked, "always_allowed": left, "still_allowed": still_allowed})).into_response()
+        }
         Err(r) => r,
     }
 }
@@ -322,6 +394,32 @@ pub async fn revoke(State(state): State<AppState>, headers: HeaderMap, Path(id):
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_taken_back_answer_asks_again_only_when_no_other_one_covers_it() {
+        const MULTI: &str = "mcp__composio__COMPOSIO_MULTI_EXECUTE_TOOL";
+        let (read, send) = (format!("{MULTI}#GMAIL_FETCH_EMAILS"), format!("{MULTI}#GMAIL_SEND_EMAIL"));
+        let wide = |scope: &str, kind: &str, target: &str| json!([{"scope": scope, "kind": kind, "target": target, "tool_name": "x", "conversation": null}]);
+        let chat = |tool: &str| json!([{"scope": "conversation", "tool_name": tool, "conversation": "c1"}]);
+        for (left, target, conversation, covered) in [
+            // An older answer for reading still covers the read, not the send
+            (wide("bot", "app_tool", MULTI), &read, None, true),
+            (wide("team", "app_tool", MULTI), &read, None, true),
+            (wide("bot", "app_tool", MULTI), &send, None, false),
+            // The same answer kept for the team, or for one chat
+            (wide("team", "app_tool", &read), &read, None, true),
+            (chat(&read), &read, None, true),
+            (chat(&read), &read, Some("c1"), true),
+            (chat(&read), &read, Some("c2"), false),
+            (wide("bot", "app_tool", &read), &read, Some("c2"), true),
+            (wide("bot", "app_tool", &send), &read, None, false),
+            (wide("bot", "program", &read), &read, None, false),
+            (json!([]), &read, None, false),
+        ] {
+            assert_eq!(another_covers(&left, "app_tool", target, conversation), covered, "{left} {target} {conversation:?}");
+        }
+        assert!(another_covers(&wide("team", "program", "docker ps"), "program", "docker ps", None));
+    }
 
     #[test]
     fn a_team_rows_id_names_its_team_kind_and_target() {

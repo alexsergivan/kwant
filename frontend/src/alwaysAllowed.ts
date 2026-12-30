@@ -26,6 +26,10 @@ const middle = (t: string, max: number) => {
   return `${t.slice(0, keep)}…${t.slice(t.length - keep)}`;
 };
 
+/** An app tool that runs other app actions (app_actions.rs), alone or with the one it was allowed for
+ * (`…COMPOSIO_MULTI_EXECUTE_TOOL#GMAIL_FETCH_EMAILS`): its own name says nothing, the server's label says what is covered. */
+export const RUNS_ACTIONS = /MULTI_EXECUTE|EXECUTE_TOOL/i;
+
 /**
  * What a grant lets the bot do, in words that fit after "won’t ask again before": "going online to api.example.com",
  * "running `docker ps`", "creating an issue on GitHub". Built from kind and value, so the server's label ("… in every
@@ -37,7 +41,7 @@ export function grantParts(kind: string | null | undefined, value: string | null
   if (v) {
     if (kind === 'host') return [{ text: 'going online to ' }, { text: middle(v, max) }];
     if (kind === 'program') return [{ text: 'running ' }, { text: middle(v, max), mono: true }];
-    if (kind === 'app_tool') return [{ text: toolLabel(v) }];
+    if (kind === 'app_tool' && !(RUNS_ACTIONS.test(v) && label?.trim())) return [{ text: toolLabel(v) }];
     // Named by the person's word for it ("updating Sky Harbor"), taken whole: the name can hold anything
     if (kind === 'update') return [{ text: label?.trim() || `updating ${v}` }];
   }
@@ -70,7 +74,8 @@ export interface AlwaysAllowed {
   /** Bot and team rows: what the grant is keyed to; Take back sends both for a bot row. */
   kind?: GrantKind;
   value?: string;
-  /** Bot rows: the server's own words ("api.example.com in every chat"), used only when kind can't be named. */
+  /** The server's own words, used when the kind or the tool's name can't say it ("deleting data in song-studio",
+   * "using Gmail: fetch emails"). A per-chat row has them only for an app tool that runs other actions. */
   label?: string | null;
   /** `update` rows: when it ends by itself. The only kind that does. */
   until?: string;
@@ -108,7 +113,7 @@ export function parseAlwaysAllowed(body: unknown): AlwaysAllowed[] | null {
       ...(keyed ? { kind: grantKind, value } : {}),
       ...(scope === 'team' ? { id, team_name: teamName } : {}),
       ...(grantKind === 'update' && typeof x.until === 'string' && !Number.isNaN(Date.parse(x.until)) ? { until: x.until } : {}),
-      ...(keyed && typeof x.label === 'string' && x.label.trim() ? { label: x.label.trim() } : {}),
+      ...(typeof x.label === 'string' && x.label.trim() ? { label: x.label.trim() } : {}),
     });
   }
   return out;
@@ -127,9 +132,9 @@ const BUILTIN: Record<string, string> = {
 /** The tool as the card names it: "Open a pull request on GitHub", "Run a command". */
 export const grantTool = (name: string): string => cap(BUILTIN[name.toLowerCase()] ?? toolAction(name));
 
-/** A bot or team row by what it allows, in parts ("going online to api.brightsky.dev"); null for a per-chat row. */
+/** A row by what it allows, in parts ("going online to api.brightsky.dev"); null for a per-chat row the app names by its tool. */
 export const grantRowParts = (g: Pick<AlwaysAllowed, 'scope' | 'kind' | 'value' | 'label'>): GrantPart[] | null =>
-  g.scope === 'bot' || g.scope === 'team' ? grantParts(g.kind, g.value, g.label) : null;
+  g.scope === 'bot' || g.scope === 'team' ? grantParts(g.kind, g.value, g.label) : g.label ? [{ text: g.label }] : null;
 
 /** A row by what it allows: "Going online to api.brightsky.dev"; a per-chat row by its tool, as the card names it. */
 export const grantName = (g: Pick<AlwaysAllowed, 'tool_name' | 'scope' | 'kind' | 'value' | 'label'>): string => {
@@ -198,7 +203,12 @@ async function errorText(res: Response, fallback: string): Promise<string> {
   return fallback;
 }
 
-async function takeBackRows(kwantId: string, which: Record<string, unknown>): Promise<AlwaysAllowed[]> {
+/** The grant to take back, as its row names it. */
+type OneGrant = Pick<AlwaysAllowed, 'conversation' | 'tool_name'> & Partial<Pick<AlwaysAllowed, 'scope' | 'kind' | 'value' | 'id'>>;
+
+/** What is left after a take back, and whether another answer still covers something the one taken back did (an older
+ * server doesn't say). */
+async function takeBackRows(kwantId: string, which: Record<string, unknown>): Promise<{ left: AlwaysAllowed[]; stillAllowed: boolean }> {
   let res: Response;
   try {
     res = await fetch(url(kwantId), { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(which) });
@@ -206,8 +216,8 @@ async function takeBackRows(kwantId: string, which: Record<string, unknown>): Pr
     throw new Error('Couldn’t reach the server, so nothing was taken back. Try again.');
   }
   if (!res.ok) throw new Error(await errorText(res, 'Couldn’t take that back. Try again.'));
-  const body = (await res.json().catch(() => null)) as { always_allowed?: unknown } | null;
-  return parseAlwaysAllowed(body?.always_allowed) ?? [];
+  const body = (await res.json().catch(() => null)) as { always_allowed?: unknown; still_allowed?: unknown } | null;
+  return { left: parseAlwaysAllowed(body?.always_allowed) ?? [], stillAllowed: body?.still_allowed === true };
 }
 
 export const alwaysAllowedApi = {
@@ -226,8 +236,9 @@ export const alwaysAllowedApi = {
     return rows;
   },
   /** Takes back one grant (a team row by its id, for every bot in the team; a bot row by {kind, value}; a per-chat one by
-   * conversation and tool), or all of them without one; resolves to what is left. */
-  revoke: (kwantId: string, one?: Pick<AlwaysAllowed, 'conversation' | 'tool_name'> & Partial<Pick<AlwaysAllowed, 'scope' | 'kind' | 'value' | 'id'>>): Promise<AlwaysAllowed[]> =>
+   * conversation and tool), or all of them without one; resolves to what is left, and whether another answer still covers
+   * something the one taken back did (an older server doesn't say). */
+  revoke: (kwantId: string, one?: OneGrant): Promise<{ left: AlwaysAllowed[]; stillAllowed: boolean }> =>
     takeBackRows(
       kwantId,
       !one
@@ -239,5 +250,5 @@ export const alwaysAllowedApi = {
             : { conversation: one.conversation, tool_name: one.tool_name },
     ),
   /** Takes back the row with this id, a team's or the bot's own: what a standing yes in the chat knows of it. */
-  takeBack: (kwantId: string, id: string): Promise<AlwaysAllowed[]> => takeBackRows(kwantId, { id }),
+  takeBack: async (kwantId: string, id: string): Promise<AlwaysAllowed[]> => (await takeBackRows(kwantId, { id })).left,
 };

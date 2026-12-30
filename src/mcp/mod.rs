@@ -1,6 +1,7 @@
 //! Model Context Protocol support: the server registry's validation and secret masking, a small
 //! MCP client (stdio + streamable HTTP), and the per-turn context drivers use to offer MCP tools.
 
+pub mod app_actions;
 pub mod builtin_tools;
 pub mod cli_config;
 pub mod cli_hooks;
