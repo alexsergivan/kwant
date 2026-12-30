@@ -1687,6 +1687,25 @@ mod tests {
         }
     }
 
+    /// Ordinary words read the same live and saved, wherever the text is cut, and what may be a value
+    /// stays hidden.
+    #[test]
+    fn ordinary_words_stay_readable_live_and_saved_in_more_cases() {
+        for (text, want) in [
+            ("Use `Bearer <token>`: restart the app now.", "Use `Bearer [redacted]`: restart the app now."),
+            ("Set `Bearer $TOKEN`:\nrestart the app now.", "Set `Bearer [redacted]`:\nrestart the app now."),
+            ("A Bearer dHVsaXA6dHVsaXA3OTE= and then more of it", "A Bearer [redacted] and then more of it"),
+            ("Use `Bearer <token>`: tulip7 now and more", "Use `Bearer [redacted]`: [redacted] now and more"),
+            ("Use `Bearer <token>`: value : tulip7 now and more", "Use `Bearer [redacted]`: [redacted] : [redacted] now and more"),
+            ("Use `Bearer <token>`: tulip\nthen more of it", "Use `Bearer [redacted]`: [redacted]\nthen more of it"),
+        ] {
+            assert_eq!(redact(text, &[]), want);
+            for live in streamed_every_way(text) {
+                assert_eq!(live, want, "{text}");
+            }
+        }
+    }
+
     /// run-details-once (#1810): kwant's own tools never name their server ("kwnt_tools") in a
     /// step's title, and a tool step carries the engine's id for its call, so a saved reply's
     /// Details open the recorded call inside the step instead of listing it a second time.

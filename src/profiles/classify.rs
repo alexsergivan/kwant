@@ -600,6 +600,10 @@ pub(crate) fn words_after_bearer(text: &str, end: usize) -> Option<Vec<(usize, u
     if first == end || word.is_empty() {
         return None;
     }
+    if let Some(more) = prose_behind_key(text, first) {
+        // the live text waits for the prose as well: cut off right behind it, it would read as a value
+        return Some(vec![word_range(text, first), (more, more)]);
+    }
     let words = words_from(text, first);
     (words.len() > 1 || !is_prose_after_bearer(word)).then_some(words)
 }
@@ -743,7 +747,7 @@ fn value_end(text: &str, at: usize) -> usize {
 /// is no label although a `:` or `=` ends it: a key padded with one `=` (`dXNlcjpwYXNzMQ=`, also behind
 /// an account's name, `reports:dXNl…`), or a placeholder before a sentence's colon (`<token>`, `$TOKEN`,
 /// or `[redacted]` when the text is cleaned a second time).
-/// Not asked after a bare `Bearer`.
+/// After a bare `Bearer` that is not enough ([`prose_behind_key`]).
 fn is_key_or_placeholder(text: &str, at: usize) -> bool {
     let value = text[at..].trim_start_matches(['"', '\'', '`', '*']);
     if value.starts_with(['<', '$']) || value.starts_with("[redacted]") {
@@ -761,6 +765,25 @@ fn is_key_or_placeholder(text: &str, at: usize) -> bool {
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/-_".contains(&b))
         && name.bytes().any(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
         && !is_credential_key(&name.to_ascii_lowercase())
+}
+
+/// When the word at `at`, right after a bare `Bearer`, is a key or a placeholder and a sentence goes on
+/// behind it, it is no label: where the second word of that sentence starts. Without an `Authorization`
+/// in front the word may be a label after all, so what follows has to be prose
+/// ([`is_prose_after_bearer`]) with another word behind it on its line. Anything else is hidden like the
+/// value of a label.
+fn prose_behind_key(text: &str, at: usize) -> Option<usize> {
+    let (from, to) = word_range(text, at);
+    // glued to a label (`$TOKEN:cookie: …`) it is read as that label
+    if !is_key_or_placeholder(text, at) || label_name(&text[from..to]).contains([':', '=']) {
+        return None;
+    }
+    let word = &text[value_after_label(text, at)?..];
+    let (word, more) = word.split_at(word.find(char::is_whitespace)?);
+    let more = more.trim_start_matches(' ');
+    // `value : …` is a label itself, and a word alone on its line may be the value
+    let goes_on = more.starts_with(char::is_alphanumeric);
+    (goes_on && !word.is_empty() && is_prose_after_bearer(word)).then(|| text.len() - more.len())
 }
 
 /// A label's name without what is written around it: `"token":` is `token`.
@@ -922,7 +945,10 @@ pub fn mask_credentials(text: &str) -> String {
         // `Bearer token: …`: the label's name stays readable
         let mut listed = false;
         let label = match scheme {
-            Some(_) => (name == "bearer" || !is_key_or_placeholder(text, j)) && value_after_label(text, j).is_some(),
+            Some(_) => {
+                let alone = if name == "bearer" { prose_behind_key(text, j).is_some() } else { is_key_or_placeholder(text, j) };
+                !alone && value_after_label(text, j).is_some()
+            }
             // with nothing behind it the word may be the key itself
             None => {
                 name.ends_with("authorization")
@@ -1832,7 +1858,7 @@ mod tests {
         }
     }
 
-    /// bearer-label-hides-its-value: both rules are for `Authorization` only, a bare `Bearer` hides as before.
+    /// bearer-label-hides-its-value: after a bare `Bearer` what may be a value there is hidden as before.
     #[test]
     fn a_bare_bearer_hides_what_follows_a_padded_key_as_before() {
         for (text, want) in [
@@ -1842,6 +1868,55 @@ mod tests {
         ] {
             assert_eq!(mask_credentials(text), want, "{text}");
         }
+    }
+
+    /// Ordinary words stay readable, once cleaned and when `scrub_text` runs after it.
+    #[test]
+    fn ordinary_words_stay_readable_in_more_cases() {
+        for (text, want) in [
+            ("Use `Bearer <token>`: restart the app", "Use `Bearer [redacted]`: restart the app"),
+            ("Set it to `Bearer $TOKEN`:\nrestart the app after that.", "Set it to `Bearer [redacted]`:\nrestart the app after that."),
+            ("Send \"Bearer <access_token>\": the answer is JSON.", "Send \"Bearer [redacted]\": the answer is JSON."),
+            ("**Bearer <token>**: the header, then b", "**Bearer [redacted] the header, then b"),
+            ("sent Bearer dHVsaXA6dHVsaXA3OTE= and got 401", "sent Bearer [redacted] and got 401"),
+            ("I sent `Bearer dHVsaXA6dHVsaXA3OTE=` and got 401", "I sent `Bearer [redacted]` and got 401"),
+        ] {
+            let once = mask_credentials(text);
+            assert_eq!(once, want, "{text}");
+            assert_eq!(mask_credentials(&once), want, "twice: {text}");
+            assert_eq!(crate::import::scrub::scrub_text(&once).0, want, "cleaned twice: {text}");
+        }
+        // a key further on is still hidden by its own name
+        assert_eq!(mask_credentials("Use `Bearer <token>`: see token=tulip8 b"), "Use `Bearer [redacted]`: see token=[redacted] b");
+    }
+
+    /// What may be a value there stays hidden, and so does a word with no other word behind it on its line.
+    #[test]
+    fn what_may_be_a_value_stays_hidden_in_those_cases() {
+        for text in [
+            "Bearer {P} tulip8 is the key",
+            "Bearer {P} tulip",
+            "Bearer {P} tulip\nthen b",
+            "Bearer {P} tulip | b",
+            "Bearer {P}\ntulip\n\nthen b",
+            "Bearer {P} Tulip is the key",
+            "Bearer {P} \"tulip x\" b",
+            "Bearer {P} value : tulip8 b",
+            "Bearer {P} value = tulip8 b",
+            "Bearer {P} value: tulip8 b",
+            "Bearer {P} token tulip8 b",
+            "Bearer {P} Bearer tulip8 b",
+            "Bearer {P}\n\n```\ntulip8\n```\nthen b",
+        ] {
+            for before in ["<token>:", "$TOKEN:", "[redacted]:", "`<token>`:", "AccessTokenA=", "dHVsaXA6dHVsaXA3OTE="] {
+                let text = text.replace("{P}", before);
+                let once = mask_credentials(&text);
+                assert!(!once.to_ascii_lowercase().contains("tulip"), "{text}: {once}");
+                assert!(!mask_credentials(&once).to_ascii_lowercase().contains("tulip"), "twice: {text}");
+            }
+        }
+        // glued to a label it is that label
+        assert_eq!(mask_credentials("Bearer $TOKEN:Cookie: see a=tulip8"), "Bearer [redacted] [redacted]");
     }
 
     /// authorization-label-hides-its-value: the same for what is glued on in quotes, once cleaned and
