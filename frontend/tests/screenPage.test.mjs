@@ -253,6 +253,13 @@ test('winners: one player "wins", two "win", and a team of one keeps "win"', asy
   assert.equal(t.$('.winner').textContent, 'Quizzly Bears win!');
 });
 
+test('winners: one point is "1 point" on the podium', async () => {
+  const t = await open('winners');
+  const row = (name, score, rank) => ({ name, team: null, score, rank, tied: false });
+  t.push({ ...scenes.winners, teams: false, team_board: [], leaderboard: [row('Maya', 1, 1), row('Ben', 0, 2)] });
+  assert.deepEqual(t.$$('.podium .ts').map((x) => x.textContent), ['0 points', '1 point']);
+});
+
 test('winners: a 0-0 final has no holo sticker, no stars and reads Final scores; a real win keeps them (ux-pass-0952 e, D1)', async () => {
   const t = await open('winners');
   assert.equal(t.$$('.kw-sticker-holo').length, 1);
