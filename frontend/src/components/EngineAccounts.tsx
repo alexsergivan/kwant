@@ -929,7 +929,7 @@ const AccountRow: React.FC<{
           </button>
         )}
         {busy && <Loader2 size={12} className="text-sky-400 animate-spin motion-reduce:animate-none" aria-label="Saving" />}
-        <span className="ml-auto inline-flex items-center gap-1">
+        <span className="ml-auto inline-flex max-sm:flex-wrap items-center justify-end gap-1">
           <button
             type="button"
             aria-expanded={detailsOpen}
@@ -941,7 +941,7 @@ const AccountRow: React.FC<{
           </button>
           {!isSystem &&
             (confirmDelete ? (
-              <>
+              <span className="inline-flex max-sm:flex-wrap items-center justify-end gap-1">
                 <span className="text-meta text-bad">Remove?</span>
                 <button
                   type="button"
@@ -954,7 +954,7 @@ const AccountRow: React.FC<{
                 <button type="button" onClick={() => setConfirmDelete(false)} className={`${quietBtn} max-sm:min-h-[44px]`}>
                   Keep
                 </button>
-              </>
+              </span>
             ) : (
               <button
                 type="button"

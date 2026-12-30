@@ -619,7 +619,7 @@ export const ManageTeamModal: React.FC<ManageTeamModalProps> = ({
               {deleteTeamLine(postsThere)}
             </p>
           )}
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex max-sm:flex-wrap items-center justify-between gap-3">
             <button
               type="button"
               aria-describedby={confirmDelete && archivedChatId ? 'team-delete-effect' : undefined}
@@ -635,14 +635,14 @@ export const ManageTeamModal: React.FC<ManageTeamModalProps> = ({
               <span>{confirmDelete ? 'Confirm Delete?' : 'Delete Team'}</span>
             </button>
 
-            <div className="flex items-center gap-2">
+            <div className="ml-auto flex max-sm:flex-wrap items-center justify-end gap-2">
               <button
                 type="button"
                 onClick={() => {
                   playSfx('click');
                   onClose();
                 }}
-                className="px-3 py-1.5 rounded-lg text-meta font-medium text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800 transition-colors"
+                className="px-3 py-1.5 max-sm:min-h-[44px] rounded-lg text-meta font-medium text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800 transition-colors"
               >
                 Cancel
               </button>
