@@ -77,6 +77,9 @@ mod tool_settings_ask_test;
 mod unread_list_still_reports_test;
 mod waiting_hand_off_keeps_its_place_test;
 
+// Group 8: which message a turn answers
+mod waiting_message_test;
+
 // Group 4: signing in
 mod cloud_signin_test;
 

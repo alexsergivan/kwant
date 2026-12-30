@@ -33,6 +33,7 @@
 //!   result / dies with no result / hangs for 20 s and then dies.
 //! - `SLEEPONCE:<tag>:<ms>`: wait that long, printing nothing, before answering; once per tag (a
 //!   slow reply, or a stall when it waits past the stall limit).
+//! - `HOLDFILE:<path>`: wait until that file exists before answering (30 s at most).
 //! - `FAILTURN`: die with no output. `APIERROR:<tag>` / `APIERRORPLAIN:<tag>`: end with "API Error:
 //!   500 test stub" as claude's error result / as plain text, once per tag.
 //! - `ERRRESULT:<tag>`: end like a provider's 400 mid-turn: claude's result flagged `is_error`
@@ -161,6 +162,12 @@ so_flag = so and os.path.join(flags, "slept-" + so[-1][0])
 if so and not os.path.exists(so_flag):
     open(so_flag, "w").close()
     time.sleep(int(so[-1][1]) / 1000.0)
+# HOLDFILE:<path>: wait until the test makes that file
+for path in re.findall(r"HOLDFILE:(\S+)", prompt):
+    for _ in range(300):
+        if os.path.exists(path):
+            break
+        time.sleep(0.1)
 # A no-tools turn (--tools ""): say so first, like claude's init line, or kwnt stops the run.
 # TOOLSON: the init line still lists Bash, like a CLI that can't turn its own tools off; so does
 # an account whose home holds a tools-on file (that account only)
