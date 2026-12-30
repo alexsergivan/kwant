@@ -71,7 +71,7 @@ import {
   inboxStore,
 } from '../inboxStore';
 import { atClock, localClock } from '../clock';
-import { checkFirst } from '../askHere';
+import { checkFirst, isStuck } from '../askHere';
 import { runAgain, runAgainId } from '../routineRunAgain';
 import { fixLabel } from '../toolFailures';
 import { winVerb } from '../winVerb';
@@ -283,6 +283,18 @@ const AwaySubline: React.FC<{ item: InboxItem }> = ({ item }) => {
           {sum}
         </span>
       </>
+    );
+  }
+  // Stuck work: a line that doesn't fit beside the word gets two of its own below it, so the reason isn't cut away. A
+  // change's line names the change, which is the row's title right below, so the row leaves the name out.
+  if (showSum && isStuck(item as AwayItem)) {
+    return (
+      <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0">
+        {word}
+        <span className="min-w-0 line-clamp-2 text-zinc-400" data-stuck-why>
+          {sum.replace(` of “${item.title}”`, '')}
+        </span>
+      </span>
     );
   }
   return (

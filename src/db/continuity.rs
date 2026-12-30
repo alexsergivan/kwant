@@ -1377,6 +1377,32 @@ impl Database {
         Ok(())
     }
 
+    /// `routine_runs.acted` names the run's first step that isn't known to only read, and the turn
+    /// it was in (`server::run_again`): kwant doesn't start such a run again by itself. Empty for a
+    /// run from before the column. Add-only and idempotent; older kwants ignore it.
+    pub(super) async fn migrate_run_acted(&self) -> Result<(), DbError> {
+        let _ = sqlx::query("ALTER TABLE routine_runs ADD COLUMN acted TEXT").execute(&self.pool).await;
+        Ok(())
+    }
+
+    /// Notes `step` with the run, unless one is noted already.
+    pub async fn note_run_acted(&self, run_id: &str, step: &str) -> Result<(), DbError> {
+        sqlx::query("UPDATE routine_runs SET acted = COALESCE(acted, ?) WHERE id = ?").bind(step).bind(run_id).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// Takes `step` back (it never ran). Any other note stays.
+    pub async fn forget_run_acted(&self, run_id: &str, step: &str) -> Result<(), DbError> {
+        sqlx::query("UPDATE routine_runs SET acted = NULL WHERE id = ? AND acted = ?").bind(run_id).bind(step).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// Whether a step is noted with the run ([`Self::note_run_acted`]).
+    pub async fn run_acted(&self, run_id: &str) -> Result<bool, DbError> {
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM routine_runs WHERE id = ? AND acted IS NOT NULL").bind(run_id).fetch_one(&self.pool).await?;
+        Ok(n > 0)
+    }
+
     /// The run's cause ([`crate::sandbox::service::BROWSER_DOWN_CAUSE`]), or none to clear it.
     pub async fn set_routine_run_cause(&self, run_id: &str, cause: Option<&str>) -> Result<(), DbError> {
         sqlx::query("UPDATE routine_runs SET cause = ? WHERE id = ?")
@@ -1565,9 +1591,13 @@ impl Database {
         Ok(turns)
     }
 
-    /// Runs left 'running' by a kwnt that stopped mid-run.
+    /// Runs left 'running' by a kwnt that stopped mid-run. One whose steps did more than read says
+    /// what to check first.
     pub async fn fail_interrupted_runs(&self) -> Result<u64, DbError> {
-        let res = sqlx::query("UPDATE routine_runs SET status = 'error', error = 'kwant stopped during the run', ended_at = ? WHERE status = 'running'")
+        const WHY: &str = "kwant stopped during the run";
+        let res = sqlx::query("UPDATE routine_runs SET status = 'error', error = CASE WHEN acted IS NULL THEN ? ELSE ? END, ended_at = ? WHERE status = 'running'")
+            .bind(WHY)
+            .bind(crate::server::run_again::check_first(Some(WHY)))
             .bind(Utc::now())
             .execute(&self.pool)
             .await?;
@@ -1690,7 +1720,8 @@ mod tests {
         let db = Database::init(tmp.path()).await.unwrap();
         let fresh: (String,) = sqlx::query_as("SELECT sql FROM sqlite_master WHERE name = 'routine_runs'").fetch_one(&db.pool).await.unwrap();
         assert!(fresh.0.contains("'retry'"), "{}", fresh.0);
-        // Back to the table as 0.9.46 has it: no `cause` yet (browser-outage-cause adds it after this rebuild)
+        // Back to the table as 0.9.46 has it: no `acted` and no `cause` yet (both are added after this rebuild)
+        sqlx::query("ALTER TABLE routine_runs DROP COLUMN acted").execute(&db.pool).await.unwrap();
         sqlx::query("ALTER TABLE routine_runs DROP COLUMN cause").execute(&db.pool).await.unwrap();
         let mut tx = db.pool.begin().await.unwrap();
         super::super::spaces::rebuild(
@@ -1750,7 +1781,8 @@ mod tests {
             let db = Database::init(tmp.path()).await.unwrap();
             let fresh: (String,) = sqlx::query_as("SELECT sql FROM sqlite_master WHERE name = 'routine_runs'").fetch_one(&db.pool).await.unwrap();
             assert!(fresh.0.contains("'webhook'"), "{}", fresh.0);
-            // Back to the table as 0.12.1 (with `cause`) or 0.11 (without) has it
+            // Back to the table as 0.12.1 (with `cause`) or 0.11 (without) has it, neither with `acted`
+            sqlx::query("ALTER TABLE routine_runs DROP COLUMN acted").execute(&db.pool).await.unwrap();
             if !with_cause {
                 sqlx::query("ALTER TABLE routine_runs DROP COLUMN cause").execute(&db.pool).await.unwrap();
             }
@@ -1822,7 +1854,8 @@ mod tests {
         let db = Database::init(tmp.path()).await.unwrap();
         let fresh: (String,) = sqlx::query_as("SELECT sql FROM sqlite_master WHERE name = 'routine_runs'").fetch_one(&db.pool).await.unwrap();
         assert!(fresh.0.contains("'mail'"), "{}", fresh.0);
-        // Back to the table as cb2a has it on main (with browser-outage-cause's `cause`)
+        // Back to the table as cb2a has it on main (with browser-outage-cause's `cause`, before `acted`)
+        sqlx::query("ALTER TABLE routine_runs DROP COLUMN acted").execute(&db.pool).await.unwrap();
         let mut tx = db.pool.begin().await.unwrap();
         super::super::spaces::rebuild(
             &mut tx,

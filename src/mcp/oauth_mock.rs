@@ -66,6 +66,7 @@ struct Inner {
     codes: HashMap<String, Grant>,
     access: HashSet<String>,
     refresh: HashMap<String, String>, // refresh token -> client_id
+    refuse_all: bool,
 }
 
 pub struct MockState {
@@ -77,6 +78,8 @@ pub struct MockState {
     pub refreshes: AtomicU64,
     /// Client documents fetched (each authorize with a document client_id fetches once).
     pub document_fetches: AtomicU64,
+    /// Requests to `/mcp` answered with a 401.
+    pub refusals: AtomicU64,
     inner: Mutex<Inner>,
 }
 
@@ -88,6 +91,11 @@ impl MockState {
     /// Revokes every access token, as a provider would when the user removes the app.
     pub fn revoke_access_tokens(&self) {
         self.inner.lock().unwrap().access.clear();
+    }
+
+    /// From now on `/mcp` refuses every access token, also one just issued; refreshes still work.
+    pub fn refuse_every_token(&self) {
+        self.inner.lock().unwrap().refuse_all = true;
     }
 
     /// Revokes every access and refresh token: the user removed the app at the provider.
@@ -313,7 +321,12 @@ async fn mcp(State(s): State<Shared>, headers: HeaderMap, Json(msg): Json<Value>
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
         .unwrap_or("");
-    if !s.inner.lock().unwrap().access.contains(token) {
+    let known = {
+        let inner = s.inner.lock().unwrap();
+        inner.access.contains(token) && !inner.refuse_all
+    };
+    if !known {
+        s.refusals.fetch_add(1, Ordering::SeqCst);
         let challenge = format!(
             "Bearer resource_metadata=\"{}/.well-known/oauth-protected-resource/mcp\", scope=\"mcp\"",
             s.base_url
@@ -347,6 +360,7 @@ pub fn router(base_url: &str, options: MockOptions) -> (Router, Shared) {
         code_exchanges: AtomicU64::new(0),
         refreshes: AtomicU64::new(0),
         document_fetches: AtomicU64::new(0),
+        refusals: AtomicU64::new(0),
         inner: Mutex::default(),
     });
     let app = Router::new()
