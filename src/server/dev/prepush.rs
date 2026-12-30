@@ -4826,6 +4826,28 @@ mod tests {
         }
     }
 
+    /// So does a text another program runs in the folder it is told to go to.
+    #[test]
+    fn a_push_in_a_text_that_runs_in_another_folder_goes_back() {
+        for cmd in [
+            "pnpm -C app exec -c 'git push'",
+            "./at.sh -C app 'git push'",
+            "./at.sh -Capp 'git push'",
+            "./at.sh --chdir app 'git push'",
+            "./at.sh --chdir=app 'git push'",
+            "just -C \"$D\" 'git push'",
+            // A folder can be a year
+            "just -C 2024 'git push'",
+        ] {
+            assert!(matches!(pushes(cmd), Parsed::Refused(_)), "{cmd}: {:?}", pushes(cmd));
+        }
+        // Lines around a match, or a file for the headers
+        for cmd in ["rg -C 3 'git push' src", "rg -C3 'git push' src", "rg -C 120 'git push' src", "curl -D h.txt -d 'git push' http://localhost:3000"] {
+            assert_eq!(pushes(cmd), Parsed::Pushes(vec![one("HEAD", None)]), "{cmd}");
+        }
+        assert_eq!(pushes("pnpm -C app exec -c 'npm run push-docs'"), Parsed::NoPush);
+    }
+
     /// The words behind a script are the script's to run.
     #[test]
     fn a_push_in_the_words_a_script_gets_counts() {
