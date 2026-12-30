@@ -6,6 +6,9 @@
 //!
 //! no-second-ask-after-a-refusal: nothing kwant starts by itself after a reply asks that model again,
 //! and a routine or hand-off whose one continuation was declined, or whose stream broke midway, fails.
+//!
+//! framework-step-stops-after-a-refusal: nor does the watchdog of a team's Framework: the change shows
+//! Stuck at once, and goes on when the person writes.
 //! The model is a mock on 127.0.0.1: no network, no keys, no spend.
 
 use axum::{
@@ -20,13 +23,14 @@ use kwnt::{
     broker::PermissionBroker,
     config::Config,
     db::{
-        models::{Kwant, McpServer},
+        framework_changes::{Change, DriveState, NewChange, StepState},
+        models::{Kwant, McpServer, MessageExtra, NewMessage, UpdateKwant},
         Database,
     },
     drivers::{events::RuntimeEvent, ApiDriver, Driver, TurnInput, TurnOutput},
     mcp::{FixedApprover, McpTurnContext},
     router::LayaRouter,
-    server::{create_router, keep_going, missions, AppState},
+    server::{create_router, keep_going, missions, stage_engine, AppState},
     tools::ToolRunner,
 };
 use serde_json::{json, Value};
@@ -798,4 +802,186 @@ async fn an_answer_that_says_no_in_words_is_still_an_answer() {
     let (_, run) = env.routine_run("Write the digest").await;
     assert_eq!((run.status.as_str(), run.error.as_deref()), ("ok", None), "{run:?}");
     assert_eq!(env.calls_with("Write the digest"), 1);
+}
+
+// framework-step-stops-after-a-refusal: the watchdog of a team's Framework
+
+/// In the prompt of every turn the watchdog gives a step.
+const CARRY_ON: &str = "Carry on with the";
+/// In the prompt of the lead's turn with what a hand-off ended with.
+const RESULTS: &str = "The results are in the chat above";
+/// In a prompt, makes the model answer although [`DECLINE_THIS`] is still in the chat above.
+const GO_AHEAD: &str = "GOAHEAD";
+/// A reply that doesn't end its step.
+const SO_FAR: &str = "Here is what I have so far.";
+
+fn unless_told(prompt: &str) -> Response {
+    if prompt.contains(DECLINE_THIS) && !prompt.contains(GO_AHEAD) { declines() } else { says(SO_FAR) }
+}
+
+/// A team led by Quill, with Wren as its builder, and an open Superpowers change whose step `now` is on.
+struct Stepping {
+    env: Env,
+    chat: String,
+    change_id: String,
+}
+
+async fn stepping(answers: Model, stop_mode: &str, now: &str) -> Stepping {
+    let env = setup_with(answers).await;
+    let db = &env.state.db;
+    db.set_setting("mission_board", "false").await.unwrap();
+    db.set_setting("keep_going_turns", "0").await.unwrap();
+    env.gate.add_permits(100);
+    let builder = UpdateKwant {
+        name: BOTS[1].into(),
+        title: "Backend Engineer".into(),
+        persona_prompt: "Test persona".into(),
+        soul: String::new(),
+        avatar_sprite: "s".into(),
+        preferred_model: "custom".into(),
+    };
+    db.update_kwant(&env.bots[1], &builder).await.unwrap();
+    let team = json!({"name": "export", "description": "x", "lead_kwant_id": env.bots[0], "member_kwants": env.bots});
+    let made = call(&env.app, "POST", &format!("/api/teams?space={}", env.space), Some(team)).await;
+    let team_id = made["id"].as_str().or(made["team"]["id"].as_str()).unwrap().to_string();
+    let chats = call(&env.app, "GET", &format!("/api/channels?space={}", env.space), None).await;
+    let chat = chats.as_array().unwrap().iter().find(|c| c["name"] == "team-export").unwrap()["id"].as_str().unwrap().to_string();
+    db.set_team_framework(&team_id, Some("superpowers"), Some(stop_mode)).await.unwrap();
+    let all = ["brainstorm", "plan", "build", "review", "finish"];
+    let at = all.iter().position(|id| *id == now).unwrap();
+    let status = |i: usize| match i.cmp(&at) {
+        std::cmp::Ordering::Less => "done",
+        std::cmp::Ordering::Equal => "now",
+        std::cmp::Ordering::Greater => "upcoming",
+    };
+    let steps = all.iter().enumerate().map(|(i, id)| StepState { id: (*id).into(), status: status(i).into(), file_path: None, since: None }).collect();
+    let change = NewChange {
+        team_id,
+        lead_bot_id: env.bots[0].clone(),
+        context_id: chat.clone(),
+        message_id: None,
+        title: "Add an export".into(),
+        framework_id: "superpowers".into(),
+        stop_mode: stop_mode.into(),
+        path: "all".into(),
+        path_by: "person".into(),
+        fallback_reason: None,
+        steps,
+    };
+    let change_id = db.create_framework_change(&change).await.unwrap().change_id;
+    Stepping { env, chat, change_id }
+}
+
+impl Stepping {
+    /// The person writes `prompt` to Quill in the team's chat, which then rests with `needle` said.
+    async fn person_asks(&self, prompt: &str, needle: &str) {
+        let body = json!({"channel_id": self.chat, "prompt": format!("@Quill {prompt}"), "sender_id": "user"});
+        call(&self.env.app, "POST", "/api/chat/send", Some(body)).await;
+        self.env.rests(&self.chat, needle).await;
+    }
+
+    /// Quill hands Wren `task`; the chat rests once Quill answered the result with `needle`.
+    async fn hand_off(&self, task: &str, needle: &str) {
+        let handed = json!({"lead_kwant_id": self.env.bots[0], "specialist_kwant_id": self.env.bots[1], "channel_id": self.chat,
+            "task": task, "title": "Export", "continue_lead": true});
+        call(&self.env.app, "POST", "/api/delegations", Some(handed)).await;
+        self.env.rests(&self.chat, needle).await;
+    }
+
+    /// The watchdog's look `minutes` from now; whether it gave the step a turn.
+    async fn looks_in(&self, minutes: i64) -> bool {
+        let given = stage_engine::drive(&self.env.state, chrono::Utc::now() + chrono::Duration::minutes(minutes)).await;
+        assert!(given.iter().all(|id| *id == self.change_id), "{given:?}");
+        !given.is_empty()
+    }
+
+    async fn change(&self) -> Change {
+        self.env.state.db.framework_change(&self.change_id).await.unwrap().unwrap()
+    }
+
+    /// The change is Stuck at `step` because `bot`'s model declined, and the step got no turn, also later.
+    async fn is_stuck(&self, step: &str, bot: &str) {
+        assert!(!self.looks_in(0).await, "the step got another turn");
+        let c = self.change().await;
+        let line = format!("{bot}'s model declined the {step} step. To go on, write in the chat and word it differently.");
+        assert_eq!((c.drive.stuck_line.as_deref(), c.drive.nudges), (Some(line.as_str()), 0));
+        assert!(c.drive.stuck_at.is_some() && c.closed_at.is_none(), "{c:?}");
+        assert!(!self.looks_in(11).await && !self.looks_in(60).await, "the step got another turn");
+        assert_eq!(self.change().await.drive, c.drive, "it is said once");
+        assert_eq!(self.env.calls_with(CARRY_ON), 0);
+    }
+
+    /// The step isn't Stuck, and the watchdog gives it a turn after its ten quiet minutes.
+    async fn goes_on(&self) {
+        assert!(!self.looks_in(0).await, "not quiet for ten minutes yet");
+        assert!(self.looks_in(11).await, "the step got no turn");
+        until("the watchdog's turn", || async { (self.env.calls_with(CARRY_ON) > 0).then_some(()) }).await;
+        let c = self.change().await;
+        assert_eq!((c.drive.stuck_line, c.drive.nudges), (None, 1));
+    }
+}
+
+/// A note of kwant's own after the line doesn't hide it.
+#[tokio::test]
+async fn a_declined_step_gets_no_more_turns_and_shows_stuck() {
+    let s = stepping(unless_told, "never", "plan").await;
+    s.person_asks(&format!("write the plan {DECLINE_THIS}"), DECLINED).await;
+    let note = NewMessage {
+        channel_id: Some(s.chat.clone()),
+        direct_kwant_id: None,
+        sender_role: "system".into(),
+        sender_id: "kwnt".into(),
+        text: "A note.".into(),
+        reasoning_content: None,
+        tool_calls: None,
+        tokens_used: 0,
+    };
+    s.env.state.db.insert_message_with(&note, &MessageExtra::default()).await.unwrap();
+    s.is_stuck("Plan", "Quill").await;
+}
+
+/// The lead's reply to the result is the chat's last message.
+#[tokio::test]
+async fn a_step_whose_hand_off_was_declined_gets_no_more_turns_and_shows_stuck() {
+    const LEAD_SAYS: &str = "Wren has no answer.";
+    let s = stepping(|prompt| if prompt.contains(RESULTS) { says(LEAD_SAYS) } else { unless_told(prompt) }, "never", "build").await;
+    s.hand_off(&format!("Build the export {DECLINE_THIS}"), LEAD_SAYS).await;
+    s.is_stuck("Build", "Wren").await;
+}
+
+#[tokio::test]
+async fn a_declined_step_goes_on_after_the_person_wrote() {
+    let s = stepping(unless_told, "never", "plan").await;
+    s.person_asks(&format!("write the plan {DECLINE_THIS}"), DECLINED).await;
+    s.is_stuck("Plan", "Quill").await;
+    // A message's time has whole seconds only, and this one has to be later than the Stuck
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    s.person_asks(&format!("write only the first part {GO_AHEAD}"), SO_FAR).await;
+    s.goes_on().await;
+}
+
+/// A guard, green before the change too: outside "never" the step already waits for the person.
+#[tokio::test]
+async fn a_declined_step_that_stops_for_the_person_waits_for_them() {
+    let s = stepping(unless_told, "before_build", "plan").await;
+    s.person_asks(&format!("write the plan {DECLINE_THIS}"), DECLINED).await;
+    assert!(!s.looks_in(0).await && !s.looks_in(11).await, "the step got another turn");
+    assert_eq!(s.change().await.drive, DriveState::default());
+    assert_eq!(s.env.calls_with(CARRY_ON), 0);
+}
+
+/// A guard, green before the change too.
+#[tokio::test]
+async fn a_step_whose_stream_broke_still_gets_its_next_turn() {
+    let s = stepping(|_| cut_after(&openai_stream(Some(HALF), "stop")[..1]), "never", "plan").await;
+    s.person_asks("write the plan", CUT_SHORT).await;
+    s.goes_on().await;
+}
+
+/// A guard, green before the change too: the builder's own turn wasn't declined, only its lead's.
+#[tokio::test]
+async fn a_step_goes_on_when_only_its_leads_turn_was_declined() {
+    let s = stepping(|prompt| if prompt.contains(RESULTS) { declines() } else { says(SO_FAR) }, "never", "build").await;
+    s.hand_off("Build the export", DECLINED).await;
+    s.goes_on().await;
 }
