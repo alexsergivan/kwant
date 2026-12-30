@@ -467,11 +467,11 @@ export function summaryLine(t: Pick<TeamTemplate, 'bots' | 'skills' | 'routine' 
   return parts.join(' · ');
 }
 
-/** "3 bots, 2 skills and 3 routines (off)" */
+/** "3 bots, 2 skills and 3 routines". The setup card stays after a routine is turned on, so it can't say "(off)". */
 export function summaryProse(t: Pick<TeamTemplate, 'bots' | 'skills' | 'routine' | 'routines'>, bots = t.bots.length): string {
   const parts = [plural(bots, 'bot'), plural(t.skills.length, 'skill')];
   const routines = routinesOf(t).length;
-  if (routines) parts.push(`${plural(routines, 'routine')} (off)`);
+  if (routines) parts.push(plural(routines, 'routine'));
   return parts.length === 3 ? `${parts[0]}, ${parts[1]} and ${parts[2]}` : parts.join(' and ');
 }
 

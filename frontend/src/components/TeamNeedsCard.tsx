@@ -362,7 +362,7 @@ export const UndoTeamConfirm: React.FC<{
           Undo the {label} team?
         </h3>
         <div id="undo-team-b" className="mt-2 text-ui leading-[19px] text-zinc-300">
-          <p>This removes everything the template made:</p>
+          <p>This removes the team and what its bots have:</p>
           <ul className="mt-1.5 ml-4 list-disc space-y-0.5">
             <li>
               {plural(botNames.length, 'bot')}: {botNames.join(', ')}
