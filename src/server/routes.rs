@@ -948,6 +948,12 @@ pub struct SendChatPayload {
     /// them to check a step first ([`super::waiting::check_before_retry`]).
     #[serde(default)]
     pub retry: bool,
+    /// The "needs you" item (`waiting_on_person`) that Retry belongs to, on "Send again" too. The
+    /// person's message is saved only together with closing it, so an item closed meanwhile, here
+    /// or on another device, sends nothing ([`super::waiting::check_item`]). Absent: as before.
+    /// Ignored in a bot's send.
+    #[serde(default)]
+    pub waiting_id: Option<String>,
 }
 
 pub(super) async fn get_configured_key(db: &crate::db::Database, target_model: &str) -> Option<String> {
@@ -5733,6 +5739,12 @@ pub async fn send_chat(
         return r;
     }
     // Before the message is saved and before its `client_message_id` counts as used
+    if !from_person {
+        payload.waiting_id = None;
+    }
+    if let Some(r) = super::waiting::check_item(&state, &payload).await {
+        return r;
+    }
     if payload.retry && from_person {
         if let Some(r) = super::waiting::check_before_retry(&state, &payload).await {
             return r;
@@ -5740,8 +5752,11 @@ pub async fn send_chat(
     }
     let direct = payload.thread_id.is_none() && payload.kwant_id.is_some();
     let channel = payload.channel_id.clone().filter(|_| payload.thread_id.is_none());
+    let for_item = payload.waiting_id.is_some();
     match send_chat_inner(state.clone(), payload, from_person).await {
         Ok(json) => json.into_response(),
+        // Its item was closed while this send was on its way: a second press, or another device
+        Err(super::waiting::ITEM_CLOSED) if for_item => super::waiting::already_handled(),
         // Archived while this send was on its way: said as the check above says it
         Err(StatusCode::CONFLICT)
             if super::channel_archive::read_archived(&state, channel.as_deref()).await == Some(true) =>
@@ -6155,12 +6170,7 @@ async fn send_chat_routed(
         user_meta.get_or_insert_with(|| json!({}))[super::stage_engine::STEPS_PATH_KEY] = json!(path);
     }
     let user_extra = MessageExtra { thread_id: None, meta: user_meta };
-    let saved_user_msg = state
-        .db
-        .insert_message_as(payload.message_id.as_deref(), &user_msg, &user_extra)
-        .await
-        // Archived after the check above: the insert refused it
-        .map_err(|e| if matches!(e, DbError::Conflict(_)) { StatusCode::CONFLICT } else { StatusCode::INTERNAL_SERVER_ERROR })?;
+    let saved_user_msg = super::waiting::save_message(&state, &payload, &user_msg, &user_extra).await?;
     if let Some(target) = &payload.reply_to_message_id {
         state.db.set_reply_to(&saved_user_msg.id, target).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     }
@@ -6708,7 +6718,7 @@ async fn send_to_thread(
         meta.get_or_insert_with(|| json!({}))[SENT_BY_BOT] = json!(true);
     }
     let extra = MessageExtra { thread_id: Some(thread.id.clone()), meta };
-    let saved = state.db.insert_message_as(payload.message_id.as_deref(), &user_msg, &extra).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let saved = super::waiting::save_message(&state, &payload, &user_msg, &extra).await?;
     if let Some(target) = &payload.reply_to_message_id {
         state.db.set_reply_to(&saved.id, target).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     }
