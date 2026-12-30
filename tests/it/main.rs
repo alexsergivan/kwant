@@ -84,6 +84,8 @@ mod busy_promise_in_plain_words_test;
 
 // Groups 5 and 6: a browser step whose answer never came
 mod click_by_number_test;
+mod control_a_step_hits_test;
+mod enter_can_send_test;
 mod lost_browser_answer_test;
 
 // Groups 5 and 6: a hand-off whose turn after a late answer fails, and what waits for it

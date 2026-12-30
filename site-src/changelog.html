@@ -27,18 +27,78 @@ card_art: team
   </div>
 </nav>
 
+<section id="new-01246" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.46</p>
+      <h2>Chats that stay at the newest message when you turn your phone, and answers that come one after the other</h2>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="newest-message-stays-in-view">The newest message stays in view</h3>
+        <p>Turn your phone while a chat shows its newest message, and the chat stays there. With Reduce motion on, kwant also fits its new size at once.</p>
+      </div>
+      <div class="frame">{{shot:v01246-newest-message-stays-in-view|A kwant chat with the bot Ann on a phone held sideways. Ann's newest message, "Every second morning is enough for now", is in view, with the message box below it.}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="checks-that-read-the-answer">Checks that read the answer</h3>
+        <p>When a second bot checks a task that was done in a chat, it can read what the first bot answered there, not only its notes. That gives it more to go on.</p>
+      </div>
+      <div class="frame">{{shot:v01246-checks-that-read-the-answer|The task "Write the shopping list for the picnic", open in kwant. Ann double-checked Cody's task and raised one open risk: "The list is for ten people, not twelve." Cody accepts it. Resolve and Dismiss buttons are below.}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="one-answer-after-the-other">One answer after the other</h3>
+        <p>Send a message while a bot is still making a choice for its last answer, and your message waits for that answer first. So its next reply can build on it.</p>
+      </div>
+      <div class="frame">{{shot:v01246-one-answer-after-the-other|A chat with the bot Ben in kwant. Asked for a picnic poster, Ben picks meadow green, shown as "Decided: Meadow green" with a Change button. Asked for a small basket in the corner, Ben says it's done.}}</div>
+    </div>
+    <div class="rel-also" id="fixes-01246">
+      <h3>Also improved</h3>
+      <div class="rel-areas">
+        <div class="rel-area"><h4>Chat and Inbox</h4><ul><li>When a bot can't start a task it was handed, the chat says so more clearly, with less repetition.</li><li>An error above the message box now stays with the question it belongs to when you step to another.</li><li>The fainter text in a stopped reply, a paused budget and a proposed change is now easier to read.</li><li>When a bot asks you to check something, Needs you makes it easier to see what to do.</li><li>kwant hides keys and passwords in chats and in its own records in a few more cases.</li><li>When a bot stops a chat, a message of yours that waits for a sign-in keeps waiting for its answer.</li><li>Point at a bot that waits for you in the sidebar, and you can read in full what it needs.</li></ul></div>
+        <div class="rel-area"><h4>Bots and teams</h4><ul><li>After the last review round, a bot can answer your question first while the card waits for your choice.</li><li>When a line in a code review is a bit too long, kwant shortens it and keeps the review.</li><li>If kwant can't save your answer, it says so and the question stays open, in Telegram and by email too.</li><li>When a routine has to wait for a sign-in or a new key, its notice and its History say so more clearly.</li><li>On the Routines page, what you type in the add box stays when you turn your phone.</li><li>If the browser stops answering while a bot presses Enter, kwant can ask you to check what happened.</li><li>kwant asks you before a bot pays on a website in one more case.</li><li>kwant checks payment pages more carefully before a bot acts on them.</li><li>After you press Stop, a team on a Framework doesn't start its next step until you write again.</li><li>When a bot hands work to its teammates, it keeps better track of who is still busy in that chat.</li><li>When you write in a task's thread, the bot that handed the task out can read it in its next reply.</li><li>In a team chat, a longer request that matches a bot by only one everyday word now goes to the team's lead.</li><li>If kwant restarts before Continue has sent all the waiting hand-offs, you can press it again.</li><li>A goal that needs fixing keeps your other goals waiting less often.</li><li>When you rename a bot, only its own past messages get the new name, not those of a namesake.</li><li>A bot can look around first and still fetch from GitHub with your connected GitHub account.</li><li>Changing a bot's MCP servers while it works is now handled more reliably.</li><li>A team that works on by itself is clearer about which earlier browser step to check first.</li><li>A few lines about a restart or a stop now spell kwant's name right.</li></ul></div>
+        <div class="rel-area"><h4>Models and usage</h4><ul><li>Bots skip an OpenRouter or NVIDIA account without an API key when they can use another one.</li><li>A bot set to a model by name also runs on that model with a space's own API key, if the provider lists it.</li><li>When an AI account needs an API key and has none, Add key is the main button on its card in Settings.</li><li>When the only API key your bots can use was rejected, kwant tells you to replace that key.</li><li>On a phone, an AI account's name now has the full width in Settings, with its status and switch below it.</li><li>When a model's account has no key, the chat's model picker links straight to that account in Settings.</li></ul></div>
+      </div>
+    </div>
+  </div>
+</section>
+
 <section id="new-01245" class="fgroup">
   <div class="wrap">
     <div class="section-head">
       <p class="kicker">New in 0.12.45</p>
       <h2>A line that says what waits in another chat, and replies that catch up after a stall</h2>
     </div>
-    <ul class="rel-hi">
-      <li id="see-what-waits-in-another-chat">{{icon:wn-waiting}}<h3>See what waits in another chat</h3><p>When a bot waits for you in another chat, the line above the message box says what it's waiting for. So you know what it is before you open it.</p></li>
-      <li id="replies-catch-up-after-a-stall">{{icon:wn-answer}}<h3>Replies catch up after a stall</h3><p>When live updates stall during a long reply, the chat usually catches up by itself. You don't have to reload the page.</p></li>
-      <li id="goals-say-what-happened">{{icon:wn-bot}}<h3>Goals say what happened</h3><p>When a goal's fix is cancelled, stopped or put off, the goal says which it was. Open the goal, and its current work reads Cancelled, Stopped or Not now.</p></li>
-      <li id="reviews-read-more-of-big-pushes">{{icon:wn-approval}}<h3>Reviews read more of big pushes</h3><p>The review before a push reads up to four times as much of a big push, if its model has room for it. More of your code gets a second look before it goes out.</p></li>
-    </ul>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="see-what-waits-in-another-chat">See what waits in another chat</h3>
+        <p>When a bot waits for you in another chat, the line above the message box says what it's waiting for. So you know what it is before you open it.</p>
+      </div>
+      <div class="frame">{{shot:v01245-see-what-waits-in-another-chat|A chat with the bot Ben in kwant. A line above the message box says "Blocked: Pick the day the spring window opens", which waits in another chat, and has an Open button at its end.}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="replies-catch-up-after-a-stall">Replies catch up after a stall</h3>
+        <p>When live updates stall during a long reply, the chat usually catches up by itself. You don't have to reload the page.</p>
+      </div>
+      <div class="frame">{{shot:v01245-replies-catch-up-after-a-stall|A long, finished reply from the bot Cody in kwant: a weekend camping plan with a packing list and a part each for Friday, Saturday and Sunday. It ends with "That’s everything. Have a lovely weekend!"}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="goals-say-what-happened">Goals say what happened</h3>
+        <p>When a goal's fix is cancelled, stopped or put off, the goal says which it was. Open the goal, and its current work reads Cancelled, Stopped or Not now.</p>
+      </div>
+      <div class="frame">{{shot:v01245-goals-say-what-happened|The goal "The shop page opens" in kwant, marked Failing. A box says "The fix was cancelled. Nothing is waiting. If this recovers and breaks again, a bot looks into it." Its current work reads Cancelled.}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="reviews-read-more-of-big-pushes">Reviews read more of big pushes</h3>
+        <p>The review before a push reads up to four times as much of a big push, if its model has room for it. More of your code gets a second look before it goes out.</p>
+      </div>
+      <div class="frame">{{shot:v01245-reviews-read-more-of-big-pushes|A chat with the bot Ann in kwant, with a card named "Before Ann pushes", marked Clear. It says "The review read 57 of 60 files. The other 3 are data, lock, picture or generated files." A list of checks is under it.}}</div>
+    </div>
     <div class="rel-also" id="fixes-01245">
       <h3>Also improved</h3>
       <div class="rel-areas">
