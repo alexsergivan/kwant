@@ -423,13 +423,15 @@ pub fn grok_edit_rules(folder: Option<&Path>, plan_lock: Option<&[String]>) -> V
 
 /// claude's own product features that would work outside kwnt, where the person can't see or
 /// undo them: its scheduler (cron, wake-ups, the `schedule`/`loop` skills, cloud routines), push
-/// notifications, and messaging other claude sessions. kwnt has its own routines and teammates.
+/// notifications, messaging other claude sessions, and its background watches (`Monitor`). kwnt
+/// has its own routines, follow-ups and teammates.
 pub const CLAUDE_DISALLOWED_TOOLS: &[&str] = &[
     "CronCreate",
     "CronDelete",
     "CronList",
     "ScheduleWakeup",
     "RemoteTrigger",
+    "Monitor",
     "PushNotification",
     "ListAgents",
     "SendMessage",
@@ -3432,7 +3434,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
         let [flag, list] = claude_disallowed_args();
         assert_eq!(flag, "--disallowedTools");
         let tools: Vec<&str> = list.split(',').collect();
-        for tool in ["CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "RemoteTrigger", "PushNotification", "Skill(schedule)", "Skill(loop)"] {
+        for tool in ["CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "RemoteTrigger", "Monitor", "PushNotification", "Skill(schedule)", "Skill(loop)"] {
             assert!(tools.contains(&tool), "{tool} missing from {list}");
         }
         // kwnt's own tools and claude's lookups stay usable
