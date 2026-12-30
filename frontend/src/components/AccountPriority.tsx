@@ -345,7 +345,7 @@ export const AccountPriority: React.FC<AccountPriorityProps> = ({
         </div>
       ) : (
         <p className="text-zinc-400" data-none-ready>
-          {groups.notUsed.length === 0 ? 'No AI accounts yet.' : 'No account is ready to use yet. Turn one on or sign in below.'}{' '}
+          {groups.notUsed.length === 0 ? 'No AI accounts yet.' : 'No account is ready to use yet. Each one below shows what it needs.'}{' '}
           {groups.notUsed.length === 0 && onAddAccount && (
             <button type="button" className={linkBtn} onClick={onAddAccount}>
               Add an account
