@@ -66,6 +66,8 @@ export function askAction(
   if (item.kind === 'stopped' && item.human_step_id && item.fix_in === 'tools') return 'tools';
   // routine-run-again: a failed routine run that names its routine starts it again, whatever the server's `action`.
   if (typeof item.status === 'string' && runAgainId({ kind: item.kind, status: item.status, routine_id: item.routine_id })) return 'run_again';
+  // Stuck work has no card to go to, though the server says `decide`: the strip says why, and Mark handled clears it.
+  if (isStuck(item)) return null;
   // A failed hand-off or run retries only through its board task (#700, Ada): no task_id, no Retry,
   // whatever the server says; the person asks the bot again in the thread.
   if (isHandOff(item) && !item.task_id && (item.action === 'retry' || item.action === undefined)) return null;
@@ -92,6 +94,12 @@ export function askAction(
 
 /** A hand-off or routine run (a failed one is pinned as a rank-2 row and shown on its thread's strip). */
 export const isHandOff = (item: Pick<AwayItem, 'kind'>): boolean => item.kind === 'delegation' || item.kind === 'routine_run';
+
+/** A hand-off, or a team's change, that is stuck (never an approval, whatever the server's `action`). */
+export const isStuck = (item: Pick<AwayItem, 'kind'> & { status?: string }): boolean => isHandOff(item) && item.status === 'stuck';
+
+/** The server's words for a hand-off that is only taking long (`fallback_summary`, src/server/away.rs). A stuck change has a line of its own. */
+export const STILL_RUNNING = 'Still running with no result yet';
 
 /** The action's button words (design.md §2, final copy). */
 export const ACTION_LABEL: Record<AskAction, string> = {
@@ -170,6 +178,11 @@ export function askHint(item: Pick<AwayItem, 'kind' | 'status'> & Partial<Pick<A
   if (action === 'run_again' && stoppedByOutage(item)) return OUTAGE_STOPPED_HINT;
   // No button and nothing to clear it with: it clears on its own once handled (Mira's fix 4).
   if (!action && !clearable) return `Write to ${bot} in the chat. This clears once it’s handled.`;
+  if (!action && isStuck(item) && item.summary) {
+    if (item.summary === STILL_RUNNING) return `This clears by itself once ${bot} finishes. Write here to ask how it’s going.`;
+    // The line may already say to write in the chat; the hint doesn't say it twice.
+    return `${/\bwrite in the chat\b/i.test(item.summary) ? '' : `Write to ${bot} here to go on. `}Mark handled only hides this.`;
+  }
   // design.md §2 "no action", for a hand-off: the bot is asked again where the strip shows (its thread, else its chat).
   // A failed routine run never lives in a thread, and asking the bot again doesn't re-run it (Mira, round 2).
   if (!action && item.kind === 'routine_run' && failed(item)) return 'There’s no button for this one. Press Run now on it in Routines, or mark it handled once it’s done.';
@@ -251,7 +264,7 @@ export function failLine(what: AskAction | 'dismiss', err: unknown, bot: string)
 }
 
 /** The ask's full line: the item's own title, whole; its summary when the title is empty or was cut for a row. */
-export function askLine(item: Pick<AwayItem, 'kind' | 'title' | 'summary' | 'question' | 'prepush_hold' | 'kwant_name' | 'check_question'>): string {
+export function askLine(item: Pick<AwayItem, 'kind' | 'title' | 'summary' | 'question' | 'prepush_hold' | 'kwant_name' | 'check_question' | 'check_noun'>): string {
   // errors-said-once B3: the card says what holds the push; this only points there (no card id, no engine text).
   if (item.prepush_hold) return holdLine(item.kwant_name, item.prepush_hold.branch);
   const t = (s?: string | null) => (s ?? '').trim();
@@ -272,17 +285,23 @@ export function askLine(item: Pick<AwayItem, 'kind' | 'title' | 'summary' | 'que
   return bare(title);
 }
 
-/** The advice a stopped notice ends with (`src/server/stopped.rs`), which the band's hint already gives by its button. */
-const RETRY_IN_CHAT = /\s*Retry in the chat sends your message again\.\s*$/;
+/** The advice a stopped notice ends with (`src/server/stopped.rs`, `too_late` in `kept_messages.rs`), which the band's hint already gives by its button. */
+const RETRY_IN_CHAT = /\s*(?:Retry in the chat sends your message again|Send it again in the chat)\.\s*$/;
 
 /**
  * The band's line: the whole line, minus a trailing "Retry in the chat…" when the band has its own Retry (33h, minor d).
  * A run to check first says so after the routine's name; `askLine` keeps the short name for the sidebar's tooltip.
+ * Stuck work says why: a change's own line names the change, a long hand-off's doesn't, so its title goes first.
  */
-export function bandLine(item: Pick<AwayItem, 'kind' | 'status' | 'title' | 'summary' | 'question' | 'prepush_hold' | 'kwant_name' | 'check_question'>, action: AskAction | null): string {
+export function bandLine(item: Pick<AwayItem, 'kind' | 'status' | 'title' | 'summary' | 'question' | 'prepush_hold' | 'kwant_name' | 'check_question' | 'check_noun'>, action: AskAction | null): string {
   if (checkFirst(item)) {
     const name = (item.title ?? '').trim();
     return name ? `${name}: ${CHECK_LINE.charAt(0).toLowerCase()}${CHECK_LINE.slice(1)}` : CHECK_LINE;
+  }
+  const why = isStuck(item) ? (item.summary ?? '').trim() : '';
+  if (why) {
+    const name = (item.title ?? '').trim();
+    return why === STILL_RUNNING && name ? `${name}: ${why.charAt(0).toLowerCase()}${why.slice(1)}` : why;
   }
   const line = askLine(item);
   if (action !== 'retry') return line;

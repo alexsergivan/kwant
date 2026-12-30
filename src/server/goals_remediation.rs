@@ -29,7 +29,7 @@ use crate::db::spaces::SpaceId;
 use crate::db::DbError;
 use crate::server::AppState;
 use serde_json::json;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub const MAX_ATTEMPTS: i64 = 2;
 /// Goals that break within this of each other are one incident (one mission, one decision).
@@ -40,6 +40,9 @@ pub const DAY_MS: i64 = 24 * 60 * 60_000;
 pub const NOTICE_CAP: i64 = 3;
 /// A re-check asked after a fix that nobody answered (the goal paused, say) expires after this.
 pub const RECHECK_TTL_MS: i64 = 30 * 60_000;
+/// How long an attempt that can't be read holds a goal before the goal's timeline says so: a short
+/// database hiccup never shows.
+pub const HELD_MS: i64 = 60 * 60_000;
 /// The most of an Investigate report that is quoted in the timeline and the Fix brief.
 const REPORT_CHARS: usize = 2000;
 const REPORT_READ_BYTES: usize = 16_000;
@@ -208,9 +211,12 @@ pub fn folder_of(state: &AppState, goal: &Goal) -> String {
     crate::server::goals::runner::goal_folder(state, goal).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
+/// Space and resolved folder ([`incident_key`]).
+type IncidentKey = (String, String);
+
 /// What groups goals into one incident: space and resolved folder. A goal with no folder at all is
 /// its own incident, never grouped with unrelated goals.
-fn incident_key(state: &AppState, goal: &Goal) -> (String, String) {
+fn incident_key(state: &AppState, goal: &Goal) -> IncidentKey {
     let folder = folder_of(state, goal);
     (goal.space_id.clone(), if folder.is_empty() { format!("goal:{}", goal.id) } else { folder })
 }
@@ -299,12 +305,17 @@ pub(crate) fn unread_why(e: &DbError) -> String {
 
 /// What the last tick couldn't read ([`Missed`]). In memory: after a restart it is said once more.
 #[derive(Default)]
-pub struct Unread(std::sync::Mutex<BTreeMap<String, String>>);
+pub struct Unread {
+    lines: std::sync::Mutex<BTreeMap<String, String>>,
+    /// Since when each goal is held by an attempt that can't be read ([`say_held`]). A restart starts
+    /// the hour again; that it was said is read from the goal's timeline.
+    held: std::sync::Mutex<HashMap<String, i64>>,
+}
 
 impl Unread {
     /// Logs what this tick couldn't read and the last one could, or couldn't for another reason.
     fn log(&self, missed: Missed) {
-        let mut seen = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut seen = self.lines.lock().unwrap_or_else(|e| e.into_inner());
         for (what, why) in &missed.lines {
             if seen.get(what) != Some(why) {
                 tracing::warn!("goal remediation: {what}: {why}");
@@ -315,6 +326,14 @@ impl Unread {
         } else {
             *seen = missed.lines;
         }
+    }
+
+    /// The ones of `goals`, all that are held now, that have been for [`HELD_MS`]. One that isn't
+    /// among them any more starts again the next time.
+    fn held_long(&self, goals: Vec<(Goal, IncidentKey)>, now: i64) -> Vec<(Goal, IncidentKey)> {
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        *held = goals.iter().map(|(g, _)| (g.id.clone(), held.get(&g.id).copied().unwrap_or(now))).collect();
+        goals.into_iter().filter(|(g, _)| now - held[&g.id] >= HELD_MS).collect()
     }
 }
 
@@ -1035,10 +1054,11 @@ async fn open_remediations(state: &AppState, now: i64, missed: &mut Missed) {
             return;
         }
     };
-    let mut holders: std::collections::HashMap<(String, String), Holder> = std::collections::HashMap::new();
-    // Folders, and whole spaces, whose open attempt can't be read now ([`settle_links`] said so)
-    let mut unread = std::collections::HashSet::new();
-    let mut unread_spaces = std::collections::HashSet::new();
+    let mut holders: HashMap<IncidentKey, Holder> = HashMap::new();
+    // Folders, with the goals whose open attempt can't be read now, and whole spaces with such an
+    // attempt ([`settle_links`] said so)
+    let mut unread: HashMap<IncidentKey, Vec<Goal>> = HashMap::new();
+    let mut unread_spaces = HashSet::new();
     for OpenAttempt { link, space } in &open {
         // Not even its space is known: it could be in any
         let Some(space) = space else { return };
@@ -1058,8 +1078,8 @@ async fn open_remediations(state: &AppState, now: i64, missed: &mut Missed) {
             Some(id) => state.db.get_goal(id).await.ok(),
             None => None,
         };
-        let key = match goal {
-            Some(Some(g)) => incident_key(state, &g),
+        let goal = match goal {
+            Some(Some(g)) => g,
             Some(None) => continue,
             // Without its goal the folder isn't known, only the space
             None => {
@@ -1067,6 +1087,7 @@ async fn open_remediations(state: &AppState, now: i64, missed: &mut Missed) {
                 continue;
             }
         };
+        let key = incident_key(state, &goal);
         let holder = match link {
             Ok(l) if waits.is_some() => holder_of(state, l).await.ok(),
             _ => None,
@@ -1076,11 +1097,12 @@ async fn open_remediations(state: &AppState, now: i64, missed: &mut Missed) {
                 holders.entry(key).or_insert(h);
             }
             None => {
-                unread.insert(key);
+                unread.entry(key).or_default().push(goal);
             }
         }
     }
 
+    let mut held = Vec::new();
     for (goal, due) in keyed {
         let Due { incident_at, attempts, spent, .. } = due;
         let last_failed = due.last.is_some_and(|l| l.outcome.as_deref() == Some("failed"));
@@ -1099,7 +1121,11 @@ async fn open_remediations(state: &AppState, now: i64, missed: &mut Missed) {
             Gate::Go => {}
         }
         // The folder's open remediation can't be read now: look on the next tick
-        if unread.contains(&key) || unread_spaces.contains(goal.space_id.as_str()) {
+        if unread.contains_key(&key) || unread_spaces.contains(goal.space_id.as_str()) {
+            // With one that can be read ahead of it, it would wait for that or join it
+            if !holders.contains_key(&key) {
+                held.push((goal, key));
+            }
             continue;
         }
         match holders.get(&key) {
@@ -1120,6 +1146,43 @@ async fn open_remediations(state: &AppState, now: i64, missed: &mut Missed) {
             }
         }
     }
+    for (goal, key) in state.goals_unread.held_long(held, now) {
+        // With one somewhere in the space too, letting go of the folder's own frees nothing
+        let blockers = unread.get(&key).filter(|_| !unread_spaces.contains(key.0.as_str())).map(Vec::as_slice).unwrap_or_default();
+        say_held(state, &goal, blockers).await;
+    }
+}
+
+/// The goal's timeline says that no fix starts for it, since an open attempt can't be read: once per
+/// incident, never sent. `blockers` are the goals of its folder with such an attempt, none when the
+/// folder isn't known. The one to delete is named only when that lets the folder go.
+async fn say_held(state: &AppState, goal: &Goal, blockers: &[Goal]) {
+    // As in `goal_incident_start`, a `met` ends the incident. What can't be read now is said on a later tick
+    match state.db.last_goal_event_of(&goal.id, &["met", "no_new_fix"]).await {
+        Ok(last) if last.as_deref() != Some("no_new_fix") => {}
+        _ => return,
+    }
+    // No fix would start for it anyway ([`NoMission::NoFixCheck`])
+    if !state.db.goal_checks(&goal.id).await.is_ok_and(|c| !plan_checks(&c).is_empty()) {
+        return;
+    }
+    let detail = match blockers {
+        [one] if can_withdraw(state, &one.id).await => json!({"goal_title": untrusted(&one.title, 200)}),
+        _ => json!({}),
+    };
+    let _ = state.db.add_goal_event(&goal.id, "no_new_fix", "kwant", &detail).await;
+}
+
+/// Whether [`withdraw_for_delete`] can read what it needs of the goal's attempts now: a goal is only
+/// deleted then.
+async fn can_withdraw(state: &AppState, goal_id: &str) -> bool {
+    let Ok(all) = state.db.goal_withdrawals(goal_id).await else { return false };
+    for w in all {
+        if state.db.mission_mates(&w.mission_id, goal_id).await.is_err() {
+            return false;
+        }
+    }
+    true
 }
 
 async fn stop(state: &AppState, goal: &Goal, reason: &'static str, last_failed: bool, incident_at: i64) {
