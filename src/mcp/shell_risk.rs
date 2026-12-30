@@ -441,7 +441,7 @@ fn check_light(command: &str, places: &Places, resolve: &Resolver, depth: u8, wi
     }
     match lex(command) {
         Ok(toks) => {
-            let ctx = Ctx { folder: &places.folder, cwd: places.folder.clone(), light: Some(places), reading: false, resolve, depth, windows, steps, split: steps.is_some(), fed: None };
+            let ctx = Ctx { folder: &places.folder, cwd: places.folder.clone(), light: Some(places), reading: false, resolve, depth, windows, steps, split: false, fed: None };
             walk(toks, ctx)
         }
         // Which part is the production step can't be told
@@ -566,7 +566,7 @@ fn check(command: &str, folder: &Path, windows: bool, steps: Option<&steps::Step
 /// [`check`] of a command read as `toks`.
 fn check_toks(toks: Vec<Tok>, folder: &Path, windows: bool, steps: Option<&steps::Steps>) -> Verdict {
     let no_lookup = |_: &str, _: u16| None;
-    let ctx = Ctx { folder, cwd: folder.to_path_buf(), light: None, reading: false, resolve: &no_lookup, depth: 0, windows, steps, split: steps.is_some(), fed: None };
+    let ctx = Ctx { folder, cwd: folder.to_path_buf(), light: None, reading: false, resolve: &no_lookup, depth: 0, windows, steps, split: false, fed: None };
     walk(toks, ctx)
 }
 

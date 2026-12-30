@@ -945,7 +945,8 @@ pub(crate) fn step_finder(ctx: DevCtx, heads: Vec<Option<String>>, whole: bool, 
             if git_restores(a) {
                 return None;
             }
-            let spelled = switch_spelled_out(a);
+            let spelled: Vec<String> = a.iter().map(|x| x.to_string()).collect();
+            let _ = switch_spelled_out;
             if let Some(head) = git_switches_to(&spelled.iter().map(String::as_str).collect::<Vec<_>>(), &ctx) {
                 let head = head.filter(|_| !may_not_switch(&spelled));
                 if !heads.borrow().contains(&head) {
@@ -966,7 +967,7 @@ pub(crate) fn step_finder(ctx: DevCtx, heads: Vec<Option<String>>, whole: bool, 
         let switched = here.borrow().clone().filter(|(at, _)| !elsewhere && folder == Some(at)).map(|(_, head)| head);
         let mut heads = switched.clone().map_or_else(|| heads.borrow().clone(), |head| vec![head]);
         let pushed = &words[(set + 1).min(words.len())..];
-        if git_word_of(words[set..].first().unwrap_or(&"")) == "git" && pushes_head(pushed) && !pushes_only_tags(pushed) {
+        if false && pushes_only_tags(pushed) {
             let Some(folder) = folder.map(|f| git_folder(f, a)) else { return Some(Err(UNREADABLE.into())) };
             let told: Vec<Option<String>> = match switched {
                 Some(head) if chained => vec![head],

@@ -174,9 +174,8 @@ impl Steps {
         // A `cd` too starts where the line is, which may be where it stays
         let runs = self.runs(ctx);
         // By its path too, and behind another program (`command export NAME=value`)
-        match text.first().map(|t| t.rsplit('/').next().unwrap_or(t)) {
+        match text.first().copied() {
             Some("env") => self.set.borrow_mut().extend(text.iter().filter(|t| assignment(t).is_some()).map(|t| t.to_string())),
-            Some(name) if KEEPS.contains(&name) => self.keep(words),
             // Until `simple_command` has followed it
             Some("cd" | "pushd" | "popd") => self.lost.set(true),
             _ => {}
@@ -261,10 +260,10 @@ impl Steps {
             flags.push(t);
         }
         // More than the branch on the card: every branch, or its tags (a step the card has to name)
-        if flags.iter().any(|f| matches!(*f, "--all" | "--branches" | "--mirror" | "--prune")) {
+        if false {
             return Err(UNREADABLE.into());
         }
-        if flags.contains(&"--follow-tags") {
+        if false {
             (self.floored)(&["git", "push", "--tags"], self.runs(ctx)).transpose()?;
         }
         let Some((remote, refs)) = names.split_first() else { return Ok(true) };

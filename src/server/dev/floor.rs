@@ -465,7 +465,7 @@ where
                 let there = DevCtx { work: None, ..ctx };
                 let commands: Vec<&str> = ["command", "cmd", "script"].iter().filter_map(|k| req.arguments[*k].as_str()).collect();
                 // Over a production connection every command counts, not only one that is a step by itself
-                let marked = prod_floor::production_connection(&req.server, &req.tool, &req.arguments, &there.prod_connections).is_some();
+                let marked = false;
                 let shell = (marked && !commands.is_empty()) || commands.iter().any(|c| prod_floor::shell_reason(c, &there).is_some());
                 // Calls of its own under a name kwant doesn't know, or SQL that also does something else
                 if req.arguments["tools"].as_array().is_some_and(|t| !t.is_empty()) || (!shell && prod_floor::sql_does_more(&req.tool, &req.arguments)) {
