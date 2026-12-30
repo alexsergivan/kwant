@@ -33,9 +33,16 @@ const strings = (text) => [text, text.replace(/\$\{[^{}]*\}/g, ' ')].flatMap((t)
 for (const file of readdirSync(src, { recursive: true }).map((f) => f.replaceAll('\\', '/')).filter((f) => /\.tsx?$/.test(f)).sort()) for (const text of strings(readFileSync(new URL(file, src), 'utf8'))) if (!known.some((all) => text.trim().split(/\s+/).every((c) => all.has(c)))) add(text, file);
 const buttons = [...found.values()].map((b) => ({ classes: b.classes, files: [...b.files].join(', ') }));
 
-// These three have a fainter ground than bg-bad-soft at rest. That is fine only on the near-white surface each one stands on in
-// light, measured in the app; under the mouse they are held to every surface, like the others. A new one takes bg-bad-soft.
-const NEAR_WHITE = { 'components/DelegationCard.tsx': [250, 249, 253], 'components/ThreadBar.tsx': [253, 253, 254], 'components/ReviewItemView.tsx': [248, 247, 252] };
+// This one has a fainter ground than bg-bad-soft at rest. That is fine only with exactly these classes, in this one file, on the
+// near-white surface it stands on in light, measured in the app. Changed or used elsewhere it is held to every surface, like the
+// others, as it is under the mouse. A new one takes bg-bad-soft.
+const NEAR_WHITE = [{ // Roll back
+  file: 'components/ReviewItemView.tsx', on: [248, 247, 252],
+  classes: 'inline-flex items-center justify-center gap-1.5 rounded-xl px-3.5 min-h-[36px] max-md:min-h-[44px] text-meta font-semibold transition-colors kw-focus disabled:cursor-not-allowed border border-bad/40 bg-bad/[0.06] text-bad kw-hover-bad disabled:opacity-50',
+}];
+const ownSurface = ({ classes, files }) => NEAR_WHITE.find((n) => n.file === files && n.classes === classes)?.on;
+// Buttons that were too low for a thumb: at least 44 px on a phone
+const THUMB = ['ChatView', 'DelegationCard', 'EngineAccounts', 'ManageTeamModal', 'ThreadBar'].map((n) => `components/${n}.tsx`);
 
 const over = ([r, g, b, a], under) => [r, g, b].map((v, i) => v * a + under[i] * (1 - a));
 const lum = (c) => {
@@ -72,6 +79,12 @@ export const Page = ({ tone, sure }) => <>
     const lines = buttonClasses(dir).buttons.filter((b) => isRedButton(b.classes.split(' '))).map((b) => b.line);
     assert.deepEqual(lines, [4, 5, 7, 9]);
   } finally { rmSync(dir, { recursive: true }); }
+});
+
+test('"Confirm Delete?" answers the mouse like "Delete Team"', () => {
+  const both = pressed.filter((b) => b.file === 'components/ManageTeamModal.tsx' && /(^| )bg-bad/.test(b.classes));
+  assert.equal(both.length, 2);
+  for (const { classes } of both) assert.match(classes, /(^| )kw-hover-bad( |$)/);
 });
 
 const chrome = findChrome();
@@ -121,6 +134,8 @@ describe('red buttons with the mouse on them', { skip }, () => {
       }
       all.push(one);
     }
+    await page.setViewportSize({ width: 390, height: 800 });
+    for (const [i, button] of (await page.locator('button').all()).entries()) all[i].phone = await look(button);
     await page.close();
     return { all, surfaces };
   }
@@ -136,7 +151,7 @@ describe('red buttons with the mouse on them', { skip }, () => {
     test(`their words can be read (${theme})`, (t) => {
       const bad = [];
       for (const { rest, mouse, classes, files } of seen[theme].all) {
-        const own = theme === 'light' && files.split(', ').map((f) => NEAR_WHITE[f]).find(Boolean);
+        const own = theme === 'light' && ownSurface({ classes, files });
         const still = worst(rest, own ? [own] : seen[theme].surfaces), under = worst(mouse, seen[theme].surfaces);
         t.diagnostic(`${still.toFixed(2)} at rest, ${under.toFixed(2)} under the mouse: ${files}`);
         if (still < 4.5) bad.push(`${still.toFixed(2)} to 1 at rest in ${files}: "${classes}"`);
@@ -151,6 +166,15 @@ describe('red buttons with the mouse on them', { skip }, () => {
       assert.notEqual(mouse.paint, rest.paint, `${files}: nothing changes under the mouse`);
       assert.deepEqual(mouse.place, rest.place, files);
     }
+  });
+
+  test('the ones that were too low are 44 px high on a phone, and only there', () => {
+    const low = [];
+    for (const file of THUMB) for (const { phone, rest, files, classes } of seen.light.all.filter((b) => b.files.split(', ').includes(file))) {
+      if (phone.place[1] < 44) low.push(`${phone.place[1]} px in ${files}: "${classes}"`);
+      assert.ok(rest.place[1] < 44, `${files}: ${rest.place[1]} px high on a wide screen`);
+    }
+    assert.deepEqual(low, []);
   });
 
   test('a switched-off one does not answer the mouse', () => {
