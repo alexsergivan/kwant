@@ -373,6 +373,8 @@ impl Database {
         db.migrate_routine_mail().await?;
         // browser-outage-cause: why a run stopped (`browser_down`); add-only, after every routine_runs rebuild (cb2a, cb2b)
         db.migrate_run_cause().await?;
+        // A run whose steps did more than read (add-only, after the same rebuilds)
+        db.migrate_run_acted().await?;
         // 0.9.0 P5: tool notes (add-only)
         db.migrate_tool_notes().await?;
         // 0.9.0 P1: mission watches and their checks (add-only)

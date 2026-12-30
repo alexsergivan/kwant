@@ -423,6 +423,33 @@ async fn a_push_the_floor_calls_a_deploy_says_it_has_a_push() {
     }
 }
 
+/// Each other step has a row of its own, with the sentence its own card has. No other row repeats it.
+#[tokio::test]
+async fn a_card_names_every_other_step() {
+    let also = |card: &Value| -> Vec<String> {
+        let rows = card["prod_floor"]["blast"].as_array().unwrap();
+        rows.iter().filter(|r| r[0] == "Also").map(|r| r[1].as_str().unwrap().to_string()).collect()
+    };
+    let push = "git push sends new commits to main.";
+    for (command, kind, want) in [
+        ("git push origin main && fly deploy", "deploy_migration", vec![push]),
+        ("rm -rf uploads; git push origin main; fly deploy", "destructive", vec![push, "fly deploy ships the app."]),
+        ("fly deploy", "deploy_migration", vec![]),
+        ("git push heroku main", "deploy_migration", vec![]),
+    ] {
+        let env = setup().await;
+        let card = card_of(&env, bash_in(&env, command)).await;
+        assert_eq!(card["prod_floor"]["kind"], kind, "{command}: {card}");
+        assert_eq!(also(&card), want, "{command}: {card}");
+        let changes = card["prod_floor"]["blast"].as_array().unwrap().iter().any(|r| r[0] == "What changes");
+        assert_eq!(changes, command == "git push heroku main", "{command}: {card}");
+        assert_eq!(card["grant"].is_object(), want.is_empty(), "{command}: {card}");
+        // A command on the person's computer has the same card
+        let (_, own) = kwnt::server::dev::floor::for_shell(&env.state.db, &env.a, command, &bot_folder(&env)).await.expect(command);
+        assert_eq!(also(&json!({"prod_floor": own})), want, "{command}: {own}");
+    }
+}
+
 #[tokio::test]
 async fn a_github_write_to_main_says_it_has_a_push() {
     let env = setup().await;
