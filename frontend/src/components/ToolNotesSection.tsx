@@ -1,6 +1,6 @@
 // 0.9.0 P5: "Notes from bots" at the top of Connections. Bots file notes about their tools; the
 // person edits, marks fixed, reopens or deletes them. Design: release-090/designs/p5-tool-notes.md.
-import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Check, CircleX, Ellipsis, Pencil, Plus, StickyNote, Trash2, Undo2, X, Zap, CirclePlus } from 'lucide-react';
 import { relativeTime } from '../away';
 import { useEscapeLayer } from '../escape';
@@ -307,10 +307,30 @@ export interface NoteRowProps {
   editError?: string | null;
 }
 
-/** The desktop ⋯ menu (Open where it happened · Copy text · Delete). */
-const RowMenu: React.FC<{ n: ToolNote; onClose: () => void; onWhere?: () => void; onCopy: () => void; onDelete: () => void }> = ({ n, onClose, onWhere, onCopy, onDelete }) => {
+/** When the list is read again and the line with the focus goes, the line in its place takes the focus, else the last one. */
+function usePassLineOn(menu: React.RefObject<HTMLElement | null>) {
+  const lines = useRef<HTMLElement[]>([]);
+  // Read while rendering: once the line is gone, the focus is already on <body>.
+  const had = typeof document === 'undefined' ? null : document.activeElement;
+  useLayoutEffect(() => {
+    const at = lines.current.indexOf(had as HTMLElement);
+    lines.current = [...(menu.current?.querySelectorAll<HTMLElement>('button') ?? [])];
+    if (at < 0 || had?.isConnected || document.activeElement !== document.body) return;
+    lines.current[Math.min(at, lines.current.length - 1)]?.focus();
+  });
+}
+
+/** The desktop ⋯ menu (Open where it happened · Copy text · Delete). `opener` is its ⋯ button. */
+const RowMenu: React.FC<{ n: ToolNote; opener: React.RefObject<HTMLButtonElement | null>; onClose: () => void; onWhere?: () => void; onCopy: () => void; onDelete: () => void }> = ({ n, opener, onClose, onWhere, onCopy, onDelete }) => {
   const ref = useRef<HTMLDivElement>(null);
-  useEscapeLayer(ref, true, onClose);
+  // Closes and gives the focus back, unless it is already somewhere else. A click outside only closes: the click decides.
+  const leave = () => {
+    const active = document.activeElement;
+    if (!active || active === document.body || ref.current?.contains(active)) opener.current?.focus();
+    onClose();
+  };
+  useEscapeLayer(ref, true, leave);
+  usePassLineOn(ref);
   // The newest one, so that a new drawing doesn't run the effect below again: it moves the focus.
   const close = useRef(onClose);
   close.current = onClose;
@@ -324,11 +344,11 @@ const RowMenu: React.FC<{ n: ToolNote; onClose: () => void; onWhere?: () => void
   return (
     <div ref={ref} role="menu" aria-label={`Actions for ${toolLabel(n)}`} className="absolute right-0 top-full mt-1 z-30 w-56 rounded-xl border border-zinc-700 bg-zinc-900 p-1.5 shadow-xl shadow-black/40">
       {onWhere && (
-        <button type="button" role="menuitem" className={`${item} text-zinc-100`} onClick={() => (onClose(), onWhere())}>
+        <button type="button" role="menuitem" className={`${item} text-zinc-100`} onClick={() => (leave(), onWhere())}>
           Open where it happened
         </button>
       )}
-      <button type="button" role="menuitem" className={`${item} text-zinc-100`} onClick={() => (onClose(), onCopy())}>
+      <button type="button" role="menuitem" className={`${item} text-zinc-100`} onClick={() => (leave(), onCopy())}>
         Copy text
       </button>
       <button type="button" role="menuitem" className={`${item} text-bad`} onClick={() => (onClose(), onDelete())}>
@@ -350,6 +370,7 @@ export const NoteSheet: React.FC<{
   const id = useId();
   const ref = useRef<HTMLDivElement>(null);
   useEscapeLayer(ref, true, onClose, { modal: true });
+  usePassLineOn(ref);
   const fixed = n.state === 'fixed';
   const row = `w-full flex items-center gap-3 h-[52px] px-4 text-left text-ui border-t border-zinc-800 hover:bg-zinc-800/60 ${focusRing}`;
   const run = (f?: () => void) => () => (onClose(), f?.());
@@ -392,19 +413,19 @@ export const NoteRow: React.FC<NoteRowProps> = ({ n, now, phone, readOnly, mode,
   const label = `${fixed ? 'Fixed' : KIND_LABEL[n.kind]}: ${toolLabel(n)}`;
   const editing = mode === 'edit' && !readOnly;
   // S1: when the editor closes (Esc, Cancel or Save), keyboard focus goes back to this note's
-  // "Edit note" button (⋯ on the phone) instead of falling to <body>.
+  // "Edit note" button (⋯ on the phone) instead of falling to <body>. "Delete this note?" gives it back to ⋯.
   const rowRef = useRef<HTMLLIElement>(null);
   const editBtn = useRef<HTMLButtonElement>(null);
   const moreBtn = useRef<HTMLButtonElement>(null);
-  const wasEditing = useRef(editing);
+  const was = useRef(mode);
   useEffect(() => {
-    const closed = wasEditing.current && !editing;
-    wasEditing.current = editing;
-    if (!closed || mode !== 'view') return;
+    const before = was.current;
+    was.current = mode;
+    if (before === 'view' || mode !== 'view') return;
     const active = document.activeElement;
     if (active && active !== document.body && !rowRef.current?.contains(active)) return;
-    (editBtn.current ?? moreBtn.current)?.focus();
-  }, [editing, mode]);
+    ((before === 'edit' && editBtn.current) || moreBtn.current)?.focus();
+  }, [mode]);
   return (
     <li
       ref={rowRef}
@@ -478,10 +499,10 @@ export const NoteRow: React.FC<NoteRowProps> = ({ n, now, phone, readOnly, mode,
                 <button ref={editBtn} type="button" className={iconBtn} aria-label="Edit note" onClick={() => onMode('edit')}>
                   <Pencil size={14} aria-hidden="true" />
                 </button>
-                <button type="button" className={iconBtn} aria-label="More actions for this note" aria-haspopup="menu" aria-expanded={menuOpen} onClick={() => onMenu(!menuOpen)}>
+                <button ref={moreBtn} type="button" className={iconBtn} aria-label="More actions for this note" aria-haspopup="menu" aria-expanded={menuOpen} onClick={() => onMenu(!menuOpen)}>
                   <Ellipsis size={16} aria-hidden="true" />
                 </button>
-                {menuOpen && <RowMenu n={n} onClose={() => onMenu(false)} onWhere={where} onCopy={() => onCopy(n)} onDelete={() => onMode('confirm')} />}
+                {menuOpen && <RowMenu n={n} opener={moreBtn} onClose={() => onMenu(false)} onWhere={where} onCopy={() => onCopy(n)} onDelete={() => onMode('confirm')} />}
               </>
             )}
           </div>
