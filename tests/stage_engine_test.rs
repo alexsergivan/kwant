@@ -157,7 +157,11 @@ async fn setup() -> Env {
 }
 
 async fn add_bot(env: &Env, name: &str, title: &str) -> String {
-    let (s, v) = call(&env.app, "POST", "/api/kwants", Some(json!({"name": name, "title": title, "persona_prompt": "", "soul": "", "avatar_sprite": "default", "driver_type": "cli", "preferred_model": "claude"}))).await;
+    add_described_bot(env, name, title, "").await
+}
+
+async fn add_described_bot(env: &Env, name: &str, title: &str, about: &str) -> String {
+    let (s, v) = call(&env.app, "POST", "/api/kwants", Some(json!({"name": name, "title": title, "persona_prompt": about, "soul": "", "avatar_sprite": "default", "driver_type": "cli", "preferred_model": "claude"}))).await;
     assert!(s.is_success(), "{s} {v}");
     v["id"].as_str().or(v["kwant"]["id"].as_str()).unwrap().to_string()
 }
@@ -169,12 +173,18 @@ async fn team(env: &Env, team: &str, bots: &[(&str, &str)]) -> (String, String, 
     for (n, title) in bots {
         ids.push(add_bot(env, n, title).await);
     }
+    let (team_id, channel) = team_of(env, team, &ids).await;
+    (team_id, channel, ids)
+}
+
+/// A team of the bots `ids`, led by the first; returns the team and its channel.
+async fn team_of(env: &Env, team: &str, ids: &[String]) -> (String, String) {
     let (s, v) = call(&env.app, "POST", "/api/teams", Some(json!({"name": team, "lead_kwant_id": ids[0], "member_kwants": ids}))).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     let team_id = v["id"].as_str().or(v["team"]["id"].as_str()).expect("the team's id").to_string();
     let (_, channels) = call(&env.app, "GET", "/api/channels", None).await;
     let channel = channels.as_array().unwrap().iter().find(|c| c["name"] == format!("team-{team}").as_str()).unwrap()["id"].as_str().unwrap().to_string();
-    (team_id, channel, ids)
+    (team_id, channel)
 }
 
 async fn say_in(env: &Env, channel: &str, prompt: &str) {
@@ -681,6 +691,72 @@ async fn a_new_request_in_a_plain_team_keeps_its_keyword_pick() {
     let got = who_gets(&env, &team_id, &channel, TODO_CLI, &names).await;
     assert_eq!(got, ["Gl87QA"], "no Framework steps here, so the words pick QA as before");
     assert!(changes(&env, &team_id).await.is_empty(), "no change record");
+}
+
+// --- one everyday word doesn't pick the bot ---
+
+/// A plain team (no Framework steps) of two: `<p>Lead` (Producer) leads, and `<p><name>` has a title
+/// and a description. Returns the team, its chat and the bots' names, lead first.
+async fn described_team(env: &Env, p: &str, (name, title, about): (&str, &str, &str)) -> (String, String, Vec<String>) {
+    let names = vec![format!("{p}Lead"), format!("{p}{name}")];
+    let ids = [add_bot(env, &names[0], "Producer").await, add_described_bot(env, &names[1], title, about).await];
+    let (team_id, channel) = team_of(env, &format!("ow-{}", p.to_lowercase()), &ids).await;
+    env.state.db.set_team_instructions(&team_id, "Keep replies short.").await.unwrap();
+    (team_id, channel, names)
+}
+
+/// The latest "Who answers" reason and basis saved in the chat.
+async fn last_route(env: &Env, channel: &str) -> (String, String) {
+    let all = messages(env, channel).await;
+    let meta = all.iter().rev().find_map(|m| {
+        let v: Value = serde_json::from_str(m.meta.as_deref()?).ok()?;
+        v.get("routing").filter(|r| r.is_object()).cloned()
+    });
+    let r = meta.expect("a saved route");
+    (r["basis"].as_str().unwrap_or_default().into(), r["reason"].as_str().unwrap_or_default().into())
+}
+
+const NEW_GAME: &str = "Come up with a completely new garden game concept, do deep research on what players enjoy, then build the first playable version";
+
+/// "…do deep research on…" in a long request for a new game goes to the lead, not to the analyst
+/// whose role list has "research"; "Who answers" says why.
+#[tokio::test]
+async fn a_new_request_with_one_role_word_goes_to_the_lead() {
+    let env = setup().await;
+    let (team_id, channel, names) = described_team(&env, "Ow1", ("Tally", "Retention & Revenue Analyst", "Says what keeps players coming back.")).await;
+
+    let got = who_gets(&env, &team_id, &channel, NEW_GAME, &names).await;
+    assert_eq!(got, ["Ow1Lead"], "one everyday word doesn't pick the analyst");
+    let (basis, reason) = last_route(&env, &channel).await;
+    assert_eq!(basis, "lead");
+    assert_eq!(reason, "Only the word \"research\" pointed to Ow1Tally, so it went to the team lead, Ow1Lead (Producer)");
+}
+
+/// "does not work properly" goes to the lead, not to the builder whose description says "properly
+/// licensed".
+#[tokio::test]
+async fn a_complaint_with_one_description_word_goes_to_the_lead() {
+    let env = setup().await;
+    let (team_id, channel, names) = described_team(&env, "Ow2", ("Mason", "Level Builder", "Places properly licensed plants and rocks.")).await;
+
+    let got = who_gets(&env, &team_id, &channel, "Tilting the watering can on the phone does not work properly", &names).await;
+    assert_eq!(got, ["Ow2Lead"], "\"properly\" says nothing about whose work it is");
+}
+
+/// The same analyst keeps what is theirs: named in the message, a short request, a question.
+#[tokio::test]
+async fn one_role_word_still_picks_the_specialist_when_named_short_or_asked() {
+    let env = setup().await;
+    let (team_id, channel, names) = described_team(&env, "Ow3", ("Tally", "Retention & Revenue Analyst", "Says what keeps players coming back.")).await;
+
+    for prompt in [
+        format!("@Ow3Tally {NEW_GAME}"),
+        "Research three rival garden games".into(),
+        "What does the research say about how long players stay in garden games, and which rewards bring them back?".into(),
+    ] {
+        let got = who_gets(&env, &team_id, &channel, &prompt, &names).await;
+        assert_eq!(got, ["Ow3Tally"], "{prompt}");
+    }
 }
 
 // --- df6c: "Steps for your next message" ---

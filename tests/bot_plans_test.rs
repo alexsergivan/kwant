@@ -418,7 +418,7 @@ async fn a_never_list_step_refuses_the_whole_plan() {
         (json!({"tool": "computer_use", "args": {}}), "Where bots browse and run commands"),
         (json!({"tool": "mcp_install", "args": {}}), "Tool servers are installed by the person"),
         (json!({"tool": "agent_tools_toggle", "args": {}}), "own tools on or off"),
-        (json!({"tool": "auth_mode_set", "args": {}}), "How people sign in to kwnt"),
+        (json!({"tool": "auth_mode_set", "args": {}}), "How people sign in to kwant"),
         (json!({"tool": "payment_send", "args": {}}), "a bot never spends their money"),
         (json!({"tool": "send_email", "args": {}}), "never sends mail"),
         (json!({"tool": "delete_history", "args": {}}), "never deletes them"),

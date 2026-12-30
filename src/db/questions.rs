@@ -346,6 +346,22 @@ impl Database {
             .await?;
         Ok(())
     }
+
+    /// Merges `patch` into a pause notice's `meta` if nobody carried the notice on yet and its last
+    /// try is still number `tries` (see [`crate::server::budget`]). One write, so of two at the same
+    /// moment one gets `true`.
+    pub async fn claim_pause(&self, message_id: &str, tries: Option<i64>, patch: &serde_json::Value) -> Result<bool, DbError> {
+        let done = sqlx::query(
+            "UPDATE messages SET meta = json_patch(meta, ?) \
+             WHERE id = ? AND COALESCE(json_extract(meta, '$.resumed'), 0) = 0 AND json_extract(meta, '$.tries') IS ?",
+        )
+        .bind(patch.to_string())
+        .bind(message_id)
+        .bind(tries)
+        .execute(&self.pool)
+        .await?;
+        Ok(done.rows_affected() == 1)
+    }
 }
 
 #[cfg(test)]
