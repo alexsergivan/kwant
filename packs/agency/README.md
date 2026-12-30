@@ -21,8 +21,7 @@ You can skip these. The team then asks you once in its chat.
 
 ## Starts with
 
-- Connect email: so Clients, Leads and Billing can read client mail, new enquiries and invoice emails. Read-only (IMAP). Done when an IMAP source in Loose ends checks OK.
-- Connect Gmail or Outlook (optional): drafts are saved in your mail app, still unsent. Done when a Gmail or Outlook app connection is active.
+- Connect email: so Clients, Leads and Billing can read client mail, new enquiries and invoice emails. Connect Gmail or Outlook; drafts are saved there, still unsent. Done when a Gmail or Outlook app connection is active.
 
 ## Routines (off until you turn them on)
 
