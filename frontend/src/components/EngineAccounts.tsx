@@ -951,7 +951,7 @@ const AccountRow: React.FC<{
                 >
                   Remove
                 </button>
-                <button type="button" onClick={() => setConfirmDelete(false)} className={quietBtn}>
+                <button type="button" onClick={() => setConfirmDelete(false)} className={`${quietBtn} max-sm:min-h-[44px]`}>
                   Keep
                 </button>
               </>

@@ -190,7 +190,7 @@ export const DelegationCard: React.FC<DelegationCardProps> = ({ meta, text, mess
             type="button"
             onClick={() => onOpenThread(meta)}
             aria-label={asks ? `Go to ${meta.specialist_name}'s thread` : undefined}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-meta font-medium text-sky-300 bg-sky-500/10 border border-sky-500/30 hover:bg-sky-500/20 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 ${asks ? 'max-sm:min-h-[44px] max-sm:px-3.5' : ''}`}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-meta font-medium text-sky-300 bg-sky-500/10 border border-sky-500/30 hover:bg-sky-500/20 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 max-sm:min-h-[44px] ${asks ? 'max-sm:px-3.5' : ''}`}
           >
             <ExternalLink size={12} aria-hidden="true" />
             {asks ? 'Go to it' : `Open ${meta.specialist_name}'s thread`}
