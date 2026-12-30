@@ -133,6 +133,9 @@ mod review_rounds_used_up_test;
 // Groups 5 and 6: a hand-off that waits for another one's result, and goes on by itself
 mod parked_task_moves_on_test;
 
+// Groups 5 and 6: a question kwant answers from the person's standing yes to the same update
+mod yes_once_for_the_same_update_test;
+
 // Groups 5 and 6: the turn with the person's answer can't begin, and what waits for its result
 mod answer_whose_turn_cant_begin_test;
 

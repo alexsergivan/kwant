@@ -5,6 +5,7 @@ import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useFocusAfterRender } from '../focusAfterRender';
 import { AlertTriangle, CheckCheck, Loader2, RotateCcw, ShieldCheck, ShieldOff, Undo2 } from 'lucide-react';
 import { AlwaysAllowed, alwaysAllowedApi, andList, grantName, grantRowParts, grantText, grantWhere, takeBackAllTeamNote, teamGrantCounts } from '../alwaysAllowed';
+import { untilText } from '../standingYes';
 import { GrantWords } from './GrantWords';
 import { relativeTime } from '../away';
 import {
@@ -341,6 +342,8 @@ export const AlwaysAllowedList: React.FC<{
         one
           ? one.scope === 'team'
             ? `Taken back. Every bot in ${one.team_name} asks again before ${grantText(grantRowParts(one))}.`
+            : one.kind === 'update'
+            ? `Taken back. ${kwantName} asks again before ${grantText(grantRowParts(one))}.`
             : one.scope === 'bot'
             ? `Taken back. ${kwantName} asks again before ${grantText(grantRowParts(one))} ${grantWhere(one)}.`
             : `Taken back. ${kwantName} asks again before it can ${grantName(one).toLowerCase()} ${grantWhere(one)}.`
@@ -355,7 +358,8 @@ export const AlwaysAllowedList: React.FC<{
         return next ?? headingRef.current;
       });
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Couldn’t take that back. Try again.');
+      // A standing yes says the same here as in the chat
+      setError(e instanceof Error && one?.kind !== 'update' ? e.message : 'Couldn’t take that back. Try again.');
     } finally {
       setBusy(null);
     }
@@ -419,7 +423,9 @@ export const AlwaysAllowedList: React.FC<{
         </p>
       )}
       <p className="text-meta text-zinc-500">
-        {list.some((g) => g.scope === 'bot' || g.scope === 'team')
+        {list.some((g) => g.kind === 'update')
+          ? 'You allowed these yourself. Each one goes ahead without a card where it says, also after kwant restarts.'
+          : list.some((g) => g.scope === 'bot' || g.scope === 'team')
           ? 'You answered Always allow on these. Each one runs without a card where it says, also after kwant restarts.'
           : 'You answered Always allow on these. Each one runs without a card in that conversation only, also after kwant restarts.'}
       </p>
@@ -429,7 +435,8 @@ export const AlwaysAllowedList: React.FC<{
           const tool = grantName(g);
           const words = grantRowParts(g);
           const where = grantWhere(g);
-          const when = g.created_at ? relativeTime(g.created_at, now) : '';
+          // The one kind that ends by itself says when, not since when
+          const when = g.until ? untilText(g.until) : g.created_at ? `allowed ${relativeTime(g.created_at, now)}` : '';
           const full = g.created_at && !Number.isNaN(Date.parse(g.created_at)) ? new Date(g.created_at).toLocaleString() : undefined;
           return (
             <li key={key} className="flex items-center justify-between gap-3 p-2.5" data-always-allowed-row>
@@ -442,8 +449,8 @@ export const AlwaysAllowedList: React.FC<{
                   {when && (
                     <>
                       {' · '}
-                      <time dateTime={g.created_at} title={full ? `Allowed ${full}` : undefined} className="whitespace-nowrap">
-                        allowed {when}
+                      <time dateTime={g.until ?? g.created_at} title={full ? `Allowed ${full}` : undefined} className="whitespace-nowrap">
+                        {when}
                       </time>
                     </>
                   )}

@@ -112,6 +112,7 @@ pub mod inbox_done;
 pub mod inbox_pockets;
 pub mod isolated_folders_routes;
 pub mod always_allowed;
+pub mod standing_yes;
 pub mod approval_modes;
 pub mod passwords;
 pub mod loose_ends_owner;
