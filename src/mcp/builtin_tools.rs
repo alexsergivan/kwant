@@ -850,7 +850,11 @@ pub fn expand_home(path: &str) -> Option<PathBuf> {
 /// The paragraph a claude CLI bot reads about its own tools under `approvals`. What to do about
 /// a step (do it, or let the card ask) is in the "[Approvals]" block every engine gets
 /// (`drivers::approvals_block`); this one only says which calls show a card.
-pub fn prompt_block(folder: Option<&Path>, approvals: super::Approvals) -> String {
+///
+/// Claude Code offers WebFetch itself, or only inside its Agent tool's `web-fetch` helper (seen on
+/// 2.1.358, which does either), and kwnt can't tell which before the turn starts: the text holds
+/// for both. `helpers`: whether this turn may start one (`ToolApprover::refuses_subagents`).
+pub fn prompt_block(folder: Option<&Path>, approvals: super::Approvals, helpers: bool) -> String {
     use super::Approvals;
     let place = match (folder, approvals) {
         (Some(f), Approvals::Off) => format!("Your working folder is {}.", f.display()),
@@ -874,8 +878,14 @@ pub fn prompt_block(folder: Option<&Path>, approvals: super::Approvals) -> Strin
               step is waiting: carry on with the rest, and end your result with \"Waiting for your OK: \" and the step. If they deny it, say what \
               you would have done.",
     };
+    let helper = if helpers {
+        ", else with the Agent tool's `web-fetch` helper if it has one (give it the full address and your question)"
+    } else {
+        ""
+    };
     format!(
-        "\n\n[Your tools]\nYou can search the web (WebSearch) and read web pages (WebFetch) whenever it helps; cite the pages you used. \
+        "\n\n[Your tools]\nYou can search the web (WebSearch) and read web pages whenever it helps: with WebFetch if it is in your \
+         tool list{helper}. Cite the pages you used. \
          WebFetch returns a summary of a page's text, not its HTML: for tags and attributes (meta description, canonical, \
          alt text, structured data) use kwnt's `page_source` tool when you have it, else curl in Bash. \
          {place} {cards}{wait}"
@@ -893,6 +903,29 @@ mod tests {
         std::fs::create_dir_all(ws.join("src")).unwrap();
         let canon = ws.canonicalize().unwrap();
         (tmp, canon)
+    }
+
+    /// tool-note-names-the-page-helper: Claude Code offers WebFetch itself or only through the
+    /// Agent tool's helper, so the note names both; a turn that can't start a helper isn't sent to one
+    #[test]
+    fn the_note_names_both_ways_to_read_a_page() {
+        use super::super::Approvals;
+        let (_tmp, ws) = folder();
+        for approvals in [Approvals::Ask, Approvals::Smart, Approvals::Off] {
+            for place in [Some(ws.as_path()), None] {
+                let both = prompt_block(place, approvals, true);
+                assert!(
+                    both.contains("with WebFetch if it is in your tool list, else with the Agent tool's `web-fetch` helper if it has one"),
+                    "{approvals:?}: {both}"
+                );
+                let alone = prompt_block(place, approvals, false);
+                assert!(alone.contains("with WebFetch if it is in your tool list. Cite the pages you used."), "{approvals:?}: {alone}");
+                assert!(!alone.contains("web-fetch") && !alone.contains("Agent tool"), "{approvals:?}: {alone}");
+                for note in [both, alone] {
+                    assert!(note.contains("WebFetch returns a summary of a page's text, not its HTML"), "{approvals:?}: {note}");
+                }
+            }
+        }
     }
 
     #[test]
