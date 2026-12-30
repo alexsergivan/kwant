@@ -412,9 +412,10 @@ bot's approvals are `off`, or `smart` and the server marks the tool `readOnlyHin
    is `host`, `program`, `app_tool` or `prod_floor`), it covers that for this kwant in every chat, or
    for every kwant in the team when they also carry `grant_team` (`{id, name}`). Without `grant` it
    covers that tool in that conversation (the thread, else the channel, else the direct chat). For a
-   payment, a lock, door or alarm, or a production step without `grant`, it allows the one call and
-   stores nothing. See [approvals.md](approvals.md). The person sees each one, and takes it back, in
-   the bot's settings; both routes are person-only:
+   tool that runs other app actions, it covers only the action on the card. For a payment, a lock,
+   door or alarm, or a production step without `grant`, it allows the one call and stores nothing.
+   See [approvals.md](approvals.md). The person sees each one, and takes it back, in the bot's
+   settings; both routes are person-only:
    - `GET /api/kwants/:id/always-allowed` →
      `[{"tool_name","conversation","conversation_kind":"thread"|"channel"|"direct"|"unknown","conversation_label","created_at"}]`,
      newest first (`conversation_label` is the thread's title, `#<channel>` or `your chat`). Each row
@@ -422,7 +423,8 @@ bot's approvals are `off`, or `smart` and the server marks the tool `readOnlyHin
      `target` and `label`, and `conversation` is null.
    - `DELETE /api/kwants/:id/always-allowed` with `{"conversation","tool_name"}` takes back that
      one, with `{"id"}` a `bot` or `team` row (a `team` one for the whole team), with `{}` all of
-     them, the team ones that cover this kwant included → `{"revoked": <count>, "always_allowed": [...what is left]}`.
+     them, the team ones that cover this kwant included → `{"revoked": <count>, "always_allowed": [...what is left], "still_allowed"}`.
+     `still_allowed` is true when another answer still covers something the one taken back did.
      An empty body or only one of the two fields is `400`. The next call asks again, no restart
      needed. Deleting the bot, or its thread or channel, removes its answers too.
    On a Home Assistant server (its test or kwnt's last connection got `serverInfo.name`
@@ -433,6 +435,8 @@ bot's approvals are `off`, or `smart` and the server marks the tool `readOnlyHin
    `"home_always_ask": true` (not `always_ask`, which means a turn kwnt started) and
    `"home_reason": "Locks, doors, garage doors, gates and alarms always ask. Always allow isn’t offered for them."`; the card offers no `always_allow`, and
    one sent anyway, like `allow_once`, runs that call only and stores nothing.
+   A change to a file that sets what a bot's tools may do (see [approvals.md](approvals.md)) gets a
+   card the same way, with the reason in `details.settings_reason` and no `always_allow`.
    With Flight School on (`flight_school`), a bot below `act` for the task it works gets a card for calls
    its tier doesn't allow even with approvals `off` or a smart Allow, with `details.tier_reason`; see
    [mission-control.md](mission-control.md) §14.

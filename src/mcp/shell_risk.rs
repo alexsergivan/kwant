@@ -15,6 +15,9 @@ use super::{
 use crate::server::dev::web_guidance::{PACKAGE, VERSION};
 use std::path::{Path, PathBuf};
 
+mod steps;
+pub use steps::{beyond_steps, remote_beyond, Floored, UNREADABLE};
+
 /// One word as the shell will pass it on, quotes removed.
 #[derive(Debug, Clone, Default)]
 struct Word {
@@ -376,6 +379,9 @@ struct Ctx<'a> {
     /// Judged as on Windows, where an unquoted `\` hides a path ([`escape_hides_the_path`]).
     /// `cfg!(windows)`; tests set it to check the rule on every system.
     windows: bool,
+    /// Set by [`beyond_steps`]: a production step the person's answer covers doesn't ask, and
+    /// everything else that would is noted there.
+    steps: Option<&'a steps::Steps>,
 }
 
 /// A host name lookup, as [`super::fetch_risk::fetch_risk_with`] takes it.
@@ -403,7 +409,7 @@ fn classify_in_on(command: &str, places: &Places, resolve: &Resolver, windows: b
     if matches!(strict, SmartVerdict::Allow(_)) {
         return strict;
     }
-    match check_light(command, places, resolve, 0, windows) {
+    match check_light(command, places, resolve, 0, windows, None) {
         Ok(()) => SmartVerdict::Allow("works in the space's folders and does nothing risky".into()),
         Err(why) => SmartVerdict::Ask(why),
     }
@@ -412,7 +418,7 @@ fn classify_in_on(command: &str, places: &Places, resolve: &Resolver, windows: b
 /// How many `bash -c "…"` levels [`check_light`] reads into.
 const LIGHT_DEPTH: u8 = 3;
 
-fn check_light(command: &str, places: &Places, resolve: &Resolver, depth: u8, windows: bool) -> Verdict {
+fn check_light(command: &str, places: &Places, resolve: &Resolver, depth: u8, windows: bool, steps: Option<&steps::Steps>) -> Verdict {
     if depth >= LIGHT_DEPTH {
         return Err("it nests commands deeper than kwnt reads".into());
     }
@@ -421,9 +427,11 @@ fn check_light(command: &str, places: &Places, resolve: &Resolver, depth: u8, wi
     }
     match lex(command) {
         Ok(toks) => {
-            let ctx = Ctx { folder: &places.folder, cwd: places.folder.clone(), light: Some(places), reading: false, resolve, depth, windows };
+            let ctx = Ctx { folder: &places.folder, cwd: places.folder.clone(), light: Some(places), reading: false, resolve, depth, windows, steps };
             walk(toks, ctx)
         }
+        // Which part is the production step can't be told
+        Err(_) if steps.is_some() => Err(steps::UNREADABLE.into()),
         Err(_) => loose_scan(command, places),
     }
 }
@@ -439,7 +447,7 @@ fn classify_on(command: &str, folder: &Path, windows: bool) -> SmartVerdict {
     if is_web_guidance_lookup(command) {
         return SmartVerdict::Allow(format!("only looks up Modern Web Guidance with the pinned {PACKAGE}@{VERSION}"));
     }
-    match check(command, folder, windows) {
+    match check(command, folder, windows, None) {
         Ok(()) => SmartVerdict::Allow("runs inside the bot's folder and does nothing risky".into()),
         Err(why) => SmartVerdict::Ask(why),
     }
@@ -492,7 +500,7 @@ const GIT_READS: &[&str] = &[
 /// but `/dev/null`. Anything else is `false` (and goes on to ask).
 pub fn reads_only(command: &str, folder: &Path) -> bool {
     let Ok(toks) = lex_lines(command, true) else { return false };
-    if command.trim().is_empty() || check_toks(toks.clone(), folder, cfg!(windows)).is_err() {
+    if command.trim().is_empty() || check_toks(toks.clone(), folder, cfg!(windows), None).is_err() {
         return false;
     }
     let mut simple: Vec<Word> = Vec::new();
@@ -534,17 +542,17 @@ fn simple_reads_only(words: &[Word]) -> bool {
     GIT_READS.contains(&sub.text.as_str()) && !words[2..].iter().any(writes)
 }
 
-fn check(command: &str, folder: &Path, windows: bool) -> Verdict {
+fn check(command: &str, folder: &Path, windows: bool, steps: Option<&steps::Steps>) -> Verdict {
     if command.trim().is_empty() {
         return Err("the command is empty".into());
     }
-    check_toks(lex(command)?, folder, windows)
+    check_toks(lex(command)?, folder, windows, steps)
 }
 
 /// [`check`] of a command read as `toks`.
-fn check_toks(toks: Vec<Tok>, folder: &Path, windows: bool) -> Verdict {
+fn check_toks(toks: Vec<Tok>, folder: &Path, windows: bool, steps: Option<&steps::Steps>) -> Verdict {
     let no_lookup = |_: &str, _: u16| None;
-    let ctx = Ctx { folder, cwd: folder.to_path_buf(), light: None, reading: false, resolve: &no_lookup, depth: 0, windows };
+    let ctx = Ctx { folder, cwd: folder.to_path_buf(), light: None, reading: false, resolve: &no_lookup, depth: 0, windows, steps };
     walk(toks, ctx)
 }
 
@@ -560,19 +568,22 @@ fn walk(toks: Vec<Tok>, mut ctx: Ctx) -> Verdict {
                 Some(Tok::Word(target)) => {
                     // A redirect counts as a write, `<` too: kwnt doesn't tell them apart
                     ctx.reading = false;
-                    path_inside(&target, &ctx).map_err(|why| match ctx.light {
+                    let file = path_inside(&target, &ctx).map_err(|why| match ctx.light {
                         Some(_) => why,
                         None => "it writes or reads a file outside the bot's folder".to_string(),
-                    })?
+                    });
+                    steps::noted(file, ctx.steps)?
                 }
                 _ => return Err("it has a redirect kwnt can't read".into()),
             },
             Tok::Sep => {
-                simple_command(&std::mem::take(&mut simple), &mut ctx)?;
+                let judged = simple_command(&std::mem::take(&mut simple), &mut ctx);
+                steps::noted(judged, ctx.steps)?;
             }
         }
     }
-    simple_command(&simple, &mut ctx)
+    let judged = simple_command(&simple, &mut ctx);
+    steps::noted(judged, ctx.steps)
 }
 
 /// One command with its arguments (redirects already checked). A `cd` moves `ctx.cwd` for the
@@ -580,6 +591,9 @@ fn walk(toks: Vec<Tok>, mut ctx: Ctx) -> Verdict {
 fn simple_command(words: &[Word], ctx: &mut Ctx) -> Verdict {
     let mut rest = words;
     ctx.reading = false;
+    if let Some(steps) = ctx.steps {
+        steps.sets(words);
+    }
     // Leading `VAR=value` assignments
     while let Some((name, _)) = rest.first().and_then(|w| assignment(&w.text)) {
         if !var_allowed(name, ctx) {
@@ -656,8 +670,18 @@ pub(crate) fn assignment(text: &str) -> Option<(&str, ())> {
     ((first.is_ascii_alphabetic() || first == '_') && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')).then_some((name, ()))
 }
 
-/// Judges `words[0]` run with `words[1..]`.
+/// Judges `words[0]` run with `words[1..]`. With [`Ctx::steps`], a production step the answer
+/// covers is fine too.
 fn program(words: &[Word], ctx: &Ctx) -> Verdict {
+    match ctx.steps.map(|s| s.covers(words, ctx)) {
+        // A step the card doesn't name asks, also where the rules below would let it go
+        Some(Err(why)) => Err(why),
+        Some(Ok(true)) => Ok(()),
+        _ => program_alone(words, ctx),
+    }
+}
+
+fn program_alone(words: &[Word], ctx: &Ctx) -> Verdict {
     let cmd = &words[0];
     let args = &words[1..];
     if cmd.glob || cmd.tilde {
@@ -2101,7 +2125,8 @@ fn shell_inline(name: &str, args: &[Word], ctx: &Ctx) -> Verdict {
         return Err(format!("`{name}` reads commands kwnt can't see"));
     }
     let script = args.get(i).ok_or_else(|| format!("`{name} -c` has no command"))?;
-    check_light(&script.text, places, ctx.resolve, ctx.depth + 1, ctx.windows)?;
+    let read = || check_light(&script.text, places, ctx.resolve, ctx.depth + 1, ctx.windows, ctx.steps);
+    ctx.steps.map_or_else(read, |s| s.inside(read))?;
     script_args(name, &args[i + 1..], ctx)
 }
 
