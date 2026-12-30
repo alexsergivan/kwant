@@ -213,7 +213,7 @@ export const SandboxViewer: React.FC<{ teamId: string }> = ({ teamId }) => {
   };
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-zinc-950 text-zinc-200">
+    <div className="h-screen w-screen flex flex-col transition-none bg-zinc-950 text-zinc-200">
       <header className="flex items-center gap-3 px-4 py-2.5 border-b border-zinc-800 bg-zinc-900/60">
         <div className="flex items-center gap-2 flex-shrink-0">
           <span className={`w-2.5 h-2.5 rounded-full ${error ? 'bg-zinc-500' : 'bg-ok animate-pulse'}`} />
