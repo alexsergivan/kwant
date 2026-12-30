@@ -474,6 +474,26 @@ kinds, never required:
   or honoured on a payment, a tier, a home device, a strict
   approver or a customer's turn, and only the person can answer (`auth::person_only`). A floor kind
   includes `prod_key`, so a production connection follows the same rule.
+  - **It covers the step its card names, and only that.** A call runs on it when every other part is
+    one that "Ask only when risky" runs without a card, whatever the bot's setting is: `git add -A &&
+    git commit -m x && git push origin main` runs, the same line with a `curl` that posts something
+    asks (`shell_risk::beyond_steps`). In an app call that runs several actions, each is a
+    production step with an answer, or has an Always allow of its own.
+  - A step counts as covered only when its kind is one the card names (`kind` or `also`); one the card
+    missed asks like any other part. In a database command, or an app's SQL, every statement must be
+    the step, and the client may only sign in and run it: no file of statements, no output file.
+    (A local `sqlite3` or `duckdb` in claude's shell runs without a card in "Ask only when risky", so
+    there it may do more.)
+  - A command whose parts can't be told apart (a variable, a subshell, a here-document, several
+    lines, `if`, `while`, `!`) asks. So does a step written so that it can run something else, such as `git push
+    --receive-pack=…`, a push to an address instead of a remote's name, or `docker compose exec`.
+    Over `ssh`, and in an app's own shell, only production steps and words like `cd` and `echo` are
+    fine, because nothing is known about the files there.
+  - The card of a call that does more names each other part in an **Also** row of its own, after the
+    rows of its production steps: three of them, then how many more. Its last row, **Always
+    allow**, says why the button is missing, as it does on a card with several kinds of step. All
+    the sentences are in `prod_floor.beyond`; a call nobody looked at (no `beyond`) never runs on a
+    stored answer.
 - **Allow** on a card that needs a backup, with no fresh one, is sent back by the server (`409`,
   `status: "needs_backup"`, `can_allow_without_backup: true`). A backup is suggested, never
   required (0.12.14): the card offers **Allow without a backup** on every floor card while a backup

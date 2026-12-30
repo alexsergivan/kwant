@@ -345,8 +345,13 @@ async fn approve_local_shell_with(
     if floor.is_some() || payment.is_some() {
         details["has_push"] = json!(super::dev::prepush::call_has_push("", "execute_shell", &details["arguments"], Some(cwd)));
     }
-    let grantable = floor.as_ref().filter(|_| payment.is_none() && tier.is_none()).map(|(_, card)| card);
-    let floor_grant = grantable.and_then(super::dev::floor::grant_key);
+    // As in `BrokerApprover::classified`: the answer covers the step the card names, nothing else
+    let grantable = floor.is_some() && payment.is_none() && tier.is_none();
+    if let Some((f, _)) = floor.as_ref().filter(|_| grantable) {
+        let beyond = super::dev::floor::beyond_shell(&state.db, target_id, command, cwd, f).await;
+        super::dev::floor::name_beyond(&mut details["prod_floor"], &beyond);
+    }
+    let floor_grant = grantable.then(|| super::dev::floor::grant_key(&details["prod_floor"])).flatten();
     if let Some(key) = &floor_grant {
         details["grant"] = key.details();
     }
@@ -390,9 +395,9 @@ async fn approve_local_shell_with(
             return true;
         }
     }
-    // Every kind of step it takes, not only the card's own
-    if let Some(card) = grantable {
-        if let Some(audit) = super::dev::floor::allowed_by_grants(&state.broker, target_id, card).await {
+    // Every kind of step it takes, and nothing else, not only the card's own
+    if grantable {
+        if let Some(audit) = super::dev::floor::allowed_by_grants(&state.broker, target_id, &details["prod_floor"]).await {
             tracing::info!(target = %target_id, grant = %audit, "ran a local command without a card: production step always allowed for this bot in this space");
             details["prod_floor"]["allowed_by_grant"] = audit;
             let record = NewApproval { turn_id: String::new(), kwant_id: target_id.to_string(), tool_name: "execute_shell".into(), parameters: details };

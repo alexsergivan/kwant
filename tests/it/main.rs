@@ -42,6 +42,7 @@ mod dev_post_test;
 mod dev_project_map_cards_test;
 mod dev_project_map_test;
 mod dev_stale_guard_test;
+mod dev_step_answer_test;
 mod dev_team_always_allow_test;
 mod dev_team_repos_test;
 mod dev_tickets_test;

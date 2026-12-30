@@ -613,11 +613,19 @@ impl BrokerApprover {
         }
         // 0.12.14: a production step's own Always allow (this bot, this space, this floor kind).
         // Never with a payment, a tier, a lock, or in a strict or customer turn: those stay once
-        let grantable = floor
-            .as_ref()
-            .filter(|_| payment.is_none() && tier.is_none() && !home && !strict && !every_call(&req.turn_id))
-            .map(|(_, card)| card);
-        let floor_grant = grantable.and_then(super::dev::floor::grant_key);
+        // It covers the step the card names, so a call that also does something else asks, and its
+        // card names that and offers no Always allow
+        let grantable = floor.is_some() && payment.is_none() && tier.is_none() && !home && !strict && !every_call(&req.turn_id);
+        if let Some((f, _)) = floor.as_ref().filter(|_| grantable) {
+            let here = (!self.always_ask).then_some(self.conversation.as_str());
+            let own = |action: String| {
+                let (broker, req) = (&self.broker, &req);
+                async move { broker.covers_actions(&req.kwant_id, here, true, &req.tool_name, &[action]).await }
+            };
+            let beyond = super::dev::floor::beyond_call(&self.db, &req, server.map(|s| s.id.as_str()), f, own).await;
+            super::dev::floor::name_beyond(&mut details["prod_floor"], &beyond);
+        }
+        let floor_grant = grantable.then(|| super::dev::floor::grant_key(&details["prod_floor"])).flatten();
         if let Some(key) = &floor_grant {
             details["grant"] = key.details();
         }
@@ -676,9 +684,9 @@ impl BrokerApprover {
         if payment.is_some() {
             tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, reason = ?payment, "a payment: asking whatever the approvals say");
         } else if let Some((f, _)) = &floor {
-            // Every kind of step it takes, not only the card's own
-            if let Some(card) = grantable {
-                if let Some(audit) = super::dev::floor::allowed_by_grants(&self.broker, &req.kwant_id, card).await {
+            // Every kind of step it takes, and nothing else, not only the card's own
+            if grantable {
+                if let Some(audit) = super::dev::floor::allowed_by_grants(&self.broker, &req.kwant_id, &record.parameters["prod_floor"]).await {
                     tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, kind = ?f.kind, grant = %audit, "ran without a card: production step always allowed for this bot in this space");
                     let mut record = record.clone();
                     record.parameters["prod_floor"]["allowed_by_grant"] = audit;
