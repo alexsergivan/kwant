@@ -172,6 +172,15 @@ pub struct PageSignals {
     pub frames: Vec<FrameSignal>,
 }
 
+impl PageSignals {
+    /// The page's answer. `None` when it isn't one: a part is missing or of another kind, which is
+    /// not the same as a page with nothing on it.
+    pub fn read(page: Value) -> Option<Self> {
+        let whole = page.is_object() && ["target", "card_fields", "frames"].iter().all(|part| page.get(part).is_some());
+        whole.then(|| serde_json::from_value(page).ok()).flatten()
+    }
+}
+
 #[derive(Debug, Default, Clone, serde::Deserialize)]
 #[serde(default)]
 pub struct TargetSignals {

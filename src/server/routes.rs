@@ -9128,8 +9128,8 @@ pub fn unchanged_read(page: &serde_json::Value) -> serde_json::Value {
 /// Agent-facing action endpoint (`POST /api/sandbox/:id/act`, the shell bots' browser API):
 /// performs one action and returns the resulting page state, so an agent can act and answer
 /// without extra round-trips. This path has no approval card to show, so an action that looks
-/// like a payment (D8, `continuity::browser_act_payment`) is not done here: the bot is told to
-/// leave that step to the person. `browser_act` asks with a card and then runs [`act_sandbox_allowed`].
+/// like a payment (D8, `continuity::browser_act_check`) is not done here: the bot is told to
+/// leave that step to the person. Nor is a click or key on a page that couldn't be opened or read first. `browser_act` asks with a card and then runs [`act_sandbox_allowed`].
 pub async fn act_sandbox(
     State(state): State<AppState>,
     Path(team_id): Path<String>,
@@ -9138,16 +9138,34 @@ pub async fn act_sandbox(
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     let ctrl = page_controller(&state, &team_id).await?;
     let args = json!({"action": payload.action, "text": payload.text, "key": payload.key, "ref": payload.ref_});
-    if let Some(why) = super::continuity::browser_act_payment(&state, &team_id, &args).await {
+    let (check, _) = super::continuity::browser_act_check(&state, &team_id, &args, false).await;
+    if check == super::continuity::ActCheck::Unread {
         let mut page = sandbox_page_state(&ctrl).await;
-        page["payment"] = json!(why);
-        page["error"] = json!(format!(
-            "Not done: this looks like a payment ({why}). Payments always need the person's OK, and this browser API can't ask for it. \
-             Tell the person what you were about to do and ask them to finish this step themselves in the live browser panel (Take Control)."
-        ));
+        page["error"] = json!(crate::mcp::UNREAD_TEXT);
         return Ok(Json(page));
     }
+    if let super::continuity::ActCheck::NotOpened(refusal) = check {
+        return Err(page_refused(&state, refusal));
+    }
+    if let super::continuity::ActCheck::Pays(why) = check {
+        return Ok(Json(payment_not_done(Some(&ctrl), &why).await));
+    }
     act_sandbox_allowed(State(state), Path(team_id), Json(payload), caller, &Default::default()).await
+}
+
+/// What a bot gets for a step that looks like a payment (`why`) where no card can be shown: the page
+/// as it is (when one is open), and who finishes the step.
+pub(super) async fn payment_not_done(ctrl: Option<&crate::sandbox::BrowserController>, why: &str) -> serde_json::Value {
+    let mut page = match ctrl {
+        Some(ctrl) => sandbox_page_state(ctrl).await,
+        None => json!({}),
+    };
+    page["payment"] = json!(why);
+    page["error"] = json!(format!(
+        "Not done: this looks like a payment ({why}). Payments always need the person's OK, and this browser API can't ask for it. \
+         Tell the person what you were about to do and ask them to finish this step themselves in the live browser panel (Take Control)."
+    ));
+    page
 }
 
 /// Turns `browser_upload`'s file list into what [`crate::sandbox::browser_downloads`] needs to
@@ -9312,7 +9330,7 @@ async fn type_over(
     Ok((done, changed))
 }
 
-/// [`act_sandbox`] without the payment check: for `browser_act`, whose approver already asked.
+/// [`act_sandbox`] without the payment check: for `browser_act`, which had it (`super::step_pass`).
 /// `end` hears how the browser took the step when it failed; the answer says it only in words.
 pub async fn act_sandbox_allowed(
     State(state): State<AppState>,

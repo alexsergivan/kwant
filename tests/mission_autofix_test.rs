@@ -630,6 +630,7 @@ async fn fails_after_a_click_by_number(e: &Env, ann: &str, mid: &str, tid: &str)
                 sandbox_target: Some(ann.into()),
                 ..Default::default()
             };
+            kwnt::server::step_pass::give(&t.turn_id, &json!({"action": "click", "ref": 3}));
             let token = mcp_runtime::prepare_turn_with_self(&e.state, &kwant, Some(t.turn_id), None, Some(scope)).await.unwrap().1;
             let args = json!({"name": "browser_act", "arguments": {"action": "click", "ref": 3}});
             let rpc = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": args});

@@ -136,6 +136,7 @@ impl Board {
     /// Bot A's browser step `args`, met by a busy browser or an answering one.
     pub(crate) async fn step(&self, turn: &Turn, args: Value, busy: bool) {
         self.browser.busy.store(busy, Ordering::SeqCst);
+        kwnt::server::step_pass::give(&turn.id, &args);
         let (text, failed) = self.tool(&turn.token, "browser_act", args).await;
         assert_eq!(failed, busy, "{text}");
     }
