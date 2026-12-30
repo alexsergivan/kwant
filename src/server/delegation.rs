@@ -1215,6 +1215,12 @@ async fn run(state: AppState, job: super::turns::JobGuard, d: Delegation, lead: 
     if !super::bot_status::wait_released(&state, &d.id, &job.token).await {
         return finish(&state, &d, &specialist, Err("stopped".into()), told, None, None).await;
     }
+    // teammate-at-work-isnt-asked-twice: never beside its bot's run in the chat it came from. The
+    // person's answer goes on at once: it belongs to this task alone
+    let mut d = d;
+    if answer.is_none() && !Box::pin(after_its_run(&state, &mut d, &specialist, &job)).await {
+        return finish(&state, &d, &specialist, Err("stopped".into()), told, None, None).await;
+    }
     let scope = match scope_for(&state, &specialist, None, Some(d.thread_id.clone()), &job, d.depth).await {
         Ok(s) => s,
         Err(why) => return finish(&state, &d, &specialist, Err(why), told, None, None).await,
@@ -1316,6 +1322,22 @@ async fn run(state: AppState, job: super::turns::JobGuard, d: Delegation, lead: 
         Err(_) => None,
     };
     finish(&state, &d, &specialist, outcome, told, Some(&reporting.token), failover).await;
+}
+
+/// Holds hand-off `d` while its bot is at work in the chat it came from (see [`super::at_work::wait`]).
+/// It stays queued meanwhile, and starts with what was replied there as it does behind an earlier hand-off:
+/// kept in its task, so a restart or a retry after a usage limit has it too. `false`: `d` was stopped.
+async fn after_its_run(state: &AppState, d: &mut Delegation, specialist: &Kwant, job: &super::turns::JobGuard) -> bool {
+    let Ok(replies) = super::at_work::wait(state, d, job).await else { return false };
+    if !replies.is_empty() {
+        let each = WAITED_RESULT_CHARS / replies.len();
+        let replies: Vec<String> = replies.iter().map(|r| clip(r, each)).collect();
+        d.task = clip(&format!("{}{}:\n{}", d.task, waited_result(&specialist.name), replies.join("\n\n")), MAX_TASK_CHARS);
+        if let Err(e) = state.db.set_delegation_task(&d.id, &d.task).await {
+            tracing::warn!(delegation = %d.id, error = %e, "could not keep the reply a hand-off waited for: only this run has it");
+        }
+    }
+    true
 }
 
 /// Says in the chat `d` came from that it waits as `p` (a usage limit, or the specialist's monthly
@@ -3857,9 +3879,13 @@ pub async fn tool_delegate(state: &AppState, scope: &super::continuity::SelfScop
         }
         Next::Wait { .. } => None,
     };
+    let busy = match &created.next {
+        Next::Run(pair) if super::at_work::is_busy(state, &created.delegation) => Some(pair.1.name.clone()),
+        _ => None,
+    };
     let d = created.start(state).await;
-    match held {
-        Some((name, h)) => (
+    match (held, busy) {
+        (Some((name, h)), _) => (
             format!(
                 "Delegated as [{}]. {}",
                 d.id,
@@ -3867,7 +3893,15 @@ pub async fn tool_delegate(state: &AppState, scope: &super::continuity::SelfScop
             ),
             false,
         ),
-        None => (
+        (None, Some(name)) => (
+            format!(
+                "Delegated as [{}]. {name} is still at work in this chat on something asked earlier, so this starts once that run has \
+                ended, with its reply. Its result will be posted to this chat and you'll get a turn to continue. Don't send it again.",
+                d.id
+            ),
+            false,
+        ),
+        (None, None) => (
             format!(
                 "Delegated as [{}]. It runs in the background; its result will be posted to this chat and you'll get a turn to continue. \
                 Tell the user who is working on it, then carry on.",

@@ -56,6 +56,9 @@ mod claude_session_files_test;
 // Group 2: usage limits
 mod limit_5_hour_wording_test;
 
+// Group 7: a hand-off to a teammate that is at work in the team's chat
+mod teammate_at_work_test;
+
 // Group 3: Settings
 mod settings_save_failure_test;
 mod team_repo_link_test;
@@ -99,6 +102,9 @@ mod click_by_number_test;
 mod control_a_step_hits_test;
 mod enter_can_send_test;
 mod lost_browser_answer_test;
+mod open_page_is_picked_up_test;
+mod page_is_read_once_per_step_test;
+mod step_waits_for_the_page_test;
 
 // Groups 5 and 6: a hand-off whose turn after a late answer fails, and what waits for it
 mod late_answer_fails_test;
@@ -117,6 +123,12 @@ mod routine_retry_says_what_was_done_test;
 
 // Groups 5 and 6: which failed routine runs AutoFix starts again
 mod routine_runs_again_when_safe_test;
+
+// Groups 5 and 6: which busy looks kwant tries again by itself inside a run
+mod busy_look_runs_again_when_safe_test;
+
+// Groups 5 and 6: which failed tasks of the board kwant starts again by itself
+mod board_task_runs_again_when_safe_test;
 
 // Groups 5 and 6: a Framework review whose rounds are used up
 mod review_rounds_used_up_test;

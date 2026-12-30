@@ -1483,6 +1483,16 @@ const CLAUDE_LINE_MAX: usize = 16 * 1024 * 1024;
 const CLAUDE_PLAIN_MAX: usize = 8 * 1024 * 1024;
 /// Longest tool input shown on a claude tool call's `ToolCallPending`.
 const CLAUDE_SHOWN_ARGS_MAX: usize = 2000;
+/// A tool input too long to show: `shown`, its text, cut at `max`. One that names a file keeps that
+/// name beside the text, so it's still known which file the step changes.
+fn long_input(input: &serde_json::Value, shown: &str, max: usize) -> serde_json::Value {
+    let file = ["file_path", "notebook_path"].into_iter().find_map(|key| Some((key, input[key].as_str()?)));
+    match file.filter(|(_, path)| path.len() <= max / 4) {
+        Some((key, path)) => serde_json::json!({ key: path, "input": crate::mcp::truncate_text(shown, max / 2) }),
+        None => serde_json::Value::String(crate::mcp::truncate_text(shown, max)),
+    }
+}
+
 /// Turns on claude's task tools (Claude Code 2.1): checked in its 2.1.353 build, Dec 19 2026.
 pub const CLAUDE_TASK_TOOLS_ENV: &str = "CLAUDE_CODE_ENABLE_TODO_TOOLS";
 /// Longest input kept on a plan tool's call (`TodoWrite`), so a long to-do list reaches the plan
@@ -1497,7 +1507,7 @@ const CLAUDE_PROGRESS_EVERY: Duration = Duration::from_secs(1);
 /// finishes, and `Progress` for anything else, so the turn's stall watchdog sees a claude that is still working and pauses while a tool
 /// (or its approval card) runs. Keeps the final `result` line for [`ClaudeResult::parse`].
 #[derive(Default)]
-struct ClaudeStream {
+pub(crate) struct ClaudeStream {
     /// Tool calls started and not yet finished, by `tool_use` id.
     running: std::collections::HashSet<String>,
     /// Tool calls already reported, so a repeated message isn't reported twice.
@@ -1571,7 +1581,7 @@ fn tool_result_text(content: &serde_json::Value) -> String {
 }
 
 impl ClaudeStream {
-    fn line(&mut self, line: &str, now: Instant) -> Vec<RuntimeEvent> {
+    pub(crate) fn line(&mut self, line: &str, now: Instant) -> Vec<RuntimeEvent> {
         let line = line.trim();
         if line.is_empty() {
             return Vec::new();
@@ -1677,7 +1687,7 @@ impl ClaudeStream {
                     }
                     let args = match b["input"].to_string() {
                         _ if plan_call && helper => serde_json::json!({}),
-                        shown if shown.len() > max => serde_json::Value::String(crate::mcp::truncate_text(&shown, max)),
+                        shown if shown.len() > max => long_input(&b["input"], &shown, max),
                         _ => b["input"].clone(),
                     };
                     if super::activity::opens_page(&name) {
@@ -3211,6 +3221,13 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
         let events = s.line(&call.to_string(), Instant::now());
         let RuntimeEvent::ToolCallPending { args, .. } = &events[0] else { panic!("{events:?}") };
         assert!(args.as_str().is_some_and(|a| a.len() < 2100 && a.ends_with("[truncated]")), "{args}");
+
+        // A file's name stays, whole
+        let call = serde_json::json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"f","name":"Write","input":{"content": "x".repeat(10_000), "file_path": "/w/report.md"}}]}});
+        let events = s.line(&call.to_string(), Instant::now());
+        let RuntimeEvent::ToolCallPending { args, .. } = &events[0] else { panic!("{events:?}") };
+        assert_eq!(args["file_path"], "/w/report.md");
+        assert!(args.to_string().len() < 2100 && args["input"].as_str().is_some_and(|a| a.ends_with("[truncated]")), "{args}");
 
         // An older claude that prints plain text: the text is the reply
         let mut old = ClaudeStream::default();

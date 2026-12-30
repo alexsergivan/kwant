@@ -1511,10 +1511,20 @@ async fn run_turn_with(
             // boxed, so the retry loop around the turn adds no stack to it
             async move {
                 let reply = Box::pin(try_kwant_turn(scope, kwant, p, o)).await;
-                Box::pin(continue_once_if_capped_into(scope, kwant, reply, None, Some(&slot), extra_meta)).await
+                let reply = Box::pin(continue_once_if_capped_into(scope, kwant, reply, None, Some(&slot), extra_meta)).await;
+                // What the run did outside this turn counts too (a held reply's second go, the
+                // teammates it asks)
+                if let Some(run) = run_id.filter(|_| slot.is_left()) {
+                    if super::run_again::acted(state, run).await {
+                        slot.note_acted();
+                    }
+                }
+                reply
             }
         })
         .await
+        // The run's end says what to check first ([`super::scheduler`]), so only the reason goes on
+        .map_err(|e| super::run_again::reason_in(&e).map(str::to_string).unwrap_or(e))
     } else {
         let reply = try_kwant_turn(&scope, kwant, asked, opts()).await;
         continue_once_if_capped(&scope, kwant, reply, None).await
@@ -1844,7 +1854,8 @@ async fn run_handoffs(scope: &TurnScope, already_spoken: &[String], replies: &[(
         });
         done += 1;
         spoken.push(kwant.id.clone());
-        let opts = TurnOpts { brief: Some(repeat_key(&from_text, &kwant.name)), ..Default::default() };
+        let asked = super::at_work::Asked::new(&from, &mention_line(&from_text, &kwant.name).unwrap_or_else(|| from_text.clone()));
+        let opts = TurnOpts { brief: Some(repeat_key(&from_text, &kwant.name)), asked: Some(Box::new(asked)), ..Default::default() };
         match run_kwant_turn(scope, &kwant, prompt, opts).await {
             Some(reply) => {
                 outcomes.insert(kwant.id.clone(), chain_outcome(scope, &context_id, &kwant, Some(&reply), since).await);
@@ -2722,6 +2733,10 @@ pub(super) struct TurnOpts {
     /// Who started the turn, for the status's `turn.source` (H4): the sender of a chat message, a
     /// bot's hand-off or a routine's run. `None`: no source is sent (kwant started the turn).
     pub(super) source: Option<super::bot_status::TurnSource>,
+    /// Who asked for this turn, and for what, when a teammate's mention did: what a lead reads about it
+    /// while it runs (see [`super::at_work`]). The person's or a routine's are worked out from `source`.
+    /// Boxed, like `audit`.
+    pub(super) asked: Option<Box<super::at_work::Asked>>,
     /// The turn may run beside a turn of the same bot in the same chat, instead of waiting for it
     /// (P6's one reply per bot per chat). Only for the lead hearing its hand-offs while the turn
     /// that handed them out still runs past the hold limit (see `delegation::continue_lead`):
@@ -2901,6 +2916,22 @@ impl TurnOpts {
         !self.fresh_eyes && self.discussion.is_none() && self.rehearse.is_none() && self.audit.is_none() && !self.unsaved && self.purpose.is_none()
     }
 
+    /// Who asked for this turn and for what (see [`TurnOpts::asked`]); `prompt` is the turn's. `None` for
+    /// one kwant goes on with by itself (after a restart, a limit or an answer).
+    fn take_asked(&mut self, prompt: &str) -> Option<super::at_work::Asked> {
+        if let Some(asked) = self.asked.take() {
+            return Some(*asked);
+        }
+        let source = self.source.as_ref()?;
+        let by = match (source.kind, &source.name) {
+            ("person", _) => "the person".to_string(),
+            ("routine", Some(name)) => format!("the routine {name}"),
+            (_, Some(name)) => name.clone(),
+            (_, None) => "a bot".to_string(),
+        };
+        Some(super::at_work::Asked::new(&by, self.nav_prompt.as_deref().unwrap_or(prompt)))
+    }
+
     /// Whether the turn was started with an approval option of its own: its calls ask the person
     /// more often than the space's setting says.
     pub(super) fn asks_its_own_way(&self) -> bool {
@@ -3018,6 +3049,8 @@ pub(super) async fn try_kwant_turn(
     prompt: String,
     mut opts: TurnOpts,
 ) -> Result<String, String> {
+    // Whoever hands work on in this chat sees it until its last reply
+    let working = opts.stage_turn().then(|| super::at_work::start(scope, target_kwant, opts.take_asked(&prompt))).flatten();
     // The delivery check's one continuation (see [`super::delivery_check`]): the first turn's save
     // step leaves its prompt here when the reply missed what the person expected
     let next = opts.continuation_slot();
@@ -3033,6 +3066,9 @@ pub(super) async fn try_kwant_turn(
     let for_run = opts.routine_run().map(str::to_string);
     let first = try_kwant_turn_once(scope, target_kwant, prompt, opts).await;
     let Some(NextTurn { prompt, plan, label, first_id }) = next.and_then(|n| n.lock().ok().and_then(|mut n| n.take())) else {
+        if let Some(w) = &working {
+            w.replied(&first);
+        }
         return first;
     };
     tracing::info!(kwant = %target_kwant.id, label, "reply missed what the person expected: one automatic continuation");
@@ -3041,7 +3077,11 @@ pub(super) async fn try_kwant_turn(
         let opts = TurnOpts { for_run, ..carried.continuation(plan, label, handover, first_id) };
         try_kwant_turn_once(scope, target_kwant, prompt, opts)
     };
-    super::delivery_check::after_turn(first, Some(prompt), scope.cancel_token.is_cancelled(), again).await
+    let last = super::delivery_check::after_turn(first, Some(prompt), scope.cancel_token.is_cancelled(), again).await;
+    if let Some(w) = &working {
+        w.replied(&last);
+    }
+    last
 }
 
 // Set in the meta of a "user" message a bot sent through the chat API (its turn token, not the
@@ -4296,6 +4336,10 @@ async fn run_kwant_turn_inner(
         let hears = super::thread_words::hears(&opts, stage_message.as_ref());
         let (words, words_told) = Box::pin(super::thread_words::note(state, target_kwant, tag, hears)).await;
         final_prompt.push_str(&words);
+        // teammate-at-work-isnt-asked-twice: a team's lead reads who already works in this chat
+        if opts.stage_turn() && is_team_channel_lead(scope, target_kwant).await {
+            final_prompt.push_str(&super::at_work::note(scope, target_kwant));
+        }
         // pip-smarter P2: Pip's turn knows which screen the person sent it from (the panel's
         // `guide_screen`); this turn only, never in the saved text, and no other bot gets it
         let guide_screen = super::guide::turn_screen(state, target_kwant, current_message.as_ref()).await;
@@ -4640,8 +4684,10 @@ async fn run_kwant_turn_inner(
         let mut stall_retried: Option<u64> = None;
         // Its tool steps, kept with its running record so a restart knows what it cut off (0.9.5)
         let mut restart_steps = super::restart_resume::Steps::default();
-        // Whether a routine's run may be started again by itself goes by what its steps did
-        let mut run_steps = opts.routine_run().map(|run| super::run_again::RunSteps::new(run, &tag.turn_id, workspace_dir.as_deref()));
+        // Whether a routine, a hand-off or a board task may be run again by itself goes by what its
+        // steps did. A bot can take a task in any turn, so every turn's are watched
+        let mut run_steps = super::run_again::RunSteps::new(opts.routine_run(), &tag.turn_id, workspace_dir.as_deref())
+            .on_board(&target_kwant.id, &scope.context_id(target_kwant), &state.config.data_dir);
         let mut next_attempt = 0;
         while next_attempt < attempts.len() {
             let i = next_attempt;
@@ -4853,7 +4899,8 @@ async fn run_kwant_turn_inner(
             // or dropped when the turn moves to another profile.
             let mut held_complete = None;
             let mut side_effects = false;
-            // Ran a tool or raised a card: starting it over after a stall could do that twice
+            // Ran a tool (or a step of a kind kwant doesn't know) or raised a card, so the turn isn't
+            // started over after a stall
             let mut acted = false;
             loop {
                 let stall_at = stall_clock.deadline();
@@ -4887,11 +4934,11 @@ async fn run_kwant_turn_inner(
                             }
                             // Only resets the stall clock (above)
                             Some(RuntimeEvent::Progress) => {}
-                            // Only a routine's run asks about it
+                            // Not shown, but it may have done something, so nothing starts the turn over
                             Some(event @ RuntimeEvent::UnknownStep { .. }) => {
-                                if let Some(steps) = &mut run_steps {
-                                    Box::pin(steps.saw(&state.db, &event_broadcast.activity, &event)).await;
-                                }
+                                side_effects = true;
+                                acted = true;
+                                Box::pin(run_steps.saw(&state.db, &event_broadcast.activity, &event)).await;
                             }
                             // An isolated reply waits for a spot in the VM: shown as queued, and the
                             // stall clock (above) is off until it gets one
@@ -4954,10 +5001,8 @@ async fn run_kwant_turn_inner(
                                 side_effects |= visible;
                                 acted |= matches!(event, RuntimeEvent::ToolCallPending { .. } | RuntimeEvent::ApprovalRequired { .. });
                                 event_broadcast.activity.relay(&event);
-                                if let Some(steps) = &mut run_steps {
-                                    // boxed, so it adds nothing to this turn's future
-                                    Box::pin(steps.saw(&state.db, &event_broadcast.activity, &event)).await;
-                                }
+                                // boxed, so it adds nothing to this turn's future
+                                Box::pin(run_steps.saw(&state.db, &event_broadcast.activity, &event)).await;
                                 if let Some(w) = &failure_watch {
                                     w.0.observe(&event).await;
                                 }
@@ -5605,6 +5650,13 @@ async fn run_kwant_turn_inner(
             // 0.9.5 (#9): the reply ended with its page on a sign-in form it asked nobody about
             // (and no continuation of it is coming): the person gets one sign-in step for it
             let continues = opts.delivery_next.as_ref().is_some_and(|n| n.lock().is_ok_and(|n| n.is_some()));
+            // A busy step below is run again in work nobody watches only when the turn did nothing
+            // else. Read here, before the busy step is taken
+            if Box::pin(run_steps.ended(&state.db)).await {
+                if let Some(slot) = &opts.busy_slot {
+                    slot.note_acted();
+                }
+            }
             // 0.9.5: the reply ended with its last browser step refused because the browser was
             // busy (by code): kwnt runs that step again by itself, bounded, or asks once
             let busy_step = super::busy_retry::take(&tag.turn_id);
@@ -9105,8 +9157,8 @@ pub fn unchanged_read(page: &serde_json::Value) -> serde_json::Value {
 /// Agent-facing action endpoint (`POST /api/sandbox/:id/act`, the shell bots' browser API):
 /// performs one action and returns the resulting page state, so an agent can act and answer
 /// without extra round-trips. This path has no approval card to show, so an action that looks
-/// like a payment (D8, `continuity::browser_act_payment`) is not done here: the bot is told to
-/// leave that step to the person. `browser_act` asks with a card and then runs [`act_sandbox_allowed`].
+/// like a payment (D8, `continuity::browser_act_check`) is not done here: the bot is told to
+/// leave that step to the person. Nor is a click or key on a page that couldn't be opened or read first. `browser_act` asks with a card and then runs [`act_sandbox_allowed`].
 pub async fn act_sandbox(
     State(state): State<AppState>,
     Path(team_id): Path<String>,
@@ -9115,16 +9167,34 @@ pub async fn act_sandbox(
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     let ctrl = page_controller(&state, &team_id).await?;
     let args = json!({"action": payload.action, "text": payload.text, "key": payload.key, "ref": payload.ref_});
-    if let Some(why) = super::continuity::browser_act_payment(&state, &team_id, &args).await {
+    let (check, _) = super::continuity::browser_act_check(&state, &team_id, &args, false).await;
+    if check == super::continuity::ActCheck::Unread {
         let mut page = sandbox_page_state(&ctrl).await;
-        page["payment"] = json!(why);
-        page["error"] = json!(format!(
-            "Not done: this looks like a payment ({why}). Payments always need the person's OK, and this browser API can't ask for it. \
-             Tell the person what you were about to do and ask them to finish this step themselves in the live browser panel (Take Control)."
-        ));
+        page["error"] = json!(crate::mcp::UNREAD_TEXT);
         return Ok(Json(page));
     }
+    if let super::continuity::ActCheck::NotOpened(refusal) = check {
+        return Err(page_refused(&state, refusal));
+    }
+    if let super::continuity::ActCheck::Pays(why) = check {
+        return Ok(Json(payment_not_done(Some(&ctrl), &why).await));
+    }
     act_sandbox_allowed(State(state), Path(team_id), Json(payload), caller, &Default::default()).await
+}
+
+/// What a bot gets for a step that looks like a payment (`why`) where no card can be shown: the page
+/// as it is (when one is open), and who finishes the step.
+pub(super) async fn payment_not_done(ctrl: Option<&crate::sandbox::BrowserController>, why: &str) -> serde_json::Value {
+    let mut page = match ctrl {
+        Some(ctrl) => sandbox_page_state(ctrl).await,
+        None => json!({}),
+    };
+    page["payment"] = json!(why);
+    page["error"] = json!(format!(
+        "Not done: this looks like a payment ({why}). Payments always need the person's OK, and this browser API can't ask for it. \
+         Tell the person what you were about to do and ask them to finish this step themselves in the live browser panel (Take Control)."
+    ));
+    page
 }
 
 /// Turns `browser_upload`'s file list into what [`crate::sandbox::browser_downloads`] needs to
@@ -9289,7 +9359,7 @@ async fn type_over(
     Ok((done, changed))
 }
 
-/// [`act_sandbox`] without the payment check: for `browser_act`, whose approver already asked.
+/// [`act_sandbox`] without the payment check: for `browser_act`, which had it (`super::step_pass`).
 /// `end` hears how the browser took the step when it failed; the answer says it only in words.
 pub async fn act_sandbox_allowed(
     State(state): State<AppState>,
@@ -9811,6 +9881,31 @@ mod tests {
         // As kwnt's own checks set them (work_ahead, missions, decide-first)
         assert!(!stop_leaves_a_line(&TurnOpts { unsaved: true, quiet_failure: true, purpose: Some("check".into()), ..Default::default() }));
         assert_eq!(STOPPED_BY_PERSON, "Stopped. You stopped this reply.");
+    }
+
+    /// teammate-at-work-isnt-asked-twice: who asked for a run, as a lead reads it; and kwant's own hidden
+    /// turns are no run at all.
+    #[test]
+    fn a_run_says_who_asked_for_it_and_hidden_turns_are_none() {
+        use super::super::{at_work::Asked, bot_status::TurnSource};
+        let asked = |mut o: TurnOpts| o.take_asked("Draw the map.\nIn blue.").map(|a| (a.by, a.what));
+        let of = |s: TurnSource| TurnOpts { source: Some(s), ..Default::default() };
+        let said = |by: &str, what: &str| Some((by.to_string(), what.to_string()));
+        assert_eq!(asked(TurnOpts { source: Some(TurnSource::person()), ..person_turn() }), said("the person", "(the person's message)"));
+        assert_eq!(asked(of(TurnSource::routine("Tidy"))), said("the routine Tidy", "Draw the map."));
+        assert_eq!(asked(of(TurnSource::sender(false))), said("a bot", "Draw the map."));
+        let mention = TurnOpts { asked: Some(Box::new(Asked::new("Cleo", "@Ben draw it"))), ..Default::default() };
+        assert_eq!(asked(mention), said("Cleo", "@Ben draw it"));
+        assert_eq!(asked(TurnOpts::default()), None);
+
+        assert!(TurnOpts::default().stage_turn());
+        for (what, o) in [
+            ("a check", TurnOpts { purpose: Some("check".into()), ..Default::default() }),
+            ("a view for the decide-first round", TurnOpts { unsaved: true, ..Default::default() }),
+            ("a fresh-eyes review", TurnOpts { fresh_eyes: true, ..Default::default() }),
+        ] {
+            assert!(!o.stage_turn(), "{what}");
+        }
     }
 
     /// message-answered-after-sign-in: only the person's own message or answer waits for a sign-in,

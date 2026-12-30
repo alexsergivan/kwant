@@ -1696,6 +1696,7 @@ pub async fn finish_turn(state: &AppState, token: &str) {
     if let Some(session) = session {
         mark_every_call(&session.turn_id, false);
         super::plan_lock::release(&session.turn_id);
+        super::step_pass::end_turn(&session.turn_id);
         super::missions::truth_ledger::end_turn(&session.turn_id);
         session.close().await;
     }

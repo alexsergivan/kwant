@@ -16,8 +16,10 @@
 //! Turns nobody watches (a routine run, a hand-off) get the same bounds through [`unwatched`]: the
 //! turn leaves its busy step in a [`Slot`] instead of parking a retry in a chat, its caller waits
 //! the cooldown and runs it again, and when the retries run out (or the step looks outward) the
-//! run fails the way it fails today: a routine run to the Inbox, a hand-off back to its lead. A
-//! turn that itself failed after an outward step says so too ([`leave_outward`]), with its reason,
+//! run fails the way it fails today: a routine run to the Inbox, a hand-off back to its lead. Nor is
+//! it run again once the turn did something before that step ([`Exit::Acted`], by the rule of
+//! [`super::run_again`]): the person checks that first. A turn that itself failed after an outward
+//! step says so too ([`leave_outward`]), with its reason,
 //! and isn't run again by itself either (not at a limit's reset, on another account or after a stall).
 //!
 //! A reply in a person's own chat that failed after an outward step ([`may_have_sent`]) isn't run
@@ -311,6 +313,26 @@ fn key_sends(key: &str, page: &PageSignals) -> bool {
     }
 }
 
+/// The steps of each turn that were refused before they began, because the browser was too busy to
+/// give a page, except those that may reach outside. Not one that began and then ended busy
+/// ([`Ended::Busy`]): an address may have been opened by then. Until the turn ends ([`take`]).
+fn not_taken() -> &'static Mutex<HashMap<String, Vec<Step>>> {
+    static STEPS: OnceLock<Mutex<HashMap<String, Vec<Step>>>> = OnceLock::new();
+    STEPS.get_or_init(Default::default)
+}
+
+/// Notes `step`, refused as busy before it began.
+pub(super) fn note_not_taken(turn_id: &str, step: &Step) {
+    if !turn_id.is_empty() && !step.is_outward() {
+        not_taken().lock().unwrap_or_else(|e| e.into_inner()).entry(turn_id.to_string()).or_default().push(step.clone());
+    }
+}
+
+/// What [`not_taken`] has for the turn, one entry for each call.
+pub(super) fn never_happened(turn_id: &str) -> Vec<Step> {
+    not_taken().lock().unwrap_or_else(|e| e.into_inner()).get(turn_id).cloned().unwrap_or_default()
+}
+
 fn busy_steps() -> &'static Mutex<HashMap<String, Step>> {
     static STEPS: OnceLock<Mutex<HashMap<String, Step>>> = OnceLock::new();
     STEPS.get_or_init(Default::default)
@@ -323,14 +345,16 @@ fn running_sends() -> &'static Mutex<HashMap<String, Step>> {
     SENDS.get_or_init(Default::default)
 }
 
-/// Records how a turn's browser step ended: busy keeps it as the turn's last busy step, anything
-/// else (the browser answered) clears it, so only a turn that *ended* on a busy step is retried.
+/// Records how a turn's browser step ended. `busy`: it was refused before it began, and is kept as
+/// the turn's last busy step. Anything else (the browser answered) clears that one, so only a turn
+/// that *ended* on a busy step is retried.
 pub fn note(turn_id: &str, tool: &str, args: &Value, busy: bool) {
     if turn_id.is_empty() {
         return;
     }
     let mut steps = busy_steps().lock().unwrap_or_else(|e| e.into_inner());
     if busy {
+        note_not_taken(turn_id, &Step::of(tool, args));
         steps.insert(turn_id.to_string(), Step::of(tool, args));
     } else {
         steps.remove(turn_id);
@@ -423,6 +447,7 @@ fn noted(turn_id: &str) -> Option<Step> {
 /// The turn's last browser step, if it failed busy and nothing answered after it. Forgets it.
 pub fn take(turn_id: &str) -> Option<Step> {
     running_sends().lock().unwrap_or_else(|e| e.into_inner()).remove(turn_id);
+    not_taken().lock().unwrap_or_else(|e| e.into_inner()).remove(turn_id);
     busy_steps().lock().unwrap_or_else(|e| e.into_inner()).remove(turn_id)
 }
 
@@ -454,6 +479,16 @@ pub enum Exit {
     Exhausted,
     /// The step may reach outside: never run again by itself, ask the person.
     Outward,
+    /// The step only looks, but the turn did something before it: never run again by itself
+    /// either. Only for a turn nobody watches ([`retry_loop`]); [`decide`] never says it.
+    Acted,
+}
+
+impl Exit {
+    /// Whether the person checks what may have gone out before anything runs again.
+    pub fn check_first(&self) -> bool {
+        matches!(self, Exit::Outward | Exit::Acted)
+    }
 }
 
 /// The rule: retried by itself up to [`MAX_RETRIES`] times (`done` already happened for this
@@ -623,28 +658,44 @@ async fn ask_person(
 }
 
 /// Where a turn nobody watches (a routine run, a hand-off) leaves the busy browser step it ended
-/// on, for its caller to retry (see [`unwatched`]), instead of parking a retry in a chat.
+/// on, for its caller to retry (see [`unwatched`]), instead of parking a retry in a chat. Its one
+/// continuation shares it, so what either did counts.
 #[derive(Debug, Clone, Default)]
-pub struct Slot(Arc<Mutex<Option<Step>>>);
+pub struct Slot(Arc<Mutex<Left>>);
+
+#[derive(Debug, Default)]
+struct Left {
+    step: Option<Step>,
+    acted: bool,
+}
 
 impl Slot {
+    fn left(&self) -> std::sync::MutexGuard<'_, Left> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn put(&self, step: Step) {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(step);
+        self.left().step = Some(step);
+    }
+
+    /// Notes that the turn did something, apart from steps the browser was too busy to take.
+    pub fn note_acted(&self) {
+        self.left().acted = true;
     }
 
     /// The step a turn ended on, if it ended busy. Forgets it.
     pub fn take(&self) -> Option<Step> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).take()
+        self.left().step.take()
     }
 
     /// Whether a step is left here, without forgetting it.
     pub fn is_left(&self) -> bool {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+        self.left().step.is_some()
     }
 
     /// Whether the step left here may have gone out, without forgetting it.
     pub(super) fn may_have_sent(&self) -> bool {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(may_reach_outside)
+        self.left().step.as_ref().is_some_and(may_reach_outside)
     }
 }
 
@@ -714,6 +765,7 @@ pub fn unwatched_failure(step: &Step, exit: &Exit) -> String {
              by itself. {OUTWARD_END}",
             tool = step.tool,
         ),
+        Exit::Acted => super::run_again::check_first(Some(&format!("{BUSY_OUTWARD}{}`", step.tool))),
         _ => format!("{STAYED_BUSY}{MAX_RETRIES} automatic retries of `{tool}`", tool = step.tool),
     }
 }
@@ -734,7 +786,8 @@ pub(super) fn stopped_failure(error: &str, why: &str) -> Option<String> {
 
 /// Whether a failed run's error (any case, possibly inside a longer one) is kwnt's own give-up on
 /// a busy browser step ([`unwatched_failure`]): `Some(Exit::Exhausted)` when its retries ran out,
-/// `Some(Exit::Outward)` when the step may reach outside and wasn't retried. Running the whole
+/// `Some(Exit::Outward)` when the step may reach outside and wasn't retried, `Some(Exit::Acted)` when
+/// an earlier step may have done something. Running the whole
 /// task again would only wait the same minutes again (or repeat a send), so AutoFix doesn't.
 pub fn gave_up(error: &str) -> Option<Exit> {
     let t = error.to_lowercase();
@@ -742,6 +795,8 @@ pub fn gave_up(error: &str) -> Option<Exit> {
         Some(Exit::Exhausted)
     } else if t.contains(BUSY_OUTWARD) && t.contains(OUTWARD_TAIL) {
         Some(Exit::Outward)
+    } else if t.contains(BUSY_OUTWARD) && t.contains(&super::run_again::CHECK_FIRST.to_lowercase()) {
+        Some(Exit::Acted)
     } else {
         None
     }
@@ -773,7 +828,8 @@ pub fn quick_cooldown_in(channel_id: &str, wait: Duration) {
 /// [`Slot`] it leaves a busy end in; `wait` says the retry in its chat, waits the cooldown and
 /// answers `false` if the run was stopped meanwhile. A turn that ended on a busy step runs again
 /// (the `attempt`th retry, told to retry that step) up to [`MAX_RETRIES`] times; then, or at once
-/// for an outward step, it fails with [`unwatched_failure`]. A turn that failed after an outward
+/// for an outward step or a turn that did something before it ([`Slot::note_acted`]), it fails with
+/// [`unwatched_failure`]. A turn that failed after an outward
 /// step ([`leave_outward`]) fails with that same sentence and then its own reason, so whoever reads
 /// it checks the send first and AutoFix ([`gave_up`]) doesn't run it again. Any other turn that
 /// failed, or didn't end busy, is returned as it is.
@@ -793,7 +849,11 @@ where
         let Some(step) = step else {
             return outcome;
         };
-        let exit = decide(&step, done);
+        let exit = match decide(&step, done) {
+            Exit::Outward => Exit::Outward,
+            _ if slot.left().acted => Exit::Acted,
+            exit => exit,
+        };
         if let Err(why) = outcome {
             return Err(match exit {
                 Exit::Outward => format!("{}: {why}", unwatched_failure(&step, &exit)),
@@ -1252,6 +1312,71 @@ mod tests {
         let err = outcome.unwrap_err();
         assert!(err.contains("may reach outside") && err.contains("wasn't run again by itself"), "{err}");
         assert_eq!(super::super::delegation::ended_as(&Err(err)).0, "failed");
+    }
+
+    /// Runs whose nth turn ends on a busy look, and did something else first where `acted[n]`.
+    async fn drive_acting(step: Step, acted: &[bool]) -> (Result<String, String>, usize) {
+        let runs = Mutex::new(0);
+        let outcome = retry_loop(
+            "Post it",
+            |_, slot| {
+                let mut n = runs.lock().unwrap();
+                if acted[*n] {
+                    slot.note_acted();
+                }
+                *n += 1;
+                slot.put(step.clone());
+                async { Ok::<String, String>("reply".into()) }
+            },
+            |_, _, _| async { true },
+        )
+        .await;
+        (outcome, runs.into_inner().unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_busy_look_after_a_step_that_did_something_is_not_run_again() {
+        let look = act(json!({"action": "scroll"}));
+        let said = format!("{} Why it failed: the browser was busy at `browser_act`", crate::server::run_again::CHECK_FIRST);
+        // In the first turn, in a retry, and in the last one
+        for (acted, ran) in [(vec![true], 1), (vec![false, true], 2), (vec![false, false, true], 3)] {
+            let (outcome, runs) = drive_acting(look.clone(), &acted).await;
+            assert_eq!((outcome, runs), (Err(said.clone()), ran), "{acted:?}");
+        }
+        assert_eq!(gave_up(&said), Some(Exit::Acted));
+        assert!(Exit::Acted.check_first() && Exit::Outward.check_first() && !Exit::Exhausted.check_first());
+        // A step that may itself have gone out is named, as before
+        let (outcome, runs) = drive_acting(act(json!({"action": "click", "text": "Send"})), &[true]).await;
+        assert_eq!(runs, 1);
+        assert_eq!(gave_up(&outcome.unwrap_err()), Some(Exit::Outward));
+        // The same check after another failure isn't a busy browser's
+        assert_eq!(gave_up(&crate::server::run_again::check_first(Some("the model stopped"))), None);
+    }
+
+    #[tokio::test]
+    async fn a_slot_keeps_what_the_turn_did_when_its_step_is_taken() {
+        let slot = Slot::default();
+        slot.note_acted();
+        slot.put(act(json!({"action": "scroll"})));
+        assert!(slot.take().is_some() && !slot.is_left());
+        assert!(slot.left().acted, "the one continuation shares it");
+    }
+
+    #[tokio::test]
+    async fn only_a_harmless_step_the_browser_was_too_busy_for_never_happened() {
+        let (db, _dir) = db_with(&[("t-not-taken", Some(true))]).await;
+        let (look, send) = (json!({"action": "scroll"}), json!({"action": "click", "name": "Send"}));
+        // One that began doesn't count, however it ended
+        for ended in [Ended::Answered, Ended::Lost, Ended::Busy] {
+            step_ended(&db, "t-not-taken", "browser_open", &json!({"url": "https://example.com"}), ended).await;
+        }
+        assert!(never_happened("t-not-taken").is_empty());
+        for args in [&send, &look, &look] {
+            note_not_taken("t-not-taken", &Step::of("browser_act", args));
+        }
+        assert_eq!(never_happened("t-not-taken"), vec![Step::of("browser_act", &look); 2], "once for each call");
+        take("t-not-taken");
+        assert!(never_happened("t-not-taken").is_empty(), "forgotten with the turn");
     }
 
     /// One run that fails with `why`, its busy `step` left in the slot.
