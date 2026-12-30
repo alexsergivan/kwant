@@ -169,10 +169,11 @@ A `command` check that exits **75**, or an `http` check that gets its `waiting_s
   retry prompt is the attempt's key for the bot's tool calls, a different value.
 
 `checks_summary` on each task: `{"status": "not_checked" | "pending" | "passed" | "failed",
-"passed": n, "failed": n, "waiting": n, "needs_approval": n, "required_needs_approval": n, "required": n, "total": n}`.
+"passed": n, "failed": n, "optional_failed": n, "waiting": n, "needs_approval": n, "required_needs_approval": n, "required": n, "total": n}`.
 `waiting` counts checks that count and are waiting or waited too long; `status` stays `pending` while
-one waits, and a timed-out check is never counted in `failed`.
-`passed`/`failed` count checks that count; `needs_approval` counts checks waiting for the person, and
+one waits, and a timed-out check is never counted in `failed` or `optional_failed`.
+`passed` counts checks that count, `failed` the required ones of them that failed, and `optional_failed`
+the optional ones (they change nothing else; a card with only optional checks names them); `needs_approval` counts checks waiting for the person, and
 `required_needs_approval` how many of those are required (so hold the task in `review`). A card shows
 "Needs you" only when `required_needs_approval > 0`; `status: "pending"` with
 `required_needs_approval: 0` means a required check is still running, not that the person is needed.
@@ -301,7 +302,7 @@ claim conflict), 403 (bot token on a person route).
  "depends_on": ["task id"], "waiting_on": ["task id not verified yet"],
  "claim": null | {"kwant_id","claimed_at","expires_at"},
  "needs_you": [{"kind": "question"|"approval"|"human_step"|"check_approval", "id", "text"}],
- "checks_summary": {"status","passed","failed","waiting","needs_approval","required_needs_approval","required","total"}}
+ "checks_summary": {"status","passed","failed","optional_failed","waiting","needs_approval","required_needs_approval","required","total"}}
 // needs_you: question/approval/human_step while working or needs_you; check_approval (id = the
 // check's id, approve it with POST /api/checks/:id/approve) while in review, for required checks only;
 // check_timed_out (id = the check's id, actions wait_more | verify) for a required check that waited too long
