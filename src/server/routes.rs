@@ -9620,9 +9620,19 @@ pub async fn execute_tool(
                 "success": sent.ok,
             }),
             None => {
+                // every-fetch-uses-the-connection: any other command that names a fetch runs as
+                // written, with a copy kwant just fetched in place of GitHub until it has ended
+                let lent = match (&pass.push, &pass.pinned) {
+                    (None, None) => Box::pin(super::dev::connected_fetch::lend(state, team_id.unwrap_or("default"), &command, &workspace)).await,
+                    _ => None,
+                };
                 let mut args = args.clone();
-                args["command"] = serde_json::Value::String(command);
-                crate::tools::shell::execute_shell(&workspace, &args).await?
+                args["command"] = serde_json::Value::String(lent.as_ref().map_or_else(|| command.clone(), |l| l.command(&command)));
+                let mut out = crate::tools::shell::execute_shell(&workspace, &args).await?;
+                if lent.is_some() {
+                    out["command"] = serde_json::Value::String(command);
+                }
+                out
             }
         };
         // 0.11: the push went with design findings on its card: the bot hears about them once
