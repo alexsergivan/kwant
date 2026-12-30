@@ -174,7 +174,9 @@ anyway allows that one call.
 
 A card with a reason and no `app_actions` names the kind of step and the server, then what the call
 itself says, in quotes: "send a DELETE request through Composio to “Gmail”"
-(`frontend/src/appSteps.ts`). The words in quotes are the bot's: cleaned to one plain line and cut. A new
+(`frontend/src/appSteps.ts`). A request whose `endpoint` is a whole address names its host, as a browser
+reads it: "to “api.example.com”, with the “Gmail” sign-in". Both cards show it in an "address" row; one that
+isn't surely a path or a readable address is called "an unclear address". The words in quotes are the bot's: cleaned to one plain line and cut. A new
 name in `HIDES_STEPS` needs its words there too. The small "Waiting for your OK" card with a reason has
 "Show details".
 

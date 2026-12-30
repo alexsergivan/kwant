@@ -621,6 +621,19 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
     </>
   );
 
+  // Where a request through Composio goes: on both cards without opening anything, never clamped (appSteps.ts cuts it).
+  const address = step?.address ? (
+    <dl className="mt-2" data-approval-address="">
+      <div className="flex gap-2 text-ui leading-5 min-w-0">
+        <dt className="shrink-0 text-muted">address</dt>
+        <dd className="min-w-0 text-ink break-words [overflow-wrap:anywhere]">
+          {/* Breaks after a slash where it can, so an id stays whole */}
+          {step.address.split(/(\/+)/).map((x, i) => <React.Fragment key={i}>{x}{i > 1 && i % 2 === 1 && <wbr />}</React.Fragment>)}
+        </dd>
+      </div>
+    </dl>
+  ) : null;
+
   // Lighter approvals part 3: the bot carried on without this step and the card stays answerable until expires_at.
   if (waiting && approval.expires_at) {
     const until = untilClock(approval.expires_at);
@@ -652,6 +665,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
             <p id={`apc-${approval.id}-s`} className="mt-0.5 text-ui leading-5 text-zinc-200 break-words" data-approval-summary="">
               {bot} wants to {what}
             </p>
+            {address}
             {command && (
               <p className="mt-1.5 rounded-md bg-ink/[.04] px-2 py-1 font-mono text-meta leading-[18px] text-zinc-300 truncate" title={command} data-approval-waiting-command="">
                 {command}
@@ -741,6 +755,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
         </>
       )}
 
+      {address}
       {facts.length > 0 && (
         <dl className="mt-2 space-y-1" data-approval-facts="">
           {facts.map(([k, v]) => (

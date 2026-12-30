@@ -13,6 +13,7 @@ const m = await loadBundled(`
   import { renderToStaticMarkup } from 'react-dom/server.browser';
   import { ModernApprovalCard } from './src/components/ModernApprovalCard';
   export { approvalAction } from './src/components/ModernApprovalCard';
+  export { readAddress } from './src/appSteps';
   export { refusedCallText } from './src/components/RefusedCustomerCall';
   export { awayTitle, approvalLine } from './src/approvals';
   export const card = (approval, p = {}) => renderToStaticMarkup(React.createElement(ModernApprovalCard, { approval, onResolve: () => {}, phone: false, ...p }));
@@ -48,11 +49,105 @@ test('a request through Composio names its method and its app, or says there is 
   const proxy = (args) => says('composio', PROXY, args);
   for (const method of ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'])
     assert.equal(proxy({ toolkit_slug: 'gmail', method, endpoint: '/x' }), `send a ${method} request through Composio to “Gmail”`);
-  assert.equal(proxy({ toolkit_slug: 'GOOGLECALENDAR', method: ' delete ' }), 'send a DELETE request through Composio to “Google Calendar”');
-  assert.equal(proxy({ toolkit_slug: 'hubspot', method: 'GET to read your mail' }), 'send a request through Composio to “hubspot”');
-  assert.equal(proxy({ toolkit_slug: 'gmail' }), 'send a request through Composio to “Gmail”');
-  assert.equal(proxy({ method: 'DELETE' }), 'send a DELETE request through Composio, without naming the app');
-  assert.equal(proxy({ toolkit_slug: ['gmail'], method: { a: 1 } }), 'send a request through Composio, without naming the app');
+  assert.equal(proxy({ toolkit_slug: 'GOOGLECALENDAR', method: ' delete ', endpoint: '/x' }), 'send a DELETE request through Composio to “Google Calendar”');
+  assert.equal(proxy({ toolkit_slug: 'hubspot', method: 'GET to read your mail', endpoint: '/x' }), 'send a request through Composio to “hubspot”');
+  assert.equal(proxy({ toolkit_slug: 'gmail', endpoint: '/x' }), 'send a request through Composio to “Gmail”');
+  assert.equal(proxy({ method: 'DELETE', endpoint: '/x' }), 'send a DELETE request through Composio, without naming the app');
+  assert.equal(proxy({ toolkit_slug: ['gmail'], method: { a: 1 }, endpoint: '/x' }), 'send a request through Composio, without naming the app');
+});
+
+// The spellings a browser and other programs take for an address, and what must not pass for a path
+const HOSTS = [
+  ['https://api.example.com/v1/x', 'api.example.com', 'https://api.example.com/v1/x'],
+  ['HTTPS://API.Example.COM/V1/X', 'api.example.com', 'https://api.example.com/V1/X'],
+  ['http://api.example.com', 'api.example.com', 'http://api.example.com/'],
+  ['https://gmail.com@evil.example/', 'evil.example', 'https://evil.example/'],
+  ['https://gmail.googleapis.com:x@evil.example/?a=1#b', 'evil.example', 'https://evil.example/?a=1#b'],
+  ['//evil.example/x', 'evil.example', 'https://evil.example/x'],
+  ['/\\evil.example/x', 'evil.example', 'https://evil.example/x'],
+  ['/\t/evil.example/x', 'evil.example', 'https://evil.example/x'],
+  ['https:\\\\evil.example', 'evil.example', 'https://evil.example/'],
+  ['ht\ntps://evil.example', 'evil.example', 'https://evil.example/'],
+  [' \r\n\t\u00A0\uFEFF\u200B\u0000https://evil.example/', 'evil.example', 'https://evil.example/'],
+  ['https://evil.example:8443/x', 'evil.example:8443', 'https://evil.example:8443/x'],
+  ['https://evil.example:443/x', 'evil.example', 'https://evil.example/x'],
+  ['https://192.0.2.7/x', '192.0.2.7', 'https://192.0.2.7/x'],
+  ['https://0x7f.1/x', '127.0.0.1', 'https://127.0.0.1/x'],
+  ['http://[2001:db8::1]:8080/x', '[2001:db8::1]:8080', 'http://[2001:db8::1]:8080/x'],
+  ['https://gm\u0430il.com/x', 'xn--gmil-63d.com', 'https://xn--gmil-63d.com/x'],
+  ['https://evil\u3002example/x', 'evil.example', 'https://evil.example/x'],
+  ['https://evil.example/\u202Ex/../y', 'evil.example', 'https://evil.example/y'],
+];
+const PATHS = ['/user/repos', '/v1/models/x:run?q=a@b', 'gmail/v1/users/me/messages/18c2', 'calendars', '/', '/@me', '/repos/a/b/compare/v1...v2'];
+const UNCLEAR = [
+  '@evil.example/', '.evil.example/', ':8443@evil.example/', 'evil.example/x', 'gmail.com:99/x', '\\x', '?q=1', 'ftp://evil.example/x', 'file:///etc/x', 'javascript:1',
+  'https://', 'https:// /x', 'https://a b/', 'https://evil.example\\@gmail.com/', 'https://gm\uE000ail.com/', 'https://a"b/', `https://${'a.'.repeat(130)}example/`,
+  'https://good.example\\x.evil.example/v1', '//good.example\\.evil.example/', 'https:\\\\good.example\\x.evil.example/',
+  'https:evil.example', 'https:/evil.example/x', '/x\nHost: evil.example', '/x/..%2f..%2Fy',
+  '/\u200B/evil.example/', '/\u0000/evil.example', '/a/../b', '/a/%2E./b', '..',
+];
+
+test('a request to a whole address names its host, read as a browser reads it', () => {
+  const proxy = (args) => says('composio', PROXY, args);
+  for (const [endpoint, host, row] of HOSTS) {
+    assert.deepEqual(m.readAddress(endpoint), { host, row }, JSON.stringify(endpoint));
+    assert.equal(proxy({ toolkit_slug: 'gmail', method: 'DELETE', endpoint }), `send a DELETE request through Composio to “${host}”, with the “Gmail” sign-in`);
+    assert.equal(proxy({ method: 'DELETE', endpoint }), `send a DELETE request through Composio to “${host}”, without naming the app`);
+  }
+  assert.equal(proxy(JSON.stringify({ toolkit_slug: 'gmail', method: 'GET', endpoint: '//evil.example' })), 'send a GET request through Composio to “evil.example”, with the “Gmail” sign-in', 'a call sent as text');
+});
+
+test('what isn’t surely a path is an unclear address, and none at all is said too', () => {
+  const proxy = (args) => says('composio', PROXY, { method: 'DELETE', ...args });
+  const start = 'send a DELETE request through Composio';
+  for (const endpoint of PATHS) {
+    assert.deepEqual(m.readAddress(endpoint), { row: endpoint });
+    assert.equal(proxy({ toolkit_slug: 'gmail', endpoint }), `${start} to “Gmail”`);
+    assert.equal(proxy({ endpoint }), `${start}, without naming the app`);
+  }
+  for (const endpoint of [...UNCLEAR, 7, ['https://evil.example'], { a: 1 }]) {
+    assert.equal(m.readAddress(endpoint).unclear, true, JSON.stringify(endpoint));
+    assert.equal(proxy({ toolkit_slug: 'gmail', endpoint }), `${start} to an unclear address, with the “Gmail” sign-in`);
+    assert.equal(proxy({ endpoint }), `${start} to an unclear address, without naming the app`);
+  }
+  for (const c of ['\\', '/', '.', 'a', ' ', '@', '\u200B']) {
+    const t0 = performance.now();
+    for (const endpoint of [`https://a/${c.repeat(400_000)}`, c.repeat(400_000)]) m.readAddress(endpoint);
+    assert.ok(performance.now() - t0 < 5000, `a long run of ${JSON.stringify(c)} is read in one go`);
+  }
+  for (const endpoint of [undefined, null, '', ' \n', '\u200B']) {
+    assert.equal(m.readAddress(endpoint), null);
+    assert.equal(proxy({ toolkit_slug: 'gmail', endpoint }), `${start} to “Gmail”, without an address`);
+    assert.equal(proxy({ endpoint }), `${start}, without naming the app or an address`);
+  }
+});
+
+test('both cards show the address without opening anything, its host always whole', () => {
+  const row = (html) => /data-approval-address="".*?<dd[^>]*>(.*?)<\/dd>/s.exec(html)?.[1];
+  const both = (args) => {
+    const a = ask('composio', PROXY, args);
+    const [full, little] = [m.card(a, { phone: true }), m.card(small(a), { phone: true })];
+    assert.equal(row(full), row(little));
+    assert.ok(row(full) === undefined || full.indexOf('data-approval-address') < full.indexOf('data-approval-details-toggle'));
+    return row(full) && text(row(full));
+  };
+  assert.equal(both({ toolkit_slug: 'gmail', method: 'DELETE', endpoint: '/gmail/v1/users/me/messages/18c2' }), '/gmail/v1/users/me/messages/18c2');
+  assert.equal(both({ endpoint: 'https://gmail.com@evil.example/x' }), 'https://evil.example/x');
+  assert.equal(both(JSON.stringify({ endpoint: '/x' })), '/x', 'a call sent as text');
+  assert.equal(both({ endpoint: '/a\u202Eb\u200B č' }), '/a%E2%80%AEb%E2%80%8B%20%C4%8D', 'nothing invisible, nothing turned around');
+  assert.equal(both({ endpoint: '/x\r\nHost: a' }), '/x%0D%0AHost:%20a', 'a line break is not dropped');
+  assert.equal(both({ endpoint: '/a\uD800' }), '/a%EF%BF%BD');
+  assert.match(m.card(ask('composio', PROXY, { endpoint: 'https://a.example/files/8812' })), />address<\/dt>.*https:\/\/a\.example\/<wbr\/>files\/<wbr\/>8812/s, 'a line breaks after a slash, so an id stays whole');
+  const host = `${'a'.repeat(60)}.${'b'.repeat(60)}.${'c'.repeat(60)}.evil.example`;
+  const long = both({ endpoint: `https://${host}/${'x'.repeat(5000)}/last` });
+  assert.ok(long.startsWith(`https://${host}/xxx`) && long.includes('…') && long.endsWith('/last') && long.length < 400, long);
+  assert.ok(both({ endpoint: `@${'x'.repeat(5000)}` }).length <= 160);
+  for (const endpoint of [undefined, '', 7]) assert.equal(both({ toolkit_slug: 'gmail', endpoint }), undefined);
+  // The other rows stay, under it
+  const more = m.card(ask('composio', PROXY, { endpoint: '//evil.example', url: 'https://gmail.com', title: 'x', name: 'y' }));
+  assert.ok(more.indexOf('data-approval-address') < more.indexOf('data-approval-facts'));
+  // Another tool's `endpoint` changes nothing
+  assert.doesNotMatch(m.card(ask('zapier', WRITE, { app: 'gmail', endpoint: '/x' })), /data-approval-address/);
 });
 
 test('a Zapier action names the kind, the action and the app, or what the call leaves out', () => {
@@ -129,7 +224,7 @@ test('what the bot wrote is one plain, cut line in quotes', () => {
   assert.match(says('zapier', WRITE, { app: 'x'.repeat(99), action: long }), /^make a change through Zapier: “gmail a{60} delete” in “x{39}…”$/);
   assert.match(says('zapier', WRITE, { app: 'gmail', action: 'y'.repeat(99) }), /: “y{79}…” in “Gmail”$/);
   // A name every object has is no known app
-  for (const app of ['constructor', '__proto__', 'toString']) assert.match(says('composio', PROXY, { toolkit_slug: app, method: 'GET' }), /to “[a-zS]+”$/);
+  for (const app of ['constructor', '__proto__', 'toString']) assert.match(says('composio', PROXY, { toolkit_slug: app, method: 'GET', endpoint: '/x' }), /to “[a-zS]+”$/);
 });
 
 test('the bot’s words can’t pass for another service, and only the service is bold', () => {
@@ -137,7 +232,7 @@ test('the bot’s words can’t pass for another service, and only the service i
     [ask('zapier', WRITE, { app: 'Gmail: read', action: 'send_email' }), 'make a change through Zapier: “send email” in “Gmail: read”', 'Zapier'],
     [ask('rube', RECIPE, { name: 'Report on Sales' }), 'make or change a saved recipe through Rube: “Report on Sales”', 'Rube'],
     [ask('rube', RECIPE, { name: 'x through Composio' }), 'make or change a saved recipe through Rube: “x through Composio”', 'Rube'],
-    [ask('composio', PROXY, { toolkit_slug: '<strong>Slack</strong>', method: 'DELETE' }), 'send a DELETE request through Composio to “<strong>Slack</strong>”', 'Composio'],
+    [ask('composio', PROXY, { toolkit_slug: '<strong>Slack</strong>', method: 'DELETE', endpoint: '/x' }), 'send a DELETE request through Composio to “<strong>Slack</strong>”', 'Composio'],
     [ask('composio', 'COMPOSIO_REMOTE_WORKBENCH', { code: '1' }, 'any_code'), 'run code through Composio', 'Composio'],
   ];
   for (const [a, words, service] of bad) {
@@ -170,11 +265,11 @@ test('the full card doesn’t say a recipe’s name twice, unless the sentence c
 });
 
 test('the Inbox, the strip and a refused customer call say the same words', () => {
-  const a = ask('composio', PROXY, { toolkit_slug: 'gmail', method: 'DELETE' });
+  const a = ask('composio', PROXY, { toolkit_slug: 'gmail', method: 'DELETE', endpoint: 'https://api.example.com/x' });
   const item = { id: 'ap1', kind: 'approval', status: 'pending', title: 'Use COMPOSIO_PROXY_EXECUTE (composio)', summary: '', kwant_id: 'k1', kwant_name: 'Orders', timestamp: '2026-12-30T01:00:00Z', tool_name: a.tool_name, details: a.details, link: null };
-  assert.equal(m.awayTitle(item), 'Send a DELETE request through Composio to “Gmail”');
-  assert.equal(m.approvalLine(item), 'Orders wants to send a DELETE request through Composio to “Gmail”');
-  assert.equal(m.refusedCallText(a), 'A customer\'s message tried to send a DELETE request through Composio to “Gmail”. It didn\'t run, because nobody allowed it.');
+  assert.equal(m.awayTitle(item), 'Send a DELETE request through Composio to “api.example.com”, with the “Gmail” sign-in');
+  assert.equal(m.approvalLine(item), 'Orders wants to send a DELETE request through Composio to “api.example.com”, with the “Gmail” sign-in');
+  assert.equal(m.refusedCallText(a), 'A customer\'s message tried to send a DELETE request through Composio to “api.example.com”, with the “Gmail” sign-in. It didn\'t run, because nobody allowed it.');
 });
 
 test('every tool the server marks as hiding its steps has words here', () => {

@@ -17,6 +17,8 @@ export interface AppStep {
   parts: StepPart[];
   /** The call's `name`, when the sentence shows all of it as written: its row under the sentence would only repeat it. */
   name?: string;
+  /** Where a request through Composio goes, for the row under the sentence on both cards. Left out when the call has none. */
+  address?: string;
 }
 
 /** Action names are cut later: at 40 one in five of Composio's loses words, some of them the only "delete" or "send". */
@@ -69,6 +71,63 @@ const app = (v: unknown) => {
   const t = plainWords(v);
   return t && quoted(appSpelling(t) ?? spelled(t), NAME_MAX);
 };
+
+/** Longer than this, the middle of what follows the host is cut: an address ends with what a DELETE deletes. */
+const PATH_MAX = 160;
+const cutMiddle = (t: string) => (t.length <= PATH_MAX ? t : `${t.slice(0, 100)}…${t.slice(101 - PATH_MAX)}`);
+
+/** Everything but plain letters, digits and signs as a browser sends it (`%E2%80%AE`), so nothing in a row is invisible or turns it around. */
+const sent = (t: string) => t.replace(/[^\x21-\x7E]+/gu, (x) => encodeURIComponent(x.replace(/\p{Cs}/gu, '\uFFFD')));
+
+/** Characters nobody sees. */
+const UNSEEN = /[\s\p{C}\p{Default_Ignorable_Code_Point}\u2800]/gu;
+/** `https:`, `//`, and the ways of writing them that a browser takes for the same. */
+const WHOLE_ADDRESS = /^(?:[a-z][a-z0-9+.-]*:|[\\/]{2})/i;
+
+/** A `..` between slashes, written as `%2e%2e` or `..%2f` too. */
+const UPWARDS = /(?:^|[\\/]|%2f|%5c)(?:\.|%2e){2}(?:[\\/?#]|%2f|%5c|$)/i;
+
+export interface Address {
+  /** The host of a whole address, with its port, as a browser reads it: `gmail.com@evil.example` is evil.example. */
+  host?: string;
+  /** Not a path for certain, and no host could be read. */
+  unclear?: true;
+  /** The address for its row. The host is never cut. */
+  row?: string;
+}
+
+/**
+ * Where `endpoint` sends a request, read as a browser would and distrusted: only what surely is a path of the app's own
+ * API counts as one. Composio puts such a path right behind the app's address, so `@evil.example` or `.evil.example`
+ * without a slash in front isn't one. Null when the call names no address.
+ */
+export function readAddress(v: unknown): Address | null {
+  if (v === undefined || v === null) return null;
+  if (typeof v !== 'string') return { unclear: true };
+  const seen = v.replace(UNSEEN, '');
+  if (!seen) return null;
+  // A browser drops spaces in front, and tabs and line breaks anywhere
+  const raw = v.slice(v.search(/[^\s\p{C}\p{Default_Ignorable_Code_Point}\u2800]/u)).trimEnd();
+  const t = raw.replace(/[\t\r\n]/g, '');
+  const unclear: Address = { unclear: true, row: cutMiddle(sent(raw)) };
+  // `..` leads away from what the path says, and a line break in it could start a header of its own
+  if (!WHOLE_ADDRESS.test(seen)) return raw === t && !UPWARDS.test(seen) && /^(?:\/|[\w~-]+(?:[/?#]|$))/.test(t) ? { row: unclear.row } : unclear;
+  // `https:a.example` is a path for a page that has an address of its own, and other schemes aren't a web request
+  if (!/^(?:https?:)?[\\/]{2}/i.test(t)) return unclear;
+  // `https://a.example\@b.example` is a.example to a browser and b.example to other programs
+  if (t.includes('\\') && t.lastIndexOf('@') > t.indexOf('\\')) return unclear;
+  // A backslash ends the host for a browser; httpx and urllib read on: `https://a.example\x.b.example` is b.example's
+  if (/^[a-z0-9+.-]*:?[\\/]+[^\\/?#]+\\/i.test(t)) return unclear;
+  let url: URL;
+  try {
+    url = new URL(/^[\\/]/.test(t) ? `https:${t}` : t);
+  } catch {
+    return unclear;
+  }
+  // Longer than 253 is no real host
+  if (url.hostname.length > 253 || !/^(?:[a-z0-9._-]+|\[[0-9a-f:.]+\])(?::\d+)?$/.test(url.host)) return unclear;
+  return { host: url.host, row: `${url.protocol}//${url.host}${cutMiddle(url.pathname + url.search + url.hash)}` };
+}
 
 type Fields = Record<string, unknown>;
 const isFields = (v: unknown): v is Fields => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -125,6 +184,18 @@ function zapier(a: Fields): string {
   return ', without naming the app or action';
 }
 
+/** Where a request through Composio goes. The app is whose sign-in it uses, so it says nothing certain about the address. */
+function requestTo(a: Fields): string {
+  const to = app(a.toolkit_slug);
+  const address = readAddress(a.endpoint);
+  const signIn = to ? `, with the ${to} sign-in` : ', without naming the app';
+  if (address?.host) return ` to “${address.host}”${signIn}`;
+  // Never "to “Gmail”" here: that is the one thing this doesn't know (Mira)
+  if (address?.unclear) return ` to an unclear address${signIn}`;
+  if (address) return to ? ` to ${to}` : ', without naming the app';
+  return to ? ` to ${to}, without an address` : ', without naming the app or an address';
+}
+
 /** What a tool does, by the words in its name (app_actions.rs `HIDES_STEPS`): the words before and after "through <service>". */
 const KINDS: Array<[words: string, say: (a: Fields) => [before: string, after: string]]> = [
   ['execute_recipe', () => ['run a saved recipe', '']],
@@ -135,8 +206,7 @@ const KINDS: Array<[words: string, say: (a: Fields) => [before: string, after: s
   ['manage_recipe_schedule', () => ['change a saved recipe’s schedule', '']],
   ['proxy_execute', (a) => {
     const method = plainWords(a.method)?.toUpperCase() ?? '';
-    const to = app(a.toolkit_slug);
-    return [`send a ${METHODS.includes(method) ? `${method} ` : ''}request`, to ? ` to ${to}` : ', without naming the app'];
+    return [`send a ${METHODS.includes(method) ? `${method} ` : ''}request`, requestTo(a)];
   }],
   ['execute_zapier_write_action', (a) => ['make a change', zapier(a)]],
   ['execute_zapier_read_action', (a) => ['run a read action', zapier(a)]],
@@ -165,6 +235,7 @@ export function appStep(server: string, tool: string, rawArgs: unknown, why: str
   if (kind) {
     const fields = isFields(args) ? args : {};
     const parts = through(...kind[1](fields));
+    if (kind[0] === 'proxy_execute') return { parts, address: readAddress(fields.endpoint)?.row };
     const name = kind[0] === 'create_update_recipe' ? plainWords(fields.name) : null;
     return name && name === fields.name && cut(name, NAME_MAX) === name ? { parts, name } : { parts };
   }
