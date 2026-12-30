@@ -1,4 +1,4 @@
-import React, { Suspense, useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import React, { Suspense, useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
 import { useFocusAfterRender } from './focusAfterRender';
 import { flushSync } from 'react-dom';
 import { recordRunWait } from './routineRow';
@@ -88,6 +88,7 @@ import { MissionBoardPage } from './components/MissionBoardView';
 import { WatchChatMessage } from './components/MissionWatch';
 import type { WatchMeta } from './missionWatch';
 import { MISSION_BOARD_SETTING_EVENT, emitMission, parseMissionBoardSetting, sourceChat } from './missions';
+import { deliveredBefore, holdsSend, newSendId } from './sendOnce';
 import { type ChatTarget, type NotifiedChat, notifiedPlace, planOpenTarget } from './chatTarget';
 import { ParallelPage } from './components/ParallelUniverseView';
 import { PluginsPage, type PluginsPageProps } from './components/PluginsPage';
@@ -405,7 +406,11 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [messagesError, setMessagesError] = useState<string | null>(null);
   /** errors-said-once PX-01: the open chat's last send that didn't go; shown once, right above the composer. */
-  const [sendFail, setSendFail] = useState<{ ctx: string; error: PlainError } | null>(null);
+  const [sendFail, setSendFail] = useState<{ ctx: string; error: PlainError; clientId: string } | null>(null);
+  // It did arrive, only its answer was lost: the chat holds it, so the line goes.
+  useLayoutEffect(() => {
+    if (sendFail && holdsSend(messages, sendFail.clientId)) setSendFail(null);
+  }, [sendFail, messages]);
   // deleted-bot-says-so (#1814): bots deleted elsewhere (another tab, the API) while this tab had them, by id.
   // An open chat with one stays on screen with one calm "Ava was deleted" line and the composer read-only.
   const [removedBots, setRemovedBots] = useState<Record<string, string>>({});
@@ -2675,6 +2680,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       reply_to: opts.replyTo ? optimisticReplyRef(opts.replyTo) : null,
     };
     const reply_to_message_id = opts.replyTo?.id;
+    // Retry and a card's "Send again" bring none: they want a second run, so they are a new message.
+    const client_message_id = opts.clientId ?? newSendId();
     const cached = messagesCacheRef.current[targetId] || messages;
     const updated = [...cached, userMsg];
     messagesCacheRef.current[targetId] = updated;
@@ -2700,13 +2707,14 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(
           threadId
-            ? { thread_id: threadId, prompt: text, sender_id: 'PlayerHero', attachment_ids, ...(reply_to_message_id ? { reply_to_message_id } : {}), ...stepsBody(opts.stepsPath), ...retry }
+            ? { thread_id: threadId, prompt: text, sender_id: 'PlayerHero', client_message_id, attachment_ids, ...(reply_to_message_id ? { reply_to_message_id } : {}), ...stepsBody(opts.stepsPath), ...retry }
             : {
                 channel_id: isTargetChannel ? targetId : null,
                 kwant_id: !isTargetChannel ? targetId : null,
                 team_id: targetTeam || null,
                 prompt: text,
                 sender_id: 'PlayerHero',
+                client_message_id,
                 attachment_ids,
                 ...(reply_to_message_id ? { reply_to_message_id } : {}),
                 // steps-path-chip: "all" | "fewer" only when the person picked one; Lead picks sends nothing.
@@ -2742,6 +2750,22 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         clearLive(targetId);
         if (streamingContextIdRef.current === targetId) streamingContextIdRef.current = null;
       }
+      const before = deliveredBefore(reply);
+      if (before) {
+        // An earlier try brought it: no second bubble and no new turn. The chat is read for what came since.
+        const list = messagesCacheRef.current[targetId] || [];
+        const saved = before.pending ? null : before.messageId;
+        const once = saved && !list.some((m) => m.id === saved) ? list.map((m) => (m.id === tempId ? { ...m, id: saved } : m)) : list.filter((m) => m.id !== tempId);
+        messagesCacheRef.current[targetId] = once;
+        if (openCtxRef.current === targetId) setMessages(once);
+        chatLoadsRef.current.forgetLive(targetId, tempId);
+        await refreshContext(targetId);
+        // Not saved when it answered: only the chat can say it arrived. Else the text stays, with the same id.
+        if (before.pending && !messagesCacheRef.current[targetId]?.some((m) => m.id === before.messageId)) throw new Error('Failed to fetch');
+        if (turnsIn(turnsRef.current, targetId).length === 0) clearLive(targetId);
+        if (streamingContextIdRef.current === targetId) streamingContextIdRef.current = null;
+        return true;
+      }
       const held = heldFromReply(reply, tempId);
       if (held) {
         // H3: saved, but no turn starts yet, so no "thinking" for it; the line under the message says why.
@@ -2760,13 +2784,21 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       }
       return true;
     } catch (err) {
-      if (question === null) {
+      // The answer was lost, but the saved message already came over the live stream.
+      const arrived = holdsSend(messagesCacheRef.current[targetId] || [], client_message_id);
+      if (question === null && !arrived) {
         console.error('Failed sending chat:', err);
         haptic('warning');
       }
       const rest = (messagesCacheRef.current[targetId] || []).filter((m) => m.id !== tempId);
       messagesCacheRef.current[targetId] = rest;
       if (openCtxRef.current === targetId) setMessages(rest);
+      if (arrived) {
+        if (turnsIn(turnsRef.current, targetId).length === 0) clearLive(targetId);
+        if (streamingContextIdRef.current === targetId) streamingContextIdRef.current = null;
+        chatLoadsRef.current.forgetLive(targetId, tempId);
+        return true;
+      }
       // #1814: deleted elsewhere, nothing saved: its chat says so once (text kept, read-only), no "Not sent" on top.
       const botGone = sendFoundBotGone(err) && !isTargetChannel && !threadId;
       if (botGone) {
@@ -2780,7 +2812,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         if (!opts.quiet) {
           const failed = notSentTo(err, speakerName);
           if (failed.raw) console.warn('[send]', failed.raw);
-          if (!botGone) setSendFail({ ctx: targetId, error: failed });
+          if (!botGone) setSendFail({ ctx: targetId, error: failed, clientId: client_message_id });
         }
       } else {
         if (!opts.quiet) failToast(err, { what: 'send your message' }, 'send');

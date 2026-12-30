@@ -1,5 +1,6 @@
 import { useLayoutEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { PendingUpload } from './attachments';
+import type { FirstSend } from './sendOnce';
 
 /**
  * The unsent message of each chat (draft-stays-in-its-chat): its words and files, by space and chat. The composer
@@ -13,6 +14,8 @@ export interface ComposerDraft {
   readonly uploads: PendingUpload[];
   /** Put back by a failed send, not typed: the box has to fit its height to it. */
   readonly back?: true;
+  /** What a failed send went out with, so the next try is the same message. Any change to the words or files drops it. */
+  readonly sent?: FirstSend;
 }
 
 type DraftId = string | symbol;
@@ -39,10 +42,14 @@ const write = (id: DraftId, draft: ComposerDraft) => {
 };
 const settle = <T,>(next: Next<T>, now: T): T => (typeof next === 'function' ? (next as (now: T) => T)(now) : next);
 
+/** The first send still counts for a draft whose words and files are the ones it went out with. */
+const sameSend = (now: ComposerDraft, text: string, uploads: PendingUpload[]): Pick<ComposerDraft, 'sent'> =>
+  now.sent && text === now.text && uploads.length === now.uploads.length && uploads.every((u, i) => u.key === now.uploads[i].key) ? { sent: now.sent } : {};
+
 /** Gives a message that didn't go out back to its chat, unless something new is there. */
-const giveBack = (id: DraftId, text: string, uploads: PendingUpload[]): boolean => {
+const giveBack = (id: DraftId, text: string, uploads: PendingUpload[], sent?: FirstSend): boolean => {
   if (drafts.has(id)) return false;
-  write(id, { text, uploads, back: true });
+  write(id, { text, uploads, back: true, ...(sent ? { sent } : {}) });
   return true;
 };
 
@@ -50,7 +57,8 @@ const giveBack = (id: DraftId, text: string, uploads: PendingUpload[]): boolean 
 export function patchDraftUpload(key: string, patch: (u: PendingUpload) => PendingUpload | null): void {
   for (const [id, draft] of drafts) {
     if (!draft.uploads.some((u) => u.key === key)) continue;
-    write(id, { ...draft, uploads: draft.uploads.flatMap((u) => (u.key === key ? (patch(u) ?? []) : u)) });
+    const uploads = draft.uploads.flatMap((u) => (u.key === key ? (patch(u) ?? []) : u));
+    write(id, { ...draft, uploads, sent: sameSend(draft, draft.text, uploads).sent });
     return;
   }
 }
@@ -97,20 +105,22 @@ export function useComposerDraft(spaceId: string | undefined, contextKey: string
       get: () => read(id),
       setText: (next: Next<string>) => {
         const now = read(id);
-        write(id, { text: settle(next, now.text), uploads: now.uploads });
+        const text = settle(next, now.text);
+        write(id, { text, uploads: now.uploads, ...sameSend(now, text, now.uploads) });
       },
       setUploads: (next: Next<PendingUpload[]>) => {
         const now = read(id);
-        write(id, { ...now, uploads: settle(next, now.uploads) });
+        const uploads = settle(next, now.uploads);
+        write(id, { ...now, uploads, sent: sameSend(now, now.text, uploads).sent });
       },
-      giveBack: (text: string, uploads: PendingUpload[]) => giveBack(id, text, uploads),
+      giveBack: (text: string, uploads: PendingUpload[], sent: FirstSend) => giveBack(id, text, uploads, sent),
     }),
     [id],
   );
   const draft = useSyncExternalStore(subscribe, bound.get, bound.get);
   useLayoutEffect(() => {
     const early = drafts.get(own);
-    if (id !== own && early && giveBack(id, early.text, early.uploads)) drafts.delete(own);
+    if (id !== own && early && giveBack(id, early.text, early.uploads, early.sent)) drafts.delete(own);
   }, [id, own]);
   useLayoutEffect(() => () => void drafts.delete(own), [own]);
   return { ...bound, draft };

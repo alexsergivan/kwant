@@ -97,6 +97,7 @@ import {
 } from '../attachments';
 import type { Attachment } from '../attachments';
 import { dropDraftUpload, patchDraftUpload, trackUpload, useComposerDraft } from '../composerDrafts';
+import { holdsSend, newSendId } from '../sendOnce';
 import type { PointSink } from './PointLayer';
 import { DropRecipient, FOLDER_NOTE, dragHasFiles, dropAnnouncement, dropCard, leaveMs, modalOpen, previewDrag, splitDrop, windowDragWatch } from '../dragPreview';
 import { DropBot, DropLayer, DropPhase } from './DropLayer';
@@ -224,6 +225,8 @@ export interface SendOptions {
   quiet?: boolean;
   /** The bot message this one replies to. */
   replyTo?: ChatMessage;
+  /** The id this message goes out with; the same one when a failed send's text is sent again unchanged. Absent: a new one. */
+  clientId?: string;
   /** steps-path-chip: the steps the person picked for this message; absent when the lead picks. */
   stepsPath?: 'all' | 'fewer';
   /** Retry: the person's last message again. The server refuses it while the chat asks to check a step first, and the app asks. */
@@ -2234,6 +2237,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
     el.style.height = 'auto';
     if (el.value) el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
   }, [composer.id, composer.draft.back]);
+  // a-message-sent-again-arrives-once: the text a failed send gave back did arrive, so the unchanged box lets it go.
+  const firstSend = composer.draft.sent;
+  useLayoutEffect(() => {
+    if (!firstSend || !holdsSend(messages, firstSend.id)) return;
+    setInputVal('');
+    setUploads([]);
+    setReplyTo((now) => (now?.id === firstSend.replyTo ? null : now));
+    setStepsPath('lead');
+    if (textareaRef.current) textareaRef.current.style.height = 'auto';
+  }, [firstSend, messages]);
   // The @ list and the note under the files were about the chat that was open.
   useLayoutEffect(() => {
     chipUndo.current = null;
@@ -2566,7 +2579,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const draftKey = contextKey;
     const refs = readyAttachments(uploads);
     const steps = frameworkTeam && stepsPath !== 'lead' ? stepsPath : undefined;
-    const sent = onSendMessage(inputVal.trim(), refs, replying || steps ? { ...(replying ? { replyTo: replying } : {}), ...(steps ? { stepsPath: steps } : {}) } : undefined);
+    // Given back by a failed send and not changed since: the same message, so the same id.
+    const again = composer.draft.sent;
+    const first = again && again.replyTo === replying?.id ? again : { id: newSendId(), replyTo: replying?.id };
+    const sent = onSendMessage(inputVal.trim(), refs, { clientId: first.id, ...(replying ? { replyTo: replying } : {}), ...(steps ? { stepsPath: steps } : {}) });
     if (steps) setStepsPath('lead');
     if (!hintDone) {
       markHintLearned();
@@ -2578,7 +2594,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (sent && typeof (sent as Promise<unknown>).then === 'function')
       void (sent as Promise<boolean | void>).then((ok) => {
         if (ok !== false) return;
-        composer.giveBack(draftText, draftUploads);
+        composer.giveBack(draftText, draftUploads, first);
         // Moved to another chat meanwhile: the toast says it; this chat's box stays as it is (QA F1).
         if (contextKeyRef.current !== draftKey) return;
         if (replying) setReplyTo((now) => now ?? replying);
