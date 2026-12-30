@@ -7,7 +7,7 @@ refuse it.
 
 | Mode | UI label | What happens |
 |---|---|---|
-| `ask` | Ask before running commands | Every tool call outside the bot's folder shows an approval card. |
+| `ask` | Ask before running commands | Commands that can change something show an approval card. So does reading or changing files outside the bot's folder, and using a connected MCP tool. |
 | `smart` (default for new spaces) | Ask only when risky | Ordinary work runs without a card; anything risky or unclear shows the card, with the reason. |
 | `off` | Don’t ask | Everything runs, except payments: they always ask (see [payments.md](payments.md)). |
 
@@ -48,7 +48,8 @@ person accepts the risk once for the server (0.7.3): see [saved-passwords.md](sa
 (install scripts, of a new package too) and `npm run` (package scripts) run without a card, and can
 do anything the bot's user can, including the network and kwnt's own API. That includes a script the
 bot wrote a moment earlier in the same turn. Choose `ask` for bots or folders you don't trust, and
-when you want to see every new package before it's installed.
+when you want to see new packages before they're installed. Answer those cards with Allow once: after
+Always allow, later packages can go in without a card.
 
 ## What `smart` runs without a card
 
@@ -67,8 +68,9 @@ when you want to see every new package before it's installed.
   - a plain GET or HEAD with `curl` or `wget` to a public address, with no data, file or login sent
     and the result saved inside the space; also requests to this computer's own dev servers
     (`localhost:3000`);
-  - local git, and `git clone`, `fetch`, `pull` and `ls-remote`, as long as an address in the command
-    is a public `https` or `http` one without a login in it;
+  - everyday local git (`status`, `add`, `commit`, …), and `git clone`, `fetch`, `pull` and
+    `ls-remote`, as long as an address in the command is a public `https` or `http` one without a
+    login in it;
   - **adding packages to the project.** The package is downloaded and its code runs, npm-style
     install scripts at once, the others when the project builds or runs: `npm install <pkg>`,
     `pnpm add`, `yarn add`, `bun add`, `cargo add`, `uv add`, `uv pip install`, `uv pip sync` and
@@ -78,23 +80,24 @@ when you want to see every new package before it's installed.
   - a leading `VAR=value`, except names that change which program runs or what it loads (`PATH`,
     `HOME`, `LD_*`, `NODE_OPTIONS`, `GIT_SSH*`, `*_PROXY`, `NPM_CONFIG_*`, …).
 
-  These ask:
+  These ask. kwnt goes by the commands it knows, so these are the usual ones, not every way to do the
+  same thing:
   - packages: `deno add` and `deno install <pkg>`, `poetry add`, `dotnet add package`,
     `gem install`, `go install`, `cargo install`, `poetry install`, `pip install` with any other pip
-    (`-r requirements.txt` too), and installs for the whole account or computer (`npm install -g`,
-    `pipx`, `conda`, `brew`, `apt`);
-  - code that is downloaded and run at once: `npx`, `bunx`, `uvx`, `npm exec`/`npm x`, `pnpm dlx`,
-    `yarn dlx`, `bun x` wherever the verb sits (so a script named `x` asks as well), starters
+    (`-r requirements.txt` too), `npm install -g`, `pipx`, `conda`, `brew` and `apt`;
+  - these, which download code and run it at once: `npx`, `bunx`, `uvx`, `npm exec`/`npm x`,
+    `pnpm dlx`, `yarn dlx`, `bun x` wherever the verb sits (so a script named `x` asks as well), starters
     (`npm create vite`, `npm init vite`; a bare `npm init` or `npm init -y` runs), `deno run` of a URL
     or `npm:`/`jsr:` spec, and `uv run --with <pkg>`. The one exception is the pinned lookup of the
     [`modern-web` skill](dev-mode.md);
-  - publish and login commands of npm/pnpm/yarn/bun/cargo/pip/uv/gem/poetry/twine;
+  - the usual publish and login commands (`npm publish`, `npm login`, `cargo publish`, `cargo login`,
+    `uv publish`, `poetry publish`, `gem push`, `twine upload`, …);
   - anything that sends: `curl` and `wget` with data, a file, a login, a proxy, a config file or an
     option kwnt doesn't know, `ssh`, `scp`, `rsync`, `nc`, mail senders, and a script or program that
     is given an email address or an outside web address;
   - the local network, and kwnt itself (see below);
-  - `sudo`/`su`, containers and cloud CLIs, process and system tools, credential tools, clipboard and
-    screen tools, `xargs`/`parallel`, `eval`, `source`, `exec`, a pipe into a shell, and
+  - `sudo`/`su`, containers and cloud CLIs, tools that stop processes (`kill`, `pkill`) or
+    change the system (`systemctl`, `crontab`), credential tools, clipboard and screen tools, `xargs`/`parallel`, `eval`, `source`, `exec`, a pipe into a shell, and
     `env`/`printenv` on their own;
   - `git push`, `archive`, `send-email`, a git address over ssh or with a login in it, `remote`
     other than `-v`/`get-url`/`rename`/`remove`, `submodule` other than `status`/`summary`/`init`,
@@ -105,7 +108,7 @@ when you want to see every new package before it's installed.
     `--checkpoint-action`, `--to-command` or `-I`, `rg --pre`, `sort --compress-program`, `zip -TT`,
     and options kwnt doesn't know of the wrappers `env`, `command`, `nice`, `nohup`, `time`,
     `timeout`, `setsid` and `stdbuf`;
-  - writing outside the space's folders, deleting outside the bot's own folder, and `rm -r` of that
+  - writing outside the space's folders, `rm` outside the bot's own folder, and `rm -r` of that
     whole folder or of a wildcard straight under it (`rm -rf ./*`);
   - a password or key file outside the bot's own folder, read or written. Symlinks are followed, also
     for links a wildcard could match.
@@ -157,10 +160,9 @@ Writes and edits outside the space's folders and unknown tools still ask. Under 
 
 Under `ask` and `smart`, "Always this session" on a claude tool's card allows that tool (e.g. all
 `Bash`) for that bot and conversation, also after kwnt restarts (table `always_allowed`), until the
-person takes it back (`DELETE /api/kwants/:id/always-allowed`, see [mcp-api.md](mcp-api.md)). Under `smart`, API drivers'
-`execute_shell` is remembered the same way, per conversation; under `ask` it covers that one
-command only. Neither covers a payment or a Home Assistant lock, door or alarm, and "Always this
-session" on such a card allows that one call.
+person takes it back (`DELETE /api/kwants/:id/always-allowed`, see [mcp-api.md](mcp-api.md)). It doesn't cover a
+payment or a Home Assistant lock, door or alarm: "Always this session" on such a card allows that one
+call.
 
 ## A no stays a no
 

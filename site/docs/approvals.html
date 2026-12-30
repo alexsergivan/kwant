@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Human approval for AI agent actions · kwant</title>
-<meta name="description" content="kwant asks before bots run commands or edit outside their folder. Three approval modes per space or bot, plus saved passwords in a vault or Bitwarden.">
+<meta name="description" content="You choose how often kwant asks before bots run commands or edit files outside their folder. Plus saved passwords in a vault or Bitwarden.">
 <meta name="theme-color" content="#0d0a1f">
 <meta name="color-scheme" content="dark">
 <link rel="canonical" href="https://kwant.si/docs/approvals">
@@ -12,7 +12,7 @@
 <meta property="og:site_name" content="kwant">
 <meta property="og:locale" content="en_US">
 <meta property="og:title" content="Human approval for AI agent actions · kwant">
-<meta property="og:description" content="kwant asks before bots run commands or edit outside their folder. Three approval modes per space or bot, plus saved passwords in a vault or Bitwarden.">
+<meta property="og:description" content="You choose how often kwant asks before bots run commands or edit files outside their folder. Plus saved passwords in a vault or Bitwarden.">
 <meta property="og:url" content="https://kwant.si/docs/approvals">
 <meta property="og:image" content="https://kwant.si/assets/og/docs-approvals.png?v=188ab5dbec">
 <meta property="og:image:type" content="image/png">
@@ -24,7 +24,7 @@
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:site" content="@kwantbot">
 <meta name="twitter:title" content="Human approval for AI agent actions · kwant">
-<meta name="twitter:description" content="kwant asks before bots run commands or edit outside their folder. Three approval modes per space or bot, plus saved passwords in a vault or Bitwarden.">
+<meta name="twitter:description" content="You choose how often kwant asks before bots run commands or edit files outside their folder. Plus saved passwords in a vault or Bitwarden.">
 <meta name="twitter:image" content="https://kwant.si/assets/og/docs-approvals.png?v=188ab5dbec">
 <meta name="twitter:image:alt" content="Approvals &amp; saved passwords: Three approval modes, and saved website passwords, including Bitwarden.">
 <link rel="icon" href="../favicon.svg?v=0abbeedab4" type="image/svg+xml">
@@ -96,7 +96,7 @@
 <div class="table-wrap"><table>
   <thead><tr><th>Mode</th><th>In the app</th><th>What happens</th></tr></thead>
   <tbody>
-    <tr><td><code>ask</code></td><td>Ask before running commands</td><td>Every tool call outside the bot's folder shows a card.</td></tr>
+    <tr><td><code>ask</code></td><td>Ask before running commands</td><td>Commands that can change something show a card. So does reading or changing files outside the bot's folder, and using a connected MCP tool.</td></tr>
     <tr><td><code>smart</code> (default)</td><td>Ask only when risky</td><td>Ordinary work runs without a card. Anything risky or unclear shows the card, with the reason.</td></tr>
     <tr><td><code>off</code></td><td>Don't ask</td><td>Everything runs except payments, which always ask. Before switching, kwant warns what bots can then do without asking; nothing changes until you press <strong>Turn off approvals</strong>.</td></tr>
   </tbody>
@@ -109,21 +109,22 @@
 <ul>
   <li><strong>Commands that work in the space's own folders:</strong> reading and changing files there, building, testing, running the bot's scripts and local <code>git</code> work. That includes programs kwant doesn't know and code typed straight into the command.</li>
   <li><strong>New packages</strong> for the bot's project, see <a href="#packages">New packages</a>.</li>
-  <li><strong>Fetching from public web addresses</strong>, with <code>curl</code>, <code>wget</code> or <code>git clone</code> over <code>https</code> too, as long as no data or login goes along.</li>
+  <li><strong>Plain downloads from public web addresses</strong>, with <code>curl</code>, <code>wget</code> or <code>git clone</code> over <code>https</code> too.</li>
   <li><strong>Reads</strong> outside the folder, unless they touch system data or anything that looks like a credential: <code>.ssh</code>, <code>.aws</code>, <code>.env</code> files, key files, browser profiles, shell histories and more.</li>
   <li><strong>MCP tools</strong> the server marks read-only, or whose name says they only look something up, like <code>get</code>, <code>list</code> or <code>search</code>.</li>
 </ul>
-<p>These still ask: <code>git push</code>, publishing, sending data to a website, <code>ssh</code>, mail, <code>sudo</code>, containers, cloud tools, installs for the whole computer, changing files outside the space's folders and deleting files outside the bot's own. Requests to kwant itself, on its own port or any loopback <code>/api/</code> path, ask too, and so does any Claude tool kwant doesn't know.</p>
+<p>kwant goes by the commands it knows, so these are the usual ones, not every way to do the same thing. These still ask: <code>git push</code>, publishing, sending data to a website, <code>ssh</code>, mail, <code>sudo</code>, containers, cloud tools, installs with <code>brew</code> or <code>apt</code>, changing files outside the space's folders and <code>rm</code> outside the bot's own folder. Requests to kwant itself, on its own port or any loopback <code>/api/</code> path, ask too, and so does any Claude tool kwant doesn't know.</p>
 
 <h3 id="packages">New packages</h3>
-<p><strong>Under "Ask only when risky", a bot may add packages to its project without asking, and their code runs on your computer.</strong> Some of it runs during the install, some when the project is built or started. This covers <code>npm install &lt;name&gt;</code>, <code>pnpm add</code>, <code>yarn add</code>, <code>bun add</code>, <code>cargo add</code>, <code>uv add</code>, <code>go get</code>, and <code>pip install</code> in a virtual environment inside the bot's folder.</p>
-<p>These still ask: <code>deno add</code>, <code>poetry add</code>, <code>dotnet add package</code>, <code>gem install</code>, any other <code>pip install</code>, a package given as a web address, installs for the whole computer like <code>npm install -g</code>, and commands that download a program and run it at once, like <code>npx</code> or <code>npm create vite</code>.</p>
-<p>Want to see every new package first? Choose <strong>Ask before running commands</strong> for that bot or space.</p>
+<p>A package is ready-made code from the internet that a bot adds to a project. <strong>Under "Ask only when risky", a bot may add packages to its project without asking, and their code runs on your computer.</strong> Some of it runs during the install, some when the project is built or started. It can do anything you can there, like reading your files.</p>
+<p>Want to see new packages first? Choose <strong>Ask before running commands</strong> for that bot or space, and answer each card with <strong>Allow once</strong>. After <strong>Always allow</strong>, later packages can go in without a card. This works for bots on Claude Code (see <a href="#engines">Which bots run commands</a>).</p>
+<p>These run without a card: <code>npm install &lt;name&gt;</code>, <code>pnpm add</code>, <code>yarn add</code>, <code>bun add</code>, <code>cargo add</code>, <code>uv add</code>, <code>go get</code>, and <code>pip install</code> in a virtual environment inside the bot's folder.</p>
+<p>These still ask: <code>deno add</code>, <code>poetry add</code>, <code>dotnet add package</code>, <code>gem install</code>, any other <code>pip install</code>, a package given as a web address, <code>npm install -g</code>, <code>npx</code>, and starters like <code>npm create vite</code>.</p>
 
 <div class="note warn"><strong><code>smart</code> guards against accidents. It isn't a sandbox.</strong> kwant judges a command as it's written, so it can't catch everything. Scripts in the bot's folder, <code>make</code>, <code>cargo build</code> and <code>npm run</code> run without a card and can do anything the bot's user can, including a script the bot wrote a moment earlier. Use <code>ask</code> for bots or folders you don't trust.</div>
 
 <h3 id="engines">Which bots run commands</h3>
-<p>The cards for commands are for bots on Claude Code. Codex runs commands in its own sandbox, which keeps changes inside the bot's folder and has no internet unless you turned it on in Codex. kwant doesn't see those commands, so no mode shows a card for them. Bots on Grok or an API key can't run commands, unless you connect an MCP tool that does.</p>
+<p>Only bots on Claude Code show cards for commands. Codex runs commands in its own sandbox, which keeps changes inside the bot's folder and has no internet unless you turned it on in Codex. kwant doesn't see those commands, so no mode shows a card for them. Bots on Grok or an API key can't run commands, unless you connect an MCP tool that does.</p>
 
 <h3 id="session">"Always this session"</h3>
 <p>Under <code>ask</code> and <code>smart</code>, "Always this session" on a Claude tool's card allows that tool, for example all <code>Bash</code>, for that bot and conversation until kwant restarts.</p>
@@ -215,7 +216,7 @@
 </footer>
 <script src="../assets/js/site.js?v=81f53e8ff9" defer></script>
 <script src="../assets/js/pixel.js?v=0a1a3bf1e2" defer></script>
-<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"TechArticle","@id":"https://kwant.si/docs/approvals#article","headline":"Human approval for AI agent actions","description":"kwant asks before bots run commands or edit outside their folder. Three approval modes per space or bot, plus saved passwords in a vault or Bitwarden.","url":"https://kwant.si/docs/approvals","mainEntityOfPage":"https://kwant.si/docs/approvals","image":"https://kwant.si/assets/og/docs-approvals.png?v=188ab5dbec","inLanguage":"en","datePublished":"2026-10-22","dateModified":"2026-12-30","author":{"@id":"https://kwant.si/#org"},"publisher":{"@id":"https://kwant.si/#org"},"about":{"@id":"https://kwant.si/#app"},"isPartOf":{"@id":"https://kwant.si/#website"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"kwant","item":"https://kwant.si/"},{"@type":"ListItem","position":2,"name":"Docs","item":"https://kwant.si/docs/quickstart"},{"@type":"ListItem","position":3,"name":"Approvals & passwords","item":"https://kwant.si/docs/approvals"}]},{"@type":"Organization","@id":"https://kwant.si/#org","name":"kwant","alternateName":"kwnt","url":"https://kwant.si/","logo":"https://kwant.si/apple-touch-icon.png","sameAs":["https://github.com/alexsergivan/kwant","https://x.com/kwantbot","https://www.wikidata.org/wiki/Q142910925"]}]}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"TechArticle","@id":"https://kwant.si/docs/approvals#article","headline":"Human approval for AI agent actions","description":"You choose how often kwant asks before bots run commands or edit files outside their folder. Plus saved passwords in a vault or Bitwarden.","url":"https://kwant.si/docs/approvals","mainEntityOfPage":"https://kwant.si/docs/approvals","image":"https://kwant.si/assets/og/docs-approvals.png?v=188ab5dbec","inLanguage":"en","datePublished":"2026-10-22","dateModified":"2026-12-30","author":{"@id":"https://kwant.si/#org"},"publisher":{"@id":"https://kwant.si/#org"},"about":{"@id":"https://kwant.si/#app"},"isPartOf":{"@id":"https://kwant.si/#website"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"kwant","item":"https://kwant.si/"},{"@type":"ListItem","position":2,"name":"Docs","item":"https://kwant.si/docs/quickstart"},{"@type":"ListItem","position":3,"name":"Approvals & passwords","item":"https://kwant.si/docs/approvals"}]},{"@type":"Organization","@id":"https://kwant.si/#org","name":"kwant","alternateName":"kwnt","url":"https://kwant.si/","logo":"https://kwant.si/apple-touch-icon.png","sameAs":["https://github.com/alexsergivan/kwant","https://x.com/kwantbot","https://www.wikidata.org/wiki/Q142910925"]}]}</script>
 <script type="application/json" id="cf-beacon">{"token": "7f6ed395033a43eea3885ad0943890c2"}</script>
 </body>
 </html>
