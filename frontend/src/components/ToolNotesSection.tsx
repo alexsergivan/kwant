@@ -40,11 +40,12 @@ export function noteProblem(e: unknown, fallback: string): string {
   return fallback;
 }
 const focusRing = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
-const btn = `inline-flex items-center justify-center gap-1.5 rounded-lg text-meta font-medium transition-colors disabled:opacity-50 ${focusRing}`;
+const btnShape = 'inline-flex items-center justify-center gap-1.5 rounded-lg text-meta font-medium transition-colors disabled:opacity-50';
+const btn = `${btnShape} ${focusRing}`;
 const quietBtn = `${btn} min-h-[30px] px-2.5 border border-zinc-700 bg-zinc-800/80 text-zinc-100 hover:bg-zinc-700 hover:border-zinc-600`;
 const ghostBtn = `${btn} min-h-[30px] px-2.5 text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100`;
 const iconBtn = `${btn} h-[30px] w-[30px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100`;
-const primaryBtn = `${btn} min-h-[30px] px-3 bg-sky-500 text-zinc-950 hover:bg-sky-400`;
+const primaryBtn = `${btnShape} kw-focus min-h-[30px] px-3 bg-sky-500 text-zinc-950 hover:bg-sky-400`;
 
 const KIND_TAG: Record<ToolNoteKind | 'fixed', string> = {
   broke: 'text-bad border-bad/35 bg-bad/[0.08]',

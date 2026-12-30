@@ -37,10 +37,11 @@ import {
 } from '../letters';
 import { copyText } from '../copyText';
 
-const actionBtn =
-  'inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[30px] px-3 py-1 rounded-lg text-meta font-medium transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
+const btnShape =
+  'inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[30px] px-3 py-1 rounded-lg text-meta font-medium transition-colors disabled:opacity-50';
+const actionBtn = `${btnShape} focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500`;
 const quietBtn = `${actionBtn} border border-zinc-700 bg-zinc-800/80 text-zinc-100 hover:bg-zinc-700 hover:border-zinc-600`;
-const primaryBtn = `${actionBtn} bg-sky-500 hover:bg-sky-400 text-zinc-950 font-semibold`;
+const primaryBtn = `${btnShape} kw-focus bg-sky-500 hover:bg-sky-400 text-zinc-950 font-semibold`;
 const input =
   'w-full min-w-0 min-h-[36px] px-2.5 py-1.5 bg-zinc-950 border border-zinc-800 rounded-lg text-meta text-zinc-100 placeholder:text-zinc-500 focus:border-sky-500 [&:not([aria-invalid=true])]:outline-none aria-[invalid=true]:border-bad';
 const sectionTitle = 'text-meta font-semibold text-zinc-500';
