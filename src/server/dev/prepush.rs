@@ -16,9 +16,10 @@
 //!   Semgrep runs only when it is installed *and* the repo carries its own `.semgrep.yml`; kwant
 //!   bundles no rule packs. The design check ([`super::design`], 0.11) runs Hallmark's sloplint on
 //!   the screen files the push changes, when node 22+ is installed; it is optional and never blocks.
-//!   The structure check ([`super::structure`]) runs Archify's Code Analysis on the code before and
-//!   after the push and shows only what the push introduces (a new import cycle, a new hub …); it
-//!   runs beside the reviewer turn, is optional and never blocks.
+//!   The structure check ([`super::structure`]) runs Archify's Code Analysis, and kwant's own count
+//!   for Rust, Go, C#, C/C++, PHP and Ruby, on the code before and after the push and shows only
+//!   what the push introduces (a new import cycle, a tangled function …); it runs beside the
+//!   reviewer turn, is optional and never blocks.
 //! - **What blocks:** a possible secret, a package that doesn't exist, any open finding rated
 //!   critical or high (a test switched off counts), and a reviewer turn that failed. A space with
 //!   no other bot to review isn't blocked for that alone; the card says so.
@@ -45,6 +46,9 @@ use std::time::Duration;
 
 /// How long the checks may take before the card goes `failed`.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(12 * 60);
+/// Past that limit the card fails and holds the push, so the optional structure check may never
+/// come near it (structure-check-more-languages).
+const _: () = assert!(super::structure::LONGEST.as_secs() * 2 <= CHECK_TIMEOUT.as_secs());
 /// A card still `checking` after this (a restart mid-check) is dropped and the push checks again.
 const STUCK_MS: i64 = 15 * 60 * 1000;
 /// Semgrep's own time limit, and how much of its output kwant reads.
@@ -2245,8 +2249,8 @@ async fn build(state: &AppState, row: &PrepushRow, dir: &Path, base: &str) -> Re
     // The design check, on the screen files' changed lines (optional, never blocks)
     let design = super::design::check(&repo, &row.head_sha, &files).await;
     security.findings.extend(design.1.iter().cloned());
-    // The structure check: both trees are written now, while the repo is open; Archify runs on
-    // them beside the reviewer turn (optional, never blocks)
+    // The structure check: the code before and after is written now, while the repo is open; its
+    // two readers run beside the reviewer turn (optional, never blocks)
     let structure = match against.sha() {
         Some(b) => super::structure::prepare(&repo, b, &row.head_sha, &files).await,
         None => Err(Tile::not_run("there is no base to compare the structure with")),
@@ -2256,8 +2260,8 @@ async fn build(state: &AppState, row: &PrepushRow, dir: &Path, base: &str) -> Re
     let tools = scan::Config::new(&state.config.data_dir).tools_dir;
     let structure = async {
         match structure {
-            Ok(p) => super::structure::finish(p, &tools, &super::structure::Source::pinned()).await,
-            Err(tile) => (tile, Vec::new()),
+            Ok(w) => super::structure::finish(w, &tools, &super::structure::Source::pinned(), &super::structure::reader::pinned()).await,
+            Err(tile) => super::structure::Outcome::not_run(tile),
         }
     };
     let (mut card, structure) = tokio::join!(judge(state, row, base, title, files, security, &answered), structure);
@@ -2273,9 +2277,9 @@ async fn build(state: &AppState, row: &PrepushRow, dir: &Path, base: &str) -> Re
 
 /// Puts the structure tile and its findings on a judged card. Its findings are `low` and
 /// optional, so the card's blockers (worked out by [`judge`]) don't change.
-fn add_structure(card: &mut Value, (tile, found): (Tile, Vec<super::structure::Found>)) {
-    card["security"]["structure"] = serde_json::to_value(&tile).unwrap_or(Value::Null);
-    let more = found.iter().map(super::structure::Found::card_json);
+fn add_structure(card: &mut Value, structure: super::structure::Outcome) {
+    card["security"]["structure"] = structure.tile_json();
+    let more = structure.found.iter().map(super::structure::Found::card_json);
     match card["findings"].as_array_mut() {
         Some(list) => list.extend(more),
         None => card["findings"] = Value::Array(more.collect()),
@@ -2867,14 +2871,15 @@ fn structure_row(tile: &Value, open: usize, on_card: usize) -> Value {
     let row = |state: &str, text: String| json!({"key": "structure", "state": state, "text": text, "required": false});
     let count = open as u64 + tile["count"].as_u64().unwrap_or(0).saturating_sub(on_card as u64);
     let reason = tile["reason"].as_str();
+    if let Some((state, text)) = st::row_words(tile, count) {
+        return row(state, text);
+    }
     match tile["state"].as_str() {
-        Some("pass" | "hit") if count == 0 => row("pass", "No new cycles, hubs or tangled functions".into()),
-        Some("pass" | "hit") => row("hit", format!("{count} new structure problem{} to look at", if count == 1 { "" } else { "s" })),
         None => row("not_installed", "Not checked: this card is older than the structure check.".into()),
         _ if reason == Some(super::design::NO_NODE) || reason.is_some_and(|r| r.contains("too old")) => {
             row("not_installed", "Needs Node 22 or newer on the server. Optional, never blocks a push.".into())
         }
-        _ if reason == Some(st::OTHER_LANGS) => row("not_installed", format!("{}. Optional, never blocks a push.", st::OTHER_LANGS)),
+        _ if reason.is_some_and(|r| r == st::OTHER_LANGS || r == st::OLD_OTHER_LANGS) => row("not_installed", format!("{}. Optional, never blocks a push.", reason.unwrap_or_default())),
         _ if reason == Some(st::ONLY_TESTS) => row("not_installed", "Only tests or generated code in this push.".into()),
         _ if reason == Some(st::MCP_WRITE) => row("not_installed", "Not run for a GitHub tool's write: it sends whole files, so kwant can't compare before and after.".into()),
         _ => row("error", reason.map_or_else(|| "Didn't run. Optional, never blocks a push.".to_string(), |r| format!("Didn't run: {r}. Optional, never blocks a push."))),
@@ -4876,6 +4881,7 @@ mod tests {
             (super::super::design::NO_NODE.into(), "not_installed"),
             ("node 20 is too old: the check needs node 22 or newer".into(), "not_installed"),
             (st::OTHER_LANGS.into(), "not_installed"),
+            (st::OLD_OTHER_LANGS.into(), "not_installed"),
             (st::ONLY_TESTS.into(), "not_installed"),
             (st::MCP_WRITE.into(), "not_installed"),
             (st::NO_FETCH.into(), "error"),
@@ -4893,6 +4899,14 @@ mod tests {
             assert_eq!((r["state"].as_str(), r["required"].as_bool()), (Some(state), Some(false)), "{reason}");
             assert!(r["text"].as_str().unwrap().len() > 10);
         }
+        // A card from before the check knew more languages still says what was true then
+        let mut sec = pass();
+        sec["structure"] = json!({"state": "not_run", "reason": st::OLD_OTHER_LANGS});
+        let c = card(json!([]), sec);
+        assert_eq!(
+            checks(CLEAR, Some(&c)).iter().find(|r| r["key"] == "structure").unwrap()["text"],
+            "Structure check covers JS/TS, Python and Java for now. Optional, never blocks a push."
+        );
         // The checksum row says "didn't run" once
         let mut sec = pass();
         sec["structure"] = json!({"state": "not_run", "reason": st::BAD_SHA});
@@ -4904,19 +4918,42 @@ mod tests {
         );
     }
 
+    /// A Rust push's row never says loops were checked, and a language that couldn't be checked is
+    /// named; neither ever holds the push (structure-check-more-languages).
+    #[test]
+    fn the_structure_row_says_what_was_checked_and_never_blocks() {
+        let row_of = |tile: Value| {
+            let mut sec = pass();
+            sec["structure"] = tile;
+            let c = card(json!([]), sec);
+            assert!(blockers(&c, false).is_empty(), "{c}");
+            let r = checks(CLEAR, Some(&c)).into_iter().find(|r| r["key"] == "structure").unwrap();
+            assert_eq!(r["required"], json!(false));
+            (r["state"].as_str().unwrap().to_string(), r["text"].as_str().unwrap().to_string())
+        };
+        let (state, text) = row_of(json!({"state": "pass", "count": 0, "covered": {"loops": [], "functions": ["Rust"], "missed": [], "unread": 0}}));
+        assert_eq!((state.as_str(), text.as_str()), ("pass", "No new tangled functions or oversized files in Rust. Cycles and hubs aren't checked there."));
+        let missed = json!([{"langs": ["JS/TS"], "why": "the structure check took longer than 90 seconds"}]);
+        let (state, text) = row_of(json!({"state": "not_run", "count": 0, "reason": "the structure check took longer than 90 seconds", "covered": {"loops": [], "functions": ["Rust"], "missed": missed, "unread": 0}}));
+        assert_eq!(state, "error");
+        assert_eq!(text, "JS/TS not checked: the structure check took longer than 90 seconds. No new tangled functions or oversized files in Rust. Optional, never blocks a push.");
+    }
+
     /// The structure tile and findings land on a judged card without touching its blockers.
     #[test]
     fn add_structure_appends_findings_and_the_tile() {
-        use super::super::structure::Found;
+        use super::super::structure::{Covered, Found, Outcome};
         let f = Finding { id: "st1".into(), severity: "low".into(), title: "t".into(), file: "a.ts".into(), line: None, detail: "d".into(), fix: "f.".into(), source: "structure".into() };
         let mut c = json!({"security": {}, "findings": [{"id": "f1", "source": "review"}], "blockers": []});
-        add_structure(&mut c, (Tile { state: State::Hit, count: 1, missing: 0, reason: None }, vec![Found { finding: f.clone(), names: vec!["a.ts".into()] }]));
+        let covered = Covered { functions: vec!["Rust"], ..Covered::default() };
+        add_structure(&mut c, Outcome { tile: Tile { state: State::Hit, count: 1, missing: 0, reason: None }, found: vec![Found { finding: f.clone(), names: vec!["a.ts".into()] }], covered });
+        assert_eq!(c["security"]["structure"]["covered"]["functions"], json!(["Rust"]));
         assert_eq!(c["security"]["structure"]["state"], "hit");
         assert_eq!(c["findings"].as_array().unwrap().len(), 2);
         assert_eq!((c["findings"][1]["source"].as_str(), c["findings"][1]["names"][0].as_str()), (Some("structure"), Some("a.ts")));
         assert!(c["blockers"].as_array().unwrap().is_empty());
         let mut bare = json!({"security": {}});
-        add_structure(&mut bare, (Tile::not_run("x"), Vec::new()));
+        add_structure(&mut bare, Outcome::not_run(Tile::not_run("x")));
         assert_eq!((bare["security"]["structure"]["state"].as_str(), bare["findings"].as_array().map(Vec::len)), (Some("not_run"), Some(0)));
     }
 

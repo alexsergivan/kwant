@@ -173,9 +173,12 @@ async fn a_switched_off_test_blocks_the_push_until_the_person_overrides() {
     // No screen file in this push: the design check didn't run, and says so without blocking
     assert_eq!(state_of("design").as_deref(), Some("not_installed"));
     assert_eq!(card["security"]["design"]["reason"], kwnt::server::dev::design::NO_SCREENS, "{card}");
-    // Rust only: the structure check didn't run either, and says why without blocking
-    assert_eq!(state_of("structure").as_deref(), Some("not_installed"));
-    assert_eq!(card["security"]["structure"]["reason"], kwnt::server::dev::structure::OTHER_LANGS, "{card}");
+    // Rust: the structure check reads it now, but its parsers can't be fetched here (or there is no
+    // node). It didn't run, says why, and doesn't block
+    let why = card["security"]["structure"]["reason"].as_str().expect("a reason").to_string();
+    assert_eq!(card["security"]["structure"]["state"], "not_run", "{card}");
+    assert!(why == kwnt::server::dev::structure::NO_FETCH || why == kwnt::server::dev::design::NO_NODE || why.contains("too old"), "{why}");
+    assert_eq!(state_of("structure").as_deref(), Some(if why == kwnt::server::dev::structure::NO_FETCH { "error" } else { "not_installed" }));
     assert_eq!(state_of("tests").as_deref(), Some("hit"));
     assert_eq!(state_of("review").as_deref(), Some("pass"));
     // gitleaks and the registry are off in tests: a check that couldn't run never shows as passed
