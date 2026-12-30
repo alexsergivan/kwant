@@ -22,6 +22,14 @@ test('content shrinking under a view pinned to the bottom is a clamp, not readin
   assert.equal(m.nextFollowing(true, { nearBottom: true, atBottom: true, scrollTop: 900, lastScrollTop: 1000, user: true }), false);
 });
 
+test('a move up that comes with a new size of the chat is the resize, not reading', () => {
+  const s = { nearBottom: false, atBottom: false, scrollTop: 6316, lastScrollTop: 6725 };
+  assert.equal(m.nextFollowing(true, { ...s, user: false, resized: true }), true, 'a turned phone wraps the text anew');
+  assert.equal(m.nextFollowing(true, { ...s, user: true, resized: true }), false, 'their own scroll, also during a resize');
+  assert.equal(m.nextFollowing(true, { ...s, user: false, resized: false }), false, 'same size: something else moved the view');
+  assert.equal(m.nextFollowing(false, { ...s, user: false, resized: true }), false, 'a reader is not pulled down');
+});
+
 test('reading, only the person scrolling down near the bottom, or the very bottom, starts following again', () => {
   assert.equal(m.nextFollowing(false, { nearBottom: true, atBottom: false, scrollTop: 1000, lastScrollTop: 900, user: true }), true, 'their scroll down');
   assert.equal(m.nextFollowing(false, { nearBottom: true, atBottom: false, scrollTop: 1000, lastScrollTop: 900, user: false }), false, 'the page holding their place');

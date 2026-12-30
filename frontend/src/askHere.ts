@@ -228,6 +228,9 @@ export function actionName(action: AskAction, bot: string): string {
   }
 }
 
+/** A Retry that stopped on purpose, so nothing went out twice. Not a failure: pressing it again isn't the way on. */
+export class RetryStopped extends Error {}
+
 /**
  * A failed press in plain words (errors-once IR-04/IR-18): plainError() picks the headline, a server sentence written
  * for people stays as the reason, and raw text ("database is locked", HTTP codes) goes behind Show details. The
@@ -237,7 +240,7 @@ export function failPlain(what: AskAction | 'dismiss', err: unknown, bot: string
   const verb =
     what === 'dismiss' ? 'mark it handled' : what === 'continue' ? 'continue' : what === 'ask_again' ? 'ask again' : what === 'run_again' ? 'run it again' : 'retry';
   const p = plainError(err ?? '', { what: verb });
-  if (what === 'dismiss' || p.tone !== 'bad') return p;
+  if (what === 'dismiss' || p.tone !== 'bad' || err instanceof RetryStopped) return p;
   const tail = `If it keeps failing, write to ${bot}.`;
   return { ...p, why: p.why ? `${p.why} ${tail}` : tail };
 }

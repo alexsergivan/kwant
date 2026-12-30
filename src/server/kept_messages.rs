@@ -23,6 +23,7 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
 use std::time::Instant;
+use tokio_util::sync::CancellationToken;
 
 /// A message waits this long for a sign-in; after that its card offers to send it again.
 pub const KEEP_HOURS: i64 = 24;
@@ -315,12 +316,13 @@ async fn start(state: &AppState, kwant: Kwant, p: ParkedTurn) {
         opts.retried = true;
         opts.source = Some(super::bot_status::TurnSource::person());
         opts.mention_push = gate.as_ref().map(mention_push::Gate::slot);
-        opts.goes_ahead = Some(Box::pin(goes_ahead(scope.state.clone(), p.clone())));
+        opts.goes_ahead = Some(Box::pin(goes_ahead(scope.state.clone(), p.clone(), scope.cancel_token.clone())));
         let result = try_kwant_turn(&scope, &kwant, answer_prompt(&p.prompt), opts).await;
         let Ok(reply) = result else {
-            // Stopped by the person while it waited for its place: over. Refused before it started
-            // (a spending stop since the pass looked): it waits on
-            if scope.cancel_token.is_cancelled() {
+            // Stopped by the person while it waited for its place: over. Ended by anything else (a
+            // bot's Stop, the silent-turn sweep, a spending stop since the pass looked): it waits
+            // on, and the next pass gives it up if its chat is gone
+            if scope.state.turns.stopped_by_person(&scope.job_id) {
                 give_up(&scope.state, &p.id, "running", "the person stopped it").await;
             } else {
                 let _ = scope.state.db.move_kept_message(&p.id, "running", SIGNED_OUT).await;
@@ -342,8 +344,9 @@ async fn start(state: &AppState, kwant: Kwant, p: ParkedTurn) {
 }
 
 /// [`TurnOpts::goes_ahead`] of a kept message's turn: whether it still wants its answer. If so, it
-/// counts as answered from here on, whatever happens to the turn or to kwant.
-async fn goes_ahead(state: AppState, p: ParkedTurn) -> bool {
+/// counts as answered from here on, whatever happens to the turn or to kwant. Not once `cancel` is
+/// cancelled: that turn would end without an answer, so [`start`] decides what becomes of `p`.
+async fn goes_ahead(state: AppState, p: ParkedTurn, cancel: CancellationToken) -> bool {
     match moved_on(&state, &p).await {
         Ok(None) => {}
         Ok(Some(why)) => {
@@ -357,7 +360,7 @@ async fn goes_ahead(state: AppState, p: ParkedTurn) -> bool {
             return false;
         }
     }
-    if !state.db.move_kept_message(&p.id, "running", "done").await.unwrap_or(false) {
+    if cancel.is_cancelled() || !state.db.move_kept_message(&p.id, "running", "done").await.unwrap_or(false) {
         return false;
     }
     mark(&state, &p.id, Some(RAN)).await;

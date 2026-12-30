@@ -24,6 +24,7 @@ use kwnt::{
     server::{bot_budget, continuity, create_router, delegation::pause_release, engine_routes, scheduler, spend_stop, AppState},
     tools::ToolRunner,
 };
+use kwnt::server::{continuity::SelfScope, turns::Slot};
 use serde_json::{json, Value};
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -586,6 +587,157 @@ async fn a_message_in_an_archived_channel_or_to_a_deleted_bot_never_runs() {
     env.sign_in().await;
     env.assert_nothing_runs(&chat).await;
     env.assert_nothing_runs(&ben).await;
+}
+
+// bots-stop-keeps-a-waiting-message: only the person's own Stop ends a kept message whose turn stands
+// in line.
+
+impl Env {
+    /// An account works again while a reply of Ann's in `chat` still runs (the returned place), so
+    /// the turn with the message kept there stands in line. The scheduler is stopped then.
+    async fn sign_in_behind_a_reply(&mut self, chat: &str) -> Slot {
+        let Ok(place) = self.state.turns.limiter.try_acquire_in(&self.ann, Some(chat)) else { panic!("the chat is quiet") };
+        self.sign_in().await;
+        if self.scheduler.0.is_cancelled() {
+            self.start_scheduler();
+        }
+        self.pass().await;
+        wait_for("the kept message's turn to be in line", || async { self.state.turns.limiter.load("").2 == 1 }).await;
+        self.stop_scheduler().await;
+        place
+    }
+
+    /// Stops what `body` names, everything without one: by the person, or by a bot with its turn token.
+    async fn stop(&self, by_a_bot: bool, body: Option<Value>) {
+        let mut req = Request::builder().method("POST").uri("/api/chat/cancel").header("content-type", "application/json");
+        if by_a_bot {
+            let bot = SelfScope { kwant_id: self.ann.clone(), kwant_name: "Ann".into(), ..Default::default() };
+            self.state.self_tools.lock().await.insert("a-bots-turn".into(), bot);
+            req = req.header("authorization", "Bearer a-bots-turn");
+        }
+        let body = body.map(|v| Body::from(v.to_string())).unwrap_or_else(Body::empty);
+        let resp = self.app.clone().oneshot(req.body(body).unwrap()).await.unwrap();
+        assert!(resp.status().is_success(), "{}", resp.status());
+        let v: Value = serde_json::from_slice(&to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(v["cancelled"], 1, "the waiting turn is stopped: {v}");
+    }
+
+    /// Asserts that Ann's message still waits after its turn in line was ended, and is answered once
+    /// when `place` is free.
+    async fn assert_waits_and_is_answered(&mut self, place: Slot) {
+        let ann = self.ann.clone();
+        self.idle(&ann).await;
+        assert_eq!(self.cards().await, ["waiting"], "the card still says that it waits");
+        drop(place);
+        self.start_scheduler();
+        self.assert_answered_once(&ann).await;
+        let asked = self.asked();
+        assert!(asked.len() == 1 && asked[0].contains("The BLUE list."), "{asked:?}");
+        assert_eq!(self.cards().await, ["ran"]);
+    }
+
+    /// Asserts that Ann's message is over after its turn in line was ended.
+    async fn assert_over(&mut self, place: Slot) {
+        let ann = self.ann.clone();
+        self.idle(&ann).await;
+        assert_eq!(self.cards().await, [Value::Null], "the card offers Send again");
+        drop(place);
+        self.start_scheduler();
+        self.assert_nothing_runs(&ann).await;
+        self.stop_scheduler().await;
+    }
+}
+
+#[tokio::test]
+async fn a_bots_stop_in_the_chat_leaves_the_message_waiting() {
+    let mut env = setup("out", true).await;
+    env.write("The BLUE list.").await;
+    let place = env.sign_in_behind_a_reply(&env.ann.clone()).await;
+    env.stop(true, Some(json!({"kwant_id": env.ann}))).await;
+    env.assert_waits_and_is_answered(place).await;
+}
+
+#[tokio::test]
+async fn a_bots_stop_all_leaves_the_message_waiting() {
+    let mut env = setup("out", true).await;
+    env.write("The BLUE list.").await;
+    let place = env.sign_in_behind_a_reply(&env.ann.clone()).await;
+    env.stop(true, None).await;
+    env.assert_waits_and_is_answered(place).await;
+}
+
+/// The sweep only ends turns that run, so its cancel is called here directly.
+#[tokio::test]
+async fn the_silent_turn_sweep_leaves_the_message_waiting() {
+    let mut env = setup("out", true).await;
+    env.write("The BLUE list.").await;
+    let place = env.sign_in_behind_a_reply(&env.ann.clone()).await;
+    assert_eq!(env.state.turns.cancel_lost(&env.ann), 1);
+    env.assert_waits_and_is_answered(place).await;
+}
+
+/// Each Stop comes in the moment the turn gets its place, so it ends some in line and some just
+/// before they start.
+#[tokio::test]
+async fn a_bot_that_stops_the_chat_again_and_again_only_delays_the_answer() {
+    let mut env = setup("out", true).await;
+    env.write("The BLUE list.").await;
+    let ann = env.ann.clone();
+    for round in 0..10 {
+        let place = env.sign_in_behind_a_reply(&ann).await;
+        drop(place);
+        assert_eq!(env.state.turns.cancel(Some(&ann)), 1);
+        env.idle(&ann).await;
+        assert_eq!(env.cards().await, ["waiting"], "after Stop {round}");
+    }
+    env.start_scheduler();
+    env.assert_answered_once(&ann).await;
+    assert_eq!(env.asked().len(), 1);
+}
+
+#[tokio::test]
+async fn the_persons_stop_ends_a_message_in_line() {
+    for in_the_chat in [true, false] {
+        let mut env = setup("out", true).await;
+        env.write("The BLUE list.").await;
+        let place = env.sign_in_behind_a_reply(&env.ann.clone()).await;
+        env.stop(false, in_the_chat.then(|| json!({"kwant_id": env.ann}))).await;
+        env.assert_over(place).await;
+    }
+}
+
+/// Both before the turn can end.
+#[tokio::test]
+async fn the_persons_stop_wins_over_a_bots_in_either_order() {
+    for person_first in [true, false] {
+        let mut env = setup("out", true).await;
+        env.write("The BLUE list.").await;
+        let place = env.sign_in_behind_a_reply(&env.ann.clone()).await;
+        let turns = &env.state.turns;
+        let stopped = match person_first {
+            true => (turns.stop(&env.ann), turns.cancel(Some(&env.ann))),
+            false => (turns.cancel(Some(&env.ann)), turns.stop(&env.ann)),
+        };
+        assert_eq!(stopped, (1, 1));
+        env.assert_over(place).await;
+    }
+}
+
+#[tokio::test]
+async fn a_message_in_line_in_a_channel_that_is_archived_is_over() {
+    let mut env = setup("out", true).await;
+    let (chat, team) = env.team_chat().await;
+    ok(&env.app, "POST", "/api/chat/send", Some(json!({"channel_id": chat, "prompt": "The BLUE list.", "sender_id": "user"}))).await;
+    env.idle(&chat).await;
+    let kept = env.state.db.kept_messages().await.unwrap();
+    assert_eq!(kept.len(), 1);
+    let place = env.sign_in_behind_a_reply(&chat).await;
+    ok(&env.app, "DELETE", &format!("/api/teams/{team}"), None).await;
+    env.idle(&chat).await;
+    drop(place);
+    env.start_scheduler();
+    env.assert_nothing_runs(&chat).await;
+    assert_eq!(env.state.db.kept_message_status(&kept[0].id).await.unwrap().as_deref(), Some("dropped"));
 }
 
 /// No account ever worked here: that card stays as it is, and nothing waits.
