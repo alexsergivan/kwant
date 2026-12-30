@@ -834,6 +834,8 @@ mod tests {
         assert_eq!(run("HTTP/1.1 200 OK\r\ncontent-length: 40\r\nconnection: close\r\n\r\n{\"\"}"), ask, "cut off");
         let slow = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         assert_eq!(answer_or_ask(config(slow.local_addr().unwrap()).path.clone(), &b"{}"[..], Duration::from_millis(300)), ask, "too slow");
+        let open = std::net::TcpStream::connect(slow.local_addr().unwrap()).unwrap();
+        assert_eq!(answer_or_ask(config(slow.local_addr().unwrap()).path.clone(), open, Duration::from_millis(300)), ask, "the call never ends");
         let gone = write_curl_config(dir.path(), "http://127.0.0.1:1/x").unwrap();
         assert_eq!(answer_or_ask(gone.path.clone(), &b"{}"[..], long), ask, "nobody there");
         assert_eq!(answer_or_ask(dir.path().join("none.curl"), &b"{}"[..], long), ask, "no config");
