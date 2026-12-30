@@ -1225,7 +1225,7 @@ mod tests {
         let (a, b) = ("a1".repeat(20), "b2".repeat(20));
         let ids = |c: &str| wants(c).unwrap().ids;
         assert_eq!(ids(&format!("git worktree list; git fetch origin {a} +{b}:refs/qa/b")), [a.clone(), b.clone()]);
-        assert_eq!(ids(&format!("S={a}; git fetch -q origin \"$S\" && git checkout -q $S")), [a.clone()]);
+        assert_eq!(ids(&format!("S={a}; git fetch -q origin \"$S\" && git checkout -q $S")), std::slice::from_ref(&a));
         assert_eq!(ids(&format!("git fetch origin main; git show {a}")), Vec::<String>::new(), "only shown");
         assert_eq!(ids(&format!("git fetch origin main:{a}")), Vec::<String>::new());
         assert_eq!(ids("git fetch origin a1b2c3d"), Vec::<String>::new(), "GitHub takes full ids only");
