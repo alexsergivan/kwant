@@ -691,13 +691,9 @@ pub(crate) const KWANT_RECORD_TOOLS: &[&str] = &[
     "browser_page",
 ];
 
-#[async_trait]
-impl ToolApprover for SelfToolsApprover {
-    async fn approve(&self, req: ToolApprovalRequest) -> bool {
-        self.decide(req).await.allowed()
-    }
-
-    async fn decide(&self, mut req: ToolApprovalRequest) -> crate::mcp::ApprovalOutcome {
+impl SelfToolsApprover {
+    /// What becomes of a call: [`ToolApprover::decide`] without the step's pass.
+    async fn judge(&self, mut req: ToolApprovalRequest) -> crate::mcp::ApprovalOutcome {
         // The payment floor (D8): a click or key on a checkout page, a pay-type button or a typed
         // card number gets a card in every mode. The address comes from the browser, not the bot.
         if req.server == SELF_SERVER_NAME && req.tool == BROWSER_ACT {
@@ -760,6 +756,23 @@ impl ToolApprover for SelfToolsApprover {
             return crate::mcp::ApprovalOutcome::Allowed;
         }
         self.inner.decide(req).await
+    }
+}
+
+#[async_trait]
+impl ToolApprover for SelfToolsApprover {
+    async fn approve(&self, req: ToolApprovalRequest) -> bool {
+        self.decide(req).await.allowed()
+    }
+
+    async fn decide(&self, req: ToolApprovalRequest) -> crate::mcp::ApprovalOutcome {
+        let step = (req.server == SELF_SERVER_NAME && req.tool == BROWSER_ACT).then(|| (req.turn_id.clone(), req.arguments.clone()));
+        let outcome = self.judge(req).await;
+        // Its page was read for this answer, so the step itself doesn't read it again
+        if let (Some((turn, args)), true) = (step, outcome.allowed()) {
+            super::step_pass::give(&turn, &args);
+        }
+        outcome
     }
 
     async fn note(&self, req: &ToolApprovalRequest, decision: &'static str, approval_id: Option<&str>) {
@@ -1482,16 +1495,18 @@ fn note_browser_down<T>(state: &AppState, scope: &SelfScope, opened: &Result<T, 
 /// Runs one `browser_*` tool on the turn's own sandbox through the same handlers as the HTTP
 /// browser API, so control (409), CAPTCHA notices and panel updates behave the same.
 async fn call_browser_tool(state: &AppState, scope: &SelfScope, target: &str, name: &str, args: &Value) -> (String, bool) {
+    // Taken before anything can end the call: a pass is for this one, whatever becomes of it
+    let checked = name != BROWSER_ACT || super::step_pass::take(scope.turn_id.as_deref().unwrap_or_default(), args);
     match super::human_steps::make_way(state, target, &scope.kwant_id, Some(scope)).await {
         Err(held) => {
             let turn = scope.turn_id.as_deref().unwrap_or_default();
             super::busy_retry::step_ended(&state.db, turn, &super::busy_retry::Step::of(name, args), Ended::NeverRan).await;
             (held, true)
         }
-        Ok(None) => use_browser(state, scope, target, name, args).await,
+        Ok(None) => use_browser(state, scope, target, name, args, checked).await,
         // its old sign-in ask was closed for this call: it hears so with the result, once
         Ok(Some(note)) => {
-            let (text, is_error) = use_browser(state, scope, target, name, args).await;
+            let (text, is_error) = use_browser(state, scope, target, name, args, checked).await;
             (format!("{text}\n\n{note}"), is_error)
         }
     }
@@ -1511,8 +1526,20 @@ async fn lands_where(
     serde_json::from_value(page).ok()
 }
 
-/// [`call_browser_tool`] once no step holds the page.
-async fn use_browser(state: &AppState, scope: &SelfScope, target: &str, name: &str, args: &Value) -> (String, bool) {
+/// The page check for a `browser_act` that comes without a pass ([`super::step_pass`]): what the bot
+/// is told when the step isn't done, as the browser API does it (`routes::act_sandbox`). `None`: it
+/// goes on.
+async fn unchecked_step(state: &AppState, target: &str, args: &Value, ctrl: Option<&crate::sandbox::BrowserController>) -> Option<String> {
+    match browser_act_check(state, target, args, false).await.0 {
+        ActCheck::Clear => None,
+        ActCheck::Unread => Some(crate::mcp::UNREAD_TEXT.into()),
+        ActCheck::Pays(why) => Some(super::routes::payment_not_done(ctrl, &why).await.to_string()),
+    }
+}
+
+/// [`call_browser_tool`] once no step holds the page. `checked`: the page was read for this step when
+/// kwnt was asked about it, or it isn't a step that needs that.
+async fn use_browser(state: &AppState, scope: &SelfScope, target: &str, name: &str, args: &Value, checked: bool) -> (String, bool) {
     // Each turn is its own reader: a new turn gets the whole page on its first read. A turn
     // without an id always gets the whole page
     let reader = scope.turn_id.clone().unwrap_or_default();
@@ -1558,6 +1585,12 @@ async fn use_browser(state: &AppState, scope: &SelfScope, target: &str, name: &s
     // its control first
     if let Some(on) = super::busy_retry::hit_unsaid(name, args).filter(|_| !reader.is_empty()) {
         step.hits(args["action"] == "type", lands_where(&opened, Some(&on)).await.as_ref());
+    }
+    if !checked {
+        if let Some(why) = Box::pin(unchecked_step(state, target, args, opened.as_ref().ok())).await {
+            super::busy_retry::step_ended(&state.db, &reader, &step, Ended::NeverRan).await;
+            return (why, true);
+        }
     }
     drop(opened);
     super::busy_retry::step_starts(&state.db, &reader, &step).await;
@@ -1701,7 +1734,7 @@ async fn run_browser_tool_coded(
                 replace: Some(args["replace"] == true || args["replace"] == "true"),
                 files: None,
             };
-            // SelfToolsApprover already gave a payment its card (browser_act_payment)
+            // Checked already: SelfToolsApprover gave a payment its card, or `unchecked_step` read the page
             act_sandbox_allowed(state, target, Json(payload), caller, &end).await
         }
     };
