@@ -23,7 +23,7 @@ const smallBtn =
   'inline-flex items-center gap-1 px-2 py-1 rounded-md text-meta font-medium border transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
 const quietBtn = `${smallBtn} border-zinc-700/70 bg-zinc-800/70 text-zinc-200 hover:bg-zinc-700`;
 const goBtn = `${smallBtn} border-ok/40 bg-ok-soft text-ok font-semibold hover:bg-ok/25`;
-const dangerBtn = `${smallBtn} border-bad/30 bg-bad/10 text-bad hover:bg-bad/20`;
+const dangerBtn = `${smallBtn} border-bad/30 bg-bad-soft text-bad kw-hover-bad`;
 const inputClass =
   'w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-meta text-zinc-100 placeholder-zinc-600 focus:border-sky-500 focus:outline-none transition-colors';
 
