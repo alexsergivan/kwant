@@ -7,7 +7,8 @@
 //! ([`TurnWatch`], held by the turn's [`TurnActivity`]); the rules run once the turn has ended
 //! ([`turn_ended`]) and after its cost is booked ([`turn_spent`]). A finding's evidence is short
 //! and masked before it is stored: never the secret itself. A muted (bot, rule) records nothing,
-//! and the same rule records once per turn, burst or hour.
+//! and the same rule records once per turn, burst or hour. A burst or a spike leaves the open list a
+//! day after it happened; the other two stay until somebody dismisses them.
 //!
 //! Person-only API (`auth::person_only`): `GET /api/watchdog/findings`,
 //! `POST /api/watchdog/findings/:id/dismiss` and `POST /api/watchdog/mute`. Stopping the bot is
@@ -806,10 +807,10 @@ pub async fn record_turn(db: &Database, t: &TurnEnded, now: DateTime<Utc>) -> Ve
         Err(e) => tracing::warn!(error = %e, "watchdog: could not record a finding"),
     };
     if let Some((at, ev)) = &t.watch.secret {
-        add(db.record_watchdog_finding(&finding(t, SECRET_OUT, t.turn_id.clone(), *at, ev.clone())).await);
+        add(db.record_watchdog_finding(&finding(t, SECRET_OUT, t.turn_id.clone(), *at, ev.clone()), now).await);
     }
     if let Some((at, ev)) = &t.watch.steered_send {
-        add(db.record_watchdog_finding(&finding(t, STEERED_SEND, t.turn_id.clone(), *at, ev.clone())).await);
+        add(db.record_watchdog_finding(&finding(t, STEERED_SEND, t.turn_id.clone(), *at, ev.clone()), now).await);
     }
     if !t.watch.sends.is_empty() {
         for at in &t.watch.sends {
@@ -821,7 +822,7 @@ pub async fn record_turn(db: &Database, t: &TurnEnded, now: DateTime<Utc>) -> Ve
         if let Some((start, n)) = burst(&recent) {
             let ev = format!("{n} messages in {BURST_MINUTES} minutes, from {} UTC", start.format("%H:%M"));
             let at = t.watch.sends.iter().max().copied().unwrap_or(now);
-            add(db.record_watchdog_finding(&finding(t, SEND_BURST, stamp(start), at, ev)).await);
+            add(db.record_watchdog_finding(&finding(t, SEND_BURST, stamp(start), at, ev), now).await);
         }
     }
     found
@@ -850,7 +851,7 @@ pub async fn record_spend(db: &Database, t: &TurnEnded, usd: f64, now: DateTime<
     }
     let usual = median(&hours).unwrap_or(0.0);
     let ev = format!("${last:.2} in the last hour; usually ${usual:.2} an hour");
-    db.record_watchdog_finding(&finding(t, SPEND_SPIKE, hour, now, ev)).await.ok().flatten()
+    db.record_watchdog_finding(&finding(t, SPEND_SPIKE, hour, now, ev), now).await.ok().flatten()
 }
 
 /// The task bot `kwant_id` holds for turn `turn_id`, if any.
