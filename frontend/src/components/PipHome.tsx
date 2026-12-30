@@ -225,14 +225,17 @@ function PipMenu({ phone, onOpenChat, onClose, className = '' }: { phone: boolea
     const opener = active();
     return () => returnFocus(opener);
   }, []);
+  // The newest one, so that a new drawing doesn't run the effect below again: it moves the focus.
+  const close = useRef(onClose);
+  close.current = onClose;
   useEffect(() => {
     ref.current?.querySelector<HTMLElement>(MENU_ITEMS)?.focus();
     const away = (e: PointerEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node) && !(e.target as Element).closest?.('[data-pip-menu-button]')) onClose();
+      if (ref.current && !ref.current.contains(e.target as Node) && !(e.target as Element).closest?.('[data-pip-menu-button]')) close.current();
     };
     window.addEventListener('pointerdown', away);
     return () => window.removeEventListener('pointerdown', away);
-  }, [onClose]);
+  }, []);
   const onKey = (e: React.KeyboardEvent) => {
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
     e.preventDefault();
