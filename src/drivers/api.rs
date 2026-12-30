@@ -434,6 +434,13 @@ fn gateway_sentence(e: &ApiError) -> Option<&str> {
     Some(sentence.trim()).filter(|s| known && !s.is_empty())
 }
 
+/// Whether the gateway's refusal `e` stays the same however often it is asked: the month's AI is used
+/// up, the AI is off, or the prompt is too long. Trouble at the provider and asking too often pass.
+fn refused_for_good(e: &ApiError) -> bool {
+    let code = e.message.split_once(':').map_or("", |(code, _)| code);
+    matches!(code, "kwant_ai_paused" | "kwant_ai_not_active" | "kwant_ai_too_long")
+}
+
 /// What a hosted turn says when kwant AI failed without a sentence of its own: the person can't
 /// see or fix its server, so neither the address nor the raw error is theirs to read.
 const NOT_ANSWERING: &str = "kwant AI isn't answering right now. Try again in a few minutes.";
@@ -2829,7 +2836,7 @@ impl Driver for ApiDriver {
             session.finish().await;
             // #1480: a provider error that didn't fail over is the turn's result, flagged as an
             // error, so a caller that must not take it for a reply (a hand-off) fails instead
-            let mut gateway_said = false;
+            let (mut gateway_said, mut for_good) = (false, false);
             let (text, tokens, streamed, is_error) = match outcome {
                 Ok((text, tokens, streamed)) => {
                     let ended = { let t = request.tally(); t.declined || t.broke };
@@ -2841,6 +2848,7 @@ impl Driver for ApiDriver {
                 Err(e) if self.hosted_ai && gateway_sentence(&e).is_some() => {
                     tracing::warn!(status = ?e.status, "kwant AI refused the turn");
                     gateway_said = true;
+                    for_good = refused_for_good(&e);
                     (gateway_sentence(&e).unwrap_or_default().to_string(), 0, false, true)
                 }
                 Err(e) => {
@@ -2878,6 +2886,7 @@ impl Driver for ApiDriver {
                 let usage = *request.turn_usage.lock().unwrap_or_else(|e| e.into_inner());
                 let catalog_cost_usd = request.usage_detail().and_then(|d| d.catalog_cost_usd);
                 let (chars, prompt_tokens) = request.tally().largest;
+                let ends_the_same = for_good || is_error && [NO_ROOM_LEFT, TOO_LONG_TO_SEND].contains(&text.as_str());
                 let ollama_sent = (ollama_engine && !is_error).then(|| {
                     Box::new(super::OllamaSent { root: super::ollama_root(Some(&url)), model: model.clone(), chars, prompt_tokens })
                 });
@@ -2889,6 +2898,7 @@ impl Driver for ApiDriver {
                     model: Some(model.clone()),
                     is_error,
                     gateway_said,
+                    ends_the_same,
                     catalog_cost_usd,
                     ollama_sent,
                     ..Default::default()
@@ -3417,6 +3427,17 @@ mod tests {
             record_call(&r, crate::db::usage::PURPOSE_REPLY, Some(u), &json!({"model": "kwant-ai/everyday"})).await;
             let rows = db.recent_usage(bot, 1).await.unwrap();
             assert_eq!(rows[0].cost_usd, want, "hosted={hosted}");
+        }
+    }
+
+    #[test]
+    fn a_month_used_up_an_ai_that_is_off_and_a_long_prompt_end_the_same_every_time() {
+        let e = |m: &str| ApiError { status: Some(402), message: m.into(), retry_after: None, unreachable: None };
+        for code in ["kwant_ai_paused", "kwant_ai_not_active", "kwant_ai_too_long"] {
+            assert!(refused_for_good(&e(&format!("{code}: Sorry."))), "{code}");
+        }
+        for text in ["kwant_ai_unavailable: Try later.", "kwant_ai_busy: Slow down.", "kwant_ai_paused", "overloaded_error: busy", ""] {
+            assert!(!refused_for_good(&e(text)), "{text}");
         }
     }
 

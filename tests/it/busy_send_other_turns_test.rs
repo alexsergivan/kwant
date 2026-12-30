@@ -173,6 +173,20 @@ async fn a_hand_off_out_of_model_calls_after_a_busy_send_is_not_continued() {
     assert!(error.contains(CHECK), "{error}");
 }
 
+/// A guard, green before the change too: only an engine's own error in the continuation fails a
+/// hand-off (`declined_request_test`). When its model just died, the first part is the result, as before.
+#[tokio::test]
+async fn a_hand_off_whose_continuation_died_keeps_its_first_part() {
+    let env = setup().await;
+    let id = hand_off(&env, "Write it BSOHALF CAPDIES:bsohalf").await;
+    let (status, error) = settled(&env, &id).await;
+    assert_eq!(status, "completed", "{error}");
+    assert_eq!(invocations_with("BSOHALF").iter().filter(|p| p.contains(OUT_OF_CALLS)).count(), 1);
+    let thread = env.state.db.get_delegation(&id).await.unwrap().unwrap().thread_id;
+    let said = messages(&env, &thread).await;
+    assert!(said.iter().any(|m| m.text.contains("partial bsohalf")), "{said:#?}");
+}
+
 // The same in the other turns kwant continues once: the one an emoji on a bot's question starts, the
 // one of a bot the person chose for a message, and the Loose ends owner's
 
