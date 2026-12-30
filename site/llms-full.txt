@@ -12,7 +12,7 @@ Key facts:
 - kwant has no token (no coin, no crypto). The official X account is @kwantbot (https://x.com/kwantbot).
 - Mac app: https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg
 - Linux app (beta, x86_64): https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb (Ubuntu 22.04+, Debian 12+) or https://github.com/alexsergivan/kwant/releases/latest/download/kwant_x86_64.AppImage
-- Windows app (beta, 64-bit): https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.46/kwant_0.12.46_windows_x64_beta_setup.exe (per-user install, no admin rights; the latest one is always on https://github.com/alexsergivan/kwant/releases/latest).
+- Windows app (beta, 64-bit): https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.47/kwant_0.12.47_windows_x64_beta_setup.exe (per-user install, no admin rights; the latest one is always on https://github.com/alexsergivan/kwant/releases/latest).
 - Downloads and every way to run it (app, Railway one click, VPS or Docker, phone): https://kwant.si/deploy
 - Railway one click: a ready template deploys kwant (or kwant with the Laya router) to your Railway account; Railway bills
   you directly. https://kwant.si/deploy#railway
@@ -49,7 +49,7 @@ Key facts:
 Like Grok Bot, Claude Duet or OpenAI Dots, but self-hosted and on the account you already pay for. Risky steps wait for your OK, and “done” means a check passed.
 
 [Download for Mac](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg)
-[Download for Windows beta](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.46/kwant_0.12.46_windows_x64_beta_setup.exe)
+[Download for Windows beta](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.47/kwant_0.12.47_windows_x64_beta_setup.exe)
 [Download for Linux beta](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb)
 
 [Watch the demo 1:07](https://kwant.si/assets/media/demo-h.mp4?v=8323d0e25c)
@@ -203,20 +203,18 @@ Inbox: 4 done, 1 waiting on you. Each done task lists the checks it passed. 4 ch
 
 An approval card: QA asks before it runs the exact command.
 
-## Added in 0.12.45
-[All changes in 0.12.46 →](https://kwant.si/changelog#new-01246)
+## Added in 0.12.46
+[All changes in 0.12.47 →](https://kwant.si/changelog#new-01247)
 
-- [See what waits in another chat The line above the message box says it.](https://kwant.si/changelog#see-what-waits-in-another-chat)
+- [The newest message stays in view Also when you turn your phone.](https://kwant.si/changelog#newest-message-stays-in-view)
 
-- [Replies catch up after a stall Usually without a reload.](https://kwant.si/changelog#replies-catch-up-after-a-stall)
+- [One answer after the other Your next message waits its turn.](https://kwant.si/changelog#one-answer-after-the-other)
 
-- [Goals say what happened Cancelled, stopped or put off.](https://kwant.si/changelog#goals-say-what-happened)
+- [Checks that read the answer Not only the notes about it.](https://kwant.si/changelog#checks-that-read-the-answer)
 
-- [Reviews read more of big pushes Up to four times as much.](https://kwant.si/changelog#reviews-read-more-of-big-pushes)
+Also new: [smaller fixes](https://kwant.si/changelog#fixes-01246). See every release on [GitHub](https://github.com/alexsergivan/kwant/releases).
 
-Also new: [smaller fixes](https://kwant.si/changelog#fixes-01245). See every release on [GitHub](https://github.com/alexsergivan/kwant/releases).
-
-0.12.46 came out on Dec 28, one of [159 releases since Oct 25](https://github.com/alexsergivan/kwant/releases). kwant is [open source under AGPL-3.0](https://github.com/alexsergivan/kwant).
+0.12.47 came out on Dec 30, one of [160 releases since Oct 25](https://github.com/alexsergivan/kwant/releases). kwant is [open source under AGPL-3.0](https://github.com/alexsergivan/kwant).
 
 ## Other AI tools say “done”. kwant shows it.
 
@@ -260,7 +258,7 @@ Free and open source. Pick where your team lives.
 
 Download it, open it and add an AI account. Your bots, chats and files stay on your computer.
 
-[Download for Mac](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg) [Download for Windows beta](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.46/kwant_0.12.46_windows_x64_beta_setup.exe) [Download for Linux beta](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb)
+[Download for Mac](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg) [Download for Windows beta](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.47/kwant_0.12.47_windows_x64_beta_setup.exe) [Download for Linux beta](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb)
 [All downloads →](https://kwant.si/deploy#download)
 
 ### Run kwant on Railway in one click
@@ -495,7 +493,7 @@ Free and open source. Pick where your team lives.
 
 Download it, open it and add an AI account. Your bots, chats and files stay on your computer.
 
-[Download for Mac](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg) [Download for Windows beta](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.46/kwant_0.12.46_windows_x64_beta_setup.exe) [Download for Linux beta](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb)
+[Download for Mac](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg) [Download for Windows beta](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.47/kwant_0.12.47_windows_x64_beta_setup.exe) [Download for Linux beta](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb)
 [All downloads →](https://kwant.si/deploy#download)
 
 ### Run kwant on Railway in one click
@@ -676,7 +674,7 @@ Your computer
 
 64-bit, a per-user install with no admin rights.
 
-[Download for Windows](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.46/kwant_0.12.46_windows_x64_beta_setup.exe)
+[Download for Windows](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.47/kwant_0.12.47_windows_x64_beta_setup.exe)
 
 It isn't signed yet, so Windows warns the first time: click More info, then Run anyway.
 
@@ -1252,7 +1250,7 @@ The Linux app is a beta. We've tested it in clean installs of Ubuntu 22.04, Ubun
 
 On 64-bit Windows there's an app too. It runs kwant on your PC with the same data folder as kwnt serve: .kwnt in your user folder.
 
-- [Download the installer](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.46/kwant_0.12.46_windows_x64_beta_setup.exe), kwant_X.Y.Z_windows_x64_beta_setup.exe from the [latest release](https://github.com/alexsergivan/kwant/releases/latest). Its SHA-256 is next to it, in the .sha256 file and in the release notes.
+- [Download the installer](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.47/kwant_0.12.47_windows_x64_beta_setup.exe), kwant_X.Y.Z_windows_x64_beta_setup.exe from the [latest release](https://github.com/alexsergivan/kwant/releases/latest). Its SHA-256 is next to it, in the .sha256 file and in the release notes.
 
 - Run it. It installs for your user only, so it needs no admin rights, and adds kwant to the Start menu.
 
@@ -1292,7 +1290,7 @@ What's new in 0.12.42, as the app shows it after the update.
 
 ## Install the web app
 
-kwant bots also installs from the browser, so it opens in its own window. In Chrome or Edge, click Install app in Settings → All spaces (or the install icon in the address bar; the sidebar also offers it once, as a tip). In Safari on a Mac, choose File › Add to Dock. On a phone, open your kwant in Safari or Chrome and add it to the Home Screen: [kwant on your phone](https://kwant.si/docs/phone) has the steps. Browsers only install pages served over https or from 127.0.0.1, so a server needs an HTTPS reverse proxy first.
+kwant bots also installs from the browser, so it opens in its own window. In Chrome or Edge, click Install app in Settings → All spaces (or the install icon in the address bar; the sidebar also offers it once, as a tip). In Safari on a Mac, choose File › Add to Dock. On a phone, open your kwant in Safari or Chrome and add it to the Home Screen: [kwant on your phone](https://kwant.si/docs/phone) has the steps. Browsers only install pages served over https or from 127.0.0.1, so a server needs HTTPS first.
 
 ## On your own computer
 
@@ -1425,7 +1423,9 @@ docker compose exec kwnt kwnt token --raw # the token to paste on the sign-in sc
 
 The released image. Since 0.7.6, docker compose up -d without --build pulls the released kwnt image, ghcr.io/alexsergivan/kwnt, instead of building it here. It has no AI CLIs inside, so add an API key in the app, or build with KWNT_CLIS as above. To pin a version, set KWNT_VERSION=0.7.7 in .env. To update: docker compose pull kwnt && docker compose up -d.
 
-Instead of CLIs you can add an API key in the app under Settings → This space → Accounts. CLI sign-ins persist in the kwnt-home volume and data in kwnt-data. The UI is published on 127.0.0.1:8799 only: put HTTPS in front (below) and set KWNT_ALLOWED_ORIGINS=https://your.domain in .env. With Caddy that's a two-line Caddyfile: your.domain { reverse_proxy 127.0.0.1:8799 }.
+Disk and memory. As docker image ls counts them, the images take about 0.6 GB for kwnt (2.2 GB with all three CLIs), 3.2 GB for Laya and 1.2 GB for the browser. Idle, Laya uses about 2 GB of RAM, the browser about 0.5 GB and kwnt about 0.1 GB.
+
+Instead of CLIs you can add an API key in the app under Settings → This space → Accounts. CLI sign-ins persist in the kwnt-home volume and data in kwnt-data. The UI is published on 127.0.0.1:8799 only: put an HTTPS reverse proxy in front and set KWNT_ALLOWED_ORIGINS=https://your.domain in .env. With Caddy that's a two-line Caddyfile: your.domain { reverse_proxy 127.0.0.1:8799 }.
 
 Requests through Docker's published port count as remote, so sign in with a one-time link: docker compose exec kwnt kwnt signin-link prints a new one (and a QR code), or paste the token from docker compose exec kwnt kwnt token --raw. kwant's own execute_shell tool isn't available in this stack, because it would need the host's Docker socket; the CLIs' shell tools work. Upgrading from an older image, where kwnt ran as root? If it says /data isn't writable, run once: docker compose run --rm -u root kwnt chown -R 10001:10001 /data.
 
@@ -1528,7 +1528,7 @@ Like the listings above, this is kwnt alone, without Laya or the bots' private b
 
 ## Without Docker: kwnt setup, then kwnt doctor
 
-kwnt setup installs what kwant needs on this machine: Chromium or Chrome for the bots' browser, Laya (in kwant's data folder, with its own uv if there's no Python) and a CLI (claude unless you name others with --clis). It asks before each step (--yes skips the questions), never runs sudo itself (it prints the command for you), installs into your home folder where it can, skips Docker unless you pass --docker, and is safe to run again.
+kwnt setup installs what kwant needs on this machine: Chromium or Chrome for the bots' browser, Laya (in kwant's data folder, with its own uv if there's no Python) and a CLI (claude unless you name others with --clis). It asks before each step (--yes skips the questions), never runs sudo itself (it prints the command for you), installs into your home folder where it can, skips Docker unless you pass --docker, and is safe to run again. kwnt setup --dry-run shows the commands it would run and installs nothing.
 
 No Node needed. Since 0.7.6, on a Mac or Linux computer without Node, kwant installs Codex from OpenAI's standalone release and checks its SHA-256 before unpacking anything. With no Chrome or Chromium on the computer, kwant downloads Chrome for Testing into its own folder the first time a bot needs the browser. If a download fails, Settings says why.
 
@@ -1541,7 +1541,47 @@ sh scripts/install-linux-deps.sh --clis claude && kwnt doctor
 # VPS with Docker: see above, then
 docker compose exec kwnt kwnt doctor
 
+Behind a proxy that blocks huggingface.co? Laya downloads its model from there on its first start. Start kwant once on an open network, or copy ~/.kwnt/laya/hf from a machine where Laya already runs. With Docker Compose the model is already in the Laya image.
+
+## HTTPS by itself
+
+With a domain name, kwant gets its own free Let's Encrypt certificate and renews it before it runs out. You don't need a reverse proxy. On a Linux server:
+
+- Point the domain at the server: its DNS A record, and AAAA if you use IPv6.
+
+- Open ports 80 and 443 in the server's firewall. Let's Encrypt checks the domain on port 80. Once the certificate is there, port 80 sends visitors on to https://.
+
+Let kwnt use those ports without root. Run this again after each update, because an update replaces the program:
+
+sudo setcap cap_net_bind_service=+ep "$(command -v kwnt)"
+
+Without it, kwnt serve stops and prints the command to run.
+
+Start kwant:
+
+kwnt serve --domain kwant.example.com
+
+The sign-in link then starts with https://kwant.example.com, and you don't need KWNT_ALLOWED_ORIGINS for that address. Leave out --host: the domain works from anywhere, and port 8799 stays on 127.0.0.1 for kwnt signin-link and an SSH tunnel.
+
+With the one-line installer: piped into sh, it can't ask you anything. Download it and run it instead, for updates too:
+
+curl -fsSLO https://kwant.si/install.sh && sh install.sh
+
+It asks for your domain once, saves it as KWNT_DOMAIN in ~/.kwnt/kwnt.env, prints the setcap command and waits until you've run it.
+
+With the systemd unit: run setcap on /usr/local/bin/kwnt and change the ExecStart line to:
+
+ExecStart=/usr/local/bin/kwnt serve --domain kwant.example.com
+
+Then run systemctl daemon-reload and systemctl restart kwnt.
+
+- No certificate yet? Open http://kwant.example.com: the page says what went wrong. kwant keeps trying, at most once every 30 minutes after a few failures.
+
+- Where it's kept: the certificate and its keys are in <data dir>/tls/<domain>/, which only kwnt's user can read.
+
 ## Behind an HTTPS reverse proxy
+
+For Docker Compose, or when a proxy such as Caddy or nginx already has ports 80 and 443. Leave --domain off here.
 
 Only the HTTPS port needs to be reachable from outside. Forward the original Host header, because the live browser stream checks Origin against it, and allow WebSocket upgrades:
 
@@ -1567,6 +1607,8 @@ KWNT_DATA_DIR | Where kwant keeps its database (kwnt.db), account profiles and s
 KWNT_REQUIRE_TOKEN | always requires the token for local requests too; never turns the check off (only behind your own authentication).
 
 KWNT_API_TOKEN | Use your own API token instead of the generated one.
+
+KWNT_DOMAIN | Your domain, for HTTPS by itself. The same as kwnt serve --domain.
 
 KWNT_ALLOWED_ORIGINS | Extra browser origins allowed to call /api, comma separated.
 
@@ -1738,7 +1780,7 @@ The software is free under the AGPL-3.0, and commercial licenses are available. 
 OpenAI Dots now is, on Plus, Pro and Business plans. kwant is self-hosted, open source and on the accounts you already pay for.
 
 [Download for Mac](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg)
-[Download for Windows beta](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.46/kwant_0.12.46_windows_x64_beta_setup.exe)
+[Download for Windows beta](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.47/kwant_0.12.47_windows_x64_beta_setup.exe)
 [Download for Linux beta](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb)
 
 It isn't signed yet, so Windows warns the first time: click More info, then Run anyway.
