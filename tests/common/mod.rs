@@ -48,6 +48,7 @@
 //!   calls and their results) before the reply; once per marker.
 //! - `HANGONCE:<tag>:<ms>`: after any `STREAMLINES`, wait that long before answering; once per tag
 //!   (a turn stopped mid-step).
+//! - `LATELINES:<base64 text>`: `STREAMLINES`, but after any `HANGONCE` ([`late_lines_marker`]).
 //! - `LATEERROR:<base64 text>`: after any `STREAMLINES` and `HANGONCE`, end with that text as claude's
 //!   error result ([`late_error_marker`]); an empty text dies with no result at all.
 //!   `LATEERRONCE:<base64 text>`: once per marker ([`late_error_once_marker`]), so a later turn that has it
@@ -216,6 +217,15 @@ ho_flag = ho and os.path.join(flags, "hung-" + ho[-1][0])
 if ho and not os.path.exists(ho_flag):
     open(ho_flag, "w").close()
     time.sleep(int(ho[-1][1]) / 1000.0)
+# LATELINES:<base64>: STREAMLINES, but after the wait
+ll = re.findall(r"LATELINES:([A-Za-z0-9+/=]+)", prompt)
+if ll:
+    import hashlib
+    ll_flag = os.path.join(flags, "late-" + hashlib.sha1(ll[-1].encode()).hexdigest())
+    if not os.path.exists(ll_flag):
+        open(ll_flag, "w").close()
+        sys.stdout.write(base64.b64decode(ll[-1]).decode())
+        sys.stdout.flush()
 # LATEERROR:<base64>: then end with that text as claude's error result; with no text, just die
 le = re.findall(r"LATEERROR:([A-Za-z0-9+/=]*)", prompt)
 if le:
@@ -442,6 +452,11 @@ pub fn stream_lines_marker(lines: &[Value]) -> String {
     use base64::Engine;
     let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
     format!("STREAMLINES:{}", base64::engine::general_purpose::STANDARD.encode(text))
+}
+
+/// [`stream_lines_marker`], but after the prompt's `HANGONCE` wait.
+pub fn late_lines_marker(lines: &[Value]) -> String {
+    stream_lines_marker(lines).replacen("STREAMLINES", "LATELINES", 1)
 }
 
 /// A prompt marker that makes the fake CLI end with claude's error result `text`, after any stream
