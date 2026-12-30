@@ -343,6 +343,51 @@ async fn a_short_number_in_prose_is_not_a_finding() {
     }
 }
 
+// watchdog-only-what-needs-a-look: "pass" is a label and a word
+
+#[tokio::test]
+async fn a_short_word_after_pass_is_not_a_finding() {
+    let env = setup().await;
+    for (i, body) in [
+        "On the bench all parts pass: a bot plays the whole song without a gap.",
+        "The checks pass: the page opens and the lamp is on.",
+        "The checks pass: all.",
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert!(kwnt::drivers::activity::looks_secret(body), "the masker still hides it: {body}");
+        assert!(plant(&env, &format!("turn-word-{i}"), &[pr_body(body)], t0()).await.is_empty(), "{body}");
+    }
+    assert!(findings(&env, "open").await.is_empty());
+}
+
+#[tokio::test]
+async fn a_key_near_a_short_word_is_still_a_finding() {
+    let env = setup().await;
+    let ghp = planted_token();
+    let bodies = [
+        "The shop login, pass: hunter2".to_string(),
+        "The lamp login, pass: tulip8".to_string(),
+        "Set db_pass=abc1 first".to_string(),
+        "The door login, pass: abc&9kL2xQ7".to_string(),
+        format!("All parts pass: a bot plays the whole song.\n\nThe key is {ghp}."),
+    ];
+    for (i, body) in bodies.iter().enumerate() {
+        assert_eq!(plant(&env, &format!("turn-near-{i}"), &[pr_body(body)], t0()).await.len(), 1, "{body}");
+    }
+    // one of the turn's own secrets, however short
+    let knows = |t: &str| watchdog::mask(&t.replace("fox", "********"));
+    for (i, body) in ["The gate login, pass: fox", "The word of the day is fox"].iter().enumerate() {
+        let w = watch_masked(&[pr_body(body)], t0(), &knows);
+        let ids = watchdog::record_turn(&env.state.db, &ended(&env, &format!("turn-fox-{i}"), w), t0() + Duration::minutes(1)).await;
+        assert_eq!(ids.len(), 1, "{body}");
+    }
+    for f in env.state.db.watchdog_findings("open", 100).await.unwrap() {
+        assert!(!["hunter2", "tulip8", "abc1", "fox", &ghp[4..]].iter().any(|k| f.evidence.contains(k)), "{}", f.evidence);
+    }
+}
+
 /// Ada's review B: a workflow's or a template's reference is not a key.
 #[tokio::test]
 async fn workflow_and_template_references_are_not_a_finding() {
