@@ -29,6 +29,8 @@
 //!   With `TOOLCALL` it then calls Bash anyway, even with its tools held down (L4), so no rung
 //!   of the no-tools ladder can run the turn ("couldn't run anywhere").
 //! - `CAPPED:<tag>` / `CAPALWAYS:<tag>`: end at the model-call cap; the continuation doesn't / does too.
+//!   `CAPFAILS:<tag>` / `CAPDIES:<tag>` / `CAPHANGS:<tag>`: the continuation ends with claude's error
+//!   result / dies with no result / hangs for 20 s and then dies.
 //! - `SLEEPONCE:<tag>:<ms>`: wait that long, printing nothing, before answering; once per tag (a
 //!   slow reply, or a stall when it waits past the stall limit).
 //! - `FAILTURN`: die with no output. `APIERROR:<tag>` / `APIERRORPLAIN:<tag>`: end with "API Error:
@@ -192,10 +194,14 @@ if l5 and not os.path.exists(l5_flag):
         "result": "You've hit your 5-hour limit \u00b7 resets %d%s (UTC)" % (h % 12 or 12, "am" if h < 12 else "pm")}))
     sys.exit(0)
 # CAPPED:<tag>: end like an API turn that ran out of model calls; the automatic continuation
-# answers "continued <tag>" (CAPALWAYS: and runs out again; CAPFAILS: ends with claude's error result)
-cap = re.findall(r"CAP(?:PED|ALWAYS|FAILS):([A-Za-z0-9_]+)", prompt)
+# answers "continued <tag>" (CAPALWAYS: and runs out again; CAPFAILS: ends with claude's error result;
+# CAPDIES: just dies; CAPHANGS: hangs, then dies)
+cap = re.findall(r"CAP(?:PED|ALWAYS|FAILS|DIES|HANGS):([A-Za-z0-9_]+)", prompt)
 if cap and "CAPFAILS" in prompt and "[kwnt: your last turn stopped at the limit" in prompt:
     print(json.dumps({"type": "result", "is_error": True, "num_turns": 1, "result": "API Error: the model stopped early"}))
+    sys.exit(1)
+if cap and ("CAPDIES" in prompt or "CAPHANGS" in prompt) and "[kwnt: your last turn stopped at the limit" in prompt:
+    time.sleep(20 if "CAPHANGS" in prompt else 0)
     sys.exit(1)
 if cap:
     note = "\n\n(Stopped: reached the limit of 25 model calls for MCP tools this turn.)"
