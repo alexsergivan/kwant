@@ -354,22 +354,6 @@ async fn a_limit_retry_that_runs_on_time_says_nothing_was_dropped() {
     assert_eq!(rows(&env).await, [row("usage_limit", "done")]);
 }
 
-/// While the retry of an older message runs, a newer one meets the limit and waits. The retry drops it
-/// (as before), but it isn't something newer.
-#[tokio::test]
-async fn an_older_messages_retry_is_never_called_newer() {
-    let env = setup().await;
-    a_limit_retry_waits(&env, "Plan it QUOTAONCE:dlrolder HANGONCE:dlrolder:2500 REPLYTAG:dlrolder").await;
-    let rx = env.state.event_sender.subscribe();
-    assert_eq!(parked::run_due(&env.state, chrono::Utc::now()).await, 1);
-    wait_for("the retry to run", || async { !env.state.turns.active_turns().is_empty() }).await;
-    env.state.db.park_turn(&parked_in(&env.a, None, "usage_limit")).await.unwrap().expect("parked");
-    promise(&env).await;
-    wait_reply(&env, &env.a, "answer dlrolder").await;
-    says_nothing(&ended_in(&env, rx, &env.a).await);
-    assert_eq!(rows(&env).await, [row("usage_limit", "done"), row("usage_limit", "dropped")]);
-}
-
 /// A turn that saves no failure notice can set the retry: this chat was promised nothing.
 #[tokio::test]
 async fn a_limit_retry_nobody_was_promised_stays_silent() {
@@ -390,4 +374,114 @@ async fn a_hand_offs_limit_retry_stays_and_says_nothing() {
     let end = answered(&env, &env.a, "dlrhanded").await;
     says_nothing(&end);
     assert_eq!(rows(&env).await, [row("usage_limit", "pending")]);
+}
+
+// dropped-retry-odd-corners: the retry of an older message drops the one a newer message waits for
+
+/// The line when what was dropped is the newer of the two.
+fn went_back(name: &str) -> String {
+    format!("{name} went back to an earlier message here, so the newer one isn't tried again by itself. Ask {name} if you still need it.")
+}
+
+/// The usage limit's retry of an older message runs, and what `newer` makes of that message's prompt is
+/// parked in the chat meanwhile. Returns the chat once the retry got through.
+async fn older_retry_meets(env: &Env, tag: &str, newer: impl FnOnce(String) -> NewParkedTurn, promised: bool) -> End {
+    a_limit_retry_waits(env, &format!("Plan it QUOTAONCE:{tag} HANGONCE:{tag}:2500 REPLYTAG:{tag}")).await;
+    let waits = newer(env.state.db.list_parked().await.unwrap().remove(0).prompt);
+    let rx = env.state.event_sender.subscribe();
+    assert_eq!(parked::run_due(&env.state, chrono::Utc::now()).await, 1);
+    wait_for("the retry to run", || async { !env.state.turns.active_turns().is_empty() }).await;
+    env.state.db.park_turn(&waits).await.unwrap().expect("parked");
+    if promised {
+        promise(env).await;
+    }
+    wait_reply(env, &env.a, &format!("answer {tag}")).await;
+    ended_in(env, rx, &env.a).await
+}
+
+/// The chat says once, as a notice of `kind` just before the reply, that the newer message is left.
+async fn says_it_went_back(env: &Env, end: &End, kind: &str, tag: &str) {
+    let name = env.state.db.get_kwant(&env.a).await.unwrap().unwrap().name;
+    let lines: Vec<_> = end.chat.iter().filter(|m| m.text.contains("tried again by itself")).collect();
+    assert_eq!(lines.len(), 1, "one line, never two: {:#?}", end.chat);
+    assert_eq!(lines[0].text, went_back(&name));
+    assert_eq!((lines[0].sender_role.as_str(), lines[0].sender_id.as_str()), ("system", "kwnt"));
+    assert!(lines[0].meta.as_deref().is_some_and(|m| m.contains(kind)), "{:?}", lines[0].meta);
+    assert!(end.chat.last().unwrap().text.contains(&format!("answer {tag}")), "the reply is still last: {:#?}", end.chat);
+    assert!(end.asks.is_empty(), "nothing to do: {:?}", end.asks);
+}
+
+/// No line that something isn't tried again, in any of its words.
+fn says_nothing_of_either(end: &End) {
+    says_nothing(end);
+    assert!(!end.chat.iter().any(|m| m.text.contains("tried again by itself")), "{:#?}", end.chat);
+}
+
+/// While the retry of an older message runs, a newer one meets the limit and waits. The retry drops it
+/// (as before), and the chat says so, but never that the older one is something newer.
+#[tokio::test]
+async fn an_older_messages_retry_is_never_called_newer() {
+    let env = setup().await;
+    let end = older_retry_meets(&env, "dlrolder", |_| parked_in(&env.a, None, "usage_limit"), true).await;
+    says_it_went_back(&env, &end, LIMIT_DROPPED, "dlrolder").await;
+    assert_eq!(rows(&env).await, [row("usage_limit", "done"), row("usage_limit", "dropped")]);
+    assert_eq!(parked::run_due(&env.state, chrono::Utc::now() + chrono::Duration::days(1)).await, 0, "no retry runs");
+    // A later message drops nothing more, so it adds no line
+    let end = answered(&env, &env.a, "dlrolderthen").await;
+    assert_eq!(end.chat.iter().filter(|m| m.text.contains("tried again by itself")).count(), 1, "{:#?}", end.chat);
+}
+
+#[tokio::test]
+async fn an_older_messages_retry_that_drops_a_busy_steps_says_it_went_back() {
+    let env = setup().await;
+    let end = older_retry_meets(&env, "dlrbusy", |_| parked_in(&env.a, None, busy_retry::REASON_1), false).await;
+    says_it_went_back(&env, &end, DROPPED, "dlrbusy").await;
+    assert_eq!(rows(&env).await, [row("usage_limit", "done"), row(busy_retry::REASON_1, "dropped")]);
+}
+
+/// The waiting busy step belongs to the message the retry just answered, sent again.
+#[tokio::test]
+async fn an_older_messages_retry_says_nothing_of_the_same_messages_busy_step() {
+    let env = setup().await;
+    let step = busy_retry::Step { tool: "browser_act".into(), args: harmless().to_string(), sends: false };
+    let same = |held: String| NewParkedTurn { prompt: busy_retry::prompt(&step, &held), ..parked_in(&env.a, None, busy_retry::REASON_1) };
+    let end = older_retry_meets(&env, "dlrbusysame", same, false).await;
+    says_nothing_of_either(&end);
+    assert_eq!(rows(&env).await, [row("usage_limit", "done"), row(busy_retry::REASON_1, "dropped")]);
+}
+
+// Guards, green before the change too
+
+#[tokio::test]
+async fn an_older_messages_retry_says_nothing_of_the_same_message() {
+    let env = setup().await;
+    let same = |held| NewParkedTurn { prompt: held, ..parked_in(&env.a, None, "usage_limit") };
+    let end = older_retry_meets(&env, "dlroldsame", same, true).await;
+    says_nothing_of_either(&end);
+    assert_eq!(rows(&env).await, [row("usage_limit", "done"), row("usage_limit", "dropped")]);
+}
+
+#[tokio::test]
+async fn an_older_messages_retry_says_nothing_when_nobody_was_promised() {
+    let env = setup().await;
+    let end = older_retry_meets(&env, "dlroldquiet", |_| parked_in(&env.a, None, "usage_limit"), false).await;
+    says_nothing_of_either(&end);
+    assert_eq!(rows(&env).await, [row("usage_limit", "done"), row("usage_limit", "dropped")]);
+}
+
+#[tokio::test]
+async fn an_older_messages_retry_leaves_a_hand_offs_and_says_nothing() {
+    let env = setup().await;
+    let handed = |_| NewParkedTurn { delegation_id: Some("d1".into()), ..parked_in(&env.a, None, "usage_limit") };
+    let end = older_retry_meets(&env, "dlroldhanded", handed, true).await;
+    says_nothing_of_either(&end);
+    assert_eq!(rows(&env).await, [row("usage_limit", "done"), row("usage_limit", "pending")]);
+}
+
+#[tokio::test]
+async fn an_older_messages_retry_says_nothing_of_a_budget_hold() {
+    let env = setup().await;
+    let end = older_retry_meets(&env, "dlroldbudget", |_| parked_in(&env.a, None, "bot_budget"), true).await;
+    says_nothing_of_either(&end);
+    assert_eq!(rows(&env).await, [row("usage_limit", "done"), row("bot_budget", "dropped")]);
 }
