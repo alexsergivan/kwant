@@ -787,11 +787,11 @@ pub async fn resume_after_restart(state: &AppState) {
             risk_reasons: json!([]),
             steps: json!([]),
             findings: json!([]),
-            couldnt_verify: json!([nv("the whole verification", "kwnt restarted while the verifier ran")]),
+            couldnt_verify: json!([nv("the whole verification", "kwant restarted while the verifier ran")]),
             difference: "none".into(),
             check_id: Some(check_id.clone()),
             next: "held_for_you".into(),
-            summary: "Needs you: kwnt restarted while the verifier ran.".into(),
+            summary: "Needs you: kwant restarted while the verifier ran.".into(),
             ..Default::default()
         };
         if let Ok(saved) = state.db.add_verdict(&v).await {

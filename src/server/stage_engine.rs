@@ -152,6 +152,9 @@ struct Starts {
     /// The moved step that waits for the person to check an earlier browser step ([`next_turn`]),
     /// until a turn starts it. Their answer there isn't a talk the watchdog keeps out of.
     checking: Option<String>,
+    /// When the person last let the change go on without writing in its chat ([`went_on`]): a Stop
+    /// from before that is over ([`stop_holds`]).
+    went_on: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 static STARTS: std::sync::Mutex<BTreeMap<String, Starts>> = std::sync::Mutex::new(BTreeMap::new());
@@ -175,6 +178,26 @@ fn handed_on(change_id: &str) {
 
 fn forget_starts(change_id: &str) {
     STARTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(change_id);
+}
+
+/// The person let the work in chat `context_id` go on with a button that writes nothing there: Retry
+/// or a late Allow on an approval card.
+pub(super) async fn went_on(state: &AppState, context_id: &str) {
+    if let Ok(Some(c)) = state.db.open_framework_change(context_id).await {
+        with_starts(&c.change_id, |s| s.went_on = Some(chrono::Utc::now()));
+    }
+}
+
+/// Whether the person pressed Stop on a reply in the chat of `c` and hasn't written there, or let it
+/// go on ([`went_on`]), since. A turn that an archive, a move, a bot or the silent-turn sweep ended
+/// is no such Stop: its line doesn't say it was the person's.
+fn stop_holds(c: &Change, msgs: &[Message]) -> bool {
+    let went_on = with_starts(&c.change_id, |s| s.went_on);
+    msgs.iter()
+        .rev()
+        .take_while(|m| !super::routes::is_persons(m))
+        .filter(|m| super::routes::persons_stop(m))
+        .any(|m| went_on.is_none_or(|w| m.created_at.is_none_or(|t| t > w)))
 }
 
 /// The step `c` is on: the one that's now, else the one waiting on its card.
@@ -2484,6 +2507,11 @@ async fn next_turn(scope: &TurnScope, tt: &TeamTurn, ender: &Kwant) -> Option<(K
         with_starts(&c.change_id, |s| s.checking = Some(step_id));
         return None;
     }
+    // They stopped a reply here, and this is another turn of the chat: the move stays for when they
+    // write again
+    if stop_holds(&c, &msgs) {
+        return None;
+    }
     // The person wrote since (an answer to a card resumes its own turn, which comes back here)
     let wrote = msgs.iter().any(|m| {
         super::routes::is_persons(m)
@@ -2644,12 +2672,13 @@ fn nudge_prompt(step: &str, title: &str, yours: bool, who: &str, retry: bool, ne
     )
 }
 
-/// Whether the person was asked to check a browser step since step `i` of `c` became "now", and
-/// dealt with it. `updated_at` can't tell since when: a save inside the step moves it too. A step
+/// Whether the person was asked to check a browser step since step `i` of `c` became "now", by a busy
+/// browser's note or a restart's, and dealt with it. A step that can't have gone out asks no check
+/// and doesn't count. `updated_at` can't tell since when: a save inside the step moves it too. A step
 /// that doesn't say counts from the change's start. When in doubt, yes: a needless check costs little.
 async fn earlier_browser_step(state: &AppState, c: &Change, i: usize) -> bool {
     let since = c.steps[i].since.unwrap_or(c.created_at);
-    state.db.settled_since(&c.context_id, super::busy_retry::STOPPED_NOTE, since).await.unwrap_or(true)
+    state.db.settled_since(&c.context_id, None::<&str>, since).await.unwrap_or(true)
 }
 
 /// Whether the change's chat is busy for the watchdog (see [`drive_call`]).
@@ -2661,9 +2690,13 @@ async fn chat_busy(state: &AppState, c: &Change, runner: &Kwant, msgs: &[Message
     if !state.db.list_questions(Some("open"), Some(ctx), None).await.unwrap_or_default().is_empty() {
         return true;
     }
+    // A Stop the person pressed always stops it, whatever they do with an older check
+    if stop_holds(c, msgs) {
+        return true;
+    }
     let waiting = state.db.list_waiting(None).await.unwrap_or_default();
     let never = c.stop_mode == "never";
-    // A Stop the person pressed always stops it; in `never` a bot's plain "waiting on you" doesn't
+    // So does work that stopped and asks them; in `never` a bot's plain "waiting on you" doesn't
     if waiting.iter().any(|w| w.channel_id.as_deref() == Some(ctx) && w.status != "closed" && (!never || w.kind.as_deref() == Some(crate::db::waiting::STOPPED))) {
         return true;
     }
@@ -2682,23 +2715,28 @@ async fn chat_busy(state: &AppState, c: &Change, runner: &Kwant, msgs: &[Message
     }
     // Outside `never`, a bot that spoke last without finishing a step waits on the person (it asked
     // them, or posted something for their read); a failed turn or a finished step waits on nobody.
-    // Nor does the note of a browser step to check, once they dealt with it (its item, above, is
-    // closed), or a step that waited for that check only, unless they pressed Stop since they wrote
+    // Nor does a busy browser's note or a restart's check, once they dealt with it (its item, above,
+    // is closed), or a step that waited for that check only, unless they pressed Stop since they
+    // wrote. A restart's note that asks no check, or that nobody was asked about, still does
     let stopped = msgs.iter().rev().take_while(|m| !super::routes::is_persons(m)).any(|m| has_kind(m, "stopped_by_person"));
     let checked = !stopped && c.now_index().is_some_and(|i| with_starts(&c.change_id, |s| s.checking.as_deref() == Some(c.steps[i].id.as_str())));
-    let spoke_last = msgs.iter().rev().find(|m| !has_kind(m, super::busy_retry::STOPPED_NOTE));
-    !never && !checked && spoke_last.is_some_and(|m| !super::routes::is_persons(m) && !turn_failed(m) && step_done_line(&m.text).is_none())
+    if never || checked {
+        return false;
+    }
+    let settled = state.db.settled_checks(ctx).await.unwrap_or_default();
+    let spoke_last = msgs.iter().rev().find(|m| !has_kind(m, super::busy_retry::STOPPED_NOTE) && !settled.contains(&m.id));
+    spoke_last.is_some_and(|m| !super::routes::is_persons(m) && !turn_failed(m) && step_done_line(&m.text).is_none())
 }
 
 /// Whether the person still has a browser step to check in the chat with these messages: a
-/// Needs-you item with a [`super::busy_retry::STOPPED_NOTE`] is open there, from any turn.
+/// Needs-you item that asks for it (`check_question`), or one with a
+/// [`super::busy_retry::STOPPED_NOTE`], is open there, from any turn.
 async fn check_waits(state: &AppState, msgs: &[Message]) -> bool {
-    let notes: Vec<&str> = msgs.iter().filter(|m| has_kind(m, super::busy_retry::STOPPED_NOTE)).map(|m| m.id.as_str()).collect();
-    if notes.is_empty() {
-        return false;
-    }
     let waiting = state.db.list_waiting(None).await.unwrap_or_default();
-    waiting.iter().any(|w| w.status != "closed" && w.message_id.as_deref().is_some_and(|id| notes.contains(&id)))
+    waiting.iter().filter(|w| w.status != "closed").any(|w| {
+        let note = msgs.iter().find(|m| w.message_id.as_deref() == Some(m.id.as_str()));
+        note.is_some_and(|m| w.check_question || has_kind(m, super::busy_retry::STOPPED_NOTE))
+    })
 }
 
 /// When the person dealt with the browser step to check of `c`, whose last move is over
@@ -3241,6 +3279,8 @@ pub async fn gate(State(state): State<AppState>, headers: HeaderMap, Path((id, c
         if !moved {
             return error(StatusCode::CONFLICT, "no step of this change waits for your approval");
         }
+        // Their choice counts as going on: a card they dismissed leaves no answer in the chat
+        with_starts(&c.change_id, |s| s.went_on = Some(chrono::Utc::now()));
         save(&state, &mut c).await;
         // #1784: the approved step's next one starts once the lead's turn on the answer is over
         if approved {

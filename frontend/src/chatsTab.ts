@@ -41,10 +41,11 @@ export const approvalLine = (tool?: string | null): string => {
 /**
  * check-question-row-says-check: the question in an item that asks the person to check whether a step went out
  * ("Check whether it went out, then tell Ann …"). The server's sentence explains first and asks last, too late for a
- * row. Undefined for any other item, or when its sentence asks nothing like it (an older or reworded server).
+ * row. A long explanation is cut, so "…" can stand before the question. Undefined for any other item, or when its
+ * sentence asks nothing like it (an older or reworded server).
  */
 export const checkLine = (item: Pick<AwayItem, 'check_question' | 'summary'>): string | undefined =>
-  item.check_question ? /(?:^|[.!?]\s+)(Check whether\s.*)$/.exec((item.summary ?? '').replace(/\s+/g, ' ').trim())?.[1] : undefined;
+  item.check_question ? /(?:^|[.!?…]\s+)(Check whether\s.*)$/.exec((item.summary ?? '').replace(/\s+/g, ' ').trim())?.[1] : undefined;
 
 /**
  * Bots that need you, oldest ask first (S1: by how long the ask has waited, whatever its kind), one row

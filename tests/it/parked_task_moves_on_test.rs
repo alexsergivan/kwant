@@ -151,8 +151,10 @@ async fn a_task_whose_awaited_one_is_gone_ends_with_a_reason() {
 
     let (second, third) = (stored(&env, &second.id).await, stored(&env, &third.id).await);
     assert_eq!((second.status.as_str(), third.status.as_str()), ("failed", "failed"));
-    assert_eq!(second.error.as_deref(), Some("not started: the task it waited for no longer exists"));
-    assert_eq!(lines(&env, "didn't start “Pmgone second”: the task it waited for no longer exists").await, 1);
+    assert_eq!(second.error.as_deref(), Some("not started: the task it waited for no longer exists. If you still need it, ask for it again"));
+    let said: Vec<String> = messages(&env, &env.a).await.into_iter().map(|m| m.text).filter(|t| t.contains("didn't start “Pmgone second”")).collect();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].ends_with("“Pmgone second”: the task it waited for no longer exists. If you still need it, ask for it again."), "one full stop: {said:?}");
     assert_eq!(lines(&env, "didn't start “Pmgone third”").await, 1, "the one behind it doesn't wait for ever either");
     never_ran("Pmgone second");
 }

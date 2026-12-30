@@ -1,0 +1,93 @@
+{
+  "version": "0.12.46",
+  "date": "2026-12-28",
+  "highlights": [
+    {
+      "id": "newest-message-stays-in-view",
+      "title": "The newest message stays in view",
+      "icon": "phone",
+      "text": "Turn your phone while a chat shows its newest message, and the chat stays there. With Reduce motion on, kwant also fits its new size at once.",
+      "image": "newest-message-stays-in-view.webp",
+      "open": null
+    },
+    {
+      "id": "one-answer-after-the-other",
+      "title": "One answer after the other",
+      "icon": "waiting",
+      "text": "Send a message while a bot is still making a choice for its last answer, and your message waits for that answer first. So its next reply can build on it.",
+      "image": "one-answer-after-the-other.webp",
+      "open": null
+    },
+    {
+      "id": "checks-that-read-the-answer",
+      "title": "Checks that read the answer",
+      "icon": "approval",
+      "text": "When a second bot checks a task that was done in a chat, it can read what the first bot answered there, not only its notes. That gives it more to go on.",
+      "image": "checks-that-read-the-answer.webp",
+      "open": null
+    }
+  ],
+  "fixes": [
+    {
+      "text": "When a bot can't start a task it was handed, the chat says so more clearly, with less repetition.",
+      "area": "chat"
+    },
+    {
+      "text": "After the last review round, a bot can answer your question first while the card waits for your choice.",
+      "area": "bots"
+    },
+    {
+      "text": "When a line in a code review is a bit too long, kwant shortens it and keeps the review.",
+      "area": "bots"
+    },
+    {
+      "text": "If kwant can't save your answer, it says so and the question stays open, in Telegram and by email too.",
+      "area": "bots"
+    },
+    {
+      "text": "An error above the message box now stays with the question it belongs to when you step to another.",
+      "area": "chat"
+    },
+    {
+      "text": "The fainter text in a stopped reply, a paused budget and a proposed change is now easier to read.",
+      "area": "chat"
+    },
+    {
+      "text": "When a routine has to wait for a sign-in or a new key, its notice and its History say so more clearly.",
+      "area": "bots"
+    },
+    {
+      "text": "On the Routines page, what you type in the add box stays when you turn your phone.",
+      "area": "bots"
+    },
+    {
+      "text": "When a bot asks you to check something, Needs you makes it easier to see what to do.",
+      "area": "chat"
+    },
+    {
+      "text": "If the browser stops answering while a bot presses Enter, kwant can ask you to check what happened.",
+      "area": "bots"
+    },
+    {
+      "text": "kwant asks you before a bot pays on a website in one more case.",
+      "area": "bots"
+    },
+    {
+      "text": "kwant checks payment pages more carefully before a bot acts on them.",
+      "area": "bots"
+    },
+    {
+      "text": "kwant hides keys and passwords in chats and in its own records in a few more cases.",
+      "area": "chat"
+    },
+    {
+      "text": "When a bot stops a chat, a message of yours that waits for a sign-in keeps waiting for its answer.",
+      "area": "chat"
+    },
+    {
+      "text": "After you press Stop, a team on a Framework doesn't start its next step until you write again.",
+      "area": "bots"
+    }
+  ],
+  "more": 17
+}

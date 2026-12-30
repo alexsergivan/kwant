@@ -6,8 +6,9 @@ import { loadBundled } from './bundle.mjs';
 const { readWithoutLive } = await loadBundled(`export { readWithoutLive } from './src/withoutLive';`);
 
 function chat({ busy = false } = {}) {
-  const c = { busy, sending: false, log: [], onTurns: () => {}, onChat: () => {} };
+  const c = { busy, sending: false, now: 0, log: [], onTurns: () => {}, onChat: () => {} };
   c.live = readWithoutLive({
+    clock: () => c.now,
     busy: () => c.busy,
     sending: () => c.sending,
     readChat: async () => { c.log.push('chat'); await c.onChat(); },
@@ -36,6 +37,16 @@ test('A quiet chat is read every third time', async () => {
   assert.equal(await c.next(), 'turns');
   assert.equal(await c.next(), 'turns');
   assert.equal(await c.next(), 'chat cards');
+});
+
+test('Read once a minute only, a quiet chat is read every time, so a short reply is not missed', async () => {
+  const c = chat();
+  for (let i = 0; i < 4; i++) {
+    c.now += 60_000;
+    assert.equal(await c.next(), 'chat cards');
+  }
+  c.now += 5000;
+  assert.equal(await c.next(), 'turns');
 });
 
 test('The reply ended during the read: the chat is read once more, so the reply shows at once', async () => {

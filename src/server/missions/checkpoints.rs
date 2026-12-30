@@ -1803,6 +1803,14 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_call_record_keeps_a_value_after_a_command_out() {
+        for command in ["mysql --token `cat a | head` -ptulip8", "mysql -u `cat a | grep token=` -p tulip8", "mysql --token $(cat a | b) -p.secret: ,tulip8XwK3"] {
+            let s = summary("Bash", &json!({ "command": command }));
+            assert!(s.contains("mysql") && !s.contains("tulip8"), "{command}: {s}");
+        }
+    }
+
     /// bearer-label-hides-its-value: a link behind a label is hidden whole, with the key in it.
     #[test]
     fn a_call_record_hides_a_link_behind_a_bearer_label() {
