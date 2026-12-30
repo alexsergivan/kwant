@@ -941,6 +941,9 @@ pub struct CliDriver {
     /// instead of switched off. It runs in an empty temp folder with no MCP, every call that would
     /// ask is denied, and any tool call still stops the run. Only for [`HELD_CLIS`].
     pub tools_held: bool,
+    /// Where bots keep the programs they install for later, named in the prompt of a turn with a
+    /// shell here; `None` outside kwant's image (see [`super::programs`]).
+    pub programs: Option<std::path::PathBuf>,
 }
 
 /// Where and how a Claude turn runs isolated: "Run Claude inside the VM" is on, the computer is
@@ -973,6 +976,7 @@ impl CliDriver {
             account: None,
             isolation: None,
             tools_held: false,
+            programs: super::programs::server_folder(crate::doctor::Platform::detect(), dirs::home_dir()),
         }
     }
 
@@ -2241,7 +2245,8 @@ impl Driver for CliDriver {
                     (Some(_), false) => format!("\n\n{}", crate::server::plan_lock::READ_ONLY_NOTE),
                     _ => String::new(),
                 };
-                let full_prompt = format!("[System Context: {}{}{}]\n\n{}", system_prompt, linked_block(&input), locked_note, effective_prompt);
+                let programs = super::programs::block(self.programs.as_deref(), "codex", &input, false).await;
+                let full_prompt = format!("[System Context: {}{}{}{}]\n\n{}", system_prompt, linked_block(&input), programs, locked_note, effective_prompt);
                 // Fail closed: without the names, the user's own servers would run with no
                 // approval card (and despite a per-kwant opt-out). Same for a user server named
                 // like the gateway, which can't be switched off while the gateway uses its name.
@@ -2532,7 +2537,12 @@ impl Driver for CliDriver {
                         }
                     }
                 }
-                cmd.arg("--append-system-prompt").arg(claude_system_prompt(&system_prompt, &input) + &no_shell);
+                // Without the turn's MCP config kwant can't be asked, so claude's shell is refused
+                let programs = match &_mcp_config {
+                    Some(_) => super::programs::block(self.programs.as_deref(), &self.tool_kind, &input, isolated.is_some()).await,
+                    None => String::new(),
+                };
+                cmd.arg("--append-system-prompt").arg(format!("{}{no_shell}{programs}", claude_system_prompt(&system_prompt, &input)));
                 // JSON lines as claude works, ending in one result that tells a usage limit or
                 // sign-out apart from a reply; partial messages keep a long answer from looking stalled
                 cmd.arg("--output-format").arg("stream-json").arg("--verbose").arg("--include-partial-messages");
@@ -4998,6 +5008,156 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             // kwnt's gateway (jira_read and the rest) is there; the user's own server isn't
             assert!(argv.iter().any(|a| a.contains("bearer_token_env_var")), "{argv:?}");
             assert!(argv.iter().any(|a| a.contains(r#""usersrv"={enabled=false}"#)), "{argv:?}");
+        }
+
+        /// bots-find-the-programs-they-installed: a server's `~/.local/bin` with these programs.
+        fn programs(names: &[&str]) -> tempfile::TempDir {
+            let dir = tempfile::tempdir().unwrap();
+            for name in names {
+                add_program(dir.path(), name);
+            }
+            dir
+        }
+
+        fn add_program(folder: &std::path::Path, name: &str) {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(folder.join(name), "").unwrap();
+            std::fs::set_permissions(folder.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        /// Runs `input` on `fake` with `folder` as the server's programs (`None`: a person's own
+        /// computer), and gives back everything the CLI was told.
+        async fn told(fake: &Fake, folder: Option<&std::path::Path>, input: TurnInput) -> String {
+            let (tx, mut rx) = mpsc::channel(256);
+            let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
+            let driver = CliDriver { programs: folder.map(PathBuf::from), ..fake.driver() };
+            driver.stream_turn(input, tx).await.expect("the turn runs");
+            drain.await.unwrap();
+            let argv = fake.argv();
+            match argv.windows(2).find(|w| w[0] == "--append-system-prompt") {
+                Some(w) => w[1].clone(),
+                None => format!("{}\n{}", argv.join("\n"), fake.prompt()),
+            }
+        }
+
+        fn claude_that_records() -> Fake {
+            Fake::new("claude", &format!("{RECORD}\necho '{CLAUDE_INIT_EMPTY}'\necho '{CLAUDE_RESULT}'"))
+        }
+
+        fn codex_that_answers() -> Fake {
+            fake_codex(r#"echo '{"type":"item.completed","item":{"id":"m","type":"agent_message","text":"The card."}}'"#)
+        }
+
+        const WHERE_PROGRAMS_GO: &str = "When you install a program that later turns will need, put it or a link to it in ~/.local/bin.";
+
+        #[tokio::test]
+        async fn claude_is_told_which_programs_bots_installed_on_the_server() {
+            let tmp = tempfile::tempdir().unwrap();
+            let folder = programs(&["uv", "rojo", "run me first"]);
+            let mine = || TurnInput { mcp: Some(mcp_context(tmp.path())), ..turn(false) };
+            let fake = claude_that_records();
+            let first = told(&fake, Some(folder.path()), mine()).await;
+            let line = format!(
+                "\n\nPrograms bots have installed on this server are in ~/.local/bin: rojo, uv. It isn't on the PATH, so call a program there \
+                 by its full path, like ~/.local/bin/rojo. {WHERE_PROGRAMS_GO} Don't search the disk for programs."
+            );
+            assert!(first.ends_with(&line), "{first}");
+            assert!(!first.contains(&folder.path().display().to_string()), "no real path: {first}");
+            // The prompt cache: the same words next turn, and a new program changes only the end
+            assert_eq!(told(&fake, Some(folder.path()), mine()).await, first);
+            add_program(folder.path(), "lune");
+            let third = told(&fake, Some(folder.path()), mine()).await;
+            assert!(third.contains("~/.local/bin: lune, rojo, uv. ") && third.starts_with(first.strip_suffix(&line).unwrap()), "{third}");
+        }
+
+        #[tokio::test]
+        async fn claude_on_a_server_with_no_such_programs_is_told_where_to_put_one() {
+            let tmp = tempfile::tempdir().unwrap();
+            let empty = programs(&[]);
+            let missing = empty.path().join("none");
+            let line = format!(
+                "\n\n{WHERE_PROGRAMS_GO} It isn't on the PATH, so call a program there by its full path. Don't search the disk for programs."
+            );
+            for folder in [empty.path(), missing.as_path()] {
+                let said = told(&claude_that_records(), Some(folder), TurnInput { mcp: Some(mcp_context(tmp.path())), ..turn(false) }).await;
+                assert!(said.ends_with(&line), "{said}");
+                assert!(!said.contains("Programs bots have installed"), "{said}");
+            }
+            assert!(!missing.exists(), "kwant makes no folder");
+        }
+
+        #[tokio::test]
+        async fn more_than_twenty_programs_are_counted_not_named() {
+            let tmp = tempfile::tempdir().unwrap();
+            let names: Vec<String> = (10..33).map(|n| format!("tool{n}")).collect();
+            let folder = programs(&names.iter().map(String::as_str).collect::<Vec<_>>());
+            let said = told(&claude_that_records(), Some(folder.path()), TurnInput { mcp: Some(mcp_context(tmp.path())), ..turn(false) }).await;
+            assert!(said.contains(&format!("~/.local/bin: {} and 3 more. ", names[..20].join(", "))), "{said}");
+            assert!(!said.contains("tool30"), "{said}");
+        }
+
+        /// Codex's sandbox writes only in the bot's folder, and a turn whose plan waits or that
+        /// checks another bot's work installs nothing: they hear what is there, not to add to it.
+        #[tokio::test]
+        async fn a_turn_that_cant_install_is_only_told_what_is_there() {
+            let tmp = tempfile::tempdir().unwrap();
+            let (folder, empty) = (programs(&["rojo"]), programs(&[]));
+            let line = "Programs bots have installed on this server are in ~/.local/bin: rojo. It isn't on the PATH, so call a program there by \
+                        its full path, like ~/.local/bin/rojo. Don't search the disk for programs.";
+            let mine = || TurnInput { mcp: Some(mcp_context(tmp.path())), ..turn(false) };
+            let turns = [
+                (codex_that_answers(), turn(false)),
+                (claude_that_records(), TurnInput { plan_lock: Some(vec![]), ..mine() }),
+                (claude_that_records(), TurnInput { fresh_eyes: true, ..mine() }),
+            ];
+            for (fake, input) in turns {
+                let said = told(&fake, Some(folder.path()), input.clone()).await;
+                assert!(said.contains(line) && !said.contains(WHERE_PROGRAMS_GO), "{}: {said}", fake.kind);
+                let said = told(&fake, Some(empty.path()), input).await;
+                assert!(!said.contains(".local/bin"), "{}: {said}", fake.kind);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_turn_without_a_shell_on_the_server_hears_nothing_of_its_programs() {
+            let tmp = tempfile::tempdir().unwrap();
+            let folder = programs(&["rojo"]);
+            let mine = || TurnInput { mcp: Some(mcp_context(tmp.path())), ..turn(false) };
+            let customer = TurnInput { mcp: Some(crate::mcp::McpTurnContext { kwnt_only: true, ..mcp_context(tmp.path()) }), ..turn(false) };
+            let grok = || Fake::new("grok", &format!("{RECORD}\n{}\n{GROK_TEXT}", grok_tools("[]")));
+            let turns = [
+                ("claude, no tools", claude_that_records(), turn(true)),
+                ("claude, a customer's turn", claude_that_records(), customer),
+                ("claude, reading only", claude_that_records(), TurnInput { read_only: true, ..mine() }),
+                ("claude, nobody to ask", claude_that_records(), turn(false)),
+                ("codex, no tools", codex_that_answers(), turn(true)),
+                ("codex, reading only", codex_that_answers(), TurnInput { read_only: true, ..turn(false) }),
+                ("grok", grok(), turn(false)),
+            ];
+            for (who, fake, input) in turns {
+                let said = told(&fake, Some(folder.path()), input).await;
+                assert!(said.contains("Vega"), "{who}: the prompt was read: {said}");
+                assert!(!said.contains(".local/bin") && !said.contains("rojo"), "{who}: {said}");
+            }
+            // A person's own computer, and a folder that can't be read
+            let not_a_folder = folder.path().join("rojo");
+            for place in [None, Some(not_a_folder.as_path())] {
+                for (fake, input) in [(claude_that_records(), mine()), (codex_that_answers(), turn(false))] {
+                    let said = told(&fake, place, input).await;
+                    assert!(said.contains("Vega") && !said.contains(".local/bin"), "{place:?}, {}: {said}", fake.kind);
+                }
+            }
+        }
+
+        /// In its own container a bot has another `~/.local/bin`; the same turn on the server is told.
+        #[tokio::test]
+        async fn claude_in_the_bots_own_container_hears_nothing_of_the_servers_programs() {
+            let tmp = tempfile::tempdir().unwrap();
+            let folder = programs(&["rojo"]);
+            let mine = TurnInput { mcp: Some(mcp_context(tmp.path())), ..turn(false) };
+            let block = |isolated: bool| crate::drivers::programs::block(Some(folder.path()), "claude", &mine, isolated);
+            assert_eq!(block(true).await, "");
+            assert!(block(false).await.contains("rojo"));
         }
 
         #[tokio::test]
