@@ -475,10 +475,16 @@ kinds, never required:
   approver or a customer's turn, and only the person can answer (`auth::person_only`). A floor kind
   includes `prod_key`, so a production connection follows the same rule.
   - **It covers the step its card names, and only that.** A call runs on it when every other part is
-    one that "Ask only when risky" runs without a card, whatever the bot's setting is: `git add -A &&
-    git commit -m x && git push origin main` runs, the same line with a `curl` that posts something
-    asks (`shell_risk::beyond_steps`). In an app call that runs several actions, each is a
-    production step with an answer, or has an Always allow of its own.
+    one that "Ask only when risky" runs without a card when it stands alone, whatever the bot's setting
+    is: `cd app && git push origin main` runs, the same line with a `curl` that posts something asks
+    (`shell_risk::beyond_steps`). Add, commit and push in one line never gets that far: kwant sends it
+    back, and the bot runs the push as its own command (see the pre-push card below). In an app call
+    that runs several actions, each is a production step with an answer, or has an Always allow of its
+    own.
+  - An answer for pushes to main covers main. A push that names no branch goes by the branch of the
+    folder it runs in, after any `cd`, `-C` or `git switch`; where kwant can't tell that branch (a
+    detached head, `git switch -`, a folder it can't follow, another machine), it asks. So does a push
+    with `--follow-tags`, `--all`, `--branches`, `--mirror` or `--prune`.
   - A step counts as covered only when its kind is one the card names (`kind` or `also`); one the card
     missed asks like any other part. In a database command, or an app's SQL, every statement must be
     the step, and the client may only sign in and run it: no file of statements, no output file.
@@ -488,7 +494,9 @@ kinds, never required:
     lines, `if`, `while`, `!`) asks. So does a step written so that it can run something else, such as `git push
     --receive-pack=…`, a push to an address instead of a remote's name, or `docker compose exec`.
     Over `ssh`, and in an app's own shell, only production steps and words like `cd` and `echo` are
-    fine, because nothing is known about the files there.
+    fine, because nothing is known about the files there. On a connection marked **production** that holds
+    for every command in `command`, `cmd` or `script`, and one in another field named for it (`commands`,
+    `exec`, `argv`, in a shell's tool also `run`, `args` or `input`) asks each time.
   - The card of a call that does more names each other part in an **Also** row of its own, after the
     rows of its production steps: three of them, then how many more. Its last row, **Always
     allow**, says why the button is missing, as it does on a card with several kinds of step. All

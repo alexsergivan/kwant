@@ -167,7 +167,8 @@ jobs:
           # 23 since #3144: floor.rs gained a_push_is_judged_where_it_runs, a_push_elsewhere_is_not_about_the_bots_own_folder, each_of_two_pushes_is_judged_where_it_runs and a_push_from_the_bots_own_folder.
           # 24 since #3309: floor.rs gained a_floor_grant_never_covers_another_kind_of_step.
           # 31 since beyond_tests in floor.rs: seven about what a call does besides its production step.
-          EXPECTED_TESTS: 31
+          # 33 since a_push_answer_goes_by_the_branch_of_each_folder and a_field_named_for_a_command_holds_one there.
+          EXPECTED_TESTS: 33
         run: |
           set -euo pipefail
           cargo test --locked --lib --no-fail-fast -- server::dev::floor:: server::dev::poller::tests::fresh_means server::dev::poller::tests::candidates_go_newest server::dev::poller::tests::the_skipped_count server::dev::git::tests::diff_output_parses server::dev::git::tests::patches_are_matched 2>&1 | tee dev-readers.log

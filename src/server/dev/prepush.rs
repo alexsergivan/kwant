@@ -82,7 +82,11 @@ pub enum Parsed {
 
 const SEGMENT_SPLIT: [char; 7] = [';', '&', '|', '\n', '(', ')', '`'];
 
-/// What a bot is told when something runs before its push in the same command.
+/// What a bot is told when something runs before its push in the same command. Before loosening
+/// this: a stored "Always allow" then has to follow each push to the branch of its own folder
+/// (`prod_floor::step_finder`). That one reads the branch before the line runs, so it also needs an
+/// answer for a line that puts another repository in place first (`cp -r`, `mv`, `ln -s`, `tar`,
+/// `git clone`, a write to `.git/HEAD`).
 pub const RUN_ALONE: &str = "kwant checks the commit a push sends before the command runs, so nothing else may run before \
      `git push` in the same command (a commit, an amend, a pull or a merge would change what is sent). Run them first, \
      then run `git push` as its own command (`cd <repo> && git push` is fine).";
