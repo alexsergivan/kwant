@@ -103,6 +103,8 @@ export interface ChecksSummary {
   required_needs_approval?: number;
   /** Checks that count and wait on an outside service, or waited too long (older servers leave it out). */
   waiting?: number;
+  /** Optional checks that count and failed; `failed` is the required ones (older servers leave it out). */
+  optional_failed?: number;
   /** Required checks that count: with none, no check can verify the task (older servers leave it out). */
   required?: number;
   total: number;
@@ -860,6 +862,8 @@ export function checksText(s: ChecksSummary, stopped = 0): { text: string; tone:
   if (s.status === 'pending' && stopped > 0) return { text: n(stopped, '1 check stopped waiting', '# checks stopped waiting'), tone: 'amber' };
   const waiting = (s.waiting ?? 0) - stopped;
   if (s.status === 'pending' && waiting > 0) return { text: n(waiting, '1 check waiting', '# checks waiting'), tone: 'zinc' };
+  // An optional check that failed comes before one that passed, or the chip would leave the failure out.
+  if (onlyOptional(s) && (s.optional_failed ?? 0) > 0) return { text: n(s.optional_failed ?? 0, '1 optional check failed', '# optional checks failed'), tone: 'zinc' };
   if (onlyOptional(s)) return { text: s.passed > 0 ? n(s.passed, '1 optional check passed', '# optional checks passed') : 'No required checks', tone: 'zinc' };
   if (s.status === 'pending') return { text: s.passed > 0 ? n(s.passed, '1 check passed, still checking', '# checks passed, still checking') : 'Checking', tone: 'zinc' };
   return { text: s.passed > 1 ? `${s.passed} checks passed` : 'Check passed', tone: 'emerald' };
