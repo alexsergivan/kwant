@@ -54,7 +54,8 @@ pub(super) fn hands_on(text: &str, names: &[&str]) -> bool {
 /// At a chain's end in a channel: if 2+ bots asked the person something since their last
 /// message, the lead (or the bot that started the chain) posts one list of everything needed.
 /// Nothing happens while a delegation from this channel still runs, when the list was already
-/// posted, or when fewer than two bots asked.
+/// posted, or when fewer than two bots asked. Nor when the hand-offs or the questions can't be read,
+/// which isn't "none": the question cards stay open as they are.
 pub(super) async fn consolidate(scope: &TurnScope) {
     let (Some(cid), None) = (&scope.channel_id, &scope.thread_id) else { return };
     if scope.cancel_token.is_cancelled() {
@@ -67,11 +68,9 @@ pub(super) async fn consolidate(scope: &TurnScope) {
     if consolidated_in(tail).is_some() {
         return;
     }
-    let delegations: Vec<_> = state
-        .db
-        .list_delegations(None, None, 100)
-        .await
-        .unwrap_or_default()
+    let unread = |why: crate::db::DbError| tracing::warn!(channel = %cid, "no combined list of questions: what is open can't be read: {why}");
+    let Ok(from_here) = state.db.list_delegations_from(cid, None, 100).await.map_err(unread) else { return };
+    let delegations: Vec<_> = from_here
         .into_iter()
         .filter(|d| d.origin_channel_id.as_deref() == Some(cid.as_str()) && d.created_at >= since)
         .collect();
@@ -85,7 +84,8 @@ pub(super) async fn consolidate(scope: &TurnScope) {
 
     let mut asks: Vec<Ask> = Vec::new();
     // Question cards in the channel
-    for q in state.db.list_questions(Some("open"), Some(cid), None).await.unwrap_or_default() {
+    let Ok(open) = state.db.list_questions(Some("open"), Some(cid), None).await.map_err(unread) else { return };
+    for q in open {
         if q.channel_id.as_deref() != Some(cid.as_str()) || q.created_at < since {
             continue;
         }
@@ -95,7 +95,8 @@ pub(super) async fn consolidate(scope: &TurnScope) {
     }
     // Questions specialists asked in the threads of this chain's delegations
     for d in &delegations {
-        for q in state.db.list_questions(Some("open"), Some(&d.thread_id), None).await.unwrap_or_default() {
+        let Ok(open) = state.db.list_questions(Some("open"), Some(&d.thread_id), None).await.map_err(unread) else { return };
+        for q in open {
             if q.kwant_id != d.specialist_kwant_id || q.created_at < since {
                 continue;
             }

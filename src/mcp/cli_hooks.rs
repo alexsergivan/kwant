@@ -28,6 +28,7 @@
 //! Every other hook never blocks a turn on its own error: `curl -sf -m 2 … || true` exits 0 with no output
 //! when kwnt is unreachable, slow, or answers with an error, and claude then runs the call as usual.
 //! The URL (it carries the turn's token) sits in a 0600 curl config file, never in argv.
+//! On Windows the same curl runs without a shell ([`hook_entry`]).
 
 use super::cli_config::{create_private_dir, ConfigFile};
 use super::repeat_guard::{is_stop_text, RepeatGuard};
@@ -75,7 +76,7 @@ pub fn hook_url(permission_url: &str) -> String {
     format!("{}/hook", permission_url.trim_end_matches('/'))
 }
 
-fn sh_quote(s: &str) -> String {
+pub(super) fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
@@ -105,13 +106,45 @@ pub fn asking_command(curl_config: &Path) -> String {
     format!("if out=$({curl}); then printf '%s' \"$out\"; else echo {}; fi", sh_quote(&asks().to_string()))
 }
 
+/// One hook for claude: [`hook_command_for`], and on Windows the same curl as a program and its
+/// words (claude 2.1.139 and later), which claude starts without a shell, so it works with Git's
+/// bash and without. curl then ends with its own error when kwant doesn't answer, and claude runs
+/// the call as usual. Windows' own curl by its full path: a bare name could be a file in the bot's
+/// folder. Goes with `CLAUDE_POWERSHELL` in `drivers::cli`: change both or neither.
+fn hook_entry(curl_config: &Path, secs: u64, timeout: u64, windows: bool) -> Value {
+    if !windows {
+        return json!({"type": "command", "command": hook_command_for(curl_config, secs), "timeout": timeout});
+    }
+    let root = std::env::var("SystemRoot").ok().filter(|r| !r.trim().is_empty()).unwrap_or_else(|| "C:\\Windows".into());
+    json!({
+        "type": "command",
+        "command": format!("{}\\System32\\curl.exe", root.trim_end_matches('\\')),
+        "args": ["-sf", "-m", secs.to_string(), "-H", "Content-Type: application/json", "--data-binary", "@-", "-K", curl_config.to_string_lossy()],
+        "timeout": timeout,
+    })
+}
+
+/// [`asking_command`] as a hook for claude.
+fn asking_entry(curl_config: &Path, windows: bool) -> Value {
+    let timeout = ASK_HOOK_SECS + 5;
+    if windows {
+        return hook_entry(curl_config, ASK_HOOK_SECS, timeout, windows);
+    }
+    json!({"type": "command", "command": asking_command(curl_config), "timeout": timeout})
+}
+
 /// The `hooks` object merged into the turn's one `--settings`: the repeat guard's hooks for
 /// claude's own tools (`builtins`), the asking hook for Bash and, with `servers`, the bot's MCP tools,
 /// and 26h's media hook for those (`media`). With any of them the settings also say hooks are on.
 pub fn settings(curl_config: &Path, builtins: bool, servers: bool, media: bool) -> Value {
+    settings_on(curl_config, builtins, servers, media, cfg!(windows))
+}
+
+/// [`settings`] on Windows or not, so both are tested everywhere.
+fn settings_on(curl_config: &Path, builtins: bool, servers: bool, media: bool, windows: bool) -> Value {
     let entry = json!({
         "matcher": BUILTIN_MATCHER,
-        "hooks": [{"type": "command", "command": hook_command(curl_config), "timeout": HOOK_TIMEOUT_SECS}],
+        "hooks": [hook_entry(curl_config, 2, HOOK_TIMEOUT_SECS, windows)],
     });
     let mut hooks = serde_json::Map::new();
     if builtins {
@@ -122,14 +155,14 @@ pub fn settings(curl_config: &Path, builtins: bool, servers: bool, media: bool) 
         others["matcher"] = json!(OTHERS_MATCHER);
         let asking = json!({
             "matcher": asking_matcher(servers),
-            "hooks": [{"type": "command", "command": asking_command(curl_config), "timeout": ASK_HOOK_SECS + 5}],
+            "hooks": [asking_entry(curl_config, windows)],
         });
         hooks.insert("PreToolUse".to_string(), json!([others, asking]));
     }
     if media {
         let media_entry = json!({
             "matcher": MCP_MATCHER,
-            "hooks": [{"type": "command", "command": hook_command_for(curl_config, MEDIA_HOOK_SECS), "timeout": MEDIA_HOOK_SECS + 5}],
+            "hooks": [hook_entry(curl_config, MEDIA_HOOK_SECS, MEDIA_HOOK_SECS + 5, windows)],
         });
         match hooks.get_mut("PostToolUse") {
             Some(Value::Array(list)) => list.push(media_entry),
@@ -612,7 +645,7 @@ mod tests {
     #[test]
     fn settings_post_three_events_for_builtin_tools_and_fail_open() {
         let path = Path::new("/Users/o/Library/Application Support/kwnt/mcp/claude-hook-1.curl");
-        let v = settings(path, true, false, false);
+        let v = settings_on(path, true, false, false, false);
         let hooks = v["hooks"].as_object().unwrap();
         assert_eq!(hooks.len(), 3);
         for event in HOOK_EVENTS {
@@ -628,6 +661,34 @@ mod tests {
             assert!(!cmd.contains("/api/mcp/permission"), "the token stays out of argv: {cmd}");
         }
         assert_eq!(hook_command(Path::new("/a/it's")), "curl -sf -m 2 -H 'Content-Type: application/json' --data-binary @- -K '/a/it'\\''s' || true");
+    }
+
+    #[test]
+    fn on_windows_the_hooks_run_without_a_shell() {
+        let path = Path::new("C:\\Users\\Jo O'Neil\\kwant data\\mcp\\claude-hook-1.curl");
+        let v = settings_on(path, true, true, true, true);
+        let entries = |v: &Value| -> Vec<Value> { v["hooks"].as_object().unwrap().values().flat_map(|e| e.as_array().unwrap().clone()).collect() };
+        assert_eq!(entries(&v).len(), HOOK_EVENTS.len() + 2, "the repeat guard's three, the asking hook and the media hook");
+        for e in entries(&v) {
+            let (secs, timeout) = match e["matcher"].as_str().unwrap() {
+                MCP_MATCHER => (MEDIA_HOOK_SECS, MEDIA_HOOK_SECS + 5),
+                m if m == asking_matcher(true) => (ASK_HOOK_SECS, ASK_HOOK_SECS + 5),
+                _ => (2, HOOK_TIMEOUT_SECS),
+            };
+            let h = &e["hooks"][0];
+            assert!(h["command"].as_str().unwrap().ends_with("\\System32\\curl.exe"), "the program alone, by its full path: {h}");
+            let secs = secs.to_string();
+            let want = ["-sf", "-m", &secs, "-H", "Content-Type: application/json", "--data-binary", "@-", "-K", path.to_str().unwrap()];
+            assert_eq!(h["args"], json!(want), "each word apart, nothing quoted");
+            assert_eq!(h["timeout"], timeout);
+            assert!(h.get("shell").is_none(), "{h}");
+        }
+        // Linux and Mac keep their line
+        for e in entries(&settings_on(path, true, true, true, false)) {
+            let (h, asking) = (&e["hooks"][0], e["matcher"] == asking_matcher(true));
+            assert!(h.get("args").is_none() && h["command"].as_str().unwrap().ends_with(if asking { "; fi" } else { " || true" }), "{h}");
+        }
+        assert_eq!(settings(path, true, true, true), settings_on(path, true, true, true, cfg!(windows)));
     }
 
     #[test]
@@ -650,7 +711,7 @@ mod tests {
     #[test]
     fn the_media_hook_posts_mcp_results_and_waits_longer() {
         let path = Path::new("/d/mcp/claude-hook-1.curl");
-        let both = settings(path, true, true, true);
+        let both = settings_on(path, true, true, true, false);
         let post = both["hooks"]["PostToolUse"].as_array().unwrap();
         assert_eq!(post.len(), 2, "the repeat guard's entry and the media entry: {post:?}");
         assert_eq!(post[0]["matcher"], BUILTIN_MATCHER);

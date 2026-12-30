@@ -22,6 +22,7 @@ pub mod repeat_guard;
 pub mod risk_key;
 pub mod session;
 pub mod shell_risk;
+pub mod sign_in;
 
 pub use client::{McpClient, McpError, McpTool};
 pub use oauth::OAuthStatus;
@@ -778,6 +779,9 @@ pub struct McpTurnContext {
     /// turn's chat ([`media::MediaSink`]). `None` (no chat to post into): the model is told a
     /// file came back but couldn't be saved.
     pub media: Option<Arc<dyn media::MediaSink>>,
+    /// The servers whose `Authorization` header kwnt added, to renew it while the turn runs
+    /// ([`sign_in::SignIns`]). `None` when there are none.
+    pub sign_ins: Option<Arc<dyn sign_in::SignIns>>,
 }
 
 /// Where an agent CLI reaches this turn's MCP gateway. The token is sent as a bearer token.
@@ -824,7 +828,8 @@ impl McpTurnContext {
     }
 
     pub fn secret_values(&self) -> Vec<String> {
-        self.servers.iter().flat_map(|s| s.secret_values()).collect()
+        let renewed = self.sign_ins.iter().flat_map(|s| s.secrets());
+        self.servers.iter().flat_map(|s| s.secret_values()).chain(renewed).collect()
     }
 }
 
@@ -837,6 +842,7 @@ impl std::fmt::Debug for McpTurnContext {
             .field("gateway", &self.gateway)
             .field("max_tool_iterations", &self.max_tool_iterations)
             .field("media", &self.media.as_ref().map(|_| "<set>"))
+            .field("sign_ins", &self.sign_ins.as_ref().map(|_| "<set>"))
             .finish()
     }
 }
