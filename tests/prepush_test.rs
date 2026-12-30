@@ -173,9 +173,12 @@ async fn a_switched_off_test_blocks_the_push_until_the_person_overrides() {
     // No screen file in this push: the design check didn't run, and says so without blocking
     assert_eq!(state_of("design").as_deref(), Some("not_installed"));
     assert_eq!(card["security"]["design"]["reason"], kwnt::server::dev::design::NO_SCREENS, "{card}");
-    // Rust only: the structure check didn't run either, and says why without blocking
-    assert_eq!(state_of("structure").as_deref(), Some("not_installed"));
-    assert_eq!(card["security"]["structure"]["reason"], kwnt::server::dev::structure::OTHER_LANGS, "{card}");
+    // Rust: the structure check reads it now, but its parsers can't be fetched here (or there is no
+    // node). It didn't run, says why, and doesn't block
+    let why = card["security"]["structure"]["reason"].as_str().expect("a reason").to_string();
+    assert_eq!(card["security"]["structure"]["state"], "not_run", "{card}");
+    assert!(why == kwnt::server::dev::structure::NO_FETCH || why == kwnt::server::dev::design::NO_NODE || why.contains("too old"), "{why}");
+    assert_eq!(state_of("structure").as_deref(), Some(if why == kwnt::server::dev::structure::NO_FETCH { "error" } else { "not_installed" }));
     assert_eq!(state_of("tests").as_deref(), Some("hit"));
     assert_eq!(state_of("review").as_deref(), Some("pass"));
     // gitleaks and the registry are off in tests: a check that couldn't run never shows as passed
@@ -1180,6 +1183,14 @@ async fn kwants_own_github_tools_go_through_the_pre_push_card() {
         assert_eq!(floor(server, tool, a.clone()).await, Some(want), "{tool}");
         assert_eq!(prepush::check_mcp(&env.state, &env.a, server, tool, &a).await, Ok(prepush::Pass::default()), "{tool}: the floor's card asks instead");
     }
+    // A card about something else in the call leaves the write to the check
+    let beside = json!({"tools": [
+        {"tool_slug": "GITHUB_CREATE_OR_UPDATE_FILE_CONTENTS", "arguments": gh_write(None, "a.txt", "a")},
+        {"tool_slug": "GITHUB_MERGE_A_PULL_REQUEST", "arguments": {"owner": "demo-org", "repo": "demo-app", "pull_number": 7}},
+    ]});
+    assert_eq!(floor("composio", "COMPOSIO_MULTI_EXECUTE_TOOL", beside.clone()).await, Some(FloorKind::PushMain));
+    let why = prepush::check_mcp(&env.state, &env.a, "composio", "COMPOSIO_MULTI_EXECUTE_TOOL", &beside).await.unwrap_err();
+    assert!(why.contains("names no branch"), "{why}");
     // A bot's own branch: no floor, and the write gets the pre-push card (below); a delete of it
     // and creating a branch ask nothing
     assert_eq!(floor("github", "create_or_update_file", args.clone()).await, None);
@@ -1233,6 +1244,7 @@ async fn kwants_own_github_tools_go_through_the_pre_push_card() {
         records: Default::default(),
         kwnt_only: false,
         media: None,
+        sign_ins: None,
     };
     let session = kwnt::server::mcp_runtime::PermissionSession::new(env.a.clone(), "A".into(), "gh-turn".into(), ctx, None);
     env.state.mcp_sessions.lock().await.insert("gh-tok".into(), session);

@@ -677,7 +677,7 @@ const Sheet: React.FC<TeamPreviewSheetProps> = ({
               setRenaming(null);
             }
           }}
-          className={`h-8 w-full max-w-[240px] px-2 rounded-lg bg-zinc-950/60 border text-ui font-semibold text-zinc-50 outline-none ${err ? 'border-bad' : 'border-sky-400'}`}
+          className={`h-8 w-full max-w-[240px] px-2 rounded-lg bg-zinc-950/60 border text-ui font-semibold text-zinc-50 ${err ? 'border-bad' : 'border-sky-400 outline-none'}`}
         />
         <p id={errId} aria-live="polite" className={`mt-1 text-meta ${err ? 'text-bad' : 'text-zinc-400'}`}>
           {err ?? 'Enter to keep · Esc to cancel'}

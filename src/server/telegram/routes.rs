@@ -121,6 +121,9 @@ pub struct TokenBody {
     /// Optional: where kwant is open (https only), for the Open in kwant buttons.
     #[serde(default)]
     pub app_url: Option<String>,
+    /// The person accepts the built-in password store's risk (`passwords::accept_risk`).
+    #[serde(default)]
+    pub accept_risk: bool,
 }
 
 /// The pasted token is wiped from memory when the body goes, on every path: refused, a bad shape,
@@ -147,6 +150,7 @@ pub fn clean_app_url(raw: &str) -> Option<String> {
 
 /// PUT `…/token`: checks the token with Telegram (getMe), saves it to the vault and starts
 /// listening. The same bot again (a replaced token) keeps its pairing; another bot starts over.
+/// 409 `{error, needs_bitwarden, can_accept}` while the built-in store takes nothing (`passwords::refuse_local_save`).
 pub async fn put_token(State(state): State<AppState>, headers: HeaderMap, Scope(space): Scope, Json(body): Json<TokenBody>) -> Response {
     if let Err(r) = refuse_agent_tokens(&state, &headers, REFUSAL).await {
         return r;
@@ -162,6 +166,13 @@ pub async fn put_token(State(state): State<AppState>, headers: HeaderMap, Scope(
     let Some(token) = api::clean_token(&body.token) else {
         return fail(StatusCode::BAD_REQUEST, "token_shape", "That doesn't look like a bot token from BotFather.");
     };
+    // The built-in store's rule, before Telegram is asked anything
+    if let Err(r) = crate::server::passwords::accept_risk(&state, &headers, body.accept_risk).await {
+        return r;
+    }
+    if let Some(r) = crate::server::passwords::refuse_local_save(&state).await {
+        return r;
+    }
     let me = match api::Client::new(token.clone()) {
         Ok(c) => c.get_me().await,
         Err(e) => Err(e),

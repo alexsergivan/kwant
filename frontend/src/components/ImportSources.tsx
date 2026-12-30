@@ -376,7 +376,7 @@ export const GithubStep: React.FC<{
           placeholder="https://github.com/owner/repo"
           aria-invalid={notGithub || undefined}
           aria-describedby={`${id}-help`}
-          className={`w-full bg-zinc-950 border rounded-lg px-3 py-2 font-mono ${phone ? 'text-body' : 'text-meta'} text-zinc-100 focus:outline-none ${notGithub ? 'border-bad/70 focus:border-bad' : 'border-zinc-800 focus:border-sky-500'}`}
+          className={`w-full bg-zinc-950 border rounded-lg px-3 py-2 font-mono ${phone ? 'text-body' : 'text-meta'} text-zinc-100 ${notGithub ? 'border-bad' : 'border-zinc-800 focus:border-sky-500 focus:outline-none'}`}
         />
         {notGithub && (
           <p className="mt-1 text-meta text-bad" role="alert" data-github-problem={problem ?? 'not_github'}>

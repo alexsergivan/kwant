@@ -258,6 +258,9 @@ async fn after_move(state: &AppState, task: &Task, to: &str, actor: Actor) {
     if to == "ready" {
         listener::kick_handoff(state, task);
     }
+    if matches!(to, "verified" | "cancelled") {
+        listener::close_what_it_asked(state, task, to);
+    }
     // The Swarm Auditor challenges a high-impact or low-confidence task in review (on unless the person saved it off; capped per day)
     if to == "review" {
         auditor::on_review(state, task);
@@ -652,9 +655,14 @@ async fn owner_needs_you(state: &AppState, task: &Task) -> Vec<Value> {
     let claim = state.db.open_claim(&task.id).await.ok().flatten();
     let context = claim.as_ref().and_then(|c| c.context_id.clone());
     let cards = state.db.open_cards_of(owner).await.unwrap_or_default();
+    // A finished hand-off also waits for what its teammate asked in the chat it came from
+    let in_chat = match (&task.source_id, task.source_kind.as_str()) {
+        (Some(id), "delegation") if !cards.is_empty() => crate::server::delegation::cards_in_chat(state, id).await,
+        _ => Vec::new(),
+    };
     cards
         .into_iter()
-        .filter(|c| c.kind == "approval" || context.is_none() || c.context.as_deref() == context.as_deref())
+        .filter(|c| c.kind == "approval" || context.is_none() || c.context.as_deref() == context.as_deref() || in_chat.contains(&c.id))
         .map(|c| {
             let chat = card_chat(&c, owner);
             json!({"kind": c.kind, "id": c.id, "text": c.text.chars().take(200).collect::<String>(), "chat": chat})

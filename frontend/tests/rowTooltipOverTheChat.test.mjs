@@ -237,6 +237,24 @@ describe('a sidebar row’s tooltip', { skip }, () => {
     assert.equal(await motion(page), null);
   });
 
+  test('with reduced motion its words are there as soon as its box is', async () => {
+    for (const open of [() => row('cleo').hover(), () => tabTo('cleo')]) {
+      await calm();
+      // Read in the page the moment it is added: a frame later is too late to see an empty box
+      await page.evaluate(() => {
+        window.firstLook = new Promise((done) => new MutationObserver((_, watch) => {
+          const t = document.querySelector('[data-row-tip]');
+          if (!t) return;
+          watch.disconnect();
+          done({ box: getComputedStyle(t).visibility, words: t.innerText.replace(/\s+/g, ' ') });
+        }).observe(document.body, { childList: true }));
+      });
+      await open();
+      await shown();
+      assert.deepEqual(await page.evaluate(() => window.firstLook), { box: 'visible', words: `Cleo · Stopped · 11:53 AM ${sentence('Cleo')}` });
+    }
+  });
+
   test('a tap opens the chat and leaves no tooltip over it', async () => {
     const b = await row('dan', tablet).boundingBox();
     await tablet.touchscreen.tap(b.x + 100, b.y + 12);
