@@ -3,6 +3,7 @@
 // fetch wrapper adds `?space=`). The token is never returned by any route, so nothing here holds it
 // after the PUT that saves it.
 import { personFetch } from './auth';
+import { needsBitwardenFrom } from './passwordStore';
 import { timeText } from './clock';
 
 export type TelegramState = 'off' | 'token_saved' | 'pairing' | 'paired' | 'rejected';
@@ -54,6 +55,9 @@ export const COPY = {
   expired: 'This link expired after 10 minutes. Nothing was paired.',
   copied: 'Link copied. It works once, for 10 minutes.',
   testSent: 'Test sent. Check Telegram.',
+  /** "Before you save the token", with Telegram's own reason. */
+  saveFirstWhy: 'Some bots here run commands without asking, so one of them could read a token saved on this server. With it, anyone can read and write as your Telegram bot, until you get a new one for this bot from BotFather.',
+  tokenStays: 'Your token stays in this form until it’s saved. Nothing was saved yet.',
   allowHelpOff: "Off: approvals show what's asked, and you approve in the app. Telegram can't grant anything.",
   never: 'Never from Telegram: production connections, payment floors, human steps and Take over. Those always open the app.',
 };
@@ -91,7 +95,8 @@ export function parseStatus(raw: unknown): TelegramStatus {
 }
 
 export class TelegramError extends Error {
-  constructor(message: string, readonly status: number, readonly code: string) {
+  /** `canAccept`: with `needs_bitwarden`, the person may save here anyway (`accept_risk`). */
+  constructor(message: string, readonly status: number, readonly code: string, readonly canAccept = false) {
     super(message);
   }
 }
@@ -112,6 +117,8 @@ async function call<T>(method: string, path: string, body?: unknown, read: (j: u
   if (res.status === 204) return read(null);
   const j = await res.json().catch(() => null);
   if (!res.ok) {
+    const needs = needsBitwardenFrom(res.status, j);
+    if (needs) throw new TelegramError(needs.message, res.status, 'needs_bitwarden', needs.can_accept);
     const e = j && typeof j === 'object' ? (j as any).error : null;
     const code = typeof e?.code === 'string' ? e.code : typeof e === 'string' ? e : 'failed';
     const message = typeof e?.message === 'string' && e.message.trim() ? e.message : `Telegram setup failed (${res.status}).`;
@@ -122,7 +129,9 @@ async function call<T>(method: string, path: string, body?: unknown, read: (j: u
 
 export const telegramApi = {
   status: () => call('GET', '', undefined, parseStatus),
-  saveToken: (token: string, app_url?: string) => call('PUT', '/token', app_url ? { token, app_url } : { token }, parseStatus),
+  /** `acceptRisk`: the person chose to keep the token on this server although some bot runs without asking. */
+  saveToken: (token: string, app_url?: string, acceptRisk = false) =>
+    call('PUT', '/token', { token, ...(app_url ? { app_url } : {}), ...(acceptRisk ? { accept_risk: true } : {}) }, parseStatus),
   pair: () =>
     call('POST', '/pair', undefined, (j) => {
       const r = (j ?? {}) as Record<string, unknown>;

@@ -660,11 +660,13 @@ const CostList: React.FC<{ s: SplitInfo; id: string }> = ({ s, id }) => (
 
 const personLine = (m: SplitMember) => (m.host ? 'you · host' : m.joined ? `joined · ${plural(m.in_costs, 'cost')}` : m.in_costs > 0 ? `not joined · ${plural(m.in_costs, 'cost')}` : 'not joined');
 
+/** `wrong`: the name itself was refused, not the sending of it. */
+type Refusal = { text: string; wrong: boolean };
 const PeoplePanel: React.FC<{ block: PocketBlock; s: SplitInfo; onRead: (r: unknown) => boolean; onBusy: (start: boolean) => void }> = ({ block, s, onRead, onBusy }) => {
   const [menu, setMenu] = useState<string | null>(null);
   const [refused, setRefused] = useState<{ name: string; text: string } | null>(null);
   const [name, setName] = useState('');
-  const [addErr, setAddErr] = useState<string | null>(null);
+  const [addErr, setAddErr] = useState<Refusal | null>(null);
   const [busy, setBusy] = useState(false);
   const okBtn = useRef<HTMLButtonElement | null>(null);
   const field = useRef<HTMLInputElement | null>(null);
@@ -673,14 +675,14 @@ const PeoplePanel: React.FC<{ block: PocketBlock; s: SplitInfo; onRead: (r: unkn
   useEffect(() => {
     if (refused) okBtn.current?.focus();
   }, [refused]);
-  const run = async (body: () => Promise<unknown>) => {
+  const run = async (body: () => Promise<unknown>): Promise<Refusal | null> => {
     setBusy(true);
     onBusy(true);
     try {
       onRead(await body());
       return null;
     } catch (e) {
-      return e instanceof PocketApiError ? e.message : "Couldn't reach your box. Try again.";
+      return e instanceof PocketApiError ? { text: e.message, wrong: e.status === 400 || e.code === 'name_taken' } : { text: "Couldn't reach your box. Try again.", wrong: false };
     } finally {
       setBusy(false);
       onBusy(false);
@@ -689,13 +691,13 @@ const PeoplePanel: React.FC<{ block: PocketBlock; s: SplitInfo; onRead: (r: unkn
   const remove = async (m: SplitMember) => {
     setMenu(null);
     const err = await run(() => pocketApi.hostAction(block.code, 'remove_person', { id: m.id }));
-    if (err) setRefused({ name: m.name, text: err });
+    if (err) setRefused({ name: m.name, text: err.text });
   };
   const add = async (e: React.FormEvent) => {
     e.preventDefault();
     const n = name.trim();
     if (!n) {
-      setAddErr('Type a first name first.');
+      setAddErr({ text: 'Type a first name first.', wrong: true });
       return;
     }
     const err = await run(() => pocketApi.hostAction(block.code, 'add_person', { name: n }));
@@ -779,10 +781,10 @@ const PeoplePanel: React.FC<{ block: PocketBlock; s: SplitInfo; onRead: (r: unkn
                 setAddErr(null);
               }}
               placeholder={full ? `The trip has ${SPLIT_MAX_PEOPLE} people, the most it takes` : 'First name'}
-              aria-invalid={!!addErr}
+              aria-invalid={!!addErr?.wrong}
               aria-describedby={addErr ? errId : undefined}
               autoComplete="off"
-              className="min-h-[44px] min-w-0 flex-1 rounded-xl border border-hairline-strong bg-surface-main px-3 text-body text-zinc-100 placeholder:text-zinc-500 kw-focus sm:min-h-[36px] sm:text-ui"
+              className={`min-h-[44px] min-w-0 flex-1 rounded-xl border ${addErr?.wrong ? 'border-bad' : 'border-hairline-strong'} bg-surface-main px-3 text-body text-zinc-100 placeholder:text-zinc-500 kw-focus sm:min-h-[36px] sm:text-ui`}
             />
             <button type="submit" disabled={full || busy} className={`${GHOST} disabled:opacity-60`} data-action="add-person">
               {busy ? <Loader2 size={14} className="motion-safe:animate-spin" aria-hidden="true" /> : <Plus size={14} aria-hidden="true" />}
@@ -792,7 +794,7 @@ const PeoplePanel: React.FC<{ block: PocketBlock; s: SplitInfo; onRead: (r: unkn
           {addErr && (
             <p id={errId} role="alert" className="flex items-start gap-1.5 text-ui text-bad sm:text-meta" data-add-error>
               <AlertTriangle size={13} className="mt-0.5 shrink-0" aria-hidden="true" />
-              {addErr}
+              {addErr.text}
             </p>
           )}
         </form>

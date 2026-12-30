@@ -2,6 +2,8 @@
 // `view(Viewer::Host)` (src/kits/quiz/view.rs QuizView + HostView). Values are copied or left out; nothing here works
 // out a score, a rank or a count. The one rule the remote adds is which word the big Next button says (nextStep).
 
+import { somebodyWon } from '../../../src/winVerb';
+
 export type Phase = 'lobby' | 'question' | 'locked' | 'reveal' | 'leaderboard' | 'final';
 
 export interface HostPlayer {
@@ -102,6 +104,15 @@ export function remoteFrom(json: unknown): { view: RemoteView; version?: number 
   return { view, version: num(j.version) };
 }
 
+/** Who scores: the teams, or the players of a quiz without teams. A removed player doesn't count. */
+export const scoreRows = (v: RemoteView): { teams: boolean; rows: { name: string; score: number }[] } => {
+  const teams = v.teams && v.teamBoard.length > 0;
+  return { teams, rows: teams ? v.teamBoard.map((t) => ({ name: t.team, score: t.score })) : v.players.filter((p) => !p.removed).map((p) => ({ name: p.name, score: p.score })) };
+};
+
+/** Somebody is above 0, so the quiz has a winner. If not, the remote promises scores, never winners. */
+export const hasWinner = (v: RemoteView): boolean => scoreRows(v).rows.some((r) => somebodyWon(r.score));
+
 export const paused = (v: RemoteView): boolean => v.phase === 'question' && !!v.time?.paused;
 
 export interface NextStep {
@@ -122,6 +133,7 @@ export function nextStep(v: RemoteView): NextStep | undefined {
   if (v.ended || v.phase === 'final') return undefined;
   const can = (a: string) => v.can.includes(a);
   const n = v.question?.number ?? 0;
+  const end = hasWinner(v) ? 'Show winners' : 'Show final scores';
   const last = !!v.question && v.question.of > 0 && n >= v.question.of;
   if (paused(v)) return { action: 'resume', label: 'Resume', ok: can('resume') };
   switch (v.phase) {
@@ -133,13 +145,13 @@ export function nextStep(v: RemoteView): NextStep | undefined {
       return { action: 'next', label: 'Reveal now', sub: 'shows the answer', ok: can('next') };
     case 'reveal':
       return last
-        ? { action: 'next', label: 'Show winners', ok: can('next') }
+        ? { action: 'next', label: end, ok: can('next') }
         : { action: 'next', label: 'Next question', sub: `question ${n + 1}, or scores if the round is over`, ok: can('next') };
     case 'leaderboard': {
       // Between rounds the view has no question, only the round that just ended.
       const r = v.round;
       return r && r.number >= r.of
-        ? { action: 'next', label: 'Show winners', ok: can('next') }
+        ? { action: 'next', label: end, ok: can('next') }
         : { action: 'next', label: 'Next round', sub: r ? `round ${r.number + 1}` : undefined, ok: can('next') };
     }
   }

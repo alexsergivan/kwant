@@ -4,7 +4,9 @@
 //! - `GET /api/life/sources`: `{sources: [{id, kind, label, enabled, last_sync_at, last_status, last_error, created_at}]}`
 //!   (never the link, password or etag).
 //! - `POST /api/life/sources`: [`NewSource`]; the link is checked with `public_only` before
-//!   anything is saved (422 `url_refused`).
+//!   anything is saved (422 `url_refused`). A link or a password goes to the password store, so
+//!   the built-in store's rule comes first: 409 `{error, needs_bitwarden: true, can_accept: true}`
+//!   (`passwords::refuse_local_save`), and `accept_risk: true` is the person's yes.
 //! - `DELETE /api/life/sources/:id`: the secret, then the row; the signals stay until Forget.
 //! - `POST /api/life/sources/:id/sync`: syncs now, `{status, signals, error}`.
 //! - `POST /api/life/tell` `{text}`: `{signals: [{signal_id, moment_id}]}`.
@@ -16,7 +18,7 @@ use super::AppState;
 use crate::db::spaces::SpaceId;
 use crate::life::sources::{self, NewSource, SourceError, TellError};
 use axum::extract::{Path, RawQuery, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, post};
 use axum::{Json, Router};
@@ -70,11 +72,14 @@ async fn list(State(state): State<AppState>, RawQuery(raw): RawQuery) -> Respons
 struct AddBody {
     #[serde(default)]
     space_id: Option<String>,
+    /// The person accepts the built-in password store's risk (`passwords::accept_risk`).
+    #[serde(default)]
+    accept_risk: bool,
     #[serde(flatten)]
     source: serde_json::Map<String, serde_json::Value>,
 }
 
-async fn add(State(state): State<AppState>, RawQuery(raw): RawQuery, Json(body): Json<AddBody>) -> Response {
+async fn add(State(state): State<AppState>, headers: HeaderMap, RawQuery(raw): RawQuery, Json(body): Json<AddBody>) -> Response {
     let space = match space_of(&state, body.space_id.as_deref(), raw.as_deref()).await {
         Ok(s) => s,
         Err(r) => return r,
@@ -86,6 +91,15 @@ async fn add(State(state): State<AppState>, RawQuery(raw): RawQuery, Json(body):
         Ok(r) => r,
         Err(_) => return source_err(SourceError::BadConfig("kwant didn't understand this source.".into())),
     };
+    // Before the link's name is looked up, so a refused save asks nobody outside
+    if req.saves_a_secret() {
+        if let Err(r) = super::passwords::accept_risk(&state, &headers, body.accept_risk).await {
+            return r;
+        }
+        if let Some(r) = super::passwords::refuse_local_save(&state).await {
+            return r;
+        }
+    }
     match sources::add(&state, &space, req).await {
         Ok(row) => (StatusCode::CREATED, Json(json!(row))).into_response(),
         Err(e) => source_err(e),
