@@ -287,8 +287,10 @@ impl Database {
         Ok(())
     }
 
-    pub async fn mark_mcp_suggestion_installed(&self, id: &str, server_id: &str) -> Result<(), DbError> {
-        sqlx::query(
+    /// Ends an install attempt with the server it created; `false` when the suggestion isn't being installed any more
+    /// (its bot, and so the suggestion, was deleted meanwhile).
+    pub async fn mark_mcp_suggestion_installed(&self, id: &str, server_id: &str) -> Result<bool, DbError> {
+        let done = sqlx::query(
             "UPDATE mcp_suggestions SET status = 'installed', server_id = ?, last_error = NULL, resolved_at = ?
              WHERE id = ? AND status = 'installing'",
         )
@@ -297,7 +299,7 @@ impl Database {
         .bind(id)
         .execute(&self.pool)
         .await?;
-        Ok(())
+        Ok(done.rows_affected() == 1)
     }
 
     /// Dismisses a pending suggestion; `false` when it wasn't pending.

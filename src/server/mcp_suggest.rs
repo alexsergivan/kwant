@@ -700,8 +700,16 @@ pub async fn install(
         }
     };
     let Installed { server: created, test, oauth_required } = done;
-    if state.db.mark_mcp_suggestion_installed(&id, &created.id).await.is_err() {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    if !matches!(state.db.mark_mcp_suggestion_installed(&id, &created.id).await, Ok(true)) {
+        // The bot was deleted while its tool was being tested, or the database refused: the tool goes again, with the
+        // key the person typed
+        if let Err(e) = state.db.delete_mcp_server(&created.id).await {
+            tracing::warn!(suggestion_id = %id, server_id = %created.id, error = %e, "suggested MCP server not installed, but not removed either");
+        }
+        return match state.db.get_mcp_suggestion(&id).await {
+            Ok(None) => bot_gone(StatusCode::NOT_FOUND),
+            _ => fail(StatusCode::INTERNAL_SERVER_ERROR, "The tool couldn't be saved.".into(), None).await,
+        };
     }
     let now = match load(&state, &id).await {
         Ok(s) => s,
@@ -735,7 +743,7 @@ pub async fn dismiss(State(state): State<AppState>, headers: HeaderMap, Path(id)
     match state.db.dismiss_mcp_suggestion(&id).await {
         Ok(true) => {}
         Ok(false) => {
-            // Read again: `s` can be from before the other window's answer
+            // Read again: another window's answer can have come since
             return match load(&state, &id).await {
                 Ok(now) => not_pending(&now),
                 Err(r) => r,
