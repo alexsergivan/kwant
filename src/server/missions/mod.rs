@@ -449,7 +449,7 @@ pub async fn evaluate(state: &AppState, task_id: &str) -> Option<Task> {
                 Ok(None) => {}
                 Ok(Some(step)) => {
                     let why = bad.map_or_else(|| why.clone(), |c| format!("{why}\n{}", output(c)));
-                    return stop_to_check(state, &task, &step, Some(&why), true).await.ok().or(Some(task));
+                    return stop_to_check(state, &task, &autofix::ToCheck::OpenStep(step), Some(&why), true).await.ok().or(Some(task));
                 }
                 Err(e) => {
                     tracing::warn!(task_id = %task.id, error = %e, "couldn't read how a run ended, so its task stays in review");
@@ -543,8 +543,8 @@ pub async fn spend(state: &AppState, kwant_id: &str, context_id: &str, turn_id: 
         if transition(state, &task.id, &task.state, "blocked", Actor::Kwant, "kwant", change).await.is_ok() {
             let summary = format!("over budget: {} of {} tokens", task.spent_tokens, task.budget_tokens);
             // The task already waits for the person; a step it left open is what they check first
-            let summary = match autofix::open_step(state, &task.id).await {
-                Ok(Some(step)) => format!("{step}: {summary}"),
+            let summary = match autofix::to_check(state, &task.id).await {
+                Ok(Some(check)) => check.failure(&summary),
                 _ => summary,
             };
             autofix::record(state, &task.id, "budget", "error", &summary, &summary).await;
@@ -580,27 +580,50 @@ pub async fn spend_at_hand_in(state: &AppState, task_id: &str, turn_id: Option<&
     }
 }
 
-/// Stops `task`, whose run left a browser step open that may have reached outside (`step`, from
-/// [`autofix::open_step`]): it waits in `failed` for the person's check, whatever AutoFix is set to.
-/// `why` is how the run ended, `attempt` whether that uses one.
-async fn stop_to_check(state: &AppState, task: &Task, step: &str, why: Option<&str>, attempt: bool) -> Result<Task, MoveError> {
-    let change = TaskChange { kind: "released".into(), reason: Some(autofix::BUSY_OUTWARD_FIX.into()), attempt, ..Default::default() };
+/// Stops `task`, whose run left something to `check` ([`autofix::to_check`]): it waits in `failed`
+/// for the person, whatever AutoFix is set to. `why` is how the run ended, `attempt` whether that
+/// uses one.
+async fn stop_to_check(state: &AppState, task: &Task, check: &autofix::ToCheck, why: Option<&str>, attempt: bool) -> Result<Task, MoveError> {
+    let change = TaskChange { kind: "released".into(), reason: Some(check.fix().into()), attempt, ..Default::default() };
     let moved = transition(state, &task.id, &task.state, "failed", Actor::Kwant, "kwant", change).await?;
-    let text = why.map_or_else(|| step.to_string(), |why| format!("{step}: {why}"));
-    autofix::record(state, &task.id, "turn", "error", &text, text.lines().next().unwrap_or(step)).await;
+    let text = match (why, check) {
+        (Some(why), check) => check.failure(why),
+        (None, autofix::ToCheck::OpenStep(step)) => step.clone(),
+        (None, autofix::ToCheck::Acted) => runner::NO_REVIEW.into(),
+    };
+    autofix::record(state, &task.id, "turn", "error", &text, text.lines().next().unwrap_or(&text)).await;
     Ok(moved)
 }
 
+/// Blocks ready `task` when its last run did something after the board had taken the task back from
+/// it: its turn was still going. The person checks that before the board starts another. True when
+/// the task isn't to be started, also while that can't be read.
+async fn held_to_check(state: &AppState, task: &Task) -> bool {
+    match state.db.acted_after_let_go(&task.id).await {
+        Ok(false) => return false,
+        Ok(true) => {}
+        Err(e) => {
+            tracing::warn!(task_id = %task.id, error = %e, "couldn't read what a task's last run did");
+            return true;
+        }
+    }
+    let change = TaskChange { reason: Some(crate::server::run_again::CHECK_FIRST.into()), ..Default::default() };
+    if transition(state, &task.id, "ready", "blocked", Actor::Kwant, "kwant", change).await.is_ok() {
+        autofix::record(state, &task.id, "lease", "stalled", "", runner::NO_REVIEW).await;
+    }
+    true
+}
+
 /// Working tasks whose lease ran out go back to ready (one attempt used), or park in `failed` for
-/// AutoFix. One whose run may have sent something waits for the person; while that can't be read,
-/// the task stays as it is until the next sweep.
+/// AutoFix. One whose run left something to check ([`autofix::to_check`]) waits for the person; while
+/// that can't be read, the task stays as it is until the next sweep.
 pub async fn sweep_leases(state: &AppState) -> usize {
     let mut n = 0;
     for t in state.db.expired_working().await.unwrap_or_default() {
-        match autofix::open_step(state, &t.id).await {
+        match autofix::to_check(state, &t.id).await {
             Ok(None) => {}
-            Ok(Some(step)) => {
-                n += usize::from(stop_to_check(state, &t, &step, Some("the lease ran out"), true).await.is_ok());
+            Ok(Some(check)) => {
+                n += usize::from(stop_to_check(state, &t, &check, Some("the lease ran out"), true).await.is_ok());
                 continue;
             }
             Err(e) => {
@@ -943,10 +966,9 @@ pub(crate) async fn ended_by_person(state: &AppState, task: &Task) -> Result<Opt
     Ok(by_person.then(|| stopped.map_or(EndedByPerson::Cancelled, EndedByPerson::StoppedThenCancelled)))
 }
 
-/// Whether only the person can tell if the last step of `task` went through: it failed, or ended
-/// blocked on its last attempt, on a browser step when that or an earlier one may have reached
-/// outside. An error when that can't be told now: a read failed, or how its run ended isn't
-/// recorded yet.
+/// Whether only the person can tell if what the last run of `task` did went through
+/// ([`autofix::may_have_sent`]): it failed, or ended blocked. An error when that can't be told now:
+/// a read failed, or how its run ended isn't recorded yet.
 pub(crate) async fn check_first(state: &AppState, task: &Task) -> Result<bool, DbError> {
     if !matches!(task.state.as_str(), "failed" | "blocked") {
         return Ok(false);

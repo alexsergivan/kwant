@@ -4632,9 +4632,10 @@ async fn run_kwant_turn_inner(
         let mut stall_retried: Option<u64> = None;
         // Its tool steps, kept with its running record so a restart knows what it cut off (0.9.5)
         let mut restart_steps = super::restart_resume::Steps::default();
-        // Whether work nobody watches may be run again by itself goes by what its steps did
-        let mut run_steps = (opts.routine_run().is_some() || opts.busy_slot.is_some())
-            .then(|| super::run_again::RunSteps::new(opts.routine_run(), &tag.turn_id, workspace_dir.as_deref()));
+        // Whether a routine, a hand-off or a board task may be run again by itself goes by what its
+        // steps did. A bot can take a task in any turn, so every turn's are watched
+        let mut run_steps = super::run_again::RunSteps::new(opts.routine_run(), &tag.turn_id, workspace_dir.as_deref())
+            .on_board(&target_kwant.id, &scope.context_id(target_kwant), &state.config.data_dir);
         let mut next_attempt = 0;
         while next_attempt < attempts.len() {
             let i = next_attempt;
@@ -4885,9 +4886,7 @@ async fn run_kwant_turn_inner(
                             Some(event @ RuntimeEvent::UnknownStep { .. }) => {
                                 side_effects = true;
                                 acted = true;
-                                if let Some(steps) = &mut run_steps {
-                                    Box::pin(steps.saw(&state.db, &event_broadcast.activity, &event)).await;
-                                }
+                                Box::pin(run_steps.saw(&state.db, &event_broadcast.activity, &event)).await;
                             }
                             // An isolated reply waits for a spot in the VM: shown as queued, and the
                             // stall clock (above) is off until it gets one
@@ -4950,10 +4949,8 @@ async fn run_kwant_turn_inner(
                                 side_effects |= visible;
                                 acted |= matches!(event, RuntimeEvent::ToolCallPending { .. } | RuntimeEvent::ApprovalRequired { .. });
                                 event_broadcast.activity.relay(&event);
-                                if let Some(steps) = &mut run_steps {
-                                    // boxed, so it adds nothing to this turn's future
-                                    Box::pin(steps.saw(&state.db, &event_broadcast.activity, &event)).await;
-                                }
+                                // boxed, so it adds nothing to this turn's future
+                                Box::pin(run_steps.saw(&state.db, &event_broadcast.activity, &event)).await;
                                 if let Some(w) = &failure_watch {
                                     w.0.observe(&event).await;
                                 }
@@ -5600,11 +5597,9 @@ async fn run_kwant_turn_inner(
             let continues = opts.delivery_next.as_ref().is_some_and(|n| n.lock().is_ok_and(|n| n.is_some()));
             // A busy step below is run again in work nobody watches only when the turn did nothing
             // else. Read here, before the busy step is taken
-            if let Some(steps) = &mut run_steps {
-                if Box::pin(steps.ended(&state.db)).await {
-                    if let Some(slot) = &opts.busy_slot {
-                        slot.note_acted();
-                    }
+            if Box::pin(run_steps.ended(&state.db)).await {
+                if let Some(slot) = &opts.busy_slot {
+                    slot.note_acted();
                 }
             }
             // 0.9.5: the reply ended with its last browser step refused because the browser was

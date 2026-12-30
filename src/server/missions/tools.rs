@@ -411,6 +411,7 @@ async fn update(state: &AppState, scope: &SelfScope, task: &Task, args: &Value) 
         let _ = state.db.log_task_event(&task.id, "note", &scope.kwant_id, &json!({"note": n.chars().take(2000).collect::<String>()})).await;
     }
     let status = args["status"].as_str();
+    let mut to_check = super::autofix::BUSY_OUTWARD_FIX;
     let change = |reason: Option<&str>| TaskChange { reason: reason.map(String::from), ..Default::default() };
     let moved = match status {
         None if note.is_some() => {
@@ -426,9 +427,12 @@ async fn update(state: &AppState, scope: &SelfScope, task: &Task, args: &Value) 
             }
             transition(state, &task.id, "working", "review", Actor::Owner, &scope.kwant_id, change(note)).await
         }
-        Some("ready") => match super::autofix::open_step(state, &task.id).await {
+        Some("ready") => match super::autofix::to_check(state, &task.id).await {
             // It may have sent something, so letting it go doesn't run it again: the person checks
-            Ok(Some(step)) if task.state == "working" => super::stop_to_check(state, task, &step, reason.or(note), false).await,
+            Ok(Some(check)) if task.state == "working" => {
+                to_check = check.fix();
+                super::stop_to_check(state, task, &check, reason.or(note), false).await
+            }
             Ok(_) => transition(state, &task.id, &task.state, "ready", Actor::Owner, &scope.kwant_id, change(reason.or(note))).await,
             Err(e) => return fail(format!("Not moved: {e}.")),
         },
@@ -445,7 +449,7 @@ async fn update(state: &AppState, scope: &SelfScope, task: &Task, args: &Value) 
     // Handed in: the turn so far pays now, before its checks can verify it
     super::spend_at_hand_in(state, &task.id, scope.turn_id.as_deref()).await;
     if task.state == "failed" {
-        return ok(json!({"task": brief(&task), "next": super::autofix::BUSY_OUTWARD_FIX}));
+        return ok(json!({"task": brief(&task), "next": to_check}));
     }
     if task.state != "review" {
         return ok(json!({"task": brief(&task)}));

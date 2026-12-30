@@ -33,7 +33,7 @@ pub(crate) struct Board {
 
 /// One turn of bot A.
 pub(crate) struct Turn {
-    id: String,
+    pub(crate) id: String,
     token: String,
     started_ms: i64,
 }
@@ -65,7 +65,7 @@ pub(crate) async fn board(autofix: &str) -> Board {
 
 impl Board {
     /// A ready task of bot A, with a token budget (0: none).
-    async fn task(&self, budget_tokens: i64) -> String {
+    pub(crate) async fn task(&self, budget_tokens: i64) -> String {
         let new = NewTask {
             mission_id: Some(self.mission.id.clone()),
             title: "Send the news".into(),
@@ -96,7 +96,7 @@ impl Board {
         v["task"].clone()
     }
 
-    async fn person(&self, method: &str, uri: &str, body: Option<Value>) -> Value {
+    pub(crate) async fn person(&self, method: &str, uri: &str, body: Option<Value>) -> Value {
         let (status, v) = call(&self.env.app, method, uri, body).await;
         assert!(status.is_success(), "{method} {uri}: {status} {v}");
         v
@@ -104,7 +104,7 @@ impl Board {
 
     /// Claims `task` as the runner does (`system`: as a hand-off does) and starts bot A's turn on
     /// it, as kwnt records a turn nobody watches.
-    async fn run(&self, task: &str, system: bool) -> Turn {
+    pub(crate) async fn run(&self, task: &str, system: bool) -> Turn {
         let env = &self.env;
         env.state.db.claim_task(task, &env.a, None, Some(&self.channel), 60_000, system, "kwant").await.unwrap().unwrap();
         let (id, started) = (format!("t-{}", uuid::Uuid::new_v4()), chrono::Utc::now());
@@ -148,7 +148,7 @@ impl Board {
     }
 
     /// Bot A's `task_update`.
-    async fn update(&self, turn: &Turn, args: Value) -> (String, bool) {
+    pub(crate) async fn update(&self, turn: &Turn, args: Value) -> (String, bool) {
         self.tool(&turn.token, "task_update", args).await
     }
 
@@ -160,7 +160,7 @@ impl Board {
     }
 
     /// The lease of `task` runs out and the board looks at its leases; how many tasks it moved.
-    async fn lapses(&self, task: &str) -> usize {
+    pub(crate) async fn lapses(&self, task: &str) -> usize {
         self.env.state.db.expire_claim_now(task).await.unwrap();
         missions::sweep_leases(&self.env.state).await
     }
@@ -179,7 +179,7 @@ impl Board {
         assert_eq!(self.state(task).await, before, "the board leaves it alone");
     }
 
-    async fn last_failure(&self, task: &str) -> kwnt::db::autofix::Failure {
+    pub(crate) async fn last_failure(&self, task: &str) -> kwnt::db::autofix::Failure {
         self.env.state.db.failures_of(task).await.unwrap().pop().expect("a failure is recorded")
     }
 
@@ -198,7 +198,7 @@ impl Board {
 
     /// The mission's watching bot reports `task` as not done and restarts it: whether that was
     /// done, and why not.
-    async fn watcher_restarts(&self, task: &str) -> (bool, String) {
+    pub(crate) async fn watcher_restarts(&self, task: &str) -> (bool, String) {
         let (state, rigel) = (&self.env.state, self.bot("Rigel").await);
         self.person("PUT", &format!("/api/missions/{}/watch", self.mission.id), Some(json!({"kwant_id": rigel.id}))).await;
         let new = NewWatchCheck { mission_id: &self.mission.id, kwant_id: &rigel.id, trigger: "manual", status: "checking", fingerprint: "fp", reason: None, stopped_at: Some(chrono::Utc::now()) };

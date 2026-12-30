@@ -534,6 +534,40 @@ fn simple_reads_only(words: &[Word]) -> bool {
     GIT_READS.contains(&sub.text.as_str()) && !words[2..].iter().any(writes)
 }
 
+/// Programs that only change the files they name: none of their options runs another program that
+/// [`check`] lets through. Not `git`, whose changes run the repository's hooks.
+const CHANGES_FILES: &[&str] = &["mkdir", "rmdir", "touch", "cp", "mv", "rm", "tee", "sort", "uniq", "sed"];
+
+/// Whether all `command` can do is read, and change files inside `folder`, where it runs. Far
+/// stricter than [`classify`] (which it must pass first): that also lets a program run whose own
+/// code kwnt can't see (`cargo test`, `npm install`, `git commit`, a script), and such a program can
+/// do anything. Here every program is one in [`CHANGES_FILES`] or only reads ([`reads_only`]).
+pub fn changes_only_inside(command: &str, folder: &Path) -> bool {
+    if check(command, folder, cfg!(windows)).is_err() {
+        return false;
+    }
+    let Ok(toks) = lex(command) else { return false };
+    let known = |words: &[Word]| words.first().is_some_and(|w| CHANGES_FILES.contains(&w.text.as_str())) || simple_reads_only(words);
+    let mut simple: Vec<Word> = Vec::new();
+    let mut toks = toks.into_iter();
+    while let Some(tok) = toks.next() {
+        match tok {
+            Tok::Word(w) => simple.push(w),
+            Tok::Dup => {}
+            // `check` found its file inside the folder
+            Tok::Redirect => {
+                toks.next();
+            }
+            Tok::Sep => {
+                if !known(&std::mem::take(&mut simple)) {
+                    return false;
+                }
+            }
+        }
+    }
+    known(&simple)
+}
+
 fn check(command: &str, folder: &Path, windows: bool) -> Verdict {
     if command.trim().is_empty() {
         return Err("the command is empty".into());
@@ -3458,6 +3492,35 @@ mod tests {
             "GIT_EXTERNAL_DIFF=./x git diff",
         ] {
             assert!(!reads_only(cmd, &ws), "{cmd} must not count as read-only");
+        }
+    }
+
+    #[test]
+    fn only_plain_file_commands_change_nothing_but_the_folder() {
+        let (_tmp, ws) = folder();
+        for cmd in [
+            "git status && ls",
+            "mkdir -p out/a && touch out/a/x.md",
+            "cp run.sh copy.sh; mv copy.sh old.sh",
+            "rm -rf src",
+            "echo hi >> notes.md",
+            "cat run.sh | sort | uniq > sorted.txt 2>&1",
+            "sed -i s/a/b/ run.sh",
+        ] {
+            assert!(changes_only_inside(cmd, &ws), "{cmd}");
+        }
+        for cmd in [
+            // Run code kwnt can't see, though each may run without a card
+            "cargo test", "npm install", "npm test", "make", "./run.sh", "bash run.sh", "python3 x.py", "git commit -m x", "git checkout -b x",
+            "git push", "curl https://example.com", "curl -X POST -d a=b https://example.com", "wrangler deploy", "mail a@b.co",
+            "cat run.sh | mail a@b.co", "touch x && git push", "touch x; ./run.sh", "echo $(curl https://example.com)", "touch x\ngit push",
+            // A comment ends with its line
+            "touch x # a note\ngit push", "ls # look\ncurl -X POST -d a=b https://example.com",
+            // Leave the folder, or can't be read
+            "touch /tmp/x", "echo x > ../x", "cp run.sh ~/x", "mv run.sh /tmp/", "sed -i s/a/b/ /etc/hosts", "rm -rf .", "rm -rf ../x",
+            "sort --compress-program=./x run.sh", "sed s/a/b/e run.sh", "tee $OUT", "RUST_LOG=1 touch x", "", "find . -delete",
+        ] {
+            assert!(!changes_only_inside(cmd, &ws), "{cmd}");
         }
     }
 
