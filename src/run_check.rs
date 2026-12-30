@@ -566,7 +566,8 @@ pub fn reads_only_for_claude(command: &str) -> bool {
         return false;
     }
     let rest: Vec<&str> = parts.iter().map(|p| if plain_find(p) { "true" } else { p.as_str() }).collect();
-    reads_only(&rest.join(" && "), anywhere)
+    // A line each, so a comment ends with its own
+    reads_only(&rest.join("\n"), anywhere)
 }
 
 /// `find` options that run, delete or write something.
@@ -1357,6 +1358,13 @@ mod tests {
         ] {
             assert!(!reads_only_for_claude(writes), "{writes}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_comment_above_a_find_ends_with_its_line() {
+        assert!(reads_only_for_claude("# Look\nfind . -name x\nls"));
+        assert!(!reads_only_for_claude("# Look\nfind . -name x\ntouch y"));
     }
 
     #[test]

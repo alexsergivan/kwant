@@ -147,6 +147,12 @@ export interface Routine {
   last_error?: string | null;
   /** routine-answered-later: the last run's question was answered after it ended (absent on older servers). */
   last_answered_later?: boolean;
+  /**
+   * waiting-routine-says-waiting: its time came while its account was signed out (`sign_in`) or its key no longer
+   * worked (`key`), so it runs after that; `unknown`: the server doesn't know which. Missing: it isn't waiting (or an
+   * older server). Read it with `waitsFor` (routineRow.ts).
+   */
+  waiting_for?: string | null;
   created_at: string;
   /** The schedule in the server's words, e.g. "monthly on day 1 at 09:00 Europe/Berlin". */
   schedule_text?: string;
@@ -287,6 +293,10 @@ export interface NotifyEvent {
   card_id?: string | null;
   /** The goal a goal notice is about (34d): a tap opens it on the Mission board. */
   goal_id?: string | null;
+  /** The routine a `routine_failed` notice is about (absent from older servers). */
+  routine_id?: string | null;
+  /** Only when that routine waits instead of having failed: for a `sign_in` or a `key`. */
+  waiting_for?: string | null;
 }
 
 // ---------------------------------------------------------------------------
