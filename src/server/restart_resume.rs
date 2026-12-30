@@ -99,6 +99,12 @@ const READ_ONLY_PARTS: &[&str] = &["snapshot", "screenshot", "get_text", "get_ur
 /// Whether a step only reads, so running it again is harmless. Anything not known to read (a
 /// shell command, a click, a send) counts as able to change something.
 pub fn read_only(name: &str) -> bool {
+    let lower = name.rsplit("__").next().unwrap_or(name).to_ascii_lowercase();
+    reads_by_name(name) || READ_ONLY_PARTS.iter().any(|p| lower.contains(p))
+}
+
+/// [`read_only`] by the whole name or how it starts, never by a word somewhere in it.
+pub(super) fn reads_by_name(name: &str) -> bool {
     let tool = name.rsplit("__").next().unwrap_or(name);
     let lower = tool.to_ascii_lowercase();
     if crate::server::continuity::READ_ONLY_SELF_TOOLS.contains(&tool) || READ_ONLY_TOOLS.contains(&lower.as_str()) {
@@ -106,7 +112,7 @@ pub fn read_only(name: &str) -> bool {
     }
     // A browser tool's own name follows its prefix (agent_browser_snapshot, browser_get_text)
     let bare = lower.trim_start_matches("agent_").trim_start_matches("browser_");
-    READ_ONLY_PREFIXES.iter().any(|p| bare.starts_with(p)) || READ_ONLY_PARTS.iter().any(|p| bare.contains(p))
+    READ_ONLY_PREFIXES.iter().any(|p| bare.starts_with(p))
 }
 
 /// Words in a tool's own name that mean it reaches outside: a message, a post, a push, a payment.
@@ -139,12 +145,35 @@ pub fn outward(name: &str, args: &str) -> bool {
 }
 
 /// Words that, standing whole in what a clicked control reads, say the click may send something.
-const SENDING_WORDS: &[&str] = &["send", "post", "publish", "pay", "buy", "submit", "tweet", "reply"];
+const SENDING_WORDS: &[&str] = &["send", "post", "publish", "pay", "buy", "submit", "tweet", "reply", "checkout", "subscribe"];
+
+/// Words that say it only next to each other: "Confirm" alone may be anything.
+const SENDING_PAIRS: &[[&str; 2]] = &[["place", "order"], ["confirm", "order"], ["confirm", "purchase"], ["confirm", "payment"], ["confirm", "booking"]];
 
 /// Whether a control that reads `label` sends something: one of the words stands in it as a whole
-/// word ("Send newsletter", "Post reply"; not "Posts" or "Sender"). For browser clicks only.
+/// word ("Send newsletter", "Post reply"; not "Posts" or "Sender"), or a pair does ("Place your
+/// order"), or it says to check out ([`checks_out`]). For browser steps only.
 pub fn says_it_sends(label: &str) -> bool {
-    label.split(|c: char| !c.is_alphanumeric()).any(|word| SENDING_WORDS.iter().any(|s| word.eq_ignore_ascii_case(s)))
+    let label = label.to_ascii_lowercase();
+    let words: Vec<&str> = label.split(|c: char| !c.is_alphanumeric()).filter(|w| !matches!(*w, "" | "your" | "my")).collect();
+    words.iter().any(|w| SENDING_WORDS.contains(w))
+        || words.windows(2).any(|pair| SENDING_PAIRS.iter().any(|p| p == pair))
+        || words.windows(2).enumerate().any(|(at, pair)| pair == ["check", "out"] && checks_out(&words[at + 2..]))
+}
+
+/// First words after "check out with" that name no way to pay.
+const NOT_PAID_WITH: &[&str] = &["our", "us", "the", "these", "this", "friends"];
+
+/// Whether `rest`, the words after "check out", keep it about an order: none, or only "now",
+/// "securely", "as guest", the cart, and "with" a short name ("Check out your cart with PayPal").
+/// Any other word makes it something to look at ("Check out our blog").
+fn checks_out(rest: &[&str]) -> bool {
+    match rest {
+        [] => true,
+        ["now" | "securely" | "cart" | "bag" | "basket" | "order", rest @ ..] | ["as", "guest", rest @ ..] | ["as", "a", "guest", rest @ ..] => checks_out(rest),
+        ["with", name @ ..] => (1..=3).contains(&name.len()) && !NOT_PAID_WITH.contains(&name[0]),
+        _ => false,
+    }
 }
 
 /// The step a restart cut off mid-call that reaches outside, if any: then the reply isn't
@@ -184,6 +213,15 @@ fn step_line(s: &Step) -> String {
     }
 }
 
+/// How the note in [`prompt`] begins and ends.
+const NOTE_HEAD: &str = "[kwnt restarted while you were working on the message below";
+const NOTE_TAIL: &str = "\nThen finish the person's request.]";
+
+/// The request in a continuation's [`prompt`]; `None` for any other prompt.
+pub(super) fn request(prompt: &str) -> Option<&str> {
+    prompt.strip_prefix(NOTE_HEAD)?.split_once(NOTE_TAIL)?.1.strip_prefix("\n\n")
+}
+
 /// The prompt that continues `t` after a restart; `None` when it isn't continued (no message
 /// recorded, already a continuation, or the cut-off step reaches outside: [`cut_off_outward`]).
 pub fn prompt(t: &RunningTurn) -> Option<String> {
@@ -192,8 +230,8 @@ pub fn prompt(t: &RunningTurn) -> Option<String> {
         return None;
     }
     let steps = steps_of(t);
-    let mut note = String::from(
-        "[kwnt restarted while you were working on the message below, which cut your turn off; kwnt is continuing it once, now. \
+    let mut note = format!(
+        "{NOTE_HEAD}, which cut your turn off; kwnt is continuing it once, now. \
          What you did before the restart isn't in this conversation.",
     );
     let done_acting: Vec<String> = steps.iter().filter(|s| s.done && !s.read_only).map(step_line).collect();
@@ -218,7 +256,7 @@ pub fn prompt(t: &RunningTurn) -> Option<String> {
             ));
         }
     }
-    note.push_str("\nThen finish the person's request.]");
+    note.push_str(NOTE_TAIL);
     Some(format!("{note}\n\n{original}"))
 }
 
@@ -288,6 +326,44 @@ mod tests {
             assert!(says_it_sends(label), "{label}");
         }
         for label in ["Posts", "Sender", "Payments", "PayPal", "Next page", ""] {
+            assert!(!says_it_sends(label), "{label}");
+        }
+    }
+
+    #[test]
+    fn a_control_that_orders_books_or_subscribes_says_it_sends() {
+        for label in [
+            "Place order", "Place your order", "PLACE ORDER \u{2192}", "Checkout", "Check out", "Subscribe", "Subscribe now",
+            "Confirm order", "Confirm my purchase", "Confirm payment", "Confirm booking",
+        ] {
+            assert!(says_it_sends(label), "{label}");
+        }
+        for label in [
+            "Subscribed", "Subscribers", "Unsubscribe", "Confirm", "Confirm age", "Order history", "Your order", "Place", "Order a place",
+            "Check out our blog", "Booking",
+        ] {
+            assert!(!says_it_sends(label), "{label}");
+        }
+    }
+
+    #[test]
+    fn a_control_that_checks_out_says_it_sends_whatever_follows_about_the_order() {
+        for label in [
+            "Check out now", "CHECK OUT NOW \u{2192}", "Check out with PayPal", "Check out with Shop Pay", "Check out with a credit card",
+            "Check out as guest", "Check out as a guest", "Check out your cart", "Check out my bag", "Check out your basket",
+            "Check out your order", "Check out securely", "Check out securely with Klarna", "Check out your cart now", "Continue to check out now",
+        ] {
+            assert!(says_it_sends(label), "{label}");
+        }
+    }
+
+    #[test]
+    fn a_control_that_shows_something_to_look_at_does_not_say_it_sends() {
+        for label in [
+            "Check out our blog", "Check out the new collection", "Check out what's new", "Check out now trending", "Check out with our guide",
+            "Check out with", "Check out as seen on TV", "Check out your order history", "Check out our bags", "Check out my bag collection",
+            "Check out your basketball stats", "Check out secure payments", "Check in now", "Checked out now",
+        ] {
             assert!(!says_it_sends(label), "{label}");
         }
     }
@@ -458,13 +534,12 @@ mod tests {
     /// Reword that opening only together with the row.
     #[test]
     fn both_lines_that_ask_to_check_first_have_a_sentence_the_row_can_show() {
-        use crate::server::busy_retry::{ask_line, note, take, Exit};
+        use crate::server::busy_retry::{ask_line, Exit};
         for name in ["Ben", "Dr. Ann", "O'Neil"] {
             let mut t = turn(&[step("mcp__slack__send_message", false)], None);
             t.kwant_name = name.into();
             let restart = outward_line(&t, &cut_off_outward(&t).unwrap());
-            note("row-check", "browser_act", &json!({}), true);
-            let busy = ask_line(name, &take("row-check").unwrap(), &Exit::Outward);
+            let busy = ask_line(name, &Exit::Outward);
             for (line, went) in [(restart, "out"), (busy, "through")] {
                 let question = format!(". Check whether it went {went}, then tell {name} in the chat whether to do it again.");
                 assert!(line.ends_with(&question), "{line}");

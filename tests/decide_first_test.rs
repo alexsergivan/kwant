@@ -35,13 +35,37 @@ use tower::ServiceExt;
 ///   an error (a decided reply that was shown that error as a view says so);
 /// - CHOICEPEAR: CHOICE's ending, and the bot's own model fails that way in the hidden round;
 /// - SEND: an ask about sending an email;
+/// - TRYIT: a finished job that asks the person to try it and say what is wrong;
 /// - REFUSED: a Bash step that fails (refused), then an ask to pick (13a);
 /// - anything else: "answer".
+///
+/// Only the run's own request picks the answer, not the chat quoted before it. Two marks in it show
+/// how runs follow each other (the held reply repeats them, so its second go has them too):
+/// - RUN:<tag>: the run's tag in the log every run writes its start and end to ([`Env::runs`]), and
+///   the name its whole prompt is kept under ([`prompt_of`]);
+/// - SLOW:<kinds>: the runs of these kinds (first, view, decide; `first-decide` is two) take 4 s.
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
 case "$1" in
   auth) echo '{"loggedIn":true}'; exit 0 ;;
 esac
 for a; do last="$a"; done
+last="${last##*Current User Request:}"
+tag=$(printf '%s\n' "$last" | sed -n 's/.*RUN:\([a-z0-9]*\).*/\1/p' | head -n 1)
+slow=$(printf '%s\n' "$last" | sed -n 's/.*\(SLOW:[a-z-]*\).*/\1/p' | head -n 1)
+case "$last" in
+  *"[kwnt: one automatic continuation."*) kind=continue ;;
+  *"[Decide first] Your last reply"*) kind=decide ;;
+  *"[Decide first]"*) kind=view ;;
+  *) kind=first ;;
+esac
+mark=""
+if [ -n "$tag" ]; then
+  mark=" RUN:$tag $slow"
+  printf '%s\n' "$*" > "$KWNT_TEST_RUNS/prompt-$kind-$tag"
+fi
+log() { printf '%s\n' "$1 $kind $tag|$PWD" >> "$KWNT_TEST_RUNS/log"; }
+log start
+case "$slow" in *"$kind"*) sleep 4 ;; esac
 is_error=false; turns=1
 case "$last" in
   *"[kwnt: one automatic continuation."*) out='Pushed the footer change: https://github.com/o/r/pull/7' ;;
@@ -53,29 +77,40 @@ case "$last" in
     out='I checked contrast on A and C and went with B: Wax seal. Change it any time.\n\n[DECISIONS]\nquestion: Which direction? | options: A: Classic; B: Wax seal; C: Green desk | picked: B: Wax seal | why: reads best\n[/DECISIONS]' ;;
   *"[Decide first]"*CHOICEPLUM*) is_error=true; turns=3; out='API Error: 500 Internal server error' ;;
   *"[Decide first]"*) out="I'd pick B: it reads best." ;;
-  *CHOICEPLUM*) out='Three directions are ready (CHOICEPLUM). Bob only looked at B.\n\nTwo decisions for you:\n1. A, B or C?\n2. FM monogram or plain?' ;;
-  *CHOICEPEAR*) out='Three directions are ready (CHOICEPEAR). Bob only looked at B.\n\nTwo decisions for you:\n1. A, B or C?\n2. FM monogram or plain?' ;;
-  *CHOICE*) out='Three directions are ready. Bob only looked at B; nobody looked at A and C.\n\nTwo decisions for you:\n1. A, B or C?\n2. FM monogram or plain?' ;;
+  *CHOICEPLUM*) out="Three directions are ready (CHOICEPLUM).$mark Bob only looked at B.\n\nTwo decisions for you:\n1. A, B or C?\n2. FM monogram or plain?" ;;
+  *CHOICEPEAR*) out="Three directions are ready (CHOICEPEAR).$mark Bob only looked at B.\n\nTwo decisions for you:\n1. A, B or C?\n2. FM monogram or plain?" ;;
+  *CHOICE*) out="Three directions are ready.$mark Bob only looked at B; nobody looked at A and C.\n\nTwo decisions for you:\n1. A, B or C?\n2. FM monogram or plain?" ;;
   *REFUSED*)
     printf '{"type":"assistant","message":{"id":"msg_f","content":[{"type":"tool_use","id":"toolu_f","name":"Bash","input":{"command":"python3 -m unittest"}}]}}\n'
     printf '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_f","is_error":true,"content":"The user denied this tool call."}]}}\n'
     out='The unittest run was refused, so I have no result yet. Bob can check the code.\n\nTwo decisions for you:\n1. A, B or C?\n2. Verbose or quiet?' ;;
+  *TRYIT*) out='The six door sounds are in.\n\nOpen the demo and try a few doors. Tell me which ones still feel or sound wrong.' ;;
   *SEND*) out='The draft is ready.\n\nShould I send the email to Mia now, or wait until Monday?' ;;
   *) out="answer" ;;
 esac
 printf '%s\n' "{\"type\":\"result\",\"is_error\":$is_error,\"num_turns\":$turns,\"result\":\"$out\",\"usage\":{\"input_tokens\":10,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"output_tokens\":90}}"
+log end
 "#;
 
-fn fake_cli() {
+/// Puts the fake claude on PATH, once, and gives the folder its runs are logged in.
+fn fake_cli() -> &'static PathBuf {
     static DONE: OnceLock<PathBuf> = OnceLock::new();
     DONE.get_or_init(|| {
-        let bin = tempfile::tempdir().unwrap().keep().join("bin");
+        let root = tempfile::tempdir().unwrap().keep();
+        let (bin, runs) = (root.join("bin"), root.join("runs"));
         std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&runs).unwrap();
+        std::env::set_var("KWNT_TEST_RUNS", &runs);
         let fake = bin.join("claude");
         exe::write_executable(&fake, FAKE_CLAUDE);
         std::env::set_var("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()));
-        bin
-    });
+        runs
+    })
+}
+
+/// Everything the run of this kind and tag was given: its instructions, the chat and its request.
+fn prompt_of(kind: &str, tag: &str) -> String {
+    std::fs::read_to_string(fake_cli().join(format!("prompt-{kind}-{tag}"))).unwrap()
 }
 
 async fn call(app: &Router, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
@@ -156,7 +191,51 @@ impl Env {
         }
         panic!("no reply: {:#?}", self.messages().await.iter().map(|m| (&m.sender_id, &m.text)).collect::<Vec<_>>());
     }
+
+    /// A message in the person's own chat with Ann.
+    async fn say_to_ann(&self, prompt: &str) {
+        ok(&self.app, "POST", "/api/chat/send", Some(json!({"kwant_id": self.ann, "prompt": prompt, "sender_id": "user"}))).await;
+    }
+
+    /// The starts and ends of this test's runs so far, in order: "start decide one", "end decide
+    /// one", … The binary's other tests write to the same log, each from its own folder.
+    fn runs(&self) -> Vec<String> {
+        let mine = self.tmp.path().file_name().unwrap().to_str().unwrap();
+        let log = std::fs::read_to_string(fake_cli().join("log")).unwrap_or_default();
+        log.lines().filter_map(|l| l.split_once('|')).filter(|(_, dir)| dir.contains(mine)).map(|(run, _)| run.trim().to_string()).collect()
+    }
+
+    async fn wait_for_run(&self, run: &str) {
+        for _ in 0..600 {
+            if self.runs().iter().any(|r| r == run) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("no {run:?}: {:#?}", self.runs());
+    }
+
+    /// The texts of the bots' replies in `chat`, once there are at least `n` and every bot is done.
+    async fn settled(&self, chat: &str, n: usize) -> Vec<String> {
+        let mut texts = Vec::new();
+        for _ in 0..600 {
+            let all = self.state.db.list_messages(chat, 100).await.unwrap();
+            texts = all.into_iter().filter(|m| m.sender_role == "kwant").map(|m| m.text).collect();
+            if texts.len() >= n && self.state.turns.active_turns().is_empty() {
+                return texts;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("not {n} replies, or a bot isn't done: {texts:#?}\n{:#?}\n{:#?}", self.state.turns.active_turns(), self.runs());
+    }
 }
+
+/// The start and end of each of these runs, one run after the other.
+fn one_by_one(runs: &[&str]) -> Vec<String> {
+    runs.iter().flat_map(|r| [format!("start {r}"), format!("end {r}")]).collect()
+}
+
+const DECIDED: &str = "I checked contrast on A and C and went with B: Wax seal. Change it any time.";
 
 fn meta(m: &Message) -> Value {
     m.meta.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or(Value::Null)
@@ -261,6 +340,29 @@ async fn an_ask_about_sending_is_posted_as_is() {
     assert!(meta(&reply).get("decide_first").is_none());
 }
 
+/// Asking the person to try the result is no choice: they get the reply at once, with no second go.
+#[tokio::test]
+async fn a_reply_asking_what_is_still_wrong_is_posted_at_once() {
+    let env = setup().await;
+    env.say("@Ann how do the doors sound now TRYIT RUN:tryit").await;
+    let reply = env.wait_for_reply().await;
+    assert_eq!(env.runs(), one_by_one(&["first tryit"]), "no second go");
+    assert_eq!(reply.text, "The six door sounds are in.\n\nOpen the demo and try a few doors. Tell me which ones still feel or sound wrong.");
+    assert!(meta(&reply).get("decide_first").is_none(), "{}", meta(&reply));
+}
+
+/// The reply the person sees keeps the lines that held the first one, decided or posted as it was.
+#[tokio::test]
+async fn a_held_reply_keeps_the_lines_that_held_it() {
+    for (ask, outcome) in [("CHOICE", None), ("CHOICEPEAR", Some("posted_original"))] {
+        let env = setup().await;
+        env.say(&format!("@Ann make three directions for the hero {ask}")).await;
+        let m = meta(&env.wait_for_reply().await);
+        assert_eq!(m["decide_first"]["outcome"].as_str(), outcome, "{m}");
+        assert_eq!(m["decide_first"]["held_for"], json!(["Two decisions for you:", "1. A, B or C?"]), "{ask}: {m}");
+    }
+}
+
 #[tokio::test]
 async fn the_person_asking_to_pick_gets_the_options() {
     let env = setup().await;
@@ -306,10 +408,9 @@ async fn the_settings_round_trip_and_are_validated() {
     }
 }
 
-/// #469 round 5 (0.8.1 F1): a firm Change whose reply is held and decided. The decided reply runs
-/// with decide-first's purpose, so it holds no chat slot to hand over; it has no PR link, so the
-/// delivery check continues it once, and that continuation queues for the chat like any turn and
-/// runs. Two replies reach the chat, in order: the decided one, then the continuation.
+/// #469 round 5 (0.8.1 F1): a firm Change whose reply is held and decided. The decided reply runs on
+/// the held turn's chat slot; it has no PR link, so the delivery check continues it once, and that
+/// continuation runs on the same slot. Two replies reach the chat, in order: the decided one, then the continuation.
 #[tokio::test]
 async fn a_decided_change_without_a_link_is_continued_once() {
     let env = setup().await;
@@ -337,7 +438,7 @@ async fn a_decided_change_without_a_link_is_continued_once() {
     assert_eq!(decided["delivery"]["continues"], true, "{decided}");
     assert_eq!(decided["delivery"]["missing"], json!(["image", "link"]), "{decided}");
 
-    // The continuation ran (it wasn't stuck behind the decided reply's slot) and is never continued
+    // The continuation ran (it wasn't stuck behind the decided reply) and is never continued
     let cont = meta(&replies[1]);
     assert_eq!(replies[1].sender_id, "Ann");
     assert!(replies[1].text.starts_with("Pushed the footer change: https://github.com/o/r/pull/7"), "{}", replies[1].text);
@@ -416,4 +517,143 @@ async fn a_decided_reply_whose_model_failed_posts_the_held_one_once() {
         }
     }
     assert_eq!(done, [Some("posted_original".to_string())]);
+}
+
+// A held reply's second go keeps the chat's place: a message sent meanwhile waits until the reply
+// the person sees is saved, as behind any other reply.
+
+#[tokio::test]
+async fn two_held_messages_in_one_chat_run_one_after_the_other() {
+    let env = setup().await;
+    env.say("@Ann make three directions for the hero CHOICE RUN:both1 SLOW:first-decide").await;
+    env.wait_for_run("start first both1").await;
+    env.say("@Ann make three directions for the footer CHOICE RUN:both2").await;
+
+    let replies = env.settled(&env.channel, 2).await;
+    assert_eq!(
+        env.runs(),
+        one_by_one(&["first both1", "view both1", "decide both1", "first both2", "view both2", "decide both2"]),
+        "the second message starts after the first one's second go"
+    );
+    assert_eq!(replies, [DECIDED, DECIDED]);
+}
+
+#[tokio::test]
+async fn the_next_message_sees_the_decided_reply() {
+    let env = setup().await;
+    env.say("@Ann make three directions for the hero CHOICE RUN:seen1 SLOW:decide").await;
+    env.wait_for_run("start decide seen1").await;
+    env.say("@Ann which one is it RUN:seen2").await;
+
+    let replies = env.settled(&env.channel, 2).await;
+    let prompt = prompt_of("first", "seen2");
+    assert!(prompt.contains(DECIDED), "{prompt}");
+    assert_eq!(replies, [DECIDED, "answer"]);
+}
+
+/// The held turn's share of the limits is free while the teammate looks, or the second go would
+/// wait for itself. Its chat isn't: the waiting message has the only share in reach and still waits.
+#[tokio::test]
+async fn with_the_limits_at_1_a_second_go_with_a_teammates_view_finishes_first() {
+    let env = setup().await;
+    ok(&env.app, "POST", "/api/settings", Some(json!({"max_turns_per_agent": 1, "max_turns_global": 1}))).await;
+    env.say("@Ann make three directions for the hero CHOICE RUN:limit1 SLOW:first").await;
+    env.wait_for_run("start first limit1").await;
+    env.say("@Ann which one is it RUN:limit2").await;
+
+    let replies = env.settled(&env.channel, 2).await;
+    assert_eq!(env.runs(), one_by_one(&["first limit1", "view limit1", "decide limit1", "first limit2"]));
+    assert_eq!(replies, [DECIDED, "answer"]);
+}
+
+#[tokio::test]
+async fn a_message_waiting_behind_a_reply_posted_as_it_was_starts() {
+    let env = setup().await;
+    // The first turn fits; the second go's reserve doesn't
+    ok(&env.app, "POST", "/api/settings", Some(json!({"chain_token_budget": 1000}))).await;
+    env.say("@Ann make three directions for the hero CHOICE RUN:budget1 SLOW:first").await;
+    env.wait_for_run("start first budget1").await;
+    env.say("@Ann which one is it RUN:budget2").await;
+
+    let replies = env.settled(&env.channel, 2).await;
+    assert_eq!(env.runs(), one_by_one(&["first budget1", "first budget2"]));
+    assert!(replies[0].ends_with("2. FM monogram or plain?"), "{replies:#?}");
+    assert_eq!(replies[1..], ["answer"]);
+}
+
+#[tokio::test]
+async fn a_message_waiting_behind_a_failed_second_go_starts_after_the_held_reply_is_posted() {
+    let env = setup().await;
+    env.say("@Ann make three directions for the hero CHOICEPEAR RUN:failed1 SLOW:decide").await;
+    env.wait_for_run("start decide failed1").await;
+    env.say("@Ann which one is it RUN:failed2").await;
+
+    let replies = env.settled(&env.channel, 2).await;
+    let runs = env.runs();
+    let failed = runs.iter().rposition(|r| r == "end decide failed1").expect("the second go ended");
+    let next = runs.iter().position(|r| r == "start first failed2").expect("the next message started");
+    assert!(failed < next, "{runs:#?}");
+    assert!(replies[0].ends_with("2. FM monogram or plain?"), "{replies:#?}");
+    assert_eq!(replies[1..], ["answer"]);
+}
+
+/// In a chat with Ann alone: no teammate is asked, so the second go keeps the whole slot.
+#[tokio::test]
+async fn a_message_waiting_behind_a_stopped_second_go_starts() {
+    let env = setup().await;
+    env.say_to_ann("make three directions for the hero CHOICE RUN:stopped1 SLOW:decide").await;
+    env.wait_for_run("start decide stopped1").await;
+    env.say_to_ann("which one is it RUN:stopped2").await;
+    let state_of = |state: &str| env.state.turns.active_turns().into_iter().find(|t| t.kwant_id == env.ann && t.state == state);
+    let next_started = || env.runs().iter().any(|r| r == "start first stopped2");
+    for _ in 0..60 {
+        if state_of("queued").is_some() || next_started() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(state_of("queued").is_some() && !next_started(), "the message waits for the second go: {:#?}", env.runs());
+
+    let second_go = state_of("running").expect("the second go runs");
+    assert_eq!(second_go.purpose.as_deref(), Some("decide"));
+    ok(&env.app, "POST", "/api/chat/cancel", Some(json!({"turn_id": second_go.turn_id}))).await;
+    env.wait_for_run("end first stopped2").await;
+    let replies = env.settled(&env.ann, 1).await;
+    assert!(replies.iter().any(|r| r == "answer"), "{replies:#?}");
+    assert!(!replies.iter().any(|r| r == DECIDED), "the second go was stopped: {replies:#?}");
+}
+
+/// The decided reply hands the chat on to its own continuation (see
+/// [`a_decided_change_without_a_link_is_continued_once`]).
+#[tokio::test]
+async fn nothing_gets_between_a_decided_reply_and_its_continuation() {
+    let env = setup().await;
+    let data = kwnt::db::spaces::space_data_dir(env.tmp.path(), &SpaceId::default_space());
+    std::fs::create_dir_all(kwnt::tools::bot_workspace(&data, &env.ann).join(".git")).unwrap();
+    env.say("Fix the design of the footer CHOICE RUN:next1 SLOW:decide").await;
+    env.wait_for_run("start decide next1").await;
+    env.say("@Ann which one is it RUN:next2").await;
+
+    let replies = env.settled(&env.channel, 3).await;
+    let runs = env.runs();
+    let kinds: Vec<&str> = runs.iter().filter(|r| r.starts_with("start ") && !r.contains(" view")).map(|r| r.split(' ').nth(1).unwrap()).collect();
+    assert_eq!(kinds, ["first", "decide", "continue", "first"], "{runs:#?}");
+    assert_eq!(runs.last().map(String::as_str), Some("end first next2"), "{runs:#?}");
+    assert_eq!(replies.len(), 3, "{replies:#?}");
+    assert_eq!(replies[0], DECIDED);
+    assert!(replies[1].starts_with("Pushed the footer change: https://github.com/o/r/pull/7"), "{replies:#?}");
+    assert_eq!(replies[2], "answer");
+}
+
+#[tokio::test]
+async fn other_chats_and_other_bots_go_on_during_a_second_go() {
+    let env = setup().await;
+    env.say("@Ann make three directions for the hero CHOICE RUN:other1 SLOW:decide").await;
+    env.wait_for_run("start decide other1").await;
+    env.say_to_ann("which one is it RUN:other2").await;
+    env.say("@Bob which one is it RUN:other3").await;
+    env.wait_for_run("end first other2").await;
+    env.wait_for_run("end first other3").await;
+    assert!(!env.runs().iter().any(|r| r == "end decide other1"), "they didn't wait for it: {:#?}", env.runs());
+    env.settled(&env.channel, 2).await;
 }

@@ -19,6 +19,7 @@ use crate::db::models::Kwant;
 use crate::db::spaces::SpaceId;
 use crate::db::telegram::{TelegramAsk, TelegramLink};
 use crate::drivers::events::RuntimeEvent;
+use crate::server::questions::NotSaved;
 use zeroize::Zeroizing;
 
 /// How long bot replies in #general keep going back after the person last wrote from Telegram,
@@ -231,10 +232,19 @@ async fn person_message(state: &AppState, runner: &Runner, link: &TelegramLink, 
     // A reply to a question kwant sent answers it, choices or not
     if let Some(r) = replied {
         if let Some(ask) = state.db.telegram_open_asks(&space, "question", false).await.unwrap_or_default().into_iter().find(|a| a.message_id == Some(r)) {
-            if state.db.telegram_close_ask(&ask.id).await.unwrap_or(false) {
-                match crate::server::questions::answer_via(state, &ask.ref_id, text, Some("telegram")).await {
-                    Some(_) => edit_answered(state, runner, &ask, &format!("{TEAL_CHECK} You answered · {}", hhmm(state).await)).await,
-                    None => edit_answered(state, runner, &ask, &format!("{TEAL_CHECK} Answered in kwant · {}", hhmm(state).await)).await,
+            let Ok(closed) = state.db.telegram_close_ask(&ask.id).await else {
+                return answer_not_saved(state, runner, &ask).await;
+            };
+            if closed {
+                match crate::server::questions::try_answer_via(state, &ask.ref_id, text, Some("telegram")).await {
+                    // They asked something or wait: the question stays open here too
+                    Ok(Some((q, _))) if q.status == "open" => {
+                        let _ = state.db.telegram_reopen_ask(&ask.id).await;
+                        runner.enqueue(chat_id, plain(&copy::still_open(&kwant_name(state, &q.kwant_id).await)));
+                    }
+                    Ok(Some(_)) => edit_answered(state, runner, &ask, &format!("{TEAL_CHECK} You answered · {}", hhmm(state).await)).await,
+                    Ok(None) => edit_answered(state, runner, &ask, &format!("{TEAL_CHECK} Answered in kwant · {}", hhmm(state).await)).await,
+                    Err(NotSaved) => answer_not_saved(state, runner, &ask).await,
                 }
                 return;
             }
@@ -268,6 +278,7 @@ async fn person_message(state: &AppState, runner: &Runner, link: &TelegramLink, 
         steps_path: None,
         guide_screen: None,
         retry: false,
+        waiting_id: None,
     };
     match crate::server::routes::send_chat_inner(state.clone(), payload, true).await {
         Ok(axum::Json(v)) => {
@@ -362,14 +373,19 @@ async fn handle_callback(state: &AppState, runner: &Runner, cb: &Value) {
                 let _ = runner.client.answer_callback(cb_id, None).await;
                 return;
             };
-            if !state.db.telegram_close_ask(&ask.id).await.unwrap_or(false) {
+            let Ok(closed) = state.db.telegram_close_ask(&ask.id).await else {
+                let _ = runner.client.answer_callback(cb_id, None).await;
+                return answer_not_saved(state, runner, &ask).await;
+            };
+            if !closed {
                 let _ = runner.client.answer_callback(cb_id, Some(copy::ALREADY_ANSWERED)).await;
                 return;
             }
             let _ = runner.client.answer_callback(cb_id, None).await;
-            let line = match crate::server::questions::answer_via(state, &ask.ref_id, &choice, Some("telegram")).await {
-                Some(_) => format!("{TEAL_CHECK} You picked {} · {}", text::escape(&choice), hhmm(state).await),
-                None => format!("{TEAL_CHECK} Answered in kwant · {}", hhmm(state).await),
+            let line = match crate::server::questions::try_answer_via(state, &ask.ref_id, &choice, Some("telegram")).await {
+                Ok(Some(_)) => format!("{TEAL_CHECK} You picked {} · {}", text::escape(&choice), hhmm(state).await),
+                Ok(None) => format!("{TEAL_CHECK} Answered in kwant · {}", hhmm(state).await),
+                Err(NotSaved) => return answer_not_saved(state, runner, &ask).await,
             };
             edit_answered(state, runner, &ask, &line).await;
         }
@@ -760,7 +776,14 @@ async fn send_ask(state: &AppState, r: &Runner, chat: i64, mut ask: TelegramAsk,
         return;
     }
     let markup = (!rows.is_empty()).then(|| json!({"inline_keyboard": rows}));
-    r.enqueue(chat, Out::Send { parts: vec![ask.text], markup, reply_to: None, ask_id: Some(ask.id), message_id: None });
+    // A question without choices says how to answer it. The line isn't in the stored text, which
+    // every edit starts from, so it goes once the question is answered or closed
+    let html = if ask.kind == "question" && ask.choices == "[]" {
+        format!("{}\n\n<i>{}</i>", ask.text, text::escape(copy::REPLY_TO_ANSWER))
+    } else {
+        ask.text
+    };
+    r.enqueue(chat, Out::Send { parts: vec![html], markup, reply_to: None, ask_id: Some(ask.id), message_id: None });
 }
 
 /// A card was answered in kwant (or from Telegram): its Telegram copy loses its buttons.
@@ -788,6 +811,27 @@ async fn close_and_edit(state: &AppState, ask: &TelegramAsk, line: &str) {
     if let Some(r) = runner(state, &closed.space_id) {
         edit_answered(state, &r, &closed, line).await;
     }
+}
+
+/// kwant couldn't take the person's answer to `ask`, which it had closed for it: the card keeps its
+/// text and buttons, takes an answer again, and a line of its own says so, as a Telegram reply to
+/// the card, so one tap jumps to it (without the link when the card was deleted). When it can't take
+/// one again, the line sends them to kwant.
+async fn answer_not_saved(state: &AppState, r: &Runner, ask: &TelegramAsk) {
+    if state.db.telegram_reopen_ask(&ask.id).await.is_err() {
+        return r.enqueue(ask.chat_id, plain_reply(copy::ANSWER_NOT_SAVED_HERE, ask.message_id));
+    }
+    // Answered or dismissed in kwant while the card was closed: `on_question` left it alone then
+    if let Ok(Some(q)) = state.db.get_question(&ask.ref_id).await {
+        if q.status != "open" {
+            let line = match question_line(state, &q.status, q.answered_via.as_deref()).await {
+                Some(line) => line,
+                None => format!("{TEAL_CHECK} Answered in kwant · {}", hhmm(state).await),
+            };
+            return close_and_edit(state, ask, &line).await;
+        }
+    }
+    r.enqueue(ask.chat_id, plain_reply(copy::ANSWER_NOT_SAVED, ask.message_id));
 }
 
 /// The line a question's Telegram copy gets once the question isn't open; `None` when it was
@@ -1116,6 +1160,11 @@ async fn sweep_replies(state: &AppState, runner: &Runner, link: &TelegramLink, n
 
 fn plain(s: &str) -> Out {
     html(text::escape(s))
+}
+
+/// [`plain`] as a Telegram reply to the message `reply_to`.
+fn plain_reply(s: &str, reply_to: Option<i64>) -> Out {
+    Out::Send { parts: vec![text::escape(s)], markup: None, reply_to, ask_id: None, message_id: None }
 }
 
 fn html(s: String) -> Out {

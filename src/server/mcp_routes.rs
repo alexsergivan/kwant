@@ -122,11 +122,9 @@ pub async fn update_server(
         // Tokens and registrations belong to the old address
         state.db.clear_mcp_oauth(&id).await.map_err(db_err)?;
     }
-    if updated.is_some()
-        && (server.url != existing.url || server.transport != existing.transport || server.command != existing.command || server.args != existing.args)
-    {
-        // Another address or program may be another server: what it said it was is asked again (26f)
-        state.db.forget_mcp_server_facts(&id).await.map_err(db_err)?;
+    if updated.is_some() && mcp::entry_hash(&server) != mcp::entry_hash(&existing) {
+        // Another address or program may be another server: what it said it was is asked again
+        // (26f). The stored name went with the update
         mcp::home_floor::forget(&id);
     }
     match updated {
@@ -214,9 +212,10 @@ pub(super) async fn run_test(state: &AppState, stored: &McpServer) -> Value {
     }
 
     if let Ok((server_info, _)) = &result {
-        // 26f: stored with the server, so its locks ask also before kwnt next connects to it
+        // 26f: stored with the server, so its locks ask also before kwnt next connects to it.
+        // Not when the entry was edited while the test ran: this is what the old one said
         let reported = mcp::home_floor::reported_name(server_info);
-        if let Err(e) = state.db.save_mcp_reported_name(id, reported.as_deref()).await {
+        if let Err(e) = state.db.save_mcp_reported_name_at(id, &mcp::entry_hash(stored), reported.as_deref()).await {
             tracing::warn!(error = %e, server = %stored.name, "could not store what the MCP server said it is");
         }
     }
