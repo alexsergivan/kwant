@@ -397,6 +397,28 @@ async fn a_typed_reply_answers_the_open_question_in_a_direct_chat() {
     assert!(invocations_with("TYPED_DIRECT").is_empty(), "no second turn");
 }
 
+/// second-go-keeps-the-chats-place: the same for a question asked in a held reply's second go,
+/// which keeps the chat: the answer reaches it and doesn't wait behind it.
+#[tokio::test]
+async fn a_typed_reply_answers_a_question_asked_in_a_second_go() {
+    let env = setup().await;
+    // The held reply ends by asking the person to pick; its second go reads it and asks with a card
+    let held = format!(
+        "Two offers are ready. {} REPLYTAG:tg1\n\nA decision for you:\n1. Which layout do you want, A or B?",
+        ask_marker("Which offer should the shop run this month?", &["15% off", "Free shipping"])
+    );
+    send_direct(&env, &env.a, &format!("Prepare the offers. {}", reply_once_marker(&held)), json!({})).await;
+    let q = open_question(&env, &env.a).await;
+    let id = q["id"].as_str().unwrap();
+    let asking = env.state.turns.active_turns().into_iter().find(|t| t.kwant_id == env.a).expect("the asking turn");
+    assert_eq!(asking.purpose.as_deref(), Some("decide"), "asked in the second go");
+
+    let v = send_direct(&env, &env.a, "TYPED_SECOND_GO free shipping, please", json!({})).await;
+    assert_eq!((v["status"].as_str(), v["question_id"].as_str()), (Some("answered"), Some(id)), "{v}");
+    let reply = wait_reply(&env, &env.a, "answer tg1").await;
+    assert!(reply.text.contains("The user answered: TYPED_SECOND_GO free shipping, please]"), "{}", reply.text);
+}
+
 /// unknown-at-name-still-sends: a package name in the answer isn't a mention of someone else, so
 /// the message still answers the open question.
 #[tokio::test]
@@ -618,4 +640,111 @@ async fn a_typed_reply_never_answers_another_bots_question() {
     let (s, _) = call(&env.app, "POST", &format!("/api/questions/{}/answer", theirs["id"].as_str().unwrap()), Some(json!({"choice": 0}))).await;
     assert_eq!(s, StatusCode::OK);
     wait_reply(&env, &env.b, "answer tn0").await;
+}
+
+/// Runs one statement on the test's database, past kwant.
+async fn run_sql(env: &Env, sql: &str) {
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", env.state.config.data_dir.join("kwnt.db").display())).await.unwrap();
+    sqlx::query(sql).execute(&pool).await.unwrap();
+    pool.close().await;
+}
+
+/// From the moment a question closes it can't be read any more.
+async fn unreadable_once_closed(env: &Env) {
+    let sql = "CREATE TRIGGER unreadable_once_closed AFTER UPDATE OF status ON questions \
+               BEGIN UPDATE questions SET checked = x'ff' WHERE id = NEW.id; END";
+    run_sql(env, sql).await;
+}
+
+/// telegram-says-when-an-answer-wasnt-taken: once the question is closed its answer goes on, also
+/// when the question can't be read again right after. It used to reach nobody.
+#[tokio::test]
+async fn an_answer_reaches_the_waiting_bot_when_the_question_cant_be_read_again() {
+    let env = setup().await;
+    let mut rx = env.state.event_sender.subscribe();
+    send_direct(&env, &env.a, &format!("{} REPLYTAG:ra1", ask_marker("Which photo goes on top?", &["Beach", "Forest"])), json!({})).await;
+    let q = open_question(&env, &env.a).await;
+    let id = q["id"].as_str().unwrap();
+    unreadable_once_closed(&env).await;
+
+    let (got, live) = kwnt::server::questions::answer_via(&env.state, id, "Forest", Some("telegram")).await.expect("the question was open");
+    assert!(env.state.db.get_question(id).await.is_err(), "it can't be read again");
+    assert!(live, "the turn was waiting");
+    assert_eq!((got.status.as_str(), got.answer.as_deref(), got.answered_via.as_deref()), ("answered", Some("Forest"), Some("telegram")));
+    assert!(got.answered_at.is_some());
+    let reply = wait_reply(&env, &env.a, "answer ra1").await;
+    assert!(reply.text.contains("The user answered: Forest]"), "{}", reply.text);
+
+    // The open apps hear that it's answered
+    let mut heard = false;
+    while let Ok(e) = rx.try_recv() {
+        if let RuntimeEvent::QuestionUpdated { question } = e.unscoped() {
+            heard |= question["id"] == id && question["status"] == "answered" && question["answer"] == "Forest";
+        }
+    }
+    assert!(heard);
+}
+
+/// The same when the turn that asked is over: the new turn starts with the answer.
+#[tokio::test]
+async fn a_late_answer_starts_a_turn_when_the_question_cant_be_read_again() {
+    let env = setup().await;
+    env.state.questions.set_wait(Duration::from_millis(300));
+    send_direct(&env, &env.a, &format!("{} REPLYTAG:ra2", ask_marker("Which photo goes last?", &["Beach", "Forest"])), json!({})).await;
+    wait_reply(&env, &env.a, "answer ra2").await;
+    let q = open_question(&env, &env.a).await;
+    unreadable_once_closed(&env).await;
+
+    let late = "LATE_UNREAD REPLYTAG:ra3";
+    let (_, live) = kwnt::server::questions::answer_with(&env.state, q["id"].as_str().unwrap(), late).await.expect("the question was open");
+    assert!(!live, "no turn was waiting");
+    wait_reply(&env, &env.a, "answer ra3").await;
+    assert!(!invocations_with(&format!("Answer: {late}\n")).is_empty(), "the new turn got it");
+}
+
+/// The card in kwant: an answer that wasn't saved says so and isn't "just closed", so the card
+/// stays; the next one counts.
+#[tokio::test]
+async fn an_answer_on_the_card_that_wasnt_saved_can_be_given_again() {
+    let env = setup().await;
+    let place = QuestionPlace { kwant_id: env.a.clone(), direct_kwant_id: Some(env.a.clone()), ..Default::default() };
+    let q = env.state.db.create_question(&place, "Which photo is the cover?", &["Beach".into(), "Forest".into()]).await.unwrap();
+    let uri = format!("/api/questions/{}/answer", q.id);
+    let line = "kwant couldn't save it. Try again";
+
+    run_sql(&env, &format!("UPDATE questions SET checked = x'ff' WHERE id = '{}'", q.id)).await;
+    let (s, v) = call(&env.app, "POST", &uri, Some(json!({"choice": 1}))).await;
+    assert_eq!((s, v["error"].as_str()), (StatusCode::SERVICE_UNAVAILABLE, Some(line)), "it can't be read");
+    run_sql(&env, &format!("UPDATE questions SET checked = NULL WHERE id = '{}'", q.id)).await;
+
+    run_sql(&env, "CREATE TRIGGER refuse_answers BEFORE UPDATE OF status ON questions BEGIN SELECT RAISE(ABORT, 'not saved'); END").await;
+    let (s, v) = call(&env.app, "POST", &uri, Some(json!({"choice": 1}))).await;
+    assert_eq!((s, v["error"].as_str()), (StatusCode::SERVICE_UNAVAILABLE, Some(line)), "it can't be saved");
+    run_sql(&env, "DROP TRIGGER refuse_answers").await;
+    assert_eq!(question(&env, &q.id).await["question"]["status"], "open");
+
+    let (s, v) = call(&env.app, "POST", &uri, Some(json!({"choice": 1}))).await;
+    assert_eq!((s, v["question"]["answer"].as_str()), (StatusCode::OK, Some("Forest")), "{v}");
+    // Really closed: that is still a 409
+    let (s, _) = call(&env.app, "POST", &uri, Some(json!({"choice": 0}))).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+}
+
+/// What stays as it was: of two answers at the same time one counts, and the other is told the
+/// question isn't open any more.
+#[tokio::test]
+async fn two_answers_at_once_count_as_one() {
+    let env = setup().await;
+    let place = QuestionPlace { kwant_id: env.a.clone(), direct_kwant_id: Some(env.a.clone()), ..Default::default() };
+    let q = env.state.db.create_question(&place, "Which photo is the last one?", &["Beach".into(), "Forest".into()]).await.unwrap();
+    let (one, two) = tokio::join!(
+        kwnt::server::questions::answer_via(&env.state, &q.id, "Beach", Some("telegram")),
+        kwnt::server::questions::answer_via(&env.state, &q.id, "Forest", None),
+    );
+    assert!(one.is_some() != two.is_some(), "one of them counts");
+    let won = if one.is_some() { "Beach" } else { "Forest" };
+    assert_eq!(question(&env, &q.id).await["question"]["answer"], won);
+    let msgs = messages(&env, &env.a).await;
+    let answers: Vec<&str> = msgs.iter().filter(|m| m.meta.as_deref().is_some_and(|x| x.contains("question_answer"))).map(|m| m.text.as_str()).collect();
+    assert_eq!(answers, [won]);
 }

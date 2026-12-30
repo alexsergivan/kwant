@@ -6,7 +6,7 @@
 // Handler helpers return the ready-made error `Response`
 #![allow(clippy::result_large_err)]
 
-use super::continuity::{notify, Notification};
+use super::continuity::{notify_routine, Notification};
 use super::spaces::Scope;
 use super::AppState;
 use super::scheduler_heartbeat::Step;
@@ -87,6 +87,11 @@ pub struct RoutineView {
     /// routine-answered-later: the last run's question was answered after it ended, so the
     /// card's header badge reads "Answered later".
     pub last_answered_later: bool,
+    /// waiting-routine-says-waiting: its time came while its account was signed out, so it runs after
+    /// `"sign_in"` (signing in again) or `"key"` (a new key); `"unknown"`: held before kwant kept
+    /// which. Absent: it isn't waiting.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waiting_for: Option<&'static str>,
     pub created_at: DateTime<Utc>,
     /// The schedule in words, e.g. "monthly on the 1st at 09:00 Europe/Berlin".
     pub schedule_text: String,
@@ -140,10 +145,23 @@ impl From<RoutineRow> for RoutineView {
             last_status: r.last_status,
             last_error: r.last_error,
             last_answered_later: r.last_answered_later,
+            waiting_for: None,
             created_at: r.created_at,
             webhook: r.webhook,
         }
     }
+}
+
+/// Routines as the API returns them, each with what it waits for.
+async fn views(state: &AppState, rows: Vec<RoutineRow>) -> Vec<RoutineView> {
+    let waiting = super::sign_in_hold::waiting(state, &rows).await;
+    let view = |r: RoutineRow| RoutineView { waiting_for: waiting.get(&r.id).copied(), ..r.into() };
+    rows.into_iter().map(view).collect()
+}
+
+/// [`views`] of one routine.
+async fn view(state: &AppState, row: RoutineRow) -> Json<Option<RoutineView>> {
+    Json(views(state, vec![row]).await.pop())
 }
 
 /// A routine's stored checks, specs masked as everywhere checks are shown.
@@ -381,16 +399,14 @@ pub(crate) async fn build(
 
 pub async fn list(State(state): State<AppState>, Scope(space): Scope) -> Response {
     match state.db.list_routines(&space).await {
-        Ok(list) => {
-            Json(list.into_iter().map(RoutineView::from).collect::<Vec<_>>()).into_response()
-        }
+        Ok(list) => Json(views(&state, list).await).into_response(),
         Err(_) => internal(),
     }
 }
 
 pub async fn get(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     match state.db.get_routine(&id).await {
-        Ok(Some(r)) => Json(RoutineView::from(r)).into_response(),
+        Ok(Some(r)) => view(&state, r).await.into_response(),
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(_) => internal(),
     }
@@ -480,7 +496,7 @@ pub async fn update_by(state: &AppState, id: String, p: RoutinePayload, by: By) 
                     tracing::warn!(error = %e, routine = %id, "recording a discovered routine's switch");
                 }
             }
-            Json(RoutineView::from(r)).into_response()
+            view(state, r).await.into_response()
         }
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(e) => db_error(e),
@@ -773,7 +789,7 @@ async fn start(
                 .flatten()
                 .map(|k| k.name)
                 .unwrap_or_default();
-            notify(
+            notify_routine(
                 &state,
                 Notification {
                     kind: "routine_failed",
@@ -785,6 +801,8 @@ async fn start(
                     thread_id,
                     card_id: None,
                 },
+                &routine.id,
+                None,
             )
             .await;
         }

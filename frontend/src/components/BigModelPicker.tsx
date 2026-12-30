@@ -9,6 +9,7 @@ import { useEscapeLayer } from '../escape';
 import { useFocusAfterRender } from '../focusAfterRender';
 import type { Profile } from '../profiles';
 import { Button } from './Button';
+import { SettingsLink } from './SettingsLink';
 import {
   NO_FILTERS,
   catalogFor,
@@ -43,17 +44,25 @@ export interface BigModelPickerProps {
   phone: boolean;
   /** The same change ModelPicker makes: the new preferred_model, and the account for a Custom API pick. */
   onPick: (value: string, accountId?: string) => void;
+  /** Opens Settings › Apps & accounts, at the account whose key is missing. */
+  onOpenAccounts?: (accountId?: string) => void;
   onClose: () => void;
 }
 
 const AUTO_KEY = 'auto';
 
-/** The same words and look as the line in a bot's settings (ModelPicker). */
-const NoKey: React.FC<{ row: PickerRow; id?: string }> = ({ row, id }) => (
-  <p id={id} className="flex items-start gap-1.5 text-meta text-warn" data-name="model-no-key">
-    <AlertTriangle size={12} className="mt-px shrink-0" aria-hidden="true" />
-    {noKeyLine(row.noKey ?? '', row.modelId)}
-  </p>
+/**
+ * The same words and look as the line in a bot's settings (ModelPicker), then the way to where the key goes: beside it
+ * when there is room, else under its words. On touch the link is 44 px tall and takes 28 px of the list's room.
+ */
+const NoKey: React.FC<{ row: PickerRow; id?: string; onOpenSettings?: () => void }> = ({ row, id, onOpenSettings }) => (
+  <div className="flex flex-wrap items-center gap-x-1.5 pl-[calc(12px+0.375rem)] text-meta">
+    <p id={id} className="-ml-[calc(12px+0.375rem)] flex items-start gap-1.5 min-w-0 text-warn [overflow-wrap:anywhere]" data-name="model-no-key">
+      <AlertTriangle size={12} className="mt-px shrink-0" aria-hidden="true" />
+      {noKeyLine(row.noKey ?? '', row.name)}
+    </p>
+    <SettingsLink onOpenSettings={onOpenSettings} className="[@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:-my-2" />
+  </div>
 );
 
 const Ability: React.FC<{ on: boolean | null; icon: React.ReactNode; label: string }> = ({ on, icon, label }) =>
@@ -85,7 +94,7 @@ const FILTER_CHIPS: Array<{ key: keyof Omit<Filters, 'where'>; label: string; ic
   { key: 'reasoning', label: 'Thinks step by step', icon: <Brain size={13} aria-hidden="true" /> },
 ];
 
-export const BigModelPicker: React.FC<BigModelPickerProps> = ({ open, botName, value, profileId, rows, hasCatalog, phone, onPick, onClose }) => {
+export const BigModelPicker: React.FC<BigModelPickerProps> = ({ open, botName, value, profileId, rows, hasCatalog, phone, onPick, onOpenAccounts, onClose }) => {
   const rootRef = useRef<HTMLDivElement>(null);
   const whyId = useId();
   const searchRef = useRef<HTMLInputElement>(null);
@@ -129,6 +138,11 @@ export const BigModelPicker: React.FC<BigModelPickerProps> = ({ open, botName, v
     else if (sel) onPick(sel.value, sel.accountId);
     onClose();
   };
+  // Settings opens over the chat, so what is typed there stays; the picker steps aside for it.
+  const openAccounts = onOpenAccounts && (() => {
+    onOpenAccounts(sel?.accountId);
+    onClose();
+  });
   const toggle = (k: keyof Omit<Filters, 'where'>) => setFilters((f) => ({ ...f, [k]: !f[k] }));
   const rowClass = (on: boolean) =>
     `w-full text-left grid items-center gap-3 rounded-xl px-3 py-2 border transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus ${
@@ -144,7 +158,7 @@ export const BigModelPicker: React.FC<BigModelPickerProps> = ({ open, botName, v
         </p>
         <p className="text-meta text-muted">{[sel.group, sel.where === 'local' ? 'local' : sel.where === 'cloud' ? 'cloud' : ''].filter(Boolean).join(' · ')}</p>
       </div>
-      {sel.noKey && <NoKey row={sel} />}
+      {sel.noKey && <NoKey row={sel} onOpenSettings={openAccounts} />}
       {(sel.abilities.vision || sel.abilities.tools || sel.abilities.reasoning) && (
         <div className="flex flex-wrap gap-1.5">
           {FILTER_CHIPS.filter((c) => sel.abilities[c.key]).map((c) => (
@@ -180,6 +194,7 @@ export const BigModelPicker: React.FC<BigModelPickerProps> = ({ open, botName, v
     </div>
   );
 
+  // The list always keeps room for a model: with a long line under it on a very low screen, the whole picker scrolls.
   return createPortal(
     <div className={`fixed inset-0 z-50 flex ${phone ? 'items-end' : 'items-center justify-center p-6'}`}>
       <div className="absolute inset-0 bg-canvas/70" aria-hidden="true" onClick={onClose} />
@@ -190,7 +205,7 @@ export const BigModelPicker: React.FC<BigModelPickerProps> = ({ open, botName, v
         aria-labelledby="kw-model-picker-title"
         tabIndex={-1}
         data-name="big-model-picker"
-        className={`relative flex flex-col bg-overlay border border-hairline shadow-raised text-ink ${
+        className={`relative flex flex-col overflow-y-auto bg-overlay border border-hairline shadow-raised text-ink ${
           phone ? 'w-full h-[92dvh] rounded-t-2xl' : 'w-full max-w-5xl max-h-[min(52rem,calc(100dvh-3rem))] rounded-2xl'
         }`}
       >
@@ -257,7 +272,7 @@ export const BigModelPicker: React.FC<BigModelPickerProps> = ({ open, botName, v
           </div>
         </div>
 
-        <div className="flex-1 min-h-0 flex border-t border-hairline">
+        <div className="flex-1 min-h-[4.5rem] flex border-t border-hairline">
           <div className="flex-1 min-w-0 overflow-y-auto px-3 py-2" data-name="model-list">
             {!phone && (
               <div className="grid grid-cols-[minmax(0,1fr)_7rem_4.5rem_6.5rem_5rem] gap-3 px-3 py-1.5 text-meta text-muted" aria-hidden="true">
@@ -359,7 +374,7 @@ export const BigModelPicker: React.FC<BigModelPickerProps> = ({ open, botName, v
         {/* A phone, and a window too narrow for the details beside the list, reads it here. Always the row's description. */}
         {sel?.noKey && (
           <div className={`px-5 py-3 border-t border-hairline ${phone ? '' : 'lg:hidden'}`}>
-            <NoKey row={sel} id={whyId} />
+            <NoKey row={sel} id={whyId} onOpenSettings={openAccounts} />
           </div>
         )}
 
@@ -372,8 +387,8 @@ export const BigModelPicker: React.FC<BigModelPickerProps> = ({ open, botName, v
               : 'This server has no model facts yet, so prices, context and speed stay blank rather than guessed.'}
           </p>
           {!phone && <Button onClick={onClose}>Cancel</Button>}
-          <Button variant="primary" onClick={use} disabled={unchanged} className={phone ? 'flex-1' : ''}>
-            {unchanged ? `Using ${selName}` : `Use ${selName}`}
+          <Button variant="primary" onClick={use} disabled={unchanged} className={phone ? 'flex-1 max-w-full' : 'max-w-full'}>
+            <span className="truncate">{unchanged ? `Using ${selName}` : `Use ${selName}`}</span>
           </Button>
         </footer>
       </div>
