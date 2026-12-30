@@ -1233,6 +1233,7 @@ async fn kwants_own_github_tools_go_through_the_pre_push_card() {
         records: Default::default(),
         kwnt_only: false,
         media: None,
+        sign_ins: None,
     };
     let session = kwnt::server::mcp_runtime::PermissionSession::new(env.a.clone(), "A".into(), "gh-turn".into(), ctx, None);
     env.state.mcp_sessions.lock().await.insert("gh-tok".into(), session);

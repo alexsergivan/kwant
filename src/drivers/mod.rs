@@ -1700,6 +1700,7 @@ pub(crate) mod tests {
             records: Default::default(),
             kwnt_only: false,
             media: None,
+            sign_ins: None,
         });
         i
     }

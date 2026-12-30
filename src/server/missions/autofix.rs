@@ -180,6 +180,9 @@ pub fn classify(source: &str, status: &str, text: &str) -> &'static str {
         // Claude, Codex or Grok couldn't be started, so nothing ran: often over in a minute (an
         // update replacing the program, a full memory), so wait instead of trying again at once
         (_, _) if crate::drivers::cli::ends_with_start_failure(&t) => "transient",
+        // The model declined the request: not the bot's doing, and not over in a minute. The person
+        // rewords it or picks another model, so nothing is planned ([`unanswered`])
+        (_, _) if crate::drivers::api::is_declined(&t) => "needs_input",
         // quota and auth before transient: "429 usage limit reached" won't pass in a minute, and
         // "401" next to "Reconnecting… timed out" is still a login problem
         (_, _) if is_quota(&t) => "quota",
@@ -254,6 +257,13 @@ pub(super) async fn failure_due(state: &AppState, task: &Task) -> Result<bool, D
     Ok(let_go.is_some_and(|e| e.kind == "released" && e.detail_value()["stopped"] != true && Utc::now() - e.created_at < Duration::minutes(PLAN_GRACE_MINUTES)))
 }
 
+/// What the person must do after the model declined a task's request ([`crate::drivers::api::is_declined`]).
+pub const DECLINED_FIX: &str = "Don't retry it unchanged: the same request will probably be declined again.";
+
+fn declined_fix(summary: &str, excerpt: Option<&str>) -> Option<&'static str> {
+    [Some(summary), excerpt].into_iter().flatten().any(crate::drivers::api::is_declined).then_some(DECLINED_FIX)
+}
+
 /// AutoFix's strategy for `failure`: its class's ([`strategy_for`]), except `none` for kwnt's own
 /// give-up on a busy browser step ([`busy_fix`]).
 fn strategy_of(failure: &Failure) -> &'static str {
@@ -278,9 +288,10 @@ async fn left_alone(state: &AppState, task: &Task) -> Option<&'static str> {
 }
 
 /// What the person must do for `failure` when AutoFix never retries it: the busy browser's fix,
-/// else its class's ([`fix_text`]).
+/// a declined request's, else its class's ([`fix_text`]).
 fn fix_of(failure: &Failure) -> Option<&'static str> {
-    busy_fix(&failure.summary, failure.excerpt.as_deref()).or_else(|| fix_text(&failure.class))
+    let (summary, excerpt) = (failure.summary.as_str(), failure.excerpt.as_deref());
+    busy_fix(summary, excerpt).or_else(|| declined_fix(summary, excerpt)).or_else(|| fix_text(&failure.class))
 }
 
 /// What the person must do when AutoFix stopped short of the retry budget.
@@ -737,8 +748,8 @@ pub async fn parked(state: &AppState, task: &Task) -> bool {
 /// failure at once; this only bounds a plan that never landed).
 const PLAN_GRACE_MINUTES: i64 = 10;
 
-/// Whether AutoFix plans nothing for a failure of `class`: the bot waits on the person, or the
-/// person stopped it.
+/// Whether AutoFix plans nothing for a failure of `class`: the bot waits on the person (or its model
+/// declined, which only the person can answer), or the person stopped it.
 fn unanswered(class: &str) -> bool {
     matches!(class, "needs_input" | crate::db::autofix::STOPPED_CLASS)
 }
@@ -1975,6 +1986,23 @@ mod tests {
         assert_eq!((strategy_of(&other), fix_of(&other)), ("wait_and_retry", None));
         let unknown = failure("unknown", "the claude driver failed: boom", None);
         assert_eq!((strategy_of(&unknown), fix_of(&unknown)), ("retry_same", None));
+    }
+
+    // declined-is-not-done: the same request is usually declined again, so only the person moves it
+    #[test]
+    fn a_declined_request_is_never_run_again() {
+        let said = "This request was declined by Claude Opus 5.5, so there's no answer. Word it differently, or pick another model for this bot.";
+        for text in [said.to_string(), crate::server::routes::routine_turn_error(said)] {
+            for source in ["turn", "routine", "handoff"] {
+                let class = classify(source, "error", &text);
+                assert!(unanswered(class), "{source}: {class}");
+                let f = failure(class, &text, Some(&text));
+                assert_eq!((strategy_of(&f), fix_of(&f)), ("none", Some(DECLINED_FIX)), "{source}");
+            }
+        }
+        // A waiting task and one the person declined a step of keep their own words
+        assert_eq!(fix_of(&failure("needs_input", "the bot is waiting on the person", None)), None);
+        assert_ne!(fix_of(&failure("denied", "denied: this request was declined by the person", None)), Some(DECLINED_FIX));
     }
 
     /// What a turn says when `name` couldn't be started, checked against the code that writes it: a
