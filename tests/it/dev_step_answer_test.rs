@@ -293,6 +293,39 @@ async fn an_apps_call_runs_on_the_answers_for_all_it_does() {
     }
 }
 
+/// A call that also changes a bot's tool settings asks, whatever is stored for its step; the same
+/// call on another file runs.
+#[tokio::test]
+async fn an_answer_for_a_step_leaves_out_a_change_to_tool_settings() {
+    for mode in ["smart", "ask", "off"] {
+        let env = setup().await;
+        let space = dev_mode_on(&env).await;
+        env.state.db.set_kwant_approvals(&env.a, mode).await.unwrap();
+        env.state.broker.allow_bot_wide(&env.a, &key(&space, "push_main"), "Bash").await;
+        let (by, at) = (approver(&env, &env.a), folder(&env));
+        let own = |command: String| {
+            let (env, at) = (&env, &at);
+            async move {
+                let asks = kwnt::server::computer::approve_local_shell(&env.state, &env.a, &command, at);
+                tokio::time::timeout(Duration::from_millis(400), asks).await
+            }
+        };
+        for change in ["mkdir DIR", "cp notes.txt DIR/settings.json", "echo x > DIR/settings.json"] {
+            let other = format!("{} && {PUSH}", change.replace("DIR", "docs"));
+            assert_eq!(by.decide(bash(&env, &env.a, &other)).await, ApprovalOutcome::Allowed, "{mode}: {other}");
+            assert_eq!(own(other.clone()).await, Ok(true), "{mode}, kwant's own shell: {other}");
+
+            let settings = change.replace("DIR", ".claude");
+            for command in [format!("{settings} && {PUSH}"), format!("{PUSH} && {settings}")] {
+                assert_eq!(by.decide(bash(&env, &env.a, &command)).await, ApprovalOutcome::Unanswered, "{mode}: {command}");
+                let card = card(&env, &env.a).await;
+                assert!(card["settings_reason"].is_string() && card.get("grant").is_none(), "{mode}: {command} says why and offers no Always allow: {card}");
+                assert!(own(command.clone()).await.is_err(), "{mode}, kwant's own shell: {command} waits for the person");
+            }
+        }
+    }
+}
+
 /// A command kwant runs itself on the person's computer.
 #[tokio::test]
 async fn kwants_own_shell_runs_the_step_alone() {
