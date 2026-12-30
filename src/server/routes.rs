@@ -5884,26 +5884,25 @@ pub(crate) async fn send_chat_inner(
     }
     payload.message_id = Some(reserved.clone());
     merge_meta(&mut payload.meta, Some(&json!({ crate::db::sent_once::CLIENT_MESSAGE_ID: client_id })));
-    let (sending, taken) = (state.clone(), key.clone());
-    let sent = to_its_end(async move {
-        let sent = send_chat_routed(sending.clone(), payload, from_person).await;
-        let saved = match sent.as_ref().ok().and_then(|j| j.0["user_message_id"].as_str()) {
-            Some(id) => Some(id.to_string()),
-            // A send that failed after saving the message still delivered it: keep the id taken
-            None => sending.db.get_message(&reserved).await.ok().flatten().map(|m| m.id),
-        };
-        sending.turns.board(|b| match &saved {
-            Some(id) => b.send_saved(&taken, id),
-            None => b.release_send(&taken),
-        });
+    // The bookkeeping goes on without the caller too, or the id would stay reserved
+    to_its_end(async move {
+        let sent = to_its_end(send_chat_routed(state.clone(), payload, from_person)).await.unwrap_or(Err(StatusCode::INTERNAL_SERVER_ERROR));
+        match sent.as_ref().ok().and_then(|j| j.0["user_message_id"].as_str()) {
+            Some(id) => state.turns.board(|b| b.send_saved(&key, id)),
+            None => {
+                let saved = state.db.get_message(&reserved).await.ok().flatten().is_some();
+                state.turns.board(|b| match (saved, sent.is_ok()) {
+                    (true, true) => b.send_saved(&key, &reserved),
+                    // Its message is in the chat but nobody answers it: sent again, it gets its turn
+                    (true, false) => b.send_failed(&key, &reserved),
+                    (false, _) => b.release_send(&key),
+                });
+            }
+        }
         sent
     })
-    .await;
-    sent.unwrap_or_else(|| {
-        // It broke off: the id is free again, unless its message was saved (then that one is found)
-        state.turns.board(|b| b.release_send(&key));
-        Err(StatusCode::INTERNAL_SERVER_ERROR)
-    })
+    .await
+    .unwrap_or(Err(StatusCode::INTERNAL_SERVER_ERROR))
 }
 
 /// What a send answers whose message arrived before (H3).
@@ -5925,14 +5924,15 @@ fn to_its_end<T: Send + 'static>(send: impl std::future::Future<Output = T> + Se
     async move { task.await.inspect_err(|e| tracing::error!("a send broke off: {e}")).ok() }
 }
 
-/// Whether kwant stopped between saving `m` and starting its turn, so nobody answers it: it is from
-/// before this start, nothing has taken it up since, and no bot nor kwant wrote in the chat after
-/// it. Sent again with the same text, that saved message gets its turn now
-/// ([`super::waiting::save_message`]).
+/// Whether `m` was saved but its turn never began, so nobody answers it: its send failed after
+/// saving it, or kwant stopped in between (it is from before this start). Nothing has taken it up
+/// since, and no bot nor kwant wrote in the chat after it. Sent again with the same text, that
+/// saved message gets its turn now ([`super::waiting::save_message`]).
 async fn cut_off_before_its_turn(state: &AppState, m: &Message, prompt: &str) -> Result<bool, StatusCode> {
     // Messages are timed to the second
     let before_this_start = m.created_at.is_some_and(|at| at.timestamp() < state.turns.started_at.timestamp());
-    if !before_this_start || m.text != prompt || state.turns.on_its_way(&m.id) {
+    let failed = state.turns.board(|b| b.left_without_turn(&m.id));
+    if !(before_this_start || failed) || m.text != prompt || state.turns.on_its_way(&m.id) {
         return Ok(false);
     }
     Ok(!state.db.answered_since(m).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?)

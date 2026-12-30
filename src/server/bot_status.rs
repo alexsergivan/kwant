@@ -225,6 +225,8 @@ pub struct Board {
     /// first. Not shown as held: the bot can take them, they only keep their place.
     releasing: Vec<HeldItem>,
     sent: HashMap<String, Sent>,
+    /// Messages whose send failed after it saved them, so no turn began ([`Self::send_failed`]).
+    without_turn: HashSet<String>,
     /// Bots whose status may have changed outside the event bus (a hold, a mark, a snooze).
     nudged: HashSet<String>,
     /// Tests: how long a held send's work between its release and its queue place takes (the
@@ -323,6 +325,19 @@ impl Board {
             s.message_id = message_id.to_string();
             s.saved = true;
         }
+        self.without_turn.remove(message_id);
+    }
+
+    /// The send failed after it saved its message as `message_id`: the id may be sent again, and
+    /// that saved message then gets its turn.
+    pub fn send_failed(&mut self, key: &str, message_id: &str) {
+        self.sent.remove(key);
+        self.without_turn.insert(message_id.to_string());
+    }
+
+    /// Whether the send of `message_id` failed after saving it ([`Self::send_failed`]).
+    pub fn left_without_turn(&self, message_id: &str) -> bool {
+        self.without_turn.contains(message_id)
     }
 
     /// The send failed before it was saved: the id may be sent again.
@@ -1819,6 +1834,18 @@ mod tests {
         b.send_saved("c1|m1", "msg2");
         b.release_send("c1|m1");
         assert!(b.reserve_send("c1|m1", at(1), "msg3").is_err(), "a saved send is never released");
+    }
+
+    #[test]
+    fn a_send_that_failed_after_saving_may_go_again_as_the_same_message() {
+        let mut b = Board::default();
+        assert!(b.reserve_send("c1|m1", at(0), "msg1").is_ok());
+        b.send_failed("c1|m1", "msg1");
+        assert!(b.left_without_turn("msg1"));
+        assert!(b.reserve_send("c1|m1", at(1), "msg1").is_ok());
+        b.send_saved("c1|m1", "msg1");
+        assert!(!b.left_without_turn("msg1"), "it has its turn now");
+        assert!(b.reserve_send("c1|m1", at(2), "msg1").is_err());
     }
 
     #[test]

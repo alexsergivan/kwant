@@ -170,7 +170,8 @@ pub(super) async fn save_message(
     extra: &MessageExtra,
 ) -> Result<Message, StatusCode> {
     let id = payload.message_id.as_deref();
-    // A restart cut the first send off after its message was saved: that message gets its turn now
+    // The first send failed, or a restart cut it off, after its message was saved: that message
+    // gets its turn now
     if let (Some(id), Some(_)) = (id, &payload.client_message_id) {
         if let Some(saved) = state.db.get_message(id).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)? {
             return Ok(saved);
