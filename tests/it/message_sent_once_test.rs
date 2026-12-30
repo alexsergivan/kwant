@@ -1,6 +1,7 @@
 //! a-message-sent-again-arrives-once: a send whose answer got lost is sent again with the same
 //! `client_message_id`. For 24 hours, also after a restart, it is the same message: one bubble, one
-//! run. A send whose caller hung up right after its message was saved still gets its turn.
+//! run. A send whose caller hung up right after its message was saved still gets its turn, and so
+//! does a message whose send failed after saving it, when it is sent again.
 
 use crate::common::*;
 use crate::retry_asks_first_test::on_db;
@@ -189,4 +190,45 @@ async fn a_message_a_restart_left_without_its_turn_gets_it_when_sent_again() {
     wait_reply(&env, &env.a, "answer so8").await;
     settled(&state).await;
     arrives_once(&env, &app, &state, chat, text, &left).await;
+}
+
+/// The send failed after its message was saved, so no turn began. Sent again, that saved message
+/// gets its turn, once.
+#[tokio::test]
+async fn a_message_whose_send_failed_after_it_was_saved_gets_its_turn_when_sent_again() {
+    let env = setup().await;
+    let thread = env.state.db.create_thread(&env.b, "The garden", "chat", None, "person").await.unwrap().id;
+    for (chat, tag) in [(("kwant_id", env.a.as_str()), "so9"), (("thread_id", thread.as_str()), "so10")] {
+        let text = format!("Water the plants REPLYTAG:{tag}");
+        let note = NewMessage {
+            channel_id: None,
+            direct_kwant_id: (chat.0 == "kwant_id").then(|| chat.1.to_string()),
+            sender_role: "system".into(),
+            sender_id: "system".into(),
+            text: "The garden is dry".into(),
+            reasoning_content: None,
+            tool_calls: None,
+            tokens_used: 0,
+        };
+        let extra = MessageExtra { thread_id: (chat.0 == "thread_id").then(|| chat.1.to_string()), meta: None };
+        let note = env.state.db.insert_message_with(&note, &extra).await.unwrap();
+        let mut reply = body(chat, &text);
+        reply["reply_to_message_id"] = json!(note.id);
+        // Which message it replies to is written right after the message itself
+        on_db(&env, "CREATE TRIGGER no_reply_to BEFORE UPDATE OF reply_to_message_id ON messages BEGIN SELECT RAISE(ABORT, 'full'); END").await;
+        for _ in 0..2 {
+            let (s, v) = call(&env.app, "POST", "/api/chat/send", Some(reply.clone())).await;
+            assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "{v}");
+        }
+        on_db(&env, "DROP TRIGGER no_reply_to").await;
+        let (theirs, replies) = chat_holds(&env, chat.1).await;
+        assert_eq!((theirs.len(), replies), (1, 0), "saved once, not answered in {chat:?}");
+
+        let (s, v) = call(&env.app, "POST", "/api/chat/send", Some(reply)).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        assert_eq!((v["status"].as_str(), v["user_message_id"].as_str()), (Some("dispatched"), Some(theirs[0].as_str())), "{v}");
+        wait_reply(&env, chat.1, &format!("answer {tag}")).await;
+        settled(&env.state).await;
+        arrives_once(&env, &env.app, &env.state, chat, &text, &theirs[0]).await;
+    }
 }
