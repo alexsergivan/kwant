@@ -6,6 +6,7 @@
 #![allow(clippy::result_large_err)]
 
 use super::busy_retry::Ended;
+use super::kept_messages::Fix;
 use super::AppState;
 use crate::db::continuity::{
     self as store, Memory, MemoryError, SearchFilter, SearchHit, MAX_INSTRUCTIONS_CHARS,
@@ -3257,7 +3258,8 @@ async fn saved_blocked(state: &AppState, kwant_id: &str, context: &str, reply: &
 }
 
 /// What a turn of `kwant_id` in `context_id` that ended with `outcome` tells the person (33e):
-/// a failed turn "<bot> stopped"; a completed one "<bot> is blocked" when its reply ends Blocked,
+/// a failed turn "<bot> stopped", or what the bot waits for when the person's message is kept until
+/// an account works again; a completed one "<bot> is blocked" when its reply ends Blocked,
 /// else "<bot> replied" (with its `Done:` line as the body when it has one). A completed turn
 /// `turn_id` whose plain reply only handed work on (with the `delegate` tool, or a team lead's
 /// @mentions) says so: "<bot> handed “<task>” to <teammate>" (pushes-say-what,
@@ -3272,6 +3274,18 @@ pub async fn turn_ended(
     turn_id: Option<&str>,
 ) -> Option<Notification> {
     if outcome == "failed" {
+        if let Some(fix) = turn_id.and_then(super::kept_messages::waits_for) {
+            let (what, how) = match fix {
+                Fix::SignIn => ("a sign-in", "sign in again"),
+                Fix::NewKey => ("a new key", "update the key"),
+            };
+            return Some(
+                turn_note(state, "turn_stopped", kwant_id, context_id, |name, _| {
+                    (format!("{name} is waiting for {what}"), format!("Open kwant and {how}. {name} answers your message after that."))
+                })
+                .await,
+            );
+        }
         return Some(
             turn_note(state, "turn_stopped", kwant_id, context_id, |name, where_| {
                 (format!("{name} stopped"), format!("{name} couldn't finish in {where_}. Open kwant to retry."))

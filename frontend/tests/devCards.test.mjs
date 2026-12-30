@@ -105,6 +105,13 @@ test('the floor parser forces needs_backup for destructive and migration deploys
   assert.equal(m.parseProdFloor({ source: 'local_shell' }), null);
 });
 
+test('floor rows with the same label each have a key of their own', () => {
+  const d = m.parseProdFloor({ prod_floor: { kind: 'destructive', blast: [['Data', 'a'], ['Also', 'b.'], ['Also', 'c.'], ['Also', 'd.']], backup: {} } });
+  const out = html(m.ProdFloorCard, { id: 'a1', floor: d, bot: 'Pixel', command: 'x', cwd: null, onResolve() {} });
+  assert.deepEqual([...out.matchAll(/data-blast-row="([^"]*)"/g)].map((r) => r[1]), ['Data', 'Also', 'Also 2', 'Also 3']);
+  assert.equal(out.match(/<dt[^>]*>Also<\/dt>/g)?.length, 3, 'the label stays the same');
+});
+
 // ---------------------------------------------------------------------------------------------------
 // Verified sticker (§3.6 item 14)
 
@@ -965,7 +972,7 @@ test('22f: a refused save keeps the field open with the server’s reason; an ol
   await typeInto(host.querySelector('[data-floor-command] input'), 'x');
   await click(host.querySelector('[data-floor-command-save]'));
   assert.match(host.querySelector('[data-floor-command] [role=alert]').textContent, /at most 2000 characters/);
-  assert.equal(host.querySelector('[data-floor-command] input').getAttribute('aria-invalid'), 'true');
+  assert.equal(host.querySelector('[data-floor-command] input').getAttribute('aria-invalid'), null, 'the save failed, the command isn’t wrong');
   assert.ok(host.querySelector('[data-floor-skip-open]'), '0.12.14: destructive too can be allowed without a backup');
 
   const host2 = await mount(m.ModernApprovalCard, { approval: fx.FLOOR_NO_COMMAND, onResolve() {}, onSetCommand: async () => {}, onLoadBackup: async () => null });

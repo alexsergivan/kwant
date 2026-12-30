@@ -53,6 +53,7 @@ install() {
 }
 
 sha() { sha256sum "$1" | awk '{print $1}'; }
+inode() { stat -c %i "$1"; }
 health() { curl -fsS --max-time 3 http://127.0.0.1:18799/api/health 2>/dev/null | grep -q '"app":"kwnt"'; }
 v1=$(cd /tmp && tar -xzf /t/release/good/kwnt-linux-*.tar.gz kwnt -O | sha256sum | awk '{print $1}')
 v2=$(cd /tmp && tar -xzf /t/release/v2/kwnt-linux-*.tar.gz kwnt -O | sha256sum | awk '{print $1}')
@@ -92,8 +93,28 @@ i=0
 while [ ! -s "$home/.kwnt/setup.log" ] && [ "$i" -lt 30 ]; do sleep 1; i=$((i + 1)); done
 check "kwnt setup ran in the background" [ -s "$home/.kwnt/setup.log" ]
 
+echo "- running it again with the same version leaves the program alone, so its setcap stays"
+file1=$(inode "$home/.local/bin/kwnt")
+install good
+check "the program is still the same file" [ "$(inode "$home/.local/bin/kwnt")" = "$file1" ]
+check "/api/health answers after the same version" health
+pid0=$pid1
+pid1=$(cat "$home/.kwnt/kwnt.pid")
+check "kwnt was restarted all the same" [ "$pid1" != "$pid0" ]
+
+echo "- when the two can't be compared, the program is replaced"
+mkdir -p /tmp/nocmp
+printf '#!/bin/sh\nexit 127\n' >/tmp/nocmp/cmp
+chmod 755 /tmp/nocmp/cmp
+install good /tmp/nocmp:
+check "without cmp it is a new file" [ "$(inode "$home/.local/bin/kwnt")" != "$file1" ]
+check "without cmp it is the released binary" [ "$(sha "$home/.local/bin/kwnt")" = "$v1" ]
+pid1=$(cat "$home/.kwnt/kwnt.pid")
+
 echo "- running it again upgrades in place"
+file1=$(inode "$home/.local/bin/kwnt")
 install v2
+check "another version is a new file" [ "$(inode "$home/.local/bin/kwnt")" != "$file1" ]
 check "the binary is the new one" [ "$(sha "$home/.local/bin/kwnt")" = "$v2" ]
 check "/api/health answers" health
 pid2=$(cat "$home/.kwnt/kwnt.pid")
@@ -212,6 +233,29 @@ check "/api/health answers" health
 check "the downgrade back to v1 replaced the binary" [ "$(sha "$home/.local/bin/kwnt")" = "$v1" ]
 check "the link is printed" grep -Eq "$link_line" /tmp/out
 kill "$(cat "$home/unit.pid")" 2>/dev/null || true
+stop_all
+
+echo "- kwnt can't use ports 80 and 443: it says what is enough"
+# A service that never comes up, and a sleep that doesn't wait, so the minute of tries is over at once
+mkdir -p /tmp/down /tmp/quick
+printf '#!/bin/sh\nexit 0\n' >/tmp/down/systemctl
+printf '#!/bin/sh\nexit 0\n' >/tmp/quick/sleep
+chmod 755 /tmp/down/systemctl /tmp/quick/sleep
+printf 'KWNT_DOMAIN=kwant.example.com\n' >"$home/.kwnt/kwnt.env"
+chown tester "$home/.kwnt/kwnt.env"
+rm -f "$home/.kwnt/kwnt.pid"
+needs="kwant install: kwant was installed but didn't start. For HTTPS on kwant.example.com it needs ports 80 and 443: run sudo setcap cap_net_bind_service=+ep $home/.local/bin/kwnt,"
+rc=0
+install good /tmp/down:/tmp/quick:/tmp/stubs: || rc=$?
+check "with a service the install fails" [ "$rc" -ne 0 ]
+check "with a service setcap is enough" grep -qxF "$needs and kwant starts by itself within a few seconds. See what it says with: journalctl --user -u kwnt. When it's up, run: $home/.local/bin/kwnt signin-link" /tmp/out
+rc=0
+# Port 18080 is taken by the mock release server, so this kwnt stops at once
+(export KWNT_HTTP_PORT=18080 && install good /tmp/quick:) || rc=$?
+check "in the background the install fails" [ "$rc" -ne 0 ]
+check "in the background it is run again after setcap" grep -qxF "$needs then run this again. See what it says with: tail $home/.kwnt/kwnt.log" /tmp/out
+stop_all
+rm -f "$home/.kwnt/kwnt.env" "$home/.kwnt/kwnt.pid"
 
 echo "- never sudo"
 check "sudo was never called" [ ! -e /tmp/sudo-called ]

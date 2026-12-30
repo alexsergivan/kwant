@@ -26,7 +26,7 @@ const h = m.React.createElement;
 // The two real sentences, word for word: `outward_line` (src/server/restart_resume.rs) and `ask_line` for
 // `Exit::Outward` (src/server/busy_retry.rs).
 const RESTART = (n) => `${n}'s reply was cut off when kwant restarted, in the middle of sending a message on Slack, which may already have gone out. kwant won't run it again by itself. Check whether it went out, then tell ${n} in the chat whether to do it again.`;
-const BUSY = (n) => `${n}'s browser step \`browser_act\` failed because the browser was busy, and it may reach outside (a send, a post, a payment), so kwant won't run it again by itself. Check whether it went through, then tell ${n} in the chat whether to do it again.`;
+const BUSY = (n) => `${n}'s browser step failed because the browser was busy, and it may reach outside (a send, a post, a payment), so kwant won't run it again by itself. Check whether it went through, then tell ${n} in the chat whether to do it again.`;
 const LONG = "Professor Maximilian O'Neil-Featherstone";
 
 const item = (over = {}) => ({ kind: 'stopped', id: 'w1', kwant_id: 'ann', kwant_name: 'Ann', title: 'Ann stopped.', summary: 'Ann stopped.', status: 'open',

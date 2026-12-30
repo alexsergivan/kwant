@@ -110,7 +110,7 @@ async fn page_call(page: &Router, method: &str, uri: &str, body: Option<Value>, 
 /// Ann as a customer of bot A.
 async fn a_customer(env: &Env, tg: &MockTelegram, n: u32) -> Who {
     let bot = tg.bot(n);
-    ok(env, "PUT", &format!("{CUSTOMERS}/token"), json!({"token": bot.token})).await;
+    ok(env, "PUT", &format!("{CUSTOMERS}/token"), json!({"token": bot.token, "accept_risk": true})).await;
     let v = ok(env, "PATCH", CUSTOMERS, json!({"kwant_id": env.a})).await;
     assert_eq!(v["state"], "on", "{v}");
     tg.wait_call(&bot, "getUpdates", |_| true).await;
@@ -349,7 +349,7 @@ async fn goes_quiet(env: &Env, chat: &str) {
     let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect(&format!("sqlite://{}", path.display())).await.unwrap();
     for m in common::messages(env, chat).await {
         let at = m.created_at.unwrap() - chrono::Duration::hours(3);
-        sqlx::query("UPDATE messages SET created_at = ? WHERE id = ?").bind(at).bind(&m.id).execute(&pool).await.unwrap();
+        sqlx::query("UPDATE messages SET created_at = datetime(?) WHERE id = ?").bind(at).bind(&m.id).execute(&pool).await.unwrap();
     }
     pool.close().await;
 }
