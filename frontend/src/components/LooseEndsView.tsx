@@ -1027,7 +1027,7 @@ export const LooseSources: React.FC<{
                     </button>
                     {confirmRemove === s.id ? (
                       <>
-                        <button type="button" disabled={busy !== null} onClick={() => run(s, 'remove')} className={`${actionBtn} bg-bad-soft hover:bg-bad/25 text-bad`}>
+                        <button type="button" disabled={busy !== null} onClick={() => run(s, 'remove')} className={`${actionBtn} bg-bad-soft kw-hover-bad text-bad`}>
                           <Trash2 size={13} aria-hidden="true" /> Remove it and its cases
                         </button>
                         <button type="button" onClick={() => setConfirmRemove(null)} className={quietBtn}>

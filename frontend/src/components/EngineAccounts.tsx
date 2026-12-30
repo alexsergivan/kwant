@@ -947,7 +947,7 @@ const AccountRow: React.FC<{
                   type="button"
                   disabled={busy}
                   onClick={() => run(() => profilesApi.remove(p.id))}
-                  className={`${smallBtn} border-bad/40 bg-bad/15 text-bad hover:bg-bad/25`}
+                  className={`${smallBtn} border-bad/40 bg-bad/15 text-bad kw-hover-bad`}
                 >
                   Remove
                 </button>

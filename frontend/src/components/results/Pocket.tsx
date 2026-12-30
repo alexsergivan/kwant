@@ -709,7 +709,7 @@ const ConfirmBox: React.FC<{ block: PocketBlock; kind: 'stop' | 'end'; busy: boo
           type="button"
           onClick={onYes}
           disabled={busy}
-          className={`inline-flex items-center justify-center gap-1.5 rounded-xl bg-bad-soft px-3.5 font-semibold text-bad hover:bg-bad/25 disabled:opacity-60 kw-focus ${BTN}`}
+          className={`inline-flex items-center justify-center gap-1.5 rounded-xl bg-bad-soft px-3.5 font-semibold text-bad kw-hover-bad disabled:opacity-60 kw-focus ${BTN}`}
         >
           {busy ? <Loader2 size={14} className="motion-safe:animate-spin" aria-hidden="true" /> : <Square size={14} aria-hidden="true" />}
           {kind === 'end' ? (made ? 'End it' : 'End and show winners') : 'Stop the quiz'}
@@ -1177,7 +1177,7 @@ const ResultsDeleteConfirm: React.FC<{ block: PocketBlock; busy: boolean; onYes:
         <strong className="font-semibold">{RESULTS_DELETE.q}</strong> {RESULTS_DELETE.text(block)}
       </p>
       <div className="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap">
-        <button type="button" onClick={onYes} disabled={busy} className={`inline-flex items-center justify-center gap-1.5 rounded-xl bg-bad-soft px-3.5 font-semibold text-bad hover:bg-bad/25 disabled:opacity-60 kw-focus ${BTN}`} data-action="delete-yes">
+        <button type="button" onClick={onYes} disabled={busy} className={`inline-flex items-center justify-center gap-1.5 rounded-xl bg-bad-soft px-3.5 font-semibold text-bad kw-hover-bad disabled:opacity-60 kw-focus ${BTN}`} data-action="delete-yes">
           {busy && <Loader2 size={14} className="motion-safe:animate-spin" aria-hidden="true" />}
           {RESULTS_DELETE.yes}
         </button>

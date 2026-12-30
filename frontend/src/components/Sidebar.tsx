@@ -1818,7 +1818,7 @@ const MemberSheet: React.FC<{
               <button type="button" onClick={onClose} className="rounded-lg border border-zinc-700 px-3 py-2 text-ui text-zinc-200 hover:bg-zinc-800">
                 Cancel
               </button>
-              <button type="button" onClick={onRemove} className="rounded-lg bg-bad-soft px-3 py-2 text-ui font-medium text-bad hover:bg-bad/25">
+              <button type="button" onClick={onRemove} className="rounded-lg bg-bad-soft px-3 py-2 text-ui font-medium text-bad kw-hover-bad">
                 Remove
               </button>
             </div>

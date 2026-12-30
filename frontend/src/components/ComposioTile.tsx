@@ -54,7 +54,7 @@ const btn =
 const quietBtn = `${btn} border border-zinc-700 bg-zinc-800/80 text-zinc-100 hover:bg-zinc-700 hover:border-zinc-600`;
 const primaryBtn = `${btn} border border-sky-600 bg-sky-600 text-white hover:bg-sky-700`;
 const roseBtn = `${btn} border border-zinc-700 bg-transparent text-bad hover:bg-bad/10 hover:border-bad/40`;
-const roseFill = `${btn} border border-bad bg-bad-soft text-bad hover:bg-bad/25`;
+const roseFill = `${btn} border border-bad bg-bad-soft text-bad kw-hover-bad`;
 const field =
   'w-full min-h-[40px] px-3 py-1.5 bg-zinc-950 border border-zinc-700 rounded-[10px] text-ui text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-sky-400 focus:ring-[3px] focus:ring-sky-400/25';
 

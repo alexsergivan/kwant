@@ -830,7 +830,7 @@ export const LetterDetail: React.FC<LetterDetailProps> = ({ view, loading, error
                         <div role="group" aria-label="Delete this letter" className="rounded-lg border border-bad/30 bg-bad/5 p-3 space-y-2" data-confirm-delete>
                           <p className="text-meta text-bad">Delete this letter, its pages, everything read from it and its reminders? This can’t be undone.</p>
                           <div className="flex flex-wrap gap-2">
-                            <button type="button" disabled={acting} onClick={() => (setConfirmDelete(false), onDelete())} className={`${actionBtn} bg-bad-soft hover:bg-bad/25 text-bad`}>
+                            <button type="button" disabled={acting} onClick={() => (setConfirmDelete(false), onDelete())} className={`${actionBtn} bg-bad-soft kw-hover-bad text-bad`}>
                               <Trash2 size={13} aria-hidden="true" /> Delete it
                             </button>
                             <button type="button" onClick={() => setConfirmDelete(false)} className={quietBtn}>

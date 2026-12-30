@@ -984,7 +984,7 @@ const RemoveDialog: React.FC<{ w: Worktree; bot: string | null; home: string | n
           type="button"
           onClick={go}
           disabled={saving || (needsForce && !force)}
-          className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 h-9 text-ui font-medium text-bad bg-bad-soft hover:bg-bad/25 disabled:bg-bad-soft/60 disabled:text-bad/50 disabled:cursor-not-allowed ${ring}`}
+          className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 h-9 text-ui font-medium text-bad bg-bad-soft kw-hover-bad disabled:bg-bad-soft/60 disabled:text-bad/50 disabled:cursor-not-allowed ${ring}`}
           data-wt-remove
         >
           {saving && <Loader2 size={14} className="motion-safe:animate-spin" aria-hidden="true" />}

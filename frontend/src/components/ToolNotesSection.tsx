@@ -445,7 +445,7 @@ export const NoteRow: React.FC<NoteRowProps> = ({ n, now, phone, readOnly, mode,
                 <button type="button" className={`${quietBtn} ${phone ? 'flex-1 min-h-[44px]' : ''}`} onClick={() => onMode('view')} autoFocus>
                   Cancel
                 </button>
-                <button type="button" className={`${btn} min-h-[30px] px-3 bg-bad-soft text-bad hover:bg-bad/25 ${phone ? 'flex-1 min-h-[44px]' : ''}`} onClick={() => onDelete(n)} data-confirm-delete>
+                <button type="button" className={`${btn} min-h-[30px] px-3 bg-bad-soft text-bad kw-hover-bad ${phone ? 'flex-1 min-h-[44px]' : ''}`} onClick={() => onDelete(n)} data-confirm-delete>
                   Delete
                 </button>
               </div>

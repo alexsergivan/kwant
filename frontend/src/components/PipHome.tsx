@@ -802,7 +802,7 @@ function RemovePipDialog({ name, onRemove }: { name: string; onRemove: () => Pro
         {error && <p role="alert" className="mt-2 text-ui text-bad">{error}</p>}
         <div className="mt-4 flex justify-end gap-2">
           <button type="button" data-cancel onClick={close} className={`${DIALOG_BTN} border border-hairline-strong text-zinc-100 hover:bg-ink/5`}>Keep {name}</button>
-          <button type="button" disabled={busy} onClick={() => void go()} className={`${DIALOG_BTN} bg-bad-soft font-medium text-bad hover:bg-bad/25 disabled:opacity-60`} data-pip-remove>
+          <button type="button" disabled={busy} onClick={() => void go()} className={`${DIALOG_BTN} bg-bad-soft font-medium text-bad kw-hover-bad disabled:opacity-60`} data-pip-remove>
             {busy ? 'Removing…' : `Remove ${name}`}
           </button>
         </div>

@@ -506,7 +506,7 @@ const ImportTab: React.FC<TabProps> = ({ space, kwants, onOpenImport, onImported
             </p>
             <div className="flex flex-wrap gap-2">
               <button type="button" onClick={() => setConfirm(null)} className={rowBtn}>Keep them</button>
-              <button type="button" onClick={() => undo(confirm.record, true)} className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-meta font-medium text-bad bg-bad-soft hover:bg-bad/25">
+              <button type="button" onClick={() => undo(confirm.record, true)} className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-meta font-medium text-bad bg-bad-soft kw-hover-bad">
                 Undo anyway
               </button>
             </div>
@@ -678,7 +678,7 @@ const GeneralTab: React.FC<Props> = ({ space, spaces, kwants, teams, onSpaceSave
                 type="button"
                 onClick={archive}
                 disabled={archiving}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-meta font-medium text-bad bg-bad-soft hover:bg-bad/25 disabled:opacity-50"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-meta font-medium text-bad bg-bad-soft kw-hover-bad disabled:opacity-50"
               >
                 {archiving && <Loader2 size={12} className="animate-spin motion-reduce:animate-none" />}
                 Archive {space.name}
