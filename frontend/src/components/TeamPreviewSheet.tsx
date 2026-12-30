@@ -64,6 +64,7 @@ import {
   slugHandle,
   sizeNote,
   sourceName,
+  routinesOf,
   summaryLine,
   swapRole,
   teamsApi,
@@ -800,6 +801,7 @@ const Sheet: React.FC<TeamPreviewSheetProps> = ({
     </section>
   );
 
+  const routines = t ? routinesOf(t) : [];
   const comesSec = t && !isD && (
     <section className={SEC} aria-labelledby={`${titleId}-comes`}>
       <h4 className={H} id={`${titleId}-comes`}>
@@ -840,21 +842,24 @@ const Sheet: React.FC<TeamPreviewSheetProps> = ({
             </li>
           );
         })}
-        {t.routine && (
-          <li className="flex items-start gap-2.5">
+        {routines.map((r) => (
+          <li key={r.name} className="flex items-start gap-2.5">
             <Clock size={14} className="mt-0.5 shrink-0 text-zinc-400" aria-hidden="true" />
             <div className="min-w-0">
               <p className="flex flex-wrap items-center gap-2 text-ui leading-[18px]">
-                <span className="font-semibold text-zinc-50">{t.routine.name}</span>
+                <span className="font-semibold text-zinc-50">{r.name}</span>
                 <span className="inline-flex items-center h-[18px] px-1.5 rounded-[5px] text-meta font-medium text-zinc-300 bg-ink/[.06]">Off</span>
               </p>
               <p className="text-meta text-zinc-400">
-                {t.routine.when} · {botNameByKey(t, names, t.routine.bot)}. Turn it on in Routines when you want it.
+                {r.when} · {botNameByKey(t, names, r.bot)}
+                {routines.length === 1 && '. Turn it on in Routines when you want it.'}
               </p>
             </div>
           </li>
-        )}
+        ))}
       </ul>
+      {/* Several routines: said once, under the list. ml-6 lines it up with the rows' text. */}
+      {routines.length > 1 && <p className="mt-3 ml-6 text-meta text-zinc-400">Turn them on in Routines when you want them.</p>}
     </section>
   );
 

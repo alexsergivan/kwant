@@ -318,7 +318,8 @@ export const UndoTeamConfirm: React.FC<{
   handle: string;
   botNames: string[];
   skills: number;
-  routine: boolean;
+  /** Every routine of the team's new bots. The server doesn't say which are on, so the line can't say "(off)". */
+  routines: number;
   messages: number;
   /** The team's name: only for a server older than 0.7.6 that doesn't send `archivedChat`. */
   teamName: string;
@@ -336,7 +337,7 @@ export const UndoTeamConfirm: React.FC<{
   error?: string | null;
   onKeep: () => void;
   onUndo: () => void;
-}> = ({ label, handle, botNames, skills, routine, messages, teamName, archivedChat, alsoIn = [], editedSkills = [], busy, error, onKeep, onUndo }) => {
+}> = ({ label, handle, botNames, skills, routines, messages, teamName, archivedChat, alsoIn = [], editedSkills = [], busy, error, onKeep, onUndo }) => {
   const archivedAs = archivedChatLine(archivedChat, messages, teamName);
   const phone = useMedia(PHONE_QUERY);
   const ref = useRef<HTMLDivElement>(null);
@@ -367,7 +368,7 @@ export const UndoTeamConfirm: React.FC<{
               {plural(botNames.length, 'bot')}: {botNames.join(', ')}
             </li>
             <li>{plural(skills, 'skill')}</li>
-            {routine && <li>1 routine (off)</li>}
+            {routines > 0 && <li>{plural(routines, 'routine')}</li>}
             <li>the @{handle} handle</li>
           </ul>
           {alsoIn.map((a) => (
