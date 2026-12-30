@@ -1438,6 +1438,21 @@ mod tests {
         }
     }
 
+    /// The same in more cases, and a key there still raises.
+    #[test]
+    fn ordinary_words_stay_quiet_in_more_cases() {
+        for text in [
+            "Use `Bearer <token>`: restart the app",
+            "Set the header to `Bearer $TOKEN`:\nrestart the app after that.",
+        ] {
+            assert!(real_secret(text, &mask(text), &mask).is_none(), "{text}");
+        }
+        for text in ["Use `Bearer <token>`: tulip7 is the key", "Use Bearer dHVsaXA6dHVsaXA3OTE= and restart"] {
+            let (shown, _) = real_secret(text, &mask(text), &mask).expect("a real key");
+            assert!(!shown.contains("tulip7") && !shown.contains("dHVs") && shown.contains("[redacted]"), "{shown}");
+        }
+    }
+
     #[test]
     fn short_numbers_are_not_keys() {
         for p in ["40", "40ms", "512kb", "123456", "7s", "40,", "30sec"] {

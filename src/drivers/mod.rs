@@ -10,6 +10,7 @@ pub mod mac_local;
 pub mod model_catalog;
 pub mod plain_at;
 pub mod plan;
+mod session_files;
 #[cfg(windows)]
 pub(crate) mod win_job;
 
@@ -1700,6 +1701,7 @@ pub(crate) mod tests {
             records: Default::default(),
             kwnt_only: false,
             media: None,
+            sign_ins: None,
         });
         i
     }
