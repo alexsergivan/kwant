@@ -174,6 +174,11 @@ describe('red buttons with the mouse on them', { skip }, () => {
       if (phone.place[1] < 44) low.push(`${phone.place[1]} px in ${files}: "${classes}"`);
       assert.ok(rest.place[1] < 44, `${files}: ${rest.place[1]} px high on a wide screen`);
     }
+    // And the calm button beside three of them, so that the safe choice is never the smaller target
+    for (const [file, own, some] of [['EngineAccounts', 'bg-zinc-800/70', 'some'], ['DelegationCard', 'bg-sky-500/10', 'every'], ['ThreadBar', 'bg-zinc-800/80', 'every']]) {
+      const beside = pressed.filter((b) => b.file === `components/${file}.tsx` && b.classes.split(' ').includes(own));
+      if (!beside.length || !beside[some]((b) => b.classes.split(' ').includes('max-sm:min-h-[44px]'))) low.push(`the calm button (${own}) beside it in ${file}`);
+    }
     assert.deepEqual(low, []);
   });
 
