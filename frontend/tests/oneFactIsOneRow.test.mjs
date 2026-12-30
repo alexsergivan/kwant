@@ -21,7 +21,7 @@ describe('one fact is one row in Needs you', { skip, concurrency: 3 }, () => {
   before(async () => {
     assert.ok(chrome, 'no Chrome or Chromium on this computer: set CHROMIUM to its path');
     // The browser comes last, so nothing that fails here leaves it open.
-    [built, fixtures] = await Promise.all([buildApp(undefined, { dev: true }), loadBundled(`export { INBOX_FIXTURE, INBOX_FIXTURE_EMPTY } from './src/api/inbox';`)]);
+    [built, fixtures] = await Promise.all([buildApp(undefined, undefined, { dev: true }), loadBundled(`export { INBOX_FIXTURE, INBOX_FIXTURE_EMPTY } from './src/api/inbox';`)]);
     browser = await chromium.launch({ executablePath: chrome, args: ['--no-sandbox'] });
   });
   after(() => browser?.close());
