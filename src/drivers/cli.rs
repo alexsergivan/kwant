@@ -449,9 +449,45 @@ pub const GROK_DISALLOWED_TOOLS: &[&str] = &["SchedulerCreate", "SchedulerDelete
 /// drops and would stop every turn.
 pub const CODEX_DISABLED_FEATURES: &[&str] = &["in_app_local_automation", "memories"];
 
+/// claude's second shell on Windows. kwant's bots run their commands in Git's bash, so it is off
+/// there, with Git installed or not. Goes with the hooks' form on Windows (`cli_hooks::settings`):
+/// change both or neither.
+const CLAUDE_POWERSHELL: &str = "PowerShell";
+
+/// Tells claude on Windows which bash is Git's (it also looks for one itself).
+const CLAUDE_BASH_ENV: &str = "CLAUDE_CODE_GIT_BASH_PATH";
+
+/// On Windows, Git's bash, when it is there: claude runs a bot's commands in it, as kwant's own
+/// shell does. `None` on other systems, where claude uses the system's bash.
+fn claude_bash() -> Option<std::path::PathBuf> {
+    #[cfg(windows)]
+    return crate::tools::shell::git_bash();
+    #[cfg(not(windows))]
+    None
+}
+
 /// One `--disallowedTools` value: claude reads a comma-separated list.
 pub fn claude_disallowed_args() -> [String; 2] {
-    ["--disallowedTools".into(), CLAUDE_DISALLOWED_TOOLS.join(",")]
+    claude_disallowed_on(cfg!(windows))
+}
+
+/// [`claude_disallowed_args`] on Windows or not, so both are tested everywhere.
+fn claude_disallowed_on(windows: bool) -> [String; 2] {
+    let more = windows.then_some(CLAUDE_POWERSHELL);
+    ["--disallowedTools".into(), CLAUDE_DISALLOWED_TOOLS.iter().copied().chain(more).collect::<Vec<_>>().join(",")]
+}
+
+/// The prompt's line for a claude turn with its own tools on a Windows computer without Git's bash:
+/// it has no shell, so the bot can tell the person what to install.
+fn no_shell_line(windows: bool, gits_bash: bool, own_tools: bool) -> String {
+    if !windows || gits_bash || !own_tools {
+        return String::new();
+    }
+    format!(
+        "\n\nThis computer has no shell for you yet, so you can't run commands (Bash); your other tools work. \
+When a step needs a command, tell the person: {}",
+        crate::tools::shell::GIT_MISSING
+    )
 }
 
 pub fn grok_disallowed_args() -> [String; 2] {
@@ -2314,6 +2350,13 @@ impl Driver for CliDriver {
                 }
                 // kwnt's routines and teammates, never claude's own scheduler or sessions
                 cmd.args(claude_disallowed_args());
+                // The bash kwant found, so both use the same one. A VM turn has the VM's own
+                let gits_bash = if isolated.is_none() { claude_bash() } else { None };
+                if let Some(bash) = &gits_bash {
+                    cmd.env(CLAUDE_BASH_ENV, bash);
+                }
+                let own_tools = !input.no_tools && !input.mcp.as_ref().is_some_and(|c| c.kwnt_only);
+                let no_shell = no_shell_line(cfg!(windows) && isolated.is_none(), gits_bash.is_some(), own_tools);
                 if input.no_tools || input.mcp.as_ref().is_some_and(|c| c.kwnt_only) {
                     // No built-in tools or skills; no MCP server either, as `input.mcp` is None.
                     // B1: a customer's turn keeps only kwnt's own servers (`--strict-mcp-config`
@@ -2402,7 +2445,7 @@ impl Driver for CliDriver {
                         }
                     }
                 }
-                cmd.arg("--append-system-prompt").arg(claude_system_prompt(&system_prompt, &input));
+                cmd.arg("--append-system-prompt").arg(claude_system_prompt(&system_prompt, &input) + &no_shell);
                 // JSON lines as claude works, ending in one result that tells a usage limit or
                 // sign-out apart from a reply; partial messages keep a long answer from looking stalled
                 cmd.arg("--output-format").arg("stream-json").arg("--verbose").arg("--include-partial-messages");
@@ -3449,6 +3492,28 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             let table: toml::Table = pair.parse().unwrap();
             assert_eq!(table["features"].as_table().unwrap().values().next(), Some(&toml::Value::Boolean(false)), "{pair}");
         }
+    }
+
+    #[test]
+    fn claude_runs_commands_in_bash_only_on_windows_too() {
+        let off = |windows: bool| claude_disallowed_on(windows)[1].split(',').map(str::to_string).collect::<Vec<_>>();
+        assert!(off(true).contains(&"PowerShell".to_string()), "with Git's bash or without");
+        assert_eq!(off(false), CLAUDE_DISALLOWED_TOOLS, "Linux and Mac: as before");
+        assert!(!off(true).contains(&"Bash".to_string()));
+        for tool in CLAUDE_DISALLOWED_TOOLS {
+            assert!(off(true).contains(&tool.to_string()), "{tool}");
+        }
+        assert_eq!(claude_disallowed_args(), claude_disallowed_on(cfg!(windows)));
+        assert!(cfg!(windows) || claude_bash().is_none());
+    }
+
+    #[test]
+    fn a_claude_bot_without_gits_bash_can_say_what_to_install() {
+        let line = no_shell_line(true, false, true);
+        assert!(line.contains(crate::tools::shell::GIT_MISSING), "{line}");
+        assert_eq!(no_shell_line(true, true, true), "", "Git's bash is there");
+        assert_eq!(no_shell_line(false, false, true), "", "Linux, Mac and a VM have their own bash");
+        assert_eq!(no_shell_line(true, false, false), "", "a turn without claude's own tools");
     }
 
     #[test]
