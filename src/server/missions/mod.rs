@@ -258,6 +258,9 @@ async fn after_move(state: &AppState, task: &Task, to: &str, actor: Actor) {
     if to == "ready" {
         listener::kick_handoff(state, task);
     }
+    if matches!(to, "verified" | "cancelled") {
+        listener::close_what_it_asked(state, task, to);
+    }
     // The Swarm Auditor challenges a high-impact or low-confidence task in review (on unless the person saved it off; capped per day)
     if to == "review" {
         auditor::on_review(state, task);
@@ -1377,7 +1380,7 @@ mod tests {
         }
         // Any other failure keeps today's line
         let today = "Failed: \"Compare three venues\" didn't pass its checks after 2 attempts. Retry it on the board.";
-        for why in [None, Some("the CLI exited"), Some("kwnt restarted twice while the hand-off ran"), Some("stream error: rate-limiting (HTTP 429)"), Some("Not logged in · Please run /login")] {
+        for why in [None, Some("the CLI exited"), Some("kwant restarted twice while the hand-off ran"), Some("kwnt restarted twice while the hand-off ran"), Some("stream error: rate-limiting (HTTP 429)"), Some("Not logged in · Please run /login")] {
             assert_eq!(failed_line("Compare three venues", 2, why, Some("Researcher"), Some("Assistant")), today, "{why:?}");
         }
     }

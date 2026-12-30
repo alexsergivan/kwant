@@ -161,7 +161,8 @@ async fn a_late_answer_that_fails_is_saved_and_isnt_reviewed_as_a_result() {
     missions::listener::spawn(env.state.clone(), tokio_util::sync::CancellationToken::new());
     let before = asked(&env, "lafrow", "Region row").await;
     let card = || async { env.state.db.task_by_source("delegation", &before.id).await.unwrap().map(|t| t.state).unwrap_or_default() };
-    wait_for("the card in review", || async { card().await == "review" }).await;
+    missions::listener::reconcile(&env.state).await;
+    assert_eq!(card().await, "needs_you", "it waits for the person's answer");
     answer(&env, &before, "eu ERRRESULT:lafrow").await;
     wait_for("the lead's turn after it", || async { !lead_turns("Region row").is_empty() }).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
@@ -170,7 +171,7 @@ async fn a_late_answer_that_fails_is_saved_and_isnt_reviewed_as_a_result() {
     assert_eq!(now.status, "failed");
     assert!(now.error.as_deref().unwrap_or_default().contains("API Error: 400"), "{:?}", now.error);
     assert_eq!(now.ended_at, before.ended_at, "its first end stays");
-    assert_eq!(card().await, "failed", "its card leaves review");
+    assert_eq!(card().await, "failed", "its card says so");
     let reviews = || invocations_with("Review each one now").iter().filter(|p| p.contains("Region row")).count();
     let asked_before = reviews();
     missions::listener::sweep_unreviewed(&env.state, Duration::ZERO).await;

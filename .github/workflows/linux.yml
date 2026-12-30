@@ -73,7 +73,7 @@ jobs:
         run: |
           set -euo pipefail
           openssl rand -hex 16 > "$RUNNER_TEMP/ci-updater.password"
-          npx --yes @tauri-apps/cli@2.12.4 signer generate --ci -w "$RUNNER_TEMP/ci-updater.key" -p "$(cat "$RUNNER_TEMP/ci-updater.password")" > /dev/null
+          npx --yes @tauri-apps/cli@2.13.1 signer generate --ci -w "$RUNNER_TEMP/ci-updater.key" -p "$(cat "$RUNNER_TEMP/ci-updater.password")" > /dev/null
           cp "$RUNNER_TEMP/ci-updater.key.pub" "$RUNNER_TEMP/updater.pub"
       - name: Release updater key
         if: startsWith(github.ref, 'refs/tags/mac-v')
@@ -118,7 +118,7 @@ jobs:
             TAURI_SIGNING_PRIVATE_KEY_PASSWORD=$(cat "$RUNNER_TEMP/ci-updater.password")
             export TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
           fi
-          npx --yes @tauri-apps/cli@2.12.4 build --ci --bundles deb,appimage \
+          npx --yes @tauri-apps/cli@2.13.1 build --ci --bundles deb,appimage \
             --config '{"bundle":{"createUpdaterArtifacts":true}}' -- --locked
       # The installed app only accepts an update whose signature matches the key built into it and
       # whose signed version matches latest.json (requireSignedVersion); same check as mac.yml.
