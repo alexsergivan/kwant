@@ -1246,6 +1246,49 @@ pub fn to_lead_for_new_change(decision: &TeamDecision, team: &Team, lead_name: &
     })
 }
 
+/// How many different [`content_words`] make a request long enough that one of them says little
+/// about whose work it is. The labelled messages whose one word is right have at most 7
+/// ("Write test cases for the email campaign we send on Monday").
+const LONG_REQUEST: usize = 8;
+
+/// One everyday word doesn't pick a specialist for a new request in a team chat: "come up with a
+/// new game, do research, then build it" isn't the analyst's because it says "research". `None`
+/// keeps `decision`. It goes to the team's lead when a single word pointed to the bot, that word
+/// isn't in the bot's name or title and isn't a work phrase ("test plan"), and either
+/// - the word only says how ("does not work properly"), or
+/// - the message asks for work ([`super::delivery::asks_for_work`]) in [`LONG_REQUEST`] words or more.
+///
+/// A named bot, a discussion, two matched words, a question and a short request stay as they are.
+/// The caller applies it to the person's own messages (`prompt` without kwant's notes).
+pub fn to_lead_for_one_word(prompt: &str, decision: &TeamDecision, team: &Team, members: &[Kwant]) -> Option<TeamDecision> {
+    let TeamDecision::Direct { kwant_id, reason, basis, matched_terms } = decision else {
+        return None;
+    };
+    let [word] = matched_terms.as_slice() else { return None };
+    if *kwant_id == team.lead_kwant_id
+        || !matches!(basis.as_str(), "keywords" | "skills")
+        || [NAMED, AT_MENTIONED].iter().any(|n| reason.contains(n))
+    {
+        return None;
+    }
+    let lead = members.iter().find(|m| m.id == team.lead_kwant_id)?;
+    let picked = members.iter().find(|m| m.id == *kwant_id)?;
+    let own = in_own_title(picked, word) || relevance_terms(prompt, picked).iter().any(|(_, score)| *score >= 2);
+    if own || names_the_work(word) {
+        return None;
+    }
+    let long_request = || content_words(prompt).len() >= LONG_REQUEST && super::delivery::asks_for_work(prompt);
+    if !super::delivery::says_only_how(word) && !long_request() {
+        return None;
+    }
+    Some(TeamDecision::Direct {
+        kwant_id: lead.id.clone(),
+        reason: format!("Only the word \"{word}\" pointed to {}, so it went to the team lead, {}", picked.name, lead.name_and_title()),
+        basis: "lead".into(),
+        matched_terms: vec![],
+    })
+}
+
 /// A clear single-role code request, or a message addressed to one bot, goes straight to that bot even
 /// when it reads like a discussion ("Create a new test simple strategy" used to start one). So does a
 /// message whose only discussion word is an everyday one ("plan"), whose own words point to one
@@ -2192,5 +2235,100 @@ mod fit_tests {
         assert!(to_lead_for_new_change(&talk, &team, "TechLead").is_none());
         let leaderless = Team { lead_kwant_id: String::new(), ..team };
         assert!(to_lead_for_new_change(&words, &leaderless, "").is_none());
+    }
+
+    /// The lead (Vale, Producer) and one specialist: who a message goes to by its words alone, and
+    /// who it goes to after [`to_lead_for_one_word`], with the reason.
+    fn one_word(name: &str, title: &str, persona: &str, prompt: &str) -> (String, String, String) {
+        let members = vec![bot("k-lead", "Vale", "Producer", "Runs the club and hands parts on."), bot("k-spec", name, title, persona)];
+        let team = Team { lead_kwant_id: "k-lead".into(), ..super::tests::make_test_fixture().0 };
+        let words = heuristic_team_decision(prompt, &team, &members);
+        let TeamDecision::Direct { kwant_id: before, .. } = &words else { panic!("not direct: {prompt}: {words:?}") };
+        let after = to_lead_for_one_word(prompt, &words, &team, &members).unwrap_or_else(|| words.clone());
+        let TeamDecision::Direct { kwant_id, reason, .. } = after else { panic!("not direct: {prompt}") };
+        (before.clone(), kwant_id, reason)
+    }
+
+    const LEVELS: (&str, &str, &str) = ("Mason", "Level Builder", "Places properly licensed plants and rocks.");
+    const NUMBERS: (&str, &str, &str) = ("Tally", "Retention & Revenue Analyst", "Says what keeps players coming back.");
+    const NEW_GAME: &str = "Come up with a completely new garden game concept, do deep research on what players enjoy, then build the first playable version";
+
+    /// A new request or a complaint that only one everyday word ties to a specialist goes to the lead.
+    #[test]
+    fn one_everyday_word_sends_a_new_request_to_the_lead() {
+        let rows = [
+            (NUMBERS, NEW_GAME, "research"),
+            (LEVELS, "Tilting the watering can on the phone does not work properly", "properly"),
+            (
+                ("Iris", "Creative Director", "Gives a short list of five concepts."),
+                "Make a wish list app where neighbours save plants, share them with friends and mark gifts as bought",
+                "list",
+            ),
+            (
+                ("Moss", "Seed Researcher", "Weighs the main options."),
+                "* 4f2a1c9 (HEAD -> main) Add the tray\n* 91bd0e2 Fix the watering can\n* 77ac3d1 Rename the greenhouse door handle",
+                "main",
+            ),
+        ];
+        for ((name, title, persona), prompt, word) in rows {
+            let (before, after, reason) = one_word(name, title, persona, prompt);
+            assert_eq!((before.as_str(), after.as_str()), ("k-spec", "k-lead"), "{prompt}");
+            assert_eq!(reason, format!("Only the word \"{word}\" pointed to {name}, so it went to the team lead, Vale (Producer)"));
+        }
+    }
+
+    /// A word that is the bot's own, a second word, a question or a short request keeps the bot.
+    #[test]
+    fn a_word_that_names_the_work_keeps_the_specialist() {
+        let news = ("Pip", "News Scout", "Follows shows.");
+        let audio = ("Otto", "Audio Backend Engineer", "Keeps the mixer going.");
+        let music = ("MusicDesigner", "Sound and Feel", "Shapes what is heard.");
+        let tester = ("Quinn", "QA Engineer", "Checks releases.");
+        let rows = [
+            // the word is in the bot's title or starts its name, however long the request is
+            (news, "Write the news post about the spring garden show, add the opening hours and publish it on the club page tonight"),
+            (music, "Change the music in the greenhouse level, make it slower at night and add birds in the early morning"),
+            // short requests
+            (("Hazel", "Scriptwriter", "Ends each caption with a hook."), "Write a caption for the tulip photo"),
+            (("Fern", "Release Prep", "Prepares the upload and its thumbnail."), "Add the upload for the tulip film"),
+            (("Quill", "Episode Writer", "Polishes the copy."), "Make the copy shorter"),
+            (NUMBERS, "Research three rival garden games"),
+            // a terminal log that asks for nothing
+            (audio, "$ ls scripts\nmix.sh master.sh fade.sh\n$ sh mix.sh\nmixing greenhouse.wav rain.wav birds.wav: 3 files, 12 seconds"),
+            // questions, short and long
+            (("Sage", "Nutritionist", "Counts calories."), "How many calories are in a bowl of lentil soup?"),
+            (NUMBERS, "What does the research say about how long players stay in garden games, and which rewards bring them back?"),
+            (NUMBERS, "Is the research on garden games, greenhouse levels, weekly rewards and spring events ready so we can build on it?"),
+            // two words
+            (NUMBERS, "Build a weekly garden page, do research on player retention first, then write what the club should change next"),
+            // a work phrase
+            (tester, "Write a test plan for the greenhouse door, the watering can, the seed tray, the garden gate and the tulip bed"),
+        ];
+        for ((name, title, persona), prompt) in rows {
+            let (before, after, _) = one_word(name, title, persona, prompt);
+            assert_eq!((before.as_str(), after.as_str()), ("k-spec", "k-spec"), "{prompt}");
+        }
+    }
+
+    /// A bot the person names keeps the request, and so do the lead's own picks, picks made another
+    /// way (a learned correction), discussions and teams whose lead isn't among the bots.
+    #[test]
+    fn one_word_only_moves_a_pick_made_by_words() {
+        for named in [format!("@Tally {NEW_GAME}"), format!("Tally, {NEW_GAME}")] {
+            assert_eq!(one_word(NUMBERS.0, NUMBERS.1, NUMBERS.2, &named).1, "k-spec", "{named}");
+        }
+        let members = vec![bot("k-lead", "Vale", "Producer", ""), bot("k-spec", NUMBERS.0, NUMBERS.1, NUMBERS.2)];
+        let team = Team { lead_kwant_id: "k-lead".into(), ..super::tests::make_test_fixture().0 };
+        let pick = |id: &str, basis: &str| TeamDecision::Direct { kwant_id: id.into(), reason: "r".into(), basis: basis.into(), matched_terms: vec!["research".into()] };
+        assert!(to_lead_for_one_word(NEW_GAME, &pick("k-spec", "keywords"), &team, &members).is_some());
+        for kept in [pick("k-lead", "keywords"), pick("k-spec", "learned"), pick("k-spec", "last"), pick("k-spec", "only")] {
+            assert!(to_lead_for_one_word(NEW_GAME, &kept, &team, &members).is_none(), "{kept:?}");
+        }
+        let talk = TeamDecision::Discuss { turns: 2, speakers: vec!["k-spec".into(), "k-lead".into()], plan: vec![] };
+        assert!(to_lead_for_one_word(NEW_GAME, &talk, &team, &members).is_none());
+        for lead in ["", "k-gone"] {
+            let team = Team { lead_kwant_id: lead.into(), ..team.clone() };
+            assert!(to_lead_for_one_word(NEW_GAME, &pick("k-spec", "keywords"), &team, &members).is_none(), "lead {lead:?}");
+        }
     }
 }
