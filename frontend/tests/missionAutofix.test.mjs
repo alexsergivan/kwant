@@ -254,6 +254,33 @@ test('a proposed workflow change shows before and after, and only Approve applie
   assert.equal(m.columnOfTask(task({ state: 'blocked', needs_you: [item] })), 'needs_you');
 });
 
+/** The two boxes of a proposed change as drawn: the classes of the box, of its label and of its value. */
+const changeCells = () => {
+  const c = {
+    id: 'wc3', task_id: 'a', routine_id: null, target: 'check_spec', reason: 'The check stops on names',
+    before: { check_id: 'c1', kind: 'command', required: true }, after: { check_id: 'c1', kind: 'command', required: false },
+    proposed_by: 'kwant', proposed_by_name: null, status: 'proposed', decided_at: null, created_at: '2026-10-27T11:55:00Z',
+  };
+  const html = ui.change({ item: { kind: 'workflow_change', id: 'wc3', text: 'Allow this change' }, change: c, now: NOW, onDecide: noop });
+  const cells = [...html.matchAll(/<div class="([^"]*)"><p class="([^"]*)">(Now|After)<\/p><p class="([^"]*)">([^<]*)<\/p>/g)]
+    .map(([, box, label, name, value, text]) => ({ name, text, box: box.split(/\s+/), label: label.split(/\s+/), value: value.split(/\s+/) }));
+  assert.deepEqual(cells.map((x) => [x.name, x.text]), [['Now', 'Yes'], ['After', 'No']], 'both boxes were found');
+  return { html, cells };
+};
+
+test('"Now" and "After" above a proposed change are not faded', () => {
+  const { html, cells } = changeCells();
+  const faded = (cls) => /^(text-)?opacity-/.test(cls) || /^text-.+\//.test(cls);
+  assert.deepEqual(cells.flatMap((x) => [...x.box, ...x.label, ...x.value].filter(faded).map((cls) => `${x.name}: ${cls}`)), []);
+  assert.doesNotMatch(html, /[\s"]opacity-|style="[^"]*opacity/, 'nothing around the two boxes fades them either');
+});
+
+test('the "After" box of a proposed change is solid green, so the amber under it does not show through', () => {
+  const after = changeCells().cells[1];
+  assert.deepEqual(after.box.filter((cls) => /^bg-/.test(cls)), ['bg-ok-soft']);
+  assert.ok(after.box.includes('text-ok'), 'with the green words made for it');
+});
+
 test('a held task says it waits for Run, on the card and in the panel (D10)', () => {
   const t = task({ state: 'ready', held_at: '2026-10-27T11:58:00Z' });
   assert.equal(m.cardStatus(t, names, NOW), 'On hold after restore. Press Run to start it');

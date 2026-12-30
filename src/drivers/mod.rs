@@ -10,6 +10,7 @@ pub mod mac_local;
 pub mod model_catalog;
 pub mod plain_at;
 pub mod plan;
+mod session_files;
 #[cfg(windows)]
 pub(crate) mod win_job;
 
@@ -1204,7 +1205,8 @@ pub struct TurnOutput {
     #[serde(skip)]
     pub notice: Option<(String, serde_json::Value)>,
     /// The engine flagged its result as an error (Claude's `is_error`) and it wasn't a refusal the
-    /// turn could move on from: `text` is the error, not a reply. Chats still show it as the reply;
+    /// turn could move on from: `text` is the error, not a reply (for a stream that broke off, what
+    /// had arrived and a note). Chats still show it as the reply;
     /// a caller that opts in (`TurnOpts::error_result_fails`) gets it as the turn's error.
     #[serde(skip)]
     pub is_error: bool,
@@ -1213,6 +1215,10 @@ pub struct TurnOutput {
     /// message, so a caller outside a chat shows it only when this is set.
     #[serde(skip)]
     pub gateway_said: bool,
+    /// With `is_error`: the driver knows that asking again would end the same way (the conversation
+    /// is too long, the month's AI is used up or off).
+    #[serde(skip)]
+    pub ends_the_same: bool,
     /// The account's 5-hour and weekly windows as the engine reported them during the turn
     /// (Claude's last `rate_limit_event`), kept per profile by the turn's caller.
     #[serde(skip)]
@@ -1696,6 +1702,7 @@ pub(crate) mod tests {
             records: Default::default(),
             kwnt_only: false,
             media: None,
+            sign_ins: None,
         });
         i
     }

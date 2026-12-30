@@ -9,14 +9,14 @@ use crate::common::*;
 use axum::http::StatusCode;
 use serde_json::{json, Value};
 
-const MESSAGE: &str = "Post it again REPLYTAG:rafagain";
+pub(crate) const MESSAGE: &str = "Post it again REPLYTAG:rafagain";
 
 /// The person's message to `chat`, with `extra` in the request.
 async fn send(env: &Env, chat: (&str, &str), extra: Value) -> (StatusCode, Value) {
     send_as(env, chat, extra, None).await
 }
 
-async fn send_as(env: &Env, chat: (&str, &str), extra: Value, token: Option<&str>) -> (StatusCode, Value) {
+pub(crate) async fn send_as(env: &Env, chat: (&str, &str), extra: Value, token: Option<&str>) -> (StatusCode, Value) {
     let mut body = json!({"prompt": MESSAGE, "sender_id": "user"});
     body[chat.0] = json!(chat.1);
     body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
@@ -26,7 +26,7 @@ async fn send_as(env: &Env, chat: (&str, &str), extra: Value, token: Option<&str
 }
 
 /// How many times [`MESSAGE`] stands in `chat`.
-async fn times_sent(env: &Env, chat: &str) -> usize {
+pub(crate) async fn times_sent(env: &Env, chat: &str) -> usize {
     messages(env, chat).await.iter().filter(|m| m.text == MESSAGE).count()
 }
 
@@ -42,7 +42,7 @@ async fn refused(env: &Env, chat: (&str, &str), extra: Value, asked: &str) {
 }
 
 /// Runs `sql` on the test's database, beside the server.
-async fn on_db(env: &Env, sql: &str) {
+pub(crate) async fn on_db(env: &Env, sql: &str) {
     let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", env.tmp.path().join("data/kwnt.db").display())).await.unwrap();
     sqlx::query(sql).execute(&pool).await.unwrap();
     pool.close().await;

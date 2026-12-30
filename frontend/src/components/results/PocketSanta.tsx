@@ -713,7 +713,7 @@ const PersonConfirm: React.FC<{ p: SantaPerson; kind: 'reset' | 'remove'; busy: 
           className={
             kind === 'reset'
               ? `${PRIMARY} disabled:opacity-60`
-              : `inline-flex items-center justify-center gap-1.5 rounded-xl bg-bad-soft px-3.5 font-semibold text-bad hover:bg-bad/25 disabled:opacity-60 kw-focus ${BTN}`
+              : `inline-flex items-center justify-center gap-1.5 rounded-xl bg-bad-soft px-3.5 font-semibold text-bad kw-hover-bad disabled:opacity-60 kw-focus ${BTN}`
           }
           data-action={kind === 'reset' ? 'reset-yes' : 'remove-yes'}
         >
@@ -1095,7 +1095,7 @@ const SantaConfirm: React.FC<{ block: PocketBlock; s: SantaInfo; kind: SantaConf
           type="button"
           onClick={onYes}
           disabled={busy}
-          className={c.danger ? `inline-flex items-center justify-center gap-1.5 rounded-xl bg-bad-soft px-3.5 font-semibold text-bad hover:bg-bad/25 disabled:opacity-60 kw-focus ${BTN}` : `${PRIMARY} disabled:opacity-60`}
+          className={c.danger ? `inline-flex items-center justify-center gap-1.5 rounded-xl bg-bad-soft px-3.5 font-semibold text-bad kw-hover-bad disabled:opacity-60 kw-focus ${BTN}` : `${PRIMARY} disabled:opacity-60`}
           data-action={`${kind}-yes`}
         >
           {busy && <Loader2 size={14} className="motion-safe:animate-spin" aria-hidden="true" />}

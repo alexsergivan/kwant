@@ -104,8 +104,10 @@ jobs:
     # for building the app's ffmpeg, which a tag build always does from source (no cache), so the
     # margin stays the same. Dec 2026: tag builds took 71-89 min (0.12.0: 84, 0.12.1: 89, 0.12.3: 71)
     # and 0.12.2's and 0.12.4's first runs hit the 90-min cap, so the step gets 120 and the job 175
-    # (same margin); windows-release.yml waits 200 min for this release.
-    timeout-minutes: 175
+    # (same margin). 0.12.47's tag build then took 114 of the 120 (the same commit took 70 on its pull
+    # request, on the same runner image, so mostly a slow runner), so the step gets 150 and the job 210;
+    # windows-release.yml waits 240 min for this release.
+    timeout-minutes: 210
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -168,14 +170,14 @@ jobs:
         run: |
           set -euo pipefail
           openssl rand -hex 16 > "$RUNNER_TEMP/ci-updater.password"
-          npx --yes @tauri-apps/cli@2.12.4 signer generate --ci -w "$RUNNER_TEMP/ci-updater.key" -p "$(cat "$RUNNER_TEMP/ci-updater.password")" > /dev/null
+          npx --yes @tauri-apps/cli@2.13.1 signer generate --ci -w "$RUNNER_TEMP/ci-updater.key" -p "$(cat "$RUNNER_TEMP/ci-updater.password")" > /dev/null
           cp "$RUNNER_TEMP/ci-updater.key.pub" "$RUNNER_TEMP/updater.pub"
       - name: Release updater key
         if: startsWith(github.ref, 'refs/tags/mac-v')
         run: python3 -c 'import json; print(json.load(open("apps/mac/tauri.conf.json"))["plugins"]["updater"]["pubkey"])' > "$RUNNER_TEMP/updater.pub"
       - name: Build the universal app and .dmg
         working-directory: apps/mac
-        timeout-minutes: 120
+        timeout-minutes: 150
         env:
           # Tauri skips the Finder AppleScript that lays out the install window (background,
           # icon positions, hidden files moved out of view) when CI=true; run it anyway
@@ -195,7 +197,7 @@ jobs:
             TAURI_SIGNING_PRIVATE_KEY_PASSWORD=$(cat "$RUNNER_TEMP/ci-updater.password")
             export TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
           fi
-          npx --yes @tauri-apps/cli@2.12.4 build --ci --target universal-apple-darwin --bundles app,dmg \
+          npx --yes @tauri-apps/cli@2.13.1 build --ci --target universal-apple-darwin --bundles app,dmg \
             --config '{"bundle":{"createUpdaterArtifacts":true}}' -- --locked
       # The installed app only accepts an update whose signature matches the key built into it and
       # whose signed version matches latest.json (requireSignedVersion). Checked here with the same
@@ -606,8 +608,8 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/mac-v')
     runs-on: ubuntu-latest
     # Usually under a minute (0.12.30 to 0.12.44: 23-63 s), but 0.12.45's checkout alone took 9.7 min and the old
-    # 10-min limit cut the job off right after it published. Twice that; more wouldn't fit in the 200 min that
-    # windows-release.yml waits for this release (version 5 + dmg 175 + this 20).
+    # 10-min limit cut the job off right after it published. Twice that. It has to fit, with the jobs before it, in
+    # the 240 min that windows-release.yml waits for this release (version 5 + dmg 210 + this 20).
     timeout-minutes: 20
     # the only job that can write: it creates the release and uploads the .dmg
     permissions:

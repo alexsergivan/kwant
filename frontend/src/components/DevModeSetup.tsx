@@ -61,6 +61,7 @@ export const DevModeSetup: React.FC<DevModeSetupProps> = ({ space, initial, onCa
   const found = field.state === 'found' ? field.check : null;
   const deploy = deployLabel(found?.deploy_hint ?? null);
   const canTurnOn = view.canTurnOn && !saving;
+  const wrong = field.state === 'invalid' || field.state === 'not_found';
 
   const turnOn = () => {
     if (!canTurnOn || !repo) return;
@@ -118,12 +119,12 @@ export const DevModeSetup: React.FC<DevModeSetupProps> = ({ space, initial, onCa
             Repository
           </label>
           {/* N3: on phone the chip goes on its own line under the field, so the whole repo name stays readable.
-              From sm up it sits inside the field, as before. */}
+              From sm up it sits inside the field, as before. The border, and the red one, move out with it. */}
           <div
-            className="mt-1.5 flex flex-col items-start gap-1.5 sm:flex-row sm:items-center sm:gap-2 sm:rounded-xl sm:border sm:border-hairline-strong sm:bg-surface-main sm:px-3 sm:h-10 sm:focus-within:border-sky-400/70"
+            className={`mt-1.5 flex flex-col items-start gap-1.5 sm:flex-row sm:items-center sm:gap-2 sm:rounded-xl sm:border sm:bg-surface-main sm:px-3 sm:h-10 ${wrong ? 'sm:border-bad sm:kw-focus-box' : 'sm:border-hairline-strong sm:focus-within:border-sky-400/70'}`}
             data-dv-repo-row
           >
-          <div className="flex w-full min-w-0 items-center gap-2 rounded-xl border border-hairline-strong bg-surface-main px-3 h-10 focus-within:border-sky-400/70 sm:flex-1 sm:w-auto sm:rounded-none sm:border-0 sm:bg-transparent sm:px-0 sm:h-auto">
+          <div className={`flex w-full min-w-0 items-center gap-2 rounded-xl border bg-surface-main px-3 h-10 ${wrong ? 'border-bad max-sm:kw-focus-box' : 'border-hairline-strong focus-within:border-sky-400/70'} sm:flex-1 sm:w-auto sm:rounded-none sm:border-0 sm:bg-transparent sm:px-0 sm:h-auto`}>
             <span className="font-mono text-ui text-zinc-500 shrink-0" aria-hidden="true">
               github.com/
             </span>
@@ -141,7 +142,7 @@ export const DevModeSetup: React.FC<DevModeSetupProps> = ({ space, initial, onCa
               autoCapitalize="off"
               autoComplete="off"
               aria-describedby="dv-repo-help"
-              aria-invalid={field.state === 'invalid' || field.state === 'not_found' || undefined}
+              aria-invalid={wrong || undefined}
               className="min-w-0 flex-1 bg-transparent font-mono text-ui text-zinc-100 placeholder:text-zinc-500 outline-none"
             />
           </div>

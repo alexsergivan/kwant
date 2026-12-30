@@ -1051,6 +1051,7 @@ pub async fn ask(State(state): State<AppState>, Json(p): Json<AskPayload>) -> Re
         steps_path: None,
         guide_screen: None,
         retry: false,
+        waiting_id: None,
     };
     match super::routes::send_chat_inner(state, payload, true).await {
         Ok(Json(v)) => Json(json!({
