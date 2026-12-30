@@ -541,6 +541,10 @@ body:not(:has([data-main-pane])) [data-skip-link] {
 .kw-globe-in { animation: kw-opacity-in 150ms ease-out both; }
 .kw-globe-out { animation: kw-opacity-out 150ms ease-in both; }
 @media (prefers-reduced-motion: reduce) { .kw-globe-in, .kw-globe-out { animation: none; } }
+/* A sidebar row's tooltip: opacity only, and at once without motion. */
+.kw-tip-in { animation: kw-opacity-in 120ms ease-out both; }
+@media (prefers-reduced-motion: reduce) { .kw-tip-in { animation: none; } }
+:root[data-motion='reduce'] .kw-tip-in { animation: none; }
 
 /* Bot home: the avatar floats and the glow breathes. Transform and opacity only. */
 @keyframes kw-float {

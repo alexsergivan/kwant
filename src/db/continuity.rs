@@ -1567,7 +1567,7 @@ impl Database {
 
     /// Runs left 'running' by a kwnt that stopped mid-run.
     pub async fn fail_interrupted_runs(&self) -> Result<u64, DbError> {
-        let res = sqlx::query("UPDATE routine_runs SET status = 'error', error = 'kwnt stopped during the run', ended_at = ? WHERE status = 'running'")
+        let res = sqlx::query("UPDATE routine_runs SET status = 'error', error = 'kwant stopped during the run', ended_at = ? WHERE status = 'running'")
             .bind(Utc::now())
             .execute(&self.pool)
             .await?;
