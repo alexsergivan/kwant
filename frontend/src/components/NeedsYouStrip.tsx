@@ -3,6 +3,7 @@ import { ArrowUp, Check, ChevronLeft, ChevronRight, Globe, Hand, Inbox, Loader2,
 import type { AwayItem } from '../away';
 import { approvalLine } from '../approvals';
 import { localClock } from '../clock';
+import { useMedia } from '../useMedia';
 import {
   ACTION_LABEL,
   BUSY_LABEL,
@@ -247,6 +248,8 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCard
   const hadFocus = useRef(false);
   const hadKeyFocus = useRef(false);
   const [narrow, setNarrow] = useState(false);
+  /** A phone narrower than 390 px, as `max-[389px]:` in the classes below. */
+  const small = useMedia('(max-width: 389px)');
   const [whole, setWhole] = useState(false);
 
   // Leaving: the last ask fades for 120 ms (none under reduced motion) instead of vanishing mid-read.
@@ -558,8 +561,12 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCard
   // Neither answer is the likelier one until the person has checked: on a phone both buttons get the same width.
   const even = phone && !gone && checkBeforeRetry(item, action);
   // Below 390 px, Mark handled beside a short label: the same width for both leaves room for its whole check icon.
-  // "Answer <bot>" is too long for that, and a third button (Stop) leaves no room for it.
   const tight = phone && resolving && !gone && !stopHere;
+  // With Stop as a third button there, the main one has a row of its own, and the other two share the row below.
+  const twoRows = phone && small && clearable && !!stopHere && !!action;
+  const inColumn = phone && (action === 'browser' || action === 'tools') && !gone;
+  // Beside a longer label ("Answer <bot>") Mark handled has room for its words only.
+  const wordsOnly = phone && !!action && !stopHere && !even && !tight && !inColumn;
   const btnH = phone ? 'h-11 text-ui' : 'h-8';
   const Icon = gone ? Inbox : started ? Check : action ? ICON[action] : null;
   const busyAct = acting && resolving;
@@ -577,6 +584,53 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCard
   const stepBtn =
     'kws-hit inline-flex items-center justify-center w-7 h-7 rounded-lg border border-hairline-strong text-zinc-200 hover:bg-ink/[0.08] disabled:opacity-40 disabled:cursor-default kw-focus';
 
+  const handledButton = clearable && (
+    <button
+      key="handled"
+      type="button"
+      data-strip-dismiss
+      disabled={clearing || leaving}
+      aria-busy={clearing || undefined}
+      aria-label={markHandledName(bot, !!item.prepush_hold)}
+      title={markHandledHint(bot, !!item.prepush_hold)}
+      onClick={(e) => void clear(e.currentTarget)}
+      className={`kw-btn-ghost ${btnH} ${phone ? 'flex-1' : ''} ${even || twoRows ? 'px-2' : tight || wordsOnly ? 'max-[389px]:px-2' : ''} disabled:opacity-60 disabled:cursor-default`}
+    >
+      {clearing ? <Loader2 size={13} aria-hidden="true" className="kw-dict-spin shrink-0" /> : <Check size={13} aria-hidden="true" className={even || twoRows ? 'shrink-0' : tight ? 'max-[389px]:shrink-0' : wordsOnly ? 'max-[389px]:hidden' : undefined} />}
+      {clearing ? (phone ? 'Marking…' : 'Marking handled…') : MARK_HANDLED}
+    </button>
+  );
+  const stopButton = stopHere && (
+    <button
+      key="stop"
+      type="button"
+      data-strip-stop=""
+      disabled={leaving}
+      onClick={stopHere.onStop}
+      className={`kw-btn-ghost ${btnH} ${phone ? 'flex-1' : ''} ${twoRows ? 'px-2' : ''} whitespace-nowrap disabled:opacity-60 disabled:cursor-default`}
+    >
+      <Square size={10} aria-hidden="true" className="fill-current shrink-0" />
+      {stopHere.stopLabel || 'Stop'}
+    </button>
+  );
+  const mainButton = action && (
+    <button
+      key="main"
+      ref={actionRef}
+      type="button"
+      data-strip-action={gone ? 'inbox' : action}
+      disabled={busyAct || started || clearing || leaving}
+      aria-busy={busyAct || undefined}
+      aria-label={gone ? 'Open in Inbox' : actionName(action, bot)}
+      aria-describedby={`${lineId} ${hintId}`}
+      onClick={(e) => void act(e.currentTarget)}
+      // Neither button is filled until the person has checked: Retry could send it a second time.
+      className={`${!gone && checkBeforeRetry(item, action) ? 'kw-btn-ghost' : 'kw-btn-primary'} ${btnH} ${twoRows ? 'min-w-0 basis-full' : even ? 'flex-1 px-2' : phone ? `flex-[1.4] ${tight ? 'max-[389px]:flex-1 max-[389px]:px-2' : wordsOnly ? 'max-[389px]:min-w-0 max-[389px]:px-1.5' : ''}` : ''} whitespace-nowrap`}
+    >
+      {busyAct ? <Loader2 size={14} aria-hidden="true" className="kw-dict-spin shrink-0" /> : Icon && <Icon size={14} aria-hidden="true" className="shrink-0" />}
+      {small && action === 'reply' && !gone ? <span className="min-w-0 truncate">{label}</span> : label}
+    </button>
+  );
   const buttons = (
     <div
       data-strip-buttons
@@ -584,52 +638,10 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCard
       onKeyDown={(e) => {
         if (e.key === 'Enter' && e.repeat) e.preventDefault();
       }}
-      className={phone ? `mt-2.5 flex shrink-0 gap-2 ${(action === 'browser' || action === 'tools') && !gone ? 'flex-col-reverse min-[480px]:flex-row' : ''}` : stacked ? 'mt-2 flex shrink-0 justify-end gap-2' : 'flex items-center gap-2 self-center row-start-2 col-start-2'}
+      className={phone ? `mt-2.5 flex shrink-0 gap-2 ${twoRows ? 'flex-wrap' : inColumn ? 'flex-col-reverse min-[480px]:flex-row' : ''}` : stacked ? 'mt-2 flex shrink-0 justify-end gap-2' : 'flex items-center gap-2 self-center row-start-2 col-start-2'}
     >
-      {clearable && (
-        <button
-          type="button"
-          data-strip-dismiss
-          disabled={clearing || leaving}
-          aria-busy={clearing || undefined}
-          aria-label={markHandledName(bot, !!item.prepush_hold)}
-          title={markHandledHint(bot, !!item.prepush_hold)}
-          onClick={(e) => void clear(e.currentTarget)}
-          className={`kw-btn-ghost ${btnH} ${phone ? 'flex-1' : ''} ${even ? 'px-2' : tight ? 'max-[389px]:px-2' : ''} disabled:opacity-60 disabled:cursor-default`}
-        >
-          {clearing ? <Loader2 size={13} aria-hidden="true" className="kw-dict-spin shrink-0" /> : <Check size={13} aria-hidden="true" className={even ? 'shrink-0' : tight ? 'max-[389px]:shrink-0' : undefined} />}
-          {clearing ? (phone ? 'Marking…' : 'Marking handled…') : MARK_HANDLED}
-        </button>
-      )}
-      {stopHere && (
-        <button
-          type="button"
-          data-strip-stop=""
-          disabled={leaving}
-          onClick={stopHere.onStop}
-          className={`kw-btn-ghost ${btnH} ${phone ? 'flex-1' : ''} whitespace-nowrap disabled:opacity-60 disabled:cursor-default`}
-        >
-          <Square size={10} aria-hidden="true" className="fill-current shrink-0" />
-          {stopHere.stopLabel || 'Stop'}
-        </button>
-      )}
-      {action && (
-        <button
-          ref={actionRef}
-          type="button"
-          data-strip-action={gone ? 'inbox' : action}
-          disabled={busyAct || started || clearing || leaving}
-          aria-busy={busyAct || undefined}
-          aria-label={gone ? 'Open in Inbox' : actionName(action, bot)}
-          aria-describedby={`${lineId} ${hintId}`}
-          onClick={(e) => void act(e.currentTarget)}
-          // Neither button is filled until the person has checked: Retry could send it a second time.
-          className={`${!gone && checkBeforeRetry(item, action) ? 'kw-btn-ghost' : 'kw-btn-primary'} ${btnH} ${even ? 'flex-1 px-2' : phone ? `flex-[1.4] ${tight ? 'max-[389px]:flex-1 max-[389px]:px-2' : ''}` : ''} whitespace-nowrap`}
-        >
-          {busyAct ? <Loader2 size={14} aria-hidden="true" className="kw-dict-spin shrink-0" /> : Icon && <Icon size={14} aria-hidden="true" className="shrink-0" />}
-          {label}
-        </button>
-      )}
+      {/* In the order they're seen, which is also the keyboard's. */}
+      {twoRows ? [mainButton, handledButton, stopButton] : [handledButton, stopButton, mainButton]}
     </div>
   );
 

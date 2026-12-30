@@ -197,7 +197,7 @@ test('guard: other asks keep their button widths, and so does a desktop', (t) =>
   for (const b of [wide.dismiss(), wide.action()]) assert.doesNotMatch(b.className, /flex-1|flex-\[|px-2/);
 });
 
-test('guard: with Stop as a third button, a small phone keeps the widths: a whole icon would push “Mark handled” out of its button', (t) => {
+test('guard: with Stop as a third button, no width is set for a smaller phone alone: there the main button has its own row', (t) => {
   const ui = strip(t, [item()], { phone: true, waitTurn: { bot: 'ben', onStop: () => {} } });
   assert.ok(ui.q('[data-strip-stop]'), 'Stop is there');
   for (const el of [ui.dismiss(), ui.dismiss().querySelector('svg'), ui.action()]) assert.doesNotMatch(el.getAttribute('class'), /max-\[389px\]/);
