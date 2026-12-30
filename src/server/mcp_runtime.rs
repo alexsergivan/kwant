@@ -596,10 +596,11 @@ impl BrokerApprover {
         }
         // 0.12.14: a production step's own Always allow (this bot, this space, this floor kind).
         // Never with a payment, a tier, a lock, or in a strict or customer turn: those stay once
-        let floor_grant = floor
+        let grantable = floor
             .as_ref()
             .filter(|_| payment.is_none() && tier.is_none() && !home && !strict && !every_call(&req.turn_id))
-            .and_then(|(_, card)| super::dev::floor::grant_key(card));
+            .map(|(_, card)| card);
+        let floor_grant = grantable.and_then(super::dev::floor::grant_key);
         if let Some(key) = &floor_grant {
             details["grant"] = key.details();
         }
@@ -658,15 +659,12 @@ impl BrokerApprover {
         if payment.is_some() {
             tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, reason = ?payment, "a payment: asking whatever the approvals say");
         } else if let Some((f, _)) = &floor {
-            if let Some(key) = &floor_grant {
-                let mine = self.broker.is_allowed_bot_wide(&req.kwant_id, key).await;
-                if mine || self.broker.is_allowed_team_wide(&req.kwant_id, key).await {
-                    tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, kind = ?f.kind, grant = %key.target, team = !mine, "ran without a card: production step always allowed for this bot in this space");
+            // Every kind of step it takes, not only the card's own
+            if let Some(card) = grantable {
+                if let Some(audit) = super::dev::floor::allowed_by_grants(&self.broker, &req.kwant_id, card).await {
+                    tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, kind = ?f.kind, grant = %audit, "ran without a card: production step always allowed for this bot in this space");
                     let mut record = record.clone();
-                    record.parameters["prod_floor"]["allowed_by_grant"] = super::dev::floor::grant_audit(key);
-                    if !mine {
-                        record.parameters["prod_floor"]["allowed_by_grant"]["scope"] = json!("team");
-                    }
+                    record.parameters["prod_floor"]["allowed_by_grant"] = audit;
                     if let Err(e) = self.db.save_auto_allowed(&record).await {
                         tracing::warn!(error = %e, "could not record a production step that ran on its grant");
                     }
@@ -1500,7 +1498,8 @@ pub async fn prepare_turn_with_opts(
         return None;
     }
     // Signed-in http servers get their (refreshed) access token as a secret header
-    super::mcp_oauth::authorize_servers(state, &mut servers).await;
+    let turn_id = turn_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let sign_ins = super::mcp_oauth::authorize_servers(state, &mut servers, &turn_id).await;
     // the payment check reads the page this turn's browser tools use (its job page in a chat)
     let browser = self_scope.as_ref().and_then(super::browser_pages::scope_page).map(|t| (state.clone(), t));
     let self_tools = self_scope.is_some() && !servers.iter().any(|s| s.name.eq_ignore_ascii_case(mcp::SELF_SERVER_NAME));
@@ -1508,7 +1507,6 @@ pub async fn prepare_turn_with_opts(
         servers.push(super::continuity::self_server(&local_base_url(state), &token));
     }
     let setting = state.db.get_setting("mcp_max_tool_iterations").await.ok().flatten();
-    let turn_id = turn_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     // The memory tools look the turn's taint up by this id
     if let Some(scope) = self_scope.as_mut() {
         scope.turn_id.get_or_insert_with(|| turn_id.clone());
@@ -1604,6 +1602,7 @@ pub async fn prepare_turn_with_opts(
         records: Default::default(),
         kwnt_only: opts.every_call,
         media,
+        sign_ins,
     };
     let session = PermissionSession::new(kwant.id.clone(), kwant.name.clone(), turn_id, ctx.clone(), cwd);
     state.mcp_sessions.lock().await.insert(token.clone(), session);
@@ -1621,6 +1620,7 @@ pub async fn finish_turn(state: &AppState, token: &str) {
     if let Some(session) = session {
         mark_every_call(&session.turn_id, false);
         super::plan_lock::release(&session.turn_id);
+        super::step_pass::end_turn(&session.turn_id);
         super::missions::truth_ledger::end_turn(&session.turn_id);
         session.close().await;
     }
@@ -2062,6 +2062,28 @@ pub async fn permission_hook_endpoint(State(state): State<AppState>, Path(token)
             Json(out).into_response()
         }
         None => StatusCode::NO_CONTENT.into_response(),
+    }
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct SignInRequest {
+    /// The stored server's id.
+    server: String,
+}
+
+/// `POST /api/mcp/permission/:token/sign-in` `{server}` → `{"Authorization": "Bearer …"}`: the
+/// current header of one of this turn's servers, for the helper Claude Code runs
+/// ([`mcp::sign_in`]). Only for a header kwnt added, only for a turn that was given the helper,
+/// and only while it runs; anything else is a 404 that says nothing more.
+pub async fn sign_in_endpoint(State(state): State<AppState>, Path(token): Path<String>, Json(req): Json<SignInRequest>) -> Response {
+    let session = state.mcp_sessions.lock().await.get(&token).cloned();
+    let Some((sign_ins, ended)) = session.and_then(|s| Some((s.ctx.sign_ins.clone()?, s.ended))) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match sign_ins.current(&req.server).await {
+        // The turn may have ended while the sign-in was renewed
+        Some(access) if !ended.is_cancelled() => Json(json!({ "Authorization": format!("Bearer {access}") })).into_response(),
+        _ => StatusCode::NOT_FOUND.into_response(),
     }
 }
 
@@ -2823,6 +2845,7 @@ If what they said points to another way, you may try that; it will ask them agai
             records: Default::default(),
             kwnt_only: false,
             media: None,
+            sign_ins: None,
         };
         let (session, problems) = McpToolSession::open(&ctx, None).await;
         assert!(problems.is_empty(), "{problems:?}");
@@ -2878,6 +2901,7 @@ If what they said points to another way, you may try that; it will ask them agai
             records: Default::default(),
             kwnt_only: false,
             media: None,
+            sign_ins: None,
         };
         let (session, problems) = McpToolSession::open(&ctx, None).await;
         assert!(problems.is_empty(), "{problems:?}");

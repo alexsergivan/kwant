@@ -551,6 +551,7 @@ pub(super) async fn remove_bot(state: &AppState, id: &str) -> Response {
         return conflict("last_bot", format!("{} is the only bot in this space; a space needs at least one.", bot.name));
     };
     let usage = state.db.kwant_usage(&id).await.unwrap_or(serde_json::Value::Null);
+    let steps = state.db.open_human_steps_in_chats_of(&id).await.unwrap_or_default();
     match state.db.delete_kwant_and_history(&id, &fallback.id).await {
         Ok(true) => {}
         Ok(false) => return api_error(StatusCode::NOT_FOUND, "bot not found"),
@@ -561,6 +562,7 @@ pub(super) async fn remove_bot(state: &AppState, id: &str) -> Response {
             return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": "delete_failed", "message": message}))).into_response();
         }
     }
+    super::human_steps::chats_deleted(&state, steps).await;
     state.broker.forget_kwant(&id).await;
     super::passwords::forget_deleted_owners(&state, &[&id]).await;
     // pocket-orphan-bot: its open pocket apps end now (guests get the ended page), so none stays
@@ -948,6 +950,12 @@ pub struct SendChatPayload {
     /// them to check a step first ([`super::waiting::check_before_retry`]).
     #[serde(default)]
     pub retry: bool,
+    /// The "needs you" item (`waiting_on_person`) that Retry belongs to, on "Send again" too. The
+    /// person's message is saved only together with closing it, so an item closed meanwhile, here
+    /// or on another device, sends nothing ([`super::waiting::check_item`]). Absent: as before.
+    /// Ignored in a bot's send.
+    #[serde(default)]
+    pub waiting_id: Option<String>,
 }
 
 pub(super) async fn get_configured_key(db: &crate::db::Database, target_model: &str) -> Option<String> {
@@ -1376,6 +1384,7 @@ fn execute_single_turn(
         // A full link in the person's own message may open the bot browser first
         let opts = TurnOpts { routing, nav_prompt: Some(prompt.clone()), source: Some(source), held_place, mention_push, ..TurnOpts::default() };
         let reply = run_kwant_turn(&scope, &target_kwant, turn_prompt, opts).await;
+        scope.state.turns.answered(&scope.job_id);
         let answered = reply.is_some();
         if let Some(reply) = reply {
             // The person's @names nobody has. One the reply repeats gets its line from the hand-offs below
@@ -2955,6 +2964,14 @@ impl TurnOpts {
         self.for_the_person() && !self.no_park() && !self.unsaved && !self.quiet_failure && self.purpose.is_none() && self.delegation_id.is_none()
     }
 
+    /// The turn is kwant's own run of a turn that waited: what waits in its chat now is newer. Not so
+    /// for a message kept for a sign-in, which has the person as its source and is given up when they
+    /// wrote again since.
+    fn older_run(&self) -> bool {
+        let persons = self.source.as_ref().is_some_and(|s| s.kind == "person");
+        self.retried && !self.unsaved && !persons
+    }
+
     /// The link to open in the bot browser before the turn: only a full link in the person's own
     /// message, never one in a prompt kwnt or a bot wrote.
     fn nav_target(&self) -> Option<String> {
@@ -3539,19 +3556,20 @@ pub(super) async fn turn_once(
 }
 
 /// Saves the card of a turn nothing could run. `keep`: the prompt to keep until an account works
-/// again, which the card then says.
-async fn save_stuck(scope: &TurnScope, kwant: &Kwant, keep: Option<&str>, msg: NewMessage, meta: serde_json::Value) {
+/// again, which the card then says. `turn_id`: the turn.
+async fn save_stuck(scope: &TurnScope, kwant: &Kwant, turn_id: &str, keep: Option<&str>, msg: NewMessage, meta: serde_json::Value) {
     let row = match keep {
         Some(prompt) => super::kept_messages::keep(scope, kwant, prompt, false).await,
         None => None,
     };
+    let fix = super::kept_messages::Fix::of(&meta);
     let meta = match &row {
         Some(id) => super::kept_messages::on_card(meta, id),
         None => meta,
     };
     scope.save(&msg, Some(meta)).await;
     if let Some(id) = &row {
-        super::kept_messages::card_saved(&scope.state, id).await;
+        super::kept_messages::card_saved(&scope.state, id, turn_id, fix).await;
     }
 }
 
@@ -3559,7 +3577,7 @@ async fn save_stuck(scope: &TurnScope, kwant: &Kwant, keep: Option<&str>, msg: N
 /// bot with no account that works. Returns the row its card names.
 async fn keep_refused(scope: &TurnScope, kwant: &Kwant, pin: &str, prompt: &str) -> Option<String> {
     let space = SpaceId::new(&kwant.space_id);
-    match super::profile_turn::can_run(&scope.state, &space, pin).await {
+    match super::profile_turn::can_answer(&scope.state, &space, pin).await {
         Err(super::profile_turn::Stuck::SignedOut(..)) => super::kept_messages::keep(scope, kwant, prompt, false).await,
         _ => None,
     }
@@ -3958,7 +3976,7 @@ async fn run_kwant_turn_inner(
                     reasoning_content: opts.label.clone(),
                     ..scope.message("kwant", &target_kwant.name, text.clone())
                 };
-                Box::pin(save_stuck(scope, target_kwant, keeps.then_some(prompt.as_str()), msg, meta)).await;
+                Box::pin(save_stuck(scope, target_kwant, &tag.turn_id, keeps.then_some(prompt.as_str()), msg, meta)).await;
             }
             return Err(text);
         }
@@ -5265,10 +5283,11 @@ async fn run_kwant_turn_inner(
                     reasoning_content: with_notices(opts.label.clone()),
                     ..scope.message("kwant", &target_kwant.name, text.clone())
                 };
+                let fix = gave_up_meta.as_ref().map_or(super::kept_messages::Fix::SignIn, super::kept_messages::Fix::of);
                 let meta = with_failure_meta(super::stopped::gave_up_meta(gave_up_meta, resumes_itself), &opts.failure_meta);
                 let saved = scope.save(&msg, super::activity::with_activity(meta, activity)).await;
                 if let Some(id) = &kept_row {
-                    Box::pin(super::kept_messages::card_saved(state, id)).await;
+                    Box::pin(super::kept_messages::card_saved(state, id, &tag.turn_id, fix)).await;
                 }
                 if !resumes_itself && failure_asks(scope, &opts, &tag.turn_id) {
                     let place = super::stopped::Place::of_turn(scope, &target_kwant.id);
@@ -5284,7 +5303,7 @@ async fn run_kwant_turn_inner(
                 .await
                 .unwrap_or_default();
             // Boxed: this turn's future is large already (#1262). Before the reply, which stays last
-            Box::pin(super::busy_retry::after_drop(scope, target_kwant, &dropped)).await;
+            Box::pin(super::busy_retry::after_drop(scope, target_kwant, &dropped, &park_prompt, opts.older_run())).await;
             // A bot reply never moves the browser: the first domain-like word in it (e.g. Docker's
             // registry-1.docker.io) opened as a 404. The bot opens pages itself with its browser tools.
 
@@ -5401,7 +5420,9 @@ async fn run_kwant_turn_inner(
                         edited: super::delivery_check::edited_in(own_steps.as_ref()),
                         // kd4: only in a space with Dev mode on, as the production floor sees it (boxed:
                         // this turn's future is already large, see #1262 round 6)
-                        deploy: Box::pin(super::delivery_check::deploy_seen(&state.db, &target_kwant.id, workspace_dir.as_deref(), activity.as_ref())).await,
+                        deploy: Box::pin(super::delivery_check::deploy_seen(&state.db, &target_kwant.id, workspace_dir.as_deref(), activity.as_ref()))
+                            .await
+                            .map(|d| d.said(&text)),
                     };
                     // ...counting what the delivery's earlier turns did (F1)
                     let seen = match opts.delivery_seen.as_ref().map(|d| d.lock()) {
@@ -5738,6 +5759,12 @@ pub async fn send_chat(
         return r;
     }
     // Before the message is saved and before its `client_message_id` counts as used
+    if !from_person {
+        payload.waiting_id = None;
+    }
+    if let Some(r) = super::waiting::check_item(&state, &payload).await {
+        return r;
+    }
     if payload.retry && from_person {
         if let Some(r) = super::waiting::check_before_retry(&state, &payload).await {
             return r;
@@ -5745,8 +5772,11 @@ pub async fn send_chat(
     }
     let direct = payload.thread_id.is_none() && payload.kwant_id.is_some();
     let channel = payload.channel_id.clone().filter(|_| payload.thread_id.is_none());
+    let for_item = payload.waiting_id.is_some();
     match send_chat_inner(state.clone(), payload, from_person).await {
         Ok(json) => json.into_response(),
+        // Its item was closed while this send was on its way: a second press, or another device
+        Err(super::waiting::ITEM_CLOSED) if for_item => super::waiting::already_handled(),
         // Archived while this send was on its way: said as the check above says it
         Err(StatusCode::CONFLICT)
             if super::channel_archive::read_archived(&state, channel.as_deref()).await == Some(true) =>
@@ -6160,15 +6190,12 @@ async fn send_chat_routed(
         user_meta.get_or_insert_with(|| json!({}))[super::stage_engine::STEPS_PATH_KEY] = json!(path);
     }
     let user_extra = MessageExtra { thread_id: None, meta: user_meta };
-    let saved_user_msg = state
-        .db
-        .insert_message_as(payload.message_id.as_deref(), &user_msg, &user_extra)
-        .await
-        // Archived after the check above: the insert refused it
-        .map_err(|e| if matches!(e, DbError::Conflict(_)) { StatusCode::CONFLICT } else { StatusCode::INTERNAL_SERVER_ERROR })?;
+    let saved_user_msg = super::waiting::save_message(&state, &payload, &user_msg, &user_extra).await?;
     if let Some(target) = &payload.reply_to_message_id {
         state.db.set_reply_to(&saved_user_msg.id, target).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     }
+    // two-quick-messages-one-bot: their next message may belong to this one
+    let mut sent = payload.channel_id.as_deref().filter(|_| from_person).map(|chat| state.turns.note_sent(chat, &payload.sender_id, payload.source.as_deref()));
     // The person wrote here: the bots waiting on them in this chat don't need to remind them
     super::waiting::person_wrote(&state, payload.channel_id.as_deref(), payload.kwant_id.as_deref(), None, from_person).await;
     // P10: how they took the last reply's delivery ("show me" after a text-only reply is a miss)
@@ -6244,6 +6271,24 @@ async fn send_chat_routed(
     }
     let job = state.turns.start_job(keys);
 
+    // two-quick-messages-one-bot: the person's message right after their last one here goes to the
+    // bot still answering that one, unless it names a bot or answers one's question. Waits while
+    // the last one is being routed itself
+    let quick: Option<Kwant> = match sent.as_mut() {
+        Some(sent)
+            if kwant_mention.is_none()
+                && team_mention.is_none()
+                && payload.kwant_id.is_none()
+                && awaiting.is_none()
+                && asked.is_none()
+                && !crate::router::team::names_a_bot(&saved_user_msg.text, &chat_teammates) =>
+        {
+            let wait = crate::router::laya::routing_timeout() + std::time::Duration::from_secs(2);
+            state.turns.still_answering(sent, wait).await.and_then(|id| all_kwants.iter().find(|k| k.id == id).cloned())
+        }
+        _ => None,
+    };
+
     // Branch: Team routing vs Single Kwant routing
     if let Some(team) = target_team {
         let member_ids: Vec<String> = serde_json::from_str(&team.member_kwants).unwrap_or_default();
@@ -6261,14 +6306,17 @@ async fn send_chat_routed(
             candidates: routing_candidates(&members),
         });
 
-        let team_decision = state
-            .router
-            .route_team_query(&payload.prompt, &team, &members)
-            .await;
+        let team_decision = match &quick {
+            Some(bot) => {
+                let route = crate::router::team::follow_up(bot);
+                TeamDecision::Direct { kwant_id: route.kwant_id, reason: route.reason, basis: route.basis, matched_terms: route.matched_terms }
+            }
+            None => state.router.route_team_query(&payload.prompt, &team, &members).await,
+        };
         // #1785: a new request in a team that walks Framework steps goes to its lead, who starts them
         let lead_name = all_kwants.iter().find(|k| k.id == team.lead_kwant_id).map_or("", |k| k.name.as_str());
         let team_decision = match (crate::router::team::to_lead_for_new_change(&team_decision, &team, lead_name), payload.channel_id.as_deref()) {
-            (Some(to_lead), Some(cid)) if from_person => {
+            (Some(to_lead), Some(cid)) if from_person && quick.is_none() => {
                 if super::stage_engine::starts_change(&state, &team.id, cid, &payload.prompt).await {
                     to_lead
                 } else {
@@ -6294,7 +6342,7 @@ async fn send_chat_routed(
                     .clone();
 
                 // The team router doesn't say which path it took; Laya being down means keywords did
-                let fallback = !state.router.status().is_up();
+                let fallback = quick.is_none() && !state.router.status().is_up();
                 let basis = if basis.is_empty() { "skills".to_string() } else { basis };
                 let routing = routing_meta(&target_kwant, &reason, members.len(), fallback, &matched_terms, &basis, &saved_user_msg.id);
                 let _ = state.event_sender.send(RuntimeEvent::RoutingDecided {
@@ -6313,6 +6361,10 @@ async fn send_chat_routed(
                 // 32d: RoutingDecided above is what the person sees; this line is for the server log
                 tracing::info!(kwant = %target_kwant.id, name = %target_kwant.name, reason = %reason, "Laya Team Router routed the message");
 
+                // A bot an @mentioned team picked works in that team's folder, so nothing follows it
+                if let Some(sent) = sent.as_ref().filter(|_| team_mention.is_none()) {
+                    state.turns.note_pick(sent, &job.id, &target_kwant.id);
+                }
                 file_wakes_browser_wait(&state, &target_kwant.id, direct_chat(&payload), !uploads.is_empty(), from_person).await;
                 let held = held_send(&state, &target_kwant, &payload, &saved_user_msg.id, from_person).await;
                 execute_single_turn(
@@ -6449,9 +6501,11 @@ async fn send_chat_routed(
                 let left_out = not_routed(&state, &space, &all_kwants).await;
                 let members = routing_members(&channel, &all_kwants, &left_out);
                 let general = channel.name == "general";
+                // A real question about the app is still Pip's
+                let quick = quick.filter(|_| !(general && super::guide::asks_about_the_app(&payload.prompt)));
                 // kg4: a question about kwant itself in #general goes to Pip, the guide, before
                 // any routing; everything else routes as before (Pip is never a candidate)
-                let guide = if general && channel.routing_mode == "auto" && !not_for_pip {
+                let guide = if general && channel.routing_mode == "auto" && !not_for_pip && quick.is_none() {
                     super::guide::for_question(&state, &space, &payload.prompt, &all_kwants).await
                 } else {
                     None
@@ -6464,10 +6518,11 @@ async fn send_chat_routed(
                         context_id: context_id.clone(),
                         candidates: routing_candidates(&members),
                     });
-                    let route = match (guide.as_ref(), pre_route.take()) {
-                        (Some(pip), _) => super::guide::route(pip),
-                        (None, Some(route)) => route,
-                        (None, None) => {
+                    let route = match (quick.as_ref(), guide.as_ref(), pre_route.take()) {
+                        (Some(bot), _, _) => crate::router::team::follow_up(bot),
+                        (None, Some(pip), _) => super::guide::route(pip),
+                        (None, None, Some(route)) => route,
+                        (None, None, None) => {
                             state
                                 .router
                                 .route_channel_query_hinted(
@@ -6491,6 +6546,7 @@ async fn send_chat_routed(
                         .find(|k| k.id == route.kwant_id)
                         .cloned()
                         .or_else(|| guide.clone().filter(|g| g.id == route.kwant_id))
+                        .or_else(|| quick.clone().filter(|q| q.id == route.kwant_id))
                         .or(lead);
                     let removed = matches!(super::concierge::state(&state, &space, &all_kwants).await, super::concierge::State::Removed);
                     // #1796: a lead that takes everyday questions answers what nothing fits instead
@@ -6572,6 +6628,12 @@ async fn send_chat_routed(
             return Ok(Json(v));
         }
         let team_keys = active_team.as_ref().map(|t| (t.id.clone(), t.name.clone()));
+        // Pip answers only what is about kwant, so nothing follows it
+        if let Some(sent) = &sent {
+            if super::guide::id(&state, &space, &all_kwants).await.as_deref() != Some(target_kwant.id.as_str()) {
+                state.turns.note_pick(sent, &job.id, &target_kwant.id);
+            }
+        }
         file_wakes_browser_wait(&state, &target_kwant.id, direct_chat(&payload), !uploads.is_empty(), from_person).await;
         let held = held_send(&state, &target_kwant, &payload, &saved_user_msg.id, from_person).await;
         execute_single_turn(
@@ -6676,7 +6738,7 @@ async fn send_to_thread(
         meta.get_or_insert_with(|| json!({}))[SENT_BY_BOT] = json!(true);
     }
     let extra = MessageExtra { thread_id: Some(thread.id.clone()), meta };
-    let saved = state.db.insert_message_as(payload.message_id.as_deref(), &user_msg, &extra).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let saved = super::waiting::save_message(&state, &payload, &user_msg, &extra).await?;
     if let Some(target) = &payload.reply_to_message_id {
         state.db.set_reply_to(&saved.id, target).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     }
@@ -9061,8 +9123,8 @@ pub fn unchanged_read(page: &serde_json::Value) -> serde_json::Value {
 /// Agent-facing action endpoint (`POST /api/sandbox/:id/act`, the shell bots' browser API):
 /// performs one action and returns the resulting page state, so an agent can act and answer
 /// without extra round-trips. This path has no approval card to show, so an action that looks
-/// like a payment (D8, `continuity::browser_act_payment`) is not done here: the bot is told to
-/// leave that step to the person. `browser_act` asks with a card and then runs [`act_sandbox_allowed`].
+/// like a payment (D8, `continuity::browser_act_check`) is not done here: the bot is told to
+/// leave that step to the person. Nor is a click or key on a page that couldn't be opened or read first. `browser_act` asks with a card and then runs [`act_sandbox_allowed`].
 pub async fn act_sandbox(
     State(state): State<AppState>,
     Path(team_id): Path<String>,
@@ -9071,16 +9133,34 @@ pub async fn act_sandbox(
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     let ctrl = page_controller(&state, &team_id).await?;
     let args = json!({"action": payload.action, "text": payload.text, "key": payload.key, "ref": payload.ref_});
-    if let Some(why) = super::continuity::browser_act_payment(&state, &team_id, &args).await {
+    let (check, _) = super::continuity::browser_act_check(&state, &team_id, &args, false).await;
+    if check == super::continuity::ActCheck::Unread {
         let mut page = sandbox_page_state(&ctrl).await;
-        page["payment"] = json!(why);
-        page["error"] = json!(format!(
-            "Not done: this looks like a payment ({why}). Payments always need the person's OK, and this browser API can't ask for it. \
-             Tell the person what you were about to do and ask them to finish this step themselves in the live browser panel (Take Control)."
-        ));
+        page["error"] = json!(crate::mcp::UNREAD_TEXT);
         return Ok(Json(page));
     }
+    if let super::continuity::ActCheck::NotOpened(refusal) = check {
+        return Err(page_refused(&state, refusal));
+    }
+    if let super::continuity::ActCheck::Pays(why) = check {
+        return Ok(Json(payment_not_done(Some(&ctrl), &why).await));
+    }
     act_sandbox_allowed(State(state), Path(team_id), Json(payload), caller, &Default::default()).await
+}
+
+/// What a bot gets for a step that looks like a payment (`why`) where no card can be shown: the page
+/// as it is (when one is open), and who finishes the step.
+pub(super) async fn payment_not_done(ctrl: Option<&crate::sandbox::BrowserController>, why: &str) -> serde_json::Value {
+    let mut page = match ctrl {
+        Some(ctrl) => sandbox_page_state(ctrl).await,
+        None => json!({}),
+    };
+    page["payment"] = json!(why);
+    page["error"] = json!(format!(
+        "Not done: this looks like a payment ({why}). Payments always need the person's OK, and this browser API can't ask for it. \
+         Tell the person what you were about to do and ask them to finish this step themselves in the live browser panel (Take Control)."
+    ));
+    page
 }
 
 /// Turns `browser_upload`'s file list into what [`crate::sandbox::browser_downloads`] needs to
@@ -9245,7 +9325,7 @@ async fn type_over(
     Ok((done, changed))
 }
 
-/// [`act_sandbox`] without the payment check: for `browser_act`, whose approver already asked.
+/// [`act_sandbox`] without the payment check: for `browser_act`, which had it (`super::step_pass`).
 /// `end` hears how the browser took the step when it failed; the answer says it only in words.
 pub async fn act_sandbox_allowed(
     State(state): State<AppState>,
@@ -10097,6 +10177,17 @@ mod tests {
         assert!(TurnOpts { no_tools: true, ..TurnOpts::default() }.no_park());
         // A fresh-eyes turn's retry would lose its Guard and run with every tool and the history
         assert!(TurnOpts { fresh_eyes: true, ..TurnOpts::default() }.no_park());
+    }
+
+    #[test]
+    fn only_kwants_own_run_of_a_turn_that_waited_is_the_older_one() {
+        use super::super::bot_status::TurnSource;
+        let again = || TurnOpts { retried: true, ..TurnOpts::default() };
+        assert!(again().older_run());
+        assert!(TurnOpts { delegation_id: Some("d1".into()), source: Some(TurnSource::bot("Ann")), ..again() }.older_run(), "a hand-off's");
+        assert!(!TurnOpts::default().older_run(), "a new message");
+        assert!(!TurnOpts { source: Some(TurnSource::person()), ..again() }.older_run(), "kept for a sign-in");
+        assert!(!TurnOpts { unsaved: true, ..again() }.older_run(), "a hidden take, which never waited");
     }
 
     /// The parked row keeps only the prompt, so a turn with its own approval options is not
