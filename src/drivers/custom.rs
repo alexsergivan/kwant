@@ -88,6 +88,17 @@ pub fn normalize_base(raw: &str, protocol: Protocol) -> Result<String, String> {
     Ok(root.as_str().trim_end_matches('/').to_string())
 }
 
+/// Services that run nothing without a key, though some (OpenRouter) list their models to anyone, so a
+/// passed check doesn't show it. The addresses of the `needsKey: true` presets in
+/// `frontend/src/profiles.ts`; a test below keeps the two lists the same.
+const KEY_SERVICES: [&str; 2] = ["https://openrouter.ai/api/v1", "https://integrate.api.nvidia.com/v1"];
+
+/// Whether the server at `base_url` is one of [`KEY_SERVICES`], compared as the web app's
+/// `customKeyRequired` does. Any other address may well need no key.
+pub fn needs_key(base_url: &str) -> bool {
+    KEY_SERVICES.contains(&base_url.trim().trim_end_matches('/'))
+}
+
 /// Validates a hand-entered model id: 1 to 200 printable characters, no spaces.
 pub fn clean_model(raw: &str) -> Result<Option<String>, String> {
     let model = raw.trim();
@@ -392,6 +403,55 @@ mod tests {
         }
         for base in ["http://localhost:1234/v1", "https://openrouter.ai/api/v1", "http://localhost:233330/v1"] {
             assert_eq!(not_answering(base), format!("Nothing is answering at {base}. Is the server running?"));
+        }
+    }
+
+    /// The web app's presets, as (address, `needsKey`).
+    fn web_presets() -> Vec<(String, bool)> {
+        let ts = include_str!("../../frontend/src/profiles.ts");
+        let from = ts.find("export const CUSTOM_PRESETS").expect("profiles.ts has CUSTOM_PRESETS");
+        let list = &ts[from..];
+        let list = &list[list.find("= [").expect("a list")..list.find("\n];").expect("the list's end")];
+        let entries: Vec<&str> = list.split(" id: '").skip(1).collect();
+        entries
+            .iter()
+            .flat_map(|e| {
+                let flag = e.split("needsKey:").nth(1).expect("each preset says needsKey").trim_start();
+                let needs = flag.starts_with("true");
+                assert!(needs || flag.starts_with("false"), "needsKey is true or false: {e}");
+                let urls: Vec<_> = e.split('\'').filter(|s| s.starts_with("http")).map(|u| (u.to_string(), needs)).collect();
+                assert!(!urls.is_empty(), "each preset has an address: {e}");
+                urls
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_services_that_need_a_key_are_the_web_apps() {
+        let presets = web_presets();
+        assert!(presets.iter().any(|(_, needs)| !needs), "presets that need no key are read too: {presets:?}");
+        let mut web: Vec<&str> = presets.iter().filter(|(_, needs)| *needs).map(|(u, _)| u.as_str()).collect();
+        let mut here = KEY_SERVICES.to_vec();
+        web.sort_unstable();
+        here.sort_unstable();
+        assert_eq!(here, web, "KEY_SERVICES and the needsKey presets of frontend/src/profiles.ts");
+    }
+
+    #[test]
+    fn a_service_that_needs_a_key_is_told_by_its_address() {
+        for url in KEY_SERVICES {
+            assert!(needs_key(url), "{url}");
+            assert!(needs_key(&format!(" {url}/ ")), "{url}");
+        }
+        for url in [
+            "",
+            "http://localhost:23333/api/openai/v1",
+            "http://localhost:8000/v1",
+            "https://openrouter.ai",
+            "https://openrouter.ai.example.com/api/v1",
+            "https://example.com/openrouter.ai/api/v1",
+        ] {
+            assert!(!needs_key(url), "{url}");
         }
     }
 
