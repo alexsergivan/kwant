@@ -646,8 +646,8 @@ impl Database {
     }
 
     /// Deletes a bot the person chose to remove, with its direct chat, threads, memories,
-    /// skills, routines, questions, approvals, suggestions, proposals, cached API prompts, model usage and memberships, in one
-    /// transaction. Channels and teams it led get another lead (`new_lead`, which must be in
+    /// skills, routines, questions, approvals, suggestions, proposals, cached API prompts, summaries, held messages, model usage
+    /// and memberships, in one transaction. Channels and teams it led get another lead (`new_lead`, which must be in
     /// the same space). What it wrote in shared channels stays, as the room's history; so does
     /// the space's log of bot actions.
     ///
@@ -714,14 +714,12 @@ impl Database {
 /// The body of [`Database::delete_kwant_and_history`] inside the caller's transaction, so a
 /// ready-made team's Undo can remove its bots in the same transaction as the team (spec T4).
 pub(super) async fn purge_kwant(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, id: &str, new_lead: &str) -> Result<bool, DbError> {
+    super::deleted_chats::forget_bots_chats(tx, id).await?;
     for sql in [
         "DELETE FROM attachments WHERE direct_kwant_id = ?1 OR thread_id IN (SELECT id FROM threads WHERE kwant_id = ?1)",
         "DELETE FROM messages WHERE direct_kwant_id = ?1 OR thread_id IN (SELECT id FROM threads WHERE kwant_id = ?1)",
         "DELETE FROM delegations WHERE lead_kwant_id = ?1 OR specialist_kwant_id = ?1 \
             OR thread_id IN (SELECT id FROM threads WHERE kwant_id = ?1)",
-        // 22i: what this bot waited on the person for can never be seen or resumed again
-        "UPDATE waiting_on_person SET status = 'closed' WHERE status != 'closed' AND (kwant_id = ?1 OR direct_kwant_id = ?1 \
-            OR thread_id IN (SELECT id FROM threads WHERE kwant_id = ?1))",
         "DELETE FROM threads WHERE kwant_id = ?1",
         "DELETE FROM questions WHERE kwant_id = ?1 OR direct_kwant_id = ?1",
         "DELETE FROM approvals WHERE kwant_id = ?1",
@@ -737,7 +735,6 @@ pub(super) async fn purge_kwant(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, id
         "DELETE FROM kwant_memories WHERE kwant_id = ?1",
         "DELETE FROM kwant_mcp_disabled WHERE kwant_id = ?1",
         "DELETE FROM kwant_mcp_servers WHERE kwant_id = ?1",
-        "DELETE FROM api_contexts WHERE kwant_id = ?1",
         "DELETE FROM model_usage WHERE kwant_id = ?1",
         "DELETE FROM kwant_scope WHERE kwant_id = ?1",
         "DELETE FROM route_examples WHERE kwant_id = ?1",
