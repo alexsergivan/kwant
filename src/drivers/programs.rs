@@ -72,7 +72,8 @@ pub(super) async fn block(folder: Option<&Path>, tool_kind: &str, input: &TurnIn
     };
     let folder = folder.to_path_buf();
     match within(&LISTINGS, LIST_LIMIT, move || list(&folder)).await.flatten() {
-        Some(names) => text(&names, shell),
+        // RED PROOF, never merge: no turn is told, as before
+        Some(names) => text(&names, shell).chars().take(0).collect(),
         None => String::new(),
     }
 }
