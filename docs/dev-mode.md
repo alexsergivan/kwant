@@ -500,11 +500,9 @@ kinds, never required:
   (`composio:<slug>`) can be marked. `GET /api/connections` shows `production` on each one.
 
 Like the payment floor, the classifier (`src/mcp/prod_floor.rs`) is a pure function. It reads only
-the call and the space's Dev mode settings, never anything the bot says about the call. It runs:
-
-- in `BrokerApprover`, which covers claude's own tools (Bash and the rest, through claude's
-  permission prompt) and every MCP tool;
-- in `approve_local_shell_in`, which covers the API drivers' `execute_shell`.
+the call and the space's Dev mode settings, never anything the bot says about the call. It runs
+in `BrokerApprover`, which covers claude's own tools (Bash and the rest, through claude's
+permission prompt) and every MCP tool.
 
 It asks for some things that never reach production, such as `npm run release` in a test repo.
 Compose is only read as a deploy where the space's deploy hint is Docker, or when it runs on
@@ -584,8 +582,8 @@ asks about (a protected branch, a force-push, a deploy remote) gets the floor ca
 card about another step leaves the push to this check. A push with another command before it goes
 back to the bot to be run on its own, before any card.
 
-- **Where it runs:** claude's `Bash` (through kwant's permission prompt), kwant's own
-  `execute_shell` in Local mode, and kwant's own GitHub tools that write files to a branch (above).
+- **Where it runs:** claude's `Bash` (through kwant's permission prompt), and kwant's own GitHub
+  tools that write files to a branch (above).
   A GitHub write must name its branch, and one call makes one write; its card checks the files the
   tool sends as added lines, so semgrep doesn't run on it.
 - **One override, one push.** An override lets exactly one push of that commit go. The next push of
@@ -644,7 +642,7 @@ Structure checks use Archify's Code Analysis (MIT), github.com/tt-a1i/archify; k
 
 The card sees only what kwant runs or is asked about, so these pushes skip it:
 
-- Shells kwant doesn't see: Codex's own shell, and VM mode.
+- Codex's own shell, which kwant doesn't see.
 - Git aliases (`git -c alias.p=push p`, aliases in a git config), `gh`, `git.exe`,
   `"$(which git)"` and scripts that push.
 - A person's own Claude settings that already allow `git push`: claude doesn't ask kwant then.
