@@ -130,6 +130,7 @@ impl Ended {
             | BrowserError::Navigation(_)
             | BrowserError::StaleRef(_)
             | BrowserError::NotReplaced(_)
+            | BrowserError::CheckCutShort(_)
             | BrowserError::SiteRule(_)
             | BrowserError::WorkspaceUnreachable(_) => Ended::Answered,
         }
