@@ -446,7 +446,7 @@ impl Database {
     /// Records that a bot's work stopped in one chat: its earlier stopped item and its "waiting
     /// on a reply" item there close (this says more), and one new item opens. Never reminded. An
     /// item that asks to check a step first stays, unless the new one says the same about the same
-    /// tool: the words don't name it, the notices' meta does (`busy_retry::ask_person`).
+    /// step: the words may not tell, the notices' meta does (`busy_retry::ask_person`).
     /// Returns the new item and the ones it replaced.
     #[allow(clippy::too_many_arguments)]
     pub async fn add_stopped(
@@ -459,19 +459,22 @@ impl Database {
         line: &str,
         retry: Option<&str>,
     ) -> Result<(WaitingItem, Vec<WaitingItem>), DbError> {
-        // The tool a notice is about; NULL when its meta names none (or there is no notice)
-        let tool_of = |id: &str| format!("(SELECT CASE WHEN json_valid(n.meta) THEN json_extract(n.meta, '$.tool') END FROM messages n WHERE n.id = {id})");
-        let (old_tool, new_tool) = (tool_of("waiting_on_person.message_id"), tool_of("?"));
+        // The tool a notice is about and the mark of its step; NULL when its meta has none (a notice
+        // from before the marks, or no notice)
+        let of = |key: &str, id: &str| format!("(SELECT CASE WHEN json_valid(n.meta) THEN json_extract(n.meta, '$.{key}') END FROM messages n WHERE n.id = {id})");
+        let same = |key: &str| format!("{} IS {}", of(key, "waiting_on_person.message_id"), of(key, "?"));
+        let (same_tool, same_step) = (same("tool"), same("step"));
         let mut tx = self.begin_write().await?;
         let replaced = sqlx::query_as::<_, WaitingItem>(&format!(
             "UPDATE waiting_on_person SET status = 'closed' WHERE question_id IS NULL AND status != 'closed' AND {SAME_CHAT} \
-             AND ((question = ? AND {old_tool} IS {new_tool}) OR NOT {CHECK_FIRST}) RETURNING *"
+             AND ((question = ? AND {same_tool} AND {same_step}) OR NOT {CHECK_FIRST}) RETURNING *"
         ))
         .bind(kwant_id)
         .bind(channel_id.unwrap_or(""))
         .bind(direct_kwant_id.unwrap_or(""))
         .bind(thread_id.unwrap_or(""))
         .bind(line)
+        .bind(message_id)
         .bind(message_id)
         .fetch_all(&mut *tx)
         .await?;

@@ -4,7 +4,9 @@
 //! - `host`: the site a web fetch or a one-command `curl`/`wget` reaches (`api.example.com`);
 //! - `program`: the program a one-command shell step runs, with its subcommand for tools that
 //!   have them (`docker`, `git push`, `npm publish`);
-//! - `app_tool`: a connected app's tool (`mcp__github__create_issue`).
+//! - `app_tool`: a connected app's tool (`mcp__github__create_issue`). A tool that runs other app
+//!   actions is keyed to the one its call names (`mcp__composio__COMPOSIO_MULTI_EXECUTE_TOOL#GMAIL_FETCH_EMAILS`),
+//!   and one that runs any code gets no key ([`super::app_actions`]).
 //!
 //! A step that has no such key (a compound command, a write outside the folder, kwant's own tools,
 //! a shell, an interpreter or a wrapper that can run anything, `rm`, kwnt itself) gets none: its
@@ -16,6 +18,7 @@
 //!   `<space_id>:<kind>` (`spc_1:destructive`). Only a floor card offers it
 //!   (`crate::server::dev::floor::grant_key`); [`risk_key`] never returns it.
 
+use super::app_actions;
 use serde_json::Value;
 
 /// One bot-wide "Always allow": the kind of thing (`host`, `program`, `app_tool`) and what it
@@ -37,7 +40,7 @@ const APP_NAMES: &[(&str, &str)] = &[
 ];
 
 /// `Notion` from `notion`, `GitHub` from `github`.
-fn app_name(server: &str) -> String {
+pub(super) fn app_name(server: &str) -> String {
     if let Some((_, name)) = APP_NAMES.iter().find(|(k, _)| k.eq_ignore_ascii_case(server)) {
         return name.to_string();
     }
@@ -69,10 +72,19 @@ impl RiskKey {
             "host" => format!("going online to {}", self.target),
             "program" => format!("running {}", self.target),
             PROD_FLOOR => floor_words(self.target.split_once(':').map_or("", |(_, k)| k)).to_string(),
-            _ => match app_tool_words(&self.target) {
-                Some(words) => format!("using {words}"),
-                None => format!("using {}", self.target),
+            _ => match app_actions::split_target(&self.target) {
+                (_, Some(action)) => format!("using {}", app_actions::action_words(action)),
+                // An answer from before actions had their own: what it still covers
+                (tool, None) if app_actions::runs_named_actions(tool) => READS_IN_APPS.to_string(),
+                _ => self.tool_label(),
             },
+        }
+    }
+
+    fn tool_label(&self) -> String {
+        match app_tool_words(&self.target) {
+            Some(words) => format!("using {words}"),
+            None => format!("using {}", self.target),
         }
     }
 
@@ -93,6 +105,10 @@ impl RiskKey {
         (!target.is_empty()).then(|| Self { kind, target: target.to_string() })
     }
 }
+
+/// What an "Always allow" for a whole tool that runs app actions still covers, given before each
+/// action had its own answer ([`app_actions::only_reads`]).
+pub const READS_IN_APPS: &str = "reading from your connected apps";
 
 /// The production floor's grant kind.
 pub const PROD_FLOOR: &str = "prod_floor";
@@ -134,13 +150,14 @@ const WITH_SUBCOMMAND: &[&str] = &[
 ];
 
 /// The key for one call. `builtin`: one of claude's own tools (Bash, WebFetch…); else an app's
-/// tool on `server`. `is_kwnt`: whether a web address is kwnt itself (never granted).
-pub fn risk_key(tool_name: &str, builtin: bool, server: &str, arguments: &Value, is_kwnt: &dyn Fn(&str) -> bool) -> Option<RiskKey> {
+/// `tool` on `server`. `is_kwnt`: whether a web address is kwnt itself (never granted).
+pub fn risk_key(tool_name: &str, builtin: bool, server: &str, tool: &str, arguments: &Value, is_kwnt: &dyn Fn(&str) -> bool) -> Option<RiskKey> {
     if !builtin {
         if server.is_empty() || server == super::SELF_SERVER_NAME {
             return None;
         }
-        return Some(RiskKey { kind: "app_tool", target: tool_name.to_string() });
+        let target = app_actions::covers(server, tool, arguments).kept_as(tool_name)?;
+        return Some(RiskKey { kind: "app_tool", target });
     }
     match tool_name {
         "WebFetch" => host_of(arguments.get("url")?.as_str()?, is_kwnt),
@@ -207,7 +224,7 @@ mod tests {
     }
 
     fn bash(command: &str) -> Option<RiskKey> {
-        risk_key("Bash", true, "", &json!({"command": command}), &never_kwnt)
+        risk_key("Bash", true, "", "Bash", &json!({"command": command}), &never_kwnt)
     }
 
     fn key(kind: &'static str, value: &str) -> Option<RiskKey> {
@@ -221,10 +238,22 @@ mod tests {
         assert_eq!(bash("npm --silent publish"), key("program", "npm publish"));
         assert_eq!(bash("ssh host"), key("program", "ssh"));
         assert_eq!(bash("curl -d a=1 https://API.Example.com/x"), key("host", "api.example.com"));
-        let fetch = risk_key("WebFetch", true, "", &json!({"url": "https://docs.rs/x"}), &never_kwnt);
+        let fetch = risk_key("WebFetch", true, "", "WebFetch", &json!({"url": "https://docs.rs/x"}), &never_kwnt);
         assert_eq!(fetch, key("host", "docs.rs"));
-        let app = risk_key("mcp__github__create_issue", false, "github", &json!({"title": "x"}), &never_kwnt);
+        let app = risk_key("mcp__github__create_issue", false, "github", "create_issue", &json!({"title": "x"}), &never_kwnt);
         assert_eq!(app, key("app_tool", "mcp__github__create_issue"));
+    }
+
+    #[test]
+    fn an_app_tool_that_runs_other_actions_is_keyed_to_the_one_it_names() {
+        let multi = |args: Value| risk_key("mcp__composio__COMPOSIO_MULTI_EXECUTE_TOOL", false, "composio", "COMPOSIO_MULTI_EXECUTE_TOOL", &args, &never_kwnt);
+        let read = multi(json!({"tools": [{"tool_slug": "GMAIL_FETCH_EMAILS", "arguments": {}}]}));
+        assert_eq!(read, key("app_tool", "mcp__composio__COMPOSIO_MULTI_EXECUTE_TOOL#GMAIL_FETCH_EMAILS"));
+        assert_eq!(multi(json!({"tools": [{"tool_slug": "GMAIL_FETCH_EMAILS"}, {"tool_slug": "GMAIL_SEND_EMAIL"}]})), None);
+        assert_eq!(multi(json!({})), None);
+        for tool in ["COMPOSIO_REMOTE_WORKBENCH", "COMPOSIO_REMOTE_BASH_TOOL"] {
+            assert_eq!(risk_key(&format!("mcp__composio__{tool}"), false, "composio", tool, &json!({"command": "ls"}), &never_kwnt), None, "{tool}");
+        }
     }
 
     #[test]
@@ -251,11 +280,11 @@ mod tests {
         ] {
             assert_eq!(bash(command), None, "{command}");
         }
-        assert_eq!(risk_key("Write", true, "", &json!({"file_path": "/etc/hosts"}), &never_kwnt), None);
-        assert_eq!(risk_key("mcp__kwnt__mail_send", false, super::super::SELF_SERVER_NAME, &json!({}), &never_kwnt), None);
+        assert_eq!(risk_key("Write", true, "", "Write", &json!({"file_path": "/etc/hosts"}), &never_kwnt), None);
+        assert_eq!(risk_key("mcp__kwnt__mail_send", false, super::super::SELF_SERVER_NAME, "mail_send", &json!({}), &never_kwnt), None);
         let kwnt = |u: &str| u.contains("127.0.0.1:8799");
-        assert_eq!(risk_key("WebFetch", true, "", &json!({"url": "http://127.0.0.1:8799/api/x"}), &kwnt), None);
-        assert_eq!(risk_key("Bash", true, "", &json!({"command": "curl http://127.0.0.1:8799/api/x"}), &kwnt), None);
+        assert_eq!(risk_key("WebFetch", true, "", "WebFetch", &json!({"url": "http://127.0.0.1:8799/api/x"}), &kwnt), None);
+        assert_eq!(risk_key("Bash", true, "", "Bash", &json!({"command": "curl http://127.0.0.1:8799/api/x"}), &kwnt), None);
     }
 
     #[test]
@@ -281,12 +310,18 @@ mod tests {
         assert_eq!(gh.label(), "using GitHub: create issue");
         let composio = RiskKey { kind: "app_tool", target: "mcp__composio__COMPOSIO_SEARCH_TOOLS".into() };
         assert_eq!(composio.label(), "using Composio: search tools");
+        // An app's tool that runs other actions says the one it was allowed for; an answer from
+        // before that, for the whole tool, says what it still covers
+        let action = RiskKey { kind: "app_tool", target: "mcp__composio__COMPOSIO_MULTI_EXECUTE_TOOL#GMAIL_FETCH_EMAILS".into() };
+        assert_eq!(action.label(), "using Gmail: fetch emails");
+        let older = RiskKey { kind: "app_tool", target: "mcp__composio__COMPOSIO_MULTI_EXECUTE_TOOL".into() };
+        assert_eq!(older.label(), READS_IN_APPS);
         let odd = RiskKey { kind: "app_tool", target: "search_pages".into() };
         assert_eq!(odd.label(), "using search_pages");
         let floor = RiskKey::new(PROD_FLOOR, "spc_1:destructive").unwrap();
         assert_eq!(floor.label(), "deleting data");
         assert_eq!(RiskKey::from_details(&floor.details()), Some(floor.clone()));
-        for k in [host, program, app, gh, composio, odd, floor] {
+        for k in [host, program, app, gh, composio, action, older, odd, floor] {
             let label = k.label();
             assert!(!label.contains("every chat") && !label.contains("routine"), "{label}");
         }

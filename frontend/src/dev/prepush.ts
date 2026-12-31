@@ -35,7 +35,7 @@ export const CHECK_STATES = ['running', 'pass', 'hit', 'error', 'not_installed']
 export type CheckState = (typeof CHECK_STATES)[number];
 /** `design`: 0.11 prepush-design-check, AI-design tells on the changed lines (Hallmark sloplint). Never holds a push.
  * `structure`: prepush-structure-check, new import cycles, folder loops, hubs and tangled functions the push
- * introduces (Archify's Code Analysis). Never holds a push. */
+ * introduces (Archify's Code Analysis, and tree-sitter's parsers for Rust, Go, C#, C/C++, PHP and Ruby). Never holds a push. */
 export type FindingSource = 'review' | 'gitleaks' | 'packages' | 'tamper' | 'semgrep' | 'design' | 'structure' | 'kwant';
 
 export interface PrepushCheck {
@@ -596,7 +596,7 @@ export function toolLine(key: CheckKey, c: PrepushCard): string {
     case 'design':
       return 'Hallmark sloplint · optional';
     case 'structure':
-      return 'Archify code analysis · optional';
+      return 'Archify, tree-sitter · optional';
   }
 }
 

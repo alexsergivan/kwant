@@ -103,6 +103,10 @@ export interface ChecksSummary {
   required_needs_approval?: number;
   /** Checks that count and wait on an outside service, or waited too long (older servers leave it out). */
   waiting?: number;
+  /** Optional checks that count and failed; `failed` is the required ones (older servers leave it out). */
+  optional_failed?: number;
+  /** Required checks that count: with none, no check can verify the task (older servers leave it out). */
+  required?: number;
   total: number;
 }
 
@@ -841,6 +845,9 @@ function optionalWaitingCount(s: ChecksSummary): number {
   return Math.max(0, (s.needs_approval ?? 0) - (s.required_needs_approval ?? 0));
 }
 
+/** No required check counts, so nothing is being checked: the task waits for a look, whatever its optional checks say. */
+const onlyOptional = (s: ChecksSummary): boolean => s.status === 'pending' && s.required === 0 && !approvalHolds(s);
+
 /**
  * The one-line check chip on a card. It counts only checks that count (`passed`/`failed`), never
  * `total`: an optional check waiting for you isn't a check that didn't pass. A task that has never
@@ -855,6 +862,9 @@ export function checksText(s: ChecksSummary, stopped = 0): { text: string; tone:
   if (s.status === 'pending' && stopped > 0) return { text: n(stopped, '1 check stopped waiting', '# checks stopped waiting'), tone: 'amber' };
   const waiting = (s.waiting ?? 0) - stopped;
   if (s.status === 'pending' && waiting > 0) return { text: n(waiting, '1 check waiting', '# checks waiting'), tone: 'zinc' };
+  // An optional check that failed comes before one that passed, or the chip would leave the failure out.
+  if (onlyOptional(s) && (s.optional_failed ?? 0) > 0) return { text: n(s.optional_failed ?? 0, '1 optional check failed', '# optional checks failed'), tone: 'zinc' };
+  if (onlyOptional(s)) return { text: s.passed > 0 ? n(s.passed, '1 optional check passed', '# optional checks passed') : 'No required checks', tone: 'zinc' };
   if (s.status === 'pending') return { text: s.passed > 0 ? n(s.passed, '1 check passed, still checking', '# checks passed, still checking') : 'Checking', tone: 'zinc' };
   return { text: s.passed > 1 ? `${s.passed} checks passed` : 'Check passed', tone: 'emerald' };
 }
@@ -910,17 +920,18 @@ export function cardStatus(t: Task, names: Record<string, string> = {}, now: num
       return t.claim ? `${names[t.claim.kwant_id] || t.owner_name || 'A bot'} started ${ago(t.claim.claimed_at, now)}` : 'Starting';
     case 'needs_you':
       return t.needs_you[0]?.text ?? 'A bot is waiting for you';
-    case 'review':
+    case 'review': {
       if (approvalHolds(t.checks_summary)) return waitingApprovalText(t.checks_summary.required_needs_approval);
-      if (t.checks_summary.status === 'not_checked') {
-        return t.reviewer?.name ? `Waiting for ${t.reviewer.name} to review` : 'Bot says done. Not checked yet';
-      }
+      const notChecked = t.reviewer?.name ? `Waiting for ${t.reviewer.name} to review` : 'Bot says done. Not checked yet';
+      if (t.checks_summary.status === 'not_checked') return notChecked;
       if (stoppedWaiting(t) > 0) return 'Waiting for you: wait longer, or verify by hand';
       // Between looks nothing is checking: the waiting line says what it waits on.
       if (t.checks_summary.status === 'pending' && (t.checks_summary.waiting ?? 0) > 0) return 'Bot says done';
+      if (onlyOptional(t.checks_summary)) return notChecked;
       // While a required check runs the card reads as checking; the grey note covers optional ones.
       if (t.checks_summary.status === 'pending') return 'Bot says done. Checking';
       return optionalWaitingText(optionalWaitingCount(t.checks_summary)) ?? 'Bot says done. Checking';
+    }
     case 'verified':
       return t.finished_at ? `Verified ${ago(t.finished_at, now)}` : 'Verified';
     case 'ready':
@@ -1580,8 +1591,9 @@ export function eventText(e: TaskEvent, names: Record<string, string> = {}): str
       return `${Who} asked ${(lead && names[lead]) || 'the lead'} to review the hand-off`;
     }
     case 'lead_review_stopped':
-      // listener.rs REVIEW_STOPPED: the person stopped the lead's summary, so nothing asks it to review the card.
-      return 'Review skipped: you stopped the summary';
+      // listener.rs REVIEW_STOPPED: the person stopped the lead's summary, its review or the reminder. The event
+      // doesn't say which, so the line is true for all three.
+      return 'You stopped the review';
     case 'spec': {
       // auditor.rs SPEC_EVENT: the bot's own "what done means" lines, written before a high-impact task starts.
       const n = Array.isArray(d.lines) ? d.lines.length : 0;

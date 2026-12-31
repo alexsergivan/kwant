@@ -38,6 +38,39 @@ async fn accounts(state: &AppState, space: &SpaceId) -> Option<(Vec<LlmProfile>,
     Some((profiles, avail))
 }
 
+/// Which accounts "Used by" passes over for a bot on automatic, and which it may name instead.
+pub(super) struct Starts {
+    /// Can't run without a key, have none, and aren't out of usage: those still show their limit.
+    pub keyless: HashSet<String>,
+    /// Nothing but a usage limit keeps a turn from running there.
+    pub ready: HashSet<String>,
+}
+
+/// [`Starts`] of `profiles`, judged by what turns go by. `None` when the db can't be read.
+pub(super) async fn starts(state: &AppState, space: &SpaceId, profiles: &[LlmProfile]) -> Option<Starts> {
+    let (_, avail) = accounts(state, space).await?;
+    let now = chrono::Utc::now();
+    let last = |p: &LlmProfile| avail.states.get(&p.id);
+    let lacks_key = |p: &LlmProfile| p.kind == "api_key" && !avail.with_key.contains(&p.id);
+    let limited = |p: &LlmProfile| last(p).and_then(|s| s.limited_until).is_some_and(|t| t > now);
+    let refused = |p: &LlmProfile| last(p).is_some_and(|s| s.last_error.as_deref() == Some("auth"));
+    let runs = |p: &LlmProfile| {
+        let Some((cli, api)) = Engine::parse(&p.engine).map(EngineId::of_family) else { return false };
+        let ready = |e: EngineId| state.engines.status(e) == EngineStatus::Ready;
+        match p.kind.as_str() {
+            // This machine is judged by its engine check, as in `plan_global`
+            "system" => ready(cli) || ready(api) || state.engines.quota_until(cli).is_some(),
+            "cli_home" => !avail.signed_out.contains(&p.id) && state.engines.status(cli) != EngineStatus::NotInstalled,
+            _ => !avail.signed_out.contains(&p.id),
+        }
+    };
+    let ids = |keep: &dyn Fn(&LlmProfile) -> bool| profiles.iter().filter(|p| keep(p)).map(|p| p.id.clone()).collect();
+    Some(Starts {
+        keyless: ids(&|p| lacks_key(p) && !limited(p)),
+        ready: ids(&|p| !lacks_key(p) && !refused(p) && profile_engine_on(state, p) && runs(p)),
+    })
+}
+
 /// Profiles of the kwant's space to try for a turn on `engine`, in order. Empty when the model
 /// has no profiles (e.g. Ollama) or the engine has none enabled: the turn then runs on the
 /// host, unless [`host_off`] says This machine is off in that space.

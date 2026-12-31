@@ -185,7 +185,7 @@ export const NewChannelModal: React.FC<NewChannelModalProps> = ({ isOpen, onClos
                         maxLength={MAX_CHANNEL_NAME}
                         aria-invalid={showNameError}
                         aria-describedby={showNameError ? `${nameId}-err` : `${nameId}-count`}
-                        className={`${input} pl-8 ${showNameError ? 'border-bad/60' : ''}`}
+                        className={`${input} pl-8 ${showNameError ? '!border-bad' : ''}`}
                       />
                     </div>
                     {showNameError ? (

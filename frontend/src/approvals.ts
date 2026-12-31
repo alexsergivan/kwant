@@ -178,6 +178,13 @@ export interface ApprovalClosed {
 export const allowedInTelegram = (c: ApprovalClosed | null | undefined): boolean =>
   !!c && c.answered_via === 'telegram' && (c.outcome == null || c.outcome === 'allowed_once');
 
+/**
+ * Whether a person answered the closed card, here or anywhere else. A card that ran out or whose turn ended says so
+ * (`expired`, `cancelled`), and an older server says nothing: its ask may still wait, so it stays until the next list.
+ */
+export const answeredByPerson = (c: ApprovalClosed | null | undefined): boolean =>
+  !!c && (c.outcome === 'allowed_once' || c.outcome === 'always_allowed' || c.outcome === 'denied' || allowedInTelegram(c));
+
 /** A row of `GET /api/approvals`. */
 export interface ApprovalRecord {
   id: string;

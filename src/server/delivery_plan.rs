@@ -65,12 +65,13 @@ pub fn plan_for_answer(job_id: &str, answering: Option<&str>) -> Option<Delivery
     map.get(job_id).filter(|(at, id, _)| at.elapsed() < PLAN_TTL && id == answering).map(|(_, _, p)| p.clone())
 }
 
-/// The person's own message a turn answers: the chat's `newest` message when it is the person's
+/// The person's own message a turn answers: `asked` (the message the turn was started for, else the
+/// chat's newest line) when it is the person's
 /// (not a connected agent's nor a bot's chat-API message, [`is_persons`]) and `prompt` is that message, maybe with kwant's notes after it
 /// (`drivers::drop_current_message`). `None` for a prompt kwant or a bot wrote: a hand-off, a
 /// routine, a mission, a decide round.
-pub fn answered_message<'a>(newest: Option<&'a Message>, prompt: &str) -> Option<&'a Message> {
-    let m = newest.filter(|m| is_persons(m))?;
+pub fn answered_message<'a>(asked: Option<&'a Message>, prompt: &str) -> Option<&'a Message> {
+    let m = asked.filter(|m| is_persons(m))?;
     let mut probe = vec![m.clone()];
     crate::drivers::drop_current_message(&mut probe, prompt);
     probe.is_empty().then_some(m)
@@ -214,13 +215,25 @@ pub async fn notes(state: &AppState, space: &SpaceId) -> Vec<Note> {
 }
 
 /// The message [`plan_for_message`] plans for: the person's saved message, never the turn's prompt.
-/// The chat's newest message, when it is the person's ([`is_persons`]): not a connected agent's
+/// The last line of `history`, when it is the person's ([`is_persons`]): not a connected agent's
 /// and not one a bot sent through the chat API, so neither ever reaches the planner model.
 pub fn planned_message(history: &[Message]) -> Option<&Message> {
     history.last().filter(|m| is_persons(m))
 }
 
-/// The plan for the person's message `prompt` to `answering` in chat `chat_id`: the model's when it
+/// `history` with the message to plan for as its newest line, where [`planned_message`] and
+/// [`recent_turns`] look for it: message `id`, found by that because one that was held has other
+/// lines after it. `older`: that message when `history` doesn't reach back to it. `None` when it's gone.
+fn ending_with(mut history: Vec<Message>, id: &str, older: Option<Message>) -> Option<Vec<Message>> {
+    let message = match history.iter().rposition(|m| m.id == id) {
+        Some(at) => history.remove(at),
+        None => older?,
+    };
+    history.push(message);
+    Some(history)
+}
+
+/// The plan for the person's message `message_id` to `answering` in chat `chat_id`: the model's when it
 /// answers in time, else the keyword plan, with the person's notes applied. In a team chat the bot
 /// the chat routed the message to is the one that replies ([`analyzer::align_replier`]).
 pub async fn plan_for_message(
@@ -228,10 +241,13 @@ pub async fn plan_for_message(
     answering: &Kwant,
     teammates: &[Kwant],
     chat_id: &str,
+    message_id: &str,
     workspace: Option<&std::path::Path>,
-) -> Option<(String, DeliveryPlan, Why)> {
+) -> Option<(DeliveryPlan, Why)> {
     let space = SpaceId::new(&answering.space_id);
     let history = state.db.list_messages(chat_id, RECENT_MESSAGES).await.unwrap_or_default();
+    let older = if history.iter().any(|m| m.id == message_id) { None } else { state.db.get_message(message_id).await.ok().flatten() };
+    let history = ending_with(history, message_id, older)?;
     let saved = planned_message(&history)?;
     let (recent, person) = recent_turns(&history, &saved.text);
     let person: Vec<&str> = person.iter().map(String::as_str).collect();
@@ -246,7 +262,7 @@ pub async fn plan_for_message(
     let (mut plan, why) = analyzer::plan(model.as_deref(), &input, keyword, analyzer::timeout()).await;
     analyzer::align_replier(&mut plan, &answering.id);
     tracing::info!(kwant = %answering.id, kind = ?plan.kind, source = ?plan.source, why = why.as_str(), "delivery plan");
-    Some((saved.id.clone(), plan, why))
+    Some((plan, why))
 }
 
 /// The reply the person's newest message reacts to, and the note it earns: the bots' messages
@@ -510,6 +526,23 @@ mod tests {
         let again = msg("user", "show me", Some(serde_json::json!({"sent_by_bot": true})));
         assert!(judge_chat(&[theirs.clone(), reply.clone(), again]).is_none());
         assert!(judge_chat(&[theirs, reply, msg("user", "show me", None)]).is_some());
+    }
+
+    /// A message that was held is planned for though other lines came after it, and never another one.
+    #[test]
+    fn the_message_to_plan_for_is_found_by_its_id() {
+        let (before, theirs) = (msg("user", "what is this??", None), msg("user", "Show me the new pricing page mockup", None));
+        let (reply, later) = (msg("kwant", "A tea label.", None), msg("user", "and the price?", None));
+        let ids = |h: &[Message]| h.iter().map(|m| m.id.clone()).collect::<Vec<_>>();
+        let chat = vec![before.clone(), theirs.clone(), reply.clone(), later.clone()];
+        let found = ending_with(chat.clone(), &theirs.id, None).unwrap();
+        assert_eq!(ids(&found), ids(&[before.clone(), reply.clone(), later.clone(), theirs.clone()]));
+        assert_eq!(planned_message(&found).map(|m| m.id.as_str()), Some(theirs.id.as_str()));
+        // Already the newest: nothing moves. Further back than what was read: it is added
+        let newest = vec![before.clone(), reply.clone(), theirs.clone()];
+        assert_eq!(ids(&ending_with(newest.clone(), &theirs.id, None).unwrap()), ids(&newest));
+        assert_eq!(ids(&ending_with(vec![reply.clone()], &theirs.id, Some(theirs.clone())).unwrap()), ids(&[reply, theirs.clone()]));
+        assert!(ending_with(vec![later], &theirs.id, None).is_none(), "gone: no other message is planned for");
     }
 
     #[test]

@@ -244,7 +244,7 @@ pub(crate) async fn answer_that_takes_long(env: &Env, id: &str, text: &str) -> (
 async fn only_the_answer_holds(env: &Env, first: &Delegation) {
     assert!(env.state.db.list_questions(Some("open"), Some(&first.thread_id), None).await.unwrap().is_empty(), "the question is closed");
     assert!(!env.state.turns.has_job(&first.id) && !env.state.turns.has_job(&first.thread_id), "its turn hasn't begun");
-    let over = env.state.db.list_ended_waits().await.unwrap();
+    let over = env.state.db.list_ended_waits(Utc::now()).await.unwrap();
     assert!(over.iter().any(|(id, _)| id == &first.id), "the pass finds what waits for it: {over:?}");
 }
 

@@ -5,7 +5,7 @@ import { playSfx } from '../audio/chiptune';
 import type { EnginesApi } from '../useEngines';
 import { claudeNeedsSignIn } from '../claudeLogin';
 import { ClaudeSignIn, ClaudeSignOut } from './ClaudeSignIn';
-import { AccountList, StatusPill } from './EngineAccounts';
+import { AccountList, StatusPill, SWITCH_TOUCH } from './EngineAccounts';
 import type { SignInAgain } from '../signInEnds';
 import { Profile, accountUsable, accountsForCard, activeLimit, formatUntil } from '../profiles';
 import type { ProfilesState } from '../useProfiles';
@@ -132,7 +132,7 @@ export const EngineCard: React.FC<{
               playSfx('click');
               onToggle(off);
             }}
-            className={`relative shrink-0 mt-px w-8 h-[18px] rounded-full transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400 ${
+            className={`relative shrink-0 mt-px ${SWITCH_TOUCH} w-8 h-[18px] rounded-full transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400 ${
               off ? 'bg-zinc-700' : 'bg-sky-600'
             }`}
           >
