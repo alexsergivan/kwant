@@ -11,6 +11,7 @@ use super::spaces::Scope;
 use super::AppState;
 use super::scheduler_heartbeat::Step;
 use crate::db::continuity::{NewRoutine, RoutineRow, RoutineRun};
+use crate::db::threads::Delegation;
 use crate::drivers::events::RuntimeEvent;
 use crate::routines::Schedule;
 use axum::{
@@ -1690,6 +1691,12 @@ pub async fn tick_seen(state: &AppState, now: DateTime<Utc>, awake: Awake) -> us
 
 /// Runs the scheduler until `shutdown`.
 pub fn spawn(state: AppState, shutdown: CancellationToken) -> tokio::task::JoinHandle<()> {
+    spawn_after(state, None, shutdown)
+}
+
+/// [`spawn`]. `left`: the hand-offs the last run left open, read before anything could start one (see
+/// [`super::delegation::go_on_after_restart`]); `None` reads them once the scheduler gets there.
+fn spawn_after(state: AppState, left: Option<Vec<Delegation>>, shutdown: CancellationToken) -> tokio::task::JoinHandle<()> {
     // 0.9.53: the heartbeat's stale clock starts now, so a startup step that hangs shows too
     state.scheduler_heartbeat.spawned();
     spawn_heartbeat_watch(state.clone(), shutdown.clone());
@@ -1711,7 +1718,15 @@ pub fn spawn(state: AppState, shutdown: CancellationToken) -> tokio::task::JoinH
         hb.step(Step::StartupLoadTurnLimits);
         super::routes::load_turn_limits(&state).await;
         hb.step(Step::StartupInterruptOpen);
-        super::delegation::interrupt_open(&state).await;
+        super::delegation::pause_point(&format!("startup:{}", state.config.data_dir.display())).await;
+        match left {
+            // Stopped and sent back to its bot since: that run has it
+            Some(left) => {
+                let left = left.into_iter().filter(|d| !state.turns.has_job(&d.id)).collect();
+                super::delegation::go_on_after_restart(&state, left).await;
+            }
+            None => super::delegation::interrupt_open(&state).await,
+        }
         // A kept message that was about to be answered when kwant stopped waits again
         let _ = state.db.keep_unstarted_messages().await;
         hb.step(Step::StartupRescheduleAll);
@@ -1793,8 +1808,8 @@ fn spawn_heartbeat_watch(state: AppState, shutdown: CancellationToken) {
 }
 
 /// Starts the scheduler and the notifier. With the scheduler [`off`], only what serves the person's
-/// own screen and chats.
-pub fn spawn_background(state: AppState, shutdown: CancellationToken) {
+/// own screen and chats. `left`: see [`spawn_after`].
+pub fn spawn_background(state: AppState, left: Option<Vec<Delegation>>, shutdown: CancellationToken) {
     if off() {
         super::bot_status::spawn_watcher(state.clone());
         state.mcp_directory.arm(state.mcp_registry.clone(), shutdown);
@@ -1828,7 +1843,7 @@ pub fn spawn_background(state: AppState, shutdown: CancellationToken) {
     super::telegram::customers::spawn(state.clone(), shutdown.clone());
     // Find a tool's registry copy syncs from the first search, not from startup (perf-idle-memory)
     state.mcp_directory.arm(state.mcp_registry.clone(), shutdown.clone());
-    spawn(state, shutdown);
+    spawn_after(state, left, shutdown);
 }
 
 #[cfg(test)]

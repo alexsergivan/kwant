@@ -1224,6 +1224,8 @@ static RELEASE_PAUSES: std::sync::OnceLock<std::sync::Mutex<std::collections::Ha
 /// chat's id (only with `test-seams`): the same once the person's next message there is saved,
 /// before its turn has a job. With `asked:` and a chat's id (only with `test-seams`): the same once a
 /// question there is saved with its card, before anyone is told of it.
+/// With `startup:<data folder>`: the same in the scheduler's start, before it takes up what the
+/// last run left open.
 #[doc(hidden)]
 pub fn pause_release(id: &str) -> Pause {
     let pause: Pause = Default::default();
@@ -3388,10 +3390,19 @@ pub async fn follow_ups(state: &AppState, now: chrono::DateTime<Utc>) -> usize {
     due.len()
 }
 
-/// Delegations a restart cut short are restarted once, with a note where they came from; one
-/// cut short again becomes `interrupted`.
+/// [`go_on_after_restart`] with every delegation that is open now: only right while this kwnt hasn't
+/// started any itself.
 pub async fn interrupt_open(state: &AppState) {
-    let Ok((again, cut)) = state.db.restart_open_delegations().await else {
+    if let Ok(left) = state.db.left_open_delegations().await {
+        go_on_after_restart(state, left).await;
+    }
+}
+
+/// Delegations a restart cut short (`left`) are restarted once, with a note where they came from; one
+/// cut short again becomes `interrupted`. `left` is read before this kwnt starts any work: one that it
+/// started itself since then is open too, and would run twice.
+pub async fn go_on_after_restart(state: &AppState, left: Vec<Delegation>) {
+    let Ok((again, cut)) = state.db.restart_left_open(left).await else {
         return;
     };
     // Every one of them ended at once: each reports once all of their parked tasks moved on
@@ -3437,6 +3448,10 @@ pub async fn interrupt_open(state: &AppState) {
         let Ok(Some(d)) = state.db.get_delegation(&d.id).await else {
             continue;
         };
+        // The person stopped it meanwhile
+        if !d.is_open() {
+            continue;
+        }
         let specialist = name_of(state, &d.specialist_kwant_id).await;
         post_to_origin(
             state,
