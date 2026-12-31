@@ -27,7 +27,15 @@ pub struct ParkedTurn {
     /// sign-in with a status of their own (see [`super::kept_messages`]).
     #[sqlx(default)]
     pub reason: String,
+    /// What its retry must still know of the turn, as bits: [`RESULTS_TURN`]. 0: nothing, or a row
+    /// from an older kwnt.
+    #[serde(skip)]
+    #[sqlx(default)]
+    pub marks: i64,
 }
+
+/// The turn is the lead hearing its hand-offs' results (`server::routes::TurnOpts::lead_resume`).
+pub const RESULTS_TURN: i64 = 1;
 
 /// A held prompt never grows past this; the oldest part goes first.
 const MAX_HELD_PROMPT: usize = 64 * 1024;
@@ -102,6 +110,8 @@ impl Database {
             "CREATE INDEX IF NOT EXISTS parked_turns_due ON parked_turns (status, retry_at)",
             // A delegation restarted after a kwnt restart is restarted only once
             "ALTER TABLE delegations ADD COLUMN retries INTEGER NOT NULL DEFAULT 0",
+            // held-results-turn-keeps-its-mark: see `ParkedTurn::marks`
+            "ALTER TABLE parked_turns ADD COLUMN marks INTEGER NOT NULL DEFAULT 0",
         ] {
             let _ = sqlx::query(stmt).execute(&self.pool).await;
         }
@@ -124,9 +134,16 @@ impl Database {
         Ok(n > 0)
     }
 
-    /// Parks a turn; `None` when one is already waiting for that bot in that chat (it keeps its
-    /// time, so a chat gets at most one retry however many messages hit the limit).
+    /// [`Database::park_marked`] for a turn without marks.
     pub async fn park_turn(&self, t: &NewParkedTurn) -> Result<Option<ParkedTurn>, DbError> {
+        self.park_marked(0, t).await
+    }
+
+    /// Parks a turn; `None` when one is already waiting for that bot in that chat (it keeps its
+    /// time, so a chat gets at most one retry however many messages hit the limit). `marks`: see
+    /// [`ParkedTurn::marks`]. A turn that answers several messages keeps only the marks all of them
+    /// had: a `Done:` to the person's own message counts, whatever is held with it.
+    pub async fn park_marked(&self, marks: i64, t: &NewParkedTurn) -> Result<Option<ParkedTurn>, DbError> {
         let mut tx = self.begin_write().await?;
         let waiting: Option<(String, String, String, DateTime<Utc>)> = sqlx::query_as(&format!(
             "SELECT id, prompt, reason, retry_at FROM parked_turns WHERE status = 'pending' AND {SAME_CHAT}"
@@ -145,9 +162,10 @@ impl Database {
                 sqlx::query("UPDATE parked_turns SET prompt = ? WHERE id = ?").bind(appended(&prompt, &t.prompt)).bind(&id).execute(&mut *tx).await?;
                 tx.commit().await?;
             } else if t.reason == "bot_budget" {
-                sqlx::query("UPDATE parked_turns SET prompt = ?, reason = 'bot_budget', retry_at = ? WHERE id = ?")
+                sqlx::query("UPDATE parked_turns SET prompt = ?, reason = 'bot_budget', retry_at = ?, marks = marks & ? WHERE id = ?")
                     .bind(appended(&prompt, &t.prompt))
                     .bind(if reason == "bot_budget" { retry_at } else { retry_at.max(t.retry_at) })
+                    .bind(marks)
                     .bind(&id)
                     .execute(&mut *tx)
                     .await?;
@@ -158,8 +176,8 @@ impl Database {
             return Ok(None);
         }
         let row = sqlx::query_as::<_, ParkedTurn>(
-            "INSERT INTO parked_turns (id, kwant_id, channel_id, direct_kwant_id, thread_id, delegation_id, depth, prompt, retry_at, status, created_at, reason) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?) RETURNING *",
+            "INSERT INTO parked_turns (id, kwant_id, channel_id, direct_kwant_id, thread_id, delegation_id, depth, prompt, retry_at, status, created_at, reason, marks) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?) RETURNING *",
         )
         .bind(Uuid::new_v4().to_string())
         .bind(&t.kwant_id)
@@ -172,6 +190,7 @@ impl Database {
         .bind(t.retry_at)
         .bind(Utc::now())
         .bind(t.reason)
+        .bind(marks)
         .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -335,6 +354,43 @@ mod tests {
             retry_at,
             reason,
         }
+    }
+
+    /// A held turn that answers the person's own message too isn't a results turn any more; a row an
+    /// older kwnt wrote isn't one either. What waits keeps its mark over a restart.
+    #[tokio::test]
+    async fn a_held_turn_is_a_results_turn_only_when_all_it_answers_was() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let back = Utc::now() + chrono::Duration::hours(1);
+        let (results, own) = (RESULTS_TURN, 0);
+        for (chat, held, marks) in [
+            ("one", vec![("usage_limit", results)], results),
+            ("own", vec![("usage_limit", own)], own),
+            ("both", vec![("bot_budget", results), ("bot_budget", results)], results),
+            ("person-second", vec![("bot_budget", results), ("bot_budget", own)], own),
+            ("person-first", vec![("bot_budget", own), ("bot_budget", results)], own),
+            ("limit-then-budget", vec![("usage_limit", results), ("bot_budget", own)], own),
+            // The second one isn't kept: the retry runs the first
+            ("limit-twice", vec![("usage_limit", results), ("usage_limit", own)], results),
+        ] {
+            for (reason, marks) in held {
+                db.park_marked(marks, &turn("lead", chat, back, reason)).await.unwrap();
+            }
+            let rows = db.list_parked().await.unwrap();
+            let row: Vec<i64> = rows.iter().filter(|p| p.thread_id.as_deref() == Some(chat)).map(|p| p.marks).collect();
+            assert_eq!(row, [marks], "{chat}");
+        }
+        sqlx::query("INSERT INTO parked_turns (id, kwant_id, thread_id, prompt, retry_at, created_at) VALUES ('old', 'lead', 'old', 'hi', ?1, ?1)")
+            .bind(back)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        drop(db);
+        let db = Database::init(tmp.path()).await.unwrap();
+        let due = db.take_due_parked(back).await.unwrap();
+        let marked: Vec<&str> = due.iter().filter(|p| p.marks == RESULTS_TURN).filter_map(|p| p.thread_id.as_deref()).collect();
+        assert_eq!((due.len(), marked), (8, vec!["one", "both", "limit-twice"]));
     }
 
     #[tokio::test]

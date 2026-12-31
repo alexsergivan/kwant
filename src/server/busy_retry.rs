@@ -687,7 +687,7 @@ fn plain(text: &str) -> String {
 /// parks a retry of it, or asks the person once (see [`decide`]). `done` is how many busy
 /// retries this message already had. `may_retry` is false for a turn with approval options of its
 /// own: the parked row doesn't keep them, so its reply stands as it is, as does any in an outside
-/// person's thread.
+/// person's thread. `marks`: what the row keeps of the turn (`TurnOpts::marks`).
 pub(super) async fn after_turn(
     scope: &super::routes::TurnScope,
     kwant: &crate::db::models::Kwant,
@@ -695,6 +695,7 @@ pub(super) async fn after_turn(
     step: &Step,
     done: u8,
     may_retry: bool,
+    marks: i64,
 ) {
     let state = &scope.state;
     let exit = decide(step, done);
@@ -706,7 +707,7 @@ pub(super) async fn after_turn(
         let at = chrono::Utc::now() + chrono::Duration::from_std(*after).unwrap_or_else(|_| chrono::Duration::seconds(60));
         let parked = state
             .db
-            .park_turn(&crate::db::parked::NewParkedTurn {
+            .park_marked(marks, &crate::db::parked::NewParkedTurn {
                 kwant_id: kwant.id.clone(),
                 channel_id: scope.channel_id.clone(),
                 direct_kwant_id: scope.kwant_id.clone(),
