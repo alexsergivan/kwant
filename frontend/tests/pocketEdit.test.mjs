@@ -507,3 +507,14 @@ test('N4: a bad draft id or yours count drops only that field, the card still sh
   assert.equal(b.draft, null);
   assert.equal(b.yours, null);
 });
+
+test('Done row: the sticker\'s tooltip says "Player 1 wins", and "win" for a team or two players', async () => {
+  const says = async (name, title = `Quiz: ${name} win`) => {
+    const v = await mountInbox([pocketItem({ title, winner: { name, points: 3 } })]);
+    return v.host.querySelector('[data-pocket-row] [data-pocket-title] ~ span [title]').getAttribute('title');
+  };
+  assert.equal(await says('Player 1'), 'Player 1 wins');
+  assert.equal(await says('Player 1 and Player 2'), 'Player 1 and Player 2 win');
+  assert.equal(await says('Quizzly Bears'), 'Quizzly Bears win');
+  assert.equal(await says('Old Mill', 'Team dinner: Old Mill wins'), 'Old Mill wins', "a vote: the row's own title already says wins");
+});

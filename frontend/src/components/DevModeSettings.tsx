@@ -22,7 +22,7 @@ const primaryBtn = 'flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-meta f
 /** a11y-pass (#1803): a quiet button with a hairline while Off. Dev mode is optional, and This space › General
  *  already has its primary (the space's Save), so the page keeps one primary action. */
 const turnOnBtn = 'kw-button kw-button-quiet kw-button-edge kw-focus max-md:h-11 max-md:w-full';
-const input = 'w-full bg-zinc-950 border rounded-lg px-3 py-2 text-ui font-mono text-zinc-100 focus:outline-none border-zinc-800 focus:border-sky-500';
+const input = 'w-full bg-zinc-950 border rounded-lg px-3 py-2 text-ui font-mono text-zinc-100 border-zinc-800 focus:border-sky-500 [&:not([aria-invalid=true])]:outline-none aria-[invalid=true]:border-bad';
 /** What turning it on gives you, the same words in the card and the #general suggestion. */
 export const DEV_GAIN = 'your bots review pull requests, show what landed and guard deploys.';
 

@@ -90,7 +90,7 @@ export const IdeaJarRow: React.FC<{
           <label htmlFor={`${id}-in`} className="sr-only">
             Drop an idea in the jar
           </label>
-          <div className="flex items-center gap-2 h-9 px-2.5 rounded-xl border border-sky-400/60 bg-panel focus-within:border-sky-400">
+          <div className={`flex items-center gap-2 h-9 px-2.5 rounded-xl border bg-panel ${tooLong ? 'border-bad kw-focus-box' : 'border-sky-400/60 focus-within:border-sky-400'}`}>
             <input
               ref={input}
               id={`${id}-in`}
@@ -111,7 +111,7 @@ export const IdeaJarRow: React.FC<{
                 if (!text.trim() && !busy && !(to && e.currentTarget.form?.contains(to)) && to !== plus.current) close(false);
               }}
               placeholder="Drop an idea…"
-              aria-invalid={!!error || tooLong || undefined}
+              aria-invalid={tooLong || undefined}
               aria-describedby={error || tooLong ? `${id}-err` : undefined}
               className="min-w-0 flex-1 bg-transparent text-meta text-zinc-100 placeholder:text-muted outline-none"
               data-jar-quick-input

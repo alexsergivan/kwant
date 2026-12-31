@@ -131,6 +131,24 @@ test('Take back sends that one grant and shows what is left; focus stays in the 
   assert.equal(document.activeElement, host.querySelectorAll('[data-take-back]')[1], 'focus moves to the next row');
 });
 
+test('Take back says it asks again only when no other answer still covers it', async () => {
+  const at = new Date(NOW).toISOString();
+  const tool = 'mcp__composio__COMPOSIO_MULTI_EXECUTE_TOOL';
+  const row = (scope, target, label, more = {}) => ({ id: `${scope}:${target}`, scope, kind: 'app_tool', target, label, tool_name: tool, conversation: null, created_at: at, ...more });
+  const read = row('bot', `${tool}#GMAIL_FETCH_EMAILS`, 'using Gmail: fetch emails');
+  const older = row('bot', tool, 'reading from your connected apps');
+  const team = row('team', `${tool}#GMAIL_FETCH_EMAILS`, 'using Gmail: fetch emails', { id: 'team:t1:x', team_name: 'shop' });
+  const says = async (taken, reply) => {
+    server = (_url, init) => (init?.method === 'DELETE' ? json(200, { revoked: 1, always_allowed: [older], ...reply }) : json(200, [taken, older]));
+    const host = await mount();
+    await click(host.querySelector('[data-take-back]'));
+    return host.querySelector('[data-always-allowed-done]').textContent.trim();
+  };
+  for (const taken of [read, team]) assert.equal(await says(taken, { still_allowed: true }), 'Taken back.');
+  assert.equal(await says(read, { still_allowed: false }), 'Taken back. Dev asks again before using Gmail: fetch emails in every chat and routine.');
+  assert.equal(await says(team, {}), 'Taken back. Every bot in shop asks again before using Gmail: fetch emails.', 'an older server: as before');
+});
+
 test('Take back on the last row: focus moves to the new last row even when a frame comes before React renders the list', async () => {
   // A frame that is due before React's scheduler task (raf-focus-after-render): an update made after an await or a
   // .then renders in that task, so a focus on requestAnimationFrame ran first, found the old DOM and focus dropped

@@ -21,9 +21,14 @@ const q = new URLSearchParams(location.search), noop = () => {}, nope = async ()
 localStorage.setItem('kwant_theme', q.get('theme'));
 applyAppearance(); document.documentElement.dataset.theme = q.get('theme');
 const { profiles, engines, now } = window.PAGE;
-const api = { engines, error: null, rechecking: false, recheck: nope, reload: nope, setEnabled: nope, apply: noop };
-const Accounts = () => <AppsAccounts spaceName="Home" spaceMode="ask" kwants={[]} phone={innerWidth < 640} focusClaudeSignIn={1} data={{ connections: [], counts: {}, vault: { status: 'ok' }, catalog: [] }}
+// An AI's switch flips and is sent to the server, like useEngines does it.
+const Accounts = () => {
+  const [list, setList] = useState(engines);
+  const setEnabled = async (id, enabled) => { setList((l) => l.map((e) => (e.id === id ? { ...e, enabled } : e))); await fetch('/api/engines/' + id, { method: 'PUT', body: JSON.stringify({ enabled }) }); return true; };
+  const api = { engines: list, error: null, rechecking: false, recheck: nope, reload: nope, setEnabled, apply: noop };
+  return <AppsAccounts spaceName="Home" spaceMode="ask" kwants={[]} phone={innerWidth < 640} focusClaudeSignIn={1} data={{ connections: [], counts: {}, vault: { status: 'ok' }, catalog: [] }}
   profiles={profiles} engines={engines} advanced={() => null} manageAccounts={() => <EnginesPanel api={api} accounts={{ profiles, error: null, reload: nope }} now={now} hideRoutes />} />;
+};
 const Bot = ({ value }) => { const [v, set] = useState(value); return <div data-bot={value} className="max-w-xl"><ModelPicker value={v} profileId={null} profiles={profiles} engines={engines} onChange={set} onPickAccount={noop} onOpenSettings={noop} /></div>; };
 createRoot(document.getElementById('root')).render(<div className="kw-canvas h-screen w-screen text-zinc-100 overflow-y-auto font-sans"><div className="p-4 sm:p-6 max-w-3xl space-y-4">
   {q.get('view') === 'bot' ? <><Bot value="auto" /><Bot value="claude" /></> : <Accounts />}
@@ -68,10 +73,42 @@ const ENGINES = [
   engine('claude', 'Claude Code', { kind: 'cli', status: 'ready', detail: 'Signed in', version: '2.1', ready: true, uses: { profile_id: 'home', label: 'Home' } }),
   engine('anthropic_api', 'Anthropic API'), engine('custom_api', 'Custom API'),
 ];
+const machine = account('machine', 'This machine', { kind: 'system', has_key: false, signed_in: true, account_label: 'ann@example.test', is_default: true });
+/** Claude Code with nothing but "This machine", on or off. */
+export const ONE = { profiles: [machine], engines: [ENGINES[0]] };
+export const ONE_OFF = { profiles: [{ ...machine, enabled: false }], engines: [ENGINES[0]] };
+/** Limits read hours ago: the bars are dim and Check now is a whole button. */
+const usage = { checked_at: '2026-12-28T04:00:00Z', source: 'turn', status: 'ok', windows: [{ kind: 'five_hour', used_pct: 40, resets_at: '2026-12-28T15:00:00Z' }, { kind: 'weekly', used_pct: 20, resets_at: '2026-12-31T08:00:00Z' }] };
+/** "This machine" and two sign-ins on one card, one of them off, one more that isn't signed in, and accounts with a key. */
+export const MANY = {
+  profiles: [
+    machine, account('home', 'Home', { kind: 'cli_home', has_key: false, signed_in: true, account_label: 'ben@example.test', usage }),
+    account('old', 'Old laptop', { kind: 'cli_home', has_key: false, signed_in: true, enabled: false, priority: 15 }),
+    account('out', 'Signed out', { kind: 'cli_home', has_key: false, signed_in: false, priority: 16 }), ...ACCOUNTS.slice(1),
+  ],
+  engines: ENGINES,
+};
+const ai = (id, name, over = {}) => engine(id, name, { kind: 'cli', status: 'ready', detail: 'Ready', ready: true, ...over });
+/** One AI of each kind: ready, not signed in (Claude's button on its own card), ready without accounts, off with and without
+ *  accounts, and not installed (its link, no switch). */
+export const AIS = {
+  profiles: [
+    account('codex', 'This machine', { engine: 'codex', kind: 'system', has_key: false, signed_in: true, account_label: 'ann@example.test', is_default: true }),
+    account('openai', 'Work', { engine: 'codex' }), account('grok', 'Home', { engine: 'grok', kind: 'cli_home', has_key: false, signed_in: true }),
+  ],
+  engines: [
+    ai('codex', 'Codex', { version: '0.98', models: ['GPT-5 Codex', 'GPT-5', 'GPT-5 mini'].map((label) => ({ id: label, label })), uses: { profile_id: 'codex', label: 'This machine' } }),
+    ai('claude', 'Claude Code', { status: 'signed_out', detail: 'Not signed in: run `claude login`', ready: false }),
+    ai('ollama', 'Ollama', { kind: 'local', models: [{ id: 'llama', label: 'Llama 3.3' }] }), ai('openai_api', 'OpenAI API', { kind: 'api', enabled: false }), engine('mistral_api', 'Mistral API', { enabled: false }),
+    ai('grok', 'Grok', { status: 'not_installed', detail: "Grok isn't installed", ready: false }),
+  ],
+};
+/** Claude Code signed in, without a "This machine" row: Sign out is on its own card. */
+export const SIGNED_IN = { profiles: [ACCOUNTS[0]], engines: [ENGINES[0]] };
 /** For the bot's settings: Claude Code isn't installed and the only key was refused, so nothing can run. */
 const STOPPED = { profiles: [ACCOUNTS[1]], engines: [engine('claude', 'Claude Code', { kind: 'cli', detail: "Claude Code isn't installed" }), engine('anthropic_api', 'Anthropic API')] };
 
-export async function openPage(browser, { js, css }, { width, height = 900, theme = 'dark', view = 'accounts', touch = false, scale = 1 }) {
+export async function openPage(browser, { js, css }, { width, height = 900, theme = 'dark', view = 'accounts', touch = false, scale = 1, data = { profiles: ACCOUNTS, engines: ENGINES } }) {
   const fonts = `${root}src/assets/fonts/`;
   const html = readFileSync(`${root}index.html`, 'utf8').replace(/<script type="module"[^>]*><\/script>/, '<link rel="stylesheet" href="/app.css"><script src="/app.js"></script>');
   const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: scale, hasTouch: touch, colorScheme: theme, reducedMotion: 'reduce', timezoneId: 'UTC', locale: 'en-US' });
@@ -79,7 +116,7 @@ export async function openPage(browser, { js, css }, { width, height = 900, them
   page.errors = [];
   page.on('pageerror', (e) => page.errors.push(e.message));
   await page.clock.setFixedTime(NOW);
-  await page.addInitScript((data) => { window.PAGE = data; }, { now: NOW, ...(view === 'bot' ? STOPPED : { profiles: ACCOUNTS, engines: ENGINES }) });
+  await page.addInitScript((d) => { window.PAGE = d; }, { now: NOW, ...(view === 'bot' ? STOPPED : data) });
   await page.route('**/*', (route) => {
     const path = new URL(route.request().url()).pathname, file = path.split('/').pop();
     if (path === '/') return route.fulfill({ contentType: 'text/html', body: html });
@@ -89,7 +126,7 @@ export async function openPage(browser, { js, css }, { width, height = 900, them
     return route.fulfill({ status: 404, contentType: 'application/json', body: '{}' });
   });
   await page.goto(`http://localhost/?${new URLSearchParams({ theme, view })}`, { waitUntil: 'commit' });
-  await page.locator(view === 'bot' ? '[data-bot="claude"] [role="status"]' : '[data-manage-accounts] [data-profile-id="server"]').waitFor();
+  await page.locator(view === 'bot' ? '[data-bot="claude"] [role="status"]' : `[data-manage-accounts] [data-profile-id="${data.profiles.at(-1).id}"]`).waitFor();
   await page.evaluate(() => document.fonts.ready);
   return page;
 }

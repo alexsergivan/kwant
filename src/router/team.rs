@@ -653,6 +653,31 @@ pub const LEARNED_AT: f32 = 0.6;
 pub const NAMED: &str = "was named in your message";
 pub const AT_MENTIONED: &str = "was @mentioned in your message";
 
+/// Why a message went to the bot that still answers the person's last one ([`follow_up`]).
+pub const FOLLOW_UP: &str = "You sent this right after your last message, so the same bot answers both";
+
+/// Whether `text` names one of `bots`, @mentioned or in plain words, also a name of several words.
+pub fn names_a_bot(text: &str, bots: &[Kwant]) -> bool {
+    let names: Vec<&str> = bots.iter().map(|b| b.name.as_str()).collect();
+    let words = tokens(text);
+    !crate::router::handoff_mentions(text, &names).targets.is_empty()
+        || names.iter().map(|n| tokens(n)).any(|name| !name.is_empty() && words.windows(name.len()).any(|w| w == name.as_slice()))
+}
+
+/// The route of a message sent right after another one that `bot` still answers: both go to it,
+/// so one bot sees the whole request (see [`crate::server::turns::QUICK_FOLLOW_UP`]).
+pub fn follow_up(bot: &Kwant) -> ChannelRoute {
+    ChannelRoute {
+        kwant_id: bot.id.clone(),
+        reason: FOLLOW_UP.into(),
+        fallback: false,
+        matched_terms: vec![],
+        basis: "followup".into(),
+        fit: 1.0,
+        choices: vec![],
+    }
+}
+
 /// A message's words for comparing it with another: no filler, plurals folded, each once. Words
 /// under three letters ("a", "in", "is", "to") and [`NOT_CONTENT`] say nothing about what a message
 /// is for, so "Is it ok to deploy on a Friday?" and "Is it ok to freeze a cake?" share none. A
@@ -1559,6 +1584,27 @@ fn generate_discussion_plan(speakers: &[String], members: &[Kwant]) -> Vec<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bot_is_named_with_an_at_or_in_plain_words() {
+        let (_, mut bots) = make_test_fixture();
+        bots[1].name = "Night Owl".into();
+        for text in ["@Architect look at this", "architect, can you check?", "let the night owl do it", "Ask @NightOwl"] {
+            assert!(names_a_bot(text, &bots), "{text}");
+        }
+        for text in ["include this too", "every night an owl calls", "the architecture is fine", "mail me at a@example.com", ""] {
+            assert!(!names_a_bot(text, &bots), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_follow_up_always_routes_and_shows_no_matched_words() {
+        let (_, bots) = make_test_fixture();
+        let route = follow_up(&bots[1]);
+        assert_eq!((route.kwant_id.as_str(), route.basis.as_str()), ("kwant-2", "followup"));
+        assert!(matches!(settle(&route, true, true), Settle::Route) && matches!(settle(&route, false, false), Settle::Route));
+        assert!(!route.reason.contains(&bots[1].name) && shown_terms(&route.basis, route.matched_terms).is_empty());
+    }
 
     pub(super) fn make_test_fixture() -> (Team, Vec<Kwant>) {
         let team = Team {

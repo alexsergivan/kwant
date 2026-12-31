@@ -6,12 +6,14 @@
 //! later answer starts a new turn in the same chat with it.
 
 use super::continuity::{notify, Notification, SelfScope};
-use super::routes::{scope_for, try_kwant_turn, TurnOpts};
+use super::routes::{scope_for, try_kwant_turn, AskedBy, TurnOpts};
 use super::AppState;
 use crate::db::models::{MessageExtra, NewMessage};
 use crate::db::questions::{clean_question, Question, QuestionError, QuestionPlace, QuestionReason, MAX_ANSWER_CHARS, QUESTION_STATUSES};
+use crate::db::standing_yes::Tap;
 use crate::db::DbError;
 use crate::drivers::events::RuntimeEvent;
+use crate::router::delivery::says_no;
 use axum::{
     extract::{Path, Query, State},
     http::{header, HeaderMap, StatusCode},
@@ -81,13 +83,14 @@ impl QuestionHub {
         self.answering.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn hold_answer(&self, thread_id: &str) -> Answering<'_> {
+    /// Holds `thread_id` as being answered (see [`Answering`]). Also for a step the person did there.
+    pub(super) fn hold_answer(&self, thread_id: &str) -> Answering<'_> {
         *self.answering().entry(thread_id.to_string()).or_default() += 1;
         Answering { hub: self, thread_id: thread_id.to_string() }
     }
 
-    /// Whether an answer to a question asked in this thread is on its way to its bot: the question
-    /// may be closed already, but the turn with the answer hasn't begun.
+    /// Whether an answer to a question (or a Done or Skip on a step) asked in this thread is on its way
+    /// to its bot: it may be closed already, but the turn with the answer hasn't begun.
     pub fn is_being_answered(&self, thread_id: &str) -> bool {
         self.answering().contains_key(thread_id)
     }
@@ -99,7 +102,7 @@ impl QuestionHub {
 /// this, nothing of the hand-off would seem to run, and a task that waits for its result would start
 /// with the old one (see [`super::delegation::follow_ups`]). Not a job of the thread: a Stop would
 /// count it as stopped, and the turn would begin all the same.
-struct Answering<'a> {
+pub(super) struct Answering<'a> {
     hub: &'a QuestionHub,
     thread_id: String,
 }
@@ -187,13 +190,15 @@ async fn changed(state: &AppState, q: &Question) {
 /// Closes an open question and announces it; `None` if it wasn't open any more.
 async fn close(state: &AppState, id: &str, status: &str, answer: Option<&str>) -> Option<Question> {
     let before = state.db.get_question(id).await.ok().flatten();
-    close_via(state, id, before, status, answer, None, None).await.ok().flatten()
+    close_via(state, id, before, status, answer, None, None, None).await.ok().flatten()
 }
 
 /// [`close`], noting where it was answered (`answered_via`, e.g. "telegram") and why kwant closed
 /// it (`closed_reason`) before it's announced. `before` is the question as it was read while open:
 /// once it is closed, what follows goes on from that when it can't be read again. An error means
-/// the close wasn't saved.
+/// the close wasn't saved. `tap`: the person tapped the bot's own yes to an update
+/// ([`super::standing_yes::tap`]), saved in the same write.
+#[allow(clippy::too_many_arguments)]
 async fn close_via(
     state: &AppState,
     id: &str,
@@ -202,8 +207,13 @@ async fn close_via(
     answer: Option<&str>,
     via: Option<&str>,
     reason: Option<&str>,
+    tap: Option<&Tap>,
 ) -> Result<Option<Question>, DbError> {
-    if !state.db.close_question_because(id, status, answer, reason).await? {
+    let closed = match (tap, answer) {
+        (Some(tap), Some(answer)) => state.db.close_question_tapped(id, answer, tap).await?,
+        _ => state.db.close_question_because(id, status, answer, reason).await?,
+    };
+    if !closed {
         return Ok(None);
     }
     if let Some(via) = via {
@@ -230,6 +240,16 @@ async fn close_via(
         super::decide::note_answer(state, &q).await;
     }
     Ok(Some(q))
+}
+
+/// Closes the questions bot `kwant_id` still has open in `thread_id`, with why, because its hand-off
+/// there goes on or ends without the answer. One that a running turn waits on stays. Starts no turn.
+pub(super) async fn close_left(state: &AppState, kwant_id: &str, thread_id: &str, why: &str) {
+    for q in state.db.list_questions(Some("open"), Some(thread_id), None).await.unwrap_or_default() {
+        if q.kwant_id == kwant_id && !state.questions.is_waiting(&q.id) {
+            let _ = close_via(state, &q.id, Some(q.clone()), "cancelled", None, None, Some(why), None).await;
+        }
+    }
 }
 
 // Agent tool
@@ -286,6 +306,7 @@ pub fn tools() -> Vec<Value> {
                         secret_or_signin, taste_no_signal (a taste choice with nothing to go on), or missing_after_research",
                 },
                 "checked": {"type": "string", "description": "What you already checked or tried before asking (max 500 characters)"},
+                "update": super::standing_yes::field(),
             },
             "required": ["question", "choices", "why_you", "checked"],
         },
@@ -335,14 +356,21 @@ pub async fn tool_ask(state: &AppState, scope: &SelfScope, args: &Value) -> (Str
     // The text keeps the choices readable in history and for older clients; the card uses meta
     let hub = &state.questions;
     let reason = QuestionReason { why_you: why_you.as_deref(), checked: checked.as_deref() };
+    // yes-once-for-the-same-update: the person may have said yes to this one already
+    let about = match super::standing_yes::before_asking(state, scope, &place, &question, &choices, reason, &args["update"]).await {
+        super::standing_yes::Before::WentAhead(told) => return (told, false),
+        super::standing_yes::Before::Card(about) => about,
+    };
     let mut waiter = None;
     let created = state
         .db
-        .create_question_with_card(&place, &question, &choices, reason, |q| {
+        .create_question_on_update(&place, &question, &choices, reason, about.as_ref().map(|a| &a.row), |q| {
             waiter = Some((q.id.clone(), hub.register(&q.id)));
-            let text = format!("{}\n\nChoices: {}", q.question, choices.join(" · "));
+            let updates = about.as_ref().map_or("", |a| a.text.as_str());
+            let text = format!("{}\n\nChoices: {}{updates}", q.question, choices.join(" · "));
             let (msg, extra) = place_message(q, "kwant", &scope.kwant_id, text);
-            Some((msg, MessageExtra { meta: Some(card_meta(q)), ..extra }))
+            let meta = about.as_ref().map_or_else(|| card_meta(q), |a| a.onto(card_meta(q)));
+            Some((msg, MessageExtra { meta: Some(meta), ..extra }))
         })
         .await;
     let (q, card) = match created {
@@ -478,10 +506,15 @@ pub struct AnswerPayload {
     pub choice: Option<usize>,
     /// The user's own answer.
     pub text: Option<String>,
+    /// With the choice that means yes, on a card that offers it: kwant needn't ask again before
+    /// updating the same thing.
+    #[serde(default)]
+    pub always: bool,
 }
 
 /// `POST /api/questions/:id/answer {choice} | {text}`: the waiting turn gets it at once; if the
-/// turn already ended, a new turn starts in the same chat with the answer.
+/// turn already ended, a new turn starts in the same chat with the answer. `{choice, always: true}`
+/// also saves the person's standing yes to the same update ([`super::standing_yes`]), or neither.
 pub async fn answer(State(state): State<AppState>, Path(id): Path<String>, headers: HeaderMap, Json(p): Json<AnswerPayload>) -> Response {
     // Not a 409: the app takes that for a question that is closed
     let not_saved = || error(StatusCode::SERVICE_UNAVAILABLE, NOT_SAVED);
@@ -508,12 +541,22 @@ pub async fn answer(State(state): State<AppState>, Path(id): Path<String>, heade
     }
     // prepush-yes: only the person's own answer can let a held push go, never a bot's token
     let person = super::mcp_suggest::refuse_agent_tokens(&state, &headers, "").await.is_ok();
-    let (q, live) = match answer_from(&state, &id, &text, None, person).await {
+    let tap = match super::standing_yes::tap(&state, &q, p.choice, p.always, person).await {
+        Ok(tap) => tap,
+        Err(refused) => return refused,
+    };
+    let (q, live) = match answer_tapped(&state, &id, &text, None, person, tap.as_ref()).await {
         Ok(Some(answered)) => answered,
+        // Maybe still open: neither the answer nor the standing yes was saved
+        Ok(None) if p.always => return super::standing_yes::no_longer(),
         Ok(None) => return error(StatusCode::CONFLICT, "the question was just closed"),
         Err(NotSaved) => return not_saved(),
     };
-    Json(json!({"question": q, "resumed": if live { "turn" } else { "new_turn" }})).into_response()
+    let mut out = json!({"question": q, "resumed": if live { "turn" } else { "new_turn" }});
+    if p.always {
+        out["standing"] = json!(super::standing_yes::show_given(&state, &q).await);
+    }
+    Json(out).into_response()
 }
 
 /// The card's line when an answer wasn't taken.
@@ -553,6 +596,11 @@ pub async fn try_answer_via(state: &AppState, id: &str, text: &str, via: Option<
 /// neither choice leave it open, and the bot that asked answers them: the question comes back
 /// still "open" ([`super::stage_engine::keeps_open`]).
 pub async fn answer_from(state: &AppState, id: &str, text: &str, via: Option<&str>, person: bool) -> Result<Option<(Question, bool)>, NotSaved> {
+    answer_tapped(state, id, text, via, person, None).await
+}
+
+/// [`answer_from`], with what the person's tap on the card is saved as ([`super::standing_yes::tap`]).
+async fn answer_tapped(state: &AppState, id: &str, text: &str, via: Option<&str>, person: bool, tap: Option<&Tap>) -> Result<Option<(Question, bool)>, NotSaved> {
     let whole = text.trim();
     let text: String = text.trim().chars().take(MAX_ANSWER_CHARS).collect();
     let not_saved = |e: DbError| {
@@ -566,12 +614,18 @@ pub async fn answer_from(state: &AppState, id: &str, text: &str, via: Option<&st
     }
     // Until this returns: by then `resume` has started the job of the turn with the answer, if it can
     let _answering = asked.thread_id.as_deref().map(|t| state.questions.hold_answer(t));
-    let Some(q) = close_via(state, id, Some(asked), "answered", Some(&text), via, None).await.map_err(not_saved)? else { return Ok(None) };
+    // The same for the hand-offs that wait for it in the chat they came from
+    let held = hold_in_chat(state, &asked).await;
+    let Some(q) = close_via(state, id, Some(asked), "answered", Some(&text), via, None, tap).await.map_err(not_saved)? else { return Ok(None) };
     // The same for a message kept in this chat: the answer decides nothing about it yet
     let _arriving = state.turns.arriving(&q.id);
     let mut meta = json!({"kind": "question_answer", "question_id": q.id});
     if let Some(via) = via {
         meta["source"] = json!(via);
+    }
+    // Saved with the answer: a push the yes lets go, and then the bot's other turns, can take long
+    if starts_a_turn(state, &q).await {
+        meta[crate::db::questions::TURN_DUE] = json!(true);
     }
     save_message(state, &q, "user", "user", whole.to_string(), meta).await;
     super::delegation::pause_point(&q.id).await;
@@ -588,7 +642,17 @@ pub async fn answer_from(state: &AppState, id: &str, text: &str, via: Option<&st
     {
         resume(state, &q, &told).await;
     }
+    super::delegation::follow_in_chat(state, held, &q.id, q.turn_id.as_deref());
     Ok(Some((q, live)))
+}
+
+/// Holds the hand-offs that wait for open question `q` in the chat they came from, before it is
+/// answered (see [`super::delegation::follow_in_chat`]).
+async fn hold_in_chat(state: &AppState, q: &Question) -> Option<super::delegation::HeldInChat> {
+    if q.status != "open" {
+        return None;
+    }
+    super::delegation::hold_in_chat(state, &q.kwant_id, &q.context_id(), q.created_at).await
 }
 
 /// The person wrote `whole` on the open card of `q` without picking a choice: it goes in the chat
@@ -605,7 +669,7 @@ async fn keep_open(state: &AppState, q: Question, whole: &str, via: Option<&str>
          and end without a question of your own.",
         q.question
     );
-    resume_with(state, &q, prompt, whole).await;
+    resume_with(state, &q, prompt, whole, None).await;
     q
 }
 
@@ -637,6 +701,10 @@ pub async fn answer_typed(state: &AppState, id: &str, text: &str, person: bool) 
     if typed_keeps_open(state, id, &text).await {
         return (false, None);
     }
+    let held = match state.db.get_question(id).await {
+        Ok(Some(asked)) => hold_in_chat(state, &asked).await,
+        _ => None,
+    };
     let Some(q) = close(state, id, "answered", Some(&text)).await else {
         return (false, None);
     };
@@ -646,7 +714,70 @@ pub async fn answer_typed(state: &AppState, id: &str, text: &str, person: bool) 
         Some(tx) => tx.send(Reply::Answer(told)).is_ok(),
         None => false,
     };
+    super::delegation::follow_in_chat(state, held, &q.id, q.turn_id.as_deref());
     (live, note)
+}
+
+/// The turn with the person's answer to `q` couldn't begin, and nothing tries it again: says so where
+/// `q` was asked, and what the person can do. Every path that gives up on an answer calls this once.
+/// `why` is for the log only. It doesn't say that nothing happened: a yes may have let a push go.
+pub(super) async fn say_not_started(state: &AppState, q: &Question, why: &str) {
+    tracing::warn!(question = %q.id, kwant = %q.kwant_id, why, "the turn with the person's answer couldn't begin");
+    let _ = state.db.settle_answer(&q.id).await;
+    let text = match state.db.asker_name(&q.kwant_id).await {
+        Ok(Some(name)) if q.channel_id.is_some() => {
+            let handle = crate::router::tags::mention_handle(&name);
+            format!("{name} couldn't start on your answer. Please write it here again, starting with @{handle}.")
+        }
+        Ok(Some(name)) => format!("{name} couldn't start on your answer. Please write it here again."),
+        // Its own chats went with it; in a channel, somebody else can take it
+        Ok(None) if q.channel_id.is_some() => {
+            "The bot that asked was removed, so nobody starts on your answer. If you still need this, ask another bot here, starting with its @name.".into()
+        }
+        Ok(None) => return,
+        // Without an @name, a channel can give the answer to another bot
+        Err(_) if q.channel_id.is_some() => {
+            "The bot that asked couldn't start on your answer. Please write it here again, starting with that bot's @name.".into()
+        }
+        Err(_) => "The bot that asked couldn't start on your answer. Please write it here again.".into(),
+    };
+    save_message(state, q, "system", "kwnt", text, json!({"kind": "answer_not_started", "question_id": q.id})).await;
+}
+
+/// Whether the answer to `q`, just closed, starts a turn of its own ([`resume`]): no turn waits for it,
+/// and neither a "Keep going?" card nor a Dev mode brief takes it.
+async fn starts_a_turn(state: &AppState, q: &Question) -> bool {
+    !state.questions.is_waiting(&q.id)
+        && !super::keep_going::card_has(state, q, super::keep_going::CARD_KEY).await
+        && matches!(state.db.ticket_question(&q.id).await, Ok(None))
+}
+
+/// [`TurnOpts::goes_ahead`] of the turn with the answer to `question_id`: it has its place and begins, so
+/// from here on its `running_turns` row is what a restart goes by.
+pub(super) fn begins(state: &AppState, question_id: &str) -> futures::future::BoxFuture<'static, bool> {
+    let (db, id) = (state.db.clone(), question_id.to_string());
+    Box::pin(async move {
+        let _ = db.settle_answer(&id).await;
+        true
+    })
+}
+
+/// kwant stopped after an answer was saved and before its turn began: says so where the question was
+/// asked, once per answer. Runs once at startup, before any new turn can start
+/// ([`super::routes::interrupt_running_turns`]). It never starts the turn itself: a yes may already have
+/// let a push go, and what the bot was to hear about that isn't saved.
+pub(super) async fn say_never_begun(state: &AppState) {
+    for id in state.db.answers_due().await.unwrap_or_default() {
+        // One that can't be read or settled now is tried again at the next start
+        let Ok(q) = state.db.get_question(&id).await else { continue };
+        // Settled before it is said, so no second start says it again
+        if !state.db.settle_answer(&id).await.unwrap_or(false) {
+            continue;
+        }
+        if let Some(q) = q {
+            say_not_started(state, &q, "kwant restarted before it began").await;
+        }
+    }
 }
 
 /// Whether what the person typed leaves the open card `id` waiting
@@ -663,17 +794,41 @@ pub(super) async fn typed_keeps_open(state: &AppState, id: &str, text: &str) -> 
 /// delegation's thread the result also goes back to the lead (see
 /// [`super::delegation::resume_after_answer`]).
 async fn resume(state: &AppState, q: &Question, answer: &str) {
-    let prompt = format!(
+    let prompt = late_prompt(q, answer, chrono::Utc::now());
+    // A plain no starts no work, so it needs no more than Laya gives it
+    let asked_by = (!says_no(answer)).then(|| AskedBy::new(q.message_id.as_deref(), q.turn_id.is_some()));
+    resume_with(state, q, prompt, answer, asked_by).await;
+}
+
+/// From this many minutes on, a late answer's prompt says how old the question is.
+const OLD_QUESTION_MINUTES: i64 = 30;
+
+/// The prompt of the turn a late answer starts. The turn that asked may be hours back, and what it
+/// had open may be gone since: the answer still counts, for exactly what was asked.
+fn late_prompt(q: &Question, answer: &str, now: chrono::DateTime<chrono::Utc>) -> String {
+    let mut prompt = format!(
         "[The user answered the question you asked earlier]\nQuestion: {}\nAnswer: {answer}\n\nContinue the task with this answer.",
         q.question
     );
-    resume_with(state, q, prompt, answer).await;
+    if (now - q.created_at).num_minutes() > OLD_QUESTION_MINUTES && !says_no(answer) {
+        prompt.push_str(&format!(
+            " You asked this {}, so pages, forms and files may have changed. Check where things stand first. If something was \
+             lost, do it again as part of this task: the user's answer still counts, so don't ask them to repeat it. It covers \
+             what you asked and nothing more: ask again if what they agreed to has changed (a new price, another account, a \
+             different target).",
+            super::human_steps::asked_ago(q.created_at, now)
+        ));
+    }
+    prompt
 }
 
-/// [`resume`] with its own `prompt`; `answer` is what the person wrote.
-async fn resume_with(state: &AppState, q: &Question, prompt: String, answer: &str) {
-    let Ok(Some(kwant)) = state.db.get_kwant(&q.kwant_id).await else {
-        return;
+/// [`resume`] with its own `prompt`; `answer` is what the person wrote. `asked_by`: the question the
+/// turn goes on from, for [`TurnOpts::asked_by`].
+async fn resume_with(state: &AppState, q: &Question, prompt: String, answer: &str, asked_by: Option<Box<AskedBy>>) {
+    let kwant = match state.db.get_kwant(&q.kwant_id).await {
+        Ok(Some(k)) => k,
+        Ok(None) => return say_not_started(state, q, "the bot no longer exists").await,
+        Err(e) => return say_not_started(state, q, &e.to_string()).await,
     };
     let delegation = match &q.thread_id {
         Some(t) => state.db.delegation_for_thread(t).await.ok().flatten(),
@@ -681,7 +836,7 @@ async fn resume_with(state: &AppState, q: &Question, prompt: String, answer: &st
     };
     // The specialist of an ended delegation asked it: its new result goes back to the lead
     if let Some(d) = delegation.clone().filter(|d| d.specialist_kwant_id == q.kwant_id) {
-        if super::delegation::resume_after_answer(state, d, &q.id, prompt.clone()).await {
+        if super::delegation::resume_after_answer(state, d, &q.id, Some(q), prompt.clone(), asked_by.clone()).await {
             return;
         }
     }
@@ -690,12 +845,14 @@ async fn resume_with(state: &AppState, q: &Question, prompt: String, answer: &st
     let in_chat = q.thread_id.is_none();
     let chain = in_chat && super::keep_going::card_has(state, q, super::keep_going::ASK_KEY).await;
     let job = state.turns.start_job([q.context_id(), q.id.clone()]);
-    let Ok(scope) = scope_for(state, &kwant, q.channel_id.clone(), q.thread_id.clone(), &job, depth).await else {
-        return;
+    let scope = match scope_for(state, &kwant, q.channel_id.clone(), q.thread_id.clone(), &job, depth).await {
+        Ok(s) => s,
+        Err(why) => return say_not_started(state, q, &why).await,
     };
     let answer = answer.to_string();
     // A card kwant made for the lead has no turn: its own id says whose it is (`keep_going::ask_card`)
     let asked_in = q.turn_id.clone().unwrap_or_else(|| q.id.clone());
+    let question = q.id.clone();
     tokio::spawn(async move {
         let _job = job;
         // The answer goes on as the turn that asked: a customer's or a guest's is answered to them
@@ -705,10 +862,14 @@ async fn resume_with(state: &AppState, q: &Question, prompt: String, answer: &st
         let gate = (in_chat && super::routes::is_team_channel_lead(&scope, &kwant).await).then(super::mention_push::Gate::new);
         let mut opts = TurnOpts::default();
         opts.mention_push = gate.as_ref().map(super::mention_push::Gate::slot);
+        opts.asked_by = asked_by.filter(|_| follow.is_own());
         follow.apply(&mut opts);
         opts.persons_answer = follow.is_own();
         let prompt = follow.prompt(&scope.state, &kwant, prompt).await;
+        opts.goes_ahead = Some(begins(&scope.state, &question));
         let result = try_kwant_turn(&scope, &kwant, prompt, opts).await;
+        // One that ended in the line (stopped, over the budget) has said so itself
+        let _ = scope.state.db.settle_answer(&question).await;
         if follow.is_theirs() {
             return follow.deliver(&scope.state, &kwant, result).await;
         }
@@ -751,7 +912,7 @@ pub async fn cancel_for_turn(state: &AppState, turn_id: &str) {
 pub async fn cancel_in_channel(state: &AppState, channel_id: &str) -> Vec<String> {
     let open = state.db.list_questions(Some("open"), Some(channel_id), None).await.unwrap_or_default();
     for q in &open {
-        let _ = close_via(state, &q.id, Some(q.clone()), "cancelled", None, None, Some(super::waiting::REASON_CHANNEL_ARCHIVED)).await;
+        let _ = close_via(state, &q.id, Some(q.clone()), "cancelled", None, None, Some(super::waiting::REASON_CHANNEL_ARCHIVED), None).await;
     }
     open.into_iter().map(|q| q.id).collect()
 }
@@ -1150,6 +1311,40 @@ mod tests {
         drop(two);
         assert!(!hub.is_being_answered("thread-1"));
         assert!(hub.answering().is_empty(), "nothing is left behind");
+    }
+
+    #[test]
+    fn a_late_answers_prompt_says_how_old_the_question_is() {
+        let now = chrono::Utc::now();
+        let asked = |minutes: i64| Question {
+            id: "q".into(),
+            kwant_id: "k".into(),
+            channel_id: None,
+            direct_kwant_id: Some("k".into()),
+            thread_id: None,
+            turn_id: Some("t".into()),
+            question: "Publish it?".into(),
+            choices: "[]".into(),
+            status: "answered".into(),
+            answer: None,
+            message_id: None,
+            created_at: now - chrono::Duration::minutes(minutes),
+            answered_at: None,
+            why_you: None,
+            checked: None,
+            answered_via: None,
+            closed_reason: None,
+        };
+        let fresh = "[The user answered the question you asked earlier]\nQuestion: Publish it?\nAnswer: Yes\n\nContinue the task with this answer.";
+        for minutes in [0, 5, 30] {
+            assert_eq!(late_prompt(&asked(minutes), "Yes", now), fresh, "{minutes}");
+        }
+        for (minutes, ago) in [(31, "31 minutes ago"), (22 * 60 + 36, "22 hours ago"), (3 * 1440, "3 days ago")] {
+            let old = late_prompt(&asked(minutes), "Yes", now);
+            assert!(old.starts_with(&format!("{fresh} You asked this {ago}, so pages, forms and files may have changed. ")), "{old}");
+            assert!(old.contains("It covers what you asked and nothing more: ask again if"), "{old}");
+        }
+        assert!(!late_prompt(&asked(22 * 60), "No, leave it", now).contains("You asked this"), "a no starts no work");
     }
 
     #[test]
