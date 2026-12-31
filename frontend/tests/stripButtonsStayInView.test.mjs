@@ -127,6 +127,30 @@ test('a new error comes into view inside the text, and the chat and the focus st
   assert.equal(document.activeElement, s.action());
 });
 
+test('an error taller than the room for the text shows its start, below the 12 px fade', async (t) => {
+  page.text = 400;
+  page.limit = OTHER + 46;
+  const s = strip(t, [marked()], { phone: true, onAction: async () => { throw new Error('no'); } });
+  s.action().click();
+  await settle();
+  assert.equal(s.q('[data-strip-error]').getBoundingClientRect().top - s.scroller().getBoundingClientRect().top, 12);
+});
+
+test('text above the view is marked, so it fades there, and the next ask starts without the mark', (t) => {
+  page.text = 400;
+  const s = strip(t, [marked(), marked({ id: 'w2', kwant_id: 'ben', kwant_name: 'Ben' })], { phone: true });
+  const scrollTo = (top) => { s.scroller().scrollTop = top; s.scroller().dispatchEvent(new dom.window.Event('scroll')); };
+  assert.equal(s.scroller().dataset.moreAbove, 'false');
+  scrollTo(50);
+  assert.equal(s.scroller().dataset.moreAbove, 'true');
+  scrollTo(0);
+  assert.equal(s.scroller().dataset.moreAbove, 'false');
+  scrollTo(50);
+  m.flushSync(() => s.q('[aria-label="Next ask"]').click());
+  s.scroller().dispatchEvent(new dom.window.Event('scroll'));
+  assert.equal(s.scroller().dataset.moreAbove, 'false');
+});
+
 test('the next ask starts at the top of its text', (t) => {
   page.text = 400;
   const s = strip(t, [marked(), marked({ id: 'w2', kwant_id: 'ben', kwant_name: 'Ben' })], { phone: true });
@@ -171,4 +195,10 @@ test('guard: other asks keep their button widths, and so does a desktop', (t) =>
   }
   const wide = strip(t, [marked()]);
   for (const b of [wide.dismiss(), wide.action()]) assert.doesNotMatch(b.className, /flex-1|flex-\[|px-2/);
+});
+
+test('guard: with Stop as a third button, a small phone keeps the widths: a whole icon would push “Mark handled” out of its button', (t) => {
+  const ui = strip(t, [item()], { phone: true, waitTurn: { bot: 'ben', onStop: () => {} } });
+  assert.ok(ui.q('[data-strip-stop]'), 'Stop is there');
+  for (const el of [ui.dismiss(), ui.dismiss().querySelector('svg'), ui.action()]) assert.doesNotMatch(el.getAttribute('class'), /max-\[389px\]/);
 });

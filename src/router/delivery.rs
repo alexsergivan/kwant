@@ -590,6 +590,26 @@ fn has_change_verb(words: &[String]) -> bool {
     words.iter().enumerate().any(|(i, w)| CHANGE_VERBS.contains(&w.as_str()) && !is_negated(words, i))
 }
 
+/// Whether `text` asks for something new or changed: a change verb that isn't negated, or a word
+/// that asks for ideas, anywhere in it ("Do research on garden games, then build one"). Not a
+/// question: "How do I add a page?", "Is the build green?". Wider than [`classify`], whose picture
+/// words ("a game with nice images") hide a request behind them.
+pub(crate) fn asks_for_work(text: &str) -> bool {
+    let words = tokens(text);
+    let after_lead_in = words.iter().find(|w| !LEAD_IN.contains(&w.as_str()));
+    let opens_with = |list: &[&str]| words.first().into_iter().chain(after_lead_in).any(|w| list.contains(&w.as_str()));
+    if opens_with(WH_WORDS) || (text.contains('?') && opens_with(QUESTION_WORDS)) {
+        return false;
+    }
+    has_change_verb(&words) || any_in(&words, IDEA_WORDS)
+}
+
+/// Whether `word` only says how much or how well ("properly", "really", "fully"): one of
+/// [`NEGATION_SKIP`], which name nothing on their own.
+pub(crate) fn says_only_how(word: &str) -> bool {
+    NEGATION_SKIP.contains(&word)
+}
+
 /// The words [`expected_kind`] read `kind` from: the message without its thanks, or for a
 /// follow-up the earlier message it inherited from. `None` when nothing gave it (Other).
 fn text_that_gave(kind: Deliverable, prompt: &str, recent: &[&str]) -> Option<String> {
@@ -1018,6 +1038,22 @@ fn classify(text: &str) -> Option<Deliverable> {
 mod tests {
     use super::*;
     use Deliverable::*;
+
+    #[test]
+    fn a_request_for_work_is_told_from_a_question() {
+        for t in [
+            "Do research on garden games, then build one with nice images",
+            "Can you build a greenhouse level?",
+            "Suggest three names for the tulip level",
+        ] {
+            assert!(asks_for_work(t), "{t}");
+        }
+        for t in ["How do I add a page?", "so what would you change", "Is the build green?", "please don't change the footer", "The door is stuck", ""] {
+            assert!(!asks_for_work(t), "{t}");
+        }
+        assert!(says_only_how("properly") && says_only_how("fully"));
+        assert!(!says_only_how("research") && !says_only_how("working"));
+    }
 
     #[test]
     fn his_messages_map_to_what_they_ask_for() {

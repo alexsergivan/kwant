@@ -38,6 +38,7 @@ use crate::drivers::events::RuntimeEvent;
 use crate::mcp::{prod_floor, PrepushGrant};
 use crate::server::AppState;
 use serde_json::{json, Value};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
@@ -117,7 +118,7 @@ pub fn pushes_in(command: &str, folder: Option<&Path>) -> Parsed {
         if words.first().map(String::as_str) == Some("cd") || words.first().map(String::as_str) == Some("pushd") {
             cds += 1;
             let quoted = quoted_cd(segment);
-            match quoted.or(words.get(1).map(String::as_str)) {
+            match quoted.as_deref().or(words.get(1).map(String::as_str)) {
                 // `cd "$X app"`, `cd ""`, `cd -`: the shell goes somewhere the first word alone doesn't name
                 _ if quoted.is_none() && (odd_space(segment) || segment.split_whitespace().nth(1).is_some_and(|w| open_quote(w) || matches!(w, "\"\"" | "''") || w.starts_with('-'))) => dir = PathBuf::from(".."),
                 None | Some("~") => dir = PathBuf::new(),
@@ -126,6 +127,10 @@ pub fn pushes_in(command: &str, folder: Option<&Path>) -> Parsed {
                     None => dir = PathBuf::from(".."), // anything later is refused
                 },
             }
+            continue;
+        }
+        // The `1` of `2>&1` belongs to the step before it
+        if copies_stream(command, segment) {
             continue;
         }
         let Some(at) = words.iter().position(|w| is_git(w)) else {
@@ -142,11 +147,13 @@ pub fn pushes_in(command: &str, folder: Option<&Path>) -> Parsed {
         if options.unsure && prod_floor::says_push(rest) {
             return Parsed::Refused(C_UNREAD.into());
         }
-        let rest = flat_words(rest.split(SEGMENT_SPLIT).next().unwrap_or_default());
-        if options.odd_folder && rest.first().map(String::as_str) == Some("push") {
+        // Where its output goes is no branch, and the words after a copied stream are still git's
+        let rest = flat_words(&prod_floor::rest_of_step(rest));
+        let rest = prod_floor::strip_redirects(&rest.iter().map(String::as_str).collect::<Vec<_>>());
+        if options.odd_folder && rest.first() == Some(&"push") {
             return Parsed::Refused(C_UNREAD.into());
         }
-        let a: Vec<&str> = options.words.iter().chain(&rest).map(String::as_str).collect();
+        let a: Vec<&str> = options.words.iter().map(String::as_str).chain(rest).collect();
         let mut i = 0;
         let mut refused = words[..at].iter().find(|w| moves_git(w)).map(|w| {
             let name = w.split('=').next().unwrap_or(w);
@@ -220,15 +227,25 @@ pub(super) fn odd_space(text: &str) -> bool {
     text.contains(|c: char| c.is_whitespace() && !matches!(c, ' ' | '\t'))
 }
 
-/// The folder in a segment that is exactly `cd "<path>"` or `cd '<path>'`, so one with a space in
-/// it is read too: letters, digits, spaces and `-_./@+` only, which mean themselves inside either
-/// quote. `None` for anything else (`$`, a backtick, a backslash, another quote, a second word).
-/// Only spaces and tabs around it are dropped, as the shell does.
-pub(super) fn quoted_cd(segment: &str) -> Option<&str> {
+/// The folder in a segment that is exactly `cd "<path>"`, `cd '<path>'` or `cd <path>` with each
+/// space written `\ ` (`cd Two\ Words`), so one with a space in it is read too: letters, digits,
+/// spaces and `-_./@+` only, which mean themselves in all three. `None` for anything else (`$`, a
+/// backtick, a backslash before anything but a space, another quote, a second word). Only spaces
+/// and tabs around it are dropped, as the shell does.
+pub(super) fn quoted_cd(segment: &str) -> Option<Cow<'_, str>> {
     let word = segment.trim_matches([' ', '\t']).strip_prefix("cd")?.strip_prefix([' ', '\t'])?.trim_start_matches([' ', '\t']);
-    let quote = word.chars().next().filter(|c| matches!(c, '"' | '\''))?;
-    let path = word.strip_prefix(quote)?.strip_suffix(quote)?;
-    prod_floor::plain_folder(path).then_some(path)
+    let path = match word.chars().next()? {
+        quote @ ('"' | '\'') => Cow::Borrowed(word.strip_prefix(quote)?.strip_suffix(quote)?),
+        _ => {
+            // Every space escaped, at least one: what is left between them has neither
+            let parts: Vec<&str> = word.split("\\ ").collect();
+            if parts.len() < 2 || parts.iter().any(|p| p.contains([' ', '\\'])) {
+                return None;
+            }
+            Cow::Owned(parts.join(" "))
+        }
+    };
+    prod_floor::plain_folder(&path).then_some(path)
 }
 
 /// Whether `word` opens a quote it doesn't close (`"my` of `cd "my app"`).
@@ -258,6 +275,13 @@ fn piped_on(command: &str, segment: &str) -> bool {
     let end = segment.as_ptr() as usize - command.as_ptr() as usize + segment.len();
     let rest = &command[end.min(command.len())..];
     rest.starts_with('|') && !rest.starts_with("||")
+}
+
+/// Whether `segment` (a slice of `command`) is only the stream a redirect before it copies.
+fn copies_stream(command: &str, segment: &str) -> bool {
+    let before = &command[..segment.as_ptr() as usize - command.as_ptr() as usize];
+    let after = |op: &str| before.ends_with(op) && prod_floor::copied_stream(segment).is_some_and(|n| segment[n..].trim_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\'')).is_empty());
+    after(">&") || after("<&")
 }
 
 /// Whether all that runs before `segment` (a slice of `command`) is joined by `&&`, so each step
@@ -1040,13 +1064,18 @@ pub async fn check_command_held(state: &AppState, kwant_id: &str, command: &str,
     let Some((space_id, ctx)) = super::floor::ctx_for_kwant(&state.db, kwant_id, Some((folder, folder))).await else {
         return Ok(Pass::default());
     };
-    if parsed == Parsed::Refused(C_UNREAD.into()) {
-        return Err(C_UNREAD.to_string().into());
+    // Before the floor: a push kwant can't read, and one that something else runs before, go back to
+    // the bot whatever a card would ask about
+    if let Parsed::Refused(why) = &parsed {
+        if why == C_UNREAD || why == RUN_ALONE {
+            return Err(why.clone().into());
+        }
     }
-    // The production floor's card asks the person about this command already. It reads the same
-    // branches ([`super::floor::push_heads`]), and may read the bot's own folder's too
+    // The production floor's card asks the person about this push already. It reads the same
+    // branches ([`super::floor::push_heads`]), and may read the bot's own folder's too. A card
+    // about other steps only leaves the push to be checked here
     let (heads, _) = super::floor::push_heads(&parsed, command, folder);
-    if let Some(floor) = super::floor::over_heads(&heads, &ctx, |c| prod_floor::shell_reason(command, c)) {
+    if let Some(floor) = super::floor::over_heads(&heads, &ctx, |c| prod_floor::shell_reason(command, c)).filter(prod_floor::Floor::asks_push) {
         let mut pass = Pass::default();
         if let (prod_floor::FloorKind::PushMain, Parsed::Pushes(list)) = (floor.kind, &parsed) {
             if let [push] = list.as_slice() {
@@ -1253,7 +1282,7 @@ fn pinned_text(cds: &[String], remote: &str, sha: &str, branch: &str) -> String 
 /// prepush-friction: with the bot's `folder`, an absolute `cd <path>` or a `git -C <path>` inside
 /// it ([`moved`]) is kept as a `cd`, and a `sleep <n>`, `true` or `:` before the push is dropped
 /// (it changes nothing that is sent), so those pushes are pinned, and sent with the bot's GitHub
-/// connection, like the plain shape. A quoted `cd "<path>"` ([`quoted_cd`]) is kept too.
+/// connection, like the plain shape. A `cd` to a folder with a space ([`quoted_cd`]) is kept too.
 fn pin_parts(command: &str, sha: &str, branch: &str, local_src: bool, folder: Option<&Path>) -> Option<(Vec<String>, String)> {
     let root = folder.and_then(|f| f.canonicalize().ok());
     let root = root.as_deref();
@@ -2423,7 +2452,7 @@ pub fn write_id(tool: &str, args: &Value) -> String {
 }
 
 /// [`check_command`] for an MCP call: `Ok` when it writes to no GitHub branch, Dev mode is off,
-/// or the production floor asks instead; else its card must be `clear` or `overridden`. Call
+/// or the production floor asks about that write instead; else its card must be `clear` or `overridden`. Call
 /// [`use_up`] once the call is allowed. The card's folder is `mcp:<server>/<owner>/<repo>`.
 pub async fn check_mcp(state: &AppState, kwant_id: &str, server: &str, tool: &str, args: &Value) -> Result<Pass, String> {
     Box::pin(check_mcp_held(state, kwant_id, server, tool, args)).await.map_err(|h| h.text)
@@ -2454,7 +2483,7 @@ pub async fn check_mcp_held(state: &AppState, kwant_id: &str, server: &str, tool
         payment: None,
         click: None,
     };
-    if prod_floor::reason(&req, &ctx).is_some() {
+    if prod_floor::reason(&req, &ctx).is_some_and(|f| f.asks_push()) {
         return Ok(Pass::default());
     }
     if writes.len() > 1 {
@@ -4540,6 +4569,25 @@ mod tests {
         assert_eq!(pushes("git commit -am x && git push --dry-run"), Parsed::NoPush);
     }
 
+    /// Where a redirect goes is no branch, and a copied stream (`2>&1`) is no step of its own.
+    #[test]
+    fn a_push_with_a_redirect_is_the_same_push() {
+        let bare = Parsed::Pushes(vec![one("HEAD", None)]);
+        for cmd in ["git push origin 2>&1", "git push > log", "git push origin > push.log 2>&1", "git push origin 2> err.log", "git push 2>/dev/null", "git push origin 2>&1 | tail -3", "bash -c \"git push origin 2>&1\""] {
+            assert_eq!(pushes(cmd), bare, "{cmd}");
+        }
+        let named = Parsed::Pushes(vec![one("juno-x", Some("juno-x"))]);
+        for cmd in ["git push origin juno-x 2>&1", "git push origin 2>&1 juno-x", "git push 2>&1 origin juno-x", "git push > log origin juno-x", "git push origin >&2 juno-x"] {
+            assert_eq!(pushes(cmd), named, "{cmd}");
+        }
+        assert_eq!(pushes("git push origin a 2>&1 && git push origin b 2>&1"), Parsed::Pushes(vec![one("a", Some("a")), one("b", Some("b"))]));
+        assert_eq!(pushes("cd app 2>&1 && git push origin juno-x"), Parsed::Pushes(vec![Push { dir: PathBuf::from("app"), src: "juno-x".into(), dst: Some("juno-x".into()) }]));
+        // What runs before it still counts
+        for cmd in ["make fmt 2>&1 && git push origin juno-x", "echo x 2>&1 && git push origin juno-x"] {
+            assert_eq!(pushes(cmd), Parsed::Refused(RUN_ALONE.into()), "{cmd}");
+        }
+    }
+
     /// Must-fix 3: a matching `:` refspec and `--repo` push branches kwant didn't pin, so they're
     /// refused like `--all`.
     #[test]
@@ -5138,6 +5186,42 @@ mod friction_tests {
             assert_eq!(pushes_in(&cmd, Some(&folder)), Parsed::Refused(OUTSIDE.into()), "{cmd}");
             assert_eq!(pin_parts(&cmd, sha, "feat/x", true, Some(&folder)), None, "{cmd}");
         }
+    }
+
+    /// fetch-after-a-look-uses-the-connection: `cd my\ app` is read like `cd "my app"`.
+    #[test]
+    fn a_cd_with_escaped_spaces_inside_the_bots_folder_is_a_push_there() {
+        let (_tmp, folder, _) = folders();
+        std::fs::create_dir_all(folder.join("my app")).unwrap();
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        let f = folder.display();
+        for (cd, pinned) in [("cd my\\ app".to_string(), "cd 'my app'".to_string()), (format!("cd {f}/my\\ app"), format!("cd '{f}/my app'"))] {
+            let cmd = format!("{cd} && git push origin feat/x");
+            assert_eq!(pushes_in(&cmd, Some(&folder)), push_in("my app"), "{cmd}");
+            let (cds, remote) = pin_parts(&cmd, sha, "feat/x", true, Some(&folder)).unwrap_or_else(|| panic!("{cmd}"));
+            assert_eq!(pinned_text(&cds, &remote, sha, "feat/x"), format!("{pinned} && git push origin {sha}:refs/heads/feat/x"), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn a_cd_with_escaped_spaces_out_of_the_bots_folder_is_still_refused() {
+        let (_tmp, folder, base) = folders();
+        std::fs::create_dir_all(base.join("other app")).unwrap();
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        for cd in ["cd ../other\\ app".to_string(), format!("cd {}/other\\ app", base.display())] {
+            let cmd = format!("{cd} && git push origin feat/x");
+            assert_eq!(pushes_in(&cmd, Some(&folder)), Parsed::Refused(OUTSIDE.into()), "{cmd}");
+            assert_eq!(pin_parts(&cmd, sha, "feat/x", true, Some(&folder)), None, "{cmd}");
+        }
+    }
+
+    /// The same through a symlink inside the folder that leads out.
+    #[test]
+    fn a_cd_with_escaped_spaces_through_a_symlink_out_is_refused() {
+        let (_tmp, folder, base) = folders();
+        std::fs::create_dir_all(base.join("other app")).unwrap();
+        std::os::unix::fs::symlink(base.join("other app"), folder.join("way out")).unwrap();
+        assert_eq!(pushes_in("cd way\\ out && git push origin feat/x", Some(&folder)), Parsed::Refused(OUTSIDE.into()));
     }
 
     #[test]
