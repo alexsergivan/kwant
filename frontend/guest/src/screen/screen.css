@@ -189,7 +189,10 @@ html.tvpage, html.tvpage body { height: 100%; overflow: hidden; background: var(
 .tv .kw-sticker svg.pi { width: 12px; height: 12px; color: var(--sticker-text); }
 .tv .kw-sticker-holo { background: var(--sticker-plate); }
 .tv .kw-sticker-holo::before, .tv .kw-sticker-holo::after { content: ''; position: absolute; pointer-events: none; }
+/* No ga-drift here (guest.css slides the phone's foil in, and holds it there): a held foil next to the twinkling stars
+   made Chrome draw it without the plate's round clip, so green corners stuck out. */
 .tv .kw-sticker-holo::before {
+  animation: none;
   inset: 0 -50%; z-index: 0; opacity: 0.8; mix-blend-mode: multiply; transform: translateX(5%);
   background: linear-gradient(105deg, var(--holo-1) 0%, var(--holo-2) 10%, var(--holo-3) 20%, var(--holo-4) 30%, var(--holo-5) 40%, var(--holo-1) 50%, var(--holo-2) 60%, var(--holo-3) 70%, var(--holo-4) 80%, var(--holo-5) 90%, var(--holo-1) 100%);
 }

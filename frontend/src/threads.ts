@@ -475,11 +475,14 @@ export function sortThreads(threads: Thread[], includeArchived = false): Thread[
 }
 
 /** Inserts or replaces a thread, keeping fields only the list route sends (delegation, active). */
-export function upsertThread(list: Thread[] | undefined, t: Thread): Thread[] {
+export function upsertThread(list: Thread[] | undefined, t: Thread, only?: 'title' | 'archived'): Thread[] {
   const prev = list ?? [];
   const i = prev.findIndex((x) => x.id === t.id);
   if (i < 0) return [t, ...prev];
   const merged = { ...prev[i], ...t, delegation: t.delegation ?? prev[i].delegation, active: t.active ?? prev[i].active };
+  // A name and Archive can be saved at the same time: the answer that comes last may be from before the other change.
+  if (only === 'title') merged.archived = prev[i].archived;
+  if (only === 'archived') merged.title = prev[i].title;
   return prev.map((x, j) => (j === i ? merged : x));
 }
 
@@ -720,14 +723,16 @@ export async function request<T>(method: string, url: string, body?: unknown): P
   });
   if (!res.ok) {
     let message = res.status === 404 ? 'It no longer exists.' : `Request failed (HTTP ${res.status}).`;
+    let code: string | undefined;
     try {
       const data = await res.json();
       if (data && typeof data.error === 'string' && data.error) message = data.error;
+      if (data && typeof data.code === 'string') code = data.code;
     } catch {
       // no JSON body
     }
-    // The status rides along so callers can tell a 409 or 410 apart without matching wording.
-    throw Object.assign(new Error(message), { status: res.status });
+    // The status and the server's code ride along so callers can tell a 409 or 410 apart without matching wording.
+    throw Object.assign(new Error(message), { status: res.status, code });
   }
   if (res.status === 204) return undefined as T;
   return res.json();

@@ -12,8 +12,7 @@ Keeps one inbox under control: sorts new mail, drafts replies for the person to 
 
 ## Starts with
 
-- Connect email: So InboxManager can read new mail. Read-only (IMAP).
-- Connect Gmail or Outlook (optional): Drafts are saved in your mail app, still unsent.
+- Connect email: So InboxManager can read new mail. Connect Gmail or Outlook; drafts are saved there, still unsent.
 
 ## Routine (off until you turn it on)
 
