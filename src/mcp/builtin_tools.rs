@@ -676,7 +676,7 @@ fn absolute(folder: &Path, path: &str) -> PathBuf {
 }
 
 /// `path` with `.` and `..` worked out on the text alone.
-fn lexical(path: &Path) -> PathBuf {
+pub(super) fn lexical(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for c in path.components() {
         match c {
