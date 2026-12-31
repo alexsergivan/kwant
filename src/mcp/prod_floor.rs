@@ -353,7 +353,7 @@ pub const PROTECTED: &[&str] = &["main", "master", "production", "prod", "live",
 const DEPLOY_REMOTES: &[&str] = &["heroku", "dokku", "production", "prod", "live", "deploy", "fly"];
 
 /// Words in a script, make target, npm script or workflow name that mean shipping.
-const SHIP_WORDS: &[&str] = &["deploy", "redeploy", "ship", "rollout", "release", "promote"];
+pub(crate) const SHIP_WORDS: &[&str] = &["deploy", "redeploy", "ship", "rollout", "release", "promote"];
 
 /// Infrastructure apps (MCP server names, Composio toolkits) whose tools change real systems.
 const INFRA_APPS: &[&str] = &[
@@ -1476,7 +1476,7 @@ fn wrapper_len(w: &str, rest: &[String]) -> Option<usize> {
 }
 
 /// The first word that isn't a flag or a flag's value.
-fn first_operand<'a>(a: &[&'a str], takes: &[&str]) -> Option<&'a str> {
+pub(crate) fn first_operand<'a>(a: &[&'a str], takes: &[&str]) -> Option<&'a str> {
     let mut i = 0;
     while let Some(x) = a.get(i) {
         if takes.contains(x) {
@@ -1801,7 +1801,7 @@ fn program_reason(program: &str, a: &[&str], ctx: &DevCtx, env_prod: bool, over_
 
 /// The script `python|node|ruby [flags] script.py …` runs (`python -m pkg` runs `pkg`); `None`
 /// for `-c`/`-e` code or another program.
-fn interpreter_script<'a>(program: &str, a: &[&'a str]) -> Option<&'a str> {
+pub(crate) fn interpreter_script<'a>(program: &str, a: &[&'a str]) -> Option<&'a str> {
     let (takes, code): (&[&str], &[&str]) = if program.starts_with("python") && !program.contains('-') {
         (&["-W", "-X", "-Q"], &["-c"])
     } else if matches!(program, "node" | "nodejs") {

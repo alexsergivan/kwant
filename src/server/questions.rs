@@ -877,6 +877,7 @@ async fn resume_with(state: &AppState, q: &Question, prompt: String, answer: &st
         opts.asked_by = asked_by.filter(|_| follow.is_own());
         follow.apply(&mut opts);
         opts.persons_answer = follow.is_own();
+        opts.answers_question = Some(question.as_str().into());
         let prompt = follow.prompt(&scope.state, &kwant, prompt).await;
         opts.goes_ahead = Some(begins(&scope.state, &question));
         let result = try_kwant_turn(&scope, &kwant, prompt, opts).await;
