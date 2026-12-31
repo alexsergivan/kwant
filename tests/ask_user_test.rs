@@ -7,11 +7,15 @@ mod common;
 use axum::http::StatusCode;
 use common::*;
 use kwnt::db::models::NewMessage;
-use kwnt::db::questions::QuestionPlace;
+use kwnt::db::questions::{QuestionPlace, QuestionReason};
 use kwnt::server::continuity::SelfScope;
+use kwnt::server::delegation::pause_release;
+use kwnt::server::questions;
 use kwnt::RuntimeEvent;
 use serde_json::{json, Value};
+use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::Notify;
 
 fn ask_marker(question: &str, choices: &[&str]) -> String {
     call_tool_marker(
@@ -747,4 +751,66 @@ async fn two_answers_at_once_count_as_one() {
     let msgs = messages(&env, &env.a).await;
     let answers: Vec<&str> = msgs.iter().filter(|m| m.meta.as_deref().is_some_and(|x| x.contains("question_answer"))).map(|m| m.text.as_str()).collect();
     assert_eq!(answers, [won]);
+}
+
+/// Answers the question that was just saved in `chat`, before its asker told anyone of it, and lets
+/// the asker go on. Returns the question's id.
+async fn answered_before_it_is_announced(env: &Env, chat: &str, pause: (Arc<Notify>, Arc<Notify>)) -> String {
+    tokio::time::timeout(Duration::from_secs(60), pause.0.notified()).await.expect("a question is saved");
+    let id = open_question(env, chat).await["id"].as_str().unwrap().to_string();
+    let (s, v) = call(&env.app, "POST", &format!("/api/questions/{id}/answer"), Some(json!({"choice": 1}))).await;
+    assert_eq!((s, v["question"]["status"].as_str()), (StatusCode::OK, Some("answered")), "{v}");
+    pause.1.notify_one();
+    id
+}
+
+/// an-answer-stays-on-its-card: a question can be answered as soon as it is saved, before its asker
+/// has told anyone of it. Its card keeps the answer, and nobody hears afterwards that it is open. The
+/// same for a bot's `ask_user`, a question kwant asks itself and one from claude's own question tool.
+#[tokio::test]
+async fn an_answer_before_the_question_is_announced_stays_on_its_card() {
+    let env = setup().await;
+    let mut rx = env.state.event_sender.subscribe();
+    let mut ids = Vec::new();
+
+    let pause = pause_release(&format!("asked:{}", env.a));
+    send_direct(&env, &env.a, &format!("Pack it? {} REPLYTAG:e1", ask_marker("Which box?", &["small", "large"])), json!({})).await;
+    ids.push(answered_before_it_is_announced(&env, &env.a, pause).await);
+    let reply = wait_reply(&env, &env.a, "answer e1").await;
+    assert!(reply.text.contains("TOOL[The user answered: large]"), "{}", reply.text);
+
+    let place = QuestionPlace { kwant_id: env.b.clone(), direct_kwant_id: Some(env.b.clone()), ..Default::default() };
+    for native in [false, true] {
+        let pause = pause_release(&format!("asked:{}", env.b));
+        let (state, place) = (env.state.clone(), place.clone());
+        let asker = tokio::spawn(async move {
+            if native {
+                let args = json!({"questions": [{"question": "Which ribbon?", "options": [{"label": "red"}, {"label": "blue"}]}]});
+                questions::record_native(&state, &place, "Mia", &args).await == 1
+            } else {
+                let choices = ["today".to_string(), "tomorrow".to_string()];
+                questions::ask_without_waiter(&state, &place, "Mia", "Which day?", &choices, QuestionReason::default()).await.is_some()
+            }
+        });
+        ids.push(answered_before_it_is_announced(&env, &env.b, pause).await);
+        assert!(asker.await.unwrap(), "it was asked");
+    }
+
+    let mut said: Vec<(String, String)> = Vec::new();
+    while let Ok(e) = rx.try_recv() {
+        if let RuntimeEvent::QuestionUpdated { question } = e.unscoped() {
+            said.push((question["id"].as_str().unwrap().into(), question["status"].as_str().unwrap().into()));
+        }
+    }
+    let mut cards = Vec::new();
+    for id in &ids {
+        let q = &question(&env, id).await["question"];
+        let card = env.state.db.get_message(q["message_id"].as_str().unwrap()).await.unwrap().unwrap();
+        let meta: Value = serde_json::from_str(card.meta.as_deref().unwrap()).unwrap();
+        cards.push((meta["status"].as_str().unwrap().to_string(), meta["answer"].as_str().unwrap_or_default().to_string()));
+    }
+    let answered = |a: &str| ("answered".to_string(), a.to_string());
+    assert_eq!(cards, [answered("large"), answered("tomorrow"), answered("blue")], "each card keeps its answer");
+    let once: Vec<_> = ids.iter().map(|id| (id.clone(), "answered".to_string())).collect();
+    assert_eq!(said, once, "nobody hears that an answered question is open");
 }

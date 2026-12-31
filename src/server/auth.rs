@@ -506,6 +506,8 @@ pub fn person_only(method: &Method, path: &str) -> bool {
         // reads stay open
         ["", "api", "spaces", _, "docs"] => *method == Method::POST,
         ["", "api", "spaces", _, "docs", _] => *method == Method::DELETE,
+        // A chat's working files: a bot never clears them, nor reads which chats of the space hold many
+        ["", "api", "spaces", _, "work-files", ..] => true,
         ["", "api", "dev", ..] => true,
         ["", "api", "spaces" | "kwants", _, "approvals"] => *method != Method::GET && *method != Method::HEAD,
         // A team's instructions go into every member's prompt (PUT and PATCH both set them), and a
@@ -687,8 +689,9 @@ pub async fn guard(State(state): State<AppState>, req: Request, next: Next) -> R
     } else if api.require != Require::Never && person_only(req.method(), &path) {
         // A bot's turn token (or any bearer that isn't the API token) is a 403, from anywhere;
         // no token a 401 where the token is needed
-        if super::mcp_suggest::refuse_agent_tokens(&state, &headers, "only the person can do this").await.is_err() {
-            (StatusCode::FORBIDDEN, Json(json!({ "error": "only the person can do this", "code": "person_only" }))).into_response()
+        let refusal = if super::work_files::is_clear(&path) { super::work_files::REFUSAL } else { "only the person can do this" };
+        if super::mcp_suggest::refuse_agent_tokens(&state, &headers, refusal).await.is_err() {
+            (StatusCode::FORBIDDEN, Json(json!({ "error": refusal, "code": "person_only" }))).into_response()
         } else if person_token_needed(&api, &headers, peer) && !presented_token_ok(&api, &headers) {
             person_token_required()
         } else {
@@ -1098,6 +1101,16 @@ mod tests {
             &headers(&[("authorization", "Basic abc")])
         ));
         assert!(!format!("{api:?}").contains("abcdef"));
+    }
+
+    /// a-big-temp-folder-says-so: clearing a chat's working files is the person's, and so is the list.
+    #[test]
+    fn a_chats_working_files_are_the_persons() {
+        assert!(person_only(&Method::GET, "/api/spaces/s1/work-files"));
+        assert!(person_only(&Method::POST, "/api/spaces/s1/work-files/c1/clear"));
+        assert!(!person_only(&Method::GET, "/api/spaces/s1/docs"));
+        use crate::server::work_files::is_clear;
+        assert!(is_clear("/api/spaces/s1/work-files/c1/clear") && !is_clear("/api/spaces/s1/work-files"));
     }
 
     #[test]

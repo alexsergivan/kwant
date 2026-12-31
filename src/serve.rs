@@ -100,12 +100,16 @@ pub async fn run(mut config: Config, shutdown: impl Future<Output = ()>) -> Resu
     // nothing by itself, and leaves alone what the original may be using. docs/llm-profiles.md,
     // "Back up and restore", lists what is off
     let acts = !crate::server::scheduler::off();
+    let mut left = None;
     if acts {
+        // Before anything can hand out work: the scheduler starts these again while the page is already
+        // open, and would take a hand-off this run started for one the last run left
+        left = state.db.left_open_delegations().await.ok();
         resume_after_restart(&state).await;
     } else {
         println!("⏸ KWNT_SCHEDULER=off: kwant starts nothing by itself (no routines, notifications, Telegram or email); your own chats work");
     }
-    crate::server::scheduler::spawn_background(state.clone(), cancel.clone());
+    crate::server::scheduler::spawn_background(state.clone(), left, cancel.clone());
     // Show it once: stop recordings a restart cut off, then purge steps and expire recordings
     crate::server::show_once::spawn_sweeper(state.clone(), cancel.clone());
     // pa12 DS8: before any check can start, a version a restart cut off mid-check becomes failed

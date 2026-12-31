@@ -200,6 +200,16 @@ isn't surely a path or a readable address is called "an unclear address". The wo
 name in `HIDES_STEPS` needs its words there too. The small "Waiting for your OK" card with a reason has
 "Show details".
 
+## Starting several helpers
+
+claude's `Workflow` starts several helpers at once, and each of them uses the person's plan or credit. Under
+`ask` and `smart` it asks for every call, also for the same one again in the same turn: its card offers no
+"Always this session", and an `always_allow` sent anyway allows that one call. `Task` and `Agent`, one helper
+each, run without asking. The card has `details.asks_every_time: "several_helpers"` and, when it can be read for
+certain, `details.helpers_for`: the `description`, else the `name`, in the first statement of the script, else
+the name of the saved one it calls (`src/drivers/helpers_name.rs`). The script is the bot's and is only read as
+text; the words are masked and cut at 80 characters.
+
 ## "Yes, and don't ask again" on a question
 
 This allows no tool. A bot that asks (`ask_user`) before it updates something already public can say
