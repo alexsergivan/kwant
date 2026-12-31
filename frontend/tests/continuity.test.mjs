@@ -314,6 +314,38 @@ test('describeSchedule writes the zone as a city and names common day sets', () 
   assert.equal(c.describeSchedule({ type: 'interval', every_minutes: 120 }), 'Every 2 h');
 });
 
+test('a custom rule that is one time on some weekdays reads like the same schedule set by hand', () => {
+  const words = (expression) => c.describeSchedule({ type: 'cron', expression, tz: 'Europe/Berlin' });
+  for (const [rule, said] of [
+    ['0 8 * * 1-5', 'Weekdays at 8:00\u00a0AM'],
+    ['30 8 * * MON-FRI', 'Weekdays at 8:30\u00a0AM'],
+    ['0 8 * * 1,2,3,4,5', 'Weekdays at 8:00\u00a0AM'],
+    ['0 11 * * *', 'Every day at 11:00\u00a0AM'],
+    ['0 22 * * 0-6', 'Every day at 10:00\u00a0PM'],
+    ['0 22 * * 1-7', 'Every day at 10:00\u00a0PM'],
+    ['0 9 * * 1', 'Every Monday at 9:00\u00a0AM'],
+    ['0 9 * * 0', 'Every Sunday at 9:00\u00a0AM'],
+    ['0 9 * * 7', 'Every Sunday at 9:00\u00a0AM'],
+    ['0 16 * * fri', 'Every Friday at 4:00\u00a0PM'],
+    ['5 0 * * 6,0', 'Weekends at 12:05\u00a0AM'],
+    ['0 9 * * 5,1,WED', 'Mon, Wed and Fri at 9:00\u00a0AM'],
+    ['00 07  *  * 5-7', 'Fri, Sat and Sun at 7:00\u00a0AM'],
+  ]) assert.equal(words(rule), `${said}, Berlin time`, rule);
+  for (const rule of [
+    '*/5 * * * *', '0 */2 * * *', '0 8 * * */2', '0 8 * * 1-5/2', // steps
+    '0 8,17 * * 1-5', '0,30 8 * * 1-5', '0 8-10 * * *', // several times
+    '0 9 1 * *', '0 9 L * *', '0 9 1 * 1', '0 9 * 6 1', // a day of the month, a month
+    '0 9 * * MON#2', '0 9 * * 5L', '0 9 * * 1,MON#2', // the second Monday, the last Friday
+    '0 9 * * ?', '0 9 ? * 1', // the server takes ?, we leave it
+    '0 9 * * 5-1', '0 9 * * 8', '0 9 * * MONDAY', '0 9 * * xyz', '0 9 * * 1,', '0 24 * * *', '60 9 * * *', // never saved
+    '0 0 8 * * 1-5', '0 8 * *', '@daily', '', // not five parts
+  ]) assert.equal(words(rule), `Custom rule ${rule}, Berlin time`, rule);
+  // Only the words: the editor still opens the rule itself, and saves it unchanged.
+  const saved = { type: 'cron', expression: '0 8 * * 1-5', tz: 'Europe/Berlin' };
+  assert.equal(c.formFromSchedule(saved).type, 'cron');
+  assert.deepEqual(c.scheduleFromForm(c.formFromSchedule(saved), NOW).schedule, saved);
+});
+
 test('firstLine: the first non-empty line, and whether more follows', () => {
   assert.deepEqual(c.firstLine('Check prices.'), { line: 'Check prices.', more: false });
   assert.deepEqual(c.firstLine('\n  \n  Check prices.  \r\nThen post.\n'), { line: 'Check prices.', more: true });

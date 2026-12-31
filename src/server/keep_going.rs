@@ -139,23 +139,26 @@ pub(super) async fn solo_done(scope: &TurnScope, bot: &Kwant, reply: &str) -> Op
 pub(super) struct Snapshot {
     context: String,
     messages: HashSet<String>,
-    /// `None` when they couldn't be read: nobody can say then what the turn handed on, so no
-    /// keep-going turn and no card follow it.
+    /// `None` when they or the messages couldn't be read: nobody can say then what the turn handed on
+    /// or wrote, so no keep-going turn and no card follow it.
     delegations: Option<HashSet<String>>,
     last_user: Option<String>,
 }
 
 /// The chat `context` and `lead`'s hand-offs from it, before a turn of `lead` there.
 pub(super) async fn snapshot(state: &AppState, context: &str, lead: &Kwant) -> Snapshot {
-    let msgs = state.db.list_messages(context, 100).await.unwrap_or_default();
+    let msgs = read_messages(state, context, lead, "no keep-going turn after this one").await;
+    let delegations = lead_delegations(state, context, lead)
+        .await
+        .map(|all| all.into_iter().map(|d| d.id).collect())
+        .map_err(|why| unread(lead, context, "hand-offs", "no keep-going turn after this one", &why))
+        .ok();
+    let delegations = delegations.filter(|_| msgs.is_some());
+    let msgs = msgs.unwrap_or_default();
     Snapshot {
         context: context.to_string(),
         messages: msgs.iter().map(|m| m.id.clone()).collect(),
-        delegations: lead_delegations(state, context, lead)
-            .await
-            .map(|all| all.into_iter().map(|d| d.id).collect())
-            .map_err(|why| unread(lead, context, "hand-offs", "no keep-going turn after this one", &why))
-            .ok(),
+        delegations,
         last_user: msgs.iter().rev().find(|m| m.sender_role == "user").map(|m| m.id.clone()),
     }
 }
@@ -163,9 +166,12 @@ pub(super) async fn snapshot(state: &AppState, context: &str, lead: &Kwant) -> S
 /// `lead`'s hand-offs from the chat `context`. An error is not "none": each caller then leaves the
 /// chain as it is ([`unread`]).
 async fn lead_delegations(state: &AppState, context: &str, lead: &Kwant) -> Result<Vec<crate::db::threads::Delegation>, crate::db::DbError> {
-    let mut all = state.db.list_delegations(Some(&lead.id), None, 100).await?;
-    all.retain(|d| d.origin_context().unwrap_or(&lead.id) == context);
-    Ok(all)
+    state.db.list_delegations_from(context, Some(&lead.id), 100).await
+}
+
+/// The chat's last messages; `None` (and a line in the log) when they can't be read, which isn't "none".
+async fn read_messages(state: &AppState, context: &str, lead: &Kwant, so: &str) -> Option<Vec<Message>> {
+    state.db.list_messages(context, 100).await.map_err(|why| unread(lead, context, "messages", so, &why)).ok()
 }
 
 /// The log line for a list that couldn't be read, and what isn't done because of it.
@@ -317,7 +323,7 @@ async fn verdict(scope: &TurnScope, lead: &Kwant, snap: &Snapshot, reply: &str) 
     if scope.cancel_token.is_cancelled() {
         return Verdict::Moving;
     }
-    let msgs = state.db.list_messages(&snap.context, 100).await.unwrap_or_default();
+    let Some(msgs) = read_messages(state, &snap.context, lead, "no keep-going turn").await else { return Verdict::Moving };
     // The person (or a customer) wrote: their message has its own turn. Any "user" message
     // counts here on purpose: it only ever stops keep-going, never lets it go ahead (16d)
     if msgs.iter().rev().find(|m| m.sender_role == "user").map(|m| &m.id) != snap.last_user.as_ref() {
@@ -331,6 +337,8 @@ async fn verdict(scope: &TurnScope, lead: &Kwant, snap: &Snapshot, reply: &str) 
         if [super::budget::KIND, super::budget::CAPPED_KIND, super::bot_budget::STOPPED_KIND].contains(&kind)
             || meta.get(super::asks::META_KEY).is_some()
             || (m.sender_role == "kwant" && m.sender_id != lead.name && m.sender_id != lead.id)
+            // The lead's model declined: only the person can word it differently or pick another model
+            || crate::drivers::api::is_declined(&m.text)
         {
             return Verdict::Moving;
         }
@@ -348,7 +356,8 @@ async fn verdict(scope: &TurnScope, lead: &Kwant, snap: &Snapshot, reply: &str) 
     if delegations.iter().any(|d| !before.contains(&d.id) || d.is_open()) {
         return Verdict::Moving;
     }
-    // A question card waits on the person here, or in a thread of this request's hand-offs
+    // A question card waits on the person here, or in a thread of this request's hand-offs (there also
+    // a step they were asked to do)
     if question_open(state, lead, &snap.context).await {
         return Verdict::Moving;
     }
@@ -359,7 +368,7 @@ async fn verdict(scope: &TurnScope, lead: &Kwant, snap: &Snapshot, reply: &str) 
         return Verdict::Moving;
     }
     for d in delegations.iter().filter(|d| since.is_none_or(|s| d.created_at >= s)) {
-        if question_open(state, lead, &d.thread_id).await {
+        if question_open(state, lead, &d.thread_id).await || super::delegation::waits_for_the_person(state, d).await {
             return Verdict::Moving;
         }
     }
@@ -412,7 +421,7 @@ pub(super) async fn after_lead_turn(scope: &TurnScope, lead: &Kwant, mut snap: S
         if allowed == 0 {
             return;
         }
-        let msgs = state.db.list_messages(&snap.context, 100).await.unwrap_or_default();
+        let Some(msgs) = read_messages(state, &snap.context, lead, "no keep-going turn").await else { return };
         let tail = request_tail(&msgs);
         // 22j: this turn's step failed again and its reply repeats an earlier one (also one from
         // before a card the person answered): another turn would only say it again, so it is
@@ -615,11 +624,12 @@ fn prompt_with(msgs: &[Message], told: &str) -> String {
     )
 }
 
-/// One keep-going turn of `lead` in the chat, then its hand-offs. `None` when it failed.
+/// One keep-going turn of `lead` in the chat, then its hand-offs. `None` when it failed, or when the
+/// chat can't be read: it would quote nothing of what the person asked.
 async fn keep_going_turn(scope: &TurnScope, lead: &Kwant, n: usize) -> Option<String> {
     let state = &scope.state;
     let context = scope.context_id(lead);
-    let msgs = state.db.list_messages(&context, 100).await.unwrap_or_default();
+    let msgs = read_messages(state, &context, lead, "no keep-going turn").await?;
     // 22j: after a failed step the turn is told what failed, so it doesn't run it again
     let failure = last_failed_step(&msgs, lead).map(|step| format!(" {}", failure_note(&step))).unwrap_or_default();
     let prompt = keep_going_prompt_after(&msgs, &failure);

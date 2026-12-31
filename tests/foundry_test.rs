@@ -568,6 +568,7 @@ async fn replay_mode_refuses_every_outward_call_and_records_it() {
     // Subagents are gated even where the hook would allow them
     assert!(approver.tier_gate(&req("", "Task", json!({}), inside())).await.is_some());
     assert!(approver.tier_gate(&req("", "Read", json!({}), inside())).await.is_none());
+    assert!(approver.refuses_subagents(), "so the prompt doesn't send the bot to one");
     // The refusal tells the bot it was a dry run
     assert!(ApprovalOutcome::Rehearsed.refusal_text().contains("dry run"));
 }

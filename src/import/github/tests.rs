@@ -266,11 +266,11 @@ async fn statuses_map_to_errors() {
     assert_eq!(preview(&base, "github.com/o/private").await.unwrap_err(), GithubError::NotFound);
     let (base, _) = mock(http("429 Too Many Requests", "Content-Length: 0\r\n", b"")).await;
     assert!(matches!(preview(&base, "github.com/o/r").await, Err(GithubError::FetchFailed(_))));
-    // Nothing listening
-    let closed = {
-        let l = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        format!("http://{}", l.local_addr().unwrap())
-    };
+    // Nothing listening: the port is held until the test ends, so nothing else gets it
+    let held = tokio::net::TcpSocket::new_v4().unwrap();
+    held.set_reuseaddr(false).unwrap();
+    held.bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let closed = format!("http://{}", held.local_addr().unwrap());
     assert!(matches!(preview(&closed, "github.com/o/r").await, Err(GithubError::FetchFailed(_))));
     // A link to another host never reaches the network
     let (base, seen) = mock(http("200 OK", "Content-Length: 0\r\n", b"")).await;

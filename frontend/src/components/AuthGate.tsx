@@ -448,8 +448,8 @@ export const TokenForm: React.FC<{
 }> = ({ notice, onSignedIn, onSend, personOnly = false, onCancel, deviceLogin = false, signinHint = null }) => {
   const [token, setToken] = useState('');
   const [busy, setBusy] = useState(false);
-  // Under the box: why the value was refused, or that nobody knows yet (`waiting`, not an error).
-  const [said, setSaid] = useState<{ text: string; waiting?: boolean; late?: boolean } | null>(null);
+  // Under the box: why the value was refused (`wrong`), that kwant can't be reached, or that nobody knows yet (`waiting`, not an error).
+  const [said, setSaid] = useState<{ text: string; wrong?: boolean; waiting?: boolean; late?: boolean } | null>(null);
   const error = said && !said.waiting ? said.text : null;
   // "Confirm it's you" is over: closed, or signed in.
   const over = useRef(false);
@@ -496,7 +496,7 @@ export const TokenForm: React.FC<{
         return;
       }
       const text = result === 'link_used_or_expired' ? LINK_SPENT : wrongTokenError(signinHint);
-      setSaid((prev) => (!isLate ? { text } : prev === waiting ? { text, late: true } : prev));
+      setSaid((prev) => (!isLate ? { text, wrong: true } : prev === waiting ? { text, wrong: true, late: true } : prev));
     } catch (err) {
       if (!isLate) setSaid({ text: failureText(err) });
     } finally {
@@ -522,9 +522,9 @@ export const TokenForm: React.FC<{
             setToken(e.target.value);
             setSaid((prev) => (prev?.waiting ? null : prev));
           }}
-          aria-invalid={!!error}
+          aria-invalid={!!said?.wrong}
           aria-describedby={said ? 'kwnt-token-error' : undefined}
-          className="flex-1 min-w-0 min-h-[44px] sm:min-h-0 bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-meta font-mono text-zinc-100 placeholder-zinc-600 focus:border-sky-500 focus:outline-none transition-colors"
+          className={`flex-1 min-w-0 min-h-[44px] sm:min-h-0 bg-zinc-950 border rounded-lg px-3 py-2 text-meta font-mono text-zinc-100 placeholder-zinc-600 transition-colors ${said?.wrong ? 'border-bad' : 'border-zinc-800 focus:border-sky-500 focus:outline-none'}`}
           placeholder="Link or token"
         />
         <button

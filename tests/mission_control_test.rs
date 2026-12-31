@@ -594,6 +594,39 @@ async fn only_a_required_check_waiting_for_approval_needs_the_person() {
     assert_eq!(insights["needs_you_now"], 1, "{insights}");
 }
 
+/// What the bot reads after handing in: its task waits for the person's approval only when it does.
+#[tokio::test]
+async fn a_handed_in_task_tells_its_bot_what_it_waits_for() {
+    let e = setup().await;
+    let (m, tasks) = mission(&e, 200_000, json!([
+        {"title": "Optional", "owner": e.bot.id}, {"title": "Outside", "owner": e.bot.id}, {"title": "Own", "owner": e.bot.id}])).await;
+    let (optional, outside, own) = (id(&tasks[0]), id(&tasks[1]), id(&tasks[2]));
+    std::fs::write(folder(&e, &id(&m)).await.join("out.txt"), "made it").unwrap();
+    let token = turn(&e, &e.bot, "t-next").await;
+    for (path, text) in [("out.txt", "made it"), ("out.txt", "not in the file")] {
+        person(&e, "POST", &format!("/api/tasks/{optional}/checks"), Some(json!({"kind": "file_contains", "spec": {"path": path, "text": text}, "required": false}))).await;
+    }
+    person(&e, "POST", &format!("/api/tasks/{outside}/checks"), Some(json!({"kind": "command", "spec": {"command": "exit 75"}}))).await;
+
+    let mut next = Vec::new();
+    for tid in [&optional, &outside, &own] {
+        ok(&e, &token, "task_claim", json!({"task_id": tid})).await;
+        if tid == &own {
+            ok(&e, &token, "task_request_check", json!({"task_id": tid, "kind": "file_exists", "spec": {"path": "out.txt"}})).await;
+        }
+        let v = ok(&e, &token, "task_update", json!({"task_id": tid, "status": "review"})).await;
+        assert_eq!(state_of(&e, tid).await, "review", "{v}");
+        next.push(v["next"].as_str().unwrap_or("").to_string());
+    }
+    assert_eq!(next, [
+        "No required checks that count: it stays in review (not checked) until a teammate reviews it or the person verifies it.",
+        "A check is waiting on an outside service: it stays in review, and kwant looks again by itself.",
+        "Waiting on checks that need the person's approval.",
+    ]);
+    let s = task(&e, &optional).await["task"]["checks_summary"].clone();
+    assert_eq!((s["passed"].as_u64(), s["optional_failed"].as_u64(), s["failed"].as_u64()), (Some(1), Some(1), Some(0)), "{s}");
+}
+
 /// Test plan #20 (D4, C9b): a command check runs bash on this computer as kwnt, so in a folder an
 /// isolated Claude turn used it never runs: no process, no marker file, the refusal recorded.
 /// A folder nobody isolated used still runs it.

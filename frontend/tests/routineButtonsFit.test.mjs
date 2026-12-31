@@ -28,8 +28,8 @@ describe("a routine's buttons", { skip }, () => {
   const phones = {}; // one page per text size, so the sizes can be measured side by side
   before(async () => {
     assert.ok(chrome, 'no Chrome or Chromium on this computer: set CHROMIUM to its path');
-    const [app, opened] = await Promise.all([buildPage(), chromium.launch({ executablePath: chrome, args: ['--no-sandbox'] })]);
-    browser = opened;
+    browser = await chromium.launch({ executablePath: chrome, args: ['--no-sandbox'] }); // first, so that it is closed when the build fails
+    const app = await buildPage();
     const open = async (textSize, options) => {
       const page = await openPage(browser, app, options);
       await page.evaluate((size) => { document.documentElement.dataset.textSize = String(size); }, textSize);

@@ -851,7 +851,7 @@ const WallConfirm: React.FC<{ block: PocketBlock; n: number; kind: ConfirmKind; 
         <strong className="font-semibold">{c.q(block, n)}</strong> {c.text(block, n)}
       </p>
       <div className="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap">
-        <button type="button" onClick={onYes} disabled={busy} className={`inline-flex items-center justify-center gap-1.5 rounded-xl bg-bad-soft px-3.5 font-semibold text-bad hover:bg-bad/25 disabled:opacity-60 kw-focus ${BTN}`} data-action={`${kind}-yes`}>
+        <button type="button" onClick={onYes} disabled={busy} className={`inline-flex items-center justify-center gap-1.5 rounded-xl bg-bad-soft px-3.5 font-semibold text-bad kw-hover-bad disabled:opacity-60 kw-focus ${BTN}`} data-action={`${kind}-yes`}>
           {busy && <Loader2 size={14} className="motion-safe:animate-spin" aria-hidden="true" />}
           {c.yes}
         </button>
