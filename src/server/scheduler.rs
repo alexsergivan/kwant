@@ -1711,6 +1711,7 @@ pub fn spawn(state: AppState, shutdown: CancellationToken) -> tokio::task::JoinH
         hb.step(Step::StartupLoadTurnLimits);
         super::routes::load_turn_limits(&state).await;
         hb.step(Step::StartupInterruptOpen);
+        super::delegation::pause_point(&format!("startup:{}", state.config.data_dir.display())).await;
         super::delegation::interrupt_open(&state).await;
         // A kept message that was about to be answered when kwant stopped waits again
         let _ = state.db.keep_unstarted_messages().await;
