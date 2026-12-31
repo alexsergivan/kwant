@@ -1375,7 +1375,7 @@ impl WordsTool {
     /// claude's own: another server's `workflow` is something else.
     fn of(name: &str) -> Option<Self> {
         match tool_part(name).to_ascii_lowercase().as_str() {
-            "workflow" if !name.starts_with("mcp__") => Some(Self::Helpers),
+            "workflow (before)" if !name.starts_with("mcp__") => Some(Self::Helpers),
             "glob" | "grep" | "search_files" | "list_dir" | "ls" | "find" => Some(Self::Files),
             "websearch" | "web_search" | "search" => Some(Self::Web),
             "task" | "agent" => Some(Self::Helper),

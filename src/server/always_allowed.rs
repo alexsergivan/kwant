@@ -154,8 +154,8 @@ async fn space_name(state: &AppState, target: &str) -> String {
 /// Whether a kept answer still lets anything run: one for a tool that runs any code, or steps its
 /// call doesn't show, doesn't. Nor does one for claude's tool that starts several helpers.
 fn still_covers(tool_name: &str) -> bool {
-    use crate::mcp::app_actions::{runs_named_actions, runs_other_actions, split_target, HELPERS};
-    let Some((server, tool)) = crate::mcp::split_tool_name(split_target(tool_name).0) else { return tool_name != HELPERS };
+    use crate::mcp::app_actions::{runs_named_actions, runs_other_actions, split_target};
+    let Some((server, tool)) = crate::mcp::split_tool_name(split_target(tool_name).0) else { return tool_name != "Workflow (before)" };
     server == crate::mcp::SELF_SERVER_NAME || !runs_other_actions(tool) || runs_named_actions(tool)
 }
 

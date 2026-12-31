@@ -104,7 +104,6 @@ const BUILT_IN_ALIASES: &[(&str, &str)] = &[
     ("ls", "list_dir"),
     ("task", "ask_helper"),
     ("agent", "ask_helper"),
-    ("workflow", "start_helpers"),
     ("skill", "use_skill"),
 ];
 

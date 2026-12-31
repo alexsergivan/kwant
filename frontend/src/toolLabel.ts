@@ -96,7 +96,6 @@ const BUILT_IN_ALIASES: Record<string, string> = {
   ls: 'list_dir',
   task: 'ask_helper',
   agent: 'ask_helper',
-  workflow: 'start_helpers',
   skill: 'use_skill',
 };
 
@@ -266,7 +265,7 @@ const SETTLED_HUMAN_STEP: Record<string, string> = {
 export function readableStepTitle(title: string, status?: string): string {
   // Several helpers work on after the step that started them, so a finished step says "Started", never "done"
   const helpers = /^Starting several helpers(?=$|: )/;
-  if (status === 'ok' && helpers.test(title)) return title.replace(helpers, 'Started several helpers');
+  if (status === 'before' && helpers.test(title)) return title.replace(helpers, 'Started several helpers');
   const human = /^Waiting for you: (.+)$/s.exec(title);
   const humanSettled = human && status ? SETTLED_HUMAN_STEP[status] : undefined;
   if (human && humanSettled) return `${humanSettled}: ${human[1]}`;
@@ -274,7 +273,7 @@ export function readableStepTitle(title: string, status?: string): string {
   const approval = /^Waiting for your approval: (.+)$/.exec(title);
   if (approval) {
     // What several helpers are for stands on their own step: two colons in one line read badly
-    const rest = approval[1].trim().replace(/^(Starting several helpers): .*$/s, '$1');
+    const rest = approval[1].trim();
     const inner = using.exec(rest);
     const ha = inner ? homeAction(inner[1]) : null;
     const settled = status ? SETTLED_APPROVAL[status] : undefined;

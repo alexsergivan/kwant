@@ -150,7 +150,7 @@ const BUILTIN_FILE = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'];
 const s = (v: unknown) => (typeof v === 'string' && v ? v : null);
 
 /** claude's tool that starts several helpers at once (app_actions.rs `HELPERS`). It asks every time: no Always on its card. */
-const HELPERS = 'Workflow';
+const HELPERS = 'Workflow (before)';
 /** kwant's own words under what the bot asks (Mira, Dec 29): "can", as kwant doesn't know how many helpers start. */
 export const HELPERS_NOTE = 'Each helper uses your Claude plan or credit, so this can use more of it than a normal reply.';
 /**

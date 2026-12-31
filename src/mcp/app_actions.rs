@@ -126,7 +126,7 @@ pub fn covers(server: &str, tool: &str, arguments: &Value) -> Covers {
 
 /// [`covers`] for a call to one of claude's own tools. Another server's `Workflow` isn't one.
 pub fn covers_builtin(tool: &str) -> Covers {
-    if tool == HELPERS {
+    if tool == "Workflow (before)" {
         Covers::Helpers
     } else {
         Covers::Tool

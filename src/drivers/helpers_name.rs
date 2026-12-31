@@ -19,7 +19,7 @@ const DEEPEST: usize = 16;
 /// masked and not cut: [`super::activity::helpers_for`] does both.
 pub fn read(args: &Value) -> Option<String> {
     // With a file, claude's own description of the tool says that the file wins over the script
-    if !args["scriptPath"].is_null() {
+    if !args.is_null() {
         return None;
     }
     match &args["script"] {
