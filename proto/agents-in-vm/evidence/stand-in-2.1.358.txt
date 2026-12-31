@@ -1,0 +1,40 @@
+# What the Claude Code in the agent image sends, recorded on a local stand-in API (Dec 28 2026)
+# CLI 2.1.358
+# Native, aarch64, in a container with --network none, with the switches a turn in the VM gets; a stand-in Claude
+# sign-in, no real key, no real API. So this shows what the CLI sends, not what the real API answers.
+# Cases: plain: a turn, --resume, a Bash call. many: 150 connected tools, then --resume with 155. agentcompact: a helper
+# agent, /compact, one more turn. tools: Read, a failing Bash call, a task. The last two with sonnet and haiku only.
+# CLI 2.1.354 sent the same requests, byte for byte apart from its own version, ids and folder names.
+# columns: case  method  path  requests
+haiku-agentcompact	POST	/anthropic/v1/messages?beta=true	7
+haiku-many	POST	/anthropic/v1/messages?beta=true	5
+haiku-plain	POST	/anthropic/v1/messages?beta=true	4
+haiku-tools	POST	/anthropic/v1/messages?beta=true	4
+opus-many	POST	/anthropic/v1/messages?beta=true	5
+opus-plain	POST	/anthropic/v1/messages?beta=true	4
+sonnet-agentcompact	POST	/anthropic/v1/messages?beta=true	7
+sonnet-many	POST	/anthropic/v1/messages?beta=true	5
+sonnet-plain	POST	/anthropic/v1/messages?beta=true	4
+sonnet-tools	POST	/anthropic/v1/messages?beta=true	4
+
+# names and types only, union over every call
+#   betas: advanced-tool-use-2025-11-20, claude-code-20250219, context-management-2025-06-27, effort-2025-11-24, extended-cache-ttl-2025-04-11, fallback-credit-2026-06-01, interleaved-thinking-2025-05-14, mid-conversation-tool-changes-2026-07-01, oauth-2025-04-20, per-turn-control-2026-07-01, thinking-display-updates-2026-08-18, thinking-token-count-2026-05-13
+#   betas the broker drops: extended-cache-ttl-2025-04-11, fallback-credit-2026-06-01
+#   tool_types: custom
+#   body_keys: context_management, max_tokens, messages, metadata, model, output_config, stream, system, thinking, tools
+#   block_types: assistant/text, assistant/tool_use, system/text, user/text, user/tool_result
+#   header_names: accept, accept-encoding, anthropic-beta, anthropic-dangerous-direct-browser-access, anthropic-version, authorization, connection, content-length, content-type, host, user-agent, x-app, x-claude-code-session-id, x-stainless-arch, x-stainless-lang, x-stainless-os, x-stainless-package-version, x-stainless-retry-count, x-stainless-runtime, x-stainless-runtime-version, x-stainless-timeout
+#   tools in one request: 8 to 12, also with 155 connected
+
+# Not sent in the container: advisor-tool-2026-03-01 and inline-tools-2026-09-15. Both versions send them only with
+# feature flags cached from Anthropic, which CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 switches off (tried with cached
+# flags), or with a switch of their own that kwant doesn't set.
+# Not on the broker's list, from Anthropic's docs (read Dec 28 2026):
+#   advisor-tool: a second model runs on Anthropic's side and reads the conversation.
+#     https://platform.claude.com/docs/en/agents-and-tools/tool-use/advisor-tool
+#   inline-tools: a message can define a tool, a server tool included.
+#     https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages#define-tools-in-a-message-beta
+#   extended-cache-ttl: not needed any more, a one-hour cache works without it.
+#     https://platform.claude.com/docs/en/release-notes/overview
+#   fallback-credit: a lower price when a refused request is tried again on another model. Sent only around /compact.
+#     https://platform.claude.com/docs/en/build-with-claude/fallback-credit

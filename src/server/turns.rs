@@ -559,6 +559,11 @@ impl TurnRegistry {
         inner.arriving.contains(key) || inner.jobs.values().any(|j| j.keys.iter().any(|k| k == key))
     }
 
+    /// Whether a turn runs in `chat` (a channel, thread or bot id) or waits for its slot there.
+    pub fn runs_in(&self, chat: &str) -> bool {
+        self.lock().turns.values().any(|t| t.context_id == chat)
+    }
+
     /// Every key of the job holding `key`, its turns' ids among them; empty when no job holds it.
     pub fn job_keys_holding(&self, key: &str) -> Vec<String> {
         self.lock().jobs.values().find(|j| j.keys.iter().any(|k| k == key)).map(|j| j.keys.clone()).unwrap_or_default()
@@ -1855,6 +1860,27 @@ mod tests {
         // A send that ends without a turn leaves nothing behind
         drop(r.arriving("m1"));
         assert!(!r.on_its_way("m1"));
+    }
+
+    /// a-big-temp-folder-says-so: queued or running, until it ends; its thread's bot has a chat of its own.
+    #[test]
+    fn a_turn_runs_in_its_chat_until_it_ends() {
+        let r = TurnRegistry::default();
+        for state in ["queued", "running"] {
+            r.set_turn(ActiveTurn {
+                turn_id: "t".into(),
+                kwant_id: "k".into(),
+                context_id: "chat".into(),
+                thread_id: Some("chat".into()),
+                state: state.into(),
+                since: chrono::Utc::now(),
+                purpose: None,
+                audit: None,
+            });
+            assert!(r.runs_in("chat") && !r.runs_in("k") && !r.runs_in("t"), "{state}");
+        }
+        r.end_turn("t");
+        assert!(!r.runs_in("chat"));
     }
 
     /// stuck-work-says-check-first: the sweep's cancel is a failure, unless the person stopped it too.

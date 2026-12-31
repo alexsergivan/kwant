@@ -314,6 +314,18 @@
   "push": false
  },
  {
+  "tool": "Workflow",
+  "ing": "starting several helpers at once",
+  "base": "start several helpers at once",
+  "push": false
+ },
+ {
+  "tool": "mcp__github__workflow",
+  "ing": "using workflow (github)",
+  "base": "use workflow (github)",
+  "push": false
+ },
+ {
   "tool": "Skill",
   "ing": "using a skill",
   "base": "use a skill",

@@ -187,6 +187,18 @@ async fn changed(state: &AppState, q: &Question) {
     let _ = state.event_sender.send(RuntimeEvent::QuestionUpdated { question: serde_json::to_value(q).unwrap_or(Value::Null) });
 }
 
+/// Tells everyone of a question that was just saved with its card. The card isn't written again: the
+/// question can be answered or closed as soon as it is saved, and this copy would put "open" over
+/// that. Closed already: whoever closed it said so, and nothing here calls it open.
+async fn announce(state: &AppState, q: &Question) {
+    #[cfg(feature = "test-seams")]
+    super::delegation::pause_point(&format!("asked:{}", q.context_id())).await;
+    if matches!(state.db.get_question(&q.id).await, Ok(Some(now)) if now.status != "open") {
+        return;
+    }
+    let _ = state.event_sender.send(RuntimeEvent::QuestionUpdated { question: serde_json::to_value(q).unwrap_or(Value::Null) });
+}
+
 /// Closes an open question and announces it; `None` if it wasn't open any more.
 async fn close(state: &AppState, id: &str, status: &str, answer: Option<&str>) -> Option<Question> {
     let before = state.db.get_question(id).await.ok().flatten();
@@ -395,7 +407,7 @@ pub async fn tool_ask(state: &AppState, scope: &SelfScope, args: &Value) -> (Str
         }
         let _ = state.event_sender.send(RuntimeEvent::MessageAdded { message: serde_json::to_value(&card).unwrap_or(Value::Null) });
     }
-    changed(state, &q).await;
+    announce(state, &q).await;
     let (title, body) = question_push(&scope.kwant_name, &q.question, &q.choice_list());
     notify(
         state,
@@ -888,6 +900,7 @@ async fn resume_with(state: &AppState, q: &Question, prompt: String, answer: &st
         opts.asked_by = asked_by.filter(|_| follow.is_own());
         follow.apply(&mut opts);
         opts.persons_answer = follow.is_own();
+        opts.answers_question = Some(question.as_str().into());
         let prompt = follow.prompt(&scope.state, &kwant, prompt).await;
         opts.goes_ahead = Some(begins(&scope.state, &question));
         let result = try_kwant_turn(&scope, &kwant, prompt, opts).await;
@@ -1036,7 +1049,7 @@ pub async fn ask_without_waiter(state: &AppState, place: &QuestionPlace, kwant_n
         }
         let _ = state.event_sender.send(RuntimeEvent::MessageAdded { message: serde_json::to_value(&card).unwrap_or(Value::Null) });
     }
-    changed(state, &q).await;
+    announce(state, &q).await;
     let (title, body) = question_push(kwant_name, &q.question, &q.choice_list());
     notify(
         state,
@@ -1191,7 +1204,7 @@ pub async fn record_native(state: &AppState, place: &QuestionPlace, kwant_name: 
             }
             let _ = state.event_sender.send(RuntimeEvent::MessageAdded { message: serde_json::to_value(&card).unwrap_or(Value::Null) });
         }
-        changed(state, &q).await;
+        announce(state, &q).await;
         let (title, body) = question_push(kwant_name, &q.question, &q.choice_list());
         notify(
             state,

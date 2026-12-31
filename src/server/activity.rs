@@ -340,6 +340,15 @@ pub fn approval_waiting(turn_id: &str, ticket: &str, tool_name: &str) {
     }
 }
 
+/// `text` with what turn `turn_id` hides masked ([`TurnActivity::redact`]); as it is when the turn
+/// has no steps kept.
+pub fn masked(turn_id: &str, text: String) -> String {
+    match TurnActivity::find(turn_id) {
+        Some(turn) => turn.redact(&text),
+        None => text,
+    }
+}
+
 /// kwnt refused a call to `tool_name` in turn `turn_id` on its own, before the engine heard (28k):
 /// that call's failed step shows `words` (as [`crate::mcp::PREPUSH_BLOCKED_STEP_DETAIL`]), not the
 /// text the bot was told. Nobody pressed Deny, so it never reads as the person's no. `call` is the
@@ -597,6 +606,7 @@ mod tests {
             ("mcp__kwnt__web_search", json!({"q": words}), "Searching the web"),
             ("Task", json!({"description": format!("Find {words} in the mail")}), "Starting a helper"),
             ("Agent", json!({"subagent_type": words}), "Starting a helper"),
+            ("Workflow", json!({"script": format!("export const meta = {{ description: '{words}' }}")}), "Starting several helpers"),
             ("WebSearch", Value::Null, "Searching the web"),
         ];
         let (tx, _rx) = broadcast::channel(64);
