@@ -701,6 +701,18 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
               {bot} wants to {what}
             </p>
             {address}
+            {/* Allow starts them at once, and this card may be the only one somebody sees: the cost and what they are for (Mira) */}
+            {helpers && <p className="mt-1 text-meta leading-[18px] text-zinc-400 break-words" data-approval-helpers="">{HELPERS_NOTE}</p>}
+            {builtin?.kind === 'helpers' && builtin.purpose && (
+              <dl className="mt-1" data-approval-facts="">
+                <div className="flex gap-2 text-meta leading-[18px] min-w-0">
+                  <dt className="shrink-0 text-muted">For</dt>
+                  <dd className="min-w-0 text-ink break-words [overflow-wrap:anywhere] line-clamp-2" title={builtin.purpose}>
+                    {builtin.purpose}
+                  </dd>
+                </div>
+              </dl>
+            )}
             {command && (
               <p className="mt-1.5 rounded-md bg-ink/[.04] px-2 py-1 font-mono text-meta leading-[18px] text-zinc-300 truncate" title={command} data-approval-waiting-command="">
                 {command}

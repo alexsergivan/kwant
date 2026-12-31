@@ -93,9 +93,19 @@ test('another server’s workflow tool is another tool', () => {
 });
 
 test('the small waiting card says it too and can be opened', () => {
-  const html = m.card({ ...ask({ script: SCRIPT }), waiting: true, expires_at: '2026-12-31T08:00:00Z' });
-  assert.match(text(html), /Waiting for your OK .*Drafter wants to start several helpers at once/s);
+  const small = (more) => m.card({ ...ask({ script: SCRIPT, name: 'lab' }, more), waiting: true, expires_at: '2026-12-31T08:00:00Z' });
+  const html = small({ helpers_for: 'lab run' });
+  assert.match(text(html), /Waiting for your OK .*Drafter wants to start several helpers at once .*Each helper uses .* normal reply\. .*For lab run .*Drafter carried on without this step\..*Allow runs it now\..*Show details/s);
+  assert.ok(text(html).includes(NOTE));
   assert.match(html, /aria-expanded="false"[^>]*data-approval-details-toggle/);
+  // Without a name the cost stays and the row is gone, whatever the call says itself
+  const noName = small();
+  assert.ok(text(noName).includes(NOTE));
+  assert.doesNotMatch(noName, /data-approval-facts/);
+  // Any other call that waits: neither of them
+  const other = m.card({ id: 'ap5', tool_name: 'Bash', details: { source: 'claude_builtin', tool: 'Bash', cwd: '/tmp', arguments: { command: 'ls' } }, waiting: true, expires_at: '2026-12-31T08:00:00Z' });
+  assert.match(text(other), /Waiting for your OK/);
+  assert.doesNotMatch(other, /data-approval-helpers|data-approval-facts/);
 });
 
 test('the step: starting while it runs, started when it has ended', () => {
