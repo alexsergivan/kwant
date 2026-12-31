@@ -481,6 +481,13 @@ pub trait ToolApprover: Send + Sync {
         None
     }
 
+    /// Whether kwnt asks about this call whatever the bot's approvals say, for claude's hook
+    /// ([`cli_hooks::asks`]). Only looks: no card, no record, no grant used. An approver in front of
+    /// another passes the question on. Default: a payment.
+    async fn always_asks(&self, request: &ToolApprovalRequest) -> bool {
+        payment_floor::reason(request, None).is_some()
+    }
+
     /// The pre-push card (B2) for an MCP call that writes to a GitHub branch: `Ok` with the
     /// overridden cards it goes on and the person's grant that covers it (empty: not such a
     /// write, or nothing to use up), else the
