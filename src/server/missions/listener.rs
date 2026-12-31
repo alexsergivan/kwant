@@ -238,6 +238,17 @@ pub fn kick_handoff(state: &AppState, task: &Task) {
     tokio::spawn(async move { on_delegation(&state, &id).await });
 }
 
+/// A hand-off's card is done or cancelled: what its teammate still has open for the person in the
+/// hand-off's thread closes with it. In the background, as [`kick_handoff`].
+pub fn close_what_it_asked(state: &AppState, task: &Task, to: &str) {
+    if task.source_kind != "delegation" {
+        return;
+    }
+    let Some(id) = task.source_id.clone() else { return };
+    let (state, cancelled) = (state.clone(), to == "cancelled");
+    tokio::spawn(async move { crate::server::delegation::card_closed(&state, &id, cancelled).await });
+}
+
 /// [`on_delegation`] boxed, for [`lead_review_note`]: a send-back runs the hand-off, whose end
 /// resumes the lead, whose turn comes back to [`lead_review_note`].
 fn on_delegation_boxed<'a>(state: &'a AppState, delegation_id: &'a str) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
@@ -249,7 +260,13 @@ pub async fn on_delegation(state: &AppState, delegation_id: &str) {
         return;
     }
     let _serial = SERIAL.lock().await;
-    let Ok(Some(d)) = state.db.get_delegation(delegation_id).await else { return };
+    let Ok(Some(mut d)) = state.db.get_delegation(delegation_id).await else { return };
+    let goes_on = d.status == "completed" && crate::server::delegation::goes_on(state, &d).await;
+    if d.status == "completed" && !goes_on {
+        // Read again: a turn with the person's answer may have saved its result just before
+        let Ok(Some(now)) = state.db.get_delegation(delegation_id).await else { return };
+        d = now;
+    }
     let mut task = state.db.task_by_source("delegation", &d.id).await.ok().flatten();
     let live = matches!(d.status.as_str(), "queued" | "running");
     if task.is_none() {
@@ -306,6 +323,9 @@ pub async fn on_delegation(state: &AppState, delegation_id: &str) {
                 }
                 // It finished while the card was blocked: its result is in, so it goes to review
                 hold(state, &t, &d.specialist_kwant_id, &d.thread_id).await;
+                if goes_on {
+                    return;
+                }
                 if let Ok(Some(t)) = state.db.get_task(&t.id).await {
                     if !d.continue_lead {
                         finish(state, &t, "cancelled", NOTICE_CLOSED).await;
@@ -335,6 +355,17 @@ pub async fn on_delegation(state: &AppState, delegation_id: &str) {
                 super::emit_task(state, &t).await;
             }
         }
+        // hand-off-waits-for-your-step: its turn ended, but it waits for the person's answer or step in
+        // its thread, or the turn with it is on its way. That one brings the result, so there is nothing
+        // to review yet. The card stays held; [`refresh_needs_you`] shows it as "needs you" meanwhile.
+        // A question in the chat was asked before this end, so its own event came too early for that
+        (Some(t), "completed") if goes_on => {
+            let _ = state.db.refresh_claim(&t.id, lease_ms(state).await).await;
+            if t.state == "working" && !super::needs_you(state, &t).await.is_empty() {
+                let change = TaskChange { reason: Some("waiting on the person".into()), ..Default::default() };
+                let _ = transition(state, &t.id, "working", "needs_you", Actor::Kwant, "kwant", change).await;
+            }
+        }
         // A one-way hand-off: nobody is resumed with its result, so nobody would review it
         (Some(t), "completed") if !d.continue_lead => {
             finish(state, &t, "cancelled", NOTICE_CLOSED).await;
@@ -355,7 +386,7 @@ pub async fn on_delegation(state: &AppState, delegation_id: &str) {
         // Cut short by two restarts: failed, so the card offers Retry (a Ready card would wait for
         // nobody)
         (Some(t), "interrupted") => {
-            let why = "kwnt restarted twice while the hand-off ran";
+            let why = "kwant restarted twice while the hand-off ran";
             if finish(state, &t, "failed", why).await {
                 super::autofix::record(state, &t.id, "handoff", "error", why, why).await;
             }
@@ -378,9 +409,10 @@ async fn attach_result(state: &AppState, task: &Task, d: &crate::db::threads::De
     if on_task.iter().any(|e| e.run_id.as_deref() == Some(run.as_str())) {
         return;
     }
-    let text = match &d.result_message_id {
-        Some(m) => state.db.get_message(m).await.ok().flatten().map(|m| m.text),
-        None => None,
+    let text = match (crate::server::delegation::result_with_chat(state, d).await, &d.result_message_id) {
+        (Some(both), _) => Some(both),
+        (None, Some(m)) => state.db.get_message(m).await.ok().flatten().map(|m| m.text),
+        (None, None) => None,
     };
     let e = crate::db::missions::NewEvidence {
         task_id: task.id.clone(),
@@ -414,7 +446,8 @@ pub async fn sent_back_by_review(state: &AppState, task: &Task) -> Option<String
 }
 
 /// For the lead's results turn: the board card of a finished hand-off `d` waiting in review, and
-/// how the lead reviews it. `None` when the board is off or the card isn't in review.
+/// how the lead reviews it. `None` when the board is off, the card isn't in review, or the hand-off
+/// still waits for the person ([`crate::server::delegation::goes_on`]).
 pub async fn lead_review_note(state: &AppState, d: &crate::db::threads::Delegation, who: &str) -> Option<String> {
     if !super::enabled(state).await || d.status != "completed" {
         return None;
@@ -428,6 +461,9 @@ pub async fn lead_review_note(state: &AppState, d: &crate::db::threads::Delegati
     // [`on_delegation`], whose send-back runs the hand-off, whose end comes back here.
     let t = {
         let _serial = SERIAL.lock().await;
+        if crate::server::delegation::goes_on(state, d).await {
+            return None;
+        }
         // `d` is from when the batch ended; a review may have sent it back since. Only the end
         // that is still current puts the card in review, or a late turn would push the card of a
         // fix still running to review, and the fix's own result would then never be attached.
@@ -447,6 +483,8 @@ pub async fn lead_review_note(state: &AppState, d: &crate::db::threads::Delegati
     if let Err(e) = state.db.log_task_event(&t.id, REVIEW_ASKED, "kwant", &detail).await {
         tracing::warn!(error = %e, task_id = %t.id, "could not log a lead review ask");
     }
+    // The card names its reviewer again when a Stop or a declined review had taken the name off
+    super::emit_task_id(state, &t.id).await;
     let mut note = format!(
         "(Board card {task} is in Review and you, who handed it out, review it: {who} can't approve its own work. Call \
         task_review with task_id \"{task}\": verdict \"pass\" with evidence_ids [\"{ev}\"] (its result) when it does what you \
@@ -471,9 +509,9 @@ pub async fn lead_review_note(state: &AppState, d: &crate::db::threads::Delegati
 /// a review turn or the reminder).
 pub const REVIEW_ASKED: &str = "lead_review_asked";
 
-/// Task event logged on a hand-off card when the person stopped its lead's results turn (or the
-/// lead's resume) on it (32h, 32o): [`sweep_unreviewed`] then leaves the card for the person, also
-/// after a restart, until the lead is asked about it again or the card moves on.
+/// Task event logged on a hand-off card when the person stopped its lead's results turn, the lead's
+/// resume (32h, 32o) or its review turn on it: [`sweep_unreviewed`] then leaves the card for the
+/// person, also after a restart, until the lead is asked about it again or the card moves on.
 pub const REVIEW_STOPPED: &str = "lead_review_stopped";
 
 /// Logs [`REVIEW_STOPPED`] on the card of finished hand-off `d`, when it is still open.
@@ -489,15 +527,44 @@ pub async fn note_review_stopped(state: &AppState, d: &crate::db::threads::Deleg
     if let Err(e) = state.db.log_task_event(&t.id, REVIEW_STOPPED, "kwant", &detail).await {
         tracing::warn!(error = %e, task_id = %t.id, "could not log a stopped lead review");
     }
+    super::emit_task_id(state, &t.id).await;
 }
 
-/// Whether the person's Stop on the lead's turn still holds for card `task_id`: its latest
-/// [`REVIEW_STOPPED`] has no later [`REVIEW_ASKED`] (the lead heard the result again) and no later
-/// move to a state other than Review (sent back, blocked, closed). A move into Review after it
-/// doesn't end it: the Stop can land before the board moves the card to Review.
+/// Whether the result `d` ended with still waits in Review. Not one its lead already passed or sent
+/// back, also when the fix has ended since: that is a new result, which gets a review of its own.
+pub async fn waits_in_review(state: &AppState, d: &crate::db::threads::Delegation) -> bool {
+    let now = state.db.get_delegation(&d.id).await.ok().flatten();
+    let card = state.db.task_by_source("delegation", &d.id).await.ok().flatten();
+    now.is_some_and(|now| now.status == "completed" && now.ended_at == d.ended_at) && card.is_some_and(|t| t.state == "review")
+}
+
+/// In the detail of the note that a card's review was declined, as it is stored.
+const REVIEW_DECLINED: &str = "\"review_declined\":true";
+
+/// Notes on the card of hand-off `d` that `lead`'s model declined to review it, when it still waits
+/// in Review: [`sweep_unreviewed`] then sends no reminder, which would be the same request again.
+pub async fn note_review_declined(state: &AppState, d: &crate::db::threads::Delegation, lead: &str) {
+    let Ok(Some(t)) = state.db.task_by_source("delegation", &d.id).await else { return };
+    if t.state != "review" {
+        return;
+    }
+    let note = format!("{lead}'s model declined to review this, so it waits for you.");
+    if let Err(e) = state.db.log_task_event(&t.id, "note", "kwant", &serde_json::json!({"note": note, "review_declined": true})).await {
+        tracing::warn!(error = %e, task_id = %t.id, "could not note a declined lead review");
+    }
+    super::emit_task_id(state, &t.id).await;
+}
+
+/// Whether the lead isn't to be reminded of card `task_id`, because the person stopped its turn
+/// ([`REVIEW_STOPPED`]) or its model declined the review ([`note_review_declined`]): the latest of
+/// these has no later [`REVIEW_ASKED`] (the lead heard the result again) and no later move to a
+/// state other than Review (sent back, blocked, closed). A move into Review after it doesn't end
+/// it: the Stop can land before the board moves the card to Review. The card then names no
+/// reviewer either (`reviewer` in the task's JSON).
 pub async fn review_stopped_on_card(state: &AppState, task_id: &str) -> bool {
     let events = state.db.task_events(task_id, 500).await.unwrap_or_default();
-    let Some(at) = events.iter().rposition(|e| e.kind == REVIEW_STOPPED) else { return false };
+    let held = |e: &crate::db::missions::TaskEvent| e.kind == REVIEW_STOPPED || (e.kind == "note" && e.detail.contains(REVIEW_DECLINED));
+    let Some(at) = events.iter().rposition(held) else { return false };
     !events[at + 1..].iter().any(|e| e.kind == REVIEW_ASKED || e.to_state.as_deref().is_some_and(|s| s != "review"))
 }
 
@@ -550,8 +617,18 @@ pub async fn sweep_unreviewed(state: &AppState, grace: std::time::Duration) {
         if d.status != "completed" || !d.continue_lead || state.turns.has_job(&d.id) || crate::server::delegation::review_stopped(&d.id) {
             continue;
         }
-        // 32o: the same Stop, read from the card, so it holds after a restart
+        // It waits for the person, not for its lead
+        if crate::server::delegation::goes_on(state, &d).await {
+            continue;
+        }
+        // 32o: the same Stop, read from the card, so it holds after a restart; so does a declined review
         if !wants_lead_review(state, &t).await || review_stopped_on_card(state, &t.id).await || crate::server::delegation::batch_running(state, &d).await {
+            continue;
+        }
+        // Nothing starts in an archived chat or space: the lead is asked once it is restored
+        if crate::server::channel_archive::is_archived(state, d.origin_channel_id.as_deref()).await
+            || state.db.space_archived(&SpaceId::new(&t.space_id)).await.unwrap_or(true)
+        {
             continue;
         }
         let (asks, last) = review_asks(state, &t.id).await;

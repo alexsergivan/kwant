@@ -9,7 +9,9 @@
 //! - `waiting_reply` (the person followed up): `closed` when someone answers after the follow-up,
 //!   back to `open` with `follow_ups + 1` when it is flagged again and the follow-up is stale;
 //! - `open` or `snoozed` and no longer flagged: `closed` as `resolved`;
-//! - not seen this scan (outside the lookback, or the source failed): unchanged.
+//! - not seen this scan (outside the lookback, or the source failed): unchanged. On GitHub such a
+//!   case is looked up on its own first ([`MAX_LOOKUPS`] a scan) and moves as above; one closed or
+//!   merged there is `closed`, also from `waiting_reply`. A lookup that fails changes nothing.
 //!
 //! Nothing here logs a subject, an address or a message: only counts and source ids.
 
@@ -31,6 +33,8 @@ use zeroize::Zeroizing;
 pub const NOTIFY_KIND: &str = "loose_ends";
 /// How often the review timer looks at the clock.
 const TICK: std::time::Duration = std::time::Duration::from_secs(60);
+/// Most GitHub cases looked up on their own in one scan.
+const MAX_LOOKUPS: usize = 30;
 
 /// One scan at a time, and what the last one found.
 #[derive(Default)]
@@ -246,9 +250,20 @@ pub async fn scan_with(
                 _ => c.counterpart.as_deref().is_some_and(|cp| cp.eq_ignore_ascii_case(value)),
             })
         };
-        let mut seen = HashSet::new();
-        for c in &convs {
-            seen.insert(c.dedupe_key());
+        let seen: HashSet<String> = convs.iter().map(Conversation::dedupe_key).collect();
+        // GitHub lists only open ones, newest activity first: a finished or a quiet one is missing
+        let mut looked_up = Vec::new();
+        if source.kind() == SourceKind::Github {
+            let mut missing = db.zombie_cases_of_source(source.id()).await.map_err(db_err)?;
+            missing.retain(|row| is_live(row) && !seen.contains(&row.dedupe_key));
+            missing.sort_by_key(|row| row.last_seen);
+            missing.truncate(MAX_LOOKUPS);
+            if !missing.is_empty() {
+                looked_up = source.lookup(&missing).await;
+                tracing::info!(source = %source.id(), asked = missing.len(), read = looked_up.len(), "zombie: looked up cases missing from the scan");
+            }
+        }
+        for c in convs.iter().chain(&looked_up) {
             let mut flagged = if muted(c) { None } else { detect(c, &rules) };
             if flagged.is_some() {
                 report.flagged += 1;
@@ -273,7 +288,7 @@ pub async fn scan_with(
         // unless it fell out of the lookback window
         if source.kind() == SourceKind::Kwant {
             for row in db.zombie_cases_of_source(kwant_source::SOURCE_ID).await.map_err(db_err)? {
-                if !seen.contains(&row.dedupe_key) && matches!(row.status.as_str(), "open" | "snoozed" | "waiting_reply") && row.last_activity_at >= since {
+                if !seen.contains(&row.dedupe_key) && is_live(&row) && row.last_activity_at >= since {
                     let mut row = row;
                     set_status(&mut row, "closed", now);
                     row.resolution = Some("resolved".into());
@@ -292,6 +307,11 @@ pub async fn scan_with(
     report.ended_at = Utc::now();
     tracing::info!(flagged = report.flagged, opened = report.opened, closed = report.closed, open = report.open_total, "zombie: scan finished");
     Ok(report)
+}
+
+/// Neither done nor dismissed.
+fn is_live(row: &CaseRow) -> bool {
+    matches!(row.status.as_str(), "open" | "snoozed" | "waiting_reply")
 }
 
 fn set_status(row: &mut CaseRow, status: &str, now: DateTime<Utc>) {
@@ -460,7 +480,12 @@ async fn reconcile(
         ("closed", None) => {}
         ("waiting_reply", cand) => {
             let since = row.waiting_since.unwrap_or(row.status_changed_at);
-            if answered_after(c, since) {
+            if c.source == SourceKind::Github {
+                // Counts as seen while it waits, so the next lookups start with others
+                row.last_seen = now;
+            }
+            // Closed or merged on GitHub: nobody will answer the follow-up any more
+            if !c.open || answered_after(c, since) {
                 set_status(&mut row, "closed", now);
                 row.resolution = Some("resolved".into());
                 report.closed += 1;

@@ -571,6 +571,8 @@ async fn a_goal_notice_names_its_goal() {
         thread_id: None,
         card_id: None,
         goal_id: None,
+        routine_id: None,
+        waiting_for: None,
     };
     assert!(!serde_json::to_string(&ev).unwrap().contains("goal_id"));
 }

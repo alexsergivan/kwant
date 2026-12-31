@@ -216,6 +216,22 @@ async fn ended_delegation_with_a_late_step(env: &Env, title: &str, reason: &str)
     (step["id"].as_str().unwrap().to_string(), id)
 }
 
+/// The specialist's results in the chat the task came from, `late` ones or the others. Told apart by
+/// their meta, not their text: that chat and the lead's turn quote the step's reason, which holds the
+/// tag the specialist answers with, so the fake CLI answers for the lead with the same words.
+async fn results_in_origin(env: &Env, late: bool) -> Vec<String> {
+    let is_one = |m: &kwnt::db::models::Message| {
+        let meta: Value = m.meta.as_deref().and_then(|t| serde_json::from_str(t).ok()).unwrap_or_default();
+        meta["kind"] == "delegation_result" && meta["late"].as_bool().unwrap_or(false) == late
+    };
+    messages(env, &env.a).await.into_iter().filter(is_one).map(|m| m.text).collect()
+}
+
+/// How many turns the lead got with the result `title` had before the Done.
+fn turns_with_the_first_result(title: &str) -> usize {
+    invocations_with(&format!("finished the task you delegated (“{title}”)")).len()
+}
+
 /// human-step-late-done-reaches-lead: the specialist's browser step in a delegation thread that
 /// the person does after the delegation ended. The specialist continues in the thread, its new
 /// result is posted where the task came from (late), and the lead is resumed with it, as for a
@@ -231,11 +247,11 @@ async fn a_late_done_in_an_ended_delegation_reaches_the_lead() {
     wait_for("the lead's turn with the late result", || async { !invocations_with("continued the task you delegated (“Publish pick”)").is_empty() }).await;
     let lead = invocations_with("continued the task you delegated (“Publish pick”)").pop().unwrap();
     assert!(!lead.contains("answer to its question"), "a Done/Decline isn't an answer to a question: {lead}");
-    assert!(lead.contains("answer afterdone"), "{lead}");
-    let origin = messages(&env, &env.a).await;
-    let late = origin.iter().find(|m| m.text == "answer afterdone").expect("the late result in the origin chat");
-    let meta: Value = serde_json::from_str(late.meta.as_deref().unwrap()).unwrap();
-    assert_eq!((meta["kind"].as_str(), meta["late"].as_bool()), (Some("delegation_result"), Some(true)));
+    // Quoted to it as the result, so after the opening: the chat above it holds the same words
+    let (_, told) = lead.split_once("continued the task you delegated (“Publish pick”)").unwrap();
+    assert!(told.contains("answer afterdone"), "{lead}");
+    assert_eq!(results_in_origin(&env, true).await, ["answer afterdone"], "the late result in the origin chat");
+    assert_eq!(turns_with_the_first_result("Publish pick"), 1, "the waiting step gave the lead no turn of its own");
     assert_eq!(invocations_with("Step: LATE_DELEGATED_STEP log in").len(), 1, "the specialist is resumed once");
     assert_eq!(invocations_with("continued the task you delegated (“Publish pick”)").len(), 1, "the lead is resumed once");
 }
@@ -256,8 +272,10 @@ async fn a_late_done_in_an_open_delegation_stays_in_its_thread() {
     assert_eq!(invocations_with("Step: OPEN_DELEGATED_STEP log in").len(), 1);
     // The job ends after the reply is saved: give a wrong late post time to land before checking
     tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(messages(&env, &env.a).await.iter().all(|m| m.text != "answer afteropen"), "nothing went to the origin chat");
+    assert!(results_in_origin(&env, true).await.is_empty(), "no late result went to the origin chat");
+    assert_eq!(results_in_origin(&env, false).await.len(), 1, "only the result from before the Done is there");
     assert!(invocations_with("continued the task you delegated (“Publish open”)").is_empty(), "the lead isn't resumed");
+    assert_eq!(turns_with_the_first_result("Publish open"), 1, "the lead had its one turn before the Done");
 }
 
 #[tokio::test]

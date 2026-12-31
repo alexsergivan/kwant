@@ -211,7 +211,7 @@ const cardGoodBtn = 'bg-ok-soft text-ok font-semibold hover:bg-ok/25';
 const cardPlainBtn = 'border border-zinc-700 bg-zinc-800/80 text-zinc-100 hover:bg-zinc-700';
 const cardQuietBtn = 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800';
 const field =
-  'w-full min-h-[40px] sm:min-h-[36px] px-2.5 py-1.5 bg-zinc-950 border border-zinc-800 rounded-lg text-meta text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-sky-500';
+  'w-full min-h-[40px] sm:min-h-[36px] px-2.5 py-1.5 bg-zinc-950 border border-zinc-800 rounded-lg text-meta text-zinc-100 placeholder:text-zinc-500 focus:border-sky-500 [&:not([aria-invalid=true])]:outline-none aria-[invalid=true]:border-bad';
 const focusRing = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
 
 export const Badge: React.FC<{ tone: Tone; children: React.ReactNode; title?: string }> = ({ tone, children, title }) => (
@@ -1658,8 +1658,8 @@ export const WorkflowChangeBox: React.FC<{
   const same = rows.filter((r) => !r.changed);
   const by = change ? (change.proposed_by === 'kwant' ? 'AutoFix' : change.proposed_by_name || names[change.proposed_by] || 'A bot') : null;
   const Cell: React.FC<{ label: string; value: string; tone: 'before' | 'after' }> = ({ label, value, tone }) => (
-    <div className={`min-w-0 rounded-md px-2 py-1.5 ${tone === 'before' ? 'bg-zinc-950/60 text-zinc-400' : 'bg-ok/10 text-ok'}`}>
-      <p className="text-meta opacity-70">{label}</p>
+    <div className={`min-w-0 rounded-md px-2 py-1.5 ${tone === 'before' ? 'bg-zinc-950/60 text-zinc-400' : 'bg-ok-soft text-ok'}`}>
+      <p className="text-meta">{label}</p>
       <p className="whitespace-pre-wrap break-words font-mono text-meta">{value}</p>
     </div>
   );
@@ -1670,7 +1670,7 @@ export const WorkflowChangeBox: React.FC<{
         {change ? change.reason : item.text}
       </p>
       {change && by && (
-        <p className="text-meta text-warn/70">
+        <p className="text-meta text-warn/80">
           {by} proposed it {ago(change.created_at, now)}.
         </p>
       )}
@@ -1689,18 +1689,18 @@ export const WorkflowChangeBox: React.FC<{
       )}
       {same.length > 0 && (
         <details className="text-meta">
-          <summary className={`cursor-pointer text-warn/70 hover:text-warn rounded ${focusRing}`}>Unchanged ({same.length})</summary>
+          <summary className={`cursor-pointer text-warn/80 hover:text-warn rounded ${focusRing}`}>Unchanged ({same.length})</summary>
           <dl className="mt-1 space-y-1">
             {same.map((r) => (
               <div key={r.key} className="min-w-0">
-                <dt className="text-warn/70">{r.label}</dt>
+                <dt className="text-warn/80">{r.label}</dt>
                 <dd className="whitespace-pre-wrap break-words font-mono text-zinc-300">{r.before}</dd>
               </div>
             ))}
           </dl>
         </details>
       )}
-      {!change && <p className="text-meta text-warn/70">Loading the details…</p>}
+      {!change && <p className="text-meta text-warn/80">Loading the details…</p>}
       {onDecide && (
         <>
           <div className="flex flex-wrap gap-2" role="group" aria-label="Decide on this change">
@@ -1711,7 +1711,7 @@ export const WorkflowChangeBox: React.FC<{
               Reject
             </button>
           </div>
-          <p className="text-meta text-warn/70">Nothing changes until you approve.</p>
+          <p className="text-meta text-warn/80">Nothing changes until you approve.</p>
         </>
       )}
     </li>

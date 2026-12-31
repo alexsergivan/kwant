@@ -1,7 +1,7 @@
 // new-look B2b: the right Panel (desktop). Its tabs, the width it keeps per space, and the files list.
 // The phone keeps the bot computer sheet as today until B3.
 import { AttachmentRef, parseAttachments } from './attachments';
-import { RecordedToolCall, parseToolCalls } from './mcp';
+import { RecordedToolCall, oneLineJson, parseToolCalls } from './mcp';
 
 // work-transparency slice 1: Work (the bot's plan, steps and handoffs) is the first tab.
 export type PanelTab = 'work' | 'browser' | 'terminal' | 'files' | 'sidetasks' | 'tools';
@@ -176,7 +176,7 @@ export function toolArgLine(args: unknown, max = 60): string {
   if (typeof value === 'string') line = value;
   else if (value && typeof value === 'object') {
     const first = Object.values(value as Record<string, unknown>).find((v) => typeof v === 'string' && v.trim());
-    line = typeof first === 'string' ? first : Object.keys(value).length ? JSON.stringify(value) : '';
+    line = typeof first === 'string' ? first : Object.keys(value).length ? oneLineJson(value) ?? (typeof args === 'string' ? args : '') : '';
   } else if (value !== undefined && value !== null) line = String(value);
   line = line.replace(/\s+/g, ' ').trim();
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;

@@ -13,6 +13,7 @@ import { lostAccountWhat, type LostAccount } from '../lostAccount';
 import { statusOf, type BotStatus } from '../botStatus';
 import { attentionRowInput, listRowAttention, rowLabelText, rowStatus, statusLineText } from '../statusLine';
 import { StatusLine } from './StatusLine';
+import { RowTip, useRowTip } from './RowTip';
 import { EnginesApi, useEngines } from '../useEngines';
 import { claudeNeedsSignIn } from '../claudeLogin';
 import { Space } from '../spaces';
@@ -669,30 +670,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   // team the lead is marked and others can be removed; on phones those sit in a sheet.
   // On the phone's Chats tab a row is a plain launcher (`chat`): taller, no actions, and a
   // Needs-you row says in amber what the bot is waiting for and opens the chat on that card.
-  // 22i: the pinned row's tooltip (design.md §4): 300 ms after hover, at once on keyboard focus; to the
-  // right of the row, or below it when the window has less than 328 px there.
   // BR-03: bots whose run waits for the browser to answer again (their stop is held out of Needs you meanwhile)
   const browserWaitsNow = useBrowserWaits();
-  const [rowTip, setRowTip] = useState<{ id: string; top: number; left: number } | null>(null);
-  const rowTipTimer = useRef<number | null>(null);
-  const showRowTip = (id: string, el: HTMLElement, delay: number) => {
-    if (rowTipTimer.current) window.clearTimeout(rowTipTimer.current);
-    const place = () => {
-      const r = el.getBoundingClientRect();
-      const below = window.innerWidth - r.right < 328;
-      setRowTip({ id, top: below ? r.bottom + 8 : r.top, left: below ? r.left : r.right + 8 });
-    };
-    if (delay) rowTipTimer.current = window.setTimeout(place, delay);
-    else place();
-  };
-  const hideRowTip = () => {
-    if (rowTipTimer.current) window.clearTimeout(rowTipTimer.current);
-    rowTipTimer.current = null;
-    setRowTip(null);
-  };
-  useEffect(() => () => {
-    if (rowTipTimer.current) window.clearTimeout(rowTipTimer.current);
-  }, []);
+  // 22i: the row's tooltip with the whole sentence
+  const rowTip = useRowTip(phone);
   const botRow = (k: Kwant, team?: Team, chat?: { needs?: NeedsYouRow; att?: AttentionRow<Kwant> }, pin?: { att: AttentionRow<Kwant>; alsoIn?: string }) => {
     // Phones never light a row: the list is a launcher, and coming back to it shows no stale selection
     const active = !phone && onChat && !isChannel && selectedId === k.id;
@@ -764,7 +745,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 : undefined;
     const tipHead = fullLine ? [k.name, tipKind, rowItem ? localClock(rowItem.timestamp) : null].filter(Boolean).join(' · ') : undefined;
     const tipId = fullLine ? `pin-tip-${rowKey.replace(':', '-')}` : undefined;
-    const tipOpen = !!tipId && rowTip?.id === rowKey;
     // bot-row-opens-chat (Oleks, Dec 16: "why when i click on StudioLead it opens Needs you?"): a row with a bot's
     // name and face always opens that bot's chat, whatever its status says. What it waits on is one click away at the
     // top of that chat (App's waitsHere line). Items keep opening the item: the Needs you page, the team rollup's
@@ -811,9 +791,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     return (
       <div
         key={rowKey}
-        onKeyDown={tipId ? (e) => e.key === 'Escape' && hideRowTip() : undefined}
-        onMouseEnter={tipId ? (e) => showRowTip(rowKey, e.currentTarget, 300) : undefined}
-        onMouseLeave={tipId ? hideRowTip : undefined}
+        {...rowTip.hover(tipId && rowKey)}
         // The pinned copy is not the bot's row: focus returns to the one in its team
         data-bot-row={pin ? undefined : k.id}
         data-pin-row={pin ? k.id : undefined}
@@ -828,8 +806,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <button
           type="button"
           onClick={open}
-          onFocus={tipId ? (e) => e.currentTarget.matches?.(':focus-visible') && showRowTip(rowKey, e.currentTarget, 0) : undefined}
-          onBlur={tipId ? hideRowTip : undefined}
+          {...rowTip.focus(tipId && rowKey)}
           // The pinned copy lights with it but isn't "here"; the bot's own row is
           aria-current={active && !pin ? 'page' : undefined}
           aria-label={rowLabel}
@@ -861,8 +838,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
               (approvalsOff(k) ? (
                 <ApprovalsOffBadge compact title={`${k.name} acts without asking. Payments still ask you.`} />
               ) : (
-                <span className="shrink-0 inline-flex items-center text-ok" title={`${k.name} still asks before acting, unlike the rest of ${space.name}.`}>
-                  <ShieldCheck size={12} aria-hidden="true" />
+                <span className="shrink-0 h-5 inline-flex items-center text-ok" title={`${k.name} still asks before acting, unlike the rest of ${space.name}.`}>
+                  <ShieldCheck size={12} className="kw-shield" aria-hidden="true" />
                   <span className="sr-only">Asks before acting</span>
                 </span>
               ))}
@@ -911,18 +888,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
             )}
           </div>
           {tipId && (
-            <div
-              role="tooltip"
-              id={tipId}
-              data-pin-tip={k.id}
-              hidden={!tipOpen}
-              style={tipOpen ? { top: rowTip!.top, left: rowTip!.left } : undefined}
-              className="fixed z-50 max-w-[320px] rounded-lg border border-hairline-strong bg-surface-overlay px-2.5 py-2 text-meta shadow-float pointer-events-none"
-            >
-              <span className="block text-zinc-400">{tipHead}</span>
-              <span className="block text-zinc-100 break-words whitespace-normal">{fullLine}</span>
+            // The words the button is described by, never drawn here: RowTip draws them over the chat
+            <div role="tooltip" id={tipId} data-pin-tip={k.id} hidden>
+              <span className="block">{tipHead}</span>
+              <span className="block">{fullLine}</span>
             </div>
           )}
+          {tipId && rowTip.open?.id === rowKey && <RowTip row={rowTip.open.row} head={tipHead} line={fullLine} overDrawer={drawer} onClose={rowTip.hide} />}
           {pin?.alsoIn && (
             <span id={`pin-also-${k.id}`} className="sr-only">
               Also listed in @{pin.alsoIn}
@@ -1846,7 +1818,7 @@ const MemberSheet: React.FC<{
               <button type="button" onClick={onClose} className="rounded-lg border border-zinc-700 px-3 py-2 text-ui text-zinc-200 hover:bg-zinc-800">
                 Cancel
               </button>
-              <button type="button" onClick={onRemove} className="rounded-lg bg-bad-soft px-3 py-2 text-ui font-medium text-bad hover:bg-bad/25">
+              <button type="button" onClick={onRemove} className="rounded-lg bg-bad-soft px-3 py-2 text-ui font-medium text-bad kw-hover-bad">
                 Remove
               </button>
             </div>

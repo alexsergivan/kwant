@@ -163,7 +163,7 @@ export const BudgetPausedBanner: React.FC<{ budget: BotBudget; onRaise?: (kwantI
           <PauseCircle size={14} className="shrink-0 text-warn" aria-hidden="true" />
           {PAUSED_LINE}
         </p>
-        <p className="mt-0.5 pl-[22px] text-meta text-warn/70 text-balance" data-budget-banner-detail>{usedLine(budget)}. Your message waits and goes through once it can start again.</p>
+        <p className="mt-0.5 pl-[22px] text-meta text-warn/80 text-balance" data-budget-banner-detail>{usedLine(budget)}. Your message waits and goes through once it can start again.</p>
       </div>
       <PausedActions budget={budget} onRaise={onRaise} onContinued={focusComposer} describedBy={id} send={send} />
     </section>
@@ -322,7 +322,7 @@ export const BudgetNeedsYou: React.FC<{
 // ---------------------------------------------------------------- bot settings › Usage
 
 const field = (err: boolean) =>
-  `w-full bg-zinc-950 border rounded-lg px-3 py-2 min-h-[40px] sm:min-h-[36px] text-meta text-zinc-100 focus:outline-none ${err ? 'border-bad/60 focus:border-bad' : 'border-zinc-800 focus:border-sky-500'}`;
+  `w-full bg-zinc-950 border rounded-lg px-3 py-2 min-h-[40px] sm:min-h-[36px] text-meta text-zinc-100 ${err ? 'border-bad' : 'border-zinc-800 focus:border-sky-500 focus:outline-none'}`;
 
 /** "Monthly budget" in a bot's settings: two optional limits (off by default), used / limit, when it starts over, and the way on when paused. */
 export const BotBudgetSection: React.FC<{ kwantId: string; kwantName: string; send?: typeof fetch }> = ({ kwantId, kwantName, send }) => {

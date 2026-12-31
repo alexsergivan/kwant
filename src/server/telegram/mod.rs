@@ -60,8 +60,8 @@ pub enum ApprovalKind {
 pub const TELEGRAM_APPROVABLE: &[ApprovalKind] = &[ApprovalKind::McpTool, ApprovalKind::BuiltinTool];
 
 /// Keys on a card's details that make it link-only whatever its kind: the payment floor, a
-/// tier-forced ask and the production floor.
-pub const FORCING_KEYS: &[&str] = &["payment_reason", "tier_reason", "prod_floor"];
+/// tier-forced ask, the production floor and a change to a bot's tool settings.
+pub const FORCING_KEYS: &[&str] = &["payment_reason", "tier_reason", "prod_floor", "settings_reason"];
 
 impl ApprovalKind {
     pub fn of(details: &Value) -> Self {
@@ -103,6 +103,9 @@ pub fn link_only_reason(details: &Value) -> Option<&'static str> {
     if set("tier_reason") {
         return Some("This bot's tier needs you to approve it.");
     }
+    if set("settings_reason") {
+        return Some("This changes what a bot's tools may do.");
+    }
     // A turn that read outside text: an injected request is likeliest there
     if details["tainted"] == true {
         return Some("This bot read text from outside in this turn.");
@@ -134,20 +137,11 @@ pub fn link_only_reason(details: &Value) -> Option<&'static str> {
             Some("This is one of kwant's own tools.")
         }
         // A phone shows only the wrapper's name, not the actions or code it runs (Ada, N-T2)
-        ApprovalKind::McpTool if runs_other_actions(details["tool"].as_str().unwrap_or_default()) => {
+        ApprovalKind::McpTool if crate::mcp::app_actions::runs_other_actions(details["tool"].as_str().unwrap_or_default()) => {
             Some("This step runs other actions inside it.")
         }
         _ => None,
     }
-}
-
-/// Parts of an MCP tool name (any case) that mark a tool running other actions or code inside it,
-/// such as COMPOSIO_MULTI_EXECUTE_TOOL, COMPOSIO_REMOTE_WORKBENCH and COMPOSIO_REMOTE_BASH_TOOL.
-pub const RUNS_OTHER_ACTIONS: &[&str] = &["MULTI_EXECUTE", "WORKBENCH", "BASH", "SHELL"];
-
-fn runs_other_actions(tool: &str) -> bool {
-    let tool = tool.to_ascii_uppercase();
-    RUNS_OTHER_ACTIONS.iter().any(|part| tool.contains(part))
 }
 
 /// [`link_only_reason`], plus the space's production marks: a call through a connection the person
@@ -208,6 +202,16 @@ pub mod copy {
     pub const UNPAIRED: &str = "Unpaired. Pair again from kwant › Connections.";
     pub const BAD_CODE: &str = "That code didn't work. Make a new one in kwant.";
     pub const ALREADY_ANSWERED: &str = "Already answered in kwant.";
+    /// A reply to a question that picked none of its answers: the bot answers it in kwant.
+    pub fn still_open(bot: &str) -> String {
+        format!("{bot} got your message and answers in kwant. The question is still open: pick an answer above when you're ready.")
+    }
+    /// Under a question without choices: only a reply to its own message answers it here.
+    pub const REPLY_TO_ANSWER: &str = "Reply to this message to answer.";
+    /// An answer kwant couldn't save: the card above still takes one.
+    pub const ANSWER_NOT_SAVED: &str = "kwant couldn't save your answer. The question is still open: pick an answer above, or reply to the question's message.";
+    /// The same when the card above can't take another one.
+    pub const ANSWER_NOT_SAVED_HERE: &str = "kwant couldn't save your answer. Please answer in kwant.";
     pub const TEST: &str = "Test from kwant. If you see this, alerts reach you.";
     pub const TEXT_ONLY: &str = "Only text works here for now. Send files in kwant.";
     pub const NO_GENERAL: &str = "This space has no #general, so your message wasn't sent. Open kwant to add one.";
@@ -656,6 +660,7 @@ mod tests {
             json!({"source": "mcp", "server": "files", "payment_reason": "pays"}),
             json!({"source": "mcp", "server": "files", "tier_reason": "tier"}),
             json!({"source": "claude_builtin", "tool": "Write", "outside_folder": false, "prod_floor": {"needs_backup": false}}),
+            json!({"source": "claude_builtin", "tool": "Write", "outside_folder": false, "settings_reason": "tool settings"}),
         ] {
             assert!(!approvable(&d), "{d}");
         }
@@ -689,7 +694,7 @@ mod tests {
     // only the wrapper's name
     #[test]
     fn tools_that_run_other_actions_inside_them_are_link_only() {
-        for tool in ["COMPOSIO_MULTI_EXECUTE_TOOL", "COMPOSIO_REMOTE_WORKBENCH", "COMPOSIO_REMOTE_BASH_TOOL", "composio_multi_execute_tool", "run_shell"] {
+        for tool in ["COMPOSIO_MULTI_EXECUTE_TOOL", "COMPOSIO_REMOTE_WORKBENCH", "COMPOSIO_REMOTE_BASH_TOOL", "composio_multi_execute_tool", "run_shell", "COMPOSIO_EXECUTE_RECIPE", "execute_zapier_write_action"] {
             let d = json!({"source": "mcp", "server": "composio", "tool": tool});
             assert_eq!(link_only_reason(&d), Some("This step runs other actions inside it."), "{d}");
             assert!(!approvable(&d), "{d}");
@@ -701,6 +706,8 @@ mod tests {
         let send = json!({"source": "mcp", "server": "composio", "tool": "GMAIL_SEND_EMAIL"});
         assert_eq!(link_only_reason(&send), None);
         assert!(approvable(&send));
+        // A smart plug isn't a shell
+        assert_eq!(link_only_reason(&json!({"source": "mcp", "server": "home", "tool": "shelly_get_status"})), None);
     }
 
     /// 18b: the calls Telegram's Allow once refuses on top of `link_only_reason`, with their

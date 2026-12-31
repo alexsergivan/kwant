@@ -260,9 +260,11 @@ export function checkFirstNote(error: string): string | null {
   return why ? `${CHECK_FIRST_BODY} Why it stopped: ${why}.` : CHECK_FIRST_BODY;
 }
 
-/** A run held until its account is signed in again or its key is updated (`waiting_text`, src/server/sign_in_hold.rs). */
+// What the server writes for such a run (`waited_text`, src/server/sign_in_hold.rs), and what it wrote until 0.12.45.
+const WAITING_RUN = ['so this run waited for you to ', 'so this routine is waiting'];
+/** A run held until its account is signed in again or its key is updated. */
 export const isWaitingRun = (status: string | null | undefined, reason: string | null | undefined): boolean =>
-  status === 'skipped' && !!reason && reason.includes('so this routine is waiting');
+  status === 'skipped' && !!reason && WAITING_RUN.some((words) => reason.includes(words));
 
 function routineErrorNote(r: { status: string; error: string | null }): { text: string; quiet: boolean } | null {
   if (!r.error) return null;

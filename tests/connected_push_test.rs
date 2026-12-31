@@ -208,6 +208,7 @@ async fn bash(env: &Env, token: &str, command: &str, folder: &Path) -> (Value, O
         records: Default::default(),
         kwnt_only: false,
         media: None,
+        sign_ins: None,
     };
     let session = PermissionSession::new(env.a.clone(), "Juno".into(), format!("turn-{token}"), ctx, Some(folder.to_path_buf()));
     env.state.mcp_sessions.lock().await.insert(token.into(), session);
@@ -298,7 +299,7 @@ async fn a_bots_git_push_goes_with_the_connected_github_account_after_one_card()
     assert_eq!(row.status, CLEAR, "{row:?}");
     let (code, stdout, stderr) = ran.unwrap();
     assert_eq!((code, stderr.as_str()), (0, ""), "{stdout}");
-    assert_eq!(stdout, format!("Pushed {} to juno-conn on demo-org/demo-app with the GitHub account connected in Apps & accounts.\n", &sha[..9]));
+    assert_eq!(stdout, format!("Pushed {sha} to juno-conn on demo-org/demo-app with the GitHub account connected in Apps & accounts.\n"));
     assert_eq!(git(&origin_repo, &["rev-parse", "refs/heads/juno-conn"]), sha, "GitHub has the commit, lock file included");
     assert_eq!(git(&origin_repo, &["show", &format!("{sha}:Cargo.lock")]).len(), lock.trim_end().len());
     assert_eq!(git(&folder, &["rev-parse", "refs/remotes/origin/juno-conn"]), sha, "the bot's git sees it pushed");
@@ -401,7 +402,7 @@ async fn a_bots_git_push_goes_with_the_connected_github_account_after_one_card()
     // The bot, told to push again, is told it went: no push, no new card, and nothing for the person
     let (again, ran) = bash(&env, "t6", push, &folder).await;
     assert!(ran.is_none());
-    assert!(again["message"].as_str().unwrap().contains("is already on juno-conn"), "{again}");
+    assert!(again["message"].as_str().unwrap().contains(&format!("{skipped} is already on juno-conn")), "{again}");
     assert_eq!(receive_packs(), before + 1);
     assert_eq!(env.state.db.prepush_card(&card.id).await.unwrap().unwrap().status, kwnt::db::dev_prepush::PUSHED, "not asked again");
 

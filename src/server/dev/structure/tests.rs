@@ -12,19 +12,19 @@ use std::sync::Arc;
 // ---------------------------------------------------------------------------------------------
 // Helpers
 
-fn diff(path: &str, status: &str, patch: Option<&str>) -> FileDiff {
+pub(super) fn diff(path: &str, status: &str, patch: Option<&str>) -> FileDiff {
     FileDiff { path: path.into(), status: status.into(), additions: 1, deletions: 0, patch: patch.map(String::from), previous_path: None }
 }
 
-fn entry(path: &str, size: u64) -> Entry {
+pub(super) fn entry(path: &str, size: u64) -> Entry {
     Entry { path: path.into(), size, blob: format!("{:040x}", path.len()) }
 }
 
-fn s(v: &[&str]) -> Vec<String> {
+pub(super) fn s(v: &[&str]) -> Vec<String> {
     v.iter().map(|x| x.to_string()).collect()
 }
 
-fn lines(v: &[u64]) -> Option<BTreeSet<u64>> {
+pub(super) fn lines(v: &[u64]) -> Option<BTreeSet<u64>> {
     Some(v.iter().copied().collect())
 }
 
@@ -59,7 +59,7 @@ fn tangled(file: &str, function: &str, grade: u8, from: u64, to: u64) -> Diag {
 }
 
 /// node 22 or newer on the PATH and its permission flag; else the test skips (fails in CI).
-async fn node_22() -> Option<(PathBuf, &'static str)> {
+pub(super) async fn node_22() -> Option<(PathBuf, &'static str)> {
     let found = super::super::design::pick_node(&super::super::design::node_candidates()).await.ok();
     if found.is_none() {
         crate::test_skip::skip_or_fail("node 22 or newer on the PATH", "install node 22 or newer (the CI rust job uses actions/setup-node)");
@@ -68,17 +68,22 @@ async fn node_22() -> Option<(PathBuf, &'static str)> {
 }
 
 /// The waits before each new try of the pinned download in a strict run.
-const WAITS: [Duration; 3] = [Duration::from_secs(2), Duration::from_secs(5), Duration::from_secs(10)];
+pub(super) const WAITS: [Duration; 3] = [Duration::from_secs(2), Duration::from_secs(5), Duration::from_secs(10)];
 /// The longest a new try may take, so a server that hangs doesn't cost the full time every time.
 const NEXT_TRY_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// [`ensure`], tried again after each of `waits` while the download itself fails ([`NO_FETCH`]).
 /// Any other error ends it at once. `Err` is the reason and how many tries there were.
 async fn ensure_with_tries(tools_dir: &Path, src: &Source, waits: &[Duration]) -> Result<PathBuf, (String, usize)> {
+    install_with_tries(tools_dir, src, waits, "archify", unpack).await
+}
+
+/// [`ensure_with_tries`] for either reader's download.
+pub(super) async fn install_with_tries(tools_dir: &Path, src: &Source, waits: &[Duration], name: &str, unpack: fn(&[u8], &Path) -> Result<(), String>) -> Result<PathBuf, (String, usize)> {
     let mut src = src.clone();
     let mut tries = 1;
     loop {
-        match ensure(tools_dir, &src).await {
+        match install(tools_dir, &src, name, unpack).await {
             Err(why) if why == NO_FETCH && tries <= waits.len() => {
                 tokio::time::sleep(waits[tries - 1]).await;
                 src.fetch_timeout = src.fetch_timeout.min(NEXT_TRY_TIMEOUT);
@@ -91,7 +96,7 @@ async fn ensure_with_tries(tools_dir: &Path, src: &Source, waits: &[Duration]) -
 
 /// The pinned Archify, fetched once into a cache folder every test process shares. A download
 /// that doesn't match the pins fails the test; no network skips it (fails in CI, after new tries).
-async fn archify() -> Option<PathBuf> {
+pub(super) async fn archify() -> Option<PathBuf> {
     let cache = std::env::temp_dir().join("kwnt-test-archify");
     let waits: &[Duration] = if crate::test_skip::strict() { &WAITS } else { &[] };
     match ensure_with_tries(&cache, &Source::pinned(), waits).await {
@@ -106,7 +111,7 @@ async fn archify() -> Option<PathBuf> {
 }
 
 /// Plain git for setting a throwaway repo up (never the code under test).
-fn sh(dir: &Path, args: &[&str]) -> String {
+pub(super) fn sh(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .arg("-C")
         .arg(dir)
@@ -122,13 +127,13 @@ fn sh(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).to_string()
 }
 
-fn write(dir: &Path, path: &str, text: &str) {
+pub(super) fn write(dir: &Path, path: &str, text: &str) {
     let p = dir.join(path);
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
     std::fs::write(p, text).unwrap();
 }
 
-fn commit_all(dir: &Path, msg: &str) -> String {
+pub(super) fn commit_all(dir: &Path, msg: &str) -> String {
     sh(dir, &["add", "-A"]);
     sh(dir, &["commit", "-q", "-m", msg]);
     sh(dir, &["rev-parse", "HEAD"]).trim().to_string()
@@ -157,7 +162,7 @@ fn fixture(root: &Path) -> (PathBuf, [String; 3]) {
 }
 
 /// The push from `from` to `to` as GitHub lists it: status, renames and each file's hunks.
-fn push(dir: &Path, from: &str, to: &str) -> Vec<FileDiff> {
+pub(super) fn push(dir: &Path, from: &str, to: &str) -> Vec<FileDiff> {
     sh(dir, &["diff", "--name-status", "-M", from, to])
         .lines()
         .map(|l| {
@@ -175,16 +180,28 @@ fn push(dir: &Path, from: &str, to: &str) -> Vec<FileDiff> {
         .collect()
 }
 
-/// What the card's tile and findings would be for the push `from`..`to`.
+/// What the card's tile and findings would be for the push `from`..`to`, which changes files of one
+/// Archify language only.
 async fn check(repo: &Repo, from: &str, to: &str, files: &[FileDiff], archify: &Path) -> (Tile, Vec<Found>) {
     match prepare(repo, from, to, files).await {
-        Ok(p) => analyse(&p, archify).await,
+        Ok(mut w) => {
+            assert!(w.reader.is_empty() && w.archify.len() == 1);
+            analysed(&w.archify.remove(0).1.unwrap_or_else(|why| panic!("{why}")), archify).await
+        }
         Err(tile) => (tile, Vec::new()),
     }
 }
 
+/// One Archify language's answer as the card gets it when nothing else is checked.
+async fn analysed(p: &Prepared, archify: &Path) -> (Tile, Vec<Found>) {
+    let until = tokio::time::Instant::now() + ARCHIFY_BUDGET;
+    let result = analyse(p, archify, until).await.map(|new| (findings(&new, &p.plan), 0));
+    let out = gather(vec![Part { langs: vec![p.plan.lang.name()], loops: true, result }]);
+    (out.tile, out.found)
+}
+
 /// A local http server answering every request with `status` and `body`, counting requests.
-fn serve(status: u16, body: Vec<u8>) -> (String, Arc<AtomicUsize>) {
+pub(super) fn serve(status: u16, body: Vec<u8>) -> (String, Arc<AtomicUsize>) {
     serve_after(0, status, body)
 }
 
@@ -234,7 +251,7 @@ fn zip_of(files: &[(&str, &str)], symlink: Option<(&str, &str)>) -> Vec<u8> {
 }
 
 /// A fake analyzer: `script` as Archify's entry point inside a fresh folder.
-fn fake_archify(root: &Path, script: &str) -> PathBuf {
+pub(super) fn fake_archify(root: &Path, script: &str) -> PathBuf {
     let dir = root.join("fake-archify");
     let entry = dir.join(ENTRY);
     std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
@@ -243,7 +260,7 @@ fn fake_archify(root: &Path, script: &str) -> PathBuf {
 }
 
 /// Prepared trees without git: one TS file each side, the given node, a short timeout.
-fn prepared(node: PathBuf, flag: &'static str, timeout: Duration) -> Prepared {
+pub(super) fn prepared(node: PathBuf, flag: &'static str, timeout: Duration) -> Prepared {
     let tmp = super::super::prepush::TempDir::new().unwrap();
     let (base, head) = (tmp.path().join("base"), tmp.path().join("head"));
     for d in [&base, &head] {
@@ -253,7 +270,7 @@ fn prepared(node: PathBuf, flag: &'static str, timeout: Duration) -> Prepared {
 }
 
 /// The `--out` folder a fake analyzer was given.
-const OUT_ARG: &str = "const out = process.argv[process.argv.indexOf('--out') + 1];\n";
+pub(super) const OUT_ARG: &str = "const out = process.argv[process.argv.indexOf('--out') + 1];\n";
 
 // ---------------------------------------------------------------------------------------------
 // The rules and kwant's words
@@ -289,17 +306,17 @@ fn the_credit_line_and_the_pins_are_in_the_readme() {
 // What gets exported
 
 #[test]
-fn the_language_is_the_one_the_push_changes_most() {
-    assert_eq!(pick_lang(&[diff("web/a.ts", "modified", None), diff("api/b.py", "added", None), diff("web/c.tsx", "added", None)]), Ok(Lang::Ts));
-    assert_eq!(pick_lang(&[diff("web/a.ts", "modified", None), diff("api/b.py", "added", None), diff("api/c.py", "added", None)]), Ok(Lang::Py));
+fn every_archify_language_counts_the_most_changed_first() {
+    let two = pick_langs(&[diff("web/a.ts", "modified", None), diff("api/b.py", "added", None), diff("web/c.tsx", "added", None)]);
+    assert_eq!(two, (vec![Lang::Ts, Lang::Py], true));
+    assert_eq!(pick_langs(&[diff("web/a.ts", "modified", None), diff("api/b.py", "added", None), diff("api/c.py", "added", None)]).0, vec![Lang::Py, Lang::Ts]);
     // A tie goes to TS, then Python, then Java
-    assert_eq!(pick_lang(&[diff("A.java", "modified", None), diff("b.py", "added", None)]), Ok(Lang::Py));
-    assert_eq!(pick_lang(&[diff("A.java", "modified", None)]), Ok(Lang::Java));
-    // Removed files don't count; nothing else is read
-    assert_eq!(pick_lang(&[diff("a.ts", "removed", None), diff("src/main.rs", "modified", None), diff("README.md", "added", None)]), Err(OTHER_LANGS));
-    assert_eq!(pick_lang(&[]), Err(OTHER_LANGS));
+    assert_eq!(pick_langs(&[diff("A.java", "modified", None), diff("b.py", "added", None)]).0, vec![Lang::Py, Lang::Java]);
+    // Removed files don't count; nothing else is Archify's
+    assert_eq!(pick_langs(&[diff("a.ts", "removed", None), diff("src/main.rs", "modified", None), diff("README.md", "added", None)]), (vec![], false));
+    assert_eq!(pick_langs(&[]), (vec![], false));
     // Only tests or dependencies
-    assert_eq!(pick_lang(&[diff("web/a.test.ts", "modified", None), diff("tests/test_x.py", "added", None), diff("node_modules/x/i.js", "added", None)]), Err(ONLY_TESTS));
+    assert_eq!(pick_langs(&[diff("web/a.test.ts", "modified", None), diff("tests/test_x.py", "added", None), diff("node_modules/x/i.js", "added", None)]), (vec![], true));
 }
 
 #[test]
@@ -803,7 +820,7 @@ async fn an_analyzer_that_hangs_is_stopped_and_not_run() {
     let archify = fake_archify(tmp.path(), "setInterval(() => {}, 1000);\n");
     let p = prepared(node, flag, Duration::from_secs(2));
     let started = std::time::Instant::now();
-    let (tile, found) = analyse(&p, &archify).await;
+    let (tile, found) = analysed(&p, &archify).await;
     assert_eq!((tile.state, tile.reason.as_deref()), (State::NotRun, Some("the structure check took longer than 2 seconds")));
     assert!(found.is_empty() && started.elapsed() < Duration::from_secs(20));
     assert_eq!(TIMEOUT, Duration::from_secs(90));
@@ -821,7 +838,7 @@ async fn garbage_output_is_not_run() {
     ];
     for (i, (script, reason)) in cases.iter().enumerate() {
         let archify = fake_archify(&tmp.path().join(i.to_string()), script);
-        let (tile, found) = analyse(&prepared(node.clone(), flag, Duration::from_secs(30)), &archify).await;
+        let (tile, found) = analysed(&prepared(node.clone(), flag, Duration::from_secs(30)), &archify).await;
         assert_eq!((tile.state, tile.reason.as_deref()), (State::NotRun, Some(*reason)), "{script}");
         assert!(found.is_empty());
     }
@@ -841,7 +858,7 @@ async fn the_card_shows_at_most_max_findings_and_the_tile_counts_them_all() {
     );
     let archify = fake_archify(tmp.path(), &script);
     let p = prepared(node, flag, Duration::from_secs(30));
-    let (tile, found) = analyse(&p, &archify).await;
+    let (tile, found) = analysed(&p, &archify).await;
     assert_eq!((tile.state, tile.count), (State::Hit, 25));
     assert_eq!(found.len(), MAX_FINDINGS);
     let left: Vec<String> = std::fs::read_dir(p.tmp.path()).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();

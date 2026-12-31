@@ -1,10 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowUp, Check, CheckCircle2, Clock, HelpCircle, Loader2, MinusCircle } from 'lucide-react';
+import { ArrowUp, Check, CheckCheck, CheckCircle2, Clock, HelpCircle, Loader2, MinusCircle } from 'lucide-react';
 import { ModernAvatar } from './ModernAvatar';
 import { BubbleFold } from './BubbleFold';
 import { ViaTelegram } from './TelegramMarks';
-import { ANSWER_MAX, Question, QuestionMeta, answerLength, answerTextError, answeredLine, questionView } from '../questions';
+import { ANSWER_MAX, Answer, AnswerOutcome, Question, QuestionMeta, answerLength, answerTextError, answeredLine, questionView } from '../questions';
 import { whyYouText } from '../decideFirst';
+import { offerButton, offerText } from '../standingYes';
+import { StandingYesOnCard } from './StandingYesNote';
 import { askedAgo } from '../waitingState';
 import { longerAnswer } from '../questions';
 
@@ -17,8 +19,7 @@ export interface QuestionCardProps {
   live?: Question | null;
   /** A turn is paused on this question right now (else an answer starts a new reply). */
   waiting: boolean;
-  /** Resolves to an error message on failure. */
-  onAnswer: (questionId: string, answer: { choice: number } | { text: string }) => Promise<string | void>;
+  onAnswer: (questionId: string, answer: Answer) => Promise<AnswerOutcome>;
   onDismiss: (questionId: string) => Promise<string | void>;
   flash?: boolean;
 }
@@ -30,10 +31,12 @@ export interface QuestionCardProps {
 export const QuestionCard: React.FC<QuestionCardProps> = ({ meta, messageId, kwantName, kwantId, live, waiting, onAnswer, onDismiss, flash }) => {
   const view = questionView(meta, live);
   const [text, setText] = useState('');
-  const [busy, setBusy] = useState<number | 'text' | 'dismiss' | null>(null);
+  const [busy, setBusy] = useState<number | 'always' | 'text' | 'dismiss' | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Shown right away; the server's question_updated confirms it.
   const [sent, setSent] = useState<string | null>(null);
+  // They asked something or wait: the server left the card open and the bot answers in the chat.
+  const [passedOn, setPassedOn] = useState(false);
   const choiceRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const open = view.status === 'open' && sent === null;
@@ -50,12 +53,14 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({ meta, messageId, kwa
   const line = answeredLine(answer, view.choices);
   const whole = longerAnswer(line.text, meta.saved_answer);
   const whyYou = whyYouText(view.why_you);
+  const offer = open ? view.offer : null;
+  const around = offer && offerText(offer);
   // Too long to send: the text stays whole in the box, the counter and the line say why Send is off.
   const length = answerLength(text);
   const over = open && length > ANSWER_MAX;
   const problem = error ?? (over ? answerTextError(text) : null);
 
-  const submit = async (a: { choice: number } | { text: string }) => {
+  const submit = async (a: Answer) => {
     if (!open || busy !== null) return;
     if ('text' in a) {
       if (over) return; // its line is already on the card
@@ -65,13 +70,15 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({ meta, messageId, kwa
         return;
       }
     }
-    setBusy('choice' in a ? a.choice : 'text');
+    setBusy('text' in a ? 'text' : a.always ? 'always' : a.choice);
     setError(null);
     const err = await onAnswer(meta.question_id, 'text' in a ? { text: a.text.trim() } : a);
     setBusy(null);
-    if (err) setError(err);
+    if (typeof err === 'string') setError(err);
     else {
-      setSent('text' in a ? a.text.trim() : view.choices[a.choice]);
+      // Their words are in the chat and the bot answers them there: the card waits on
+      if (err?.stillOpen) setPassedOn(true);
+      else setSent('text' in a ? a.text.trim() : view.choices[a.choice]);
       setText('');
     }
   };
@@ -118,6 +125,15 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({ meta, messageId, kwa
       <span className="inline-flex items-center gap-1.5 text-warn max-md:hidden" data-question-waiting="">
         <Clock size={13} aria-hidden="true" /> {kwantName} is waiting for your answer. A message you send here answers it.
       </span>
+    ) : passedOn ? (
+      <span className="inline-flex items-center gap-1.5 text-zinc-400">
+        <Clock size={13} className="shrink-0" aria-hidden="true" /> {kwantName} got your message and answers in the chat. The question is still open.
+      </span>
+    ) : live && !live.turn_id ? (
+      // No reply ever waited on this one, so none stopped.
+      <span className="inline-flex items-center gap-1.5 text-zinc-400">
+        <Clock size={13} className="shrink-0" aria-hidden="true" /> This question stays open until you answer or skip it.
+      </span>
     ) : (
       <span className="inline-flex items-center gap-1.5 text-zinc-400">
         <Clock size={13} aria-hidden="true" /> {kwantName} stopped waiting. Answer any time to pick it up in a new reply.
@@ -151,7 +167,14 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({ meta, messageId, kwa
           <h3 id={headingId} className="text-ui font-semibold text-zinc-100 whitespace-pre-wrap break-words leading-snug">
             {view.question}
           </h3>
-          {whyYou && <p className="text-meta text-zinc-400 break-words">Only you can answer: {whyYou}</p>}
+          {view.asks_anyway ? (
+            <p className="flex items-start gap-1.5 text-meta text-zinc-300" data-asks-anyway="">
+              <CheckCheck size={13} className="mt-0.5 shrink-0 text-zinc-400" aria-hidden="true" />
+              <span className="min-w-0 break-words">{view.asks_anyway}</span>
+            </p>
+          ) : (
+            whyYou && <p className="text-meta text-zinc-400 break-words">Only you can answer: {whyYou}</p>
+          )}
           {view.checked && <p className="text-meta text-zinc-500 break-words">Already tried: {view.checked}</p>}
         </div>
 
@@ -185,6 +208,34 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({ meta, messageId, kwa
             );
           })}
         </div>
+
+        {/* kwant's own choice, apart from the bot's: a quick tap on the usual place stays a plain yes. */}
+        {offer && around && (
+          <div className="mx-4 mb-3 pt-3 border-t border-zinc-800 space-y-1.5" data-standing-offer="">
+            <div id={`${headingId}-offer`} className="space-y-1 text-meta leading-[18px] text-zinc-400 break-words">
+              <p>
+                {around.before}
+                <span className="text-zinc-200">{offer.address}</span>
+                {around.after}
+              </p>
+              <p>{around.limits}</p>
+            </div>
+            <button
+              type="button"
+              disabled={busy !== null}
+              aria-describedby={`${headingId}-offer`}
+              onClick={() => submit({ choice: offer.choice, always: true })}
+              className="w-full sm:w-auto inline-flex items-center gap-2 min-h-[48px] max-sm:!min-h-[48px] sm:min-h-[44px] px-3 py-1.5 rounded-xl text-body leading-[22px] sm:text-ui sm:leading-normal text-left border border-zinc-700 text-zinc-200 hover:bg-zinc-800 active:scale-[0.98] disabled:opacity-60 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-warn"
+            >
+              {busy === 'always' ? (
+                <Loader2 size={14} className="shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+              ) : (
+                <CheckCheck size={14} className="shrink-0 text-zinc-400" aria-hidden="true" />
+              )}
+              <span className="min-w-0 break-words">{offerButton(offer)}</span>
+            </button>
+          </div>
+        )}
 
         {open ? (
           <form
@@ -251,6 +302,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({ meta, messageId, kwa
               </BubbleFold>
             </div>
           )}
+          {!open && view.standing && <StandingYesOnCard yes={view.standing} now={now} />}
           {open && (
             <button
               type="button"

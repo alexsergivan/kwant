@@ -12,7 +12,7 @@ use kwnt::{
     broker::PermissionBroker,
     config::Config,
     db::{
-        missions::{NewCheck, NewMission, NewTask, Task, TaskChange},
+        missions::{NewCheck, NewEvidence, NewMission, NewTask, Task, TaskChange},
         models::{Kwant, NewKwant},
         performance::NewObservation,
         spaces::{SpaceId, DEFAULT_SPACE_ID},
@@ -24,6 +24,7 @@ use kwnt::{
         continuity::{SelfScope, SelfToolsApprover, TurnOrigin},
         create_router, mcp_runtime,
         missions::auditor,
+        turns::ActiveTurn,
         AppState,
     },
     tools::ToolRunner,
@@ -533,14 +534,19 @@ async fn the_person_closes_risks_and_bots_cannot() {
 
 /// A bot whose model calls go to a port nothing listens on, in a space of its own.
 async fn dead_api_bot(e: &Env, space: &str, name: &str) -> Kwant {
+    api_bot(e, space, name, "http://127.0.0.1:9/v1").await
+}
+
+/// A bot of `space` whose model calls go to `base_url`.
+async fn api_bot(e: &Env, space: &str, name: &str, base_url: &str) -> Kwant {
     let (s, v) = call(
         &e.app,
         "POST",
         &format!("/api/profiles?space={space}"),
         None,
         Some(json!({
-            "engine": "custom", "kind": "custom_api", "name": format!("Dead {name}"),
-            "protocol": "openai-chat", "base_url": "http://127.0.0.1:9/v1",
+            "engine": "custom", "kind": "custom_api", "name": format!("API {name}"),
+            "protocol": "openai-chat", "base_url": base_url,
             "api_key": "sk-test-0123456789", "model": "gpt-4.1",
         })),
     )
@@ -1003,7 +1009,7 @@ async fn the_challenge_prompt_quotes_the_owners_result() {
         channel_id: Some(e.general.clone()),
         direct_kwant_id: None,
         sender_role: "kwant".into(),
-        sender_id: who.id.clone(),
+        sender_id: who.name.clone(),
         text: text.into(),
         reasoning_content: None,
         tool_calls: None,
@@ -1061,6 +1067,819 @@ async fn the_challenge_prompt_quotes_the_owners_result() {
     let h = e.state.db.create_task(&SpaceId::default_space(), &h).await.unwrap();
     let r = auditor::owner_result(&e.state, &h).await.unwrap_or_default();
     assert!(r.contains("HANDOFF_RESULT exported 42 rows"), "{r}");
+}
+
+/// Where a chat task and its bot's lines are saved: channel, direct chat, thread.
+#[derive(Clone, Copy, Default)]
+struct Chat<'a> {
+    channel: Option<&'a str>,
+    direct: Option<&'a str>,
+    thread: Option<&'a str>,
+}
+
+impl Chat<'_> {
+    /// A task `owner` did here, handed in for review.
+    async fn task(&self, e: &Env, owner: &Kwant) -> Task {
+        self.new_task(e, owner, "review", None).await
+    }
+
+    /// A task `owner` works on here: it took it itself in a chat, or, in a mission, kwant's runner
+    /// took it for the bot.
+    async fn working(&self, e: &Env, owner: &Kwant, mission: Option<&str>) -> Task {
+        let t = self.new_task(e, owner, "ready", mission).await;
+        let (turn, context, actor) = match mission {
+            Some(_) => (None, self.channel.or(self.thread).or(self.direct), "kwant"),
+            None => (Some("turn-1"), None, owner.id.as_str()),
+        };
+        e.state.db.claim_task(&t.id, &owner.id, turn, context, 600_000, false, actor).await.unwrap().unwrap()
+    }
+
+    async fn new_task(&self, e: &Env, owner: &Kwant, state: &str, mission: Option<&str>) -> Task {
+        let t = NewTask {
+            mission_id: mission.map(Into::into),
+            title: "Morning digest".into(),
+            acceptance: "Lists today's school run".into(),
+            state: state.into(),
+            priority: 3,
+            owner_kwant_id: Some(owner.id.clone()),
+            max_attempts: 3,
+            source_kind: "chat".into(),
+            channel_id: self.channel.map(Into::into),
+            direct_kwant_id: self.direct.map(Into::into),
+            thread_id: self.thread.map(Into::into),
+            created_by: "person".into(),
+            ..Default::default()
+        };
+        e.state.db.create_task(&SpaceId::new(owner.space_id.as_str()), &t).await.unwrap()
+    }
+
+    /// A line under `sender` from before a hand-in made now: messages are stamped in whole seconds.
+    async fn earlier(&self, e: &Env, sender: &str, text: &str) {
+        let id = self.line(e, sender, text, reply_meta()).await;
+        let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", e._tmp.path().join("data/kwnt.db").display())).await.unwrap();
+        let n = sqlx::query("UPDATE messages SET created_at = datetime('now', '-5 seconds') WHERE id = ?").bind(&id).execute(&pool).await.unwrap();
+        assert_eq!(n.rows_affected(), 1);
+    }
+
+    /// `owner`'s turn here, running for 10 seconds.
+    fn turn(&self, e: &Env, owner: &Kwant, turn_id: &str) -> ActiveTurn {
+        let turn = ActiveTurn {
+            turn_id: turn_id.into(),
+            kwant_id: owner.id.clone(),
+            context_id: self.channel.or(self.thread).or(self.direct).unwrap().into(),
+            thread_id: self.thread.map(Into::into),
+            state: "running".into(),
+            since: chrono::Utc::now() - chrono::Duration::seconds(10),
+            purpose: None,
+            audit: None,
+        };
+        e.state.turns.set_turn(turn.clone());
+        turn
+    }
+
+    /// A line under `sender`, as a turn (its bot's name) or a mission line (its bot's id) saves it.
+    async fn line(&self, e: &Env, sender: &str, text: &str, meta: Option<Value>) -> String {
+        let msg = kwnt::db::models::NewMessage {
+            channel_id: self.channel.map(Into::into),
+            direct_kwant_id: self.direct.map(Into::into),
+            sender_role: "kwant".into(),
+            sender_id: sender.into(),
+            text: text.into(),
+            reasoning_content: None,
+            tool_calls: None,
+            tokens_used: 0,
+        };
+        let extra = kwnt::db::models::MessageExtra { thread_id: self.thread.map(Into::into), meta };
+        e.state.db.insert_message_with(&msg, &extra).await.unwrap().id
+    }
+}
+
+/// What a normal reply is saved with: no `kind`.
+fn reply_meta() -> Option<Value> {
+    Some(json!({"ran_on": {"engine": "claude"}, "usage": {"output": 12}}))
+}
+
+/// The lines that are under the owner's name or id in its chat but aren't its answer, and whether
+/// its turn ended with that line.
+fn not_replies(owner: &Kwant) -> Vec<(String, &'static str, Option<Value>, bool)> {
+    let name = || owner.name.clone();
+    vec![
+        (name(), "NOT_IT Stopped. You stopped this reply.", Some(json!({"kind": "stopped_by_person"})), true),
+        (name(), "NOT_IT Couldn't finish this reply: boom", Some(json!({"kind": "turn_failed", "gave_up": true})), true),
+        (name(), "NOT_IT Owner went silent for 300 s.", Some(json!({"kind": "turn_stalled", "stalled": true})), true),
+        (name(), "NOT_IT Owner paused after 200 requests to Claude in this reply.", Some(json!({"kind": "turn_request_limit", "limit": 200})), true),
+        (name(), "NOT_IT Claude lost its connection inside the VM.", Some(json!({"kind": "turn_isolation_failed", "engine": "claude"})), true),
+        (name(), "NOT_IT The sign-in for the Claude account no longer works.", Some(json!({"kind": "setup_needed", "reason": "signed_out"})), true),
+        (name(), "NOT_IT Shared a file: digest.pdf", Some(json!({"kind": "file", "file": {"name": "digest.pdf"}})), false),
+        (owner.id.clone(), "NOT_IT Verified: \"Morning digest\" passed its checks.", Some(json!({"kind": "mission", "state": "verified"})), false),
+        (owner.id.clone(), "NOT_IT Which school?", Some(json!({"kind": "ask_user", "question_id": "q1"})), false),
+        (name(), "NOT_IT Every model is out until 09:00 CET; I'll answer then.", kwnt::server::stopped::gave_up_meta(None, true), false),
+        (name(), "NOT_IT another task's result", Some(json!({"kind": "delegation_result", "status": "completed"})), false),
+        (name(), " \n\t", reply_meta(), true),
+    ]
+}
+
+/// The owner's reply is saved under its name: a reviewer reads it wherever the task was done, and
+/// never another bot's or one from another chat.
+#[tokio::test]
+async fn a_reviewer_reads_the_owners_reply_in_a_channel_a_thread_and_a_direct_chat() {
+    let e = setup().await;
+    let (owner, other) = (bot(&e, "Owner").await, bot(&e, "Other").await);
+    let thread = e.state.db.create_thread(&owner.id, "Digest", "chat", None, "person").await.unwrap().id;
+    let chats = [
+        ("CHANNEL", Chat { channel: Some(&e.general), ..Default::default() }),
+        ("DIRECT", Chat { direct: Some(&owner.id), ..Default::default() }),
+        ("THREAD", Chat { thread: Some(&thread), ..Default::default() }),
+    ];
+    let mut tasks = Vec::new();
+    for (place, chat) in &chats {
+        tasks.push((place, chat.task(&e, &owner).await));
+        chat.line(&e, &owner.name, &format!("{place}_REPLY school run 8:10"), reply_meta()).await;
+        chat.line(&e, &other.name, "OTHER_BOT_TEXT", reply_meta()).await;
+    }
+    for (place, t) in &tasks {
+        let r = auditor::owner_result(&e.state, t).await;
+        assert_eq!(r.as_deref(), Some(format!("{place}_REPLY school run 8:10").as_str()), "{place}");
+    }
+
+    // A renamed bot keeps its replies
+    let input = kwnt::db::models::UpdateKwant {
+        name: "Renamed".into(),
+        title: owner.title.clone(),
+        persona_prompt: owner.persona_prompt.clone(),
+        soul: owner.soul.clone(),
+        avatar_sprite: owner.avatar_sprite.clone(),
+        preferred_model: owner.preferred_model.clone(),
+    };
+    e.state.db.update_kwant(&owner.id, &input).await.unwrap().unwrap();
+    let r = auditor::owner_result(&e.state, &tasks[0].1).await;
+    assert_eq!(r.as_deref(), Some("CHANNEL_REPLY school run 8:10"));
+}
+
+/// A stop, a failed turn, a file, a mission line, a card, a turn waiting for a limit, another
+/// task's result or a blank line never stands in for the reply. When the turn that handed the task
+/// in ended with one of them, a later reply answers something else, so it isn't quoted either.
+#[tokio::test]
+async fn a_line_that_is_no_reply_never_replaces_the_owners_reply() {
+    let e = setup().await;
+    let owner = bot(&e, "Owner").await;
+    for (sender, text, meta, ends) in not_replies(&owner) {
+        let thread = e.state.db.create_thread(&owner.id, "Digest", "chat", None, "person").await.unwrap().id;
+        let chat = Chat { thread: Some(&thread), ..Default::default() };
+        let t = chat.task(&e, &owner).await;
+        chat.line(&e, &sender, text, meta.clone()).await;
+        assert_eq!(auditor::owner_result(&e.state, &t).await, None, "alone it is no result: {text:?} {meta:?}");
+        chat.line(&e, &owner.name, "THE_REPLY school run 8:10", reply_meta()).await;
+        chat.line(&e, &sender, text, meta.clone()).await;
+        let expected = (!ends).then_some("THE_REPLY school run 8:10");
+        assert_eq!(auditor::owner_result(&e.state, &t).await.as_deref(), expected, "{text:?} {meta:?}");
+    }
+}
+
+/// More such lines than the query reads don't hide the reply.
+#[tokio::test]
+async fn six_lines_after_the_reply_do_not_hide_it() {
+    let e = setup().await;
+    let owner = bot(&e, "Owner").await;
+    let chat = Chat { channel: Some(&e.general), ..Default::default() };
+    let t = chat.task(&e, &owner).await;
+    chat.line(&e, &owner.name, "THE_REPLY school run 8:10", reply_meta()).await;
+    for (sender, text, meta, _) in not_replies(&owner) {
+        for _ in 0..6 {
+            chat.line(&e, &sender, text, meta.clone()).await;
+        }
+    }
+    assert_eq!(auditor::owner_result(&e.state, &t).await.as_deref(), Some("THE_REPLY school run 8:10"));
+}
+
+/// The owner hands in while its turn still runs. What it said before isn't the
+/// result, so its notes come; then the reply that turn ends with is, and it stays so when the owner
+/// answers something else later.
+#[tokio::test]
+async fn only_the_first_reply_after_the_hand_in_is_the_result() {
+    let e = setup().await;
+    person(&e, "POST", "/api/settings", Some(json!({"auditor": "off"}))).await;
+    let owner = bot(&e, "Owner").await;
+    let chat = Chat { channel: Some(&e.general), ..Default::default() };
+    let t = chat.working(&e, &owner, None).await;
+    chat.earlier(&e, &owner.name, "Which folder should I use?").await;
+    let (_, err, text) = tool(&e, &owner, "task_update", json!({"task_id": t.id, "note": "Weather from the met office"})).await;
+    assert!(!err, "{text}");
+    let (_, err, text) = tool(&e, &owner, "task_update", json!({"task_id": t.id, "status": "review"})).await;
+    assert!(!err, "{text}");
+    let t = e.state.db.get_task(&t.id).await.unwrap().unwrap();
+    assert_eq!(t.state, "review");
+    assert_eq!(auditor::owner_result(&e.state, &t).await.as_deref(), Some("Note on the task: Weather from the met office"));
+    chat.line(&e, &owner.name, "THE_REPLY school run 8:10", reply_meta()).await;
+    assert_eq!(auditor::owner_result(&e.state, &t).await.as_deref(), Some("THE_REPLY school run 8:10"));
+    chat.line(&e, &owner.name, "Sure, lunch at 12 works.", reply_meta()).await;
+    assert_eq!(auditor::owner_result(&e.state, &t).await.as_deref(), Some("THE_REPLY school run 8:10"));
+}
+
+/// Moves `t` from working to review, as its owner's hand-in does.
+async fn hand_in(e: &Env, t: &Task, owner: &Kwant) -> Task {
+    assert!(e.state.db.move_task(&t.id, "working", "review", &owner.id, &TaskChange::default()).await.unwrap());
+    e.state.db.get_task(&t.id).await.unwrap().unwrap()
+}
+
+/// The turn kwant's runner runs a mission task in saves no reply, so no line
+/// of the owner's in that chat is the task's result, before or after the hand-in, in a channel or in
+/// the lead's direct chat. A mission task the bot took itself in a chat is like any other.
+#[tokio::test]
+async fn a_mission_task_the_runner_did_never_quotes_the_chat() {
+    let e = setup().await;
+    let owner = bot(&e, "Owner").await;
+    let mission = NewMission {
+        title: "M".into(),
+        goal: "G".into(),
+        status: "active".into(),
+        lead_kwant_id: owner.id.clone(),
+        workspace_path: e._tmp.path().join("m").to_string_lossy().into(),
+        created_by: "person".into(),
+        ..Default::default()
+    };
+    let mission = e.state.db.create_mission(&SpaceId::default_space(), &mission).await.unwrap().id;
+    let chats = [Chat { channel: Some(&e.general), ..Default::default() }, Chat { direct: Some(&owner.id), ..Default::default() }];
+    for chat in &chats {
+        let t = chat.working(&e, &owner, Some(&mission)).await;
+        chat.earlier(&e, &owner.name, "I planned three tasks for this mission.").await;
+        e.state.db.log_task_event(&t.id, "note", &owner.id, &json!({"note": "Exported 42 rows"})).await.unwrap();
+        let t = hand_in(&e, &t, &owner).await;
+        assert_eq!(auditor::owner_result(&e.state, &t).await.as_deref(), Some("Note on the task: Exported 42 rows"));
+        chat.line(&e, &owner.name, "Sure, lunch at 12 works.", reply_meta()).await;
+        assert_eq!(auditor::owner_result(&e.state, &t).await.as_deref(), Some("Note on the task: Exported 42 rows"));
+    }
+
+    let thread = e.state.db.create_thread(&owner.id, "Digest", "chat", None, "person").await.unwrap().id;
+    let chat = Chat { thread: Some(&thread), ..Default::default() };
+    let t = chat.new_task(&e, &owner, "ready", Some(&mission)).await;
+    let t = e.state.db.claim_task(&t.id, &owner.id, Some("turn-1"), None, 600_000, false, &owner.id).await.unwrap().unwrap();
+    let t = hand_in(&e, &t, &owner).await;
+    chat.line(&e, &owner.name, "THE_REPLY school run 8:10", reply_meta()).await;
+    assert_eq!(auditor::owner_result(&e.state, &t).await.as_deref(), Some("THE_REPLY school run 8:10"));
+}
+
+/// A space whose two bots, an owner and its challenger, talk to a model server that keeps what it
+/// is asked and answers "done", so a check really runs and the prompt it sent can be read.
+struct Checked {
+    e: Env,
+    owner: Kwant,
+    asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    /// Held for writing, the model server answers nothing.
+    gate: std::sync::Arc<tokio::sync::RwLock<()>>,
+}
+
+async fn checked() -> Checked {
+    let asked: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+    let gate: std::sync::Arc<tokio::sync::RwLock<()>> = Default::default();
+    let (seen, open) = (asked.clone(), gate.clone());
+    let answer = move |axum::Json(body): axum::Json<Value>| {
+        seen.lock().unwrap().push(body.to_string());
+        let piece = json!({"choices": [{"delta": {"content": "done"}}]});
+        let open = open.clone();
+        async move {
+            drop(open.read().await);
+            ([("content-type", "text/event-stream")], format!("data: {piece}\n\ndata: [DONE]\n\n"))
+        }
+    };
+    let model = Router::new().route("/v1/chat/completions", axum::routing::post(answer));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, model).await.unwrap() });
+
+    let e = setup().await;
+    let (s, v) = call(&e.app, "POST", "/api/spaces", None, Some(json!({"name": "Checks", "icon": "🧪", "this_machine_enabled": false}))).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let space = v["id"].as_str().unwrap().to_string();
+    let owner = api_bot(&e, &space, "Owner", &url).await;
+    let challenger = api_bot(&e, &space, "Challenger", &url).await;
+    verified(&e, &challenger, 50).await;
+    auditor_on(&e, 5).await;
+    Checked { e, owner, asked, gate }
+}
+
+impl Checked {
+    async fn thread(&self) -> String {
+        self.e.state.db.create_thread(&self.owner.id, "Digest", "chat", None, "person").await.unwrap().id
+    }
+
+    /// The task's note, its hand-in and its check, started as a hand-in starts it.
+    async fn hand_in(&self, t: &Task) -> kwnt::db::auditor::Audit {
+        self.e.state.db.log_task_event(&t.id, "note", &self.owner.id, &json!({"note": "Weather from the met office"})).await.unwrap();
+        let t = hand_in(&self.e, t, &self.owner).await;
+        auditor::begin(&self.e.state, &t, "high_impact").await.unwrap()
+    }
+
+    /// Whether the check still waits half a second on: one that doesn't wait starts in a few
+    /// milliseconds.
+    async fn waits(&self, a: &kwnt::db::auditor::Audit) -> bool {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        self.e.state.db.get_audit(&a.id).await.unwrap().unwrap().status == "queued"
+    }
+
+    /// The prompt the challenger got for `t`, once its check has ended.
+    async fn prompt(&self, t: &Task, a: &kwnt::db::auditor::Audit) -> String {
+        for _ in 0..600 {
+            let now = self.e.state.db.get_audit(&a.id).await.unwrap().unwrap();
+            if !matches!(now.status.as_str(), "queued" | "challenge" | "rebuttal") {
+                let asked = self.asked.lock().unwrap().clone();
+                let mine = asked.into_iter().find(|p| p.contains("[Swarm Auditor]") && p.contains(&t.id));
+                return mine.unwrap_or_else(|| panic!("no challenge was sent: {now:?}"));
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("the check of {} is still running", t.id);
+    }
+}
+
+/// The check starts at the hand-in, while the owner's turn still runs: it waits for the reply that
+/// turn ends with.
+#[tokio::test]
+async fn a_check_waits_for_the_reply_of_the_turn_that_handed_in() {
+    let c = checked().await;
+    let thread = c.thread().await;
+    let chat = Chat { thread: Some(&thread), ..Default::default() };
+    chat.turn(&c.e, &c.owner, "turn-1");
+    let t = chat.working(&c.e, &c.owner, None).await;
+    chat.earlier(&c.e, &c.owner.name, "Which folder should I use?").await;
+    let a = c.hand_in(&t).await;
+    assert!(c.waits(&a).await, "the owner's turn still runs");
+    chat.line(&c.e, &c.owner.name, "THE_REPLY school run 8:10", reply_meta()).await;
+    c.e.state.turns.end_turn("turn-1");
+    let p = c.prompt(&t, &a).await;
+    assert!(p.contains("THE_REPLY school run 8:10"), "{p}");
+    assert!(!p.contains("Which folder should I use?") && !p.contains("Weather from the met office"), "{p}");
+}
+
+/// A turn that doesn't end holds the check only up to the limit; then the notes go in.
+#[tokio::test]
+async fn a_turn_that_never_ends_holds_the_check_only_up_to_the_limit() {
+    let c = checked().await;
+    assert_eq!(c.e.state.turns.reply_wait(), Duration::from_secs(120));
+    c.e.state.turns.set_reply_wait(Duration::from_secs(4));
+    let thread = c.thread().await;
+    let chat = Chat { thread: Some(&thread), ..Default::default() };
+    chat.turn(&c.e, &c.owner, "turn-1");
+    let t = chat.working(&c.e, &c.owner, None).await;
+    let a = c.hand_in(&t).await;
+    assert!(c.waits(&a).await, "the owner's turn still runs");
+    let p = c.prompt(&t, &a).await;
+    assert!(p.contains("Note on the task: Weather from the met office"), "{p}");
+    assert!(c.e.state.turns.has_turn("turn-1"), "the turn itself goes on");
+    assert_eq!(c.e.state.db.get_task(&t.id).await.unwrap().unwrap().state, "review", "and the task stays where it was");
+}
+
+/// A stopped turn lets the check go on with the notes, and one check that waits holds up no other.
+#[tokio::test]
+async fn a_waiting_check_holds_up_no_other_and_ends_with_a_stopped_turn() {
+    let c = checked().await;
+    let (first, second) = (c.thread().await, c.thread().await);
+    let chat = Chat { thread: Some(&first), ..Default::default() };
+    chat.turn(&c.e, &c.owner, "turn-1");
+    let t = chat.working(&c.e, &c.owner, None).await;
+    let a = c.hand_in(&t).await;
+    assert!(c.waits(&a).await, "the owner's turn still runs");
+
+    let other = Chat { thread: Some(&second), ..Default::default() }.working(&c.e, &c.owner, None).await;
+    let b = c.hand_in(&other).await;
+    c.prompt(&other, &b).await;
+    assert_eq!(c.e.state.db.get_audit(&a.id).await.unwrap().unwrap().status, "queued", "the first one still waits");
+
+    chat.line(&c.e, &c.owner.name, "Stopped. You stopped this reply.", Some(json!({"kind": "stopped_by_person"}))).await;
+    c.e.state.turns.end_turn("turn-1");
+    let p = c.prompt(&t, &a).await;
+    assert!(p.contains("Note on the task: Weather from the met office") && !p.contains("You stopped this reply"), "{p}");
+}
+
+/// A task that left review while its check waited is skipped, as before.
+#[tokio::test]
+async fn a_task_sent_back_while_its_check_waits_is_skipped() {
+    let c = checked().await;
+    let thread = c.thread().await;
+    let chat = Chat { thread: Some(&thread), ..Default::default() };
+    chat.turn(&c.e, &c.owner, "turn-1");
+    let t = chat.working(&c.e, &c.owner, None).await;
+    let a = c.hand_in(&t).await;
+    assert!(c.waits(&a).await, "the owner's turn still runs");
+    assert!(c.e.state.db.move_task(&t.id, "review", "ready", "person", &TaskChange::default()).await.unwrap());
+    c.e.state.turns.end_turn("turn-1");
+    assert_eq!(ended(&c.e.state, &a.id).await.status, "skipped");
+    assert!(!c.asked.lock().unwrap().iter().any(|p| p.contains("[Swarm Auditor]")), "no check ran");
+}
+
+/// Only the turn that handed the task in is waited for: not the owner's turn in another chat, one
+/// that began after the hand-in, an audit turn or another bot's; nor any for a mission task the
+/// runner did.
+#[tokio::test]
+async fn a_check_waits_for_no_other_turn() {
+    let c = checked().await;
+    let (thread, elsewhere) = (c.thread().await, c.thread().await);
+    let chat = Chat { thread: Some(&thread), ..Default::default() };
+    let turns = &c.e.state.turns;
+    let stranger = bot(&c.e, "Stranger").await;
+    Chat { thread: Some(&elsewhere), ..Default::default() }.turn(&c.e, &c.owner, "elsewhere");
+    chat.turn(&c.e, &stranger, "another-bots");
+    let audit = chat.turn(&c.e, &c.owner, "audit");
+    turns.set_turn(ActiveTurn { purpose: Some("audit".into()), ..audit.clone() });
+    turns.set_turn(ActiveTurn { turn_id: "later".into(), since: chrono::Utc::now() + chrono::Duration::hours(1), ..audit });
+    let t = chat.working(&c.e, &c.owner, None).await;
+    let a = c.hand_in(&t).await;
+    c.prompt(&t, &a).await;
+
+    let mission = NewMission {
+        title: "M".into(),
+        goal: "G".into(),
+        status: "active".into(),
+        lead_kwant_id: c.owner.id.clone(),
+        workspace_path: c.e._tmp.path().join("m").to_string_lossy().into(),
+        created_by: "person".into(),
+        ..Default::default()
+    };
+    let mission = c.e.state.db.create_mission(&SpaceId::new(c.owner.space_id.as_str()), &mission).await.unwrap().id;
+    chat.turn(&c.e, &c.owner, "in-the-chat");
+    let t = chat.working(&c.e, &c.owner, Some(&mission)).await;
+    let a = c.hand_in(&t).await;
+    let p = c.prompt(&t, &a).await;
+    assert!(p.contains("Note on the task: Weather from the met office"), "{p}");
+    assert!(turns.has_turn("in-the-chat"));
+}
+
+/// A secret in the reply is masked, also one the cut at 3000 characters goes through.
+#[tokio::test]
+async fn a_secret_in_the_owners_reply_is_masked() {
+    let e = setup().await;
+    let owner = bot(&e, "Owner").await;
+    let threads = [
+        e.state.db.create_thread(&owner.id, "Digest", "chat", None, "person").await.unwrap().id,
+        e.state.db.create_thread(&owner.id, "Long digest", "chat", None, "person").await.unwrap().id,
+    ];
+    let chat = Chat { thread: Some(&threads[0]), ..Default::default() };
+    let t = chat.task(&e, &owner).await;
+    chat.line(&e, &owner.name, "THE_REPLY key sk-ant-abcdefghijklmnopqrstuvwxyz0123 works", reply_meta()).await;
+    let r = auditor::owner_result(&e.state, &t).await.unwrap();
+    assert!(r.starts_with("THE_REPLY key") && r.ends_with("works") && !r.contains("sk-ant"), "{r}");
+
+    // Its first 8 characters are the last before the cut: too short to look like a key by themselves
+    let chat = Chat { thread: Some(&threads[1]), ..Default::default() };
+    let long = format!("{}a sk-ant-abcdefghijklmnopqrstuvwxyz0123 and more", "word ".repeat(598));
+    let t = chat.task(&e, &owner).await;
+    chat.line(&e, &owner.name, &long, reply_meta()).await;
+    let r = auditor::owner_result(&e.state, &t).await.unwrap();
+    assert!(r.starts_with("word word") && !r.contains("sk-ant"), "{}", &r[r.len() - 40..]);
+    assert!(r.chars().count() <= 3001, "still cut at 3000 characters: {}", r.chars().count());
+}
+
+/// A made-up key, put together here so no scanner takes it for a real one.
+fn made_up_key() -> String {
+    ["sk", "ant", "abcdefghijklmnopqrstuvwxyz0123"].join("-")
+}
+
+/// `cut - 8` characters, then [`made_up_key`]: its first 8 are the last before a cut at `cut`, too
+/// short to look like a key by themselves.
+fn key_across(cut: usize) -> String {
+    let before = format!("{}a ", "word ".repeat((cut - 10) / 5));
+    assert_eq!(before.len(), cut - 8);
+    format!("{before}{} and more", made_up_key())
+}
+
+/// A note is tidied before it is cut at 600 characters, as a reply is.
+#[tokio::test]
+async fn a_long_note_is_tidied_before_it_is_cut() {
+    let e = setup().await;
+    let owner = bot(&e, "Owner").await;
+    let t = Chat { channel: Some(&e.general), ..Default::default() }.task(&e, &owner).await;
+    e.state.db.log_task_event(&t.id, "note", &owner.id, &json!({"note": key_across(600)})).await.unwrap();
+    let r = auditor::owner_result(&e.state, &t).await.unwrap();
+    assert!(r.starts_with("Note on the task: word word") && !r.contains("sk-"), "{}", &r[r.len() - 40..]);
+    assert!(r.chars().count() <= "Note on the task: ".len() + 601, "still cut at 600 characters: {}", r.chars().count());
+}
+
+/// Notes without anything to tidy read as before: a short one whole, a long one cut at 600.
+#[tokio::test]
+async fn short_and_long_notes_read_as_before() {
+    let e = setup().await;
+    let owner = bot(&e, "Owner").await;
+    let t = Chat { channel: Some(&e.general), ..Default::default() }.task(&e, &owner).await;
+    for note in ["Exported 42 rows".to_string(), "word ".repeat(200)] {
+        e.state.db.log_task_event(&t.id, "note", &owner.id, &json!({"note": note})).await.unwrap();
+    }
+    let expected = format!("Note on the task: Exported 42 rows\n\nNote on the task: {}…", "word ".repeat(120));
+    assert_eq!(auditor::owner_result(&e.state, &t).await, Some(expected));
+}
+
+impl Checked {
+    /// The question the owner got after a challenge with `risks`.
+    async fn owners_question(&self, risks: Value) -> String {
+        let thread = self.thread().await;
+        let t = Chat { thread: Some(&thread), ..Default::default() }.task(&self.e, &self.owner).await;
+        // The challenger's turn stays open until its risks are in
+        let shut = self.gate.write().await;
+        let a = auditor::begin(&self.e.state, &t, "manual").await.unwrap();
+        let mut left = 300;
+        while self.e.state.db.get_audit(&a.id).await.unwrap().unwrap().status != "challenge" {
+            left -= 1;
+            assert!(left > 0, "the challenge never started");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let challenger = self.e.state.db.get_kwant(&a.challenger_kwant_id).await.unwrap().unwrap();
+        let (_, err, text) = tool(&self.e, &challenger, "audit_challenge", json!({"audit_id": a.id, "risks": risks})).await;
+        assert!(!err, "{text}");
+        drop(shut);
+        self.prompt(&t, &a).await;
+        let asked = self.asked.lock().unwrap().clone();
+        asked.into_iter().find(|p| p.contains("challenged your task") && p.contains(&t.id)).expect("the owner was asked")
+    }
+}
+
+/// What the owner is asked to answer: a risk's evidence is tidied before it is cut at 400.
+#[tokio::test]
+async fn a_risks_long_evidence_is_tidied_before_it_is_cut() {
+    let c = checked().await;
+    let risks = json!([{"risk": "Rows are missing", "evidence": "Opened out.csv: 10 rows"}, {"risk": "The log is long", "evidence": key_across(400)}]);
+    let p = c.owners_question(risks).await;
+    assert!(p.contains("Rows are missing (evidence: Opened out.csv: 10 rows)"), "{p}");
+    let long = p.split("The log is long (evidence: ").nth(1).and_then(|l| l.split(')').next()).expect("the second risk");
+    assert!(long.starts_with("word word") && !long.contains("sk-"), "{long}");
+    assert!(long.chars().count() <= 401, "still cut at 400 characters: {}", long.chars().count());
+}
+
+/// So are the risk's own words, which are never cut.
+#[tokio::test]
+async fn a_risks_own_words_are_tidied_for_the_owner() {
+    let c = checked().await;
+    let risk = format!("The script prints {} on start", made_up_key());
+    let p = c.owners_question(json!([{"risk": risk, "evidence": "Ran it once"}])).await;
+    let quoted = p.split("The script prints ").nth(1).and_then(|r| r.split(" on start (evidence: Ran it once)").next()).expect("the risk");
+    assert!(!quoted.is_empty() && !quoted.contains("sk-ant"), "{quoted}");
+}
+
+/// The challenge prompt of a task of `owner` with this title, acceptance, written spec and evidence
+/// (the task's id is filled in here), and the evidence's id.
+async fn prompt_with(e: &Env, title: &str, acceptance: &str, spec: &[&str], evidence: NewEvidence) -> (String, String) {
+    let owner = bot(e, "Owner").await;
+    bot(e, "Other").await;
+    let input = NewTask {
+        title: title.into(),
+        acceptance: acceptance.into(),
+        state: "review".into(),
+        priority: 3,
+        owner_kwant_id: Some(owner.id.clone()),
+        max_attempts: 3,
+        source_kind: "person".into(),
+        created_by: "person".into(),
+        ..Default::default()
+    };
+    let t = e.state.db.create_task(&SpaceId::default_space(), &input).await.unwrap();
+    if !spec.is_empty() {
+        e.state.db.log_task_event(&t.id, auditor::SPEC_EVENT, &owner.id, &json!({"lines": spec})).await.unwrap();
+    }
+    let ev = e.state.db.add_evidence(&NewEvidence { task_id: t.id.clone(), captured_by: owner.id.clone(), ..evidence }).await.unwrap();
+    let a = open_audit(e, &t).await;
+    (auditor::challenge_prompt(&e.state, &a, &t, &owner).await, ev.id)
+}
+
+fn note(label: &str, excerpt: &str) -> NewEvidence {
+    NewEvidence { kind: "note".into(), label: label.into(), excerpt: Some(excerpt.into()), ..Default::default() }
+}
+
+/// The prompt's line for evidence `id`.
+fn evidence_line<'a>(p: &'a str, id: &str) -> &'a str {
+    p.lines().find(|l| l.starts_with(&format!("- [{id}] "))).unwrap_or_else(|| panic!("no line for {id}: {p}"))
+}
+
+/// Evidence is tidied before it is cut at 300 characters.
+#[tokio::test]
+async fn long_evidence_is_tidied_before_it_is_cut() {
+    let e = setup().await;
+    let (p, id) = prompt_with(&e, "Export", "It opens", &[], note("Log", &key_across(300))).await;
+    let quoted = evidence_line(&p, &id).split("\"Log\"").nth(1).unwrap().trim();
+    assert!(quoted.starts_with("word word") && !quoted.contains("sk-"), "{quoted}");
+    assert!(quoted.chars().count() <= 301, "still cut at 300 characters: {}", quoted.chars().count());
+    assert!(!p.contains("sk-ant"), "{p}");
+}
+
+#[tokio::test]
+async fn short_evidence_is_tidied() {
+    let e = setup().await;
+    let (p, id) = prompt_with(&e, "Export", "It opens", &[], note("Log", &format!("Ran with {} fine", made_up_key()))).await;
+    let line = evidence_line(&p, &id);
+    assert!(line.contains("Ran with ") && line.ends_with(" fine") && !p.contains("sk-ant"), "{p}");
+}
+
+#[tokio::test]
+async fn an_evidence_label_is_tidied() {
+    let e = setup().await;
+    let (p, id) = prompt_with(&e, "Export", "It opens", &[], note(&format!("Log of {}", made_up_key()), "42 rows")).await;
+    let line = evidence_line(&p, &id);
+    assert!(line.contains("\"Log of ") && line.ends_with("42 rows") && !p.contains("sk-ant"), "{p}");
+}
+
+#[tokio::test]
+async fn an_evidence_link_is_tidied() {
+    let e = setup().await;
+    let link = format!("https://example.com/report?run={}&page=2", made_up_key());
+    let (p, id) = prompt_with(&e, "Export", "It opens", &[], NewEvidence { kind: "url".into(), label: "Report".into(), uri: Some(link), ..Default::default() }).await;
+    let line = evidence_line(&p, &id);
+    assert!(line.contains("https://example.com/report?run=") && line.contains("&page=2") && !p.contains("sk-ant"), "{p}");
+}
+
+#[tokio::test]
+async fn an_evidence_path_is_tidied() {
+    let e = setup().await;
+    let path = format!("out/{}.txt", made_up_key());
+    let (p, id) = prompt_with(&e, "Export", "It opens", &[], NewEvidence { kind: "file".into(), label: "Report".into(), path: Some(path), ..Default::default() }).await;
+    let line = evidence_line(&p, &id);
+    assert!(line.contains("\"Report\" out/") && line.contains(".txt") && !p.contains("sk-ant"), "{p}");
+}
+
+#[tokio::test]
+async fn a_title_is_tidied() {
+    let e = setup().await;
+    let (p, _) = prompt_with(&e, &format!("Export with {} today", made_up_key()), "It opens", &[], note("Log", "42 rows")).await;
+    assert!(p.contains("\"Export with ") && p.contains(" today\"") && !p.contains("sk-ant"), "{p}");
+}
+
+/// Quoted twice: whole, and line by line with each line cut at 300. A value on the line after its
+/// name is tidied in both.
+#[tokio::test]
+async fn acceptance_lines_are_tidied() {
+    let e = setup().await;
+    let acceptance = format!("It opens\n{}\nThe password:\ntulip7\nIt closes", key_across(300));
+    let (p, _) = prompt_with(&e, "Export", &acceptance, &[], note("Log", "42 rows")).await;
+    assert!(p.contains("Acceptance: It opens\nword word") && p.contains("\n1. It opens\n2. word word"), "{p}");
+    assert!(p.contains("\n3. The password:\n4. ") && p.contains("\n5. It closes\n"), "{p}");
+    assert!(!p.contains("sk-ant") && !p.contains("tulip7"), "{p}");
+    let second = p.lines().find_map(|l| l.strip_prefix("2. ")).unwrap();
+    assert!(second.chars().count() <= 301, "still cut at 300 characters: {}", second.chars().count());
+}
+
+#[tokio::test]
+async fn written_spec_lines_are_tidied() {
+    let e = setup().await;
+    let line = format!("Runs with {} set", made_up_key());
+    let (p, _) = prompt_with(&e, "Export", "It opens", &["Has a header", &line, "Two\nrows", "Closes"], note("Log", "42 rows")).await;
+    assert!(p.contains("\n1. Has a header\n2. Runs with ") && p.contains(" set\n3. Two\nrows\n4. Closes\n"), "{p}");
+    assert!(!p.contains("sk-ant"), "{p}");
+}
+
+/// Ordinary words, links and paths are quoted as they are, and the challenger can name the evidence
+/// by the id it was given.
+#[tokio::test]
+async fn ordinary_evidence_reads_as_before_and_can_be_named() {
+    let e = setup().await;
+    auditor_on(&e, 5).await;
+    let commit = "https://example.com/kwant/commit/2261d6e3ae89dafa020e04abbbeebda2e7358e4e?tab=files#L10";
+    let paths = ["out/report_2026_12_28.csv", "shots/9f86d081884c7d659a2feaa0c55ad015.png", "/srv/runs/71579df3-4d9b-4edc-9d88-20e540399f9c/My log.txt"];
+    let excerpt = format!("Exported 42 rows to out/report.csv; the key point: it opens. See {commit}, then task 71579df3-4d9b-4edc-9d88-20e540399f9c.");
+    let acceptance = format!("- The export opens\n- It matches {commit}");
+    let (p, id) = prompt_with(&e, "Ship the export", &acceptance, &["A header row", "Rows as in out/report.csv"], note("Export log", &excerpt)).await;
+    assert_eq!(evidence_line(&p, &id), format!("- [{id}] note \"Export log\"  {excerpt}"));
+    assert!(p.contains("\"Ship the export\", done by Owner") && p.contains(&format!("Acceptance: {acceptance}\n")), "{p}");
+    assert!(p.contains("\n1. A header row\n2. Rows as in out/report.csv\n"), "{p}");
+
+    let owner = bot(&e, "Second owner").await;
+    let t = task(&e, Some(&owner), 3, "review").await;
+    let mut ids = Vec::new();
+    let link = NewEvidence { kind: "url".into(), uri: Some(commit.into()), ..Default::default() };
+    let files = paths.map(|path| NewEvidence { kind: "file".into(), path: Some(path.into()), ..Default::default() });
+    for (ev, at) in std::iter::once((link, commit)).chain(files.into_iter().zip(paths)) {
+        let ev = e.state.db.add_evidence(&NewEvidence { task_id: t.id.clone(), label: "Report".into(), captured_by: owner.id.clone(), ..ev }).await.unwrap();
+        ids.push((ev.id, ev.kind, at));
+    }
+    let a = open_audit(&e, &t).await;
+    let p = auditor::challenge_prompt(&e.state, &a, &t, &owner).await;
+    for (id, kind, at) in &ids {
+        assert_eq!(evidence_line(&p, id), format!("- [{id}] {kind} \"Report\" {at} "));
+    }
+    let challenger = e.state.db.get_kwant(&a.challenger_kwant_id).await.unwrap().unwrap();
+    let named: Vec<&String> = ids.iter().map(|(id, ..)| id).collect();
+    let risks = json!([{"risk": "Rows are missing", "evidence": "Opened the report", "evidence_ids": named}]);
+    let (_, err, text) = tool(&e, &challenger, "audit_challenge", json!({"audit_id": a.id, "risks": risks})).await;
+    assert!(!err, "{text}");
+}
+
+/// Ordinary long evidence is cut at 300 characters, as before.
+#[tokio::test]
+async fn long_ordinary_evidence_is_cut_as_before() {
+    let e = setup().await;
+    let (p, id) = prompt_with(&e, "Export", "It opens", &[], note("Log", &"word ".repeat(100))).await;
+    assert_eq!(evidence_line(&p, &id), format!("- [{id}] note \"Log\"  {}…", "word ".repeat(60)));
+}
+
+impl Checked {
+    /// A "worked ahead" post in `chat` and its task, saved as a run saves them.
+    async fn worked_ahead(&self, chat: &Chat<'_>, text: &str) -> (Task, String) {
+        let (db, owner) = (&self.e.state.db, &self.owner);
+        let place = (chat.channel.map(String::from), chat.direct.map(String::from), chat.thread.map(String::from));
+        let context = chat.channel.or(chat.thread).or(chat.direct).unwrap();
+        let run = db.start_work_ahead_run(&SpaceId::new(owner.space_id.as_str()), context, &owner.id, "2026-12-28").await.unwrap();
+        let post = chat.line(&self.e, &owner.name, text, Some(json!({"kind": "work_ahead", "run_id": run.id}))).await;
+        db.finish_work_ahead_run(&run.id, "posted", Some(&post), 0).await.unwrap();
+        kwnt::server::missions::listener::on_work_ahead_posted(&self.e.state, owner, place, &run.id, text).await;
+        let t = db.task_by_source("work_ahead", &run.id).await.unwrap().expect("a task for the post");
+        assert_eq!(t.state, "review");
+        (t, post)
+    }
+
+    /// The prompt of a check of `t` the person starts.
+    async fn persons_check(&self, t: &Task) -> String {
+        person(&self.e, "POST", &format!("/api/tasks/{}/audit", t.id), None).await;
+        let a = self.e.state.db.audits_of(&t.id).await.unwrap().remove(0);
+        assert_eq!(a.trigger, "manual");
+        self.prompt(t, &a).await
+    }
+}
+
+/// A "worked ahead" task is created in review, so no turn hands it in: a check the person starts
+/// later reads the post, not what the bot answered in that chat since. A normal task's check still
+/// reads the reply.
+#[tokio::test]
+async fn a_check_of_a_worked_ahead_task_reads_the_post_not_a_later_reply() {
+    let c = checked().await;
+    let (first, second) = (c.thread().await, c.thread().await);
+    let chat = Chat { thread: Some(&first), ..Default::default() };
+    let (t, _) = c.worked_ahead(&chat, "THE_POST\nThree dinners for the week").await;
+    chat.line(&c.e, &c.owner.name, "Sure, lunch at 12 works.", reply_meta()).await;
+    let p = c.persons_check(&t).await;
+    assert!(!p.contains("Sure, lunch at 12 works."), "{p}");
+    assert!(p.contains("Three dinners for the week"), "{p}");
+
+    let chat = Chat { thread: Some(&second), ..Default::default() };
+    let t = chat.task(&c.e, &c.owner).await;
+    chat.line(&c.e, &c.owner.name, "THE_REPLY school run 8:10", reply_meta()).await;
+    assert!(c.persons_check(&t).await.contains("THE_REPLY school run 8:10"));
+}
+
+/// With the post gone there is no result: still not the later reply.
+#[tokio::test]
+async fn a_worked_ahead_task_without_its_post_has_no_result() {
+    let c = checked().await;
+    let thread = c.thread().await;
+    let chat = Chat { thread: Some(&thread), ..Default::default() };
+    let (t, post) = c.worked_ahead(&chat, "THE_POST").await;
+    chat.line(&c.e, &c.owner.name, "Sure, lunch at 12 works.", reply_meta()).await;
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", c.e._tmp.path().join("data/kwnt.db").display())).await.unwrap();
+    let n = sqlx::query("DELETE FROM messages WHERE id = ?").bind(&post).execute(&pool).await.unwrap();
+    assert_eq!(n.rows_affected(), 1);
+    assert_eq!(auditor::owner_result(&c.e.state, &t).await, None);
+}
+
+/// One the person sent back and the bot did again is like any other task: the reply of the turn that
+/// handed it in counts, not the old post.
+#[tokio::test]
+async fn a_worked_ahead_task_done_again_quotes_its_new_reply() {
+    let c = checked().await;
+    let thread = c.thread().await;
+    let chat = Chat { thread: Some(&thread), ..Default::default() };
+    let (t, _) = c.worked_ahead(&chat, "THE_POST").await;
+    let db = &c.e.state.db;
+    assert!(db.move_task(&t.id, "review", "ready", "person", &TaskChange::default()).await.unwrap());
+    let t = db.claim_task(&t.id, &c.owner.id, Some("turn-1"), None, 600_000, false, &c.owner.id).await.unwrap().unwrap();
+    let t = hand_in(&c.e, &t, &c.owner).await;
+    chat.line(&c.e, &c.owner.name, "THE_REPLY five dinners", reply_meta()).await;
+    assert_eq!(auditor::owner_result(&c.e.state, &t).await.as_deref(), Some("THE_REPLY five dinners"));
+}
+
+/// Two bots of one space with the same name: a line under it could be either's, so none is quoted.
+#[tokio::test]
+async fn a_reply_two_bots_could_have_written_is_not_quoted() {
+    let e = setup().await;
+    let owner = bot(&e, "Owner").await;
+    let chat = Chat { channel: Some(&e.general), ..Default::default() };
+    let t = chat.task(&e, &owner).await;
+    chat.line(&e, &owner.name, "THE_REPLY school run 8:10", reply_meta()).await;
+    assert_eq!(auditor::owner_result(&e.state, &t).await.as_deref(), Some("THE_REPLY school run 8:10"));
+    let twin = bot(&e, "Owner").await;
+    chat.line(&e, &twin.name, "TWINS_REPLY", reply_meta()).await;
+    assert_eq!(auditor::owner_result(&e.state, &t).await, None);
+}
+
+/// The brief a lead gave a teammate opens the hand-off's thread under the lead's name: it is the
+/// question, not the lead's answer.
+#[tokio::test]
+async fn a_brief_the_owner_gave_a_teammate_is_not_its_reply() {
+    let e = setup().await;
+    let (lead, helper) = (bot(&e, "Lead").await, bot(&e, "Helper").await);
+    let handed = NewDelegation {
+        lead_kwant_id: lead.id.clone(),
+        specialist_kwant_id: helper.id.clone(),
+        origin_channel_id: Some(e.general.clone()),
+        origin_kwant_id: None,
+        origin_thread_id: None,
+        team_id: None,
+        task: "THE_BRIEF export the rows".into(),
+        title: "Export".into(),
+        continue_lead: false,
+        depth: 1,
+        follow_up_at: None,
+    };
+    let (thread, _) = e.state.db.create_delegation(&handed).await.unwrap();
+    let chat = Chat { thread: Some(&thread.id), ..Default::default() };
+    let t = chat.task(&e, &lead).await;
+    chat.line(&e, &lead.name, "THE_BRIEF export the rows", None).await;
+    assert_eq!(auditor::owner_result(&e.state, &t).await, None);
+    chat.line(&e, &lead.name, "THE_REPLY exported 42 rows", reply_meta()).await;
+    assert_eq!(auditor::owner_result(&e.state, &t).await.as_deref(), Some("THE_REPLY exported 42 rows"));
 }
 
 /// Audit cards nobody answers are closed when their stage ends or kwant restarts, so none sits
