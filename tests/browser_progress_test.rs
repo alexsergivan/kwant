@@ -362,9 +362,12 @@ async fn every_page_is_checked_before_enter_in_time() {
         assert_eq!(signals["card_fields"], 1, "{page}: {signals}");
         answers(page, &ctrl).await;
     }
-    // With no telling what has the focus, Enter asks
+    // Enter in a card field asks, whatever the page says has the focus
+    let card = "(() => { const d = document.querySelector('iframe') ? one.contentDocument : document; const c = d.createElement('input'); \
+        c.autocomplete = 'cc-number'; d.body.append(c); c.focus() })()";
     for page in ["focus-roots", "focus-frames"] {
         let ctrl = open(&e, &format!("{base}/loop/{page}")).await;
+        ctrl.send_cdp_command("Runtime.evaluate", json!({"expression": card})).await.unwrap();
         let signals = in_time(page, ctrl.payment_signals(None)).await.expect(page);
         assert!(enter_asks(page, signals.clone()).is_some(), "{page}: {signals}");
         answers(page, &ctrl).await;
@@ -575,7 +578,8 @@ async fn a_page_that_is_still_busy_takes_no_enter() {
     let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
     let ctrl = open(&e, &format!("{}/loop/in/0", serve().await)).await;
     answers_in_3_seconds(&e);
-    run(&ctrl, &format!("{STUCK}; window.stuck = true")).await;
+    run(&ctrl, "setTimeout(() => { const from = Date.now(); while (Date.now() - from < 12000); }, 100)").await;
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     let check = in_time("check", ctrl.payment_signals(None)).await;
     assert!(matches!(check, Err(BrowserError::Timeout)), "{check:?}");
     let enter = in_time("enter", ctrl.interact_key("Enter", None)).await;
