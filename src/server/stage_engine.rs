@@ -46,7 +46,8 @@
 //!   instead of asking for a yes ([`never_block`]), and a yes on the bot's own card finishes the
 //!   step. An untouched change is replaced after [`UNTOUCHED_STALE_MINUTES`]. When a step is "now"
 //!   and nothing runs for [`IDLE_MINUTES`], the watchdog ([`drive`]) gives its bot a turn, at most
-//!   [`MAX_NUDGES`] times, then marks the change Stuck; a failed turn gets one quick retry. A review
+//!   [`MAX_NUDGES`] times, then marks the change Stuck; a failed turn gets one quick retry, and one its
+//!   model declined gets no other turn: the change is Stuck at once ([`step_declined`]). A review
 //!   with critical or important findings sends the Build back, up to [`MAX_REVIEW_ROUNDS`] rounds.
 //!
 //! `GET /api/teams/:id/changes` ([`list`]) lists a team's changes for the person;
@@ -2047,6 +2048,17 @@ fn settle_drive(c: &mut Change) {
     }
 }
 
+/// Whether the person wrote `m` after `asked_at`: by its time, which is saved in whole seconds, or
+/// because it is still the newest line of `chat`.
+async fn written_since(state: &AppState, chat: &str, m: &Message, asked_at: chrono::DateTime<chrono::Utc>) -> bool {
+    m.created_at.is_some_and(|at| at >= asked_at) || is_newest(state, chat, m).await
+}
+
+/// Whether `m` is the newest line of `chat`: a message that waited for its bot's reply isn't.
+async fn is_newest(state: &AppState, chat: &str, m: &Message) -> bool {
+    state.db.list_messages(chat, 1).await.is_ok_and(|newest| newest.last().is_some_and(|n| n.id == m.id))
+}
+
 /// What a turn's prompt gets from the stage engine: the "[Framework step]" block when `kwant`
 /// wears the change's current step, else nothing. Starts the change for a person's message that
 /// asks for one (`person`: that message; `asks_change`: it asks for a change), and moves the steps
@@ -2067,6 +2079,13 @@ pub(super) async fn before_turn(scope: &TurnScope, kwant: &Kwant, person: Option
     let asks_change = asks_change && person.is_none_or(|m| {
         !standing_rule(&m.text) && !landing_request(&m.text) && !crate::router::delivery::words_for_the_chat(&m.text)
     });
+    // One that waited for the reply of another bot than the lead starts none either: that bot has the
+    // request, and the lead would be started on it as well
+    let asks_change = asks_change
+        && match person {
+            Some(m) if kwant.id != tt.team.lead_kwant_id => is_newest(state, &tt.context_id, m).await,
+            _ => true,
+        };
     if let Some(msg) = person {
         if let Some(mut old) = open.take_if(|c| replaceable(c, chrono::Utc::now()) && asks_change) {
             end_change(state, &mut old, false).await;
@@ -2097,6 +2116,12 @@ pub(super) async fn before_turn(scope: &TurnScope, kwant: &Kwant, person: Option
     };
     let (method, _) = resolve(&c.framework_id);
     let hats = hats_of(method, &c, &tt.members);
+    // A message that waited for this bot's reply may be from before the step asked the person: then
+    // it answers nothing here
+    let person = match (person, c.gate.as_ref()) {
+        (Some(m), Some(g)) if !written_since(state, &tt.context_id, m, g.asked_at).await => None,
+        _ => person,
+    };
     let mut moved = settle(state, &mut c, method).await;
     // #1784: a card answered elsewhere let the next step start; a turn the person's own message
     // started needs no other (it's theirs to carry on)
@@ -2369,20 +2394,27 @@ pub(super) async fn after_turn(scope: &TurnScope, kwant: &Kwant, reply: &str, re
 /// framework-runs-itself: whether the person said yes, since `c` last moved, on a card the lead or
 /// the current step's bot asked in the change's chat. In `never` that is the step's approval:
 /// the bot asked although nothing waits for it, and the person agreed. `taken` is a card whose
-/// answer already did something.
+/// answer already did something. A question kwant answered from the person's standing yes to updates
+/// (`super::standing_yes`) is no yes to the step, nor is one where that can't be read.
 async fn card_yes(state: &AppState, c: &Change, method: &Method, hats: &[Hat], taken: Option<&str>) -> bool {
     let Some(now) = c.now_index() else {
         return false;
     };
     let doer = wearer(method, hats, &c.lead_bot_id, &c.steps[now].id);
     let answered = state.db.list_questions(Some("answered"), Some(&c.context_id), None).await.unwrap_or_default();
-    answered.iter().any(|q| {
+    let yeses = answered.iter().filter(|q| {
         Some(q.id.as_str()) != taken
             && (q.kwant_id == c.lead_bot_id || q.kwant_id == doer)
             && q.answered_at.is_some_and(|t| t > c.updated_at)
             && asks_approval(&q.question)
             && q.answer.as_deref().is_some_and(says_yes)
-    })
+    });
+    for q in yeses {
+        if !state.db.answered_by_kwant(&q.id).await.unwrap_or(true) {
+            return true;
+        }
+    }
+    false
 }
 
 /// A card that asks the person to sign off the step's work ("Approve the design?", "OK to move on
@@ -2592,15 +2624,24 @@ pub enum DriveCall {
     Wait,
     /// Give the step's bot a turn; `retry`: its last turn failed and this is its one quick retry.
     Nudge { retry: bool },
-    /// The step had its nudges and is still "now": the change shows Stuck and nudging stops.
+    /// The step had its nudges and is still "now", or its model declined it: the change shows Stuck
+    /// and nudging stops.
     Stuck,
 }
 
 /// The watchdog's call on `c` at `now`. `idle_since`: when anything last happened in the change's
 /// chat (its last message, or the change's last move). `failed`: the chat's last message is a
-/// failed turn. `busy`: a turn runs, a hand-off is open, a card or question waits, the person
-/// stopped the work, or the person is mid-conversation. Pure, so the timings are tested as is.
-pub fn drive_call(c: &Change, idle_since: chrono::DateTime<chrono::Utc>, now: chrono::DateTime<chrono::Utc>, failed: bool, busy: bool) -> DriveCall {
+/// failed turn. `declined`: the step's bot was declined on it ([`step_declined`]), so another turn
+/// would only ask the same again. `busy`: a turn runs, a hand-off is open, a card or question waits,
+/// the person stopped the work, or the person is mid-conversation. Pure, so the timings are tested as is.
+pub fn drive_call(
+    c: &Change,
+    idle_since: chrono::DateTime<chrono::Utc>,
+    now: chrono::DateTime<chrono::Utc>,
+    failed: bool,
+    declined: bool,
+    busy: bool,
+) -> DriveCall {
     if busy || c.closed_at.is_some() || pending(c).is_some() {
         return DriveCall::Wait;
     }
@@ -2612,6 +2653,9 @@ pub fn drive_call(c: &Change, idle_since: chrono::DateTime<chrono::Utc>, now: ch
     let (nudges, last, retried, stuck) = if same { (d.nudges, d.last_nudge_at, d.retried, d.stuck_at.is_some()) } else { (0, None, false, false) };
     if stuck {
         return DriveCall::Wait;
+    }
+    if declined {
+        return DriveCall::Stuck;
     }
     let since = last.map_or(idle_since, |l| l.max(idle_since));
     let retry = failed && !retried;
@@ -2640,16 +2684,21 @@ fn nudged(c: &mut Change, at: chrono::DateTime<chrono::Utc>, retry: bool) {
     c.drive.retried |= retry;
 }
 
-/// The step that is "now" stays put after its last nudge: the change is stuck, with one plain line.
-fn mark_stuck(c: &mut Change, method: &Method, at: chrono::DateTime<chrono::Utc>, failed: bool) {
+/// The step that is "now" stays put after its last nudge, or the model of the bot named `declined`
+/// declined it: the change is stuck, with one plain line.
+fn mark_stuck(c: &mut Change, method: &Method, at: chrono::DateTime<chrono::Utc>, failed: bool, declined: Option<&str>) {
     let Some(i) = c.now_index() else {
         return;
     };
     let step = stage(method, &c.steps[i].id).map_or_else(|| c.steps[i].id.clone(), |s| s.label.clone());
-    let why = if failed { "its last turn failed" } else { "it didn't end with `Done:`" };
+    let line = match declined {
+        Some(bot) => format!("{bot}'s model declined the {step} step. To go on, write in the chat and word it differently."),
+        None if failed => format!("The {step} step isn't done: the last of {MAX_NUDGES} more tries failed. To go on, write in the chat."),
+        None => format!("The {step} step isn't done after {MAX_NUDGES} more tries. To go on, write in the chat what's missing."),
+    };
     c.drive.step_id = Some(c.steps[i].id.clone());
     c.drive.stuck_at = Some(at);
-    c.drive.stuck_line = Some(format!("Stuck at the {step} of “{}”: kwnt gave it {MAX_NUDGES} more turns and {why}.", c.title));
+    c.drive.stuck_line = Some(line);
 }
 
 /// The watchdog's turn for step `step` of change `title`. `yours`: the runner wears it; else it is
@@ -2755,6 +2804,33 @@ async fn checked_late(state: &AppState, c: &Change, now: chrono::DateTime<chrono
     (now - at <= day && at - c.updated_at <= limit).then_some(at)
 }
 
+/// Whether step `i` of `c`, whose next turn would be `runner`'s, was declined by that bot's model: its
+/// newest word on the step in the chat is kwant's line about it, or the result of a hand-off that failed
+/// with that line. The chat's last message isn't enough: a note of kwant's own may stand after the line,
+/// and after a hand-off the lead's reply always does, so the lead's words count only when the step is
+/// its own. Another bot's word since, or the person's, and the step isn't declined any more.
+async fn step_declined(state: &AppState, c: &Change, i: usize, runner: &Kwant, lead: &Kwant, msgs: &[Message]) -> bool {
+    let since = c.steps[i].since.unwrap_or(c.created_at);
+    let last = msgs
+        .iter()
+        .rev()
+        .take_while(|m| !super::routes::is_persons(m))
+        .find(|m| m.sender_role == "kwant" && !super::attachments::is_file_share(m) && (runner.id == lead.id || m.sender_id != lead.name));
+    // A message's time has whole seconds only
+    let Some(m) = last.filter(|m| super::routes::is_reply_by(m, &runner.name) && m.created_at.is_some_and(|t| t.timestamp() >= since.timestamp())) else {
+        return false;
+    };
+    if !has_kind(m, "delegation_result") {
+        return crate::drivers::api::is_declined(&m.text);
+    }
+    let meta = m.meta.as_deref().and_then(|x| serde_json::from_str::<serde_json::Value>(x).ok()).unwrap_or_default();
+    let Some(id) = meta["delegation_id"].as_str() else {
+        return false;
+    };
+    let ended = state.db.get_delegation(id).await.ok().flatten();
+    ended.is_some_and(|d| d.status == "failed" && d.error.as_deref().is_some_and(crate::drivers::api::is_declined))
+}
+
 /// Whether a message is a failed turn's.
 fn turn_failed(m: &Message) -> bool {
     has_kind(m, "turn_failed")
@@ -2782,7 +2858,8 @@ pub async fn drive_tick(state: &AppState) {
 /// in its chat for [`IDLE_MINUTES`] gets a turn for that step: its own bot's, else the lead's,
 /// which hands it on ("Carry on with the Build for “…”; end your reply with `Done:` …"). At most
 /// [`MAX_NUDGES`] per step, then the change shows Stuck in Needs attention and nudging stops. A
-/// failed turn gets one quick retry ([`RETRY_MINUTES`]). It reads only the database, so it carries
+/// failed turn gets one quick retry ([`RETRY_MINUTES`]); a declined step gets no turn and shows Stuck
+/// at once ([`step_declined`]), until the person writes. It reads only the database, so it carries
 /// on after a restart. Returns the changes it nudged.
 pub async fn drive(state: &AppState, now: chrono::DateTime<chrono::Utc>) -> Vec<String> {
     let mut nudged_ids = Vec::new();
@@ -2835,10 +2912,11 @@ pub async fn drive(state: &AppState, now: chrono::DateTime<chrono::Utc>) -> Vec<
         // A late Dismiss writes nothing in the chat: its quiet minutes count from the Dismiss
         let idle_since = last_at.max(checked_at).map_or(c.updated_at, |t| t.max(c.updated_at));
         let failed = msgs.last().is_some_and(turn_failed);
-        match drive_call(&c, idle_since, now, failed, busy) {
+        let declined = step_declined(state, &c, i, &runner, &lead, &msgs).await;
+        match drive_call(&c, idle_since, now, failed, declined, busy) {
             DriveCall::Wait => {}
             DriveCall::Stuck => {
-                mark_stuck(&mut c, method, now, failed);
+                mark_stuck(&mut c, method, now, failed, declined.then_some(runner.name.as_str()));
                 if let Err(e) = state.db.set_framework_change_drive(&c.change_id, &c.drive).await {
                     tracing::warn!(change = %c.change_id, "couldn't mark a change stuck: {e}");
                     continue;
@@ -2847,7 +2925,7 @@ pub async fn drive(state: &AppState, now: chrono::DateTime<chrono::Utc>) -> Vec<
                 if let Err(e) = state.db.reopen_attention("delegation", &c.change_id).await {
                     tracing::warn!(change = %c.change_id, "couldn't show a stuck change again: {e}");
                 }
-                tracing::info!(change = %c.change_id, step = %step_id, "a Framework step stayed put after its nudges: stuck");
+                tracing::info!(change = %c.change_id, step = %step_id, "a Framework step stayed put after its nudges, or was declined: stuck");
                 state.scheduler_wake.notify_one();
             }
             DriveCall::Nudge { retry } => {
@@ -3973,29 +4051,29 @@ mod tests {
         let t0 = chrono::Utc::now();
         let min = chrono::Duration::minutes;
         let mut c = change(&["done", "now", "upcoming"]);
-        assert_eq!(drive_call(&c, t0, t0 + min(9), false, false), DriveCall::Wait);
-        assert_eq!(drive_call(&c, t0, t0 + min(10), false, true), DriveCall::Wait, "something runs");
+        assert_eq!(drive_call(&c, t0, t0 + min(9), false, false, false), DriveCall::Wait);
+        assert_eq!(drive_call(&c, t0, t0 + min(10), false, false, true), DriveCall::Wait, "something runs");
         for n in 1..=MAX_NUDGES as i64 {
             let at = t0 + min(10 * n);
-            assert_eq!(drive_call(&c, t0, at, false, false), DriveCall::Nudge { retry: false }, "nudge {n}");
+            assert_eq!(drive_call(&c, t0, at, false, false, false), DriveCall::Nudge { retry: false }, "nudge {n}");
             nudged(&mut c, at, false);
-            assert_eq!(drive_call(&c, t0, at + min(9), false, false), DriveCall::Wait, "10 minutes after nudge {n}");
+            assert_eq!(drive_call(&c, t0, at + min(9), false, false, false), DriveCall::Wait, "10 minutes after nudge {n}");
         }
         assert_eq!(c.drive.nudges, 3);
         let at = t0 + min(40);
-        assert_eq!(drive_call(&c, t0, at, false, false), DriveCall::Stuck);
-        mark_stuck(&mut c, kwant(), at, false);
+        assert_eq!(drive_call(&c, t0, at, false, false, false), DriveCall::Stuck);
+        mark_stuck(&mut c, kwant(), at, false, None);
         assert_eq!(c.drive.stuck_at, Some(at));
-        assert!(c.drive.stuck_line.as_deref().is_some_and(|l| l.starts_with("Stuck at the s1 of “x”") && l.contains("didn't end with `Done:`")), "{:?}", c.drive.stuck_line);
-        assert_eq!(drive_call(&c, t0, at + min(60), false, false), DriveCall::Wait, "nudging stops");
+        assert_eq!(c.drive.stuck_line.as_deref(), Some("The s1 step isn't done after 3 more tries. To go on, write in the chat what's missing."));
+        assert_eq!(drive_call(&c, t0, at + min(60), false, false, false), DriveCall::Wait, "nudging stops");
         // The step moves on: the count starts again
         complete(&mut c, 1);
         settle_drive(&mut c);
         assert_eq!(c.drive, crate::db::framework_changes::DriveState::default());
-        assert_eq!(drive_call(&c, at, at + min(10), false, false), DriveCall::Nudge { retry: false });
+        assert_eq!(drive_call(&c, at, at + min(10), false, false, false), DriveCall::Nudge { retry: false });
         // A card waiting on the person holds it
         hold(&mut c, 2);
-        assert_eq!(drive_call(&c, at, at + min(30), false, false), DriveCall::Wait);
+        assert_eq!(drive_call(&c, at, at + min(30), false, false, false), DriveCall::Wait);
     }
 
     #[test]
@@ -4003,16 +4081,43 @@ mod tests {
         let t0 = chrono::Utc::now();
         let min = chrono::Duration::minutes;
         let mut c = change(&["now", "upcoming"]);
-        assert_eq!(drive_call(&c, t0, t0 + chrono::Duration::seconds(30), true, false), DriveCall::Wait);
-        assert_eq!(drive_call(&c, t0, t0 + min(1), true, false), DriveCall::Nudge { retry: true });
+        assert_eq!(drive_call(&c, t0, t0 + chrono::Duration::seconds(30), true, false, false), DriveCall::Wait);
+        assert_eq!(drive_call(&c, t0, t0 + min(1), true, false, false), DriveCall::Nudge { retry: true });
         nudged(&mut c, t0 + min(1), true);
         assert!(c.drive.retried);
         // It failed again: no second quick retry, the usual 10 minutes
-        assert_eq!(drive_call(&c, t0 + min(2), t0 + min(3), true, false), DriveCall::Wait);
-        assert_eq!(drive_call(&c, t0 + min(2), t0 + min(12), true, false), DriveCall::Nudge { retry: false });
+        assert_eq!(drive_call(&c, t0 + min(2), t0 + min(3), true, false, false), DriveCall::Wait);
+        assert_eq!(drive_call(&c, t0 + min(2), t0 + min(12), true, false, false), DriveCall::Nudge { retry: false });
         let mut stuck = change(&["now"]);
-        mark_stuck(&mut stuck, kwant(), t0, true);
-        assert!(stuck.drive.stuck_line.as_deref().is_some_and(|l| l.contains("its last turn failed")));
+        mark_stuck(&mut stuck, kwant(), t0, true, None);
+        assert_eq!(stuck.drive.stuck_line.as_deref(), Some("The s0 step isn't done: the last of 3 more tries failed. To go on, write in the chat."));
+    }
+
+    /// Needs you cuts a line at 200 characters: the reason and how to go on stay whole.
+    #[test]
+    fn a_long_title_cuts_nothing_off_the_stuck_line() {
+        for failed in [false, true] {
+            let mut c = change(&["now"]);
+            c.title = "Add an export of every order ".repeat(10);
+            mark_stuck(&mut c, kwant(), chrono::Utc::now(), failed, None);
+            let line = c.drive.stuck_line.unwrap();
+            assert_eq!(super::super::away::summarize(&line), line);
+        }
+    }
+
+    /// It isn't given a turn first, whatever the time is and however many it had; what holds any
+    /// other step holds it too.
+    #[test]
+    fn a_declined_step_is_stuck_at_once() {
+        let t0 = chrono::Utc::now();
+        let mut c = change(&["now", "upcoming"]);
+        assert_eq!(drive_call(&c, t0, t0, false, true, true), DriveCall::Wait, "something runs, or waits on the person");
+        assert_eq!(drive_call(&c, t0, t0, false, true, false), DriveCall::Stuck);
+        nudged(&mut c, t0, true);
+        assert_eq!(drive_call(&c, t0, t0, false, true, false), DriveCall::Stuck, "after a turn that failed for another reason too");
+        mark_stuck(&mut c, kwant(), t0, false, Some("Dev"));
+        assert_eq!(c.drive.stuck_line.as_deref(), Some("Dev's model declined the s0 step. To go on, write in the chat and word it differently."));
+        assert_eq!(drive_call(&c, t0, t0, false, true, false), DriveCall::Wait, "it is said once");
     }
 
     #[test]

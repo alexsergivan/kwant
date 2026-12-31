@@ -61,6 +61,8 @@ async fn serve() -> String {
                     "/while-loading" => WHILE_LOADING.replace("__BRIDGE__", BRIDGE),
                     "/frames" => FRAMES.to_string(),
                     "/child" => CHILD.to_string(),
+                    "/open/img" => "<!doctype html><title>open</title><img name=__kwntAppLinks id=__kwntAppLinks>".to_string(),
+                    "/open/form" => "<!doctype html><title>open</title><form name=__kwntAppLinks id=__kwntAppLinks></form>".to_string(),
                     _ => "<!doctype html><title>plain</title>".to_string(),
                 };
                 let reply = format!("HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}", page.len());
@@ -155,4 +157,29 @@ async fn frames_the_tab_opens_itself_still_load_under_the_guard() {
     let ctrl = get_or_create_browser_controller(&e.state, &e.bot.id).await.expect("local Chrome session");
     ctrl.navigate(&format!("{base}/frames")).await.unwrap();
     assert_eq!(title_becomes(&ctrl, "blob,data,srcdoc,web").await, "blob,data,srcdoc,web");
+}
+
+/// kwnt can join a page that is already open: the guard then starts in a world of its own on a page
+/// that has all its elements.
+#[tokio::test]
+async fn the_guard_sets_itself_up_on_a_page_that_is_already_open() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    let ctrl = get_or_create_browser_controller(&e.state, &e.bot.id).await.expect("local Chrome session");
+    let mut set_up = Vec::new();
+    for page in ["plain", "open/img", "open/form"] {
+        ctrl.navigate(&format!("{base}/{page}")).await.unwrap();
+        let tree = cdp(&ctrl, "Page.getFrameTree", json!({})).await;
+        let world = cdp(&ctrl, "Page.createIsolatedWorld", json!({"frameId": tree["frameTree"]["frame"]["id"], "worldName": "joined"})).await;
+        let id = &world["executionContextId"];
+        cdp(&ctrl, "Runtime.evaluate", json!({"expression": app_links::guard_js(), "contextId": id})).await;
+        let done = json!({"expression": "self.__kwntAppLinks === true", "contextId": id, "returnByValue": true});
+        set_up.push((page, cdp(&ctrl, "Runtime.evaluate", done).await["result"]["value"].clone()));
+    }
+    assert_eq!(set_up, [("plain", json!(true)), ("open/img", json!(true)), ("open/form", json!(true))]);
 }

@@ -222,7 +222,7 @@ export const BrowserSwitcherMenu: React.FC<SwitcherProps & { title: string; sub?
                   setOpen(false);
                   if (!here) onPick(e.owner);
                 }}
-                className={`w-full flex items-center gap-2 min-h-9 px-2 rounded-md text-left hover:bg-ink/[0.06] focus-visible:bg-ink/[0.08] focus-visible:outline-none`}
+                className={`w-full flex items-center gap-2 min-h-9 px-2 rounded-md text-left hover:bg-ink/[0.06] focus-visible:bg-ink/[0.08] focus-visible:-outline-offset-2`}
               >
                 <EntryIcon e={e} size={20} />
                 <span className="min-w-0 flex-1 flex items-center gap-3">

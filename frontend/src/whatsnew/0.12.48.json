@@ -1,0 +1,117 @@
+{
+  "version": "0.12.48",
+  "date": "2026-12-31",
+  "highlights": [
+    {
+      "id": "say-yes-once",
+      "title": "Say yes once",
+      "icon": "answer",
+      "text": "Said yes twice to updating the same public game, website or page? Choose \"Yes, and don't ask again\" for the next 30 days. You can take it back in the chat.",
+      "image": "say-yes-once.webp",
+      "open": null
+    },
+    {
+      "id": "buttons-that-fit-your-phone",
+      "title": "Buttons that fit your phone",
+      "icon": "phone",
+      "text": "When a bot needs you, the buttons above the message box fit on small phones, also next to Stop and with a long bot name.",
+      "image": "buttons-that-fit-your-phone.webp",
+      "open": null
+    },
+    {
+      "id": "code-checks-in-more-languages",
+      "title": "Code checks in more languages",
+      "icon": "result",
+      "text": "Before a push, Dev mode's code structure check now reads Rust, Go, C#, C and C++, PHP and Ruby too, and says what it didn't check.",
+      "image": "code-checks-in-more-languages.webp",
+      "open": null
+    },
+    {
+      "id": "red-buttons-you-can-read",
+      "title": "Red buttons you can read",
+      "icon": "approval",
+      "text": "In the light look, red buttons such as Delete, Revoke and Stop are easy to read, also with the mouse on them.",
+      "image": "red-buttons-you-can-read.webp",
+      "open": null
+    },
+    {
+      "id": "see-where-the-tab-key-is",
+      "title": "See where the Tab key is",
+      "icon": "keyboard",
+      "text": "Move through kwant with the Tab key, and you see where you are in more menus, fields and charts, and on violet buttons such as Save.",
+      "image": "see-where-the-tab-key-is.webp",
+      "open": null
+    },
+    {
+      "id": "quiz-results-that-add-up",
+      "title": "Quiz results that add up",
+      "icon": "result",
+      "text": "When nobody scores in a quiz, every screen shows the final scores instead of a winner, and players with equal scores share a place.",
+      "image": "quiz-results-that-add-up.webp",
+      "open": null
+    }
+  ],
+  "fixes": [
+    {
+      "text": "When Claude is asked too often for a moment, your bots no longer stop for an hour.",
+      "area": "models"
+    },
+    {
+      "text": "When Claude refuses your sign-in, the chat now says you are signed out and where to sign in again.",
+      "area": "models"
+    },
+    {
+      "text": "A message you send again after a lost connection arrives only once, and the bot answers it.",
+      "area": "chat"
+    },
+    {
+      "text": "Reply to a bot while it is still answering, and its next answer knows which message you meant.",
+      "area": "chat"
+    },
+    {
+      "text": "Ask for a dinner idea, a gift or a name, and you now get a plain answer without mockups.",
+      "area": "chat"
+    },
+    {
+      "text": "When a bot finishes something and asks how it looks or sounds to you, you get its answer right away.",
+      "area": "chat"
+    },
+    {
+      "text": "Stop a lead's review of a result, and it stays stopped, and the task's card says so.",
+      "area": "bots"
+    },
+    {
+      "text": "When a teammate asks you something in the team chat, its task now waits for your answer.",
+      "area": "bots"
+    },
+    {
+      "text": "In seven ready-made teams, Connect email now asks for the Gmail or Outlook app their bots can use.",
+      "area": "bots"
+    },
+    {
+      "text": "Ready-made teams now list every routine they add, with times like \"Weekdays at 8:00 AM\".",
+      "area": "bots"
+    },
+    {
+      "text": "A table in a bot's reply now stays in the open chat when the work is marked done.",
+      "area": "chat"
+    },
+    {
+      "text": "When a bot suggests a fact, Needs you now shows it once and says Confirmed after you confirm it.",
+      "area": "chat"
+    },
+    {
+      "text": "On a phone, a thread's bar shows its name and whether it is working, above Stop and Archive.",
+      "area": "chat"
+    },
+    {
+      "text": "On a phone, one tap on Stop, Archive or Direct chat is enough while you rename a thread.",
+      "area": "chat"
+    },
+    {
+      "text": "On a phone, the switch that turns an AI on or off is as easy to tap as the switches of its accounts.",
+      "area": "models"
+    }
+  ],
+  "more": 37
+}

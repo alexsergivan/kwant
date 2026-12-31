@@ -1,8 +1,9 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowUp, Check, ChevronLeft, ChevronRight, Globe, Hand, Inbox, Loader2, Play, Plug, Reply, RotateCcw, Square, type LucideIcon } from 'lucide-react';
 import type { AwayItem } from '../away';
 import { approvalLine } from '../approvals';
 import { localClock } from '../clock';
+import { useMedia } from '../useMedia';
 import {
   ACTION_LABEL,
   BUSY_LABEL,
@@ -33,8 +34,11 @@ import { useMoreBelow } from './ScrollRow';
 import { PlainMessage } from './Message';
 import type { PlainError } from '../plainWords';
 
+/** The strip is drawn but hidden: it left its ask to a card on screen (ChatView). If that ask closes, nothing fades. */
+export const StripAside = createContext(false);
+
 export interface NeedsYouStripProps {
-  /** The open asks in this chat, oldest first (`asksHere`). Nothing shows when empty. */
+  /** The open asks in this chat, in the order of its bot's row (`asksHere`). Nothing shows when empty. */
   asks: AwayItem[];
   /**
    * isolation-notice-once: messages whose card on screen already says an ask and has its Retry. Those asks aren't
@@ -58,7 +62,12 @@ export interface NeedsYouStripProps {
   onOpenInbox?: (item: AwayItem) => void;
   /** Bumped when a row was opened from the keyboard: focus moves to the strip, so its ask is read. */
   focusKey?: number;
-  /** The chat on screen; announcements only compare asks within one chat. */
+  /**
+   * The ask a tapped card or row named, set only in the render that opens the chat: the strip starts on it, or on the
+   * first when it isn't here.
+   */
+  opensOn?: string | null;
+  /** The chat on screen: another one starts at its first ask, and announcements only compare asks within one chat. */
   hereKey?: string;
   phone?: boolean;
   /**
@@ -132,6 +141,15 @@ const left = (states: AskStates, id: string): AskStates => {
   const rest = without(states, id);
   return acting || clearing || started || sent ? { ...rest, [id]: { ...FRESH, acting, clearing, started, sent } } : rest;
 };
+
+/**
+ * The ask on screen in each chat, and what its last press said. Turning a phone past 768 px draws the chat anew: the new
+ * strip mounts before the old one has cleaned up, finds this, and goes on with the same ask. After any other way out of
+ * the chat it is gone, and the strip starts at its first ask.
+ */
+const onScreenIn = new Map<string, { id: string; state?: AskState }>();
+/** A press on its way ends in the strip that sent it, so the new one doesn't wait for it. */
+const keptStates = (kept?: { id: string; state?: AskState }): AskStates => (kept?.state ? { [kept.id]: { ...kept.state, acting: false, clearing: false, started: false } } : {});
 
 /** About two lines of the ask. With less room than this for the text, the whole strip scrolls instead. */
 const MIN_TEXT_PX = 44;
@@ -227,11 +245,12 @@ const StripText: React.FC<{
  * through several. It reads the Needs-you list, not the messages, so it shows even when the ask's message
  * isn't loaded, and it goes in the same render as the sidebar row once the list drops the item.
  */
-export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCards, onAction, onDismiss, onShow, onOpenInbox, focusKey, hereKey, phone, waitTurn, elsewhere, now, sentWaitMs = SENT_WAIT_MS }) => {
+export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCards, onAction, onDismiss, onShow, onOpenInbox, focusKey, opensOn, hereKey, phone, waitTurn, elsewhere, now, sentWaitMs = SENT_WAIT_MS }) => {
   const asks = onCards?.length ? open.filter((a) => !(a.kind === 'stopped' && a.message_id && onCards.includes(a.message_id))) : open;
   const [index, setIndex] = useState(0);
-  const shownId = useRef<string | null>(null);
-  const [states, setStates] = useState<AskStates>({});
+  const [kept] = useState(() => onScreenIn.get(hereKey ?? ''));
+  const shownId = useRef<string | null>(kept?.id ?? null);
+  const [states, setStates] = useState(() => keptStates(kept));
   // A second press before the first re-renders: the state isn't set yet, so refs hold the locks, by ask.
   const actLocks = useRef(new Set<string>());
   const clearLocks = useRef(new Set<string>());
@@ -242,11 +261,15 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCard
   const hadFocus = useRef(false);
   const hadKeyFocus = useRef(false);
   const [narrow, setNarrow] = useState(false);
+  /** A phone held upright, as `max-[479px]:` in the classes below. */
+  const upright = useMedia('(max-width: 479px)');
   const [whole, setWhole] = useState(false);
 
   // Leaving: the last ask fades for 120 ms (none under reduced motion) instead of vanishing mid-read.
   const [ghost, setGhost] = useState<AwayItem[] | null>(null);
   const prevAsks = useRef<AwayItem[]>(asks);
+  const aside = useContext(StripAside);
+  const wasAside = useRef(aside);
   // chat-gap-scroll: the fade's timer lives in a ref, not in the effect's cleanup. The parent passes a new `asks`
   // array on every render, so a cleanup-owned timer was cancelled by any re-render inside the 120 ms (the stream
   // starting, the inbox refetch) and the ghost stayed mounted, invisible and full height, above the composer.
@@ -275,7 +298,8 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCard
       hadFocus.current = false;
       if (!toCard || hadKeyFocus.current) focusComposer();
     }
-    if (toCard || !motionOk()) return;
+    // A strip nobody saw doesn't come back to fade: it would take its room above the composer and move the chat.
+    if (toCard || wasAside.current || !motionOk()) return;
     setGhost(before);
     stopGhostTimer();
     ghostTimer.current = window.setTimeout(() => {
@@ -283,13 +307,32 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCard
       setGhost(null);
     }, 120);
   }, [asks]);
+  // After the effect above: it asks how the strip stood before this update.
+  useLayoutEffect(() => {
+    wasAside.current = aside;
+  }, [aside]);
 
-  const i = stripIndex(shown, shownId.current, index);
+  // Another chat starts at its first ask. In an open one the ask on screen stays, whatever arrives. While the last chat's
+  // strip fades out it is still that chat's, so its ask stays too.
+  const shownIn = useRef(hereKey);
+  const at = (id: string | null) => shown.findIndex((a) => a.id === id);
+  // The tapped ask, until the person steps on. When its own card comes on screen it leaves the strip, which then shows
+  // the first one, not a neighbour nobody chose.
+  const tapped = useRef<string | null>(null);
+  const toItsCard = !!tapped.current && shownId.current === tapped.current && at(tapped.current) < 0 && open.some((a) => a.id === tapped.current);
+  const i = opensOn && asks.length ? Math.max(0, at(opensOn)) : asks.length && (shownIn.current !== hereKey || toItsCard) ? 0 : stripIndex(shown, shownId.current, index);
   const item = shown[i];
   useEffect(() => {
     if (i !== index) setIndex(i);
   }, [i, index]);
+  useEffect(() => {
+    if (asks.length) shownIn.current = hereKey;
+  }, [asks.length, hereKey]);
   const itemId = item?.id ?? null;
+  useEffect(() => {
+    if (opensOn) tapped.current = opensOn;
+    else if (itemId !== tapped.current) tapped.current = null;
+  }, [opensOn, itemId]);
   const { acting, clearing, error, sent, started, skipped, gone, switched } = (itemId && states[itemId]) || FRESH;
   // The one place an ask's leftovers go, whether the person stepped away or the ask on screen changed by itself.
   useEffect(() => {
@@ -313,6 +356,12 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCard
   useEffect(() => () => {
     for (const timer of sentTimers.current.values()) window.clearTimeout(timer);
   }, []);
+  const onScreenState = itemId ? states[itemId] : undefined;
+  useEffect(() => {
+    if (!hereKey || !itemId) return;
+    onScreenIn.set(hereKey, { id: itemId, state: onScreenState });
+    return () => void onScreenIn.delete(hereKey);
+  }, [hereKey, itemId, onScreenState]);
   /** Notes a press on its own ask, on screen or not. */
   const note = (id: string, change: Partial<AskState>) => setStates((was) => ({ ...was, [id]: { ...(was[id] ?? FRESH), ...change } }));
 
@@ -418,7 +467,8 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCard
       </button>
     </div>
   ) : null;
-  if (!item) return away ? <>{live}{away}</> : live;
+  // The line keeps its place among the children, so it isn't drawn anew (losing its focus) as the strip above it goes.
+  if (!item) return <>{live}{null}{away}</>;
   // A Retry with nowhere to go (a failed hand-off with no board task) isn't offered (Mira's fix 3).
   const base = askAction(item);
   const action = switched ?? (base === 'retry' && !retryRoute(item) ? null : base);
@@ -537,8 +587,16 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCard
   // Neither answer is the likelier one until the person has checked: on a phone both buttons get the same width.
   const even = phone && !gone && checkBeforeRetry(item, action);
   // Below 390 px, Mark handled beside a short label: the same width for both leaves room for its whole check icon.
-  // "Answer <bot>" is too long for that, and a third button (Stop) leaves no room for it.
   const tight = phone && resolving && !gone && !stopHere;
+  // With Stop as a third button, up to 479 px: the main one has a row of its own, and the other two share the row below.
+  const twoRows = phone && upright && clearable && !!stopHere && !!action;
+  const inColumn = phone && (action === 'browser' || action === 'tools') && !gone;
+  // Beside a longer label ("Answer <bot>") below 390 px, Mark handled is only as wide as its words: the name gets the rest.
+  // From there to 479 px the name may come nearer to its button's edges before it ends in "…". The 30 px are what the usual
+  // padding and border take, so both buttons stay as wide as they were.
+  const wordsOnly = phone && !!action && !stopHere && !even && !tight && !inColumn;
+  // Beside Stop alone ("Go to the question") the main button takes a bit more of the row there.
+  const besideStop = phone && !!stopHere && !clearable && !inColumn;
   const btnH = phone ? 'h-11 text-ui' : 'h-8';
   const Icon = gone ? Inbox : started ? Check : action ? ICON[action] : null;
   const busyAct = acting && resolving;
@@ -556,6 +614,53 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCard
   const stepBtn =
     'kws-hit inline-flex items-center justify-center w-7 h-7 rounded-lg border border-hairline-strong text-zinc-200 hover:bg-ink/[0.08] disabled:opacity-40 disabled:cursor-default kw-focus';
 
+  const handledButton = clearable && (
+    <button
+      key="handled"
+      type="button"
+      data-strip-dismiss
+      disabled={clearing || leaving}
+      aria-busy={clearing || undefined}
+      aria-label={markHandledName(bot, !!item.prepush_hold)}
+      title={markHandledHint(bot, !!item.prepush_hold)}
+      onClick={(e) => void clear(e.currentTarget)}
+      className={`kw-btn-ghost ${btnH} ${phone ? 'flex-1' : ''} ${even || twoRows ? 'px-2' : tight ? 'max-[389px]:px-2' : wordsOnly ? 'max-[389px]:flex-none max-[389px]:px-2' : ''} disabled:opacity-60 disabled:cursor-default`}
+    >
+      {clearing ? <Loader2 size={13} aria-hidden="true" className="kw-dict-spin shrink-0" /> : <Check size={13} aria-hidden="true" className={even || twoRows ? 'shrink-0' : tight ? 'max-[389px]:shrink-0' : wordsOnly ? 'max-[389px]:hidden' : undefined} />}
+      {clearing ? (phone ? 'Marking…' : 'Marking handled…') : MARK_HANDLED}
+    </button>
+  );
+  const stopButton = stopHere && (
+    <button
+      key="stop"
+      type="button"
+      data-strip-stop=""
+      disabled={leaving}
+      onClick={stopHere.onStop}
+      className={`kw-btn-ghost ${btnH} ${phone ? 'flex-1' : ''} ${twoRows ? 'px-2' : ''} whitespace-nowrap disabled:opacity-60 disabled:cursor-default`}
+    >
+      <Square size={10} aria-hidden="true" className="fill-current shrink-0" />
+      {stopHere.stopLabel || 'Stop'}
+    </button>
+  );
+  const mainButton = action && (
+    <button
+      key="main"
+      ref={actionRef}
+      type="button"
+      data-strip-action={gone ? 'inbox' : action}
+      disabled={busyAct || started || clearing || leaving}
+      aria-busy={busyAct || undefined}
+      aria-label={gone ? 'Open in Inbox' : actionName(action, bot)}
+      aria-describedby={`${lineId} ${hintId}`}
+      onClick={(e) => void act(e.currentTarget)}
+      // Neither button is filled until the person has checked: Retry could send it a second time.
+      className={`${!gone && checkBeforeRetry(item, action) ? 'kw-btn-ghost' : 'kw-btn-primary'} ${btnH} ${twoRows ? 'min-w-0 basis-full' : even ? 'flex-1 px-2' : phone ? `flex-[1.4] ${tight ? 'max-[389px]:flex-1 max-[389px]:px-2' : wordsOnly ? 'max-[479px]:min-w-0 max-[479px]:basis-[30px] max-[479px]:px-[3px] max-[389px]:px-1.5' : besideStop ? 'max-[389px]:flex-[1.7]' : ''}` : ''} whitespace-nowrap`}
+    >
+      {busyAct ? <Loader2 size={14} aria-hidden="true" className="kw-dict-spin shrink-0" /> : Icon && <Icon size={14} aria-hidden="true" className="shrink-0" />}
+      {upright && action === 'reply' && !gone ? <span className="min-w-0 truncate">{label}</span> : label}
+    </button>
+  );
   const buttons = (
     <div
       data-strip-buttons
@@ -563,52 +668,10 @@ export const NeedsYouStrip: React.FC<NeedsYouStripProps> = ({ asks: open, onCard
       onKeyDown={(e) => {
         if (e.key === 'Enter' && e.repeat) e.preventDefault();
       }}
-      className={phone ? `mt-2.5 flex shrink-0 gap-2 ${(action === 'browser' || action === 'tools') && !gone ? 'flex-col-reverse min-[480px]:flex-row' : ''}` : stacked ? 'mt-2 flex shrink-0 justify-end gap-2' : 'flex items-center gap-2 self-center row-start-2 col-start-2'}
+      className={phone ? `mt-2.5 flex shrink-0 gap-2 ${twoRows ? 'flex-wrap' : inColumn ? 'flex-col-reverse min-[480px]:flex-row' : ''}` : stacked ? 'mt-2 flex shrink-0 justify-end gap-2' : 'flex items-center gap-2 self-center row-start-2 col-start-2'}
     >
-      {clearable && (
-        <button
-          type="button"
-          data-strip-dismiss
-          disabled={clearing || leaving}
-          aria-busy={clearing || undefined}
-          aria-label={markHandledName(bot, !!item.prepush_hold)}
-          title={markHandledHint(bot, !!item.prepush_hold)}
-          onClick={(e) => void clear(e.currentTarget)}
-          className={`kw-btn-ghost ${btnH} ${phone ? 'flex-1' : ''} ${even ? 'px-2' : tight ? 'max-[389px]:px-2' : ''} disabled:opacity-60 disabled:cursor-default`}
-        >
-          {clearing ? <Loader2 size={13} aria-hidden="true" className="kw-dict-spin shrink-0" /> : <Check size={13} aria-hidden="true" className={even ? 'shrink-0' : tight ? 'max-[389px]:shrink-0' : undefined} />}
-          {clearing ? (phone ? 'Marking…' : 'Marking handled…') : MARK_HANDLED}
-        </button>
-      )}
-      {stopHere && (
-        <button
-          type="button"
-          data-strip-stop=""
-          disabled={leaving}
-          onClick={stopHere.onStop}
-          className={`kw-btn-ghost ${btnH} ${phone ? 'flex-1' : ''} whitespace-nowrap disabled:opacity-60 disabled:cursor-default`}
-        >
-          <Square size={10} aria-hidden="true" className="fill-current shrink-0" />
-          {stopHere.stopLabel || 'Stop'}
-        </button>
-      )}
-      {action && (
-        <button
-          ref={actionRef}
-          type="button"
-          data-strip-action={gone ? 'inbox' : action}
-          disabled={busyAct || started || clearing || leaving}
-          aria-busy={busyAct || undefined}
-          aria-label={gone ? 'Open in Inbox' : actionName(action, bot)}
-          aria-describedby={`${lineId} ${hintId}`}
-          onClick={(e) => void act(e.currentTarget)}
-          // Neither button is filled until the person has checked: Retry could send it a second time.
-          className={`${!gone && checkBeforeRetry(item, action) ? 'kw-btn-ghost' : 'kw-btn-primary'} ${btnH} ${even ? 'flex-1 px-2' : phone ? `flex-[1.4] ${tight ? 'max-[389px]:flex-1 max-[389px]:px-2' : ''}` : ''} whitespace-nowrap`}
-        >
-          {busyAct ? <Loader2 size={14} aria-hidden="true" className="kw-dict-spin shrink-0" /> : Icon && <Icon size={14} aria-hidden="true" className="shrink-0" />}
-          {label}
-        </button>
-      )}
+      {/* In the order they're seen, which is also the keyboard's. */}
+      {twoRows ? [mainButton, handledButton, stopButton] : [handledButton, stopButton, mainButton]}
     </div>
   );
 

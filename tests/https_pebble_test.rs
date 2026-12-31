@@ -12,7 +12,6 @@
 
 use axum::body::Body;
 use std::{
-    net::TcpListener,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::Arc,
@@ -69,10 +68,6 @@ fn docker(args: &[&str]) -> String {
     let out = Command::new("docker").args(args).output().expect("docker runs");
     assert!(out.status.success(), "docker {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
-
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
 
 fn roots(pem: &[u8]) -> Arc<rustls::RootCertStore> {
@@ -172,8 +167,9 @@ fn start_kwnt(domain: &str, http_port: u16, https_port: u16, ca_file: &Path, ext
     cmd.args(["serve", "--no-laya", "--domain", domain])
         .env("HOME", data.path())
         .env("KWNT_DATA_DIR", data.path().join("kwnt"))
-        .env("KWNT_PORT", free_port().to_string())
-        .env("KWNT_POCKET_PORT", free_port().to_string())
+        // 0: kwnt takes any free port itself. No test here calls these two
+        .env("KWNT_PORT", "0")
+        .env("KWNT_POCKET_PORT", "0")
         .env("KWNT_HTTP_PORT", http_port.to_string())
         .env("KWNT_HTTPS_PORT", https_port.to_string())
         .env("KWNT_ACME_DIRECTORY", "https://localhost:14000/dir")

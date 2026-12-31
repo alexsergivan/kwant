@@ -1046,7 +1046,7 @@ test('structure row: optional, says it never blocks, Show lists the new cycle wi
   assert.equal(g.holds.length, 0, 'a structure finding never holds the push');
   assert.equal(m.findingHolds(c, 'structure', { ...g.noted[0], severity: 'high' }), false, 'not even one sent as high');
   assert.equal(m.CHECK_NAME.structure, 'Code structure');
-  assert.equal(m.toolLine('structure', c), 'Archify code analysis · optional');
+  assert.equal(m.toolLine('structure', c), 'Archify, tree-sitter · optional');
   assert.equal(m.FOLD_TOOL.structure, 'structure');
   assert.deepEqual(m.rowFindings(c, 'review').map((f) => f.source), ['review'], 'the review row keeps only its own note');
   const { host } = await mount(m.PrepushCard, { card: c, bot: 'Pixel' });
@@ -1054,7 +1054,7 @@ test('structure row: optional, says it never blocks, Show lists the new cycle wi
   await click(button(host, 'Show checks'));
   const el = host.querySelector('[data-check="structure"]');
   assert.equal(el.dataset.state, 'hit');
-  assert.match(text(el), /Code structure.*Archify code analysis · optional.*1 new structure problem to look at · doesn't block/);
+  assert.match(text(el), /Code structure.*Archify, tree-sitter · optional.*1 new structure problem to look at · doesn't block/);
   await click(el.querySelector('button'));
   assert.match(text(el), /A new import cycle between files/);
   assert.match(text(el), /Move what both sides need into a new file/);

@@ -225,14 +225,17 @@ function PipMenu({ phone, onOpenChat, onClose, className = '' }: { phone: boolea
     const opener = active();
     return () => returnFocus(opener);
   }, []);
+  // The newest one, so that a new drawing doesn't run the effect below again: it moves the focus.
+  const close = useRef(onClose);
+  close.current = onClose;
   useEffect(() => {
     ref.current?.querySelector<HTMLElement>(MENU_ITEMS)?.focus();
     const away = (e: PointerEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node) && !(e.target as Element).closest?.('[data-pip-menu-button]')) onClose();
+      if (ref.current && !ref.current.contains(e.target as Node) && !(e.target as Element).closest?.('[data-pip-menu-button]')) close.current();
     };
     window.addEventListener('pointerdown', away);
     return () => window.removeEventListener('pointerdown', away);
-  }, [onClose]);
+  }, []);
   const onKey = (e: React.KeyboardEvent) => {
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
     e.preventDefault();
@@ -802,7 +805,7 @@ function RemovePipDialog({ name, onRemove }: { name: string; onRemove: () => Pro
         {error && <p role="alert" className="mt-2 text-ui text-bad">{error}</p>}
         <div className="mt-4 flex justify-end gap-2">
           <button type="button" data-cancel onClick={close} className={`${DIALOG_BTN} border border-hairline-strong text-zinc-100 hover:bg-ink/5`}>Keep {name}</button>
-          <button type="button" disabled={busy} onClick={() => void go()} className={`${DIALOG_BTN} bg-bad-soft font-medium text-bad hover:bg-bad/25 disabled:opacity-60`} data-pip-remove>
+          <button type="button" disabled={busy} onClick={() => void go()} className={`${DIALOG_BTN} bg-bad-soft font-medium text-bad kw-hover-bad disabled:opacity-60`} data-pip-remove>
             {busy ? 'Removing…' : `Remove ${name}`}
           </button>
         </div>
