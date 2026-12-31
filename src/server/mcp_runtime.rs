@@ -283,10 +283,10 @@ impl TurnSteps {
 const TURN_STEPS_CAP: usize = 200;
 
 /// The step a call is: the bot, its tool and its target (the command, the file, the address),
-/// else all of its arguments. Always all of them for an app's tool that runs other actions: a
-/// `path` beside them says nothing about what runs.
+/// else all of its arguments. Always all of them for a tool that runs other actions or starts
+/// helpers: a `path` beside them says nothing about what runs.
 fn step_key(req: &ToolApprovalRequest) -> String {
-    let runs_others = mcp::app_actions::covers(&req.server, &req.tool, &req.arguments) != Covers::Tool;
+    let runs_others = covers_of(req) != Covers::Tool;
     let target = ["command", "file_path", "notebook_path", "path", "url"]
         .iter()
         .filter(|_| !runs_others)
@@ -294,6 +294,14 @@ fn step_key(req: &ToolApprovalRequest) -> String {
         .map(str::to_string)
         .unwrap_or_else(|| req.arguments.to_string());
     format!("{}\u{1f}{}\u{1f}{}", req.kwant_id, req.tool_name, target)
+}
+
+/// What an "Always allow" on this call may stand for.
+fn covers_of(req: &ToolApprovalRequest) -> Covers {
+    match &req.builtin {
+        Some(_) => mcp::app_actions::covers_builtin(&req.tool),
+        None => mcp::app_actions::covers(&req.server, &req.tool, &req.arguments),
+    }
 }
 
 fn held_cards() -> &'static std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Notify>>> {
@@ -664,16 +672,19 @@ impl BrokerApprover {
         }
         // What an "Always allow" here may stand for: an app's tool that runs other actions is
         // never kept by its name alone, and the card says when nothing may be kept
-        let covers = match &req.builtin {
-            Some(_) => Covers::Tool,
-            None => mcp::app_actions::covers(&req.server, &req.tool, &req.arguments),
-        };
+        let covers = covers_of(&req);
         if let Some(why) = covers.asks_every_time() {
             details["asks_every_time"] = json!(why);
         }
         // The card names the app actions, not the tool that runs them
         if let Covers::Actions(actions) = &covers {
             details["app_actions"] = json!(actions.iter().map(|a| mcp::app_actions::action_words(a)).collect::<Vec<_>>());
+        }
+        // What the helpers are for, masked like the step that starts them
+        if covers == Covers::Helpers {
+            if let Some(words) = crate::drivers::activity::helpers_for(&req.arguments) {
+                details["helpers_for"] = json!(super::activity::masked(&req.turn_id, words));
+            }
         }
         // 0.12.14: a production step's own Always allow (this bot, this space, this floor kind).
         // Never with a payment, a tier, a lock, or in a strict or customer turn: those stay once
@@ -766,7 +777,8 @@ impl BrokerApprover {
         } else if settings.is_some() {
             tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, "changes a bot's tool settings: asking whatever the approvals say");
         } else if covers != Covers::Tool {
-            // An app's tool that runs other actions: every one it names must be covered
+            // An app's tool that runs other actions: every one it names must be covered. Several
+            // helpers are never covered
             if let Covers::Actions(actions) = &covers {
                 let here = (!self.always_ask).then_some(self.conversation.as_str());
                 let wide = !forced && !strict && !every_call(&req.turn_id);
@@ -791,9 +803,10 @@ impl BrokerApprover {
             }
             return (ApprovalOutcome::Allowed, "auto_allowed", None);
         }
-        // lighter-approvals: the person already allowed this step on a card in this turn
+        // lighter-approvals: the person already allowed this step on a card in this turn. Starting
+        // several helpers again uses more of the plan again, so that asks again
         let step = (!forced).then(|| step_key(&req));
-        if let Some(step) = &step {
+        if let Some(step) = step.as_ref().filter(|_| covers != Covers::Helpers) {
             if self.steps.lock().unwrap_or_else(|e| e.into_inner()).allowed.contains(step) {
                 tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, "ran without a card: allowed earlier in this turn");
                 return (ApprovalOutcome::Allowed, "approved", None);
