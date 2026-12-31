@@ -904,7 +904,7 @@ async fn page_of(state: &AppState, target: &str, args: &Value) -> Result<Option<
 /// The check's look at the page: the address it shows and what is on it. `Ok(None)` when it can't
 /// be read, an error when the page is gone. A look that fails at once is taken once more: that is
 /// what Chrome answers while the page is loading the next one. One that got no answer has waited
-/// long enough.
+/// long enough, and one that ended halfway may have made the page redraw itself.
 async fn look(
     ctrl: &crate::sandbox::BrowserController,
     needle: Option<&crate::sandbox::ClickTarget>,
@@ -922,6 +922,10 @@ async fn look(
             Err(gone @ BrowserError::PageGone) => return Err(gone),
             Err(BrowserError::Timeout) => {
                 tracing::warn!("the page didn't say in time what a step would land on");
+                return Ok(None);
+            }
+            Err(error @ BrowserError::CheckCutShort(_)) => {
+                tracing::warn!(%error, "couldn't read what a step would land on");
                 return Ok(None);
             }
             Err(e) => e.to_string(),
@@ -1572,14 +1576,15 @@ async fn call_browser_tool(state: &AppState, scope: &SelfScope, target: &str, na
 /// How long the control a step clicks, or what a key lands on, is read for before the step.
 const LABEL_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// What a step will land on (`on`, or what has focus), read the way the payment check reads it.
-/// `None` when the page can't be read in time.
+/// What a step will land on (`on`, or what has focus), read the way the payment check reads it, but
+/// with nothing of the page's own run: that check may still come. `None` when the page can't be read
+/// in time.
 async fn lands_where(
     opened: &Result<crate::sandbox::BrowserController, super::routes::PageRefusal>,
     on: Option<&crate::sandbox::ClickTarget>,
 ) -> Option<crate::mcp::payment_floor::PageSignals> {
     let ctrl = opened.as_ref().ok()?;
-    let page = tokio::time::timeout(LABEL_WAIT, ctrl.payment_signals(on)).await.ok()?.ok()?;
+    let page = tokio::time::timeout(LABEL_WAIT, ctrl.step_signals(on)).await.ok()?.ok()?;
     serde_json::from_value(page).ok()
 }
 
