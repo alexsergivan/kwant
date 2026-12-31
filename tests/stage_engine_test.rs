@@ -1249,6 +1249,23 @@ async fn a_handoff_to_the_builder_at_specify_skips_no_step() {
     assert_eq!(statuses(&c), spec_kit(2, "now"), "Clarify runs next");
 }
 
+/// lead-hears-who-wasnt-sent: a hand-off refused because an earlier step comes first starts no turn
+/// that tells the lead who wasn't sent, also with keep-going turns on.
+#[tokio::test]
+async fn a_handoff_held_for_an_earlier_step_starts_no_extra_turn() {
+    let env = setup().await;
+    env.state.db.set_setting("keep_going_turns", "2").await.unwrap();
+    let (team_id, channel, _) = four_bot_team(&env, "fw-unsent", "70").await;
+    env.state.db.set_team_framework(&team_id, Some("spec-kit"), Some("before_build")).await.unwrap();
+    behave("FwL70.next", "On the next step now.");
+    behave("FwL70", "Constitution drafted.\nDone: constitution at `.specify/memory/constitution.md`.");
+    turn_of(&env, &team_id, &channel, "FwL70", "add a todo command line app").await;
+    behave("FwL70", "@FwBe70 please write the spec and build the todo app.");
+    turn_of(&env, &team_id, &channel, "FwL70", "go on").await;
+    assert_eq!(refusals(&env, &channel).await, ["Not sent to FwBe70: the Specify comes first (FwL70's step)"]);
+    assert!(prompts_of("FwL70").iter().all(|p| !p.contains("[kwnt: Not sent to ")), "the step's own turn goes on, not the lead");
+}
+
 /// #1780, a turn: Spec Kit, never, Specify now; the person asks the backend bot directly. Its turn
 /// moves no step (Clarify..Analyze come first) and it gets no Implement block.
 #[tokio::test]

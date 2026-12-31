@@ -2370,20 +2370,27 @@ pub(super) async fn after_turn(scope: &TurnScope, kwant: &Kwant, reply: &str, re
 /// framework-runs-itself: whether the person said yes, since `c` last moved, on a card the lead or
 /// the current step's bot asked in the change's chat. In `never` that is the step's approval:
 /// the bot asked although nothing waits for it, and the person agreed. `taken` is a card whose
-/// answer already did something.
+/// answer already did something. A question kwant answered from the person's standing yes to updates
+/// (`super::standing_yes`) is no yes to the step, nor is one where that can't be read.
 async fn card_yes(state: &AppState, c: &Change, method: &Method, hats: &[Hat], taken: Option<&str>) -> bool {
     let Some(now) = c.now_index() else {
         return false;
     };
     let doer = wearer(method, hats, &c.lead_bot_id, &c.steps[now].id);
     let answered = state.db.list_questions(Some("answered"), Some(&c.context_id), None).await.unwrap_or_default();
-    answered.iter().any(|q| {
+    let yeses = answered.iter().filter(|q| {
         Some(q.id.as_str()) != taken
             && (q.kwant_id == c.lead_bot_id || q.kwant_id == doer)
             && q.answered_at.is_some_and(|t| t > c.updated_at)
             && asks_approval(&q.question)
             && q.answer.as_deref().is_some_and(says_yes)
-    })
+    });
+    for q in yeses {
+        if !state.db.answered_by_kwant(&q.id).await.unwrap_or(true) {
+            return true;
+        }
+    }
+    false
 }
 
 /// A card that asks the person to sign off the step's work ("Approve the design?", "OK to move on

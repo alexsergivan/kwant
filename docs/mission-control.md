@@ -169,13 +169,17 @@ A `command` check that exits **75**, or an `http` check that gets its `waiting_s
   retry prompt is the attempt's key for the bot's tool calls, a different value.
 
 `checks_summary` on each task: `{"status": "not_checked" | "pending" | "passed" | "failed",
-"passed": n, "failed": n, "waiting": n, "needs_approval": n, "required_needs_approval": n, "total": n}`.
+"passed": n, "failed": n, "optional_failed": n, "waiting": n, "needs_approval": n, "required_needs_approval": n, "required": n, "total": n}`.
 `waiting` counts checks that count and are waiting or waited too long; `status` stays `pending` while
-one waits, and a timed-out check is never counted in `failed`.
-`passed`/`failed` count checks that count; `needs_approval` counts checks waiting for the person, and
+one waits, and a timed-out check is never counted in `failed` or `optional_failed`.
+`passed` counts checks that count, `failed` the required ones of them that failed, and `optional_failed`
+the optional ones (they change nothing else; a card with only optional checks names them); `needs_approval` counts checks waiting for the person, and
 `required_needs_approval` how many of those are required (so hold the task in `review`). A card shows
 "Needs you" only when `required_needs_approval > 0`; `status: "pending"` with
-`required_needs_approval: 0` means a required check is still running, not that the person is needed. `status` is `passed` only when the task
+`required_needs_approval: 0` means a required check is still running, not that the person is needed.
+`required` counts the required checks that count. `status: "pending"` with both at 0 means there are only
+optional checks, or ones that don't count yet: nothing here can verify the task, so its card reads like
+one that wasn't checked. `status` is `passed` only when the task
 could be verified on them, and `pending` while a required check waits for approval (an optional
 one waiting is counted in `needs_approval` but doesn't hold the task).
 
@@ -298,7 +302,7 @@ claim conflict), 403 (bot token on a person route).
  "depends_on": ["task id"], "waiting_on": ["task id not verified yet"],
  "claim": null | {"kwant_id","claimed_at","expires_at"},
  "needs_you": [{"kind": "question"|"approval"|"human_step"|"check_approval", "id", "text"}],
- "checks_summary": {"status","passed","failed","waiting","needs_approval","required_needs_approval","total"}}
+ "checks_summary": {"status","passed","failed","optional_failed","waiting","needs_approval","required_needs_approval","required","total"}}
 // needs_you: question/approval/human_step while working or needs_you; check_approval (id = the
 // check's id, approve it with POST /api/checks/:id/approve) while in review, for required checks only;
 // check_timed_out (id = the check's id, actions wait_more | verify) for a required check that waited too long
@@ -954,7 +958,11 @@ and text "Paused after 64 hand-offs for one message: A, B not sent yet. Press Co
 person typing "continue" while it's the newest bot message. Of two presses at the same moment one
 carries it on. Continuing hands only the waiting teammates the lead's reply, with a fresh allowance.
 It counts `tries` in the meta first and sets `resumed` true once every hand-off is saved, so when a
-restart comes in between, Continue works again and sends only what is missing. `waits_for` says which hand-off
+restart comes in between, Continue works again and sends only what is missing. The same goes for a
+database error: the notice and its Needs-you item stay open, and the button's answer is a 500 with
+the reason (when the lead's earlier hand-offs can't be read, nothing is tried at all). A teammate that
+is refused for another reason (it is gone, or already has the task) would be refused again, so that
+uses Continue up. `waits_for` says which hand-off
 from before the pause a waiting teammate waits for ("once @A has…"), also when that has ended by
 then: the teammate then gets its result, or doesn't start when it failed or was stopped, as after any
 wait. A notice from an older version has no `waits_for`.

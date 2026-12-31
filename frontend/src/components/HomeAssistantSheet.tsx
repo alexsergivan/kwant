@@ -68,8 +68,8 @@ const primaryBtn = `${btn} border border-sky-600 bg-sky-600 text-white hover:bg-
 const linkCls =
   'inline-flex items-center gap-1 min-h-[44px] sm:min-h-0 text-meta font-medium text-sky-300 hover:text-sky-200 underline-offset-2 hover:underline rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 aria-disabled:text-zinc-500 aria-disabled:no-underline aria-disabled:pointer-events-none';
 const inputCls = (phone: boolean, bad: boolean) =>
-  `w-full ${phone ? 'h-11 text-body' : 'h-10 text-ui'} px-3 rounded-[10px] bg-zinc-950 border text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-sky-400 focus:ring-[3px] focus:ring-sky-400/25 read-only:opacity-70 ${
-    bad ? 'border-bad' : 'border-zinc-700'
+  `w-full ${phone ? 'h-11 text-body' : 'h-10 text-ui'} px-3 rounded-[10px] bg-zinc-950 border text-zinc-100 placeholder:text-zinc-500 read-only:opacity-70 ${
+    bad ? 'border-bad' : 'border-zinc-700 focus:border-sky-400 focus:outline-none focus:ring-[3px] focus:ring-sky-400/25'
   }`;
 
 const Spinner: React.FC = () => (
