@@ -844,6 +844,31 @@ async fn autofill_goes_only_to_the_exact_origin_in_kwnts_own_world() {
     }
 }
 
+/// Chrome stops a script that only reads a page once its answer is no longer waited for. One that
+/// clicks, and the payment check, run to their end.
+#[tokio::test]
+async fn a_script_that_only_reads_the_controls_has_a_time_limit() {
+    use kwnt::sandbox::ClickTarget;
+    let url = Arc::new(tokio::sync::Mutex::new("https://example.com/".to_string()));
+    let (port, recorded) = fake_page(url, Value::Null).await;
+    let ctrl = BrowserController::new(port);
+    for (step, limited) in [("list", true), ("label", true), ("check", true), ("hover", true), ("replace", true), ("payment", false), ("click", false)] {
+        recorded.lock().await.clear();
+        match step {
+            "list" => drop(ctrl.list_clickables(5).await),
+            "label" => drop(ctrl.ref_label(3).await),
+            "check" => drop(ctrl.click_ref(3).await),
+            "hover" => drop(ctrl.hover_target(&ClickTarget::Ref(3)).await),
+            "replace" => drop(ctrl.check_replace(3).await),
+            "payment" => drop(ctrl.payment_signals(None).await),
+            _ => drop(ctrl.click_text("Send").await),
+        }
+        let calls = recorded.lock().await.clone();
+        let script = calls.iter().find(|(m, _)| m == "Runtime.evaluate").unwrap_or_else(|| panic!("{step}: {calls:?}"));
+        assert_eq!(script.1["timeout"].is_u64(), limited, "{step}");
+    }
+}
+
 /// F-6: the page could write `window.__kwnt_captured_creds` with any domain and have kwnt save it.
 /// The origin now comes from the frame's real URL, and nothing is saved until the person says so.
 #[tokio::test]

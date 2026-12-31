@@ -135,6 +135,7 @@ async fn full_prompt(e: &Env, id: &str) -> String {
         read_only: false,
         delivery: None,
         plan_lock: None,
+        prompt_message: None,
     };
     input.format_system_prompt_with(BrowserAccess::Tools)
 }

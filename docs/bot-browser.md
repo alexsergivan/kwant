@@ -40,8 +40,9 @@ Below, `/page`, `/act`, `/navigate` and `/cite` mean any of these addresses.
 `BrowserController::list_clickables` (every page state the bot gets: `/page`, `/act`, `browser_*`)
 numbers the controls it lists, topmost first: `[ref] role "name"`, plus ` · context` when several
 controls share a name (the first line of the largest block around it holding no other control of
-that name, e.g. the product card). Listing keeps the elements in the page
-(`window[Symbol.for('kwnt.refs')]`), so the refs a bot was last shown are the ones that resolve.
+that name, e.g. the product card). Listing keeps the elements in a JavaScript world of kwnt's own in
+that page (`window[Symbol.for('kwnt.refs')]` there), so the refs a bot was last shown are the ones that
+resolve. The payment check, the click, the hover and the replace look at them in the same world.
 
 `browser_act` / `/act` take `{"action": "click", "ref": 9}` (also `type` with a ref, which clicks that
 field first). A whole copied line as `text` (`[9] button "Add to cart" · …`) counts as that ref; a bare

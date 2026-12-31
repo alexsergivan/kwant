@@ -203,18 +203,18 @@ Inbox: 4 done, 1 waiting on you. Each done task lists the checks it passed. 4 ch
 
 An approval card: QA asks before it runs the exact command.
 
-## Added in 0.12.47
+## Added in 0.12.48
 [All changes in 0.12.48 →](https://kwant.si/changelog#new-01248)
 
-- [Follow-ups go to the same bot Within a minute, while it answers.](https://kwant.si/changelog#follow-ups-go-to-the-same-bot)
+- [Say yes once For updates to the same public page.](https://kwant.si/changelog#say-yes-once)
 
-- [Claude keeps its train of thought Across all the steps of a task.](https://kwant.si/changelog#claude-keeps-its-train-of-thought)
+- [Buttons that fit your phone Also with Stop and long names.](https://kwant.si/changelog#buttons-that-fit-your-phone)
 
-- [Switches that are easy to tap In Settings, skills and tools.](https://kwant.si/changelog#switches-that-are-easy-to-tap)
+- [Code checks in more languages Rust, Go, C#, C++, PHP and Ruby.](https://kwant.si/changelog#code-checks-in-more-languages)
 
-- [A more thorough delete Summaries and to-do lists go too.](https://kwant.si/changelog#a-more-thorough-delete)
+- [Red buttons you can read Delete, Revoke and Stop in light.](https://kwant.si/changelog#red-buttons-you-can-read)
 
-Also new: [smaller fixes](https://kwant.si/changelog#fixes-01247). See every release on [GitHub](https://github.com/alexsergivan/kwant/releases).
+Also new: [See where the Tab key is](https://kwant.si/changelog#see-where-the-tab-key-is), [Quiz results that add up](https://kwant.si/changelog#quiz-results-that-add-up), and [smaller fixes](https://kwant.si/changelog#fixes-01248). See every release on [GitHub](https://github.com/alexsergivan/kwant/releases).
 
 0.12.48 came out on Dec 31, one of [161 releases since Oct 25](https://github.com/alexsergivan/kwant/releases). kwant is [open source under AGPL-3.0](https://github.com/alexsergivan/kwant).
 
