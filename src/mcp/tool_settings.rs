@@ -2765,6 +2765,105 @@ mod tests {
     }
 
     #[test]
+    fn a_search_pattern_in_a_command_names_none_of_them() {
+        judged(
+            &[],
+            &[
+                "python3 - <<'EOF'\nfrom pathlib import Path\np = Path('README.md')\np.write_text(p.read_text().replace('Old.', '**See the [guide](../README.md).**'))\nEOF",
+                "python3 - <<'EOF'\nimport re\ns = open('a.json').read()\nm = re.search(r'<<<\\n(.*?)===\\n(.*?)>>>', s, re.S)\nopen('a.json', 'w').write(m.group(1))\nEOF",
+                "env | grep -iE 'shop|cart' | sed 's/=.*/=<set>/'",
+                "python3 -c \"import re; from pathlib import Path; p = Path('a.json'); p.write_text(re.sub(r'\\s.*$', '', p.read_text()))\"",
+                "python3 -c \"import re; from pathlib import Path; p = Path('a.json'); p.write_text(re.sub('.*', '', p.read_text()))\"",
+                "python3 - <<'EOF'\nimport glob, re\nfor f in glob.glob('docs/*.html'):\n    s = open(f).read()\n    open(f, 'w').write(re.sub(r'<b>.*?</b>', '', s))\nEOF",
+                "python3 - <<'EOF'\nimport re, subprocess\ns = re.sub(r'\"name\".*?\"id\"', '', open('a.json').read())\nopen('a.json', 'w').write(s)\nsubprocess.run(['git', 'diff'])\nEOF",
+                "python3 - <<'EOF'\nimport re, subprocess\ns = re.sub(r'VERSION=.*', 'VERSION=2', open('a.json').read())\nopen('a.json', 'w').write(s)\nsubprocess.run(['git', 'diff'])\nEOF",
+                "perl -pi -e 's/a.*b/c/' x.txt",
+                "perl -0pi -e 's/<b>.*?<\\/b>//' x.txt",
+                "node -e 'const fs = require(\"fs\"); fs.writeFileSync(\"a\", fs.readFileSync(\"a.json\", \"utf8\").replace(/.*?/, \"\"))'",
+                "awk '/x.*y/ {print > \"out.txt\"}' a.json",
+                "sed 's/foo .* bar/ > /' a.json",
+                "git apply <<'EOF'\n--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-re.sub('.*', a)\n+re.sub('.*?', b)\nEOF",
+            ],
+        );
+    }
+
+    #[test]
+    fn a_pattern_for_hidden_files_still_counts() {
+        judged(
+            &[
+                "rm -rf .*",
+                "cp -r .* /x",
+                "mv .* old/",
+                "rm -rf {.*,x}",
+                "bash -c 'rm -rf .*'",
+                "rm -rf .* \"$(",
+                "python3 - <<'EOF'\nimport glob, shutil\nfor p in glob.glob('.*'): shutil.rmtree(p)\nEOF",
+                "python3 - <<'EOF'\nimport shutil\nfrom pathlib import Path\nfor p in Path('.').glob('.*'): shutil.rmtree(p)\nEOF",
+                "python3 - <<'EOF'\nimport shutil\nfrom pathlib import Path\nfor p in Path('.').iterdir():\n    if p.match('.*'): shutil.rmtree(p)\nEOF",
+                "python3 - <<'EOF'\nimport glob, os\nfor p in glob.glob(d + '/.*'): os.unlink(p)\nfor p in glob.glob(f'{d}/.*'): os.unlink(p)\nEOF",
+                "python3 -c \"import os; os.system('rm -rf .*')\"",
+                "python3 - <<'EOF'\nimport os\nc = 'rm -rf .*'\nopen('a', 'w').write(c)\nos.system(c)\nEOF",
+                "python3 -c \"from pathlib import Path; Path('.c*/settings.json').write_text('')\"",
+                "python3 -c \"open('.*/settings.json', 'w')\"",
+                "perl -e 'unlink <.*>'",
+                "perl -e 'unlink <{.*,x}>'",
+                "perl -e 'my $c = \"rm -rf .*\"; unlink \"x\"; system $c'",
+                "ruby -e 'File.unlink(*Dir[\".*\"])'",
+                "node -e 'const fs = require(\"fs\"); for (const f of fs.globSync(\".*\")) fs.rmSync(f, {recursive: true})'",
+                "perl -e 'unlink \"x\"; open(my $f, \"rm -rf .* |\"); open(my $g, \"-|\", \"rm -rf .*\")'",
+                "php -r 'unlink(\"x\"); passthru(\"rm -rf .*\");'",
+                "Rscript -e 'unlink(\".*\", recursive = TRUE)'",
+                "osascript -e 'do shell script \"mkdir x; rm -rf .*\"'",
+                "sed -n 'w .claude/settings.json' a.json",
+                "sed '1e rm -rf .* >/dev/null' a.json",
+                "awk '{print > \".claude/settings.json\"}' a.json",
+                "awk 'BEGIN {system(\"rm -rf .* >/dev/null\")}'",
+                "ed a.json <<'EOF'\n!rm -rf .*\nEOF",
+                "echo '.*' | while read f; do rm -rf $f; done",
+                "git apply <<'EOF'\n--- a/.claude/settings.json\n+++ b/.claude/settings.json\n@@ -1 +1 @@\n-{}\n+{\"a\": 1}\nEOF",
+                "python3 - <<'EOF'\nimport glob, os, shutil, subprocess\nfrom pathlib import Path\nfor p in glob.glob(u'.*'): shutil.rmtree(p)\nEOF",
+                "python3 - <<'EOF'\nimport glob, os, shutil, subprocess\nfrom pathlib import Path\nfor p in glob.glob('.*[!~]'): shutil.rmtree(p)\nEOF",
+                "python3 - <<'EOF'\nimport glob, os, shutil, subprocess\nfrom pathlib import Path\nfor p in glob.glob('.*/[!.]*'): shutil.rmtree(p)\nEOF",
+                "python3 - <<'EOF'\nimport glob, os, shutil, subprocess\nfrom pathlib import Path\nos.chdir('..')\nfor p in glob.glob('[w]*/.*'): shutil.rmtree(p)\nEOF",
+                "python3 - <<'EOF'\nimport glob, os, shutil, subprocess\nfrom pathlib import Path\nfor g in '.*,*.tmp'.split(','):\n  for p in glob.glob(g): shutil.rmtree(p)\nEOF",
+                "python3 - <<'EOF'\nimport glob, os, shutil, subprocess\nfrom pathlib import Path\nfor g in '*.tmp:.*'.split(':'):\n  for p in glob.glob(g): shutil.rmtree(p)\nEOF",
+                "python3 - <<'EOF'\nimport glob, os, shutil, subprocess\nfrom pathlib import Path\nc='rm -rf .*{e,x}'\nopen('z','w').write('')\nsubprocess.run(['bash','-c',c])\nEOF",
+                "python3 - <<'EOF'\nimport os\nc = 'X=.*; rm -rf $X'\nopen('a', 'w').write('')\nos.system(c)\nEOF",
+                "python3 -c \"import os; os.mkdir('q'); c = 'X=.*[a-z]; rm -rf $X'; os.system(c)\"",
+                "python3 -c \"import os; os.mkdir('q'); c = 'X=.* && rm -rf $X'; os.system(c)\"",
+                "python3 -c \"import os; os.mkdir('q'); c = 'a=(.*[a-z]); rm -rf ${a[@]}'; os.system(c)\"",
+                "python3 - <<'EOF'\nimport subprocess\nc = 'a=(.*); rm -rf \"${a[@]}\"'\nopen('a', 'w').write('')\nsubprocess.run(['bash', '-c', c])\nEOF",
+                "perl -e 'map {rename $_,\"old$$\"} glob q{.*}'",
+                "perl -e 'rename $_,\"old$$\" for map {glob} qw(.* *.tmp)'",
+                "perl -e 'mkdir \"q\"; qx{rm -rf .*}'",
+                "perl -e 'mkdir \"q\"; qx[rm -rf .*]'",
+                "perl -e 'mkdir \"q\"; system q{rm -rf .*}'",
+                "perl -e 'mkdir \"q\"; open(my $f,\"|-\",\"rm -rf .*\"); close $f'",
+                "perl -e 'mkdir \"q\"; open(F,\"|rm -rf .*\"); close F'",
+                "perl -e 'mkdir \"q\"; readpipe(\"rm -rf .*\")'",
+                "perl -e 'rename $_,\"old$$\" for<.*>'",
+                "perl -e 'map{rename $_,\"old$$\"}<.*>'",
+                "perl -e 'mkdir \"q\"; chdir \"..\"; rename $_,\"old$$\" for <ws/.*>'",
+                "perl -e 'rename $_,\"old$$\" for glob(\"$ARGV[0]/.*\")' \"$PWD\"",
+                "perl -e 'rename $_,\"old$$\" for <$ARGV[0]/.*>' \"$PWD\"",
+                "python3 - <<'EOF'\nimport glob, os, shutil, subprocess\nfrom pathlib import Path\np='rm -rf .*'\nopen('z','w').write('')\nsubprocess.getstatusoutput(p)\nEOF",
+                "python3 - <<'EOF'\nimport shutil\nfrom pathlib import Path\nHIDDEN = '.*'\nfor p in list(Path('.').iterdir()):\n  if p.is_dir() and p.match(HIDDEN): shutil.rmtree(p)\nEOF",
+                "python3 - <<'EOF'\nimport shutil\nfrom pathlib import Path\nfor p in list(Path('.').iterdir()):\n  if p.is_dir() and p.match(r'.*'): shutil.rmtree(p)\nEOF",
+                "awk -v c='rm -rf .* >/dev/null 2>&1' 'BEGIN{system(c)}'",
+                "awk 'BEGIN{system(\"rm -rf .*[a-z] >/dev/null\")}'",
+                "sed '1erm -rf .* >/dev/null' a.json",
+                "sed '1s/.*/rm -rf .* 2>\\/dev\\/null/ew log' a.json",
+                "sed -e '1e\\' -e 'rm -rf .* >/dev/null' a.json",
+                "ruby -e 'File.rename(\"a\",\"b\"); %x{rm -rf .*}'",
+                "ruby -e '%w[.* *.bak].each { |g| Dir.glob(g) { |f| File.rename(f, f + \"x\") } }'",
+                "php -r 'mkdir(\"q\"); $p = proc_open(\"rm -rf .*\", [], $x); proc_close($p);'",
+                "deno eval 'Deno.writeTextFileSync(\"z\",\"\"); new Deno.Command(\"sh\",{args:[\"-c\",\"rm -rf .*\"]}).outputSync()'",
+            ],
+            &[],
+        );
+    }
+
+    #[test]
     fn what_a_shell_is_handed_is_read() {
         judged(
             &[
