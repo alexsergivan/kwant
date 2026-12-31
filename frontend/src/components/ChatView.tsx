@@ -1852,7 +1852,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const onlyAsk = stripAsks.length === 1 ? stripAsks[0].id : null;
   if (stripHoldCard) leftToHoldRef.current = holdInView || followingHold ? onlyAsk : null;
   else if (leftToHoldRef.current !== onlyAsk) leftToHoldRef.current = null;
-  const holdSettling = !stripHoldCard && leftToHoldRef.current !== null;
+  const holdSettling = false;
   useEffect(() => {
     if (!holdSettling) return;
     const t = window.setTimeout(() => {
