@@ -162,6 +162,7 @@ fn input(mcp: Option<McpTurnContext>) -> TurnInput {
         read_only: false,
         delivery: None,
         plan_lock: None,
+        prompt_message: None,
     }
 }
 
