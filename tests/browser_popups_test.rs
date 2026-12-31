@@ -130,18 +130,58 @@ async fn open_pages(endpoint: &str) -> Vec<String> {
     listed.as_array().unwrap().iter().filter(|t| t["type"] == "page").map(|t| t["id"].as_str().unwrap().to_string()).collect()
 }
 
+/// (ms until Chrome answered `window.open`, ms until the window was listed) of every window opened.
+static OPENS: std::sync::Mutex<Vec<(u128, u128)>> = std::sync::Mutex::new(Vec::new());
+
 /// Opens `url` in a window from the page `from`, as a click there does, and returns its id.
 async fn open_window(endpoint: &str, from: &str, url: &str) -> String {
     let before = open_pages(endpoint).await;
     let (mut ws, _) = connect_async(format!("{}/devtools/page/{from}", endpoint.replacen("http", "ws", 1))).await.unwrap();
     let expression = format!("!!window.open('{url}','_blank','width=480,height=600')");
     let open = json!({"id": 1, "method": "Runtime.evaluate", "params": {"expression": expression, "userGesture": true, "returnByValue": true}});
+    let started = std::time::Instant::now();
     ws.send(WsMessage::Text(open.to_string())).await.unwrap();
-    for _ in 0..100 {
-        if let Some(id) = open_pages(endpoint).await.into_iter().find(|id| !before.contains(id)) { return id; }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+    let (mut answer, mut answered, mut listed) = (String::from("none"), None, None);
+    while started.elapsed() < Duration::from_secs(40) && (answered.is_none() || (listed.is_none() && !answer.contains("\"value\":false"))) {
+        match tokio::time::timeout(Duration::from_millis(50), ws.next()).await {
+            Ok(Some(Ok(WsMessage::Text(text)))) if serde_json::from_str::<Value>(&text).is_ok_and(|v| v["id"] == 1) => {
+                (answer, answered) = (text, Some(started.elapsed()));
+            }
+            Ok(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+            Err(_) => {}
+        }
+        if listed.is_none() {
+            listed = open_pages(endpoint).await.into_iter().find(|id| !before.contains(id)).map(|id| (id, started.elapsed()));
+        }
     }
-    panic!("{url} didn't open");
+    let name = url.rsplit('/').next().unwrap();
+    let ms = |d: Option<Duration>| d.map_or(u128::MAX, |d| d.as_millis());
+    OPENS.lock().unwrap().push((ms(answered), ms(listed.as_ref().map(|l| l.1))));
+    if let Some((id, at)) = &listed {
+        if *at > Duration::from_secs(5) { eprintln!("DIAG late {name}: listed after {at:?}, answer {answer} after {answered:?}"); }
+        return id.clone();
+    }
+    // why not: how the opener page sees itself, and whether the same command works a moment later
+    let ask = |n: u32, method: &str, expression: &str| json!({"id": n, "method": method, "params": {"expression": expression, "userGesture": true, "returnByValue": true}}).to_string();
+    let mut probe = vec![format!("first answer {answer} after {answered:?}")];
+    for (n, method, expression) in [
+        (2, "Runtime.evaluate", "document.visibilityState + ' focus=' + document.hasFocus()"),
+        (3, "Runtime.evaluate", expression.as_str()),
+        (4, "Page.bringToFront", ""),
+        (5, "Runtime.evaluate", expression.as_str()),
+    ] {
+        ws.send(WsMessage::Text(ask(n, method, expression))).await.unwrap();
+        let reply = tokio::time::timeout(Duration::from_secs(20), async {
+            while let Some(Ok(message)) = ws.next().await {
+                let WsMessage::Text(text) = message else { continue };
+                if serde_json::from_str::<Value>(&text).is_ok_and(|v| v["id"] == n) { return text; }
+            }
+            "closed".into()
+        }).await.unwrap_or_else(|_| "no answer in 20 s".into());
+        probe.push(format!("[{n}] {method}: {reply}"));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    panic!("{name} didn't open: {}; pages before {before:?}, now {:?}", probe.join("; "), open_pages(endpoint).await);
 }
 
 /// The bot's page in a Chrome of its own, with two windows open: the second opened by the first
@@ -182,12 +222,7 @@ async fn after_a_reconnect_a_window_opened_by_a_window_is_in_front_and_closes_on
     assert_eq!(title_becomes(&ctrl, "opener").await, "opener", "and that one's to the bot's page");
 }
 
-#[tokio::test]
-async fn after_a_reconnect_the_newer_of_two_windows_is_in_front() {
-    if computer::local_chrome_path().is_none() {
-        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
-        return;
-    }
+async fn newer_of_two_once() {
     let tmp = tempdir().unwrap();
     let _chrome = ChromeGuard(tmp.path().join("chrome"));
     let (endpoint, home) = two_windows_open(&tmp.path().join("chrome"), false).await;
@@ -195,6 +230,32 @@ async fn after_a_reconnect_the_newer_of_two_windows_is_in_front() {
     assert_eq!(title_becomes(&ctrl, "two").await, "two", "a new connection is on the newer window");
     click(&ctrl).await;
     assert_eq!(title_becomes(&ctrl, "one").await, "one", "its close goes back to the older one");
+}
+
+/// Never merged: the test 100 times in a row beside the rest of the suite, red on purpose so CI shows the numbers.
+#[tokio::test]
+async fn after_a_reconnect_the_newer_of_two_windows_is_in_front() {
+    use futures::FutureExt;
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let started = std::time::Instant::now();
+    let mut failed = 0;
+    for run in 0..100 {
+        if std::panic::AssertUnwindSafe(newer_of_two_once()).catch_unwind().await.is_err() {
+            failed += 1;
+            eprintln!("DIAG run {run} failed (the panic is above)");
+        }
+    }
+    let opens = OPENS.lock().unwrap().clone();
+    let spread = |pick: fn(&(u128, u128)) -> u128| {
+        let mut all: Vec<u128> = opens.iter().map(pick).collect();
+        all.sort();
+        let at = |q: usize| all[(all.len() - 1) * q / 1000];
+        format!("median {} p99 {} p999 {} max {} over5s {}", at(500), at(990), at(999), at(1000), all.iter().filter(|t| **t > 5000).count())
+    };
+    panic!("DIAG runs 100 failed {failed} in {:?}; opens {}; answer ms: {}; listed ms: {}", started.elapsed(), opens.len(), spread(|o| o.0), spread(|o| o.1));
 }
 
 type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
