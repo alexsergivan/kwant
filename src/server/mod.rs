@@ -258,6 +258,8 @@ pub struct AppState {
     pub pocket: Arc<crate::pocket::Hub>,
     /// Away P1b: move jobs, and the servers this Mac signed in to
     pub moves: Arc<space_move_relay::Moves>,
+    /// The rows about chats' large working files (see [`work_files`])
+    pub work_files: Arc<crate::drivers::work_files::rows::Rows>,
     /// kwant Cloud O2: `/api/ready`'s reused database and vault results
     pub ready: Arc<ready::ReadyCache>,
 }
@@ -320,6 +322,7 @@ impl AppState {
             )),
             waiting_tries: Default::default(),
             goals_unread: Arc::default(),
+            work_files: Arc::default(),
             scheduler_wake: Default::default(),
             scheduler_heartbeat: Default::default(),
             questions: Default::default(),
@@ -654,6 +657,8 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/hires", get(hires::list))
         .route("/api/hires/:id/accept", post(hires::accept_route))
         .route("/api/hires/:id/deny", post(hires::deny_route))
+        .route("/api/spaces/:id/work-files", get(work_files::list))
+        .route("/api/spaces/:id/work-files/:chat/clear", post(work_files::clear))
         .route("/api/spaces/:id/hire-policy", get(hires::get_policy).put(hires::put_policy))
         .route("/api/spaces/:id/transcribe", get(transcribe::status).post(transcribe::transcribe))
         .route("/api/channels/:id", get(continuity::get_channel).patch(continuity::patch_channel))

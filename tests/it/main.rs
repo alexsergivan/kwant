@@ -63,6 +63,7 @@ mod teammate_at_work_test;
 // Group 3: Settings
 mod settings_save_failure_test;
 mod team_repo_link_test;
+mod work_files_test;
 
 // A mark kwant puts on a reply that is already in the chat
 mod a_mark_keeps_the_table_test;
