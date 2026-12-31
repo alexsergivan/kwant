@@ -493,7 +493,7 @@ mod tests {
         let late = asked(&db, "k", "t0", "outside", Some("Yes")).await;
         assert_eq!(ids(&db, "t1", None).await, [first, second]);
         assert_eq!(ids(&db, "t2", None).await, Vec::<String>::new());
-        assert_eq!(ids(&db, "t2", Some(&late)).await, [late.clone()]);
+        assert_eq!(ids(&db, "t2", Some(&late)).await, std::slice::from_ref(&late));
         assert_eq!(ids(&db, "t2", Some(&open)).await, Vec::<String>::new());
     }
 }
