@@ -661,8 +661,8 @@ pub async fn content(State(state): State<AppState>, Path(id): Path<String>, Quer
 // Sending with a message
 
 /// Checks the ids sent with a message: at most 10 (else 400), each a known upload (else 400)
-/// that wasn't sent yet (else 409).
-pub async fn check_uploads(state: &AppState, ids: &[String]) -> Result<Vec<Attachment>, StatusCode> {
+/// that wasn't sent yet (else 409), except with this very message, `message_id`, sent again.
+pub async fn check_uploads(state: &AppState, ids: &[String], message_id: Option<&str>) -> Result<Vec<Attachment>, StatusCode> {
     if ids.len() > MAX_ATTACHMENTS_PER_MESSAGE {
         return Err(StatusCode::BAD_REQUEST);
     }
@@ -672,7 +672,7 @@ pub async fn check_uploads(state: &AppState, ids: &[String]) -> Result<Vec<Attac
             continue;
         }
         match load(state, id).await {
-            Some(a) if a.source == "user" && a.message_id.is_none() => out.push(a),
+            Some(a) if a.source == "user" && (a.message_id.is_none() || a.message_id.as_deref() == message_id) => out.push(a),
             Some(_) => return Err(StatusCode::CONFLICT),
             None => return Err(StatusCode::BAD_REQUEST),
         }

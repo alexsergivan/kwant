@@ -136,7 +136,7 @@ async fn page_call(page: &Router, method: &str, uri: &str, body: Option<Value>, 
 /// Ann as a customer of bot A.
 async fn a_customer(env: &Env, tg: &MockTelegram, n: u32) -> Who {
     let bot = tg.bot(n);
-    ok(env, "PUT", &format!("{CUSTOMERS}/token"), json!({"token": bot.token})).await;
+    ok(env, "PUT", &format!("{CUSTOMERS}/token"), json!({"token": bot.token, "accept_risk": true})).await;
     let v = ok(env, "PATCH", CUSTOMERS, json!({"kwant_id": env.a})).await;
     assert_eq!(v["state"], "on", "{v}");
     tg.wait_call(&bot, "getUpdates", |_| true).await;
@@ -908,6 +908,35 @@ async fn the_owners_late_answer_in_a_customers_chat_stays_theirs() {
 #[tokio::test]
 async fn the_owners_late_answer_in_a_guests_chat_stays_theirs() {
     owners_answer_in_their_chat(Kind::Guest, 26).await;
+}
+
+/// answer-survives-a-restart: kwant restarts while the turn with the owner's answer waits in line. The
+/// thread, which only the owner reads, says so once, and Ann hears nothing of it.
+async fn owners_answer_swallowed(kind: Kind, n: u32) {
+    let chat = start(kind, n).await;
+    let (env, before) = (&chat.env, chat.heard().await.len());
+    let q = chat.question(&chat.turn).await;
+    env.state.turns.limiter.set_limits(1, 6);
+    let _taken = env.state.turns.limiter.try_acquire(&env.a).ok().expect("bot A's only place");
+    ok(env, "POST", &format!("/api/questions/{q}/answer"), json!({"text": "Friday"})).await;
+    wait_for("the turn to wait in line", || async { env.state.turns.active_turns().iter().any(|t| t.state == "queued") }).await;
+    for _ in 0..2 {
+        assert_eq!(kwnt::server::routes::interrupt_running_turns(&env.state).await, 0);
+    }
+    let said = common::messages(env, &chat.thread).await;
+    let said = said.iter().filter(|m| m.sender_role == "system" && m.text.contains("couldn't start on your answer")).count();
+    assert_eq!(said, 1, "the owner is told once");
+    chat.hears(before).await;
+}
+
+#[tokio::test]
+async fn an_answer_a_restart_swallowed_is_not_told_to_the_customer() {
+    owners_answer_swallowed(Kind::Customer, 35).await;
+}
+
+#[tokio::test]
+async fn an_answer_a_restart_swallowed_is_not_told_to_the_guest() {
+    owners_answer_swallowed(Kind::Guest, 36).await;
 }
 
 #[tokio::test]

@@ -36,6 +36,7 @@ use tower::ServiceExt;
 /// - CHOICEPEAR: CHOICE's ending, and the bot's own model fails that way in the hidden round;
 /// - SEND: an ask about sending an email;
 /// - TRYIT: a finished job that asks the person to try it and say what is wrong;
+/// - TRYLIST: a finished job with a list of questions about how the result looks and sounds;
 /// - REFUSED: a Bash step that fails (refused), then an ask to pick (13a);
 /// - anything else: "answer".
 ///
@@ -85,6 +86,7 @@ case "$last" in
     printf '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_f","is_error":true,"content":"The user denied this tool call."}]}}\n'
     out='The unittest run was refused, so I have no result yet. Bob can check the code.\n\nTwo decisions for you:\n1. A, B or C?\n2. Verbose or quiet?' ;;
   *TRYIT*) out='The six door sounds are in.\n\nOpen the demo and try a few doors. Tell me which ones still feel or sound wrong.' ;;
+  *TRYLIST*) out='The six door sounds are in.\n\nOpen the demo, try a few doors, then tell me:\n- **Front door:** is it a clear creak, or just a click?\n- **Lift:** too loud or too quiet?' ;;
   *SEND*) out='The draft is ready.\n\nShould I send the email to Mia now, or wait until Monday?' ;;
   *) out="answer" ;;
 esac
@@ -348,6 +350,17 @@ async fn a_reply_asking_what_is_still_wrong_is_posted_at_once() {
     let reply = env.wait_for_reply().await;
     assert_eq!(env.runs(), one_by_one(&["first tryit"]), "no second go");
     assert_eq!(reply.text, "The six door sounds are in.\n\nOpen the demo and try a few doors. Tell me which ones still feel or sound wrong.");
+    assert!(meta(&reply).get("decide_first").is_none(), "{}", meta(&reply));
+}
+
+/// A list of questions about how the result sounds is no choice either: no second go.
+#[tokio::test]
+async fn a_reply_with_a_list_of_test_questions_is_posted_at_once() {
+    let env = setup().await;
+    env.say("@Ann how do the doors sound now TRYLIST RUN:trylist").await;
+    let reply = env.wait_for_reply().await;
+    assert_eq!(env.runs(), one_by_one(&["first trylist"]), "no second go");
+    assert!(reply.text.ends_with("- **Front door:** is it a clear creak, or just a click?\n- **Lift:** too loud or too quiet?"), "{}", reply.text);
     assert!(meta(&reply).get("decide_first").is_none(), "{}", meta(&reply));
 }
 

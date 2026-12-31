@@ -374,7 +374,7 @@ export const Chart: React.FC<RendererProps<ChartBlock>> = ({ block }) => {
                           fill={si === 0 ? C : `url(#${uid}-pat-${si})`}
                           stroke={C}
                           strokeWidth={isActive ? 1.5 : 0}
-                          className={`cursor-pointer outline-none ${tone(si)}`}
+                          className={`cursor-pointer outline-none focus-visible:stroke-zinc-50 ${tone(si)}`}
                           onFocus={() => setActive({ seriesIdx: si, pointIdx: i })}
                           onBlur={() => setActive(null)}
                           onMouseEnter={() => setActive({ seriesIdx: si, pointIdx: i })}
