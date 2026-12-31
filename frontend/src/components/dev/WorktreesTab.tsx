@@ -338,7 +338,7 @@ const RepoGroup: React.FC<{ space: string; repo: WorktreeRepo; home: string | nu
           line="Bots then work side by side without touching each other’s files. kwant cleans build output an hour after a task finishes."
           data="empty"
         >
-          <button type="button" onClick={(e) => onNew(e.currentTarget)} className={`kw-btn-primary mt-3 ${ring}`} data-wt-empty-new>
+          <button type="button" onClick={(e) => onNew(e.currentTarget)} className="kw-btn-primary mt-3" data-wt-empty-new>
             <Plus size={14} aria-hidden="true" /> New worktree
           </button>
         </EmptyTerm>
@@ -905,7 +905,7 @@ const CreateDialog: React.FC<{
           <button type="button" onClick={onClose} disabled={saving} className={`kw-btn-ghost ${ring}`}>
             Cancel
           </button>
-          <button type="submit" disabled={!ok} className={`kw-btn-primary ${ring}`} data-wt-create>
+          <button type="submit" disabled={!ok} className="kw-btn-primary" data-wt-create>
             {saving ? (
               <>
                 <Loader2 size={14} className="motion-safe:animate-spin" aria-hidden="true" /> Creating…
