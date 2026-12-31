@@ -195,7 +195,7 @@ test('the count: tab title, Inbox badge and Needs you add the waiting facts', ()
   // M1 (Mira, #1634): every strip reports its rows; the page counts their sum.
   assert.match(app, /extraNeeds=\{stripsWaiting\}/);
   assert.match(app, /onWaiting=\{setFactRows\}/);
-  assert.match(app, /<ProposedFactsNeedYou key=\{space\.id\}/);
+  assert.match(app, /<ProposedFactsNeedYou key=\{[^}]*space\.id/);
   const inbox = src('components/InboxNew.tsx');
   assert.match(inbox, /rows\.length \+ deskRows\.length \+ extra/);
   // The board's own counts are untouched.

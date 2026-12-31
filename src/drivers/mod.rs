@@ -10,6 +10,7 @@ pub mod mac_local;
 pub mod model_catalog;
 pub mod plain_at;
 pub mod plan;
+mod session_files;
 pub mod work_files;
 #[cfg(windows)]
 pub(crate) mod win_job;
@@ -1205,7 +1206,8 @@ pub struct TurnOutput {
     #[serde(skip)]
     pub notice: Option<(String, serde_json::Value)>,
     /// The engine flagged its result as an error (Claude's `is_error`) and it wasn't a refusal the
-    /// turn could move on from: `text` is the error, not a reply. Chats still show it as the reply;
+    /// turn could move on from: `text` is the error, not a reply (for a stream that broke off, what
+    /// had arrived and a note). Chats still show it as the reply;
     /// a caller that opts in (`TurnOpts::error_result_fails`) gets it as the turn's error.
     #[serde(skip)]
     pub is_error: bool,
@@ -1214,6 +1216,10 @@ pub struct TurnOutput {
     /// message, so a caller outside a chat shows it only when this is set.
     #[serde(skip)]
     pub gateway_said: bool,
+    /// With `is_error`: the driver knows that asking again would end the same way (the conversation
+    /// is too long, the month's AI is used up or off).
+    #[serde(skip)]
+    pub ends_the_same: bool,
     /// The account's 5-hour and weekly windows as the engine reported them during the turn
     /// (Claude's last `rate_limit_event`), kept per profile by the turn's caller.
     #[serde(skip)]
@@ -1697,6 +1703,7 @@ pub(crate) mod tests {
             records: Default::default(),
             kwnt_only: false,
             media: None,
+            sign_ins: None,
         });
         i
     }
@@ -1774,6 +1781,36 @@ pub(crate) mod tests {
             i.workspace_dir = Some(folder.path().to_path_buf());
             let prompt = super::cli::claude_system_prompt(&i.format_system_prompt(), &i);
             assert_eq!(prompt.contains("approval card first"), card, "{mode:?}: {prompt}");
+        }
+    }
+
+    /// tool-note-names-the-page-helper: only a claude turn that may start a helper is told of the
+    /// `web-fetch` one; a customer's turn and one whose approver refuses subagents (a dry run) aren't.
+    #[test]
+    fn the_page_helper_is_named_only_where_it_may_run() {
+        struct NoSubagents;
+        #[async_trait::async_trait]
+        impl crate::mcp::ToolApprover for NoSubagents {
+            async fn approve(&self, _: crate::mcp::ToolApprovalRequest) -> bool {
+                true
+            }
+            fn refuses_subagents(&self) -> bool {
+                true
+            }
+        }
+        let prompt = |i: &TurnInput| super::cli::claude_system_prompt(&i.format_system_prompt(), i);
+        for mode in [crate::mcp::Approvals::Ask, crate::mcp::Approvals::Smart, crate::mcp::Approvals::Off] {
+            let plain = with_approvals(mode);
+            assert!(prompt(&plain).contains("`web-fetch` helper"), "{mode:?}");
+            assert!(!plain.format_system_prompt().contains("web-fetch"), "{mode:?}: only claude has it");
+            let mut customer = with_approvals(mode);
+            customer.mcp.as_mut().unwrap().kwnt_only = true;
+            let mut dry_run = with_approvals(mode);
+            dry_run.mcp.as_mut().unwrap().approver = std::sync::Arc::new(NoSubagents);
+            for held in [customer, dry_run] {
+                let p = prompt(&held);
+                assert!(p.contains("[Your tools]") && !p.contains("web-fetch"), "{mode:?}: {p}");
+            }
         }
     }
 

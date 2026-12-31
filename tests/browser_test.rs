@@ -148,7 +148,7 @@ async fn test_mock_cdp_controller_lifecycle() {
                                 "Page.captureScreenshot" => json!({ "data": "dGVzdC1zY3JlZW5zaG90" }),
                                 "Runtime.evaluate" => {
                                     let expr = parsed["params"]["expression"].as_str().unwrap();
-                                    if expr == "[location.href, document.title]" {
+                                    if expr.contains("[location.href, ") && !expr.contains("innerText") {
                                         json!({ "result": { "type": "object", "value": ["https://kwants.internal/app", "Kwants Sandbox Test"] } })
                                     } else if expr == "document.title" {
                                         json!({ "result": { "type": "string", "value": "Kwants Sandbox Test" } })

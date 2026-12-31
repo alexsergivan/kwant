@@ -82,11 +82,12 @@ import {
 import { atClock } from '../clock';
 
 const focusRing = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
-const btn = `inline-flex items-center justify-center gap-1 min-h-[40px] sm:min-h-[28px] px-2.5 rounded-lg text-meta font-medium disabled:opacity-50 disabled:cursor-not-allowed ${focusRing}`;
+const btnShape = `inline-flex items-center justify-center gap-1 min-h-[40px] sm:min-h-[28px] px-2.5 rounded-lg text-meta font-medium disabled:opacity-50 disabled:cursor-not-allowed`;
+const btn = `${btnShape} ${focusRing}`;
 const plainBtn = `${btn} border border-zinc-700 bg-zinc-800/80 text-zinc-100 hover:bg-zinc-700`;
 const quietBtn = `${btn} text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800`;
 const goodBtn = `${btn} bg-ok-soft text-ok font-semibold hover:bg-ok/25`;
-const mainBtn = `${btn} bg-sky-600 text-white hover:bg-sky-700`;
+const mainBtn = `${btnShape} kw-focus bg-sky-600 text-white hover:bg-sky-700`;
 const dangerBtn = `${btn} border border-bad/40 text-bad hover:bg-bad/10`;
 const linkBtn = `inline-flex items-center min-h-[40px] sm:min-h-0 rounded text-sky-300 underline underline-offset-2 hover:text-sky-200 ${focusRing}`;
 // A link inside a sentence: it keeps the sentence's line height (a button lays out as an inline block, so padding
@@ -94,7 +95,7 @@ const linkBtn = `inline-flex items-center min-h-[40px] sm:min-h-0 rounded text-s
 // makes the tap target 44 px tall instead.
 const inlineLinkBtn = `relative inline rounded text-left text-sky-300 underline underline-offset-2 hover:text-sky-200 after:absolute after:inset-x-0 after:-inset-y-[14px] sm:after:hidden ${focusRing}`;
 const field =
-  'w-full min-w-0 min-h-[40px] sm:min-h-[36px] px-2.5 py-1.5 bg-zinc-950 border border-zinc-800 rounded-lg text-meta text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-sky-500 aria-[invalid=true]:border-bad/70';
+  'w-full min-w-0 min-h-[40px] sm:min-h-[36px] px-2.5 py-1.5 bg-zinc-950 border border-zinc-800 rounded-lg text-meta text-zinc-100 placeholder:text-zinc-500 focus:border-sky-500 [&:not([aria-invalid=true])]:outline-none aria-[invalid=true]:border-bad';
 const heading = 'text-meta font-medium text-zinc-500';
 // Long names, addresses and commands wrap anywhere instead of pushing the card wider than a phone.
 const wrap = 'break-words [overflow-wrap:anywhere]';

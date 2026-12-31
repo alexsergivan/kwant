@@ -23,7 +23,7 @@ import { copyText } from '../copyText';
 const focusRing = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400';
 const primaryBtn = `kw-btn-primary kw-focus px-3 rounded-lg text-meta motion-reduce:transition-none`;
 const quietBtn = `inline-flex items-center justify-center gap-1.5 px-3 rounded-lg text-meta font-medium text-zinc-200 border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 ${focusRing}`;
-const dangerBtn = `inline-flex items-center justify-center gap-1.5 px-3 rounded-lg text-meta font-medium bg-bad/[.12] border border-bad/40 text-bad hover:bg-bad/20 ${focusRing}`;
+const dangerBtn = `inline-flex items-center justify-center gap-1.5 px-3 rounded-lg text-meta font-medium bg-bad-soft border border-bad/40 text-bad kw-hover-bad ${focusRing}`;
 const tooBig = (size: number) => `It’s ${formatSize(size)}, over the 2 MB bots can read. Save a smaller copy or split it.`;
 
 /** A file the person chose: being added, or why it wasn't. */

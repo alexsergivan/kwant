@@ -173,9 +173,12 @@ async fn a_switched_off_test_blocks_the_push_until_the_person_overrides() {
     // No screen file in this push: the design check didn't run, and says so without blocking
     assert_eq!(state_of("design").as_deref(), Some("not_installed"));
     assert_eq!(card["security"]["design"]["reason"], kwnt::server::dev::design::NO_SCREENS, "{card}");
-    // Rust only: the structure check didn't run either, and says why without blocking
-    assert_eq!(state_of("structure").as_deref(), Some("not_installed"));
-    assert_eq!(card["security"]["structure"]["reason"], kwnt::server::dev::structure::OTHER_LANGS, "{card}");
+    // Rust: the structure check reads it now, but its parsers can't be fetched here (or there is no
+    // node). It didn't run, says why, and doesn't block
+    let why = card["security"]["structure"]["reason"].as_str().expect("a reason").to_string();
+    assert_eq!(card["security"]["structure"]["state"], "not_run", "{card}");
+    assert!(why == kwnt::server::dev::structure::NO_FETCH || why == kwnt::server::dev::design::NO_NODE || why.contains("too old"), "{why}");
+    assert_eq!(state_of("structure").as_deref(), Some(if why == kwnt::server::dev::structure::NO_FETCH { "error" } else { "not_installed" }));
     assert_eq!(state_of("tests").as_deref(), Some("hit"));
     assert_eq!(state_of("review").as_deref(), Some("pass"));
     // gitleaks and the registry are off in tests: a check that couldn't run never shows as passed
@@ -1180,6 +1183,14 @@ async fn kwants_own_github_tools_go_through_the_pre_push_card() {
         assert_eq!(floor(server, tool, a.clone()).await, Some(want), "{tool}");
         assert_eq!(prepush::check_mcp(&env.state, &env.a, server, tool, &a).await, Ok(prepush::Pass::default()), "{tool}: the floor's card asks instead");
     }
+    // A card about something else in the call leaves the write to the check
+    let beside = json!({"tools": [
+        {"tool_slug": "GITHUB_CREATE_OR_UPDATE_FILE_CONTENTS", "arguments": gh_write(None, "a.txt", "a")},
+        {"tool_slug": "GITHUB_MERGE_A_PULL_REQUEST", "arguments": {"owner": "demo-org", "repo": "demo-app", "pull_number": 7}},
+    ]});
+    assert_eq!(floor("composio", "COMPOSIO_MULTI_EXECUTE_TOOL", beside.clone()).await, Some(FloorKind::PushMain));
+    let why = prepush::check_mcp(&env.state, &env.a, "composio", "COMPOSIO_MULTI_EXECUTE_TOOL", &beside).await.unwrap_err();
+    assert!(why.contains("names no branch"), "{why}");
     // A bot's own branch: no floor, and the write gets the pre-push card (below); a delete of it
     // and creating a branch ask nothing
     assert_eq!(floor("github", "create_or_update_file", args.clone()).await, None);
@@ -1233,6 +1244,7 @@ async fn kwants_own_github_tools_go_through_the_pre_push_card() {
         records: Default::default(),
         kwnt_only: false,
         media: None,
+        sign_ins: None,
     };
     let session = kwnt::server::mcp_runtime::PermissionSession::new(env.a.clone(), "A".into(), "gh-turn".into(), ctx, None);
     env.state.mcp_sessions.lock().await.insert("gh-tok".into(), session);
@@ -2515,4 +2527,159 @@ async fn a_yes_to_a_question_that_asks_to_hold_the_push_keeps_it_held() {
     taps(&env, &q, 0).await;
     let row = card_now(&env, &card.id).await;
     assert_eq!((row.status.as_str(), row.overridden_by.as_deref()), (OVERRIDDEN, Some("person")), "{row:?}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// cleared-answer-stays-with-the-branch: a finding the bot answered, and the review let go, came back
+// at a later commit of the branch, because that review sees only the diff. It now gets the answer too.
+
+/// How the reviewer's list of what was answered on the branch's earlier pushes starts.
+const EARLIER: &str = "Answered earlier on this branch";
+
+/// A commit pushed to `branch` whose review lists `highs` as high findings. `answers`: the commit's
+/// `Prepush-Answer:` lines. Its settled card, and the one prompt its reviewer got.
+async fn push_reviewed(env: &Env, space: &str, folder: &Path, branch: &str, marker: &str, highs: &[&str], answers: &[&str]) -> (kwnt::db::dev_prepush::PrepushRow, String) {
+    let findings: Vec<Value> = highs
+        .iter()
+        .map(|t| json!({"severity": "high", "title": t, "file": "src/note.rs", "line": 1, "detail": "It breaks.", "fix": "Change it."}))
+        .collect();
+    let reply = json!({"intent": {"asked": "Write a note", "rows": [{"state": "ok", "text": "Writes it"}]}, "findings": findings});
+    let code = format!("// {marker}\n// REPLYTEXT:{}\npub fn note() {{}}\n", base64::engine::general_purpose::STANDARD.encode(reply.to_string()));
+    // The lines go under the first one: a prompt shows only that, as the push's title
+    let message = answers.iter().fold("Write a note\n".to_string(), |m, a| format!("{m}\nPrepush-Answer: {a}"));
+    let sha = commit(folder, "src/note.rs", &code, &message);
+    assert!(prepush::gate(&env.state, &env.a, &format!("git push origin HEAD:{branch}"), folder).await.is_some(), "a new commit waits for its card");
+    let row = settled_sha(env, space, &sha).await;
+    let mut prompts = invocations_with(marker);
+    assert_eq!(prompts.len(), 1, "one reviewer turn for {marker}");
+    (row, prompts.remove(0))
+}
+
+/// A repo in Dev mode, on its own branch.
+async fn dev_repo(env: &Env, name: &str) -> (String, std::path::PathBuf) {
+    let space = space_of_a(env).await;
+    let folder = repo(env, name);
+    git(&folder, &["checkout", "-q", "-b", "juno-work"]);
+    env.state.db.put_dev_mode(&space, true, "demo-org/demo-app", "main", None, None).await.unwrap();
+    (space, folder)
+}
+
+/// A settled card of a space, folder and branch, saved as it stands: `reviewed` by a reviewer or not.
+async fn saved_card(env: &Env, [space, folder, branch]: [&str; 3], n: usize, reviewed: bool, blockers: Value, answers: Value) {
+    let db = &env.state.db;
+    let row = db.insert_prepush_card(space, &env.a, folder, branch, &format!("{n:040x}"), CHECKING, None, false).await.unwrap().expect("made");
+    let status = if blockers == json!([]) { CLEAR } else { BLOCKED };
+    let card = json!({"kind": "prepush", "fresh_eyes": {"checked": reviewed}, "blockers": blockers, "answers": answers});
+    db.finish_prepush_card(&row.id, status, &card.to_string()).await.unwrap().expect("finished");
+}
+
+#[tokio::test]
+async fn an_answer_a_review_let_go_reaches_the_review_of_the_next_push() {
+    let env = setup().await;
+    let (space, folder) = dev_repo(&env, "answer-stays").await;
+    let title = "The note has no owner";
+
+    let (first, prompt) = push_reviewed(&env, &space, &folder, "juno-stays", "STAYSONE", &[title], &[]).await;
+    assert_eq!(first.status, BLOCKED, "{first:?}");
+    assert!(!prompt.contains(EARLIER), "nothing was answered yet: {prompt}");
+    // Answered: this push's own answers are the list they always were
+    let (second, prompt) = push_reviewed(&env, &space, &folder, "juno-stays", "STAYSTWO", &[], &["The note has no owner: the table fills it in"]).await;
+    assert_eq!(second.status, CLEAR, "{second:?}");
+    assert!(prompt.contains("the author said: the table fills it in") && !prompt.contains(EARLIER), "{prompt}");
+    assert_eq!(card_of(&second)["answers"][0]["verdict"], "cleared");
+
+    // The next commit says nothing about it, and its review still hears the answer
+    let (third, prompt) = push_reviewed(&env, &space, &folder, "juno-stays", "STAYSTHREE", &[], &[]).await;
+    assert_eq!((third.status.as_str(), third.tries), (CLEAR, 1), "{third:?}");
+    let (_, list) = prompt.split_once(EARLIER).expect("the reviewer gets the earlier answer");
+    assert!(list.contains("- The note has no owner: the author said: the table fills it in"), "{list}");
+    assert!(!prompt.contains("An earlier try of this push"), "this push answered nothing itself: {prompt}");
+    assert!(card_of(&third).get("answers").is_none(), "nor does its card say it did");
+    assert_eq!(card_of(&second)["answers"][0]["source"], "review");
+}
+
+#[tokio::test]
+async fn an_answer_a_review_let_go_is_kept_when_another_finding_blocks_that_push() {
+    let env = setup().await;
+    let (space, folder) = dev_repo(&env, "answer-other").await;
+
+    push_reviewed(&env, &space, &folder, "juno-other", "OTHERONE", &["The note has no owner"], &[]).await;
+    let (second, _) = push_reviewed(&env, &space, &folder, "juno-other", "OTHERTWO", &["The note is never saved"], &["The note has no owner: the table fills it in"]).await;
+    assert_eq!(second.status, BLOCKED, "{second:?}");
+    assert_eq!(card_of(&second)["answers"][0]["verdict"], "cleared");
+
+    let (third, prompt) = push_reviewed(&env, &space, &folder, "juno-other", "OTHERTHREE", &[], &[]).await;
+    assert_eq!(third.status, CLEAR, "{third:?}");
+    let (_, list) = prompt.split_once(EARLIER).expect("the reviewer gets the earlier answer");
+    assert!(list.contains("- The note has no owner: the author said: the table fills it in"), "{list}");
+    assert!(!list.contains("The note is never saved"), "that one was never answered: {list}");
+}
+
+/// The reviewer decides every time: a finding it lists again blocks, whatever was answered before,
+/// and from then on the old answer isn't passed on as one a review let go.
+#[tokio::test]
+async fn a_finding_raised_again_blocks_whatever_was_answered_earlier() {
+    let env = setup().await;
+    let (space, folder) = dev_repo(&env, "answer-again").await;
+    let title = "The note has no owner";
+
+    push_reviewed(&env, &space, &folder, "juno-again", "AGAINONE", &[title], &[]).await;
+    push_reviewed(&env, &space, &folder, "juno-again", "AGAINTWO", &[], &["The note has no owner: the table fills it in"]).await;
+    let (third, prompt) = push_reviewed(&env, &space, &folder, "juno-again", "AGAINTHREE", &[title], &[]).await;
+    assert!(prompt.contains(EARLIER), "the reviewer knew the answer: {prompt}");
+    assert_eq!(third.status, BLOCKED, "{third:?}");
+    assert_eq!(card_of(&third)["blockers"][0]["title"], title);
+
+    let (_, prompt) = push_reviewed(&env, &space, &folder, "juno-again", "AGAINFOUR", &[], &[]).await;
+    assert!(!prompt.contains(EARLIER), "a later review didn't accept it: {prompt}");
+}
+
+#[tokio::test]
+async fn only_a_review_finding_let_go_on_this_branch_is_passed_on() {
+    let env = setup().await;
+    let (space, folder) = dev_repo(&env, "answer-only").await;
+    let (first, _) = push_reviewed(&env, &space, &folder, "juno-only", "ONLYONE", &[], &[]).await;
+    let row = |finding: &str, verdict: &str, source: &str| json!({"finding": finding, "answer": "it's fine", "verdict": verdict, "why": "", "source": source});
+    let mut old = row("From an old card", "cleared", "");
+    old.as_object_mut().unwrap().remove("source");
+    // Oldest first, as they were pushed
+    saved_card(&env, [&space, &first.folder, "juno-only"], 1, true, json!([]), json!([row("Let go, then raised again", "cleared", "review")])).await;
+    saved_card(&env, [&space, &first.folder, "juno-only"], 2, true, json!([{"source": "review", "severity": "high", "title": "Let go, then raised again"}]), json!([])).await;
+    saved_card(&env, [&space, &first.folder, "juno-only"], 3, true, json!([]), json!([
+        row("Let go by the review", "cleared", "review"),
+        row("Still open", "still_open", "review"),
+        row("A test was switched off", "cleared", "tamper"),
+        row("One letter off", "cleared", "packages"),
+        row("A possible secret", "not_answerable", "gitleaks"),
+        row("A risky line", "cleared", "risk"),
+        old,
+    ])).await;
+    saved_card(&env, [&space, &first.folder, "juno-only"], 4, false, json!([]), json!([row("No review ran", "cleared", "review")])).await;
+    saved_card(&env, [&space, &first.folder, "juno-elsewhere"], 5, true, json!([]), json!([row("On another branch", "cleared", "review")])).await;
+
+    let (_, prompt) = push_reviewed(&env, &space, &folder, "juno-only", "ONLYTWO", &[], &[]).await;
+    let (_, list) = prompt.split_once(EARLIER).expect("the reviewer gets the earlier answer");
+    let rows: Vec<&str> = list.lines().filter(|l| l.contains(": the author said: ")).collect();
+    assert_eq!(rows, ["- Let go by the review: the author said: it's fine"], "{list}");
+}
+
+#[tokio::test]
+async fn the_reviewer_gets_the_newest_ten_earlier_answers_one_per_finding() {
+    let env = setup().await;
+    let (space, folder) = dev_repo(&env, "answer-ten").await;
+    let (first, _) = push_reviewed(&env, &space, &folder, "juno-ten", "TENONE", &[], &[]).await;
+    for n in 1..=12 {
+        let answers = json!([{"finding": format!("Finding {n}"), "answer": format!("answer {n}"), "verdict": "cleared", "why": "", "source": "review"}]);
+        saved_card(&env, [&space, &first.folder, "juno-ten"], n, true, json!([]), answers).await;
+    }
+    // Finding 12 once more, in other letters: its newest answer counts, once
+    let answers = json!([{"finding": "FINDING 12", "answer": "a newer answer", "verdict": "cleared", "why": "", "source": "review"}]);
+    saved_card(&env, [&space, &first.folder, "juno-ten"], 13, true, json!([]), answers).await;
+
+    let (_, prompt) = push_reviewed(&env, &space, &folder, "juno-ten", "TENTWO", &[], &[]).await;
+    let (_, list) = prompt.split_once(EARLIER).expect("the reviewer gets the earlier answers");
+    let rows: Vec<&str> = list.lines().filter(|l| l.contains(": the author said: ")).collect();
+    let mut want = vec!["- FINDING 12: the author said: a newer answer".to_string()];
+    want.extend((3..=11).rev().map(|n| format!("- Finding {n}: the author said: answer {n}")));
+    assert_eq!(rows, want, "{list}");
 }

@@ -57,8 +57,8 @@ pub fn owners(event: &RuntimeEvent) -> Vec<Owner> {
         | E::ToolCallPending { .. }
         | E::ToolCallCompleted { .. }
         | E::Activity { .. } => Vec::new(),
-        // Never broadcast: the turn's stall watchdog and spend meter take them
-        E::Progress | E::UsageSoFar { .. } | E::UsageDetail(_) | E::WaitingForRoom { .. } | E::RoomTaken => Vec::new(),
+        // Never broadcast: the turn's stall watchdog, spend meter and routine run take them
+        E::Progress | E::UnknownStep { .. } | E::UsageSoFar { .. } | E::UsageDetail(_) | E::WaitingForRoom { .. } | E::RoomTaken => Vec::new(),
         E::ApprovalRequired { id, .. } | E::ApprovalWithdrawn { id, .. } | E::ApprovalWaiting { id, .. } => {
             vec![Owner::Approval(id.clone())]
         }
@@ -264,6 +264,7 @@ mod tests {
             E::ToolCallPending { id: s("x"), name: s("x"), args: json!({}) },
             E::ToolCallCompleted { id: s("x"), result: json!({}) },
             E::Progress,
+            E::UnknownStep { kind: s("x") },
             E::WaitingForRoom { reason: s("vm_busy"), position: 1, slots: 2 },
             E::RoomTaken,
             E::UsageSoFar { fresh: 1 },
@@ -411,6 +412,7 @@ mod tests {
                 | E::ToolCallPending { .. }
                 | E::ToolCallCompleted { .. }
                 | E::Progress
+                | E::UnknownStep { .. }
                 | E::WaitingForRoom { .. }
                 | E::RoomTaken
                 | E::UsageSoFar { .. }
@@ -486,7 +488,7 @@ mod tests {
     #[test]
     fn every_event_is_placed_in_a_space_or_is_global() {
         // Only ever sent inside a turn; bare, they are dropped from scoped streams on purpose
-        let turn_only = ["TextDelta", "ThinkingDelta", "ToolCallPending", "ToolCallCompleted", "Progress", "WaitingForRoom", "RoomTaken", "UsageSoFar", "UsageDetail", "activity"];
+        let turn_only = ["TextDelta", "ThinkingDelta", "ToolCallPending", "ToolCallCompleted", "Progress", "UnknownStep", "WaitingForRoom", "RoomTaken", "UsageSoFar", "UsageDetail", "activity"];
         for e in samples() {
             let t = wire_type(&e);
             if turn_only.contains(&t.as_str()) && !matches!(e, RuntimeEvent::Scoped { .. }) {

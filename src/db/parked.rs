@@ -211,22 +211,37 @@ impl Database {
     }
 
     /// A later turn in the same chat got through: the parked one would repeat it, so it's dropped.
-    /// Returns the [`ParkedTurn::reason`] of what it dropped, each row once.
+    /// Returns what it dropped, each row once.
     pub async fn drop_parked_for_chat(
         &self,
         kwant_id: &str,
         channel_id: Option<&str>,
         direct_kwant_id: Option<&str>,
         thread_id: Option<&str>,
-    ) -> Result<Vec<String>, DbError> {
-        Ok(sqlx::query_scalar(&format!(
+    ) -> Result<Vec<ParkedTurn>, DbError> {
+        Ok(sqlx::query_as::<_, ParkedTurn>(&format!(
             "UPDATE parked_turns SET status = 'dropped' WHERE status = 'pending' AND delegation_id IS NULL AND {SAME_CHAT} \
-             RETURNING reason"
+             RETURNING *"
         ))
         .bind(kwant_id)
         .bind(channel_id.unwrap_or(""))
         .bind(direct_kwant_id.unwrap_or(""))
         .bind(thread_id.unwrap_or(""))
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// The first messages the bot called `name` left in chat `context` from `since` on (its whole
+    /// second counts), oldest first: whether that chat was told a parked turn runs again.
+    pub async fn bot_said_since(&self, context: &str, name: &str, since: DateTime<Utc>) -> Result<Vec<String>, DbError> {
+        Ok(sqlx::query_scalar(
+            "SELECT text FROM messages WHERE (channel_id = ?1 OR direct_kwant_id = ?1 OR thread_id = ?1) \
+             AND sender_role = 'kwant' AND sender_id = ?2 AND CAST(strftime('%s', created_at) AS INTEGER) >= ?3 \
+             ORDER BY created_at, rowid LIMIT 20",
+        )
+        .bind(context)
+        .bind(name)
+        .bind(since.timestamp())
         .fetch_all(&self.pool)
         .await?)
     }
@@ -391,7 +406,9 @@ mod tests {
         let handed = NewParkedTurn { delegation_id: Some("d1".into()), ..turn("res", "th3", back, "browser_busy_1") };
         db.park_turn(&handed).await.unwrap().unwrap();
         for (thread, dropped) in [("th1", vec!["browser_busy_1"]), ("th1", vec![]), ("th2", vec!["usage_limit"]), ("th3", vec![])] {
-            assert_eq!(db.drop_parked_for_chat("res", None, None, Some(thread)).await.unwrap(), dropped, "{thread}");
+            let rows = db.drop_parked_for_chat("res", None, None, Some(thread)).await.unwrap();
+            assert_eq!(rows.iter().map(|p| p.reason.as_str()).collect::<Vec<_>>(), dropped, "{thread}");
+            assert!(rows.iter().all(|p| p.status == "dropped" && p.prompt == "hi"), "{rows:?}");
         }
         assert!(db.parked_for_delegation("d1").await.unwrap().is_some(), "a hand-off's own retry stays");
     }
