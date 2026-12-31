@@ -39,7 +39,7 @@ Whatever the mode, a bot's change to a file that sets what its tools may do in a
 card, by a file tool or by a shell command: `settings.json`, `settings.local.json`, `hooks/`,
 `skills/`, `commands/` and `agents/` in a `.claude` folder, `config.toml`, `hooks.json`, `hooks/`
 and `rules/` in a `.codex` folder, those folders themselves, and `.claude.json`. Allow and "Always
-this session" on such a card cover that one call, and the card carries `details.settings_reason`.
+allow" on such a card cover that one call, and the card carries `details.settings_reason`.
 Reading these files doesn't ask for this.
 
 Whatever the mode, a call that names kwnt's own secret files (the vault, its key, the API token)
@@ -228,6 +228,16 @@ reads it: "to “api.example.com”, with the “Gmail” sign-in". Both cards s
 isn't surely a path or a readable address is called "an unclear address". The words in quotes are the bot's: cleaned to one plain line and cut. A new
 name in `HIDES_STEPS` needs its words there too. The small "Waiting for your OK" card with a reason has
 "Show details".
+
+## Starting several helpers
+
+claude's `Workflow` starts several helpers at once, and each of them uses the person's plan or credit. Under
+`ask` and `smart` it asks for every call, also for the same one again in the same turn: its card offers no
+"Always allow", and an `always_allow` sent anyway allows that one call. `Task` and `Agent`, one helper
+each, run without asking. The card has `details.asks_every_time: "several_helpers"` and, when it can be read for
+certain, `details.helpers_for`: the `description`, else the `name`, in the first statement of the script, else
+the name of the saved one it calls (`src/drivers/helpers_name.rs`). The script is the bot's and is only read as
+text; the words are masked and cut at 80 characters.
 
 ## "Yes, and don't ask again" on a question
 
