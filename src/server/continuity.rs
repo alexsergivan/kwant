@@ -904,7 +904,7 @@ async fn page_of(state: &AppState, target: &str, args: &Value) -> Result<Option<
 /// The check's look at the page: the address it shows and what is on it. `Ok(None)` when it can't
 /// be read, an error when the page is gone. A look that fails at once is taken once more: that is
 /// what Chrome answers while the page is loading the next one. One that got no answer has waited
-/// long enough.
+/// long enough, and one that ended halfway may have made the page redraw itself.
 async fn look(
     ctrl: &crate::sandbox::BrowserController,
     needle: Option<&crate::sandbox::ClickTarget>,
@@ -922,6 +922,10 @@ async fn look(
             Err(gone @ BrowserError::PageGone) => return Err(gone),
             Err(BrowserError::Timeout) => {
                 tracing::warn!("the page didn't say in time what a step would land on");
+                return Ok(None);
+            }
+            Err(error @ BrowserError::CheckCutShort(_)) => {
+                tracing::warn!(%error, "couldn't read what a step would land on");
                 return Ok(None);
             }
             Err(e) => e.to_string(),

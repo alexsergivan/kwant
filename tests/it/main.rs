@@ -119,6 +119,7 @@ mod hook_says_ask_test;
 mod lost_browser_answer_test;
 mod open_page_is_picked_up_test;
 mod page_is_read_once_per_step_test;
+mod step_in_one_world_test;
 mod step_waits_for_the_page_test;
 
 // Groups 5 and 6: a hand-off whose turn after a late answer fails, and what waits for it

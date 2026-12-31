@@ -199,6 +199,24 @@ pub(crate) const LOCATION_JS: &str = concat!("(function () {", page_reads!(), "
   return { url: location.href, title: get(document, 'title') };
 })()");
 
+/// kwnt's own JavaScript world in a page, for the scripts that list its controls, look at the one a
+/// step lands on, and click it or type in it. They all run there, so a number is the same element in
+/// each of them.
+const CONTROLS_WORLD: &str = "kwnt_controls";
+
+/// Whether Chrome's error says that the script had no document to run in.
+fn never_ran(error: &str) -> bool {
+    ["Cannot find context", "No frame for given id"].iter().any(|e| error.contains(e))
+}
+
+/// An error of the payment check once the page has been asked for a control's form.
+fn cut_short(error: BrowserError) -> BrowserError {
+    match error {
+        BrowserError::Protocol(why) => BrowserError::CheckCutShort(why),
+        other => other,
+    }
+}
+
 /// `function(needle, probe)` evaluated in the page. Collects visible interactive elements (incl.
 /// open shadow roots and same-origin iframes), topmost first. After them it lists, at most 40 of
 /// each, controls that show only on hover (opacity 0 or visibility hidden inside a shown card: a
@@ -216,6 +234,7 @@ pub(crate) const LOCATION_JS: &str = concat!("(function () {", page_reads!(), "
 /// `hover: true`. With `probe`, returns the matched item itself (with its element and the label
 /// the payment floor judged before icon words were read) and touches nothing; with no needle
 /// either, returns all items (with their elements).
+/// This script and those that use its list run in [`CONTROLS_WORLD`].
 const CLICKABLES_JS: &str = concat!(r#"function (needle, probe) {"#, page_reads!(), r#"
   var SEL = 'button,a[href],[role=button],[role=link],[role=menuitem],[role=tab],[role=checkbox],[role=option],input,textarea,select,summary,label,[onclick]';
   // Clickable cards (a div with a JS click listener) and controls shown only on hover are listed
@@ -648,7 +667,7 @@ const CLICKABLES_JS: &str = concat!(r#"function (needle, probe) {"#, page_reads!
   // A peek (no needle, probe): the items with their elements, without numbering them
   if (!needle && probe) return items;
   if (!needle) {
-    // A listing numbers the controls (ref = position + 1) and keeps their elements in the page,
+    // A listing numbers the controls (ref = position + 1) and keeps their elements in this world,
     // so the next `act` by ref hits exactly this element or says it is gone
     // Names repeat among the controls that have their own; one without also counts the rest
     var twins = {}, all = {};
@@ -822,6 +841,9 @@ const APPEARED_JS: &str = r#"function () {
 /// What the payment floor needs from the page before a `browser_act` (see
 /// `payment_floor::PageSignals`): the element a click on `needle` would hit (the same match as
 /// `click_text`) or, with no needle, the focused element; visible card fields; and frames by host.
+/// `asks_form`: that element has no form as the browser knows it, but the page's script may keep one
+/// on it, which only the page's own world shows. [`BrowserController::hand_over_form`] fetches it, and
+/// a look with `true` as the needle reads that same element with it: `null` when it has none.
 const PAYMENT_SIGNALS_JS: &str = concat!(r#"function (needle) {"#, page_reads!(), r#"
   var CLICK = __CLICKABLES__;
   var REF = __REF__;
@@ -842,31 +864,36 @@ const PAYMENT_SIGNALS_JS: &str = concat!(r#"function (needle) {"#, page_reads!()
   }
   var cards = 0, frames = [], walked = new Set();
   function walk(root) {
-    var all;
     if (walked.has(root)) return;
     // What isn't looked at any more counts as a card field too, so a button asks
     if (walked.size >= 10000) { cards++; return; }
     walked.add(root);
-    try { all = run(root, 'querySelectorAll', '*'); } catch (e) { return; }
+    // An error here ends the look: a page that can't be gone through isn't one with nothing on it
+    var all = run(root, 'querySelectorAll', '*');
     for (var i = 0; i < all.length; i++) {
-      var el = all[i];
-      // One that can't be read never stops the check: it counts as a card field, so a button asks
+      var el = all[i], inside = null;
+      // One that can't be read never stops the check: it counts as a card field, so a button asks.
+      // Only a page nested too deep to go through does
       try {
-        if (get(el, 'shadowRoot')) walk(get(el, 'shadowRoot'));
+        inside = get(el, 'shadowRoot');
         if (get(el, 'tagName') === 'IFRAME') {
           var host = '';
           try { host = new URL(el.src, location.href).hostname; } catch (e) {}
           if (shown(el)) frames.push({ host: host, title: (get(el, 'title') || get(el, 'name') || '').slice(0, 120) });
-          try { var d = get(el, 'contentDocument'); if (d) walk(d); } catch (e) {}
-          continue;
-        }
-        if (isCard(el) && shown(el)) cards++;
-      } catch (e) { cards++; }
+          inside = get(el, 'contentDocument');
+        } else if (isCard(el) && shown(el)) cards++;
+      } catch (e) {
+        if (e instanceof RangeError) throw e;
+        cards++;
+      }
+      if (inside) walk(inside);
     }
   }
   walk(document);
+  var ASKED = Symbol.for('kwnt.asked'), asked = needle === true && window[ASKED], asksForm = false;
+  delete window[ASKED];
   function formOf(el) {
-    var f = get(el, 'form') || (get(el, 'closest') && run(el, 'closest', 'form'));
+    var f = (asked && asked.el === el && asked.form) || get(el, 'form') || (get(el, 'closest') && run(el, 'closest', 'form'));
     return f || null;
   }
   // The address a form or a button names. A form answers `f.action`, `f.getAttribute` and the like
@@ -938,6 +965,10 @@ const PAYMENT_SIGNALS_JS: &str = concat!(r#"function (needle) {"#, page_reads!()
   // made: the name is the page's words next to a control that had none (see CLICKABLES_JS)
   function describe(el, label, made) {
     if (!el) return null;
+    if (!('form' in el) && !asked) {
+      asksForm = true;
+      window[ASKED] = { el: el };
+    }
     var tag = get(el, 'tagName'), role = (run(el, 'getAttribute', 'role') || '').toLowerCase(), t = (get(el, 'type') || '').toLowerCase();
     var kind = 'other';
     if (tag === 'BUTTON' || role === 'button' || (tag === 'INPUT' && ['submit', 'button', 'image', 'reset'].indexOf(t) >= 0)
@@ -965,7 +996,10 @@ const PAYMENT_SIGNALS_JS: &str = concat!(r#"function (needle) {"#, page_reads!()
       enter_presses: or([''], function () { return pressedByEnter(el, f); }) };
   }
   var target = null;
-  if (needle) {
+  if (needle === true) {
+    if (!asked || !asked.form) return null;
+    target = describe(asked.el);
+  } else if (needle) {
     var m = typeof needle === 'number' ? REF(needle, true) : CLICK(needle, true);
     var listed = typeof needle === 'number' && window[Symbol.for('kwnt.refs')];
     if (m) {
@@ -989,7 +1023,7 @@ const PAYMENT_SIGNALS_JS: &str = concat!(r#"function (needle) {"#, page_reads!()
       target = describe(a, name.slice(0, 80));
     }
   }
-  return { url: location.href, target: target, card_fields: cards, frames: frames.slice(0, 40) };
+  return { url: location.href, target: target, card_fields: cards, frames: frames.slice(0, 40), asks_form: asksForm };
 }"#);
 
 #[derive(Error, Debug)]
@@ -1029,6 +1063,10 @@ pub enum BrowserError {
     /// `replace` on something that isn't a text field it may type over (see [`REPLACE_JS`]).
     #[error("{0}")]
     NotReplaced(String),
+    /// The payment check asked the page for a control's form and couldn't finish. The page may have
+    /// redrawn itself for that, so the check isn't started over.
+    #[error("payment check ended halfway: {0}")]
+    CheckCutShort(String),
     /// The driving bot's site rules refused the page its address led to, once it was opening (see
     /// [`super::site_guard`]).
     #[error("{}", .0.message)]
@@ -1393,7 +1431,7 @@ pub(crate) const FOCUSED_EDITABLE_JS: &str = concat!(r#"(() => {"#, page_reads!(
 /// `(ref, after, text)`: with `after` false, before the click on `ref`, so a control that is no
 /// text field isn't even clicked; with `after` true, on the focused element (followed into shadow
 /// roots and same-origin frames), which it then selects. Returns null, or why not. The field's old
-/// value stays in the page: [`REPLACED_JS`] only says whether it is different now.
+/// value stays in the browser: [`REPLACED_JS`] only says whether it is different now.
 pub(crate) const REPLACE_JS: &str = concat!(r#"function (ref, after, text) {"#, page_reads!(), r#"
   var reg = window[Symbol.for('kwnt.refs')];
   var item = ref && reg && reg.items && reg.items[ref - 1];
@@ -2584,8 +2622,16 @@ impl BrowserController {
     /// Not for a script that clicks, fills in or writes to the page: what the page does in answer
     /// runs inside it and would be cut off halfway. [`Self::payment_signals`] keeps its own way.
     async fn read_page(&self, expression: &str) -> Result<Value, BrowserError> {
+        self.read_in(None, expression).await
+    }
+
+    /// [`Self::read_page`] in the world `context`, or in the page's own.
+    async fn read_in(&self, context: Option<i64>, expression: &str) -> Result<Value, BrowserError> {
         let time = answer_wait(&self.endpoint).as_millis() as u64;
-        let params = json!({"expression": expression, "returnByValue": true, "timeout": time});
+        let mut params = json!({"expression": expression, "returnByValue": true, "timeout": time});
+        if let Some(context) = context {
+            params["contextId"] = json!(context);
+        }
         match self.send_cdp_command("Runtime.evaluate", params).await {
             Err(BrowserError::Protocol(reply)) if reply.contains("Execution was terminated") => {
                 tracing::debug!("a page script was stopped: it took too long");
@@ -3221,6 +3267,54 @@ impl BrowserController {
         Some((url, title))
     }
 
+    /// The id of [`CONTROLS_WORLD`] in the document in front, made if it isn't there yet.
+    async fn controls_world(&self) -> Result<i64, BrowserError> {
+        let missing = || BrowserError::Protocol("the page has no world for kwnt's scripts".into());
+        let tree = self.send_cdp_command("Page.getFrameTree", json!({})).await?;
+        let frame = tree["frameTree"]["frame"]["id"].as_str().ok_or_else(missing)?;
+        let world = json!({ "frameId": frame, "worldName": CONTROLS_WORLD });
+        let world = self.send_cdp_command("Page.createIsolatedWorld", world).await?;
+        world["executionContextId"].as_i64().ok_or_else(missing)
+    }
+
+    /// Runs one of kwnt's scripts about the page's controls, in [`CONTROLS_WORLD`]. Chrome gives the
+    /// same world for the same name, after a reconnect too, and a new document gets a new one. Its id
+    /// is asked for each time, as an old id may stand for another world once the page has moved on. A
+    /// script whose document went, or whose page is no longer the one in front, never ran: it is sent
+    /// once more. Any other error is the caller's. Runs to its end: [`Self::read_controls`] is for a
+    /// script that only reads.
+    async fn run_on_controls(&self, expression: &str) -> Result<Value, BrowserError> {
+        self.in_controls_world(expression, false).await
+    }
+
+    /// [`Self::run_on_controls`] for a script that only reads: it has as long as its answer has (see
+    /// [`Self::read_page`]).
+    async fn read_controls(&self, expression: &str) -> Result<Value, BrowserError> {
+        self.in_controls_world(expression, true).await
+    }
+
+    async fn in_controls_world(&self, expression: &str, only_reads: bool) -> Result<Value, BrowserError> {
+        let mut again = true;
+        loop {
+            let front = self.popups.generation();
+            let world = self.controls_world().await;
+            let moved = front != self.popups.generation();
+            let result = match world {
+                Ok(_) if moved => Err(BrowserError::Protocol("another page came to the front".into())),
+                Ok(context) if only_reads => self.read_in(Some(context), expression).await,
+                Ok(context) => {
+                    let script = json!({ "expression": expression, "contextId": context, "returnByValue": true });
+                    self.send_cdp_command("Runtime.evaluate", script).await
+                }
+                Err(error) => Err(error),
+            };
+            match result {
+                Err(BrowserError::Protocol(why)) if again && (moved || never_ran(&why)) => again = false,
+                other => return other,
+            }
+        }
+    }
+
     /// What the page shows for the payment floor before `action` (see [`PAYMENT_SIGNALS_JS`]):
     /// for a click the element `needle` would hit, for a key the focused element. Reads only.
     pub async fn payment_signals(&self, target: Option<&ClickTarget>) -> Result<Value, BrowserError> {
@@ -3230,16 +3324,77 @@ impl BrowserController {
             None => Value::Null,
         };
         let script = PAYMENT_SIGNALS_JS.replace("__CLICKABLES__", CLICKABLES_JS).replace("__REF__", REF_JS);
-        let res = self
-            .send_cdp_command(
-                "Runtime.evaluate",
-                json!({ "expression": format!("({script})({needle})"), "returnByValue": true }),
-            )
-            .await?;
+        let mut page = self.look_for_payment(&format!("({script})({needle})")).await?;
+        if page["asks_form"] != true || !self.hand_over_form().await? {
+            return Ok(page);
+        }
+        // The page may redraw itself when its form is asked for. So what the first look saw stands,
+        // and this one, at the same element, only adds to it
+        let kept = self.look_for_payment(&format!("({script})(true)")).await.map_err(cut_short)?;
+        if !kept["target"].is_object() {
+            return Err(BrowserError::CheckCutShort("the page changed".into()));
+        }
+        let form_card = page["target"]["form_card"] == true || kept["target"]["form_card"] == true;
+        for part in ["in_form", "form_action", "enter_sends_to", "enter_looks_up", "enter_presses"] {
+            page["target"][part] = kept["target"][part].clone();
+        }
+        page["target"]["form_card"] = json!(form_card);
+        if kept["card_fields"].as_u64() > page["card_fields"].as_u64() {
+            page["card_fields"] = kept["card_fields"].clone();
+        }
+        if let (Some(frames), Some(more)) = (page["frames"].as_array_mut(), kept["frames"].as_array()) {
+            frames.extend(more.iter().cloned());
+        }
+        Ok(page)
+    }
+
+    async fn look_for_payment(&self, script: &str) -> Result<Value, BrowserError> {
+        let res = self.run_on_controls(script).await?;
         if let Some(err) = res.get("exceptionDetails") {
             return Err(BrowserError::Protocol(format!("payment check failed: {}", err["text"])));
         }
         Ok(res["result"]["value"].clone())
+    }
+
+    /// Takes the form that the page's script keeps on the control just looked at (`control.form`)
+    /// into [`CONTROLS_WORLD`], for the next look. `false`: it keeps none.
+    async fn hand_over_form(&self) -> Result<bool, BrowserError> {
+        const GROUP: &str = "kwnt_form";
+        let context = self.controls_world().await?;
+        let control = json!({ "expression": "window[Symbol.for('kwnt.asked')].el", "contextId": context, "objectGroup": GROUP });
+        let control = self.send_cdp_command("Runtime.evaluate", control).await?;
+        let control = self.as_seen_in(None, &control, GROUP).await?;
+        let form = json!({ "objectId": control, "functionDeclaration": "function () { return this.form; }" });
+        // From here on the page may have redrawn itself
+        let form = self.send_cdp_command("Runtime.callFunctionOn", form).await.map_err(cut_short)?;
+        if let Some(err) = form.get("exceptionDetails") {
+            return Err(BrowserError::CheckCutShort(err["text"].to_string()));
+        }
+        let mut kept = false;
+        if form["result"]["subtype"] == "node" {
+            let form = self.as_seen_in(Some(context), &form, GROUP).await.map_err(cut_short)?;
+            let keep = "function () {
+              if (Object.getOwnPropertyDescriptor(Element.prototype, 'tagName').get.call(this) !== 'FORM') return false;
+              window[Symbol.for('kwnt.asked')].form = this;
+              return true;
+            }";
+            let keep = json!({ "objectId": form, "functionDeclaration": keep, "returnByValue": true });
+            kept = self.send_cdp_command("Runtime.callFunctionOn", keep).await.map_err(cut_short)?["result"]["value"] == true;
+        }
+        let _ = self.send_cdp_command("Runtime.releaseObjectGroup", json!({ "objectGroup": GROUP })).await;
+        Ok(kept)
+    }
+
+    /// The element a script answered with, as the world `context` sees it, or the page's own.
+    async fn as_seen_in(&self, context: Option<i64>, answer: &Value, group: &str) -> Result<Value, BrowserError> {
+        let node = json!({ "objectId": answer["result"]["objectId"] });
+        let node = self.send_cdp_command("DOM.describeNode", node).await?;
+        let mut element = json!({ "backendNodeId": node["node"]["backendNodeId"], "objectGroup": group });
+        if let Some(context) = context {
+            element["executionContextId"] = json!(context);
+        }
+        let element = self.send_cdp_command("DOM.resolveNode", element).await?;
+        Ok(element["object"]["objectId"].clone())
     }
 
     /// The page's controls as numbered refs (see [`ref_line`]), topmost (e.g. modal buttons)
@@ -3247,7 +3402,7 @@ impl BrowserController {
     /// [`Self::click_ref`] resolves.
     pub async fn list_clickables(&self, limit: usize) -> Vec<String> {
         let expression = format!("({})(null)", CLICKABLES_JS);
-        let Ok(res) = self.read_page(&expression).await else {
+        let Ok(res) = self.read_controls(&expression).await else {
             return Vec::new();
         };
         res["result"]["value"]["items"]
@@ -3268,13 +3423,13 @@ impl BrowserController {
     /// What control `r` of the last list reads (see [`REF_LABEL_JS`]), for noting a click by
     /// number. `None` when the page lists no such control.
     pub async fn ref_label(&self, r: u32) -> Result<Option<String>, BrowserError> {
-        let res = self.read_page(&format!("({REF_LABEL_JS})({r})")).await?;
+        let res = self.read_controls(&format!("({REF_LABEL_JS})({r})")).await?;
         Ok(res["result"]["value"].as_str().map(str::to_string))
     }
 
     /// One [`REF_JS`] check of `key` (a ref, or `"hovered"`).
     async fn ref_check(&self, key: &Value) -> Result<Value, BrowserError> {
-        let res = self.read_page(&format!("({REF_JS})({key}, false)")).await?;
+        let res = self.read_controls(&format!("({REF_JS})({key}, false)")).await?;
         if let Some(err) = res.get("exceptionDetails") {
             return Err(BrowserError::Protocol(format!("ref check failed: {}", err["text"])));
         }
@@ -3330,7 +3485,7 @@ impl BrowserController {
             ClickTarget::Text(t) => json!(t),
         };
         let script = HOVER_JS.replace("__CLICKABLES__", CLICKABLES_JS).replace("__REF__", REF_JS);
-        let res = self.read_page(&format!("({script})({arg})")).await?;
+        let res = self.read_controls(&format!("({script})({arg})")).await?;
         if let Some(err) = res.get("exceptionDetails") {
             return Err(BrowserError::Protocol(format!("hover check failed: {}", err["text"])));
         }
@@ -3347,7 +3502,7 @@ impl BrowserController {
         }
         self.mouse_move(v["x"].as_i64().unwrap_or(0), v["y"].as_i64().unwrap_or(0)).await?;
         tokio::time::sleep(HOVER_SETTLE + Duration::from_millis(50)).await;
-        let res = self.read_page(&format!("({})()", APPEARED_JS.replace("__CLICKABLES__", CLICKABLES_JS))).await?;
+        let res = self.read_controls(&format!("({})()", APPEARED_JS.replace("__CLICKABLES__", CLICKABLES_JS))).await?;
         let appeared: Vec<String> = res["result"]["value"]
             .as_array()
             .map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_string)).collect())
@@ -3370,12 +3525,7 @@ impl BrowserController {
     pub async fn click_text(&self, text: &str) -> Result<String, BrowserError> {
         let needle = serde_json::to_string(text).map_err(|e| BrowserError::Protocol(e.to_string()))?;
         let expression = format!("({})({})", CLICKABLES_JS, needle);
-        let res = self
-            .send_cdp_command(
-                "Runtime.evaluate",
-                json!({ "expression": expression, "returnByValue": true }),
-            )
-            .await?;
+        let res = self.run_on_controls(&expression).await?;
         let value = &res["result"]["value"];
         let Some(label) = value["match"]["label"].as_str().map(str::to_string) else {
             let options: Vec<&str> = value["items"]
@@ -3463,13 +3613,13 @@ impl BrowserController {
     pub async fn replace_text(&self, r: Option<u32>, text: &str) -> Result<bool, BrowserError> {
         self.replace_step(r, true, text).await?;
         self.interact_type(text).await?;
-        let res = self.read_page(REPLACED_JS).await;
+        let res = self.read_controls(REPLACED_JS).await;
         Ok(res.is_ok_and(|v| v["result"]["value"].as_bool() == Some(true)))
     }
 
     async fn replace_step(&self, r: Option<u32>, after: bool, text: &str) -> Result<(), BrowserError> {
         let args = format!("{}, {after}, {}", r.unwrap_or(0), json!(text));
-        let res = self.read_page(&format!("({REPLACE_JS})({args})")).await?;
+        let res = self.read_controls(&format!("({REPLACE_JS})({args})")).await?;
         if let Some(err) = res.get("exceptionDetails") {
             return Err(BrowserError::Protocol(format!("field check failed: {}", err["text"])));
         }
