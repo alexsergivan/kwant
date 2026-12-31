@@ -554,6 +554,9 @@ async fn forget_names(state: &AppState, now: DateTime<Utc>) -> usize {
                     }
                 };
                 m.meta = Some(meta.to_string());
+                // The page puts this copy in place of its own, so it carries the 👍 and the reply-to too.
+                // This reads the stored card again: only after the names are cleared there
+                state.db.attach_chat_fields(std::slice::from_mut(&mut m)).await;
                 let _ = state.event_sender.send(RuntimeEvent::MessageAdded { message: serde_json::to_value(&m).unwrap_or(Value::Null) });
                 done += 1;
             } else {
@@ -562,6 +565,8 @@ async fn forget_names(state: &AppState, now: DateTime<Utc>) -> usize {
                 match state.db.edit_stored_results(&id, |set| blank_reply_cards(set, now)).await {
                     Ok(Some(v)) => {
                         m.results = Some(v);
+                        // As above: only after the names are cleared in the stored card
+                        state.db.attach_chat_fields(std::slice::from_mut(&mut m)).await;
                         let _ = state.event_sender.send(RuntimeEvent::MessageAdded { message: serde_json::to_value(&m).unwrap_or(Value::Null) });
                         done += 1;
                     }
