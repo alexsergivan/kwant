@@ -103,7 +103,7 @@ function Toggle({ id, label, hint, on, onFlip, bySystem = false }: { id: string;
         aria-describedby={`${id}-hint`}
         disabled={bySystem}
         onClick={onFlip}
-        className={`relative shrink-0 w-9 h-5 rounded-full before:absolute before:-inset-3 before:content-[''] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus disabled:cursor-not-allowed disabled:opacity-60 ${on ? 'bg-accent' : 'bg-control-edge'}`}
+        className={`relative shrink-0 w-9 h-5 rounded-full before:absolute before:-inset-3 before:content-[''] transition-colors kw-focus disabled:cursor-not-allowed disabled:opacity-60 ${on ? 'bg-accent' : 'bg-control-edge'}`}
       >
         <span className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform motion-reduce:transition-none ${on ? 'translate-x-4' : ''}`} />
       </button>

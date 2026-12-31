@@ -24,7 +24,9 @@
 //! Before Bash, a file write and the bot's own MCP servers' tools the hook also answers `ask` ([`asks`])
 //! for a call kwnt has a question about (a payment, a production step, a lock, a bot's tool settings),
 //! and when kwnt gives no answer in time it says `ask` by itself ([`asking_command`], on Windows
-//! [`answered_hook`]). It never says `allow`.
+//! [`answered_hook`]). It never says `allow`. For a call kwnt refuses without asking anyone (a linked
+//! folder, a no the person gave before, a turn that only reads) the hook of any of these tools answers
+//! `ask` too, and the question that follows refuses it: one place decides and keeps the record.
 //!
 //! Every other hook never blocks a turn on its own error: `curl -sf -m 2 … || true` exits 0 with no output
 //! when kwnt is unreachable, slow, or answers with an error, and claude then runs the call as usual.

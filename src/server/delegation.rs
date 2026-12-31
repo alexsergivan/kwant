@@ -660,14 +660,28 @@ pub(super) struct Released {
 /// What a parked task gets of the result it waited for, at most.
 const WAITED_RESULT_CHARS: usize = 4000;
 
+/// A result that ends by asking the person needs this much besides its last line to be work a parked
+/// task can go on with. With less, it is hardly more than the question.
+const WORK_BESIDE_A_QUESTION_CHARS: usize = 200;
+
+/// How the reason of a hand-off that ended before its bot ever began starts.
+pub(super) const NOT_STARTED: &str = "not started: ";
+
+/// The line for the task `title` that `name` never began, with the reason after [`NOT_STARTED`].
+pub(super) fn never_began_line(name: &str, title: &str, why: &str) -> String {
+    format!("{name} didn't start “{title}”: {why}.")
+}
+
 /// The delegations parked until `prereq_id` ended (see [`StartRequest::after`]) go on, and so on
 /// down the chain:
-/// - it completed and asked the person nothing: each starts, with the result added to its task. One
+/// - it completed, with no card or step open: each starts, with the result added to its task, and with
+///   the question if the result ends by asking the person one (see [`ended_asking`]). One
 ///   whose bot was still on an older task of its own when it was handed this one gets the result too,
 ///   and then waits for that task as it would have for that alone (see [`own_task_first`]);
 /// - it completed but waits for the person's answer or step (see [`Waiting`]): they stay parked, and the
 ///   chat says so (either continues it, and [`resume_after_answer`] calls this again);
-/// - it failed, was stopped or cut short: they don't start and end as failed, saying why;
+/// - it failed, was stopped or cut short, or its result is hardly more than a question to the person:
+///   they don't start and end as failed, saying why;
 /// - what decides this can't be read (the result, an open question or step, a bot): they stay parked as they
 ///   are. An error is no answer. The scheduler's pass tries again (see [`let_waiting_go_on`]);
 /// - it no longer exists (its bot was removed with its history): they end as failed, saying so.
@@ -732,9 +746,11 @@ async fn release(state: &AppState, prereq_id: &str, again: bool) -> Released {
         if again && asked.is_some() {
             continue;
         }
-        // A result whose last line asks the person: there is no card to answer, so nothing
-        // would start the waiting task later; it ends as not started, saying why
-        let asked_in_reply = asked.is_none() && crate::router::sticky::asks_the_person(&newest);
+        // A result whose last line asks the person: there is no card to answer, so nothing would start
+        // the waiting task later. With work in it, the task starts now and is told the question; with
+        // hardly more than the question, it ends as not started, saying why
+        let question = if asked.is_none() { crate::router::sticky::person_questions(&newest) } else { None };
+        let asked_in_reply = question.is_some() && only_asks(&result, &newest);
         for mut d in waiting {
             let bots = match (state.db.get_kwant(&d.lead_kwant_id).await, state.db.get_kwant(&d.specialist_kwant_id).await) {
                 (Ok(lead), Ok(specialist)) => lead.zip(specialist),
@@ -757,7 +773,7 @@ async fn release(state: &AppState, prereq_id: &str, again: bool) -> Released {
             match (p.status.as_str(), &asked) {
                 ("completed", None) if !asked_in_reply => {
                     // A result from before the person's answer isn't passed off as one that used it
-                    let (from, note) = match &answered_since {
+                    let (from, mut note) = match &answered_since {
                         Some(question) => (
                             " from before your answer",
                             format!(
@@ -768,6 +784,9 @@ async fn release(state: &AppState, prereq_id: &str, again: bool) -> Released {
                         ),
                         None => ("", String::new()),
                     };
+                    if let Some(question) = &question {
+                        note.push_str(&ended_asking(&who, question));
+                    }
                     let task = with_result(&d.task, &who, &note, &result);
                     let own = match own_task_first(state, &d, &p).await {
                         Ok(own) => own,
@@ -864,6 +883,23 @@ async fn release(state: &AppState, prereq_id: &str, again: bool) -> Released {
 /// or first that the result is from before the person's answer (see [`release`]).
 fn waited_result(who: &str) -> String {
     format!("\n\n{who}'s result, which this task waited for")
+}
+
+/// Whether a `result` whose `newest` reply ends by asking the person holds hardly more than that last line.
+fn only_asks(result: &str, newest: &str) -> bool {
+    let last = newest.trim_end().lines().last().unwrap_or("").trim();
+    result.trim().chars().count().saturating_sub(last.chars().count()) < WORK_BESIDE_A_QUESTION_CHARS
+}
+
+/// What a task that starts with the result of `who` is told about the `question` to the person that the
+/// result ends with. It stands before the result, which may be cut before its last line.
+fn ended_asking(who: &str, question: &str) -> String {
+    format!(
+        ". {who} ended it with a question to the person: “{}”. It may still be open. Do the part of your task that doesn't \
+         need the answer. Don't do what the question asks about until the person has said yes, and don't guess the answer. \
+         If {who}'s own part is missing, or nothing can be done without the answer, say in one line what is missing. The result",
+        clip(question, crate::db::questions::MAX_QUESTION_CHARS)
+    )
 }
 
 /// `task` with the `result` of `who` that it waited for, both within their limits. `note`: what to know
@@ -975,7 +1011,7 @@ async fn end_parked(
         &done,
         "system",
         "kwnt",
-        format!("{name} didn't start “{}”: {}.", done.title, why.trim_start_matches("not started: ")),
+        never_began_line(name, &done.title, why.trim_start_matches(NOT_STARTED)),
         meta("delegation_result", &done, name),
     )
     .await
@@ -1186,7 +1222,10 @@ static RELEASE_PAUSES: std::sync::OnceLock<std::sync::Mutex<std::collections::Ha
 /// and waits for the second, so a test can run another report in that moment. With a question's id:
 /// the same once its answer is saved, before a push it lets go and before its bot hears it. With a
 /// chat's id (only with `test-seams`): the same once the person's next message there is saved,
-/// before its turn has a job.
+/// before its turn has a job. With `asked:` and a chat's id (only with `test-seams`): the same once a
+/// question there is saved with its card, before anyone is told of it.
+/// With `startup:<data folder>`: the same in the scheduler's start, before it takes up what the
+/// last run left open.
 #[doc(hidden)]
 pub fn pause_release(id: &str) -> Pause {
     let pause: Pause = Default::default();
@@ -3351,10 +3390,19 @@ pub async fn follow_ups(state: &AppState, now: chrono::DateTime<Utc>) -> usize {
     due.len()
 }
 
-/// Delegations a restart cut short are restarted once, with a note where they came from; one
-/// cut short again becomes `interrupted`.
+/// [`go_on_after_restart`] with every delegation that is open now: only right while this kwnt hasn't
+/// started any itself.
 pub async fn interrupt_open(state: &AppState) {
-    let Ok((again, cut)) = state.db.restart_open_delegations().await else {
+    if let Ok(left) = state.db.left_open_delegations().await {
+        go_on_after_restart(state, left).await;
+    }
+}
+
+/// Delegations a restart cut short (`left`) are restarted once, with a note where they came from; one
+/// cut short again becomes `interrupted`. `left` is read before this kwnt starts any work: one that it
+/// started itself since then is open too, and would run twice.
+pub async fn go_on_after_restart(state: &AppState, left: Vec<Delegation>) {
+    let Ok((again, cut)) = state.db.restart_left_open(left).await else {
         return;
     };
     // Every one of them ended at once: each reports once all of their parked tasks moved on
@@ -3400,6 +3448,10 @@ pub async fn interrupt_open(state: &AppState) {
         let Ok(Some(d)) = state.db.get_delegation(&d.id).await else {
             continue;
         };
+        // The person stopped it meanwhile
+        if !d.is_open() {
+            continue;
+        }
         let specialist = name_of(state, &d.specialist_kwant_id).await;
         post_to_origin(
             state,
@@ -4504,6 +4556,31 @@ mod earlier_result_tests {
     #[test]
     fn two_results_that_fit_are_whole_and_the_earlier_one_comes_first() {
         assert_eq!(both("Write it up", "old", "new"), format!("Write it up{0}:\nold{0}:\nnew", waited_result("An")));
+    }
+
+    #[test]
+    fn a_result_that_ends_by_asking_counts_as_work_from_200_characters_on() {
+        let asks = |before: usize| format!("{}\nMay I publish it?", "é".repeat(before));
+        // The line break counts as one
+        assert!(only_asks(&asks(198), &asks(198)) && !only_asks(&asks(199), &asks(199)));
+        assert!(only_asks("I can pull them.\nWhich quarter should I use?", "I can pull them.\nWhich quarter should I use?"));
+        assert!(only_asks("Which quarter?\n\n", "Which quarter?\n\n"), "empty lines are no work");
+        let long = format!("May I publish it? {}", "Until then it stays a draft. ".repeat(20));
+        assert!(only_asks(&long, &long), "all of it is the last line");
+        // One that went on in the chat: what was reported before the newest reply is work too
+        let newest = "Got it.\nMay I publish it?";
+        let all = |before: &str| format!("{newest}\n\n[Reported earlier, before the reply above:]\n{before}");
+        assert!(only_asks(&all("Which region?"), newest) && !only_asks(&all(&"The page is built. ".repeat(20)), newest));
+    }
+
+    #[test]
+    fn the_question_is_told_before_the_result_and_survives_its_cut() {
+        let result = format!("{}\nMay I publish it?", "a".repeat(9000));
+        let task = with_result("Write it up", "An", &ended_asking("An", "May I publish it?"), &result);
+        assert!(task.starts_with("Write it up\n\nAn's result, which this task waited for. An ended it with a question to the person: “May I publish it?”. "), "{task}");
+        assert!(task.contains("say in one line what is missing. The result:\naaa"), "{task}");
+        assert_eq!(task.matches("May I publish it?").count(), 1, "the result was cut before it");
+        assert!(ended_asking("An", &"b".repeat(3000)).chars().count() < 1000, "a long question is cut");
     }
 
     #[test]
