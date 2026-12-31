@@ -14,6 +14,7 @@ pub mod plain_at;
 pub mod plan;
 pub mod programs;
 mod session_files;
+pub mod work_files;
 #[cfg(windows)]
 pub(crate) mod win_job;
 

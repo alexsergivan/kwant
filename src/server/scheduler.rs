@@ -1831,6 +1831,7 @@ pub fn spawn_background(state: AppState, left: Option<Vec<Delegation>>, shutdown
     super::missions::discovery::spawn(state.clone(), shutdown.clone());
     super::dev::poller::spawn(state.clone(), shutdown.clone());
     super::dev::worktrees::spawn(state.clone(), shutdown.clone());
+    super::work_files::spawn(state.clone(), shutdown.clone());
     // Repo copies no project links any more (project-map-copy-sweep)
     super::dev::map::linked::spawn_sweep(state.clone());
     // Copies a fetch was using when kwant stopped (every-fetch-uses-the-connection)

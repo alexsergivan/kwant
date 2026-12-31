@@ -132,6 +132,7 @@ pub mod busy_retry;
 pub mod decide;
 pub mod reactions;
 pub mod work_ahead;
+pub mod work_files;
 pub mod idea_jar;
 pub mod life_sources;
 pub mod missions;
