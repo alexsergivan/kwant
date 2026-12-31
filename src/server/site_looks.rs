@@ -129,6 +129,14 @@ pub fn did_something(step: &Value) -> bool {
         && looks_in(Some(&serde_json::json!({ "steps": [step] }))).changed
 }
 
+/// Whether `step` ran but failed, was stopped or didn't end, and could have changed something beyond
+/// the bot's own files ([`did_something`]).
+pub fn failed_change(step: &Value) -> bool {
+    !matches!(step["status"].as_str(), Some("ok" | "done" | "waiting"))
+        && !step["tool"].as_str().is_some_and(changes_files)
+        && looks_in(Some(&serde_json::json!({ "steps": [step] }))).changed
+}
+
 /// The host of `address`, lowercased and without `www.`; `None` when it isn't an http address.
 pub fn host_of(address: &str) -> Option<String> {
     if !address.starts_with("http://") && !address.starts_with("https://") {
@@ -647,7 +655,10 @@ const PUT_OUT_WORDS: &[&str] = &["upload", "publish"];
 const CHECK_WORDS: &[&str] = &["test", "tests", "spec", "check", "verify"];
 
 /// Arguments with which a script puts nothing out.
-const NOTHING_GOES_OUT: &[&str] = &["--help", "-h", "--dry-run", "--check"];
+const NOTHING_GOES_OUT: &[&str] = &["--help", "-h", "--dry-run", "--dryrun", "--check"];
+
+/// ...and those that do only without a value: `--version 6` names what goes out.
+const NOTHING_ALONE: &[&str] = &["--version", "--list"];
 
 /// Words a program's name after them is only a text for: "grep python3 tools/upload.py",
 /// "# python3 tools/upload.py".
@@ -671,7 +682,8 @@ fn any_uploads(parts: &[Part], depth: usize) -> bool {
         while !words.is_empty() {
             let (statement, rest) = first_statement(words);
             words = rest;
-            if !only_text && statement_uploads(&statement[program_at(statement)..], depth) {
+            let (before, command) = statement.split_at(program_at(statement));
+            if !only_text && !before.iter().any(|w| dry_run(&w.text)) && statement_uploads(command, depth) {
                 return true;
             }
             let last = statement.iter().rfind(|w| !w.text.starts_with('-'));
@@ -679,6 +691,12 @@ fn any_uploads(parts: &[Part], depth: usize) -> bool {
         }
         any_uploads(&part.inner, depth)
     })
+}
+
+/// Whether `word` is `DRY_RUN=1` or the like.
+fn dry_run(word: &str) -> bool {
+    let set = |v: &str| !matches!(v.to_ascii_lowercase().as_str(), "" | "0" | "false" | "no");
+    word.split_once('=').is_some_and(|(n, v)| matches!(n.to_ascii_uppercase().as_str(), "DRY_RUN" | "DRYRUN") && set(v))
 }
 
 /// Whether one command, from its program on, runs such a script.
@@ -689,13 +707,34 @@ fn statement_uploads(words: &[Word], depth: usize) -> bool {
         if let Some(at) = args.iter().position(|a| ["-c", "-lc", "-ec"].contains(a)) {
             return depth < MAX_DEPTH && args.get(at + 1).is_some_and(|code| runs_upload(code, depth + 1));
         }
-        // `bash -n` only reads it
-        prod_floor::first_operand(&args, &["-o", "+o", "-O", "+O"]).filter(|_| args.first() != Some(&"-n"))
+        prod_floor::first_operand(&args, &["-o", "+o", "-O", "+O"])
     } else {
         let by_path = program.text.contains('/') || [".sh", ".py", ".rb", ".js"].iter().any(|end| program.text.ends_with(end));
         prod_floor::interpreter_script(name(program), &args).or(by_path.then_some(program.text.as_str()))
     };
-    script.is_some_and(|s| !s.ends_with('…') && named_for_going_out(s)) && !args.iter().any(|a| NOTHING_GOES_OUT.contains(a))
+    let nothing = |(i, a): (usize, &&str)| {
+        NOTHING_GOES_OUT.contains(a) || (NOTHING_ALONE.contains(a) && args.get(i + 1).is_none_or(|next| next.starts_with('-')))
+    };
+    script.is_some_and(|s| !s.ends_with('…') && named_for_going_out(s) && !only_parses(name(program), &args, s))
+        && !args.iter().enumerate().any(nothing)
+}
+
+/// Whether the flags before `script` only have it parsed: `bash -n`, `bash -x -n`, `node -c`, `ruby -wc`.
+fn only_parses(program: &str, args: &[&str], script: &str) -> bool {
+    args.iter().take_while(|a| **a != script).any(|a| match program {
+        shell if SHELLS.contains(&shell) => a.starts_with('-') && !a.starts_with("--") && a.contains('n'),
+        "node" | "nodejs" => *a == "-c",
+        "ruby" => matches!(*a, "-c" | "-wc" | "-cw"),
+        _ => false,
+    })
+}
+
+/// The words in `text` (a command or a tool's name) for putting something out: `upload` in "make
+/// upload" and in "python3 tools/upload.py", `push` in "git push".
+pub fn going_out_words(text: &str) -> Vec<String> {
+    let goes_out = |w: &String| w == "push" || PUT_OUT_WORDS.contains(&w.as_str()) || prod_floor::SHIP_WORDS.contains(&w.as_str());
+    let names = text.split_whitespace().filter(|t| *t == "push" || named_for_going_out(t));
+    names.flat_map(|t| prod_floor::words(t.rsplit('/').next().unwrap_or(t))).filter(goes_out).collect()
 }
 
 fn named_for_going_out(script: &str) -> bool {

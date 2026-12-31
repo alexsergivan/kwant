@@ -50,7 +50,7 @@ use super::deploy_claims::{claimed_after_a_try, claimed_deploy, claims_an_act, n
 use super::home_claims::{claimed_change, claimed_home_change};
 use crate::mcp::prod_floor::{self, DevCtx, FloorKind};
 use super::picture_claims::claims_picture;
-use super::site_looks::{did_something, looks_in, runs_own_upload, SiteLooks};
+use super::site_looks::{did_something, failed_change, going_out_words, looks_in, runs_own_upload, SiteLooks};
 use crate::router::delivery::{DeliveryPlan, Show};
 use serde_json::Value;
 
@@ -137,8 +137,8 @@ pub struct DeploySeen {
     /// A reply of the delivery said the bot deployed ([`claims_an_act`]), see [`Self::said`].
     pub acted: bool,
     /// Something went out in a way the floor doesn't call a deploy: the project's own upload script
-    /// ran ([`runs_own_upload`]), or the person said yes to putting it out and a step that can
-    /// change something worked after that ([`did_after_a_yes`]). Backs a state, never an act.
+    /// ran ([`runs_own_upload`]), or the person said yes to putting it out and what the bot did
+    /// after that worked ([`did_after_a_yes`]). Backs a state, never an act.
     pub put_out: bool,
 }
 
@@ -252,7 +252,7 @@ pub fn deploy_steps_in(activity: Option<&Value>, ctx: &DevCtx, deploy_cards: &[S
 /// off (the floor doesn't apply there, so nothing is checked). The floor's context is built the
 /// way the floor builds it for a card ([`crate::server::dev::floor::ctx_for_kwant`]), with the
 /// turn's folder; the deploy cards are read from the turn's approval steps' stored tickets.
-/// `turn_id` is the turn's, and `answers` the question whose late answer it carries on from: a yes
+/// `turn_id` is the turn's, and `answers_question` the question whose late answer it carries on from: a yes
 /// to one of its questions can back what it says is live ([`did_after_a_yes`]).
 pub async fn deploy_seen(
     db: &crate::db::Database,
@@ -260,7 +260,7 @@ pub async fn deploy_seen(
     folder: Option<&std::path::Path>,
     activity: Option<&Value>,
     turn_id: &str,
-    answers: Option<&str>,
+    answers_question: Option<&str>,
 ) -> Option<DeploySeen> {
     let (_, ctx) = super::dev::floor::ctx_for_kwant(db, kwant_id, folder.map(|f| (f, f))).await?;
     let steps = activity.and_then(|a| a["steps"].as_array()).map(Vec::as_slice).unwrap_or_default();
@@ -274,28 +274,59 @@ pub async fn deploy_seen(
     }
     let mut seen = deploy_steps_in(activity, &ctx, &cards);
     if !seen.worked && !seen.put_out {
-        let asked = db.answered_outside(kwant_id, turn_id, answers).await.unwrap_or_default();
-        seen.put_out = did_after_a_yes(activity, &asked);
+        let asked = db.answered_outside(kwant_id, turn_id, answers_question).await.unwrap_or_default();
+        seen.put_out = did_after_a_yes(activity, &asked, &ctx);
     }
     Some(seen)
 }
 
-/// Whether the person said yes to putting something out and a step that can change something
-/// ([`did_something`]) worked after it. `asked` are the turn's answered questions about something
-/// outside, oldest answer first. An answer to a later one of them ends what an earlier yes lets go.
-fn did_after_a_yes(activity: Option<&Value>, asked: &[crate::db::questions::Question]) -> bool {
+/// Whether the person said yes to putting something out and what the bot did after it worked:
+/// steps that can change something ended ok ([`did_something`]), and a later one made up for each
+/// that failed ([`made_up_for`]), so the last one never failed. `asked` are the turn's answered questions about
+/// something outside, oldest answer first. An answer to a later one of them ends what an earlier yes
+/// lets go. In a turn too long to keep whole, how it ended isn't known.
+fn did_after_a_yes(activity: Option<&Value>, asked: &[crate::db::questions::Question], ctx: &DevCtx) -> bool {
+    if activity.is_some_and(|a| a["dropped"].as_u64().unwrap_or(0) > 0) {
+        return false;
+    }
     let steps = activity.and_then(|a| a["steps"].as_array()).map(Vec::as_slice).unwrap_or_default();
     let started = |s: &Value| s["started_at"].as_str().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map(|t| t.timestamp_millis());
     let about: Vec<(i64, bool)> = asked
         .iter()
         .filter_map(|q| Some((q, q.answer.as_deref()?, q.answered_at?.timestamp_millis())))
         .filter(|(q, answer, _)| asks_to_put_out(&q.question, answer))
-        .map(|(_, answer, at)| (at, plain_yes(answer)))
+        .map(|(q, answer, at)| (at, plain_yes(answer) && !asks_the_opposite(&q.question)))
         .collect();
-    about.iter().enumerate().filter(|(_, (_, yes))| *yes).any(|(i, (from, _))| {
-        let until = about.get(i + 1).map_or(i64::MAX, |(at, _)| *at);
-        steps.iter().filter(|s| started(s).is_some_and(|t| t >= *from && t < until)).any(did_something)
+    // The last answer before a step says whether it may go out
+    let let_go = |s: &&Value| started(s).is_some_and(|t| about.iter().rfind(|(at, _)| *at <= t).is_some_and(|(_, yes)| *yes));
+    let after: Vec<&Value> = steps.iter().filter(let_go).filter(|s| did_something(s) || failed_change(s)).collect();
+    !after.is_empty() && after.iter().enumerate().all(|(i, s)| did_something(s) || made_up_for(s, &after[i + 1..], ctx))
+}
+
+/// Whether one of the `later` steps that worked makes up for `failed`. For an upload or a deploy it
+/// has to be one of the same kind: a build after it puts nothing out. When the failed command isn't
+/// known to its end, it may have been one, so what makes up for it must be able to be one too.
+fn made_up_for(failed: &Value, later: &[&Value], ctx: &DevCtx) -> bool {
+    let (kinds, known) = tried_to_put_out(failed, ctx);
+    later.iter().filter(|s| did_something(s)).any(|s| {
+        let (worked, whole) = tried_to_put_out(s, ctx);
+        if kinds.is_empty() { known || !whole || !worked.is_empty() } else { kinds.iter().any(|k| worked.contains(k)) }
     })
+}
+
+/// The kinds of upload or deploy `step` names ([`going_out_words`]), and whether all it ran is known.
+/// A failed shell step has its command only in its title, which keeps the first 80 characters.
+fn tried_to_put_out(step: &Value, ctx: &DevCtx) -> (Vec<String>, bool) {
+    let tool = step["tool"].as_str().unwrap_or("");
+    let shell = crate::drivers::activity::is_shell_tool(tool);
+    let titled = || step["title"].as_str().and_then(|t| t.strip_prefix("Running `")).map(|t| t.trim_end_matches('`'));
+    let command = if did_something(step) { step["detail"].as_str().or_else(titled) } else { titled() };
+    let text = if shell { command.or(step["title"].as_str()).unwrap_or("") } else { bare_tool(tool) };
+    let mut kinds = going_out_words(text);
+    if step_deploys(tool, Some(text), ctx) {
+        kinds.push("deploy".into());
+    }
+    (kinds, !shell || command.is_some_and(|c| !c.ends_with('…')))
 }
 
 /// Whether a question, or the answer to it, is about putting something out: "May the new page
@@ -312,11 +343,32 @@ fn asks_to_put_out(question: &str, answer: &str) -> bool {
     words.iter().any(|w| WHOLE.contains(w) || STARTS.iter().any(|s| w.starts_with(s))) && !words.iter().any(|w| OTHER.contains(w))
 }
 
-/// A yes ([`super::stage_engine::says_yes`]) that puts nothing off: not "OK, but wait until Monday".
+/// Whether `question` asks to keep something in or take it back, so a yes puts nothing out: "Shall I
+/// wait before publishing?", "Cancel the upload?". Only its asking sentences are read: "It isn't
+/// public yet. Publish it?" is no such question.
+fn asks_the_opposite(question: &str) -> bool {
+    const OPPOSITE: &[&str] = &["not", "wait", "hold", "cancel", "stop", "skip", "leave", "keep", "postpone", "delay", "pause", "down", "off", "back"];
+    let mut asks: Vec<&str> = question.split_inclusive(['?', '!', '\n']).flat_map(|s| s.split(". ")).filter(|s| s.ends_with('?')).collect();
+    if asks.is_empty() {
+        asks.push(question);
+    }
+    asks.iter().any(|s| has_word(s, OPPOSITE))
+}
+
+/// A yes ([`super::stage_engine::says_yes`]) that asks nothing back, puts nothing off and calls
+/// nothing off: not "OK, but wait until Monday", "OK, cancel it" or "OK, what does it change?".
 fn plain_yes(answer: &str) -> bool {
-    const PUTS_OFF: &[&str] = &["not", "no", "never", "don't", "dont", "wait", "later", "hold", "until", "unless", "tomorrow"];
-    let lower = answer.to_lowercase().replace('’', "'");
-    super::stage_engine::says_yes(answer) && !lower.split(|c: char| !(c.is_alphanumeric() || c == '\'')).any(|w| PUTS_OFF.contains(&w))
+    const PUTS_OFF: &[&str] = &[
+        "not", "no", "never", "don't", "dont", "wait", "later", "hold", "until", "unless", "tomorrow", "after", "once", "first", "next", "monday",
+        "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "cancel", "skip", "stop", "leave", "back", "instead", "only", "draft",
+        "private",
+    ];
+    super::stage_engine::says_yes(answer) && !answer.contains('?') && !has_word(answer, PUTS_OFF)
+}
+
+fn has_word(text: &str, list: &[&str]) -> bool {
+    let lower = text.to_lowercase().replace('’', "'");
+    lower.split(|c: char| !(c.is_alphanumeric() || c == '\'')).any(|w| list.contains(&w))
 }
 
 /// 27e: what a turn (or a delivery) did with a Home Assistant server's tools.
@@ -3603,6 +3655,10 @@ for a deploy, run it now: the person gets a card to allow it. Otherwise don't sa
             "tools/publish_site.py",
             "scripts/uploadSite.js",
             "python3 -m tools.upload --all site.zip",
+            "python3 tools/upload.py --version 6",
+            "DRY_RUN=0 ./upload.sh",
+            "bash -x tools/upload.sh -n 6",
+            "node scripts/publish.js -c site.json",
             ".venv/bin/python -u tools/upload.py",
             "TOKEN=$(cat token.txt) timeout 60 python3 tools/upload.py --all 2>&1 | tail -5",
             "npm run build && python3 tools/upload.py --all && echo done",
@@ -3656,6 +3712,15 @@ for a deploy, run it now: the person gets a card to allow it. Otherwise don't sa
             "python3 -m py_compile tools/upload.py",
             "python3 tools/upload.py --help",
             "python3 tools/upload.py --all --dry-run",
+            "./publish.sh --dryrun",
+            "python3 tools/upload.py --version",
+            "python3 tools/upload.py --list --all",
+            "DRY_RUN=1 ./upload.sh",
+            "cd shop && env DRY_RUN=true python3 tools/upload.py --all",
+            "bash -x -n tools/upload.sh",
+            "bash -vn tools/upload.sh",
+            "node -c scripts/publish.js",
+            "ruby -c tools/publish.rb",
             "python3 tests/test_upload.py",
             "python3 tools/upload/build.py",
             "cd tools/upload && python3 build.py",
@@ -3714,7 +3779,7 @@ for a deploy, run it now: the person gets a card to allow it. Otherwise don't sa
     /// own-upload-backs-its-live: the person's yes to putting it out, and something done after it.
     #[test]
     fn a_yes_to_putting_it_out_backs_what_was_done_after_it() {
-        let after = |questions: &[crate::db::questions::Question], steps: Vec<Value>| did_after_a_yes(Some(&json!({ "steps": steps })), questions);
+        let after = |questions: &[crate::db::questions::Question], steps: Vec<Value>| did_after_a_yes(Some(&json!({ "steps": steps })), questions, &dev());
         let upload = || started(bash("ok", &cut_in_the_name()), 20);
         const ASKS: &str = "The fix is ready. May it go on the public page?";
         for (question, answer) in [
@@ -3723,6 +3788,7 @@ for a deploy, run it now: the person gets a card to allow it. Otherwise don't sa
             (ASKS, "ok, go"),
             ("Publish version 6 now?", "Go ahead"),
             ("Upload the new build?", "yes please"),
+            ("It is not public yet, and I had to wait for the build. Publish it?", "Yes"),
             ("Is the new version good to go?", "Yes, make it live"),
         ] {
             assert!(after(&[answered(question, answer, 10)], vec![upload()]), "{question} {answer}");
@@ -3734,6 +3800,19 @@ for a deploy, run it now: the person gets a card to allow it. Otherwise don't sa
             (ASKS, "OK, but wait until Monday"),
             (ASKS, "Yes, but don’t publish it today"),
             (ASKS, "Later"),
+            (ASKS, "OK, cancel it"),
+            (ASKS, "OK, skip it"),
+            (ASKS, "ok stop"),
+            (ASKS, "Okay, leave it as it is"),
+            (ASKS, "Go back to the old one"),
+            (ASKS, "Sure, but only the draft"),
+            (ASKS, "Yes, on Monday"),
+            (ASKS, "OK, what does it change?"),
+            // a yes to the opposite
+            ("Shall I wait before publishing?", "Yes"),
+            ("Cancel the upload?", "Yes"),
+            ("Should I take the public page down?", "Yes"),
+            ("Version 6 is ready. Should I keep it off the live site for now?", "Yes"),
             // about something else
             ("Send the release email to the customers?", "Yes"),
             ("Pay the invoice for the public listing?", "Yes"),
@@ -3762,6 +3841,75 @@ for a deploy, run it now: the person gets a card to allow it. Otherwise don't sa
         assert!(after(&then_no, vec![upload()]));
         assert!(!after(&then_no, vec![started(bash("ok", "./sync"), 40)]));
         assert!(!after(&[], vec![upload()]));
+        // ...and so does a yes to waiting
+        let then_wait = [yes(), answered("Shall I wait before publishing the second one?", "Yes", 30)];
+        assert!(!after(&then_wait, vec![started(bash("ok", "./sync"), 40)]));
+    }
+
+    /// ...but an upload or a deploy after the yes that failed or was stopped put nothing out, whatever
+    /// else worked before or after it.
+    #[test]
+    fn a_failed_upload_after_a_yes_backs_nothing() {
+        let yes = |at| answered("The fix is ready. May it go on the public page?", "Yes", at);
+        let ok = |command: &str, at| started(bash("ok", command), at);
+        // As the step log keeps one: its command only in the title, cut at 80 characters
+        let ended = |status: &str, command: &str, at| {
+            let mut kept: String = command.chars().take(80).collect();
+            if kept != command {
+                kept = kept.chars().take(79).chain(['…']).collect();
+            }
+            let mut step = started(bash(status, "exit code 1: 503 from the server"), at);
+            step["title"] = json!(format!("Running `{kept}`"));
+            step
+        };
+        let mcp = |status: &str, tool: &str, at| started(json!({ "kind": "tool", "tool": tool, "status": status, "title": tool }), at);
+        let live = |asked: &[crate::db::questions::Question], steps: &[Value]| {
+            let mut seen = shipped(json!(steps), &[]);
+            if let Some(d) = seen.deploy.as_mut().filter(|d| !d.worked && !d.put_out) {
+                d.put_out = did_after_a_yes(Some(&json!({ "steps": steps })), asked, &dev());
+            }
+            check("Version 6 is live.", None, false, &seen).continue_with.is_none()
+        };
+        const UPLOAD: &str = "python3 tools/upload.py --all";
+        const LONG: &str = "cd /work/shop && npm run build:all && npm run lint:all && npm run images:all && python3 tools/upload.py --all";
+        let build = |at| ok("npm run build", at);
+        let cut = |at| ok(&cut_in_the_name(), at);
+        for (name, steps) in [
+            ("a build, then the upload failed", vec![build(20), ended("failed", UPLOAD, 30)]),
+            ("...and a look at the log", vec![build(20), ended("failed", UPLOAD, 30), ok("tail -5 up.log", 40)]),
+            ("the upload failed, then a build", vec![ended("failed", UPLOAD, 20), build(30)]),
+            ("a build, then the upload was stopped", vec![build(20), ended("stopped", UPLOAD, 30)]),
+            ("a build, then a deploy failed", vec![build(20), ended("failed", "fly deploy", 30)]),
+            ("a deploy failed, then a build", vec![ended("failed", "fly deploy", 20), build(30)]),
+            ("a build, then a push failed", vec![build(20), ended("failed", "git push", 30)]),
+            ("a push failed, then a build", vec![ended("failed", "git push", 20), build(30)]),
+            ("a build, then npm publish failed", vec![build(20), ended("failed", "npm run publish", 30)]),
+            ("npm publish failed, then a build", vec![ended("failed", "npm run publish", 20), build(30)]),
+            ("an upload past the title's end failed, then a build", vec![ended("failed", LONG, 20), build(30)]),
+            ("an app's publish failed, then a build", vec![mcp("failed", "mcp__shop__publish_page", 20), build(30)]),
+            ("a build, then a script of another name failed", vec![build(20), ended("failed", "./sync", 30)]),
+            ("the upload failed, nothing else", vec![ended("failed", UPLOAD, 20)]),
+        ] {
+            assert!(!live(&[yes(10)], &steps), "{name}");
+        }
+        for (name, steps) in [
+            ("the build failed, then build and upload", vec![ended("failed", "npm run build", 15), build(20), cut(30)]),
+            ("the upload failed before the yes, not after it", vec![ended("failed", UPLOAD, 5), cut(20)]),
+            ("the upload failed, then worked", vec![ended("failed", UPLOAD, 20), ok(UPLOAD, 30)]),
+            ("a long command failed, then worked", vec![ended("failed", LONG, 20), cut(30)]),
+            ("npm publish failed, then worked", vec![ended("failed", "npm run publish", 20), build(25), ok("npm run publish", 30)]),
+            ("a push failed, then worked", vec![ended("failed", "git push origin new-page", 20), ok("git pull --rebase && git push origin new-page", 30)]),
+            ("an app's publish failed, then worked", vec![mcp("failed", "mcp__shop__publish_page", 20), mcp("ok", "mcp__shop__publish_page", 30)]),
+            ("the upload, then a look that failed", vec![cut(20), ended("failed", "grep -n v6 page.html", 30)]),
+            ("the upload, then a declined step", vec![cut(20), ended("declined", "git push", 30)]),
+        ] {
+            assert!(live(&[yes(10)], &steps), "{name}");
+        }
+        // A second yes: what failed after it isn't backed by what worked after the first
+        assert!(!live(&[yes(10), yes(25)], &[build(20), ended("failed", UPLOAD, 30)]));
+        // More steps than are kept: how it ended isn't known
+        let steps = [cut(20)];
+        assert!(!did_after_a_yes(Some(&json!({ "steps": steps, "dropped": 3 })), &[yes(10)], &dev()));
     }
 
     /// ...and it backs a state only: an act, and anything after a deploy that failed, stay as they are.
