@@ -39,8 +39,13 @@ fn as_tool(item: &Value) -> Option<(String, Value)> {
     Some(match item["type"].as_str()? {
         "command_execution" => ("command_execution".into(), json!({ "command": item["command"] })),
         "file_change" => {
-            let path = item["changes"].as_array().and_then(|c| c.first()).map(|c| c["path"].clone());
-            ("file_change".into(), json!({ "path": path.unwrap_or(Value::Null) }))
+            let paths: Vec<Value> = item["changes"].as_array().into_iter().flatten().map(|c| c["path"].clone()).collect();
+            let mut args = json!({ "path": paths.first().unwrap_or(&Value::Null) });
+            // The title names the first; what the step may have changed goes by all of them
+            if paths.len() > 1 {
+                args["paths"] = Value::Array(paths);
+            }
+            ("file_change".into(), args)
         }
         "mcp_tool_call" => (format!("mcp__{}__{}", s("server"), s("tool")), item["arguments"].clone()),
         "web_search" => ("web_search".into(), json!({ "query": item["query"] })),
@@ -353,6 +358,19 @@ mod tests {
         let RuntimeEvent::ToolCallPending { args, .. } = &events[0] else { panic!() };
         assert_eq!(args["items"][0]["text"], "Ship it");
         assert!(s.line(l).is_empty());
+    }
+
+    #[test]
+    fn codex_json_names_every_file_of_a_change() {
+        for (paths, args) in [
+            (vec!["/w/a.md"], json!({"path": "/w/a.md"})),
+            (vec!["/w/a.md", "/b.md"], json!({"path": "/w/a.md", "paths": ["/w/a.md", "/b.md"]})),
+            (vec![], json!({"path": null})),
+        ] {
+            let changes: Vec<Value> = paths.iter().map(|p| json!({"path": p, "kind": "add"})).collect();
+            let events = CodexStream::default().line(&json!({"type": "item.completed", "item": {"id": "f", "type": "file_change", "changes": changes}}).to_string());
+            assert!(matches!(&events[0], RuntimeEvent::ToolCallPending { args: a, .. } if *a == args), "{events:?}");
+        }
     }
 
     #[test]
