@@ -23,6 +23,8 @@ pub mod repeat_guard;
 pub mod risk_key;
 pub mod session;
 pub mod shell_risk;
+pub mod sign_in;
+pub mod tool_settings;
 
 pub use client::{McpClient, McpError, McpTool};
 pub use oauth::OAuthStatus;
@@ -460,6 +462,12 @@ pub trait ToolApprover: Send + Sync {
         false
     }
 
+    /// Every call that starts another agent (`builtin_tools::SUBAGENT_TOOLS`) is refused this
+    /// turn, so the prompt must not send the bot to one. Default: they may run.
+    fn refuses_subagents(&self) -> bool {
+        false
+    }
+
     /// The person switched approvals off for this call's bot, so whatever runs is kept on record
     /// as `auto_allowed` by [`decide`](Self::decide). Default: not off.
     async fn approvals_off(&self, _request: &ToolApprovalRequest) -> bool {
@@ -532,7 +540,14 @@ pub enum ApprovalOutcome {
     /// 27b: the person already declined a call of this kind in this chat ([`declined`]), so it was
     /// refused with no card. Recorded as `denied`.
     DeclinedBefore,
+    /// A click or key in kwant's browser whose page couldn't be opened or read first: the step wasn't
+    /// done and nobody was asked. Recorded as `error`: it is no answer of the person's.
+    Unread,
 }
+
+/// What the bot is told of a step that ended as [`ApprovalOutcome::Unread`]: the words of
+/// `BrowserError::Timeout`, which a tab that doesn't answer ends a step with too.
+pub const UNREAD_TEXT: &str = "Operation timed out";
 
 /// What the bot is told when the person refused a call: that, and [`NOT_ANOTHER_WAY_TEXT`].
 pub const DENIED_TEXT: &str = "The user denied this tool call. Don't try it again or another way unless the person asks.";
@@ -576,7 +591,8 @@ tokio::task_local! {
 
 /// 29o: runs `decide` (an approver's [`ToolApprover::decide`] or
 /// [`decide_granted`](ToolApprover::decide_granted)) and hears the reason the person gave if they
-/// denied its card with one. [`ApprovalOutcome`] stays `Copy` and every approver that wraps
+/// denied its card with one, or what to say of a step on an [`ApprovalOutcome::Unread`] page
+/// instead of [`UNREAD_TEXT`]. [`ApprovalOutcome`] stays `Copy` and every approver that wraps
 /// another passes it through unchanged: the reason travels beside it, in this task only.
 pub async fn hear_deny_reason<F>(decide: F) -> (ApprovalOutcome, Option<String>)
 where
@@ -585,7 +601,7 @@ where
     let slot = Arc::new(Mutex::new(None));
     let outcome = DENY_REASON.scope(slot.clone(), decide).await;
     let reason = slot.lock().ok().and_then(|mut s| s.take());
-    (outcome, reason.filter(|_| outcome == ApprovalOutcome::Denied))
+    (outcome, reason.filter(|_| matches!(outcome, ApprovalOutcome::Denied | ApprovalOutcome::Unread)))
 }
 
 /// 29o: hands the person's reason for a Deny to the caller waiting in [`hear_deny_reason`];
@@ -676,6 +692,7 @@ impl ApprovalOutcome {
             ApprovalOutcome::Unanswered => UNANSWERED_TEXT,
             ApprovalOutcome::Rehearsed => REHEARSED_TEXT,
             ApprovalOutcome::DeclinedBefore => DECLINED_BEFORE_TEXT,
+            ApprovalOutcome::Unread => UNREAD_TEXT,
             _ => DENIED_TEXT,
         }
     }
@@ -685,6 +702,7 @@ impl ApprovalOutcome {
     pub fn refusal(self, reason: Option<&str>) -> String {
         match (self, reason) {
             (ApprovalOutcome::Denied, Some(why)) => denied_with_reason_text(why),
+            (ApprovalOutcome::Unread, Some(text)) => text.to_string(),
             _ => self.refusal_text().to_string(),
         }
     }
@@ -696,6 +714,7 @@ impl ApprovalOutcome {
             ApprovalOutcome::Denied | ApprovalOutcome::DeclinedBefore => "denied",
             ApprovalOutcome::Unanswered => "unanswered",
             ApprovalOutcome::Rehearsed => "rehearsed",
+            ApprovalOutcome::Unread => "error",
         }
     }
 }
@@ -761,6 +780,9 @@ pub struct McpTurnContext {
     /// turn's chat ([`media::MediaSink`]). `None` (no chat to post into): the model is told a
     /// file came back but couldn't be saved.
     pub media: Option<Arc<dyn media::MediaSink>>,
+    /// The servers whose `Authorization` header kwnt added, to renew it while the turn runs
+    /// ([`sign_in::SignIns`]). `None` when there are none.
+    pub sign_ins: Option<Arc<dyn sign_in::SignIns>>,
 }
 
 /// Where an agent CLI reaches this turn's MCP gateway. The token is sent as a bearer token.
@@ -807,7 +829,8 @@ impl McpTurnContext {
     }
 
     pub fn secret_values(&self) -> Vec<String> {
-        self.servers.iter().flat_map(|s| s.secret_values()).collect()
+        let renewed = self.sign_ins.iter().flat_map(|s| s.secrets());
+        self.servers.iter().flat_map(|s| s.secret_values()).chain(renewed).collect()
     }
 }
 
@@ -820,6 +843,7 @@ impl std::fmt::Debug for McpTurnContext {
             .field("gateway", &self.gateway)
             .field("max_tool_iterations", &self.max_tool_iterations)
             .field("media", &self.media.as_ref().map(|_| "<set>"))
+            .field("sign_ins", &self.sign_ins.as_ref().map(|_| "<set>"))
             .finish()
     }
 }
@@ -998,6 +1022,22 @@ If what they said points to another way, you may try that; it will ask them agai
         assert_eq!(ApprovalOutcome::DeclinedBefore.record_status(), "denied");
         assert!(!ApprovalOutcome::DeclinedBefore.allowed());
         assert!(missed_status("denied") && !reminds("denied"));
+    }
+
+    /// A step on a page that couldn't be read ends like one on a tab that doesn't answer: a failed
+    /// step, never the person's no.
+    #[tokio::test]
+    async fn a_step_on_an_unread_page_ends_as_a_timeout() {
+        assert_eq!(UNREAD_TEXT, crate::sandbox::BrowserError::Timeout.to_string());
+        assert_eq!(ApprovalOutcome::Unread.refusal(None), UNREAD_TEXT);
+        assert_eq!(ApprovalOutcome::Unread.record_status(), "error");
+        assert!(!ApprovalOutcome::Unread.allowed());
+        let (outcome, text) = hear_deny_reason(async {
+            tell_deny_reason("stopped".into());
+            ApprovalOutcome::Unread
+        })
+        .await;
+        assert_eq!(outcome.refusal(text.as_deref()), "stopped");
     }
 
     fn input(json: Value) -> McpServerInput {

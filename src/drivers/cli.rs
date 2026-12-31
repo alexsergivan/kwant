@@ -421,15 +421,28 @@ pub fn grok_edit_rules(folder: Option<&Path>, plan_lock: Option<&[String]>) -> V
     rules
 }
 
+/// grok's deny rules for the files that set what a bot's tools may do, from the one list in
+/// [`crate::mcp::tool_settings`]. A deny wins over the allow of [`grok_edit_rules`], in any case and
+/// through links, and grok tells the model which rule refused, so the turn goes on. With such rules
+/// headless grok also refuses a shell command whose files it can't tell (`grep -r`, `cat *.txt`);
+/// its own read and grep tools do that work. Checked on grok 1.0.62.
+pub fn grok_settings_rules(folder: Option<&Path>) -> Vec<String> {
+    let globs = crate::mcp::tool_settings::deny_globs(folder);
+    let rule = |tool: &str, glob: &str| ["--deny".to_string(), format!("{tool}({})", glob.replace(')', "\\)"))];
+    globs.iter().flat_map(|g| ["Edit", "Write"].into_iter().flat_map(move |t| rule(t, g))).collect()
+}
+
 /// claude's own product features that would work outside kwnt, where the person can't see or
 /// undo them: its scheduler (cron, wake-ups, the `schedule`/`loop` skills, cloud routines), push
-/// notifications, and messaging other claude sessions. kwnt has its own routines and teammates.
+/// notifications, messaging other claude sessions, and its background watches (`Monitor`). kwnt
+/// has its own routines, follow-ups and teammates.
 pub const CLAUDE_DISALLOWED_TOOLS: &[&str] = &[
     "CronCreate",
     "CronDelete",
     "CronList",
     "ScheduleWakeup",
     "RemoteTrigger",
+    "Monitor",
     "PushNotification",
     "ListAgents",
     "SendMessage",
@@ -814,7 +827,8 @@ fn codex_server_names(json: &[u8]) -> Result<Vec<String>, String> {
 pub(crate) fn claude_system_prompt(system_prompt: &str, input: &TurnInput) -> String {
     let folder = input.workspace_dir.as_deref().filter(|d| d.exists());
     let tools_block = match &input.mcp {
-        Some(ctx) => crate::mcp::builtin_tools::prompt_block(folder, ctx.approvals),
+        // A customer's turn has none of claude's own tools; other turns may refuse its Agent tool
+        Some(ctx) => crate::mcp::builtin_tools::prompt_block(folder, ctx.approvals, !ctx.kwnt_only && !ctx.approver.refuses_subagents()),
         None => String::new(),
     };
     format!("{system_prompt}{tools_block}{}", linked_block(input))
@@ -1016,6 +1030,17 @@ impl CliDriver {
         self
     }
 
+    /// The Claude home of the sign-in profile the turn runs on, if it runs on one.
+    fn profile_claude_home(&self) -> Option<std::path::PathBuf> {
+        let env = self.profile_env.as_ref()?;
+        env.set.iter().find(|(k, _)| k == "CLAUDE_CONFIG_DIR").map(|(_, v)| std::path::PathBuf::from(v))
+    }
+
+    /// Where claude keeps its files when it runs on this computer.
+    fn claude_home(&self) -> Option<std::path::PathBuf> {
+        self.profile_claude_home().or_else(|| crate::profiles::Engine::Claude.system_home())
+    }
+
     /// Arguments for a turn on this computer (not in the VM): the profile's overrides and, for
     /// Claude on a Mac, the local hardening ([`super::mac_local`]), as one `--settings` object.
     fn local_settings_args(&self, is_mac: bool) -> Vec<String> {
@@ -1023,10 +1048,7 @@ impl CliDriver {
         if !super::mac_local::applies(is_mac, &self.tool_kind, false) {
             return args;
         }
-        let profile_home = self.profile_env.as_ref().and_then(|e| {
-            e.set.iter().find(|(k, _)| k == "CLAUDE_CONFIG_DIR").map(|(_, v)| std::path::PathBuf::from(v))
-        });
-        let Some(places) = super::mac_local::Places::here(profile_home) else {
+        let Some(places) = super::mac_local::Places::here(self.profile_claude_home()) else {
             tracing::warn!("no home folder: Claude runs without the Mac hardening");
             return args;
         };
@@ -1358,6 +1380,9 @@ impl CliDriver {
             .map(std::path::PathBuf::from)
             .or_else(|| user_home.map(|h| h.join("auth.json")))
             .filter(|p| p.is_file());
+        if !input.no_tools {
+            args.extend(grok_settings_rules(input.workspace_dir.as_deref()));
+        }
         let gateway = input
             .mcp
             .as_ref()
@@ -1411,7 +1436,12 @@ impl CliDriver {
 
 /// A provider refusal (quota, auth) in a CLI's error output, if that's what stopped it.
 fn refusal(text: &str) -> Option<crate::profiles::ProviderFailure> {
-    let (class, retry_at) = crate::profiles::classify(None, text, chrono::Utc::now())?;
+    refusal_with_status(None, text)
+}
+
+/// [`refusal`], for a CLI that also reports the HTTP status of the answer that stopped it.
+fn refusal_with_status(status: Option<u16>, text: &str) -> Option<crate::profiles::ProviderFailure> {
+    let (class, retry_at) = crate::profiles::classify(status, text, chrono::Utc::now())?;
     class
         .fails_over()
         .then(|| crate::profiles::ProviderFailure {
@@ -1961,9 +1991,22 @@ struct ClaudeResult {
     /// Time the run spent waiting on the model, in ms (tools and approvals excluded).
     #[serde(default)]
     duration_api_ms: Option<u64>,
+    /// The HTTP status of the API answer that ended the run: a number, else null or not there
+    /// (claude 2.1.100 and older). Any other shape is let through, so it never costs the line.
+    #[serde(default)]
+    api_error_status: Option<serde_json::Value>,
 }
 
 impl ClaudeResult {
+    /// 401 when Anthropic refused this account's sign-in or key: claude's sentence for it changes
+    /// ("Failed to authenticate. API Error: 401 OAuth access token is invalid."), the number
+    /// doesn't. Only 401: a 403 can be about one model or organization, and the rest isn't a lost
+    /// sign-in, so those are still judged by their text alone.
+    fn refused_status(&self) -> Option<u16> {
+        let status = self.api_error_status.as_ref().and_then(serde_json::Value::as_u64);
+        (self.is_error && status == Some(401)).then_some(401)
+    }
+
     /// The result line of claude's JSON output, if it printed one.
     fn parse(stdout: &str) -> Option<Self> {
         stdout
@@ -2131,6 +2174,8 @@ impl Driver for CliDriver {
         // What claude and codex read from stdin: Linux refuses a single argument of 128 KiB or
         // more, and a long chat's prompt can be longer
         let mut stdin_prompt: Option<String> = None;
+        // Claude's own copy of this turn (`session_files`): deleted when the turn ends, however it does
+        let mut session_files: Option<super::session_files::SessionFiles> = None;
         // Lives until the CLI exits; dropping it deletes the per-turn MCP config file.
         let mut _mcp_config: Option<crate::mcp::cli_config::ConfigFile> = None;
         // 21d: the curl config claude's repeat-guard hooks post through; lives as long as the CLI
@@ -2340,6 +2385,16 @@ impl Driver for CliDriver {
                 // config) would approve Bash itself and never ask kwnt, so no card and no record.
                 // A held run (no-tools-unblocks L4) denies every call that would ask instead
                 cmd.arg("--permission-mode").arg(if held { CLAUDE_HELD_PERMISSION_MODE } else { "default" });
+                if self.tool_kind == "claude" {
+                    let home = match &isolated {
+                        Some(t) => Some(t.claude_home()),
+                        None => self.claude_home(),
+                    };
+                    session_files = home.map(super::session_files::SessionFiles::new);
+                    if let Some(files) = &session_files {
+                        cmd.args(files.args());
+                    }
+                }
                 // Each Bash call starts in the bot's folder, so a `cd` kwnt approved once doesn't
                 // carry later commands somewhere "Ask only when risky" never judged
                 cmd.env(CLAUDE_STAY_IN_FOLDER_ENV, "1");
@@ -2374,6 +2429,13 @@ impl Driver for CliDriver {
                 if let Some(ctx) = &input.mcp {
                     // Isolated: the config lives where the container sees it, and lists only
                     // kwnt's own endpoints (through the broker); the bot's other servers stay off
+                    // A sign-in kwnt added is asked for by a helper, so it can be renewed while the turn
+                    // runs. Where that can't work, the header is written as it is now
+                    let mut helper = crate::mcp::sign_in::helper_binary()
+                        .filter(|_| isolated.is_none() && ctx.sign_ins.is_some() && self.tool_kind == "claude");
+                    if helper.is_some() && !super::engines::claude_takes_header_helper(&bin_path).await {
+                        helper = None;
+                    }
                     let written = match isolated.as_mut() {
                         Some(t) => t.write_mcp_config(ctx).map(|(path, dropped)| {
                             if !dropped.is_empty() {
@@ -2381,7 +2443,7 @@ impl Driver for CliDriver {
                             }
                             (std::ffi::OsString::from(path), None, dropped)
                         }),
-                        None => crate::mcp::cli_config::write_claude_config(ctx)
+                        None => crate::mcp::cli_config::write_claude_config_with(ctx, helper)
                             .map(|file| (file.path.clone().into_os_string(), Some(file), Vec::new())),
                     };
                     match written {
@@ -2534,6 +2596,9 @@ impl Driver for CliDriver {
                 group.disarm();
                 // Something the CLI left running may still hold its stdin open, unread
                 drop(feed);
+                if let Some(files) = session_files.take() {
+                    files.clear().await;
+                }
                 if input.no_tools {
                     let problem = if is_codex {
                         codex_stream.used_tools().then(|| "used a tool".to_string())
@@ -2593,7 +2658,7 @@ impl Driver for CliDriver {
                             // the CLI flagged it as an error: it is never the reply
                             let bare_limit = crate::profiles::classify::is_limit_line(&result.result);
                             if (result.is_error && result.num_turns <= 1) || bare_limit {
-                                if let Some(failure) = refusal(&result.result) {
+                                if let Some(failure) = refusal_with_status(result.refused_status(), &result.result) {
                                     return Ok(TurnOutput::refused(failure).with_usage(rate_limits));
                                 }
                             }
@@ -3477,7 +3542,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
         let [flag, list] = claude_disallowed_args();
         assert_eq!(flag, "--disallowedTools");
         let tools: Vec<&str> = list.split(',').collect();
-        for tool in ["CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "RemoteTrigger", "PushNotification", "Skill(schedule)", "Skill(loop)"] {
+        for tool in ["CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "RemoteTrigger", "Monitor", "PushNotification", "Skill(schedule)", "Skill(loop)"] {
             assert!(tools.contains(&tool), "{tool} missing from {list}");
         }
         // kwnt's own tools and claude's lookups stay usable
@@ -3858,6 +3923,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
                 records: Default::default(),
                 kwnt_only: false,
                 media: None,
+                sign_ins: None,
             }
         }
 
@@ -4095,6 +4161,69 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             }
         }
 
+        /// A claude (or other CLI) that leaves a session file, tool output and a plan in its home,
+        /// under the id it was given or one of its own (`own-id`), then runs `end`.
+        fn keeps_sessions(kind: &'static str, end: &str) -> Fake {
+            let body = r#"
+                id=own-id; prev=
+                for a in "$@"; do [ "$prev" = --session-id ] && id=$a; prev=$a; done
+                h={dir}/home
+                mkdir -p "$h/projects/-w/$id/tool-results" "$h/tasks/$id"
+                echo said > "$h/projects/-w/$id.jsonl"; echo long > "$h/projects/-w/$id/tool-results/a.txt"; echo plan > "$h/tasks/$id/1.json"
+                echo "$id" >> {dir}/ids
+            "#;
+            Fake::new(kind, &format!("{RECORD}\n{READ_PROMPT}\n{body}\n{end}"))
+        }
+
+        /// claude-keeps-no-session-files: claude's own copy of the turn goes when the turn ends,
+        /// after a reply, an error result or a crash; a session that was there before stays
+        #[tokio::test]
+        async fn a_claude_turn_leaves_no_session_files_however_it_ends() {
+            let error = r#"echo '{"type":"result","is_error":true,"num_turns":2,"result":"API Error: 400"}'"#;
+            let reply = format!("echo '{CLAUDE_RESULT}'");
+            for end in [reply.as_str(), error, "exit 3"] {
+                let fake = keeps_sessions("claude", end);
+                let home = fake.path("home");
+                std::fs::create_dir_all(home.join("projects/-w")).unwrap();
+                std::fs::write(home.join("projects/-w/mine.jsonl"), "mine").unwrap();
+                let driver = fake.driver().with_profile_home(crate::profiles::Engine::Claude, home.clone());
+                let (tx, mut rx) = mpsc::channel(256);
+                let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
+                let _ = driver.stream_turn(turn(false), tx).await;
+                drain.await.unwrap();
+                assert!(fake.path("ids").exists(), "it ran and wrote its files: {end}");
+                let left = |d: &str| -> Vec<_> { std::fs::read_dir(home.join(d)).unwrap().flatten().map(|e| e.file_name()).collect() };
+                assert_eq!(left("projects/-w"), ["mine.jsonl"], "{end}");
+                assert!(left("tasks").is_empty(), "{end}: {:?}", left("tasks"));
+            }
+        }
+
+        /// Each claude run gets an id of its own. Never `--no-session-persistence`: with it claude
+        /// 2.1.358 saves a connected tool's files where kwnt can't find them
+        #[tokio::test]
+        async fn each_claude_run_gets_a_session_id_of_its_own() {
+            let mut ids = std::collections::HashSet::new();
+            for _ in 0..2 {
+                let fake = Fake::new("claude", &format!("{RECORD}\necho '{CLAUDE_RESULT}'"));
+                fake.run(turn(false)).await.unwrap();
+                let argv = fake.argv();
+                let at = argv.iter().position(|a| a == "--session-id").unwrap_or_else(|| panic!("no session id: {argv:?}"));
+                assert!(uuid::Uuid::parse_str(&argv[at + 1]).is_ok(), "{argv:?}");
+                assert!(!argv.iter().any(|a| a == "--no-session-persistence"), "{argv:?}");
+                ids.insert(argv[at + 1].clone());
+            }
+            assert_eq!(ids.len(), 2, "{ids:?}");
+        }
+
+        /// Another CLI started the same way may not know the option, and its files are its own
+        #[tokio::test]
+        async fn another_cli_gets_no_session_id_and_keeps_its_files() {
+            let fake = keeps_sessions("other", "echo hello");
+            fake.run(turn(false)).await.unwrap();
+            assert!(!fake.argv().iter().any(|a| a == "--session-id"), "{:?}", fake.argv());
+            assert!(fake.path("home/projects/-w/own-id.jsonl").exists());
+        }
+
         /// 21d: a claude turn with kwnt's tools gets the repeat guard's three hooks in its one
         /// `--settings`; their curl config holds the turn's hook URL while claude runs, never argv,
         /// and is gone after. A turn without claude's own tools (customer, no tools) gets none.
@@ -4255,6 +4384,21 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             assert!(!argv.iter().any(|a| a == "--tools" || a == "--disable-slash-commands"), "{argv:?}");
         }
 
+        /// short-claude-limit-isnt-out-of-usage: Claude Code's words for a short rate limit contain
+        /// "usage limit". On the first call and after a tool, they are the turn's error, never a
+        /// refusal that marks the account.
+        #[tokio::test]
+        async fn a_short_rate_limit_is_the_turns_error_not_a_refusal() {
+            let said = "API Error: Server is temporarily limiting requests (not your usage limit) · This request would exceed your rate limit.";
+            for turns in [1, 2] {
+                let line = serde_json::json!({"type": "result", "subtype": "success", "is_error": true, "num_turns": turns, "api_error_status": 429, "result": said});
+                let fake = Fake::new("claude", &format!("printf '%s\\n' '{line}'\nexit 1"));
+                let out = fake.run(turn(false)).await.unwrap();
+                assert_eq!(out.failure, None, "num_turns {turns}");
+                assert_eq!((out.text.as_str(), out.is_error), (said, true), "num_turns {turns}");
+            }
+        }
+
         /// A result Claude flags as an error after it did something (so no refusal to move on
         /// from) comes back as text, flagged: a caller can tell it from a reply (#513 S-2)
         #[tokio::test]
@@ -4288,6 +4432,83 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
                 assert!(at > started && at <= chrono::Utc::now() + chrono::Duration::hours(24), "{at}");
                 assert_eq!(at.format("%H:%M:%S").to_string(), "21:00:00", "{at}");
             }
+        }
+
+        /// claude-401-is-signed-out: what Claude Code 2.1.358 answers when its sign-in is refused.
+        const CLAUDE_401: &str = "Failed to authenticate. API Error: 401 OAuth access token is invalid.";
+
+        /// A claude that prints `before`, then ends with an error result as the real one does, exit 1.
+        /// `status` is the JSON of `api_error_status`, `None` for a claude that doesn't have it.
+        async fn claude_error(before: &str, turns: u32, status: Option<&str>, said: &str) -> TurnOutput {
+            let mut line = serde_json::json!({"type": "result", "subtype": "success", "is_error": true, "num_turns": turns, "result": said});
+            if let Some(status) = status {
+                line["api_error_status"] = serde_json::from_str(status).unwrap();
+            }
+            let fake = Fake::new("claude", &format!("{before}\nprintf '%s\\n' '{line}'\nexit 1"));
+            fake.run(turn(false)).await.unwrap()
+        }
+
+        #[tokio::test]
+        async fn a_401_from_claude_is_a_lost_sign_in_whatever_it_says() {
+            for said in [CLAUDE_401, "Failed to authenticate. API Error: 401 OAuth token has been revoked.", "Words of a later claude."] {
+                let out = claude_error("", 1, Some("401"), said).await;
+                let failure = out.failure.unwrap_or_else(|| panic!("replied {:?}", out.text));
+                assert_eq!((failure.class, failure.retry_at), (crate::profiles::FailClass::Auth, None), "{said}");
+                assert_eq!(failure.detail, said);
+                assert!(out.text.is_empty(), "{:?}", out.text);
+            }
+        }
+
+        /// Guard: a refused key and a claude without the number are known by their words, as before.
+        #[tokio::test]
+        async fn a_refusal_claude_names_in_words_is_still_one() {
+            // 2.1.100 and older: no number, but the API's whole answer
+            let older = r#"Failed to authenticate. API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"OAuth access token is invalid."}}"#;
+            let key = "Invalid API key · Fix external API key";
+            for (status, said) in [(None, older), (Some("401"), key), (None, key), (Some("null"), "Not logged in · Please run /login")] {
+                let failure = claude_error("", 1, status, said).await.failure.unwrap_or_else(|| panic!("{said}"));
+                assert_eq!((failure.class, failure.detail.as_str()), (crate::profiles::FailClass::Auth, said));
+            }
+        }
+
+        /// Guard: only a 401 counts. Every other number changes nothing: the words decide, as before.
+        #[tokio::test]
+        async fn another_status_from_claude_changes_nothing() {
+            let seen = |out: TurnOutput| (out.failure.map(|f| f.class), out.text, out.is_error);
+            for (status, said) in [
+                ("403", "API Error: 403 Your organization does not have access to this model."),
+                ("429", "API Error: Server is temporarily limiting requests (not your usage limit) · This request would exceed your rate limit."),
+                ("500", "API Error: 500 Internal server error. This is a server-side issue, usually temporary — try again in a moment."),
+                ("529", "API Error: 529 Overloaded. This is a server-side issue, usually temporary — try again in a moment."),
+                // A shape claude doesn't have today doesn't cost the line
+                (r#"{"code":401}"#, "boom"),
+            ] {
+                let with = seen(claude_error("", 1, Some(status), said).await);
+                assert_eq!(with, seen(claude_error("", 1, None, said).await), "{status}");
+                assert_ne!(with.0, Some(crate::profiles::FailClass::Auth), "{status}");
+            }
+            // The words of a 401 alone aren't one: a tool's error can say them too
+            for status in [None, Some("null")] {
+                assert_eq!(seen(claude_error("", 1, status, CLAUDE_401).await), (None, CLAUDE_401.to_string(), true));
+            }
+        }
+
+        /// Guard: a 401 after claude used a tool stays this turn's error, so nothing runs it again.
+        /// So does a tool's own 401 in a turn that claude finished.
+        #[tokio::test]
+        async fn a_401_after_or_from_a_tool_is_no_refused_turn() {
+            let call = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_1","name":"Bash","input":{"command":"ls"}}]}}"#;
+            let answer = |error: bool, text: &str| {
+                serde_json::json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "tu_1", "is_error": error, "content": text}]}})
+            };
+            let out = claude_error(&format!("echo '{call}'\necho '{}'", answer(false, "a.txt")), 2, Some("401"), CLAUDE_401).await;
+            assert_eq!(out.failure, None);
+            assert_eq!((out.text.as_str(), out.is_error), (CLAUDE_401, true));
+
+            let done = r#"{"type":"result","subtype":"success","is_error":false,"num_turns":2,"api_error_status":null,"result":"The calendar said 401: failed to authenticate."}"#;
+            let fake = Fake::new("claude", &format!("echo '{call}'\necho '{}'\necho '{done}'", answer(true, "401 Unauthorized: failed to authenticate")));
+            let out = fake.run(turn(false)).await.unwrap();
+            assert_eq!((out.failure, out.text.as_str(), out.is_error), (None, "The calendar said 401: failed to authenticate.", false));
         }
 
         #[tokio::test]

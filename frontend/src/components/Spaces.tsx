@@ -23,7 +23,7 @@ import {
 import { useEscapeLayer } from '../escape';
 import { READ_LIMIT_MS, readWithin } from '../readWithin';
 import { NeedsBitwardenError } from '../approvalMode';
-import { SAVE_FIRST, acceptRiskText } from '../passwordStore';
+import { SAVE_FIRST, acceptRiskText, restoreRiskLabel } from '../passwordStore';
 import { MoveToBitwardenFirst, usePasswordStore } from './PasswordStorePanel';
 import { devApi, devStore } from '../devMode';
 import { DevBadge } from './DevModeSwitch';
@@ -553,8 +553,8 @@ export const NewSpaceModal: React.FC<NewSpaceProps> = ({ spaces, onClose, onCrea
               placeholder="Personal"
               aria-invalid={touched && !!nameErr}
               aria-describedby="space-name-error"
-              className={`w-full bg-zinc-950 border rounded-lg px-3 py-2 text-ui text-zinc-100 placeholder-zinc-600 focus:outline-none ${
-                touched && nameErr ? 'border-bad/70' : 'border-zinc-800 focus:border-sky-500'
+              className={`w-full bg-zinc-950 border rounded-lg px-3 py-2 text-ui text-zinc-100 placeholder-zinc-600 ${
+                touched && nameErr ? 'border-bad' : 'border-zinc-800 focus:border-sky-500 focus:outline-none'
               }`}
             />
           </div>
@@ -604,9 +604,11 @@ export const NewSpaceModal: React.FC<NewSpaceProps> = ({ spaces, onClose, onCrea
             aria-checked={thisMachine}
             aria-labelledby="space-this-machine"
             onClick={() => setThisMachine((v) => !v)}
-            className={`relative shrink-0 w-9 h-5 rounded-full transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 ${thisMachine ? 'bg-sky-600' : 'bg-zinc-700'}`}
+            className="shrink-0 -m-3 p-3 rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500"
           >
-            <span className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform motion-reduce:transition-none ${thisMachine ? 'translate-x-4' : ''}`} />
+            <span className={`relative block w-9 h-5 rounded-full transition-colors ${thisMachine ? 'bg-sky-600' : 'bg-zinc-700'}`}>
+              <span className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform motion-reduce:transition-none ${thisMachine ? 'translate-x-4' : ''}`} />
+            </span>
           </button>
         </div>
 
@@ -754,12 +756,12 @@ export const ArchivedSpacesModal: React.FC<{ onClose: () => void; onRestored: (s
                     autoFocus
                     disabled={busy === s.id}
                     onClick={() => restore(s, true)}
-                    className="px-2.5 py-1.5 rounded-lg text-meta font-semibold text-zinc-950 bg-sky-500 hover:bg-sky-400 disabled:opacity-50"
+                    className="kw-focus px-2.5 py-1.5 rounded-lg text-meta font-semibold text-zinc-950 bg-sky-500 hover:bg-sky-400 disabled:opacity-50"
                     data-restore-save
                   >
-                    {SAVE_FIRST.save}
+                    {restoreRiskLabel(risk.count)}
                   </button>
-                  <MoveToBitwardenFirst store={passwords} label={SAVE_FIRST.bitwarden} onMoved={() => restore(s)} />
+                  <MoveToBitwardenFirst store={passwords} label={SAVE_FIRST.bitwarden} quiet onMoved={() => restore(s)} />
                   <button type="button" onClick={() => setRisk(null)} className="px-2.5 py-1.5 rounded-lg text-meta font-medium text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800">
                     Cancel
                   </button>

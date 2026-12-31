@@ -59,7 +59,7 @@ pub fn hook_url(permission_url: &str) -> String {
     format!("{}/hook", permission_url.trim_end_matches('/'))
 }
 
-fn sh_quote(s: &str) -> String {
+pub(super) fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
