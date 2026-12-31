@@ -32,7 +32,11 @@ const m = await loadBundled(`
 
 const says = (id, sec) => ({ id, sender_role: 'kwant', sender_id: 'Mia', text: `The report ${id} is in the Files tab.`, created_at: `2026-11-19T14:00:0${sec}Z`, tokens_used: 0 });
 const messages = [says('a1', 0), says('a2', 2)];
-const settle = () => new Promise((r) => setTimeout(r, 30));
+/** Until React is done. It works in turns of setImmediate, so those are counted: on a busy computer 30 ms alone can end before the first of them. */
+const settle = async () => {
+  await new Promise((r) => setTimeout(r, 30));
+  for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r));
+};
 
 /**
  * ChatView as App drives it: `ask` names a message to land on, and it is cleared once the chat has. `at` runs a frame right
