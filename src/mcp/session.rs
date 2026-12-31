@@ -86,7 +86,6 @@ pub struct McpToolSession {
     ctx: McpTurnContext,
     clients: Vec<(String, McpClient)>,
     tools: Vec<OfferedTool>,
-    secrets: Vec<String>,
     /// 15c: this turn's identical failing calls (one session per turn).
     repeats: super::repeat_guard::RepeatGuard,
     /// The folder the turn works in, for the plan lock's path rules (#1880).
@@ -136,12 +135,11 @@ impl McpToolSession {
     /// Connects to every server and lists its tools. Servers that fail are skipped; their
     /// (redacted) errors are returned so the user can be told.
     pub async fn open(ctx: &McpTurnContext, cwd: Option<&Path>) -> (Self, Vec<String>) {
-        let secrets = ctx.secret_values();
         let mut session =
-            Self { ctx: ctx.clone(), clients: Vec::new(), tools: Vec::new(), secrets, repeats: Default::default(), cwd: cwd.map(Path::to_path_buf) };
+            Self { ctx: ctx.clone(), clients: Vec::new(), tools: Vec::new(), repeats: Default::default(), cwd: cwd.map(Path::to_path_buf) };
         let mut problems = Vec::new();
         let connections = ctx.servers.iter().map(|s| async move {
-            let client = McpClient::connect(s, cwd).await?;
+            let client = McpClient::connect_signed_in(s, cwd, ctx.sign_ins.clone()).await?;
             match client.list_tools().await {
                 Ok(tools) => Ok((client, tools)),
                 Err(e) => {
@@ -171,7 +169,7 @@ impl McpToolSession {
                     }
                     session.clients.push((server.name.clone(), client));
                 }
-                Err(e) => problems.push(format!("{}: {}", server.name, redact(&e.to_string(), &session.secrets))),
+                Err(e) => problems.push(format!("{}: {}", server.name, redact(&e.to_string(), &ctx.secret_values()))),
             }
         }
         let pairs: Vec<(&str, &str)> = session
@@ -394,7 +392,8 @@ impl McpToolSession {
                 }
             }
         };
-        let text = redact(&text, &self.secrets);
+        // Asked now: a sign-in renewed during the call has a new token to mask
+        let text = redact(&text, &self.ctx.secret_values());
         self.repeats.after(&repeat_key, status, &text);
         let reads = offered.is_some_and(|t| t.tool.read_only) || crate::server::restart_resume::read_only(name);
         self.repeats.result(name, &arguments, reads, status, &text);
@@ -465,7 +464,7 @@ const LOOKUP_VERBS: &[&str] = &["get", "list", "search", "read", "fetch", "find"
 
 /// Words in a tool's name that mean it may change, send or pay for something: a lookup name with
 /// one of these (`get_and_delete`, `fetchAndSend`) still asks.
-const CHANGE_WORDS: &[&str] = &[
+pub(crate) const CHANGE_WORDS: &[&str] = &[
     "send", "create", "update", "delete", "remove", "post", "write", "set", "put", "patch", "add",
     "insert", "move", "run", "exec", "execute", "pay", "buy", "purchase", "publish", "upload", "cancel", "archive",
     "merge", "push", "turn", "start", "stop", "toggle", "lock", "unlock", "reply", "invite", "share", "approve",

@@ -47,7 +47,8 @@ async fn status(env: &Env) -> Value {
 /// A fresh mock bot saved as the customer bot, answered by bot A; kwant is polling it.
 async fn customers_on(env: &Env, tg: &MockTelegram, n: u32) -> Bot {
     let bot = tg.bot(n);
-    let (s, v) = call(&env.app, "PUT", &format!("{BASE}/token"), Some(json!({"token": bot.token}))).await;
+    // The person's yes goes with the first save, as in telegram_test.rs
+    let (s, v) = call(&env.app, "PUT", &format!("{BASE}/token"), Some(json!({"token": bot.token, "accept_risk": true}))).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     let (s, v) = call(&env.app, "PATCH", BASE, Some(json!({"kwant_id": env.a}))).await;
     assert_eq!(s, StatusCode::OK, "{v}");
@@ -82,7 +83,7 @@ async fn off_by_default_and_on_only_with_a_token_and_a_bot() {
 
     // A token alone: saved, not listening (no pack lead to answer)
     let bot = tg.bot(1);
-    let (s, v) = call(&env.app, "PUT", &format!("{BASE}/token"), Some(json!({"token": bot.token}))).await;
+    let (s, v) = call(&env.app, "PUT", &format!("{BASE}/token"), Some(json!({"token": bot.token, "accept_risk": true}))).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(v["state"], "no_bot", "{v}");
     assert_eq!(v["bot"], json!({"username": bot.username, "name": bot.name}));
@@ -116,6 +117,31 @@ async fn off_by_default_and_on_only_with_a_token_and_a_bot() {
 }
 
 #[tokio::test]
+async fn the_first_customer_bot_waits_for_the_persons_yes() {
+    let env = setup().await;
+    let tg = mock_telegram::shared();
+    let uri = format!("{BASE}/token");
+    let bot = tg.bot(901);
+    let (s, v) = call(&env.app, "PUT", &uri, Some(json!({"token": bot.token}))).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert!(v["error"].is_string(), "a plain sentence: {v}");
+    assert_eq!((&v["needs_bitwarden"], &v["can_accept"]), (&json!(true), &json!(true)), "{v}");
+    assert!(!v.to_string().contains(&bot.token), "{v}");
+    assert!(tg.calls(&bot).is_empty(), "Telegram wasn't asked: {:?}", tg.calls(&bot));
+    assert_eq!(status(&env).await["state"], "off");
+    assert!(kwnt::server::telegram::customers::load_token(&env.state, SPACE).await.unwrap().is_none());
+
+    let (s, v) = call(&env.app, "PUT", &uri, Some(json!({"token": bot.token, "accept_risk": true}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["state"], "no_bot", "{v}");
+    // Once for the server: another bot, and the person's own, aren't asked again
+    let (s, v) = call(&env.app, "PUT", &uri, Some(json!({"token": tg.bot(902).token}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = call(&env.app, "PUT", "/api/connections/telegram/token", Some(json!({"token": tg.bot(903).token}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+}
+
+#[tokio::test]
 async fn only_the_person_sets_up_customer_chats() {
     let env = setup().await;
     let _tg = mock_telegram::shared();
@@ -139,7 +165,7 @@ async fn only_the_person_sets_up_customer_chats() {
     let (s, v) = call(&env.app, "PUT", &format!("{BASE}/token"), Some(json!({"token": "hello"}))).await;
     assert_eq!((s, v["error"]["code"].as_str()), (StatusCode::BAD_REQUEST, Some("token_shape")));
     let (_, unknown) = mock_telegram::fake_token(9_998);
-    let (s, v) = call(&env.app, "PUT", &format!("{BASE}/token"), Some(json!({"token": unknown}))).await;
+    let (s, v) = call(&env.app, "PUT", &format!("{BASE}/token"), Some(json!({"token": unknown, "accept_risk": true}))).await;
     assert_eq!((s, v["error"]["code"].as_str()), (StatusCode::BAD_REQUEST, Some("token_rejected")), "{v}");
     assert!(!v.to_string().contains(&unknown));
 }
@@ -193,6 +219,30 @@ async fn each_customer_gets_their_own_thread_and_only_their_reply() {
     assert_eq!(v["counts"]["active"], 2, "{v}");
 }
 
+/// lead-hears-who-wasnt-sent: the bot that answers customers also leads a team. "B is on it" in a
+/// customer's chat hands nothing on, as before, and starts no second turn there.
+#[tokio::test]
+async fn a_customers_chat_gets_no_turn_about_who_wasnt_sent() {
+    let env = setup().await;
+    env.state.db.set_setting("keep_going_turns", "2").await.unwrap();
+    let tg = mock_telegram::shared();
+    let bot = customers_on(&env, tg, 91).await;
+    let team = json!({"name": "unsent-desk", "lead_kwant_id": env.a, "member_kwants": [env.a, env.b]});
+    let (s, v) = call(&env.app, "POST", "/api/teams", Some(team)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let b = env.state.db.get_kwant(&env.b).await.unwrap().unwrap().name;
+    let reply = common::reply_once_marker(&format!("It is on its way UNSENT70. @{b} please send the parcel."));
+    tg.text(&bot, &ANN, &format!("Where is my parcel? {reply}"));
+    tg.wait_send(&bot, |c| c.text().contains("UNSENT70")).await;
+    let thread = chat_row(&env, &ANN).await.thread_id;
+    wait_for("the customer's chat to be quiet", || async { !env.state.turns.has_job(&thread) }).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let msgs = env.state.db.list_messages(&thread, 100).await.unwrap();
+    assert_eq!(msgs.iter().filter(|m| m.sender_role == "kwant").count(), 1, "one answer: {msgs:?}");
+    assert_eq!(tg.sent(&bot).iter().filter(|c| c.chat() == ANN.id).count(), 1);
+    assert!(invocations_with("[kwnt: Not sent to ").is_empty());
+}
+
 #[tokio::test]
 async fn groups_channels_bots_and_forwards_are_ignored() {
     let env = setup().await;
@@ -241,7 +291,7 @@ async fn the_persons_paired_chat_still_works_beside_customer_chats() {
     let tg = mock_telegram::shared();
     // The person's own link, paired as in telegram_test.rs
     let mine = tg.bot(30);
-    let (s, v) = call(&env.app, "PUT", "/api/connections/telegram/token", Some(json!({"token": mine.token}))).await;
+    let (s, v) = call(&env.app, "PUT", "/api/connections/telegram/token", Some(json!({"token": mine.token, "accept_risk": true}))).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     tg.wait_call(&mine, "getUpdates", |_| true).await;
     let (_, v) = call(&env.app, "POST", "/api/connections/telegram/pair", None).await;

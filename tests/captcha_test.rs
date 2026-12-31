@@ -470,7 +470,10 @@ async fn a_check_that_slides_in_after_a_click_asks_the_person_even_when_the_call
     // A later turn's click fails on the wall (nothing called Checkout is left): the failed call
     // still hands the check to the person instead of ending in an error
     let token = turn(&state, "turn-failed-click").await;
-    let task = call(&app, &token, "browser_act", json!({"action": "click_text", "text": "Checkout"}));
+    // As if the person allowed it
+    let checkout = json!({"action": "click_text", "text": "Checkout"});
+    kwnt::server::step_pass::give("turn-failed-click", &checkout);
+    let task = call(&app, &token, "browser_act", checkout);
     let again = open_step(&state).await;
     assert_ne!(again.id, step.id);
     assert_eq!((again.kind.as_str(), again.source.as_str(), again.turn_id.as_deref()), ("captcha", "auto", Some("turn-failed-click")));

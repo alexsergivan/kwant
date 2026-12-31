@@ -1473,3 +1473,41 @@ async fn an_email_answer_that_wasnt_saved_says_so_and_the_next_one_counts() {
     assert_eq!(saved_answer(&env, &q.id).await, "Wednesday");
     assert_turn_got(&env, question, "notsaved1", "Wednesday").await;
 }
+
+/// telegram-question-says-how-to-answer: when the question can't be read, kwant's reply has the
+/// subject of the person's own mail, with one "Re:". That subject comes from outside: it stays one
+/// line of the header, cut like a question's own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reply_about_an_unreadable_question_keeps_the_persons_subject() {
+    let (env, st) = asks_by_email("test_own_subject").await;
+    let place = QuestionPlace { kwant_id: env.a.clone(), direct_kwant_id: Some(env.a.clone()), ..Default::default() };
+    let q = env.state.db.create_question(&place, "Which day is the fair?", &["Monday".into(), "Wednesday".into()]).await.unwrap();
+    bot_email::tick(&env.state).await;
+    let ask = st.lock().unwrap().sent.iter().rev().map(sent_text).find(|m| m.contains("1. Monday")).expect("the question went out");
+    let to = header(&ask, "Reply-To").unwrap().to_string();
+    let irt = format!("In-Reply-To: {}\r\n", header(&ask, "Message-ID").unwrap());
+    run_sql(&env, &format!("UPDATE questions SET checked = x'ff' WHERE id = '{}'", q.id)).await;
+
+    let long = format!("Re: Which day is the fair {}", "and the market ".repeat(40));
+    // "Re: Fair\r\nBcc: evil@evil.test", hidden in an encoded word
+    let hostile = "=?utf-8?B?UmU6IEZhaXINCkJjYzogZXZpbEBldmlsLnRlc3Q=?=";
+    for (theirs, ours) in [
+        ("RE: Re: Which day is the fair?", "Re: Which day is the fair?"),
+        ("My answer", "Re: My answer"),
+        ("", "Re: A question"),
+        (long.as_str(), "Re: Which day is the fair and the market and the market and the market…"),
+        (hostile, "Re: Fair Bcc: evil@evil.test"),
+    ] {
+        let before = st.lock().unwrap().sent.len();
+        let mail = hosted_mail(true, PERSON, "person.test", &to, theirs, &irt, "2");
+        st.lock().unwrap().deliver(&to, mail);
+        bot_email::tick(&env.state).await;
+        let sent = st.lock().unwrap().sent[before..].to_vec();
+        assert_eq!(sent.len(), 1, "{theirs:?}: one reply");
+        assert!(sent_text(&sent[0]).contains("Your answer couldn't be saved."), "{}", sent_text(&sent[0]));
+        assert_eq!(sent[0].envelope_to, [PERSON], "{theirs:?}");
+        assert!(header(&sent_text(&sent[0]), "Bcc").is_none(), "{theirs:?}");
+        let read = kwnt::mail::parse::parse(&sent[0].bytes, &[]).expect("a mail");
+        assert_eq!(read.mail.subject, ours, "{theirs:?}");
+    }
+}

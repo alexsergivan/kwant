@@ -480,6 +480,29 @@ pub fn linked_call(tool: &str, input: &Value, folder: Option<&Path>, linked: &[P
     }
 }
 
+/// Claude's own tools that only keep its work in order. It runs them without a question.
+const OWN_WORK_TOOLS: &[&str] = &[
+    "ToolSearch", "Skill", "EnterPlanMode", "BashOutput", "TaskOutput", "TaskStop", "TodoWrite", "TodoRead", "TaskCreate", "TaskUpdate",
+    "TaskList", "TaskGet", "ReportFindings",
+];
+
+/// Whether claude makes this call without a question of its own and kwnt has none either, whatever words
+/// are in it: it keeps claude's own work in order, or it is a command that only looks
+/// ([`super::shell_risk::looks_only`]) at the bot's `folder` or a `linked` one (both as in
+/// [`linked_call`]). With kwnt's own `data_dir` in such a folder the words count there.
+pub fn only_looks(tool: &str, input: &Value, folder: Option<&Path>, linked: &[PathBuf], data_dir: &Path) -> bool {
+    if OWN_WORK_TOOLS.contains(&tool) {
+        return true;
+    }
+    let (Some(folder), "Bash", Some(command)) = (folder, tool, input.get("command").and_then(Value::as_str)) else { return false };
+    let data_dir = data_dir.canonicalize().unwrap_or_else(|_| data_dir.to_path_buf());
+    // The command runs in the bot's folder, whichever folder it names
+    !data_dir.starts_with(folder)
+        && std::iter::once(folder)
+            .chain(linked.iter().map(PathBuf::as_path))
+            .any(|at| !data_dir.starts_with(at) && super::shell_risk::looks_only(command, at, folder))
+}
+
 /// Whether any simple command in `command` runs git: the first word of a part between `&&`, `||`,
 /// `;`, `|`, `&`, a new line, `(`, `)`, a backtick or `$(`, after `VAR=value` words and a
 /// wrapper such as `env`, `sudo`, `command`, `exec`, `time`, `nice`, `nohup` or `xargs`, is
@@ -858,7 +881,11 @@ pub fn expand_home(path: &str) -> Option<PathBuf> {
 /// The paragraph a claude CLI bot reads about its own tools under `approvals`. What to do about
 /// a step (do it, or let the card ask) is in the "[Approvals]" block every engine gets
 /// (`drivers::approvals_block`); this one only says which calls show a card.
-pub fn prompt_block(folder: Option<&Path>, approvals: super::Approvals) -> String {
+///
+/// Claude Code offers WebFetch itself, or only inside its Agent tool's `web-fetch` helper (seen on
+/// 2.1.358, which does either), and kwnt can't tell which before the turn starts: the text holds
+/// for both. `helpers`: whether this turn may start one (`ToolApprover::refuses_subagents`).
+pub fn prompt_block(folder: Option<&Path>, approvals: super::Approvals, helpers: bool) -> String {
     use super::Approvals;
     let place = match (folder, approvals) {
         (Some(f), Approvals::Off) => format!("Your working folder is {}.", f.display()),
@@ -882,8 +909,14 @@ pub fn prompt_block(folder: Option<&Path>, approvals: super::Approvals) -> Strin
               step is waiting: carry on with the rest, and end your result with \"Waiting for your OK: \" and the step. If they deny it, say what \
               you would have done.",
     };
+    let helper = if helpers {
+        ", else with the Agent tool's `web-fetch` helper if it has one (give it the full address and your question)"
+    } else {
+        ""
+    };
     format!(
-        "\n\n[Your tools]\nYou can search the web (WebSearch) and read web pages (WebFetch) whenever it helps; cite the pages you used. \
+        "\n\n[Your tools]\nYou can search the web (WebSearch) and read web pages whenever it helps: with WebFetch if it is in your \
+         tool list{helper}. Cite the pages you used. \
          WebFetch returns a summary of a page's text, not its HTML: for tags and attributes (meta description, canonical, \
          alt text, structured data) use kwnt's `page_source` tool when you have it, else curl in Bash. \
          {place} {cards}{wait}"
@@ -901,6 +934,29 @@ mod tests {
         std::fs::create_dir_all(ws.join("src")).unwrap();
         let canon = ws.canonicalize().unwrap();
         (tmp, canon)
+    }
+
+    /// tool-note-names-the-page-helper: Claude Code offers WebFetch itself or only through the
+    /// Agent tool's helper, so the note names both; a turn that can't start a helper isn't sent to one
+    #[test]
+    fn the_note_names_both_ways_to_read_a_page() {
+        use super::super::Approvals;
+        let (_tmp, ws) = folder();
+        for approvals in [Approvals::Ask, Approvals::Smart, Approvals::Off] {
+            for place in [Some(ws.as_path()), None] {
+                let both = prompt_block(place, approvals, true);
+                assert!(
+                    both.contains("with WebFetch if it is in your tool list, else with the Agent tool's `web-fetch` helper if it has one"),
+                    "{approvals:?}: {both}"
+                );
+                let alone = prompt_block(place, approvals, false);
+                assert!(alone.contains("with WebFetch if it is in your tool list. Cite the pages you used."), "{approvals:?}: {alone}");
+                assert!(!alone.contains("web-fetch") && !alone.contains("Agent tool"), "{approvals:?}: {alone}");
+                for note in [both, alone] {
+                    assert!(note.contains("WebFetch returns a summary of a page's text, not its HTML"), "{approvals:?}: {note}");
+                }
+            }
+        }
     }
 
     #[test]

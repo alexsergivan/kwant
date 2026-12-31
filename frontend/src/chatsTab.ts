@@ -39,34 +39,43 @@ export const approvalLine = (tool?: string | null): string => {
 };
 
 /**
- * check-question-row-says-check: the question in an item that asks the person to check whether a step went out
- * ("Check whether it went out, then tell Ann …"). The server's sentence explains first and asks last, too late for a
- * row. A long explanation is cut, so "…" can stand before the question. Undefined for any other item, or when its
- * sentence asks nothing like it (an older or reworded server).
+ * The question in an item that asks the person to check whether a step went out. With the server's word for what may
+ * have gone out (`check_noun`), the row names it: "Check if the Slack message went out". Without one, it is the
+ * question from the server's sentence ("Check whether it went out, then tell Ann …"), which explains first and asks
+ * last, too late for a row. A long explanation is cut, so "…" can stand before the question. Undefined for any other
+ * item, or when there is neither (an older or reworded server).
  */
-export const checkLine = (item: Pick<AwayItem, 'check_question' | 'summary'>): string | undefined =>
-  item.check_question ? /(?:^|[.!?…]\s+)(Check whether\s.*)$/.exec((item.summary ?? '').replace(/\s+/g, ' ').trim())?.[1] : undefined;
+export const checkLine = (item: Pick<AwayItem, 'check_question' | 'check_noun' | 'summary'>): string | undefined => {
+  if (!item.check_question) return undefined;
+  const noun = item.check_noun?.trim();
+  if (noun) return `Check if the ${noun} went out`;
+  return /(?:^|[.!?…]\s+)(Check whether\s.*)$/.exec((item.summary ?? '').replace(/\s+/g, ' ').trim())?.[1];
+};
+
+/**
+ * The one order of a bot's open items, for its row and for the strip in the chat: an approval, then something to check
+ * first, then any other question or stop, then the rest (a failed hand-off or run). The oldest first inside each, and
+ * one without a readable time last.
+ */
+export function askOrder(a: AwayItem, b: AwayItem): number {
+  const rank = (i: AwayItem) => (i.kind === 'approval' ? 0 : i.check_question ? 1 : i.kind === 'question' || i.kind === 'stopped' ? 2 : 3);
+  const came = (i: AwayItem) => Date.parse(i.timestamp) || Number.POSITIVE_INFINITY;
+  return rank(a) - rank(b) || came(a) - came(b) || a.id.localeCompare(b.id);
+}
 
 /**
  * Bots that need you, oldest ask first (S1: by how long the ask has waited, whatever its kind), one row
- * each. The line names the thing that blocks the bot hardest (an approval, then something to check first,
- * then any other question or stop, then a browser step), and the oldest one when two block it the same. The
- * row's time is the bot's oldest open ask of any kind. A browser step alone has no time and goes last.
+ * each. The line names the thing that blocks the bot hardest (`askOrder`), or an open browser step when it has
+ * nothing else. The row's time is the bot's oldest open ask of any kind. A browser step alone has no time and goes last.
  */
 export function needsYouRows(waiting: AwayItem[], openSteps: Record<string, number>, kwantIds: Set<string>, toolsSteps: Record<string, number> = {}): NeedsYouRow[] {
-  const rank = (r: NeedsYouRow) => (r.item?.kind === 'approval' ? 0 : r.item?.check_question ? 1 : r.item ? 2 : 3);
   const rows = new Map<string, NeedsYouRow>();
-  /** When the row's own item came; one without a readable time counts as the latest, so it never replaces a dated one. */
-  const came = (r: NeedsYouRow) => {
-    const t = r.item ? Date.parse(r.item.timestamp) : NaN;
-    return Number.isFinite(t) ? t : Number.POSITIVE_INFINITY;
-  };
   const put = (r: NeedsYouRow) => {
     if (!kwantIds.has(r.kwant_id)) return;
     const had = rows.get(r.kwant_id);
-    const t = came(r);
+    const t = r.item ? Date.parse(r.item.timestamp) : NaN;
     const at = Number.isFinite(t) ? (had?.at !== undefined ? Math.min(had.at, t) : t) : had?.at;
-    const first = !had || rank(r) < rank(had) || (rank(r) === rank(had) && t < came(had));
+    const first = !had || (!!r.item && (!had.item || askOrder(r.item, had.item) < 0));
     rows.set(r.kwant_id, { ...(first ? r : had), ...(at !== undefined ? { at } : {}) });
   };
   for (const item of waiting) {

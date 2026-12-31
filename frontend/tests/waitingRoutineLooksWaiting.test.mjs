@@ -106,7 +106,7 @@ const does = async (n, list) => {
 
 test('a waiting notice with its space in front: not red, and History of the routine that waits', async () => {
   const list = [routine('rt-failed', 'Report', { ...fails, last_run_at: LATE }), routine('rt-1', 'Report', { ...waits, last_run_at: EARLY })];
-  assert.deepEqual(await does(inSpace('Home', 'Report', 'is waiting'), list), { tone: 'news', at: ['rt-1', 'history'] });
+  assert.deepEqual(await does(inSpace('Home', 'Report', 'is waiting'), list), { tone: 'warn', at: ['rt-1', 'history'] });
 });
 
 test('a failed notice with its space in front: red, and Run now of the routine that failed', async () => {
@@ -116,22 +116,22 @@ test('a failed notice with its space in front: red, and Run now of the routine t
 
 test('space and routine names with “ · ” in them', async () => {
   const list = [routine('rt-1', 'Sales · Report', waits), routine('rt-2', 'Report', waits)];
-  assert.deepEqual(await does(inSpace('Home · Work', 'Sales · Report', 'is waiting'), list), { tone: 'news', at: ['rt-1', 'history'] });
+  assert.deepEqual(await does(inSpace('Home · Work', 'Sales · Report', 'is waiting'), list), { tone: 'warn', at: ['rt-1', 'history'] });
   assert.deepEqual(await does(inSpace('Home · Work', 'Sales · Report', 'failed'), list), { tone: 'bad', at: ['rt-1', 'run'] });
 });
 
 test('a space name with double spaces: the title has them flattened, space_name does not', async () => {
   const list = [routine('rt-1', 'Report', waits)];
-  assert.deepEqual(await does(inSpace(' My  home \n office ', 'Report', 'is waiting', 'My home office'), list), { tone: 'news', at: ['rt-1', 'history'] });
+  assert.deepEqual(await does(inSpace(' My  home \n office ', 'Report', 'is waiting', 'My home office'), list), { tone: 'warn', at: ['rt-1', 'history'] });
   assert.deepEqual(await does(inSpace(' My  home \n office ', 'Report', 'failed', 'My home office'), list), { tone: 'bad', at: ['rt-1', 'run'] });
 });
 
 test('one space (space_name, but not in the title) or no space_name: as without spaces', async () => {
   const list = [routine('rt-1', 'Report', waits), routine('rt-2', 'Home · Report', waits)];
   for (const space of [{ space_name: 'Home' }, { space_name: '' }, { space_name: undefined }, {}]) {
-    assert.deepEqual(await does({ ...notice('Report', 'is waiting'), ...space }, list), { tone: 'news', at: ['rt-1', 'history'] });
+    assert.deepEqual(await does({ ...notice('Report', 'is waiting'), ...space }, list), { tone: 'warn', at: ['rt-1', 'history'] });
     assert.deepEqual(await does({ ...notice('Report', 'failed'), ...space }, list), { tone: 'bad', at: ['rt-1', 'run'] });
-    assert.deepEqual(await does({ ...notice('Home · Report', 'is waiting'), ...space }, list), { tone: 'news', at: ['rt-2', 'history'] });
+    assert.deepEqual(await does({ ...notice('Home · Report', 'is waiting'), ...space }, list), { tone: 'warn', at: ['rt-2', 'history'] });
   }
 });
 
@@ -170,9 +170,9 @@ test('History: any other reason keeps its colour', () => {
   red('error', WAITED[0]);
 });
 
-test('the notice’s tone: news for a waiting routine, bad for a failed one, news for the rest', () => {
-  assert.equal(m.rra.noticeTone(notice('Report', 'is waiting')), 'news');
-  assert.equal(m.rra.noticeTone(notice('My "big" report', 'is waiting')), 'news');
+test('the notice’s tone: the amber clock for a waiting routine, bad for a failed one, news for the rest', () => {
+  assert.equal(m.rra.noticeTone(notice('Report', 'is waiting')), 'warn');
+  assert.equal(m.rra.noticeTone(notice('My "big" report', 'is waiting')), 'warn');
   assert.equal(m.rra.noticeTone(notice('Report', 'failed')), 'bad');
   assert.equal(m.rra.noticeTone(notice('Who" is waiting', 'failed')), 'bad');
   assert.equal(m.rra.noticeTone({ kind: 'turn_finished', title: 'Done' }), 'news');

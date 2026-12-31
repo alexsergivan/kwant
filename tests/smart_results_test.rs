@@ -23,7 +23,7 @@ async fn a_reply_with_a_table_comes_back_with_its_comparison() {
     let env = setup().await;
     let marker = format!("REPLYTEXT:{}", base64::engine::general_purpose::STANDARD.encode(PLANS));
     send_direct(&env, &env.a, &format!("Compare the plans {marker}"), json!({})).await;
-    let reply = wait_reply(&env, &env.a, "| Business | EUR 26 | 20 |").await;
+    let reply = wait_reply_with_results(&env, &env.a, "| Business | EUR 26 | 20 |").await;
     let list = listed(&env, &format!("/api/channels/{}/messages", env.a)).await;
     let got = list.iter().find(|m| m["id"] == reply.id.as_str()).expect("the reply is listed");
     assert!(got["text"].as_str().unwrap().contains(PLANS), "{got}");
@@ -41,11 +41,44 @@ async fn a_reply_with_a_table_comes_back_with_its_comparison() {
     }
 }
 
+/// The moment between a reply and its table, held open: the table's row is kept aside until the
+/// test lets it in. [`wait_reply`] comes back without the table there; the wait above doesn't.
+#[tokio::test]
+async fn the_wait_for_a_table_outlasts_the_moment_before_it_is_saved() {
+    let env = setup().await;
+    let sql = |q: &'static str| {
+        let db = env.state.db.clone();
+        async move { db.exec_raw_for_test(q).await.unwrap() }
+    };
+    sql("CREATE TABLE held_results (message_id TEXT, version INTEGER, payload TEXT)").await;
+    sql("CREATE TRIGGER hold_results BEFORE INSERT ON message_results BEGIN \
+         INSERT INTO held_results VALUES (NEW.message_id, NEW.version, NEW.payload); SELECT RAISE(IGNORE); END")
+    .await;
+    let marker = format!("REPLYTEXT:{}", base64::engine::general_purpose::STANDARD.encode(PLANS));
+    send_direct(&env, &env.a, &format!("Compare the plans {marker}"), json!({})).await;
+    let early = wait_reply(&env, &env.a, "| Business | EUR 26 | 20 |").await;
+    wait_turns_over(&env).await;
+    let list = listed(&env, &format!("/api/channels/{}/messages", env.a)).await;
+    let got = list.iter().find(|m| m["id"] == early.id.as_str()).expect("the reply is listed");
+    assert_eq!(got.get("results"), Some(&Value::Null), "the table is still held: {got}");
+
+    let let_in = async {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        sql("DROP TRIGGER hold_results").await;
+        assert_eq!(sql("INSERT INTO message_results (message_id, version, payload) SELECT * FROM held_results").await, 1);
+    };
+    let (reply, ()) = tokio::join!(wait_reply_with_results(&env, &env.a, "| Business | EUR 26 | 20 |"), let_in);
+    assert_eq!(reply.id, early.id);
+    assert_eq!(reply.results.expect("its table")["blocks"][0]["type"], "comparison");
+}
+
 #[tokio::test]
 async fn a_plain_reply_has_null_results() {
     let env = setup().await;
     send_direct(&env, &env.a, "Hello REPLYTAG:plain", json!({})).await;
     let reply = wait_reply(&env, &env.a, "answer plain").await;
+    // A block would be saved after the reply, but before its turn ends
+    wait_turns_over(&env).await;
     let list = listed(&env, &format!("/api/channels/{}/messages", env.a)).await;
     let got = list.iter().find(|m| m["id"] == reply.id.as_str()).expect("the reply is listed");
     assert_eq!(got.get("results"), Some(&Value::Null), "{got}");

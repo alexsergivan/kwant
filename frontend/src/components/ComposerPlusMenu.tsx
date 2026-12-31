@@ -74,7 +74,7 @@ export const ComposerPlusMenu: React.FC<{
       setOpen(false);
     }
   };
-  const row = 'flex w-full items-center gap-3 rounded-xl px-3 text-left text-zinc-100 hover:bg-surface-overlay focus-visible:bg-surface-overlay focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50';
+  const row = 'flex w-full items-center gap-3 rounded-xl px-3 text-left text-zinc-100 hover:bg-surface-overlay focus-visible:bg-surface-overlay focus-visible:-outline-offset-2 disabled:cursor-not-allowed disabled:opacity-50';
   return (
     <span className="relative flex-shrink-0">
       <button

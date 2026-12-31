@@ -334,6 +334,37 @@ impl PermissionBroker {
         false
     }
 
+    /// Whether an earlier "Always allow" covers every one of `actions` that one call of an app's
+    /// tool runs (`mcp::app_actions`): each by its own answer, or, when it surely just reads, by
+    /// one given for the whole tool before actions had their own. `conversation`: where an answer
+    /// for one chat counts too (none in a turn kwant started). `wide`: whether an answer for the
+    /// bot or its team counts.
+    pub async fn covers_actions(&self, kwant_id: &str, conversation: Option<&str>, wide: bool, tool_name: &str, actions: &[String]) -> bool {
+        use crate::mcp::{app_actions, risk_key::RiskKey};
+        for action in actions {
+            let mut names = vec![app_actions::target(tool_name, action)];
+            if app_actions::only_reads(action) {
+                names.push(tool_name.to_string());
+            }
+            let mut covered = false;
+            for name in names {
+                let here = match conversation {
+                    Some(c) => self.is_allowed_for_session(kwant_id, c, &name).await,
+                    None => false,
+                };
+                let key = RiskKey { kind: "app_tool", target: name };
+                if here || (wide && (self.is_allowed_bot_wide(kwant_id, &key).await || self.is_allowed_team_wide(kwant_id, &key).await)) {
+                    covered = true;
+                    break;
+                }
+            }
+            if !covered {
+                return false;
+            }
+        }
+        !actions.is_empty()
+    }
+
     /// The person takes back one team-wide "Always allow", for every bot in the team.
     pub async fn revoke_team_wide(&self, team_id: &str, kind: &str, value: &str) -> Result<bool, crate::db::DbError> {
         match self.store.get() {
@@ -466,6 +497,45 @@ mod tests {
         assert!(b.revoke("k1", "th1", "Bash").await.unwrap());
         assert!(!b.is_allowed_for_session("k1", "th1", "Bash").await);
         assert!(!b.revoke("k1", "th1", "Bash").await.unwrap());
+    }
+
+    /// An "Always allow" on an app's tool that runs other actions covers the one it was given for;
+    /// one from before, for the whole tool, only the actions that surely just read.
+    #[tokio::test]
+    async fn every_app_action_of_a_call_needs_its_own_answer() {
+        use crate::mcp::{app_actions::target, risk_key::RiskKey};
+        const TOOL: &str = "mcp__composio__COMPOSIO_MULTI_EXECUTE_TOOL";
+        let (read, send, list) = ("GMAIL_FETCH_EMAILS", "GMAIL_SEND_EMAIL", "OUTLOOK_LIST_MESSAGES");
+        let own = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // For the bot, then for one chat
+        for wide in [true, false] {
+            let b = PermissionBroker::new();
+            let ok = |actions: Vec<String>, chat: Option<&'static str>, w: bool| {
+                let b = b.clone();
+                async move { b.covers_actions("k1", chat, w, TOOL, &actions).await }
+            };
+            if wide {
+                b.allow_bot_wide("k1", &RiskKey { kind: "app_tool", target: target(TOOL, read) }, TOOL).await;
+            } else {
+                b.allow_for_session("k1", "th1", &target(TOOL, read)).await;
+            }
+            assert!(ok(own(&[read]), Some("th1"), wide).await);
+            for other in [own(&[send]), own(&[list]), own(&[read, send]), own(&[send, read]), own(&[])] {
+                assert!(!ok(other.clone(), Some("th1"), wide).await, "{other:?}");
+            }
+            assert_eq!(ok(own(&[read]), Some("th2"), wide).await, wide, "another chat");
+            assert_eq!(ok(own(&[read]), None, wide).await, wide, "a turn kwant started");
+            assert!(!ok(own(&[read]), Some("th2"), false).await, "where only this chat's answers count");
+            // The whole tool, from before
+            if wide {
+                b.allow_bot_wide("k1", &RiskKey { kind: "app_tool", target: TOOL.into() }, TOOL).await;
+            } else {
+                b.allow_for_session("k1", "th1", TOOL).await;
+            }
+            assert!(ok(own(&[read, list]), Some("th1"), wide).await, "reads go on");
+            assert!(!ok(own(&[send]), Some("th1"), wide).await, "a send asks");
+            assert!(!ok(own(&[list, send]), Some("th1"), wide).await);
+        }
     }
 
     #[tokio::test]

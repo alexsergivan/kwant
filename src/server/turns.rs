@@ -15,7 +15,7 @@ use serde::Serialize;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::{broadcast, oneshot};
+use tokio::sync::{broadcast, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
 pub const DEFAULT_PER_AGENT: usize = 3;
@@ -43,6 +43,37 @@ struct Job {
     /// The person pressed Stop ([`TurnRegistry::stop`]). An archive, a move or the sweep cancels
     /// without this.
     stopped: bool,
+    /// The bot that answers the person's message in this job (see [`TurnRegistry::note_pick`]).
+    answering: Option<Answering>,
+}
+
+/// The bot answering a person's message.
+struct Answering {
+    kwant_id: String,
+    /// A turn of it in the job ended. It still answers while another one is listed.
+    ended: bool,
+}
+
+/// How soon after the person's last message in a chat the next one still counts as sent with it.
+/// Between Nov 9 and Dec 28 2026, 11 pairs came within a minute; the three that two bots took
+/// apart were 6, 49 and 53 seconds apart, and each was about one thing.
+pub const QUICK_FOLLOW_UP: Duration = Duration::from_secs(60);
+
+/// Whose messages follow each other: the chat, the sender and where it was written ("telegram").
+type Writer = (String, String, Option<String>);
+
+/// The newest message of a [`Writer`]: when it came, and the job of its turn once a bot is picked.
+struct LastSent {
+    at: std::time::Instant,
+    picked: watch::Receiver<Option<String>>,
+}
+
+/// A person's message on its way to a bot (see [`TurnRegistry::note_sent`]). Dropped without a
+/// pick (a discussion, a card, an error), the next message is routed on its own.
+pub struct Sent {
+    picked: watch::Sender<Option<String>>,
+    /// Their message just before this one, if it came within [`QUICK_FOLLOW_UP`].
+    before: Option<watch::Receiver<Option<String>>>,
 }
 
 /// A turn the UI can show: running, or waiting for a slot.
@@ -108,6 +139,8 @@ struct Inner {
     live: HashMap<String, LiveTurn>,
     /// Routine runs whose turn the person stopped, until the scheduler has recorded their end.
     stopped_runs: HashSet<String>,
+    /// Each person's newest message in a chat, for [`QUICK_FOLLOW_UP`] (see [`TurnRegistry::note_sent`]).
+    last_sent: HashMap<Writer, LastSent>,
 }
 
 /// What a running turn's `turn_usage` needs beyond its driver's numbers.
@@ -174,6 +207,10 @@ pub struct TurnRegistry {
     /// keep-working-while-away P0: every job holds this computer awake (macOS) until it ends.
     /// The same holder as pocket apps' ([`Self::with_awake`]).
     pub awake: crate::pocket::tunnel::KeepAwake,
+    /// When this kwant started: a message saved before it has no turn in here.
+    pub started_at: chrono::DateTime<chrono::Utc>,
+    /// Who works in a channel now, for whom and on what.
+    pub at_work: super::at_work::AtWork,
 }
 
 impl Default for TurnRegistry {
@@ -210,7 +247,7 @@ impl Drop for Arriving {
 
 impl TurnRegistry {
     pub fn new(per_agent: usize, global: usize) -> Self {
-        Self { inner: Default::default(), limiter: Limiter::new(per_agent, global), awake: Default::default() }
+        Self { inner: Default::default(), limiter: Limiter::new(per_agent, global), awake: Default::default(), started_at: chrono::Utc::now(), at_work: Default::default() }
     }
 
     /// The registry with `awake` as its keep-awake holder (pocket apps' own, so one caffeinate).
@@ -231,9 +268,53 @@ impl TurnRegistry {
         keys.push(id.clone());
         self.lock().jobs.insert(
             id.clone(),
-            Job { keys, token: token.clone(), fresh_tokens: 0, decided: false, by_choice: false, lost: false, stopped: false },
+            Job { keys, token: token.clone(), fresh_tokens: 0, decided: false, by_choice: false, lost: false, stopped: false, answering: None },
         );
         JobGuard { registry: self.clone(), id, token, _awake: self.awake.hold() }
+    }
+
+    /// Notes a message the person just sent in `chat`, so their next one can follow it. Hold the
+    /// result until the message has its bot ([`Self::note_pick`]) or its send returns.
+    pub fn note_sent(&self, chat: &str, sender: &str, source: Option<&str>) -> Sent {
+        self.note_sent_at(chat, sender, source, std::time::Instant::now())
+    }
+
+    fn note_sent_at(&self, chat: &str, sender: &str, source: Option<&str>, now: std::time::Instant) -> Sent {
+        let (picked, rx) = watch::channel(None);
+        let writer = (chat.to_string(), sender.to_string(), source.map(str::to_string));
+        let mut inner = self.lock();
+        // Old ones go here, so what a client sends as its sender can't pile up
+        inner.last_sent.retain(|_, s| now.saturating_duration_since(s.at) <= QUICK_FOLLOW_UP);
+        let before = inner.last_sent.insert(writer, LastSent { at: now, picked: rx }).map(|s| s.picked);
+        Sent { picked, before }
+    }
+
+    /// `kwant_id` answers the message `sent` in job `job_id`.
+    pub fn note_pick(&self, sent: &Sent, job_id: &str, kwant_id: &str) {
+        if let Some(job) = self.lock().jobs.get_mut(job_id) {
+            job.answering = Some(Answering { kwant_id: kwant_id.to_string(), ended: false });
+        }
+        sent.picked.send_replace(Some(job_id.to_string()));
+    }
+
+    /// The job's bot has answered the person; what the job still does (hand-offs) isn't its answer.
+    pub fn answered(&self, job_id: &str) {
+        if let Some(job) = self.lock().jobs.get_mut(job_id) {
+            job.answering = None;
+        }
+    }
+
+    /// The bot still answering the person's message just before `sent`, waiting up to `wait` for
+    /// that message to get its bot. `None` when there is none, it finished or was stopped.
+    pub async fn still_answering(&self, sent: &mut Sent, wait: Duration) -> Option<String> {
+        let before = sent.before.as_mut()?;
+        let job_id = tokio::time::timeout(wait, before.wait_for(Option::is_some)).await.ok()?.ok()?.clone()?;
+        let inner = self.lock();
+        let job = inner.jobs.get(&job_id).filter(|j| !j.token.is_cancelled())?;
+        let bot = job.answering.as_ref()?;
+        // Its answer may take a second turn (a link it still owes)
+        let listed = || inner.turns.values().any(|t| t.kwant_id == bot.kwant_id && job.keys.contains(&t.turn_id));
+        (!bot.ended || listed()).then(|| bot.kwant_id.clone())
     }
 
     /// Adds keys to a running job (e.g. a delegation id once it exists).
@@ -499,6 +580,11 @@ impl TurnRegistry {
                 marks.last_outcome = outcome;
             }
             inner.board.nudge(&t.kwant_id);
+            for job in inner.jobs.values_mut().filter(|j| j.keys.contains(&t.turn_id)) {
+                if let Some(bot) = job.answering.as_mut().filter(|b| b.kwant_id == t.kwant_id) {
+                    bot.ended = true;
+                }
+            }
         }
     }
 
@@ -1128,6 +1214,113 @@ impl Limiter {
 
 #[cfg(test)]
 mod tests {
+    /// The bot the next message of `who` in `chat` follows, `secs` after `t0`.
+    async fn next(reg: &super::TurnRegistry, chat: &str, who: &str, t0: std::time::Instant, secs: u64) -> Option<String> {
+        let mut sent = reg.note_sent_at(chat, who, None, t0 + std::time::Duration::from_secs(secs));
+        reg.still_answering(&mut sent, std::time::Duration::from_millis(50)).await
+    }
+
+    fn turn(id: &str, bot: &str) -> super::ActiveTurn {
+        super::ActiveTurn {
+            turn_id: id.into(),
+            kwant_id: bot.into(),
+            context_id: "chat".into(),
+            thread_id: None,
+            state: "running".into(),
+            since: chrono::Utc::now(),
+            purpose: None,
+            audit: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_quick_second_message_follows_the_first_ones_bot_for_a_minute() {
+        let t0 = std::time::Instant::now();
+        for (chat, who, secs, follows) in
+            [("chat", "ann", 6, true), ("chat", "ann", 60, true), ("chat", "ann", 61, false), ("chat", "ben", 6, false), ("other", "ann", 6, false)]
+        {
+            let reg = super::TurnRegistry::default();
+            let first = reg.note_sent_at("chat", "ann", None, t0);
+            let job = reg.start_job(["chat"]);
+            reg.note_pick(&first, &job.id, "music");
+            drop(first);
+            let got = next(&reg, chat, who, t0, secs).await;
+            assert_eq!(got.as_deref(), follows.then_some("music"), "{who} in {chat} after {secs} s");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_message_follows_only_while_the_bot_still_answers() {
+        let t0 = std::time::Instant::now();
+        let reg = super::TurnRegistry::default();
+        let pick = |secs: u64| {
+            let sent = reg.note_sent_at("chat", "ann", None, t0 + std::time::Duration::from_secs(secs));
+            let job = reg.start_job(["chat"]);
+            reg.note_pick(&sent, &job.id, "music");
+            job
+        };
+
+        // Its turn ended; a second turn of the same answer counts again, a teammate's doesn't
+        let job = pick(0);
+        reg.add_keys(&job.id, &["t1".into(), "t2".into(), "t3".into()]);
+        reg.set_turn(turn("t1", "music"));
+        reg.end_turn("t1");
+        reg.set_turn(turn("t2", "lead"));
+        assert_eq!(next(&reg, "chat", "ann", t0, 1).await, None, "the bot finished");
+        let job = pick(2);
+        reg.add_keys(&job.id, &["t4".into(), "t5".into()]);
+        reg.set_turn(turn("t4", "music"));
+        reg.end_turn("t4");
+        reg.set_turn(turn("t5", "music"));
+        assert_eq!(next(&reg, "chat", "ann", t0, 3).await.as_deref(), Some("music"), "its answer goes on");
+
+        // Answered (hand-offs may still run), stopped, or the job is over
+        let job = pick(4);
+        reg.answered(&job.id);
+        assert_eq!(next(&reg, "chat", "ann", t0, 5).await, None, "answered");
+        let job = pick(6);
+        reg.stop(&job.id);
+        assert_eq!(next(&reg, "chat", "ann", t0, 7).await, None, "stopped");
+        drop(pick(8));
+        assert_eq!(next(&reg, "chat", "ann", t0, 9).await, None, "over");
+    }
+
+    #[tokio::test]
+    async fn a_second_message_waits_for_the_firsts_bot_but_not_for_long() {
+        let reg = super::TurnRegistry::default();
+        let wait = std::time::Duration::from_secs(20);
+        // The first is still being routed
+        let first = reg.note_sent("chat", "ann", None);
+        let mut second = reg.note_sent("chat", "ann", None);
+        let job = reg.start_job(["chat"]);
+        let (got, ()) = tokio::join!(reg.still_answering(&mut second, wait), async {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            reg.note_pick(&first, &job.id, "music");
+        });
+        assert_eq!(got.as_deref(), Some("music"));
+        // It never gets one (a card, a discussion): no wait
+        let third = reg.note_sent("chat", "ann", None);
+        let mut fourth = reg.note_sent("chat", "ann", None);
+        drop(third);
+        let asked = std::time::Instant::now();
+        assert_eq!(reg.still_answering(&mut fourth, wait).await, None);
+        assert!(asked.elapsed() < wait / 2);
+        // Still being routed when the wait is over
+        let mut fifth = reg.note_sent("chat", "ann", None);
+        assert_eq!(reg.still_answering(&mut fifth, std::time::Duration::from_millis(20)).await, None);
+    }
+
+    #[test]
+    fn old_messages_are_forgotten() {
+        let reg = super::TurnRegistry::default();
+        let t0 = std::time::Instant::now();
+        for i in 0..50 {
+            drop(reg.note_sent_at("chat", &format!("sender {i}"), None, t0));
+        }
+        drop(reg.note_sent_at("chat", "ann", None, t0 + super::QUICK_FOLLOW_UP * 2));
+        assert_eq!(reg.lock().last_sent.len(), 1);
+    }
+
     #[test]
     fn a_dropped_retry_frees_the_reply_unless_the_person_was_asked_to_check() {
         let reg = super::TurnRegistry::default();
