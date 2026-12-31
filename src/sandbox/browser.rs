@@ -2,6 +2,7 @@ use futures::{SinkExt, StreamExt};
 use super::credentials::CredentialStore;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -844,12 +845,31 @@ const APPEARED_JS: &str = r#"function () {
 /// `asks_form`: that element has no form as the browser knows it, but the page's script may keep one
 /// on it, which only the page's own world shows. [`BrowserController::hand_over_form`] fetches it, and
 /// a look with `true` as the needle reads that same element with it: `null` when it has none.
+/// `closed`: which of `frames` may hold a field and couldn't be looked into, for [`BrowserController::real_addresses`].
 const PAYMENT_SIGNALS_JS: &str = concat!(r#"function (needle) {"#, page_reads!(), r#"
   var CLICK = __CLICKABLES__;
   var REF = __REF__;
   var CARD = /card.?num|cardnumber|cc.?num|credit.?card|card.?cvc|\bcvc2?\b|\bcvv2?\b/i;
+  var FRAME = /^(IFRAME|FRAME|OBJECT|EMBED)$/;
+  // The tag as HTML writes it: an `x:input` that a script made and the `input` of an XHTML page are
+  // INPUT too
+  function tagOf(el) {
+    return get(el, 'namespaceURI') === 'http://www.w3.org/1999/xhtml' ? get(el, 'localName').toUpperCase() : get(el, 'tagName');
+  }
+  // The document in a frame, an object or an embed. null: there is none, or it is another site's
+  function documentIn(el) {
+    var tag = tagOf(el);
+    if (!FRAME.test(tag)) return null;
+    if (tag !== 'EMBED') return get(el, 'contentDocument') || null;
+    // An embed doesn't say, but the window it is in does
+    var w = get(get(el, 'ownerDocument'), 'defaultView');
+    for (var i = 0; w && i < w.length && i < 1000; i++) {
+      try { if (w[i].frameElement === el) return w[i].document; } catch (e) {}
+    }
+    return null;
+  }
   function isCard(el) {
-    if (!el || get(el, 'tagName') !== 'INPUT') return false;
+    if (!el || tagOf(el) !== 'INPUT') return false;
     var t = (get(el, 'type') || '').toLowerCase();
     if (['hidden', 'checkbox', 'radio', 'submit', 'button', 'image', 'reset'].indexOf(t) >= 0) return false;
     var ac = (run(el, 'getAttribute', 'autocomplete') || '').toLowerCase();
@@ -862,7 +882,21 @@ const PAYMENT_SIGNALS_JS: &str = concat!(r#"function (needle) {"#, page_reads!()
     var cs = getComputedStyle(el);
     return cs.visibility !== 'hidden' && cs.display !== 'none';
   }
-  var cards = 0, frames = [], walked = new Set();
+  // Whether a field fits in a frame that is on the page: many shops and ads have helper frames of a
+  // pixel or beside the page. One that was scrolled past, in the page or in a box of its own, is on it
+  function holdsAField(el) {
+    if (el.clientWidth < 20 || el.clientHeight < 8) return false;
+    var r = run(el, 'getBoundingClientRect'), x = r.right, y = r.bottom;
+    for (var p = el, d = 0; p && (x <= 0 || y <= 0); d++) {
+      if (d >= 2000) return true;
+      x += Math.abs(get(p, 'scrollLeft'));
+      y += Math.abs(get(p, 'scrollTop'));
+      p = get(p, 'assignedSlot') || get(p, 'parentElement') || get(run(p, 'getRootNode'), 'host');
+    }
+    return x > 0 && y > 0;
+  }
+  // closed: the frames in view whose document this can't read, by their place in `frames`
+  var cards = 0, frames = [], closed = [], walked = new Set();
   function walk(root) {
     if (walked.has(root)) return;
     // What isn't looked at any more counts as a card field too, so a button asks
@@ -876,11 +910,14 @@ const PAYMENT_SIGNALS_JS: &str = concat!(r#"function (needle) {"#, page_reads!()
       // Only a page nested too deep to go through does
       try {
         inside = get(el, 'shadowRoot');
-        if (get(el, 'tagName') === 'IFRAME') {
+        if (FRAME.test(tagOf(el))) {
           var host = '';
-          try { host = new URL(el.src, location.href).hostname; } catch (e) {}
-          if (shown(el)) frames.push({ host: host, title: (get(el, 'title') || get(el, 'name') || '').slice(0, 120) });
-          inside = get(el, 'contentDocument');
+          try { host = new URL(tagOf(el) === 'OBJECT' ? el.data : el.src, location.href).hostname; } catch (e) {}
+          inside = documentIn(el);
+          if (shown(el)) {
+            if (!inside && frames.length < 40 && holdsAField(el)) closed.push({ at: frames.length, el: el });
+            frames.push({ host: host, title: (get(el, 'title') || get(el, 'name') || '').slice(0, 120) });
+          }
         } else if (isCard(el) && shown(el)) cards++;
       } catch (e) {
         if (e instanceof RangeError) throw e;
@@ -890,6 +927,7 @@ const PAYMENT_SIGNALS_JS: &str = concat!(r#"function (needle) {"#, page_reads!()
     }
   }
   walk(document);
+  window[Symbol.for('kwnt.closed')] = closed.map(function (c) { return c.el; });
   var ASKED = Symbol.for('kwnt.asked'), asked = needle === true && window[ASKED], asksForm = false;
   delete window[ASKED];
   function formOf(el) {
@@ -910,9 +948,9 @@ const PAYMENT_SIGNALS_JS: &str = concat!(r#"function (needle) {"#, page_reads!()
   // the form's first one in page order; each says which form it belongs to, which counts those
   // outside it too, and image buttons, which `f.elements` leaves out
   function enterSendsTo(el, f) {
-    var field = get(el, 'tagName') === 'LABEL' ? get(el, 'control') : el;
+    var field = tagOf(el) === 'LABEL' ? get(el, 'control') : el;
     if (!f || !field) return [];
-    var tag = get(field, 'tagName'), type = tag === 'INPUT' ? get(field, 'type') : '', all;
+    var tag = tagOf(field), type = tag === 'INPUT' ? get(field, 'type') : '', all;
     var oneLine = tag === 'SELECT' || (tag === 'INPUT' && ['submit', 'button', 'image', 'reset'].indexOf(type) < 0);
     // In these the page's own script says what Enter does, so each button counts
     var scripted = tag === 'TEXTAREA' || tag.indexOf('-') > 0 || (get(field, 'isContentEditable') && ['BUTTON', 'A', 'SUMMARY', 'INPUT'].indexOf(tag) < 0);
@@ -937,7 +975,7 @@ const PAYMENT_SIGNALS_JS: &str = concat!(r#"function (needle) {"#, page_reads!()
     function attr(n) { return run(el, 'getAttribute', n) || ''; }
     if ((get(el, 'type') || '') === 'search' || /^searchbox$/i.test(attr('role')) || run(el, 'closest', '[role="search" i], search')) return true;
     // A dropdown outside a form only opens
-    if (get(el, 'tagName') === 'SELECT' && !f) return true;
+    if (tagOf(el) === 'SELECT' && !f) return true;
     // An open list of suggestions with one marked: Enter takes that one
     var root = run(el, 'getRootNode'), marked = attr('aria-activedescendant');
     if (marked && attr('aria-expanded') === 'true' && get(root, 'getElementById') && run(root, 'getElementById', marked)) return true;
@@ -951,12 +989,12 @@ const PAYMENT_SIGNALS_JS: &str = concat!(r#"function (needle) {"#, page_reads!()
   // The names of the submit buttons of a one-line field's form, the one Enter presses first. One
   // empty name when the focus is where this can't look: another site's frame, a closed shadow root
   function pressedByEnter(el, f) {
-    if (get(el, 'tagName') === 'IFRAME' || (get(el, 'tagName').indexOf('-') > 0 && !run(el, 'hasAttribute', 'tabindex'))) return [''];
-    if (!f || (get(el, 'tagName') !== 'INPUT' && get(el, 'tagName') !== 'SELECT')) return [];
+    if (FRAME.test(tagOf(el)) || (tagOf(el).indexOf('-') > 0 && !run(el, 'hasAttribute', 'tabindex'))) return [''];
+    if (!f || (tagOf(el) !== 'INPUT' && tagOf(el) !== 'SELECT')) return [];
     return Array.prototype.filter.call(formElements(f), function (b) {
-      return b.type === 'submit' && (b.tagName === 'BUTTON' || b.tagName === 'INPUT');
+      return b.type === 'submit' && (tagOf(b) === 'BUTTON' || tagOf(b) === 'INPUT');
     }).slice(0, 10).map(function (b) {
-      var name = b.getAttribute('aria-label') || (b.tagName === 'INPUT' ? b.value : b.innerText) || b.title || '';
+      var name = b.getAttribute('aria-label') || (tagOf(b) === 'INPUT' ? b.value : b.innerText) || b.title || '';
       return name.replace(/\s+/g, ' ').trim().slice(0, 80);
     });
   }
@@ -969,7 +1007,7 @@ const PAYMENT_SIGNALS_JS: &str = concat!(r#"function (needle) {"#, page_reads!()
       asksForm = true;
       window[ASKED] = { el: el };
     }
-    var tag = get(el, 'tagName'), role = (run(el, 'getAttribute', 'role') || '').toLowerCase(), t = (get(el, 'type') || '').toLowerCase();
+    var tag = tagOf(el), role = (run(el, 'getAttribute', 'role') || '').toLowerCase(), t = (get(el, 'type') || '').toLowerCase();
     var kind = 'other';
     if (tag === 'BUTTON' || role === 'button' || (tag === 'INPUT' && ['submit', 'button', 'image', 'reset'].indexOf(t) >= 0)
         || run(el, 'hasAttribute', 'onclick') || tag === 'SUMMARY') kind = 'button';
@@ -987,7 +1025,7 @@ const PAYMENT_SIGNALS_JS: &str = concat!(r#"function (needle) {"#, page_reads!()
     // What typing fills in rather than presses; a label stands for its control
     var held = tag === 'LABEL' ? get(el, 'control') : el, takesText = false;
     if (held && !/^(button|link)$/i.test(run(held, 'getAttribute', 'role') || '')) {
-      var h = get(held, 'tagName');
+      var h = tagOf(held);
       if (h === 'INPUT') takesText = !held.readOnly && ['submit', 'button', 'image', 'reset', 'checkbox', 'radio', 'file'].indexOf(get(held, 'type')) < 0;
       else takesText = h === 'TEXTAREA' || h === 'SELECT' || (h !== 'BUTTON' && h !== 'A' && h !== 'SUMMARY' && get(held, 'isContentEditable'));
     }
@@ -1010,20 +1048,23 @@ const PAYMENT_SIGNALS_JS: &str = concat!(r#"function (needle) {"#, page_reads!()
     }
   } else {
     var a = get(document, 'activeElement'), steps = 0;
-    try { while (steps < 100 && a && get(a, 'shadowRoot') && get(get(a, 'shadowRoot'), 'activeElement')) { a = get(get(a, 'shadowRoot'), 'activeElement'); steps++; } } catch (e) {}
-    try { while (steps < 100 && a && get(a, 'tagName') === 'IFRAME' && get(a, 'contentDocument') && get(get(a, 'contentDocument'), 'activeElement')) { a = get(get(a, 'contentDocument'), 'activeElement'); steps++; } } catch (e) {}
+    // Into a shadow root or a frame at each step, as either may be in the other
+    try {
+      for (var root, on; steps < 100 && a && (root = get(a, 'shadowRoot') || documentIn(a)) && (on = get(root, 'activeElement')); steps++) a = on;
+    } catch (e) {}
     if (steps >= 100) {
       // No telling what has the focus: judged as a card field, so Enter asks
       target = { label: '', kind: 'other', card_field: true, enter_presses: [''] };
     } else if (a && a !== get(document, 'body') && a !== get(document, 'documentElement')) {
       // A focused button or link is named by what it shows, so Enter or Space on "Place order" reads as that
-      var presses = get(a, 'tagName') === 'BUTTON' || get(a, 'tagName') === 'A' || /^(button|link)$/i.test(run(a, 'getAttribute', 'role') || '');
-      var shows = presses ? (get(a, 'innerText') || '') : (get(a, 'tagName') === 'INPUT' && /^(submit|button)$/i.test(get(a, 'type') || '') ? get(a, 'value') : '');
+      var presses = tagOf(a) === 'BUTTON' || tagOf(a) === 'A' || /^(button|link)$/i.test(run(a, 'getAttribute', 'role') || '');
+      var shows = presses ? (get(a, 'innerText') || '') : (tagOf(a) === 'INPUT' && /^(submit|button)$/i.test(get(a, 'type') || '') ? get(a, 'value') : '');
       var name = run(a, 'getAttribute', 'aria-label') || shows.replace(/\s+/g, ' ').trim() || get(a, 'name') || get(a, 'id') || '';
       target = describe(a, name.slice(0, 80));
     }
   }
-  return { url: location.href, target: target, card_fields: cards, frames: frames.slice(0, 40), asks_form: asksForm };
+  return { url: location.href, target: target, card_fields: cards, frames: frames.slice(0, 40), asks_form: asksForm,
+    closed: closed.map(function (c) { return c.at; }) };
 }"#);
 
 #[derive(Error, Debug)]
@@ -3315,22 +3356,29 @@ impl BrowserController {
         }
     }
 
-    /// What the page shows for the payment floor before `action` (see [`PAYMENT_SIGNALS_JS`]):
-    /// for a click the element `needle` would hit, for a key the focused element. Reads only.
-    pub async fn payment_signals(&self, target: Option<&ClickTarget>) -> Result<Value, BrowserError> {
+    /// What the page shows where a step will land (see [`PAYMENT_SIGNALS_JS`]): for a click the
+    /// element `target` would hit, for a key the focused element. Runs nothing of the page's own, so
+    /// the page is the same for the payment check after it.
+    pub async fn step_signals(&self, target: Option<&ClickTarget>) -> Result<Value, BrowserError> {
         let needle = match target {
             Some(ClickTarget::Text(t)) => json!(t),
             Some(ClickTarget::Ref(n)) => json!(n),
             None => Value::Null,
         };
-        let script = PAYMENT_SIGNALS_JS.replace("__CLICKABLES__", CLICKABLES_JS).replace("__REF__", REF_JS);
-        let mut page = self.look_for_payment(&format!("({script})({needle})")).await?;
+        self.look_for_payment(&needle).await
+    }
+
+    /// What the page shows for the payment floor before `action`: [`Self::step_signals`] with where
+    /// its frames really are, and the form its script keeps on a control. Reads only.
+    pub async fn payment_signals(&self, target: Option<&ClickTarget>) -> Result<Value, BrowserError> {
+        let mut page = self.step_signals(target).await?;
+        self.real_addresses(&mut page).await?;
         if page["asks_form"] != true || !self.hand_over_form().await? {
             return Ok(page);
         }
         // The page may redraw itself when its form is asked for. So what the first look saw stands,
         // and this one, at the same element, only adds to it
-        let kept = self.look_for_payment(&format!("({script})(true)")).await.map_err(cut_short)?;
+        let kept = self.look_for_payment(&json!(true)).await.map_err(cut_short)?;
         if !kept["target"].is_object() {
             return Err(BrowserError::CheckCutShort("the page changed".into()));
         }
@@ -3348,12 +3396,59 @@ impl BrowserController {
         Ok(page)
     }
 
-    async fn look_for_payment(&self, script: &str) -> Result<Value, BrowserError> {
-        let res = self.run_on_controls(script).await?;
+    async fn look_for_payment(&self, needle: &Value) -> Result<Value, BrowserError> {
+        let script = PAYMENT_SIGNALS_JS.replace("__CLICKABLES__", CLICKABLES_JS).replace("__REF__", REF_JS);
+        let res = self.run_on_controls(&format!("({script})({needle})")).await?;
         if let Some(err) = res.get("exceptionDetails") {
             return Err(BrowserError::Protocol(format!("payment check failed: {}", err["text"])));
         }
         Ok(res["result"]["value"].clone())
+    }
+
+    /// Adds to `page["frames"]` where the frames in `page["closed"]` really are. A page sees only the
+    /// address it wrote on another site's frame, not the one a script or the frame itself moved on to;
+    /// Chrome knows both. The written one stays too. Costs one or two short questions, and more only
+    /// when Chrome names a site that `page` doesn't.
+    async fn real_addresses(&self, page: &mut Value) -> Result<(), BrowserError> {
+        const GROUP: &str = "kwnt_frames";
+        let closed = page["closed"].as_array().cloned().unwrap_or_default();
+        if closed.is_empty() {
+            return Ok(());
+        }
+        let host = |url: &Value| url::Url::parse(url.as_str()?).ok()?.host_str().map(str::to_string);
+        // Those in a process of their own, then those that share the page's
+        let targets = self.send_cdp_command("Target.getTargets", json!({ "filter": [{ "type": "iframe" }] })).await?;
+        let tree = self.send_cdp_command("Page.getFrameTree", json!({})).await?;
+        let own = targets["targetInfos"].as_array().into_iter().flatten().filter(|t| t["type"] == "iframe");
+        let mut at: HashMap<String, String> = own.filter_map(|t| Some((t["targetId"].as_str()?.to_string(), host(&t["url"])?))).collect();
+        let mut trees = vec![&tree["frameTree"]];
+        while let Some(tree) = trees.pop() {
+            for child in tree["childFrames"].as_array().into_iter().flatten() {
+                if let (Some(id), Some(host)) = (child["frame"]["id"].as_str(), host(&child["frame"]["url"])) {
+                    at.insert(id.to_string(), host);
+                }
+                trees.push(child);
+            }
+        }
+        let mut known: HashSet<String> = page["frames"].as_array().into_iter().flatten().filter_map(|f| f["host"].as_str().map(str::to_string)).collect();
+        known.extend(host(&page["url"]));
+        if at.values().all(|host| known.contains(host)) {
+            return Ok(());
+        }
+        let context = self.controls_world().await?;
+        for (i, place) in closed.iter().enumerate() {
+            let frame = json!({ "expression": format!("window[Symbol.for('kwnt.closed')][{i}]"), "contextId": context, "objectGroup": GROUP });
+            let frame = self.send_cdp_command("Runtime.evaluate", frame).await?;
+            let node = self.send_cdp_command("DOM.describeNode", json!({ "objectId": frame["result"]["objectId"] })).await?;
+            let Some(host) = node["node"]["frameId"].as_str().and_then(|id| at.get(id)) else { continue };
+            let mut frame = page["frames"][place.as_u64().unwrap_or(0) as usize].clone();
+            if let Some(frames) = page["frames"].as_array_mut().filter(|_| frame["host"] != json!(host)) {
+                frame["host"] = json!(host);
+                frames.push(frame);
+            }
+        }
+        let _ = self.send_cdp_command("Runtime.releaseObjectGroup", json!({ "objectGroup": GROUP })).await;
+        Ok(())
     }
 
     /// Takes the form that the page's script keeps on the control just looked at (`control.form`)
