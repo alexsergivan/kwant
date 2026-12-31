@@ -410,7 +410,7 @@ mod tests {
     fn hooks_merge_per_event_into_the_one_settings() {
         let mine = json!({"matcher": "Bash", "hooks": [{"type": "command", "command": "mine"}]});
         let mut args = vec!["--settings".to_string(), json!({ "env": { "A": "1" }, "hooks": { "PreToolUse": [mine], "Stop": [] } }).to_string()];
-        let guard = crate::mcp::cli_hooks::settings(std::path::Path::new("/d/claude-hook-1.curl"), true, false);
+        let guard = crate::mcp::cli_hooks::settings(std::path::Path::new("/d/claude-hook-1.curl"), true, false, false);
         merge_settings_arg(&mut args, guard.clone());
         merge_settings_arg(&mut args, settings(&places(), true, None));
         assert_eq!(args.iter().filter(|a| *a == "--settings").count(), 1, "{args:?}");
@@ -418,9 +418,9 @@ mod tests {
         assert_eq!(v["env"]["A"], "1");
         assert_eq!(v["sandbox"]["enabled"], true);
         let pre = v["hooks"]["PreToolUse"].as_array().unwrap();
-        assert_eq!(pre.len(), 2, "the existing PreToolUse hook stays: {pre:?}");
+        assert_eq!(pre.len(), 3, "the existing PreToolUse hook stays: {pre:?}");
         assert_eq!(pre[0]["hooks"][0]["command"], "mine");
-        assert_eq!(pre[1], guard["hooks"]["PreToolUse"][0]);
+        assert_eq!(pre[1..], guard["hooks"]["PreToolUse"].as_array().unwrap()[..]);
         assert_eq!(v["hooks"]["PostToolUse"], guard["hooks"]["PostToolUse"]);
         assert_eq!(v["hooks"]["PostToolUseFailure"], guard["hooks"]["PostToolUseFailure"]);
         assert_eq!(v["hooks"]["Stop"], json!([]));
