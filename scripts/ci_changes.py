@@ -70,6 +70,7 @@ SCREEN_READS = (
     "site/tg/",
     "src/db/models.rs",
     "src/mcp/app_actions.rs",
+    "src/mcp/registry.rs",
     "src/pocket/",
     "src/profiles/login.rs",
     "src/server/away.rs",
