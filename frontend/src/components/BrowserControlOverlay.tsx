@@ -528,7 +528,7 @@ export const BrowserControlOverlay: React.FC<BrowserControlOverlayProps> = ({
             )}
           </p>
         ) : step ? (
-          <div className="min-h-[52px] pl-3 pr-2 pb-2 flex items-center gap-2 text-ui leading-[18px]">
+          <div className="min-h-[56px] pl-3 pr-2 pt-1 pb-2 flex items-center gap-2 text-ui leading-[18px]">
             <span role="status" aria-live="polite" className="flex-1 min-w-0 truncate font-semibold text-warn">
               @{botName} {step.need}
             </span>

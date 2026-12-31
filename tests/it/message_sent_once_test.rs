@@ -1,8 +1,10 @@
 //! a-message-sent-again-arrives-once: a send whose answer got lost is sent again with the same
 //! `client_message_id`. For 24 hours, also after a restart, it is the same message: one bubble, one
 //! run. A send whose caller hung up right after its message was saved still gets its turn, and so
-//! does a message whose send failed after saving it, when it is sent again.
+//! does a message whose send failed after saving it, when it is sent again, whatever a bot wrote in
+//! the chat meanwhile.
 
+use crate::check_question_stays_test::team;
 use crate::common::*;
 use crate::retry_asks_first_test::on_db;
 use axum::http::StatusCode;
@@ -192,6 +194,56 @@ async fn a_message_a_restart_left_without_its_turn_gets_it_when_sent_again() {
     arrives_once(&env, &app, &state, chat, text, &left).await;
 }
 
+/// `sender` (a `role`) writes `text` in `chat`. Returns the message's id.
+async fn line(env: &Env, chat: (&str, &str), role: &str, sender: &str, text: &str) -> String {
+    let is = |kind: &str| (chat.0 == kind).then(|| chat.1.to_string());
+    let msg = NewMessage {
+        channel_id: is("channel_id"),
+        direct_kwant_id: is("kwant_id"),
+        sender_role: role.into(),
+        sender_id: sender.into(),
+        text: text.into(),
+        reasoning_content: None,
+        tool_calls: None,
+        tokens_used: 0,
+    };
+    env.state.db.insert_message_with(&msg, &MessageExtra { thread_id: is("thread_id"), meta: None }).await.unwrap().id
+}
+
+/// Another bot writes in `chat`.
+async fn a_bot_writes(env: &Env, chat: (&str, &str)) {
+    line(env, chat, "kwant", "Rosa", "The roses are done").await;
+}
+
+/// `text` as a reply to a note in `chat`: a send that [`fails`] can make fail.
+async fn reply_in(env: &Env, chat: (&str, &str), text: &str) -> Value {
+    let mut reply = body(chat, text);
+    reply["reply_to_message_id"] = json!(line(env, chat, "system", "system", "The garden is dry").await);
+    reply
+}
+
+/// `reply` fails right after its message was saved, before its turn begins: which message it replies
+/// to is written then, and that can't be written now.
+async fn fails(env: &Env, reply: &Value) {
+    on_db(env, "CREATE TRIGGER no_reply_to BEFORE UPDATE OF reply_to_message_id ON messages BEGIN SELECT RAISE(ABORT, 'full'); END").await;
+    let (s, v) = call(&env.app, "POST", "/api/chat/send", Some(reply.clone())).await;
+    on_db(env, "DROP TRIGGER no_reply_to").await;
+    assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "{v}");
+}
+
+/// What the person wrote in `chat`: one message, however often it was sent. Returns its id.
+async fn saved_once(env: &Env, chat: &str) -> String {
+    let (theirs, _) = chat_holds(env, chat).await;
+    assert_eq!(theirs.len(), 1, "saved once in {chat}");
+    theirs[0].clone()
+}
+
+/// How often `chat` holds the answer to the message with REPLYTAG `tag`.
+async fn answers(env: &Env, chat: &str, tag: &str) -> usize {
+    let answer = format!("answer {tag}");
+    messages(env, chat).await.iter().filter(|m| m.sender_role == "kwant" && m.text.contains(&answer)).count()
+}
+
 /// The send failed after its message was saved, so no turn began. Sent again, that saved message
 /// gets its turn, once.
 #[tokio::test]
@@ -200,27 +252,10 @@ async fn a_message_whose_send_failed_after_it_was_saved_gets_its_turn_when_sent_
     let thread = env.state.db.create_thread(&env.b, "The garden", "chat", None, "person").await.unwrap().id;
     for (chat, tag) in [(("kwant_id", env.a.as_str()), "so9"), (("thread_id", thread.as_str()), "so10")] {
         let text = format!("Water the plants REPLYTAG:{tag}");
-        let note = NewMessage {
-            channel_id: None,
-            direct_kwant_id: (chat.0 == "kwant_id").then(|| chat.1.to_string()),
-            sender_role: "system".into(),
-            sender_id: "system".into(),
-            text: "The garden is dry".into(),
-            reasoning_content: None,
-            tool_calls: None,
-            tokens_used: 0,
-        };
-        let extra = MessageExtra { thread_id: (chat.0 == "thread_id").then(|| chat.1.to_string()), meta: None };
-        let note = env.state.db.insert_message_with(&note, &extra).await.unwrap();
-        let mut reply = body(chat, &text);
-        reply["reply_to_message_id"] = json!(note.id);
-        // Which message it replies to is written right after the message itself
-        on_db(&env, "CREATE TRIGGER no_reply_to BEFORE UPDATE OF reply_to_message_id ON messages BEGIN SELECT RAISE(ABORT, 'full'); END").await;
+        let reply = reply_in(&env, chat, &text).await;
         for _ in 0..2 {
-            let (s, v) = call(&env.app, "POST", "/api/chat/send", Some(reply.clone())).await;
-            assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "{v}");
+            fails(&env, &reply).await;
         }
-        on_db(&env, "DROP TRIGGER no_reply_to").await;
         let (theirs, replies) = chat_holds(&env, chat.1).await;
         assert_eq!((theirs.len(), replies), (1, 0), "saved once, not answered in {chat:?}");
 
@@ -230,5 +265,109 @@ async fn a_message_whose_send_failed_after_it_was_saved_gets_its_turn_when_sent_
         wait_reply(&env, chat.1, &format!("answer {tag}")).await;
         settled(&env.state).await;
         arrives_once(&env, &env.app, &env.state, chat, &text, &theirs[0]).await;
+    }
+}
+
+/// Another bot wrote in the chat after the failed send. That is no answer: the message gets its
+/// turn when it is sent again, once.
+#[tokio::test]
+async fn a_failed_send_gets_its_turn_although_a_bot_wrote_since() {
+    let env = setup().await;
+    let (_, channel) = team(&env).await;
+    let thread = env.state.db.create_thread(&env.b, "The garden", "chat", None, "person").await.unwrap().id;
+    for (chat, tag) in [
+        (("channel_id", channel.as_str()), "so11"),
+        (("kwant_id", env.a.as_str()), "so12"),
+        (("thread_id", thread.as_str()), "so13"),
+    ] {
+        let reply = reply_in(&env, chat, &format!("Water the plants REPLYTAG:{tag}")).await;
+        fails(&env, &reply).await;
+        a_bot_writes(&env, chat).await;
+        let id = saved_once(&env, chat.1).await;
+
+        for (again, status) in ["dispatched", "already_delivered"].into_iter().enumerate() {
+            let (s, v) = call(&env.app, "POST", "/api/chat/send", Some(reply.clone())).await;
+            assert_eq!(s, StatusCode::OK, "{v}");
+            assert_eq!((v["status"].as_str(), v["user_message_id"].as_str()), (Some(status), Some(id.as_str())), "again {again} in {chat:?}: {v}");
+            wait_reply(&env, chat.1, &format!("answer {tag}")).await;
+            settled(&env.state).await;
+        }
+        assert_eq!((saved_once(&env, chat.1).await, answers(&env, chat.1, tag).await), (id, 1), "one message, one answer in {chat:?}");
+    }
+}
+
+/// The second try fails too, and a bot writes after each. The third still gets the turn, and two of
+/// them at the same moment get one between them.
+#[tokio::test]
+async fn two_tries_at_once_after_two_failed_sends_get_one_turn() {
+    let env = setup().await;
+    let (_, channel) = team(&env).await;
+    let chat = ("channel_id", channel.as_str());
+    let reply = reply_in(&env, chat, "Water the plants REPLYTAG:so14").await;
+    for _ in 0..2 {
+        fails(&env, &reply).await;
+        a_bot_writes(&env, chat).await;
+    }
+    let id = saved_once(&env, &channel).await;
+
+    let again = || call(&env.app, "POST", "/api/chat/send", Some(reply.clone()));
+    let ((s1, v1), (s2, v2)) = tokio::join!(again(), again());
+    assert_eq!((s1, s2), (StatusCode::OK, StatusCode::OK), "{v1} {v2}");
+    let mut said = [v1["status"].as_str(), v2["status"].as_str()];
+    said.sort();
+    assert_eq!(said, [Some("already_delivered"), Some("dispatched")], "{v1} {v2}");
+    assert_eq!((v1["user_message_id"].as_str(), v2["user_message_id"].as_str()), (Some(id.as_str()), Some(id.as_str())), "{v1} {v2}");
+    wait_reply(&env, &channel, "answer so14").await;
+    settled(&env.state).await;
+    assert_eq!((saved_once(&env, &channel).await, answers(&env, &channel, "so14").await), (id, 1), "one message, one answer");
+}
+
+/// After a restart kwant no longer knows that the send failed. A bot wrote after the message, which
+/// may be its answer, so it doesn't run a second time.
+#[tokio::test]
+async fn after_a_restart_a_bots_line_still_counts_as_the_answer() {
+    let env = setup().await;
+    let (_, channel) = team(&env).await;
+    let chat = ("channel_id", channel.as_str());
+    let reply = reply_in(&env, chat, "Water the plants REPLYTAG:so15").await;
+    fails(&env, &reply).await;
+    a_bot_writes(&env, chat).await;
+    let id = saved_once(&env, &channel).await;
+    earlier(&env, 1).await;
+
+    let (state, app) = restarted(&env).await;
+    // Rosa's line is the one reply
+    arrives_once(&env, &app, &state, chat, "Water the plants REPLYTAG:so15", &id).await;
+}
+
+/// A file goes with the second try, also when the first try had already tied it to the message.
+#[tokio::test]
+async fn a_file_goes_with_a_failed_send_when_it_is_sent_again() {
+    let env = setup().await;
+    for (bot, tag, tied) in [(&env.a, "so16", false), (&env.b, "so17", true)] {
+        let chat = ("kwant_id", bot.as_str());
+        let words = format!("ROSES_FIRST_{tag}");
+        let (s, file) = call(&env.app, "POST", "/api/attachments?name=plan.txt", Some(json!(words))).await;
+        assert_eq!(s, StatusCode::CREATED, "{file}");
+        let file = file["id"].as_str().unwrap().to_string();
+        let mut reply = reply_in(&env, chat, &format!("Water the plants REPLYTAG:{tag}")).await;
+        reply["attachment_ids"] = json!([file]);
+        fails(&env, &reply).await;
+        let id = saved_once(&env, chat.1).await;
+        if tied {
+            let n = env.state.db.link_attachments(std::slice::from_ref(&file), &id, bot, None, Some(bot), None).await.unwrap();
+            assert_eq!(n, 1, "the file is the message's now");
+        }
+
+        let (s, v) = call(&env.app, "POST", "/api/chat/send", Some(reply)).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        assert_eq!((v["status"].as_str(), v["user_message_id"].as_str()), (Some("dispatched"), Some(id.as_str())), "{v}");
+        wait_reply(&env, bot, &format!("answer {tag}")).await;
+        settled(&env.state).await;
+        let asked = invocations_with(&format!("REPLYTAG:{tag}")).pop().expect("the bot was asked");
+        assert!(asked.contains("- plan.txt (text/plain") && asked.contains(&format!("id {file}")) && asked.contains(&words), "{asked}");
+        let sent = messages(&env, bot).await.into_iter().find(|m| m.id == id).unwrap();
+        assert!(sent.meta.as_deref().unwrap_or_default().contains(&file), "the message shows its file: {sent:?}");
+        assert_eq!(answers(&env, bot, tag).await, 1, "one answer");
     }
 }
