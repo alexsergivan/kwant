@@ -400,6 +400,11 @@ impl ToolApprover for BrokerApprover {
             && super::dev::floor::ctx_for_kwant(&self.db, &req.kwant_id, None).await.is_some()
     }
 
+    /// The person already said no to a call like this in this chat (27b).
+    async fn refuses(&self, req: &ToolApprovalRequest) -> bool {
+        self.broker.declined.check(&req.kwant_id, &self.conversation, &mcp::declined::families(req)).is_some()
+    }
+
     async fn decide_granted(&self, req: ToolApprovalRequest, grant: &mcp::PrepushGrant) -> ApprovalOutcome {
         match Box::pin(self.granted(&req, grant)).await {
             Some(approval_id) => {
@@ -1594,6 +1599,11 @@ impl ToolApprover for RehearseApprover {
     async fn tier_gate(&self, req: &ToolApprovalRequest) -> Option<String> {
         mcp::builtin_tools::SUBAGENT_TOOLS.contains(&req.tool_name.as_str()).then(|| "a replay starts no subagents".into())
     }
+
+    /// Everything but a read in the scratch folder. A write there goes to the question too, which allows it.
+    async fn refuses(&self, req: &ToolApprovalRequest) -> bool {
+        !(plain_read(req) && req.builtin.as_ref().is_some_and(|b| !b.outside_folder))
+    }
 }
 
 /// Puts the pre-push card (B2) in front of `inner` for MCP calls that write to a GitHub branch
@@ -1627,6 +1637,10 @@ impl ToolApprover for PrepushApprover {
 
     async fn always_asks(&self, req: &ToolApprovalRequest) -> bool {
         self.inner.always_asks(req).await
+    }
+
+    async fn refuses(&self, req: &ToolApprovalRequest) -> bool {
+        self.inner.refuses(req).await
     }
 
     async fn prepush_gate(&self, req: &ToolApprovalRequest) -> Result<mcp::PrepushPass, String> {
@@ -2184,9 +2198,10 @@ pub async fn permission_endpoint(
 }
 
 /// Whether kwnt has a question about the call in this PreToolUse payload
-/// ([`ToolApprover::always_asks`]). kwnt's own tools check theirs themselves. A server that isn't the
-/// turn's asks too: the question refuses it. A call that only looks ([`mcp::builtin_tools::only_looks`])
-/// has no question, except in an [`every_call`] turn.
+/// ([`ToolApprover::always_asks`]), or would refuse it without asking anyone ([`ToolApprover::refuses`]
+/// and linked folders). kwnt's own tools check theirs themselves. A server that isn't the turn's asks
+/// too: the question refuses it. A call that only looks ([`mcp::builtin_tools::only_looks`]) has no
+/// question, except in an [`every_call`] turn.
 async fn kwnt_asks_about(session: &PermissionSession, msg: &Value, data_dir: &FsPath) -> bool {
     let name = msg["tool_name"].as_str().unwrap_or("");
     let (server, tool, builtin) = match mcp::split_tool_name(name) {
@@ -2195,20 +2210,25 @@ async fn kwnt_asks_about(session: &PermissionSession, msg: &Value, data_dir: &Fs
         _ if name.starts_with("mcp__") => return true,
         _ => {
             let folder = mcp::builtin_tools::canonical_folder(session.cwd.as_deref());
-            let looks = {
+            let look = {
                 let (tool, input, folder, linked, data_dir) =
                     (name.to_string(), msg["tool_input"].clone(), folder.clone(), session.linked.clone(), data_dir.to_path_buf());
-                tokio::task::spawn_blocking(move || mcp::builtin_tools::only_looks(&tool, &input, folder.as_deref(), &linked, &data_dir)).await
+                tokio::task::spawn_blocking(move || mcp::builtin_tools::hook_look(&tool, &input, folder.as_deref(), &linked, &data_dir)).await
             };
-            if looks.unwrap_or(false) && !every_call(&session.turn_id) {
+            let Ok(look) = look else { return true };
+            if look.linked_refused {
+                return true;
+            }
+            if look.unasked && !every_call(&session.turn_id) {
                 return false;
             }
             let cwd = folder.or_else(|| session.cwd.clone()).map(|f| f.display().to_string());
-            ("", name, Some(mcp::BuiltinCall { cwd, outside_folder: false }))
+            ("", name, Some(mcp::BuiltinCall { cwd, outside_folder: look.outside_folder }))
         }
     };
     let req = noted_request(session, name, server, tool, &msg["tool_input"], builtin);
-    session.ctx.approver.always_asks(&req).await
+    let approver = &session.ctx.approver;
+    approver.always_asks(&req).await || approver.refuses(&req).await
 }
 
 /// 26h D3: the largest hook payload kwnt reads. A claude PostToolUse for an MCP tool carries the
@@ -2219,8 +2239,8 @@ pub const HOOK_BODY_LIMIT: usize = 64 * 1024 * 1024;
 /// `POST /api/mcp/permission/:token/hook`: claude's PreToolUse, PostToolUse and
 /// PostToolUseFailure hooks for this turn's built-in tools ([`mcp::cli_hooks`]). Answers a
 /// PreToolUse deny when the same call already failed 3 times the same way, and nothing otherwise
-/// (204). A PreToolUse for a call kwnt always asks about is answered `ask` ([`kwnt_asks_about`]), never
-/// `allow`. An unknown token is a 404, which the hook takes for no answer ([`mcp::cli_hooks`]).
+/// (204). A PreToolUse for a call kwnt always asks about or refuses is answered `ask`
+/// ([`kwnt_asks_about`]), never `allow`. An unknown token is a 404, which the hook takes for no answer ([`mcp::cli_hooks`]).
 /// 26h D3: a PostToolUse for one of the bot's MCP tools saves the files in its result in the
 /// turn's chat ([`mcp::media::finish_claude`]) and answers the text the model reads instead.
 /// A command that would start outside the bot's own folder is denied too ([`mcp::own_folder`]).
