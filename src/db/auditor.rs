@@ -16,7 +16,7 @@ pub const RISK_STATUSES: [&str; 4] = ["open", "disputed", "resolved", "dismissed
 /// The `meta.kind` of the line a turn leaves under its bot's name when it ends without an answer:
 /// the person stopped it, it failed, it went silent, it reached the cap on requests, its VM went
 /// away, or its account's sign-in was refused.
-const NO_ANSWER: [&str; 6] = ["stopped_by_person", "turn_failed", "turn_stalled", "turn_request_limit", "turn_isolation_failed", "setup_needed"];
+pub(super) const NO_ANSWER: [&str; 6] = ["stopped_by_person", "turn_failed", "turn_stalled", "turn_request_limit", "turn_isolation_failed", "setup_needed"];
 
 #[derive(Debug, Clone, Serialize, FromRow, PartialEq)]
 pub struct Audit {

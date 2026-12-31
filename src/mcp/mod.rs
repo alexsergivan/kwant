@@ -1,6 +1,7 @@
 //! Model Context Protocol support: the server registry's validation and secret masking, a small
 //! MCP client (stdio + streamable HTTP), and the per-turn context drivers use to offer MCP tools.
 
+pub mod app_actions;
 pub mod builtin_tools;
 pub mod cli_config;
 pub mod cli_hooks;
@@ -478,6 +479,13 @@ pub trait ToolApprover: Send + Sync {
     /// permission hook would let it through on its own. Default: no gate.
     async fn tier_gate(&self, _request: &ToolApprovalRequest) -> Option<String> {
         None
+    }
+
+    /// Whether kwnt asks about this call whatever the bot's approvals say, for claude's hook
+    /// ([`cli_hooks::asks`]). Only looks: no card, no record, no grant used. An approver in front of
+    /// another passes the question on. Default: a payment.
+    async fn always_asks(&self, request: &ToolApprovalRequest) -> bool {
+        payment_floor::reason(request, None).is_some()
     }
 
     /// The pre-push card (B2) for an MCP call that writes to a GitHub branch: `Ok` with the

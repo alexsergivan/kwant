@@ -24,16 +24,16 @@ use std::sync::atomic::Ordering;
 const CHECK: &str = "Check whether it went through";
 
 /// A mission in #general whose tasks bot A does, with its browser at `browser`.
-struct Board {
-    env: Env,
+pub(crate) struct Board {
+    pub(crate) env: Env,
     browser: FakeBrowser,
-    mission: Mission,
-    channel: String,
+    pub(crate) mission: Mission,
+    pub(crate) channel: String,
 }
 
 /// One turn of bot A.
-struct Turn {
-    id: String,
+pub(crate) struct Turn {
+    pub(crate) id: String,
     token: String,
     started_ms: i64,
 }
@@ -42,7 +42,7 @@ fn scroll() -> Value {
     json!({"action": "scroll"})
 }
 
-async fn board(autofix: &str) -> Board {
+pub(crate) async fn board(autofix: &str) -> Board {
     let browser = FakeBrowser::default();
     let env = env_with(&browser).await;
     let (status, v) = call(&env.app, "POST", "/api/settings", Some(json!({"mission_board": true, "autofix": autofix}))).await;
@@ -65,7 +65,7 @@ async fn board(autofix: &str) -> Board {
 
 impl Board {
     /// A ready task of bot A, with a token budget (0: none).
-    async fn task(&self, budget_tokens: i64) -> String {
+    pub(crate) async fn task(&self, budget_tokens: i64) -> String {
         let new = NewTask {
             mission_id: Some(self.mission.id.clone()),
             title: "Send the news".into(),
@@ -85,18 +85,18 @@ impl Board {
         self.env.state.db.get_task(task).await.unwrap().unwrap()
     }
 
-    async fn state(&self, task: &str) -> String {
+    pub(crate) async fn state(&self, task: &str) -> String {
         self.now(task).await.state
     }
 
     /// The task as the board shows it.
-    async fn shown(&self, task: &str) -> Value {
+    pub(crate) async fn shown(&self, task: &str) -> Value {
         let (status, v) = call(&self.env.app, "GET", &format!("/api/tasks/{task}"), None).await;
         assert_eq!(status, StatusCode::OK, "{v}");
         v["task"].clone()
     }
 
-    async fn person(&self, method: &str, uri: &str, body: Option<Value>) -> Value {
+    pub(crate) async fn person(&self, method: &str, uri: &str, body: Option<Value>) -> Value {
         let (status, v) = call(&self.env.app, method, uri, body).await;
         assert!(status.is_success(), "{method} {uri}: {status} {v}");
         v
@@ -104,7 +104,7 @@ impl Board {
 
     /// Claims `task` as the runner does (`system`: as a hand-off does) and starts bot A's turn on
     /// it, as kwnt records a turn nobody watches.
-    async fn run(&self, task: &str, system: bool) -> Turn {
+    pub(crate) async fn run(&self, task: &str, system: bool) -> Turn {
         let env = &self.env;
         env.state.db.claim_task(task, &env.a, None, Some(&self.channel), 60_000, system, "kwant").await.unwrap().unwrap();
         let (id, started) = (format!("t-{}", uuid::Uuid::new_v4()), chrono::Utc::now());
@@ -134,7 +134,7 @@ impl Board {
     }
 
     /// Bot A's browser step `args`, met by a busy browser or an answering one.
-    async fn step(&self, turn: &Turn, args: Value, busy: bool) {
+    pub(crate) async fn step(&self, turn: &Turn, args: Value, busy: bool) {
         self.browser.busy.store(busy, Ordering::SeqCst);
         kwnt::server::step_pass::give(&turn.id, &args);
         let (text, failed) = self.tool(&turn.token, "browser_act", args).await;
@@ -149,7 +149,7 @@ impl Board {
     }
 
     /// Bot A's `task_update`.
-    async fn update(&self, turn: &Turn, args: Value) -> (String, bool) {
+    pub(crate) async fn update(&self, turn: &Turn, args: Value) -> (String, bool) {
         self.tool(&turn.token, "task_update", args).await
     }
 
@@ -161,7 +161,7 @@ impl Board {
     }
 
     /// The lease of `task` runs out and the board looks at its leases; how many tasks it moved.
-    async fn lapses(&self, task: &str) -> usize {
+    pub(crate) async fn lapses(&self, task: &str) -> usize {
         self.env.state.db.expire_claim_now(task).await.unwrap();
         missions::sweep_leases(&self.env.state).await
     }
@@ -180,7 +180,7 @@ impl Board {
         assert_eq!(self.state(task).await, before, "the board leaves it alone");
     }
 
-    async fn last_failure(&self, task: &str) -> kwnt::db::autofix::Failure {
+    pub(crate) async fn last_failure(&self, task: &str) -> kwnt::db::autofix::Failure {
         self.env.state.db.failures_of(task).await.unwrap().pop().expect("a failure is recorded")
     }
 
@@ -199,7 +199,7 @@ impl Board {
 
     /// The mission's watching bot reports `task` as not done and restarts it: whether that was
     /// done, and why not.
-    async fn watcher_restarts(&self, task: &str) -> (bool, String) {
+    pub(crate) async fn watcher_restarts(&self, task: &str) -> (bool, String) {
         let (state, rigel) = (&self.env.state, self.bot("Rigel").await);
         self.person("PUT", &format!("/api/missions/{}/watch", self.mission.id), Some(json!({"kwant_id": rigel.id}))).await;
         let new = NewWatchCheck { mission_id: &self.mission.id, kwant_id: &rigel.id, trigger: "manual", status: "checking", fingerprint: "fp", reason: None, stopped_at: Some(chrono::Utc::now()) };
@@ -506,19 +506,19 @@ async fn a_watcher_restarts_a_task_a_newer_run_blocked_another_way() {
 // The person's Stop (stopped-task-stays-stopped) while the run's browser step is open
 
 /// How many real turns the board has started for `task`.
-fn turns_of(task: &str) -> usize {
+pub(crate) fn turns_of(task: &str) -> usize {
     invocations_with(&format!("You hold task {task}")).len()
 }
 
 /// The `fix_needed` items the board shows on `task`.
-fn fixes(shown: &Value) -> Vec<&Value> {
+pub(crate) fn fixes(shown: &Value) -> Vec<&Value> {
     shown["needs_you"].as_array().unwrap().iter().filter(|i| i["kind"] == "fix_needed").collect()
 }
 
 impl Board {
     /// The board starts a new task of bot A in a real turn; `markers` in its title tell the
     /// stand-in CLI what to do. Returns the task and the turn once the CLI is at work.
-    async fn starts(&self, markers: &str) -> (String, Turn) {
+    pub(crate) async fn starts(&self, markers: &str) -> (String, Turn) {
         let (env, space) = (&self.env, SpaceId::default_space());
         std::fs::create_dir_all(&self.mission.workspace_path).unwrap();
         env.state.db.set_space_approvals(&space, "off").await.unwrap();
