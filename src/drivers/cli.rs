@@ -704,7 +704,8 @@ pub fn plan_lock_refusal(tool_kind: &str, input: &TurnInput) -> Option<String> {
 /// codex's sandbox for a turn ([`codex_read_only_args`] aside): read-only for a plan-locked turn
 /// (#1880; codex exec has no approval hook, and its workspace-write sandbox always lets it write
 /// the whole folder, so the planning paths can't be its only writable place), else workspace-write
-/// when the bot's folder exists, else codex's own default.
+/// when the bot's folder exists, else codex's own default. A codex that can hold single files
+/// read-only in that folder gets [`super::codex_folder::start`] in place of workspace-write.
 pub fn codex_sandbox_args(input: &TurnInput) -> Vec<String> {
     if input.plan_lock.is_some() {
         vec!["--sandbox".into(), "read-only".into()]
@@ -2202,6 +2203,8 @@ impl Driver for CliDriver {
             }
         }
         let mut codex_out_file: Option<String> = None;
+        // Until this turn's codex is over (see `codex_folder`)
+        let mut codex_held = Vec::new();
         // What claude and codex read from stdin: Linux refuses a single argument of 128 KiB or
         // more, and a long chat's prompt can be longer
         let mut stdin_prompt: Option<String> = None;
@@ -2312,7 +2315,18 @@ impl Driver for CliDriver {
                     // codex exec has no approval hook: its sandbox keeps file writes (and shell
                     // commands' writes) inside the bot's working folder instead of read-only
                     // everywhere, and stops them all while the plan waits for the person (#1880)
-                    cmd.args(codex_sandbox_args(&input));
+                    let sandbox = codex_sandbox_args(&input);
+                    match input.workspace_dir.as_deref().filter(|_| sandbox.iter().any(|a| a == "workspace-write")) {
+                        // Not on Windows yet: nobody has seen codex's sandbox there take a profile
+                        Some(folder) if !cfg!(windows) && super::engines::codex_takes_profiles(&bin_path).await => {
+                            let start = super::codex_folder::start(folder, super::codex_folder::home(self.profile_env.as_ref()).as_deref());
+                            cmd.args(start.args);
+                            codex_held.extend(start.held);
+                        }
+                        _ => {
+                            cmd.args(sandbox);
+                        }
+                    }
                 }
                 if let Some(gateway) = input.mcp.as_ref().and_then(|c| c.gateway.as_ref()) {
                     cmd.env(crate::mcp::GATEWAY_TOKEN_ENV, &gateway.token);
@@ -4967,6 +4981,26 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             l.workspace_dir = None;
             assert!(codex_sandbox_args(&l).is_empty());
             assert_eq!(codex_sandbox_args(&locked(&[])), ["--sandbox", "read-only"], "kwant default: no planning paths");
+        }
+
+        /// Its folder's settings folders are there while it runs, and gone after it.
+        #[cfg(not(windows))]
+        #[tokio::test]
+        async fn a_writing_codex_turn_holds_the_settings_folders_and_an_older_codex_starts_as_before() {
+            for (version, profiles) in [("0.162.1", true), ("0.130.0", false)] {
+                let fake = fake_codex(&format!("[ \"$1\" = --version ] && echo 'codex-cli {version}'\nls -A > {{dir}}/seen"));
+                let folder = tempfile::tempdir().unwrap();
+                let mut input = turn(false);
+                input.workspace_dir = Some(folder.path().to_path_buf());
+                fake.run(input).await.expect("the turn runs");
+                let argv = fake.argv();
+                assert_eq!(has_pair(&argv, "-c", "default_permissions=\"kwnt_turn\""), profiles, "{argv:?}");
+                // codex drops the profile without a word when it is given --sandbox too
+                assert_eq!(argv.iter().any(|a| a == "--sandbox"), !profiles, "{argv:?}");
+                let seen = std::fs::read_to_string(fake.path("seen")).unwrap();
+                assert_eq!(seen.lines().any(|l| l == ".claude"), profiles, "{seen}");
+                assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0, "nothing stays behind");
+            }
         }
 
         #[tokio::test]
