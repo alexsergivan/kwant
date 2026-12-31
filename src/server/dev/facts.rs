@@ -74,6 +74,11 @@ pub struct DevFacts {
     /// to judge rather than ask the person about. Empty for every other kind of review.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prior_answers: Vec<PriorAnswer>,
+    /// Pre-push only: review findings answered on an earlier push of this branch that the review
+    /// then didn't hold the push for, newest first, so the reviewer of a later commit knows what
+    /// was said. Only ever something to weigh: a finding listed again counts like any other.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cleared_before: Vec<PriorAnswer>,
 }
 
 /// One finding the pre-push author answered on an earlier try, read from a `Prepush-Answer:`
@@ -214,6 +219,7 @@ mod tests {
             forge: None,
             no_forge: false,
             prior_answers: vec![],
+            cleared_before: vec![],
         };
         let v = serde_json::to_value(&f).unwrap();
         assert_eq!(v["kind"], "review");

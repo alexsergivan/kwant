@@ -213,6 +213,20 @@ impl Database {
         reason: QuestionReason<'_>,
         card: impl FnOnce(&Question) -> Option<(NewMessage, MessageExtra)>,
     ) -> Result<(Question, Option<Message>), QuestionError> {
+        self.create_question_on_update(place, question, choices, reason, None, card).await
+    }
+
+    /// [`Self::create_question_with_card`], also saving what the question says it updates
+    /// (yes-once-for-the-same-update).
+    pub async fn create_question_on_update(
+        &self,
+        place: &QuestionPlace,
+        question: &str,
+        choices: &[String],
+        reason: QuestionReason<'_>,
+        update: Option<&super::standing_yes::NewUpdate>,
+        card: impl FnOnce(&Question) -> Option<(NewMessage, MessageExtra)>,
+    ) -> Result<(Question, Option<Message>), QuestionError> {
         // The first statement writes, so the transaction takes SQLite's write lock up front
         // (waiting on busy_timeout) instead of failing to upgrade a read lock under load
         let mut tx = self.pool.begin().await?;
@@ -239,6 +253,9 @@ impl Database {
         .await?;
         if inserted.rows_affected() == 0 {
             return Err(QuestionError::TooManyOpen);
+        }
+        if let Some(update) = update {
+            super::standing_yes::save_update(&mut tx, &id, update).await?;
         }
         let get = "SELECT * FROM questions WHERE id = ?";
         let mut q = sqlx::query_as::<_, Question>(get).bind(&id).fetch_one(&mut *tx).await?;

@@ -691,26 +691,28 @@ pub(crate) const KWANT_RECORD_TOOLS: &[&str] = &[
     "browser_page",
 ];
 
-#[async_trait]
-impl ToolApprover for SelfToolsApprover {
-    async fn approve(&self, req: ToolApprovalRequest) -> bool {
-        self.decide(req).await.allowed()
-    }
-
-    async fn decide(&self, mut req: ToolApprovalRequest) -> crate::mcp::ApprovalOutcome {
+impl SelfToolsApprover {
+    /// What becomes of a call: [`ToolApprover::decide`] without the step's pass.
+    async fn judge(&self, mut req: ToolApprovalRequest) -> crate::mcp::ApprovalOutcome {
         // The payment floor (D8): a click or key on a checkout page, a pay-type button or a typed
         // card number gets a card in every mode. The address comes from the browser, not the bot.
         if req.server == SELF_SERVER_NAME && req.tool == BROWSER_ACT {
             // approval-click-details: what the click hits rides along, payment or not, so the
             // card and the push can name the button and the page
-            let (why, click) = match &self.browser {
+            let (check, click) = match &self.browser {
                 Some((state, target)) => browser_act_check(state, target, &req.arguments, true).await,
-                None => (crate::mcp::payment_floor::reason(&req, None), click_seen(&req.arguments, None, None)),
+                None => (ActCheck::from(crate::mcp::payment_floor::reason(&req, None)), click_seen(&req.arguments, None, None)),
             };
             req.click = click;
-            if let Some(why) = why {
-                req.payment = Some(why);
-                return self.inner.decide(req).await;
+            match (check, &self.browser) {
+                (ActCheck::Pays(why), _) => {
+                    req.payment = Some(why);
+                    return self.inner.decide(req).await;
+                }
+                // Nobody said no, so it isn't noted as denied: the turn's record has it as an error
+                (ActCheck::Unread, Some((state, _))) => return step_not_done(state, &req, None).await,
+                (ActCheck::NotOpened(refusal), Some((state, _))) => return step_not_done(state, &req, Some(refusal)).await,
+                _ => {}
             }
         }
         // Skill Foundry: a draft only stores a pending skill for the person to review, and is
@@ -754,6 +756,23 @@ impl ToolApprover for SelfToolsApprover {
         }
         self.inner.decide(req).await
     }
+}
+
+#[async_trait]
+impl ToolApprover for SelfToolsApprover {
+    async fn approve(&self, req: ToolApprovalRequest) -> bool {
+        self.decide(req).await.allowed()
+    }
+
+    async fn decide(&self, req: ToolApprovalRequest) -> crate::mcp::ApprovalOutcome {
+        let step = (req.server == SELF_SERVER_NAME && req.tool == BROWSER_ACT).then(|| (req.turn_id.clone(), req.arguments.clone()));
+        let outcome = self.judge(req).await;
+        // Its page was read for this answer, so the step itself doesn't read it again
+        if let (Some((turn, args)), true) = (step, outcome.allowed()) {
+            super::step_pass::give(&turn, &args);
+        }
+        outcome
+    }
 
     async fn note(&self, req: &ToolApprovalRequest, decision: &'static str, approval_id: Option<&str>) {
         self.inner.note(req, decision, approval_id).await
@@ -785,22 +804,143 @@ fn outside_turn(scope: &SelfScope) -> Option<&str> {
     scope.turn_id.as_deref().filter(|t| super::missions::truth_ledger::is_tainted(t))
 }
 
-/// Why a `browser_act` on `target`'s browser is a payment (D8), or `None`. First the label the bot
-/// wrote and the address the browser shows; then the page itself: the element the click really
-/// hits, a form that posts to a checkout, card fields and payment frames (`page_reason`). Uses
-/// only a browser that is already open. If the page can't be read, only the first rules count.
-pub async fn browser_act_payment(state: &AppState, target: &str, args: &Value) -> Option<String> {
-    browser_act_check(state, target, args, false).await.0
+/// What [`browser_act_check`] says of a step.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ActCheck {
+    /// Nothing about it looks like a payment.
+    Clear,
+    /// Why it is a payment (D8).
+    Pays(String),
+    /// A click or key whose page couldn't be read: the step isn't done.
+    Unread,
+    /// A click or key whose page is there but couldn't be opened, and why: the step isn't done.
+    NotOpened(super::routes::PageRefusal),
 }
 
-/// [`browser_act_payment`], plus what a click hits (`click_seen`) when `want_click`: the label of
-/// the element the page check found (a click by ref too) and the page's host and path. It reads
-/// the page no more than the payment check does, except once for a click by ref when the label or
-/// address rule fired first; a page that can't be read only leaves the label out.
-pub async fn browser_act_check(state: &AppState, target: &str, args: &Value, want_click: bool) -> (Option<String>, Option<crate::mcp::ClickSeen>) {
+impl From<Option<String>> for ActCheck {
+    fn from(why: Option<String>) -> Self {
+        why.map_or(ActCheck::Clear, ActCheck::Pays)
+    }
+}
+
+/// Ends a step that never started, as its page couldn't be read ([`ActCheck::Unread`]) or opened
+/// (`refusal`, [`ActCheck::NotOpened`]). Unread, it says nothing about the steps before it
+/// ([`Ended::NeverRan`]); not opened, it ends as the step itself does then ([`use_browser`]), in the
+/// same words. The turn's repeat guard counts it like any other failed call, so the same step over
+/// and over is told to stop.
+async fn step_not_done(state: &AppState, req: &ToolApprovalRequest, refusal: Option<super::routes::PageRefusal>) -> crate::mcp::ApprovalOutcome {
+    let step = super::busy_retry::Step::of(&req.tool, &req.arguments);
+    let ended = refusal.map_or(Ended::NeverRan, |refusal| refused_step(state, &req.tool, refusal));
+    if ended == Ended::Busy {
+        super::busy_retry::note_not_taken(&req.turn_id, &step);
+    }
+    super::busy_retry::step_ended(&state.db, &req.turn_id, &step, ended).await;
+    if let Some(refusal) = refusal {
+        note_browser_down(state, Some(&req.turn_id), &Err::<(), _>(refusal));
+    }
+    let mut said = refusal.map(|refusal| page_refusal_text(state, refusal));
+    let turn = Some(req.turn_id.as_str()).filter(|t| !t.is_empty());
+    let repeats = state.self_tools.lock().await.values().find(|s| turn.is_some() && s.turn_id.as_deref() == turn).map(|s| s.repeats.clone());
+    if let Some(repeats) = repeats {
+        let key = crate::mcp::repeat_guard::RepeatGuard::key(&req.tool, &req.arguments);
+        match repeats.check(&key) {
+            Some(stopped) => said = Some(stopped.text),
+            None => repeats.after(&key, "error", said.as_deref().unwrap_or(crate::mcp::UNREAD_TEXT)),
+        }
+    }
+    if let Some(said) = said {
+        crate::mcp::tell_deny_reason(said);
+    }
+    crate::mcp::ApprovalOutcome::Unread
+}
+
+/// Why a `browser_act` on `target`'s browser is a payment (D8), or `None`. Whoever acts on it asks
+/// [`browser_act_check`], which also says when the page couldn't be opened or read.
+pub async fn browser_act_payment(state: &AppState, target: &str, args: &Value) -> Option<String> {
+    match browser_act_check(state, target, args, false).await.0 {
+        ActCheck::Pays(why) => Some(why),
+        ActCheck::Clear | ActCheck::Unread | ActCheck::NotOpened(_) => None,
+    }
+}
+
+/// Whether a `browser_act` presses something on the page: a click, Enter or Space, a typed line break,
+/// or typing by number, which clicks first.
+fn presses(args: &Value) -> bool {
+    use crate::mcp::payment_floor::{submit_key, types_enter};
+    use crate::sandbox::ClickTarget;
+    match args["action"].as_str().unwrap_or("") {
+        "click_text" | "click" => ClickTarget::from_args(args).is_some(),
+        "key" => submit_key(args["key"].as_str()).is_some(),
+        "type" => types_enter(args) || ClickTarget::from_args(&json!({ "ref": args["ref"] })).is_some(),
+        _ => false,
+    }
+}
+
+/// The page [`browser_act_check`] looks at. kwnt may hold no connection to a page that is still open:
+/// after a restart, once it rested, or after it hung. The step would open that page again, so for one
+/// that presses something it is opened here already, the same way. `None`: no page is open, or the
+/// step needs no look at it. An error: it is there and can't be opened.
+async fn page_of(state: &AppState, target: &str, args: &Value) -> Result<Option<crate::sandbox::BrowserController>, super::routes::PageRefusal> {
+    let ctrl = state.browser_controllers.lock().await.get(target).cloned();
+    if ctrl.is_some() || !presses(args) || crate::mcp::payment_floor::browser_act_reason(args, None).is_some() {
+        return Ok(ctrl);
+    }
+    // Each mode keeps its own pages, and a new run follows the saved mode only once a page is opened
+    super::computer::apply_mode(state).await;
+    if !state.browser_service.has_page(target).await {
+        return Ok(None);
+    }
+    Box::pin(super::routes::open_page_steady(state, target, state.job_pages.wait())).await.map(Some)
+}
+
+/// The check's look at the page: the address it shows and what is on it. `Ok(None)` when it can't
+/// be read, an error when the page is gone. A look that fails at once is taken once more: that is
+/// what Chrome answers while the page is loading the next one. One that got no answer has waited
+/// long enough.
+async fn look(
+    ctrl: &crate::sandbox::BrowserController,
+    needle: Option<&crate::sandbox::ClickTarget>,
+) -> Result<Option<(Option<String>, crate::mcp::payment_floor::PageSignals)>, crate::sandbox::BrowserError> {
+    use crate::sandbox::BrowserError;
+    for again in [true, false] {
+        let error = match ctrl.payment_signals(needle).await {
+            Ok(page) => {
+                let url = page["url"].as_str().map(str::to_string);
+                if let Some(signals) = crate::mcp::payment_floor::PageSignals::read(page) {
+                    return Ok(Some((url, signals)));
+                }
+                "an answer of another kind".to_string()
+            }
+            Err(gone @ BrowserError::PageGone) => return Err(gone),
+            Err(BrowserError::Timeout) => {
+                tracing::warn!("the page didn't say in time what a step would land on");
+                return Ok(None);
+            }
+            Err(e) => e.to_string(),
+        };
+        tracing::warn!(%error, again, "couldn't read what a step would land on");
+    }
+    Ok(None)
+}
+
+/// Whether a `browser_act` on `target`'s browser is a payment (D8), and with `want_click` what a
+/// click hits (`click_seen`): the label of the element the page check found (a click by ref too)
+/// and the page's host and path. First the label the bot wrote and the address the browser shows;
+/// then the page itself: the element the click really hits, a form that posts to a checkout, card
+/// fields and payment frames (`page_reason`). Uses only a page that is already open ([`page_of`]). A
+/// click, Enter or Space on one that can't be opened is [`ActCheck::NotOpened`], on one that can't be
+/// read [`ActCheck::Unread`]. The page is read no more than that takes, except once for a click by ref
+/// when the label or address rule fired first.
+pub async fn browser_act_check(state: &AppState, target: &str, args: &Value, want_click: bool) -> (ActCheck, Option<crate::mcp::ClickSeen>) {
     use crate::mcp::payment_floor::{browser_act_reason, page_reason, types_enter, typing_reason, PageSignals};
     use crate::sandbox::ClickTarget;
-    let ctrl = state.browser_controllers.lock().await.get(target).cloned();
+    let ctrl = match page_of(state, target, args).await {
+        Ok(ctrl) => ctrl,
+        Err(refusal) => {
+            tracing::warn!(?refusal, "couldn't open the page a step would land on");
+            return (ActCheck::NotOpened(refusal), None);
+        }
+    };
     let url = match &ctrl {
         Some(ctrl) => ctrl.current_url.lock().await.clone(),
         None => None,
@@ -816,15 +956,15 @@ pub async fn browser_act_check(state: &AppState, target: &str, args: &Value, wan
                 label = serde_json::from_value::<PageSignals>(page).ok().and_then(|p| p.target).map(|t| t.label);
             }
         }
-        return (Some(why), seen(url.as_deref(), label.as_deref()));
+        return (ActCheck::Pays(why), seen(url.as_deref(), label.as_deref()));
     }
     let Some(ctrl) = ctrl else {
-        return (None, seen(None, None));
+        return (ActCheck::Clear, seen(None, None));
     };
     let needle = match action {
         "click_text" | "click" => match ClickTarget::from_args(args) {
             Some(needle) => Some(needle),
-            None => return (None, None),
+            None => return (ActCheck::Clear, None),
         },
         "key" => None,
         // `type` with a ref clicks that element first
@@ -832,38 +972,44 @@ pub async fn browser_act_check(state: &AppState, target: &str, args: &Value, wan
             Some(needle) => Some(needle),
             // A line break alone goes to what has focus, as Enter does
             None if types_enter(args) => None,
-            None => return (None, None),
+            None => return (ActCheck::Clear, None),
         },
-        _ => return (None, None),
+        _ => return (ActCheck::Clear, None),
     };
-    let page = match ctrl.payment_signals(needle.as_ref()).await {
-        Ok(page) => page,
-        Err(e) => {
-            tracing::warn!(error = %e, "payment floor could not read the page");
-            // Typing by number clicks first, and an unread page can't show a box from a button,
-            // so it is judged as a click on the stored address. The typed words stay out
+    let (now, signals) = match look(&ctrl, needle.as_ref()).await {
+        Ok(Some(seen)) => seen,
+        // The page is gone, so there is nothing to land on: the step opens an empty one
+        Err(_) => return (ActCheck::Clear, seen(url.as_deref(), None)),
+        Ok(None) => {
+            // Typing by number clicks first, so on a checkout address it asks as a click there
+            // does. The typed words stay out
             if action == "type" {
                 let as_click = serde_json::json!({ "action": "click" });
-                return (browser_act_reason(&as_click, url.as_deref()), None);
+                if let Some(why) = browser_act_reason(&as_click, url.as_deref()) {
+                    return (ActCheck::Pays(why), None);
+                }
             }
-            return (None, seen(url.as_deref(), None));
+            // No other key presses anything, whatever the page shows
+            if !presses(args) {
+                return (ActCheck::Clear, None);
+            }
+            return (ActCheck::Unread, None);
         }
     };
     // The address the page reports now (the stored one can lag a client-side navigation)
-    let now = page["url"].as_str().filter(|u| Some(*u) != url.as_deref()).map(str::to_string);
+    let now = now.filter(|u| Some(u) != url.as_ref());
     let shown = now.as_deref().or(url.as_deref());
-    let signals: PageSignals = serde_json::from_value(page).unwrap_or_default();
     let label = signals.target.as_ref().map(|t| t.label.clone());
     let click = seen(shown, label.as_deref());
     if let Some(now) = now.as_deref() {
         if let Some(why) = browser_act_reason(args, Some(now)) {
-            return (Some(why), click);
+            return (ActCheck::Pays(why), click);
         }
     }
     if action == "type" {
-        return (typing_reason(args, needle.is_some(), shown, &signals), None);
+        return (typing_reason(args, needle.is_some(), shown, &signals).into(), None);
     }
-    (page_reason(action, args["key"].as_str(), &signals), click)
+    (page_reason(action, args["key"].as_str(), &signals).into(), click)
 }
 
 /// What a `browser_act` click hits, for the approval's `click_label` and `page`: the label the
@@ -1324,7 +1470,7 @@ async fn screenshot_of(state: &AppState, scope: &SelfScope, target: &str, args: 
         _ => return (text("share must be true or false"), true),
     };
     let opened = super::routes::open_page_steady(state, target, state.job_pages.wait()).await;
-    note_browser_down(state, scope, &opened);
+    note_browser_down(state, scope.turn_id.as_deref(), &opened);
     let ctrl = match opened {
         Ok(ctrl) => ctrl,
         Err(refusal) => return (text(&page_refusal_text(state, refusal)), true),
@@ -1389,8 +1535,8 @@ pub fn screenshot_name(url: &str) -> String {
 /// browser-outage-cause: how the turn's browser call found the browser, for the run it works for
 /// ([`super::browser_down`]): down when its page was refused as unavailable while nothing answers
 /// at the browser's address (the error, never the text); any other answer means it is there.
-fn note_browser_down<T>(state: &AppState, scope: &SelfScope, opened: &Result<T, super::routes::PageRefusal>) {
-    let Some(turn) = scope.turn_id.as_deref() else { return };
+fn note_browser_down<T>(state: &AppState, turn: Option<&str>, opened: &Result<T, super::routes::PageRefusal>) {
+    let Some(turn) = turn else { return };
     let down = matches!(opened, Err(super::routes::PageRefusal::Unavailable)) && state.browser_service.down_since().is_some();
     super::browser_down::note(turn, down);
 }
@@ -1398,16 +1544,18 @@ fn note_browser_down<T>(state: &AppState, scope: &SelfScope, opened: &Result<T, 
 /// Runs one `browser_*` tool on the turn's own sandbox through the same handlers as the HTTP
 /// browser API, so control (409), CAPTCHA notices and panel updates behave the same.
 async fn call_browser_tool(state: &AppState, scope: &SelfScope, target: &str, name: &str, args: &Value) -> (String, bool) {
+    // Taken before anything can end the call: a pass is for this one, whatever becomes of it
+    let checked = name != BROWSER_ACT || super::step_pass::take(scope.turn_id.as_deref().unwrap_or_default(), args);
     match super::human_steps::make_way(state, target, &scope.kwant_id, Some(scope)).await {
         Err(held) => {
             let turn = scope.turn_id.as_deref().unwrap_or_default();
             super::busy_retry::step_ended(&state.db, turn, &super::busy_retry::Step::of(name, args), Ended::NeverRan).await;
             (held, true)
         }
-        Ok(None) => use_browser(state, scope, target, name, args).await,
+        Ok(None) => use_browser(state, scope, target, name, args, checked).await,
         // its old sign-in ask was closed for this call: it hears so with the result, once
         Ok(Some(note)) => {
-            let (text, is_error) = use_browser(state, scope, target, name, args).await;
+            let (text, is_error) = use_browser(state, scope, target, name, args, checked).await;
             (format!("{text}\n\n{note}"), is_error)
         }
     }
@@ -1427,8 +1575,21 @@ async fn lands_where(
     serde_json::from_value(page).ok()
 }
 
-/// [`call_browser_tool`] once no step holds the page.
-async fn use_browser(state: &AppState, scope: &SelfScope, target: &str, name: &str, args: &Value) -> (String, bool) {
+/// The page check for a `browser_act` that comes without a pass ([`super::step_pass`]): what the bot
+/// is told when the step isn't done, as the browser API does it (`routes::act_sandbox`), and how it
+/// ended. `None`: it goes on.
+async fn unchecked_step(state: &AppState, target: &str, args: &Value, ctrl: Option<&crate::sandbox::BrowserController>) -> Option<(String, Ended)> {
+    match browser_act_check(state, target, args, false).await.0 {
+        ActCheck::Clear => None,
+        ActCheck::Unread => Some((crate::mcp::UNREAD_TEXT.into(), Ended::NeverRan)),
+        ActCheck::NotOpened(refusal) => Some((page_refusal_text(state, refusal), refused_step(state, BROWSER_ACT, refusal))),
+        ActCheck::Pays(why) => Some((super::routes::payment_not_done(ctrl, &why).await.to_string(), Ended::NeverRan)),
+    }
+}
+
+/// [`call_browser_tool`] once no step holds the page. `checked`: the page was read for this step when
+/// kwnt was asked about it, or it isn't a step that needs that.
+async fn use_browser(state: &AppState, scope: &SelfScope, target: &str, name: &str, args: &Value, checked: bool) -> (String, bool) {
     // Each turn is its own reader: a new turn gets the whole page on its first read. A turn
     // without an id always gets the whole page
     let reader = scope.turn_id.clone().unwrap_or_default();
@@ -1439,13 +1600,17 @@ async fn use_browser(state: &AppState, scope: &SelfScope, target: &str, name: &s
     // that's full is retried here too, for up to a few minutes, so the tool below doesn't wait
     // all over again and the bot is never told to ask the person to close anything itself
     let opened = super::routes::open_page_steady(state, target, state.job_pages.wait()).await;
-    note_browser_down(state, scope, &opened);
+    note_browser_down(state, scope.turn_id.as_deref(), &opened);
     // 0.9.5: a page still refused because the browser is busy (its answer's `code`, see
     // [`super::busy_retry`]) is a step kwnt retries by itself if the reply ends on it
     if let Err(refusal) = &opened {
-        let (status, Json(body)) = super::routes::page_refused(state, *refusal);
         let step = super::busy_retry::Step::of(name, args);
-        super::busy_retry::step_ended(&state.db, &reader, &step, Ended::refused(name, status, &body)).await;
+        let ended = refused_step(state, name, *refusal);
+        // Refused before it began. The one below may be busy after an address was already sent
+        if ended == Ended::Busy {
+            super::busy_retry::note_not_taken(&reader, &step);
+        }
+        super::busy_retry::step_ended(&state.db, &reader, &step, ended).await;
     }
     match &opened {
         Ok(ctrl) => ctrl.site_guard.set_driver(&scope.kwant_id),
@@ -1462,6 +1627,7 @@ async fn use_browser(state: &AppState, scope: &SelfScope, target: &str, name: &s
             Ok(ctrl) => tokio::time::timeout(LABEL_WAIT, ctrl.ref_label(n)).await.ok().and_then(Result::ok).flatten(),
             Err(_) => None,
         };
+        step.clicks_on(label.as_deref());
         step.reads(label.as_deref());
     }
     // Nor does Enter: what has focus, or the field that typing clicks first, is read the way the
@@ -1474,6 +1640,16 @@ async fn use_browser(state: &AppState, scope: &SelfScope, target: &str, name: &s
     // its control first
     if let Some(on) = super::busy_retry::hit_unsaid(name, args).filter(|_| !reader.is_empty()) {
         step.hits(args["action"] == "type", lands_where(&opened, Some(&on)).await.as_ref());
+    }
+    if !checked {
+        if let Some((why, ended)) = Box::pin(unchecked_step(state, target, args, opened.as_ref().ok())).await {
+            // Refused before it began, as above
+            if ended == Ended::Busy {
+                super::busy_retry::note_not_taken(&reader, &step);
+            }
+            super::busy_retry::step_ended(&state.db, &reader, &step, ended).await;
+            return (why, true);
+        }
     }
     drop(opened);
     super::busy_retry::step_starts(&state.db, &reader, &step).await;
@@ -1517,6 +1693,12 @@ fn wall_check_helps(text: &str, page: Option<&Value>) -> bool {
         return false;
     }
     !(text.starts_with("The user has taken control") || text.ends_with(" is required") || text.starts_with("action is required"))
+}
+
+/// How a step ended whose page couldn't be had.
+fn refused_step(state: &AppState, tool: &str, refusal: super::routes::PageRefusal) -> Ended {
+    let (status, Json(body)) = super::routes::page_refused(state, refusal);
+    Ended::refused(tool, status, &body)
 }
 
 /// What a bot's browser tool says when its page couldn't be had.
@@ -1617,7 +1799,7 @@ async fn run_browser_tool_coded(
                 replace: Some(args["replace"] == true || args["replace"] == "true"),
                 files: None,
             };
-            // SelfToolsApprover already gave a payment its card (browser_act_payment)
+            // Checked already: SelfToolsApprover gave a payment its card, or `unchecked_step` read the page
             act_sandbox_allowed(state, target, Json(payload), caller, &end).await
         }
     };
