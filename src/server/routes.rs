@@ -572,6 +572,10 @@ pub(super) async fn remove_bot(state: &AppState, id: &str) -> Response {
     // #1814: every open tab of the space drops it, and one with its chat open says it was deleted.
     // The space rides on the event: the bot can no longer be looked up to place it.
     let _ = state.event_sender.send(RuntimeEvent::BotRemoved { space_id: space.as_str().to_string(), kwant_id: id.clone(), name: bot.name.clone() });
+    // Its chats went with it, and so did their rows about large working files
+    if !state.work_files.list().is_empty() {
+        let _ = state.event_sender.send(RuntimeEvent::WorkFiles { space_id: space.as_str().to_string() });
+    }
     tracing::info!(kwant_id = %id, name = %bot.name, "the person deleted a bot");
     let folder = crate::db::spaces::space_data_dir(&state.config.data_dir, &space).join("bot-workspaces").join(&id);
     Json(json!({
@@ -2890,6 +2894,9 @@ pub(super) struct TurnOpts {
     /// The turn carries the person's answer to a question or a step this bot asked for: like their
     /// own message, it is kept when nothing can run it because of a lost sign-in.
     pub(super) persons_answer: bool,
+    /// The question whose late answer the turn carries on from: the delivery check counts a yes to it
+    /// as one given in this turn (see [`super::delivery_check::deploy_seen`]).
+    pub(super) answers_question: Option<Box<str>>,
     /// Awaited once the turn has its place in its chat and passed every gate, before anything of it
     /// shows: `false` ends it there, quietly (see [`super::kept_messages`]).
     pub(super) goes_ahead: Option<futures::future::BoxFuture<'static, bool>>,
@@ -4705,6 +4712,7 @@ async fn run_kwant_turn_inner(
             // #1880: held by `turn_start_boxed` while the plan waits for the person; read there,
             // as a turn with no permission session has already dropped it (F1)
             plan_lock: plan_lock.map(|l| l.paths.iter().map(|p| p.to_string()).collect()),
+            prompt_message: current_message.as_ref().map(|m| m.id.clone()),
         };
 
         let had_state = state.db.list_profile_states().await.unwrap_or_default();
@@ -5617,9 +5625,17 @@ async fn run_kwant_turn_inner(
                         edited: super::delivery_check::edited_in(own_steps.as_ref()),
                         // kd4: only in a space with Dev mode on, as the production floor sees it (boxed:
                         // this turn's future is already large, see #1262 round 6)
-                        deploy: Box::pin(super::delivery_check::deploy_seen(&state.db, &target_kwant.id, workspace_dir.as_deref(), activity.as_ref()))
-                            .await
-                            .map(|d| d.said(&text)),
+                        deploy: Box::pin(super::delivery_check::deploy_seen(
+                            &state.db,
+                            &target_kwant.id,
+                            workspace_dir.as_deref(),
+                            activity.as_ref(),
+                            &tag.turn_id,
+                            opts.answers_question.as_deref(),
+                        ))
+                        .await
+                        .map(|d| d.said(&text)),
+                        looks: Some(super::site_looks::looks_in(activity.as_ref())),
                     };
                     // ...counting what the delivery's earlier turns did (F1)
                     let seen = match opts.delivery_seen.as_ref().map(|d| d.lock()) {
@@ -6146,8 +6162,10 @@ fn to_its_end<T: Send + 'static>(send: impl std::future::Future<Output = T> + Se
 
 /// Whether `m` was saved but its turn never began, so nobody answers it: its send failed after
 /// saving it, or kwant stopped in between (it is from before this start). Nothing has taken it up
-/// since, and no bot nor kwant wrote in the chat after it. Sent again with the same text, that
-/// saved message gets its turn now ([`super::waiting::save_message`]).
+/// since. That a send failed is known for certain, whatever others wrote in the chat after it; that
+/// a restart cut one off is not, so then a line of a bot or of kwant after it counts as its answer.
+/// Sent again with the same text, that saved message gets its turn now
+/// ([`super::waiting::save_message`]).
 async fn cut_off_before_its_turn(state: &AppState, m: &Message, prompt: &str) -> Result<bool, StatusCode> {
     // Messages are timed to the second
     let before_this_start = m.created_at.is_some_and(|at| at.timestamp() < state.turns.started_at.timestamp());
@@ -6155,7 +6173,7 @@ async fn cut_off_before_its_turn(state: &AppState, m: &Message, prompt: &str) ->
     if !(before_this_start || failed) || m.text != prompt || state.turns.on_its_way(&m.id) {
         return Ok(false);
     }
-    Ok(!state.db.answered_since(m).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?)
+    Ok(failed || !state.db.answered_since(m).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?)
 }
 
 async fn send_chat_routed(

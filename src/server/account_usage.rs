@@ -131,6 +131,7 @@ async fn claude(state: &AppState, p: &LlmProfile) -> Result<UsageReading, CheckE
         fresh_eyes: true,
         expects: String::new(),
         plan_lock: None,
+        prompt_message: None,
     };
     let (tx, mut rx) = tokio::sync::mpsc::channel(64);
     let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
