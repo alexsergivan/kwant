@@ -33,8 +33,8 @@ struct Word {
 #[derive(Debug, Clone)]
 enum Tok {
     Word(Word),
-    /// `;`, `&&`, `||`, `|`, `&`: the end of one simple command.
-    Sep,
+    /// The end of one simple command: `;`, `|`, `&`, `a` for `&&`, `o` for `||`, or a new line.
+    Sep(char),
     /// `>`, `>>`, `<`, `&>`, `<>`: the next word is a file.
     Redirect,
     /// `>&2`, `2>&1`: no file.
@@ -75,7 +75,7 @@ fn lex_lines(command: &str, lines: bool) -> Result<Vec<Tok>, String> {
             '\n' => {
                 flush(&mut toks, &mut word, &mut started);
                 if lines {
-                    toks.push(Tok::Sep);
+                    toks.push(Tok::Sep('\n'));
                 } else {
                     line_over = !toks.is_empty();
                 }
@@ -126,21 +126,22 @@ fn lex_lines(command: &str, lines: bool) -> Result<Vec<Tok>, String> {
             '(' | ')' | '{' | '}' => return Err("it uses a subshell, a group or a brace expansion".into()),
             ';' => {
                 flush(&mut toks, &mut word, &mut started);
-                toks.push(Tok::Sep);
+                toks.push(Tok::Sep(';'));
             }
             '|' => {
                 flush(&mut toks, &mut word, &mut started);
+                let or = chars.get(i + 1) == Some(&'|');
                 if matches!(chars.get(i + 1), Some('|' | '&')) {
                     i += 1;
                 }
-                toks.push(Tok::Sep);
+                toks.push(Tok::Sep(if or { 'o' } else { '|' }));
             }
             '&' => {
                 flush(&mut toks, &mut word, &mut started);
                 match chars.get(i + 1) {
                     Some('&') => {
                         i += 1;
-                        toks.push(Tok::Sep);
+                        toks.push(Tok::Sep('a'));
                     }
                     Some('>') => {
                         i += 1;
@@ -149,7 +150,7 @@ fn lex_lines(command: &str, lines: bool) -> Result<Vec<Tok>, String> {
                         }
                         toks.push(Tok::Redirect);
                     }
-                    _ => toks.push(Tok::Sep),
+                    _ => toks.push(Tok::Sep('&')),
                 }
             }
             '>' | '<' => {
@@ -218,7 +219,7 @@ pub(crate) fn simple_commands(command: &str) -> Option<Vec<Vec<String>>> {
     while let Some(tok) = toks.next() {
         match tok {
             Tok::Word(w) => commands.last_mut()?.push(w.text),
-            Tok::Sep => commands.push(Vec::new()),
+            Tok::Sep(_) => commands.push(Vec::new()),
             Tok::Redirect => {
                 toks.next();
             }
@@ -239,7 +240,7 @@ pub(crate) fn plain_commands(command: &str) -> Option<Vec<Vec<String>>> {
         match tok {
             Tok::Word(w) if w.glob || w.tilde => return None,
             Tok::Word(w) => commands.last_mut()?.push(w.text),
-            Tok::Sep => commands.push(Vec::new()),
+            Tok::Sep(_) => commands.push(Vec::new()),
             Tok::Redirect => match toks.next() {
                 Some(Tok::Word(target)) if target.text == "/dev/null" => {}
                 _ => return None,
@@ -499,8 +500,66 @@ const GIT_READS: &[&str] = &[
 /// that writes a file or runs a program, there are no `VAR=` assignments, and output goes nowhere
 /// but `/dev/null`. Anything else is `false` (and goes on to ask).
 pub fn reads_only(command: &str, folder: &Path) -> bool {
+    !command.trim().is_empty() && lex_lines(command, true).is_ok_and(|toks| every_command(toks, folder, folder, simple_reads_only))
+}
+
+/// Whether `command`, run in `cwd`, only looks at things inside `folder` (both canonical):
+/// [`reads_only`] and a few more commands claude runs without a question of its own (`sed -n 1,80p a.rs`,
+/// `find . -name x`, `git branch`; seen with claude 2.1.358). For claude's hook alone, so it brings no
+/// question about those.
+pub fn looks_only(command: &str, folder: &Path, cwd: &Path) -> bool {
     let Ok(toks) = lex_lines(command, true) else { return false };
-    if command.trim().is_empty() || check_toks(toks.clone(), folder, cfg!(windows), None).is_err() {
+    !command.trim().is_empty() && cd_holds(&toks, cwd) && every_command(toks, folder, cwd, |words| !may_do_more(words) && (simple_reads_only(words) || simple_looks_only(words)))
+}
+
+/// Whether the commands after a `cd` surely run where it goes: it is the first and only one, names one folder that
+/// is there (with no `..` after a name, which bash reads without following links), `&&`, `;` or a new line follows
+/// it, and nothing runs in the background.
+fn cd_holds(toks: &[Tok], cwd: &Path) -> bool {
+    let commands: Vec<&[Tok]> = toks.split_inclusive(|t| matches!(t, Tok::Sep(_))).filter(|c| matches!(c[0], Tok::Word(_) | Tok::Redirect | Tok::Dup)).collect();
+    let moves = |c: &&[Tok]| c.iter().find_map(|t| if let Tok::Word(w) = t { Some(w.text == "cd") } else { None }).unwrap_or(false);
+    match commands.iter().filter(|c| moves(c)).count() {
+        0 => true,
+        1 => {
+            matches!(commands[0], [Tok::Word(_), Tok::Word(to), rest @ ..] if plain_step(&to.text) && cwd.join(&to.text).is_dir() && matches!(rest, [] | [Tok::Sep('a' | ';' | '\n')]))
+                && moves(&commands[0])
+                && !toks.iter().any(|t| matches!(t, Tok::Sep('&')))
+        }
+        _ => false,
+    }
+}
+
+/// Whether `dir` has no `..` after a folder's name.
+fn plain_step(dir: &str) -> bool {
+    let mut named = false;
+    Path::new(dir).components().all(|c| match c {
+        std::path::Component::ParentDir => !named,
+        std::path::Component::Normal(_) => {
+            named = true;
+            true
+        }
+        _ => true,
+    })
+}
+
+/// An option with which one of these commands does more than look (git also takes the start of its name).
+fn may_do_more(words: &[Word]) -> bool {
+    let Some(first) = words.first() else { return false };
+    let args = || words[1..].iter().map(|w| w.text.as_str());
+    let short = |c: char| args().any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains(c));
+    match first.text.as_str() {
+        "printf" | "test" | "[" => args().any(|a| a.starts_with("-v") || a.starts_with("-R")),
+        "grep" | "egrep" | "fgrep" => short('R') || args().any(|a| a.starts_with("--de")),
+        "rg" => short('L') || args().any(|a| a == "--follow"),
+        "git" => args().any(|a| a.starts_with("--op")),
+        _ => false,
+    }
+}
+
+/// Whether the command read as `toks`, run in `cwd`, passes [`check`], sends its output nowhere but `/dev/null`, and
+/// each of its simple commands is `fine`.
+fn every_command(toks: Vec<Tok>, folder: &Path, cwd: &Path, fine: impl Fn(&[Word]) -> bool) -> bool {
+    if check_from(toks.clone(), folder, cwd, cfg!(windows), None).is_err() {
         return false;
     }
     let mut simple: Vec<Word> = Vec::new();
@@ -513,14 +572,33 @@ pub fn reads_only(command: &str, folder: &Path) -> bool {
                 Some(Tok::Word(target)) if target.text == "/dev/null" => {}
                 _ => return false,
             },
-            Tok::Sep => {
-                if !simple_reads_only(&std::mem::take(&mut simple)) {
+            Tok::Sep(_) => {
+                if !fine(&std::mem::take(&mut simple)) {
                     return false;
                 }
             }
         }
     }
-    simple_reads_only(&simple)
+    fine(&simple)
+}
+
+/// One command of [`looks_only`] that [`simple_reads_only`] leaves out.
+fn simple_looks_only(words: &[Word]) -> bool {
+    let Some(first) = words.first() else { return true };
+    let args: Vec<&str> = words[1..].iter().map(|w| w.text.as_str()).collect();
+    match first.text.as_str() {
+        // `check` refused what runs, deletes or writes (`-exec`, `-delete`, `-fprint`, a script's `w`)
+        "find" => true,
+        "sed" => light_reads(words),
+        "sort" => !args.iter().any(|a| a.starts_with("--o") || (a.starts_with('-') && !a.starts_with("--") && a.contains('o'))),
+        "uniq" => args.iter().all(|a| a.starts_with('-')),
+        "sleep" | "seq" | "expr" | "uname" | "whoami" | "id" | "base64" => true,
+        "git" => matches!(
+            args.as_slice(),
+            ["branch"] | ["branch", "-a" | "-r" | "-v" | "-vv" | "--show-current"] | ["remote"] | ["remote", "-v"] | ["stash" | "worktree", "list"] | ["tag"]
+        ),
+        _ => false,
+    }
 }
 
 /// One command of [`reads_only`]; an empty one (after a trailing `;`) reads nothing.
@@ -566,7 +644,7 @@ pub fn changes_only_inside(command: &str, folder: &Path) -> bool {
             Tok::Redirect => {
                 toks.next();
             }
-            Tok::Sep => {
+            Tok::Sep(_) => {
                 if !known(&std::mem::take(&mut simple)) {
                     return false;
                 }
@@ -764,7 +842,7 @@ pub fn works_only_inside(command: &str, folder: &Path) -> bool {
                 Some(Tok::Word(file)) if path_inside(&file, &ctx).is_ok() => {}
                 _ => return false,
             },
-            end @ (Some(Tok::Sep) | None) => {
+            end @ (Some(Tok::Sep(_)) | None) => {
                 let words = std::mem::take(&mut simple);
                 any |= !words.is_empty();
                 // The second also follows a `cd`
@@ -783,13 +861,13 @@ fn check(command: &str, folder: &Path, windows: bool, steps: Option<&steps::Step
     if command.trim().is_empty() {
         return Err("the command is empty".into());
     }
-    check_toks(lex(command)?, folder, windows, steps)
+    check_from(lex(command)?, folder, folder, windows, steps)
 }
 
-/// [`check`] of a command read as `toks`.
-fn check_toks(toks: Vec<Tok>, folder: &Path, windows: bool, steps: Option<&steps::Steps>) -> Verdict {
+/// [`check`] of a command, read as `toks`, that starts in `cwd`.
+fn check_from(toks: Vec<Tok>, folder: &Path, cwd: &Path, windows: bool, steps: Option<&steps::Steps>) -> Verdict {
     let no_lookup = |_: &str, _: u16| None;
-    let ctx = Ctx { folder, cwd: folder.to_path_buf(), light: None, reading: false, resolve: &no_lookup, depth: 0, windows, steps };
+    let ctx = Ctx { folder, cwd: cwd.to_path_buf(), light: None, reading: false, resolve: &no_lookup, depth: 0, windows, steps };
     walk(toks, ctx)
 }
 
@@ -813,7 +891,7 @@ fn walk(toks: Vec<Tok>, mut ctx: Ctx) -> Verdict {
                 }
                 _ => return Err("it has a redirect kwnt can't read".into()),
             },
-            Tok::Sep => {
+            Tok::Sep(_) => {
                 let judged = simple_command(&std::mem::take(&mut simple), &mut ctx);
                 steps::noted(judged, ctx.steps)?;
             }
@@ -3662,6 +3740,28 @@ mod tests {
         }
         for cmd in ["git grep --only-matching a", "git grep -n a", "git log --oneline", "printf '%s' -v", "test -f a", "test -n a"] {
             assert!(reads_only(cmd, &ws), "{cmd} only reads");
+        }
+    }
+
+    #[test]
+    fn looks_only_adds_the_looks_claude_makes_by_itself() {
+        let (_tmp, ws) = folder();
+        for cmd in [
+            "ls -la", "sed -n 1,80p src/a.rs", "cd src && sed -n '/a/,/b/p' a.rs | head -5", "find . -name '*.rs' | sort | uniq -c", "git branch -a",
+            "git stash list; git remote -v", "sleep 5; tail -3 a.log", "# The list\nls -la", "ls # all\ncat src/a.rs", "ls\n\ncat src/a.rs\n",
+            "# Look\ncd src && cat a.rs", "cd src\ncat a.rs", "# Look\r\nls", "cd ./src; ls ..",
+        ] {
+            assert!(looks_only(cmd, &ws, &ws), "{cmd} only looks");
+        }
+        for cmd in [
+            "sed -i s/a/b/ a.rs", "sed -n 'w out.txt' a.rs", "find . -name a -delete", "find . -exec rm {} +", "sort -o a.txt b.txt", "sort -uo a.txt b.txt",
+            "sort --output=a.txt b.txt", "uniq a.txt b.txt", "git branch new", "git branch -D a", "git tag v1", "git remote add a b", "git stash",
+            "ls > out.txt", "sed -n 1p /etc/hostname", "find / -name a", "./find .", "npm test", "ls; touch a", "# Look\ntouch a", "ls # a\ntouch a",
+            "ls\ntouch a", "cd src | cat ../a.rs", "cd src & cat ../a.rs", "ls a && cd src; cat ../a.rs", "true || cd src; cat ../a.rs",
+            "cd src || cat ../a.rs", "cd src b; cat ../a.rs", "cd src/a.rs; cat a.rs", "cd src/..; cat a.rs",
+            "ls >&1#a; touch a", "# Look\r\ntouch a", "printf -v 'x[1]' 1", "test -v 'x[1]'", "grep -R a .", "git grep --open=less a",
+        ] {
+            assert!(!looks_only(cmd, &ws, &ws), "{cmd} is more than a look");
         }
     }
 
