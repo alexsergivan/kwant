@@ -1,5 +1,5 @@
 //! hook-says-ask: before claude runs a command or calls one of the bot's servers, its hook asks kwnt.
-//! For a call kwnt has a question about the answer is "ask", for any other call there is none.
+//! For a call kwnt has a question about, or refuses, the answer is "ask", for any other call there is none.
 
 use crate::common::*;
 use kwnt::db::{missions::NewTask, models::McpServer, spaces::SpaceId};
@@ -14,6 +14,7 @@ use std::sync::atomic::Ordering;
 struct Turn {
     env: Env,
     token: String,
+    id: String,
 }
 
 /// The bot's own server `name` at `url`. Nothing answers there.
@@ -55,8 +56,48 @@ impl Turn {
         std::fs::create_dir_all(&folder).unwrap();
         let turn = format!("hook-says-ask-{}", uuid::Uuid::new_v4());
         let scope = SelfScope { kwant_id: env.a.clone(), kwant_name: bot.name.clone(), turn_id: Some(turn.clone()), ..Default::default() };
-        let (_, token) = mcp_runtime::prepare_turn_with_opts(&env.state, &bot, Some(turn), Some(folder), Some(scope), opts).await.unwrap();
-        Turn { env, token }
+        let (_, token) = mcp_runtime::prepare_turn_with_opts(&env.state, &bot, Some(turn.clone()), Some(folder), Some(scope), opts).await.unwrap();
+        Turn { env, token, id: turn }
+    }
+
+    /// A turn with a linked folder, `engine-core`, next to the bot's own.
+    async fn linked() -> (Turn, String) {
+        let turn = Turn::start(false, Default::default()).await;
+        let at = turn.link("engine-core").await;
+        std::fs::create_dir_all(format!("{at}/src")).unwrap();
+        std::fs::write(format!("{at}/src/lib.rs"), "fn a() {}\n").unwrap();
+        (turn, at)
+    }
+
+    /// The turns that only read or only note down: a brief, a map and a dry run.
+    async fn reading() -> Vec<Turn> {
+        let purpose = |p: &str| TurnApprovalOpts { purpose: Some(p.into()), ..Default::default() };
+        let dry_run = TurnApprovalOpts { rehearse: Some(Default::default()), ..Default::default() };
+        let mut turns = Vec::new();
+        for opts in [purpose(kwnt::server::dev::tickets::BRIEF_PURPOSE), purpose(kwnt::server::dev::map::draw::MAP_PURPOSE), dry_run] {
+            turns.push(Turn::start(false, opts).await);
+        }
+        turns
+    }
+
+    /// The person said no to `npm install` in this chat.
+    fn said_no(&self) {
+        self.env.state.broker.declined.record(&self.env.a, &format!("turn:{}", self.id), &["sh:npm install".into(), "sh:ls".into()], "card");
+    }
+
+    /// What kwnt answers when claude asks about the call.
+    async fn question(&self, tool: &str, input: &Value, id: &str) -> String {
+        let ask = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "approve", "arguments": {"tool_name": tool, "input": input, "tool_use_id": id}}});
+        let (status, v) = call(&self.env.app, "POST", &format!("/api/mcp/permission/{}", self.token), Some(ask)).await;
+        assert_eq!(status, 200, "{v}");
+        v["result"]["content"][0]["text"].as_str().unwrap().to_string()
+    }
+
+    async fn all_quiet(&self, calls: &[(&str, Value)]) {
+        for (tool, input) in calls {
+            assert_eq!(self.hook(tool, input).await, Value::Null, "{tool} {input}");
+        }
     }
 
     /// Links the folder `name`, next to the bot's own, to the turn.
@@ -108,6 +149,11 @@ impl Turn {
             let card = self.card(tool, input).await;
             assert!(!card[why].is_null(), "the approval, {why}: {tool} {input}: {card}");
         }
+    }
+
+    /// Cards and calls kept on record, whatever became of them.
+    async fn records(&self) -> usize {
+        self.env.state.db.list_approvals(&SpaceId::default_space(), None, Some(&self.env.a)).await.unwrap().len()
     }
 }
 
@@ -234,7 +280,107 @@ async fn a_bots_tier_asks_in_the_approval_only() {
     turn.both("tier_reason", Value::Null, &[bash("touch a.txt")]).await;
 }
 
+#[tokio::test]
+async fn the_hook_says_ask_for_a_change_in_a_linked_folder() {
+    let (turn, at) = Turn::linked().await;
+    let calls = [
+        ("Write", json!({"file_path": format!("{at}/src/new.rs"), "content": "a"})),
+        ("Edit", json!({"file_path": "../engine-core/src/lib.rs", "old_string": "a", "new_string": "b"})),
+        bash(&format!("touch {at}/new.rs")),
+        bash(&format!("cd {at} && git log")),
+        bash(&format!("git -C {at} status")),
+    ];
+    turn.all_ask(&calls).await;
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&at, turn.env.tmp.path().join("folder/side")).unwrap();
+        turn.all_ask(&[("Write", json!({"file_path": "side/src/new.rs", "content": "a"}))]).await;
+    }
+}
+
+/// Until the person writes there again.
+#[tokio::test]
+async fn the_hook_says_ask_for_what_the_person_said_no_to() {
+    let turn = Turn::start(false, Default::default()).await;
+    turn.said_no();
+    for _ in 0..2 {
+        turn.all_ask(&[bash("npm install left-pad"), bash("cd . && npm install")]).await;
+    }
+    turn.env.state.broker.declined.clear(&turn.env.a, &format!("turn:{}", turn.id));
+    turn.all_quiet(&[bash("npm install left-pad")]).await;
+}
+
+#[tokio::test]
+async fn the_hook_says_ask_in_turns_that_only_read() {
+    for turn in Turn::reading().await {
+        turn.all_ask(&[
+            bash("npm test"),
+            bash("ls > list.txt"),
+            bash("cat /etc/hostname"),
+            ("Write", json!({"file_path": "/elsewhere/a.txt", "content": "a"})),
+            ("Read", json!({"file_path": "/elsewhere/a.txt"})),
+            ("Agent", json!({"description": "a", "prompt": "a"})),
+            ("mcp__shop__list_products", json!({"query": "lamps"})),
+        ])
+        .await;
+    }
+}
+
 // Guards, green before the change too
+
+/// What claude looks at by itself stays without a question, in those turns too.
+#[tokio::test]
+async fn the_hook_says_nothing_when_claude_only_looks() {
+    let looks = [
+        bash("ls"),
+        bash("cd . && ls src 2>/dev/null | head -5"),
+        bash("sed -n 1,80p a.txt; find . -name '*.rs' | sort"),
+        bash("git log --oneline -5 -- engine-core"),
+        bash("git branch"),
+        ("Read", json!({"file_path": "a.txt"})),
+        ("ToolSearch", json!({"query": "select:WebFetch"})),
+        ("TaskCreate", json!({"subject": "a", "description": "a"})),
+        ("Skill", json!({"skill": "a"})),
+    ];
+    let (linked, at) = Turn::linked().await;
+    linked.said_no();
+    linked.all_quiet(&looks).await;
+    let there = [
+        bash(&format!("ls {at}/src")),
+        bash(&format!("sed -n 1,5p {at}/src/lib.rs")),
+        bash(&format!("find {at} -name '*.rs'")),
+        ("Read", json!({"file_path": format!("{at}/src/lib.rs")})),
+    ];
+    linked.all_quiet(&there).await;
+    for turn in Turn::reading().await {
+        turn.all_quiet(&looks).await;
+    }
+}
+
+/// The question that follows refuses the call as before: no card, one line on record.
+#[tokio::test]
+async fn a_refused_call_has_no_card_and_one_record() {
+    let (turn, at) = Turn::linked().await;
+    turn.said_no();
+    let (tool, input) = bash("npm install left-pad");
+    let there = json!({"file_path": format!("{at}/new.rs"), "content": "a"});
+    for _ in 0..2 {
+        turn.hook(tool, &input).await;
+        turn.hook("Write", &there).await;
+    }
+    assert_eq!(turn.records().await, 0, "none from the hook");
+    assert!(turn.question(tool, &input, "tu_1").await.contains("already said no"));
+    assert!(turn.question("Write", &there, "tu_2").await.contains("read-only"));
+    assert_eq!(turn.cards().await, 0);
+    assert_eq!(turn.records().await, 1, "the no they gave before");
+
+    let log = kwnt::server::mcp_runtime::RehearseLog::default();
+    let turn = Turn::start(false, TurnApprovalOpts { rehearse: Some(log.clone()), ..Default::default() }).await;
+    let (tool, input) = bash("npm test");
+    turn.hook(tool, &input).await;
+    assert!(turn.question(tool, &input, "tu_1").await.contains("dry run"));
+    assert_eq!((turn.cards().await, log.lock().unwrap().len()), (0, 1));
+}
 
 #[tokio::test]
 async fn the_hook_says_nothing_for_any_other_call() {
@@ -306,11 +452,7 @@ async fn a_call_still_has_one_card() {
     }
     assert_eq!(turn.cards().await, 0, "none from the hook");
     for (i, (tool, input)) in calls.iter().enumerate() {
-        let ask = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-            "params": {"name": "approve", "arguments": {"tool_name": tool, "input": input, "tool_use_id": format!("tu_{i}")}}});
-        let (status, v) = call(&turn.env.app, "POST", &format!("/api/mcp/permission/{}", turn.token), Some(ask)).await;
-        assert_eq!(status, 200, "{v}");
-        let answer = v["result"]["content"][0]["text"].as_str().unwrap();
+        let answer = turn.question(tool, input, &format!("tu_{i}")).await;
         assert!(answer.contains("No one has answered the approval card"), "{tool} {input}: {answer}");
         assert_eq!(turn.cards().await, i + 1, "{tool} {input}");
     }

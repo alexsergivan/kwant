@@ -139,7 +139,8 @@ const NEVER: &[&str] = &[
     "python", "python2", "python3", "node", "deno", "bun", "ruby", "perl", "php", "lua", "osascript", "powershell", "pwsh",
     "awk", "gawk", "rm", "rmdir", "dd", "mkfs", "shred", "truncate", "chmod", "chown", "chgrp", "kill", "pkill", "killall",
     "launchctl", "systemctl", "service", "crontab", "at", "security", "defaults", "find", "make", "npx", "pnpx", "bunx", "uvx",
-    "open", "xdg-open", "ln", "mv", "cp", "tee", "install", "rsync", "scp", "sftp",
+    "open", "xdg-open", "ln", "mv", "cp", "tee", "install", "rsync", "scp", "sftp", "unlink", "dnx", "jbang", "sqlite3", "sqlite",
+    "litecli", "duckdb",
 ];
 
 /// Programs whose subcommand says what they do: the grant names both (`git push`).
@@ -191,7 +192,7 @@ fn shell_key(command: &str, is_kwnt: &dyn Fn(&str) -> bool) -> Option<RiskKey> {
     if program.contains('=') || program.contains('/') || program.starts_with('-') {
         return None;
     }
-    if NEVER.contains(&program) {
+    if NEVER.contains(&program) || super::shell_risk::starts_another(&words) || (program == "go" && words.contains(&"run")) {
         return None;
     }
     if matches!(program, "curl" | "wget") {
@@ -277,6 +278,13 @@ mod tests {
             "git",
             "npx something",
             "xargs rm",
+            "unlink /tmp/x",
+            "dnx dotnetsay",
+            "sqlite3 /tmp/x.db .tables",
+            "caffeinate mariadb demo",
+            "poetry run mariadb demo",
+            "uv run mariadb demo",
+            "go run example.com/tool@latest",
         ] {
             assert_eq!(bash(command), None, "{command}");
         }

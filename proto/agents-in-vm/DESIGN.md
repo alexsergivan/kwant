@@ -142,6 +142,14 @@ included, with hashes only, plus the tool types and `anthropic-beta` values seen
 - **Not covered:** a Claude sign-in (OAuth) turn and the broker's refresh against the real token endpoint (we don't
   refresh-test with the team's sign-ins on this server), and long sessions that compact.
 
+## Claude Code 2.1.358 in the image (Dec 28 2026)
+
+Recorded on a local stand-in API, no real key: `evidence/stand-in-2.1.358.txt`. It sends the same requests as 2.1.354.
+The broker's lists stay as they are. New versions can send `advisor-tool-2026-03-01` and `inline-tools-2026-09-15` when
+Anthropic's feature flags switch them on; a turn in the VM gets no flags, and the broker drops both. The broker also
+checks a tool that a message defines (`tool_addition`) as it checks the `tools` list. For the next version: record it
+the same way, add its evidence file and point `the_image_version_sends_only_what_its_recording_shows` at it.
+
 ## Mac (design only, not in slice 1)
 
 Settings shows the switch disabled with "Coming to Mac later". What a Mac version needs:

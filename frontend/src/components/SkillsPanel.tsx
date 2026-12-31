@@ -489,7 +489,7 @@ export const ActiveSkill: React.FC<{ skill: Skill; initialPending?: boolean }> =
           className="group shrink-0 mt-0.5 max-sm:-ml-0.5 max-sm:-mr-2.5 max-sm:-mt-[11px] max-sm:-mb-[13px] max-sm:pl-0.5 max-sm:pr-2.5 max-sm:py-[13px] disabled:opacity-50 focus-visible:outline-none"
         >
           <span
-            className={`relative block w-8 h-[18px] rounded-full border transition-colors group-focus-visible:outline group-focus-visible:outline-2 group-focus-visible:outline-sky-500 ${
+            className={`relative block w-8 h-[18px] rounded-full border transition-colors group-focus-visible:outline group-focus-visible:outline-2 group-focus-visible:outline-offset-2 group-focus-visible:outline-sky-400 ${
               enabled ? 'bg-sky-600 border-transparent' : 'bg-zinc-800 border-zinc-700'
             }`}
           >
