@@ -211,6 +211,14 @@ Render needs a paid instance, because only those have a disk. On both, copy `KWN
 
 **CasaOS, Umbrel and Coolify:** each has a file in [`deploy/`](deploy). [How to add them](docs/self-hosting.md#render-railway-casaos-umbrel-and-coolify)
 
+### 1-click deploys & package managers
+
+- **Dokploy (1-click):** the official blueprint in `Dokploy/templates` (`kwant`).
+- **Easypanel (1-click):** the official template in `easypanel-io/templates` (`kwant`).
+- **Windows (Winget):** `winget install alexsergivan.kwant`
+- **Windows (Scoop):** `scoop install extras/kwant`
+- **Arch Linux (AUR):** `yay -S kwant-bin` (or `paru -S kwant-bin`)
+
 ### Without Docker: `kwnt setup`
 
 `kwnt setup` installs what kwant needs on this machine: a browser for the bots, Laya and an AI CLI. It asks before each step and never runs `sudo` itself; `--dry-run` shows the plan. [One line per platform](docs/self-hosting.md#without-docker-kwnt-setup)
