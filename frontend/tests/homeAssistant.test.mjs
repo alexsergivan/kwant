@@ -213,7 +213,7 @@ test('approval card: a change to a tool settings file says why, once, and offers
   const file = (extra) => card({ id: 's1', tool_name: 'Write', details: { source: 'claude_builtin', tool: 'Write', kwant_name: 'Wren', outside_folder: false, arguments: { file_path: '.claude/settings.json', content: '{}' }, ...extra } });
   const html = file({ settings_reason: why });
   assert.match(html, /data-settings-note[^>]*>.*Files like this one always ask\./s);
-  assert.doesNotMatch(html, /Always this session/);
+  assert.doesNotMatch(html, /Always allow/);
   assert.match(html, /Allow once/);
   const shell = card({ id: 's2', tool_name: 'execute_shell', details: { source: 'local_shell', tool: 'execute_shell', arguments: { command: 'mkdir .claude' }, settings_reason: why } });
   assert.match(shell, /data-settings-note/);
@@ -223,7 +223,7 @@ test('approval card: a change to a tool settings file says why, once, and offers
   assert.match(file({ tier_reason: 'Trainee asks before it writes' }), /data-tier-reason/);
   const plain = file({});
   assert.doesNotMatch(plain, /data-settings-note/);
-  assert.match(plain, /Always this session/);
+  assert.match(plain, /Always allow in this chat</);
 });
 
 // ---- The sheet

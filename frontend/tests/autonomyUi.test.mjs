@@ -58,7 +58,7 @@ test('a still-open card says so, keeps Allow and Deny, and drops Always', () => 
   // A normal card is unchanged.
   const normal = m.card(m.approvalFromAway(awayItem('pending')));
   assert.match(normal, /Approval needed/);
-  assert.match(normal, /Always this session/);
+  assert.match(normal, /Always allow any command</);
   assert.doesNotMatch(normal, /Still open/);
 });
 
