@@ -302,7 +302,8 @@ test('tab: a new refreshKey (Edit bot or the servers screen closed) loads the sw
   await tick(5);
   assert.equal(a.host.querySelector('[data-tool-switch="srv_shop"]').getAttribute('aria-checked'), 'false');
   const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
-  assert.equal((app.match(/setToolsRefresh\(\(n\) => n \+ 1\)/g) || []).length, 2);
+  // Edit bot, the servers screen, and the way from that screen to Plugins & MCPs
+  assert.equal((app.match(/setToolsRefresh\(\(n\) => n \+ 1\)/g) || []).length, 3);
   a.done();
 });
 
