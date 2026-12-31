@@ -196,6 +196,13 @@ pub fn person_question(text: &str) -> Option<String> {
     questions(last_line(text)).into_iter().rev().find(|q| !is_closer(q)).map(|q| q.trim().to_string())
 }
 
+/// Every question the last line of `text` asks the person, on one line, if it asks any (see
+/// [`asks_the_person`]).
+pub fn person_questions(text: &str) -> Option<String> {
+    let asked: Vec<String> = questions(last_line(text)).into_iter().filter(|q| !is_closer(q)).map(|q| q.trim().to_string()).collect();
+    (!asked.is_empty()).then(|| asked.join(" "))
+}
+
 /// Closing offers that end a finished answer rather than wait for one. Matched on the question
 /// sentence alone, so "Which city are you in? Anything else?" still asks.
 const CLOSERS: &[&str] = &[
@@ -416,6 +423,16 @@ mod tests {
         assert_eq!(person_question("Done.\nWhich city are you in? Anything else?").as_deref(), Some("Which city are you in?"));
         assert_eq!(person_question("Done. Anything else?"), None);
         assert_eq!(person_question("Which week?\nI'll start once you say."), None);
+    }
+
+    #[test]
+    fn every_real_question_of_the_last_line_is_told() {
+        let line = "Which week?\n**Open:** May I publish it? And may I tell the list? Until then it stays a draft. Anything else?";
+        assert_eq!(person_questions(line).as_deref(), Some("**Open:** May I publish it? And may I tell the list?"));
+        for none in ["Done. Anything else?", "Which week?\nI'll start once you say.", "It is at https://example.com/?a=1 now.", ""] {
+            assert_eq!(person_questions(none), None, "{none}");
+            assert!(!asks_the_person(none), "{none}");
+        }
     }
 
     fn after(reply: &str) -> Option<String> {

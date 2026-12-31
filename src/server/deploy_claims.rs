@@ -17,7 +17,7 @@
 //! counts only for something one deploys ("The page is live.") or for an "it" in a reply that
 //! names no episode or post, or that named something one deploys (see [`live_thing`], [`Named`]).
 //!
-//! A claim is an act ("Deployed to production.") or only a state ("Version 5 is live.", see
+//! A claim is an act ("Deployed to production.", "The deploy went through.", "I pushed it live.") or only a state ("Version 5 is live.", see
 //! [`Claim`]). Only a deploy step makes an act true. A state can be true with no deploy in the
 //! turn, when it went live earlier, so the delivery check lets a bot that looked keep one
 //! ([`claims_an_act`]).
@@ -33,6 +33,31 @@ const DOING: &[&str] = &["deploying", "redeploying"];
 /// Done verbs that only ship with a production target after them: "Pushed it to production",
 /// "Shipped to prod", never "I pushed the branch" or "I shipped the fix in this PR".
 const NEEDS_TARGET: &[&str] = &["shipped", "pushed", "released", "published", "promoted", "rolled", "launched"];
+
+/// The deploy itself, for "Deployment complete." and "I ran the deploy." ([`deploy_ended`],
+/// [`ran_a_deploy`]).
+const DEPLOYS: &[&str] = &["deploy", "deployment", "redeploy", "redeployment", "rollout"];
+
+/// What may stand before [`DEPLOYS`] when it is this turn's: "The production deploy". Not "the last
+/// deploy", "the Netlify deploy".
+const THIS_DEPLOYS: &[&str] = &["the", "this", "a", "my", "our", "new", "full", "production", "prod", "site", "website", "app"];
+
+/// How a deploy is said to have ended well: "The deploy is done", "Deployment succeeded".
+const ENDED: &[&str] = &["complete", "completed", "done", "finished", "succeeded", "successful", "worked"];
+
+/// How the bot says it made a deploy happen: "I ran the deploy".
+const RAN: &[&str] = &["ran", "did", "triggered", "finished", "completed", "made"];
+
+/// Verbs that, like [`NEEDS_TARGET`]'s, put a thing live: "I put it live".
+const PUTS: &[&str] = &["put", "took", "made", "brought", "set"];
+
+/// What may follow an act's last word: anything else makes it part of a name ("the deploy script") or
+/// a time ("went through on Monday").
+const AFTER_AN_ACT: &[&str] = &["and", "so", "but", "then", "now", "again", "successfully", "cleanly", "fine", "myself", "already", "just"];
+
+/// ...and after what the bot itself did: "I ran the deploy for the site". Not after "The deploy is
+/// done": "…from CI on every push" says how deploys work.
+const AFTER_ITS_OWN: &[&str] = &["to", "for", "from", "with"];
 
 /// Where a deploy goes, for [`NEEDS_TARGET`]: "to production", "out to prod", "to Fly".
 const TARGETS: &[&str] = &[
@@ -132,6 +157,62 @@ fn ships(w: &[Word], i: usize) -> bool {
         return false;
     }
     after.iter().take(6).position(|x| x.text == "to").is_some_and(|at| after.iter().skip(at + 1).take(3).any(|x| is(x, TARGETS)))
+}
+
+/// The words before `i` in its clause: "The deploy" of "It built, the deploy went through".
+fn clause_before(w: &[Word], i: usize) -> &[Word] {
+    let from = w[..i].iter().rposition(|x| x.stop_after || is(x, JOINS)).map_or(0, |at| at + 1);
+    &w[from..i]
+}
+
+/// The word at `i` ends an act: nothing follows, or nothing that changes what it says
+/// ([`AFTER_AN_ACT`]).
+fn act_ends_at(w: &[Word], i: usize) -> bool {
+    w[i].stop_after || w.get(i + 1).is_none_or(|n| is(n, AFTER_AN_ACT))
+}
+
+/// The bot is who does the verb at `i`: "I ran", "just pushed", or it opens the sentence.
+fn bots_own(w: &[Word], i: usize) -> bool {
+    clause_before(w, i).iter().all(|p| is(p, LEADS)) || w[..i].iter().rev().take(2).any(|p| is(p, SUBJECTS))
+}
+
+/// "Deployment complete.", "The deploy went through.", "The deploy to production is done.": the
+/// deploy at `i` ended well.
+fn deploy_ended(w: &[Word], i: usize) -> bool {
+    if !is(&w[i], DEPLOYS) || !clause_before(w, i).iter().all(|p| is(p, THIS_DEPLOYS) || is(p, LEADS)) {
+        return false;
+    }
+    let mut k = i + 1;
+    if w.get(k).is_some_and(|x| x.text == "to") {
+        k += 1 + w[k + 1..].iter().take_while(|x| is(x, TARGETS) || x.text == "the").count();
+    }
+    k += w[k.min(w.len())..].iter().take_while(|x| is(x, &["is", "has", "now", "just", "also", "already"])).count();
+    match w.get(k) {
+        Some(x) if is(x, ENDED) => act_ends_at(w, k),
+        Some(x) if x.text == "went" => w.get(k + 1).is_some_and(|n| is(n, &["through", "out", "fine", "well"])) && act_ends_at(w, k + 1),
+        _ => false,
+    }
+}
+
+/// "I ran the deploy.", "Triggered a production deploy.": not "I ran the deploy script".
+fn ran_a_deploy(w: &[Word], i: usize) -> bool {
+    let k = i + 1 + w[i + 1..].iter().take_while(|x| is(x, THIS_DEPLOYS) || x.text == "another").count();
+    is(&w[i], RAN) && bots_own(w, i) && w.get(k).is_some_and(|x| is(x, DEPLOYS)) && (act_ends_at(w, k) || is(&w[k + 1], AFTER_ITS_OWN))
+}
+
+/// "I pushed it live.", "Put the new page live": not "I pushed the live preview", "I pushed the
+/// branch and the page is live", or an episode.
+fn put_live(w: &[Word], i: usize, named: Named) -> bool {
+    if !(is(&w[i], NEEDS_TARGET) || is(&w[i], PUTS)) || !bots_own(w, i) {
+        return false;
+    }
+    let Some(live) = w[i + 1..].iter().take(7).position(|x| x.text == "live").map(|at| i + 1 + at) else { return false };
+    let thing = &w[i + 1..live];
+    let plain = !thing.iter().any(|x| x.stop_after || is(x, JOINS) || is(x, LIVE_BEFORE) || is(x, RELATIVES) || is(x, PUBLISHED));
+    let it = thing.iter().all(|x| is(x, PRONOUNS));
+    // "I set live limits", "I made the Live now chip"
+    let named_live = (thing.is_empty() && is(&w[i], PUTS)) || w.get(live + 1).is_some_and(|n| n.text == "now" && !n.stop_after);
+    plain && !named_live && !(it && named.with(&w[..i]).only_published()) && (act_ends_at(w, live) || is(&w[live + 1], AFTER_ITS_OWN) || is(&w[live + 1], &["at", "on"]))
 }
 
 /// What a sentence says is live.
@@ -288,6 +369,9 @@ fn sentence_claims(sentence: &str, named: Named, tried: bool) -> Option<Claim> {
         if is(word, DONE) && ships(&w, i) && (i == start || before.iter().rev().take(2).any(|p| is(p, SUBJECTS))) {
             return Some(Claim::Act);
         }
+        if deploy_ended(&w, i) || ran_a_deploy(&w, i) || put_live(&w, i, named) {
+            return Some(Claim::Act);
+        }
         // "It's live at…", "The site is now live.", "went live", "Now live at…"
         if word.text == "live" && (i == start || prev.is_some_and(|p| is(p, LIVE_BEFORE))) {
             let thing = if i == start { Thing::Unsaid } else { live_thing(before) };
@@ -317,6 +401,35 @@ fn also_deployed(sentence: &str) -> bool {
 /// is live.
 pub fn claims_an_act(reply: &str) -> bool {
     sentences(reply).iter().any(|s| sentence_claims(s, Named::default(), false) == Some(Claim::Act) || also_deployed(s))
+}
+
+/// The hosts `reply` says its work is live at: the ones in the sentences that claim it ("It's live
+/// at https://example.com"), else every address it names. A pull request, a commit or anything
+/// else on a code host is where the work is kept, not where it is live.
+pub fn named_hosts(reply: &str) -> Vec<String> {
+    const CODE_HOSTS: &[&str] = &["github.com", "gitlab.com", "bitbucket.org"];
+    let hosts = |text: &str| -> Vec<String> {
+        let ends = |c: char| c.is_whitespace() || "()<>[]\"'`*|,".contains(c);
+        let addresses = text.split(ends).filter(|a| !super::delivery_check::has_change_link(a));
+        let hosts = addresses.filter_map(|a| super::site_looks::host_of(a.trim_end_matches(['.', ';', ':', '!', '?', '_'])));
+        hosts.filter(|h| !CODE_HOSTS.contains(&h.as_str())).collect()
+    };
+    let claims = |s: &str| sentence_claims(s, Named::default(), false).is_some();
+    let live: Vec<String> = sentences(reply).iter().filter(|s| claims(s)).flat_map(|s| [hosts(s), bare_hosts(s)].concat()).collect();
+    if live.is_empty() { hosts(reply) } else { live }
+}
+
+/// Addresses without `https://` where a sentence says something is live: "example.com is live",
+/// "live on example.com". Only the endings of [`TLDS`], so "index.html is live" names none.
+fn bare_hosts(sentence: &str) -> Vec<String> {
+    let words: Vec<&str> = sentence.split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric())).collect();
+    let among = |i: Option<usize>, set: &[&str]| i.and_then(|i| words.get(i)).is_some_and(|w| set.contains(&w.to_lowercase().as_str()));
+    (0..words.len())
+        .filter(|&i| among(i.checked_sub(1), &["at", "on", "to"]) || among(Some(i + 1), FILLERS))
+        .filter(|&i| !words[i].contains("://") && !words[i].contains('@'))
+        .filter(|&i| words[i].split('/').next().and_then(|h| h.rsplit_once('.')).is_some_and(|(_, last)| TLDS.contains(&last.to_lowercase().as_str())))
+        .filter_map(|i| super::site_looks::host_of(&format!("https://{}", words[i])))
+        .collect()
 }
 
 /// The first sentence of `reply` that says, as done or as being done now, that the bot deployed
@@ -467,6 +580,61 @@ mod tests {
         ] {
             assert!(!claims_an_act(state), "{state}");
             assert!(claimed_deploy(state).is_some(), "still a claim: {state}");
+        }
+    }
+
+    /// More ways to say the bot deployed, each with a near miss that says something else.
+    #[test]
+    fn more_ways_to_say_it_deployed_are_acts() {
+        for act in [
+            "Deployment complete.",
+            "**Deployment complete**",
+            "The deployment is complete.",
+            "Deploy finished successfully.",
+            "The production deploy succeeded.",
+            "The deploy to production is done.",
+            "The deploy went through.",
+            "The build passed and the deploy went through.",
+            "I ran the deploy.",
+            "I've triggered a production deploy.",
+            "Ran the deploy for the site.",
+            "I pushed it live.",
+            "Pushed the new page live.",
+            "I put it live at https://example.com",
+        ] {
+            assert!(claims_an_act(act), "{act}");
+            assert!(claimed_deploy(act).is_some(), "{act}");
+        }
+        for not in [
+            // the noun, a part of a longer name
+            "The deploy script is complete.",
+            "Deployment steps complete.",
+            "The deploy check went through.",
+            "I ran the deploy script.",
+            "I ran the deploy check.",
+            "I pushed the live preview.",
+            "I made the Live now chip smaller.",
+            "This adds turns.set_live_limit to the routes.",
+            "Run the deploy.",
+            // another deploy, or how deploys work
+            "The last deploy went through on Monday.",
+            "The deploy went through on Monday.",
+            "The deploy was complete on Monday.",
+            "Your deploy went through.",
+            "The deploy is done by the pipeline.",
+            "The deploy is done from the main branch on every push.",
+            // no deploy at all
+            "The deploy didn't go through.",
+            "Did the deploy go through?",
+            "Once the deploy is complete, I'll check it.",
+            "I pushed the episode live.",
+            "I uploaded episode 3. I pushed it live.",
+        ] {
+            assert_eq!(claimed_deploy(not), None, "{not}");
+        }
+        // ...and "live" said of the thing itself is only a state
+        for state in ["The page is live.", "I pushed the branch and the page is live.", "The deploy is live.", "I ran the tests. The site is live."] {
+            assert!(!claims_an_act(state) && claimed_deploy(state).is_some(), "{state}");
         }
     }
 
