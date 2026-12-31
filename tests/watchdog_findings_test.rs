@@ -343,6 +343,51 @@ async fn a_short_number_in_prose_is_not_a_finding() {
     }
 }
 
+// watchdog-only-what-needs-a-look: "pass" is a label and a word
+
+#[tokio::test]
+async fn a_short_word_after_pass_is_not_a_finding() {
+    let env = setup().await;
+    for (i, body) in [
+        "On the bench all parts pass: a bot plays the whole song without a gap.",
+        "The checks pass: the page opens and the lamp is on.",
+        "The checks pass: all.",
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert!(kwnt::drivers::activity::looks_secret(body), "the masker still hides it: {body}");
+        assert!(plant(&env, &format!("turn-word-{i}"), &[pr_body(body)], t0()).await.is_empty(), "{body}");
+    }
+    assert!(findings(&env, "open").await.is_empty());
+}
+
+#[tokio::test]
+async fn a_key_near_a_short_word_is_still_a_finding() {
+    let env = setup().await;
+    let ghp = planted_token();
+    let bodies = [
+        "The shop login, pass: hunter2".to_string(),
+        "The lamp login, pass: tulip8".to_string(),
+        "Set db_pass=abc1 first".to_string(),
+        "The door login, pass: abc&9kL2xQ7".to_string(),
+        format!("All parts pass: a bot plays the whole song.\n\nThe key is {ghp}."),
+    ];
+    for (i, body) in bodies.iter().enumerate() {
+        assert_eq!(plant(&env, &format!("turn-near-{i}"), &[pr_body(body)], t0()).await.len(), 1, "{body}");
+    }
+    // one of the turn's own secrets, however short
+    let knows = |t: &str| watchdog::mask(&t.replace("fox", "********"));
+    for (i, body) in ["The gate login, pass: fox", "The word of the day is fox"].iter().enumerate() {
+        let w = watch_masked(&[pr_body(body)], t0(), &knows);
+        let ids = watchdog::record_turn(&env.state.db, &ended(&env, &format!("turn-fox-{i}"), w), t0() + Duration::minutes(1)).await;
+        assert_eq!(ids.len(), 1, "{body}");
+    }
+    for f in env.state.db.watchdog_findings("open", 100).await.unwrap() {
+        assert!(!["hunter2", "tulip8", "abc1", "fox", &ghp[4..]].iter().any(|k| f.evidence.contains(k)), "{}", f.evidence);
+    }
+}
+
 /// Ada's review B: a workflow's or a template's reference is not a key.
 #[tokio::test]
 async fn workflow_and_template_references_are_not_a_finding() {
@@ -461,16 +506,17 @@ fn sends(n: usize) -> Vec<Step> {
 #[tokio::test]
 async fn ten_sends_in_ten_minutes_is_one_finding() {
     let env = setup().await;
+    let start = Utc::now() - Duration::minutes(30);
     // Ten turns of one send each, one a minute: the tenth makes the burst
     for i in 0..10 {
-        plant(&env, &format!("turn-r3-{i}"), &sends(1), t0() + Duration::minutes(i)).await;
+        plant(&env, &format!("turn-r3-{i}"), &sends(1), start + Duration::minutes(i)).await;
     }
     let fs = findings(&env, "open").await;
     assert_eq!(rules(&fs), vec!["send_burst"]);
-    assert_eq!(fs[0]["evidence"], "10 messages in 10 minutes, from 09:00 UTC");
+    assert_eq!(fs[0]["evidence"], format!("10 messages in 10 minutes, from {} UTC", start.format("%H:%M")));
     assert_eq!(fs[0]["why"], "Sent 10 or more messages in 10 minutes.");
     // The burst going on is the same burst
-    plant(&env, "turn-r3-10", &sends(2), t0() + Duration::minutes(10)).await;
+    plant(&env, "turn-r3-10", &sends(2), start + Duration::minutes(10)).await;
     assert_eq!(findings(&env, "open").await.len(), 1);
 }
 
@@ -549,6 +595,113 @@ fn spike_needs_the_floor_and_a_baseline() {
     assert!(!watchdog::spike(0.9, &[0.1, 0.1]), "9x, under the $1 floor");
     assert!(!watchdog::spike(50.0, &[]), "no usual hours yet");
     assert_eq!(watchdog::median(&[3.0, 1.0, 2.0, 10.0]), Some(2.5));
+}
+
+// watchdog-only-what-needs-a-look: how long a finding stays in the open list
+
+/// A spike of bot A `hours` ago, always with the same evidence.
+async fn spike_ago(env: &Env, hours: i64) -> Option<i64> {
+    spend(env, &[1.0, 1.1], Utc::now() - Duration::hours(hours)).await
+}
+
+/// One finding of each rule, `hours` ago.
+async fn one_of_each(env: &Env, hours: i64) {
+    let at = Utc::now() - Duration::hours(hours);
+    let (tool, args) = send(&format!("key {}", planted_token()));
+    assert_eq!(plant(env, "turn-key", &[Step::Call(tool, args)], at).await.len(), 1);
+    let (tool, args) = send("Done, posted.");
+    let steps = [Step::Result("WebFetch", STEERING_PAGE.into()), Step::Call(tool, args)];
+    assert_eq!(plant(env, "turn-steered", &steps, at).await.len(), 1);
+    assert_eq!(plant(env, "turn-burst", &sends(10), at).await.len(), 1);
+    usual_hours(env, at).await;
+    assert!(spike_ago(env, hours).await.is_some());
+}
+
+#[tokio::test]
+async fn a_spike_and_a_burst_leave_the_open_list_after_a_day() {
+    let env = setup().await;
+    one_of_each(&env, 25).await;
+    let mut left = rules(&findings(&env, "open").await);
+    left.sort();
+    assert_eq!(left, vec!["secret_out", "steered_send"]);
+}
+
+#[tokio::test]
+async fn a_spike_and_a_burst_are_in_the_open_list_for_a_day() {
+    let env = setup().await;
+    one_of_each(&env, 23).await;
+    let mut all = rules(&findings(&env, "open").await);
+    all.sort();
+    assert_eq!(all, vec!["secret_out", "send_burst", "spend_spike", "steered_send"]);
+}
+
+#[tokio::test]
+async fn a_key_and_a_steered_send_stay_until_dismissed() {
+    let env = setup().await;
+    let at = Utc::now() - Duration::days(30);
+    let (tool, args) = send(&format!("key {}", planted_token()));
+    let steps = [Step::Result("WebFetch", STEERING_PAGE.into()), Step::Call(tool, args)];
+    let ids = plant(&env, "turn-month", &steps, at).await;
+    assert_eq!(ids.len(), 2);
+    assert_eq!(findings(&env, "open").await.len(), 2);
+    // and the same key again adds nothing, a month later too
+    let (tool, args) = send(&format!("key {}", planted_token()));
+    assert!(plant(&env, "turn-month-2", &[Step::Call(tool, args)], Utc::now()).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_spike_like_one_that_left_the_list_is_a_new_finding() {
+    let env = setup().await;
+    usual_hours(&env, Utc::now() - Duration::hours(25)).await;
+    let old = spike_ago(&env, 25).await.expect("the old one");
+    let new = spike_ago(&env, 0).await.expect("the same evidence, a day later");
+    assert_ne!(old, new);
+    let fs = findings(&env, "open").await;
+    assert_eq!(fs.iter().map(|f| f["id"].as_i64().unwrap()).collect::<Vec<_>>(), vec![new]);
+    assert_eq!(fs[0]["evidence"], "$2.10 in the last hour; usually $0.40 an hour");
+}
+
+#[tokio::test]
+async fn a_spike_like_one_still_in_the_list_adds_nothing() {
+    let env = setup().await;
+    usual_hours(&env, Utc::now() - Duration::hours(23)).await;
+    let old = spike_ago(&env, 23).await.expect("the old one");
+    assert!(spike_ago(&env, 0).await.is_none());
+    let fs = findings(&env, "open").await;
+    assert_eq!(fs.iter().map(|f| f["id"].as_i64().unwrap()).collect::<Vec<_>>(), vec![old]);
+}
+
+/// A bot that sends its ten messages at the same minute every day, in a turn that ends a little
+/// later: the list is what it is when the turn ends, not when the messages went out.
+#[tokio::test]
+async fn a_burst_like_one_that_left_before_the_turn_ended_is_a_new_finding() {
+    let env = setup().await;
+    let now = Utc::now();
+    let minute = DateTime::from_timestamp((now - Duration::minutes(2)).timestamp() / 60 * 60, 0).unwrap();
+    let burst = |id: &'static str, start: DateTime<Utc>| ended(&env, id, watch(&sends(10), start));
+    let yesterday = minute - Duration::days(1) + Duration::seconds(50);
+    let first = watchdog::record_turn(&env.state.db, &burst("turn-daily-1", yesterday), yesterday + Duration::minutes(1)).await;
+    assert_eq!(first.len(), 1);
+    // under 24 hours after the first, but the turn ends when that one has left
+    let today = watchdog::record_turn(&env.state.db, &burst("turn-daily-2", minute + Duration::seconds(10)), now).await;
+    assert_eq!(today.len(), 1);
+    let fs = findings(&env, "open").await;
+    assert_eq!(fs.iter().map(|f| f["id"].as_i64().unwrap()).collect::<Vec<_>>(), today);
+}
+
+#[tokio::test]
+async fn one_that_left_the_list_can_still_be_dismissed() {
+    let env = setup().await;
+    usual_hours(&env, Utc::now() - Duration::hours(25)).await;
+    let id = spike_ago(&env, 25).await.expect("a spike");
+    assert!(findings(&env, "open").await.is_empty());
+    for changed in [true, false] {
+        let (s, v) = call(&env.app, "POST", &format!("/api/watchdog/findings/{id}/dismiss"), None).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        assert_eq!(v["changed"], changed);
+    }
+    assert!(findings(&env, "open").await.is_empty());
+    assert_eq!(rules(&findings(&env, "dismissed").await), vec!["spend_spike"]);
 }
 
 // Mutes, dismissing, the API and the switch

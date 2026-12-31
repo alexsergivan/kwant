@@ -169,11 +169,15 @@ async fn await_reply(ws: &mut WsStream, id: u64) -> Result<Result<Value, Browser
 /// never a form's own field of that name, nor, in the page's own world, the document's form, image
 /// or frame. For those the browser's own answer counts (`past`). Everything else, also what a
 /// page's script keeps on an element, reads as `el.name` does.
+///
+/// A page can answer with its own functions, so a script that goes from one node of it to the next
+/// stops after a fixed number of steps, far more than a real page has (Chrome nests a page's HTML
+/// 512 deep), and then takes the careful side.
 macro_rules! page_reads {
     () => {
         r#"
   function past(el, name) {
-    for (var p = Object.getPrototypeOf(el), d; p && !d; p = Object.getPrototypeOf(p)) d = Object.getOwnPropertyDescriptor(p, name);
+    for (var p = Object.getPrototypeOf(el), d, i = 0; p && !d && i < 100; p = Object.getPrototypeOf(p), i++) d = Object.getOwnPropertyDescriptor(p, name);
     return d && (d.get ? d.get.call(el) : d.value);
   }
   function get(el, name) {
@@ -236,10 +240,13 @@ const CLICKABLES_JS: &str = concat!(r#"function (needle, probe) {"#, page_reads!
   function style(el) { var s = styles.get(el); if (!s) { s = getComputedStyle(el); styles.set(el, s); } return s; }
   // The parent element, also out of a shadow root (to its host); null at a document's top
   function up(el) { return get(el, 'parentElement') || (get(el, 'parentNode') && get(get(el, 'parentNode'), 'host')) || null; }
-  // Whether el or an element around it is fully see-through (opacity 0)
+  // Whether el or an element around it is fully see-through (opacity 0). One that is around
+  // itself can't be read, and neither can what is in it
   function faded(el) {
     if (!el || get(el, 'nodeType') !== 1) return false;
+    if (fades.get(el) === null) throw new Error('around itself');
     if (fades.has(el)) return fades.get(el);
+    fades.set(el, null);
     var f = Number(style(el).opacity) === 0 || faded(up(el));
     fades.set(el, f);
     return f;
@@ -310,9 +317,9 @@ const CLICKABLES_JS: &str = concat!(r#"function (needle, probe) {"#, page_reads!
   }
   // What a label says, without what the fields inside it show (a select's options)
   function wordsOf(label) {
-    var out = '';
+    var out = '', steps = 0;
     (function read(node) {
-      for (var c = get(node, 'firstChild'); c && out.length < 200; c = get(c, 'nextSibling')) {
+      for (var c = get(node, 'firstChild'); c && out.length < 200 && steps++ < 1000; c = get(c, 'nextSibling')) {
         if (get(c, 'nodeType') === 3) out += get(c, 'nodeValue');
         else if (get(c, 'nodeType') === 1 && !run(c, 'matches', FIELDS) && style(c).display !== 'none') { out += ' '; read(c); out += ' '; }
       }
@@ -356,7 +363,7 @@ const CLICKABLES_JS: &str = concat!(r#"function (needle, probe) {"#, page_reads!
     var buttons = 'button,[role=button]', line = '';
     for (var a = el, d = 0; a && d < 6; a = up(a), d++) {
       if (get(a, 'tagName') === 'BODY' || get(a, 'tagName') === 'FORM' || get(a, 'tagName') === 'HTML') break;
-      for (var s = get(a, 'previousSibling'), k = 0; s && k < 8; s = get(s, 'previousSibling')) {
+      for (var s = get(a, 'previousSibling'), k = 0, i = 0; s && k < 8 && i < 1000; s = get(s, 'previousSibling'), i++) {
         if (get(s, 'nodeType') === 3) line = line || lineOf(get(s, 'nodeValue'), true);
         if (get(s, 'nodeType') !== 1) continue;
         k++;
@@ -496,14 +503,15 @@ const CLICKABLES_JS: &str = concat!(r#"function (needle, probe) {"#, page_reads!
     }
     return false;
   }
-  // A listed card around el that is hardly larger than it: the same box
+  // A listed card around el that is hardly larger than it: the same box. So is one with no end to
+  // what is around it: it isn't listed
   function sameAsTile(el, r) {
-    for (var a = up(el); a; a = up(a)) {
+    for (var a = up(el), d = 0; a && d < 2000; a = up(a), d++) {
       if (!tiles.has(a)) continue;
       var q = run(a, 'getBoundingClientRect');
       return q.width * q.height < 2 * r.width * r.height;
     }
-    return false;
+    return d >= 2000;
   }
   // Lists a control that has no name of its own: a field, editor, dropdown or empty box
   function addMade(el, r, root, ox, oy) {
@@ -545,8 +553,12 @@ const CLICKABLES_JS: &str = concat!(r#"function (needle, probe) {"#, page_reads!
     cards.push({ seq: seq++, label: name, old: name, name: name, role: role, kind: 'card', x: p.x, y: p.y, inView: p.inView, onTop: p.onTop, el: el, tier: 1 });
     return true;
   }
+  // Each document and shadow root once
+  var walked = new Set();
   function walk(root, ox, oy) {
     var all;
+    if (walked.has(root) || walked.size >= 10000) return;
+    walked.add(root);
     try { all = run(root, 'querySelectorAll', '*'); } catch (e) { return; }
     for (var i = 0; i < all.length; i++) {
       var el = all[i];
@@ -689,12 +701,13 @@ const REF_JS: &str = concat!(r#"function (ref, probe) {"#, page_reads!(), r#"
   if (!get(el, 'isConnected')) return { ok: false, why: 'it is no longer on the page' };
   var label = item.kind === 'card' ? (reg.cardLabel ? reg.cardLabel(el) : item.label) : reg.labelOf ? reg.labelOf(el) : item.label;
   if (label !== item.label) return { ok: false, why: 'it now reads "' + label + '", not "' + item.label + '"' };
-  // A control shown on hover counts as shown only when nothing around it is see-through either
+  // A control shown on hover counts as shown only when nothing around it is see-through either,
+  // and what is around it has an end
   function seeThrough(node) {
-    for (var a = node; a && get(a, 'nodeType') === 1; a = get(a, 'parentElement') || (get(a, 'parentNode') && get(get(a, 'parentNode'), 'host'))) {
+    for (var a = node, d = 0; a && get(a, 'nodeType') === 1 && d < 2000; a = get(a, 'parentElement') || (get(a, 'parentNode') && get(get(a, 'parentNode'), 'host')), d++) {
       if (Number(getComputedStyle(a).opacity) === 0) return true;
     }
-    return false;
+    return d >= 2000;
   }
   function shown(node, whole) {
     var r = run(node, 'getBoundingClientRect');
@@ -724,6 +737,7 @@ const REF_JS: &str = concat!(r#"function (ref, probe) {"#, page_reads!(), r#"
     // The top-page point: add the offsets of the (same-origin) frames it sits in
     var x = lx, y = ly, frames = [];
     for (var w = win; w !== w.top && w.frameElement; w = w.parent) {
+      if (frames.length >= 100) return { ok: false, why: 'its place on the page can\'t be told' };
       var fr = w.frameElement.getBoundingClientRect();
       x += fr.left; y += fr.top;
       frames.push(w.frameElement);
@@ -826,9 +840,13 @@ const PAYMENT_SIGNALS_JS: &str = concat!(r#"function (needle) {"#, page_reads!()
     var cs = getComputedStyle(el);
     return cs.visibility !== 'hidden' && cs.display !== 'none';
   }
-  var cards = 0, frames = [];
+  var cards = 0, frames = [], walked = new Set();
   function walk(root) {
     var all;
+    if (walked.has(root)) return;
+    // What isn't looked at any more counts as a card field too, so a button asks
+    if (walked.size >= 10000) { cards++; return; }
+    walked.add(root);
     try { all = run(root, 'querySelectorAll', '*'); } catch (e) { return; }
     for (var i = 0; i < all.length; i++) {
       var el = all[i];
@@ -957,10 +975,13 @@ const PAYMENT_SIGNALS_JS: &str = concat!(r#"function (needle) {"#, page_reads!()
         .map(function (n) { return (n || '').replace(/\s+/g, ' ').trim().slice(0, 80); }).filter(Boolean);
     }
   } else {
-    var a = get(document, 'activeElement');
-    try { while (a && get(a, 'shadowRoot') && get(get(a, 'shadowRoot'), 'activeElement')) a = get(get(a, 'shadowRoot'), 'activeElement'); } catch (e) {}
-    try { while (a && get(a, 'tagName') === 'IFRAME' && get(a, 'contentDocument') && get(get(a, 'contentDocument'), 'activeElement')) a = get(get(a, 'contentDocument'), 'activeElement'); } catch (e) {}
-    if (a && a !== get(document, 'body') && a !== get(document, 'documentElement')) {
+    var a = get(document, 'activeElement'), steps = 0;
+    try { while (steps < 100 && a && get(a, 'shadowRoot') && get(get(a, 'shadowRoot'), 'activeElement')) { a = get(get(a, 'shadowRoot'), 'activeElement'); steps++; } } catch (e) {}
+    try { while (steps < 100 && a && get(a, 'tagName') === 'IFRAME' && get(a, 'contentDocument') && get(get(a, 'contentDocument'), 'activeElement')) { a = get(get(a, 'contentDocument'), 'activeElement'); steps++; } } catch (e) {}
+    if (steps >= 100) {
+      // No telling what has the focus: judged as a card field, so Enter asks
+      target = { label: '', kind: 'other', card_field: true, enter_presses: [''] };
+    } else if (a && a !== get(document, 'body') && a !== get(document, 'documentElement')) {
       // A focused button or link is named by what it shows, so Enter or Space on "Place order" reads as that
       var presses = get(a, 'tagName') === 'BUTTON' || get(a, 'tagName') === 'A' || /^(button|link)$/i.test(run(a, 'getAttribute', 'role') || '');
       var shows = presses ? (get(a, 'innerText') || '') : (get(a, 'tagName') === 'INPUT' && /^(submit|button)$/i.test(get(a, 'type') || '') ? get(a, 'value') : '');
@@ -1416,7 +1437,7 @@ pub(crate) const REPLACE_JS: &str = concat!(r#"function (ref, after, text) {"#, 
   if (ref) {
     // Another field may have had the focus before the click and kept it: never empty that one
     var n = f;
-    while (n && n !== want) n = get(n, 'parentNode') || get(n, 'host') || (get(n, 'nodeType') === 9 && get(n, 'defaultView') && get(n, 'defaultView').frameElement);
+    for (var d = 0; n && n !== want; d++) n = d >= 2000 ? null : get(n, 'parentNode') || get(n, 'host') || (get(n, 'nodeType') === 9 && get(n, 'defaultView') && get(n, 'defaultView').frameElement);
     if (!want || !n) return 'clicking ref ' + ref + ' left the focus somewhere else; if the right field has the focus now, leave out ref.';
   }
   if (!f) return 'no field has the focus, and ' + only;
@@ -1505,9 +1526,10 @@ pub const CAPTCHA_PROBE_JS: &str = concat!(r##"(function () {"##, page_reads!(),
     return st.display !== 'none' && st.visibility !== 'hidden' && parseFloat(st.opacity || '1') > 0.05;
   }
   function frameOffset(win) {
-    var x = 0, y = 0;
+    var x = 0, y = 0, n = 0;
     try {
       while (win && win !== window && win.frameElement) {
+        if (n++ >= 100) return null;
         var r = win.frameElement.getBoundingClientRect();
         x += r.left; y += r.top; win = win.parent;
       }
@@ -1518,6 +1540,7 @@ pub const CAPTCHA_PROBE_JS: &str = concat!(r##"(function () {"##, page_reads!(),
     var r = el.getBoundingClientRect();
     if (!visible(el, r)) return null;
     var off = frameOffset(get(el.ownerDocument, 'defaultView'));
+    if (!off) return {kind: kind, offscreen: true, x: 0, y: 0, width: 0, height: 0};
     var left = r.left + off[0], top = r.top + off[1];
     var x = Math.max(0, left), y = Math.max(0, top);
     var w = Math.min(vw, left + r.width) - x, h = Math.min(vh, top + r.height) - y;
@@ -1547,9 +1570,10 @@ pub const CAPTCHA_PROBE_JS: &str = concat!(r##"(function () {"##, page_reads!(),
     }
     return ((get(document, 'body') && get(get(document, 'body'), 'innerText')) || '').trim().length < 1000;
   }
-  var roots = [];
+  var roots = [], seen = new Set(), texts = 0;
   function collect(root, depth) {
-    if (!root || depth > 6) return;
+    if (!root || depth > 6 || roots.length >= 10000 || seen.has(root)) return;
+    seen.add(root);
     roots.push(root);
     var all = run(root, 'querySelectorAll', '*');
     for (var i = 0; i < all.length; i++) {
@@ -1609,7 +1633,7 @@ pub const CAPTCHA_PROBE_JS: &str = concat!(r##"(function () {"##, page_reads!(),
     var root = roots[ri3];
     var walker = run(get(root, 'ownerDocument') || root, 'createTreeWalker', root, NodeFilter.SHOW_TEXT);
     var node;
-    while (!found && (node = walker.nextNode())) {
+    while (!found && texts++ < 1000000 && (node = walker.nextNode())) {
       if (!PHRASES.test(node.nodeValue || '')) continue;
       var c = container(node.parentNode);
       if (c) found = box(/tiktok/i.test(location.hostname) ? 'tiktok' : 'puzzle', c);
@@ -1686,8 +1710,8 @@ pub const CONSENT_REJECT_JS: &str = concat!(r##"(function () {"##, page_reads!()
   function label(el) { return (get(el, 'innerText') || get(el, 'textContent') || run(el, 'getAttribute', 'aria-label') || get(el, 'value') || '').replace(/\s+/g, ' ').trim(); }
   function shown(el) { var r = run(el, 'getBoundingClientRect'); var st = getComputedStyle(el); return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none'; }
   function click(el) { var l = label(el); if (ACCEPT.test(l) && !NEGATED.test(l)) return null; run(el, 'click'); return l || 'reject'; }
-  var roots = [];
-  (function collect(root, d) { if (!root || d > 4) return; roots.push(root);
+  var roots = [], seen = new Set();
+  (function collect(root, d) { if (!root || d > 4 || roots.length >= 10000 || seen.has(root)) return; seen.add(root); roots.push(root);
     var all = run(root, 'querySelectorAll', '*');
     for (var i = 0; i < all.length; i++) { if (all[i].shadowRoot) collect(all[i].shadowRoot, d + 1);
       if (all[i].tagName === 'IFRAME') { try { if (all[i].contentDocument) collect(all[i].contentDocument, d + 1); } catch (e) {} } }
