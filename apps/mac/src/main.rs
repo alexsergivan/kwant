@@ -350,6 +350,10 @@ fn demo_reduce_motion() -> bool {
 }
 
 fn main() {
+    // On Windows claude's hook starts this program with a command of its own: no window then
+    if kwnt::mcp::cli_hooks::answered_hook() {
+        return;
+    }
     fix_path();
     #[cfg(target_os = "linux")]
     fix_nvidia_wayland();

@@ -622,6 +622,10 @@ impl ToolApprover for BriefApprover {
     async fn tier_gate(&self, req: &ToolApprovalRequest) -> Option<String> {
         (!brief_allows(req)).then(|| "a brief turn only reads".into())
     }
+
+    async fn always_asks(&self, req: &ToolApprovalRequest) -> bool {
+        self.inner.always_asks(req).await
+    }
 }
 
 #[cfg(test)]
