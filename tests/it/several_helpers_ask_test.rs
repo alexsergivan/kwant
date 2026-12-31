@@ -137,7 +137,8 @@ async fn a_late_always_allows_that_one_call() {
     let id = env.state.db.list_approvals(&SpaceId::default_space(), Some("waiting"), Some(&bot)).await.unwrap()[0].id.clone();
     let (s, v) = call(&env.app, "POST", &format!("/api/approvals/{id}/resolve"), Some(json!({"decision": "always_allow"}))).await;
     assert_eq!(s.as_u16(), 200, "{v}");
-    wait_for("the resumed turn to end", || async { env.state.turns.active_turns().is_empty() }).await;
+    // The job, not the turn: it is there before the turn is listed, and ends only after the turn's unused yes is dropped
+    wait_for("the resumed turn's job to end", || async { !env.state.turns.has_job(&bot) }).await;
     assert!(v.get("grant_saved").is_none() && kept(&env, &bot).await.is_empty(), "{v}");
     assert!(asks(&turn(&env, &bot), helpers(&bot)).await);
 }
