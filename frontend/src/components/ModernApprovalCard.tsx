@@ -192,6 +192,34 @@ export const builtinView = (approval: PendingApproval) => {
   return { ...base, kind: 'other' as const, command: null, description: null, path: null, change: null, args: formatArgs(args) };
 };
 
+/** An "Always allow" for one chat: its button, and the line above the buttons that says where, for what and until when. */
+export interface ChatAlways {
+  button: string;
+  line: string;
+}
+
+/**
+ * That "Always allow" on a card of one of Claude's own tools without a grant, or null for any other card. It covers far
+ * more than the step on the card, so both say it: every command, every file, else every use of the tool. "Any file" only
+ * when the server keeps one answer for all file tools and says so (`details.always_covers`): an older one keeps just the
+ * tool on the card.
+ */
+export function chatAlways(approval: PendingApproval): ChatAlways | null {
+  const summary = summaryView(approval);
+  const view = localShellView(approval) || mcpView(approval) ? null : builtinView(approval);
+  const tool = view?.tool ?? (summary?.builtin ? summary.tool : null);
+  if (!tool) return null;
+  const who = view?.kwant ?? summary?.kwant ?? 'this bot';
+  const line = (before: string) => `Always allow: in this chat, ${who} won’t ask again before ${before}, until you take it back.`;
+  if (BUILTIN_SHELL.includes(tool)) {
+    return { button: 'Always allow any command', line: `${line('running any command')} Payments still ask.` };
+  }
+  if (BUILTIN_FILE.includes(tool) && approval.details?.always_covers === 'any_file') {
+    return { button: 'Always allow any file', line: line('writing or editing any file') };
+  }
+  return { button: 'Always allow in this chat', line: line('using this tool') };
+}
+
 /**
  * Why the server's payment floor (src/mcp/payment_floor.rs) asked, or null for a card that isn't
  * a payment. A payment always asks, and allowing it covers that one call.
@@ -537,7 +565,6 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
   const builtin = shell || mcp ? null : builtinView(approval);
   const summary = summaryView(approval);
   const name = builtin?.kwant ?? summary?.kwant;
-  const perSession = !!builtin || !!summary?.builtin;
   const waiting = approval.waiting === true;
   const botName = name ?? mcp?.kwant ?? s(approval.details?.kwant_name);
   const payment = paymentReason(approval);
@@ -560,6 +587,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
   const everyTimeNote = asksEveryTimeNote(approval);
   const mayAlways = !waiting && !payment && !alwaysAsk && !homeAlwaysAsk && !settings;
   const offerAlways = (!shell || !!grant) && mayAlways && !everyTimeNote;
+  const inChat = offerAlways && !grant ? chatAlways(approval) : null;
   // 29p: a `waiting` card's turn has stopped, so nobody would hear the reason; plain Deny only there.
   const offerWhy = !waiting;
 
@@ -843,6 +871,13 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
         </p>
       )}
 
+      {/* The widest one there is. Never clamped: how long it lasts and what still asks come last. */}
+      {inChat && (
+        <p className="mt-2 text-meta leading-[18px] text-zinc-400 break-words [overflow-wrap:anywhere]" data-approval-always-line="">
+          {inChat.line}
+        </p>
+      )}
+
       {mayAlways && everyTimeNote && (
         <p className="mt-2 text-meta leading-[18px] text-zinc-400 break-words" data-approval-asks-every-time="">
           {everyTimeNote}
@@ -865,8 +900,8 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
           <span>{waiting ? 'Allow and continue' : 'Allow once'}</span>
         </button>
         {/* 29r: labels never break. On a phone the two share the row in equal halves while both labels fit and
-            the second drops to its own full-width line when they don't (320 px, Away and the Inbox, "Always this
-            session"); no measuring, the wrap does it. From sm up both keep their own width, as before, and a wrapped one fills its line. */}
+            the second drops to its own full-width line when they don't (320 px, Away and the Inbox, "Always allow
+            any command"); no measuring, the wrap does it. From sm up both keep their own width, as before, and a wrapped one fills its line. */}
         <div data-approval-deny-row="" className="flex flex-wrap gap-2">
           <button type="button" disabled={disabled} onClick={() => handleDecision('deny')} className={`${SECONDARY} ${ROW_FIT}`}>
             <X size={14} aria-hidden="true" />
@@ -880,7 +915,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
               title={
                 grant
                   ? alwaysAllowTitle(botName, grant, grantTeam)
-                  : perSession ? 'Allow this tool for this bot in this conversation' : mcp ? `Allow ${appActions(approval)[0] ?? 'this tool'} for this bot in this conversation, also after kwant restarts` : undefined
+                  : inChat ? inChat.line : mcp ? `Allow ${appActions(approval)[0] ?? 'this tool'} for this bot in this conversation, also after kwant restarts` : undefined
               }
               data-approval-always-bot={grant ? '' : undefined}
               // WCAG 2.5.3 (Rigel, Dec 16): the accessible name starts with the visible label, so a voice user saying
@@ -898,7 +933,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
                 // the team, so the visible label says "the team"; aria-label (visible label first) and title keep the team's name.
                 <span className="truncate min-w-0">{grantTeam ? 'Always allow for the team' : `Always allow for ${grantWho(botName, grantTeam)}`}</span>
               ) : (
-                <span className="whitespace-nowrap">{perSession ? 'Always this session' : 'Always allow'}</span>
+                <span className="whitespace-nowrap">{inChat?.button ?? 'Always allow'}</span>
               )}
             </button>
           )}

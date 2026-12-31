@@ -76,7 +76,7 @@ test('a payment card says why it is a payment and offers only Allow once and Den
   assert.match(html, /Payments always ask you, even with approvals off/);
   assert.match(html, /Allow once/);
   assert.match(html, /Deny/);
-  assert.doesNotMatch(html, /Always allow|Always this session/);
+  assert.doesNotMatch(html, /Always allow/);
   assert.match(html, /role="note"/);
 });
 
@@ -106,7 +106,7 @@ test('a paid generation names whose credits it uses, never a price, and offers o
   assert.doesNotMatch(note, /generate_image/);
   assert.doesNotMatch(html, /looks like a payment|\$\d|price/);
   assert.match(html, /Allow once/);
-  assert.doesNotMatch(html, /Always allow|Always this session/);
+  assert.doesNotMatch(html, /Always allow/);
   const picsart = render(fluxTicket({ server: 'picsart', tool: 'picsart_generate', credits: 'Picsart', payment_reason: 'picsart_generate uses your Picsart credits' }));
   assert.match(picsart, /This uses your Picsart credits\.<\/span>/);
   // A credits label without a payment reason is no payment card
@@ -115,14 +115,14 @@ test('a paid generation names whose credits it uses, never a price, and offers o
   assert.match(render(fluxTicket({ credits: '  ' })), /This looks like a payment:/);
 });
 
-test('a payment shown as a Claude tool card also drops Always this session', () => {
+test('a payment shown as a Claude tool card also drops Always allow', () => {
   const html = render({
     id: 'p2',
     tool_name: 'Bash',
     details: { source: 'claude_builtin', tool: 'Bash', arguments: { command: 'stripe charges create --amount 1' }, payment_reason: 'stripe CLI changes something.' },
   });
   assert.match(html, /This looks like a payment:<\/span> stripe CLI changes something\./, 'one full stop, not two');
-  assert.doesNotMatch(html, /Always this session|Always allow/);
+  assert.doesNotMatch(html, /Always allow/);
 });
 
 test('a payment by local shell keeps its command and shows the reason', () => {
@@ -143,7 +143,7 @@ test('cards without payment_reason are unchanged: no payment line, Always button
   ]) {
     const html = render(t);
     assert.doesNotMatch(html, /looks like a payment|role="note"/, t.id);
-    assert.match(html, /Always allow|Always this session/, t.id);
+    assert.match(html, /Always allow/, t.id);
   }
 });
 
@@ -163,10 +163,10 @@ test('a payment card in its summary form (after a reload) shows the reason and n
   assert.match(html, /Ledger<\/strong> wants to run a command/);
   assert.match(html, /This looks like a payment:<\/span> stripe CLI changes something\./);
   assert.match(html, /Allow once/);
-  assert.doesNotMatch(html, /Always this session|Always allow/);
-  // The same summary card without a reason still offers Always this session.
+  assert.doesNotMatch(html, /Always allow/);
+  // The same summary card without a reason still offers Always allow.
   const plain = render({ id: 'n4', tool_name: 'Bash', details: { source: 'summary', tool: 'Bash', summary: 'command: ls' } });
-  assert.match(plain, /Always this session/);
+  assert.match(plain, /Always allow any command</);
 });
 
 // Shaped like BrokerApprover::classified for a turn kwant started on its own (loose ends, Watch).
@@ -225,12 +225,12 @@ test('a card from a turn kwant started offers no "always"; an ordinary card stil
     details: { source: 'claude_builtin', tool: 'Write', arguments: { file_path: '/tmp/x', content: 'x' }, kwant_name: 'Lin', ...extra },
   });
   const plain = render(write());
-  assert.match(plain, /Always this session|Always allow/);
+  assert.match(plain, /Always allow/);
   const started = render(write({ always_ask: true, started_by: 'Watch' }));
-  assert.doesNotMatch(started, /Always this session|Always allow/);
+  assert.doesNotMatch(started, /Always allow/);
   assert.match(started, /Allow once/);
   assert.match(started, />Deny</);
   // 29r: Deny is the only button in its row (it fills the row on its own).
   assert.match(started, /data-approval-deny-row[^>]*>\s*<button[^>]*>(?:(?!<button)[\s\S])*?>Deny<\/span><\/button><\/div>/);
-  assert.doesNotMatch(render(startedTicket({ started_by: 'Watch' })), /Always this session|Always allow/);
+  assert.doesNotMatch(render(startedTicket({ started_by: 'Watch' })), /Always allow/);
 });

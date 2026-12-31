@@ -173,7 +173,9 @@ when the person takes it back:
 |---|---|---|---|
 | **Always allow for \<bot\>** | what the card names: a program with its subcommand (`git push`, `npm install`), a website, or one tool of a connected app (`src/mcp/risk_key.rs`) | every chat and routine of that bot | `always_allowed_risks` |
 | **Always allow for the team**, on a card in a team's chat or a thread of it | the same | every chat and routine of every bot in that team, also bots added later; a bot that leaves the team asks again | `always_allowed_team_risks` |
-| **Always this session**, on a card of a claude tool that names no such thing: several commands in one line, `python3 -c …`, a file change outside its folder | the whole tool, not only this step: any other `Bash` command, or any other file | that bot in that conversation (a thread, else the channel or direct chat); not in a turn kwnt starts on its own | `always_allowed` |
+| **Always allow any command**, on a card of a command that names no such thing: several commands in one line, `python3 -c …` | every command, not only this one: the whole `Bash` tool | that bot in that conversation (a thread, else the channel or direct chat); not in a turn kwnt starts on its own | `always_allowed` |
+| **Always allow any file**, on a card of a file written or edited outside the bot's folder | writing and editing every file: `Write`, `Edit`, `MultiEdit` and `NotebookEdit` | the same as the row above | `always_allowed`, one row named `any file` |
+| **Always allow in this chat**, on a card of any other claude tool | every use of that tool | the same as the row above | `always_allowed` |
 | **Always allow**, on a card of kwnt's own tools, or of an app's tool that a [Flight School](mission-control.md) tier made ask | that tool | the same as the row above | `always_allowed` |
 | **Always allow** on a [production step](dev-mode.md) | that kind of step | that bot in that space, or every bot in the team | `always_allowed_risks`, `always_allowed_team_risks` |
 
@@ -189,9 +191,14 @@ when the person takes it back:
   different actions or one that runs any code or doesn't show for certain what will run, a production
   card about several kinds of step or a call that does more than its step, and a card answered after
   its turn ended.
-  Payments, locks, doors, alarms and production steps also ask over an earlier answer for the tool.
-- "Always this session" is the widest for commands: after it, other commands in that conversation run
-  without a card too. Allow once covers only the one on the card.
+  Payments, locks, doors and alarms also ask over an earlier answer for the tool, and so do production
+  steps in a space with Dev mode on.
+- **The widest are the three for one conversation.** Their line above the buttons says so: where, for
+  what and until when. Allow once covers only the step on the card.
+- **Up to 0.12.48** all three were called "Always this session", and writing and editing files were two
+  answers. One given then covers what it did then: an older `Write` never lets an `Edit` through. The
+  next "Always allow any file" in that conversation takes it in, so one row is left to take back. A card
+  that offers it has `details.always_covers: "any_file"`; one without it keeps only its own tool.
 
 ## "Always allow" on a connected app's tool
 

@@ -411,7 +411,9 @@ bot's approvals are `off`, or `smart` and the server marks the tool `readOnlyHin
    of exports and imports). When the card's `details` carry `grant` (`{kind, target, label}`, `kind`
    is `host`, `program`, `app_tool` or `prod_floor`), it covers that for this kwant in every chat, or
    for every kwant in the team when they also carry `grant_team` (`{id, name}`). Without `grant` it
-   covers that tool in that conversation (the thread, else the channel, else the direct chat). For a
+   covers that tool in that conversation (the thread, else the channel, else the direct chat), or with
+   `always_covers: "any_file"` every tool of claude's that writes files (listed as one row, `tool_name`
+   `any file`). For a
    tool that runs other app actions, it covers only the action on the card. For a payment, a lock,
    door or alarm, or a production step without `grant`, it allows the one call and stores nothing.
    See [approvals.md](approvals.md). The person sees each one, and takes it back, in the bot's
@@ -420,7 +422,8 @@ bot's approvals are `off`, or `smart` and the server marks the tool `readOnlyHin
      `[{"tool_name","conversation","conversation_kind":"thread"|"channel"|"direct"|"unknown","conversation_label","created_at"}]`,
      newest first (`conversation_label` is the thread's title, `#<channel>` or `your chat`). Each row
      has `scope`: `conversation`, or `bot` or `team` for a `grant`. Those two have an `id`, `kind`,
-     `target` and `label`, and `conversation` is null.
+     `target` and `label`, and `conversation` is null. A `conversation` row has a `label` where the
+     tool's name says too little ("running any command", "writing or editing any file").
    - `DELETE /api/kwants/:id/always-allowed` with `{"conversation","tool_name"}` takes back that
      one, with `{"id"}` a `bot` or `team` row (a `team` one for the whole team), with `{}` all of
      them, the team ones that cover this kwant included → `{"revoked": <count>, "always_allowed": [...what is left], "still_allowed"}`.

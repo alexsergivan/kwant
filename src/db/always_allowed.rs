@@ -274,6 +274,29 @@ impl Database {
         Ok(())
     }
 
+    /// Stores an "always allow" that covers what the ones for `covered` did, and those go: one row
+    /// is listed, and taking it back leaves none of them.
+    pub async fn save_always_allowed_for(&self, kwant_id: &str, conversation: &str, name: &str, covered: &[&str]) -> Result<(), DbError> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("INSERT OR IGNORE INTO always_allowed (kwant_id, conversation, tool_name, created_at) VALUES (?, ?, ?, ?)")
+            .bind(kwant_id)
+            .bind(conversation)
+            .bind(name)
+            .bind(Utc::now())
+            .execute(&mut *tx)
+            .await?;
+        for tool in covered {
+            sqlx::query("DELETE FROM always_allowed WHERE kwant_id = ? AND conversation = ? AND tool_name = ?")
+                .bind(kwant_id)
+                .bind(conversation)
+                .bind(tool)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Every stored grant as (bot, conversation, tool), for the broker's start.
     pub async fn all_always_allowed(&self) -> Result<Vec<(String, String, String)>, DbError> {
         Ok(sqlx::query_as("SELECT kwant_id, conversation, tool_name FROM always_allowed").fetch_all(&self.pool).await?)
