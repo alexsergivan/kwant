@@ -212,7 +212,7 @@ describe('in a real browser', { skip, concurrency: 3 }, () => {
   };
 
   // At 360x370 the card is taller than the room, with or without the line: Allow once is partly under the header.
-  for (const [width, height, button] of [[375, 400, 'Allow once'], [360, 370, 'Deny']])
+  for (const [width, height, button] of [[375, 400, 'Allow once'], [360, 400, 'Allow once'], [360, 370, 'Deny']])
     test(`${width}x${height}, the phone’s keyboard is open: the line leaves its room to the card, and is back when it closes`, async (t) => {
       const page = await typing(t, width, height);
       const seen = await look(page);

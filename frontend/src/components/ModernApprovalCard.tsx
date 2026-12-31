@@ -905,8 +905,8 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
             any command"); no measuring, the wrap does it. From sm up both keep their own width, as before, and a wrapped one fills its line.
             In a low window (a phone's keyboard is open) the lower of the two lines is the one in view: there that is Deny. */}
         <div data-approval-deny-row="" className="flex flex-wrap gap-2 [@media(max-height:459.98px)]:flex-wrap-reverse">
-          <button type="button" disabled={disabled} onClick={() => handleDecision('deny')} className={`${SECONDARY} ${ROW_FIT}`}>
-            <X size={14} aria-hidden="true" />
+          <button type="button" disabled={disabled} onClick={() => handleDecision('deny')} className={`${SECONDARY} ${ROW_FIT} [@media(max-height:459.98px)]:max-sm:!px-2`}>
+            <X size={14} aria-hidden="true" className="[@media(max-height:459.98px)]:max-sm:hidden" />
             <span className="whitespace-nowrap">Deny</span>
           </button>
           {offerAlways && (
@@ -927,9 +927,9 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
               // automatic minimum is its label's width capped by its max width, so with max-w-full it still drops to its own
               // line beside Deny when it doesn't fit, then stops at the row and the label ends in an ellipsis (whole name in
               // aria-label and the title).
-              className={`${SECONDARY} ${ROW_FIT}${grant ? ' max-w-full' : ''}`}
+              className={`${SECONDARY} ${ROW_FIT} [@media(max-height:459.98px)]:max-sm:!px-2${grant ? ' max-w-full' : ''}`}
             >
-              <CheckCheck size={14} aria-hidden="true" className="shrink-0" />
+              <CheckCheck size={14} aria-hidden="true" className="shrink-0 [@media(max-height:459.98px)]:max-sm:hidden" />
               {grant ? (
                 // Mira, Dec 16: a team name never fits beside "every bot in" at 320 px, and the line above already names
                 // the team, so the visible label says "the team"; aria-label (visible label first) and title keep the team's name.
