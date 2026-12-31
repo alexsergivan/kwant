@@ -56,6 +56,7 @@
 //! - `LATELINES:<base64 text>`: `STREAMLINES`, but after any `HANGONCE` ([`late_lines_marker`]).
 //! - `HOLDTURN:<tag>` in the current request (not the history): the turn goes on until the test ends it
 //!   ([`end_held`]), as a reply or as a CLI that dies.
+//! - `HOLDAFTER:<tag>`: the same, but after any `CALLTOOL`: the bot goes on once it has the tool's answer.
 //! - `LATEERROR:<base64 text>`: after any `STREAMLINES` and `HANGONCE`, end with that text as claude's
 //!   error result ([`late_error_marker`]); an empty text dies with no result at all.
 //!   `LATEERRONCE:<base64 text>`: once per marker ([`late_error_once_marker`]), so a later turn that has it
@@ -264,15 +265,16 @@ if ll:
         sys.stdout.write(base64.b64decode(ll[-1]).decode())
         sys.stdout.flush()
 # HOLDTURN:<tag>: wait (up to 60 s) until the test writes held-<tag>; "fail" in it: die as FAILTURN does
-hd = re.findall(r"HOLDTURN:([A-Za-z0-9_]+)", req)
-if hd:
-    held = os.path.join(os.path.dirname(out_dir), "held-" + hd[-1])
-    for _ in range(1200):
+def hold(tags):
+    held = os.path.join(os.path.dirname(out_dir), "held-" + tags[-1]) if tags else None
+    for _ in range(1200 if held else 0):
         if os.path.exists(held):
             break
         time.sleep(0.05)
-    if os.path.exists(held) and open(held).read() == "fail":
+    if held and os.path.exists(held) and open(held).read() == "fail":
         sys.exit(3)
+hold(re.findall(r"HOLDTURN:([A-Za-z0-9_]+)", req))
+hold_after = re.findall(r"HOLDAFTER:([A-Za-z0-9_]+)", req)
 # LATEERROR:<base64>: then end with that text as claude's error result; with no text, just die
 le = re.findall(r"LATEERROR:([A-Za-z0-9+/=]*)", prompt)
 if le:
@@ -419,6 +421,7 @@ if m and "--mcp-config" in args:
             reply.append("TOOLERROR")
     except Exception as e:
         reply.append("TOOLFAILED " + type(e).__name__)
+hold(hold_after)
 # ENDERROR:<base64>: LATEERROR, but after the tool call
 ee = re.findall(r"ENDERROR:([A-Za-z0-9+/=]*)", prompt)
 if ee:
@@ -474,7 +477,7 @@ pub fn plan_replies(tag: &str, answers: &[&str]) {
     }
 }
 
-/// Ends the turn that `HOLDTURN:<tag>` holds: it replies, or dies when `fails`.
+/// Ends the turn that `HOLDTURN:<tag>` or `HOLDAFTER:<tag>` holds: it replies, or dies when `fails`.
 pub fn end_held(tag: &str, fails: bool) {
     let root = prompts_dir().parent().unwrap();
     // Moved into place, so the CLI never reads it half written

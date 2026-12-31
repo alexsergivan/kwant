@@ -166,3 +166,6 @@ mod always_allow_app_action_test;
 
 // Groups 5 and 6: a hand-off whose teammate asked in the team chat, not in the hand-off's thread
 mod question_in_the_chat_holds_the_review_test;
+
+// The person's answer on a card counts as their last message in the chat
+mod tap_counts_as_the_last_message_test;
