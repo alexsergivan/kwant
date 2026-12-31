@@ -2050,7 +2050,7 @@ async fn resume_author(
     let job = state.turns.start_job([origin.context_id.clone(), row.id.clone()]);
     let scope = crate::server::routes::scope_for(state, &kwant, channel_id, thread_id, &job, 0).await.ok()?;
     let turn = job.token.clone();
-    crate::server::human_steps::spawn_turn(scope, kwant, prompt, job, Some(origin.turn_id.clone()), false);
+    crate::server::human_steps::spawn_turn(scope, kwant, prompt, job, Some(origin.turn_id.clone()), false, None);
     Some(turn)
 }
 
@@ -3331,6 +3331,52 @@ fn names_a_branch(text: &str) -> bool {
         })
 }
 
+/// The pushes kwant held when `kwant_id` asked something at `asked`: its own and those of every
+/// bot in a team with it, newest first, and the names of those bots by id.
+async fn held_near(
+    state: &AppState,
+    kwant_id: &str,
+    asked: chrono::DateTime<chrono::Utc>,
+) -> Result<(Vec<PrepushRow>, std::collections::HashMap<String, String>), crate::db::DbError> {
+    let mut names: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let Some(space) = state.db.space_of_kwant(kwant_id).await? else { return Ok((Vec::new(), names)) };
+    // The asker, and everyone in a team with it
+    let mut mates = vec![kwant_id.to_string()];
+    for t in state.db.list_teams(&space).await? {
+        let members = serde_json::from_str::<Vec<String>>(&t.member_kwants).unwrap_or_default();
+        if t.lead_kwant_id == kwant_id || members.iter().any(|m| m == kwant_id) {
+            mates.push(t.lead_kwant_id.clone());
+            mates.extend(members);
+        }
+    }
+    for id in &mates {
+        if !names.contains_key(id) {
+            let name = state.db.get_kwant(id).await.ok().flatten().map(|k| k.name).unwrap_or_default();
+            names.insert(id.clone(), name);
+        }
+    }
+    let asked = asked.timestamp_millis() + ASKED_SLACK_MS;
+    let mut held = state.db.prepush_cards(space.as_str(), 200).await?;
+    held.retain(|r| (r.status == BLOCKED || r.status == PREPUSH_FAILED) && r.created_at <= asked && names.contains_key(&r.kwant_id));
+    Ok((held, names))
+}
+
+/// Whether a push kwant holds belongs to a question `kwant_id` asked at `asked` (yes-once-for-the-
+/// same-update). Only looks, and sees more than [`release_on_yes`]: also a question that names the
+/// card or its branch while it asks for something else, since the person then decides about both.
+pub async fn holds_push_in(state: &AppState, kwant_id: &str, question: &str, asked: chrono::DateTime<chrono::Utc>) -> Result<bool, crate::db::DbError> {
+    let (held, names) = held_near(state, kwant_id, asked).await?;
+    let lower = question.to_lowercase();
+    Ok(held.iter().any(|r| {
+        let branch = r.branch.trim().to_lowercase();
+        let named = match branch.contains(['/', '-', '_']) {
+            true => crate::server::waiting::names_branch(&lower, &branch),
+            false => !branch.is_empty() && lower.contains(&format!("`{branch}`")),
+        };
+        named || question.contains(&r.id) || asks_about(question, r, &names[&r.kwant_id]) != (false, false)
+    }))
+}
+
 /// The person answered question `q` with `answer`. When it is a yes to a question a bot asked
 /// about a push kwant holds (a blocked or failed card, by the asker or a bot in a team with it,
 /// made before the question, that the question names), it does exactly what "Push anyway" does
@@ -3345,32 +3391,7 @@ pub async fn release_on_yes(state: &AppState, q: &crate::db::questions::Question
     if !says_go(answer, tapped) {
         return None;
     }
-    let space = state.db.space_of_kwant(&q.kwant_id).await.ok()??;
-    // The asker, and everyone in a team with it
-    let mut mates = vec![q.kwant_id.clone()];
-    for t in state.db.list_teams(&space).await.unwrap_or_default() {
-        let members = serde_json::from_str::<Vec<String>>(&t.member_kwants).unwrap_or_default();
-        if t.lead_kwant_id == q.kwant_id || members.contains(&q.kwant_id) {
-            mates.push(t.lead_kwant_id.clone());
-            mates.extend(members);
-        }
-    }
-    let mut names: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-    for id in &mates {
-        if !names.contains_key(id) {
-            let name = state.db.get_kwant(id).await.ok().flatten().map(|k| k.name).unwrap_or_default();
-            names.insert(id.clone(), name);
-        }
-    }
-    let asked = q.created_at.timestamp_millis() + ASKED_SLACK_MS;
-    let held: Vec<PrepushRow> = state
-        .db
-        .prepush_cards(space.as_str(), 200)
-        .await
-        .ok()?
-        .into_iter()
-        .filter(|r| (r.status == BLOCKED || r.status == PREPUSH_FAILED) && r.created_at <= asked && names.contains_key(&r.kwant_id))
-        .collect();
+    let (held, names) = held_near(state, &q.kwant_id, q.created_at).await.ok()?;
     let mut named: Option<&PrepushRow> = None;
     let mut by_name: Vec<&PrepushRow> = Vec::new();
     // Newest first: the card for the branch's newest held commit

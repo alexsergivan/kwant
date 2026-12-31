@@ -97,6 +97,8 @@ pub struct Held {
     /// 13a: the held turn's declined card or failed last step, which its decided reply (a new
     /// turn, with its own activity) counts like its own.
     pub failed_before: super::delivery_check::FailedBefore,
+    /// Whose question the held turn carried the answer to: the decided reply keeps to its tier too.
+    pub asked_by: Option<Box<super::routes::AskedBy>>,
 }
 
 /// Shared with a turn's save step (see [`TurnOpts`]): whether to hold a reply with open choices,
@@ -1014,6 +1016,7 @@ pub(super) async fn decide(scope: &TurnScope, kwant: &Kwant, held: Held, handove
     opts.delivery_next = held.delivery_next.clone();
     opts.delivery_seen = held.delivery_seen.clone();
     opts.failed_before = held.failed_before;
+    opts.asked_by = held.asked_by.clone();
     opts.for_run = for_run;
     opts.chat_handover = handover;
     let mut extra = json!({"decide_first": {

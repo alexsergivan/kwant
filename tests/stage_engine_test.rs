@@ -366,6 +366,49 @@ async fn kwant_default_walks_plan_then_build() {
     assert_eq!(s, StatusCode::NOT_FOUND, "{v}");
 }
 
+/// A change asked for while the lead still answers something else is started by that message's own
+/// turn, though the lead's reply stands after it in the chat by then.
+#[tokio::test]
+async fn a_change_asked_for_while_the_lead_still_answers_starts_at_its_first_step() {
+    let env = setup().await;
+    let (team_id, channel, _) = team(&env, "se-waits", &[("TLw", "Tech Lead"), ("Bew", "Backend Engineer")]).await;
+    env.state.db.set_team_instructions(&team_id, &coding_instructions()).await.unwrap();
+    let release = env._tmp.path().join("first-may-end");
+    behave("TLw", &format!("WAIT:{}\nIt listens on 8080.", release.display()));
+    say_in(&env, &channel, "@TLw which port does the server use?").await;
+    wait_for("TLw's first turn", || async { prompts_of("TLw").len() == 1 }).await;
+    say_in(&env, &channel, "@TLw fix the login button").await;
+    std::fs::write(&release, "").unwrap();
+    wait_for("TLw's second turn", || async { prompts_of("TLw").len() >= 2 }).await;
+    settle(&env, &channel).await;
+
+    let list = changes(&env, &team_id).await;
+    assert_eq!(list.len(), 1, "the message started its change: {list:?}");
+    assert_eq!(list[0]["title"], "fix the login button");
+    assert_eq!(statuses(&list[0])[0], pair("plan", "now"));
+    let steps = step_prompts("TLw");
+    assert!(steps.first().is_some_and(|p| p.contains("step \"Plan\"")), "{steps:?}");
+}
+
+/// The same request to a bot that isn't the lead stays with that bot: no change starts, so the lead
+/// isn't started on it too.
+#[tokio::test]
+async fn a_change_asked_for_while_another_bot_still_answers_stays_with_that_bot() {
+    let env = setup().await;
+    let (team_id, channel, _) = team(&env, "se-stays", &[("TLv", "Tech Lead"), ("Bev", "Backend Engineer")]).await;
+    env.state.db.set_team_instructions(&team_id, &coding_instructions()).await.unwrap();
+    let release = env._tmp.path().join("first-may-end");
+    behave("Bev", &format!("WAIT:{}\nIt listens on 8080.", release.display()));
+    say_in(&env, &channel, "@Bev which port does the server use?").await;
+    wait_for("Bev's first turn", || async { prompts_of("Bev").len() == 1 }).await;
+    say_in(&env, &channel, "@Bev fix the login button").await;
+    std::fs::write(&release, "").unwrap();
+    wait_for("Bev's second turn", || async { prompts_of("Bev").len() >= 2 }).await;
+    settle(&env, &channel).await;
+    assert!(changes(&env, &team_id).await.is_empty(), "{:?}", changes(&env, &team_id).await);
+    assert!(prompts_of("TLv").is_empty());
+}
+
 /// A step that makes a file stays `now` until the file exists: the next bot's hand-off gets no
 /// block, then once the file is there the list shows the step done and the next bot gets its block.
 #[tokio::test]
@@ -1247,6 +1290,23 @@ async fn a_handoff_to_the_builder_at_specify_skips_no_step() {
     behave("FwL1", "Spec written.\nDone: spec at `specs/001-todo/spec.md`.");
     let c = turn_of(&env, &team_id, &channel, "FwL1", "go on with the spec").await;
     assert_eq!(statuses(&c), spec_kit(2, "now"), "Clarify runs next");
+}
+
+/// lead-hears-who-wasnt-sent: a hand-off refused because an earlier step comes first starts no turn
+/// that tells the lead who wasn't sent, also with keep-going turns on.
+#[tokio::test]
+async fn a_handoff_held_for_an_earlier_step_starts_no_extra_turn() {
+    let env = setup().await;
+    env.state.db.set_setting("keep_going_turns", "2").await.unwrap();
+    let (team_id, channel, _) = four_bot_team(&env, "fw-unsent", "70").await;
+    env.state.db.set_team_framework(&team_id, Some("spec-kit"), Some("before_build")).await.unwrap();
+    behave("FwL70.next", "On the next step now.");
+    behave("FwL70", "Constitution drafted.\nDone: constitution at `.specify/memory/constitution.md`.");
+    turn_of(&env, &team_id, &channel, "FwL70", "add a todo command line app").await;
+    behave("FwL70", "@FwBe70 please write the spec and build the todo app.");
+    turn_of(&env, &team_id, &channel, "FwL70", "go on").await;
+    assert_eq!(refusals(&env, &channel).await, ["Not sent to FwBe70: the Specify comes first (FwL70's step)"]);
+    assert!(prompts_of("FwL70").iter().all(|p| !p.contains("[kwnt: Not sent to ")), "the step's own turn goes on, not the lead");
 }
 
 /// #1780, a turn: Spec Kit, never, Specify now; the person asks the backend bot directly. Its turn
