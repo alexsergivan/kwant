@@ -536,6 +536,7 @@ fn changed(before: &HashMap<String, Row>, now: &HashMap<String, Row>) -> Vec<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::cell::Cell;
 
     /// The real limits, ten thousand times smaller.
@@ -568,6 +569,7 @@ mod tests {
     }
 
     /// Something mounted at `at`, as Linux lists it.
+    #[cfg(unix)]
     fn mount_at(at: &Path) -> String {
         format!("36 35 98:0 / {} rw - fuse.sshfs host:/site rw\n", at.display().to_string().replace(' ', "\\040"))
     }
