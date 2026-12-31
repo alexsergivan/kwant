@@ -32,7 +32,7 @@ async fn the_code_expires_after_ten_minutes_and_the_reply_window_after_six_hours
     let env = setup().await;
     let tg = mock_telegram::shared();
     let bot = tg.bot(100);
-    let (s, v) = call(&env.app, "PUT", &format!("{BASE}/token"), Some(json!({"token": bot.token}))).await;
+    let (s, v) = call(&env.app, "PUT", &format!("{BASE}/token"), Some(json!({"token": bot.token, "accept_risk": true}))).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     let mut events = env.state.event_sender.subscribe();
 

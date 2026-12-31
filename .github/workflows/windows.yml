@@ -241,6 +241,11 @@ jobs:
             Get-Content $err -Tail 40 -ErrorAction SilentlyContinue
             Write-Error "kwnt.exe never answered /api/health"; exit 1
           }
+          # The program claude's hook starts here: with nobody at the address it answers by itself
+          $hook = Join-Path $env:RUNNER_TEMP 'kwnt-hook.curl'
+          'url = "http://127.0.0.1:1/hook"' | Set-Content -Encoding ascii $hook
+          $said = '{}' | & $exe claude-hook $hook
+          if ($LASTEXITCODE -ne 0 -or "$said" -notlike '*"permissionDecision":"ask"*') { Write-Error "kwnt.exe claude-hook said: $said"; exit 1 }
           "/api/health: $health"
           $json = $health | ConvertFrom-Json
           if ($json.app -ne 'kwnt' -or $json.status -ne 'ok') { Write-Error "that isn't kwant's health answer"; exit 1 }
@@ -331,6 +336,16 @@ jobs:
             Write-Error "kwant.exe isn't in $dir after a per-user install"; exit 1
           }
           Get-ChildItem $dir | Format-Table Name, Length
+
+          # The program claude's hook starts here answers by itself with nobody at the address, and ends
+          $hook = Join-Path $env:RUNNER_TEMP 'kwant-hook.curl'
+          $in = Join-Path $env:RUNNER_TEMP 'kwant-hook.in'
+          $said = Join-Path $env:RUNNER_TEMP 'kwant-hook.out'
+          'url = "http://127.0.0.1:1/hook"' | Set-Content -Encoding ascii $hook
+          '{}' | Set-Content -Encoding ascii $in
+          $ask = Start-Process -FilePath $app -ArgumentList @('claude-hook', $hook) -RedirectStandardInput $in -RedirectStandardOutput $said -PassThru
+          if (-not $ask.WaitForExit(30000)) { $ask.Kill(); Write-Error "kwant.exe claude-hook didn't end"; exit 1 }
+          if ((Get-Content $said -Raw) -notlike '*"permissionDecision":"ask"*') { Write-Error "kwant.exe claude-hook said: $(Get-Content $said -Raw)"; exit 1 }
           $shortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\kwant'
           "Start menu: $(Test-Path $shortcut)"
 

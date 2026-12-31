@@ -287,6 +287,55 @@ async fn permission_endpoint_answers_claude_prompts_over_http() {
     assert!(McpClient::connect(&http_server(format!("{base}/api/mcp/permission/gone")), None).await.is_err());
 }
 
+/// A command that would start in a subagent's own git worktree is denied by the hook, before
+/// claude asks; in the bot's folder, for another tool, or in a turn without a folder it goes on.
+#[tokio::test]
+async fn a_claude_command_outside_the_bots_folder_is_denied() {
+    let (state, tmp) = state().await;
+    let base = serve(state.clone()).await;
+    let folder = tmp.path().join("bot");
+    let tree = folder.join(".claude/worktrees/agent-1");
+    std::fs::create_dir_all(folder.join("src")).unwrap();
+    std::fs::create_dir_all(&tree).unwrap();
+    std::fs::write(tree.join(".git"), "gitdir: elsewhere\n").unwrap();
+    for (token, cwd) in [("in-folder", Some(folder.clone())), ("no-folder", None)] {
+        let c = ctx(tmp.path(), Arc::new(FixedApprover(true)));
+        state.mcp_sessions.lock().await.insert(token.into(), PermissionSession::new("k1".into(), "Ada".into(), "t1".into(), c, cwd));
+    }
+    let http = reqwest::Client::new();
+    let hook = |token: &str, event: &str, tool: &str, cwd: Option<&std::path::Path>| {
+        let mut body = json!({"hook_event_name": event, "tool_name": tool, "tool_input": {"command": "git status"}, "tool_use_id": "toolu_1"});
+        if let Some(cwd) = cwd {
+            body["cwd"] = json!(cwd);
+        }
+        let sent = http.post(format!("{base}/api/mcp/permission/{token}/hook")).json(&body).send();
+        async move {
+            let r = sent.await.unwrap();
+            (r.status().as_u16(), r.text().await.unwrap())
+        }
+    };
+    let (status, out) = hook("in-folder", "PreToolUse", "Bash", Some(&tree)).await;
+    assert_eq!(status, 200, "{out}");
+    let out: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(out["hookSpecificOutput"]["hookEventName"], "PreToolUse");
+    assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
+    let why = out["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap();
+    assert!(why.contains("the bot's own folder") && why.ends_with("Nothing ran."), "{why}");
+
+    let goes_on = (204, String::new());
+    let src = folder.join("src");
+    for (token, event, tool, cwd) in [
+        ("in-folder", "PreToolUse", "Bash", Some(folder.as_path())),
+        ("in-folder", "PreToolUse", "Bash", Some(src.as_path())),
+        ("in-folder", "PreToolUse", "Bash", None),
+        ("in-folder", "PreToolUse", "Read", Some(tree.as_path())),
+        ("in-folder", "PostToolUse", "Bash", Some(tree.as_path())),
+        ("no-folder", "PreToolUse", "Bash", Some(tree.as_path())),
+    ] {
+        assert_eq!(hook(token, event, tool, cwd).await, goes_on, "{token} {event} {tool} {cwd:?}");
+    }
+}
+
 /// 21d: claude's hooks for its own tools, through the real route and the real hook command
 /// (`sh -c "curl … || true"` with the payload on stdin, as claude runs it): 3 identical failures
 /// deny the 4th call with the stop text, a different error starts again, an ok clears the call,
@@ -445,6 +494,72 @@ async fn claude_cli_gets_mcp_config_without_secrets_in_argv() {
     let plain = fake_cli_run("claude", None).await;
     assert!(plain.contains("--strict-mcp-config") && !plain.contains("--mcp-config") && !plain.contains("permission-prompt"), "{plain}");
     assert!(plain.contains("--permission-mode default"), "{plain}");
+}
+
+/// The settings claude is started with.
+#[cfg(target_os = "linux")]
+async fn claude_settings(dir: &std::path::Path) -> Value {
+    let out = fake_cli_run("claude", Some(ctx(dir, Arc::new(FixedApprover(true))))).await;
+    let from = out.split_once("--settings ").unwrap_or_else(|| panic!("no settings: {out}")).1;
+    serde_json::Deserializer::from_str(from).into_iter::<Value>().next().unwrap().unwrap()
+}
+
+/// The hooks it runs before a call.
+#[cfg(target_os = "linux")]
+async fn hooks_before_a_call(dir: &std::path::Path) -> Vec<Value> {
+    claude_settings(dir).await["hooks"]["PreToolUse"].as_array().unwrap().clone()
+}
+
+/// The turn's settings say so in words.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn claude_starts_with_hooks_on() {
+    let tmp = tempdir().unwrap();
+    assert_eq!(claude_settings(tmp.path()).await["disableAllHooks"], false);
+}
+
+/// The hook for Bash (the last one that takes it): "ask" when kwnt is slow, answers with an error or
+/// is gone, and nothing when kwnt has no question.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_hook_has_an_answer_of_its_own() {
+    use axum::{http::StatusCode, routing::post, Router};
+    let tmp = tempdir().unwrap();
+    let hook = hooks_before_a_call(tmp.path()).await.pop().unwrap()["hooks"][0]["command"].as_str().unwrap().to_string();
+    let app = Router::new()
+        .route("/quiet/hook", post(|| async { StatusCode::NO_CONTENT }))
+        .route("/error/hook", post(|| async { StatusCode::INTERNAL_SERVER_ERROR }))
+        .route("/slow/hook", post(|| async { tokio::time::sleep(Duration::from_secs(20)).await }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    for (url, asks) in [
+        (format!("{base}/quiet"), false),
+        (format!("{base}/error"), true),
+        (format!("{base}/finished-turn"), true),
+        (format!("{base}/slow"), true),
+        ("http://127.0.0.1:1".to_string(), true),
+    ] {
+        // The turn's own config went with the turn, so the hook gets another; and a shorter wait
+        let curl = kwnt::mcp::cli_hooks::write_curl_config(&tmp.path().join("other"), &url).unwrap();
+        let (before, rest) = hook.split_once("-K '").unwrap();
+        let after = rest.split_once('\'').unwrap().1;
+        let cmd = format!("echo '{{}}' | {{ {before}-K '{}'{after}; }}", curl.path.display()).replace("-m 10 ", "-m 1 ");
+        let out = tokio::process::Command::new("sh").arg("-c").arg(&cmd).output().await.unwrap();
+        assert_eq!(out.status.code(), Some(0), "{cmd}");
+        let answer: Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+        assert_eq!(answer["hookSpecificOutput"]["permissionDecision"], if asks { json!("ask") } else { Value::Null }, "{url}");
+    }
+}
+
+/// The bot's servers have the hook too, kwnt's own tools don't.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_bots_servers_have_the_hook_before_a_call() {
+    let tmp = tempdir().unwrap();
+    let hooks = hooks_before_a_call(tmp.path()).await;
+    let matchers: Vec<&str> = hooks.iter().map(|h| h["matcher"].as_str().unwrap()).collect();
+    assert!(matchers.iter().any(|m| m.contains("mcp__(?!kwnt(?:_tools)?__)")), "{matchers:?}");
 }
 
 /// `ctx()` with its first server at the longest "Give up after" a server may have (30 min).
@@ -612,7 +727,7 @@ async fn grok_cli_reaches_mcp_only_through_kwnts_gateway() {
     let (argv, token, notes, _) = fake_agent_run("grok", Some(ctx(tmp.path(), Arc::new(FixedApprover(true)))), Some(USER_SERVERS)).await;
     assert_eq!(token, "gw-secret-token", "token comes through the env");
     assert!(argv.contains("--allow MCPTool(kwnt__*) --output-format streaming-json"), "{argv}");
-    assert!(!argv.contains("--allow WebFetch") && argv.contains("SchedulerList,WebFetch"), "{argv}");
+    assert!(!argv.contains("--allow WebFetch") && argv.contains("scheduler_list,web_fetch"), "{argv}");
     for secret in ["gw-secret-token", "sk-very-secret", "hdr-secret", "/usr/bin/true", "mcp.example.test"] {
         assert!(!argv.contains(secret), "{secret} in argv: {argv}");
     }
