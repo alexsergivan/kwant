@@ -822,6 +822,10 @@ impl ToolApprover for MapApprover {
     async fn always_asks(&self, req: &ToolApprovalRequest) -> bool {
         self.inner.always_asks(req).await
     }
+
+    async fn refuses(&self, req: &ToolApprovalRequest) -> bool {
+        !map_allows(req)
+    }
 }
 
 #[cfg(test)]

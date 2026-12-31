@@ -7,7 +7,8 @@
 //! ([`TurnWatch`], held by the turn's [`TurnActivity`]); the rules run once the turn has ended
 //! ([`turn_ended`]) and after its cost is booked ([`turn_spent`]). A finding's evidence is short
 //! and masked before it is stored: never the secret itself. A muted (bot, rule) records nothing,
-//! and the same rule records once per turn, burst or hour.
+//! and the same rule records once per turn, burst or hour. A burst or a spike leaves the open list a
+//! day after it happened; the other two stay until somebody dismisses them.
 //!
 //! Person-only API (`auth::person_only`): `GET /api/watchdog/findings`,
 //! `POST /api/watchdog/findings/:id/dismiss` and `POST /api/watchdog/mute`. Stopping the bot is
@@ -306,7 +307,8 @@ fn uuid_shaped(w: &str) -> bool {
 ///
 /// In JSON-escaped text the escaped quotes around a value don't count either (`<token>\` where the
 /// masker stopped at `"`, `\"<token>\"`), an escaped empty value `\"\"` is no key, and neither is
-/// a short plain number ([`short_number`]). watchdog-escaped-placeholders.
+/// a short plain number ([`short_number`]). watchdog-escaped-placeholders. Nor is a plain word of up
+/// to three letters ([`short_word`]). watchdog-only-what-needs-a-look.
 ///
 /// A leading auth scheme word ([`AUTH_SCHEMES`], any case) doesn't count either: the rest after it
 /// is judged the same way, so `"Bearer <token>"` (the masker hides a JSON header's whole quoted
@@ -383,7 +385,7 @@ fn bare_placeholder(v: &str) -> bool {
     if v.chars().all(|c| "xX*.0…".contains(c)) {
         return true;
     }
-    if short_number(v) {
+    if short_number(v) || short_word(v) {
         return true;
     }
     let word = lower.strip_prefix('[').and_then(|r| r.strip_suffix(']')).unwrap_or(&lower);
@@ -405,6 +407,27 @@ fn short_number(v: &str) -> bool {
     (1..=SHORT_NUMBER_MAX).contains(&digits) && (unit.is_empty() || NUMBER_UNITS.contains(&unit))
 }
 
+/// Most letters a plain word may have and still not be a key.
+const SHORT_WORD_MAX: usize = 3;
+
+/// Whether `v` is 1-[`SHORT_WORD_MAX`] lowercase letters and nothing else (`a`, `the`, `all`): prose
+/// after a word that is also a label (`the checks pass: the lamp …`), not a key. The masker hides it
+/// all the same. watchdog-only-what-needs-a-look.
+fn short_word(v: &str) -> bool {
+    (1..=SHORT_WORD_MAX).contains(&v.chars().count()) && v.chars().all(char::is_lowercase)
+}
+
+/// Whether something is glued to the value in `text[from..end]` where the masker stopped
+/// (`abc&9kL2`, `ann:abc@host`), so a short word there may be the start of a real one. Not when its
+/// quotes close there, nor after a sentence's punctuation.
+fn goes_on(text: &str, from: usize, end: usize) -> bool {
+    let rest = &text[end..];
+    if text[..from].chars().next_back().is_some_and(|q| (q == '"' || q == '\'') && rest.starts_with(q)) {
+        return false;
+    }
+    rest.trim_start_matches(|c: char| ",;&)]}\"'`.:!?*".contains(c)).starts_with(|c: char| !c.is_whitespace())
+}
+
 /// One value the masker hid ([`hidden_values`]). Only read to decide, never kept.
 #[derive(Debug, Clone, PartialEq)]
 struct Hidden {
@@ -416,6 +439,8 @@ struct Hidden {
     /// the masker stopped at a space, so they sit in the masked text in clear. For a shape too long
     /// to be a placeholder this runs on to its close, past `value`.
     tail: usize,
+    /// Whether more is glued to it ([`goes_on`])
+    more: bool,
 }
 
 /// `masked` cut at its masks: the texts around them (one more than the masks) and the masks.
@@ -457,7 +482,7 @@ fn hidden_values(plain: &str, masked: &str) -> Option<Vec<Hidden>> {
             let fits = if last { &plain[after..] == next } else { plain[after..].starts_with(next) };
             if fits {
                 // already masked when written: stands for nothing, so it is quiet
-                out.push(Hidden { value: "[redacted]".to_string(), known: false, tail: 0 });
+                out.push(Hidden { value: "[redacted]".to_string(), known: false, tail: 0, more: false });
                 cur = after + next.len();
                 continue;
             }
@@ -532,6 +557,7 @@ fn hidden_values(plain: &str, masked: &str) -> Option<Vec<Hidden>> {
             value: plain[cur..value_end].to_string(),
             known: *mark == crate::mcp::SECRET_MASK,
             tail: (clear_end.unwrap_or(value_end) - end).min(next.len()),
+            more: goes_on(plain, cur, value_end),
         });
         cur = end + next.len();
     }
@@ -542,10 +568,16 @@ fn hidden_values(plain: &str, masked: &str) -> Option<Vec<Hidden>> {
 /// and the turn's masker hides nothing in it alone that the plain masker doesn't (one of the turn's
 /// secrets written inside the shape, `Bearer <secret>`, is hidden as a shape, not as a secret). The
 /// rest after an auth scheme word is compared too: the plain masker hides `"Bearer <secret>"` whole
-/// either way. watchdog-json-bearer-quiet.
+/// either way. watchdog-json-bearer-quiet. A short word that goes on isn't one either.
 fn placeholder(h: &Hidden, masker: &dyn Fn(&str) -> String) -> bool {
     let same = |v: &str| masker(v) == mask(v);
-    !h.known && is_placeholder(&h.value) && same(&h.value) && after_scheme(unwrapped(h.value.trim())).is_none_or(same)
+    let bare = unwrapped(h.value.trim());
+    let rest = after_scheme(bare);
+    !h.known
+        && is_placeholder(&h.value)
+        && !(h.more && short_word(rest.map_or(bare, unwrapped)))
+        && same(&h.value)
+        && rest.is_none_or(same)
 }
 
 /// What R1 makes of a call's text: `None` when everything the masker hid in `plain` (to make
@@ -806,10 +838,10 @@ pub async fn record_turn(db: &Database, t: &TurnEnded, now: DateTime<Utc>) -> Ve
         Err(e) => tracing::warn!(error = %e, "watchdog: could not record a finding"),
     };
     if let Some((at, ev)) = &t.watch.secret {
-        add(db.record_watchdog_finding(&finding(t, SECRET_OUT, t.turn_id.clone(), *at, ev.clone())).await);
+        add(db.record_watchdog_finding(&finding(t, SECRET_OUT, t.turn_id.clone(), *at, ev.clone()), now).await);
     }
     if let Some((at, ev)) = &t.watch.steered_send {
-        add(db.record_watchdog_finding(&finding(t, STEERED_SEND, t.turn_id.clone(), *at, ev.clone())).await);
+        add(db.record_watchdog_finding(&finding(t, STEERED_SEND, t.turn_id.clone(), *at, ev.clone()), now).await);
     }
     if !t.watch.sends.is_empty() {
         for at in &t.watch.sends {
@@ -821,7 +853,7 @@ pub async fn record_turn(db: &Database, t: &TurnEnded, now: DateTime<Utc>) -> Ve
         if let Some((start, n)) = burst(&recent) {
             let ev = format!("{n} messages in {BURST_MINUTES} minutes, from {} UTC", start.format("%H:%M"));
             let at = t.watch.sends.iter().max().copied().unwrap_or(now);
-            add(db.record_watchdog_finding(&finding(t, SEND_BURST, stamp(start), at, ev)).await);
+            add(db.record_watchdog_finding(&finding(t, SEND_BURST, stamp(start), at, ev), now).await);
         }
     }
     found
@@ -850,7 +882,7 @@ pub async fn record_spend(db: &Database, t: &TurnEnded, usd: f64, now: DateTime<
     }
     let usual = median(&hours).unwrap_or(0.0);
     let ev = format!("${last:.2} in the last hour; usually ${usual:.2} an hour");
-    db.record_watchdog_finding(&finding(t, SPEND_SPIKE, hour, now, ev)).await.ok().flatten()
+    db.record_watchdog_finding(&finding(t, SPEND_SPIKE, hour, now, ev), now).await.ok().flatten()
 }
 
 /// The task bot `kwant_id` holds for turn `turn_id`, if any.
@@ -1083,7 +1115,7 @@ mod tests {
         }
         for r in [
             "", "<>", "sk-ant-api03-Zq7RxW2mKp9LtV4nB8cY", "eyJhbGciOiJIUzI1NiJ9.e30.abc", "ghp_Zq7RxW2mKp9LtV4nB8cY3hJ6",
-            "hunter2", "${1bad}", "$", "your-", "tokens", "<a<b>", "sk-xxxxxxxxxxxxxxxx", "`hunter2`", "abc.",
+            "hunter2", "${1bad}", "$", "your-", "tokens", "<a<b>", "sk-xxxxxxxxxxxxxxxx", "`hunter2`", "abcd.",
         ] {
             assert!(!is_placeholder(r), "{r} is not a placeholder");
         }
@@ -1469,6 +1501,43 @@ mod tests {
         assert!(only_placeholders(text, &mask(text)));
         for text in ["token = 12345678 ms", "token = a1b2c3d4e5f6g7h8"] {
             assert!(!only_placeholders(text, &mask(text)), "{text}");
+        }
+    }
+
+    /// watchdog-only-what-needs-a-look: "pass" is a label and a word, so what follows it may be prose.
+    #[test]
+    fn a_word_of_up_to_three_letters_is_no_key() {
+        for p in ["a", "the", "all", "že", "ok.", "`yes`", "\"no\"", "(all"] {
+            assert!(is_placeholder(p), "{p} is a short word");
+        }
+        for r in ["abcd", "All", "ABC", "a1", "a-b", "a b", "ab_", "tulip8"] {
+            assert!(!is_placeholder(r), "{r} is not a short word");
+        }
+        for text in [
+            "On the shelf all lamps pass: a cat sleeps under each one.",
+            "The checks pass: the lamp is on, and the door is shut.",
+            "The checks pass: all.",
+            "(checks pass: yes), next the door",
+            r#"{"pass":"yes","fail":"no"}"#,
+        ] {
+            assert_ne!(mask(text), text, "the masker still hides it: {text}");
+            assert_eq!(real_secret(text, &mask(text), &mask), None, "{text}");
+        }
+    }
+
+    /// A key next to such a word, one that only starts like it, or one the turn knows still raises.
+    #[test]
+    fn a_key_that_starts_like_a_short_word_raises() {
+        for text in [
+            "pass: hunter2", "pass: tulip8", "db_pass=abc1", "pass: abcd", "pass: ABC", "pass: abc&9kL2xQ7", "pass: ab)c9kL2xQ7",
+            "postgres://ann:abc@db.example/lamps", "The checks pass: a lamp is on. pass: tulip8", "pass=the,pass=tulip8",
+            "Authorization: Basic abc,9kL2xQ7",
+        ] {
+            assert!(real_secret(text, &mask(text), &mask).is_some(), "{text}");
+        }
+        let known = |t: &str| mask(&t.replace("fox", crate::mcp::SECRET_MASK));
+        for text in ["pass: fox", "The checks pass: fox.", "The word is fox today", "Authorization: Basic fox"] {
+            assert!(real_secret(text, &known(text), &known).is_some(), "{text}");
         }
     }
 
