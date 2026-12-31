@@ -7,7 +7,7 @@ refuse it.
 
 | Mode | UI label | What happens |
 |---|---|---|
-| `ask` | Ask before running commands | Every tool call outside the bot's folder shows an approval card. |
+| `ask` | Ask before running commands | Commands that can change something show an approval card. So does reading or changing files outside the bot's folder, and using a connected MCP tool. |
 | `smart` (default for new spaces) | Ask only when risky | Ordinary work runs without a card; anything risky or unclear shows the card, with the reason. |
 | `off` | Don’t ask | Everything runs, except what always asks: payments (see [payments.md](payments.md)) and the calls below. |
 
@@ -51,67 +51,80 @@ is refused and recorded as `denied`. Calls that run without a card are recorded 
 person accepts the risk once for the server (0.7.3): see [saved-passwords.md](saved-passwords.md).
 
 **`smart` is a guard against accidents, not a sandbox.** Scripts in the bot's folder (`./run.sh`,
-`bash x.sh`, `python data.py`), `make`, `cargo run`/`cargo build` (build scripts), a bare
-`npm install`/`npm ci` (the packages the project already lists, and their install scripts) and
-`npm run` (package scripts) run without a card, and can do anything the bot's user
-can, including the network and kwnt's own API. That includes a script the bot wrote a moment
-earlier in the same turn. Choose `ask` for bots or folders you don't trust.
+`bash x.sh`, `python data.py`), `make`, `cargo run`/`cargo build` (build scripts), `npm install`
+(install scripts, of a new package too) and `npm run` (package scripts) run without a card, and can
+do anything the bot's user can, including the network and kwnt's own API. That includes a script the
+bot wrote a moment earlier in the same turn. Choose `ask` for bots or folders you don't trust, and
+when you want to see new packages before they're installed. Answer those cards with Allow once: after
+Always allow, later packages can go in without a card.
 
 ## What `smart` runs without a card
 
-- **Shell commands** (claude's `Bash`, API drivers' `execute_shell` in Local mode) that
-  `src/mcp/shell_risk.rs` finds safe in the bot's folder. It is an allowlist and fails closed:
-  only programs it knows run (file and text tools like `ls`, `cat`, `cp`, `mv`, `mkdir`, `sort`,
-  `jq`; build tools like `cargo`, `npm`, `make`, `git` with checks; programs inside the folder,
-  except that a package manager there, like a venv's `v/bin/pip` or `node_modules/.bin/npm`, is
-  judged by its name like any other),
-  and anything else, or anything it can't read confidently, asks. It asks for:
-  - `$`, `$(…)`, backticks, unquoted `( ) { }`, heredocs, newlines, `eval`, `source`, `exec`,
-    shells with `-c`, a pipe into a shell, inline code (`python -c`, `node -e`, …);
-  - wrappers other than `env`, `command`/`builtin` (`-p` too), `nice`, `nohup`, `time`,
-    `timeout`, `setsid`, `stdbuf`, and wrapper options it doesn't know; the wrapped command is
-    judged;
-  - network tools (curl and wget run only for `localhost`/`127.0.0.1` URLs with options from a
-    short list: proxies `-x`/`--proxy`/`--socks*`, config files and `@file` ask), `sudo`/`su`, containers and
-    cloud CLIs, mail senders, process and system tools, credential tools, `xargs`/`parallel`,
+- **Shell commands**, meaning claude's `Bash`, judged by `classify_in` in `src/mcp/shell_risk.rs`.
+  Since 0.12.8 ("lighter approvals", #1712) ordinary work in the space's folders runs. It is still a
+  look at the command as written: it can't catch everything, and what a script or program does inside
+  isn't judged. These run:
+  - reading and changing files in the space's folders (the bot's own folder, its teammates' and the
+    shared workspace), and reading files elsewhere, away from the places listed under **Reads**;
+  - build tools, scripts in the space's folders, and programs kwnt doesn't list;
+  - commands kwnt can't fully read (`$VAR`, `$(…)`, backticks, `( )`, heredocs, several lines) and
+    inline code (`bash -c`, `python -c`, `node -e`). `bash -c "…"` is judged like the command inside
+    it. The rest get a looser look, word by word: they ask when they name a program or module that
+    goes online or to another account, a web or email address, a path outside the space, a password
+    or key, or `$HOME`;
+  - a plain GET or HEAD with `curl` or `wget` to a public address, with no data, file or login sent
+    and the result saved inside the space; also requests to this computer's own dev servers
+    (`localhost:3000`);
+  - everyday local git (`status`, `add`, `commit`, …), and `git clone`, `fetch`, `pull` and
+    `ls-remote`, as long as an address in the command is a public `https` or `http` one without a
+    login in it;
+  - **adding packages to the project.** The package is downloaded and its code runs, npm-style
+    install scripts at once, the others when the project builds or runs: `npm install <pkg>`,
+    `pnpm add`, `yarn add`, `bun add`, `cargo add`, `uv add`, `uv pip install`, `uv pip sync` and
+    `go get`, and `pip install` with a virtual environment's own pip in the space
+    (`.venv/bin/pip`). A package given as a web address asks. Installing or updating what the project
+    already lists runs too (`npm ci`, `yarn`, `cargo update`, …);
+  - a leading `VAR=value`, except names that change which program runs or what it loads (`PATH`,
+    `HOME`, `LD_*`, `NODE_OPTIONS`, `GIT_SSH*`, `*_PROXY`, `NPM_CONFIG_*`, …).
+
+  These ask. kwnt goes by the commands it knows, so these are the usual ones, not every way to do the
+  same thing:
+  - packages: `deno add` and `deno install <pkg>`, `poetry add`, `dotnet add package`,
+    `gem install`, `go install`, `cargo install`, `poetry install`, `pip install` with any other pip
+    (`-r requirements.txt` too), `npm install -g`, `pipx`, `conda`, `brew` and `apt`;
+  - these, which download code and run it at once: `npx`, `bunx`, `uvx`, `npm exec`/`npm x`,
+    `pnpm dlx`, `yarn dlx`, `bun x` wherever the verb sits (so a script named `x` asks as well), starters
+    (`npm create vite`, `npm init vite`; a bare `npm init` or `npm init -y` runs), `deno run` of a URL
+    or `npm:`/`jsr:` spec, and `uv run --with <pkg>`. The one exception is the pinned lookup of the
+    [`modern-web` skill](dev-mode.md);
+  - the usual publish and login commands (`npm publish`, `npm login`, `cargo publish`, `cargo login`,
+    `uv publish`, `poetry publish`, `gem push`, `twine upload`, …);
+  - anything that sends: `curl` and `wget` with data, a file, a login, a proxy, a config file or an
+    option kwnt doesn't know, `ssh`, `scp`, `rsync`, `nc`, mail senders, and a script or program that
+    is given an email address or an outside web address;
+  - the local network, and kwnt itself (see below);
+  - `sudo`/`su`, containers and cloud CLIs, tools that stop processes (`kill`, `pkill`) or
+    change the system (`systemctl`, `crontab`), credential tools, clipboard and screen tools, `xargs`/`parallel`, `eval`, `source`, `exec`, a pipe into a shell, and
     `env`/`printenv` on their own;
-  - `git push`, `fetch`, `pull`, `clone`, `ls-remote`, `archive`, `remote` other than
-    `-v`/`get-url`/`rename`/`remove`, `submodule` other than `status`/`summary`/`init`, any git
-    argument that is a URL or `user@host:path`, and git commands that touch global config or run a
-    command (`rebase -x/--exec`, `--upload-pack`, `ext::`, `grep -O`, …); publish and login
-    commands of npm/pnpm/yarn/bun/cargo/pip/uv/gem/poetry/twine/go; `npx`, `bunx`,
-    `npm exec`/`npm x`, `pnpm dlx`, `yarn dlx`, `bun x` wherever the verb sits (`npm --prefix x
-    exec …` too; a script named `x` asks as well, because `npm run x` looks like `npm x`; any
-    other `npm run` script runs); starters (`npm create vite`, `npm init vite`,
-    `pnpm`/`yarn`/`bun create …`; a bare `npm init` or `npm init -y` runs), `deno run` of a URL
-    or `npm:`/`jsr:` spec, and `uv run --with <pkg>`, because they download and run package code;
-  - adding a package the project doesn't list yet, because it downloads the package and runs
-    its code (npm-style install scripts at once, the others when the project builds):
-    `npm install|i|add <pkg>`, `pnpm add|install <pkg>`, `yarn add <pkg>`,
-    `bun add|install <pkg>`, `deno add|install <pkg>`, `cargo add <crate>` (and `--git`),
-    `uv add <pkg>` (and `-r`), `poetry add <pkg>`, `go get <module>`, `dotnet add package <pkg>`.
-    The verb counts wherever it sits before a `--`, so an option kwnt doesn't know
-    (`npm --loglevel silent install x`) or a workspace (`yarn workspace app add x`) can't hide
-    it; that makes `cargo test add x` ask too. A package name, `user/repo`,
-    `github:…` or a URL counts; a local path (`npm install ./lib`, `cargo add --path ./x`) is
-    judged like any other path. Installing what the project already lists runs without a card:
-    a bare `npm install`/`npm i`/`npm ci`, `pnpm install`, `yarn`/`yarn install`,
-    `bun install`, `deno install`, with only options. pip and poetry always ask: every
-    `pip install` (`pip install -r requirements.txt` too), `uv pip install`, `uv pip sync` and `poetry install`
-    or `add`, even a bare one. So do `gem install`, `go install` and `cargo install` (they
-    install outside the folder, or kwnt can't tell what they add). Updating packages the project
-    already lists (`npm update`, `pnpm up`, `yarn up`, `cargo update`) runs without a card;
-  - `find -exec/-delete`, `sed` scripts beyond print/delete/substitute (`w`, `e`, `-f`), `awk`
-    programs that redirect `print`, pipe, read `ENVIRON` or call `system`/`getline`, and awk
-    options other than `-F`/`-v`; `tar` options that run a program (`--checkpoint-action`,
-    `--to-command`, `-I`, …) or a `host:file` archive; `grep`/`rg` options that run a program
-    (`--pre`) or read a pattern file outside the folder (`-f`, `-e` stuck to its value is read
-    correctly); `sort --compress-program`, `zip -TT`;
-  - `rm -r` of the whole folder or of a wildcard straight under it (`rm -rf ./*`, `rm -rf */`);
-  - any path argument, redirect target or `cd` that resolves outside the folder. Symlinks are
-    followed, also for a plain name (`cat link`) and for links a wildcard could match;
-    relative paths count from the folder after any `cd`; `/dev/null` is fine;
-  - a leading `VAR=value` other than harmless names like `RUST_LOG`, `CI`, `NODE_ENV`.
+  - `git push`, `archive`, `send-email`, a git address over ssh or with a login in it, `remote`
+    other than `-v`/`get-url`/`rename`/`remove`, `submodule` other than `status`/`summary`/`init`,
+    and git commands that change git's config or make it run a command (`-c`, `rebase -x`,
+    `--upload-pack`, `grep -O`, …);
+  - `find -delete`, and options that run another program or write files: `sed` scripts beyond
+    print/delete/substitute, `awk` programs that write, pipe or call `system`, `tar` with
+    `--checkpoint-action`, `--to-command` or `-I`, `rg --pre`, `sort --compress-program`, `zip -TT`,
+    and options kwnt doesn't know of the wrappers `env`, `command`, `nice`, `nohup`, `time`,
+    `timeout`, `setsid` and `stdbuf`;
+  - writing outside the space's folders, `rm` outside the bot's own folder, and `rm -r` of that
+    whole folder or of a wildcard straight under it (`rm -rf ./*`);
+  - a password or key file outside the bot's own folder, read or written. Symlinks are followed, also
+    for links a wildcard could match.
+- **Other engines' commands.** Codex runs its own shell, which kwnt never sees, so no mode shows a
+  card for it: its sandbox keeps writes in the bot's folder and has no network unless the person's
+  own codex config allows it. Grok's shell is refused, because it can't wait for a card, and API
+  engines have no shell. kwnt's own `execute_shell` keeps the stricter rules from before 0.12.8
+  (`classify`: every new package, unknown program, inline code and network call asks), but no engine
+  offers that tool to a bot today. An MCP server's shell tool is judged as an MCP tool.
 - **Reads** (Read, Glob, Grep, LS, NotebookRead) outside the folder, unless they touch:
   - live system data: `/proc`, `/sys`, `/dev`, `/run` (`/proc/self/environ` holds the gateway
     token);
@@ -135,7 +148,8 @@ earlier in the same turn. Choose `ask` for bots or folders you don't trust.
   Known gaps, left as they are: options that follow symlinks (`grep -R`, `rg -L`, `find -L`,
   `ls -R`, `zip -r`) run without a card, so a symlink already in the folder that points out of
   it can be read through them.
-- **MCP tools** the server marks `readOnlyHint: true`. As the MCP spec says, `destructiveHint`
+- **MCP tools** the server marks `readOnlyHint: true`, or whose name starts with a lookup verb (get,
+  list, search, read, fetch, find, query) and has no word that changes, sends or pays. As the MCP spec says, `destructiveHint`
   counts only when `readOnlyHint` is false, so a tool marked both (Home Assistant's reads, like
   GetLiveContext) runs too. That is the server's own claim. If kwnt can't check it, the call asks.
 
@@ -146,17 +160,64 @@ WebFetch to a loopback host (`localhost`, `127.x`, `0.0.0.0`, `[::1]`, …) on k
 decoding `%xx` and working out `..`), shows a card. For WebFetch this holds under `ask` too.
 Other local dev servers (`localhost:3000`, `localhost:5173`) still run.
 
-Writes and edits outside the folder and unknown tools still ask. Under every mode, a Glob whose
+Writes and edits outside the space's folders and unknown tools still ask. Under every mode, a Glob whose
 `pattern` is absolute, starts with `~` or contains `..` counts as a read outside the folder.
 
 ## "Always this session"
 
 Under `ask` and `smart`, "Always this session" on a claude tool's card allows that tool (e.g. all
 `Bash`) for that bot and conversation, also after kwnt restarts (table `always_allowed`), until the
-person takes it back (`DELETE /api/kwants/:id/always-allowed`, see [mcp-api.md](mcp-api.md)). Under `smart`, API drivers'
-`execute_shell` is remembered the same way, per conversation; under `ask` it covers that one
-command only. Neither covers a payment or a Home Assistant lock, door or alarm, and "Always this
-session" on such a card allows that one call.
+person takes it back (`DELETE /api/kwants/:id/always-allowed`, see [mcp-api.md](mcp-api.md)). It doesn't cover a
+payment or a Home Assistant lock, door or alarm: "Always this session" on such a card allows that one
+call.
+
+## "Always allow" on a connected app's tool
+
+It covers that tool for the bot in every chat and routine, or for every bot in the team when the
+card is in a team's chat. A tool that runs other actions is different (`src/mcp/app_actions.rs`):
+
+- `COMPOSIO_MULTI_EXECUTE_TOOL` runs the app actions in its arguments, so the answer covers the one
+  action on the card ("using Gmail: fetch emails"), kept as `<tool>#<action>`. A later call runs
+  without a card only when every action in it is covered. A call with several different actions, or
+  one whose actions kwnt can't read for certain, offers no "Always allow".
+- A tool that runs any code (a workbench, a remote shell) never offers one. Nor does a tool whose call
+  doesn't show for certain what will run: a saved recipe (`COMPOSIO_EXECUTE_RECIPE`), a request to any
+  connected app (`COMPOSIO_PROXY_EXECUTE`), Zapier's `execute_zapier_read_action` and
+  `execute_zapier_write_action`. An answer an older version kept for one of these covers nothing.
+- An answer given for the whole tool in an older version goes on covering only actions that surely just
+  read (get, list, fetch, search, read or find right after the app's name, and no word that changes
+  anything). Settings list it as "reading from your connected apps".
+
+Such a card has `details.app_actions` (the actions in words) and, when no answer can be kept,
+`details.asks_every_time`: `several_actions`, `unclear` or `any_code`. An `always_allow` sent
+anyway allows that one call.
+
+A card with a reason and no `app_actions` names the kind of step and the server, then what the call
+itself says, in quotes: "send a DELETE request through Composio to “Gmail”"
+(`frontend/src/appSteps.ts`). A request whose `endpoint` is a whole address names its host, as a browser
+reads it: "to “api.example.com”, with the “Gmail” sign-in". Both cards show it in an "address" row; one that
+isn't surely a path or a readable address is called "an unclear address". The words in quotes are the bot's: cleaned to one plain line and cut. A new
+name in `HIDES_STEPS` needs its words there too. The small "Waiting for your OK" card with a reason has
+"Show details".
+
+## "Yes, and don't ask again" on a question
+
+This allows no tool. A bot that asks (`ask_user`) before it updates something already public can say
+what in the optional `update` field: `{name, address, yes_choice, tests}`. After two yeses in a row
+for the same address, tapped on the card in the same team (or, outside a team, to the same bot), the
+next card's `meta` has an `offer`. `POST /api/questions/:id/answer` with `{"choice", "always": true}`
+then answers it and saves the standing yes, or neither (`409` with `code: "standing_yes_refused"`,
+and the card stays open). It is kept as kind `update` in `always_allowed_team_risks` or
+`always_allowed_risks`, listed and taken back like the others.
+
+From then on the bot still asks, and kwant answers with one line in the chat (`kind:
+"standing_yes_used"`): no card and no notification. kwant can't check the address, nor most tests: it
+goes by what the bot says, so the line shows the address and what the bot said about the tests.
+A standing yes ends 30 days after the tap. The person is asked as before when it costs money
+or can't be undone, the bot (or a check of kwant's own) says a test failed or didn't finish, kwant holds a push the question names, it was used
+5 times in 24 hours, or the turn is a customer's, a guest's or one kwant started by itself. Where the
+person's yes on a bot's card finishes a step of a project, kwant's answer doesn't. The rules are in
+`src/server/standing_yes.rs`.
 
 ## A no stays a no
 

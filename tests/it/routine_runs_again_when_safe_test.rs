@@ -16,7 +16,7 @@ use std::sync::atomic::Ordering;
 const DIED: &str = "its model stopped without an answer";
 
 /// Claude's lines for one step, and how it ended.
-fn step(id: &str, tool: &str, input: Value, failed: Option<&str>) -> [Value; 2] {
+pub(crate) fn step(id: &str, tool: &str, input: Value, failed: Option<&str>) -> [Value; 2] {
     [
         json!({"type": "assistant", "message": {"id": format!("msg_{id}"), "content": [{"type": "tool_use", "id": id, "name": tool, "input": input}]}}),
         json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": id, "is_error": failed.is_some(), "content": failed.unwrap_or("done")}]}}),
@@ -24,7 +24,7 @@ fn step(id: &str, tool: &str, input: Value, failed: Option<&str>) -> [Value; 2] 
 }
 
 /// A step that isn't known to only read.
-fn script(id: &str) -> [Value; 2] {
+pub(crate) fn script(id: &str) -> [Value; 2] {
     step(id, "Bash", json!({"command": "./report.sh"}), None)
 }
 
@@ -39,7 +39,7 @@ fn reads(tag: &str) -> Vec<Value> {
 }
 
 /// Bot A's routine, started now, in `channel` or in its direct chat. Returns its id.
-async fn start_in(env: &Env, instructions: &str, channel: Option<&str>) -> String {
+pub(crate) async fn start_in(env: &Env, instructions: &str, channel: Option<&str>) -> String {
     let body = json!({"kwant_id": env.a, "name": "Digest", "instructions": instructions, "channel_id": channel,
         "schedule": {"type": "daily", "time": "09:00", "tz": "Europe/Kyiv"}});
     let (s, r) = call(&env.app, "POST", "/api/routines", Some(body)).await;
@@ -54,7 +54,7 @@ async fn start(env: &Env, instructions: &str) -> String {
     start_in(env, instructions, None).await
 }
 
-fn statuses(runs: &[RoutineRun]) -> Vec<&str> {
+pub(crate) fn statuses(runs: &[RoutineRun]) -> Vec<&str> {
     runs.iter().map(|r| r.status.as_str()).collect()
 }
 

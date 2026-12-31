@@ -1815,7 +1815,7 @@ async fn answer_file_chooser(
         return Err(("failed", "No file was chosen.".to_string()));
     }
     let ids: Vec<String> = if open.multiple { ids } else { ids.into_iter().take(1).collect() };
-    let attachments = super::attachments::check_uploads(state, &ids).await.map_err(|e| {
+    let attachments = super::attachments::check_uploads(state, &ids, None).await.map_err(|e| {
         tracing::warn!("file chooser: check_uploads refused the answer: {}", e);
         file_chooser_failed()
     })?;

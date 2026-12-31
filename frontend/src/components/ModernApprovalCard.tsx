@@ -11,7 +11,8 @@ import { ProdFloorCard } from './dev/ProdFloorCard';
 import { DENY_REASON_MAX } from '../away';
 import { leaveToIme } from '../ime';
 import { plainPath } from '../paths';
-import { GRANT_KINDS, grantParts, grantText, type GrantKind, type GrantPart } from '../alwaysAllowed';
+import { appStep, type AppStep } from '../appSteps';
+import { GRANT_KINDS, andList, grantParts, grantText, type GrantKind, type GrantPart } from '../alwaysAllowed';
 import { GrantWords } from './GrantWords';
 
 export interface PendingApproval {
@@ -287,9 +288,21 @@ export function approvalAction(approval: PendingApproval): string {
   if (builtin) return toolAction(builtin.tool);
   const summary = summaryView(approval);
   if (summary) return toolAction(summary.tool);
+  const actions = appActions(approval);
+  // Every one is named: a hidden one could be a send or a delete (Mira)
+  if (actions.length) return `use ${actions.length > 3 ? `${actions.length} app actions: ` : ''}${andList(actions)}`;
+  const step = hiddenStep(approval);
+  if (step) return step.parts.map((p) => p.text).join('');
   const home = homeView(approval);
   if (home) return homePhrase(home, 'base');
   return mcp ? toolAction(mcp.tool, mcp.server || null) : toolAction(approval.tool_name);
+}
+
+/** The sentence, in parts, of a call that asks every time because the server can't name what it runs (appSteps.ts), or null for any other. */
+function hiddenStep(approval: PendingApproval): AppStep | null {
+  const why = asksEveryTime(approval);
+  const mcp = why ? mcpView(approval) : null;
+  return why && mcp && !appActions(approval).length ? appStep(mcp.server, mcp.tool, mcp.raw, why) : null;
 }
 
 /** Why a change to a bot's tool settings asks, in the server's words (src/mcp/tool_settings.rs), or null for any other card. */
@@ -318,6 +331,28 @@ function homeFacts(raw: unknown): Array<[string, string]> {
   if (typeof a.color === 'string' && a.color) out.push(['Colour', a.color]);
   out.push(['In', 'Home Assistant']);
   return out;
+}
+
+/** Why a card for an app tool that runs other actions offers no "Always allow" (the server's `details.asks_every_time`, app_actions.rs). */
+const ASKS_EVERY_TIME: Record<string, string> = {
+  any_code: 'This tool can run any code, so it asks every time. Always allow isn’t offered for it.',
+  several_actions: 'Always allow isn’t offered here: it covers one action at a time, and this does several.',
+  unclear: 'It isn’t clear exactly what this will do, so it asks every time. Check the details before you allow it.',
+};
+function asksEveryTime(approval: PendingApproval): string | null {
+  const why = approval.details?.asks_every_time;
+  return typeof why === 'string' && why ? why : null;
+}
+/** That sentence, or null when the card may offer Always allow. A reason this app doesn't know still hides the button. */
+export function asksEveryTimeNote(approval: PendingApproval): string | null {
+  const why = asksEveryTime(approval);
+  return why ? ASKS_EVERY_TIME[why] ?? ASKS_EVERY_TIME.unclear : null;
+}
+
+/** The app actions a call runs, as the server names them (`details.app_actions`: "Gmail: fetch emails"); empty for any other call. */
+export function appActions(approval: PendingApproval): string[] {
+  const a = approval.details?.app_actions as unknown;
+  return Array.isArray(a) ? a.filter((x): x is string => typeof x === 'string' && !!x.trim()).map((x) => x.trim()) : [];
 }
 
 /** The 26f note: these never get "Always allow". */
@@ -522,7 +557,9 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
   // on your computer too (the server keeps it now); without a grant, today's rules.
   const grant = grantOf(approval);
   const grantTeam = grant ? grantTeamOf(approval) : null;
-  const offerAlways = (!shell || !!grant) && !waiting && !payment && !alwaysAsk && !homeAlwaysAsk && !settings;
+  const everyTimeNote = asksEveryTimeNote(approval);
+  const mayAlways = !waiting && !payment && !alwaysAsk && !homeAlwaysAsk && !settings;
+  const offerAlways = (!shell || !!grant) && mayAlways && !everyTimeNote;
   // 29p: a `waiting` card's turn has stopped, so nobody would hear the reason; plain Deny only there.
   const offerWhy = !waiting;
 
@@ -533,11 +570,15 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
   // A browser click bolds the page it appended, never an " on " inside the button's label ("Turn on alerts").
   const click = home ? null : browserClick(approval);
   // Home Assistant: bold the device, never the "on" of "turn on" (design §3.3).
-  const on = mcp && !summary && !home && !click ? / on (.+)$/.exec(action) : null;
+  // A call that hides its steps comes in parts: the bot's own words in it are never searched, so never bold.
+  const step = mcp && !summary && !click ? hiddenStep(approval) : null;
+  const on = mcp && !summary && !home && !click && !step && !appActions(approval).length ? / on (.+)$/.exec(action) : null;
   // 26f marks lock/door/alarm calls with `home_always_ask` (`always_ask` stays the started-by turn's
   // field). Only a Home Assistant card gets the lock note, as a second guard.
   const lockNote = !!home && homeAlwaysAsk;
-  const what: React.ReactNode = home?.target ? (
+  const what: React.ReactNode = step ? (
+    step.parts.map((p, i) => (p.service ? <strong key={i} className="font-semibold text-zinc-50">{p.text}</strong> : <React.Fragment key={i}>{p.text}</React.Fragment>))
+  ) : home?.target ? (
     <>
       {home.base} <strong className="font-semibold text-zinc-50">{home.target}</strong>
       {home.rest ? ` ${home.rest}` : ''}
@@ -547,77 +588,6 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
       {action.slice(0, action.length - click.page.length - 4)} on <strong className="font-semibold text-zinc-50">{click.page}</strong>
     </>
   ) : click ? action : on ? <>{action.slice(0, on.index)} on <strong className="font-semibold text-zinc-50">{on[1]}</strong></> : action;
-
-  // Lighter approvals part 3: the bot carried on without this step and the card stays answerable until expires_at.
-  if (waiting && approval.expires_at) {
-    const until = untilClock(approval.expires_at);
-    const command = shell ? shell.command : builtin?.kind === 'shell' ? builtin.command : '';
-    return (
-      <div
-        data-approval-card={approval.id}
-        data-approval-waiting-row=""
-        role="group"
-        aria-labelledby={`apc-${approval.id}-h apc-${approval.id}-s`}
-        tabIndex={-1}
-        className="kw-focus my-3 max-w-2xl rounded-xl border border-sky-500/30 bg-sky-950/20 p-3 text-zinc-100"
-      >
-        <div className="flex items-start gap-2.5">
-          <span className="mt-0.5 shrink-0 inline-flex h-7 w-7 items-center justify-center rounded-full bg-sky-500/15 text-sky-300" aria-hidden="true">
-            <Clock size={15} />
-          </span>
-          <div className="min-w-0 flex-1">
-            <div className="flex items-baseline gap-2">
-              <h3 id={`apc-${approval.id}-h`} className="min-w-0 flex-1 text-ui font-semibold text-zinc-50">
-                Waiting for your OK
-              </h3>
-              {time && (
-                <time dateTime={approval.asked_at} className="shrink-0 text-meta text-muted tabular-nums">
-                  {time}
-                </time>
-              )}
-            </div>
-            <p id={`apc-${approval.id}-s`} className="mt-0.5 text-ui leading-5 text-zinc-200 break-words" data-approval-summary="">
-              {bot} wants to {what}
-            </p>
-            {command && (
-              <p className="mt-1.5 rounded-md bg-ink/[.04] px-2 py-1 font-mono text-meta leading-[18px] text-zinc-300 truncate" title={command} data-approval-waiting-command="">
-                {command}
-              </p>
-            )}
-            <p className="mt-1 text-meta leading-[18px] text-zinc-400">
-              {botName ?? 'The bot'} carried on without this step.{until ? ` You can answer until ${until}.` : ''} Allow runs it now.
-            </p>
-          </div>
-        </div>
-        <div className="mt-2.5 flex gap-2 sm:justify-end">
-          <button type="button" disabled={disabled} onClick={() => handleDecision('deny')} aria-label="Skip this step" className={`${SECONDARY} flex-1 sm:flex-none`}>
-            <X size={14} aria-hidden="true" />
-            <span className="whitespace-nowrap">Skip</span>
-          </button>
-          <button
-            type="button"
-            disabled={disabled}
-            onClick={() => handleDecision('allow_once')}
-            data-approval-allow=""
-            className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] px-4 rounded-lg bg-ok-soft hover:bg-ok/25 text-ui font-semibold text-ok transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-ink disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            <Check size={15} aria-hidden="true" />
-            <span className="whitespace-nowrap">Allow</span>
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  const facts: Array<[string, string]> = home
-    ? homeFacts(mcp?.raw)
-    : mcp
-    ? keyFacts(mcp.raw)
-    : builtin?.kind === 'file' && builtin.path
-      ? [['path', builtin.path]]
-      : builtin && 'args' in builtin
-        ? keyFacts((approval.details?.arguments ?? approval.details?.input) as unknown)
-        : [];
 
   // What the details disclosure holds: the raw call, for the person who wants to check it.
   const details: React.ReactNode = shell ? (
@@ -656,9 +626,96 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
   ) : (
     <>
       <p className="font-mono text-meta leading-[18px] text-zinc-500 break-words [overflow-wrap:anywhere]">{approval.tool_name}</p>
-      <pre className={`${PRE} text-zinc-300`}>{JSON.stringify(approval.details, null, 2)}</pre>
+      <pre className={`${PRE} text-zinc-300`}>{formatArgs(approval.details) || '{}'}</pre>
     </>
   );
+
+  // Where a request through Composio goes: on both cards without opening anything, never clamped (appSteps.ts cuts it).
+  const address = step?.address ? (
+    <dl className="mt-2" data-approval-address="">
+      <div className="flex gap-2 text-ui leading-5 min-w-0">
+        <dt className="shrink-0 text-muted">address</dt>
+        <dd className="min-w-0 text-ink break-words [overflow-wrap:anywhere]">
+          {/* Breaks after a slash where it can, so an id stays whole */}
+          {step.address.split(/(\/+)/).map((x, i) => <React.Fragment key={i}>{x}{i > 1 && i % 2 === 1 && <wbr />}</React.Fragment>)}
+        </dd>
+      </div>
+    </dl>
+  ) : null;
+
+  // Lighter approvals part 3: the bot carried on without this step and the card stays answerable until expires_at.
+  if (waiting && approval.expires_at) {
+    const until = untilClock(approval.expires_at);
+    const command = shell ? shell.command : builtin?.kind === 'shell' ? builtin.command : '';
+    return (
+      <div
+        data-approval-card={approval.id}
+        data-approval-waiting-row=""
+        role="group"
+        aria-labelledby={`apc-${approval.id}-h apc-${approval.id}-s`}
+        tabIndex={-1}
+        className="kw-focus my-3 max-w-2xl rounded-xl border border-sky-500/30 bg-sky-950/20 p-3 text-zinc-100"
+      >
+        <div className="flex items-start gap-2.5">
+          <span className="mt-0.5 shrink-0 inline-flex h-7 w-7 items-center justify-center rounded-full bg-sky-500/15 text-sky-300" aria-hidden="true">
+            <Clock size={15} />
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-baseline gap-2">
+              <h3 id={`apc-${approval.id}-h`} className="min-w-0 flex-1 text-ui font-semibold text-zinc-50">
+                Waiting for your OK
+              </h3>
+              {time && (
+                <time dateTime={approval.asked_at} className="shrink-0 text-meta text-muted tabular-nums">
+                  {time}
+                </time>
+              )}
+            </div>
+            <p id={`apc-${approval.id}-s`} className="mt-0.5 text-ui leading-5 text-zinc-200 break-words" data-approval-summary="">
+              {bot} wants to {what}
+            </p>
+            {address}
+            {command && (
+              <p className="mt-1.5 rounded-md bg-ink/[.04] px-2 py-1 font-mono text-meta leading-[18px] text-zinc-300 truncate" title={command} data-approval-waiting-command="">
+                {command}
+              </p>
+            )}
+            <p className="mt-1 text-meta leading-[18px] text-zinc-400">
+              {botName ?? 'The bot'} carried on without this step.{until ? ` You can answer until ${until}.` : ''} Allow runs it now.
+            </p>
+            {/* A step the server can't vouch for: the call itself, closed at every width (Mira) */}
+            {everyTimeNote && details && <ApprovalDetails phone>{details}</ApprovalDetails>}
+          </div>
+        </div>
+        <div className="mt-2.5 flex gap-2 sm:justify-end">
+          <button type="button" disabled={disabled} onClick={() => handleDecision('deny')} aria-label="Skip this step" className={`${SECONDARY} flex-1 sm:flex-none`}>
+            <X size={14} aria-hidden="true" />
+            <span className="whitespace-nowrap">Skip</span>
+          </button>
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => handleDecision('allow_once')}
+            data-approval-allow=""
+            className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] px-4 rounded-lg bg-ok-soft hover:bg-ok/25 text-ui font-semibold text-ok transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-ink disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            <Check size={15} aria-hidden="true" />
+            <span className="whitespace-nowrap">Allow</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const facts: Array<[string, string]> = home
+    ? homeFacts(mcp?.raw)
+    : mcp
+    ? keyFacts(mcp.raw).filter(([k]) => !(k === 'name' && step?.name))
+    : builtin?.kind === 'file' && builtin.path
+      ? [['path', builtin.path]]
+      : builtin && 'args' in builtin
+        ? keyFacts((approval.details?.arguments ?? approval.details?.input) as unknown)
+        : [];
 
 
   return (
@@ -707,6 +764,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
         </>
       )}
 
+      {address}
       {facts.length > 0 && (
         <dl className="mt-2 space-y-1" data-approval-facts="">
           {facts.map(([k, v]) => (
@@ -785,6 +843,12 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
         </p>
       )}
 
+      {mayAlways && everyTimeNote && (
+        <p className="mt-2 text-meta leading-[18px] text-zinc-400 break-words" data-approval-asks-every-time="">
+          {everyTimeNote}
+        </p>
+      )}
+
       {/* Allow on a row of its own, first; Deny and Always allow share the row under it. On a wider
           screen they sit in one row, right-aligned, with Allow last. Local shell approvals are never
           remembered, a late answer only lets that one call run, and a payment or a turn kwant
@@ -816,7 +880,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
               title={
                 grant
                   ? alwaysAllowTitle(botName, grant, grantTeam)
-                  : perSession ? 'Allow this tool for this bot in this conversation' : mcp ? 'Allow this tool for this bot in this conversation, also after kwant restarts' : undefined
+                  : perSession ? 'Allow this tool for this bot in this conversation' : mcp ? `Allow ${appActions(approval)[0] ?? 'this tool'} for this bot in this conversation, also after kwant restarts` : undefined
               }
               data-approval-always-bot={grant ? '' : undefined}
               // WCAG 2.5.3 (Rigel, Dec 16): the accessible name starts with the visible label, so a voice user saying

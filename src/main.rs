@@ -193,6 +193,10 @@ pub enum PackCommand {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // On Windows claude's hook starts this program with a command of its own
+    if kwnt::mcp::cli_hooks::answered_hook() {
+        return Ok(());
+    }
     let cli = Cli::parse();
     // Before logging starts: stdout carries the MCP protocol
     if let Some(Commands::McpEchoServer { server_name, home_tools, media_tools }) = &cli.command {

@@ -558,7 +558,7 @@ def home_personas(root):
 TEAM_TILES = [
     ("handoff", "They hand work on", "One bot answers, then hands the next step to a teammate with an @mention.",
      "clip-handoff-poster-640.webp"),
-    ("shield", "They ask before risky steps", "A git push or an unknown command shows the exact command first. Payments always ask.",
+    ("shield", "They ask before risky steps", "A git push or sending data to a website shows the exact command first. Payments always ask.",
      "clip-approval-poster-640.webp"),
     ("check", "“Done” means checked", "A card turns Verified only after a check by kwant, a teammate or you, and keeps the receipt.",
      "thumb-v090-review-inbox-640.webp"),
@@ -647,8 +647,8 @@ PERSONAS = {
                    "A bot that didn’t write the pull request reviews it. A card turns Verified only after a check by kwant, a teammate or you. You merge.")],
         "packs": ["coding"], "packs_h": "The Coding pack.", "methods": True,
         "works_h": "Bring your own agents and keys.", "works": CODING_WORKS,
-        "safe_line": "On Ask only when risky, a git push, a network call, an unknown command or a change outside the bot’s "
-                     "folder shows the exact command: Allow once, Always allow or Deny.",
+        "safe_line": "On Ask only when risky, a git push, sending data to a website, npx or a change outside the space’s "
+                     "folders shows the exact command: Allow once, Always allow or Deny.",
         "safe_packs": ["coding"],
         "safe_extra": "Pushes to main, deploys and other production steps ask first, unless you pressed Always allow "
                       "for that kind of step.",
