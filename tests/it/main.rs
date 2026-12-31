@@ -72,6 +72,7 @@ mod a_mark_keeps_the_table_test;
 mod deleted_chats_test;
 
 // Group 8: approvals
+mod several_helpers_ask_test;
 mod tool_settings_ask_test;
 
 // Group 7: hand-offs between bots
@@ -80,6 +81,7 @@ mod waiting_hand_off_keeps_its_place_test;
 
 // Group 8: which message a turn answers
 mod waiting_message_test;
+mod message_once_in_a_long_chat_test;
 
 // Group 4: signing in
 mod cloud_signin_test;
@@ -167,3 +169,6 @@ mod always_allow_app_action_test;
 
 // Groups 5 and 6: a hand-off whose teammate asked in the team chat, not in the hand-off's thread
 mod question_in_the_chat_holds_the_review_test;
+
+// Groups 5 and 6: a finished hand-off that ends with a question, and what waits for its result
+mod repeated_question_stops_no_one_test;

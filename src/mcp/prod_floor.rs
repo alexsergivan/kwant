@@ -911,15 +911,28 @@ pub(crate) fn step_reason(words: &[&str], ctx: &DevCtx, remote: bool, whole: boo
 }
 
 /// [`step_reason`] as `shell_risk::beyond_steps` asks for it: for each program of a command in
-/// turn, with a push that names no branch judged by every branch in `heads` (where it may run), or
-/// by the one a `git switch` in its folder went to. `named`: the kinds of step the card names; one of
-/// another kind isn't covered, whatever made the card miss it.
-pub(crate) fn step_finder(ctx: DevCtx, heads: Vec<Option<String>>, whole: bool, named: Vec<FloorKind>) -> Box<crate::mcp::shell_risk::Floored> {
+/// turn. `named`: the kinds of step the card names; one of another kind isn't covered, whatever made
+/// the card miss it.
+///
+/// A push that names no branch is judged by the branch of the folder it runs in (`branch_at`), or by
+/// the one a `git switch` there went to, and by every branch in `heads` (those of its card). Unless
+/// each step of the line runs only when the one before worked (`chained`), it may also run in any
+/// folder the line has been in. Where the branch can't be told, it isn't covered.
+pub(crate) fn step_finder(ctx: DevCtx, heads: Vec<Option<String>>, whole: bool, named: Vec<FloorKind>, chained: bool, branch_at: impl Fn(&Path) -> Option<String> + 'static) -> Box<crate::mcp::shell_risk::Floored> {
+    use crate::mcp::shell_risk::{Runs, UNREADABLE};
     // The branches a push may go from, and the one of the folder the line is in, once a switch told it
     let heads = std::cell::RefCell::new(heads);
-    let here = std::cell::RefCell::new(None::<Option<String>>);
-    let lost = std::cell::Cell::new(false);
-    Box::new(move |words, remote| {
+    let here = std::cell::RefCell::new(None::<(PathBuf, Option<String>)>);
+    let seen = std::cell::RefCell::new(Vec::<PathBuf>::new());
+    let (lost, unsure) = (std::cell::Cell::new(false), std::cell::Cell::new(false));
+    Box::new(move |words, runs| {
+        let (remote, folder) = match runs {
+            Runs::Here(folder) => (false, folder),
+            Runs::Elsewhere => (true, None),
+        };
+        if let Some(folder) = folder.filter(|f| !seen.borrow().iter().any(|s| s == f)) {
+            seen.borrow_mut().push(folder.to_path_buf());
+        }
         // Whatever is set in front of it, and by its path too, a switch moves the next push
         let set = words.iter().take_while(|w| crate::mcp::shell_risk::assignment(w).is_some()).count();
         let (program, a) = words[set..].split_first().filter(|_| !remote).map_or(("", &[][..]), |(p, a)| (git_word_of(p), a));
@@ -932,25 +945,119 @@ pub(crate) fn step_finder(ctx: DevCtx, heads: Vec<Option<String>>, whole: bool, 
             if git_restores(a) {
                 return None;
             }
-            if let Some(head) = git_switches_to(a, &ctx) {
+            let spelled = switch_spelled_out(a);
+            if let Some(head) = git_switches_to(&spelled.iter().map(String::as_str).collect::<Vec<_>>(), &ctx) {
+                let head = head.filter(|_| !may_not_switch(&spelled));
                 if !heads.borrow().contains(&head) {
                     heads.borrow_mut().push(head.clone());
                 }
+                // `git switch -`, also for a push from a folder below
+                unsure.set(unsure.get() || head.is_none());
                 // The other folder can be this one (`-C .`)
-                *here.borrow_mut() = (!elsewhere).then_some(head);
+                *here.borrow_mut() = folder.filter(|_| !elsewhere).map(|f| (f.to_path_buf(), head));
                 return None;
             }
             if git_moves_push(a) {
                 lost.set(true);
             } else if lost.get() && pushes_head(a) {
-                return Some(Err(crate::mcp::shell_risk::UNREADABLE.into()));
+                return Some(Err(UNREADABLE.into()));
             }
         }
-        let heads = here.borrow().clone().filter(|_| !elsewhere).map_or_else(|| heads.borrow().clone(), |head| vec![head]);
+        let switched = here.borrow().clone().filter(|(at, _)| !elsewhere && folder == Some(at)).map(|(_, head)| head);
+        let mut heads = switched.clone().map_or_else(|| heads.borrow().clone(), |head| vec![head]);
+        let pushed = &words[(set + 1).min(words.len())..];
+        if git_word_of(words[set..].first().unwrap_or(&"")) == "git" && pushes_head(pushed) && !pushes_only_tags(pushed) {
+            let Some(folder) = folder.map(|f| git_folder(f, a)) else { return Some(Err(UNREADABLE.into())) };
+            let told: Vec<Option<String>> = match switched {
+                Some(head) if chained => vec![head],
+                _ if unsure.get() => vec![None],
+                _ => {
+                    let been = seen.borrow().iter().filter(|_| !chained).cloned().collect::<Vec<_>>();
+                    been.iter().chain([&folder]).map(|f| branch_at(f)).collect()
+                }
+            };
+            if told.contains(&None) {
+                return Some(Err(UNREADABLE.into()));
+            }
+            heads.extend(told);
+        }
         let found: Vec<Floor> = heads.iter().map(|h| step_reason(words, &DevCtx { head_branch: h.clone(), ..ctx.clone() }, remote, whole)).collect::<Option<_>>()?;
         let unnamed = found.iter().find_map(|f| f.unnamed(&named)).map(String::from);
         (!found.is_empty()).then(|| unnamed.map_or(Ok(()), Err))
     })
+}
+
+/// Whether all of `command` is joined by `&&`, so that each step runs in the shell the one before
+/// left, and only when that worked. Up to its last push: what follows (`2>&1 | tail -5; echo "done"`)
+/// moves none. Where a later word could still turn out to be a push, all of it counts.
+pub(crate) fn chained(command: &str) -> bool {
+    // As the shell joins it: `pu"sh"` is a push
+    let plain = command.replace("\\\n", "").replace(['\'', '"', '\\'], "");
+    let last = plain.match_indices("push").map(|(at, _)| at).filter(|at| !plain[at + 4..].starts_with(char::is_alphanumeric)).last();
+    let end = last.filter(|at| !plain[*at..].contains(['$', '`', '{', '*', '?', '['])).unwrap_or(plain.len());
+    plain[..end].split("&&").all(|step| !step.contains([';', '&', '|', '\n']))
+}
+
+/// The folder a git command run in `folder` works in, after its `-C`s.
+fn git_folder(folder: &Path, a: &[&str]) -> PathBuf {
+    let options = &a[..a.len() - git_sub(a).len()];
+    options.windows(2).filter(|w| w[0] == "-C").fold(folder.to_path_buf(), |at, w| at.join(w[1]))
+}
+
+/// A `git switch` or `git checkout` with each option spelled out, as [`git_switches_to`] reads them:
+/// `-bnext`, `-qcnext`, `--create=next` and `--cre next` are `-b next`, `-q -c next`, `--create next`.
+fn switch_spelled_out(a: &[&str]) -> Vec<String> {
+    let sub = git_sub(a);
+    let mut out: Vec<String> = a[..a.len() - sub.len()].iter().map(|x| x.to_string()).collect();
+    let Some((name, args)) = sub.split_first().filter(|(s, _)| matches!(**s, "checkout" | "switch")) else { return a.iter().map(|x| x.to_string()).collect() };
+    let creates = if *name == "checkout" { ['b', 'B'] } else { ['c', 'C'] };
+    out.push(name.to_string());
+    let mut args = args.iter();
+    while let Some(x) = args.next() {
+        if *x == "--" {
+            out.push(x.to_string());
+            out.extend(args.map(|x| x.to_string()));
+            break;
+        }
+        if let Some(long) = x.strip_prefix("--") {
+            let (key, value) = long.split_once('=').map_or((long, None), |(k, v)| (k, Some(v)));
+            // git takes the start of an option's name; the ones that start alike ask as well
+            let full = ["create", "force-create", "orphan", "detach"].iter().find(|o| key.len() > 1 && o.starts_with(key) && !"force".starts_with(key));
+            out.push(format!("--{}", full.unwrap_or(&key)));
+            out.extend(value.map(String::from));
+            continue;
+        }
+        let Some(short) = x.strip_prefix('-').filter(|s| !s.is_empty()) else {
+            out.push(x.to_string());
+            continue;
+        };
+        for (i, c) in short.char_indices() {
+            out.push(if c == 'd' { "--detach".into() } else { format!("-{c}") });
+            if creates.contains(&c) {
+                out.extend(Some(&short[i + 1..]).filter(|v| !v.is_empty()).map(|v| v.to_string()));
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Whether a switch, spelled out, may leave the branch as it is (`-p`, `--help`, `git --version
+/// switch main`), or goes to one [`git_switches_to`] doesn't name (`git checkout next --`).
+fn may_not_switch(spelled: &[String]) -> bool {
+    let a: Vec<&str> = spelled.iter().map(String::as_str).collect();
+    let args = git_sub(&a);
+    let mut before = a[..a.len() - args.len()].iter();
+    while let Some(x) = before.next() {
+        match *x {
+            "-C" | "-c" | "--git-dir" | "--work-tree" => drop(before.next()),
+            "--no-pager" | "-P" | "--paginate" | "-p" | "--no-optional-locks" => {}
+            _ => return true,
+        }
+    }
+    // git takes the start of an option's name
+    let odd = |x: &str| matches!(x, "-p" | "-h") || x.strip_prefix("--").is_some_and(|k| k.len() > 1 && ["patch", "help", "pathspec-from-file"].iter().any(|o| o.starts_with(k)));
+    args.last() == Some(&"--") || args.iter().take_while(|x| **x != "--").any(|x| odd(x))
 }
 
 /// The words of a git command from its subcommand on.
@@ -976,7 +1083,9 @@ fn git_moves_push(a: &[&str]) -> bool {
     let short = |letters: &str| args.iter().any(|x| x.starts_with('-') && !x.starts_with("--") && x.contains(|c| letters.contains(c)));
     match *sub {
         "symbolic-ref" | "update-ref" | "bisect" => true,
-        "branch" => short("mMcCu") || args.iter().any(|x| ["--move", "--copy", "--set-upstream", "--unset-upstream"].iter().any(|k| x.starts_with(k))),
+        "branch" => short("mMcCu") || args.iter().any(|x| ["--move", "--copy", "--set-upstream-to", "--unset-upstream"].iter().any(|k| x.len() > 2 && k.starts_with(x.split('=').next().unwrap_or(x)))),
+        // It can put another branch in a folder that was there already
+        "worktree" => matches!(args.first(), Some(&"add" | &"move")),
         "stash" => args.first() == Some(&"branch"),
         // `git rebase main next` goes to `next` first
         "rebase" => args.iter().filter(|x| !x.starts_with('-')).count() > 1,
@@ -988,7 +1097,14 @@ fn git_moves_push(a: &[&str]) -> bool {
 fn pushes_head(a: &[&str]) -> bool {
     let Some(("push", args)) = git_sub(a).split_first().map(|(s, r)| (*s, r)) else { return false };
     let names: Vec<&&str> = args.iter().filter(|x| !x.starts_with('-')).collect();
-    names.len() < 2 || names[1..].iter().any(|n| matches!(**n, "HEAD" | "@"))
+    // `HEAD:` and `+HEAD` too
+    names.len() < 2 || names[1..].iter().any(|n| matches!(n.trim_start_matches('+').trim_end_matches(':'), "HEAD" | "@"))
+}
+
+/// Whether a git command is a `git push --tags` that names no branch: it pushes tags and nothing else.
+fn pushes_only_tags(a: &[&str]) -> bool {
+    let args = git_sub(a);
+    args.contains(&"--tags") && !args.iter().any(|x| matches!(*x, "--all" | "--branches" | "--mirror")) && args.iter().skip(1).filter(|x| !x.starts_with('-')).count() < 2
 }
 
 /// `over_ssh`: the command runs on another machine (`ssh host '…'`), where a compose `up` is a
