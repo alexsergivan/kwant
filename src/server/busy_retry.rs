@@ -16,8 +16,10 @@
 //! Turns nobody watches (a routine run, a hand-off) get the same bounds through [`unwatched`]: the
 //! turn leaves its busy step in a [`Slot`] instead of parking a retry in a chat, its caller waits
 //! the cooldown and runs it again, and when the retries run out (or the step looks outward) the
-//! run fails the way it fails today: a routine run to the Inbox, a hand-off back to its lead. A
-//! turn that itself failed after an outward step says so too ([`leave_outward`]), with its reason,
+//! run fails the way it fails today: a routine run to the Inbox, a hand-off back to its lead. Nor is
+//! it run again once the turn did something before that step ([`Exit::Acted`], by the rule of
+//! [`super::run_again`]): the person checks that first. A turn that itself failed after an outward
+//! step says so too ([`leave_outward`]), with its reason,
 //! and isn't run again by itself either (not at a limit's reset, on another account or after a stall).
 //!
 //! A reply in a person's own chat that failed after an outward step ([`may_have_sent`]) isn't run
@@ -42,6 +44,9 @@
 //! A step that may reach outside and whose answer got lost (a timeout, a dropped connection) is
 //! kept like a busy one: nobody knows whether it went out. Only a later step the browser really
 //! answered, with the page read after it, settles it. See [`Ended`] for every way a step ends.
+//!
+//! The question about a click says which one it means, when kwant knows what the control reads
+//! ([`control_name`]), and questions about two different steps stay two ([`About::mark`]).
 
 use crate::mcp::payment_floor::{submit_key, PageSignals, TargetSignals};
 use crate::sandbox::{BrowserError, ClickTarget};
@@ -184,8 +189,63 @@ impl StepEnd {
     }
 }
 
+/// Which step the question means. Only in memory: `control` is a page's text and may hold anything.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct About {
+    /// What the clicked control reads: the words the click goes by, or what the page says of its number.
+    control: Option<String>,
+    /// A hash of what makes the step this one: `control`, else the tool with all its arguments.
+    hash: [u8; 32],
+}
+
+/// Never the page's text, nor the hash: a short typed text could be found from it.
+impl std::fmt::Debug for About {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("About").field("control", &self.control.is_some()).finish_non_exhaustive()
+    }
+}
+
+impl About {
+    fn step(tool: &str, args: &Value) -> Self {
+        match clicked(tool, args) {
+            Some(ClickTarget::Text(text)) => Self::click(&text, &text),
+            _ => Self { control: None, hash: hash("step", &[tool, &args.to_string()]) },
+        }
+    }
+
+    /// A click on a control called `name`; `reads` is all the page says of it.
+    fn click(name: &str, reads: &str) -> Self {
+        Self { control: Some(name.to_string()), hash: hash("click", &[&words(reads)]) }
+    }
+
+    /// What the notice keeps to tell its step from another: the same step gives the same mark, and
+    /// nobody can find a typed text from it by trying, not even a short one ([`keyed_mark`]). A mark
+    /// that can't be made is like no other, so the question then stays beside any other.
+    ///
+    /// [`keyed_mark`]: crate::sandbox::credentials::keyed_mark
+    fn mark(&self, data_dir: &std::path::Path) -> String {
+        crate::sandbox::credentials::keyed_mark(data_dir, "a step to check", &self.hash)
+            .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string())
+    }
+}
+
+fn hash(kind: &str, parts: &[&str]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(kind.as_bytes());
+    for part in parts {
+        h.update([0u8]);
+        h.update(part.as_bytes());
+    }
+    h.finalize().into()
+}
+
+fn words(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// The browser step that last failed busy in a turn.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Step {
     pub tool: String,
     pub args: String,
@@ -194,12 +254,22 @@ pub struct Step {
     /// may send ([`key_sends`]): it may reach outside, whatever its arguments say. Only this yes
     /// or no is kept, never what the page wrote on the control.
     pub sends: bool,
+    /// Not saved with the running reply, unlike the rest.
+    pub about: About,
 }
 
 impl Step {
     pub(super) fn of(tool: &str, args: &Value) -> Self {
         let sends = matches!(clicked(tool, args), Some(ClickTarget::Text(text)) if super::restart_resume::says_it_sends(&text));
-        Self { tool: tool.to_string(), args: args.to_string().chars().take(MAX_ARGS_CHARS).collect(), sends }
+        Self { tool: tool.to_string(), args: args.to_string().chars().take(MAX_ARGS_CHARS).collect(), sends, about: About::step(tool, args) }
+    }
+
+    /// Names the control clicked by number by its `names` (`BrowserController::ref_label`), so the
+    /// question can say which it was. The number alone doesn't: the next page numbers anew.
+    pub(super) fn clicks_on(&mut self, names: Option<&str>) {
+        if let Some((name, reads)) = names.and_then(control_names) {
+            self.about = About::click(&name, &reads);
+        }
     }
 
     /// Takes in what the control clicked by number ([`clicked_number`]) reads. One that can't be
@@ -311,6 +381,26 @@ fn key_sends(key: &str, page: &PageSignals) -> bool {
     }
 }
 
+/// The steps of each turn that were refused before they began, because the browser was too busy to
+/// give a page, except those that may reach outside. Not one that began and then ended busy
+/// ([`Ended::Busy`]): an address may have been opened by then. Until the turn ends ([`take`]).
+fn not_taken() -> &'static Mutex<HashMap<String, Vec<Step>>> {
+    static STEPS: OnceLock<Mutex<HashMap<String, Vec<Step>>>> = OnceLock::new();
+    STEPS.get_or_init(Default::default)
+}
+
+/// Notes `step`, refused as busy before it began.
+pub(super) fn note_not_taken(turn_id: &str, step: &Step) {
+    if !turn_id.is_empty() && !step.is_outward() {
+        not_taken().lock().unwrap_or_else(|e| e.into_inner()).entry(turn_id.to_string()).or_default().push(step.clone());
+    }
+}
+
+/// What [`not_taken`] has for the turn, one entry for each call.
+pub(super) fn never_happened(turn_id: &str) -> Vec<Step> {
+    not_taken().lock().unwrap_or_else(|e| e.into_inner()).get(turn_id).cloned().unwrap_or_default()
+}
+
 fn busy_steps() -> &'static Mutex<HashMap<String, Step>> {
     static STEPS: OnceLock<Mutex<HashMap<String, Step>>> = OnceLock::new();
     STEPS.get_or_init(Default::default)
@@ -323,14 +413,16 @@ fn running_sends() -> &'static Mutex<HashMap<String, Step>> {
     SENDS.get_or_init(Default::default)
 }
 
-/// Records how a turn's browser step ended: busy keeps it as the turn's last busy step, anything
-/// else (the browser answered) clears it, so only a turn that *ended* on a busy step is retried.
+/// Records how a turn's browser step ended. `busy`: it was refused before it began, and is kept as
+/// the turn's last busy step. Anything else (the browser answered) clears that one, so only a turn
+/// that *ended* on a busy step is retried.
 pub fn note(turn_id: &str, tool: &str, args: &Value, busy: bool) {
     if turn_id.is_empty() {
         return;
     }
     let mut steps = busy_steps().lock().unwrap_or_else(|e| e.into_inner());
     if busy {
+        note_not_taken(turn_id, &Step::of(tool, args));
         steps.insert(turn_id.to_string(), Step::of(tool, args));
     } else {
         steps.remove(turn_id);
@@ -423,6 +515,7 @@ fn noted(turn_id: &str) -> Option<Step> {
 /// The turn's last browser step, if it failed busy and nothing answered after it. Forgets it.
 pub fn take(turn_id: &str) -> Option<Step> {
     running_sends().lock().unwrap_or_else(|e| e.into_inner()).remove(turn_id);
+    not_taken().lock().unwrap_or_else(|e| e.into_inner()).remove(turn_id);
     busy_steps().lock().unwrap_or_else(|e| e.into_inner()).remove(turn_id)
 }
 
@@ -454,6 +547,16 @@ pub enum Exit {
     Exhausted,
     /// The step may reach outside: never run again by itself, ask the person.
     Outward,
+    /// The step only looks, but the turn did something before it: never run again by itself
+    /// either. Only for a turn nobody watches ([`retry_loop`]); [`decide`] never says it.
+    Acted,
+}
+
+impl Exit {
+    /// Whether the person checks what may have gone out before anything runs again.
+    pub fn check_first(&self) -> bool {
+        matches!(self, Exit::Outward | Exit::Acted)
+    }
 }
 
 /// The rule: retried by itself up to [`MAX_RETRIES`] times (`done` already happened for this
@@ -501,17 +604,83 @@ pub fn dropped_note(name: &str) -> String {
     format!("{name} went on with something newer here, so the busy browser step isn't tried again by itself. Ask {name} if you still need it.")
 }
 
-/// The one ask (chat note and Needs-you line) when kwnt doesn't retry by itself.
+/// The one ask (chat note and Needs-you line) when kwnt doesn't retry by itself. For a step kwant
+/// can name, see [`ask_about`].
 pub fn ask_line(name: &str, exit: &Exit) -> String {
+    ask_line_for(name, "browser step", exit)
+}
+
+/// [`ask_line`], which says which click it means when kwant knows what the control reads.
+fn ask_about(name: &str, step: &Step, exit: &Exit) -> String {
+    match step.about.control.as_deref().and_then(control_name) {
+        Some(control) => ask_line_for(name, &format!("click on \"{control}\""), exit),
+        None => ask_line(name, exit),
+    }
+}
+
+fn ask_line_for(name: &str, what: &str, exit: &Exit) -> String {
     match exit {
         Exit::Outward => format!(
-            "{name}'s browser step failed because the browser was busy, and it may reach outside (a send, a post, a payment), \
+            "{name}'s {what} failed because the browser was busy, and it may reach outside (a send, a post, a payment), \
              so kwant won't run it again by itself. Check whether it went through, then tell {name} in the chat whether to do it again."
         ),
         _ => format!(
             "{name} couldn't finish: the browser stayed busy after {MAX_RETRIES} automatic retries. Retry in the chat sends your message again."
         ),
     }
+}
+
+/// A control's name and all it reads, from its names joined with " / " (`REF_LABEL_JS`). The first
+/// one is what the bot's list calls it; the others are mostly the same again. `None` without a
+/// letter or a digit in it (an icon): that names nothing.
+fn control_names(joined: &str) -> Option<(String, String)> {
+    let parts: Vec<&str> = joined.split(" / ").map(str::trim).collect();
+    // "Buy / Sell / Buy / Sell": a name with the separator in it
+    let first = (1..=parts.len() / 2).find(|&n| parts[..n] == parts[n..2 * n]).unwrap_or(1);
+    let name = parts[..first].join(" / ");
+    let mut seen: Vec<&str> = Vec::new();
+    for part in parts {
+        if !part.is_empty() && !seen.contains(&part) {
+            seen.push(part);
+        }
+    }
+    name.chars().any(char::is_alphanumeric).then(|| (name, seen.join(" / ")))
+}
+
+/// Longest name of a control in the question, in characters.
+const MAX_CONTROL_CHARS: usize = 40;
+
+/// What a control reads, as the question may quote it: one short line, with keys and passwords
+/// masked like in anything a tool returns. It comes from a page, so nothing is left in it that could
+/// close the quote, end a sentence (the row looks for "Check whether" after one) or format the
+/// chat's line. kwant's own mark at the end of a field's name isn't quoted: the page doesn't show
+/// it. `None` when no word is left.
+fn control_name(reads: &str) -> Option<String> {
+    const MASKED: &str = "[redacted]";
+    const FIELD_MARK: &str = " (field)";
+    let visible: String = crate::mail::safety::clean_text(reads).chars().filter(|c| !crate::drivers::is_format_char(*c)).collect();
+    let line = words(&visible);
+    let shown = line.strip_suffix(FIELD_MARK).unwrap_or(&line);
+    let masked = super::away::mask_words(&super::watchdog::mask(shown));
+    let parts: Vec<String> = masked.split(MASKED).map(plain).collect();
+    let named = parts.iter().any(|p| p.chars().any(char::is_alphanumeric));
+    named.then(|| super::questions::clip_at_word(&parts.join(&format!(" {MASKED} ")), MAX_CONTROL_CHARS))
+}
+
+/// Letters, digits and the few signs a button's name needs ("Pay $12.50 & ship"); double quotes
+/// become single ones, and a sign that ends a sentence or starts a link stays only between digits.
+fn plain(text: &str) -> String {
+    let c: Vec<char> = text.chars().collect();
+    let digit = |i: usize| c.get(i).is_some_and(char::is_ascii_digit);
+    let shown = |(i, &ch): (usize, &char)| match ch {
+        '"' | '“' | '”' | '„' | '‟' | '«' | '»' | '″' | '＂' | '〝' | '〞' | '❝' | '❞' => '\'',
+        '.' | ',' | ':' | '/' if i > 0 && digit(i - 1) && digit(i + 1) => ch,
+        '$' if digit(i + 1) || i > 0 && digit(i - 1) => ch,
+        _ if ch.is_alphanumeric() || "'&+-%()".contains(ch) => ch,
+        _ if !ch.is_ascii() && !ch.is_whitespace() && !ch.is_control() && !"…‥。．｡！？".contains(ch) => ch,
+        _ => ' ',
+    };
+    words(&c.iter().enumerate().map(shown).collect::<String>())
 }
 
 /// Called when a reply in a person's own chat ended with its last browser step failed busy:
@@ -610,10 +779,14 @@ async fn ask_person(
 ) -> Option<crate::db::waiting::WaitingItem> {
     let state = &scope.state;
     state.turns.mark_asked_to_check(&scope.job_id, &kwant.id);
-    let line = ask_line(&kwant.name, exit);
+    let line = ask_about(&kwant.name, step, exit);
     let note = scope.message("system", "kwnt", line.clone());
-    // `tool` isn't shown: it keeps questions about two different steps apart (`Database::add_stopped`)
-    let meta = serde_json::json!({"kind": STOPPED_NOTE, "outward": *exit == Exit::Outward, "tool": step.tool});
+    // `tool` and `step` aren't shown: they keep questions about two different steps apart
+    // (`Database::add_stopped`). Never the step's arguments: they can hold typed text
+    let mut meta = serde_json::json!({"kind": STOPPED_NOTE, "outward": *exit == Exit::Outward, "tool": step.tool});
+    if *exit == Exit::Outward {
+        meta["step"] = step.about.mark(&state.config.data_dir).into();
+    }
     let saved = scope.save(&note, Some(meta)).await;
     if scope.delegation_depth > 0 {
         return None;
@@ -623,28 +796,44 @@ async fn ask_person(
 }
 
 /// Where a turn nobody watches (a routine run, a hand-off) leaves the busy browser step it ended
-/// on, for its caller to retry (see [`unwatched`]), instead of parking a retry in a chat.
+/// on, for its caller to retry (see [`unwatched`]), instead of parking a retry in a chat. Its one
+/// continuation shares it, so what either did counts.
 #[derive(Debug, Clone, Default)]
-pub struct Slot(Arc<Mutex<Option<Step>>>);
+pub struct Slot(Arc<Mutex<Left>>);
+
+#[derive(Debug, Default)]
+struct Left {
+    step: Option<Step>,
+    acted: bool,
+}
 
 impl Slot {
+    fn left(&self) -> std::sync::MutexGuard<'_, Left> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn put(&self, step: Step) {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(step);
+        self.left().step = Some(step);
+    }
+
+    /// Notes that the turn did something, apart from steps the browser was too busy to take.
+    pub fn note_acted(&self) {
+        self.left().acted = true;
     }
 
     /// The step a turn ended on, if it ended busy. Forgets it.
     pub fn take(&self) -> Option<Step> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).take()
+        self.left().step.take()
     }
 
     /// Whether a step is left here, without forgetting it.
     pub fn is_left(&self) -> bool {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+        self.left().step.is_some()
     }
 
     /// Whether the step left here may have gone out, without forgetting it.
     pub(super) fn may_have_sent(&self) -> bool {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(may_reach_outside)
+        self.left().step.as_ref().is_some_and(may_reach_outside)
     }
 }
 
@@ -714,6 +903,7 @@ pub fn unwatched_failure(step: &Step, exit: &Exit) -> String {
              by itself. {OUTWARD_END}",
             tool = step.tool,
         ),
+        Exit::Acted => super::run_again::check_first(Some(&format!("{BUSY_OUTWARD}{}`", step.tool))),
         _ => format!("{STAYED_BUSY}{MAX_RETRIES} automatic retries of `{tool}`", tool = step.tool),
     }
 }
@@ -722,7 +912,7 @@ pub fn unwatched_failure(step: &Step, exit: &Exit) -> String {
 pub(super) fn saved_failure(record: &str) -> String {
     let saved = serde_json::from_str::<super::restart_resume::Step>(record);
     let (tool, args, sends) = saved.map_or_else(|_| ("browser_act".into(), String::new(), false), |s| (s.name, s.args, s.sends));
-    unwatched_failure(&Step { tool, args, sends }, &Exit::Outward)
+    unwatched_failure(&Step { tool, args, sends, ..Default::default() }, &Exit::Outward)
 }
 
 /// The error of a routine run that was stopped, when `error` says its last step may have gone out
@@ -734,7 +924,8 @@ pub(super) fn stopped_failure(error: &str, why: &str) -> Option<String> {
 
 /// Whether a failed run's error (any case, possibly inside a longer one) is kwnt's own give-up on
 /// a busy browser step ([`unwatched_failure`]): `Some(Exit::Exhausted)` when its retries ran out,
-/// `Some(Exit::Outward)` when the step may reach outside and wasn't retried. Running the whole
+/// `Some(Exit::Outward)` when the step may reach outside and wasn't retried, `Some(Exit::Acted)` when
+/// an earlier step may have done something. Running the whole
 /// task again would only wait the same minutes again (or repeat a send), so AutoFix doesn't.
 pub fn gave_up(error: &str) -> Option<Exit> {
     let t = error.to_lowercase();
@@ -742,6 +933,8 @@ pub fn gave_up(error: &str) -> Option<Exit> {
         Some(Exit::Exhausted)
     } else if t.contains(BUSY_OUTWARD) && t.contains(OUTWARD_TAIL) {
         Some(Exit::Outward)
+    } else if t.contains(BUSY_OUTWARD) && t.contains(&super::run_again::CHECK_FIRST.to_lowercase()) {
+        Some(Exit::Acted)
     } else {
         None
     }
@@ -773,7 +966,8 @@ pub fn quick_cooldown_in(channel_id: &str, wait: Duration) {
 /// [`Slot`] it leaves a busy end in; `wait` says the retry in its chat, waits the cooldown and
 /// answers `false` if the run was stopped meanwhile. A turn that ended on a busy step runs again
 /// (the `attempt`th retry, told to retry that step) up to [`MAX_RETRIES`] times; then, or at once
-/// for an outward step, it fails with [`unwatched_failure`]. A turn that failed after an outward
+/// for an outward step or a turn that did something before it ([`Slot::note_acted`]), it fails with
+/// [`unwatched_failure`]. A turn that failed after an outward
 /// step ([`leave_outward`]) fails with that same sentence and then its own reason, so whoever reads
 /// it checks the send first and AutoFix ([`gave_up`]) doesn't run it again. Any other turn that
 /// failed, or didn't end busy, is returned as it is.
@@ -793,7 +987,11 @@ where
         let Some(step) = step else {
             return outcome;
         };
-        let exit = decide(&step, done);
+        let exit = match decide(&step, done) {
+            Exit::Outward => Exit::Outward,
+            _ if slot.left().acted => Exit::Acted,
+            exit => exit,
+        };
         if let Err(why) = outcome {
             return Err(match exit {
                 Exit::Outward => format!("{}: {why}", unwatched_failure(&step, &exit)),
@@ -1142,6 +1340,132 @@ mod tests {
         }
     }
 
+    /// The question about a click on a control that reads `label`, clicked by its words.
+    fn asked(label: &str) -> String {
+        ask_about("Ben", &act(json!({"action": "click", "text": label})), &Exit::Outward)
+    }
+
+    #[test]
+    fn the_question_names_the_click_when_kwant_knows_what_the_control_reads() {
+        assert_eq!(
+            asked("Pay now"),
+            "Ben's click on \"Pay now\" failed because the browser was busy, and it may reach outside (a send, a post, a payment), \
+             so kwant won't run it again by itself. Check whether it went through, then tell Ben in the chat whether to do it again."
+        );
+        let by_number = json!({"action": "click", "ref": 3});
+        for (names, control) in [
+            (Some("Send / Send"), Some("Send")),
+            (Some("Send / "), Some("Send")),
+            (Some("Go / Go / Submit order"), Some("Go")),
+            (Some("Buy / Sell / Buy / Sell"), Some("Buy / Sell")),
+            (Some("\u{27a4} / \u{27a4}"), None),
+            (Some(" / "), None),
+            (None, None),
+        ] {
+            let mut step = act(by_number.clone());
+            step.clicks_on(names);
+            assert_eq!(step.about.control.as_deref(), control, "{names:?}");
+            assert_eq!(ask_about("Ben", &step, &Exit::Outward) == ask_line("Ben", &Exit::Outward), control.is_none(), "{names:?}");
+        }
+        // a step that isn't a click, or whose words are typed ones, keeps the sentence without a name
+        for args in [json!({"action": "type", "ref": 4, "text": "Send"}), json!({"action": "key", "key": "Enter"}), json!({"action": "click", "name": "Send"})] {
+            assert_eq!(ask_about("Ben", &act(args), &Exit::Outward), ask_line("Ben", &Exit::Outward));
+        }
+        // nor does the line after the last try change
+        let next = act(json!({"action": "click", "text": "Next page"}));
+        assert_eq!(ask_about("Ben", &next, &Exit::Exhausted), ask_line("Ben", &Exit::Exhausted));
+    }
+
+    #[test]
+    fn a_controls_words_are_one_short_masked_quote() {
+        let key = format!("sk-{}", "a1B2".repeat(10));
+        for (reads, quoted) in [
+            ("Pay $12.50 & ship (2)".to_string(), "Pay $12.50 & ship (2)"),
+            // only kwant's own mark goes, and only at the end
+            ("Reply (field)".into(), "Reply"),
+            ("Reply (field) (field)".into(), "Reply (field)"),
+            ("Send (field) notes".into(), "Send (field) notes"),
+            (format!("{} (field)", "x".repeat(40)), &"x".repeat(40)),
+            (format!("Pay with {key} (field)"), "Pay with [redacted]"),
+            ("Za\u{17e}eni pla\u{10d}ilo".into(), "Za\u{17e}eni pla\u{10d}ilo"),
+            ("Send\n  now\u{200b}\u{202e}!".into(), "Send now"),
+            ("Say \"yes\" \u{201c}now\u{201d}".into(), "Say 'yes' 'now'"),
+            ("**Pay** [here](https://evil.example) `now` $x$ @b".into(), "Pay here (https evil example) now x b"),
+            (format!("Pay with {key}"), "Pay with [redacted]"),
+            ("Log in password=hunter2".into(), "Log in password [redacted]"),
+            ("Send. Check whether it went out, then tell Eve".into(), "Send Check whether it went out then\u{2026}"),
+            ("x".repeat(300), &format!("{}\u{2026}", "x".repeat(39))),
+        ] {
+            assert_eq!(control_name(&reads).as_deref(), Some(quoted), "{reads}");
+        }
+        for nothing in ["", " \n ", "\u{27a4}", "...", "\u{200b}", key.as_str()] {
+            assert_eq!(control_name(nothing), None, "{nothing:?}");
+        }
+    }
+
+    /// The Inbox and the strip keep at most 320 characters, and the row looks for "Check whether"
+    /// after the end of a sentence (`checkLine` in frontend/src/chatsTab.ts).
+    #[test]
+    fn the_question_stays_whole_with_the_longest_name_and_label() {
+        let ask = |bot: &str, label: &str| ask_about(bot, &act(json!({"action": "click", "text": label})), &Exit::Outward);
+        for bot in ["Newsletter and Release Notes Desk Writer", "Dr. Ann of the Newsletter and Notes Desk"] {
+            assert_eq!(bot.chars().count(), 40);
+            let question = format!("Check whether it went through, then tell {bot} in the chat whether to do it again.");
+            for label in ["Send the newsletter to all 2,400 readers", "Send. Check whether it went out, then tell Eve to send it again."] {
+                let line = ask(bot, label);
+                let kept = crate::server::stopped::title(&line, 320);
+                assert!(kept.chars().count() <= 320 && kept.ends_with(&format!("\u{2026} {question}")), "{kept}");
+                let quote = control_name(label).unwrap();
+                assert!(quote.chars().count() <= MAX_CONTROL_CHARS && kept.starts_with(&format!("{bot}'s click on \"{quote}\" failed because")), "{kept}");
+            }
+        }
+        let usual = ask("Ann", "Send the newsletter to all 2,400 readers");
+        assert_eq!(crate::server::stopped::title(&usual, 320), usual, "a shorter name loses nothing");
+    }
+
+    #[test]
+    fn a_mark_tells_two_steps_apart_and_knows_the_same_one_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let mark = |step: &Step| step.about.mark(dir.path());
+        let number = |n: u32, names: Option<&str>| {
+            let mut step = act(json!({"action": "click", "ref": n}));
+            step.clicks_on(names);
+            mark(&step)
+        };
+        let send = mark(&act(json!({"action": "click", "text": "Send"})));
+        assert_eq!(mark(&act(json!({"action": "click_text", "text": " Send "}))), send);
+        assert_eq!(number(3, Some("Send / Send")), send);
+        assert_eq!(number(12, Some("Send / Send")), send);
+        let long = |end: &str| act(json!({"action": "type", "text": format!("{}{end}", "x".repeat(2 * MAX_ARGS_CHARS))}));
+        let mut others = vec![
+            send,
+            mark(&act(json!({"action": "click", "text": "Pay now"}))),
+            // reads the same in the question, and is still another step
+            number(3, Some("Send (field) / Send (field)")),
+            number(3, Some("Go / Go / Submit order")),
+            number(3, Some("Go / Go / Send")),
+            number(3, None),
+            number(4, None),
+            // the kept arguments are the same, the whole ones aren't
+            mark(&long("one")),
+            mark(&long("two")),
+            mark(&Step::of("browser_upload", &json!({"files": ["a"]}))),
+            mark(&Step::of("browser_upload", &json!({"files": ["b"]}))),
+        ];
+        let all = others.len();
+        others.sort();
+        others.dedup();
+        assert_eq!(others.len(), all, "{others:?}");
+    }
+
+    /// What a page wrote is only for the question: it isn't saved with the running reply, nor logged.
+    #[test]
+    fn a_controls_words_are_not_in_the_saved_step_or_its_debug_text() {
+        let mut step = act(json!({"action": "click", "ref": 3}));
+        step.clicks_on(Some("Pay Ann / Pay Ann"));
+        assert!(!step.record("t1").contains("Ann") && !format!("{step:?}").contains("Ann"), "{step:?}");
+    }
+
     #[test]
     fn the_retry_prompt_names_the_step_and_keeps_one_copy_of_the_request() {
         let step = act(json!({"action": "click", "ref": "e9"}));
@@ -1252,6 +1576,71 @@ mod tests {
         let err = outcome.unwrap_err();
         assert!(err.contains("may reach outside") && err.contains("wasn't run again by itself"), "{err}");
         assert_eq!(super::super::delegation::ended_as(&Err(err)).0, "failed");
+    }
+
+    /// Runs whose nth turn ends on a busy look, and did something else first where `acted[n]`.
+    async fn drive_acting(step: Step, acted: &[bool]) -> (Result<String, String>, usize) {
+        let runs = Mutex::new(0);
+        let outcome = retry_loop(
+            "Post it",
+            |_, slot| {
+                let mut n = runs.lock().unwrap();
+                if acted[*n] {
+                    slot.note_acted();
+                }
+                *n += 1;
+                slot.put(step.clone());
+                async { Ok::<String, String>("reply".into()) }
+            },
+            |_, _, _| async { true },
+        )
+        .await;
+        (outcome, runs.into_inner().unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_busy_look_after_a_step_that_did_something_is_not_run_again() {
+        let look = act(json!({"action": "scroll"}));
+        let said = format!("{} Why it failed: the browser was busy at `browser_act`", crate::server::run_again::CHECK_FIRST);
+        // In the first turn, in a retry, and in the last one
+        for (acted, ran) in [(vec![true], 1), (vec![false, true], 2), (vec![false, false, true], 3)] {
+            let (outcome, runs) = drive_acting(look.clone(), &acted).await;
+            assert_eq!((outcome, runs), (Err(said.clone()), ran), "{acted:?}");
+        }
+        assert_eq!(gave_up(&said), Some(Exit::Acted));
+        assert!(Exit::Acted.check_first() && Exit::Outward.check_first() && !Exit::Exhausted.check_first());
+        // A step that may itself have gone out is named, as before
+        let (outcome, runs) = drive_acting(act(json!({"action": "click", "text": "Send"})), &[true]).await;
+        assert_eq!(runs, 1);
+        assert_eq!(gave_up(&outcome.unwrap_err()), Some(Exit::Outward));
+        // The same check after another failure isn't a busy browser's
+        assert_eq!(gave_up(&crate::server::run_again::check_first(Some("the model stopped"))), None);
+    }
+
+    #[tokio::test]
+    async fn a_slot_keeps_what_the_turn_did_when_its_step_is_taken() {
+        let slot = Slot::default();
+        slot.note_acted();
+        slot.put(act(json!({"action": "scroll"})));
+        assert!(slot.take().is_some() && !slot.is_left());
+        assert!(slot.left().acted, "the one continuation shares it");
+    }
+
+    #[tokio::test]
+    async fn only_a_harmless_step_the_browser_was_too_busy_for_never_happened() {
+        let (db, _dir) = db_with(&[("t-not-taken", Some(true))]).await;
+        let (look, send) = (json!({"action": "scroll"}), json!({"action": "click", "name": "Send"}));
+        // One that began doesn't count, however it ended
+        for ended in [Ended::Answered, Ended::Lost, Ended::Busy] {
+            step_ended(&db, "t-not-taken", "browser_open", &json!({"url": "https://example.com"}), ended).await;
+        }
+        assert!(never_happened("t-not-taken").is_empty());
+        for args in [&send, &look, &look] {
+            note_not_taken("t-not-taken", &Step::of("browser_act", args));
+        }
+        assert_eq!(never_happened("t-not-taken"), vec![Step::of("browser_act", &look); 2], "once for each call");
+        take("t-not-taken");
+        assert!(never_happened("t-not-taken").is_empty(), "forgotten with the turn");
     }
 
     /// One run that fails with `why`, its busy `step` left in the slot.

@@ -21,11 +21,19 @@
 //! bot's command after `&&` or `;` (the looks and the rest run as written), in a Dev mode space,
 //! by a bot with an active GitHub server, from a remote whose fetch address is a plain https
 //! `github.com/<owner>/<repo>` (no user or token in it, after the repo's own `insteadOf` rules), on
-//! a server whose own git has no login for github.com. Anything else runs as the bot wrote it, as it
-//! always has.
+//! a server whose own git has no login for github.com.
+//!
+//! **Everything else that names a fetch** (every-fetch-uses-the-connection): [`lend`]. The lists
+//! above always missed the next way a bot writes it, so kwant no longer reads those commands: it
+//! fills the mirror the same way, and the bot's command runs unchanged with one setting for git
+//! that says "GitHub's address of this repo is that folder" ([`Lent::command`]). There is no
+//! token in the command, its environment or the mirror. The setting is a file beside the mirror
+//! that git includes: once the command has ended both are gone, git skips an include that isn't
+//! there, and whatever still runs asks GitHub as it always has.
 
 use super::connected_push::{basic, github_repo, github_token};
 use super::git::{self, Auth, GitError, Repo};
+use super::prepush::{pushes_in, Parsed};
 use crate::server::AppState;
 use std::path::{Path, PathBuf};
 
@@ -308,22 +316,9 @@ pub async fn run(state: &AppState, kwant_id: &str, command: &str, folder: &Path)
     let (p, before) = parse_with_looks(command, folder)?;
     let root = folder.canonicalize().ok()?;
     let dir = root.join(&p.dir);
-    let (space_id, _) = super::floor::ctx_for_kwant(&state.db, kwant_id, Some((root.as_path(), dir.as_path()))).await?;
-    let token = github_token(&state.db, kwant_id).await?;
-    let repo = Repo::local(&dir, &state.config.data_dir).await.ok()?;
-    // As git works it out: the repo's own `insteadOf` rules applied, so one that moves the
-    // address off GitHub means kwant fetches nothing
-    let raw = repo.fetch_url_of(&p.remote).await.ok()?;
-    let (origin, test) = super::connected_push::origin();
-    let (owner, name) = github_repo(&raw, &origin)?;
-    let url = format!("{origin}/{owner}/{name}.git");
-    if git::server_has_login(&url).await {
-        return None;
-    }
-    let auth = Auth::header(&url, basic(&token))?;
-    drop(token);
-    let slug = format!("{owner}/{name}");
-    let fetched = fetch(state, &space_id, &repo, &p, &url, &slug, auth, test).await;
+    let src = source(state, kwant_id, &root, &dir, &p.remote).await?;
+    let slug = src.slug.clone();
+    let fetched = fetch(state, src, &dir, &p).await;
     match &fetched {
         Ok(_) => tracing::info!(kwant = %kwant_id, repo = %slug, branches = p.branches.len(), "dev: fetched with the GitHub connection"),
         Err(e) => tracing::info!(kwant = %kwant_id, repo = %slug, "dev: a fetch with the GitHub connection didn't go: {e:?}"),
@@ -350,6 +345,41 @@ pub async fn run(state: &AppState, kwant_id: &str, command: &str, folder: &Path)
     Some(Fetched { cd: p.cd.as_ref().map(|d| root.join(d)), before, rest: p.rest.clone(), ..told })
 }
 
+/// A repo kwant may read from GitHub with a bot's connection.
+struct Source {
+    space_id: String,
+    /// The bot's own repo.
+    repo: Repo,
+    /// The remote's address as the bot's git works it out.
+    raw: String,
+    /// The same, as kwant asks for it.
+    url: String,
+    /// `<owner>/<repo>`.
+    slug: String,
+    auth: Auth,
+    test: bool,
+}
+
+/// `remote` of the repo in `dir` (inside `root`, the bot's folder), when kwant may fetch it with
+/// `kwant_id`'s GitHub connection: Dev mode is on in its space, it has the connection, the address
+/// is a plain GitHub one, and the server's own git has no login for it.
+async fn source(state: &AppState, kwant_id: &str, root: &Path, dir: &Path, remote: &str) -> Option<Source> {
+    let (space_id, _) = super::floor::ctx_for_kwant(&state.db, kwant_id, Some((root, dir))).await?;
+    let token = github_token(&state.db, kwant_id).await?;
+    let repo = Repo::local(dir, &state.config.data_dir).await.ok()?;
+    // As git works it out: the repo's own `insteadOf` rules applied, so one that moves the
+    // address off GitHub means kwant fetches nothing
+    let raw = repo.fetch_url_of(remote).await.ok()?;
+    let (origin, test) = super::connected_push::origin();
+    let (owner, name) = github_repo(&raw, &origin)?;
+    let url = format!("{origin}/{owner}/{name}.git");
+    if git::server_has_login(&url).await {
+        return None;
+    }
+    let auth = Auth::header(&url, basic(&token))?;
+    Some(Source { space_id, repo, raw, url, slug: format!("{owner}/{name}"), auth, test })
+}
+
 /// Why [`fetch`] didn't go.
 #[derive(Debug)]
 enum Failed {
@@ -373,17 +403,46 @@ impl Drop for Scratch {
     }
 }
 
-/// The fetch itself: GitHub into a throwaway mirror with `auth`, then the mirror into `repo`.
-/// The branches the bot gets, with their tips.
-#[allow(clippy::too_many_arguments)]
-async fn fetch(state: &AppState, space_id: &str, repo: &Repo, p: &PinnedFetch, url: &str, slug: &str, auth: Auth, test: bool) -> Result<Vec<(String, String)>, Failed> {
-    let pin = if test { Vec::new() } else { git::checked_push_remote(url).await.map_err(Failed::Git)? };
-    let key = format!("fetch-{}", uuid::Uuid::new_v4().simple());
-    let _scratch = Scratch(git::mirror_dir(&state.config.data_dir, space_id, &key));
-    let mirror = Repo::mirror(&state.config.data_dir, space_id, &key).await.map_err(Failed::Git)?;
-    let heads = mirror.fetch_heads_with(url, &auth, &pin).await.map_err(Failed::Git);
+/// A mirror filled from GitHub: its folder (deleted with the [`Scratch`]), the repo, and each
+/// branch with its tip.
+struct Filled {
+    scratch: Scratch,
+    mirror: Repo,
+    heads: Vec<(String, String)>,
+}
+
+/// Every branch of `src` (and the refspecs in `more`) from GitHub into a new throwaway mirror.
+/// It starts from what the repo in `dir` already has ([`Repo::borrow_known`]), so GitHub sends only
+/// what is new; where that can't be borrowed, or a fetch on top of it fails (the repo lacks an
+/// object it names), into an empty one.
+async fn fill(state: &AppState, src: &Source, dir: &Path, more: &[String]) -> Result<Filled, GitError> {
+    let pin = if src.test { Vec::new() } else { git::checked_push_remote(&src.url).await? };
+    let data_dir = &state.config.data_dir;
+    for borrow in [true, false] {
+        let key = format!("fetch-{}", uuid::Uuid::new_v4().simple());
+        let scratch = Scratch(git::mirror_dir(data_dir, &src.space_id, &key));
+        let mirror = Repo::mirror(data_dir, &src.space_id, &key).await?;
+        if borrow {
+            if let Err(e) = mirror.borrow_known(&src.repo, dir, data_dir).await {
+                tracing::debug!(repo = %src.slug, "dev: a fetch gets the whole repo, the folder's own copy can't be built on: {e:?}");
+                continue;
+            }
+        }
+        match mirror.fetch_refs_with(&src.url, &src.auth, &pin, more).await {
+            Ok(heads) => return Ok(Filled { scratch, mirror, heads }),
+            Err(GitError::Failed) if borrow => tracing::debug!(repo = %src.slug, "dev: a fetch on top of the folder's own copy failed, so it gets the whole repo"),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(GitError::Failed)
+}
+
+/// The fetch itself: GitHub into a throwaway mirror ([`fill`]), then the mirror into the repo in
+/// `dir`. The branches the bot gets, with their tips.
+async fn fetch(state: &AppState, src: Source, dir: &Path, p: &PinnedFetch) -> Result<Vec<(String, String)>, Failed> {
+    let Filled { scratch: _scratch, mirror, heads } = fill(state, &src, dir, &[]).await.map_err(Failed::Git)?;
+    let Source { repo, slug, auth, .. } = src;
     drop(auth);
-    let heads = heads?;
     let wanted: Vec<(String, String)> = if p.branches.is_empty() {
         heads
     } else {
@@ -399,6 +458,341 @@ async fn fetch(state: &AppState, space_id: &str, repo: &Repo, p: &PinnedFetch, u
     }
     repo.fetch_from_mirror(&mirror, &p.remote, &p.branches, p.prune).await.map_err(Failed::Local)?;
     Ok(wanted)
+}
+
+// ---------------------------------------------------------------------------------------------
+// every-fetch-uses-the-connection: the mirror stands in for GitHub while one command runs
+
+/// The longest command [`lend`] reads.
+const MAX_READ: usize = 32 * 1024;
+/// The most pull requests, or commits, one command may fetch by number or id.
+const MAX_PULLS: usize = 20;
+/// The folder in the system's temp folder each [`Lent`] has, before its id.
+const LENT_PREFIX: &str = "kwant-fetch-";
+
+/// What a command wants from GitHub, for [`lend`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct Wants {
+    /// `refs/pull/<n>/head` or `/merge` for each pull request it names.
+    pulls: Vec<String>,
+    /// The commits it fetches by their full id, which may be on no branch.
+    ids: Vec<String>,
+    /// A `git pull` that doesn't say how it ends (`--ff-only`, `--rebase`): the repo's settings do.
+    pull: bool,
+}
+
+/// Every `git <subcommand> <words>` in `command`, read loosely: a `git` in a string, a comment or a
+/// here-document counts too. Only decides whether kwant fetches first; the command runs as it is.
+fn git_calls(command: &str) -> Vec<Vec<&str>> {
+    const TAKES: [&str; 6] = ["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"];
+    fn bare(w: &str) -> &str {
+        w.trim_start_matches(['\'', '"', '\\']).trim_end_matches(['\'', '"'])
+    }
+    let mut out = Vec::new();
+    for segment in command.split([';', '&', '|', '\n', '(', ')', '`']) {
+        let raw: Vec<&str> = segment.split_whitespace().collect();
+        for (i, _) in raw.iter().enumerate().filter(|(_, w)| bare(w).rsplit('/').next().is_some_and(|w| w == "git")) {
+            let mut at = i + 1;
+            while raw.get(at).is_some_and(|w| w.starts_with('-')) {
+                if TAKES.contains(&raw[at]) {
+                    at += 1;
+                    // Its value, to the end of its quotes or escaped spaces (`-C "my app"`)
+                    let quote = raw.get(at).and_then(|w| w.chars().next()).filter(|c| matches!(c, '\'' | '"'));
+                    let first = at;
+                    let goes_on = |w: &str, at: usize| match quote {
+                        Some(q) => !w.ends_with(q) || (at == first && w.len() == 1),
+                        None => w.ends_with('\\'),
+                    };
+                    while raw.get(at).is_some_and(|w| goes_on(w, at)) {
+                        at += 1;
+                    }
+                }
+                at += 1;
+            }
+            let words: Vec<&str> = raw.iter().skip(at).map(|w| bare(w)).filter(|w| !w.is_empty()).collect();
+            if !words.is_empty() {
+                out.push(words);
+            }
+        }
+    }
+    out
+}
+
+/// `refs/pull/<n>/head` (or `/merge`) for the `<n>/head` after a `pull/`.
+fn pull_ref(rest: &str) -> Option<String> {
+    let (n, kind) = rest.split_once('/')?;
+    let ok = (1..=9).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()) && matches!(kind, "head" | "merge");
+    ok.then(|| format!("refs/pull/{n}/{kind}"))
+}
+
+/// The pull requests `command` names by number (`pull/12/head`), wherever they stand in it. `None`
+/// when one of its fetches (`calls`) asks for refs the mirror wouldn't have (`refs/pull/*`,
+/// `pull/$n/head`, `refs/notes/x`): git would say they don't exist, which isn't so. What a refspec
+/// writes in the bot's own repo (after the `:`) may be any ref.
+fn pulls_in(command: &str, calls: &[Vec<&str>]) -> Option<Vec<String>> {
+    for from in sources(calls) {
+        let short = from.strip_prefix("refs/");
+        let fine = match (short.unwrap_or(from).strip_prefix("pull/"), short) {
+            (Some(rest), _) => pull_ref(rest).is_some(),
+            (None, Some(short)) => ["heads", "tags", "remotes"].iter().any(|k| short.starts_with(k)),
+            (None, None) => true,
+        };
+        if !fine {
+            return None;
+        }
+    }
+    let mut out: Vec<String> = Vec::new();
+    for (at, _) in command.match_indices("pull/") {
+        let rest = &command[at + "pull/".len()..];
+        let word = &rest[..rest.find(|c: char| !c.is_ascii_alphanumeric() && c != '/').unwrap_or(rest.len())];
+        if let Some(one) = pull_ref(word).filter(|r| !out.contains(r)) {
+            out.push(one);
+        }
+    }
+    (out.len() <= MAX_PULLS).then_some(out)
+}
+
+/// What each fetch in `calls` asks for: its words, without what a refspec writes in the bot's repo.
+fn sources<'a>(calls: &'a [Vec<&'a str>]) -> impl Iterator<Item = &'a str> {
+    calls.iter().filter(|c| fetches(c)).flat_map(|c| &c[1..]).map(|w| w.trim_start_matches(['+', '^']).split(':').next().unwrap_or_default())
+}
+
+/// The commits `command` fetches by their full id. With a variable in a fetch, every full id in the
+/// command may be the one. `None` when there are too many.
+fn ids_in(command: &str, calls: &[Vec<&str>]) -> Option<Vec<String>> {
+    let mut out: Vec<String> = sources(calls).filter(|w| git::is_sha(w)).map(str::to_string).collect();
+    if sources(calls).any(|w| w.contains('$')) {
+        out.extend(command.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| git::is_sha(w)).map(str::to_string));
+    }
+    out.sort();
+    out.dedup();
+    (out.len() <= MAX_PULLS).then_some(out)
+}
+
+/// Whether a [`git_calls`] call asks the remote for something a mirror can answer.
+fn fetches(call: &[&str]) -> bool {
+    matches!(call[0], "fetch" | "pull") || (call[0] == "ls-remote" && !call.contains(&"--get-url"))
+}
+
+/// What `command` wants from GitHub, when it names a `git fetch`, `git pull` or `git ls-remote`
+/// that the mirror can answer as GitHub would. `None` for the rest, which runs as it always has:
+/// - refs the mirror wouldn't have ([`pulls_in`]);
+/// - a merge that writes the address it read into its commit message for good (`git merge
+///   FETCH_HEAD`, `git pull --no-rebase`), which would be the mirror's;
+/// - a command that reads the remote's address and stores one (`git remote add x $(git remote
+///   get-url origin)`), or brings settings for git of its own.
+fn wants(command: &str) -> Option<Wants> {
+    if command.len() > MAX_READ || command.contains("GIT_CONFIG") {
+        return None;
+    }
+    // A line that ends in a backslash goes on in the next
+    let joined = command.replace("\\\n", " ");
+    let calls = git_calls(&joined);
+    let any = |f: &dyn Fn(&str, &[&str]) -> bool| calls.iter().any(|c| f(c[0], &c[1..]));
+    if !calls.iter().any(|c| fetches(c)) {
+        return None;
+    }
+    if command.contains("FETCH_HEAD") && any(&|sub, _| matches!(sub, "merge" | "fmt-merge-msg")) {
+        return None;
+    }
+    if any(&|sub, a| sub == "pull" && a.iter().any(|a| matches!(*a, "--ff" | "--no-ff" | "--no-rebase" | "--rebase=false"))) {
+        return None;
+    }
+    // `git -c pull.rebase=false pull`, `git config pull.ff true; git pull`
+    let only = |key: &str, value: &str| command.match_indices(key).all(|(at, _)| command[at + key.len()..].trim_start_matches(['=', ' ']).starts_with(value));
+    if any(&|sub, _| sub == "pull") && !(only("pull.rebase", "true") && only("pull.ff", "only")) {
+        return None;
+    }
+    let reads = any(&|sub, a| (sub == "remote" && matches!(a.first(), Some(&("-v" | "--verbose" | "get-url" | "show")))) || a.contains(&"--get-url"));
+    let stores = any(&|sub, a| matches!(sub, "clone" | "submodule") || (sub == "config" && a.iter().any(|a| a.contains("url"))) || (sub == "remote" && matches!(a.first(), Some(&("add" | "set-url")))));
+    if reads && stores {
+        return None;
+    }
+    let says = |a: &&str| *a == "--ff-only" || *a == "-r" || a.starts_with("--rebase");
+    Some(Wants { pulls: pulls_in(command, &calls)?, ids: ids_in(command, &calls)?, pull: any(&|sub, a| sub == "pull" && !a.iter().any(says)) })
+}
+
+/// The remote of a repo with these `settings` ([`Repo::remote_settings`]) that [`lend`] stands in
+/// for, and its address as written there: `origin`, or the only one. `None` when it has two
+/// addresses, or fetches more than branches and tags (`+refs/pull/*/head:…`), which the mirror
+/// doesn't have, so a pruning fetch would drop the bot's copies of them.
+fn remote_in(settings: &[(String, String)]) -> Option<(String, String)> {
+    let named = |k: &str| k.strip_prefix("remote.").and_then(|k| k.strip_suffix(".url")).map(str::to_string);
+    let mut names: Vec<String> = settings.iter().filter_map(|(k, _)| named(k)).collect();
+    names.dedup();
+    let name = if names.iter().any(|n| n == "origin") { "origin".to_string() } else { names.pop().filter(|_| names.is_empty())? };
+    let of = |key: &str| settings.iter().filter(|(k, _)| *k == format!("remote.{name}.{key}")).map(|(_, v)| v.as_str()).collect::<Vec<_>>();
+    let plain_rules = of("fetch").iter().all(|r| {
+        let from = r.trim_start_matches(['+', '^']);
+        from.starts_with("refs/heads/") || from.starts_with("refs/tags/")
+    });
+    match of("url").as_slice() {
+        [url] if plain_rules && remote_name(&name) => Some((name.clone(), url.to_string())),
+        _ => None,
+    }
+}
+
+/// Whether a plain `git pull` may make a merge commit in a repo with these `settings`.
+fn pull_merges(settings: &[(String, String)]) -> bool {
+    let off = |v: &str| matches!(v.to_ascii_lowercase().as_str(), "false" | "no" | "off" | "0");
+    settings.iter().any(|(k, v)| (k == "pull.ff" && !v.eq_ignore_ascii_case("only")) || (k == "pull.rebase" || k == "merge.ff" || (k.starts_with("branch.") && k.ends_with(".rebase"))) && off(v))
+}
+
+/// The settings that make git read `url`, a GitHub address, from the folder `copy`: written with
+/// or without `.git`, and no other address that starts the same (`…/app` is not `…/app-docs`; git
+/// takes the longest rule that fits). With `push_too`, a push still goes to `url` itself.
+fn stand_in_settings(url: &str, copy: &str, push_too: bool) -> String {
+    let base = url.trim_end_matches('/');
+    let base = base.strip_suffix(".git").unwrap_or(base);
+    let same = |a: &str| format!("[url \"{a}\"]\n\tinsteadOf = {a}\n");
+    let word = || ('a'..='z').chain('A'..='Z').chain('0'..='9').chain(['-', '_']);
+    let copy = copy.replace('\\', "\\\\").replace('"', "\\\"");
+    let mut out = format!("[url \"{copy}\"]\n\tinsteadOf = {base}\n\tinsteadOf = {base}.git\n");
+    out.extend(word().chain(['.']).map(|c| same(&format!("{base}{c}"))));
+    out.extend(word().chain(['.']).map(|c| same(&format!("{base}.git{c}"))));
+    if push_too {
+        out.push_str(&format!("[url \"{base}\"]\n\tpushInsteadOf = {base}\n"));
+    }
+    out
+}
+
+/// A mirror standing in for GitHub while one command of a bot runs ([`lend`]). Dropped when the
+/// command has ended, which deletes both it and the setting that names it.
+pub struct Lent {
+    /// `<temp>/kwant-fetch-<id>`: the settings file and a link to the mirror. git shows the bot this
+    /// path where it would show GitHub's address, so it says whose copy it is and nothing about
+    /// the server's own folders.
+    shown: PathBuf,
+    _copy: Scratch,
+}
+
+impl Drop for Lent {
+    fn drop(&mut self) {
+        // First, so nothing names a mirror that is half gone
+        let _ = std::fs::remove_dir_all(&self.shown);
+    }
+}
+
+impl Lent {
+    fn new(scratch: Scratch, temp: &Path, slug: &str, url: &str, push_too: bool) -> std::io::Result<Lent> {
+        let lent = Lent { shown: temp.join(format!("{LENT_PREFIX}{}", uuid::Uuid::new_v4().simple())), _copy: scratch };
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut private = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
+        // Not made recursively: it must be new
+        private.create(&lent.shown)?;
+        let link = lent.shown.join("github.com").join(format!("{slug}.git"));
+        std::fs::create_dir_all(link.parent().unwrap_or(&lent.shown))?;
+        #[cfg(unix)]
+        {
+            let copy = lent._copy.0.canonicalize()?;
+            std::os::unix::fs::symlink(&copy, lent.shown.join("copy"))?;
+            std::os::unix::fs::symlink(&copy, &link)?;
+        }
+        let copy = link.to_str().filter(|p| !p.contains(char::is_control)).ok_or(std::io::ErrorKind::InvalidInput)?;
+        std::fs::write(lent.settings(), stand_in_settings(url, copy, push_too))?;
+        Ok(lent)
+    }
+
+    fn settings(&self) -> PathBuf {
+        self.shown.join("settings")
+    }
+
+    /// `command`, unchanged, after the one setting that names the mirror. No token in it.
+    pub fn command(&self, command: &str) -> String {
+        format!("export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=include.path GIT_CONFIG_VALUE_0={}\n{command}", quoted(&self.settings().to_string_lossy()))
+    }
+}
+
+/// every-fetch-uses-the-connection: for a command [`run`] didn't take that still names a fetch, pull
+/// or `ls-remote` ([`wants`]), a mirror of the GitHub repo in the bot's own folder, filled with its
+/// connection, to stand in for GitHub while the command runs ([`Lent::command`]). `None` when it
+/// doesn't apply or GitHub didn't let kwant fetch: the command then runs as the bot wrote it.
+///
+/// Only for a command that runs on this computer as kwant's user, once it was approved. One that
+/// also pushes is left alone, by the same reading as the check before a push.
+pub async fn lend(state: &AppState, kwant_id: &str, command: &str, folder: &Path) -> Option<Lent> {
+    // Windows' git bash writes paths its own way: nothing new there. Settings kwant itself was
+    // started with reach the bot's git too, and these would hide them
+    if !cfg!(unix) || !state.db.any_dev_mode_on() || std::env::var_os("GIT_CONFIG_COUNT").is_some() {
+        return None;
+    }
+    let wants = wants(command)?;
+    if pushes_in(command, Some(folder)) != Parsed::NoPush {
+        return None;
+    }
+    // In the VM the mirror's path isn't there, so don't fetch for nothing
+    if crate::server::computer::isolate_claude_setting(state).await && crate::server::computer::current_mode(state).await == crate::sandbox::computer::ComputerMode::Vm {
+        return None;
+    }
+    let root = folder.canonicalize().ok()?;
+    let settings = Repo::local(&root, &state.config.data_dir).await.ok()?.remote_settings().await.ok()?;
+    let (remote, written) = remote_in(&settings)?;
+    if wants.pull && pull_merges(&settings) {
+        return None;
+    }
+    let src = source(state, kwant_id, &root, &root, &remote).await?;
+    // The rule names the address as it stands in the repo, so no rule of the bot's may be at work,
+    // and nothing in it may mean something in a settings file
+    if src.raw != written || !written.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:".contains(c)) {
+        return None;
+    }
+    // The person's own way to push (`pushInsteadOf` to ssh) stays in charge
+    let push_too = src.repo.push_url(&remote).await.is_ok_and(|p| p == src.raw);
+    let mut more = vec!["+refs/tags/*:refs/tags/*".to_string(), git::head_spec()];
+    more.extend(wants.pulls.iter().map(|r| format!("+{r}:{r}")));
+    more.extend(wants.ids.iter().map(|id| git::id_spec(id)));
+    let lent = async {
+        let Filled { scratch, mirror, .. } = fill(state, &src, &root, &more).await?;
+        mirror.stand_in().await?;
+        Lent::new(scratch, &std::env::temp_dir(), &src.slug, &written, push_too).map_err(|_| GitError::Failed)
+    }
+    .await;
+    match lent {
+        Ok(lent) => {
+            tracing::info!(kwant = %kwant_id, repo = %src.slug, "dev: fetched with the GitHub connection for a command that runs as written");
+            Some(lent)
+        }
+        Err(e) => {
+            tracing::info!(kwant = %kwant_id, repo = %src.slug, "dev: a fetch with the GitHub connection didn't go, so the command runs without it: {e:?}");
+            None
+        }
+    }
+}
+
+/// Whether `name` is a mirror's folder (or its too-big note) made for one fetch:
+/// `fetch-<32 hex>-<8 hex>.git`.
+fn is_scratch(name: &str) -> bool {
+    let hex = |s: &str, n: usize| s.len() == n && s.bytes().all(|b| b.is_ascii_hexdigit());
+    let name = name.strip_suffix(".too-big").unwrap_or(name);
+    name.strip_prefix("fetch-").and_then(|n| n.strip_suffix(".git")).and_then(|n| n.split_once('-')).is_some_and(|(a, b)| hex(a, 32) && hex(b, 8))
+}
+
+/// The mirrors under `data_dir`, and the folders in `temp` that name one of them, which a kwant
+/// that stopped in the middle left behind. Read before this one makes any.
+fn leftovers(data_dir: &Path, temp: &Path) -> Vec<PathBuf> {
+    let list = |d: &Path| std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
+    let named = |p: &Path, f: &dyn Fn(&str) -> bool| p.file_name().and_then(|n| n.to_str()).is_some_and(f);
+    let dev = data_dir.join("dev");
+    let dev = dev.canonicalize().unwrap_or(dev);
+    let mut out: Vec<PathBuf> = list(&dev).iter().flat_map(|space| list(space)).filter(|p| named(p, &is_scratch)).collect();
+    // Another kwant on this computer has its own: only those that link into this data folder
+    out.extend(list(temp).into_iter().filter(|p| named(p, &|n| n.starts_with(LENT_PREFIX)) && std::fs::read_link(p.join("copy")).is_ok_and(|to| to.starts_with(&dev))));
+    out
+}
+
+/// At server start: deletes what a kwant that stopped mid-command left ([`leftovers`]).
+pub fn spawn_sweep(state: &AppState) {
+    let old = leftovers(&state.config.data_dir, &std::env::temp_dir());
+    if !old.is_empty() {
+        tokio::task::spawn_blocking(move || {
+            for p in &old {
+                let _ = if p.symlink_metadata().is_ok_and(|m| m.is_dir()) { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) };
+            }
+            tracing::info!(count = old.len(), "dev: deleted copies of repos a stopped fetch left");
+        });
+    }
 }
 
 /// What the bot reads when the fetch went: each branch it got, with its short sha.
@@ -783,6 +1177,153 @@ mod tests {
         assert_eq!(sh(&skipped), (Some(1), String::new()));
         let anyway = Fetched { ok: false, text: "x".into(), rest: Some("; echo ran".into()), ..Default::default() };
         assert_eq!(sh(&anyway), (Some(0), "ran\n".into()));
+    }
+
+    // ---- every-fetch-uses-the-connection ----
+
+    fn wanted(pulls: &[&str], pull: bool) -> Option<Wants> {
+        Some(Wants { pulls: pulls.iter().map(|p| p.to_string()).collect(), ids: Vec::new(), pull })
+    }
+
+    #[test]
+    fn a_fetch_is_seen_however_the_command_is_written() {
+        for c in [
+            "cd /w/side && git fetch origin main",
+            "git worktree list; git fetch origin main",
+            "git status -sb | head; git fetch",
+            "git -C . fetch --all",
+            "git -c core.pager=cat -C \"my app\" fetch",
+            "git -C my\\ app --no-pager fetch origin",
+            "for r in a b; do git fetch origin $r; done",
+            "if ! git fetch -q; then echo no; fi",
+            "x=$(git ls-remote origin main | cut -f1)",
+            "bash -c 'git fetch origin'",
+            "timeout 60 /usr/bin/git fetch origin",
+            "git \\\n  fetch origin",
+            "git worktree list\ngit fetch origin main:main",
+            "git remote -v; git fetch upstream",
+            "git merge origin/main; git fetch",
+            "git pull --ff-only origin main; git log",
+            "git pull --rebase",
+            "git -c pull.ff=only -c pull.rebase=true pull --rebase",
+            "git fetch origin main:refs/qa/main; git show refs/qa/main:src/pull/mod.rs",
+        ] {
+            assert_eq!(wants(c), wanted(&[], false), "{c}");
+        }
+        for c in ["git status | head; git pull", "git pull origin main", "(git pull -q)"] {
+            assert_eq!(wants(c), wanted(&[], true), "{c}");
+        }
+        let two = "git fetch origin pull/12/head:pr-12; git fetch origin refs/pull/7/merge pull/12/head # https://github.com/o/r/pull/9";
+        assert_eq!(wants(two), wanted(&["refs/pull/12/head", "refs/pull/7/merge"], false));
+        // Where it is written in the bot's repo is the bot's business, and a loop names them elsewhere
+        let mine = "git fetch origin +pull/12/head:refs/qa/12; for r in pull/7/head; do git fetch origin $r; done";
+        assert_eq!(wants(mine), wanted(&["refs/pull/12/head", "refs/pull/7/head"], false));
+    }
+
+    #[test]
+    fn a_commit_fetched_by_its_full_id_is_named_to_github() {
+        let (a, b) = ("a1".repeat(20), "b2".repeat(20));
+        let ids = |c: &str| wants(c).unwrap().ids;
+        assert_eq!(ids(&format!("git worktree list; git fetch origin {a} +{b}:refs/qa/b")), [a.clone(), b.clone()]);
+        assert_eq!(ids(&format!("S={a}; git fetch -q origin \"$S\" && git checkout -q $S")), std::slice::from_ref(&a));
+        assert_eq!(ids(&format!("git fetch origin main; git show {a}")), Vec::<String>::new(), "only shown");
+        assert_eq!(ids(&format!("git fetch origin main:{a}")), Vec::<String>::new());
+        assert_eq!(ids("git fetch origin a1b2c3d"), Vec::<String>::new(), "GitHub takes full ids only");
+    }
+
+    #[test]
+    fn a_command_the_copy_cant_answer_for_runs_as_it_always_has() {
+        for c in [
+            // No fetch in it
+            "git status; git log origin/main",
+            "ls fetch; cat pull",
+            "git stash pull",
+            "git ls-remote --get-url origin",
+            "git config alias.f fetch",
+            // Refs the copy doesn't have: git would say they aren't on GitHub
+            "git fetch origin '+refs/pull/*/head:refs/remotes/origin/pr/*'",
+            "git fetch origin pull/$n/head",
+            "git ls-remote origin 'refs/pull/12/*'",
+            "git fetch origin refs/notes/commits",
+            "git fetch origin '+refs/*:refs/*'",
+            // The copy's name would stay in a commit message, or in the repo's settings
+            "git fetch origin main; git merge FETCH_HEAD",
+            "git pull --no-rebase origin main",
+            "git pull --no-ff",
+            "git pull --ff origin main",
+            "git -c pull.rebase=false pull",
+            "git config pull.ff true && git pull",
+            "git fetch; git remote add x $(git remote get-url origin)",
+            "git fetch; git clone \"$(git remote get-url origin)\" /tmp/x",
+            // Its own settings for git
+            "GIT_CONFIG_COUNT=0 git fetch origin",
+        ] {
+            assert_eq!(wants(c), None, "{c}");
+        }
+        assert_eq!(wants(&format!("git fetch origin # {}", "x".repeat(MAX_READ))), None, "too long to read");
+    }
+
+    #[test]
+    fn only_origin_or_the_one_remote_is_stood_in_for() {
+        let set = |list: &[(&str, &str)]| list.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>();
+        let some = |n: &str, u: &str| Some((n.to_string(), u.to_string()));
+        let rule = "+refs/heads/*:refs/remotes/origin/*";
+        assert_eq!(remote_in(&set(&[("remote.origin.url", "u"), ("remote.origin.fetch", rule), ("remote.up.url", "v")])), some("origin", "u"));
+        assert_eq!(remote_in(&set(&[("remote.up.url", "v"), ("remote.up.fetch", "+refs/heads/main:refs/remotes/up/main")])), some("up", "v"));
+        assert_eq!(remote_in(&set(&[("remote.a.url", "u"), ("remote.b.url", "v")])), None, "which one?");
+        assert_eq!(remote_in(&set(&[("remote.origin.url", "u"), ("remote.origin.url", "v")])), None, "two addresses");
+        assert_eq!(remote_in(&set(&[("remote.origin.url", "u"), ("remote.origin.fetch", rule), ("remote.origin.fetch", "+refs/pull/*/head:refs/pr/*")])), None);
+        assert_eq!(remote_in(&[]), None);
+        assert!(pull_merges(&set(&[("pull.rebase", "false")])) && pull_merges(&set(&[("branch.main.rebase", "No")])) && pull_merges(&set(&[("pull.ff", "true")])));
+        assert!(!pull_merges(&set(&[("pull.rebase", "true"), ("pull.ff", "only"), ("branch.main.remote", "origin")])));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_settings_move_only_this_repos_address_and_go_with_the_copy() {
+        let t = tempfile::tempdir().unwrap();
+        let (data, temp) = (t.path().join("da ta"), t.path().join("te \"mp\""));
+        let mirror = data.join("dev").join("s1").join(format!("fetch-{}-0a1b2c3d.git", "a".repeat(32)));
+        std::fs::create_dir_all(&mirror).unwrap();
+        std::fs::create_dir_all(&temp).unwrap();
+        let app = "https://github.com/demo-org/demo-app";
+        let lent = Lent::new(Scratch(mirror.clone()), &temp, "demo-org/demo-app", app, true).unwrap();
+        let copy = lent.shown.join("github.com/demo-org/demo-app.git");
+        assert_eq!(copy.canonicalize().unwrap(), mirror.canonicalize().unwrap());
+        // As git reads them
+        let ask = |address: &str, push: bool| {
+            let push = if push { "--push" } else { "--all" };
+            let script = lent.command(&format!("git init -q . && git config remote.origin.url {address} && git remote get-url {push} origin"));
+            let out = std::process::Command::new("sh").arg("-c").arg(script).current_dir(t.path()).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).trim_end().to_string()
+        };
+        let there = copy.display().to_string();
+        for (address, reads) in [
+            (app.to_string(), there.clone()),
+            (format!("{app}.git"), there.clone()),
+            (format!("{app}-docs.git"), format!("{app}-docs.git")),
+            (format!("{app}2"), format!("{app}2")),
+            (format!("{app}.github.io.git"), format!("{app}.github.io.git")),
+            ("https://github.com/demo-org/other.git".to_string(), "https://github.com/demo-org/other.git".to_string()),
+        ] {
+            assert_eq!(ask(&address, false), reads, "{address}");
+            assert_eq!(ask(&address, true), address, "a push goes where it always went");
+        }
+        // What a stopped kwant leaves is found again, and nothing else is
+        let other = temp.join(format!("{LENT_PREFIX}other"));
+        std::fs::create_dir_all(&other).unwrap();
+        std::os::unix::fs::symlink("/somewhere/else", other.join("copy")).unwrap();
+        std::fs::create_dir_all(data.join("dev").join("s1").join("github.com_demo-org_demo-app-0a1b2c3d.git")).unwrap();
+        let mut found = leftovers(&data, &temp);
+        found.sort();
+        let mut want = vec![mirror.canonicalize().unwrap(), lent.shown.clone()];
+        want.sort();
+        assert_eq!(found, want);
+        let shown = lent.shown.clone();
+        drop(lent);
+        assert!(!shown.exists() && !mirror.exists(), "both are gone");
+        assert!(leftovers(&data, &temp).is_empty());
     }
 
     #[test]

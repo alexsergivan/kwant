@@ -811,8 +811,16 @@ impl ToolApprover for MapApprover {
         self.inner.note(req, decision, approval_id).await
     }
 
+    fn refuses_subagents(&self) -> bool {
+        true
+    }
+
     async fn tier_gate(&self, req: &ToolApprovalRequest) -> Option<String> {
         (!map_allows(req)).then(|| "a map turn only reads".into())
+    }
+
+    async fn always_asks(&self, req: &ToolApprovalRequest) -> bool {
+        self.inner.always_asks(req).await
     }
 }
 
@@ -876,6 +884,7 @@ mod tests {
             assert_eq!(a.decide(req("", tool, Some(false))).await, ApprovalOutcome::Denied, "{tool}");
             assert!(a.tier_gate(&req("", tool, Some(false))).await.is_some());
         }
+        assert!(a.refuses_subagents(), "so the prompt names no helper");
         for tool in ["submit_brief", "memory_add", "delegate", "settings_update"] {
             assert_eq!(a.decide(req(SELF_SERVER_NAME, tool, None)).await, ApprovalOutcome::Denied, "{tool}");
         }

@@ -42,15 +42,8 @@ export const TEMPLATES_WIRE: WireTemplate[] = [
       {
         "id": "email",
         "label": "Connect email",
-        "why": "So InboxManager can read new mail. Read-only (IMAP).",
+        "why": "So InboxManager can read new mail. Connect Gmail or Outlook; drafts are saved there, still unsent.",
         "required": true,
-        "opens": "loose_ends_imap"
-      },
-      {
-        "id": "mail_app",
-        "label": "Connect Gmail or Outlook",
-        "why": "Drafts are saved in your mail app, still unsent.",
-        "required": false,
         "opens": "connections"
       }
     ],

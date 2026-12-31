@@ -276,8 +276,8 @@ pub fn needs_you(waiting_rows: i64, failed_rows: i64, review_rows: i64, batch_ca
 /// (`status`, error `text`), not only one in its own thread or its own retried board task. Yes
 /// for an interrupted hand-off (a restart cut it off) and for a temporary failure
 /// ([`super::missions::autofix::classify`] says `transient`: a busy browser through kwnt's own
-/// retries, a timeout, a 5xx), unless the busy step may have reached outside
-/// ([`super::busy_retry::Exit::Outward`]: only the person can check whether it went through).
+/// retries, a timeout, a 5xx), unless the busy step or one before it may have reached outside
+/// ([`super::busy_retry::Exit::check_first`]: only the person can check whether it went through).
 /// Quota, auth and unknown failures need their own thread or task to finish. So does a hand-off
 /// whose Claude, Codex or Grok couldn't be started, though AutoFix waits and retries a board task
 /// for it: nothing of it ran, so another job's finish says nothing about this work.
@@ -286,7 +286,7 @@ pub fn worked_later_any_run(status: &str, text: &str) -> bool {
         return true;
     }
     super::missions::autofix::classify("turn", "error", text) == "transient"
-        && super::busy_retry::gave_up(text) != Some(super::busy_retry::Exit::Outward)
+        && !super::busy_retry::gave_up(text).is_some_and(|exit| exit.check_first())
         && !crate::drivers::cli::ends_with_start_failure(text)
 }
 
@@ -1642,6 +1642,8 @@ mod tests {
         assert!(worked_later_any_run("failed", busy), "a busy-browser give-up");
         let outward = "the browser was busy at `send_email`, a step that may reach outside (a send, a post, a payment), so it wasn't run again";
         assert!(!worked_later_any_run("failed", outward), "only the person can check whether it went through");
+        let acted = crate::server::run_again::check_first(Some("the browser was busy at `browser_act`"));
+        assert!(!worked_later_any_run("failed", &acted), "nor whether an earlier step did");
         assert!(worked_later_any_run("failed", "Request timed out (504)"), "a temporary error");
         assert!(worked_later_any_run("interrupted", ""), "a restart cut it off");
         assert!(!worked_later_any_run("failed", "401 from the host"), "a login problem needs its own thread or task");
