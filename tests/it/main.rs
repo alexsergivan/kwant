@@ -165,3 +165,6 @@ mod always_allow_app_action_test;
 
 // Groups 5 and 6: a hand-off whose teammate asked in the team chat, not in the hand-off's thread
 mod question_in_the_chat_holds_the_review_test;
+
+// Groups 5 and 6: a finished hand-off that ends with a question, and what waits for its result
+mod repeated_question_stops_no_one_test;
