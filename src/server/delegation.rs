@@ -1186,7 +1186,8 @@ static RELEASE_PAUSES: std::sync::OnceLock<std::sync::Mutex<std::collections::Ha
 /// and waits for the second, so a test can run another report in that moment. With a question's id:
 /// the same once its answer is saved, before a push it lets go and before its bot hears it. With a
 /// chat's id (only with `test-seams`): the same once the person's next message there is saved,
-/// before its turn has a job.
+/// before its turn has a job. With `asked:` and a chat's id (only with `test-seams`): the same once a
+/// question there is saved with its card, before anyone is told of it.
 #[doc(hidden)]
 pub fn pause_release(id: &str) -> Pause {
     let pause: Pause = Default::default();
