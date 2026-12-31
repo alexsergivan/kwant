@@ -192,6 +192,13 @@ pub struct EmptyRun<'a> {
     pub exit_code: Option<i32>,
 }
 
+impl EmptyRun<'_> {
+    /// grok ended the run because the model declined the request, and nothing else explains it.
+    pub fn declined(&self) -> bool {
+        self.stop_reason == Some("refusal") && self.errors.is_empty() && !not_signed_in(self.stderr) && refused_tools(self.stderr).is_empty()
+    }
+}
+
 /// Tools grok refused in headless mode: `permission required: <tool> was not run, …`.
 fn refused_tools(stderr: &str) -> Vec<String> {
     let mut tools: Vec<String> = Vec::new();
@@ -214,7 +221,8 @@ fn refused_tools(stderr: &str) -> Vec<String> {
     tools
 }
 
-/// The message shown instead of an empty reply: why grok gave none, with any quoted output
+/// The message shown instead of an empty reply (not a declined one, see [`EmptyRun::declined`]): why
+/// grok gave none, with any quoted output
 /// redacted (`secrets`: the gateway token and the kwant's server secrets) and shortened.
 pub fn empty_reply_notice(run: &EmptyRun<'_>, secrets: &[String]) -> String {
     let quote = |text: &str| {
@@ -251,9 +259,6 @@ pub fn empty_reply_notice(run: &EmptyRun<'_>, secrets: &[String]) -> String {
     }
     if let Some(error) = run.errors.first() {
         return format!("grok stopped with an error: {}", quote(error));
-    }
-    if run.stop_reason == Some("refusal") {
-        return "grok declined to answer this request.".into();
     }
     if run.stop_reason == Some("cancelled") {
         return "grok's turn was cancelled before it replied.".into();
@@ -804,6 +809,20 @@ include_only = ["*"]
     }
 
     #[test]
+    fn only_a_refusal_nothing_else_explains_counts_as_declined() {
+        let run = |stop_reason, stderr| EmptyRun { stop_reason, stderr, ..Default::default() };
+        assert!(run(Some("refusal"), "").declined());
+        assert!(run(Some("refusal"), "a warning\n").declined());
+        for why in [None, Some("end_turn"), Some("cancelled"), Some("max_turn_requests")] {
+            assert!(!run(why, "").declined(), "{why:?}");
+        }
+        assert!(!run(Some("refusal"), "Not signed in.").declined());
+        assert!(!run(Some("refusal"), "permission required: Bash was not run, as a headless run cannot ask for approval").declined());
+        let errors = ["the server failed".to_string()];
+        assert!(!EmptyRun { errors: &errors, ..run(Some("refusal"), "") }.declined());
+    }
+
+    #[test]
     fn empty_reply_explains_why_and_hides_secrets() {
         let secrets = ["gw-token-123".to_string(), "sk-server".to_string()];
         let notice = |run: EmptyRun<'_>| empty_reply_notice(&run, &secrets);
@@ -829,13 +848,6 @@ include_only = ["*"]
             error,
             "grok stopped with an error: upstream said Bearer ******** is bad"
         );
-
-        let refusal = notice(EmptyRun {
-            stop_reason: Some("refusal"),
-            exit_code: Some(0),
-            ..Default::default()
-        });
-        assert_eq!(refusal, "grok declined to answer this request.");
 
         assert_eq!(
             notice(EmptyRun {

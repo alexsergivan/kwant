@@ -77,6 +77,8 @@ async function mount(over) {
   await settle();
   return { host, done: () => { root.unmount(); host.remove(); } };
 }
+/** What a send carries besides its own id. */
+const pickOf = ({ clientId, ...rest }) => (assert.match(clientId, /^[\w.:-]+$/), rest);
 const chipOf = (host) => host.querySelector('[data-steps-chip]');
 async function type(host, words) {
   const field = host.querySelector('textarea[data-composer]');
@@ -180,11 +182,11 @@ test('picked: chip turns info with the pick; the send carries steps_path, then i
   assert.match(chipOf(v.host).className, /kw-chip-info/);
   assert.equal(chipOf(v.host).getAttribute('aria-label'), 'Steps: Fewer steps. BMad Method.');
   await type(v.host, 'fix the empty state');
-  assert.deepEqual(opts[0], { stepsPath: 'fewer' });
+  assert.deepEqual(pickOf(opts[0]), { stepsPath: 'fewer' });
   assert.equal(chipOf(v.host).textContent, 'BMad Method · Lead picks', 'reset after send');
   assert.doesNotMatch(chipOf(v.host).className, /kw-chip-info/);
   await type(v.host, 'and another');
-  assert.equal(opts[1], undefined, 'Lead picks sends nothing');
+  assert.deepEqual(pickOf(opts[1]), {}, 'Lead picks sends nothing');
   v.done();
 });
 
@@ -202,7 +204,7 @@ test('failed send: the pick comes back; Lead picks while it is in flight', async
   const v = await mount({ frameworkTeam: team('bmad'), onSendMessage: (_t, _a, o) => { opts.push(o); return new Promise((r) => { resolve = r; }); } });
   await pickAndSendPending(v, 'fewer');
   await type(v.host, 'fix the empty state');
-  assert.deepEqual(opts[0], { stepsPath: 'fewer' });
+  assert.deepEqual(pickOf(opts[0]), { stepsPath: 'fewer' });
   assert.equal(chipOf(v.host).textContent, 'BMad Method · Lead picks', 'reset while the send is in flight');
   resolve(false);
   await settle();

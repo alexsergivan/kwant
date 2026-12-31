@@ -330,8 +330,16 @@ pub fn follow_up_effort(prompt: &str, effort: &str, previous: Option<&PreviousTu
     (floor > effort_rank(effort)).then(|| effort_of_rank(floor))
 }
 
+/// The effort for a turn that carries the person's answer to a bot's question: never below `asked`,
+/// the effort (or the tier, read as one) of the turn that asked, and "medium" when that isn't
+/// known. `Some` only when that raises `effort`.
+pub fn answer_effort(effort: &str, asked: Option<&str>) -> Option<&'static str> {
+    let floor = effort_rank(asked.unwrap_or("medium"));
+    (floor > effort_rank(effort)).then(|| effort_of_rank(floor))
+}
+
 /// The tier a reply ran on, from its saved `meta.ran_on`, as an effort ("fast" is "low").
-fn ran_on_effort(meta: &serde_json::Value) -> Option<String> {
+pub fn ran_on_effort(meta: &serde_json::Value) -> Option<String> {
     let ran_on = meta.get("ran_on")?;
     let from_tier = ran_on.get("tier").and_then(|t| t.as_str()).map(|t| match t {
         "fast" => "low",
@@ -343,12 +351,16 @@ fn ran_on_effort(meta: &serde_json::Value) -> Option<String> {
 
 /// `kwant`'s last reply in `recent` (the chat's newest messages, oldest first): what it ran on and
 /// whether it used tools. Saved replies carry the bot's name as `sender_id`; its id matches too.
+/// Its cards and notes (a question, a reminder) have no `ran_on`: they are no reply and are skipped.
 pub fn previous_turn(recent: &[crate::db::models::Message], kwant_id: &str, kwant_name: &str) -> Option<PreviousTurn> {
-    let m = recent
+    let (m, meta) = recent
         .iter()
         .rev()
-        .find(|m| m.sender_role == "kwant" && (m.sender_id == kwant_id || m.sender_id == kwant_name))?;
-    let meta = m.meta.as_deref().and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok()).unwrap_or_default();
+        .filter(|m| m.sender_role == "kwant" && (m.sender_id == kwant_id || m.sender_id == kwant_name))
+        .find_map(|m| {
+            let meta = serde_json::from_str::<serde_json::Value>(m.meta.as_deref()?).ok()?;
+            meta["ran_on"].is_object().then_some((m, meta))
+        })?;
     let steps = meta.get("activity").and_then(|a| a.get("steps")).and_then(|s| s.as_array()).is_some_and(|s| !s.is_empty());
     let calls = m.tool_calls.as_deref().is_some_and(|t| !matches!(t.trim(), "" | "null" | "[]"));
     Some(PreviousTurn { effort: ran_on_effort(&meta), used_tools: steps || calls })
@@ -641,6 +653,35 @@ mod follow_up_tests {
             reaction: None,
             reply_to: None,
         }
+    }
+
+    /// A question's card, a reminder and a line kwant left say nothing about a model, so a typed
+    /// follow-up after them still finds the reply before.
+    #[test]
+    fn previous_turn_looks_past_the_bots_cards_and_notes() {
+        let worked = serde_json::json!({"ran_on": {"tier": "deep", "effort": "high"}, "activity": {"steps": [{"title": "Running `ls`"}]}});
+        let mut recent = vec![msg("kwant", "Frontend", Some(worked), None)];
+        for kind in ["ask_user", "waiting_reminder", "setup_needed", "mission"] {
+            recent.push(msg("kwant", "Frontend", Some(serde_json::json!({ "kind": kind })), None));
+        }
+        recent.push(msg("kwant", "Frontend", None, None));
+        assert_eq!(previous_turn(&recent, "f", "Frontend"), Some(after_tools("high")));
+        assert_eq!(previous_turn(&recent[1..], "f", "Frontend"), None);
+    }
+
+    #[test]
+    fn an_answer_never_runs_below_the_turn_that_asked() {
+        let on = |laya: &str, asked: Option<&str>| Tier::from_effort(answer_effort(laya, asked).unwrap_or(laya));
+        assert_eq!(on("low", Some("high")), Tier::Deep);
+        assert_eq!(on("medium", Some("high")), Tier::Deep);
+        assert_eq!(on("low", Some("medium")), Tier::Balanced);
+        // Laya may pick a higher one, and a fast turn's question needs no more
+        assert_eq!(on("high", Some("medium")), Tier::Deep);
+        assert_eq!(answer_effort("xhigh", Some("high")), None);
+        assert_eq!(on("low", Some("low")), Tier::Fast);
+        // Nobody knows what asked: balanced at least
+        assert_eq!(on("low", None), Tier::Balanced);
+        assert_eq!(on("high", None), Tier::Deep);
     }
 
     #[test]

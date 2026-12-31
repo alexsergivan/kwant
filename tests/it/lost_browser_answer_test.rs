@@ -4,7 +4,7 @@
 //! never ran says nothing about the one before it. Any other step is as before.
 
 use crate::common::*;
-use crate::restart_browser_step_test::{act, browser_tool, env_with, restart, running, send, start, Dropped, FakeBrowser};
+use crate::restart_browser_step_test::{act, browser_tool, env_with, restart, running, send, start, token_is_for, Dropped, FakeBrowser};
 use crate::unwatched_busy_send_test::{hand_off, limit, ran_once, says_to_check_first, settled, CHECK, LIMIT};
 use kwnt::db::{human_steps::HumanStepPlace, waiting::STOPPED};
 use kwnt::server::continuity::SelfScope;
@@ -251,7 +251,9 @@ pub(crate) async fn token_of_running(env: &Env, bot: &str) -> String {
                 sandbox_target: Some(bot.into()),
                 ..Default::default()
             };
-            return mcp_runtime::prepare_turn_with_self(&env.state, &kwant, Some(t.turn_id.clone()), None, Some(scope)).await.unwrap().1;
+            let token = mcp_runtime::prepare_turn_with_self(&env.state, &kwant, Some(t.turn_id.clone()), None, Some(scope)).await.unwrap().1;
+            token_is_for(&token, &t.turn_id);
+            return token;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
