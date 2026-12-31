@@ -137,20 +137,11 @@ pub fn link_only_reason(details: &Value) -> Option<&'static str> {
             Some("This is one of kwant's own tools.")
         }
         // A phone shows only the wrapper's name, not the actions or code it runs (Ada, N-T2)
-        ApprovalKind::McpTool if runs_other_actions(details["tool"].as_str().unwrap_or_default()) => {
+        ApprovalKind::McpTool if crate::mcp::app_actions::runs_other_actions(details["tool"].as_str().unwrap_or_default()) => {
             Some("This step runs other actions inside it.")
         }
         _ => None,
     }
-}
-
-/// Parts of an MCP tool name (any case) that mark a tool running other actions or code inside it,
-/// such as COMPOSIO_MULTI_EXECUTE_TOOL, COMPOSIO_REMOTE_WORKBENCH and COMPOSIO_REMOTE_BASH_TOOL.
-pub const RUNS_OTHER_ACTIONS: &[&str] = &["MULTI_EXECUTE", "WORKBENCH", "BASH", "SHELL"];
-
-fn runs_other_actions(tool: &str) -> bool {
-    let tool = tool.to_ascii_uppercase();
-    RUNS_OTHER_ACTIONS.iter().any(|part| tool.contains(part))
 }
 
 /// [`link_only_reason`], plus the space's production marks: a call through a connection the person
@@ -703,7 +694,7 @@ mod tests {
     // only the wrapper's name
     #[test]
     fn tools_that_run_other_actions_inside_them_are_link_only() {
-        for tool in ["COMPOSIO_MULTI_EXECUTE_TOOL", "COMPOSIO_REMOTE_WORKBENCH", "COMPOSIO_REMOTE_BASH_TOOL", "composio_multi_execute_tool", "run_shell"] {
+        for tool in ["COMPOSIO_MULTI_EXECUTE_TOOL", "COMPOSIO_REMOTE_WORKBENCH", "COMPOSIO_REMOTE_BASH_TOOL", "composio_multi_execute_tool", "run_shell", "COMPOSIO_EXECUTE_RECIPE", "execute_zapier_write_action"] {
             let d = json!({"source": "mcp", "server": "composio", "tool": tool});
             assert_eq!(link_only_reason(&d), Some("This step runs other actions inside it."), "{d}");
             assert!(!approvable(&d), "{d}");
@@ -715,6 +706,8 @@ mod tests {
         let send = json!({"source": "mcp", "server": "composio", "tool": "GMAIL_SEND_EMAIL"});
         assert_eq!(link_only_reason(&send), None);
         assert!(approvable(&send));
+        // A smart plug isn't a shell
+        assert_eq!(link_only_reason(&json!({"source": "mcp", "server": "home", "tool": "shelly_get_status"})), None);
     }
 
     /// 18b: the calls Telegram's Allow once refuses on top of `link_only_reason`, with their

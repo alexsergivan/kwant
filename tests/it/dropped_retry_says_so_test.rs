@@ -443,7 +443,7 @@ async fn an_older_messages_retry_that_drops_a_busy_steps_says_it_went_back() {
 #[tokio::test]
 async fn an_older_messages_retry_says_nothing_of_the_same_messages_busy_step() {
     let env = setup().await;
-    let step = busy_retry::Step { tool: "browser_act".into(), args: harmless().to_string(), sends: false };
+    let step = busy_retry::Step { tool: "browser_act".into(), args: harmless().to_string(), sends: false, ..Default::default() };
     let same = |held: String| NewParkedTurn { prompt: busy_retry::prompt(&step, &held), ..parked_in(&env.a, None, busy_retry::REASON_1) };
     let end = older_retry_meets(&env, "dlrbusysame", same, false).await;
     says_nothing_of_either(&end);

@@ -8,6 +8,84 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.12.48] - 2026-12-31
+
+kwant 0.12.48: one yes that holds for updates to the same public page, buttons that fit small phones when a bot needs you, code structure checks for six more languages, red buttons that are easy to read in the light look, a clear ring in more places when you use the Tab key and quiz results that add up on every screen.
+
+### Added
+- Dev mode: the Code structure check on the card before a push now reads Rust, Go, C#, C/C++, PHP and Ruby too: functions that got more tangled and files that grew too big. A push in several languages is checked in each, and the row says what wasn't checked. On first use it downloads tree-sitter's parsers (2 MB). The check of JS/TS, Python and Java also works when the temp folder is behind a link, as on a Mac (#3483)
+- After you've said yes twice to updating the same public game, website or page, the question offers "Yes, and don't ask again". For 30 days, and at most 5 times a day, the chat then shows one line instead of a card, with "See the question" and Take back beside it. You're still asked when the bot says that a test failed, that it costs money or that it can't be undone (#3421)
+
+### Changed
+- Adding a Telegram bot or a calendar link offers the same choice of where to keep it as GitHub and Jira do (#3462)
+- When Claude starts helpers for a bot, their commands run in the bot's own folder too (#3477)
+- When a bot wants to change a file that sets what its tools may do in its folder (Claude's settings, hooks, skills, commands and agents, or Codex's config, hooks and rules), kwant asks you first, in every approvals mode (#3440)
+- A Grok bot can't change the files that set what its tools may do in its folder: the step is refused, and the bot is told so (#3447)
+- Approval cards name each part of a call, and Always allow covers the action named on the card (#3555)
+- With Claude, kwant asks about payments, production steps, locks and changes to a bot's tool settings (#3445)
+- Bots on a kwant server are told which programs bots have installed there, so a later task doesn't have to search for them (#3578)
+- kwant.si: a new "Watch the demo" video, 1:18, of kwant 0.12.44 with one continuous voiceover and matching captions (#3219)
+
+### Fixed
+- With reduced motion on, the tooltip of a bot's row in the sidebar opens with its words in it right away (#3394)
+- Open a card on the Needs you page, and the box above the message box now starts with that question. When a bot has several open questions, its row in the sidebar and that box name the same one (#3321, #3329)
+- On a narrow phone, Mark handled is easy to read beside "Answer" and the bot's name, and a long name ends in "…" inside its button (#3363)
+- On phones, when Stop is there too, the main button of the box that says a bot needs you has a row of its own, with Mark handled and Stop below it (#3370)
+- Press Allow, Deny or Push anyway on a card, and the chat stays where it is while the card leaves (#3381)
+- With the Tab and arrow keys, you now see where you are in more places, such as search, the "+" menu, the browser switcher, the bars of a chart and a field with a mistake in it. Most of them show kwant's violet ring. In New bot, controls no longer hide behind Cancel and Create bot. In the light theme, the errors under "Repo to watch" are easy to read (#3411)
+- When what you typed or picked is wrong, these fields now have a red border, not only the words below them: Composio's link, a repo or branch in Dev mode, a token limit, a name for a trip, the access token, an idea that is too long, a letter's fields, a note about a tool and the backup command. When only saving or sending one of them failed, it stays as it was. In more fields the red border is solid, and with the Tab key you still see where you are: a space's or a goal's name, a scenario, the phone webhook and Telegram's bot token. On a phone, "Repo to watch" is as high as Save beside it and the "Team" picker above it (#3425)
+- The shield beside a bot's name keeps its color when that bot is selected in the sidebar: amber for "Approvals off", green for "Asks before acting". It also lines up with the name now (#3403)
+- On a phone, slide What's new down to close it (#3450)
+- When you move through kwant with the Tab key, you now see when a violet button has the focus, such as Save, Add or Connect, also on the cards that ask where to keep a login or token (#3486)
+- The end of a quiz looks and reads right: the Winners sticker on the big screen keeps its round edge in Chrome, and one player "wins" while a team "win" (#3503)
+- When nobody scored in a quiz, the results card says "Final scores" like the big screen, instead of naming a winner with 0 points (#3521)
+- When nobody scored in a quiz, the host's phone promises the final scores instead of winners, and on the results card a tie shows every winner (#3525)
+- When nobody scored in a quiz, the players' phones name no winner, and equal scores share a place in the results: 1, 1, 3 (#3529)
+- In the light look, "Undo team" can be read again when you remove a ready-made team. It was white on pale pink and looked switched off (#3512)
+- In the light look, red buttons such as "Delete" and "Revoke" stay easy to read with the mouse on them. They get a red edge instead of a darker red (#3522)
+- In the light look, more red buttons are easy to read, for example "Stop" in a chat, "Delete Team" and "Remove" on an AI account (#3526)
+- "Stop" on a task card stays easy to read right after you jump to it in the light look. On a phone, "Stop" on a task, in a thread and in a team chat, "Remove" on an AI account and "Delete Team" are easier to tap (#3531)
+- On a phone, the bar over a thread shows the thread's name and whether it is working, above "Stop" and "Archive". On a narrow phone, "Keep" on an AI account and "Save Changes" in Manage team are no longer cut off (#3535)
+- On a phone, one tap on "Stop", "Archive" or "Direct chat" is enough while you rename a thread: the name is saved and the button works (#3537)
+- Move through Pip's menu, or the menu of a note from a bot, with the keyboard, and your place stays when a bot starts or finishes meanwhile (#3540)
+- A bot's click or key waits until kwant has read the page (#3432)
+- kwant reads the page once for each click or key a bot makes in the browser (#3434)
+- After a restart, a bot's click or key picks up the page that was still open (#3442)
+- If Continue couldn't send every waiting task, you can press it again, and it sends only the missing ones (#3325)
+- When a model on an API key declines a request, kwant's own follow-ups stop there: no continuation for a missing picture, no "keep going" turn, no retry for a busy browser page and no second try at a Dev mode card. A routine or hand-off whose reply broke off midway counts as failed, with the reason, and so does a hand-off whose automatic continuation ended in an error (#3359)
+- When a team's change is stuck, the line that says why is now in plain words and tells you how to go on: write in the chat. When a model on an API key declines a step, the change shows Stuck right away, says why, and goes on when you write in the chat (#3416)
+- A bot gets the text and title of more pages (#3405)
+- When Claude is asked too often for a moment, your bots no longer stop for an hour. kwant took that short limit for a used-up account (#3501)
+- When Claude refuses your sign-in, the chat says you are signed out and where to sign in again, or your bot answers from your next account (#3499)
+- Asking for a dinner idea, a gift or a name gets you a plain answer, without mockups or a second reply. Ideas for a page, a feature, an app or a logo still come with a picture (#3505)
+- When a bot finishes something and asks how it looks, sounds or works for you, you get its answer right away (#3496)
+- A bot's fetch from GitHub works however it writes the command, and gets only what is new (#3517)
+- When a bot's teammate asks you something in the team chat while it works on a task, the task waits for your answer before it is reviewed (#3475)
+- After a reconnect, the live view shows the window that is in front, also when another window opened it (#3515)
+- A table in a bot's reply stays in the open chat when the work is marked done. Your 👍 and the message it replies to stay too (#3491)
+- When a bot has answered a wrong review finding before a push, the reviews of its next pushes of that branch know the answer, so the same finding comes back less often (#3459)
+- A bot on Claude no longer tries a page reader that Claude Code doesn't offer it before it opens a web page (#3485)
+- After a bot pushes to GitHub, kwant tells it the whole commit id, so merging that commit works the first time (#3493)
+- If none of the tasks in a lead's reply can go to a teammate, the lead hears it right away, once per message, and can do the work itself, pick someone else or tell you (#3399)
+- A Grok bot no longer stops in the middle of its work when it tries Grok's own scheduler (#3478)
+- When a teammate is already working on something in the team chat, the lead knows, and new work it hands them waits until that is done (#3472)
+- Seven ready-made teams, like Online shop and Inbox: "Connect email" now asks for your Gmail or Outlook app and gets its tick only when the team's bots can use it (#3507)
+- When a bot suggests a fact while the Mission board is off, Needs you shows it once, and says "Confirmed" after you confirm it (#3497)
+- When you answer a bot's question after its turn has ended, the bot goes on with a model at least as strong as the one that asked. After a longer wait it first checks what has changed (#3406)
+- When the browser is busy, a routine, a hand-off or a board task tries again by itself only when that is safe (#3533)
+- kwant starts a failed board task again by itself only when that is safe; otherwise the task waits and says what to check first (#3542)
+- After you stop a lead's review of a result, it stays stopped: no new review, and the lead hands on no further work. The task's card says so too. When a lead gets stuck while it sums up its team's results, the results are still reviewed (#3435)
+- Ready-made teams like Online shop now list every routine they add, all counts are right, and a simple schedule reads "Weekdays at 8:00 AM" (#3510)
+- When a routine runs at one time on some weekdays, its Inbox item names the days. The setup card of a ready-made team is right once you turned a routine on, and "Undo team" says that it removes the team and what its bots have (#3544)
+- Docs: the approvals pages say what runs without a card under "Ask only when risky". A bot may add packages to its project without asking; choose "Ask before running commands" to see new packages first (#3572)
+- On a phone, the switch that turns a whole AI on or off, like Claude Code, is as easy to tap as the switches of its accounts: a tap just above or below it counts too (#3558)
+- A message you send again after a lost connection arrives only once. Once kwant has your message, the bot answers it, even if your connection drops right then. For the API: a `client_message_id` counts for 24 hours in its chat, also after a restart and also when the text is different, so give every new message an id of its own (#3568, #3570)
+- When the browser was too busy to say whether a click went through, two different clicks, such as Send and then Pay, are now two questions to check instead of one, and each says which click it means (#3574)
+- When kwant restarts before a bot could start on your answer to its question, the chat says so and asks you to write it again (#3576)
+- Turn your phone while a bot needs you, and the box above the message box stays on the question you were on. If Mark handled had just failed, it still says so (#3581)
+- Close the menu of a note from a bot with Escape, copy its text, or cancel deleting it, and the keyboard is back on that note's "⋯" button (#3562)
+- When you write to a bot that is still answering you, its next answer knows which message you replied to, which screen you asked Pip from and what you want to get back. A change you ask a busy lead for starts at its Framework's first step (#3352)
+
 ## [Mac 0.12.47] - 2026-12-30
 
 kwant 0.12.47: quick follow-ups that go to the bot still answering you, Claude keeping its reasoning from step to step, switches that are easy to tap on a phone and deleting that clears up more.

@@ -68,6 +68,7 @@ SCREEN_READS = (
     "site/docs/phone.html",
     "site/tg/",
     "src/db/models.rs",
+    "src/mcp/app_actions.rs",
     "src/pocket/",
     "src/server/away.rs",
     "src/server/busy_retry.rs",
