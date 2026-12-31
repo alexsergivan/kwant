@@ -250,8 +250,12 @@ describe('in a real browser', { skip, concurrency: 3 }, () => {
 
   test('an approval that ran out is no answer: the strip says what is still open', async (t) => {
     const { page, live } = await open(t, APPROVAL);
+    // The next list never comes: this one still has the ask, so the card would be back within a second and the strip gone.
+    await page.route('**/api/away', () => {});
     await live(...answered('expired'));
-    assert.equal((await strip(page))?.id, 'w1');
+    await page.locator('[data-needs-you-strip="w1"]').waitFor();
+    await still(page);
+    assert.equal((await strip(page))?.id, 'w1', 'and it stays');
   });
 
   test('another ask that is there when the answer lands shows at once', async (t) => {
