@@ -794,6 +794,10 @@ impl ToolApprover for SelfToolsApprover {
         self.inner.always_asks(req).await
     }
 
+    async fn refuses(&self, req: &ToolApprovalRequest) -> bool {
+        self.inner.refuses(req).await
+    }
+
     /// A push the person's grant covers is never one of kwant's own tools (0.9.7)
     async fn decide_granted(&self, req: ToolApprovalRequest, grant: &crate::mcp::PrepushGrant) -> crate::mcp::ApprovalOutcome {
         if req.server == SELF_SERVER_NAME {
