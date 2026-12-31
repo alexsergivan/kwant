@@ -21,7 +21,7 @@ use kwnt::{
     db::{models::Kwant, spaces::SpaceId, Database},
     mcp::payment_floor::{page_reason, PageSignals},
     router::LayaRouter,
-    sandbox::{computer, progress},
+    sandbox::{computer, progress, quick_answers_at, BrowserError, ClickTarget},
     server::{create_router, routes::get_or_create_browser_controller, AppState},
     tools::ToolRunner,
 };
@@ -437,6 +437,151 @@ async fn every_page_is_checked_for_a_banner_or_a_check_in_time() {
     let ctrl = open(&e, &format!("{base}/loop/roots")).await;
     assert_eq!(in_time("roots", ctrl.reject_consent()).await.as_deref(), Some("Reject all"));
     answers("roots", &ctrl).await;
+}
+
+/// From now on some of what the page answers itself never ends, while `stuck` is set.
+const STUCK: &str = "for (const [o, name] of [[Document, 'querySelectorAll'], [Element, 'querySelectorAll'], [Element, 'getBoundingClientRect'], [HTMLElement, 'innerText'], \
+[Document, 'title'], [Document, 'readyState'], [Document, 'activeElement'], [Node, 'isConnected']]) { const d = Object.getOwnPropertyDescriptor(o.prototype, name); \
+const own = function () { while (window.stuck); return (d.get || d.value).apply(this, arguments) }; \
+Object.defineProperty(o.prototype, name, d.get ? { configurable: true, get: own } : { configurable: true, value: own }) }";
+
+/// Runs `script` in the page.
+async fn run(ctrl: &kwnt::sandbox::BrowserController, script: &str) {
+    ctrl.send_cdp_command("Runtime.evaluate", json!({"expression": script})).await.expect(script);
+}
+
+/// Commands to this test's Chrome wait 3 seconds for their answer from here on.
+fn answers_in_3_seconds(e: &Env) {
+    let port = std::fs::read_to_string(e.tmp.path().join("local-chrome/DevToolsActivePort")).unwrap();
+    let endpoint = format!("http://127.0.0.1:{}", port.lines().next().unwrap());
+    quick_answers_at(&endpoint, std::time::Duration::from_secs(3));
+}
+
+/// Waits until the page has done what it was at.
+async fn is_done(ctrl: &kwnt::sandbox::BrowserController) -> bool {
+    for _ in 0..10 {
+        let title = ctrl.send_cdp_command("Runtime.evaluate", json!({"expression": "document.title"})).await;
+        if title.is_ok_and(|t| t["result"]["value"] == "done") {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    false
+}
+
+#[tokio::test]
+async fn a_page_answers_after_each_read_that_took_too_long() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let ctrl = open(&e, &format!("{}/loop/tile", serve().await)).await;
+    answers_in_3_seconds(&e);
+    run(&ctrl, STUCK).await;
+    for read in ["list", "text", "after", "frames", "address", "loaded", "check", "sign-in", "banner"] {
+        run(&ctrl, "window.stuck = true").await;
+        let unread = in_time(read, async {
+            match read {
+                "list" => ctrl.list_clickables(60).await.is_empty(),
+                "text" => matches!(ctrl.extract_content().await, Err(BrowserError::Timeout)),
+                "after" => ctrl.snapshot().await.is_none(),
+                "frames" => ctrl.frame_texts().await.is_none(),
+                "address" => ctrl.sync_location().await.is_none(),
+                "loaded" => !ctrl.has_loaded().await,
+                "check" => matches!(ctrl.probe_captcha().await, Err(BrowserError::Timeout)),
+                "sign-in" => matches!(ctrl.probe_sign_in().await, Err(BrowserError::Timeout)),
+                _ => ctrl.reject_consent().await.is_none(),
+            }
+        })
+        .await;
+        assert!(unread, "{read}");
+        answers(read, &ctrl).await;
+    }
+    // Then it reads as ever
+    run(&ctrl, "window.stuck = false").await;
+    number_of("tile", &ctrl, "Go").await;
+}
+
+#[tokio::test]
+async fn a_page_answers_after_a_step_that_took_too_long() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let ctrl = open(&e, &format!("{}/loop/tile", serve().await)).await;
+    let (_, go) = number_of("tile", &ctrl, "Go").await;
+    answers_in_3_seconds(&e);
+    run(&ctrl, &format!("{STUCK}; document.querySelector('button').onclick = () => window.pressed = true")).await;
+    for step in ["click", "hover", "replace"] {
+        run(&ctrl, "window.stuck = true").await;
+        let end = in_time(step, async {
+            match step {
+                "click" => ctrl.click_ref(go).await.map(|_| ()),
+                "hover" => ctrl.hover_target(&ClickTarget::Ref(go)).await.map(|_| ()),
+                _ => ctrl.check_replace(go).await,
+            }
+        })
+        .await;
+        assert!(matches!(end, Err(BrowserError::Timeout)), "{step}: {end:?}");
+        answers(step, &ctrl).await;
+    }
+    let pressed = ctrl.send_cdp_command("Runtime.evaluate", json!({"expression": "!!window.pressed"})).await.unwrap();
+    assert_eq!(pressed["result"]["value"], false);
+}
+
+/// However long a page works on something of its own, a read that comes in meanwhile, a click or a
+/// declined banner never cuts it off.
+#[tokio::test]
+async fn a_page_finishes_its_own_work() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let ctrl = open(&e, &format!("{}/loop/tile", serve().await)).await;
+    let (_, go) = number_of("tile", &ctrl, "Go").await;
+    answers_in_3_seconds(&e);
+    let work = "window.work = () => { document.title = 'at work'; const from = Date.now(); while (Date.now() - from < 5000); document.title = 'done' }; \
+        document.querySelector('button').onclick = work";
+    run(&ctrl, work).await;
+    run(&ctrl, "setTimeout(work, 100)").await;
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(in_time("read", ctrl.snapshot()).await.is_none(), "the page was at work");
+    assert!(is_done(&ctrl).await, "a read");
+
+    run(&ctrl, "document.title = 'next'").await;
+    let end = in_time("click", ctrl.click_ref(go)).await;
+    assert!(matches!(end, Err(BrowserError::Timeout)), "{end:?}");
+    assert!(is_done(&ctrl).await, "a click");
+
+    let banner = "document.title = 'next'; document.body.insertAdjacentHTML('beforeend', '<div id=cookie-banner><button onclick=work()>Reject all</button></div>')";
+    run(&ctrl, banner).await;
+    assert_eq!(in_time("banner", ctrl.reject_consent()).await, None);
+    assert!(is_done(&ctrl).await, "a banner");
+}
+
+#[tokio::test]
+async fn a_page_that_is_still_busy_takes_no_enter() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let ctrl = open(&e, &format!("{}/loop/in/0", serve().await)).await;
+    answers_in_3_seconds(&e);
+    run(&ctrl, &format!("{STUCK}; window.stuck = true")).await;
+    let check = in_time("check", ctrl.payment_signals(None)).await;
+    assert!(matches!(check, Err(BrowserError::Timeout)), "{check:?}");
+    // The key comes after what a new connection sets up first, which waits up to 10 seconds here
+    let enter = tokio::time::timeout(std::time::Duration::from_secs(30), ctrl.interact_key("Enter", None)).await;
+    let enter = enter.expect("enter: no answer in 30 seconds");
+    assert!(matches!(enter, Err(BrowserError::Timeout)), "{enter:?}");
 }
 
 #[tokio::test]

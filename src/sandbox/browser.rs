@@ -1697,8 +1697,9 @@ impl CaptchaHit {
 
 /// Clicks only "reject" / "decline optional" in known cookie banners (OneTrust, Cookiebot,
 /// Didomi, Usercentrics, Quantcast, Google, TikTok) and in containers that are clearly a
-/// consent banner. Never accepts. Returns the clicked label or null.
-pub const CONSENT_REJECT_JS: &str = concat!(r##"(function () {"##, page_reads!(), r##"
+/// consent banner. Never accepts. Returns the clicked label or null. `function (press)`: without
+/// `press` it only looks, and returns the label it would click.
+const CONSENT_REJECT_JS: &str = concat!(r##"function (press) {"##, page_reads!(), r##"
   var KNOWN = ['#onetrust-reject-all-handler', '#CybotCookiebotDialogBodyButtonDecline',
     '#didomi-notice-disagree-button', '[data-testid="uc-deny-all-button"]',
     '.qc-cmp2-summary-buttons button[mode="secondary"]', '#truste-consent-required',
@@ -1709,7 +1710,7 @@ pub const CONSENT_REJECT_JS: &str = concat!(r##"(function () {"##, page_reads!()
   var BANNER = /cookie|consent|gdpr|cmp|privacy|onetrust|didomi|usercentrics|cookiebot|qc-cmp|truste/i;
   function label(el) { return (get(el, 'innerText') || get(el, 'textContent') || run(el, 'getAttribute', 'aria-label') || get(el, 'value') || '').replace(/\s+/g, ' ').trim(); }
   function shown(el) { var r = run(el, 'getBoundingClientRect'); var st = getComputedStyle(el); return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none'; }
-  function click(el) { var l = label(el); if (ACCEPT.test(l) && !NEGATED.test(l)) return null; run(el, 'click'); return l || 'reject'; }
+  function click(el) { var l = label(el); if (ACCEPT.test(l) && !NEGATED.test(l)) return null; if (press) run(el, 'click'); return l || 'reject'; }
   var roots = [], seen = new Set();
   (function collect(root, d) { if (!root || d > 4 || roots.length >= 10000 || seen.has(root)) return; seen.add(root); roots.push(root);
     var all = run(root, 'querySelectorAll', '*');
@@ -1735,11 +1736,11 @@ pub const CONSENT_REJECT_JS: &str = concat!(r##"(function () {"##, page_reads!()
         if (BANNER.test(tag)) { inBanner = true; break; }
       }
       if (!inBanner && host) inBanner = BANNER.test(host.tagName + ' ' + (host.id || '') + ' ' + (host.className || ''));
-      if (inBanner) { btn.click(); return text; }
+      if (inBanner) { if (press) btn.click(); return text; }
     }
   }
   return null;
-})()"##);
+}"##);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NavigationResult {
@@ -2286,9 +2287,7 @@ impl BrowserController {
     }
 
     pub async fn refresh_location(&self) -> Result<(), BrowserError> {
-        let result = self.send_cdp_command("Runtime.evaluate", json!({
-            "expression": LOCATION_JS, "returnByValue": true
-        })).await?;
+        let result = self.read_page(LOCATION_JS).await?;
         if let Some(url) = result["result"]["value"]["url"].as_str() {
             *self.current_url.lock().await = Some(url.to_string());
         }
@@ -2574,6 +2573,25 @@ impl BrowserController {
                 *guard = None;
                 Err(BrowserError::Timeout)
             }
+        }
+    }
+
+    /// Runs a page script that only reads, and gives Chrome's reply. The script has as long as the
+    /// answer has: then Chrome stops it, so a page whose own functions keep it busy answers the next
+    /// command. Chrome counts from the script's own start and stops nothing else, so a page at work
+    /// of its own finishes that first.
+    ///
+    /// Not for a script that clicks, fills in or writes to the page: what the page does in answer
+    /// runs inside it and would be cut off halfway. [`Self::payment_signals`] keeps its own way.
+    async fn read_page(&self, expression: &str) -> Result<Value, BrowserError> {
+        let time = answer_wait(&self.endpoint).as_millis() as u64;
+        let params = json!({"expression": expression, "returnByValue": true, "timeout": time});
+        match self.send_cdp_command("Runtime.evaluate", params).await {
+            Err(BrowserError::Protocol(reply)) if reply.contains("Execution was terminated") => {
+                tracing::debug!("a page script was stopped: it took too long");
+                Err(BrowserError::Timeout)
+            }
+            reply => reply,
         }
     }
 
@@ -2982,10 +3000,7 @@ impl BrowserController {
                 return [location.href, get(document, 'title'), text, Math.round(scrollX) + ',' + Math.round(scrollY) + '|' + fields.join(','), focus];
             })()
         "#);
-        let res = self
-            .send_cdp_command("Runtime.evaluate", json!({ "expression": expression, "returnByValue": true }))
-            .await
-            .ok()?;
+        let res = self.read_page(expression).await.ok()?;
         let v = res["result"]["value"].as_array()?;
         let s = |i: usize| v.get(i).and_then(Value::as_str).unwrap_or_default().to_string();
         let snap = super::progress::Snapshot { url: s(0), title: s(1), text: s(2), state: s(3), focus: s(4) };
@@ -3022,10 +3037,7 @@ impl BrowserController {
                 return out;
             })()
         "#);
-        let res = self
-            .send_cdp_command("Runtime.evaluate", json!({ "expression": expression, "returnByValue": true }))
-            .await
-            .ok()?;
+        let res = self.read_page(expression).await.ok()?;
         let frames: Vec<super::cite::FrameText> = res["result"]["value"]
             .as_array()?
             .iter()
@@ -3049,12 +3061,7 @@ impl BrowserController {
                 return clone.innerText.substring(0, 10000);
             })()
         "#);
-        let res = self
-            .send_cdp_command(
-                "Runtime.evaluate",
-                json!({ "expression": expression, "returnByValue": true }),
-            )
-            .await?;
+        let res = self.read_page(expression).await?;
 
         let text = res["result"]["value"].as_str().unwrap_or("").to_string();
         Ok(text)
@@ -3111,18 +3118,14 @@ impl BrowserController {
     /// Whether the page's focused element takes typing (a text field or editable area), followed
     /// into open shadow roots and same-origin frames. The live view opens the phone keyboard on it.
     pub async fn focused_editable(&self) -> bool {
-        let Ok(res) = self.send_cdp_command("Runtime.evaluate", json!({
-            "expression": FOCUSED_EDITABLE_JS, "returnByValue": true
-        })).await else { return false };
+        let Ok(res) = self.read_page(FOCUSED_EDITABLE_JS).await else { return false };
         res["result"]["value"].as_bool().unwrap_or(false)
     }
 
     /// A visible CAPTCHA widget on the page, if any. `Err` when the page couldn't be read
     /// (mid-navigation, say): callers treat that as unknown, never as "gone".
     pub async fn probe_captcha(&self) -> Result<Option<CaptchaHit>, BrowserError> {
-        let res = self.send_cdp_command("Runtime.evaluate", json!({
-            "expression": CAPTCHA_PROBE_JS, "returnByValue": true
-        })).await?;
+        let res = self.read_page(CAPTCHA_PROBE_JS).await?;
         if res.get("exceptionDetails").is_some() {
             return Err(BrowserError::Protocol("CAPTCHA probe failed".into()));
         }
@@ -3132,15 +3135,13 @@ impl BrowserController {
     /// Whether the page has finished loading; `false` also when it can't be read.
     pub async fn has_loaded(&self) -> bool {
         let expression = concat!("(function () {", page_reads!(), " return get(document, 'readyState'); })()");
-        let read = self.send_cdp_command("Runtime.evaluate", json!({ "expression": expression, "returnByValue": true })).await;
+        let read = self.read_page(expression).await;
         read.is_ok_and(|v| v["result"]["value"] == "complete")
     }
 
     /// The sign-in wall the page shows, if any (see [`SIGN_IN_PROBE_JS`]).
     pub async fn probe_sign_in(&self) -> Result<Option<&'static str>, BrowserError> {
-        let res = self.send_cdp_command("Runtime.evaluate", json!({
-            "expression": SIGN_IN_PROBE_JS, "returnByValue": true
-        })).await?;
+        let res = self.read_page(SIGN_IN_PROBE_JS).await?;
         if res.get("exceptionDetails").is_some() {
             return Err(BrowserError::Protocol("sign-in probe failed".into()));
         }
@@ -3152,9 +3153,10 @@ impl BrowserController {
         // Consent managers often render a moment after load: look twice
         for attempt in 0..2 {
             if attempt > 0 { tokio::time::sleep(Duration::from_millis(700)).await; }
-            let Ok(res) = self.send_cdp_command("Runtime.evaluate", json!({
-                "expression": CONSENT_REJECT_JS, "returnByValue": true
-            })).await else { return None };
+            let Ok(seen) = self.read_page(&format!("({CONSENT_REJECT_JS})(false)")).await else { return None };
+            if !seen["result"]["value"].is_string() { continue; }
+            let press = json!({"expression": format!("({CONSENT_REJECT_JS})(true)"), "returnByValue": true});
+            let Ok(res) = self.send_cdp_command("Runtime.evaluate", press).await else { return None };
             if let Some(label) = res["result"]["value"].as_str() {
                 tokio::time::sleep(Duration::from_millis(300)).await;
                 return Some(label.chars().take(80).collect());
@@ -3207,13 +3209,7 @@ impl BrowserController {
     /// without going through `navigate()`.
     pub async fn sync_location(&self) -> Option<(String, String)> {
         let expression = concat!("(function () {", page_reads!(), " return [location.href, get(document, 'title')]; })()");
-        let res = self
-            .send_cdp_command(
-                "Runtime.evaluate",
-                json!({ "expression": expression, "returnByValue": true }),
-            )
-            .await
-            .ok()?;
+        let res = self.read_page(expression).await.ok()?;
         let vals = res["result"]["value"].as_array()?;
         let url = vals.first()?.as_str()?.to_string();
         let title = vals.get(1).and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -3251,13 +3247,7 @@ impl BrowserController {
     /// [`Self::click_ref`] resolves.
     pub async fn list_clickables(&self, limit: usize) -> Vec<String> {
         let expression = format!("({})(null)", CLICKABLES_JS);
-        let Ok(res) = self
-            .send_cdp_command(
-                "Runtime.evaluate",
-                json!({ "expression": expression, "returnByValue": true }),
-            )
-            .await
-        else {
+        let Ok(res) = self.read_page(&expression).await else {
             return Vec::new();
         };
         res["result"]["value"]["items"]
@@ -3278,23 +3268,13 @@ impl BrowserController {
     /// What control `r` of the last list reads (see [`REF_LABEL_JS`]), for noting a click by
     /// number. `None` when the page lists no such control.
     pub async fn ref_label(&self, r: u32) -> Result<Option<String>, BrowserError> {
-        let res = self
-            .send_cdp_command(
-                "Runtime.evaluate",
-                json!({ "expression": format!("({REF_LABEL_JS})({r})"), "returnByValue": true }),
-            )
-            .await?;
+        let res = self.read_page(&format!("({REF_LABEL_JS})({r})")).await?;
         Ok(res["result"]["value"].as_str().map(str::to_string))
     }
 
     /// One [`REF_JS`] check of `key` (a ref, or `"hovered"`).
     async fn ref_check(&self, key: &Value) -> Result<Value, BrowserError> {
-        let res = self
-            .send_cdp_command(
-                "Runtime.evaluate",
-                json!({ "expression": format!("({REF_JS})({key}, false)"), "returnByValue": true }),
-            )
-            .await?;
+        let res = self.read_page(&format!("({REF_JS})({key}, false)")).await?;
         if let Some(err) = res.get("exceptionDetails") {
             return Err(BrowserError::Protocol(format!("ref check failed: {}", err["text"])));
         }
@@ -3350,12 +3330,7 @@ impl BrowserController {
             ClickTarget::Text(t) => json!(t),
         };
         let script = HOVER_JS.replace("__CLICKABLES__", CLICKABLES_JS).replace("__REF__", REF_JS);
-        let res = self
-            .send_cdp_command(
-                "Runtime.evaluate",
-                json!({ "expression": format!("({script})({arg})"), "returnByValue": true }),
-            )
-            .await?;
+        let res = self.read_page(&format!("({script})({arg})")).await?;
         if let Some(err) = res.get("exceptionDetails") {
             return Err(BrowserError::Protocol(format!("hover check failed: {}", err["text"])));
         }
@@ -3372,12 +3347,7 @@ impl BrowserController {
         }
         self.mouse_move(v["x"].as_i64().unwrap_or(0), v["y"].as_i64().unwrap_or(0)).await?;
         tokio::time::sleep(HOVER_SETTLE + Duration::from_millis(50)).await;
-        let res = self
-            .send_cdp_command(
-                "Runtime.evaluate",
-                json!({ "expression": format!("({})()", APPEARED_JS.replace("__CLICKABLES__", CLICKABLES_JS)), "returnByValue": true }),
-            )
-            .await?;
+        let res = self.read_page(&format!("({})()", APPEARED_JS.replace("__CLICKABLES__", CLICKABLES_JS))).await?;
         let appeared: Vec<String> = res["result"]["value"]
             .as_array()
             .map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_string)).collect())
@@ -3493,20 +3463,13 @@ impl BrowserController {
     pub async fn replace_text(&self, r: Option<u32>, text: &str) -> Result<bool, BrowserError> {
         self.replace_step(r, true, text).await?;
         self.interact_type(text).await?;
-        let res = self
-            .send_cdp_command("Runtime.evaluate", json!({ "expression": REPLACED_JS, "returnByValue": true }))
-            .await;
+        let res = self.read_page(REPLACED_JS).await;
         Ok(res.is_ok_and(|v| v["result"]["value"].as_bool() == Some(true)))
     }
 
     async fn replace_step(&self, r: Option<u32>, after: bool, text: &str) -> Result<(), BrowserError> {
         let args = format!("{}, {after}, {}", r.unwrap_or(0), json!(text));
-        let res = self
-            .send_cdp_command(
-                "Runtime.evaluate",
-                json!({ "expression": format!("({REPLACE_JS})({args})"), "returnByValue": true }),
-            )
-            .await?;
+        let res = self.read_page(&format!("({REPLACE_JS})({args})")).await?;
         if let Some(err) = res.get("exceptionDetails") {
             return Err(BrowserError::Protocol(format!("field check failed: {}", err["text"])));
         }
