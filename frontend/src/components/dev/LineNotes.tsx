@@ -1231,7 +1231,7 @@ export const NoteSheet: React.FC<{ writing: Writing; setWriting: ComposerProps['
           maxLength={4000}
           onChange={(e) => setWriting((x) => (x ? { ...x, text: e.target.value, asking: false } : x))}
           onKeyDown={onKey}
-          className="mt-2.5 block min-h-[76px] w-full resize-none rounded-xl border border-sky-400/70 bg-[var(--dv-code-bg)] px-3 py-2.5 text-body leading-6 text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:ring-[3px] focus:ring-sky-500/20"
+          className="mt-2.5 block min-h-[76px] w-full resize-none rounded-xl border border-hairline bg-[var(--dv-code-bg)] px-3 py-2.5 text-body leading-6 text-zinc-100 placeholder:text-zinc-500 focus:border-sky-400/70 focus:outline-none focus:ring-[3px] focus:ring-sky-500/20"
         />
         {w.error && (
           <p role="alert" className="mt-1.5 text-meta text-bad">

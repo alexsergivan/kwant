@@ -326,6 +326,12 @@ async fn approve_local_shell_with(
     if let Some(why) = &payment {
         details["payment_reason"] = json!(why);
     }
+    // A command that changes a file which sets what a bot's tools may do asks the same way
+    let folder = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+    let settings = crate::mcp::tool_settings::shell_call(command, Some(&folder)).then_some(crate::mcp::tool_settings::REASON);
+    if let Some(why) = settings {
+        details["settings_reason"] = json!(why);
+    }
     // Flight School (C3): below act, a command kwant runs always asks, approvals off or not
     let tier = match payment {
         Some(_) => None,
@@ -345,10 +351,11 @@ async fn approve_local_shell_with(
     if floor.is_some() || payment.is_some() {
         details["has_push"] = json!(super::dev::prepush::call_has_push("", "execute_shell", &details["arguments"], Some(cwd)));
     }
-    let floor_grant = floor
+    let grantable = floor
         .as_ref()
-        .filter(|_| payment.is_none() && tier.is_none())
-        .and_then(|(_, card)| super::dev::floor::grant_key(card));
+        .filter(|_| payment.is_none() && tier.is_none() && settings.is_none())
+        .map(|(_, card)| card);
+    let floor_grant = grantable.and_then(super::dev::floor::grant_key);
     if let Some(key) = &floor_grant {
         details["grant"] = key.details();
     }
@@ -361,7 +368,7 @@ async fn approve_local_shell_with(
         details["grant_team"] = json!({"id": id, "name": name});
     }
     // "Always this session" under smart: per bot and conversation, like claude's tools
-    let remembered = conversation.filter(|_| mode == SMART && payment.is_none() && floor.is_none());
+    let remembered = conversation.filter(|_| mode == SMART && payment.is_none() && floor.is_none() && settings.is_none());
     if crate::sandbox::credentials::call_touches_kwnt_secrets(&details["arguments"], Some(cwd)) {
         tracing::warn!(target = %target_id, "refused a shell command that names kwnt's secret files");
         let record = NewApproval {
@@ -376,7 +383,7 @@ async fn approve_local_shell_with(
         return false;
     }
     // The person's Retry or Override approved this push already: no card, and the grant is used up
-    if let Some(g) = grant.filter(|_| payment.is_none() && tier.is_none() && floor.is_none()) {
+    if let Some(g) = grant.filter(|_| payment.is_none() && tier.is_none() && floor.is_none() && settings.is_none()) {
         if super::dev::prepush::use_grant(&state.db, &state.event_sender, g).await {
             tracing::info!(target = %target_id, grant = %g.id, card = %g.pressed_card_id, "ran a local push the person's {} approved", g.kind);
             details["prepush_grant"] = super::mcp_runtime::grant_details(g);
@@ -392,14 +399,11 @@ async fn approve_local_shell_with(
             return true;
         }
     }
-    if let Some(key) = &floor_grant {
-        let mine = state.broker.is_allowed_bot_wide(target_id, key).await;
-        if mine || state.broker.is_allowed_team_wide(target_id, key).await {
-            tracing::info!(target = %target_id, grant = %key.target, team = !mine, "ran a local command without a card: production step always allowed for this bot in this space");
-            details["prod_floor"]["allowed_by_grant"] = super::dev::floor::grant_audit(key);
-            if !mine {
-                details["prod_floor"]["allowed_by_grant"]["scope"] = json!("team");
-            }
+    // Every kind of step it takes, not only the card's own
+    if let Some(card) = grantable {
+        if let Some(audit) = super::dev::floor::allowed_by_grants(&state.broker, target_id, card).await {
+            tracing::info!(target = %target_id, grant = %audit, "ran a local command without a card: production step always allowed for this bot in this space");
+            details["prod_floor"]["allowed_by_grant"] = audit;
             let record = NewApproval { turn_id: String::new(), kwant_id: target_id.to_string(), tool_name: "execute_shell".into(), parameters: details };
             if let Err(e) = state.db.save_auto_allowed(&record).await {
                 tracing::warn!(error = %e, "could not record a production command that ran on its grant");
@@ -407,7 +411,7 @@ async fn approve_local_shell_with(
             return true;
         }
     }
-    if payment.is_none() && tier.is_none() && floor.is_none() && (mode == OFF || verdict.as_ref().is_some_and(|v| v.is_allowed())) {
+    if payment.is_none() && tier.is_none() && floor.is_none() && settings.is_none() && (mode == OFF || verdict.as_ref().is_some_and(|v| v.is_allowed())) {
         if verdict.is_some() {
             tracing::info!(target = %target_id, "ran a local command without a card: not risky");
         }

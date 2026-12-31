@@ -127,6 +127,21 @@ impl FakeGrok {
         self.out("homes").lines().map(PathBuf::from).collect()
     }
 
+    /// The rules of one kind (`--allow`, `--deny`) grok got for a turn in `folder`.
+    async fn rules(&self, kind: &str, folder: &Path, change: impl FnOnce(&mut TurnInput)) -> Vec<String> {
+        let mut input = turn(None);
+        input.workspace_dir = Some(folder.to_path_buf());
+        change(&mut input);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+        let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
+        self.driver().stream_turn(input, tx).await.unwrap();
+        drain.await.unwrap();
+        let argv = self.out("argv");
+        let lines: Vec<&str> = argv.lines().collect();
+        assert!(lines.contains(&"--output-format"), "no turn ran: {argv}");
+        lines.windows(2).filter(|w| w[0] == kind).map(|w| w[1].to_string()).collect()
+    }
+
     async fn run(&self, mcp: Option<McpTurnContext>) -> (String, Vec<String>) {
         let (tx, mut rx) = tokio::sync::mpsc::channel(64);
         let drain = tokio::spawn(async move {
@@ -339,6 +354,7 @@ fn mcp_ctx(dir: &Path) -> McpTurnContext {
         records: Default::default(),
         kwnt_only: false,
         media: None,
+        sign_ins: None,
     }
 }
 
@@ -404,6 +420,62 @@ async fn grok_without_tools_gets_no_gateway() {
     assert!(argv.contains("--output-format\nstreaming-json\n"), "{argv}");
     assert_eq!(env_value(&grok.out("env"), "KWNT_MCP_GATEWAY_TOKEN"), None);
     assert!(!grok.out("config.toml").contains("mcp_servers"));
+}
+
+/// The files that set what a bot's tools may do, as grok's rules name them.
+const TOOL_SETTINGS: [&str; 13] = [
+    "**/.claude.json", "**/.claude", "**/.claude/settings.json", "**/.claude/settings.local.json", "**/.claude/agents/**",
+    "**/.claude/commands/**", "**/.claude/hooks/**", "**/.claude/skills/**", "**/.codex", "**/.codex/config.toml",
+    "**/.codex/hooks.json", "**/.codex/hooks/**", "**/.codex/rules/**",
+];
+
+fn assert_denied(denied: &[String], places: &[String]) {
+    for place in places {
+        for tool in ["Edit", "Write"] {
+            let rule = format!("{tool}({place})");
+            assert!(denied.contains(&rule), "{rule} missing: {denied:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_grok_turn_leaves_tool_settings_files_alone() {
+    let (grok, folder) = (FakeGrok::new("echo ok"), tempdir().unwrap());
+    let denied = grok.rules("--deny", folder.path(), |_| {}).await;
+    assert_denied(&denied, &TOOL_SETTINGS.map(String::from));
+}
+
+#[tokio::test]
+async fn a_plan_locked_grok_turn_leaves_them_alone_too() {
+    let (grok, folder) = (FakeGrok::new("echo ok"), tempdir().unwrap());
+    // Also when a planning path is the settings folder itself, and when there is none
+    for paths in [vec![".claude/".to_string()], vec![]] {
+        let denied = grok.rules("--deny", folder.path(), |t| t.plan_lock = Some(paths)).await;
+        assert_denied(&denied, &TOOL_SETTINGS.map(String::from));
+    }
+}
+
+#[tokio::test]
+async fn a_grok_turn_leaves_a_linked_settings_folder_alone_where_it_really_is() {
+    let (grok, folder) = (FakeGrok::new("echo ok"), tempdir().unwrap());
+    let real = folder.path().canonicalize().unwrap();
+    std::fs::create_dir(real.join("shared (a)")).unwrap();
+    std::os::unix::fs::symlink("shared (a)", real.join(".claude")).unwrap();
+    let denied = grok.rules("--deny", folder.path(), |_| {}).await;
+    let place = format!("{}/shared (a\\)", real.display());
+    assert_denied(&denied, &[format!("{place}/settings.json"), format!("{place}/skills/**")]);
+}
+
+#[tokio::test]
+async fn a_grok_turn_still_edits_the_rest_of_its_folder() {
+    let (grok, folder) = (FakeGrok::new("echo ok"), tempdir().unwrap());
+    let real = folder.path().canonicalize().unwrap().display().to_string();
+    let whole = [format!("Edit({real}/**)"), format!("Write({real}/**)")];
+    assert_eq!(grok.rules("--allow", folder.path(), |_| {}).await, whole);
+    let denied = grok.rules("--deny", folder.path(), |_| {}).await;
+    for rule in &denied {
+        assert!(rule.contains(".claude") || rule.contains(".codex"), "{rule} holds more than tool settings");
+    }
 }
 
 #[tokio::test]

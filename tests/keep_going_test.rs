@@ -271,6 +271,11 @@ async fn person_asks(env: &Env, text: &str) {
 /// A hand-off from the lead to Checker from the team channel (resuming the lead when it ends,
 /// unless `resumes` is false); returns its id.
 async fn hand_off(env: &Env, task: &str, resumes: bool) -> String {
+    hand_off_titled(env, task, &format!("Check {}", env.marker()), resumes).await
+}
+
+/// [`hand_off`] with the task's `title`.
+async fn hand_off_titled(env: &Env, task: &str, title: &str, resumes: bool) -> String {
     let (s, d) = call(
         &env.app,
         "POST",
@@ -279,7 +284,7 @@ async fn hand_off(env: &Env, task: &str, resumes: bool) -> String {
             "lead_kwant_id": env.lead,
             "specialist_kwant_id": env.checker,
             "task": task,
-            "title": format!("Check {}", env.marker()),
+            "title": title,
             "channel_id": env.channel,
             "continue_lead": resumes,
         })),
@@ -1132,6 +1137,35 @@ async fn an_unread_question_in_a_hand_offs_thread_means_no_keep_going_turn() {
 
     mend(&env, ("questions", "answer")).await;
     settled(&env).await;
+}
+
+/// The chat's messages can't be read around the lead's results turn: that isn't "nothing written", so
+/// no keep-going turn (it would quote nothing of what the person asked) and no card.
+#[tokio::test]
+async fn unread_messages_mean_no_keep_going_turn() {
+    let env = setup().await;
+    let release = env.file("checked");
+    env.queue("res", &["Part 1 looks fine."]);
+    person_asks(&env, "Check part 1.").await;
+    // The results prompt then quotes nothing of the chat, so the marker is only in the title there. A
+    // word after it keeps the closing quote off the folder's name
+    let title = format!("Check {}now", env.marker());
+    let id = hand_off_titled(&env, &format!("Check part 1 SPECHOLD:{}", release.display()), &title, true).await;
+    wait_for("part 1 to run", || async { env.state.db.get_delegation(&id).await.unwrap().is_some_and(|d| d.status == "running") }).await;
+    let asked = messages(&env).await.iter().find(|m| m.sender_role == "user").unwrap().id.clone();
+    on_db(&env, &format!("UPDATE messages SET reasoning_content = x'ff' WHERE id = '{asked}'")).await;
+    assert!(env.state.db.list_messages(&env.channel, 100).await.is_err(), "the messages can't be read");
+    std::fs::write(&release, "go").unwrap();
+    wait_for("the results turn", || async { !env.prompts("res").is_empty() }).await;
+    wait_for("the lead's chain to rest", || async { !env.state.turns.has_job(&env.channel) }).await;
+    assert!(open_questions(&env).await.is_empty(), "no card");
+
+    mend(&env, ("messages", "reasoning_content")).await;
+    settled(&env).await;
+    // Such a turn's prompt would name no script, so it is counted by its reply
+    let msgs = messages(&env).await;
+    let replies: Vec<&str> = lead_replies(&env, &msgs).iter().map(|m| m.text.as_str()).collect();
+    assert_eq!(replies, ["ok", "Part 1 looks fine."], "no keep-going turn after the results turn");
 }
 
 /// A bot hands work on with the tool in its own chat and ends that turn with `Done: …`, and its

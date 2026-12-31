@@ -838,8 +838,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
               (approvalsOff(k) ? (
                 <ApprovalsOffBadge compact title={`${k.name} acts without asking. Payments still ask you.`} />
               ) : (
-                <span className="shrink-0 inline-flex items-center text-ok" title={`${k.name} still asks before acting, unlike the rest of ${space.name}.`}>
-                  <ShieldCheck size={12} aria-hidden="true" />
+                <span className="shrink-0 h-5 inline-flex items-center text-ok" title={`${k.name} still asks before acting, unlike the rest of ${space.name}.`}>
+                  <ShieldCheck size={12} className="kw-shield" aria-hidden="true" />
                   <span className="sr-only">Asks before acting</span>
                 </span>
               ))}
@@ -1818,7 +1818,7 @@ export const MemberSheet: React.FC<{
               <button type="button" onClick={onClose} className="rounded-lg border border-zinc-700 px-3 py-2 text-ui text-zinc-200 hover:bg-zinc-800">
                 Cancel
               </button>
-              <button type="button" onClick={onRemove} className="rounded-lg bg-bad-soft px-3 py-2 text-ui font-medium text-bad hover:bg-bad/25">
+              <button type="button" onClick={onRemove} className="rounded-lg bg-bad-soft px-3 py-2 text-ui font-medium text-bad kw-hover-bad">
                 Remove
               </button>
             </div>

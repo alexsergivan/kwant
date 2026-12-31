@@ -30,8 +30,8 @@ describe('chat header', { skip }, () => {
   const pages = {};
   before(async () => {
     assert.ok(chrome, 'no Chrome or Chromium on this computer: set CHROMIUM to its path');
-    const [app, opened] = await Promise.all([buildApp(), chromium.launch({ executablePath: chrome, args: ['--no-sandbox'] })]);
-    browser = opened;
+    browser = await chromium.launch({ executablePath: chrome, args: ['--no-sandbox'] }); // first, so that it is closed when the build fails
+    const app = await buildApp();
     // Four at a time: more only makes each one slower.
     const waiting = Object.entries(CHATS);
     await Promise.all([1, 2, 3, 4].map(async () => {
