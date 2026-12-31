@@ -927,7 +927,8 @@ pub struct SendChatPayload {
     #[serde(skip)]
     pub meta: Option<serde_json::Value>,
     /// The composer's own id for this message, the same on every retry of it: the same id in
-    /// the same chat within 10 min is sent once (H3, `release-090/h4-contract.md` §7b).
+    /// the same chat within 24 hours is sent once (H3, `release-090/h4-contract.md` §7b). Saved as
+    /// the message's `meta.client_message_id`, so the app finds its own message in the chat.
     #[serde(default)]
     pub client_message_id: Option<String>,
     /// The id the person's message is saved under: reserved by [`send_chat_inner`] with the
@@ -1319,7 +1320,8 @@ fn execute_single_turn(
     workspace_dir: Option<std::path::PathBuf>,
     teammates: Vec<Kwant>,
     routing: Option<serde_json::Value>,
-    held: Option<String>,
+    message_id: String,
+    held: bool,
     source: super::bot_status::TurnSource,
     mut nobody: Vec<(String, String)>,
 ) {
@@ -1357,8 +1359,8 @@ fn execute_single_turn(
         // H3: a message held for a stuck or waiting bot starts its turn once the bot can take it,
         // after the older ones the person held in this chat (27d: answered in the order sent)
         let mut held_place = super::bot_status::HeldPlace::default();
-        if let Some(id) = &held {
-            match Box::pin(super::bot_status::wait_turn(&scope.state, id, &scope.cancel_token)).await {
+        if held {
+            match Box::pin(super::bot_status::wait_turn(&scope.state, &message_id, &scope.cancel_token)).await {
                 Some(place) => held_place = place,
                 None => return,
             }
@@ -1367,11 +1369,12 @@ fn execute_single_turn(
         // starts (the fast model within ~3 s, else the keyword plan), for the turn that answers
         // the person's message. Read from their saved message, never `prompt` (attachment and
         // answer notes) or `turn_prompt` (routing, hire, team notes); none for a thanks
-        if let Some((message_id, plan, _why)) = super::delivery_plan::plan_for_message(
+        if let Some((plan, _why)) = super::delivery_plan::plan_for_message(
             &scope.state,
             &target_kwant,
             &scope.teammates,
             &scope.context_id(&target_kwant),
+            &message_id,
             scope.workspace_dir.as_deref(),
         )
         .await
@@ -1382,23 +1385,31 @@ fn execute_single_turn(
         let gate = is_team_channel_lead(&scope, &target_kwant).await.then(super::mention_push::Gate::new);
         let mention_push = gate.as_ref().map(super::mention_push::Gate::slot);
         // A full link in the person's own message may open the bot browser first
-        let opts = TurnOpts { routing, nav_prompt: Some(prompt.clone()), source: Some(source), held_place, mention_push, ..TurnOpts::default() };
+        let opts = TurnOpts { routing, nav_prompt: Some(prompt.clone()), answers: Some(message_id.into()), source: Some(source), held_place, mention_push, ..TurnOpts::default() };
         let reply = run_kwant_turn(&scope, &target_kwant, turn_prompt, opts).await;
         scope.state.turns.answered(&scope.job_id);
         let answered = reply.is_some();
+        // The lead's reply and the chat's "Not sent to …" line, when none of its work went out
+        let mut unsent = None;
         if let Some(reply) = reply {
             // The person's @names nobody has. One the reply repeats gets its line from the hand-offs below
             let repeated = crate::router::handoff_mentions(&reply, &[]).unknown;
             nobody.retain(|(name, _)| !repeated.iter().any(|r| same_name(r, name)));
             report_skipped(&scope, nobody).await;
-            let handed = run_handoffs(&scope, std::slice::from_ref(&target_kwant.id), &[(target_kwant.clone(), reply)], &prompt).await;
+            let handed = run_handoffs(&scope, std::slice::from_ref(&target_kwant.id), &[(target_kwant.clone(), reply.clone())], &prompt).await;
             if let Some(gate) = gate {
-                gate.handed(handed);
+                gate.handed(handed.ids);
             }
+            unsent = handed.unsent.map(|line| (reply, line));
             // Several bots asked the person something: one list of it all (when the chain is over)
             super::asks::consolidate(&scope).await;
         }
         super::delivery_plan::forget(&scope.job_id);
+        // Nobody works on what the reply says a teammate does: the lead hears it now, not whenever
+        // the person writes again (after the plan is gone: that turn isn't an answer to the message)
+        if let Some((reply, line)) = unsent {
+            Box::pin(super::keep_going::after_unsent(&scope, &target_kwant, &reply, &line)).await;
+        }
         // #1784: a step this chain ended lets the next one start without the person's nudge (after
         // the plan for the person's message is gone: that turn isn't an answer to it)
         if answered {
@@ -1475,7 +1486,12 @@ pub(super) async fn run_routed_turn(
     stop_keys: Vec<String>,
 ) -> Result<Option<String>, String> {
     let mut routing = Some(routing);
-    let opts = move || TurnOpts { routing: routing.take().flatten(), ..TurnOpts::default() };
+    let opts = move || {
+        let routing = routing.take().flatten();
+        // The person's message the card or the hand-back is about: other lines came after it
+        let answers = routing.as_ref().and_then(|r| r["message_id"].as_str()).map(Into::into);
+        TurnOpts { routing, answers, ..TurnOpts::default() }
+    };
     run_turn_with(state, kwant, channel_id, thread_id, prompt, None, opts, false, stop_keys, None).await
 }
 
@@ -1511,10 +1527,20 @@ async fn run_turn_with(
             // boxed, so the retry loop around the turn adds no stack to it
             async move {
                 let reply = Box::pin(try_kwant_turn(scope, kwant, p, o)).await;
-                Box::pin(continue_once_if_capped_into(scope, kwant, reply, None, Some(&slot), extra_meta)).await
+                let reply = Box::pin(continue_once_if_capped_into(scope, kwant, reply, None, Some(&slot), extra_meta)).await;
+                // What the run did outside this turn counts too (a held reply's second go, the
+                // teammates it asks)
+                if let Some(run) = run_id.filter(|_| slot.is_left()) {
+                    if super::run_again::acted(state, run).await {
+                        slot.note_acted();
+                    }
+                }
+                reply
             }
         })
         .await
+        // The run's end says what to check first ([`super::scheduler`]), so only the reason goes on
+        .map_err(|e| super::run_again::reason_in(&e).map(str::to_string).unwrap_or(e))
     } else {
         let reply = try_kwant_turn(&scope, kwant, asked, opts()).await;
         continue_once_if_capped(&scope, kwant, reply, None).await
@@ -1612,7 +1638,7 @@ pub(super) async fn continue_once_if_capped_into(
 }
 
 /// [`continue_once_if_capped_into`] for a teammate's turn on a hand-off: the continuation has the
-/// options of the chat the task came from, as the first turn had.
+/// options of the chat the task came from, as the first turn had, and an error result fails it too.
 pub(super) async fn continue_once_if_capped_as(
     scope: &TurnScope,
     kwant: &Kwant,
@@ -1620,13 +1646,17 @@ pub(super) async fn continue_once_if_capped_as(
     busy_slot: Option<&super::busy_retry::Slot>,
     follow: &super::outsider_turns::Follow,
 ) -> Result<String, String> {
-    let mut opts = TurnOpts::default();
+    let mut opts = TurnOpts { error_result_fails: true, ..TurnOpts::default() };
     follow.apply(&mut opts);
     continue_capped(scope, kwant, first, busy_slot, opts).await
 }
 
 /// The one continuation all of them run; `opts` are its options besides the label and the busy slot.
 /// A caller says nothing about the last browser step: it is in the slot, or the job knows it.
+/// A routine run's continuation that fails, for any reason but a spending hold, fails the whole run.
+/// A hand-off's does so only when the engine ended it with an error (a declined request, a failed
+/// model call; [`TurnOpts::error_result_fails`]): one that didn't run or was stopped leaves `first`.
+/// What the first turn wrote is saved in the chat already.
 async fn continue_capped(
     scope: &TurnScope,
     kwant: &Kwant,
@@ -1651,18 +1681,23 @@ async fn continue_capped(
     if let Some(slot) = busy_slot {
         let _ = slot.take();
     }
-    let fails = opts.error_result_fails;
+    // Any failure of a routine run's continuation fails it, a hand-off's only an engine's error
+    let routine = opts.routine_run().is_some();
+    let error_result = ErrorResult::default();
     let opts = TurnOpts {
         label: Some("Automatic continuation (once): the last turn ran out of model calls".into()),
         busy_slot: busy_slot.cloned(),
+        error_result: Some(error_result.clone()),
         ..opts
     };
     match try_kwant_turn(scope, kwant, CONTINUE_PROMPT.to_string(), opts).await {
         Ok(more) => Ok(format!("{}\n\n{more}", text.trim_end())),
         // It failed after a busy step that may have reached outside: the run fails, and says why
         Err(why) if busy_slot.is_some_and(super::busy_retry::Slot::is_left) => Err(why),
-        // A routine's run isn't done with half its work. A spending hold is no failure of it
-        Err(why) if fails && !super::spend_stop::is_stop_error(&why) => Err(why),
+        // A routine's run isn't done with half its work. A spending hold is no failure of it, and
+        // after a Stop the caller goes by who stopped it, not by this
+        Err(why) if routine && !super::spend_stop::is_stop_error(&why) => Err(why),
+        Err(why) if error_result.load(std::sync::atomic::Ordering::Relaxed) => Err(why),
         Err(_) => first,
     }
 }
@@ -1677,7 +1712,17 @@ pub(super) fn run_handoffs_boxed<'a>(
     replies: &'a [(Kwant, String)],
     user_prompt: &'a str,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<String>> + Send + 'a>> {
-    Box::pin(run_handoffs(scope, already_spoken, replies, user_prompt))
+    Box::pin(async move { run_handoffs(scope, already_spoken, replies, user_prompt).await.ids })
+}
+
+/// What a reply's @mentions came to (see [`delegate_mentions`]).
+#[derive(Default)]
+pub(super) struct HandedOn {
+    /// The hand-offs they started, for the lead's push (see [`super::mention_push`]).
+    pub ids: Vec<String>,
+    /// The chat's "Not sent to …" line, when they started nothing and the lead has to know: at
+    /// least one teammate was asked for something nobody does now (see [`needs_the_lead`]).
+    pub unsent: Option<String>,
 }
 
 /// The prompt of a hand-off turn: `from` mentioned this bot in its reply `from_text` to the
@@ -1727,16 +1772,16 @@ pub(crate) fn only_greets(user_prompt: &str) -> bool {
         && !words.iter().any(|w| GO_AHEAD.contains(w))
 }
 
-/// Returns the hand-offs a team lead's @mentions started (see [`delegate_mentions`]); none for
+/// Returns what a team lead's @mentions came to (see [`delegate_mentions`]); nothing for
 /// a handoff chain, whose teammates take turns here instead.
-async fn run_handoffs(scope: &TurnScope, already_spoken: &[String], replies: &[(Kwant, String)], user_prompt: &str) -> Vec<String> {
+async fn run_handoffs(scope: &TurnScope, already_spoken: &[String], replies: &[(Kwant, String)], user_prompt: &str) -> HandedOn {
     // "Hi! @Writer and @Analyst are here too" to a "hi team!" names them; it doesn't start two more turns
     if only_greets(user_prompt) {
-        return Vec::new();
+        return HandedOn::default();
     }
     let named: Vec<(String, String)> = replies.iter().map(|(k, t)| (k.name.clone(), t.clone())).collect();
     if super::budget::pause_if_over(scope, already_spoken, &named, user_prompt).await {
-        return Vec::new();
+        return HandedOn::default();
     }
     if let [(from, text)] = replies {
         if is_team_channel_lead(scope, from).await {
@@ -1744,7 +1789,7 @@ async fn run_handoffs(scope: &TurnScope, already_spoken: &[String], replies: &[(
         }
     }
     if scope.teammates.is_empty() {
-        return Vec::new();
+        return HandedOn::default();
     }
     // (teammate, asked by, asker's text, the teammate whose result it waits for)
     type Queued = (Kwant, String, String, Option<String>);
@@ -1773,7 +1818,7 @@ async fn run_handoffs(scope: &TurnScope, already_spoken: &[String], replies: &[(
     if queue.is_empty() {
         drop(enqueue);
         report_skipped(scope, skipped).await;
-        return Vec::new();
+        return HandedOn::default();
     }
 
     let events = scope.state.event_sender.clone();
@@ -1844,7 +1889,8 @@ async fn run_handoffs(scope: &TurnScope, already_spoken: &[String], replies: &[(
         });
         done += 1;
         spoken.push(kwant.id.clone());
-        let opts = TurnOpts { brief: Some(repeat_key(&from_text, &kwant.name)), ..Default::default() };
+        let asked = super::at_work::Asked::new(&from, &mention_line(&from_text, &kwant.name).unwrap_or_else(|| from_text.clone()));
+        let opts = TurnOpts { brief: Some(repeat_key(&from_text, &kwant.name)), asked: Some(Box::new(asked)), ..Default::default() };
         match run_kwant_turn(scope, &kwant, prompt, opts).await {
             Some(reply) => {
                 outcomes.insert(kwant.id.clone(), chain_outcome(scope, &context_id, &kwant, Some(&reply), since).await);
@@ -1865,7 +1911,7 @@ async fn run_handoffs(scope: &TurnScope, already_spoken: &[String], replies: &[(
 
     let _ = events.send(RuntimeEvent::DiscussionCompleted { total_turns: done + 1, context_id: Some(context_id.clone()) });
     report_skipped(scope, skipped).await;
-    Vec::new()
+    HandedOn::default()
 }
 
 /// How one bot's turn in a handoff chain ended, for a teammate that waits on its result.
@@ -1929,20 +1975,39 @@ const IN_CODE_BLOCK: &str = "the mention was inside code. Write the name as plai
 /// Why a teammate's result (a relay) doesn't hand work to a teammate still on an earlier task from
 /// this chat, and why the lead's same line to it again isn't sent. A lead's other mention of it
 /// waits for that task instead (see [`delegate_mentions`]).
-const STILL_ON_IT: &str = "still working on an earlier task from this chat";
+pub(super) const STILL_ON_IT: &str = "still working on an earlier task from this chat";
+/// What a hand-off needs couldn't be read, or it couldn't be saved: asked again it may work, so a
+/// Continue that ran into it can be pressed again (see [`super::budget::HeldBack::keep_open`]).
+const DATABASE_ERROR: &str = "database error";
 /// The same task, normalised, already went to this teammate for this user message.
 pub const REPEATED_TASK: &str = "already asked {name} exactly this in this request";
 /// The teammate's last [`FAILURE_STREAK_LEN`] delegations for this user message all failed.
 pub const FAILURE_STREAK: &str = "{name} failed its last 3 tasks here: do it yourself or give it to someone else";
 /// A follow-up that only credited a teammate who just reported ("As @SEO found, …").
 const CREDIT_ONLY: &str = "the mention only credited their result. To hand them more work, @mention them with the task";
+/// A bot of this space that isn't in the team.
+const OUTSIDE: &str = "not in this chat";
+/// No bot of this space has the name.
+const NOBODY: &str = "no teammate has that name here";
+
+/// lead-hears-who-wasnt-sent: whether `name`, refused with `why` in the lead's reply `text`, was asked
+/// for something nobody does now, so the lead has to know. Not when nobody was asked (no such name, a
+/// mention in code or one that only credits them), nor when they have that task already, nor about a
+/// bot outside the team when the reply ends with a `Done: …` that doesn't name it: the work is
+/// finished. What waits for the person or for an earlier step is kept apart in [`delegate_mentions`].
+fn needs_the_lead(text: &str, name: &str, why: &str) -> bool {
+    ![NOBODY, IN_CODE_BLOCK, CREDIT_ONLY, STILL_ON_IT].contains(&why)
+        && why != REPEATED_TASK.replace("{name}", name)
+        && !(why == OUTSIDE && super::keep_going::done_line(text).is_some_and(|done| !done.contains(name)))
+        && !crate::router::only_credited(text, name)
+}
 
 /// Says in the chat, and logs, the @mentions of one reply that handed nothing on, as ONE line
 /// under it: "Not sent to Social, Writer: <why>", or "Not sent to Social: <why>; Writer: <why>"
 /// when the reasons differ. The note is in the chat's history, so the speaker reads it on its next
 /// turn. Reasons don't repeat the name. An empty reason means no teammate has that name; it's
-/// worked out here.
-async fn report_skipped(scope: &TurnScope, skipped: Vec<(String, String)>) {
+/// worked out here. Returns what the line says: each reason with its names.
+async fn report_skipped(scope: &TurnScope, skipped: Vec<(String, String)>) -> Vec<(String, Vec<String>)> {
     let mut said: Vec<String> = Vec::new();
     // (reason, names), in order of first mention
     let mut groups: Vec<(String, Vec<String>)> = Vec::new();
@@ -1958,7 +2023,7 @@ async fn report_skipped(scope: &TurnScope, skipped: Vec<(String, String)>) {
             None => groups.push((why, vec![name])),
         }
     }
-    let Some(text) = refusal_line(&groups) else { return };
+    let Some(text) = refusal_line(&groups) else { return groups };
     let meta = serde_json::json!({"kind": "handoff_refused", "mention": said[0], "mentions": said});
     if let Some(saved) = scope.save(&scope.message("system", "kwnt", text), Some(meta)).await {
         let _ = scope
@@ -1966,6 +2031,7 @@ async fn report_skipped(scope: &TurnScope, skipped: Vec<(String, String)>) {
             .event_sender
             .send(RuntimeEvent::MessageAdded { message: serde_json::to_value(&saved).unwrap_or_default() });
     }
+    groups
 }
 
 /// `@name`s that match no teammate, for [`report_skipped`] (an empty reason), less the accounts the
@@ -1990,9 +2056,9 @@ async fn unknown_mention(scope: &TurnScope, name: &str) -> String {
         None => false,
     };
     if in_space {
-        "not in this chat".to_string()
+        OUTSIDE.to_string()
     } else {
-        "no teammate has that name here".to_string()
+        NOBODY.to_string()
     }
 }
 
@@ -2038,8 +2104,9 @@ pub(super) struct Relay<'a> {
 /// When the lead's earlier hand-offs or the chat's messages can't be read, nothing is handed on and
 /// the channel says "database error" for each teammate asked.
 /// `resumed`: the person pressed Continue on such a notice: only the teammates it held back are
-/// handed the work, with a fresh allowance. Returns the ids of the hand-offs it started (for the lead's push,
-/// see [`super::mention_push`]).
+/// handed the work, with a fresh allowance, and the notice stays open when a database error kept one
+/// of them from getting it. Returns the ids of the hand-offs it started and, when there are none, the
+/// line about who wasn't sent if the lead has to hear it ([`HandedOn`]).
 pub(super) async fn delegate_mentions(
     scope: &TurnScope,
     lead: &Kwant,
@@ -2048,8 +2115,8 @@ pub(super) async fn delegate_mentions(
     just_reported: &[String],
     resumed: Option<&super::budget::HeldBack>,
     relay: Option<&Relay<'_>>,
-) -> Vec<String> {
-    let Some(cid) = scope.channel_id.clone() else { return Vec::new() };
+) -> HandedOn {
+    let Some(cid) = scope.channel_id.clone() else { return HandedOn::default() };
     let names: Vec<&str> = scope.teammates.iter().map(|k| k.name.as_str()).collect();
     let found = crate::router::handoff_mentions(text, &names);
     // "@Writer, once @Analyst has the numbers…": the Writer's task waits for the Analyst's result
@@ -2063,8 +2130,12 @@ pub(super) async fn delegate_mentions(
     let speaker = relay.map_or(lead.id.as_str(), |r| r.from.id.as_str());
     let not_a_handoff = |id: &str| id == lead.id || id == speaker;
     if found.targets.iter().all(|&i| not_a_handoff(&scope.teammates[i].id)) {
-        report_skipped(scope, skipped).await;
-        return Vec::new();
+        if let Some(r) = resumed {
+            // Nobody is left to hand it to
+            r.handed_on(&scope.state).await;
+        }
+        let said = report_skipped(scope, skipped).await;
+        return HandedOn { ids: Vec::new(), unsent: unsent_line(&said, text, &[]) };
     }
     let earlier = scope.state.db.list_delegations_from_channel(&lead.id, &cid, 4 * MAX_DELEGATIONS_PER_REQUEST as i64).await;
     // When the request started; a Continue has a fresh allowance, so it counts nothing
@@ -2113,7 +2184,7 @@ pub(super) async fn delegate_mentions(
         } else if just_reported.contains(&k.id) && crate::router::only_credited(text, &k.name) {
             skipped.push((k.name.clone(), CREDIT_ONLY.to_string()));
         } else if unread.is_some() {
-            skipped.push((k.name.clone(), "database error".to_string()));
+            skipped.push((k.name.clone(), DATABASE_ERROR.to_string()));
         } else if relay.is_some() && open.contains(&k.id.as_str()) {
             skipped.push((k.name.clone(), STILL_ON_IT.to_string()));
         } else if failure_streak(this_request.iter().copied(), &k.id) {
@@ -2129,6 +2200,9 @@ pub(super) async fn delegate_mentions(
     crate::router::waited_for_first(&mut targets, |k, other| after_of.get(&k.id) == Some(&other.id));
     let mut started: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     let mut created = Vec::new();
+    // Refused by a Framework step that waits for the person or comes first, an archived chat or the
+    // same task sent a moment ago, and who was to wait for one of those: another turn changes nothing
+    let mut on_hold: Vec<String> = Vec::new();
     let mut sent = 0;
     let user = truncate_chars(user_prompt.trim(), 3000);
     let task = match relay {
@@ -2229,7 +2303,7 @@ pub(super) async fn delegate_mentions(
                     Ok(d) => awaited = d.map(|d| d.id),
                     Err(why) => {
                         tracing::warn!(delegation = %id, specialist = %specialist.id, "what a held-back task waits for can't be read, so it isn't sent: {why}");
-                        skipped.push((specialist.name.clone(), "database error".to_string()));
+                        skipped.push((specialist.name.clone(), DATABASE_ERROR.to_string()));
                         continue;
                     }
                 }
@@ -2242,6 +2316,9 @@ pub(super) async fn delegate_mentions(
             }
             if awaited.is_none() && asked && own.is_none() {
                 let name = scope.teammates.iter().find(|k| &k.id == p).map(|k| k.name.clone()).unwrap_or_default();
+                if on_hold.contains(&name) {
+                    on_hold.push(specialist.name.clone());
+                }
                 skipped.push((specialist.name.clone(), format!("it was to wait for {name}'s result, and {name} wasn't sent the task")));
                 continue;
             }
@@ -2265,7 +2342,11 @@ pub(super) async fn delegate_mentions(
             relayed_from: relay.map(|r| r.source.id.clone()),
             lead_turn: None,
         };
-        match super::delegation::create_after(&scope.state, req, ended_counts).await {
+        let made = super::delegation::create_after(&scope.state, req, ended_counts).await;
+        if matches!(&made, Err((StatusCode::CONFLICT, _))) {
+            on_hold.push(specialist.name.clone());
+        }
+        match made {
             Ok(c) => {
                 started.insert(specialist.id.clone(), c.delegation.id.clone());
                 asked_now.push((specialist.id.clone(), key));
@@ -2274,15 +2355,22 @@ pub(super) async fn delegate_mentions(
                 created.push(c);
             }
             // Its longer text is for a bot or program that can try again; the chat keeps its one line
-            Err((StatusCode::INTERNAL_SERVER_ERROR, _)) => skipped.push((specialist.name.clone(), "database error".to_string())),
+            Err((StatusCode::INTERNAL_SERVER_ERROR, _)) => skipped.push((specialist.name.clone(), DATABASE_ERROR.to_string())),
             Err((_, why)) => skipped.push((specialist.name.clone(), why.trim_end_matches('.').to_string())),
         }
     }
     // Only now, with the whole round created: a teammate that finished while the next one was
     // being created resumed the lead without it (CI on 8f41657: the Continue notice left out SEO)
     let ids: Vec<String> = created.iter().map(|c| c.delegation.id.clone()).collect();
+    let mut kept_open = false;
     if let Some(r) = resumed {
-        r.handed_on(&scope.state).await;
+        // Any other reason would be the same on the next press
+        kept_open = skipped.iter().any(|(_, why)| why == DATABASE_ERROR);
+        if kept_open {
+            r.keep_open();
+        } else {
+            r.handed_on(&scope.state).await;
+        }
     }
     for c in created {
         c.start(&scope.state).await;
@@ -2305,11 +2393,21 @@ pub(super) async fn delegate_mentions(
             waits_for.insert(c.id.clone(), id);
         }
     }
-    report_skipped(scope, skipped).await;
-    if !capped.is_empty() {
+    let said = report_skipped(scope, skipped).await;
+    // A notice that stays open still holds these back
+    if !capped.is_empty() && !kept_open {
         super::budget::pause_capped(scope, lead, &capped, &waits_for, this_request.len() + sent, text, user_prompt).await;
     }
-    ids
+    // When some went out, the lead reads the line with their results; at the ceiling, Continue goes on
+    let nothing_sent = ids.is_empty() && capped.is_empty();
+    HandedOn { ids, unsent: if nothing_sent { unsent_line(&said, text, &on_hold) } else { None } }
+}
+
+/// The line `said` makes (see [`report_skipped`]) when the lead has to hear about at least one of the
+/// teammates its reply `text` asked ([`needs_the_lead`]), those `on_hold` aside.
+fn unsent_line(said: &[(String, Vec<String>)], text: &str, on_hold: &[String]) -> Option<String> {
+    let real = said.iter().any(|(why, names)| names.iter().any(|n| !on_hold.contains(n) && needs_the_lead(text, n, why)));
+    if real { refusal_line(said) } else { None }
 }
 
 /// Whether teammate `id`, asked in this message, was refused: an older task it is still on isn't the
@@ -2583,6 +2681,28 @@ async fn run_discussion(scope: &TurnScope, team: &Team, planned: Vec<Kwant>, use
     waiting_for_user || !contributors.is_empty()
 }
 
+/// The card a bot's question or step stands on: it leads to the turn that asked.
+#[derive(Debug, Clone)]
+pub struct AskedBy {
+    /// Its chat message.
+    card: Option<String>,
+    /// A turn of the bot put it up and went on after it. `false`: kwant made it after a finished reply.
+    mid_turn: bool,
+}
+
+impl AskedBy {
+    pub(super) fn new(card: Option<&str>, mid_turn: bool) -> Box<Self> {
+        Box::new(AskedBy { card: card.map(str::to_string), mid_turn })
+    }
+
+    /// The effort (or the tier, read as one) of the turn of `kwant_id` that asked in `context_id`.
+    /// `None` when that turn can't be found.
+    async fn effort(&self, db: &crate::db::Database, context_id: &str, kwant_id: &str) -> Option<String> {
+        let meta = db.asking_reply_meta(context_id, kwant_id, self.card.as_deref()?, self.mid_turn).await.ok()??;
+        crate::router::fallback::ran_on_effort(&meta)
+    }
+}
+
 /// Per-turn tweaks for turns that kwnt drives itself (team discussions).
 #[derive(Default)]
 pub(super) struct TurnOpts {
@@ -2592,6 +2712,11 @@ pub(super) struct TurnOpts {
     /// turn. `None` (hand-offs, routines, follow-ups and other prompts kwnt or a bot wrote) never
     /// moves the browser.
     nav_prompt: Option<String>,
+    /// The id of the saved message this turn answers: by the time the turn starts it may not be the
+    /// chat's newest line (see [`crate::drivers::take_current_message`]). `None`: the newest line is
+    /// taken for it, when the prompt is that message.
+    /// Boxed `str`, one word less than a `String`: `TurnOpts` rides in every layer of a turn's future.
+    answers: Option<Box<str>>,
     /// Discussion reply handling: `[PASS]` replies aren't saved; `Some(label)` lets an `[ASK_USER]`
     /// reply be saved as a question for the user under that label.
     pub(super) discussion: Option<Option<String>>,
@@ -2643,8 +2768,11 @@ pub(super) struct TurnOpts {
     /// A failed turn saves no `turn_failed` note (the caller posts something else).
     pub(super) quiet_failure: bool,
     /// A result the engine flagged as an error (`TurnOutput::is_error`) ends the turn with `Err`
-    /// (its first line) instead of being the reply. Off for chats, which show it as the reply.
+    /// (the line that says why) instead of being the reply. Off for chats, which show it as the reply.
     pub(super) error_result_fails: bool,
+    /// Set when `error_result_fails` ended the turn, for a caller that must tell that `Err` from a
+    /// turn that didn't run or was stopped. `None`: not asked.
+    error_result: Option<ErrorResult>,
     /// A kwnt draft (a goal, a skill, a routine): the error it fails with is shown on its own, so
     /// it reads like a failed chat reply (see [`clean_failure`]).
     pub(super) clean_error: bool,
@@ -2666,6 +2794,9 @@ pub(super) struct TurnOpts {
     pub(super) audit: Option<Box<super::turns::AuditTurn>>,
     /// The model tier this turn runs on whatever Laya's effort says (see [`crate::router::with_tier`]).
     pub(super) tier: Option<crate::drivers::engines::Tier>,
+    /// The turn carries the person's answer to what an earlier turn asked: it never runs below that
+    /// turn's tier (see [`crate::router::fallback::answer_effort`]).
+    pub(super) asked_by: Option<Box<AskedBy>>,
     /// The part of the work this turn does for a teammate or a mission that planned it, without
     /// kwant's own words around it: it decides the effort instead of the whole prompt
     /// (see [`crate::router::runs_on`]).
@@ -2722,6 +2853,10 @@ pub(super) struct TurnOpts {
     /// Who started the turn, for the status's `turn.source` (H4): the sender of a chat message, a
     /// bot's hand-off or a routine's run. `None`: no source is sent (kwant started the turn).
     pub(super) source: Option<super::bot_status::TurnSource>,
+    /// Who asked for this turn, and for what, when a teammate's mention did: what a lead reads about it
+    /// while it runs (see [`super::at_work`]). The person's or a routine's are worked out from `source`.
+    /// Boxed, like `audit`.
+    pub(super) asked: Option<Box<super::at_work::Asked>>,
     /// The turn may run beside a turn of the same bot in the same chat, instead of waiting for it
     /// (P6's one reply per bot per chat). Only for the lead hearing its hand-offs while the turn
     /// that handed them out still runs past the hold limit (see `delegation::continue_lead`):
@@ -2759,6 +2894,9 @@ pub(super) struct TurnOpts {
     /// shows: `false` ends it there, quietly (see [`super::kept_messages`]).
     pub(super) goes_ahead: Option<futures::future::BoxFuture<'static, bool>>,
 }
+
+/// See [`TurnOpts::error_result`].
+type ErrorResult = std::sync::Arc<std::sync::atomic::AtomicBool>;
 
 /// See [`TurnOpts::chat_handover`].
 pub(super) type ChatHandover = std::sync::Arc<std::sync::Mutex<Option<super::turns::Slot>>>;
@@ -2901,6 +3039,22 @@ impl TurnOpts {
         !self.fresh_eyes && self.discussion.is_none() && self.rehearse.is_none() && self.audit.is_none() && !self.unsaved && self.purpose.is_none()
     }
 
+    /// Who asked for this turn and for what (see [`TurnOpts::asked`]); `prompt` is the turn's. `None` for
+    /// one kwant goes on with by itself (after a restart, a limit or an answer).
+    fn take_asked(&mut self, prompt: &str) -> Option<super::at_work::Asked> {
+        if let Some(asked) = self.asked.take() {
+            return Some(*asked);
+        }
+        let source = self.source.as_ref()?;
+        let by = match (source.kind, &source.name) {
+            ("person", _) => "the person".to_string(),
+            ("routine", Some(name)) => format!("the routine {name}"),
+            (_, Some(name)) => name.clone(),
+            (_, None) => "a bot".to_string(),
+        };
+        Some(super::at_work::Asked::new(&by, self.nav_prompt.as_deref().unwrap_or(prompt)))
+    }
+
     /// Whether the turn was started with an approval option of its own: its calls ask the person
     /// more often than the space's setting says.
     pub(super) fn asks_its_own_way(&self) -> bool {
@@ -3018,6 +3172,8 @@ pub(super) async fn try_kwant_turn(
     prompt: String,
     mut opts: TurnOpts,
 ) -> Result<String, String> {
+    // Whoever hands work on in this chat sees it until its last reply
+    let working = opts.stage_turn().then(|| super::at_work::start(scope, target_kwant, opts.take_asked(&prompt))).flatten();
     // The delivery check's one continuation (see [`super::delivery_check`]): the first turn's save
     // step leaves its prompt here when the reply missed what the person expected
     let next = opts.continuation_slot();
@@ -3033,6 +3189,9 @@ pub(super) async fn try_kwant_turn(
     let for_run = opts.routine_run().map(str::to_string);
     let first = try_kwant_turn_once(scope, target_kwant, prompt, opts).await;
     let Some(NextTurn { prompt, plan, label, first_id }) = next.and_then(|n| n.lock().ok().and_then(|mut n| n.take())) else {
+        if let Some(w) = &working {
+            w.replied(&first);
+        }
         return first;
     };
     tracing::info!(kwant = %target_kwant.id, label, "reply missed what the person expected: one automatic continuation");
@@ -3041,7 +3200,11 @@ pub(super) async fn try_kwant_turn(
         let opts = TurnOpts { for_run, ..carried.continuation(plan, label, handover, first_id) };
         try_kwant_turn_once(scope, target_kwant, prompt, opts)
     };
-    super::delivery_check::after_turn(first, Some(prompt), scope.cancel_token.is_cancelled(), again).await
+    let last = super::delivery_check::after_turn(first, Some(prompt), scope.cancel_token.is_cancelled(), again).await;
+    if let Some(w) = &working {
+        w.replied(&last);
+    }
+    last
 }
 
 // Set in the meta of a "user" message a bot sent through the chat API (its turn token, not the
@@ -3226,6 +3389,7 @@ struct Carried {
     routed: Option<(String, String)>,
     routing: Option<serde_json::Value>,
     tier: Option<crate::drivers::engines::Tier>,
+    asked_by: Option<Box<AskedBy>>,
     brief: Option<String>,
     purpose: Option<String>,
     task: Option<super::missions::lessons::TaskHint>,
@@ -3255,6 +3419,7 @@ impl Carried {
             routed: o.routed.clone(),
             routing: o.routing.clone(),
             tier: o.tier,
+            asked_by: o.asked_by.clone(),
             brief: o.brief.clone(),
             purpose: o.purpose.clone(),
             task: o.task.clone(),
@@ -3268,8 +3433,8 @@ impl Carried {
     }
 
     fn into_opts(self) -> TurnOpts {
-        let Carried { always_ask, every_call, strict_ask, started_by, delegation_id, routed, routing, tier, brief, purpose, task, beside_running, lead_resume, delivery_seen: _, source, mention_push, error_result_fails } = self;
-        TurnOpts { always_ask, every_call, strict_ask, started_by, delegation_id, routed, routing, tier, brief, purpose, task, beside_running, lead_resume, source, mention_push, error_result_fails, ..Default::default() }
+        let Carried { always_ask, every_call, strict_ask, started_by, delegation_id, routed, routing, tier, asked_by, brief, purpose, task, beside_running, lead_resume, delivery_seen: _, source, mention_push, error_result_fails } = self;
+        TurnOpts { always_ask, every_call, strict_ask, started_by, delegation_id, routed, routing, tier, asked_by, brief, purpose, task, beside_running, lead_resume, source, mention_push, error_result_fails, ..Default::default() }
     }
 
     /// The delivery check's continuation of the turn: checked against the first turn's `plan`
@@ -3641,6 +3806,8 @@ pub async fn interrupt_running_turns(state: &AppState) -> usize {
     }
     // Their hand-offs waited for them to end, and they won't now
     super::delegation::release_cut_short(state, &turns).await;
+    // Answers whose turn was still to come: they have no row here
+    super::questions::say_never_begun(state).await;
     turns.len()
 }
 
@@ -4037,8 +4204,13 @@ async fn run_kwant_turn_inner(
         // for the person's message this turn answers, else that message's words. A prompt kwant or a
         // bot wrote (hand-off, routine, mission, decide round) answers no message: no plan, no floor
         let read_only = super::dev::reading_purpose(opts.purpose.as_deref());
-        let newest = if opts.fresh_eyes { Vec::new() } else { db.list_messages(&tag.context_id, 1).await.unwrap_or_default() };
-        let answered = super::delivery_plan::answered_message(newest.last(), &prompt);
+        // In a `Vec`, not inline: it stays across awaits in this turn's future
+        let asked: Vec<Message> = match opts.answers.as_deref() {
+            Some(id) => db.get_message(id).await.ok().flatten().into_iter().collect(),
+            None if opts.fresh_eyes => Vec::new(),
+            None => db.list_messages(&tag.context_id, 1).await.unwrap_or_default(),
+        };
+        let answered = super::delivery_plan::answered_message(asked.last(), &prompt);
         let job_plan = super::delivery_plan::plan_for_answer(&scope.job_id, answered.map(|m| m.id.as_str()));
         if opts.routed.is_none() && opts.tier.is_none() && part.is_none() {
             let plan = crate::router::delivery::plan_for_turn(crate::router::delivery::TurnPlanInput {
@@ -4059,6 +4231,16 @@ async fn run_kwant_turn_inner(
             if let Some(raised) = crate::router::analyzer::planning_effort(plan.as_ref(), &target_kwant.id, leads, message, &route.effort_level) {
                 route.reasoning = format!("{} · effort raised to {raised}: it plans the work its teammates do", route.reasoning);
                 route.effort_level = raised.into();
+            }
+        }
+        // The person's answer goes on with the work of the turn that asked, on its tier or above: the
+        // prompt around it is kwant's own, which says little about that work. Read here, once the
+        // turn has its place: an answer may arrive while the asking turn still writes its last line
+        if let Some(asked_by) = opts.asked_by.as_deref().filter(|_| crate::router::parse_pin(pin).model.is_none()) {
+            let asked = Box::pin(asked_by.effort(&db, &tag.context_id, &target_kwant.id)).await;
+            if let Some(kept) = crate::router::fallback::answer_effort(&route.effort_level, asked.as_deref()) {
+                route.reasoning = format!("{} · effort raised to {kept}: the turn that asked the person ran on it", route.reasoning);
+                route.effort_level = kept.into();
             }
         }
         let route = crate::router::apply_preferred_model(route, pin);
@@ -4098,15 +4280,18 @@ async fn run_kwant_turn_inner(
         // B1: a fresh-eyes review gets no history at all, the author's or its own
         let mut history = if opts.fresh_eyes { Vec::new() } else { db.list_messages(&context_id, 20).await.unwrap_or_default() };
         let _fresh_eyes = opts.fresh_eyes.then(|| super::fresh_eyes::Guard::new(&tag.turn_id));
-        let last_before_drop = history.last().cloned();
-        let had = history.len();
-        crate::drivers::drop_current_message(&mut history, &prompt);
-        // The person's message this turn answers, when the prompt is that message
-        // df3a: the person's message this turn answers, for the stage engine. A person's turn whose
-        // prompt carries kwant's notes still answers the newest message in the chat
-        let stage_message = if opts.nav_prompt.is_some() { last_before_drop.clone() } else { None };
-        let current_message = last_before_drop.filter(|_| history.len() < had);
-        let stage_message = current_message.clone().or(stage_message).filter(is_persons);
+        let answers = opts.answers.as_deref();
+        // It waited so long that the lines above don't reach back to it
+        let older = match answers.filter(|id| history.iter().all(|m| m.id != *id)) {
+            Some(id) => db.get_message(id).await.ok().flatten(),
+            None => None,
+        };
+        let (answered, is_prompt) = crate::drivers::take_current_message(&mut history, answers, older, &prompt);
+        // df3a: the person's message this turn answers, for the stage engine: also when the prompt of
+        // a person's turn carries kwant's notes and so isn't just that message
+        let stage_message = answered.clone().filter(|m| (is_prompt || opts.nav_prompt.is_some()) && is_persons(m));
+        // The message this turn answers, when the prompt is that message
+        let current_message = answered.filter(|_| is_prompt);
         // P9: the person's own earlier words for the delivery plan, before the reply marks below
         // quote the bot's text in front of them (a connected agent's asks and a bot's chat-API
         // messages aren't the person's; see [`is_persons`])
@@ -4296,6 +4481,10 @@ async fn run_kwant_turn_inner(
         let hears = super::thread_words::hears(&opts, stage_message.as_ref());
         let (words, words_told) = Box::pin(super::thread_words::note(state, target_kwant, tag, hears)).await;
         final_prompt.push_str(&words);
+        // teammate-at-work-isnt-asked-twice: a team's lead reads who already works in this chat
+        if opts.stage_turn() && is_team_channel_lead(scope, target_kwant).await {
+            final_prompt.push_str(&super::at_work::note(scope, target_kwant));
+        }
         // pip-smarter P2: Pip's turn knows which screen the person sent it from (the panel's
         // `guide_screen`); this turn only, never in the saved text, and no other bot gets it
         let guide_screen = super::guide::turn_screen(state, target_kwant, current_message.as_ref()).await;
@@ -4640,8 +4829,10 @@ async fn run_kwant_turn_inner(
         let mut stall_retried: Option<u64> = None;
         // Its tool steps, kept with its running record so a restart knows what it cut off (0.9.5)
         let mut restart_steps = super::restart_resume::Steps::default();
-        // Whether a routine's run may be started again by itself goes by what its steps did
-        let mut run_steps = opts.routine_run().map(|run| super::run_again::RunSteps::new(run, &tag.turn_id, workspace_dir.as_deref()));
+        // Whether a routine, a hand-off or a board task may be run again by itself goes by what its
+        // steps did. A bot can take a task in any turn, so every turn's are watched
+        let mut run_steps = super::run_again::RunSteps::new(opts.routine_run(), &tag.turn_id, workspace_dir.as_deref())
+            .on_board(&target_kwant.id, &scope.context_id(target_kwant), &state.config.data_dir);
         let mut next_attempt = 0;
         while next_attempt < attempts.len() {
             let i = next_attempt;
@@ -4853,7 +5044,8 @@ async fn run_kwant_turn_inner(
             // or dropped when the turn moves to another profile.
             let mut held_complete = None;
             let mut side_effects = false;
-            // Ran a tool or raised a card: starting it over after a stall could do that twice
+            // Ran a tool (or a step of a kind kwant doesn't know) or raised a card, so the turn isn't
+            // started over after a stall
             let mut acted = false;
             loop {
                 let stall_at = stall_clock.deadline();
@@ -4887,11 +5079,11 @@ async fn run_kwant_turn_inner(
                             }
                             // Only resets the stall clock (above)
                             Some(RuntimeEvent::Progress) => {}
-                            // Only a routine's run asks about it
+                            // Not shown, but it may have done something, so nothing starts the turn over
                             Some(event @ RuntimeEvent::UnknownStep { .. }) => {
-                                if let Some(steps) = &mut run_steps {
-                                    Box::pin(steps.saw(&state.db, &event_broadcast.activity, &event)).await;
-                                }
+                                side_effects = true;
+                                acted = true;
+                                Box::pin(run_steps.saw(&state.db, &event_broadcast.activity, &event)).await;
                             }
                             // An isolated reply waits for a spot in the VM: shown as queued, and the
                             // stall clock (above) is off until it gets one
@@ -4954,10 +5146,8 @@ async fn run_kwant_turn_inner(
                                 side_effects |= visible;
                                 acted |= matches!(event, RuntimeEvent::ToolCallPending { .. } | RuntimeEvent::ApprovalRequired { .. });
                                 event_broadcast.activity.relay(&event);
-                                if let Some(steps) = &mut run_steps {
-                                    // boxed, so it adds nothing to this turn's future
-                                    Box::pin(steps.saw(&state.db, &event_broadcast.activity, &event)).await;
-                                }
+                                // boxed, so it adds nothing to this turn's future
+                                Box::pin(run_steps.saw(&state.db, &event_broadcast.activity, &event)).await;
                                 if let Some(w) = &failure_watch {
                                     w.0.observe(&event).await;
                                 }
@@ -5334,9 +5524,12 @@ async fn run_kwant_turn_inner(
             }
             // (its spend is booked above either way)
             if opts.error_result_fails && output.is_error {
+                if let Some(ended) = &opts.error_result {
+                    ended.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
                 // Its own ⚠️ goes: what shows it (the failed line, the run's history) has one
-                let first = output.text.lines().map(|l| l.trim().trim_start_matches("⚠️").trim_start()).find(|l| !l.is_empty());
-                let why = first.map_or_else(|| format!("the {target_model} turn ended with an error"), String::from);
+                let line = crate::drivers::api::error_line(&output.text);
+                let why = line.map_or_else(|| format!("the {target_model} turn ended with an error"), String::from);
                 // #1480: saved as a failed turn, as a driver error is (a hand-off's thread shows it)
                 if !opts.quiet_failure && !opts.unsaved {
                     let msg = NewMessage {
@@ -5391,7 +5584,9 @@ async fn run_kwant_turn_inner(
                 let pictures = state.turns.take_pictures(&tag.turn_id);
                 // ...against the same plan the prompt's "[What to deliver]" hint came from
                 let expect = plan.as_ref().and_then(super::delivery_check::Expect::from_plan);
-                let checked = opts.delivery_checked();
+                // An error result says itself what happened: nothing is missing from it, and the same
+                // model isn't asked again for it
+                let checked = opts.delivery_checked() && !output.is_error;
                 // What the bot's own tools did: kwnt's link open before the turn counts only as `page_failed` (28g)
                 let own_steps = super::activity::without_link_open(activity.as_ref());
                 let mut verdict = if checked {
@@ -5540,7 +5735,8 @@ async fn run_kwant_turn_inner(
                         Err(why) => tracing::warn!(kwant = %target_kwant.id, %why, "couldn't share the turn's screenshot with its reply"),
                     }
                 }
-                let hold = opts.hook.as_ref().and_then(|h| {
+                // (an error result offers no choice: a hidden round would only ask the model again)
+                let hold = opts.hook.as_ref().filter(|_| !output.is_error).and_then(|h| {
                     let h = h.lock().ok()?;
                     let names: Vec<&str> = h.teammates.iter().map(String::as_str).collect();
                     if !h.hold_choices || super::decide::hands_on(&asst_msg.text, &names) {
@@ -5563,6 +5759,7 @@ async fn run_kwant_turn_inner(
                                 delivery_next: opts.delivery_next.clone().filter(|_| !may_have_sent),
                                 delivery_seen: opts.delivery_seen.clone(),
                                 failed_before,
+                                asked_by: opts.asked_by.clone(),
                             });
                         }
                     }
@@ -5606,9 +5803,19 @@ async fn run_kwant_turn_inner(
             // 0.9.5 (#9): the reply ended with its page on a sign-in form it asked nobody about
             // (and no continuation of it is coming): the person gets one sign-in step for it
             let continues = opts.delivery_next.as_ref().is_some_and(|n| n.lock().is_ok_and(|n| n.is_some()));
+            // A busy step below is run again in work nobody watches only when the turn did nothing
+            // else. Read here, before the busy step is taken
+            if Box::pin(run_steps.ended(&state.db)).await {
+                if let Some(slot) = &opts.busy_slot {
+                    slot.note_acted();
+                }
+            }
             // 0.9.5: the reply ended with its last browser step refused because the browser was
             // busy (by code): kwnt runs that step again by itself, bounded, or asks once
-            let busy_step = super::busy_retry::take(&tag.turn_id);
+            // (not after the model declined: the retry sends it the same message. A step that may have
+            // gone out is still asked about)
+            let declined = output.is_error && crate::drivers::api::is_declined(&output.text);
+            let busy_step = super::busy_retry::take(&tag.turn_id).filter(|step| !declined || super::busy_retry::may_reach_outside(step));
             let check_step = says_to_check(&opts) && busy_step.as_ref().is_some_and(super::busy_retry::may_reach_outside);
             if let (Some(step), false, false, Some(slot)) = (&busy_step, continues, opts.no_tools, &opts.busy_slot) {
                 slot.put(step.clone());
@@ -5854,10 +6061,22 @@ pub(crate) async fn send_chat_inner(
     from_person: bool,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
     let Some(client_id) = payload.client_message_id.clone() else {
-        return send_chat_routed(state, payload, from_person).await;
+        return to_its_end(send_chat_routed(state, payload, from_person)).await.unwrap_or(Err(StatusCode::INTERNAL_SERVER_ERROR));
     };
     if !super::bot_status::valid_client_id(&client_id) {
         return Err(StatusCode::BAD_REQUEST);
+    }
+    // Sent before, up to a day ago and also before a restart: the saved message carries the id
+    let since = chrono::Utc::now() - chrono::Duration::hours(super::bot_status::SENT_ONCE_HOURS);
+    let before = state
+        .db
+        .message_sent_as(payload.thread_id.as_deref(), payload.channel_id.as_deref(), payload.kwant_id.as_deref(), &client_id, since)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if let Some(m) = &before {
+        if !cut_off_before_its_turn(&state, m, &payload.prompt).await? {
+            return Ok(already_delivered(m.created_at, &m.id, false));
+        }
     }
     let chat = [&payload.thread_id, &payload.channel_id, &payload.team_id, &payload.kwant_id]
         .into_iter()
@@ -5866,28 +6085,64 @@ pub(crate) async fn send_chat_inner(
     let key = format!("{chat}|{client_id}");
     // S1: the message's id is reserved with the client id, so a duplicate racing the first send
     // (a double tap, two tabs) answers with it even before the first has finished saving
-    let reserved = uuid::Uuid::new_v4().to_string();
+    let reserved = before.map_or_else(|| uuid::Uuid::new_v4().to_string(), |m| m.id);
     if let Err(first) = state.turns.board(|b| b.reserve_send(&key, chrono::Utc::now(), &reserved)) {
-        return Ok(Json(json!({
-            "status": "already_delivered",
-            "deduped": true,
-            "already_delivered_at": first.at,
-            "user_message_id": first.message_id,
-            "pending": !first.saved,
-        })));
+        return Ok(already_delivered(Some(first.at), &first.message_id, !first.saved));
     }
     payload.message_id = Some(reserved.clone());
-    let sent = send_chat_routed(state.clone(), payload, from_person).await;
-    let saved = match sent.as_ref().ok().and_then(|j| j.0["user_message_id"].as_str()) {
-        Some(id) => Some(id.to_string()),
-        // A send that failed after saving the message still delivered it: keep the id taken
-        None => state.db.get_message(&reserved).await.ok().flatten().map(|m| m.id),
-    };
-    state.turns.board(|b| match &saved {
-        Some(id) => b.send_saved(&key, id),
-        None => b.release_send(&key),
-    });
-    sent
+    merge_meta(&mut payload.meta, Some(&json!({ crate::db::sent_once::CLIENT_MESSAGE_ID: client_id })));
+    // The bookkeeping goes on without the caller too, or the id would stay reserved
+    to_its_end(async move {
+        let sent = to_its_end(send_chat_routed(state.clone(), payload, from_person)).await.unwrap_or(Err(StatusCode::INTERNAL_SERVER_ERROR));
+        match sent.as_ref().ok().and_then(|j| j.0["user_message_id"].as_str()) {
+            Some(id) => state.turns.board(|b| b.send_saved(&key, id)),
+            None => {
+                let saved = state.db.get_message(&reserved).await.ok().flatten().is_some();
+                state.turns.board(|b| match (saved, sent.is_ok()) {
+                    (true, true) => b.send_saved(&key, &reserved),
+                    // Its message is in the chat but nobody answers it: sent again, it gets its turn
+                    (true, false) => b.send_failed(&key, &reserved),
+                    (false, _) => b.release_send(&key),
+                });
+            }
+        }
+        sent
+    })
+    .await
+    .unwrap_or(Err(StatusCode::INTERNAL_SERVER_ERROR))
+}
+
+/// What a send answers whose message arrived before (H3).
+fn already_delivered(at: Option<chrono::DateTime<chrono::Utc>>, message_id: &str, pending: bool) -> Json<serde_json::Value> {
+    Json(json!({
+        "status": "already_delivered",
+        "deduped": true,
+        "already_delivered_at": at,
+        "user_message_id": message_id,
+        "pending": pending,
+    }))
+}
+
+/// Runs a send in a task of its own and waits for its answer. When the caller's connection drops,
+/// the server drops the request where it stands; the send must go on, or a message that was just
+/// saved would never get its turn. `None`: the send panicked.
+fn to_its_end<T: Send + 'static>(send: impl std::future::Future<Output = T> + Send + 'static) -> impl std::future::Future<Output = Option<T>> {
+    let task = tokio::spawn(send);
+    async move { task.await.inspect_err(|e| tracing::error!("a send broke off: {e}")).ok() }
+}
+
+/// Whether `m` was saved but its turn never began, so nobody answers it: its send failed after
+/// saving it, or kwant stopped in between (it is from before this start). Nothing has taken it up
+/// since, and no bot nor kwant wrote in the chat after it. Sent again with the same text, that
+/// saved message gets its turn now ([`super::waiting::save_message`]).
+async fn cut_off_before_its_turn(state: &AppState, m: &Message, prompt: &str) -> Result<bool, StatusCode> {
+    // Messages are timed to the second
+    let before_this_start = m.created_at.is_some_and(|at| at.timestamp() < state.turns.started_at.timestamp());
+    let failed = state.turns.board(|b| b.left_without_turn(&m.id));
+    if !(before_this_start || failed) || m.text != prompt || state.turns.on_its_way(&m.id) {
+        return Ok(false);
+    }
+    Ok(!state.db.answered_since(m).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?)
 }
 
 async fn send_chat_routed(
@@ -5898,7 +6153,7 @@ async fn send_chat_routed(
     // Until this returns: by then its turn has a job, if it gets one (see `kept_messages::moved_on`)
     let message_id = payload.message_id.get_or_insert_with(|| uuid::Uuid::new_v4().to_string());
     let _arriving = state.turns.arriving(message_id);
-    let uploads = super::attachments::check_uploads(&state, &payload.attachment_ids).await?;
+    let uploads = super::attachments::check_uploads(&state, &payload.attachment_ids, Some(message_id.as_str())).await?;
     if let Some(thread_id) = payload.thread_id.clone() {
         return send_to_thread(state, thread_id, payload, uploads, from_person).await;
     }
@@ -6360,7 +6615,8 @@ async fn send_chat_routed(
                     workspace_dir.clone(),
                     members.clone(),
                     Some(routing),
-                    held.as_ref().map(|_| saved_user_msg.id.clone()),
+                    saved_user_msg.id.clone(),
+                    held.is_some(),
                     super::bot_status::TurnSource::sender(from_person),
                     nobody,
                 );
@@ -6629,7 +6885,8 @@ async fn send_chat_routed(
             workspace_dir,
             chat_teammates,
             routing,
-            held.as_ref().map(|_| saved_user_msg.id.clone()),
+            saved_user_msg.id.clone(),
+            held.is_some(),
             super::bot_status::TurnSource::sender(from_person),
             nobody,
         );
@@ -6748,6 +7005,7 @@ async fn send_to_thread(
     let scope = scope_for(&state, &kwant, None, Some(thread.id.clone()), &job, depth).await.map_err(|_| StatusCode::NOT_FOUND)?;
     let mut opts = TurnOpts {
         nav_prompt: Some(payload.prompt.clone()),
+        answers: Some(saved.id.as_str().into()),
         source: Some(super::bot_status::TurnSource::sender(from_person)),
         ..TurnOpts::default()
     };
@@ -9106,8 +9364,8 @@ pub fn unchanged_read(page: &serde_json::Value) -> serde_json::Value {
 /// Agent-facing action endpoint (`POST /api/sandbox/:id/act`, the shell bots' browser API):
 /// performs one action and returns the resulting page state, so an agent can act and answer
 /// without extra round-trips. This path has no approval card to show, so an action that looks
-/// like a payment (D8, `continuity::browser_act_payment`) is not done here: the bot is told to
-/// leave that step to the person. `browser_act` asks with a card and then runs [`act_sandbox_allowed`].
+/// like a payment (D8, `continuity::browser_act_check`) is not done here: the bot is told to
+/// leave that step to the person. Nor is a click or key on a page that couldn't be opened or read first. `browser_act` asks with a card and then runs [`act_sandbox_allowed`].
 pub async fn act_sandbox(
     State(state): State<AppState>,
     Path(team_id): Path<String>,
@@ -9116,16 +9374,34 @@ pub async fn act_sandbox(
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     let ctrl = page_controller(&state, &team_id).await?;
     let args = json!({"action": payload.action, "text": payload.text, "key": payload.key, "ref": payload.ref_});
-    if let Some(why) = super::continuity::browser_act_payment(&state, &team_id, &args).await {
+    let (check, _) = super::continuity::browser_act_check(&state, &team_id, &args, false).await;
+    if check == super::continuity::ActCheck::Unread {
         let mut page = sandbox_page_state(&ctrl).await;
-        page["payment"] = json!(why);
-        page["error"] = json!(format!(
-            "Not done: this looks like a payment ({why}). Payments always need the person's OK, and this browser API can't ask for it. \
-             Tell the person what you were about to do and ask them to finish this step themselves in the live browser panel (Take Control)."
-        ));
+        page["error"] = json!(crate::mcp::UNREAD_TEXT);
         return Ok(Json(page));
     }
+    if let super::continuity::ActCheck::NotOpened(refusal) = check {
+        return Err(page_refused(&state, refusal));
+    }
+    if let super::continuity::ActCheck::Pays(why) = check {
+        return Ok(Json(payment_not_done(Some(&ctrl), &why).await));
+    }
     act_sandbox_allowed(State(state), Path(team_id), Json(payload), caller, &Default::default()).await
+}
+
+/// What a bot gets for a step that looks like a payment (`why`) where no card can be shown: the page
+/// as it is (when one is open), and who finishes the step.
+pub(super) async fn payment_not_done(ctrl: Option<&crate::sandbox::BrowserController>, why: &str) -> serde_json::Value {
+    let mut page = match ctrl {
+        Some(ctrl) => sandbox_page_state(ctrl).await,
+        None => json!({}),
+    };
+    page["payment"] = json!(why);
+    page["error"] = json!(format!(
+        "Not done: this looks like a payment ({why}). Payments always need the person's OK, and this browser API can't ask for it. \
+         Tell the person what you were about to do and ask them to finish this step themselves in the live browser panel (Take Control)."
+    ));
+    page
 }
 
 /// Turns `browser_upload`'s file list into what [`crate::sandbox::browser_downloads`] needs to
@@ -9290,7 +9566,7 @@ async fn type_over(
     Ok((done, changed))
 }
 
-/// [`act_sandbox`] without the payment check: for `browser_act`, whose approver already asked.
+/// [`act_sandbox`] without the payment check: for `browser_act`, which had it (`super::step_pass`).
 /// `end` hears how the browser took the step when it failed; the answer says it only in words.
 pub async fn act_sandbox_allowed(
     State(state): State<AppState>,
@@ -9563,9 +9839,19 @@ pub async fn execute_tool(
                 "success": sent.ok,
             }),
             None => {
+                // every-fetch-uses-the-connection: any other command that names a fetch runs as
+                // written, with a copy kwant just fetched in place of GitHub until it has ended
+                let lent = match (&pass.push, &pass.pinned) {
+                    (None, None) => Box::pin(super::dev::connected_fetch::lend(state, team_id.unwrap_or("default"), &command, &workspace)).await,
+                    _ => None,
+                };
                 let mut args = args.clone();
-                args["command"] = serde_json::Value::String(command);
-                crate::tools::shell::execute_shell(&workspace, &args).await?
+                args["command"] = serde_json::Value::String(lent.as_ref().map_or_else(|| command.clone(), |l| l.command(&command)));
+                let mut out = crate::tools::shell::execute_shell(&workspace, &args).await?;
+                if lent.is_some() {
+                    out["command"] = serde_json::Value::String(command);
+                }
+                out
             }
         };
         // 0.11: the push went with design findings on its card: the bot hears about them once
@@ -9765,7 +10051,7 @@ mod tests {
 
     use super::{
         is_persons, is_reply_by, person_words, scrub_urls, stop_leaves_a_line, turn_failed_text, turn_plan, with_failure_meta,
-        Carried, ChatHandover, TurnOpts, CONTINUES_KEY, CONTINUE_REASON_KEY, STOPPED_BY_PERSON,
+        AskedBy, Carried, ChatHandover, TurnOpts, CONTINUES_KEY, CONTINUE_REASON_KEY, STOPPED_BY_PERSON,
     };
     use crate::db::models::Message;
     use crate::router::delivery::{keyword_plan, Deliverable, DeliveryPlan, PlanSource};
@@ -9812,6 +10098,31 @@ mod tests {
         // As kwnt's own checks set them (work_ahead, missions, decide-first)
         assert!(!stop_leaves_a_line(&TurnOpts { unsaved: true, quiet_failure: true, purpose: Some("check".into()), ..Default::default() }));
         assert_eq!(STOPPED_BY_PERSON, "Stopped. You stopped this reply.");
+    }
+
+    /// teammate-at-work-isnt-asked-twice: who asked for a run, as a lead reads it; and kwant's own hidden
+    /// turns are no run at all.
+    #[test]
+    fn a_run_says_who_asked_for_it_and_hidden_turns_are_none() {
+        use super::super::{at_work::Asked, bot_status::TurnSource};
+        let asked = |mut o: TurnOpts| o.take_asked("Draw the map.\nIn blue.").map(|a| (a.by, a.what));
+        let of = |s: TurnSource| TurnOpts { source: Some(s), ..Default::default() };
+        let said = |by: &str, what: &str| Some((by.to_string(), what.to_string()));
+        assert_eq!(asked(TurnOpts { source: Some(TurnSource::person()), ..person_turn() }), said("the person", "(the person's message)"));
+        assert_eq!(asked(of(TurnSource::routine("Tidy"))), said("the routine Tidy", "Draw the map."));
+        assert_eq!(asked(of(TurnSource::sender(false))), said("a bot", "Draw the map."));
+        let mention = TurnOpts { asked: Some(Box::new(Asked::new("Cleo", "@Ben draw it"))), ..Default::default() };
+        assert_eq!(asked(mention), said("Cleo", "@Ben draw it"));
+        assert_eq!(asked(TurnOpts::default()), None);
+
+        assert!(TurnOpts::default().stage_turn());
+        for (what, o) in [
+            ("a check", TurnOpts { purpose: Some("check".into()), ..Default::default() }),
+            ("a view for the decide-first round", TurnOpts { unsaved: true, ..Default::default() }),
+            ("a fresh-eyes review", TurnOpts { fresh_eyes: true, ..Default::default() }),
+        ] {
+            assert!(!o.stage_turn(), "{what}");
+        }
     }
 
     /// message-answered-after-sign-in: only the person's own message or answer waits for a sign-in,
@@ -10075,6 +10386,7 @@ mod tests {
             strict_ask: true,
             started_by: Some("Watch".into()),
             delegation_id: Some("d1".into()),
+            asked_by: Some(AskedBy::new(Some("m1"), true)),
             nav_prompt: Some("open https://example.org".into()),
             fresh_eyes: false,
             source: Some(super::super::bot_status::TurnSource::person()),
@@ -10091,6 +10403,7 @@ mod tests {
         assert!(next.strict_ask, "a strict turn's continuation stays strict");
         assert_eq!(next.started_by.as_deref(), Some("Watch"), "and its cards still say what started it");
         assert_eq!(next.delegation_id.as_deref(), Some("d1"));
+        assert_eq!(next.asked_by.and_then(|a| a.card).as_deref(), Some("m1"), "and it keeps to the tier of the turn that asked");
         assert!(next.nav_prompt.is_none(), "the continuation's prompt is kwnt's, it never moves the browser");
     }
 
@@ -10376,6 +10689,48 @@ mod tests {
         assert!(!keyed.contains("sk-path-secret"));
         assert_eq!(scrub_urls("down: https://llm.example"), "down: https://llm.example");
         assert_eq!(scrub_urls("not logged in; run `codex login`"), "not logged in; run `codex login`");
+    }
+
+    /// lead-hears-who-wasnt-sent: which reasons give the lead a turn of its own. The turn starts with
+    /// the whole line, also the part about others.
+    #[test]
+    fn a_lead_hears_only_of_work_nobody_does() {
+        use super::{unsent_line, CREDIT_ONLY, FAILURE_STREAK, IN_CODE_BLOCK, NOBODY, OUTSIDE, REPEATED_TASK, STILL_ON_IT};
+        let said = |name: &str, why: &str| vec![(why.to_string(), vec![name.to_string()])];
+        let asks = "On it. @Ben please draw the chart. @Cleo, once @Ben is done, add it to the page.";
+        let failed = FAILURE_STREAK.replace("{name}", "Ben");
+        for why in [
+            "database error",
+            failed.as_str(),
+            "a message hands work to at most 4 teammates",
+            "not in this chat",
+            "Lead already has 10 unfinished delegations; wait for one to finish",
+            "it was to wait for Cleo's result, and Cleo wasn't sent the task",
+        ] {
+            assert_eq!(unsent_line(&said("Ben", why), asks, &[]), Some(format!("Not sent to Ben: {why}")));
+        }
+        let repeated = REPEATED_TASK.replace("{name}", "Ben");
+        for why in [NOBODY, IN_CODE_BLOCK, CREDIT_ONLY, STILL_ON_IT, repeated.as_str()] {
+            assert_eq!(unsent_line(&said("Ben", why), asks, &[]), None, "{why}");
+        }
+        // Nothing was refused, or it was only credited
+        assert_eq!(unsent_line(&[], asks, &[]), None);
+        assert_eq!(unsent_line(&said("Ben", "database error"), "As @Ben found, the chart is right.", &[]), None);
+        // The reply says the work is finished and only names a bot outside the team. Not when its Done
+        // is the hand-off itself, or when a teammate was asked
+        let done = "I checked the numbers. @Ben has the raw file.\nDone: checked the numbers.";
+        assert_eq!(unsent_line(&said("Ben", OUTSIDE), done, &[]), None);
+        assert_eq!(unsent_line(&said("Ben", "database error"), done, &[]).as_deref(), Some("Not sent to Ben: database error"));
+        assert!(unsent_line(&said("Ben", OUTSIDE), "Done: handed the numbers to @Ben.", &[]).is_some());
+        // Held by a Framework step, and so is who was to wait for that one
+        let held = [
+            ("the Plan waits for approval first".to_string(), vec!["Ben".to_string()]),
+            ("it was to wait for Ben's result, and Ben wasn't sent the task".to_string(), vec!["Cleo".to_string()]),
+        ];
+        assert_eq!(unsent_line(&held, asks, &["Ben".into(), "Cleo".into()]), None);
+        // One real task among them is enough
+        let mixed = [(NOBODY.to_string(), vec!["Dot".to_string()]), ("database error".to_string(), vec!["Ben".to_string(), "Cleo".to_string()])];
+        assert_eq!(unsent_line(&mixed, asks, &["Ben".into()]).as_deref(), Some("Not sent to Dot: no teammate has that name here; Ben, Cleo: database error"));
     }
 
     /// 0.9.53 greeting-no-handoffs: a greeting, a thank-you or a goodbye hands nothing on; a request,

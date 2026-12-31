@@ -190,7 +190,7 @@ test('ChatView: Reply opens the chip, Esc cancels, send carries the reply and cl
 
   flushSync(() => type(ta, 'Plain'));
   flushSync(() => ta.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
-  assert.equal(v.sent[1].opts, undefined, 'the next message is not a reply');
+  assert.equal(v.sent[1].opts?.replyTo, undefined, 'the next message is not a reply');
   v.root.unmount();
 });
 

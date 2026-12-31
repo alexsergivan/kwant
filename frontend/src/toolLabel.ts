@@ -204,6 +204,8 @@ export function noteCallTitle(name: string | null | undefined, server: string | 
 }
 
 const serverName = (s: string) => SERVERS[s.toLowerCase()] ?? s;
+/** An app's name as kwant writes it (`googlecalendar` → `Google Calendar`), or null for one it doesn't know. */
+export const appSpelling = (app: string): string | null => (has(SERVERS, app.toLowerCase()) ? SERVERS[app.toLowerCase()] : null);
 const spaced = (t: string) => t.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
 
 function verb(name: string, server: string | null | undefined, form: 0 | 1): string {

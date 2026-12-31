@@ -110,8 +110,8 @@ describe('in a real browser', { skip }, () => {
   const pages = {};
   before(async () => {
     assert.ok(chrome, 'no Chrome or Chromium on this computer: set CHROMIUM to its path');
-    const [built, opened] = await Promise.all([buildApp(), chromium.launch({ executablePath: chrome, args: ['--no-sandbox'] })]);
-    browser = opened;
+    browser = await chromium.launch({ executablePath: chrome, args: ['--no-sandbox'] }); // first, so that it is closed when the build fails
+    const built = await buildApp();
     const waiting = Object.entries(CHATS);
     await Promise.all([1, 2, 3].map(async () => {
       for (let next; (next = waiting.shift()); ) pages[next[0]] = await openApp(browser, built, { width: 1440, ...next[1] });

@@ -8,9 +8,10 @@
 import { toolAction, toolLabel } from './toolLabel';
 
 /** What a bot-wide "Always allow" is keyed to (risk_key.rs): a site, a program (with its subcommand), an app's tool,
- * or (0.12.14) one production floor kind in one space (`prod_floor`, target `<space_id>:<kind>`, named by its label). */
-export type GrantKind = 'host' | 'program' | 'app_tool' | 'prod_floor';
-export const GRANT_KINDS: readonly GrantKind[] = ['host', 'program', 'app_tool', 'prod_floor'];
+ * or (0.12.14) one production floor kind in one space (`prod_floor`, target `<space_id>:<kind>`, named by its label).
+ * `update` allows no tool: it is a standing yes to a bot's question (standingYes.ts), listed here to be taken back. */
+export type GrantKind = 'host' | 'program' | 'app_tool' | 'prod_floor' | 'update';
+export const GRANT_KINDS: readonly GrantKind[] = ['host', 'program', 'app_tool', 'prod_floor', 'update'];
 
 /** A grant in words, in parts so a command can be set in mono. */
 export interface GrantPart {
@@ -25,6 +26,10 @@ const middle = (t: string, max: number) => {
   return `${t.slice(0, keep)}…${t.slice(t.length - keep)}`;
 };
 
+/** An app tool that runs other app actions (app_actions.rs), alone or with the one it was allowed for
+ * (`…COMPOSIO_MULTI_EXECUTE_TOOL#GMAIL_FETCH_EMAILS`): its own name says nothing, the server's label says what is covered. */
+export const RUNS_ACTIONS = /MULTI_EXECUTE|EXECUTE_TOOL/i;
+
 /**
  * What a grant lets the bot do, in words that fit after "won’t ask again before": "going online to api.example.com",
  * "running `docker ps`", "creating an issue on GitHub". Built from kind and value, so the server's label ("… in every
@@ -36,7 +41,9 @@ export function grantParts(kind: string | null | undefined, value: string | null
   if (v) {
     if (kind === 'host') return [{ text: 'going online to ' }, { text: middle(v, max) }];
     if (kind === 'program') return [{ text: 'running ' }, { text: middle(v, max), mono: true }];
-    if (kind === 'app_tool') return [{ text: toolLabel(v) }];
+    if (kind === 'app_tool' && !(RUNS_ACTIONS.test(v) && label?.trim())) return [{ text: toolLabel(v) }];
+    // Named by the person's word for it ("updating Sky Harbor"), taken whole: the name can hold anything
+    if (kind === 'update') return [{ text: label?.trim() || `updating ${v}` }];
   }
   // A production floor grant's target is ids ("spc_1:destructive"): only the server's label names it.
   const l = typeof label === 'string' ? label.trim().replace(/\s+in every chat$/, '') : '';
@@ -67,8 +74,11 @@ export interface AlwaysAllowed {
   /** Bot and team rows: what the grant is keyed to; Take back sends both for a bot row. */
   kind?: GrantKind;
   value?: string;
-  /** Bot rows: the server's own words ("api.example.com in every chat"), used only when kind can't be named. */
+  /** The server's own words, used when the kind or the tool's name can't say it ("deleting data in song-studio",
+   * "using Gmail: fetch emails"). A per-chat row has them only for an app tool that runs other actions. */
   label?: string | null;
+  /** `update` rows: when it ends by itself. The only kind that does. */
+  until?: string;
 }
 
 const KINDS: ConversationKind[] = ['thread', 'channel', 'direct', 'unknown'];
@@ -102,7 +112,8 @@ export function parseAlwaysAllowed(body: unknown): AlwaysAllowed[] | null {
       scope,
       ...(keyed ? { kind: grantKind, value } : {}),
       ...(scope === 'team' ? { id, team_name: teamName } : {}),
-      ...(keyed && typeof x.label === 'string' && x.label.trim() ? { label: x.label.trim() } : {}),
+      ...(grantKind === 'update' && typeof x.until === 'string' && !Number.isNaN(Date.parse(x.until)) ? { until: x.until } : {}),
+      ...(typeof x.label === 'string' && x.label.trim() ? { label: x.label.trim() } : {}),
     });
   }
   return out;
@@ -121,9 +132,9 @@ const BUILTIN: Record<string, string> = {
 /** The tool as the card names it: "Open a pull request on GitHub", "Run a command". */
 export const grantTool = (name: string): string => cap(BUILTIN[name.toLowerCase()] ?? toolAction(name));
 
-/** A bot or team row by what it allows, in parts ("going online to api.brightsky.dev"); null for a per-chat row. */
+/** A row by what it allows, in parts ("going online to api.brightsky.dev"); null for a per-chat row the app names by its tool. */
 export const grantRowParts = (g: Pick<AlwaysAllowed, 'scope' | 'kind' | 'value' | 'label'>): GrantPart[] | null =>
-  g.scope === 'bot' || g.scope === 'team' ? grantParts(g.kind, g.value, g.label) : null;
+  g.scope === 'bot' || g.scope === 'team' ? grantParts(g.kind, g.value, g.label) : g.label ? [{ text: g.label }] : null;
 
 /** A row by what it allows: "Going online to api.brightsky.dev"; a per-chat row by its tool, as the card names it. */
 export const grantName = (g: Pick<AlwaysAllowed, 'tool_name' | 'scope' | 'kind' | 'value' | 'label'>): string => {
@@ -131,8 +142,10 @@ export const grantName = (g: Pick<AlwaysAllowed, 'tool_name' | 'scope' | 'kind' 
   return words ? cap(words) : grantTool(g.tool_name);
 };
 
-/** Where it applies: "in every chat and routine", "for every bot in song-studio", "in Weekly report", "in #general", "in your chat". */
-export function grantWhere(g: Pick<AlwaysAllowed, 'conversation_kind' | 'conversation_label'> & { scope?: GrantScope; team_name?: string }): string {
+/** Where it applies: "in every chat and routine", "for every bot in song-studio", "in Weekly report", "in #general", "in your chat".
+ * A standing yes to updates starts with its address: "only skyharbor.example, for every bot in Game Studio". */
+export function grantWhere(g: Pick<AlwaysAllowed, 'conversation_kind' | 'conversation_label'> & { scope?: GrantScope; team_name?: string; kind?: GrantKind; value?: string }): string {
+  if (g.kind === 'update' && g.value) return `only ${g.value}, ${grantWhere({ ...g, kind: undefined })}`;
   if (g.scope === 'bot') return 'in every chat and routine';
   if (g.scope === 'team') return `for every bot in ${g.team_name?.trim() || 'its team'}`;
   switch (g.conversation_kind) {
@@ -190,6 +203,23 @@ async function errorText(res: Response, fallback: string): Promise<string> {
   return fallback;
 }
 
+/** The grant to take back, as its row names it. */
+type OneGrant = Pick<AlwaysAllowed, 'conversation' | 'tool_name'> & Partial<Pick<AlwaysAllowed, 'scope' | 'kind' | 'value' | 'id'>>;
+
+/** What is left after a take back, and whether another answer still covers something the one taken back did (an older
+ * server doesn't say). */
+async function takeBackRows(kwantId: string, which: Record<string, unknown>): Promise<{ left: AlwaysAllowed[]; stillAllowed: boolean }> {
+  let res: Response;
+  try {
+    res = await fetch(url(kwantId), { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(which) });
+  } catch {
+    throw new Error('Couldn’t reach the server, so nothing was taken back. Try again.');
+  }
+  if (!res.ok) throw new Error(await errorText(res, 'Couldn’t take that back. Try again.'));
+  const body = (await res.json().catch(() => null)) as { always_allowed?: unknown; still_allowed?: unknown } | null;
+  return { left: parseAlwaysAllowed(body?.always_allowed) ?? [], stillAllowed: body?.still_allowed === true };
+}
+
 export const alwaysAllowedApi = {
   /** null when this server has no list (an older kwnt): show nothing. Throws when it can't be read. */
   list: async (kwantId: string): Promise<AlwaysAllowed[] | null> => {
@@ -206,28 +236,19 @@ export const alwaysAllowedApi = {
     return rows;
   },
   /** Takes back one grant (a team row by its id, for every bot in the team; a bot row by {kind, value}; a per-chat one by
-   * conversation and tool), or all of them without one; resolves to what is left. */
-  revoke: async (kwantId: string, one?: Pick<AlwaysAllowed, 'conversation' | 'tool_name'> & Partial<Pick<AlwaysAllowed, 'scope' | 'kind' | 'value' | 'id'>>): Promise<AlwaysAllowed[]> => {
-    let res: Response;
-    try {
-      res = await fetch(url(kwantId), {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(
-          !one
-            ? {}
-            : one.scope === 'team' && one.id
-              ? { id: one.id }
-              : one.scope === 'bot' && one.kind && one.value
-                ? { kind: one.kind, value: one.value }
-                : { conversation: one.conversation, tool_name: one.tool_name },
-        ),
-      });
-    } catch {
-      throw new Error('Couldn’t reach the server, so nothing was taken back. Try again.');
-    }
-    if (!res.ok) throw new Error(await errorText(res, 'Couldn’t take that back. Try again.'));
-    const body = (await res.json().catch(() => null)) as { always_allowed?: unknown } | null;
-    return parseAlwaysAllowed(body?.always_allowed) ?? [];
-  },
+   * conversation and tool), or all of them without one; resolves to what is left, and whether another answer still covers
+   * something the one taken back did (an older server doesn't say). */
+  revoke: (kwantId: string, one?: OneGrant): Promise<{ left: AlwaysAllowed[]; stillAllowed: boolean }> =>
+    takeBackRows(
+      kwantId,
+      !one
+        ? {}
+        : one.scope === 'team' && one.id
+          ? { id: one.id }
+          : one.scope === 'bot' && one.kind && one.value
+            ? { kind: one.kind, value: one.value }
+            : { conversation: one.conversation, tool_name: one.tool_name },
+    ),
+  /** Takes back the row with this id, a team's or the bot's own: what a standing yes in the chat knows of it. */
+  takeBack: async (kwantId: string, id: string): Promise<AlwaysAllowed[]> => (await takeBackRows(kwantId, { id })).left,
 };

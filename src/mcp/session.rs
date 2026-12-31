@@ -464,7 +464,7 @@ const LOOKUP_VERBS: &[&str] = &["get", "list", "search", "read", "fetch", "find"
 
 /// Words in a tool's name that mean it may change, send or pay for something: a lookup name with
 /// one of these (`get_and_delete`, `fetchAndSend`) still asks.
-const CHANGE_WORDS: &[&str] = &[
+pub(crate) const CHANGE_WORDS: &[&str] = &[
     "send", "create", "update", "delete", "remove", "post", "write", "set", "put", "patch", "add",
     "insert", "move", "run", "exec", "execute", "pay", "buy", "purchase", "publish", "upload", "cancel", "archive",
     "merge", "push", "turn", "start", "stop", "toggle", "lock", "unlock", "reply", "invite", "share", "approve",

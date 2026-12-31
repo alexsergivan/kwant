@@ -533,6 +533,9 @@ async fn a_bot_turn_token_can_never_accept_the_risk() {
         ("PUT", bot, Some(json!({"approvals": "smart", "accept_risk": true}))),
         ("DELETE", "/api/passwords/bitwarden".to_string(), Some(json!({"accept_risk": true}))),
         ("POST", "/api/zombie/sources".to_string(), Some(json!({"kind": "github", "accept_risk": true}))),
+        ("PUT", "/api/connections/telegram/token".to_string(), Some(json!({"token": "1:x", "accept_risk": true}))),
+        ("PUT", "/api/connections/telegram/customers/token".to_string(), Some(json!({"token": "1:x", "accept_risk": true}))),
+        ("POST", "/api/life/sources".to_string(), Some(json!({"kind": "ics", "url": "https://127.0.0.1/x.ics", "accept_risk": true}))),
     ];
     for (method, uri, body) in calls {
         let (s, v) = e.as_bot(&token, method, &uri, body).await;

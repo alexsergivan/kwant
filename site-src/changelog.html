@@ -27,18 +27,66 @@ card_art: team
   </div>
 </nav>
 
+<section id="new-01248" class="fgroup">
+  <div class="wrap">
+    <div class="section-head">
+      <p class="kicker">New in 0.12.48</p>
+      <h2>One yes that holds for updates to the same public page, and buttons that fit small phones when a bot needs you</h2>
+    </div>
+    <ul class="rel-hi">
+      <li id="say-yes-once">{{icon:wn-answer}}<h3>Say yes once</h3><p>Said yes twice to updating the same public game, website or page? Choose "Yes, and don't ask again" for the next 30 days. You can take it back in the chat.</p></li>
+      <li id="buttons-that-fit-your-phone">{{icon:wn-phone}}<h3>Buttons that fit your phone</h3><p>When a bot needs you, the buttons above the message box fit on small phones, also next to Stop and with a long bot name.</p></li>
+      <li id="code-checks-in-more-languages">{{icon:wn-result}}<h3>Code checks in more languages</h3><p>Before a push, Dev mode's code structure check now reads Rust, Go, C#, C and C++, PHP and Ruby too, and says what it didn't check.</p></li>
+      <li id="red-buttons-you-can-read">{{icon:wn-approval}}<h3>Red buttons you can read</h3><p>In the light look, red buttons such as Delete, Revoke and Stop are easy to read, also with the mouse on them.</p></li>
+      <li id="see-where-the-tab-key-is">{{icon:wn-keyboard}}<h3>See where the Tab key is</h3><p>Move through kwant with the Tab key, and you see where you are in more menus, fields and charts, and on violet buttons such as Save.</p></li>
+      <li id="quiz-results-that-add-up">{{icon:wn-result}}<h3>Quiz results that add up</h3><p>When nobody scores in a quiz, every screen shows the final scores instead of a winner, and players with equal scores share a place.</p></li>
+    </ul>
+    <div class="rel-also" id="fixes-01248">
+      <h3>Also improved</h3>
+      <div class="rel-areas">
+        <div class="rel-area"><h4>Models and usage</h4><ul><li>When Claude is asked too often for a moment, your bots no longer stop for an hour.</li><li>When Claude refuses your sign-in, the chat now says you are signed out and where to sign in again.</li><li>On a phone, the switch that turns an AI on or off is as easy to tap as the switches of its accounts.</li><li>Answer a bot's question later, and it goes on with a model at least as strong as the one that asked.</li><li>When a model on an API key declines a request, a bot's "keep going" turns stop there and don't ask again.</li></ul></div>
+        <div class="rel-area"><h4>Chat and Inbox</h4><ul><li>A message you send again after a lost connection arrives only once, and the bot answers it.</li><li>Reply to a bot while it is still answering, and its next answer knows which message you meant.</li><li>Ask for a dinner idea, a gift or a name, and you now get a plain answer without mockups.</li><li>When a bot finishes something and asks how it looks or sounds to you, you get its answer right away.</li><li>A table in a bot's reply now stays in the open chat when the work is marked done.</li><li>When a bot suggests a fact, Needs you now shows it once and says Confirmed after you confirm it.</li><li>On a phone, a thread's bar shows its name and whether it is working, above Stop and Archive.</li><li>On a phone, one tap on Stop, Archive or Direct chat is enough while you rename a thread.</li><li>On a phone, Stop on a task, in a thread and in a team chat is now easier to tap.</li><li>Open a card on the Needs you page, and the box above the message box now starts with that question.</li><li>Turn your phone while a bot needs you, and the box above the message box stays on the question you were on.</li><li>If kwant restarts before a bot starts on your answer, the chat now says so and asks you to write it again.</li><li>When the browser was too busy for two clicks, each now gets its own question that says which click it means.</li><li>On a phone, you can now slide What's new down by its handle or title to close it.</li><li>More fields now show a red border when what you typed is wrong, such as a repo, a trip name or a token limit.</li><li>With the keyboard, your place in Pip's menu and a note's menu stays when a bot starts or finishes.</li><li>Press Allow, Deny or Push anyway on a card, and the chat now stays where it is.</li><li>In the sidebar, the selected bot's approvals shield now keeps its own color and lines up with the name.</li><li>With reduced motion on, the tooltip of a bot's sidebar row opens with its words in it right away.</li></ul></div>
+        <div class="rel-area"><h4>Bots and teams</h4><ul><li>Stop a lead's review of a result, and it stays stopped, and the task's card says so.</li><li>When a teammate asks you something in the team chat, its task now waits for your answer.</li><li>In seven ready-made teams, Connect email now asks for the Gmail or Outlook app their bots can use.</li><li>Ready-made teams now list every routine they add, with times like "Weekdays at 8:00 AM".</li><li>When a team's change is stuck, Needs you now says in plain words why, and how to go on. If a model on an API key declines a step, the change shows Stuck right away.</li><li>If Continue couldn't send every waiting task, you can press it again, and it sends only the missing ones.</li><li>If a task can't go to a teammate, the team's lead can now do it itself, pick someone else or tell you.</li><li>When a teammate is already at work in the team chat, new work from its lead waits until that is done.</li><li>Approval cards name each part of a call, and Always allow covers the action named on the card.</li><li>When a bot wants to change the settings of its own tools in its folder, kwant asks you first.</li><li>With Claude, kwant asks about payments, production steps, locks and a bot's tool settings.</li><li>When the browser is busy, routines, hand-offs and board tasks try again only when that is safe.</li><li>A failed board task starts again by itself only when that is safe; if not, it says what to check.</li><li>Press Escape in the menu of a note from a bot, and the keyboard is back on that note's "⋯" button.</li><li>A routine that runs on some weekdays now names those days in its Inbox item.</li><li>Bots now get the text and the title of more of the web pages they open for you.</li><li>kwant now reads a web page once for each click or key press a bot makes, and the step waits for that.</li><li>After kwant restarts, a bot's click or key press first picks up the web page that was still open.</li><li>When Claude starts helpers for a bot, their commands now run in the bot's own folder too.</li><li>Bots on Claude open a web page directly, without first trying a page reader they don't have.</li><li>When a bot installs a program on your kwant server, later tasks know where to find it.</li><li>A Grok bot can't change the settings of its own tools itself: the step is refused, and it is told so.</li><li>A Grok bot no longer stops in the middle of its work when it tries Grok's own scheduler.</li><li>After a reconnect, the live view shows the window in front, also when another window opened it.</li><li>A bot's fetch from GitHub now works however it writes the command, and gets only what is new.</li></ul></div>
+        <div class="rel-area"><h4>Spaces and projects</h4><ul><li>Adding a Telegram bot or a calendar link now offers the same choice of where to keep it as GitHub does.</li><li>After a bot pushes to GitHub, kwant tells it the whole commit id, so merging works the first time.</li><li>When a bot has answered a wrong review finding, the reviews of its next pushes know the answer.</li></ul></div>
+      </div>
+    </div>
+  </div>
+</section>
+
 <section id="new-01247" class="fgroup">
   <div class="wrap">
     <div class="section-head">
       <p class="kicker">New in 0.12.47</p>
       <h2>Quick follow-ups that go to the bot still answering you, and Claude keeping its reasoning from step to step</h2>
     </div>
-    <ul class="rel-hi">
-      <li id="follow-ups-go-to-the-same-bot">{{icon:wn-answer}}<h3>Follow-ups go to the same bot</h3><p>Send a second message within a minute, and it goes to the bot still answering your first, unless you name another bot.</p></li>
-      <li id="claude-keeps-its-train-of-thought">{{icon:wn-model}}<h3>Claude keeps its train of thought</h3><p>With an Anthropic API key, Claude now keeps its reasoning while a bot works through several steps, so it doesn't start thinking again after each one.</p></li>
-      <li id="switches-that-are-easy-to-tap">{{icon:wn-approval}}<h3>Switches that are easy to tap</h3><p>On a phone, the small switches in Settings, for AI accounts, skills and a bot's tools now have more room, and a tap just beside one counts too.</p></li>
-      <li id="a-more-thorough-delete">{{icon:wn-lock}}<h3>A more thorough delete</h3><p>Delete a bot or a guest's chat, and what kwant kept from those chats goes too, such as summaries, to-do lists and the bot's questions to you.</p></li>
-    </ul>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="follow-ups-go-to-the-same-bot">Follow-ups go to the same bot</h3>
+        <p>Send a second message within a minute, and it goes to the bot still answering your first, unless you name another bot.</p>
+      </div>
+      <div class="frame">{{shot:v01247-follow-ups-go-to-the-same-bot|The team chat @Picnic crew in kwant. Two messages come right after each other: "Can you make a poster for the picnic?" and "Please put a sun on the poster too." The bot Ben answers both.}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="claude-keeps-its-train-of-thought">Claude keeps its train of thought</h3>
+        <p>With an Anthropic API key, Claude now keeps its reasoning while a bot works through several steps, so it doesn't start thinking again after each one.</p>
+      </div>
+      <div class="frame">{{shot:v01247-claude-keeps-its-train-of-thought|A chat with the bot Cody in kwant. Asked to plan a Sunday walk with the kids, Cody worked through four steps, shown open: two files read, one search and one file written. The answer below suggests the lake path.}}</div>
+    </div>
+    <div class="row phone-grid">
+      <div class="row-copy">
+        <h3 id="switches-that-are-easy-to-tap">Switches that are easy to tap</h3>
+        <p>On a phone, the small switches in Settings, for AI accounts, skills and a bot's tools now have more room, and a tap just beside one counts too.</p>
+      </div>
+      <div class="phone">{{shot:phone-v01247-switches-that-are-easy-to-tap|Apps & accounts in kwant's Settings on a phone. Three Claude accounts, Signed in on this computer, Home plan and Studio plan, each say Ready and have their switch at the right edge, turned on.|300px}}</div>
+    </div>
+    <div class="row">
+      <div class="row-copy">
+        <h3 id="a-more-thorough-delete">A more thorough delete</h3>
+        <p>Delete a bot or a guest's chat, and what kwant kept from those chats goes too, such as summaries, to-do lists and the bot's questions to you.</p>
+      </div>
+      <div class="frame">{{shot:v01247-a-more-thorough-delete|The question kwant asks before it deletes a bot: "Delete Dora?" It lists 1 conversation, 3 memories, 0 skills and 0 routines, says it can't be undone, and offers Export Dora, Cancel and Delete Dora.}}</div>
+    </div>
     <div class="rel-also" id="fixes-01247">
       <h3>Also improved</h3>
       <div class="rel-areas">
