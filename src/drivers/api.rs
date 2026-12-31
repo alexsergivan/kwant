@@ -2360,6 +2360,10 @@ impl ApiDriver {
     /// they are while there are at most `HISTORY_WINDOW`; past that, all but the newest
     /// `KEEP_RECENT` are folded into a new summary. When there is nowhere to keep a summary, or
     /// writing one fails, the turn sends the newest `HISTORY_WINDOW` messages as before.
+    ///
+    /// The message the prompt is (`prompt_message`) isn't sent here as well. It still counts for
+    /// when to fold and is folded like any other: a summary without it would lose it for every
+    /// later turn.
     async fn conversation_history(&self, request: &ChatRequest<'_>, input: &TurnInput) -> History {
         let fallback = || History { messages: input.history.clone(), ..History::default() };
         let Some(db) = conversation_store(input) else {
@@ -2376,11 +2380,14 @@ impl ApiDriver {
             Some((s, pending)) => (Some(s.summary.as_str()), pending),
             None => (None, recent),
         };
+        let sent = |messages: &[crate::db::models::Message]| -> Vec<crate::db::models::Message> {
+            messages.iter().filter(|m| input.prompt_message.as_ref() != Some(&m.id)).cloned().collect()
+        };
         if pending.len() <= HISTORY_WINDOW {
             if earlier.is_none() {
                 return fallback();
             }
-            return History { summary: earlier.map(str::to_string), messages: pending, refused: None };
+            return History { summary: earlier.map(str::to_string), messages: sent(&pending), refused: None };
         }
         let split = pending.len() - KEEP_RECENT;
         let (fold, keep) = pending.split_at(split);
@@ -2414,7 +2421,7 @@ impl ApiDriver {
             // Today's behaviour, after the summary we already have
             let from = pending.len().saturating_sub(HISTORY_WINDOW);
             return match earlier {
-                Some(earlier) => History { summary: Some(earlier.to_string()), messages: pending[from..].to_vec(), refused },
+                Some(earlier) => History { summary: Some(earlier.to_string()), messages: sent(&pending[from..]), refused },
                 None => History { refused, ..fallback() },
             };
         };
@@ -2423,7 +2430,7 @@ impl ApiDriver {
         if let Err(e) = db.save_api_summary(kwant_id, context_id, &saved).await {
             tracing::warn!(error = %e, "could not save the conversation summary");
         }
-        History { summary: Some(saved.summary), messages: keep.to_vec(), refused: None }
+        History { summary: Some(saved.summary), messages: sent(keep), refused: None }
     }
 
     /// Calls the model, running any MCP tool calls it asks for and calling it again with the
@@ -4304,6 +4311,7 @@ mod tests {
             fresh_eyes: false,
             expects: String::new(),
             plan_lock: None,
+            prompt_message: None,
         }
     }
 
@@ -5086,6 +5094,70 @@ mod tests {
         assert!(!asked.contains("message 18"), "the newest 8 stay verbatim");
         assert_eq!(bodies[0]["max_tokens"], json!(SUMMARY_MAX_TOKENS));
         assert_eq!(SUMMARY_MAX_TOKENS, 1024);
+    }
+
+    /// message-stands-once-in-a-long-chat: the message the prompt is isn't sent as history too. What
+    /// is folded, and where the summary ends, is the same as for a prompt that is no saved message.
+    #[tokio::test]
+    async fn the_message_the_prompt_is_is_left_out_of_what_is_sent_and_never_of_the_summary() {
+        let ids = |messages: &[crate::db::models::Message]| -> Vec<String> { messages.iter().map(|m| m.id.clone()).collect() };
+        // (messages, the summary there is covers this many, which one the prompt is, how many are folded)
+        for (n, covered, prompt, folded) in [
+            (12, 4, Some(12), 0), // the newest one, beside a summary
+            (12, 4, Some(9), 0),  // one that waited behind another reply
+            (12, 4, None, 0),     // a prompt that is no saved message
+            (12, 4, Some(3), 0),  // one the summary covers already
+            (21, 0, Some(21), 13), // the turn that writes the first summary
+            (30, 4, Some(30), 18), // and one that writes the next
+            (30, 4, Some(22), 18), // the last message it folds
+            (30, 4, Some(10), 18), // one in the middle of what it folds
+            (30, 4, None, 18),
+        ] {
+            let case = format!("{n} messages, {covered} covered, the prompt is {prompt:?}");
+            let (url, seen) = mock(200, json!({"content": [{"type": "text", "text": "new summary"}]})).await;
+            let driver = ApiDriver::new(Some("sk-ant-test-key".into()), Some(url.clone()));
+            let (_tmp, db, all) = conversation(n).await;
+            if covered > 0 {
+                let earlier = crate::db::api_context::ApiSummary { summary: "earlier".into(), through_id: all[covered - 1].id.clone() };
+                db.save_api_summary("k1", "t1", &earlier).await.unwrap();
+            }
+            let mut input = turn("the prompt", vec![]);
+            input.store = Some(db.clone());
+            input.prompt_message = prompt.map(|p: usize| all[p - 1].id.clone());
+            let history = driver.conversation_history(&request(&url, "sk-ant-test-key"), &input).await;
+
+            let through = covered + folded;
+            let expected: Vec<String> = ids(&all[through..]).into_iter().filter(|id| input.prompt_message.as_ref() != Some(id)).collect();
+            assert_eq!(ids(&history.messages), expected, "{case}");
+            assert_eq!(history.summary.as_deref(), Some(if folded > 0 { "new summary" } else { "earlier" }), "{case}");
+            assert_eq!(db.api_summary("k1", "t1").await.unwrap().unwrap().through_id, all[through - 1].id, "{case}");
+            let bodies: Vec<Value> = seen.lock().unwrap().iter().map(|(_, b)| b.clone()).collect();
+            assert_eq!(bodies.len(), usize::from(folded > 0), "{case}");
+            for body in &bodies {
+                let asked = format!("{}\n", texts(body).join("\n"));
+                for (i, m) in all.iter().enumerate() {
+                    assert_eq!(asked.contains(&format!("{}\n", m.text)), (covered..through).contains(&i), "{case}: {}", m.text);
+                }
+            }
+        }
+    }
+
+    /// The same when a new summary can't be written: the newest messages go out without it.
+    #[tokio::test]
+    async fn the_message_the_prompt_is_is_sent_once_when_a_summary_fails() {
+        let (url, _) = mock(400, json!({"error": {"message": "bad request"}})).await;
+        let driver = ApiDriver::new(Some("sk-ant-test-key".into()), Some(url.clone()));
+        let (_tmp, db, all) = conversation(30).await;
+        let earlier = crate::db::api_context::ApiSummary { summary: "earlier".into(), through_id: all[2].id.clone() };
+        db.save_api_summary("k1", "t1", &earlier).await.unwrap();
+        let mut input = turn("message 30", vec![]);
+        input.store = Some(db.clone());
+        input.prompt_message = Some(all[29].id.clone());
+        let history = driver.conversation_history(&request(&url, "sk-ant-test-key"), &input).await;
+        let sent: Vec<&str> = history.messages.iter().map(|m| m.id.as_str()).collect();
+        let expected: Vec<&str> = all[10..29].iter().map(|m| m.id.as_str()).collect();
+        assert_eq!((history.summary.as_deref(), sent), (Some("earlier"), expected));
+        assert_eq!(db.api_summary("k1", "t1").await.unwrap(), Some(earlier));
     }
 
     #[tokio::test]

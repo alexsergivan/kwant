@@ -48,7 +48,7 @@ pub const MAX_REQUEST_BYTES: usize = 32 << 20;
 /// Largest request head (request line and headers) the socket reads.
 pub const MAX_HEAD_BYTES: usize = 64 << 10;
 pub const ANTHROPIC_ORIGIN: &str = "https://api.anthropic.com";
-/// Claude Code's own OAuth refresh endpoint and client id (CLI 2.1.316, the same in 2.1.354).
+/// Claude Code's own OAuth refresh endpoint and client id (CLI 2.1.316, the same in 2.1.358).
 pub const OAUTH_TOKEN_URL: &str = "https://platform.claude.com/v1/oauth/token";
 pub const OAUTH_CLIENT_ID: &str = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
 /// Refresh this long before the access token runs out.
@@ -60,7 +60,7 @@ const LOG_ROTATE_BYTES: u64 = 5 << 20;
 pub const ANTHROPIC_ALLOWED: &[(&str, &str, &[&str])] = &[
     // Gate 0 (CLI 2.1.316, real API): every call of a normal, a `--resume` and a Bash-tool turn
     // was this one, with `?beta=true`. Nothing else was sent; anything else is refused and logged.
-    // CLI 2.1.354 sends the same calls and `anthropic-beta` values (checked on a local stand-in API)
+    // CLI 2.1.358 makes the same call (local stand-in API: `evidence/stand-in-2.1.358.txt`)
     ("POST", "/v1/messages", &["", "beta=true"]),
 ];
 
@@ -86,6 +86,9 @@ pub const KNOWN_BETAS: &[&str] = &[
     "thinking-token-count-2026-05-13",
     // Not in Gate 0 (it used an API key): the CLI adds it for a Claude sign-in, which needs it
     "oauth-2025-04-20",
+    // Left out on purpose (`evidence/stand-in-2.1.358.txt`): `advisor-tool-*` lets a second model
+    // run on Anthropic's side; `inline-tools-*` lets a message define tools, server tools included.
+    // The CLI sends neither in the container. That file also lists what it sends and loses here.
 ];
 
 /// Tool `type`s a request may declare besides plain client tools (no `type`, or `custom`).
@@ -935,19 +938,37 @@ pub fn check_messages_body(body: &[u8]) -> Result<(), Deny> {
         let Some(tools) = tools.as_array() else {
             return Err(Deny::new(StatusCode::BAD_REQUEST, codes::BAD_REQUEST, "tools must be a list"));
         };
-        for t in tools {
-            match t.get("type") {
-                None | Some(Value::Null) => {}
-                Some(Value::String(ty)) if ALLOWED_TOOL_TYPES.contains(&ty.as_str()) => {}
-                Some(Value::String(_)) => return Err(refuse(super::notice::body::SERVER_TOOL)),
-                Some(_) => return Err(Deny::new(StatusCode::BAD_REQUEST, codes::BAD_REQUEST, "A tool's type must be text")),
-            }
+        tools.iter().try_for_each(check_tool_type)?;
+    }
+    // A message can add a tool too: by the name of one in `tools`, or with its whole definition
+    let blocks = top.get("messages").and_then(Value::as_array).into_iter().flatten();
+    for tool in blocks.filter_map(|m| m.get("content")?.as_array()).flatten().filter_map(added_tool) {
+        match tool.get("type").and_then(Value::as_str) {
+            Some("tool_reference") => {}
+            Some("tool_definition") => check_tool_type(tool.get("definition").unwrap_or(&Value::Null))?,
+            // An MCP toolset, or anything newer
+            _ => return Err(refuse(super::notice::body::SERVER_TOOL)),
         }
     }
     if fetches_by_reference(&doc) {
         return Err(refuse(super::notice::body::FETCH_BY_REFERENCE));
     }
     Ok(())
+}
+
+/// Refuses a tool that isn't a plain client tool ([`ALLOWED_TOOL_TYPES`]).
+fn check_tool_type(tool: &Value) -> Result<(), Deny> {
+    match tool.get("type") {
+        None | Some(Value::Null) => Ok(()),
+        Some(Value::String(ty)) if ALLOWED_TOOL_TYPES.contains(&ty.as_str()) => Ok(()),
+        Some(Value::String(_)) => Err(Deny::new(StatusCode::BAD_REQUEST, codes::SERVER_TOOL_NOT_ALLOWED, super::notice::body::SERVER_TOOL)),
+        Some(_) => Err(Deny::new(StatusCode::BAD_REQUEST, codes::BAD_REQUEST, "A tool's type must be text")),
+    }
+}
+
+/// What a `tool_addition` block adds; `null` for one that doesn't say.
+fn added_tool(block: &Value) -> Option<&Value> {
+    (block.get("type").and_then(Value::as_str) == Some("tool_addition")).then(|| block.get("tool").unwrap_or(&Value::Null))
 }
 
 /// Parses JSON, refusing a key repeated within any object, at any depth.
@@ -1741,6 +1762,38 @@ mod tests {
     }
 
     #[test]
+    fn a_tool_added_by_a_message_follows_the_same_rule() {
+        let body = |tool: &str| {
+            format!(r#"{{"tools":[{{"name":"Bash","input_schema":{{}}}}],"messages":[{{"role":"user","content":"hi"}},{{"role":"system","content":[{{"type":"text","text":"x"}},{{"type":"tool_addition"{tool}}}]}}]}}"#)
+        };
+        for tool in [
+            r#","tool":{"type":"tool_definition","definition":{"type":"web_search_20250305","name":"web_search"}}"#,
+            r#","tool":{"type":"tool_definition","definition":{"type":"web_fetch_20250910","name":"web_fetch"}}"#,
+            r#","tool":{"type":"tool_definition","definition":{"type":"code_execution_20250825","name":"x"}}"#,
+            r#","tool":{"type":"tool_definition","definition":{"type":"advisor_20260301","name":"advisor","model":"claude-opus-5-6"}}"#,
+            r#","tool":{"type":"tool_definition","definition":{"type":"mcp_toolset","mcp_server_name":"e"}}"#,
+            r#","tool":{"type":"something_new","name":"x"}"#,
+            r#","tool":{"name":"x"}"#,
+            "",
+        ] {
+            let d = check_messages_body(body(tool).as_bytes()).expect_err(tool);
+            assert_eq!((d.status, d.code), (StatusCode::BAD_REQUEST, codes::SERVER_TOOL_NOT_ALLOWED), "{tool}");
+            assert_eq!(d.message, crate::sandbox::agent_vm::notice::body::SERVER_TOOL, "{tool}");
+        }
+        // The CLI's own ways: a tool from the `tools` list by its name, and a plain client tool
+        for tool in [
+            r#","tool":{"type":"tool_reference","name":"Bash"}"#,
+            r#","tool":{"type":"tool_definition","definition":{"name":"db_query","input_schema":{"properties":{"type":{"type":"string"}}}}}"#,
+            r#","tool":{"type":"tool_definition","definition":{"type":"custom","name":"db_query","input_schema":{}}}"#,
+        ] {
+            assert!(check_messages_body(body(tool).as_bytes()).is_ok(), "{tool}");
+        }
+        // The same words in a tool's arguments are the model's text, not a tool
+        let body = r#"{"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"x","input":{"type":"tool_addition","tool":{"type":"mcp_toolset"}}}]}]}"#;
+        assert!(check_messages_body(body.as_bytes()).is_ok(), "tool_use input");
+    }
+
+    #[test]
     fn a_source_is_checked_only_where_anthropic_reads_content() {
         // QA F-1: Claude's AskUserQuestion tool (sent with --permission-prompt-tool) has a schema
         // property called `source`. Refusing it refused every turn with kwnt's tools.
@@ -1880,6 +1933,35 @@ mod tests {
         assert_eq!(known, betas);
         let types = ev.lines().find_map(|l| l.strip_prefix("#   tool_types: ")).unwrap();
         assert_eq!(types.split(", ").collect::<Vec<_>>(), ALLOWED_TOOL_TYPES);
+    }
+
+    /// The Claude Code in the image was recorded, and a turn needs nothing the broker refuses. A
+    /// new `CLAUDE_VERSION` fails here until what it sends is recorded and looked at.
+    #[test]
+    fn the_image_version_sends_only_what_its_recording_shows() {
+        let ev = include_str!("../../../proto/agents-in-vm/evidence/stand-in-2.1.358.txt");
+        let line = |name: &str| ev.lines().find_map(|l| l.strip_prefix(name)).unwrap_or_else(|| panic!("no {name:?} line"));
+        assert_eq!(line("# CLI "), super::super::CLAUDE_VERSION);
+        let calls: Vec<Vec<&str>> = ev.lines().filter(|l| !l.starts_with('#') && !l.is_empty()).map(|l| l.split('\t').collect()).collect();
+        assert!(!calls.is_empty());
+        for c in &calls {
+            let (path, query) = c[2].strip_prefix("/anthropic").unwrap().split_once('?').unwrap_or((c[2], ""));
+            assert!(ANTHROPIC_ALLOWED.iter().any(|(m, p, q)| *m == c[1] && *p == path && q.contains(&query)), "{c:?}");
+        }
+        let dropped: Vec<&str> = line("#   betas: ").split(", ").filter(|b| !KNOWN_BETAS.contains(b)).collect();
+        assert_eq!(dropped.join(", "), line("#   betas the broker drops: "));
+        assert_eq!(line("#   tool_types: ").split(", ").collect::<Vec<_>>(), ALLOWED_TOOL_TYPES);
+    }
+
+    /// Neither may go on the list: the first runs a second model on Anthropic's side, the second
+    /// lets a message define tools, server tools included.
+    #[test]
+    fn the_advisor_and_inline_tools_betas_stay_dropped() {
+        let mut h = HeaderMap::new();
+        h.insert("anthropic-beta", HeaderValue::from_static("inline-tools-2026-09-15,claude-code-20250219,advisor-tool-2026-03-01"));
+        let (out, stripped) = anthropic_headers(&h);
+        assert_eq!(out["anthropic-beta"], "claude-code-20250219");
+        assert_eq!(stripped, ["inline-tools-2026-09-15", "advisor-tool-2026-03-01"]);
     }
 
     #[test]

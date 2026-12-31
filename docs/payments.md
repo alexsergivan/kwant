@@ -135,8 +135,10 @@ rules in `payment_floor::page_reason`), so the bot's own words never decide:
   label: the bot wrote "order", the button is "Place order".
 - A button on a page with card fields: a card number or CVC field (`autocomplete="cc-number"`,
   `cc-csc`, `cc-exp`, or a name/id/placeholder like `cardnumber`, `cvc`, `cvv`), in open shadow
-  roots and same-origin frames too, or a payment provider's card frame (`js.stripe.com`,
-  Braintree, Adyen, Square, PayPal, … or a frame titled like "Secure card payment input frame").
+  roots and same-origin frames, objects and embeds too, or a payment provider's card frame
+  (`js.stripe.com`, Braintree, Adyen, Square, PayPal, … or a frame titled like "Secure card payment
+  input frame"). A frame goes by the address it was given and, when a field fits in it, by the one
+  it shows now.
   "Continue", "Next", "Finish" and "Submit" ask there; buttons starting "Cancel", "Back", "Edit",
   "Apply", "Add", … and clicks into the fields don't.
 - A submit button whose form posts to a checkout address (`action` or `formaction`).
