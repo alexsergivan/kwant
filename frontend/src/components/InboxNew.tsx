@@ -1457,8 +1457,9 @@ export const InboxNew: React.FC<InboxNewProps> = ({
     // approved from its pane left the open Older list only on reload, which never re-reads that list).
     const gone = findItem(s.data, id)?.task_id === r.task_id ? id : (findItem(s.data, r.task_id)?.id ?? null);
     if (id && id === gone) select(nextAfter(s.data, id), true);
-    // Nothing open: a reload missed it while the answer was on its way. The search for it ends here.
-    else if (!id) select(null);
+    // Nothing open: a reload missed it while the answer was on its way. The search for it ends here, but not the search
+    // for another task (a review's id is its task id).
+    else if (!id && s.pendingKey === r.task_id) select(null);
     if (gone) leaveInbox(gone);
     void loadInbox();
   };

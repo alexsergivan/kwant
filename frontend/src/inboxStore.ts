@@ -350,6 +350,8 @@ export function resolvePending(): boolean {
   if (!key || !state.data) return false;
   const found = itemToOpen(state.data, key);
   if (found) {
+    // Found in the list from before: the load on its way still says whether it is there, as for `openItem`.
+    if (dataSeq <= askedAt && !state.byRule) confirming = { id: found.id, key, after: askedAt };
     const { older } = state;
     const at = state.data.items.some((i) => i.id === found.id) ? -1 : (older.items ?? []).findIndex((i) => i.id === found.id);
     set({
