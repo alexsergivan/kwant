@@ -46,6 +46,9 @@ for (const [what, approval, label, says] of CARDS) {
     assert.doesNotMatch(line(doc).className, /line-clamp|truncate/);
     assert.ok(line(doc).compareDocumentPosition(doc.querySelector('[data-approval-actions]')) & 4, 'above the buttons');
     assert.doesNotMatch(doc.body.textContent, /this session/i);
+    // For a low, wide window (openLineStaysWithoutTheStrip.test.mjs): the same place and end, and never read out as well
+    const short = doc.querySelector('[data-approval-always-short]');
+    assert.deepEqual([short.textContent, short.getAttribute('aria-hidden')], ['Always allow: in this chat, until you take it back.', 'true']);
   });
 }
 
@@ -59,6 +62,7 @@ test('no button, no line: a payment, a tool settings file, a turn kwant started,
     const doc = card(approval);
     assert.equal(button(doc), undefined, why);
     assert.equal(line(doc), null, why);
+    assert.equal(doc.querySelector('[data-approval-always-short]'), null, why);
   }
 });
 
@@ -69,6 +73,15 @@ test('a named grant and kwant’s own tools keep their words', () => {
   const own = card({ id: 'a1', tool_name: 'mcp__github__create_pull_request', details: { source: 'mcp', server: 'github', tool: 'create_pull_request', kwant_name: 'Mia', arguments: {} } });
   assert.equal(button(own).textContent, 'Always allow');
   assert.equal(line(own), null);
+});
+
+test('a named grant’s short row says what and until when; in the Inbox’s narrow column its own line stays instead', () => {
+  const push = ask('Bash', { command: 'git push' }, { grant: { kind: 'program', target: 'git push', label: 'running `git push`' } });
+  const chat = card(push), inbox = card(push, { stackWhy: true });
+  assert.equal(chat.querySelector('[data-approval-always-short]').textContent, 'Always allow: running git push, until you take it back.');
+  assert.match(line(chat).className, /max-height:459\.98px\)\]:sr-only/);
+  assert.equal(inbox.querySelector('[data-approval-always-short]'), null);
+  assert.doesNotMatch(line(inbox).className, /sr-only/);
 });
 
 test('the list says the same: any command, any file in one row, an older answer only its own', () => {
