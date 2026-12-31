@@ -871,9 +871,10 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
         </p>
       )}
 
-      {/* The widest one there is. Never clamped: how long it lasts and what still asks come last. */}
+      {/* The widest one there is. Never clamped: how long it lasts and what still asks come last. Under 460 px of height (a
+          phone on its side) it would push the command out of view: only a screen reader and the button's title have it there. */}
       {inChat && (
-        <p className="mt-2 text-meta leading-[18px] text-zinc-400 break-words [overflow-wrap:anywhere]" data-approval-always-line="">
+        <p className="mt-2 text-meta leading-[18px] text-zinc-400 break-words [overflow-wrap:anywhere] [@media(max-height:459.98px)]:sr-only" data-approval-always-line="">
           {inChat.line}
         </p>
       )}
@@ -901,8 +902,9 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
         </button>
         {/* 29r: labels never break. On a phone the two share the row in equal halves while both labels fit and
             the second drops to its own full-width line when they don't (320 px, Away and the Inbox, "Always allow
-            any command"); no measuring, the wrap does it. From sm up both keep their own width, as before, and a wrapped one fills its line. */}
-        <div data-approval-deny-row="" className="flex flex-wrap gap-2">
+            any command"); no measuring, the wrap does it. From sm up both keep their own width, as before, and a wrapped one fills its line.
+            In a low window (a phone's keyboard is open) the lower of the two lines is the one in view: there that is Deny. */}
+        <div data-approval-deny-row="" className="flex flex-wrap gap-2 [@media(max-height:459.98px)]:flex-wrap-reverse">
           <button type="button" disabled={disabled} onClick={() => handleDecision('deny')} className={`${SECONDARY} ${ROW_FIT}`}>
             <X size={14} aria-hidden="true" />
             <span className="whitespace-nowrap">Deny</span>

@@ -270,6 +270,21 @@ describe('in a real browser', { skip, concurrency: 3 }, () => {
       assert.ok(await readable(page, 'ls art/signs'), 'the command can be read');
     });
 
+  // always-this-session-says-what-it-is: what "Always allow" covers takes room in the card too.
+  for (const width of [667, 1440])
+    test(`${width} px wide: what "Always allow" covers is there from 460 px of height, and below that for a screen reader only`, async (t) => {
+      const page = await open(t, { width, height: 460, api: app(APPROVAL) });
+      const says = page.locator('[data-approval-card] [data-approval-always-line]');
+      for (const [height, drawn] of [[460, true], [459, false]]) {
+        await page.setViewportSize({ width, height });
+        await look(page);
+        assert.equal((await says.boundingBox()).height > 10, drawn, `${height} px high`);
+        assert.match(await page.locator('[data-approval-card]').ariaSnapshot(), /won’t ask again before running any command/);
+        for (const button of ['Allow once', 'Deny']) assert.ok(await pressable(page, button), `${button} can be pressed`);
+        assert.ok(await readable(page, 'ls art/signs'), 'the command can be read');
+      }
+    });
+
   test('focus on the line’s Open goes to the box when the window gets low and the line goes', async (t) => {
     const page = await open(t, { width: 740, height: 400, api: app(APPROVAL) });
     await look(page);
