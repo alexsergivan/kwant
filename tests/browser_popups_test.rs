@@ -130,18 +130,30 @@ async fn open_pages(endpoint: &str) -> Vec<String> {
     listed.as_array().unwrap().iter().filter(|t| t["type"] == "page").map(|t| t["id"].as_str().unwrap().to_string()).collect()
 }
 
-/// Opens `url` in a window from the page `from`, as a click there does, and returns its id.
+/// Opens `url` in a window from the page `from`, as a click there does, and returns its id. What
+/// Chrome answered to the `window.open` is in the failure, so a refused window is told from a slow one.
 async fn open_window(endpoint: &str, from: &str, url: &str) -> String {
     let before = open_pages(endpoint).await;
     let (mut ws, _) = connect_async(format!("{}/devtools/page/{from}", endpoint.replacen("http", "ws", 1))).await.unwrap();
     let expression = format!("!!window.open('{url}','_blank','width=480,height=600')");
     let open = json!({"id": 1, "method": "Runtime.evaluate", "params": {"expression": expression, "userGesture": true, "returnByValue": true}});
     ws.send(WsMessage::Text(open.to_string())).await.unwrap();
-    for _ in 0..100 {
+    // a busy runner can take many seconds to make a window
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let answer = tokio::time::timeout_at(deadline, async {
+        loop {
+            let message = ws.next().await.expect("the page's DevTools connection stays open").unwrap();
+            let WsMessage::Text(text) = message else { continue };
+            let reply: Value = serde_json::from_str(&text).unwrap();
+            if reply["id"] == 1 { return reply; }
+        }
+    }).await.unwrap_or_else(|_| panic!("{url} didn't open: no answer to window.open in 30 s"));
+    assert_eq!(answer["result"]["result"]["value"], true, "{url} didn't open: {answer}");
+    while tokio::time::Instant::now() < deadline {
         if let Some(id) = open_pages(endpoint).await.into_iter().find(|id| !before.contains(id)) { return id; }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    panic!("{url} didn't open");
+    panic!("{url} didn't open: window.open said it did, but no new page is listed");
 }
 
 /// The bot's page in a Chrome of its own, with two windows open: the second opened by the first

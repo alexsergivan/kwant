@@ -480,6 +480,61 @@ pub fn linked_call(tool: &str, input: &Value, folder: Option<&Path>, linked: &[P
     }
 }
 
+/// Claude's own tools that only keep its work in order. It runs them without a question, and a turn
+/// that only reads needs them too.
+const OWN_WORK_TOOLS: &[&str] = &[
+    "ToolSearch", "Skill", "EnterPlanMode", "BashOutput", "TaskOutput", "TaskStop", "TodoWrite", "TodoRead", "TaskCreate", "TaskUpdate",
+    "TaskList", "TaskGet", "ReportFindings",
+];
+
+/// Whether claude makes this call without a question of its own and kwnt has none either, whatever words
+/// are in it: it keeps claude's own work in order, or it is a command that only looks
+/// ([`super::shell_risk::looks_only`]) at the bot's `folder` or a `linked` one (both as in
+/// [`linked_call`]). With kwnt's own `data_dir` in such a folder the words count there.
+pub fn only_looks(tool: &str, input: &Value, folder: Option<&Path>, linked: &[PathBuf], data_dir: &Path) -> bool {
+    if OWN_WORK_TOOLS.contains(&tool) {
+        return true;
+    }
+    let (Some(folder), "Bash", Some(command)) = (folder, tool, input.get("command").and_then(Value::as_str)) else { return false };
+    let data_dir = data_dir.canonicalize().unwrap_or_else(|_| data_dir.to_path_buf());
+    // The command runs in the bot's folder, whichever folder it names
+    !data_dir.starts_with(folder)
+        && std::iter::once(folder)
+            .chain(linked.iter().map(PathBuf::as_path))
+            .any(|at| !data_dir.starts_with(at) && super::shell_risk::looks_only(command, at, folder))
+}
+
+/// What claude's hook needs to know of a call to one of claude's own tools ([`hook_look`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HookLook {
+    /// It would change a linked folder or run git there ([`linked_call`]).
+    pub linked_refused: bool,
+    /// See [`BuiltinDecision::Ask`].
+    pub outside_folder: bool,
+    /// See [`only_looks`]. kwnt's refusals leave such a call as it is.
+    pub unasked: bool,
+}
+
+/// [`HookLook`] of `tool` with `input` (the rest as in [`only_looks`]).
+pub fn hook_look(tool: &str, input: &Value, folder: Option<&Path>, linked: &[PathBuf], data_dir: &Path) -> HookLook {
+    let command = (tool == "Bash").then(|| input.get("command").and_then(Value::as_str)).flatten();
+    let looks = |at: &Path| command.zip(folder).is_some_and(|(c, cwd)| super::shell_risk::looks_only(c, at, cwd));
+    let here = folder.is_some_and(looks);
+    let (linked_refused, linked_read) = match linked_call(tool, input, folder, linked) {
+        // No git there at all, so only a command that stays in the bot's own folder is left alone
+        LinkedCall::Git(_) => (!here, false),
+        LinkedCall::Write(at) => (!here && !looks(&at), false),
+        LinkedCall::Read(_) => (false, true),
+        LinkedCall::None => (false, false),
+    };
+    HookLook {
+        linked_refused,
+        // A WebFetch is never outside, and judging one may look a host name up
+        outside_folder: !linked_read && tool != "WebFetch" && decide(tool, input, folder) == BuiltinDecision::Ask { outside_folder: true },
+        unasked: only_looks(tool, input, folder, linked, data_dir),
+    }
+}
+
 /// Whether any simple command in `command` runs git: the first word of a part between `&&`, `||`,
 /// `;`, `|`, `&`, a new line, `(`, `)`, a backtick or `$(`, after `VAR=value` words and a
 /// wrapper such as `env`, `sudo`, `command`, `exec`, `time`, `nice`, `nohup` or `xargs`, is
@@ -653,7 +708,7 @@ fn absolute(folder: &Path, path: &str) -> PathBuf {
 }
 
 /// `path` with `.` and `..` worked out on the text alone.
-fn lexical(path: &Path) -> PathBuf {
+pub(super) fn lexical(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for c in path.components() {
         match c {

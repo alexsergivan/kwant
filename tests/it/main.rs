@@ -63,6 +63,7 @@ mod teammate_at_work_test;
 // Group 3: Settings
 mod settings_save_failure_test;
 mod team_repo_link_test;
+mod work_files_test;
 
 // A mark kwant puts on a reply that is already in the chat
 mod a_mark_keeps_the_table_test;
@@ -71,6 +72,7 @@ mod a_mark_keeps_the_table_test;
 mod deleted_chats_test;
 
 // Group 8: approvals
+mod several_helpers_ask_test;
 mod tool_settings_ask_test;
 
 // Group 7: hand-offs between bots
@@ -79,6 +81,7 @@ mod waiting_hand_off_keeps_its_place_test;
 
 // Group 8: which message a turn answers
 mod waiting_message_test;
+mod message_once_in_a_long_chat_test;
 
 // Group 4: signing in
 mod cloud_signin_test;
@@ -112,6 +115,7 @@ mod two_steps_two_questions_test;
 mod click_by_number_test;
 mod control_a_step_hits_test;
 mod enter_can_send_test;
+mod hook_says_ask_test;
 mod lost_browser_answer_test;
 mod open_page_is_picked_up_test;
 mod page_is_read_once_per_step_test;
@@ -166,3 +170,6 @@ mod always_allow_app_action_test;
 
 // Groups 5 and 6: a hand-off whose teammate asked in the team chat, not in the hand-off's thread
 mod question_in_the_chat_holds_the_review_test;
+
+// Groups 5 and 6: a finished hand-off that ends with a question, and what waits for its result
+mod repeated_question_stops_no_one_test;
