@@ -82,6 +82,8 @@ where a new request would otherwise go to the lead. Code: `TurnRegistry::note_se
   `src/server/questions.rs`), or for the paired Telegram when it was given there. Once that bot is
   done, the message before the tap counts as if there had been no tap. A permission card isn't a
   question, and a card in a thread doesn't count. Code: `TurnRegistry::note_tap` and `still_on_tap`.
+- An answer typed in the chat while the bot's run waits for it counts the same way, for whoever typed
+  it. Code: `TurnRegistry::note_answer`.
 - Routed by its own words as before: a message that @mentions or names a bot, a reply to a bot's
   message, an answer to an open question, a message from someone else, from a bot or a routine, and
   one sent after the bot answered or was stopped. In #general, so is a real question about the app.

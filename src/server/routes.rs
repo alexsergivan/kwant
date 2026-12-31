@@ -6473,7 +6473,7 @@ async fn send_chat_routed(
         _ => typed_answer,
     };
     if let Some((asker, qid)) = &asked {
-        let (answered, note) = super::questions::answer_typed(&state, qid, &payload.prompt, from_person).await;
+        let (answered, note) = super::questions::answer_sent(&state, qid, &payload.prompt, from_person, sent.as_ref()).await;
         // prepush-yes: the bot that asked hears what the person's yes let go
         if let Some(note) = note {
             payload.prompt.push_str(&note);
