@@ -193,10 +193,7 @@ async fn changed(state: &AppState, q: &Question) {
 async fn announce(state: &AppState, q: &Question) {
     #[cfg(feature = "test-seams")]
     super::delegation::pause_point(&format!("asked:{}", q.context_id())).await;
-    if matches!(state.db.get_question(&q.id).await, Ok(Some(now)) if now.status != "open") {
-        return;
-    }
-    let _ = state.event_sender.send(RuntimeEvent::QuestionUpdated { question: serde_json::to_value(q).unwrap_or(Value::Null) });
+    changed(state, q).await;
 }
 
 /// Closes an open question and announces it; `None` if it wasn't open any more.
