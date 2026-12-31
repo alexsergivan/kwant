@@ -4692,6 +4692,7 @@ async fn run_kwant_turn_inner(
             // #1880: held by `turn_start_boxed` while the plan waits for the person; read there,
             // as a turn with no permission session has already dropped it (F1)
             plan_lock: plan_lock.map(|l| l.paths.iter().map(|p| p.to_string()).collect()),
+            prompt_message: current_message.as_ref().map(|m| m.id.clone()),
         };
 
         let had_state = state.db.list_profile_states().await.unwrap_or_default();

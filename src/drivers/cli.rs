@@ -3796,6 +3796,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             fresh_eyes: false,
             expects: String::new(),
             plan_lock: None,
+            prompt_message: None,
         };
 
         let result = build_cli_prompt(&input);
@@ -3921,6 +3922,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             fresh_eyes: false,
             expects: String::new(),
             plan_lock: None,
+            prompt_message: None,
         };
 
         let result = build_cli_prompt(&input);
@@ -3977,6 +3979,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
                 fresh_eyes: false,
                 expects: String::new(),
                 plan_lock: None,
+                prompt_message: None,
             }
         }
 
