@@ -89,7 +89,8 @@ describe('in a real browser', { skip, concurrency: 3 }, () => {
   let browser, built;
   before(async () => {
     assert.ok(chrome, 'no Chrome or Chromium here');
-    [built, browser] = await Promise.all([buildApp(), chromium.launch({ executablePath: chrome, args: ['--no-sandbox'] })]);
+    browser = await chromium.launch({ executablePath: chrome, args: ['--no-sandbox'] }); // first, so that it is closed when the build fails
+    built = await buildApp();
   });
   after(() => browser?.close());
   const open = async (t, options) => {

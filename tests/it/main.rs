@@ -55,6 +55,7 @@ mod claude_session_files_test;
 
 // Group 2: usage limits
 mod limit_5_hour_wording_test;
+mod short_claude_limit_test;
 
 // Group 7: a hand-off to a teammate that is at work in the team's chat
 mod teammate_at_work_test;
@@ -62,6 +63,9 @@ mod teammate_at_work_test;
 // Group 3: Settings
 mod settings_save_failure_test;
 mod team_repo_link_test;
+
+// A mark kwant puts on a reply that is already in the chat
+mod a_mark_keeps_the_table_test;
 
 // Group 8: a deleted guest's chat takes everything kept from it along
 mod deleted_chats_test;
@@ -83,6 +87,9 @@ mod unread_page_test;
 mod retry_asks_first_test;
 mod retry_names_its_item_test;
 
+// A send that lost its answer, sent again
+mod message_sent_once_test;
+
 // Group 6: work that runs by itself
 mod task_after_a_send_test;
 mod unwatched_busy_send_test;
@@ -96,6 +103,7 @@ mod busy_send_other_turns_test;
 mod check_question_stays_test;
 mod dropped_retry_says_so_test;
 mod busy_promise_in_plain_words_test;
+mod two_steps_two_questions_test;
 
 // Groups 5 and 6: a browser step whose answer never came
 mod click_by_number_test;
@@ -108,9 +116,13 @@ mod step_waits_for_the_page_test;
 
 // Groups 5 and 6: a hand-off whose turn after a late answer fails, and what waits for it
 mod late_answer_fails_test;
+mod late_answer_keeps_the_tier_test;
 
 // Groups 5 and 6: a hand-off whose turn after a late answer waits for a limit
 mod late_answer_waits_test;
+
+// Groups 5 and 6: kwant stops after the person's answer is saved and before its turn begins
+mod answer_survives_a_restart_test;
 
 // Groups 5 and 6: work kwant stopped because it went silent, right after a send it may have made
 mod stuck_work_says_check_first_test;

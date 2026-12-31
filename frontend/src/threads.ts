@@ -475,11 +475,14 @@ export function sortThreads(threads: Thread[], includeArchived = false): Thread[
 }
 
 /** Inserts or replaces a thread, keeping fields only the list route sends (delegation, active). */
-export function upsertThread(list: Thread[] | undefined, t: Thread): Thread[] {
+export function upsertThread(list: Thread[] | undefined, t: Thread, only?: 'title' | 'archived'): Thread[] {
   const prev = list ?? [];
   const i = prev.findIndex((x) => x.id === t.id);
   if (i < 0) return [t, ...prev];
   const merged = { ...prev[i], ...t, delegation: t.delegation ?? prev[i].delegation, active: t.active ?? prev[i].active };
+  // A name and Archive can be saved at the same time: the answer that comes last may be from before the other change.
+  if (only === 'title') merged.archived = prev[i].archived;
+  if (only === 'archived') merged.title = prev[i].title;
   return prev.map((x, j) => (j === i ? merged : x));
 }
 

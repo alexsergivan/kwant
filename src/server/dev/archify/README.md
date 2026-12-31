@@ -4,7 +4,8 @@ Structure checks use Archify's Code Analysis (MIT), github.com/tt-a1i/archify; k
 
 kwant's optional `structure` row on Dev mode's pre-push card (`src/server/dev/structure.rs`) runs Archify's
 `modules/code-analysis/bin/check.mjs` on the code before and after a push and shows only what the push adds. Nothing
-of Archify is in this repo or in the kwant binary, and there is no `npm install`.
+of Archify is in this repo or in the kwant binary, and there is no `npm install`. Rust, Go, C#, C/C++, PHP and Ruby have
+their own reader: `../tree_sitter/README.md`.
 
 ## The pin
 
@@ -37,7 +38,8 @@ node --permission \
 
 with node 22 or newer (`--experimental-permission` on 22.0 to 22.12), an empty environment, no stdin, stderr dropped,
 the working folder `<out>`, 90 seconds per tree and 1 MB of stdout. No `--allow-child-process`, `--allow-worker`,
-`--allow-addons`, `--allow-wasi` or `--allow-inspector`. kwant writes the two
+`--allow-addons`, `--allow-wasi` or `--allow-inspector`. A push in several of its languages runs it for each, the most
+changed first, 180 seconds in all. kwant writes the two
 trees itself with its own git into a private 0700 folder; Archify never runs git. kwant reads `findings.json` and
 deletes `<out>` straight away.
 

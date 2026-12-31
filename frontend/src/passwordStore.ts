@@ -318,7 +318,7 @@ export const saveGate = (s: StoreStatus | null | undefined): SaveGate =>
 /** The card before the token field (0.7.3 A3): a warning with three ways on. Save sends `accept_risk`, once per server. */
 export const SAVE_FIRST = {
   title: 'Before you save the token',
-  lockedTitle: 'Bitwarden is locked. Unlock it to save this login there.',
+  lockedTitle: 'Bitwarden is locked. Unlock it to save there.',
   why: 'Some bots here run commands without asking, so one of them could read a token saved on this server. A read-only token limited to the repos you need keeps that risk small.',
   save: 'Save it on this server',
   bitwarden: 'Use Bitwarden',
@@ -334,4 +334,6 @@ export const SAVE_FIRST = {
 /** The approvals switch, with passwords on this server and the risk not yet accepted (0.7.3 A3): one confirm, once per server. */
 export const acceptRiskText = (n: number) =>
   `${capitalise(passwords(n))} ${n === 1 ? 'is' : 'are'} kept on this server. Under “Ask only when risky” or “Don’t ask”, a bot that can run commands could read ${n === 1 ? 'it' : 'them'}. You confirm this once for this server; Bitwarden keeps ${n === 1 ? 'it' : 'them'} out of reach.`;
+/** The same choice when an archived space comes back: its passwords are saved here already. */
+export const restoreRiskLabel = (n: number | null) => `Keep ${n === 1 ? 'it' : 'them'} here and restore`;
 export const acceptRiskLabel = (n: number) => `Keep ${n === 1 ? 'it' : 'them'} here and turn off approvals`;

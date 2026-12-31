@@ -257,7 +257,7 @@ fn take_opts() -> TurnOpts {
 /// A take's turn error that is kwant's doing, not the bot's: `(cause, plain reason)`, the cause
 /// one of [`KWANT_CAUSES`]. `None` for any other error, which counts as an ordinary failed take.
 pub fn kwant_cause(error: &str) -> Option<(&'static str, String)> {
-    let lower = error.to_lowercase();
+    let lower = crate::profiles::classify::without_short_limit(&error.to_lowercase());
     if lower.contains("must run with no tools") {
         return Some(("no_tools", "kwant didn't run this bot: its engine can't run a turn with every tool switched off. Look now asks another free bot.".into()));
     }
@@ -1055,6 +1055,12 @@ mod tests {
         assert_eq!(kwant_cause("this turn had to run with no tools, but the claude CLI offered a tool, so kwnt stopped it and dropped its reply"), None);
         assert_eq!(kwant_cause("the take took longer than five minutes"), None);
         assert_eq!(kwant_cause("the CLI went away"), None);
+    }
+
+    #[test]
+    fn claudes_short_rate_limit_is_no_usage_limit() {
+        let short = "API Error: Server is temporarily limiting requests (not your usage limit) · This request would exceed your rate limit.";
+        assert_eq!(kwant_cause(short), None);
     }
 
     #[test]
