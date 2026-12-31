@@ -258,6 +258,9 @@ async fn after_move(state: &AppState, task: &Task, to: &str, actor: Actor) {
     if to == "ready" {
         listener::kick_handoff(state, task);
     }
+    if matches!(to, "verified" | "cancelled") {
+        listener::close_what_it_asked(state, task, to);
+    }
     // The Swarm Auditor challenges a high-impact or low-confidence task in review (on unless the person saved it off; capped per day)
     if to == "review" {
         auditor::on_review(state, task);
@@ -449,7 +452,7 @@ pub async fn evaluate(state: &AppState, task_id: &str) -> Option<Task> {
                 Ok(None) => {}
                 Ok(Some(step)) => {
                     let why = bad.map_or_else(|| why.clone(), |c| format!("{why}\n{}", output(c)));
-                    return stop_to_check(state, &task, &step, Some(&why), true).await.ok().or(Some(task));
+                    return stop_to_check(state, &task, &autofix::ToCheck::OpenStep(step), Some(&why), true).await.ok().or(Some(task));
                 }
                 Err(e) => {
                     tracing::warn!(task_id = %task.id, error = %e, "couldn't read how a run ended, so its task stays in review");
@@ -474,7 +477,10 @@ pub async fn evaluate(state: &AppState, task_id: &str) -> Option<Task> {
 
 /// `checks_summary` of a task: `passed` only when [`verdict`] could pass on them. Counts the
 /// checks that count (see [`counts`]); `needs_approval` is how many wait for the person, and
-/// `required_needs_approval` how many of those are required, so hold the task.
+/// `required_needs_approval` how many of those are required, so hold the task. `required` is how
+/// many required checks count: `pending` with none means nothing here can verify the task.
+/// `failed` is the required ones that failed, and `optional_failed` the optional ones, which say
+/// so but never move the task.
 pub fn checks_summary(task: &Task, checks: &[OutcomeCheck]) -> Value {
     let mut live: Vec<&OutcomeCheck> = checks.iter().filter(|c| counts(task, c)).collect();
     // As in [`verdict`]: the person's Verify settles a check that waits on an outside service
@@ -487,14 +493,17 @@ pub fn checks_summary(task: &Task, checks: &[OutcomeCheck]) -> Value {
     let holding = required_waiting > 0;
     let gating = |c: &&&OutcomeCheck| c.required;
     let passed = live.iter().filter(|c| c.status == "passed").count();
-    let failed = live.iter().filter(gating).filter(|c| matches!(c.status.as_str(), "failed" | "error") && !timed_out(c)).count();
+    let bad = |c: &&&OutcomeCheck| matches!(c.status.as_str(), "failed" | "error") && !timed_out(c);
+    let failed = live.iter().filter(gating).filter(bad).count();
+    let optional_failed = live.iter().filter(bad).filter(|c| !c.required).count();
     // Waiting on an outside service (or stopped at its deadline): the summary stays pending
     let waiting_n = live.iter().filter(|c| waits(c)).count();
+    let required = live.iter().filter(gating).count();
     let status = if live.is_empty() && waiting == 0 {
         "not_checked"
     } else if failed > 0 {
         "failed"
-    } else if holding || live.iter().filter(gating).any(|c| c.status != "passed") || !live.iter().any(|c| c.required) {
+    } else if holding || live.iter().filter(gating).any(|c| c.status != "passed") || required == 0 {
         "pending"
     } else {
         "passed"
@@ -503,11 +512,33 @@ pub fn checks_summary(task: &Task, checks: &[OutcomeCheck]) -> Value {
         "status": status,
         "passed": passed,
         "failed": failed,
+        "optional_failed": optional_failed,
         "needs_approval": waiting,
         "required_needs_approval": required_waiting,
         "waiting": waiting_n,
+        "required": required,
         "total": checks.len(),
     })
+}
+
+/// What a bot reads when the task it handed in stays in review: what really holds it there. Only a
+/// required check that waits for the person's OK is said to need their approval.
+pub fn held_by(task: &Task, checks: &[OutcomeCheck]) -> &'static str {
+    let summary = checks_summary(task, checks);
+    let outside: Vec<&OutcomeCheck> = checks.iter().filter(|c| c.required && counts(task, c) && waits(c)).collect();
+    if summary["status"] == "not_checked" {
+        "No checks: it stays in review (not checked) until a teammate reviews it or the person verifies it."
+    } else if summary["required_needs_approval"] != 0 {
+        "Waiting on checks that need the person's approval."
+    } else if outside.iter().any(|c| timed_out(c)) {
+        "A check stopped waiting for an outside service: it stays in review until the person lets it wait longer or verifies it."
+    } else if !outside.is_empty() {
+        "A check is waiting on an outside service: it stays in review, and kwant looks again by itself."
+    } else if summary["required"] == 0 {
+        "No required checks that count: it stays in review (not checked) until a teammate reviews it or the person verifies it."
+    } else {
+        "Its required checks haven't all passed yet: it stays in review until they do."
+    }
 }
 
 // Budget
@@ -543,8 +574,8 @@ pub async fn spend(state: &AppState, kwant_id: &str, context_id: &str, turn_id: 
         if transition(state, &task.id, &task.state, "blocked", Actor::Kwant, "kwant", change).await.is_ok() {
             let summary = format!("over budget: {} of {} tokens", task.spent_tokens, task.budget_tokens);
             // The task already waits for the person; a step it left open is what they check first
-            let summary = match autofix::open_step(state, &task.id).await {
-                Ok(Some(step)) => format!("{step}: {summary}"),
+            let summary = match autofix::to_check(state, &task.id).await {
+                Ok(Some(check)) => check.failure(&summary),
                 _ => summary,
             };
             autofix::record(state, &task.id, "budget", "error", &summary, &summary).await;
@@ -580,27 +611,50 @@ pub async fn spend_at_hand_in(state: &AppState, task_id: &str, turn_id: Option<&
     }
 }
 
-/// Stops `task`, whose run left a browser step open that may have reached outside (`step`, from
-/// [`autofix::open_step`]): it waits in `failed` for the person's check, whatever AutoFix is set to.
-/// `why` is how the run ended, `attempt` whether that uses one.
-async fn stop_to_check(state: &AppState, task: &Task, step: &str, why: Option<&str>, attempt: bool) -> Result<Task, MoveError> {
-    let change = TaskChange { kind: "released".into(), reason: Some(autofix::BUSY_OUTWARD_FIX.into()), attempt, ..Default::default() };
+/// Stops `task`, whose run left something to `check` ([`autofix::to_check`]): it waits in `failed`
+/// for the person, whatever AutoFix is set to. `why` is how the run ended, `attempt` whether that
+/// uses one.
+async fn stop_to_check(state: &AppState, task: &Task, check: &autofix::ToCheck, why: Option<&str>, attempt: bool) -> Result<Task, MoveError> {
+    let change = TaskChange { kind: "released".into(), reason: Some(check.fix().into()), attempt, ..Default::default() };
     let moved = transition(state, &task.id, &task.state, "failed", Actor::Kwant, "kwant", change).await?;
-    let text = why.map_or_else(|| step.to_string(), |why| format!("{step}: {why}"));
-    autofix::record(state, &task.id, "turn", "error", &text, text.lines().next().unwrap_or(step)).await;
+    let text = match (why, check) {
+        (Some(why), check) => check.failure(why),
+        (None, autofix::ToCheck::OpenStep(step)) => step.clone(),
+        (None, autofix::ToCheck::Acted) => runner::NO_REVIEW.into(),
+    };
+    autofix::record(state, &task.id, "turn", "error", &text, text.lines().next().unwrap_or(&text)).await;
     Ok(moved)
 }
 
+/// Blocks ready `task` when its last run did something after the board had taken the task back from
+/// it: its turn was still going. The person checks that before the board starts another. True when
+/// the task isn't to be started, also while that can't be read.
+async fn held_to_check(state: &AppState, task: &Task) -> bool {
+    match state.db.acted_after_let_go(&task.id).await {
+        Ok(false) => return false,
+        Ok(true) => {}
+        Err(e) => {
+            tracing::warn!(task_id = %task.id, error = %e, "couldn't read what a task's last run did");
+            return true;
+        }
+    }
+    let change = TaskChange { reason: Some(crate::server::run_again::CHECK_FIRST.into()), ..Default::default() };
+    if transition(state, &task.id, "ready", "blocked", Actor::Kwant, "kwant", change).await.is_ok() {
+        autofix::record(state, &task.id, "lease", "stalled", "", runner::NO_REVIEW).await;
+    }
+    true
+}
+
 /// Working tasks whose lease ran out go back to ready (one attempt used), or park in `failed` for
-/// AutoFix. One whose run may have sent something waits for the person; while that can't be read,
-/// the task stays as it is until the next sweep.
+/// AutoFix. One whose run left something to check ([`autofix::to_check`]) waits for the person; while
+/// that can't be read, the task stays as it is until the next sweep.
 pub async fn sweep_leases(state: &AppState) -> usize {
     let mut n = 0;
     for t in state.db.expired_working().await.unwrap_or_default() {
-        match autofix::open_step(state, &t.id).await {
+        match autofix::to_check(state, &t.id).await {
             Ok(None) => {}
-            Ok(Some(step)) => {
-                n += usize::from(stop_to_check(state, &t, &step, Some("the lease ran out"), true).await.is_ok());
+            Ok(Some(check)) => {
+                n += usize::from(stop_to_check(state, &t, &check, Some("the lease ran out"), true).await.is_ok());
                 continue;
             }
             Err(e) => {
@@ -652,9 +706,14 @@ async fn owner_needs_you(state: &AppState, task: &Task) -> Vec<Value> {
     let claim = state.db.open_claim(&task.id).await.ok().flatten();
     let context = claim.as_ref().and_then(|c| c.context_id.clone());
     let cards = state.db.open_cards_of(owner).await.unwrap_or_default();
+    // A finished hand-off also waits for what its teammate asked in the chat it came from
+    let in_chat = match (&task.source_id, task.source_kind.as_str()) {
+        (Some(id), "delegation") if !cards.is_empty() => crate::server::delegation::cards_in_chat(state, id).await,
+        _ => Vec::new(),
+    };
     cards
         .into_iter()
-        .filter(|c| c.kind == "approval" || context.is_none() || c.context.as_deref() == context.as_deref())
+        .filter(|c| c.kind == "approval" || context.is_none() || c.context.as_deref() == context.as_deref() || in_chat.contains(&c.id))
         .map(|c| {
             let chat = card_chat(&c, owner);
             json!({"kind": c.kind, "id": c.id, "text": c.text.chars().take(200).collect::<String>(), "chat": chat})
@@ -759,8 +818,11 @@ pub async fn task_json(state: &AppState, task: &Task) -> Value {
 }
 
 /// Who reviews a task whose result came in without checks: the bot that handed out a hand-off.
+/// Nobody while its card is in Review and that bot isn't asked any more, because the person stopped
+/// it or its model declined ([`listener::review_stopped_on_card`]). Only a card in Review is looked
+/// up: this runs for every card on the board.
 async fn reviewer(state: &AppState, task: &Task) -> Value {
-    if task.source_kind != "delegation" {
+    if task.source_kind != "delegation" || (task.state == "review" && listener::review_stopped_on_card(state, &task.id).await) {
         return Value::Null;
     }
     let Some(id) = task.source_id.as_deref() else { return Value::Null };
@@ -887,11 +949,11 @@ pub fn blocked_line(title: &str, reason: Option<&str>) -> String {
 /// The chat line for a task that ended failed. One a usage limit stopped (`why`, the reason it
 /// failed, classed `quota` like AutoFix classes it) didn't fail a check: it says who hit the limit
 /// and that Retry sends it again, back to `lead` (Mira's phone-day pass, fix #2). One whose last
-/// browser step may have reached outside says to check that first, as the board does. `bot`: the
+/// browser step, or one before it, may have reached outside says to check that first, as the board does. `bot`: the
 /// task owner's name; `lead`: who gets the result, left out when it's the owner itself.
 pub fn failed_line(title: &str, attempts: i64, why: Option<&str>, bot: Option<&str>, lead: Option<&str>) -> String {
-    if why == Some(autofix::BUSY_OUTWARD_FIX) {
-        return format!("Failed: \"{title}\". {}", autofix::BUSY_OUTWARD_FIX);
+    if let Some(check) = why.filter(|w| [autofix::BUSY_OUTWARD_FIX, crate::server::run_again::CHECK_FIRST].contains(w)) {
+        return format!("Failed: \"{title}\". {check}");
     }
     if !why.is_some_and(|w| autofix::classify("handoff", "error", w) == "quota") {
         return format!("Failed: \"{title}\" didn't pass its checks after {attempts} attempts. Retry it on the board.");
@@ -943,9 +1005,9 @@ pub(crate) async fn ended_by_person(state: &AppState, task: &Task) -> Result<Opt
     Ok(by_person.then(|| stopped.map_or(EndedByPerson::Cancelled, EndedByPerson::StoppedThenCancelled)))
 }
 
-/// Whether only the person can tell if the last step of `task` went through: it failed, or ended
-/// blocked on its last attempt, on a browser step that may have reached outside. An error when
-/// that can't be told now: a read failed, or how its run ended isn't recorded yet.
+/// Whether only the person can tell if what the last run of `task` did went through
+/// ([`autofix::may_have_sent`]): it failed, or ended blocked. An error when that can't be told now:
+/// a read failed, or how its run ended isn't recorded yet.
 pub(crate) async fn check_first(state: &AppState, task: &Task) -> Result<bool, DbError> {
     if !matches!(task.state.as_str(), "failed" | "blocked") {
         return Ok(false);
@@ -1377,7 +1439,7 @@ mod tests {
         }
         // Any other failure keeps today's line
         let today = "Failed: \"Compare three venues\" didn't pass its checks after 2 attempts. Retry it on the board.";
-        for why in [None, Some("the CLI exited"), Some("kwnt restarted twice while the hand-off ran"), Some("stream error: rate-limiting (HTTP 429)"), Some("Not logged in · Please run /login")] {
+        for why in [None, Some("the CLI exited"), Some("kwant restarted twice while the hand-off ran"), Some("kwnt restarted twice while the hand-off ran"), Some("stream error: rate-limiting (HTTP 429)"), Some("Not logged in · Please run /login")] {
             assert_eq!(failed_line("Compare three venues", 2, why, Some("Researcher"), Some("Assistant")), today, "{why:?}");
         }
     }
@@ -1579,6 +1641,98 @@ mod tests {
         assert_eq!(s["status"], "pending");
         assert_eq!((s["needs_approval"].as_u64(), s["required_needs_approval"].as_u64()), (Some(1), Some(0)));
         assert_eq!(checks_summary(&t, &[])["required_needs_approval"], 0);
+    }
+
+    #[test]
+    fn summary_counts_the_required_checks_that_count() {
+        let t = task("bot-a");
+        let of = |checks: &[OutcomeCheck]| {
+            let s = checks_summary(&t, checks);
+            (s["status"].as_str().unwrap_or("").to_string(), s["required"].as_u64())
+        };
+        assert_eq!(of(&[]), ("not_checked".into(), Some(0)));
+        // Only optional checks: pending whatever they say, with nothing that could verify the task
+        for status in ["pending", "running", "waiting", "passed", "failed", "error"] {
+            assert_eq!(of(&[check("command", status, Some("kwant"), false)]), ("pending".into(), Some(0)), "optional and {status}");
+        }
+        for (status, want) in [("pending", "pending"), ("running", "pending"), ("waiting", "pending"), ("passed", "passed"), ("failed", "failed"), ("error", "failed")] {
+            let checks = [check("command", status, Some("kwant"), true), check("http", "passed", Some("kwant"), false)];
+            assert_eq!(of(&checks), (want.into(), Some(1)), "required and {status}");
+        }
+        // One that waits for the person's OK, or the owner's own, doesn't count yet
+        let mut held = check("http", "needs_approval", None, true);
+        (held.approved, held.approved_by) = (false, None);
+        assert_eq!(of(&[held.clone()]), ("pending".into(), Some(0)));
+        assert_eq!(of(&[held, check("command", "running", None, true)]), ("pending".into(), Some(1)));
+        let mut own = check("file_exists", "passed", Some("kwant"), true);
+        (own.requested_by, own.approved_by) = ("bot-a".into(), Some("auto".into()));
+        assert_eq!(of(&[own, check("command", "passed", Some("kwant"), false)]), ("pending".into(), Some(0)));
+        // The person's Verify counts, and settles one that waits on an outside service
+        assert_eq!(of(&[check("command", "waiting", None, true), check("person", "passed", Some("person"), true)]), ("passed".into(), Some(1)));
+    }
+
+    #[test]
+    fn summary_counts_the_optional_checks_that_failed() {
+        let t = task("bot-a");
+        let optional = |status: &str| check("command", status, Some("kwant"), false);
+        let of = |checks: &[OutcomeCheck]| {
+            let s = checks_summary(&t, checks);
+            (s["status"].as_str().unwrap_or("").to_string(), s["optional_failed"].as_u64(), s["failed"].as_u64(), s["passed"].as_u64())
+        };
+        assert_eq!(of(&[]), ("not_checked".into(), Some(0), Some(0), Some(0)));
+        for (status, n) in [("pending", 0), ("running", 0), ("waiting", 0), ("failed", 1), ("error", 1)] {
+            assert_eq!(of(&[optional(status)]), ("pending".into(), Some(n), Some(0), Some(0)), "optional and {status}");
+        }
+        assert_eq!(of(&[optional("failed"), optional("passed")]), ("pending".into(), Some(1), Some(0), Some(1)));
+        assert_eq!(of(&[optional("failed"), optional("error")]), ("pending".into(), Some(2), Some(0), Some(0)));
+        // One that waited too long didn't fail
+        let mut late = optional("error");
+        late.timed_out_at = Some(Utc::now());
+        assert_eq!(of(&[late]), ("pending".into(), Some(0), Some(0), Some(0)));
+        // The owner's own doesn't count, so it isn't named either
+        let mut own = optional("failed");
+        (own.requested_by, own.approved_by) = ("bot-a".into(), Some("auto".into()));
+        assert_eq!(of(&[own, optional("passed")]), ("pending".into(), Some(0), Some(0), Some(1)));
+        // Next to a required one, `status` and `failed` keep their rule
+        for (status, want, failed, passed) in [("running", "pending", 0, 0), ("passed", "passed", 0, 1), ("failed", "failed", 1, 0)] {
+            let checks = [check("command", status, Some("kwant"), true), optional("failed")];
+            assert_eq!(of(&checks), (want.into(), Some(1), Some(failed), Some(passed)), "required and {status}");
+        }
+    }
+
+    #[test]
+    fn a_task_held_in_review_says_what_holds_it() {
+        let t = task("bot-a");
+        let of = |checks: &[OutcomeCheck]| held_by(&t, checks);
+        let required = |status: &str| check("command", status, Some("kwant"), true);
+        let optional = |status: &str| check("command", status, Some("kwant"), false);
+        let mut ok = check("http", "needs_approval", None, true);
+        (ok.approved, ok.approved_by) = (false, None);
+        let mut optional_ok = ok.clone();
+        optional_ok.required = false;
+        let mut late = required("error");
+        late.timed_out_at = Some(Utc::now());
+        // The person's OK comes first, whatever else waits
+        for checks in [vec![ok.clone()], vec![ok.clone(), required("waiting")], vec![ok.clone(), late.clone()], vec![ok, optional("failed")]] {
+            assert_eq!(of(&checks), "Waiting on checks that need the person's approval.");
+        }
+        // An outside service: kwant looks again until the deadline, then the person decides
+        for checks in [vec![required("waiting")], vec![required("waiting"), optional_ok.clone()], vec![required("waiting"), required("passed")]] {
+            assert_eq!(of(&checks), "A check is waiting on an outside service: it stays in review, and kwant looks again by itself.");
+        }
+        for checks in [vec![late.clone()], vec![required("waiting"), late.clone()]] {
+            assert_eq!(of(&checks), "A check stopped waiting for an outside service: it stays in review until the person lets it wait longer or verifies it.");
+        }
+        // Only optional ones, whatever they say
+        late.required = false;
+        for checks in [vec![optional("passed")], vec![optional("failed")], vec![optional("waiting")], vec![late], vec![optional_ok.clone()], vec![optional("failed"), optional("passed")]] {
+            assert_eq!(of(&checks), "No required checks that count: it stays in review (not checked) until a teammate reviews it or the person verifies it.");
+        }
+        // A required one that still runs, such as the verifier's look, isn't on the person
+        for checks in [vec![required("running")], vec![required("pending"), optional_ok], vec![required("running"), optional("waiting")]] {
+            assert_eq!(of(&checks), "Its required checks haven't all passed yet: it stays in review until they do.");
+        }
+        assert_eq!(of(&[]), "No checks: it stays in review (not checked) until a teammate reviews it or the person verifies it.");
     }
 
     #[test]

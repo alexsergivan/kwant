@@ -12,8 +12,9 @@
 use super::continuity::{notify, Notification};
 use super::routes::TurnScope;
 use super::AppState;
-use crate::db::models::{Kwant, MessageExtra, NewMessage};
+use crate::db::models::{Kwant, Message, MessageExtra, NewMessage};
 use crate::db::waiting::{NewWaitingItem, WaitingItem, BLOCKED_PREFIX};
+use crate::db::DbError;
 use crate::drivers::events::RuntimeEvent;
 use axum::{
     body::Bytes,
@@ -144,13 +145,85 @@ pub async fn person_wrote(
         state.db.close_waiting_after_bot_message(channel_id, direct_kwant_id, thread_id).await
     }
     .unwrap_or_default();
+    closed_by_writing(state, &rows, from_person).await;
+}
+
+/// What follows once a message in their chat closed `rows`.
+async fn closed_by_writing(state: &AppState, rows: &[WaitingItem], from_person: bool) {
     // The item keeps no time of its own: the Framework watchdog reads when they dealt with a check
     for w in rows.iter().filter(|w| from_person && w.kind.as_deref() == Some(crate::db::waiting::STOPPED)) {
         if let Err(e) = state.db.close_attention("waiting", &w.id, Some(&w.kwant_id), crate::db::away::CLOSED_PERSON_WROTE).await {
             tracing::warn!(waiting_id = %w.id, "couldn't keep when the person answered a stopped item: {e}");
         }
     }
-    closed(state, &rows, REASON_PERSON_WROTE);
+    closed(state, rows, REASON_PERSON_WROTE);
+}
+
+/// Saves the message of a send to `/api/chat/send`. One that names the item it retries
+/// (`waiting_id`) is saved together with closing that item, or not at all: [`ITEM_CLOSED`] when
+/// something else closed it first. The chat's other items close in [`person_wrote`], as for any
+/// message.
+pub(super) async fn save_message(
+    state: &AppState,
+    payload: &super::routes::SendChatPayload,
+    msg: &NewMessage,
+    extra: &MessageExtra,
+) -> Result<Message, StatusCode> {
+    let id = payload.message_id.as_deref();
+    // The first send failed, or a restart cut it off, after its message was saved: that message
+    // gets its turn now
+    if let (Some(id), Some(_)) = (id, &payload.client_message_id) {
+        if let Some(saved) = state.db.get_message(id).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)? {
+            return Ok(saved);
+        }
+    }
+    let failed = |e: DbError| match e {
+        // Archived after the send's own check: the insert refused it
+        DbError::Conflict(_) => StatusCode::CONFLICT,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    let Some(item) = payload.waiting_id.as_deref() else {
+        return state.db.insert_message_as(id, msg, extra).await.map_err(failed);
+    };
+    let (saved, item) = state.db.insert_message_closing(item, id, msg, extra).await.map_err(failed)?.ok_or(ITEM_CLOSED)?;
+    closed_by_writing(state, &[item], true).await;
+    Ok(saved)
+}
+
+/// How a send says that the item it retries was closed before its message was saved;
+/// [`super::routes::send_chat`] answers it with [`already_handled`].
+pub(super) const ITEM_CLOSED: StatusCode = StatusCode::GONE;
+
+/// The app's own sentence for it (`runAsk` in App.tsx).
+const ALREADY_HANDLED: &str = "This is already handled, so your message wasn’t sent again.";
+const NOT_THIS_CHAT: &str = "That item isn’t in this chat, so nothing was sent.";
+
+/// 409 `already_handled`: the item was closed, so nothing was saved or started.
+pub(super) fn already_handled() -> Response {
+    (StatusCode::CONFLICT, Json(json!({ "error": ALREADY_HANDLED, "code": "already_handled" }))).into_response()
+}
+
+/// Whether a send that names the item it retries may go on; `Some` is the refusal. An item of
+/// another chat, or one kwant doesn't have, is the caller's mistake and not "already handled"
+/// (nobody handled it), so 400. The last word on a closed one is [`save_message`]'s: this answers
+/// before any routing.
+pub(super) async fn check_item(state: &AppState, payload: &super::routes::SendChatPayload) -> Option<Response> {
+    let id = payload.waiting_id.as_deref()?;
+    let (channel, bot, thread) = (payload.channel_id.as_deref(), payload.kwant_id.as_deref(), payload.thread_id.as_deref());
+    match state.db.get_waiting(id).await {
+        // One with a `client_message_id` may be the same send again, which has its own answer
+        Ok(Some(w)) if w.is_in_chat(channel, bot, thread) => {
+            (w.status == "closed" && payload.client_message_id.is_none()).then(already_handled)
+        }
+        Ok(_) => {
+            let body = json!({ "error": NOT_THIS_CHAT, "code": "wrong_item" });
+            Some((StatusCode::BAD_REQUEST, Json(body)).into_response())
+        }
+        Err(e) => {
+            tracing::warn!(waiting_id = id, "a retry asks first: can't read its item: {e}");
+            Some(ask_first(CHECK_UNKNOWN))
+        }
+    }
 }
 
 /// Said instead of the question when kwant can't read whether one is open.
@@ -623,6 +696,7 @@ mod tests {
             kind: kind.map(Into::into),
             retry: None,
             check_question: false,
+            check_step: None,
         };
         let card = crate::db::questions::Question {
             id: "q".into(),

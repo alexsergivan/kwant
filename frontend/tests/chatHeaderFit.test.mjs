@@ -5,6 +5,7 @@ import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
 import { buildApp, findChrome, openApp, readHeader, server, showPanel, turn } from './realApp.mjs';
+import { standStill } from './standStill.mjs';
 
 const chrome = findChrome();
 function busyElsewhere() {
@@ -29,8 +30,8 @@ describe('chat header', { skip }, () => {
   const pages = {};
   before(async () => {
     assert.ok(chrome, 'no Chrome or Chromium on this computer: set CHROMIUM to its path');
-    const [app, opened] = await Promise.all([buildApp(), chromium.launch({ executablePath: chrome, args: ['--no-sandbox'] })]);
-    browser = opened;
+    browser = await chromium.launch({ executablePath: chrome, args: ['--no-sandbox'] }); // first, so that it is closed when the build fails
+    const app = await buildApp();
     // Four at a time: more only makes each one slower.
     const waiting = Object.entries(CHATS);
     await Promise.all([1, 2, 3, 4].map(async () => {
@@ -46,6 +47,7 @@ describe('chat header', { skip }, () => {
   async function headerAt(chat, width, { panel = false } = {}) {
     const page = pages[chat];
     await page.setViewportSize({ width, height: 800 });
+    await standStill(page, () => innerWidth);
     if (width >= 640) await showPanel(page, panel);
     return readHeader(page);
   }

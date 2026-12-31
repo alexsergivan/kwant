@@ -26,6 +26,7 @@ pub mod imports;
 pub mod team_templates;
 pub mod approval_modes;
 pub mod always_allowed;
+pub mod standing_yes;
 pub mod mcp_server_facts;
 pub mod parked;
 pub mod waiting;
@@ -68,12 +69,14 @@ pub mod spend;
 pub mod bot_budget;
 pub mod sign_in_hold;
 pub mod kept_messages;
+pub mod sent_once;
 pub mod thread_words;
 pub mod agent_connections;
 pub mod dev_jira;
 pub mod telegram;
 pub mod telegram_customers;
 pub mod outsider_turns;
+pub mod deleted_chats;
 pub mod ready;
 pub mod show_once;
 pub mod isolated_folders;
@@ -249,6 +252,18 @@ const LEGACY_STARTERS: [(&str, &str, &str, &str, &str); 3] = [
     ),
 ];
 
+/// Gives the past messages of bot `?3` its new name `?1` (from `?2`), in its own space only: another
+/// space may have a bot with the same name. A message's space is read as in
+/// [`Database::message_space_and_sender`]: from its channel, else its direct chat, else its thread.
+/// One whose space can't be found stays as it is. The lists of ids are each read once, not per message.
+const RENAME_SENDER: &str = "UPDATE messages SET sender_id = ?1 WHERE sender_role = 'kwant' AND sender_id = ?2 AND CASE \
+     WHEN channel_id IS NOT NULL THEN channel_id IN \
+       (SELECT id FROM channels WHERE space_id = (SELECT space_id FROM kwants WHERE id = ?3)) \
+     WHEN direct_kwant_id IS NOT NULL THEN direct_kwant_id IN \
+       (SELECT id FROM kwants WHERE space_id = (SELECT space_id FROM kwants WHERE id = ?3)) \
+     ELSE thread_id IN (SELECT t.id FROM threads t JOIN kwants k ON k.id = t.kwant_id \
+       WHERE k.space_id = (SELECT space_id FROM kwants WHERE id = ?3)) END";
+
 impl Database {
     pub async fn init(data_dir: &Path) -> Result<Self, DbError> {
         Self::open(data_dir, true, BUSY_TIMEOUT).await
@@ -361,6 +376,8 @@ impl Database {
         db.migrate_routine_mail().await?;
         // browser-outage-cause: why a run stopped (`browser_down`); add-only, after every routine_runs rebuild (cb2a, cb2b)
         db.migrate_run_cause().await?;
+        // A run whose steps did more than read (add-only, after the same rebuilds)
+        db.migrate_run_acted().await?;
         // 0.9.0 P5: tool notes (add-only)
         db.migrate_tool_notes().await?;
         // 0.9.0 P1: mission watches and their checks (add-only)
@@ -438,6 +455,7 @@ impl Database {
         // 0.9.21 25e: "Always allow" kept across restarts (add-only, outside exports). After every
         // step that can rebuild `kwants`, `threads` or `channels`, which would drop its triggers
         db.migrate_always_allowed().await?;
+        db.migrate_standing_yes().await?;
         // 0.9.21 26f: what each MCP server says it is (add-only). After every step that can
         // rebuild `mcp_servers`, which would drop its trigger
         db.migrate_mcp_server_facts().await?;
@@ -489,6 +507,10 @@ impl Database {
         // kwant Life sources (S4): the mails a mailbox source already read (add-only, no foreign key)
         db.migrate_life_sources().await?;
         db.migrate_life_nudge().await?;
+        // deleted-chats-take-their-summary-along: the ids of deleted chats, so nothing is written for
+        // one afterwards (add-only; down: `deleted_chats::DELETED_CHATS_DOWN`). Last, after every step
+        // that can rebuild a table its triggers are on
+        db.migrate_deleted_chats().await?;
         db.pool.close().await;
 
         // Said out loud rather than left to sqlx's default: every writer, a goal proposal
@@ -509,6 +531,11 @@ impl Database {
             .connect_with(options)
             .await?;
         let db = Self { pool, data_dir: data_dir.to_path_buf(), dev_on: Default::default(), life_on: Default::default() };
+        // On this pool, so what goes is also zeroed in the file (`secure_delete`). Never a reason not
+        // to start: the next start tries again
+        if let Err(e) = db.clear_deleted_chat_leftovers().await {
+            tracing::warn!(error = %e, "couldn't remove what chats deleted earlier left behind; trying again at the next start");
+        }
         db.refresh_dev_on().await;
         db.refresh_life_on().await;
         Ok(db)
@@ -778,7 +805,8 @@ impl Database {
         Ok(done.rows_affected() == 1)
     }
 
-    /// Updates a kwant's profile. Its past messages follow a rename, since messages store the sender's name.
+    /// Updates a kwant's profile. Its past messages follow a rename, since messages store the
+    /// sender's name; only those in its own space ([`RENAME_SENDER`]).
     pub async fn update_kwant(&self, id: &str, input: &UpdateKwant) -> Result<Option<Kwant>, DbError> {
         let Some(existing) = self.get_kwant(id).await? else {
             return Ok(None);
@@ -797,11 +825,7 @@ impl Database {
         .execute(&mut *tx)
         .await?;
         if existing.name != input.name {
-            sqlx::query("UPDATE messages SET sender_id = ? WHERE sender_role = 'kwant' AND sender_id = ?")
-                .bind(&input.name)
-                .bind(&existing.name)
-                .execute(&mut *tx)
-                .await?;
+            sqlx::query(RENAME_SENDER).bind(&input.name).bind(&existing.name).bind(id).execute(&mut *tx).await?;
         }
         if existing.preferred_model != input.preferred_model {
             // 0.9.0 (contract §5.2): a new model starts a new scorecard window; the old tasks stay
@@ -1389,26 +1413,38 @@ impl Database {
             .ok_or_else(|| DbError::Sqlx(sqlx::Error::RowNotFound))
     }
 
+    /// Saves `server` over its row. When that makes it another entry ([`crate::mcp::entry_hash`]),
+    /// what the server said about itself goes in the same step: it may be another server now.
     pub async fn update_mcp_server(&self, server: &McpServer) -> Result<Option<McpServer>, DbError> {
-        let res = sqlx::query(
+        let (args, env, headers) =
+            (serde_json::to_string(&server.args)?, serde_json::to_string(&server.env)?, serde_json::to_string(&server.headers)?);
+        let mut tx = self.begin_write().await?;
+        let old: Option<McpServerRow> =
+            sqlx::query_as("SELECT * FROM mcp_servers WHERE id = ?").bind(&server.id).fetch_optional(&mut *tx).await?;
+        let Some(old) = old else {
+            tx.rollback().await?;
+            return Ok(None);
+        };
+        sqlx::query(
             "UPDATE mcp_servers SET name = ?, transport = ?, command = ?, args = ?, url = ?, env = ?, headers = ?, \
              enabled = ?, timeout_secs = ? WHERE id = ?",
         )
         .bind(&server.name)
         .bind(&server.transport)
         .bind(&server.command)
-        .bind(serde_json::to_string(&server.args)?)
+        .bind(args)
         .bind(&server.url)
-        .bind(serde_json::to_string(&server.env)?)
-        .bind(serde_json::to_string(&server.headers)?)
+        .bind(env)
+        .bind(headers)
         .bind(server.enabled)
         .bind(server.timeout_secs)
         .bind(&server.id)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
-        if res.rows_affected() == 0 {
-            return Ok(None);
+        if crate::mcp::entry_hash(&McpServer::from_row(old)) != crate::mcp::entry_hash(server) {
+            sqlx::query("DELETE FROM mcp_server_facts WHERE server_id = ?").bind(&server.id).execute(&mut *tx).await?;
         }
+        tx.commit().await?;
         self.get_mcp_server(&server.id).await
     }
 
@@ -1605,7 +1641,8 @@ pub(crate) async fn insert_message_on(
 
 /// [`insert_message_on`] with the attachments directory, so a shared file's card can get a
 /// preview. Without it a file card has no block. An archived channel takes no message, whoever
-/// writes it: [`DbError::Conflict`] ([`channel_archive::CHANNEL_ARCHIVED`]).
+/// writes it: [`DbError::Conflict`] ([`channel_archive::CHANNEL_ARCHIVED`]). Neither does a thread
+/// that was deleted while a turn still ran in it ([`deleted_chats::CHAT_DELETED`]).
 async fn insert_message_core(
     conn: &mut sqlx::SqliteConnection,
     id: Option<&str>,
@@ -1620,12 +1657,13 @@ async fn insert_message_core(
         .map(serde_json::to_string)
         .transpose()?;
 
-    // Checked by the insert itself, so a channel archived meanwhile is never written to
+    // Checked by the insert itself, so a channel archived or a chat deleted meanwhile is never written to
     let added = sqlx::query(
         r#"
         INSERT INTO messages (id, channel_id, direct_kwant_id, sender_role, sender_id, text, reasoning_content, tool_calls, tokens_used, thread_id, meta)
         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11
         WHERE NOT EXISTS (SELECT 1 FROM channels WHERE id = ?2 AND archived_at IS NOT NULL)
+          AND NOT EXISTS (SELECT 1 FROM deleted_chats WHERE id = ?10)
         "#,
     )
     .bind(&id)
@@ -1642,7 +1680,9 @@ async fn insert_message_core(
     .execute(&mut *conn)
     .await?;
     if added.rows_affected() == 0 {
-        return Err(DbError::Conflict(channel_archive::CHANNEL_ARCHIVED.into()));
+        let deleted: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM deleted_chats WHERE id = ?)").bind(&extra.thread_id).fetch_one(&mut *conn).await?;
+        let why = if deleted { deleted_chats::CHAT_DELETED } else { channel_archive::CHANNEL_ARCHIVED };
+        return Err(DbError::Conflict(why.into()));
     }
 
     let mut msg = sqlx::query_as::<_, Message>("SELECT * FROM messages WHERE id = ?")

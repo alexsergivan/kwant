@@ -94,6 +94,7 @@ fn ctx(approver: Arc<dyn ToolApprover>, timeout_secs: i64, max: usize) -> McpTur
         records: Default::default(),
         kwnt_only: false,
         media: None,
+        sign_ins: None,
     }
 }
 

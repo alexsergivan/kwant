@@ -111,6 +111,18 @@ pub fn claim_here<'a>(claims: &'a [Claim], context_id: &str) -> Option<&'a Claim
         .or_else(|| claims.iter().filter(here).find(|c| !c.system))
 }
 
+/// The run of a board task that a turn in `context_id` works on, out of [`Database::spend_claims`]:
+/// [`claim_here`]'s, unless kwant holds that one for a hand-off or a routine. Then it is the task the
+/// bot took itself (`task_claim`, which names no chat), whenever that was: kwant takes a new claim
+/// each time a hand-off is sent back or a routine runs again, while the bot's own goes on.
+fn task_run_here<'a>(claims: &'a [Claim], context_id: &str) -> Option<&'a Claim> {
+    let held = claim_here(claims, context_id)?;
+    if !held.system {
+        return Some(held);
+    }
+    claims.iter().find(|c| !c.system && c.context_id.is_none())
+}
+
 impl Claim {
     pub fn claimed_at_utc(&self) -> DateTime<Utc> {
         ms_to_utc(self.claimed_at)
@@ -491,7 +503,7 @@ impl Database {
         }
         // A restart stops every check that was running. One that was waiting goes back to
         // waiting in [`Database::migrate_waiting_checks`], once the table allows that status
-        sqlx::query("UPDATE outcome_checks SET status = 'error', output_excerpt = 'kwnt restarted while the check ran', finished_at = ? WHERE status = 'running' AND waiting_since IS NULL")
+        sqlx::query("UPDATE outcome_checks SET status = 'error', output_excerpt = 'kwant restarted while the check ran', finished_at = ? WHERE status = 'running' AND waiting_since IS NULL")
             .bind(Utc::now())
             .execute(&self.pool)
             .await?;
@@ -961,6 +973,14 @@ impl Database {
             .await?)
     }
 
+    /// The task's latest claim, open or released: its latest run.
+    pub async fn latest_claim(&self, task_id: &str) -> Result<Option<Claim>, DbError> {
+        Ok(sqlx::query_as::<_, Claim>("SELECT * FROM agent_claims WHERE task_id = ? ORDER BY claimed_at DESC, rowid DESC LIMIT 1")
+            .bind(task_id)
+            .fetch_optional(&self.pool)
+            .await?)
+    }
+
     /// Open claims of `kwant_id`: system claims first.
     pub async fn claims_of(&self, kwant_id: &str) -> Result<Vec<Claim>, DbError> {
         Ok(sqlx::query_as::<_, Claim>(
@@ -988,14 +1008,14 @@ impl Database {
     }
 
     /// Keeps `step`, a browser step that may reach outside, with the run of the board task that
-    /// `turn_id` works on ([`claim_here`]; not a hand-off's or a routine's). A claim is one run, so
-    /// the step stays with the task however that run ends, a restart included.
+    /// `turn_id` works on ([`task_run_here`]). A claim is one run, so the step stays with the task
+    /// however that run ends, a restart included.
     pub async fn set_claim_browser_step(&self, turn_id: &str, step: &str) -> Result<(), DbError> {
         let Some(turn) = self.running_turn(turn_id).await? else { return Ok(()) };
         let claims = self.spend_claims(&turn.kwant_id, Some(turn_id), turn.started_at.timestamp_millis()).await?;
         // The turn's chat, as `TurnScope::context_id` names it
         let context = turn.channel_id.or(turn.thread_id).or(turn.direct_kwant_id).unwrap_or(turn.kwant_id);
-        let Some(claim) = claim_here(&claims, &context).filter(|c| !c.system) else { return Ok(()) };
+        let Some(claim) = task_run_here(&claims, &context) else { return Ok(()) };
         sqlx::query("UPDATE agent_claims SET browser_step = ? WHERE id = ?").bind(step).bind(&claim.id).execute(&self.pool).await?;
         Ok(())
     }
@@ -1020,6 +1040,59 @@ impl Database {
         .fetch_optional(&self.pool)
         .await?;
         Ok(step.and_then(|s| s.0))
+    }
+
+    /// The run of a board task that turn `turn_id` of `kwant_id` in `context_id` works on, begun at
+    /// `since_ms` ([`task_run_here`]). `None` for any other turn.
+    pub async fn board_claim(&self, kwant_id: &str, context_id: &str, turn_id: &str, since_ms: i64) -> Result<Option<Claim>, DbError> {
+        let claims = self.spend_claims(kwant_id, Some(turn_id), since_ms).await?;
+        Ok(task_run_here(&claims, context_id).cloned())
+    }
+
+    /// Notes `step` with run `claim_id`, unless one is noted already.
+    pub async fn note_claim_acted(&self, claim_id: &str, step: &str) -> Result<(), DbError> {
+        sqlx::query("UPDATE agent_claims SET acted = COALESCE(acted, ?) WHERE id = ?").bind(step).bind(claim_id).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// Takes `step` back (it never ran); `next`, the turn's next step that counts, takes its place.
+    /// Any other note stays.
+    pub async fn replace_claim_acted(&self, claim_id: &str, step: &str, next: Option<&str>) -> Result<(), DbError> {
+        sqlx::query("UPDATE agent_claims SET acted = ? WHERE id = ? AND acted = ?").bind(next).bind(claim_id).bind(step).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// Whether the task's latest run has a step noted ([`Self::note_claim_acted`]) that nobody has
+    /// looked at yet. Not once the run was handed in, nor once the task went back to backlog or
+    /// ready since that run began and its failure, if any, was recorded: then it was put back.
+    pub async fn open_acted(&self, task_id: &str) -> Result<bool, DbError> {
+        let n: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM agent_claims \
+             WHERE id = (SELECT id FROM agent_claims WHERE task_id = ?1 ORDER BY claimed_at DESC, rowid DESC LIMIT 1) AND acted IS NOT NULL \
+             AND NOT EXISTS (SELECT 1 FROM task_events WHERE task_id = ?1 AND to_state = 'review' \
+               AND id > (SELECT MAX(id) FROM task_events WHERE task_id = ?1 AND kind = 'claimed')) \
+             AND NOT EXISTS (SELECT 1 FROM task_events WHERE task_id = ?1 AND to_state IN ('backlog', 'ready') \
+               AND id > (SELECT MAX(id) FROM task_events WHERE task_id = ?1 AND kind IN ('claimed', 'failure')))",
+        )
+        .bind(task_id)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(n > 0)
+    }
+
+    /// Whether ready task `task_id` came back by itself (its lease ran out, or its bot let it go)
+    /// and that run then did something after all: its turn was still going.
+    pub async fn acted_after_let_go(&self, task_id: &str) -> Result<bool, DbError> {
+        let n: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM agent_claims c \
+             WHERE c.id = (SELECT id FROM agent_claims WHERE task_id = ?1 ORDER BY claimed_at DESC, rowid DESC LIMIT 1) AND c.acted IS NOT NULL \
+             AND EXISTS (SELECT 1 FROM task_events e WHERE (e.kind = 'lease_expired' OR e.actor = c.kwant_id) \
+               AND e.id = (SELECT MAX(id) FROM task_events WHERE task_id = ?1 AND to_state = 'ready'))",
+        )
+        .bind(task_id)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(n > 0)
     }
 
     /// Pushes the task's open claim out to `now + lease_ms` (never shortens it).

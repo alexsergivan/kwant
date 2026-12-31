@@ -475,11 +475,14 @@ export function sortThreads(threads: Thread[], includeArchived = false): Thread[
 }
 
 /** Inserts or replaces a thread, keeping fields only the list route sends (delegation, active). */
-export function upsertThread(list: Thread[] | undefined, t: Thread): Thread[] {
+export function upsertThread(list: Thread[] | undefined, t: Thread, only?: 'title' | 'archived'): Thread[] {
   const prev = list ?? [];
   const i = prev.findIndex((x) => x.id === t.id);
   if (i < 0) return [t, ...prev];
   const merged = { ...prev[i], ...t, delegation: t.delegation ?? prev[i].delegation, active: t.active ?? prev[i].active };
+  // A name and Archive can be saved at the same time: the answer that comes last may be from before the other change.
+  if (only === 'title') merged.archived = prev[i].archived;
+  if (only === 'archived') merged.title = prev[i].title;
   return prev.map((x, j) => (j === i ? merged : x));
 }
 
@@ -646,6 +649,25 @@ export function delegationWaiting(
   return null;
 }
 
+/** How kwnt starts the error of a hand-off that ended before its bot ever began. */
+const NOT_STARTED = 'not started: ';
+
+/**
+ * not-started-says-it-once: why a hand-off never began, read from its result message, whose whole text is then
+ * "{bot} didn't start “{task}”: {reason}." The card's status line says that reason, so the card doesn't draw the text
+ * under it as well. Null for any other result, and when the live record no longer tells the same (it ran again since).
+ */
+export function notStartedReason(
+  meta: Pick<DelegationMeta, 'kind' | 'specialist_name' | 'title' | 'status'>,
+  text: string,
+  live?: Pick<Delegation, 'status' | 'error'> | null,
+): string | null {
+  const head = `${meta.specialist_name} didn't start “${meta.title}”: `;
+  if (meta.kind !== 'delegation_result' || (live?.status ?? meta.status) !== 'failed' || !text.startsWith(head)) return null;
+  const why = text.slice(head.length).replace(/\.$/, '');
+  return why && (!live || live.error === NOT_STARTED + why) ? why : null;
+}
+
 /** The one-line status under a delegation card, from the live record when there is one. */
 export function delegationStatusLine(
   status: DelegationStatus,
@@ -657,6 +679,8 @@ export function delegationStatusLine(
     action?: string | null;
     /** For 'usage_limit': when it's back, on the person's clock ("16:42", "Wed 09:10"). */
     back?: string | null;
+    /** For a hand-off that never began: its result card, further down, gives the reason. */
+    reasonBelow?: boolean;
   } = {},
 ): string {
   switch (status) {
@@ -673,6 +697,7 @@ export function delegationStatusLine(
       if (opts.waiting === 'question') return `${specialist} needs your answer to finish`;
       return `${specialist} finished`;
     case 'failed':
+      if (opts.error?.startsWith(NOT_STARTED)) return `${specialist} didn't start${opts.reasonBelow ? '' : `: ${opts.error.slice(NOT_STARTED.length)}`}`;
       return opts.error ? `${specialist} couldn't finish: ${opts.error}` : `${specialist} couldn't finish`;
     case 'cancelled':
       return 'Stopped';
@@ -698,14 +723,16 @@ export async function request<T>(method: string, url: string, body?: unknown): P
   });
   if (!res.ok) {
     let message = res.status === 404 ? 'It no longer exists.' : `Request failed (HTTP ${res.status}).`;
+    let code: string | undefined;
     try {
       const data = await res.json();
       if (data && typeof data.error === 'string' && data.error) message = data.error;
+      if (data && typeof data.code === 'string') code = data.code;
     } catch {
       // no JSON body
     }
-    // The status rides along so callers can tell a 409 or 410 apart without matching wording.
-    throw Object.assign(new Error(message), { status: res.status });
+    // The status and the server's code ride along so callers can tell a 409 or 410 apart without matching wording.
+    throw Object.assign(new Error(message), { status: res.status, code });
   }
   if (res.status === 204) return undefined as T;
   return res.json();
