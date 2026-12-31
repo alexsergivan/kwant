@@ -57,6 +57,19 @@ pub struct MuteRow {
     pub until: Option<String>,
 }
 
+/// How long a finding that only informs stays in the open list, in hours.
+const INFORMS_HOURS: i64 = 24;
+/// Whether an open finding is (still) in the list, as SQL with one time to bind ([`informs_since`]):
+/// a spend spike or a send burst for [`INFORMS_HOURS`] after it happened, since an old one asks
+/// nothing of anybody; a key that went out or a steered send until somebody dismisses it. Decided
+/// when reading: no row is changed. watchdog-only-what-needs-a-look.
+const LISTED: &str = "(rule NOT IN ('spend_spike', 'send_burst') OR at > ?)";
+
+/// What [`LISTED`] binds at `now`.
+fn informs_since(now: DateTime<Utc>) -> String {
+    stamp(now - Duration::hours(INFORMS_HOURS))
+}
+
 /// Sends older than this are pruned: a burst is 10 minutes.
 const KEEP_SENDS_HOURS: i64 = 24;
 /// Turn costs older than this are pruned: the baseline is 14 days.
@@ -110,11 +123,11 @@ impl Database {
     /// Records `f` unless its bot has this rule muted at `f.at`, the same finding is already there
     /// (same dedupe key), or an open finding of the same bot and rule already shows the same
     /// evidence (a repeat in a later turn: watchdog-placeholders), in one statement. Once that one
-    /// is dismissed, a repeat opens a new finding. The new row's id, or `None` when nothing was
-    /// recorded.
-    pub async fn record_watchdog_finding(&self, f: &NewFinding) -> Result<Option<i64>, DbError> {
+    /// is dismissed or has left the list at `now` ([`LISTED`]), a repeat opens a new finding. The
+    /// new row's id, or `None` when nothing was recorded.
+    pub async fn record_watchdog_finding(&self, f: &NewFinding, now: DateTime<Utc>) -> Result<Option<i64>, DbError> {
         let at = stamp(f.at);
-        let done = sqlx::query(
+        let done = sqlx::query(&format!(
             "INSERT OR IGNORE INTO watchdog_findings
                 (kwant_id, rule, dedupe_key, at, turn_id, task_id, channel_id, direct_kwant_id, thread_id, evidence)
              SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
@@ -123,9 +136,9 @@ impl Database {
              )
              AND NOT EXISTS (
                 SELECT 1 FROM watchdog_findings
-                 WHERE kwant_id = ? AND rule = ? AND state = 'open' AND evidence = ?
+                 WHERE kwant_id = ? AND rule = ? AND state = 'open' AND evidence = ? AND {LISTED}
              )",
-        )
+        ))
         .bind(&f.kwant_id)
         .bind(&f.rule)
         .bind(&f.dedupe_key)
@@ -142,14 +155,16 @@ impl Database {
         .bind(&f.kwant_id)
         .bind(&f.rule)
         .bind(&f.evidence)
+        .bind(informs_since(now))
         .execute(&self.pool)
         .await?;
         Ok((done.rows_affected() > 0).then(|| done.last_insert_rowid()))
     }
 
-    /// Findings in `state` ("open" or "dismissed"), newest first, at most `limit`.
+    /// Findings in `state` ("open" or "dismissed"), newest first, at most `limit`. Open ones that
+    /// only inform leave after a day ([`LISTED`]).
     pub async fn watchdog_findings(&self, state: &str, limit: i64) -> Result<Vec<FindingRow>, DbError> {
-        let rows = sqlx::query_as::<_, FindingRow>(
+        let rows = sqlx::query_as::<_, FindingRow>(&format!(
             "SELECT f.id, f.kwant_id, f.rule, f.at, f.turn_id, f.task_id, f.channel_id, f.direct_kwant_id,
                     f.thread_id, f.evidence, f.state,
                     (SELECT m.id FROM messages m
@@ -162,11 +177,12 @@ impl Database {
                         AND julianday(m.created_at) >= julianday(f.at) - (1.0 / 86400.0)
                       ORDER BY julianday(m.created_at) ASC LIMIT 1) AS message_id
              FROM watchdog_findings f
-             WHERE f.state = ?
+             WHERE f.state = ? AND (f.state <> 'open' OR {LISTED})
              ORDER BY f.at DESC, f.id DESC
              LIMIT ?",
-        )
+        ))
         .bind(state)
+        .bind(informs_since(Utc::now()))
         .bind(limit)
         .fetch_all(&self.pool)
         .await?;
