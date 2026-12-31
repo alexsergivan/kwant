@@ -481,6 +481,8 @@ mod tests {
         // An old file unpacked just now: its own time says years ago
         let old = std::fs::File::create(path.join("deep/er/old.txt")).unwrap();
         old.set_modified(SystemTime::now() - HOUR * 24 * 365).unwrap();
+        // Windows doesn't move a folder while a file in it is open
+        drop(old);
         last_turn_was(&root, "chat-a", HOUR * 40);
         assert_eq!(sweep(&root, SystemTime::now(), |_| false), 0);
         assert!(path.join("deep/er/old.txt").exists());
