@@ -22,7 +22,7 @@ import { SheetHandle } from './SheetHandle';
 const PAGE_STEP = 8;
 const TYPEAHEAD_MS = 500;
 const focusRing = 'focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300';
-export const PRIMARY_BUTTON = `bg-sky-600 hover:bg-sky-700 text-white font-semibold ${focusRing}`;
+export const PRIMARY_BUTTON = `bg-sky-600 hover:bg-sky-700 text-white font-semibold kw-focus`;
 export const GHOST_BUTTON = `bg-overlay hover:bg-zinc-800 border border-zinc-700 text-zinc-100 ${focusRing}`;
 
 /**
@@ -193,8 +193,9 @@ export function SelectPopover({
           <span className="flex-1 truncate">
             <Kbd>↑↓</Kbd> move · <Kbd>Enter</Kbd> {multiple ? 'done' : 'pick'} · <Kbd>Esc</Kbd> close
           </span>
+          {/* The bar cuts off a ring around this button, so its ring is inside, and white: violet on violet can't be seen. */}
           {multiple && (
-            <button type="button" onClick={() => onPick([...chosen].sort((a, b) => a - b))} className={`h-6 px-2 rounded-md text-meta ${PRIMARY_BUTTON}`}>
+            <button type="button" onClick={() => onPick([...chosen].sort((a, b) => a - b))} className={`h-6 px-2 rounded-md text-meta ${PRIMARY_BUTTON} focus-visible:-outline-offset-4 focus-visible:outline-white`}>
               Done
             </button>
           )}

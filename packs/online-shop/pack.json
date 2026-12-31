@@ -35,16 +35,8 @@
     {
       "id": "email",
       "label": "Connect email",
-      "why": "So Orders and Reviews can read customer questions, order and shipping emails, and review alerts. Read-only (IMAP).",
+      "why": "So Orders and Reviews can read customer questions, order and shipping emails, and review alerts. Connect Gmail or Outlook; drafts are saved there, still unsent.",
       "required": true,
-      "opens": "loose_ends_imap",
-      "done_when": "An IMAP source in Loose ends checks OK"
-    },
-    {
-      "id": "mail_app",
-      "label": "Connect Gmail or Outlook",
-      "why": "Drafts are saved in your mail app, still unsent.",
-      "required": false,
       "opens": "connections",
       "done_when": "A Gmail or Outlook app connection is active"
     }

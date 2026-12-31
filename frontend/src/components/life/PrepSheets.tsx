@@ -229,7 +229,7 @@ export const NotNowMenu: React.FC<{ card: PrepCard; disabled?: boolean; onPick: 
     setOpen(false);
     onPick(u);
   };
-  const item = 'flex min-h-11 w-full items-center gap-2.5 rounded-[var(--kw-r-sm)] px-3 text-left text-ui text-ink hover:bg-sunken focus-visible:bg-sunken focus-visible:outline-none sm:min-h-9';
+  const item = 'flex min-h-11 w-full items-center gap-2.5 rounded-[var(--kw-r-sm)] px-3 text-left text-ui text-ink hover:bg-sunken focus-visible:bg-sunken focus-visible:-outline-offset-2 sm:min-h-9';
   return (
     <div ref={wrap} className={`relative ${className}`}>
       <button

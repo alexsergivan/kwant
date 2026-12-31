@@ -433,7 +433,7 @@ export const SearchModal: React.FC<{
           onKeyDown={onKeyDown}
           className="kw-dialog-panel bg-zinc-900 border border-zinc-800 rounded-2xl max-w-xl w-full max-h-[86vh] flex flex-col text-zinc-100 shadow-2xl overflow-hidden"
         >
-          <div className="flex items-center gap-2 px-3 sm:px-4 border-b border-zinc-800">
+          <div className="flex items-center gap-2 px-3 sm:px-4 border-b border-zinc-800 has-[input:focus-visible]:border-sky-500">
             {loading || extraLoading ? (
               <Loader2 size={16} className="text-zinc-500 animate-spin motion-reduce:animate-none shrink-0" aria-hidden="true" />
             ) : (

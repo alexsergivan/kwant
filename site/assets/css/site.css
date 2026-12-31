@@ -88,6 +88,9 @@ dialog.reel-dialog::backdrop { background: rgba(13, 10, 31, 0.86); }
 .reel-close:hover { border-color: var(--v6); }
 .reel-frame { position: relative; background: #000; aspect-ratio: 16 / 9; max-height: calc(94vh - 64px); }
 .reel-frame video { display: block; width: 100%; height: 100%; object-fit: contain; }
+.reel-note { margin: 0; padding: 8px 16px; font: 14px/1.45 var(--sans); color: var(--dim); }
+dialog.reel-dialog[data-mode="reel"] .reel-frame { width: 100%; max-height: calc(94vh - 124px); }
+dialog.reel-dialog[data-mode="clip"] .reel-note { display: none; }
 .reel-play { position: absolute; inset: 0; margin: auto; width: 88px; height: 88px; display: grid; place-items: center; border: 2px solid var(--line-2); background: rgba(21, 17, 46, .9); color: var(--v9); cursor: pointer; }
 .reel-play[hidden] { display: none; }
 .reel-play:hover { border-color: var(--v6); }

@@ -392,7 +392,7 @@ const NamesQ: React.FC<{ people: string[]; onChange: (p: string[]) => void }> = 
     setDraft('');
   };
   return (
-    <div className="flex flex-wrap items-center gap-2 rounded-xl border border-hairline-strong bg-surface-main p-2">
+    <div className="flex flex-wrap items-center gap-2 rounded-xl border border-hairline-strong bg-surface-main p-2 has-[input:focus-visible]:border-sky-400">
       <span className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-hairline-strong bg-surface-raised px-2.5 text-body text-zinc-100 sm:min-h-8 sm:text-ui">
         <ModernAvatar role="traveler" name="You" size={20} modelBadge={false} face="plain" />
         You

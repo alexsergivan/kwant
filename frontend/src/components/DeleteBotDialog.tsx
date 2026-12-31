@@ -153,7 +153,7 @@ export const DeleteBotDialog: React.FC<DeleteBotDialogProps> = ({ kwant, busy, o
             onClick={doDelete}
             disabled={!!blocked || deleting}
             title={blocked ?? undefined}
-            className={`${btn} text-bad bg-bad-soft hover:bg-bad/25 focus-visible:outline-bad`}
+            className={`${btn} text-bad bg-bad-soft kw-hover-bad focus-visible:outline-bad`}
           >
             {deleting ? <Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <Trash2 size={13} aria-hidden="true" />}
             {deleting ? 'Deleting…' : `Delete ${kwant.name}`}

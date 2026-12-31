@@ -135,8 +135,8 @@ const btnBase =
   'inline-flex items-center justify-center gap-1.5 rounded-xl px-3.5 min-h-[36px] max-md:min-h-[44px] text-meta font-semibold transition-colors kw-focus disabled:cursor-not-allowed';
 const btnApprove = `${btnBase} bg-accent-gradient kw-hover-deepen text-white aria-disabled:opacity-[.42] aria-disabled:cursor-not-allowed`;
 const btnQuiet = `${btnBase} border border-hairline-strong bg-ink/[0.03] text-zinc-200 hover:bg-ink/[0.08] disabled:opacity-50`;
-const btnRose = `${btnBase} border border-bad/40 bg-bad/[0.06] text-bad hover:bg-bad/[0.12] disabled:opacity-50`;
-const btnRoseFill = `${btnBase} bg-bad-soft text-bad hover:bg-bad/25 disabled:opacity-50`;
+const btnRose = `${btnBase} border border-bad/40 bg-bad/[0.06] text-bad kw-hover-bad disabled:opacity-50`;
+const btnRoseFill = `${btnBase} bg-bad-soft text-bad kw-hover-bad disabled:opacity-50`;
 const btnAllow = `${btnBase} bg-ok-soft text-ok font-semibold hover:bg-ok/25 disabled:opacity-50`;
 const spin = 'motion-safe:animate-spin';
 

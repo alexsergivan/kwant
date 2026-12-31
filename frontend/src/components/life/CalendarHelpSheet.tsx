@@ -54,13 +54,16 @@ export function CalendarHelpSheet({ phone, onClose, start = 'google' }: { phone:
   const panel = useRef<HTMLDivElement>(null);
   const tabs = useRef<Array<HTMLButtonElement | null>>([]);
 
+  // The newest one, so that a new drawing doesn't run the effect below again: it moves the focus, and gives it back when the sheet closes.
+  const close = useRef(onClose);
+  close.current = onClose;
   useEffect(() => {
     const opener = document.activeElement as HTMLElement | null;
     panel.current?.querySelector<HTMLElement>('[data-sheet-title]')?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
-        onClose();
+        close.current();
         return;
       }
       // Focus stays inside the sheet: Tab from the last control goes to the first, Shift+Tab the other way.
@@ -84,7 +87,7 @@ export function CalendarHelpSheet({ phone, onClose, start = 'google' }: { phone:
       document.removeEventListener('keydown', onKey, true);
       opener?.focus?.();
     };
-  }, [onClose]);
+  }, []);
 
   const slide = useSheetSlide(panel, phone, onClose);
 

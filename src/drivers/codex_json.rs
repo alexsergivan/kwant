@@ -23,7 +23,8 @@ pub struct CodexStream {
     /// The turn's errors, one per line, retries left out.
     pub errors: String,
     /// An item that is neither the reply, reasoning, an error nor a tool kwnt knows (a tool a
-    /// later codex adds, say): counted as a tool by [`CodexStream::used_tools`].
+    /// later codex adds, say), or a tool without an id: counted as a tool by
+    /// [`CodexStream::used_tools`], and told once ([`RuntimeEvent::UnknownStep`]).
     unknown_items: bool,
     /// Each open `todo_list` item: the id of the plan call that shows its newest list, and how
     /// many lists came before it.
@@ -146,9 +147,11 @@ impl CodexStream {
         }
         if matches!(v["type"].as_str(), Some("item.started" | "item.updated" | "item.completed"))
             && !matches!(item["type"].as_str(), Some("agent_message" | "reasoning" | "error"))
-            && as_tool(item).is_none()
+            && (id.is_empty() || as_tool(item).is_none())
+            && !std::mem::replace(&mut self.unknown_items, true)
         {
-            self.unknown_items = true;
+            let kind = item["type"].as_str().unwrap_or("unknown").chars().take(60).collect();
+            events.push(RuntimeEvent::UnknownStep { kind });
         }
         match v["type"].as_str() {
             Some("error") => self.keep_error(v["message"].as_str().unwrap_or_default()),
@@ -203,8 +206,11 @@ mod tests {
         s.line(r#"{"type":"item.completed","item":{"id":"m","type":"agent_message","text":"hi"}}"#);
         s.line(r#"{"type":"turn.completed","usage":{}}"#);
         assert!(!s.used_tools());
-        s.line(r#"{"type":"item.started","item":{"id":"x","type":"image_view","path":"/etc/passwd"}}"#);
+        let view = r#"{"type":"item.started","item":{"id":"x","type":"image_view","path":"/etc/passwd"}}"#;
+        let told = s.line(view);
+        assert!(matches!(told.as_slice(), [RuntimeEvent::UnknownStep { kind }] if kind == "image_view"), "{told:?}");
         assert!(s.used_tools(), "a new kind of item fails closed");
+        assert!(s.line(view).is_empty(), "told once");
     }
 
     fn kinds(events: &[RuntimeEvent]) -> Vec<String> {

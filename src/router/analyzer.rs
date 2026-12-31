@@ -16,7 +16,7 @@
 //! really answering). It also feeds the router: a plan with an image, a link or a change never
 //! runs on the fast tier ([`effort_floor`]).
 
-use super::delivery::{keyword_plan, Deliverable, DeliveryPlan, PlanSource, Show};
+use super::delivery::{ideas_want_mockups, keyword_plan, Deliverable, DeliveryPlan, PlanSource, Show};
 use serde::Deserialize;
 use std::time::Duration;
 
@@ -62,7 +62,8 @@ else, exactly this shape:\n{\"kind\": \"ideas\" | \"visual\" | \"change\" | \"ex
 \"show\": [\"image\" | \"link\" | \"table\" | \"file\" | \"video\" | \"text\", ...], \"who\": [{\"bot\": \
 \"<a bot id from TEAM>\", \"part\": \"<that bot's part, under 25 words>\"}], \"done_when\": [\"<a plain \
 check anyone can see in the chat, under 15 words>\", ...]}\n\nRules:\n- ideas: the person wants options \
-to choose from: show an image (a mockup per idea) and text.\n- visual: they want to see something: show \
+to choose from: show text, plus an image (a mockup per idea) only when they are about something people \
+look at, like a page, a feature, an app or a logo.\n- visual: they want to see something: show \
 an image, every time.\n- change: they want something made or fixed: show a link (the PR or page), plus \
 an image if it changes what people see.\n- explain: a question: text, plus an image or table when the \
 answer is about how something looks or compares.\n- other: greetings, thanks and go-aheads.\n- The \
@@ -303,13 +304,15 @@ pub enum Refused {
 
 /// The plan in the model's `answer`, checked against `input`: the exact schema, bots only from the
 /// team (by id, or by name when the model used one), every text clipped. A kind's must-haves are
-/// kept whatever the model said: ideas and visual always show an image, a change a link.
+/// kept whatever the model said: a visual always shows an image, a change a link. Ideas get theirs
+/// in [`plan`].
 pub fn parse_plan(answer: &str, input: &Input) -> Result<DeliveryPlan, Refused> {
     let obj = json_object(answer).ok_or(Refused::NoJson)?;
     let raw: RawPlan = serde_json::from_str(&obj).map_err(|_| Refused::BadShape)?;
     let defaults = DeliveryPlan::for_kind(raw.kind, PlanSource::Analyzer);
     let mut show: Vec<Show> = Vec::new();
-    for s in raw.show.into_iter().chain(defaults.show.iter().copied().filter(|s| *s != Show::Text)) {
+    let must = defaults.show.iter().copied().filter(|s| *s != Show::Text && raw.kind != Deliverable::Ideas);
+    for s in raw.show.into_iter().chain(must) {
         if !show.contains(&s) && show.len() < MAX_SHOW {
             show.push(s);
         }
@@ -352,6 +355,11 @@ pub fn learn(mut plan: DeliveryPlan, notes: &[Note]) -> DeliveryPlan {
     }
     let Some(newest) = notes.iter().take(MAX_NOTES).find(|n| n.kind == plan.kind) else { return plan };
     if let (Outcome::Miss, Some(wanted)) = (newest.outcome, newest.wanted) {
+        // Ideas come with a picture when they are about something to look at ([`settle_ideas`]): a
+        // "show me" after ideas for a page adds none to a dinner idea
+        if plan.kind == Deliverable::Ideas && wanted == Show::Image {
+            return plan;
+        }
         if !plan.show.contains(&wanted) {
             plan.show.insert(0, wanted);
             plan.show.truncate(MAX_SHOW);
@@ -396,6 +404,25 @@ impl Why {
     }
 }
 
+/// Whether a model's Ideas plan comes with mockups: the same rule as the keyword plan's
+/// ([`ideas_want_mockups`]), whatever the model said. Only when no keyword read the message
+/// (`keyword` is Other: another language) does the model's own `show` decide.
+fn settle_ideas(mut plan: DeliveryPlan, input: &Input, keyword: &DeliveryPlan) -> DeliveryPlan {
+    let recent: Vec<&str> = input.recent.iter().filter(|(who, _)| who == "person").map(|(_, text)| text.as_str()).collect();
+    let mockups = match keyword.kind {
+        Deliverable::Other => plan.wants_picture(),
+        _ => ideas_want_mockups(&input.message, &recent),
+    };
+    if !mockups {
+        return plan.without_mockups();
+    }
+    if !plan.wants_picture() {
+        plan.show.insert(0, Show::Image);
+        plan.show.truncate(MAX_SHOW);
+    }
+    plan
+}
+
 /// Whether `message` only greets, thanks or acknowledges ("hi team!", "thanks!", "lgtm", "ok, see
 /// you tomorrow"), so there is nothing for the model to plan. Anything else is asked, keyword match
 /// or not: the analyzer is for what keywords miss ("the export is slow", "Покажи мне макет").
@@ -429,6 +456,7 @@ pub async fn plan(
         Ok(Err(_)) => (keyword, Why::Failed),
         Ok(Ok(answer)) => match parse_plan(&answer, input) {
             Ok(p) => {
+                let p = if p.kind == Deliverable::Ideas { settle_ideas(p, input, &keyword) } else { p };
                 let firm = keyword.firm && keyword.kind == p.kind;
                 (DeliveryPlan { firm, ..p }, Why::Analyzer)
             }
@@ -801,6 +829,56 @@ mod tests {
         assert!(never.asked.lock().unwrap().is_empty());
     }
 
+    /// a-dinner-idea-is-no-picture: a model's ideas follow the keyword plan's rule, whatever the
+    /// model said to show, and a "show me" after ideas for a page adds no picture to a dinner idea.
+    #[tokio::test]
+    async fn a_models_ideas_come_with_mockups_only_for_something_to_look_at() {
+        let image = r#"{"kind":"ideas","show":["image","text"],"done_when":["one mockup per idea is shared"]}"#;
+        let text = r#"{"kind":"ideas","show":["text"],"done_when":["the ideas are in the reply"]}"#;
+        let team = r#"{"kind":"ideas","show":["image"],"who":[{"bot":"b-front","part":"a"},{"bot":"b-growth","part":"b"}]}"#;
+        let stub = Stub::new(vec![
+            ("dinner idea", image.into()),
+            ("cook tonight", image.into()),
+            ("names", team.into()),
+            ("any other ideas", text.into()),
+            ("landing page", text.into()),
+            ("ужина", text.into()),
+            ("главной", image.into()),
+        ]);
+        let missed = Note { kind: Deliverable::Ideas, outcome: Outcome::Miss, wanted: Some(Show::Image), shown: vec![Show::Text] };
+        for (msg, want) in [
+            ("Every morning at 7, can you post the weather and a dinner idea here?", false),
+            ("What should I cook tonight?", false),
+            ("Suggest names for the new app", false),
+            ("Any ideas for the landing page?", true),
+            // Another language: no keyword reads it, so the model's own word counts
+            ("Идеи для ужина", false),
+            ("Идеи для главной страницы", true),
+        ] {
+            for notes in [vec![], vec![missed.clone()]] {
+                let i = Input { notes, ..input(msg) };
+                let (p, why) = plan(Some(&stub), &i, keyword_plan(msg, &[]), WAIT).await;
+                assert_eq!((p.kind, why, p.wants_picture()), (Deliverable::Ideas, Why::Analyzer, want), "{msg}: {p:?}");
+                assert_eq!(p.source, PlanSource::Analyzer, "{msg}");
+                let block = expects_block(&p, "b-front", &name_of);
+                assert_eq!(block.contains("mockup"), want, "{msg}: {block}");
+                // A team still gets its parts; one bot alone gets nothing to follow
+                assert_eq!(block.is_empty(), !want && p.who.is_empty(), "{msg}: {block}");
+                assert_eq!(block.contains("Your teammates' parts:"), !p.who.is_empty(), "{msg}: {block}");
+            }
+        }
+        // What bare ideas are about is in the person's message before, never in a bot's
+        for (who, want) in [("person", true), ("Frontend", false)] {
+            let i = Input { recent: vec![(who.into(), "The landing page feels empty".into())], ..input("any other ideas?") };
+            let (p, _) = plan(Some(&stub), &i, keyword_plan("any other ideas?", &[]), WAIT).await;
+            assert_eq!(p.wants_picture(), want, "{who}");
+        }
+        // Without a model the note adds no picture either
+        let dinner = "give me a dinner idea";
+        let i = Input { notes: vec![missed], ..input(dinner) };
+        assert_eq!(plan(None, &i, keyword_plan(dinner, &[]), WAIT).await.0, keyword_plan(dinner, &[]));
+    }
+
     /// #474 round 4 (F1): the model decides what to deliver, the person's words decide whether a
     /// miss continues. A model plan is firm only when the keyword plan is firm and of its kind.
     #[tokio::test]
@@ -847,7 +925,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(p.who, vec![("b-front".to_string(), "a".to_string()), ("b-growth".to_string(), "b".to_string())]);
-        assert!(p.show.contains(&Show::Image), "ideas always show an image");
+        assert_eq!(p.show, vec![Show::Text], "whether ideas show an image is `plan`'s to say");
         assert_eq!(p.done_when, DeliveryPlan::for_kind(Deliverable::Ideas, PlanSource::Analyzer).done_when);
         let c = parse_plan(r#"{"kind":"change","show":["text"]}"#, &i).unwrap();
         assert!(c.show.contains(&Show::Link), "a change always shows a link");
