@@ -72,7 +72,12 @@ function strip(t, asks, props = {}) {
     scroller: () => q('[data-strip-line]').closest('.overflow-y-auto'),
   };
 }
-const settle = () => new Promise((r) => setTimeout(r, 10));
+/** Until the strip shows its error, however long a busy machine takes. The limit is only for an error that never comes. */
+const settle = async (ms = 10_000) => {
+  for (const end = Date.now() + ms; !document.querySelector('[data-strip-error]'); await new Promise((r) => setTimeout(r, 5))) {
+    assert.ok(Date.now() < end, `the strip showed no error within ${ms / 1000} s`);
+  }
+};
 const tabStops = (s) => [...s.box().querySelectorAll('*')].filter((e) => e.tabIndex >= 0 && !e.disabled);
 
 test('only the text scrolls: the heading and the buttons are outside the scroller', (t) => {
@@ -115,7 +120,8 @@ test('an ask that comes after the strip was empty: the fade still follows the sc
 test('a new error comes into view inside the text, and the chat and the focus stay', async (t) => {
   page.text = 400;
   const s = strip(t, [marked()], { phone: true, onAction: async () => { throw new Error('no'); } });
-  s.action().focus();
+  // Not on the pressed button: it is off while it sends, and a page takes the focus from a button that is off at its next frame.
+  s.dismiss().focus();
   s.action().click();
   await settle();
   const err = s.q('[data-strip-error]');
@@ -124,7 +130,8 @@ test('a new error comes into view inside the text, and the chat and the focus st
   assert.ok(err.getBoundingClientRect().bottom <= view.bottom && err.getBoundingClientRect().top >= view.top);
   assert.equal(s.scroller().scrollTop, 400 - 204);
   assert.equal(movedPage, 0);
-  assert.equal(document.activeElement, s.action());
+  // Not assert.equal: when it fails it prints both elements with the whole page behind them, for a minute, until memory runs out.
+  assert.ok(document.activeElement === s.dismiss(), 'the focus stays where it was');
 });
 
 test('an error taller than the room for the text shows its start, below the 12 px fade', async (t) => {
@@ -183,7 +190,10 @@ test('guard: a short ask gets no fade, no name and no extra Tab stop', (t) => {
     const s = strip(t, [marked()], { phone });
     assert.equal(s.q('[data-more-below="true"]'), null);
     assert.equal(s.q('[role="group"]'), null);
-    assert.deepEqual(tabStops(s), [s.dismiss(), s.action()]);
+    const stops = tabStops(s); // not deepEqual: when that fails it prints React's whole tree
+    assert.equal(stops.length, 2);
+    assert.equal(stops[0], s.dismiss());
+    assert.equal(stops[1], s.action());
   }
 });
 
@@ -197,7 +207,7 @@ test('guard: other asks keep their button widths, and so does a desktop', (t) =>
   for (const b of [wide.dismiss(), wide.action()]) assert.doesNotMatch(b.className, /flex-1|flex-\[|px-2/);
 });
 
-test('guard: with Stop as a third button, a small phone keeps the widths: a whole icon would push “Mark handled” out of its button', (t) => {
+test('guard: with Stop as a third button, no width is set for a smaller phone alone: there the main button has its own row', (t) => {
   const ui = strip(t, [item()], { phone: true, waitTurn: { bot: 'ben', onStop: () => {} } });
   assert.ok(ui.q('[data-strip-stop]'), 'Stop is there');
   for (const el of [ui.dismiss(), ui.dismiss().querySelector('svg'), ui.action()]) assert.doesNotMatch(el.getAttribute('class'), /max-\[389px\]/);

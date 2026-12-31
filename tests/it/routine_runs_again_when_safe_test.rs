@@ -2,12 +2,14 @@
 //! any other step, or with a card still open, it runs once, and the person hears once what to do.
 
 use crate::common::*;
-use crate::stuck_routine_says_went_silent_test::{runs, told, with_autofix};
+use crate::stuck_routine_says_went_silent_test::{running, runs, told, with_autofix};
+use crate::stuck_work_says_check_first_test::STOPPED;
 use axum::http::StatusCode;
 use kwnt::db::continuity::RoutineRun;
 use kwnt::db::spaces::SpaceId;
 use kwnt::server::missions::listener;
 use kwnt::server::run_again::{check_first, CHECK_FIRST};
+use kwnt::server::spend_stop;
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
 
@@ -268,6 +270,72 @@ async fn a_continuation_that_ends_in_an_error_fails_the_run() {
     assert_eq!(runs[0].error, Some(format!("the bot's turn failed: {EARLY}")));
     let all = messages(&env, &env.a).await;
     assert!(all.iter().any(|m| m.text.contains("partial rascont")), "the first half stays in the chat: {all:#?}");
+}
+
+// The one continuation after the model-call limit, ended by something else than an engine's error
+
+/// The start of kwant's prompt for that continuation.
+const OUT_OF_CALLS: &str = "[kwnt: your last turn stopped at the limit of model calls";
+
+/// How often the engine was asked to continue the turn with `marker`.
+fn continued(marker: &str) -> usize {
+    invocations_with(marker).iter().filter(|p| p.contains(OUT_OF_CALLS)).count()
+}
+
+/// The first half, as it stands in bot A's chat.
+async fn first_half_stays(env: &Env, tag: &str) {
+    let all = messages(env, &env.a).await;
+    assert!(all.iter().any(|m| m.text.contains(&format!("partial {tag}"))), "the first half stays in the chat: {all:#?}");
+}
+
+/// The engine returned no error of its own, it just died: the run has only half its work all the same.
+#[tokio::test]
+async fn a_continuation_whose_model_died_fails_the_run() {
+    let env = with_autofix().await;
+    env.state.db.set_setting(kwnt::server::missions::autofix::SETTING, "off").await.unwrap();
+    let id = start(&env, "Write the digest RASHALF CAPDIES:rashalf").await;
+    let runs = runs(&env, &id, 1).await;
+    assert_eq!(statuses(&runs), ["error"], "{runs:?}");
+    assert!(runs[0].error.as_deref().is_some_and(|e| e.contains(DIED)), "{runs:?}");
+    assert_eq!(continued("RASHALF"), 1);
+    first_half_stays(&env, "rashalf").await;
+}
+
+/// Today's spending stop comes down while the first half is written: the continuation never runs,
+/// and that is no failure of the run.
+#[tokio::test]
+async fn a_continuation_held_by_the_spending_stop_does_not_fail_the_run() {
+    let env = with_autofix().await;
+    let rx = env.state.event_sender.subscribe();
+    let id = start(&env, "Write the digest RASHELD SLEEPONCE:rasheld:2500 CAPPED:rasheld").await;
+    wait_for("the engine to be asked", || async { !invocations_with("RASHELD").is_empty() }).await;
+    env.state.db.set_setting(spend_stop::SETTING_TOKENS, "1000").await.unwrap();
+    spend_stop::book(&env.state, 1000, None).await;
+    assert!(spend_stop::status(&env.state).await.stopped);
+    let runs = runs(&env, &id, 1).await;
+    assert_eq!(statuses(&runs), ["ok"], "{runs:?}");
+    assert!(runs[0].error.is_none(), "{runs:?}");
+    assert_eq!(continued("RASHELD"), 0, "the stop held it");
+    first_half_stays(&env, "rasheld").await;
+    assert!(told(rx).is_empty(), "no notice that it failed");
+}
+
+/// The person's Stop ends the run as their choice: no notice, nothing in Needs you, no second run.
+#[tokio::test]
+async fn a_continuation_the_person_stops_ends_the_run_as_stopped() {
+    let env = with_autofix().await;
+    let rx = env.state.event_sender.subscribe();
+    let id = start(&env, "Write the digest RASSTOP CAPHANGS:rasstop").await;
+    wait_for("the continuation", || async { continued("RASSTOP") == 1 }).await;
+    let turn = running(&env).await;
+    let (s, v) = call(&env.app, "POST", "/api/chat/cancel", Some(json!({"turn_id": turn}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let runs = runs(&env, &id, 1).await;
+    assert_eq!(statuses(&runs), ["error"], "{runs:?}");
+    assert_eq!(runs[0].error.as_deref(), Some(STOPPED));
+    first_half_stays(&env, "rasstop").await;
+    assert!(told(rx).is_empty(), "no notice that it failed");
+    assert!(needs_you(&env, &runs[0].id).await.is_empty());
 }
 
 #[tokio::test]

@@ -116,14 +116,14 @@ test("the strip's words: kind, hint, the button's name and the error lines (desi
   assert.equal(m.failLine('dismiss', 'not yours', 'Quant'), 'Couldn’t mark it handled.');
 });
 
-test('asks here: only the open chat (thread, channel or direct), oldest first, minus cleared', () => {
+test('asks here: only the open chat (thread, channel or direct), in the row’s order, minus cleared', () => {
   const a = item('approval', { id: 'a', timestamp: '2026-11-15T17:41:00Z' });
   const t = item('question', { id: 't', link: link({ thread_id: 'th' }) });
   const c = item('question', { id: 'c', link: link({ channel_id: 'ch' }) });
   const w = item('watch', { id: 'w', timestamp: '2026-11-15T17:50:00Z' });
   const sign = item('connection', { id: 'x' });
   const all = [a, stopped, t, c, w, sign];
-  assert.deepEqual(m.asksHere(all, { direct: 'quant' }).map((i) => i.id), ['w1', 'a', 'w'], 'a sign-in to redo stays in the Inbox');
+  assert.deepEqual(m.asksHere(all, { direct: 'quant' }).map((i) => i.id), ['a', 'w1', 'w'], 'a sign-in to redo stays in the Inbox');
   assert.deepEqual(m.asksHere(all, { thread: 'th', kwant: 'quant' }).map((i) => i.id), ['t']);
   assert.deepEqual(m.asksHere(all, { channel: 'ch' }).map((i) => i.id), ['c']);
   assert.deepEqual(m.asksHere(all, { direct: 'other' }), []);
@@ -696,7 +696,8 @@ test('29w: App passes stripOnlyApproval; ChatView keeps approvalCardInView from 
   assert.match(check, /setApprovalCardInView\(buttonsVisible\)/);
   // errors-said-once B3 added the held-push half (onlyHold / holdInView / followingHold) to the same call;
   // #1798 ORs in gaveUpInChat (the gave-up notice in the chat already carries Update key and Retry).
-  assert.match(chat, /const stripAside = stripStepsAside\(\{\s*strip: !!needsYouStrip,\s*onlyApproval: stripOnlyApproval,\s*cardInView: approvalCardInView,\s*followingCard,\s*onlyHold: !!stripHoldCard,\s*holdInView,\s*followingHold,\s*\}\)(?: \|\| gaveUpInChat)?;/);
+  // holdSettling: a held push the person let go, whose ask is about to close.
+  assert.match(chat, /const stripAside = stripStepsAside\(\{\s*strip: !!needsYouStrip,\s*onlyApproval: stripOnlyApproval,\s*cardInView: approvalCardInView,\s*followingCard,\s*onlyHold: !!stripHoldCard(?: \|\| holdSettling)?,\s*holdInView(?:: holdInView \|\| holdSettling)?,\s*followingHold,\s*\}\)(?: \|\| gaveUpInChat)?;/);
   // Round 3 (Rigel): followingCard comes from the same measurement, after onScroll has updated stickRef.
   assert.match(check, /setFollowingCard\(stickRef\.current && rows\.length > 0\)/);
   // Kept mounted (no re-enter animation, its state stays) and hidden at once: no new motion.

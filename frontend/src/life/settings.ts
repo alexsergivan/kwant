@@ -4,6 +4,7 @@
 // make no network call, so a merge shows nothing. Tests and the screenshot harness replace `lifeSettingsSource`.
 
 import { personFetch } from '../auth';
+import { needsBitwardenFrom } from '../passwordStore';
 
 /** The seven kinds Settings › Life can turn off (`life_kind_prefs.never`), in the design's order. */
 export const LIFE_KINDS = ['trip', 'birthday_mine', 'birthday_theirs', 'appointment', 'renewal', 'return_by', 'parked'] as const;
@@ -56,8 +57,12 @@ export interface LifeSource {
 
 export class LifeApiError extends Error {
   /** `reason` is S2's `code` (`bad_quiet_max`, `vault_locked`, …); older routes send `reason`. */
-  constructor(message: string, readonly status: number, readonly reason: string | null = null) {
+  constructor(message: string, readonly status: number, readonly reason: string | null = null, readonly canAccept = false) {
     super(message);
+  }
+  /** The server wants a choice before it keeps this here; `canAccept`: the person may keep it here anyway. */
+  get needsBitwarden() {
+    return this.reason === 'needs_bitwarden';
   }
   get locked() {
     return this.status === 423 || this.reason === 'vault_locked';
@@ -74,6 +79,8 @@ async function call<T>(url: string, method = 'GET', body?: unknown): Promise<T> 
   if (res.status === 204) return undefined as T;
   const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
   if (!res.ok) {
+    const needs = needsBitwardenFrom(res.status, data);
+    if (needs) throw new LifeApiError(needs.message, res.status, 'needs_bitwarden', needs.can_accept);
     // S2 errors are {error, code}; S4 may still send {error, reason}.
     const reason = typeof data?.code === 'string' ? data.code : typeof data?.reason === 'string' ? data.reason : null;
     const msg = res.status === 403 ? ONLY_YOU : typeof data?.error === 'string' && data.error ? data.error : res.status === 423 ? VAULT_LOCKED : 'That didn’t work. Try again in a moment.';
@@ -83,6 +90,12 @@ async function call<T>(url: string, method = 'GET', body?: unknown): Promise<T> 
 }
 
 export const ONLY_YOU = 'Only you can change Life, from your own sign-in.';
+/** The choice before a calendar link is kept on this server: why, and that the link isn't lost. */
+export const CALENDAR_SAVE_WHY =
+  'Some bots here run commands without asking, so one of them could read a link saved on this server. With it, anyone can see this calendar, until you reset the link in your calendar.';
+export const CALENDAR_STAYS = 'Your link stays in this form until it’s saved. Nothing was saved yet.';
+export const CONTACTS_SAVE_WHY = 'Some bots here run commands without asking, so one of them could read a contacts file saved on this server.';
+export const CONTACTS_STAY = 'Your file waits here until it’s saved. Nothing was saved yet.';
 export const VAULT_LOCKED = 'Unlock the vault first. Nothing was forgotten.';
 
 /** Fills what an older or partial server leaves out, so the screen reads one shape. */
@@ -122,7 +135,8 @@ export const lifeSettingsSource = {
     const r = await call<{ sources?: LifeSource[] }>(`/api/life/sources?space=${enc(space)}`);
     return Array.isArray(r?.sources) ? r.sources : [];
   },
-  async addSource(space: string, body: { kind: 'ics'; url: string } | { kind: 'vcard'; text: string; name: string }): Promise<LifeSource> {
+  /** `accept_risk`: the person chose to keep it on this server although some bot runs without asking. */
+  async addSource(space: string, body: ({ kind: 'ics'; url: string } | { kind: 'vcard'; text: string; name: string }) & { accept_risk?: true }): Promise<LifeSource> {
     return call<LifeSource>(`/api/life/sources?space=${enc(space)}`, 'POST', body);
   },
   async removeSource(space: string, id: string): Promise<void> {

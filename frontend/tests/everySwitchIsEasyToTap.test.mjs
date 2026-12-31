@@ -80,8 +80,9 @@ describe('every on/off switch on a phone', { skip, concurrency: 4 }, () => {
     [app, browser] = await Promise.all([buildSwitches(), chromium.launch({ executablePath: chrome, args: ['--no-sandbox'] })]);
   });
   after(async () => {
-    const errors = (await Promise.all(Object.values(opened))).flatMap((p) => p.errors);
-    await browser?.close();
+    let errors;
+    // Also when a page didn't open: a browser left open keeps this file from ever ending.
+    try { errors = (await Promise.all(Object.values(opened))).flatMap((p) => p.errors); } finally { await browser?.close(); }
     assert.deepEqual(errors, []);
   });
 

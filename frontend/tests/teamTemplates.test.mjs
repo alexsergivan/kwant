@@ -204,13 +204,119 @@ test('needs: each opener reads its own state; open count adds "Add an account" w
   const ctx = { canRun: true, imap: { state: 'none' }, apps: [], repo: { state: 'none' }, needsDone: [] };
   const email = inbox.needs.find((n) => n.id === 'email');
   assert.equal(m.needView(email, ctx).state, 'req');
-  assert.equal(m.needView(email, { ...ctx, imap: { state: 'checking', detail: 'mail.example.com' } }).text, 'Checking mail.example.com…');
-  assert.equal(m.needView(email, { ...ctx, imap: { state: 'ok', detail: 'ops@mail.example.com' } }).state, 'done');
-  assert.equal(m.needView(email, { ...ctx, imap: { state: 'failed' } }).state, 'bad');
-  assert.equal(m.needView(inbox.needs.find((n) => n.id === 'mail_app'), { ...ctx, apps: ['gmail'] }).state, 'done');
+  // A pack somebody saved may still ask for a Loose ends mailbox
+  const imap = { ...email, opens: 'loose_ends_imap' };
+  assert.equal(m.needView(imap, { ...ctx, imap: { state: 'checking', detail: 'mail.example.com' } }).text, 'Checking mail.example.com…');
+  assert.equal(m.needView(imap, { ...ctx, imap: { state: 'ok', detail: 'ops@mail.example.com' } }).state, 'done');
+  assert.equal(m.needView(imap, { ...ctx, imap: { state: 'failed' } }).state, 'bad');
+  assert.deepEqual(m.needView(email, { ...ctx, apps: [GMAIL] }), { state: 'done', text: 'Connected · Gmail' });
   assert.equal(m.openCount(inbox, ctx), 1);
   assert.equal(m.openCount(inbox, { ...ctx, canRun: false }), 2);
-  assert.match(m.needsSub(inbox, { ...ctx, imap: { state: 'ok' } }), /It has what it needs\.$/);
+  assert.match(m.needsSub(inbox, { ...ctx, apps: [OUTLOOK] }), /It has what it needs\.$/);
+});
+
+const GMAIL = { slug: 'gmail', name: 'Gmail' };
+const OUTLOOK = { slug: 'outlook', name: 'Outlook' };
+const GCAL = { slug: 'googlecalendar', name: 'Google Calendar' };
+
+test('Connect email: a Loose ends mailbox never ticks it, and it says why it is open again', () => {
+  const inbox = m.TEMPLATES_FIXTURE.find((t) => t.id === 'inbox');
+  const email = inbox.needs.find((n) => n.id === 'email');
+  const ctx = { canRun: true, imap: { state: 'ok', detail: 'ops@gmail.com' }, apps: [], repo: { state: 'none' }, needsDone: [] };
+  assert.deepEqual(m.needView(email, ctx), { state: 'req', text: email.why, note: 'ops@gmail.com is connected, but only for Loose ends. Bots can’t read it there.' });
+  assert.equal(m.openCount(inbox, ctx), 1);
+  assert.equal(m.needView(email, { ...ctx, imap: { state: 'ok' } }).note, 'Your mailbox is connected, but only for Loose ends. Bots can’t read it there.');
+  // With the app connected the mailbox is not mentioned
+  assert.deepEqual(m.needView(email, { ...ctx, apps: [GMAIL] }), { state: 'done', text: 'Connected · Gmail' });
+  // Other apps of the same company aren't mail, and Gmail is no calendar
+  assert.equal(m.needView(email, { ...ctx, apps: [{ slug: 'microsoft_teams', name: 'Microsoft Teams' }, GCAL] }).state, 'req');
+  const calendar = { ...email, id: 'calendar', required: false };
+  assert.equal(m.needView(calendar, { ...ctx, apps: [GMAIL] }).state, 'opt');
+  assert.equal(m.needView(calendar, { ...ctx, apps: [GMAIL, GCAL] }).text, 'Connected · Google Calendar');
+  assert.equal(m.needView(calendar, { ...ctx, apps: [OUTLOOK] }).state, 'done', 'Outlook has a calendar');
+  // A tool server the person added has only its name, and a CRM is found by name either way
+  assert.equal(m.needView(email, { ...ctx, apps: [{ name: 'My Outlook server' }] }).state, 'done');
+  assert.equal(m.needView(email, { ...ctx, apps: [{ name: 'Microsoft Teams' }] }).state, 'req');
+  assert.equal(m.needView({ ...email, id: 'crm' }, { ...ctx, apps: [GMAIL, { slug: 'hubspot', name: 'HubSpot' }] }).text, 'Connected · HubSpot');
+});
+
+// What `GET /api/connections` answers: an app signed in on Composio is only in the catalog, and a Loose ends
+// mailbox is a connection named after its address.
+const connectionsList = (over = {}) => ({
+  connections: [
+    { id: 'source:s1', kind: 'email', name: 'shop@gmail.com', status: 'connected', used_by: [{ id: 'b_lead', name: 'InboxManager' }] },
+    { id: 'login:b_lead:1', kind: 'browser_login', name: 'outlook.live.com', status: 'connected', used_by: [{ id: 'b_lead', name: 'InboxManager' }] },
+    { id: 'mcp:c1', kind: 'mcp', name: 'composio', status: 'unknown', used_by: [{ id: 'b_lead', name: 'InboxManager' }] },
+  ],
+  catalog: [{ id: 'composio', enabled: true, connection_id: 'mcp:c1', apps_connected: [{ slug: 'gmail', name: 'Gmail' }], ...over }],
+});
+
+test('botApps: apps on Composio and tool servers the team can use, never a mailbox or a saved login', () => {
+  assert.deepEqual(m.botApps(connectionsList(), ['b_lead']), [GMAIL]);
+  assert.deepEqual(m.botApps(connectionsList({ apps_connected: [] }), ['b_lead']), [], 'a mailbox called shop@gmail.com or a login for outlook.live.com is no app');
+  assert.deepEqual(m.botApps(connectionsList({ enabled: false }), ['b_lead']), [], 'Composio is off');
+  assert.deepEqual(m.botApps(connectionsList({ apps_known: false }), ['b_lead']), [], 'kwant can’t know');
+  assert.deepEqual(m.botApps(connectionsList({ problem: { message: 'x', action: 'replace_key' } }), ['b_lead']), [], 'Composio refuses the key; the list is the last one heard');
+  assert.deepEqual(m.botApps(connectionsList({ problem: { message: 'x', action: 'try_again' } }), ['b_lead']), [GMAIL], 'Composio is only out of reach');
+  assert.deepEqual(m.botApps(connectionsList(), ['b_other']), [], 'none of the team’s bots may use it');
+  assert.deepEqual(m.botApps(connectionsList()), [GMAIL], 'a team whose bots we don’t know');
+  const own = { connections: [{ id: 'mcp:g', kind: 'mcp', name: 'Gmail MCP', status: 'connected', used_by: [{ id: 'b_lead', name: 'x' }] }], catalog: [] };
+  assert.deepEqual(m.botApps(own, ['b_lead']), [{ name: 'Gmail MCP' }]);
+  own.connections[0].status = 'error';
+  assert.deepEqual(m.botApps(own, ['b_lead']), []);
+  assert.deepEqual(m.botApps({}), []);
+});
+
+test('Connect email says why a connected app doesn’t count: one sentence, the app before the link before the mailbox', () => {
+  const email = m.TEMPLATES_FIXTURE.find((t) => t.id === 'inbox').needs.find((n) => n.id === 'email');
+  const see = (list, bots, imap = { state: 'ok', detail: 'ops@gmail.com' }) =>
+    m.needView(email, { canRun: true, imap, apps: m.botApps(list, bots), gap: m.composioGap(list, bots), repo: { state: 'none' }, needsDone: [] });
+  const off = 'Gmail is connected, but no bot in this team can use it yet. Press Connect, then choose bots for Gmail.';
+  assert.equal(see(connectionsList(), ['b_other']).note, off, 'on, but for other bots');
+  assert.equal(see(connectionsList({ enabled: false }), ['b_lead']).note, off, 'off for every bot');
+  assert.equal(see(connectionsList({ enabled: false }), ['b_lead']).state, 'req');
+  const link = { mode: 'url', apps_known: false, can_connect: false, apps_connected: [] };
+  assert.match(see(connectionsList(link), ['b_lead']).note, /^You added Composio with a link, so kwant can’t see which apps are connected\./);
+  // Composio just hasn't answered yet: nothing is claimed about the link
+  assert.match(see(connectionsList({ ...link, can_connect: true }), ['b_lead']).note, /only for Loose ends/);
+  assert.equal(see(connectionsList({ mode: 'connect', apps_known: false, apps_connected: [] }), ['b_lead'], { state: 'none' }).note, undefined);
+  // A refused key is not about which bots may use it
+  assert.deepEqual(see(connectionsList({ problem: { message: 'x', action: 'replace_key' } }), ['b_lead'], { state: 'none' }), { state: 'req', text: email.why });
+  // Another app nobody can use is not this step's business
+  assert.equal(see(connectionsList({ enabled: false, apps_connected: [{ slug: 'slack', name: 'Slack' }] }), ['b_lead'], { state: 'none' }).note, undefined);
+  assert.deepEqual(see(connectionsList(), ['b_lead']), { state: 'done', text: 'Connected · Gmail' });
+});
+
+test('The card reads the live list: a mailbox alone leaves Connect email open, Gmail on Composio ticks it', async () => {
+  let apps = [];
+  const before = g.fetch;
+  g.fetch = g.window.fetch = async (url) => {
+    const u = String(url);
+    const body = u.includes('/api/connections')
+      ? connectionsList({ apps_connected: apps })
+      : u.includes('/api/zombie/sources')
+        ? { sources: [{ id: 's1', kind: 'imap', label: 'shop@gmail.com', enabled: true, last_scan_at: '2026-12-29T10:00:00Z', last_status: 'ok', last_error: null, config: { host: 'imap.gmail.com', username: 'shop@gmail.com' } }] }
+        : {};
+    return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+  const info = { template_id: 'inbox', action_id: 'act_m', created_at: new Date(Date.now() - 60_000).toISOString(), undo_until: new Date(Date.now() + 3_600_000).toISOString(), can_undo: true, blocked: [], removes: { bots: [], skills: 1, routines: 0, handle: 'inbox' }, chat_messages: 0, archived_chat: null, also_in: [], edited_skills: [], needs_done: [] };
+  m.setTeamsTransport(async (url) => (url.startsWith('/api/team-templates?') ? { status: 200, body: { templates: m.TEMPLATES_WIRE } } : { status: 200, body: info }));
+  const team = { id: 'team_mail', name: 'inbox', lead_kwant_id: 'b_lead', member_kwants: [] };
+  const v = await mount(h(m.ReadyTeamsProvider, { space: 'spc_demo', bots: [], teams: [team], onChanged() {}, onOpenTeam() {} }, h(m.TeamNeedsTop, { team, canRun: true, personPosts: 0, onAddAccount() {}, onOpenNeed() {} })));
+  try {
+    await settle(40);
+    const row = () => document.querySelector('[data-need="email"]');
+    assert.equal(row().dataset.s, 'req');
+    assert.match(row().textContent, /shop@gmail\.com is connected, but only for Loose ends\. Bots can’t read it there\./);
+    apps = [{ slug: 'gmail', name: 'Gmail' }];
+    window.dispatchEvent(new window.Event('focus'));
+    await settle(40);
+    assert.equal(row().dataset.s, 'done');
+    assert.match(row().textContent, /Connected · Gmail/);
+  } finally {
+    v.unmount();
+    g.fetch = g.window.fetch = before;
+  }
 });
 
 // ---------------------------------------------------------------------------------------------------
@@ -641,7 +747,7 @@ test('a template team this browser did not make: the Needs card comes from GET /
 });
 
 test('the Undo confirm names edited skills and other teams, and skips the archive line for an empty chat', async () => {
-  const v = await mount(h(m.UndoTeamConfirm, { label: 'Inbox', handle: 'inbox', botNames: ['InboxManager', 'Drafter'], skills: 2, routine: true, messages: 0, teamName: 'inbox', alsoIn: [{ bot: 'Drafter', team: 'support' }], editedSkills: ['Draft a reply'], onKeep() {}, onUndo() {} }));
+  const v = await mount(h(m.UndoTeamConfirm, { label: 'Inbox', handle: 'inbox', botNames: ['InboxManager', 'Drafter'], skills: 2, routines: 1, messages: 0, teamName: 'inbox', alsoIn: [{ bot: 'Drafter', team: 'support' }], editedSkills: ['Draft a reply'], onKeep() {}, onUndo() {} }));
   const d = document.querySelector('[data-undo-confirm]');
   assert.match(d.textContent, /Drafter is also in @support; it will leave that team\./);
   assert.match(d.textContent, /You edited Draft a reply\. It’s removed too\./);
@@ -716,19 +822,22 @@ test('T5: the Needs card lists what is open, opens each, and offers Undo for a d
   const ctx = { canRun: true, imap: { state: 'none' }, apps: [], repo: { state: 'none' }, needsDone: [] };
   const props = { template: inbox, handle: 'inbox', teamId: 'team_new', createdAt: now - 60_000, ctx, now, onOpen: (n) => opened.push(n.id), onAddAccount() {}, onFill() {}, onUndo: () => undone++ };
   const v = await mount(h(m.TeamNeedsCard, props));
-  const card = document.querySelector('[data-needs-card="team_new"]');
-  assert.ok(card);
-  assert.equal(card.querySelector('[data-need="email"]').dataset.s, 'req');
-  assert.equal(card.querySelector('[data-need="mail_app"]').dataset.s, 'opt');
-  await click(card.querySelector('[data-need="email"] button'));
-  assert.deepEqual(opened, ['email']);
-  await click(card.querySelector('[aria-label="Undo team @inbox"]'));
-  assert.equal(undone, 1);
-  await v.rerender(h(m.TeamNeedsCard, { ...props, ctx: { ...ctx, imap: { state: 'checking', detail: 'mail.example.com' } } }));
-  assert.equal(document.querySelector('[data-need="email"]').dataset.s, 'checking');
-  await v.rerender(h(m.TeamNeedsCard, { ...props, createdAt: now - 2 * 86_400_000 }));
-  assert.equal(document.querySelector('[aria-label="Undo team @inbox"]'), null);
-  v.unmount();
+  try {
+    const card = document.querySelector('[data-needs-card="team_new"]');
+    assert.ok(card);
+    assert.equal(card.querySelector('[data-need="email"]').dataset.s, 'req');
+    assert.equal(card.querySelectorAll('[data-need]').length, 1, 'one step for mail');
+    await click(card.querySelector('[data-need="email"] button'));
+    assert.deepEqual(opened, ['email']);
+    await click(card.querySelector('[aria-label="Undo team @inbox"]'));
+    assert.equal(undone, 1);
+    await v.rerender(h(m.TeamNeedsCard, { ...props, ctx: { ...ctx, apps: [GMAIL] } }));
+    assert.equal(document.querySelector('[data-need="email"]').dataset.s, 'done');
+    await v.rerender(h(m.TeamNeedsCard, { ...props, createdAt: now - 2 * 86_400_000 }));
+    assert.equal(document.querySelector('[aria-label="Undo team @inbox"]'), null);
+  } finally {
+    v.unmount();
+  }
 });
 
 test('the created toast shows counts and Undo', async () => {
@@ -739,6 +848,135 @@ test('the created toast shows counts and Undo', async () => {
   await click(byText(t, 'button', /Undo/));
   assert.equal(undo, 1);
   v.unmount();
+});
+
+// ---------------------------------------------------------------------------------------------------
+// team-card-counts-its-routines: a team with three routines says three, everywhere
+
+const INBOX_WIRE = m.TEMPLATES_WIRE.find((t) => t.id === 'inbox');
+const THREE = [
+  { name: 'Morning orders', when: 'Weekdays at 8:00', bot: 'InboxManager', enabled: false },
+  { name: 'Review requests', when: 'Every day at 11:00', bot: 'Drafter', enabled: false },
+  { name: 'Weekly waiting', when: 'Mondays at 9:00', bot: 'InboxManager', enabled: false },
+];
+// As the server sends it (docs/teams-api.md §1): `routines` only for two or more, `routine` is always the first.
+const withRoutines = (list) => ({ ...INBOX_WIRE, routine: list[0] ?? null, ...(list.length > 1 ? { routines: list } : {}) });
+const COUNTS = [
+  [0, withRoutines([]), null],
+  [1, withRoutines(THREE.slice(0, 1)), '1 routine'],
+  [3, withRoutines(THREE), '3 routines'],
+  ['an older server', { ...INBOX_WIRE, routine: THREE[0] }, '1 routine'],
+];
+
+test('routines: the preview line and the Needs card count every one', () => {
+  const ctx = { canRun: true, imap: { state: 'none' }, apps: [], repo: { state: 'none' }, needsDone: [] };
+  for (const [what, wire, words] of COUNTS) {
+    const t = m.normTemplate(wire);
+    assert.equal(m.summaryLine(t), words ? `3 bots · 2 skills · ${words}, off` : '3 bots · 2 skills', `line: ${what}`);
+    const prose = words ? `3 bots, 2 skills and ${words}` : '3 bots and 2 skills';
+    assert.equal(m.summaryProse(t), prose, `prose: ${what}`);
+    assert.ok(m.needsSub(t, ctx).startsWith(`${prose}. `), `Needs card: ${what}`);
+  }
+});
+
+test('routines: the preview lists each with its time and its bot, and says once how to turn them on', async () => {
+  for (const [what, wire, words] of COUNTS) {
+    use({ create: 'ok' });
+    const v = await mount(sheet({ kind: 'template', templateId: 'inbox' }, { templates: [m.normTemplate(wire)] }).el);
+    try {
+      const comes = document.querySelector('[data-team-sheet="inbox"] section[aria-labelledby$="-comes"]');
+      const rows = [...comes.querySelectorAll('li')].slice(INBOX_WIRE.skills.length).map((li) => li.textContent);
+      if (what === 3) {
+        assert.deepEqual(rows, ['Morning ordersOffWeekdays at 8:00 · InboxManager', 'Review requestsOffEvery day at 11:00 · Drafter', 'Weekly waitingOffMondays at 9:00 · InboxManager']);
+        assert.equal(comes.textContent.match(/Turn (it|them) on/g).length, 1);
+        assert.match(comes.textContent, /Turn them on in Routines when you want them\.$/);
+      } else {
+        assert.deepEqual(rows, words ? ['Morning ordersOffWeekdays at 8:00 · InboxManager. Turn it on in Routines when you want it.'] : [], String(what));
+        assert.doesNotMatch(comes.textContent, /Turn them on/);
+      }
+    } finally {
+      v.unmount();
+    }
+  }
+});
+
+test('routines: the line after creating counts every one the server made', async () => {
+  for (const [what, wire, words] of COUNTS) {
+    const made = (r, i) => ({ id: `rt_${i}`, name: r.name, enabled: false });
+    m.setTeamsTransport(async (url) => {
+      if (url.startsWith('/api/team-templates?')) return { status: 200, body: { templates: [wire] } };
+      if (url.startsWith('/api/teams/from-template?')) {
+        const body = {
+          team: { id: 'team_r', name: 'inbox' }, channel_id: 'ch', action_id: 'act', template_id: 'inbox',
+          bots: wire.bots.map((b, i) => ({ slot: b.slot, id: `kw_${i}`, name: b.name, preset: b.preset, lead: b.lead, existing: false })),
+          skills: wire.skills.map((s, i) => ({ id: `sk_${i}`, name: s.name, owner_id: 'kw_0' })),
+          routine: wire.routine && made(wire.routine, 0),
+          ...(wire.routines ? { routines: wire.routines.map(made) } : {}),
+          undo_until: new Date(Date.now() + 86_400_000).toISOString(),
+        };
+        return { status: 201, body };
+      }
+      return { status: 404, body: { error: 'no' } };
+    });
+    // A space of its own each time: the provider keeps the templates per space.
+    const v = await mount(h(m.ReadyTeamsProvider, { space: `spc_made_${what}`, bots: [], teams: [], onChanged() {}, onOpenTeam() {} }, h(m.ReadyTeamsTiles, { source: {}, onHide() {}, onShow() {}, onDone() {} })));
+    try {
+      await settle(30);
+      await click(document.querySelector('[data-template="inbox"]'));
+      await click(primary(document.querySelector('[data-team-sheet="inbox"]')));
+      await settle(30);
+      const toast = document.querySelector('[data-team-toast]');
+      assert.ok(toast, `the line after creating: ${what}`);
+      assert.ok(toast.textContent.includes(`Created @inbox: 3 bots, 2 skills${words ? `, ${words} (off)` : ''}.`), `${what}: ${toast.textContent}`);
+    } finally {
+      v.unmount();
+    }
+  }
+});
+
+// routine-words-leftovers: the card stays for days, so a routine may be on by now.
+for (const [what, wire, words] of COUNTS.slice(0, 3)) {
+  test(`routines: the setup card with ${words ?? 'no routine'} doesn’t say whether it is on`, async () => {
+    const ctx = { canRun: true, imap: { state: 'none' }, apps: [], repo: { state: 'none' }, needsDone: [] };
+    const v = await mount(h(m.TeamNeedsCard, { template: m.normTemplate(wire), handle: 'inbox', teamId: 'team_w', createdAt: Date.now(), ctx, onOpen() {}, onAddAccount() {}, onFill() {}, onUndo() {} }));
+    try {
+      const line = document.querySelector('[data-needs-card="team_w"] header p').textContent;
+      assert.equal(line, `${words ? `3 bots, 2 skills and ${words}` : '3 bots and 2 skills'}. One thing before it can do the job:`, String(what));
+    } finally {
+      v.unmount();
+    }
+  });
+}
+
+test('Undo says it removes the team and what its bots have, not only what the template made', async () => {
+  const v = await mount(h(m.UndoTeamConfirm, { label: 'Inbox', handle: 'inbox', botNames: ['Drafter'], skills: 2, routines: 4, messages: 1, teamName: 'inbox', onKeep() {}, onUndo() {} }));
+  try {
+    assert.equal(document.querySelector('[data-undo-confirm] #undo-team-b > p').textContent, 'This removes the team and what its bots have:');
+  } finally {
+    v.unmount();
+  }
+});
+
+test('routines: Undo counts what goes, and never says off: it can’t know', async () => {
+  const team = { id: 'team_u', name: 'inbox' };
+  for (const [n, words] of [[0, null], [1, '1 routine'], [3, '3 routines']]) {
+    const info = { template_id: 'inbox', action_id: 'act_u', created_at: new Date(Date.now() - 60_000).toISOString(), undo_until: new Date(Date.now() + 3_600_000).toISOString(), can_undo: true, blocked: [], removes: { bots: ['Drafter'], skills: 2, routines: n, handle: 'inbox' }, chat_messages: 3, archived_chat: null, also_in: [], edited_skills: [], needs_done: [] };
+    m.setTeamsTransport(async (url) => {
+      if (url.startsWith('/api/team-templates?')) return { status: 200, body: { templates: m.TEMPLATES_WIRE } };
+      if (url.startsWith('/api/teams/team_u/template')) return { status: 200, body: info };
+      return { status: 404, body: { error: 'no' } };
+    });
+    const v = await mount(h(m.ReadyTeamsProvider, { space: 'spc_demo', bots: [], teams: [team], onChanged() {}, onOpenTeam() {} }, h(m.TeamNeedsTop, { team, canRun: true, personPosts: 0, onAddAccount() {}, onOpenNeed() {} })));
+    try {
+      await settle(30);
+      await click(document.querySelector('[aria-label="Undo team @inbox"]'));
+      await settle(30);
+      const rows = [...document.querySelectorAll('[data-undo-confirm] li')].map((li) => li.textContent);
+      assert.deepEqual(rows, ['1 bot: Drafter', '2 skills', ...(words ? [words] : []), 'the @inbox handle']);
+    } finally {
+      v.unmount();
+    }
+  }
 });
 
 // ---------------------------------------------------------------------------------------------------
