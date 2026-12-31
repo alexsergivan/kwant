@@ -558,7 +558,7 @@ def home_personas(root):
 TEAM_TILES = [
     ("handoff", "They hand work on", "One bot answers, then hands the next step to a teammate with an @mention.",
      "clip-handoff-poster-640.webp"),
-    ("shield", "They ask before risky steps", "A git push or an unknown command shows the exact command first. Payments always ask.",
+    ("shield", "They ask before risky steps", "A git push or sending data to a website shows the exact command first. Payments always ask.",
      "clip-approval-poster-640.webp"),
     ("check", "“Done” means checked", "A card turns Verified only after a check by kwant, a teammate or you, and keeps the receipt.",
      "thumb-v090-review-inbox-640.webp"),
@@ -647,8 +647,8 @@ PERSONAS = {
                    "A bot that didn’t write the pull request reviews it. A card turns Verified only after a check by kwant, a teammate or you. You merge.")],
         "packs": ["coding"], "packs_h": "The Coding pack.", "methods": True,
         "works_h": "Bring your own agents and keys.", "works": CODING_WORKS,
-        "safe_line": "On Ask only when risky, a git push, a network call, an unknown command or a change outside the bot’s "
-                     "folder shows the exact command: Allow once, Always allow or Deny.",
+        "safe_line": "On Ask only when risky, a git push, sending data to a website, npx or a change outside the space’s "
+                     "folders shows the exact command: Allow once, Always allow or Deny.",
         "safe_packs": ["coding"],
         "safe_extra": "Pushes to main, deploys and other production steps ask first, unless you pressed Always allow "
                       "for that kind of step.",
@@ -1073,13 +1073,18 @@ def expand(body, root):
 REEL = "assets/media/demo-h.mp4"
 REEL_VTT = "assets/media/demo-h.vtt"
 REEL_POSTERS = ("assets/media/demo-h-poster-960.webp", "assets/media/demo-h-poster.webp")
-REEL_DESC = ("kwant demo, 67 seconds. A team of bots shares one chat and hands off work; a risky step waits for your "
-             "OK with the exact command, even from your phone. Ask for a quiz, a sign-up sheet or a Secret Santa and "
-             "friends join with a QR code, or start from a ready-made team for your shop, inbox or code. It runs on "
-             "your Mac, your PC, your own server or on Railway in one click. Recorded on a sample demo workspace, "
-             "with no real account or repo.")
-# The real length (demos-v2/final/demo-h.json: 67.00 s, ffprobe-confirmed). The label never claims a full minute.
-REEL_LENGTH = "1:07"
+REEL_DESC = ("kwant demo, 78 seconds, with a voiceover. You ask a team of AI bots to fix a slow checkout page. The "
+             "lead hands it to a teammate and checks the answer, and the task turns Verified. Before the code is "
+             "pushed, kwant finds a test that was switched off and holds the push until the bot turns it back on "
+             "(this check is part of Dev mode, which you turn on). A deploy waits for your OK with the exact "
+             "command, and is allowed from a phone (the phone app needs kwant on a server with an https address). "
+             "One sentence sets up a daily routine, and a friend joins a quiz with a QR code, no account needed. "
+             "kwant is free and open source. Recorded in a sample workspace, with no real account or repo.")
+# Shown under the player for the demo only (the feature clips share the dialog): what the video shows that not
+# every install has.
+REEL_NOTE = "The phone app needs kwant on a server with https. The push check is part of Dev mode."
+# The real length (demos-v3/final/demo-h.json: 1:18; ffprobe says 78.30 s).
+REEL_LENGTH = "1:18"
 
 
 def reel_markup(root):
@@ -1100,6 +1105,7 @@ def reel_markup(root):
     </video>
     <button type="button" class="reel-play" data-reel-play hidden aria-label="Play video">{px_icon(IC["play"])}</button>
   </div>
+  <p class="reel-note">{REEL_NOTE}</p>
   <p class="sr-only" id="reel-desc">{REEL_DESC}</p>
 </dialog>"""
     return pill, dialog
@@ -1912,7 +1918,7 @@ def version_css():
 
 
 ASSET_URL = re.compile(
-    r'(?<=["\s,])((?:\.\./)*|/)?((?:assets/[\w./-]+\.(?:css|js|woff2|png|webp|jpg|svg|mp4))|favicon\.svg|favicon-32\.png|apple-touch-icon\.png)(?=["\s,])'
+    r'(?<=["\s,])((?:\.\./)*|/)?((?:assets/[\w./-]+\.(?:css|js|woff2|png|webp|jpg|svg|mp4|vtt))|favicon\.svg|favicon-32\.png|apple-touch-icon\.png)(?=["\s,])'
 )
 
 

@@ -145,6 +145,12 @@ impl Database {
         if has.is_none() {
             sqlx::query("ALTER TABLE agent_claims ADD COLUMN browser_step TEXT").execute(&self.pool).await?;
         }
+        // That run's first step that did more than read or change files in the task's folder
+        // ([`Database::open_acted`]). Empty for a run from before the column; older kwants ignore it
+        let has: Option<(String,)> = sqlx::query_as("SELECT name FROM pragma_table_info('agent_claims') WHERE name = 'acted'").fetch_optional(&self.pool).await?;
+        if has.is_none() {
+            sqlx::query("ALTER TABLE agent_claims ADD COLUMN acted TEXT").execute(&self.pool).await?;
+        }
         for stmt in [
             "CREATE TABLE IF NOT EXISTS task_failures (
                 id TEXT PRIMARY KEY,

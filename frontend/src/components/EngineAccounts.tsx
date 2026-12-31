@@ -247,6 +247,9 @@ export const AccountUsageBars: React.FC<{ profile: Profile; canCheck: boolean; d
   );
 };
 
+/** Below sm a 32 x 18 px switch reacts to a tap in 44 x 44 px. It needs 13 px free above and below, 6 px on each side. */
+export const SWITCH_TOUCH = "max-sm:before:absolute max-sm:before:-inset-x-1.5 max-sm:before:-inset-y-[13px] max-sm:before:content-['']";
+
 /** A small on/off switch with its name for screen readers. On phones it's at the right edge and 44 px to the touch. */
 const Switch: React.FC<{ on: boolean; label: string; disabled?: boolean; onChange: (on: boolean) => void }> = ({ on, label, disabled, onChange }) => (
   <button
@@ -260,7 +263,7 @@ const Switch: React.FC<{ on: boolean; label: string; disabled?: boolean; onChang
       playSfx('click');
       onChange(!on);
     }}
-    className={`relative shrink-0 max-sm:ml-auto max-sm:before:absolute max-sm:before:-inset-x-1.5 max-sm:before:-inset-y-[13px] max-sm:before:content-[''] w-8 h-[18px] rounded-full transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400 ${
+    className={`relative shrink-0 max-sm:ml-auto ${SWITCH_TOUCH} w-8 h-[18px] rounded-full transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400 ${
       on ? 'bg-sky-600' : 'bg-zinc-700'
     }`}
   >
@@ -931,7 +934,7 @@ const AccountRow: React.FC<{
           </button>
         )}
         {busy && <Loader2 size={12} className="text-sky-400 animate-spin motion-reduce:animate-none" aria-label="Saving" />}
-        <span className="ml-auto inline-flex items-center gap-1">
+        <span className="ml-auto inline-flex max-sm:flex-wrap items-center justify-end gap-1">
           <button
             type="button"
             aria-expanded={detailsOpen}
@@ -943,20 +946,20 @@ const AccountRow: React.FC<{
           </button>
           {!isSystem &&
             (confirmDelete ? (
-              <>
+              <span className="inline-flex max-sm:flex-wrap items-center justify-end gap-1">
                 <span className="text-meta text-bad">Remove?</span>
                 <button
                   type="button"
                   disabled={busy}
                   onClick={() => run(() => profilesApi.remove(p.id))}
-                  className={`${smallBtn} border-bad/40 bg-bad/15 text-bad hover:bg-bad/25`}
+                  className={`${smallBtn} max-sm:min-h-[44px] border-bad/40 bg-bad-soft text-bad kw-hover-bad`}
                 >
                   Remove
                 </button>
-                <button type="button" onClick={() => setConfirmDelete(false)} className={quietBtn}>
+                <button type="button" onClick={() => setConfirmDelete(false)} className={`${quietBtn} max-sm:min-h-[44px]`}>
                   Keep
                 </button>
-              </>
+              </span>
             ) : (
               <button
                 type="button"

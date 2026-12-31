@@ -2134,7 +2134,7 @@ mod tests {
         assert_eq!(Expect::from_plan(&plan(Deliverable::Other, &[Show::Text, Show::Table], &[])), None);
     }
 
-    /// A lean plan ("@Ann look at this", "…propose an architecture refactor") is checked and
+    /// A lean plan ("@Ann look at this", "…propose a redesign of the page") is checked and
     /// recorded, but never continued: no extra turn, and no "no picture" line unless it claims one.
     #[tokio::test]
     async fn a_lean_visual_turn_without_an_image_is_a_miss_that_does_not_continue() {
@@ -2175,7 +2175,7 @@ mod tests {
         let (_, runs, last) = play(Some(e), ("Three features: …", NOTHING), ("Shared the mockups.", SHARED)).await;
         assert_eq!((runs, last.outcome), (1, Some(Outcome::Hit)));
         // The original wordings plan lean, so they don't continue
-        for msg in ["@Ann look at this MENTION:Bob", "Investigate the root cause of this deadlock and propose an architecture refactor"] {
+        for msg in ["@Ann look at this MENTION:Bob", "Investigate the root cause of this deadlock and propose a redesign of the page"] {
             let plan = crate::router::delivery::keyword_plan(msg, &[]);
             let e = Expect::from_plan(&plan).unwrap_or_else(|| panic!("{msg}: {plan:?}"));
             assert!(!e.firm, "{msg}: {plan:?}");
