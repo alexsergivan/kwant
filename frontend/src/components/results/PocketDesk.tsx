@@ -493,7 +493,7 @@ export const deskAnswers = {
       setTimeout(() => {
         timers.delete(k);
         void send(k);
-      }, holdMs),
+      }, holdMs - 1),
     );
     emit();
   },
