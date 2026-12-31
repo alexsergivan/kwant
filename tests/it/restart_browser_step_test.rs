@@ -11,10 +11,11 @@ use kwnt::db::continuity::RunningTurn;
 use kwnt::db::{waiting::STOPPED, Database};
 use kwnt::sandbox::{computer::ComputerMode, service::BrowserService};
 use kwnt::server::continuity::SelfScope;
-use kwnt::server::{mcp_runtime, parked, routes};
+use kwnt::server::{mcp_runtime, parked, routes, step_pass};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 use tokio::sync::{
     mpsc::{unbounded_channel, UnboundedSender},
@@ -45,6 +46,8 @@ pub(crate) struct FakeBrowser {
     pub(crate) page_vanishes: Arc<AtomicBool>,
     /// The page has no text.
     pub(crate) empty_page: Arc<AtomicBool>,
+    /// What has focus, as the payment check describes it. Unset: that can't be read.
+    pub(crate) focus: Arc<Mutex<Option<Value>>>,
     /// Where any address it opens redirects to; kwnt's site rules refuse that one.
     pub(crate) redirects_to: Arc<Mutex<Option<String>>>,
     /// The connection kwnt's site rules listen on and the page they watch, once they do.
@@ -60,12 +63,25 @@ pub(crate) enum Dropped {
     Scroll,
     /// The text going into a field.
     Insert,
+    /// A key press.
+    Key,
     /// Reading the page's text.
     Read,
 }
 
 fn is_send(cmd: &Value) -> bool {
-    cmd["method"] == "Runtime.evaluate" && cmd["params"]["expression"].as_str().is_some_and(|e| e.ends_with("(\"Send\")"))
+    let sends = |e: &str| e.ends_with("(\"Send\")") && !e.contains("card_fields");
+    cmd["method"] == "Runtime.evaluate" && cmd["params"]["expression"].as_str().is_some_and(sends)
+}
+
+/// The payment check's look at "Send".
+fn reads_send(cmd: &Value) -> bool {
+    cmd["params"]["expression"].as_str().is_some_and(|e| e.contains("card_fields") && e.ends_with("(\"Send\")"))
+}
+
+/// The payment check's look at what has focus.
+fn reads_focus(cmd: &Value) -> bool {
+    cmd["params"]["expression"].as_str().is_some_and(|e| e.contains("card_fields") && e.ends_with("(null)"))
 }
 
 impl FakeBrowser {
@@ -100,6 +116,13 @@ impl FakeBrowser {
                 }
                 json!({"result": {"value": {"match": {"label": "Send", "clicked": true}, "items": [{"label": "Send"}]}}})
             }
+            "Runtime.evaluate" if reads_send(cmd) => {
+                let button = json!({"label": "Send", "kind": "button"});
+                json!({"result": {"value": {"url": "https://example.com/", "target": button, "card_fields": 0, "frames": []}}})
+            }
+            "Runtime.evaluate" if reads_focus(cmd) && self.focus.lock().unwrap().is_some() => {
+                json!({"result": {"value": {"url": "https://example.com/", "target": *self.focus.lock().unwrap()}}})
+            }
             "Runtime.evaluate" => {
                 let text = if self.empty_page.load(Ordering::SeqCst) { "" } else { "A form" };
                 json!({"result": {"value": ["https://example.com/", "Example", text, "0,0|", ""]}})
@@ -119,6 +142,11 @@ impl FakeBrowser {
         if drops == Dropped::Insert {
             return (cmd["method"] == "Input.insertText").then_some(drops);
         }
+        if drops == Dropped::Key {
+            let pressed = cmd["method"] == "Input.dispatchKeyEvent";
+            self.clicked.fetch_or(pressed, Ordering::SeqCst);
+            return pressed.then_some(drops);
+        }
         if drops == Dropped::Read {
             return cmd["params"]["expression"].as_str().is_some_and(|e| e.contains("innerText")).then_some(drops);
         }
@@ -131,7 +159,7 @@ impl FakeBrowser {
 
     /// Takes the page away when `cmd` is the read a step makes before it acts.
     fn vanishes(&self, cmd: &Value) -> bool {
-        let reads = cmd["params"]["expression"].as_str().is_some_and(|e| e.contains("document.body.innerText"));
+        let reads = cmd["params"]["expression"].as_str().is_some_and(|e| e.contains("// The rendered text"));
         let gone = reads && self.page_vanishes.swap(false, Ordering::SeqCst);
         if gone {
             self.targets.lock().unwrap().clear();
@@ -255,6 +283,9 @@ pub(crate) async fn env_at(url: String) -> Env {
     env
 }
 
+/// The turn each token is for ([`token_is_for`]).
+static TURNS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
+
 /// Records `turn` as running and returns the token its tools are called with.
 pub(crate) async fn start(env: &Env, turn: &RunningTurn) -> String {
     env.state.db.add_running_turn(turn).await.unwrap();
@@ -266,16 +297,32 @@ pub(crate) async fn start(env: &Env, turn: &RunningTurn) -> String {
         sandbox_target: Some(env.a.clone()),
         ..Default::default()
     };
-    mcp_runtime::prepare_turn_with_self(&env.state, &bot, Some(turn.turn_id.clone()), None, Some(scope)).await.unwrap().1
+    let token = mcp_runtime::prepare_turn_with_self(&env.state, &bot, Some(turn.turn_id.clone()), None, Some(scope)).await.unwrap().1;
+    token_is_for(&token, &turn.turn_id);
+    token
 }
 
-/// The bot's `browser_act` call, as its engine makes it: the answer's text and whether it failed.
+/// [`browser_tool`] needs the turn a token is for, as kwnt allows a step for its turn.
+pub(crate) fn token_is_for(token: &str, turn_id: &str) {
+    TURNS.lock().unwrap().insert(token.to_string(), turn_id.to_string());
+}
+
+/// The bot's `browser_act` call, as its engine makes it once kwnt allowed it: the answer's text and whether it failed.
 pub(crate) async fn act(app: Router, token: String, args: Value) -> (String, bool) {
     browser_tool(app, token, "browser_act", args).await
 }
 
 /// [`act`] for any of the bot's browser tools.
 pub(crate) async fn browser_tool(app: Router, token: String, name: &str, args: Value) -> (String, bool) {
+    if name == "browser_act" {
+        let turn = TURNS.lock().unwrap().get(&token).cloned().expect("`token_is_for` knows the turn");
+        step_pass::give(&turn, &args);
+    }
+    call_tool(app, token, name, args).await
+}
+
+/// The call alone, as the server gets it.
+pub(crate) async fn call_tool(app: Router, token: String, name: &str, args: Value) -> (String, bool) {
     let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}});
     let (status, v) = call_with(&app, "POST", "/api/mcp/self", Some(call), &[("authorization", &format!("Bearer {token}"))]).await;
     assert_eq!(status, 200, "{v}");

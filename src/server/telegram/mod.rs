@@ -60,8 +60,8 @@ pub enum ApprovalKind {
 pub const TELEGRAM_APPROVABLE: &[ApprovalKind] = &[ApprovalKind::McpTool, ApprovalKind::BuiltinTool];
 
 /// Keys on a card's details that make it link-only whatever its kind: the payment floor, a
-/// tier-forced ask and the production floor.
-pub const FORCING_KEYS: &[&str] = &["payment_reason", "tier_reason", "prod_floor"];
+/// tier-forced ask, the production floor and a change to a bot's tool settings.
+pub const FORCING_KEYS: &[&str] = &["payment_reason", "tier_reason", "prod_floor", "settings_reason"];
 
 impl ApprovalKind {
     pub fn of(details: &Value) -> Self {
@@ -102,6 +102,9 @@ pub fn link_only_reason(details: &Value) -> Option<&'static str> {
     }
     if set("tier_reason") {
         return Some("This bot's tier needs you to approve it.");
+    }
+    if set("settings_reason") {
+        return Some("This changes what a bot's tools may do.");
     }
     // A turn that read outside text: an injected request is likeliest there
     if details["tainted"] == true {
@@ -208,6 +211,16 @@ pub mod copy {
     pub const UNPAIRED: &str = "Unpaired. Pair again from kwant › Connections.";
     pub const BAD_CODE: &str = "That code didn't work. Make a new one in kwant.";
     pub const ALREADY_ANSWERED: &str = "Already answered in kwant.";
+    /// A reply to a question that picked none of its answers: the bot answers it in kwant.
+    pub fn still_open(bot: &str) -> String {
+        format!("{bot} got your message and answers in kwant. The question is still open: pick an answer above when you're ready.")
+    }
+    /// Under a question without choices: only a reply to its own message answers it here.
+    pub const REPLY_TO_ANSWER: &str = "Reply to this message to answer.";
+    /// An answer kwant couldn't save: the card above still takes one.
+    pub const ANSWER_NOT_SAVED: &str = "kwant couldn't save your answer. The question is still open: pick an answer above, or reply to the question's message.";
+    /// The same when the card above can't take another one.
+    pub const ANSWER_NOT_SAVED_HERE: &str = "kwant couldn't save your answer. Please answer in kwant.";
     pub const TEST: &str = "Test from kwant. If you see this, alerts reach you.";
     pub const TEXT_ONLY: &str = "Only text works here for now. Send files in kwant.";
     pub const NO_GENERAL: &str = "This space has no #general, so your message wasn't sent. Open kwant to add one.";
@@ -656,6 +669,7 @@ mod tests {
             json!({"source": "mcp", "server": "files", "payment_reason": "pays"}),
             json!({"source": "mcp", "server": "files", "tier_reason": "tier"}),
             json!({"source": "claude_builtin", "tool": "Write", "outside_folder": false, "prod_floor": {"needs_backup": false}}),
+            json!({"source": "claude_builtin", "tool": "Write", "outside_folder": false, "settings_reason": "tool settings"}),
         ] {
             assert!(!approvable(&d), "{d}");
         }

@@ -54,6 +54,16 @@
     color: rgb(var(--kw-zinc-100));
     font-family: theme('fontFamily.sans');
   }
+
+  /* focus-rings-are-kwants: the ring of every control that has none of its own, for the keyboard only. It weighs one
+     pseudo-class, no more, so any ring, outline-none or offset a component sets still wins; no less, because Tailwind's
+     reset gives Firefox its own ring at that weight. A control that names its own outline is left out whole: many set no
+     distance, and would get this one. In a list or bar that cuts off what sticks out, add focus-visible:-outline-offset-2. */
+  :where(a, button, input, select, textarea, summary, [tabindex='0']):where(:not([class*='focus-visible:outline'], [class*='focus:outline'])):focus-visible {
+    outline: 2px solid var(--kw-focus);
+    outline-offset: 2px;
+    scroll-margin: 6px; /* Tab scrolls the control just into view: leave room for its ring too */
+  }
 }
 
 /* Sleek minimalist scrollbar */
@@ -390,6 +400,7 @@ body:not(:has([data-main-pane])) [data-skip-link] {
    .kw-button          the one button (-primary / -quiet / -danger, -sm, -icon); .kw-btn-primary / -ghost are aliases
    .kw-hover-deepen    the same hover for a hand-built bg-accent-gradient button with white text (never hover:brightness);
                        the deeper gradient fades in over 150ms from an ::after layer (opacity only)
+   .kw-hover-bad       the same for a hand-built red button (bg-bad-soft text-bad): a red edge inside, never a stronger red ground
    .kw-status-dot      a 8px dot; .kw-status-ok / -warn / -bad / -idle, .kw-pulse while something is live
    .kw-focus           the focus ring (2px accent, 2px offset); already on every .kw-card-interactive
    .kw-hit             a 44px tap area on phone for a small inline link, with no visual change
@@ -432,6 +443,8 @@ body:not(:has([data-main-pane])) [data-skip-link] {
   .kw-focus {
     @apply focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400;
   }
+  /* kwant's ring around the box a field stands in, when the box has the border and the field has none. */
+  .kw-focus-box:has(input:focus-visible) { outline: 2px solid var(--kw-focus); outline-offset: 2px; }
 
   .kw-chip {
     @apply inline-flex items-center gap-1 rounded-full border border-hairline-strong bg-white/[0.04] px-2.5 py-0.5 text-meta font-medium text-zinc-300;
@@ -515,6 +528,15 @@ body:not(:has([data-main-pane])) [data-skip-link] {
   }
   .kw-hover-deepen:hover:not(:disabled):not([aria-disabled="true"])::after { opacity: 1; }
 
+  /* .kw-hover-bad: the hover for a hand-built red button (bg-bad-soft text-bad). The ground stays soft, because a stronger red
+     made the words hard to read in light, and a red edge is drawn inside, so nothing changes size. One that has a border
+     already gets a thicker edge. The --tw-ring parts keep a focus ring that is drawn as a shadow. */
+  .kw-hover-bad:hover:not(:disabled):not([aria-disabled="true"]) {
+    background-color: rgb(var(--kw-bad-soft-rgb));
+    border-color: rgb(var(--kw-bad-rgb));
+    box-shadow: inset 0 0 0 1px rgb(var(--kw-bad-rgb)), var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow, 0 0 #0000);
+  }
+
   .kw-status-dot { @apply inline-block h-2 w-2 shrink-0 rounded-full; }
   .kw-status-ok { @apply bg-ok; }
   .kw-status-warn { @apply bg-warn; }
@@ -541,6 +563,14 @@ body:not(:has([data-main-pane])) [data-skip-link] {
 .kw-globe-in { animation: kw-opacity-in 150ms ease-out both; }
 .kw-globe-out { animation: kw-opacity-out 150ms ease-in both; }
 @media (prefers-reduced-motion: reduce) { .kw-globe-in, .kw-globe-out { animation: none; } }
+/* A sidebar row's tooltip: opacity only, and at once without motion. */
+.kw-tip-in { animation: kw-opacity-in 120ms ease-out both; }
+@media (prefers-reduced-motion: reduce) { .kw-tip-in { animation: none; } }
+:root[data-motion='reduce'] .kw-tip-in { animation: none; }
+/* Under reduced motion look.css gives everything a 0.01ms transition, visibility too. The tooltip is hidden until it is
+   placed, so its box turned visible first and its words a frame later: an empty box flashed. */
+:root[data-motion='reduce'] [data-row-tip],
+:root[data-motion='reduce'] [data-row-tip] * { transition: none !important; }
 
 /* Bot home: the avatar floats and the glow breathes. Transform and opacity only. */
 @keyframes kw-float {

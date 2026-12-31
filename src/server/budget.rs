@@ -6,15 +6,17 @@
 
 use super::routes::TurnScope;
 use super::AppState;
-use crate::db::models::{Kwant, MessageExtra, NewMessage};
+use crate::db::models::{Kwant, Message, MessageExtra, NewMessage};
 use axum::{
     extract::{Path, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
 };
+use chrono::{DateTime, Utc};
 use serde_json::json;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Setting key: fresh tokens one chain may use before hand-offs pause; 0 turns the guard off.
 pub const SETTING: &str = "chain_token_budget";
@@ -109,6 +111,14 @@ pub(super) struct HeldBack {
     pub(super) waiting: Vec<String>,
     /// `None` on a notice an older version saved.
     waits_for: Option<HashMap<String, String>>,
+    /// The notice, and the number of this try to carry it on.
+    notice_id: String,
+    this_try: i64,
+    /// When the notice was saved, if an earlier try didn't get to the end (a restart, or the
+    /// database couldn't be read or written): that one may have sent some.
+    cut_short_since: Option<DateTime<Utc>>,
+    /// See [`Self::keep_open`].
+    kept_open: AtomicBool,
 }
 
 impl HeldBack {
@@ -117,7 +127,33 @@ impl HeldBack {
         Self {
             waiting: meta["waiting_ids"].as_array().into_iter().flatten().filter_map(text).collect(),
             waits_for: meta["waits_for"].as_object().map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), text(v)?))).collect()),
+            notice_id: String::new(),
+            this_try: 1,
+            cut_short_since: None,
+            kept_open: AtomicBool::new(false),
         }
+    }
+
+    /// Whether an earlier Continue on this notice, which didn't get to the end, may have sent `d`.
+    pub(super) fn sent_before(&self, d: &crate::db::threads::Delegation) -> bool {
+        self.cut_short_since.is_some_and(|t| d.created_at >= t)
+    }
+
+    /// Everything it held back is saved: a restart finds it there from here on, so the notice is
+    /// done. If that can't be saved, Continue stays, and pressed again it sends none of it twice.
+    pub(super) async fn handed_on(&self, state: &AppState) {
+        match state.db.claim_pause(&self.notice_id, Some(self.this_try), &json!({"resumed": true})).await {
+            Ok(true) => answered(state, &self.notice_id).await,
+            Ok(false) => {}
+            Err(why) => tracing::warn!(notice = %self.notice_id, "a carried-on notice can't be marked as done: {why}"),
+        }
+    }
+
+    /// Somebody wasn't sent their work because the database couldn't be read or written: the notice
+    /// and its Needs-you item stay, and Continue pressed again sends what is missing.
+    pub(super) fn keep_open(&self) {
+        tracing::warn!(notice = %self.notice_id, "a database error kept work from being handed on: Continue can be pressed again");
+        self.kept_open.store(true, Ordering::Relaxed);
     }
 
     /// The hand-off whose result teammate `id` is to wait for, when it was sent before the pause.
@@ -173,32 +209,95 @@ pub(super) async fn pause_capped(
 /// The newest notice in a channel that can be carried on (a paused chain or capped hand-offs) and
 /// hasn't been, if it's the newest message from a bot or kwant (a later reply means the chat
 /// moved on).
-async fn open_pause(state: &AppState, channel_id: &str) -> Option<crate::db::models::Message> {
+async fn open_pause(state: &AppState, channel_id: &str) -> Option<Message> {
     let recent = state.db.list_messages(channel_id, 10).await.ok()?;
     let last = recent.into_iter().rev().find(|m| m.sender_role != "user")?;
     let meta: serde_json::Value = serde_json::from_str(last.meta.as_deref()?).ok()?;
     ((meta["kind"] == KIND || meta["kind"] == CAPPED_KIND) && meta["resumed"] != true).then_some(last)
 }
 
-/// Carries a paused chain on from its notice: marks it resumed and hands the turn to the bots
-/// that were waiting, as a new dispatch with its own budget. `Err` says why it can't.
-async fn resume(state: &AppState, notice_id: &str) -> Result<(), (StatusCode, &'static str)> {
+const ALREADY_CONTINUED: (StatusCode, &str) = (StatusCode::CONFLICT, "this chain was already continued");
+
+/// The answer to the button when the database kept somebody from getting their work: the app gives
+/// the button back and says this.
+const TRY_AGAIN: (StatusCode, &str) =
+    (StatusCode::INTERNAL_SERVER_ERROR, "not everyone has their work yet: database error. Press Continue again.");
+
+/// The notice's Needs-you item is answered.
+async fn answered(state: &AppState, notice_id: &str) {
+    let rows = state.db.close_waiting_for_message(notice_id).await.unwrap_or_default();
+    super::waiting::closed(state, &rows, super::waiting::REASON_RESUMED);
+}
+
+/// Of two presses at the same moment one gets the notice, and the other changes nothing. When that
+/// can't be saved nothing starts, and the person can press again.
+async fn claim(state: &AppState, notice_id: &str, tries: Option<i64>, patch: serde_json::Value) -> Result<(), (StatusCode, &'static str)> {
+    super::delegation::pause_point(notice_id).await;
+    match state.db.claim_pause(notice_id, tries, &patch).await {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(ALREADY_CONTINUED),
+        Err(why) => {
+            tracing::warn!(notice = %notice_id, "Continue can't be saved, so nothing is carried on: {why}");
+            Err((StatusCode::INTERNAL_SERVER_ERROR, "could not save that you pressed Continue"))
+        }
+    }
+}
+
+/// Carries a paused chain on from its notice, once: hands the turn to the bots that were waiting, as
+/// a new dispatch with its own budget. `Err` says why it can't.
+///
+/// Capped hand-offs count their `tries` first and are `resumed` once every hand-off is saved. So
+/// after a restart in between, or when the database couldn't be read or written, Continue is still
+/// there and sends what is missing. A paused chain saves no hand-offs to compare with, so it is
+/// `resumed` at once.
+///
+/// `button`: pressed rather than typed. That saves the person's "continue" in the chat, and for
+/// capped hand-offs it answers once they are saved, so it can say that some aren't.
+async fn resume(state: &AppState, notice_id: &str, button: bool) -> Result<(), (StatusCode, &'static str)> {
     let notice = state.db.get_message(notice_id).await.ok().flatten().ok_or((StatusCode::NOT_FOUND, "no such message"))?;
-    let mut meta: serde_json::Value =
+    let meta: serde_json::Value =
         notice.meta.as_deref().and_then(|m| serde_json::from_str(m).ok()).ok_or((StatusCode::BAD_REQUEST, "not a paused chain"))?;
     if meta["kind"] != KIND && meta["kind"] != CAPPED_KIND {
         return Err((StatusCode::BAD_REQUEST, "not a paused chain"));
     }
-    if meta["resumed"] == true {
-        return Err((StatusCode::CONFLICT, "this chain was already continued"));
+    // A try that is still at it, or one a restart cut short?
+    if meta["resumed"] == true || (meta["tries"].is_i64() && state.turns.has_job(notice_id)) {
+        return Err(ALREADY_CONTINUED);
     }
-    // Its Needs-you item is answered either way
-    let rows = state.db.close_waiting_for_message(notice_id).await.unwrap_or_default();
-    super::waiting::closed(state, &rows, super::waiting::REASON_RESUMED);
     let channel_id = notice.channel_id.clone().ok_or((StatusCode::BAD_REQUEST, "not a channel message"))?;
-    if meta["kind"] == CAPPED_KIND {
-        return resume_capped(state, notice_id, meta, channel_id).await;
+    let done = if meta["kind"] == CAPPED_KIND {
+        resume_capped(state, &notice, &meta, channel_id, button).await
+    } else {
+        let done = resume_paused(state, notice_id, &meta, channel_id.clone()).await;
+        if button && done.is_ok() {
+            say_continue(state, channel_id).await;
+        }
+        done
+    };
+    // Nothing is left to press when its bots are gone
+    if matches!(done, Err((StatusCode::GONE | StatusCode::NOT_FOUND, _))) {
+        answered(state, notice_id).await;
     }
+    done
+}
+
+/// The person's "continue" in the chat, for a press on the button.
+async fn say_continue(state: &AppState, channel_id: String) {
+    let msg = NewMessage {
+        channel_id: Some(channel_id),
+        direct_kwant_id: None,
+        sender_role: "user".into(),
+        sender_id: "user".into(),
+        text: "continue".into(),
+        reasoning_content: None,
+        tool_calls: None,
+        tokens_used: 0,
+    };
+    let _ = state.db.insert_message_with(&msg, &MessageExtra::default()).await;
+}
+
+/// Carries a chain paused at its token budget on.
+async fn resume_paused(state: &AppState, notice_id: &str, meta: &serde_json::Value, channel_id: String) -> Result<(), (StatusCode, &'static str)> {
     let channel = state.db.get_channel(&channel_id).await.ok().flatten().ok_or((StatusCode::NOT_FOUND, "the channel is gone"))?;
     let space = crate::db::spaces::SpaceId::new(&channel.space_id);
     let all: Vec<Kwant> = state.db.list_kwants(&space).await.map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "could not load the bots"))?;
@@ -216,13 +315,13 @@ async fn resume(state: &AppState, notice_id: &str) -> Result<(), (StatusCode, &'
     };
     let spoken: Vec<String> = meta["spoken"].as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_string)).collect();
     let user_prompt = meta["user_prompt"].as_str().unwrap_or_default().to_string();
-    meta["resumed"] = json!(true);
-    let _ = state.db.set_message_meta(notice_id, &meta).await;
 
     let job = state.turns.start_job([channel_id.clone(), notice_id.to_string()]);
     let scope = super::routes::scope_for(state, &first, Some(channel_id), None, &job, 0)
         .await
         .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "could not set up the chat"))?;
+    claim(state, notice_id, None, json!({"resumed": true})).await?;
+    answered(state, notice_id).await;
     tokio::spawn(async move {
         let _job = job;
         super::routes::run_handoffs_boxed(&scope, &spoken, &replies, &user_prompt).await;
@@ -231,55 +330,77 @@ async fn resume(state: &AppState, notice_id: &str) -> Result<(), (StatusCode, &'
 }
 
 /// Carries capped hand-offs on: the lead hands the waiting teammates their work, with a fresh
-/// allowance of hand-offs.
-async fn resume_capped(state: &AppState, notice_id: &str, mut meta: serde_json::Value, channel_id: String) -> Result<(), (StatusCode, &'static str)> {
+/// allowance of hand-offs. The button (see [`resume`]) changes nothing when the lead's earlier
+/// hand-offs can't be read; a typed "continue" is answered at once, and the chat says who wasn't sent
+/// their work.
+async fn resume_capped(
+    state: &AppState,
+    notice: &Message,
+    meta: &serde_json::Value,
+    channel_id: String,
+    button: bool,
+) -> Result<(), (StatusCode, &'static str)> {
     let lead_id = meta["lead"].as_str().unwrap_or_default().to_string();
-    let lead = state.db.get_kwant(&lead_id).await.ok().flatten().ok_or((StatusCode::GONE, "the lead of this chat is gone"))?;
-    let held_back = HeldBack::read(&meta);
+    let unread = |why: crate::db::DbError| {
+        tracing::warn!(notice = %notice.id, "Continue can't read what it needs, so nothing is carried on: {why}");
+        TRY_AGAIN
+    };
+    let lead = state.db.get_kwant(&lead_id).await.map_err(unread)?.ok_or((StatusCode::GONE, "the lead of this chat is gone"))?;
+    if button {
+        // The same list `delegate_mentions` reads: this chat's, so a row in another chat that can't be
+        // read doesn't stop this one
+        state.db.list_delegations_from_channel(&lead.id, &channel_id, 4 * super::routes::MAX_DELEGATIONS_PER_REQUEST as i64).await.map_err(unread)?;
+    }
+    let tries = meta["tries"].as_i64();
+    let held_back = HeldBack {
+        notice_id: notice.id.clone(),
+        this_try: tries.unwrap_or(0) + 1,
+        cut_short_since: tries.map(|_| notice.created_at.unwrap_or_default()),
+        ..HeldBack::read(meta)
+    };
     let text = meta["text"].as_str().unwrap_or_default().to_string();
     let user_prompt = meta["user_prompt"].as_str().unwrap_or_default().to_string();
-    meta["resumed"] = json!(true);
-    let _ = state.db.set_message_meta(notice_id, &meta).await;
 
-    let job = state.turns.start_job([channel_id.clone(), notice_id.to_string()]);
-    let scope = super::routes::scope_for(state, &lead, Some(channel_id), None, &job, 0)
+    let job = state.turns.start_job([channel_id.clone(), notice.id.clone()]);
+    let scope = super::routes::scope_for(state, &lead, Some(channel_id.clone()), None, &job, 0)
         .await
         .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "could not set up the chat"))?;
-    tokio::spawn(async move {
+    claim(state, &notice.id, tries, json!({"tries": held_back.this_try})).await?;
+    if button {
+        // Before the hand-offs: it stands above them in the chat, and they count from it
+        say_continue(state, channel_id).await;
+    }
+    // A task of its own, so a browser that goes away doesn't cut it short
+    let round = tokio::spawn(async move {
         let _job = job;
         super::routes::delegate_mentions(&scope, &lead, &text, &user_prompt, &[], Some(&held_back), None).await;
+        held_back.kept_open.load(Ordering::Relaxed)
     });
+    // The hand-offs are saved by then; the teammates' turns run on their own
+    if button && round.await.unwrap_or(true) {
+        return Err(TRY_AGAIN);
+    }
     Ok(())
 }
 
 /// For `send_chat`: the person's "continue" right after a paused chain carries it on. Returns the
-/// notice's id when it did. Bots' tokens never get here (`from_person` false).
+/// notice's id when it did, or when a press at the same moment does. Bots' tokens never get here
+/// (`from_person` false).
 pub async fn resume_if_continue(state: &AppState, channel_id: &str, prompt: &str, from_person: bool) -> Option<String> {
     if !from_person || !is_continue(prompt) {
         return None;
     }
     let notice = open_pause(state, channel_id).await?;
-    resume(state, &notice.id).await.ok()?;
-    Some(notice.id)
+    match resume(state, &notice.id, false).await {
+        Ok(()) | Err(ALREADY_CONTINUED) => Some(notice.id),
+        Err(_) => None,
+    }
 }
 
 /// `POST /api/chains/:message_id/continue` (person only): the Continue button on the notice.
 pub async fn continue_chain(State(state): State<AppState>, Path(message_id): Path<String>) -> Response {
-    match resume(&state, &message_id).await {
-        Ok(()) => {
-            let msg = NewMessage {
-                channel_id: state.db.get_message(&message_id).await.ok().flatten().and_then(|m| m.channel_id),
-                direct_kwant_id: None,
-                sender_role: "user".into(),
-                sender_id: "user".into(),
-                text: "continue".into(),
-                reasoning_content: None,
-                tool_calls: None,
-                tokens_used: 0,
-            };
-            let _ = state.db.insert_message_with(&msg, &MessageExtra::default()).await;
-            Json(json!({"status": "continued"})).into_response()
-        }
+    match resume(&state, &message_id, true).await {
+        Ok(()) => Json(json!({"status": "continued"})).into_response(),
         Err((status, why)) => (status, Json(json!({"error": why}))).into_response(),
     }
 }

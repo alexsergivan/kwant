@@ -32,8 +32,8 @@ export const InstructionsField: React.FC<{
         aria-describedby={`${id}-hint ${id}-count`}
         aria-invalid={over}
         placeholder="e.g. Answer in British English. Our repo is acme-web; never push to main."
-        className={`w-full bg-zinc-950 border rounded-lg px-3 py-2 text-meta text-zinc-100 placeholder-zinc-600 focus:outline-none transition-colors resize-y ${
-          over ? 'border-bad/70 focus:border-bad' : 'border-zinc-800 focus:border-sky-500'
+        className={`w-full bg-zinc-950 border rounded-lg px-3 py-2 text-meta text-zinc-100 placeholder-zinc-600 transition-colors resize-y ${
+          over ? 'border-bad' : 'border-zinc-800 focus:border-sky-500 focus:outline-none'
         }`}
       />
       <p id={`${id}-hint`} className="mt-1 text-meta text-zinc-500">

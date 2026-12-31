@@ -433,6 +433,35 @@ async fn a_database_from_before_waiting_checks_is_rebuilt_with_its_rows_and_trig
     pool.close().await;
 }
 
+/// A restart ends a check that was running, and a verification that was under way waits for the
+/// person: both say why in words that name kwant.
+#[tokio::test]
+async fn work_a_restart_cut_short_says_kwant_restarted() {
+    let e = setup("off").await;
+    let t = new_task(&e).await;
+    let cid = add_check(&e, &t, "file_exists", json!({"path": "x"})).await;
+    e.state.db.exec_raw_for_test(&format!("UPDATE outcome_checks SET status = 'running' WHERE id = '{cid}'")).await.unwrap();
+    let db = Database::init(e.tmp.path()).await.unwrap();
+    let c = db.get_check(&cid).await.unwrap().unwrap();
+    assert_eq!((c.status.as_str(), c.output_excerpt.as_deref()), ("error", Some("kwant restarted while the check ran")));
+
+    let hold = kwnt::db::missions::NewCheck {
+        task_id: t.id.clone(),
+        kind: "peer_review".into(),
+        spec: json!({}),
+        required: true,
+        approved: true,
+        requested_by: "verifier".into(),
+        approved_by: None,
+    };
+    e.state.db.add_check(&hold).await.unwrap();
+    e.state.db.exec_raw_for_test(&format!("UPDATE tasks SET state = 'review' WHERE id = '{}'", t.id)).await.unwrap();
+    missions::verifier::resume_after_restart(&e.state).await;
+    let v = e.state.db.latest_verdict(&t.id).await.unwrap().expect("a verdict");
+    assert_eq!((v.verdict.as_str(), v.summary.as_str()), ("needs_you", "Needs you: kwant restarted while the verifier ran."));
+    assert!(v.couldnt_verify.to_string().contains("kwant restarted while the verifier ran"), "{}", v.couldnt_verify);
+}
+
 /// A server whose `/job` and `/page` answer the next queued `(status, body)` each.
 async fn server(job: Vec<(u16, &'static str)>, page: Vec<(u16, &'static str)>) -> String {
     type Q = Arc<Mutex<VecDeque<(u16, &'static str)>>>;

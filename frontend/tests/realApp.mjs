@@ -25,17 +25,19 @@ const noop = () => {}, q = new URLSearchParams(location.search);
 localStorage.setItem('kwant_theme', q.get('theme'));
 if (q.get('side')) localStorage.setItem('kw.sidebar.width.spc_default', q.get('side'));
 applyAppearance(); document.documentElement.dataset.theme = q.get('theme');
-window.EventSource = class { constructor() { this.readyState = 0; setTimeout(() => { this.readyState = 1; this.onopen?.(new Event('open')); }, 0); } addEventListener() {} removeEventListener() {} close() {} };
+window.EventSource = class { constructor() { window.__sse = this; this.readyState = 0; setTimeout(() => { this.readyState = 1; this.onopen?.(new Event('open')); }, 0); } addEventListener() {} removeEventListener() {} close() {} };
 const space = { id: 'spc_default', name: 'Home', icon: '', color: '', sort: 0, is_default: true, archived_at: null, created_at: '', general_channel_id: 'ch1', counts: { bots: 5, ready_accounts: 1, unread: 0 } };
-const chat = q.get('chat');
+const chat = q.get('chat'); space.approvals = 'smart';
 createRoot(document.getElementById('root')).render(<div className="kw-canvas h-[var(--kwnt-app-height,100dvh)] w-screen flex flex-col text-zinc-100 overflow-hidden font-sans"><div className="kw-desk-row flex-1 min-h-0 flex"><SpaceApp space={space} spaces={[space]} initialView={null} initialTarget={chat === 'studio' || chat === 'ch1' ? { channelId: chat } : { botId: chat }} onSwitchSpace={noop} onCreateSpace={noop} onOpenArchived={noop} onSpacesChanged={noop} onSpaceArchived={noop} onChatChange={noop} /></div></div>);
 `;
 
-/** The app's script and stylesheet. */
-export async function buildApp() {
+/** The app's script and stylesheet. `entry` is what the page runs: one space, unless a test brings its own. `whatsNew` is
+ *  made-up "What's new" content instead of the real files. `dev`: with React's own warnings in the console, which the app
+ *  people get doesn't have. */
+export async function buildApp(entry = ENTRY, whatsNew, { dev = false } = {}) {
   const stubs = { name: 'real-app', setup(b) {
     b.onResolve({ filter: /^virtual:kwant-whatsnew$/ }, (a) => ({ path: a.path, namespace: 'whatsnew' }));
-    b.onLoad({ filter: /.*/, namespace: 'whatsnew' }, () => ({ contents: whatsNewModule(), loader: 'js' }));
+    b.onLoad({ filter: /.*/, namespace: 'whatsnew' }, () => ({ contents: whatsNewModule(whatsNew), loader: 'js' }));
     b.onResolve({ filter: /^mermaid$/ }, (a) => ({ path: a.path, namespace: 'none' }));
     b.onLoad({ filter: /.*/, namespace: 'none' }, () => ({ contents: 'export default {}', loader: 'js' }));
   } };
@@ -43,8 +45,8 @@ export async function buildApp() {
   const tailwind = promisify(execFile)(process.execPath, [`${root}node_modules/tailwindcss/lib/cli.js`, '-i', '-'], { cwd: root, maxBuffer: 1 << 26 });
   tailwind.child.stdin.end(sheets.join('\n'));
   const [js, css] = await Promise.all([
-    build({ stdin: { contents: ENTRY, resolveDir: root, loader: 'tsx' }, bundle: true, minify: true, write: false, format: 'iife', platform: 'browser', jsx: 'automatic', logLevel: 'silent',
-      define: { 'process.env.NODE_ENV': '"production"', 'import.meta.env': '{}' }, loader: { '.css': 'empty' }, plugins: [stubs] }).then((r) => r.outputFiles[0].text),
+    build({ stdin: { contents: entry, resolveDir: root, loader: 'tsx' }, bundle: true, minify: true, write: false, format: 'iife', platform: 'browser', jsx: 'automatic', logLevel: 'silent',
+      define: { 'process.env.NODE_ENV': dev ? '"development"' : '"production"', 'import.meta.env': '{}' }, loader: { '.css': 'empty' }, plugins: [stubs] }).then((r) => r.outputFiles[0].text),
     tailwind.then((r) => r.stdout),
   ]);
   return { js, css };

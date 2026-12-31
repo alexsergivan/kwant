@@ -30,9 +30,10 @@ import { ExposedBanner, MoveToBitwardenFirst, PasswordStoreState, usePasswordSto
 export const ApprovalsOffBadge: React.FC<{ compact?: boolean; onClick?: () => void; title?: string }> = ({ compact, onClick, title }) => {
   const tip = title ?? 'Approvals are off: this bot acts without asking. Payments still ask you.';
   if (compact) {
+    // As tall as a line of the bot's name (leading-5), so the shield sits in the middle of the name's first line
     return (
-      <span className="shrink-0 inline-flex items-center text-warn" title={tip}>
-        <ShieldOff size={11} aria-hidden="true" />
+      <span className="shrink-0 h-5 inline-flex items-center text-warn" title={tip}>
+        <ShieldOff size={11} className="kw-shield" aria-hidden="true" />
         <span className="sr-only">Approvals off</span>
       </span>
     );
@@ -129,7 +130,7 @@ export const OffConfirm: React.FC<{
           type="button"
           onClick={() => onConfirm(mustMove)}
           disabled={busy || checking}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-meta font-medium text-bad bg-bad-soft hover:bg-bad/25 disabled:opacity-50"
+          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-meta font-medium text-bad bg-bad-soft kw-hover-bad disabled:opacity-50"
           data-off-confirm={mustMove ? 'accept-risk' : 'off'}
         >
           {(busy || checking) && <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />}
