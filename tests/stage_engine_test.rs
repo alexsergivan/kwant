@@ -157,7 +157,11 @@ async fn setup() -> Env {
 }
 
 async fn add_bot(env: &Env, name: &str, title: &str) -> String {
-    let (s, v) = call(&env.app, "POST", "/api/kwants", Some(json!({"name": name, "title": title, "persona_prompt": "", "soul": "", "avatar_sprite": "default", "driver_type": "cli", "preferred_model": "claude"}))).await;
+    add_described_bot(env, name, title, "").await
+}
+
+async fn add_described_bot(env: &Env, name: &str, title: &str, about: &str) -> String {
+    let (s, v) = call(&env.app, "POST", "/api/kwants", Some(json!({"name": name, "title": title, "persona_prompt": about, "soul": "", "avatar_sprite": "default", "driver_type": "cli", "preferred_model": "claude"}))).await;
     assert!(s.is_success(), "{s} {v}");
     v["id"].as_str().or(v["kwant"]["id"].as_str()).unwrap().to_string()
 }
@@ -169,12 +173,18 @@ async fn team(env: &Env, team: &str, bots: &[(&str, &str)]) -> (String, String, 
     for (n, title) in bots {
         ids.push(add_bot(env, n, title).await);
     }
+    let (team_id, channel) = team_of(env, team, &ids).await;
+    (team_id, channel, ids)
+}
+
+/// A team of the bots `ids`, led by the first; returns the team and its channel.
+async fn team_of(env: &Env, team: &str, ids: &[String]) -> (String, String) {
     let (s, v) = call(&env.app, "POST", "/api/teams", Some(json!({"name": team, "lead_kwant_id": ids[0], "member_kwants": ids}))).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     let team_id = v["id"].as_str().or(v["team"]["id"].as_str()).expect("the team's id").to_string();
     let (_, channels) = call(&env.app, "GET", "/api/channels", None).await;
     let channel = channels.as_array().unwrap().iter().find(|c| c["name"] == format!("team-{team}").as_str()).unwrap()["id"].as_str().unwrap().to_string();
-    (team_id, channel, ids)
+    (team_id, channel)
 }
 
 async fn say_in(env: &Env, channel: &str, prompt: &str) {
@@ -200,7 +210,9 @@ where
     panic!("timed out waiting for {what}");
 }
 
-/// What still runs for `channel`: a turn, or a job holding the chat or one of its hand-offs.
+/// What still runs for `channel`: a job holding the chat or one of its hand-offs, or a turn in any
+/// chat of the test's server (a hand-off's turn has a chat of its own). So a chat can't [`settle`]
+/// while a bot is held in another one.
 /// - The person's message holds a job keyed by the chat until its turn, the hand-offs that run in that
 ///   turn's task (a teammate's @mentions, in order, "once @An1 has the numbers" ones too) and the
 ///   one list of asks are done (routes.rs `send_chat`, `execute_single_turn`). A lead resumed with
@@ -225,7 +237,15 @@ async fn running(env: &Env, channel: &str) -> Vec<String> {
 
 /// Waits until the chat's dispatches have ended, then checks nothing starts there again.
 async fn settle(env: &Env, channel: &str) {
-    wait_for("the chat's dispatches to end", || async { running(env, channel).await.is_empty() }).await;
+    let mut left = running(env, channel).await;
+    for _ in 0..300 {
+        if left.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        left = running(env, channel).await;
+    }
+    assert!(left.is_empty(), "timed out waiting for the dispatches of chat {channel} to end, still running: {left:#?}");
     tokio::time::sleep(Duration::from_millis(300)).await;
     let late = running(env, channel).await;
     assert!(late.is_empty(), "started in the chat after its dispatches ended: {late:?}");
@@ -681,6 +701,72 @@ async fn a_new_request_in_a_plain_team_keeps_its_keyword_pick() {
     let got = who_gets(&env, &team_id, &channel, TODO_CLI, &names).await;
     assert_eq!(got, ["Gl87QA"], "no Framework steps here, so the words pick QA as before");
     assert!(changes(&env, &team_id).await.is_empty(), "no change record");
+}
+
+// --- one everyday word doesn't pick the bot ---
+
+/// A plain team (no Framework steps) of two: `<p>Lead` (Producer) leads, and `<p><name>` has a title
+/// and a description. Returns the team, its chat and the bots' names, lead first.
+async fn described_team(env: &Env, p: &str, (name, title, about): (&str, &str, &str)) -> (String, String, Vec<String>) {
+    let names = vec![format!("{p}Lead"), format!("{p}{name}")];
+    let ids = [add_bot(env, &names[0], "Producer").await, add_described_bot(env, &names[1], title, about).await];
+    let (team_id, channel) = team_of(env, &format!("ow-{}", p.to_lowercase()), &ids).await;
+    env.state.db.set_team_instructions(&team_id, "Keep replies short.").await.unwrap();
+    (team_id, channel, names)
+}
+
+/// The latest "Who answers" reason and basis saved in the chat.
+async fn last_route(env: &Env, channel: &str) -> (String, String) {
+    let all = messages(env, channel).await;
+    let meta = all.iter().rev().find_map(|m| {
+        let v: Value = serde_json::from_str(m.meta.as_deref()?).ok()?;
+        v.get("routing").filter(|r| r.is_object()).cloned()
+    });
+    let r = meta.expect("a saved route");
+    (r["basis"].as_str().unwrap_or_default().into(), r["reason"].as_str().unwrap_or_default().into())
+}
+
+const NEW_GAME: &str = "Come up with a completely new garden game concept, do deep research on what players enjoy, then build the first playable version";
+
+/// "…do deep research on…" in a long request for a new game goes to the lead, not to the analyst
+/// whose role list has "research"; "Who answers" says why.
+#[tokio::test]
+async fn a_new_request_with_one_role_word_goes_to_the_lead() {
+    let env = setup().await;
+    let (team_id, channel, names) = described_team(&env, "Ow1", ("Tally", "Retention & Revenue Analyst", "Says what keeps players coming back.")).await;
+
+    let got = who_gets(&env, &team_id, &channel, NEW_GAME, &names).await;
+    assert_eq!(got, ["Ow1Lead"], "one everyday word doesn't pick the analyst");
+    let (basis, reason) = last_route(&env, &channel).await;
+    assert_eq!(basis, "lead");
+    assert_eq!(reason, "Only the word \"research\" pointed to Ow1Tally, so it went to the team lead, Ow1Lead (Producer)");
+}
+
+/// "does not work properly" goes to the lead, not to the builder whose description says "properly
+/// licensed".
+#[tokio::test]
+async fn a_complaint_with_one_description_word_goes_to_the_lead() {
+    let env = setup().await;
+    let (team_id, channel, names) = described_team(&env, "Ow2", ("Mason", "Level Builder", "Places properly licensed plants and rocks.")).await;
+
+    let got = who_gets(&env, &team_id, &channel, "Tilting the watering can on the phone does not work properly", &names).await;
+    assert_eq!(got, ["Ow2Lead"], "\"properly\" says nothing about whose work it is");
+}
+
+/// The same analyst keeps what is theirs: named in the message, a short request, a question.
+#[tokio::test]
+async fn one_role_word_still_picks_the_specialist_when_named_short_or_asked() {
+    let env = setup().await;
+    let (team_id, channel, names) = described_team(&env, "Ow3", ("Tally", "Retention & Revenue Analyst", "Says what keeps players coming back.")).await;
+
+    for prompt in [
+        format!("@Ow3Tally {NEW_GAME}"),
+        "Research three rival garden games".into(),
+        "What does the research say about how long players stay in garden games, and which rewards bring them back?".into(),
+    ] {
+        let got = who_gets(&env, &team_id, &channel, &prompt, &names).await;
+        assert_eq!(got, ["Ow3Tally"], "{prompt}");
+    }
 }
 
 // --- df6c: "Steps for your next message" ---
@@ -2196,4 +2282,246 @@ async fn a_channel_text_that_cant_be_read_counts_as_a_merge_rule() {
     wait_for("the lead's first step", || async { !step_prompts("MyS").is_empty() }).await;
     settle(&env, &step_channel).await;
     no_merge_words("a step", &step_prompts("MyS")[0]);
+}
+
+// --- two-quick-messages-one-bot: the person's next message goes to the bot still answering the last ---
+
+/// Words only QA's work has, and words only the frontend's has.
+const QA_ASK: &str = "Add more tests for the empty list case";
+const FE_ASK: &str = "The save button on this page is too small, make the button bigger";
+
+/// A team chat whose `<p>QA` has the person's first message and answers once `release` is called.
+struct Quick {
+    team_id: String,
+    channel: String,
+    ids: Vec<String>,
+    p: String,
+    file: PathBuf,
+}
+
+impl Quick {
+    fn name(&self, role: &str) -> String {
+        format!("{}{role}", self.p)
+    }
+
+    /// How many messages each of the four bots got: Lead, Fe, Be, QA.
+    fn got(&self) -> [usize; 4] {
+        ["Lead", "Fe", "Be", "QA"].map(|r| prompts_of(&self.name(r)).len())
+    }
+
+    /// Lets QA answer and waits for the chat to end. No other [`Quick`] chat's QA may be held then:
+    /// [`running`] counts its turn too.
+    async fn release(&self, env: &Env) {
+        std::fs::write(&self.file, "").unwrap();
+        settle(env, &self.channel).await;
+    }
+
+    /// Sends `prompt` in the team chat with `extra` fields on top.
+    async fn say(&self, env: &Env, prompt: &str, extra: Value) -> Value {
+        let mut body = json!({"channel_id": self.channel, "team_id": self.team_id, "prompt": prompt, "sender_id": "user"});
+        body.as_object_mut().unwrap().extend(extra.as_object().cloned().unwrap_or_default());
+        let (s, v) = call(&env.app, "POST", "/api/chat/send", Some(body)).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        v
+    }
+}
+
+/// A [`Quick`] chat nobody has written in yet; `coding` teams walk Framework steps (#1785).
+async fn quick_chat(env: &Env, p: &str, coding: bool) -> Quick {
+    let bots = coding_pack(p);
+    let pairs: Vec<(&str, &str)> = bots.iter().map(|(n, t)| (n.as_str(), *t)).collect();
+    let (team_id, channel, ids) = team(env, &format!("quick-{}", p.to_lowercase()), &pairs).await;
+    let instructions = if coding { coding_instructions() } else { "Keep replies short.".to_string() };
+    env.state.db.set_team_instructions(&team_id, &instructions).await.unwrap();
+    let q = Quick { team_id, channel, ids, p: p.into(), file: env.data.join(format!("release-{p}")) };
+    behave(&q.name("QA"), &format!("WAIT:{}\nI have both.", q.file.display()));
+    q
+}
+
+/// A [`quick_chat`] with `first` on its way to QA.
+async fn qa_answers(env: &Env, p: &str, coding: bool, first: &str) -> Quick {
+    let q = quick_chat(env, p, coding).await;
+    q.say(env, first, json!({})).await;
+    wait_for("QA's turn", || async { q.got() == [0, 0, 0, 1] }).await;
+    q
+}
+
+/// Who answered in the chat and why, oldest first: the bot's name and the reply's basis.
+async fn answered_by(env: &Env, channel: &str) -> Vec<(String, String)> {
+    let of = |m: &Message| {
+        let meta: Value = serde_json::from_str(m.meta.as_deref()?).ok()?;
+        Some((meta["routing"]["kwant_name"].as_str()?.to_string(), meta["routing"]["basis"].as_str()?.to_string()))
+    };
+    messages(env, channel).await.iter().filter(|m| m.sender_role == "kwant").filter_map(of).collect()
+}
+
+/// The case it was made for: "include this in the music…", then a long text seconds later about
+/// the same thing. The second one's words alone fit another bot, and both built it.
+#[tokio::test]
+async fn a_text_pasted_right_after_a_message_goes_to_the_same_bot() {
+    let env = setup().await;
+    let bots = [("Tq1Lead", "Team Lead"), ("Tq1Music", "Music Producer"), ("Tq1Fe", "Frontend Engineer")];
+    let (team_id, channel, _) = team(&env, "quick-music", &bots).await;
+    env.state.db.set_team_instructions(&team_id, "Keep replies short.").await.unwrap();
+    let release = env.data.join("release-music");
+    behave("Tq1Music", &format!("WAIT:{}\nOne version with both.", release.display()));
+    say_in_team(&env, &team_id, &channel, "Include this in the music").await;
+    wait_for("the music bot's turn", || async { prompts_of("Tq1Music").len() == 1 }).await;
+    let pasted = format!("Tide sounds follow the tempo. {}", "The page shows a button for each layer of sound. ".repeat(12));
+    say_in_team(&env, &team_id, &channel, &pasted).await;
+    std::fs::write(&release, "").unwrap();
+    settle(&env, &channel).await;
+
+    let got = ["Tq1Lead", "Tq1Music", "Tq1Fe"].map(|b| prompts_of(b).len());
+    assert_eq!(got, [0, 2, 0], "one bot has both, so there is one version");
+    assert!(prompts_of("Tq1Music")[1].contains("Tide sounds follow the tempo."), "it reads the second one after the first");
+    let replies = answered_by(&env, &channel).await;
+    assert_eq!(replies.iter().map(|(who, _)| who.as_str()).collect::<Vec<_>>(), ["Tq1Music", "Tq1Music"]);
+    assert_eq!(replies[1].1, "followup");
+}
+
+/// It also wins over "a new request in a coding team goes to the lead" (#1785): the lead would be
+/// the second bot on one request. "Who answers" says why, and names no bot.
+#[tokio::test]
+async fn a_quick_second_request_in_a_coding_team_stays_with_the_first_ones_bot() {
+    let env = setup().await;
+    let q = qa_answers(&env, "Tq2", true, "Which tests cover the empty list case?").await;
+    let mut events = env.state.event_sender.subscribe();
+    q.say(&env, TODO_CLI, json!({})).await;
+    let reason = loop {
+        if let kwnt::drivers::events::RuntimeEvent::RoutingDecided { reason, .. } = events.recv().await.unwrap().unscoped().clone() {
+            break reason;
+        }
+    };
+    assert_eq!(reason, "You sent this right after your last message, so the same bot answers both");
+    q.release(&env).await;
+    assert_eq!(q.got(), [0, 0, 0, 2], "QA has both, the lead starts nothing");
+    assert_eq!(answered_by(&env, &q.channel).await[1], (q.name("QA"), "followup".to_string()));
+}
+
+/// The same in a channel with several bots and in #general, where the bot need not be a member the
+/// words could have picked.
+#[tokio::test]
+async fn a_quick_second_message_stays_in_channels_and_general_too() {
+    let env = setup().await;
+    let bots = coding_pack("Tq3");
+    let mut ids = Vec::new();
+    for (name, title) in &bots {
+        ids.push(add_bot(&env, name, title).await);
+    }
+    let (s, v) = call(&env.app, "POST", "/api/channels", Some(json!({"name": "quick-desk", "lead_kwant_id": ids[0], "member_kwants": ids}))).await;
+    assert!(s.is_success(), "{v}");
+    let (_, channels) = call(&env.app, "GET", "/api/channels", None).await;
+    let id_of = |name: &str| channels.as_array().unwrap().iter().find(|c| c["name"] == name).unwrap()["id"].as_str().unwrap().to_string();
+    for (n, channel) in [id_of("quick-desk"), id_of("general")].into_iter().enumerate() {
+        let release = env.data.join(format!("release-tq3-{n}"));
+        behave("Tq3QA", &format!("WAIT:{}\nI have both.", release.display()));
+        say_in(&env, &channel, QA_ASK).await;
+        wait_for("QA's turn", || async { prompts_of("Tq3QA").len() == 2 * n + 1 }).await;
+        say_in(&env, &channel, FE_ASK).await;
+        std::fs::write(&release, "").unwrap();
+        settle(&env, &channel).await;
+        assert_eq!(prompts_of("Tq3QA").len(), 2 * n + 2, "QA has both");
+        assert!(prompts_of("Tq3Fe").is_empty());
+        assert_eq!(answered_by(&env, &channel).await.last().unwrap(), &("Tq3QA".to_string(), "followup".to_string()));
+    }
+}
+
+/// A bot the second message names gets it: @mentioned, by name, or by a reply to its message.
+#[tokio::test]
+async fn a_quick_second_message_that_names_a_bot_goes_to_that_bot() {
+    let env = setup().await;
+    for (p, how) in [("Tq4", "mention"), ("Tq5", "name"), ("Tq6", "reply")] {
+        let q = qa_answers(&env, p, false, QA_ASK).await;
+        let (text, extra) = match how {
+            "mention" => (format!("@{} please look at this too", q.name("Be")), json!({})),
+            "name" => (format!("{}, please look at this too", q.name("Be")), json!({})),
+            _ => {
+                let line = kwnt::db::models::NewMessage {
+                    channel_id: Some(q.channel.clone()),
+                    direct_kwant_id: None,
+                    sender_role: "kwant".into(),
+                    sender_id: q.name("Be"),
+                    text: "The list is ready.".into(),
+                    reasoning_content: None,
+                    tool_calls: None,
+                    tokens_used: 0,
+                };
+                let id = env.state.db.insert_message(&line).await.unwrap().id;
+                ("please look at this too".to_string(), json!({"reply_to_message_id": id}))
+            }
+        };
+        q.say(&env, &text, extra).await;
+        wait_for("the named bot's turn", || async { q.got()[2] == 1 }).await;
+        q.release(&env).await;
+        assert_eq!(q.got(), [0, 0, 1, 1], "{how}");
+    }
+}
+
+/// Another person, a bot that writes in the chat, and the same person in another chat are routed by
+/// their own words.
+#[tokio::test]
+async fn only_the_same_persons_next_message_in_the_same_chat_follows() {
+    let env = setup().await;
+    let q = qa_answers(&env, "Tq7", false, QA_ASK).await;
+    q.say(&env, FE_ASK, json!({"sender_id": "guest"})).await;
+    wait_for("the frontend bot's turn for the other person", || async { q.got() == [0, 1, 0, 1] }).await;
+
+    let body = json!({"channel_id": q.channel, "team_id": q.team_id, "prompt": FE_ASK, "sender_id": "user"});
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/chat/send")
+        .header("content-type", "application/json")
+        .header("authorization", "Bearer turn-token-of-a-bot")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    assert_eq!(env.app.clone().oneshot(request).await.unwrap().status(), StatusCode::OK);
+    wait_for("the frontend bot's turn for the bot", || async { q.got() == [0, 2, 0, 1] }).await;
+
+    // Not released here: the first chat's QA is still held, and a release waits for its turn too
+    let other = quick_chat(&env, "Tq8", false).await;
+    other.say(&env, FE_ASK, json!({})).await;
+    wait_for("the frontend bot's turn in the other chat", || async { other.got() == [0, 1, 0, 0] }).await;
+
+    // The person's own next one still follows: what the others wrote in between changes nothing
+    q.say(&env, FE_ASK, json!({})).await;
+    q.release(&env).await;
+    assert_eq!(q.got(), [0, 2, 0, 2]);
+}
+
+/// Once the first bot has answered, or was stopped, the next message is routed by its own words.
+#[tokio::test]
+async fn after_the_first_reply_or_a_stop_the_words_pick_again() {
+    let env = setup().await;
+    let q = qa_answers(&env, "Tq9", false, QA_ASK).await;
+    q.release(&env).await;
+    q.say(&env, FE_ASK, json!({})).await;
+    wait_for("the frontend bot's turn", || async { q.got() == [0, 1, 0, 1] }).await;
+    settle(&env, &q.channel).await;
+
+    let q = qa_answers(&env, "Tq10", false, QA_ASK).await;
+    env.state.turns.stop(&q.channel);
+    q.say(&env, FE_ASK, json!({})).await;
+    wait_for("the frontend bot's turn after the stop", || async { q.got() == [0, 1, 0, 1] }).await;
+    q.release(&env).await;
+}
+
+/// A typed answer to an open question card still closes the card, and isn't taken for a follow-up.
+#[tokio::test]
+async fn a_quick_answer_to_a_question_card_stays_the_cards() {
+    let env = setup().await;
+    let q = qa_answers(&env, "Tq11", false, QA_ASK).await;
+    let place = kwnt::db::questions::QuestionPlace {
+        kwant_id: q.ids[1].clone(),
+        channel_id: Some(q.channel.clone()),
+        direct_kwant_id: None,
+        thread_id: None,
+        turn_id: None,
+    };
+    let card = env.state.db.create_question(&place, "Which colour should it be?", &["Blue".into(), "Green".into()]).await.unwrap().id;
+    q.say(&env, "Blue", json!({})).await;
+    let card = env.state.db.get_question(&card).await.unwrap().unwrap();
+    assert_eq!((card.status.as_str(), card.answer.as_deref()), ("answered", Some("Blue")));
+    q.release(&env).await;
+    assert_eq!(q.got()[3], 1, "not QA's");
 }

@@ -363,6 +363,9 @@ Sent on every change. The board can patch its list from `data` or refetch. The c
 kwant line (`meta.kind = "mission"`) in the mission's chat when a mission is proposed, approved or done,
 and when a task is verified or failed.
 
+After 15 seconds without an event the stream sends `event: alive`, a named event whose data is the plain word `alive`,
+not JSON. `onmessage` doesn't hear it; `addEventListener('alive', …)` does.
+
 ## 8. Where tasks come from (one task universe, only while `mission_board` is on)
 
 | source | created when | state |
@@ -593,7 +596,7 @@ acceptance, a routine) is only ever proposed; it applies when the person approve
 ### Failures
 
 - `task_failures` (append-only): `id`, `task_id`, `attempt`, `source` (`check`, `turn`, `lease`, `budget`, `routine`, `handoff`), `class`, `summary`, `excerpt`, `checkpoint_id` (the last good `after_run`), `created_at`, and server-only `diagnostics_path`.
-- `classify(source, status, text)` is deterministic. A check that failed is `check_failed`, or `bad_spec` when its command can't run (exit 127, "command not found"). A check that errored is `transient` for a timeout or 429/5xx (an `http` check whose connection was refused, dropped or timed out says "network error" by reqwest's error kind, not its wording), else `bad_spec`. A lease that ran out or a turn that ended without a review is `stalled`; over budget is `budget`; a denied action is `denied`; a task waiting on the person is `needs_input`; a waiting check past its `wait_hours` is `waited_too_long`. Other errors are `quota` (a usage limit or empty balance: Claude's "usage limit reached" / "hit your limit" / "5-hour limit reached", credit too low, insufficient_quota, 402, and kwant's own "is out of usage" / "Quota exceeded"), then `auth` (not logged in, 401, expired token, and kwant's own "signed out or its key was rejected" / "No account can run bots" / no other account on), then `transient` (rate limit, overloaded, timeouts, connection errors, 429/500/502/503/504/529 as whole numbers), else `unknown`. An error that ends with kwant's own sentence for a Claude, Codex or Grok that couldn't be started ("kwant couldn't start Claude on this computer. …") is `transient` too, whatever is in front of it; a failed hand-off with it still stays in Needs you until its own work is done.
+- `classify(source, status, text)` is deterministic. A check that failed is `check_failed`, or `bad_spec` when its command can't run (exit 127, "command not found"). A check that errored is `transient` for a timeout or 429/5xx (an `http` check whose connection was refused, dropped or timed out says "network error" by reqwest's error kind, not its wording), else `bad_spec`. A lease that ran out or a turn that ended without a review is `stalled`; over budget is `budget`; a denied action is `denied`; a task waiting on the person is `needs_input`; a waiting check past its `wait_hours` is `waited_too_long`. Other errors are `quota` (a usage limit or empty balance: Claude's "usage limit reached" / "hit your limit" / "5-hour limit reached", credit too low, insufficient_quota, 402, and kwant's own "is out of usage" / "Quota exceeded"), then `auth` (not logged in, 401, expired token, and kwant's own "signed out or its key was rejected" / "No account can run bots" / no other account on), then `transient` (rate limit, overloaded, timeouts, connection errors, 429/500/502/503/504/529 as whole numbers), else `unknown`. An error that ends with kwant's own sentence for a Claude, Codex or Grok that couldn't be started ("kwant couldn't start Claude on this computer. …") is `transient` too, whatever is in front of it; a failed hand-off with it still stays in Needs you until its own work is done. An error that opens with kwant's own line for a request the model declined ("This request was declined by <model>, so there's no answer. …") is `needs_input`: only the person can put it another way or pick another model, so it gets no attempt, and its `fix_needed` Needs-you item says what to do.
 - The text is redacted before it is stored. Labelled values are masked however short they are: `password=`/`token=`/`secret=`/`key=` and their `--flag value` / `--flag=value` forms (including `--…-key`), `"key": "…"`, `Authorization:` (the scheme is kept), the password in `user:pass@host`, and `-p`/`-a` only on a line that runs `mysql`, `mysqldump`, `mysqladmin`, `mariadb`, `sshpass` or `redis-cli`. A bare word is masked when it has a known key prefix (`sk-`, `xai-`, `ghp_`…) or reads as generated: 20+ letters and digits that break into short pieces (a hex or mixed-case key). Names built from words and a number, paths, URLs and UUIDs stay readable, and only the secret word itself is replaced. Masking is idempotent, so text masked twice is unchanged. A short bare password with no label can't be told from a word and is not masked. A check's spec is masked the same way wherever it is shown (task JSON, Needs-you text, failure excerpt, retry prompt, workflow changes); the stored spec keeps the real values, and a `workflow_propose` whose spec still holds `[redacted]` is refused. The excerpt is at most 2,000 characters. The full redacted output goes to `<data_dir>/autofix/<task_id>/<uuid>.log` (folder 0700, file 0600, 256 KB). No route returns that path.
 
 ### Attempts
@@ -941,8 +944,10 @@ message in the channel with meta
 and text "Paused after 64 hand-offs for one message: A, B not sent yet. Press Continue or say
 "continue" to carry on." It works like the `budget_paused` notice: `POST
 /api/chains/:message_id/continue` (person only; 409 once continued, 410 if the lead is gone), or the
-person typing "continue" while it's the newest bot message. Continuing sets `resumed` true and hands
-only the waiting teammates the lead's reply, with a fresh allowance. `waits_for` says which hand-off
+person typing "continue" while it's the newest bot message. Of two presses at the same moment one
+carries it on. Continuing hands only the waiting teammates the lead's reply, with a fresh allowance.
+It counts `tries` in the meta first and sets `resumed` true once every hand-off is saved, so when a
+restart comes in between, Continue works again and sends only what is missing. `waits_for` says which hand-off
 from before the pause a waiting teammate waits for ("once @A has…"), also when that has ended by
 then: the teammate then gets its result, or doesn't start when it failed or was stopped, as after any
 wait. A notice from an older version has no `waits_for`.
@@ -1037,10 +1042,20 @@ shows as a message in the challenger's or the owner's chat; what the person need
 task's audit.
 
 The challenger's prompt has the task's acceptance, **the owner's result**, its evidence and checks.
-The result is the routine run's reply or the hand-off's result message; otherwise the owner's latest
-reply in the task's chat since the task began. The owner's last two `task_update` notes are added.
-It is quoted as data, secrets masked, at most 3000 characters. With none, the prompt says no result
-was saved.
+The result is the routine run's reply, the hand-off's result message or, for a "worked ahead" task still in
+review as it was posted, that post (never a later reply in the chat); otherwise the reply of the turn
+that handed the task in: the owner's first one in the task's chat since the hand-in, never a later one
+or one from before. Only a real reply counts: a turn waiting for a usage limit, a shared file's line, a
+mission line and a card are passed over, and a turn that was stopped, failed, went silent, hit a limit
+or said nothing leaves none. A mission task its runner did never uses the chat: that turn saves no reply there.
+With no reply, it is the owner's last two `task_update` notes. It is quoted as data, secrets masked, at
+most 3000 characters. With none, the prompt says no result was saved.
+
+**Waiting for the reply.** A turn's reply is saved when the turn ends, after the hand-in. So a check that
+would use a chat reply first waits for the owner's running turn in the task's chat, at most 2 minutes
+(`REPLY_WAIT`); then it goes on with the notes. A turn that is stopped or fails lets it go on at once.
+Meanwhile the audit stays `queued`, holds up no other audit and never moves the task; a task that left
+review by then is skipped.
 
 1. The challenger calls `audit_challenge {audit_id, risks: [{risk, evidence, evidence_ids?}]}` once:
    at most 5 risks, each with evidence (≤1000 chars); `evidence_ids` must be ids of the task's evidence. An empty list
@@ -1475,7 +1490,7 @@ A goal that stops being met opens a **remediation mission** on the Mission Contr
 
 At most 2 attempts per incident (`MAX_ATTEMPTS`), a 10 minute cooldown between them (`COOLDOWN_MS`), `max_fixes_per_day` (default 3; an Investigate plus its Fix counts as one) and the goal's token budget. Past any bound the goal goes `needs_you` with a reason: `budget`, `max_fixes`, `max_attempts`, `fix_failed`, `conflict`, `declined` or `fix_ready` (diagnosis ready, Fix held). A replan logs `replanned`.
 
-When the person stops the Investigate or the Fix, the goal goes `needs_you` with the reason `stopped`. This is no failed attempt: no other one opens in this incident, nothing is sent and the goal reads as Failing, not as a request. The remediation stays open with the stopped task on the board. "Try again" on that task starts it again and the goal follows the same attempt; Fix it isn't offered (`run_task_id` is null), Always fix only sets the mode, and Check now only checks. If the checks pass again, the goal is met and the stopped mission is withdrawn, so the next incident starts fresh. If the person cancels the stopped task or its mission, the link closes with the outcome `stopped` and the goal stays that way for this incident. That is read from the task's own history, so it holds when they cancel before the next tick or over a pause. An Investigate or Fix they cancel without stopping it first closes the link as `cancelled` (reason `declined`), and no other attempt opens in this incident either. If that history can't be read, the tick closes and opens nothing for the goal or its folder and looks again on the next one. The same goes for the rest of what a goal goes by: its incident's start, its earlier attempts and when the last one ended, what it spent, and a re-check still to come. If it can't be read which attempts are open, no goal opens one in that tick; if it can't be read who shares a mission, that mission isn't cancelled (only deleting the goal still withdraws it). Goals that share the mission are all `stopped`; other goals of the folder don't wait for a stopped remediation.
+When the person stops the Investigate or the Fix, the goal goes `needs_you` with the reason `stopped`. This is no failed attempt: no other one opens in this incident, nothing is sent and the goal reads as Failing, not as a request. The remediation stays open with the stopped task on the board. "Try again" on that task starts it again and the goal follows the same attempt; Fix it isn't offered (`run_task_id` is null), Always fix only sets the mode, and Check now only checks. If the checks pass again, the goal is met and the stopped mission is withdrawn, so the next incident starts fresh. If the person cancels the stopped task or its mission, the link closes with the outcome `stopped` and the goal stays that way for this incident. That is read from the task's own history, so it holds when they cancel before the next tick or over a pause. An Investigate or Fix they cancel without stopping it first closes the link as `cancelled` (reason `declined`), and no other attempt opens in this incident either. If that history can't be read, the tick closes and opens nothing for the goal or its folder and looks again on the next one. The same goes for the rest of what a goal goes by: its incident's start, its earlier attempts and when the last one ended, what it spent, and a re-check still to come. An open attempt that can't be read holds only its own folder, or its space when its goal can't be read either; a goal that can't be read and has no open attempt holds no other. The log names each once until it could be read in between. A goal that would get a fix but was held by such an attempt for an hour logs `no_new_fix` in its timeline, once per incident and never sent; a restart starts the hour again. `goal_title` in it is the goal with that attempt, only when it is the folder's only one and can be deleted now, which lets fixes start there again. Only when the list of open attempts itself can't be read does no goal open one in that tick. If it can't be read who shares a mission, that mission isn't cancelled. Deleting a goal then, or while its own attempts can't be read, fails and changes nothing. A task is withdrawn only from the state the tick read; one tried again meanwhile goes on. Goals that share the mission are all `stopped`; other goals of the folder don't wait for a stopped remediation.
 
 When the Investigate or the Fix ends on a browser step that may have reached outside (§13), `failed` or, on its last attempt, `blocked`, only the person can tell whether it went through. The goal goes `needs_you` with the reason `check_first`. No other attempt opens and kwant doesn't cancel that task; its own Needs you item asks, so the goal sends no notice. The remediation stays open, also over a pause, until the person acts: once they put the task back (Retry, or the backlog for a blocked one) the goal follows the same attempt, and a task or mission they cancel closes the link as `cancelled`. If the checks pass again, the link closes as `not_needed`, but the task stays as it is and its mission stays active and on the board. Goals that share the mission wait with it; other goals of the folder don't. While the goal, its mission, its tasks or how their last run ended can't be read, the tick closes and opens nothing for it.
 
@@ -1501,7 +1516,7 @@ List rows and `GET /api/goals/:id` carry `open_mission {id,title,status,attempt,
 
 ### Timeline events
 
-`investigated`, `fix_approved`, `stopped` (`what`: `look` or `fix`), `replanned`, `conflict`, `waiting`, `grouped`, `notice_capped`.
+`investigated`, `fix_approved`, `stopped` (`what`: `look` or `fix`), `replanned`, `conflict`, `waiting`, `no_new_fix`, `grouped`, `notice_capped`.
 
 ### Known limits
 

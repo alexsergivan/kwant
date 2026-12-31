@@ -479,7 +479,7 @@ async fn deleting_a_bot_waits_for_the_person() {
         text: "hello".into(), reasoning_content: None, tool_calls: None, tokens_used: 0,
     }).await.unwrap();
     let text = refused(&e, &token, "bot_delete", json!({"bot": e.other.name})).await;
-    assert!(text.contains("can't be deleted") || text.contains("history"), "{text}");
+    assert!(text.contains("can't be deleted") && text.contains("kwant only deletes bots with no history yet"), "{text}");
 
     // Archiving the space: declined, nothing changes
     let text = refused(&e, &token, "space_archive", json!({})).await;
@@ -520,7 +520,7 @@ async fn what_stays_with_the_person_is_refused_with_where_to_do_it() {
         ("notify_webhook_url", json!("https://ntfy.sh/x"), "Notifications"),
         ("ollama_url", json!("http://evil:11434"), "Apps & accounts"),
         ("engine_login", json!("claude"), "sign in"),
-        ("auth_mode", json!("none"), "sign in to kwnt"),
+        ("auth_mode", json!("none"), "sign in to kwant"),
         ("auto_approve", json!(true), "answer the card"),
         ("computer_mode", json!("local"), "Computer for browsing and commands"),
         ("agent_tools", json!(false), "Only the person"),
