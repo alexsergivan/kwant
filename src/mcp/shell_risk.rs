@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 mod parts;
 mod steps;
 pub(crate) use parts::starts_another;
-pub use steps::{beyond_steps, remote_beyond, Floored, UNREADABLE};
+pub use steps::{beyond_steps, remote_beyond, Floored, Runs, UNREADABLE};
 
 /// One word as the shell will pass it on, quotes removed.
 #[derive(Debug, Clone, Default)]
@@ -385,7 +385,7 @@ struct Ctx<'a> {
     /// Set by [`beyond_steps`]: a production step the person's answer covers doesn't ask, and
     /// everything else that would is noted there.
     steps: Option<&'a steps::Steps>,
-    /// Set by [`parts::judge`]: each program gets the rules there too.
+    /// Set by [`parts::judge`], and always with `steps`: each program gets the rules there too.
     split: bool,
     /// What the command reads as its input, when the line holds it (`<<EOF`); with `split` only.
     fed: Option<String>,
@@ -442,7 +442,7 @@ fn check_light(command: &str, places: &Places, resolve: &Resolver, depth: u8, wi
     }
     match lex(command) {
         Ok(toks) => {
-            let ctx = Ctx { folder: &places.folder, cwd: places.folder.clone(), light: Some(places), reading: false, resolve, depth, windows, steps, split: false, fed: None };
+            let ctx = Ctx { folder: &places.folder, cwd: places.folder.clone(), light: Some(places), reading: false, resolve, depth, windows, steps, split: steps.is_some(), fed: None };
             walk(toks, ctx)
         }
         // Which part is the production step can't be told
@@ -881,7 +881,7 @@ fn check(command: &str, folder: &Path, windows: bool, steps: Option<&steps::Step
 /// [`check`] of a command, read as `toks`, that starts in `cwd`.
 fn check_from(toks: Vec<Tok>, folder: &Path, cwd: &Path, windows: bool, steps: Option<&steps::Steps>) -> Verdict {
     let no_lookup = |_: &str, _: u16| None;
-    let ctx = Ctx { folder, cwd: cwd.to_path_buf(), light: None, reading: false, resolve: &no_lookup, depth: 0, windows, steps, split: false, fed: None };
+    let ctx = Ctx { folder, cwd: cwd.to_path_buf(), light: None, reading: false, resolve: &no_lookup, depth: 0, windows, steps, split: steps.is_some(), fed: None };
     walk(toks, ctx)
 }
 
@@ -936,6 +936,7 @@ fn simple_command(words: &[Word], ctx: &mut Ctx) -> Verdict {
         return Ok(());
     }
     ctx.reading = ctx.light.is_some() && light_reads(rest);
+    let lost = ctx.steps.is_some_and(|s| s.lost());
     program(rest, ctx)?;
     if matches!(rest[0].text.as_str(), "cd" | "pushd") {
         if let Some(dir) = rest[1..].iter().find(|a| !a.text.starts_with('-')) {
@@ -944,7 +945,12 @@ fn simple_command(words: &[Word], ctx: &mut Ctx) -> Verdict {
                 _ => Some(ctx.cwd.join(&dir.text)),
             };
             match target.and_then(|t| t.canonicalize().ok()) {
-                Some(real) => ctx.cwd = real,
+                Some(real) => {
+                    ctx.cwd = real;
+                    if let Some(steps) = ctx.steps {
+                        steps.followed(lost);
+                    }
+                }
                 // Later commands would be judged in the wrong folder
                 None if ctx.light.is_some() => return Err("kwnt can't tell which folder it moves to".into()),
                 None => {}
@@ -2466,7 +2472,8 @@ fn shell_inline(name: &str, args: &[Word], ctx: &Ctx) -> Verdict {
     let script = args.get(i).ok_or_else(|| format!("`{name} -c` has no command"))?;
     let read = || check_light(&script.text, places, ctx.resolve, ctx.depth + 1, ctx.windows, ctx.steps);
     ctx.steps.map_or_else(read, |s| s.inside(read))?;
-    if ctx.split {
+    // With `steps`, `read` had these rules already, but from the bot's own folder
+    if ctx.split && (ctx.steps.is_none() || ctx.cwd != places.folder) {
         parts::judge(&script.text, &Ctx { depth: ctx.depth + 1, ..ctx.clone() })?;
     }
     script_args(name, &args[i + 1..], ctx)

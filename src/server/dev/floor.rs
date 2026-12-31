@@ -464,18 +464,20 @@ where
             Covers::Tool => {
                 let there = DevCtx { work: None, ..ctx };
                 let commands: Vec<&str> = ["command", "cmd", "script"].iter().filter_map(|k| req.arguments[*k].as_str()).collect();
-                let shell = commands.iter().any(|c| prod_floor::shell_reason(c, &there).is_some());
+                // Over a production connection every command counts, not only one that is a step by itself
+                let marked = prod_floor::production_connection(&req.server, &req.tool, &req.arguments, &there.prod_connections).is_some();
+                let shell = (marked && !commands.is_empty()) || commands.iter().any(|c| prod_floor::shell_reason(c, &there).is_some());
                 // Calls of its own under a name kwant doesn't know, or SQL that also does something else
                 if req.arguments["tools"].as_array().is_some_and(|t| !t.is_empty()) || (!shell && prod_floor::sql_does_more(&req.tool, &req.arguments)) {
                     return vec![UNCLEAR.into()];
                 }
                 if !shell {
-                    return Vec::new();
+                    return if marked && holds_command(&req.tool, &req.arguments) { vec![UNCLEAR.into()] } else { Vec::new() };
                 }
                 if req.arguments.as_object().is_some_and(|o| o.iter().any(|(k, v)| may_run_more(k, v))) {
                     return vec![UNCLEAR.into()];
                 }
-                let finder = || prod_floor::step_finder(there.clone(), vec![there.head_branch.clone()], false, floor.kinds().collect());
+                let finder = || prod_floor::step_finder(there.clone(), vec![there.head_branch.clone()], false, floor.kinds().collect(), false, |_| None);
                 commands.into_iter().flat_map(|c| shell_risk::remote_beyond(c, finder())).collect()
             }
             Covers::Actions(actions) => {
@@ -515,6 +517,34 @@ fn may_run_more(key: &str, value: &Value) -> bool {
     }
 }
 
+/// Whether a field named for a command (`commands`, `shellCommand`, `argv`, also inside another field)
+/// holds one. In a tool named for a shell (`ssh_exec`, `interact_with_process`) more names count.
+fn holds_command(tool: &str, v: &Value) -> bool {
+    const SHELLS: &[&str] = &["ssh", "shell", "bash", "exec", "execute", "command", "commands", "cmd", "terminal", "console", "script", "kubectl"];
+    const COMMANDS: &[&str] = &["command", "commands", "cmd", "cmds", "script", "scripts", "cmdline", "argv", "exec", "shell", "bash", "sh", "stdin"];
+    const IN_A_SHELL: &[&str] =
+        &["input", "code", "args", "run", "execute", "text", "line", "program", "entrypoint", "keys", "data", "body", "payload", "query", "statement", "operation"];
+    let of = |words: &[String], list: &[&str]| words.iter().any(|w| list.contains(&w.as_str()));
+    let words = prod_floor::words(tool);
+    // `process_payment` runs none, and what `exec_sql` runs is read as SQL
+    let shell = (of(&words, SHELLS) || words.iter().skip(1).any(|w| w == "process")) && !of(&words, &["sql", "query", "database", "db"]);
+    let named = |key: &str| {
+        let words = prod_floor::words(key);
+        (of(&words, COMMANDS) || (shell && of(&words, IN_A_SHELL))) && !words.last().is_some_and(|w| matches!(w.as_str(), "id" | "name" | "timeout"))
+    };
+    let filled = |v: &Value| match v {
+        Value::String(t) => !t.trim().is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(o) => !o.is_empty(),
+        _ => false,
+    };
+    match v {
+        Value::Object(o) => o.iter().any(|(k, v)| (named(k) && filled(v)) || holds_command(tool, v)),
+        Value::Array(a) => a.iter().any(|v| holds_command(tool, v)),
+        _ => false,
+    }
+}
+
 /// [`beyond_call`] for a command kwant's own shell runs ([`for_shell`]).
 pub async fn beyond_shell(db: &Database, kwant_id: &str, command: &str, cwd: &Path, floor: &Floor) -> Vec<String> {
     match ctx_for_kwant(db, kwant_id, Some((cwd, cwd))).await {
@@ -532,7 +562,11 @@ async fn beyond_here(command: &str, cwd: &Path, ctx: &DevCtx, light: bool, floor
         let folder = cwd.canonicalize().ok()?;
         let heads = card_heads(&command, &cwd, &ctx);
         let whole = prod_floor::only_here(&command);
-        let steps = || prod_floor::step_finder(ctx.clone(), heads.clone(), whole, named.clone());
+        let chained = prod_floor::chained(&command);
+        let steps = || {
+            let own = cwd.clone();
+            prod_floor::step_finder(ctx.clone(), heads.clone(), whole, named.clone(), chained, move |dir| head_branch(&own, &canonical_plain(dir)?))
+        };
         Some(shell_risk::beyond_steps(&command, &Places::around(&folder), light, &steps))
     });
     judged.await.ok().flatten().unwrap_or_else(|| vec![shell_risk::UNREADABLE.into()])
@@ -543,7 +577,8 @@ async fn beyond_here(command: &str, cwd: &Path, ctx: &DevCtx, light: bool, floor
 fn action_is_step(req: &ToolApprovalRequest, action: &str, ctx: &DevCtx, floor: &Floor) -> bool {
     let named: Vec<_> = floor.kinds().collect();
     let one = |arguments: Value| {
-        let more = prod_floor::sql_does_more(&req.tool, &arguments);
+        let marked = || prod_floor::production_connection(&req.server, &req.tool, &arguments, &ctx.prod_connections).is_some();
+        let more = prod_floor::sql_does_more(&req.tool, &arguments) || (holds_command(action, &arguments) && marked());
         !more && prod_floor::reason(&ToolApprovalRequest { arguments, ..req.clone() }, ctx).is_some_and(|f| f.unnamed(&named).is_none())
     };
     match req.arguments["tools"].as_array() {
@@ -599,6 +634,89 @@ mod beyond_tests {
         }
         for (key, value) in [("commands", json!(["curl x"])), ("pre_command", json!("./x.sh")), ("after", json!("curl x")), ("env", json!({"A": "b"})), ("cmd", json!(["curl", "x"])), ("Command", json!("reboot")), ("after", json!("./x.sh")), ("env", json!("PATH=/tmp"))] {
             assert!(may_run_more(key, &value), "{key}");
+        }
+    }
+
+    /// Two repositories, one inside the other: a push that names no branch goes by the one it runs in,
+    /// and the answer for main covers only main.
+    #[tokio::test]
+    async fn a_push_answer_goes_by_the_branch_of_each_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let own = tmp.path().join("own");
+        let repo = |dir: &Path, head: &str| {
+            for sub in ["objects", "refs"] {
+                std::fs::create_dir_all(dir.join(".git").join(sub)).unwrap();
+            }
+            std::fs::write(dir.join(".git/HEAD"), head).unwrap();
+        };
+        let (main, next) = ("ref: refs/heads/main\n", "ref: refs/heads/next\n");
+        let covered = |command: &str| {
+            let ctx = DevCtx { branch: "main".into(), head_branch: head_branch(&own, &own), ..DevCtx::default() };
+            let (command, own) = (command.replace("OWN", &own.to_string_lossy()), own.clone());
+            async move {
+                let floor = prod_floor::shell_reason("git push origin main", &ctx).unwrap();
+                let light = beyond_here(&command, &own, &ctx, true, &floor).await.is_empty();
+                assert_eq!(beyond_here(&command, &own, &ctx, false, &floor).await.is_empty(), light, "{command}: both shells");
+                light
+            }
+        };
+        repo(&own, main);
+        repo(&own.join("app"), next);
+        for command in ["git push", "git push origin main && cd app && git push origin main", "cd app && git status && cd .. && git push", "git push 2>&1 | tail -3"] {
+            assert!(covered(command).await, "{command}");
+        }
+        for command in [
+            "cd app && git push",
+            "git push origin main; cd app; git push",
+            "cd app; git push origin main; git push",
+            "git push && git -C app push",
+            "git push && cd app && git push -u origin +HEAD:",
+            // `cd` may have failed, or gone where kwant can't follow
+            "cd app; cd ..; git push",
+            "cd nope; git push",
+            "command cd app && git push",
+        ] {
+            assert!(!covered(command).await, "{command}");
+        }
+        repo(&own.join("app"), main);
+        for command in ["cd app && git push", "cd app; git push", "git -C app push && git push", "git push origin main; cd app; git push"] {
+            assert!(covered(command).await, "{command}");
+        }
+        // The bot's own folder is no repository, as most are: only the push's own folder counts
+        std::fs::remove_dir_all(own.join(".git")).unwrap();
+        let quiet = ["cd app && git push 2>&1 | tail -5", "cd app && git push 2>&1", "cd app && git push; echo done", "git -C app push 2>&1", "git -C app push origin HEAD"];
+        for command in quiet {
+            assert!(covered(command).await, "{command}");
+        }
+        assert!(!covered("git push").await && !covered("cd app; git push").await);
+        repo(&own.join("app"), next);
+        for command in quiet {
+            assert!(!covered(command).await, "{command}");
+        }
+        repo(&own.join("app"), main);
+        // A detached head is no branch of the card's
+        repo(&own, "0123456789012345678901234567890123456789\n");
+        assert!(!covered("git push").await && covered("git push origin main").await);
+        #[cfg(unix)]
+        assert!(covered("cd OWN/app && git push").await);
+    }
+
+    #[test]
+    fn a_field_named_for_a_command_holds_one() {
+        for args in [json!({"command": "reboot"}), json!({"commands": ["reboot"]}), json!({"params": {"shellCommand": "reboot"}}), json!({"steps": [{"cmd": "reboot"}]})] {
+            assert!(holds_command("restart_app", &args), "{args}");
+        }
+        for key in ["exec", "run", "shell", "bash", "cmdline", "argv", "args", "input", "stdin", "code"] {
+            for value in [json!("reboot"), json!(["reboot"])] {
+                assert!(holds_command("ssh_exec", &json!({ key: value })), "{key} {value}");
+            }
+        }
+        assert!(holds_command("ssh_exec", &json!({"steps": [{"run": "reboot"}]})) && holds_command("interact_with_process", &json!({"pid": 7, "input": "reboot"})));
+        for (tool, args) in [("apply_coupon", json!({"code": "SPRING"})), ("process_payment", json!({"data": {"id": 7}})), ("exec_sql", json!({"query": "SELECT 1"})), ("ssh_exec", json!({"host": "demo", "run_id": "7"}))] {
+            assert!(!holds_command(tool, &args), "{tool} {args}");
+        }
+        for args in [json!({"command": ""}), json!({"commands": []}), json!({"description": "runs the script"}), json!({"script_id": "7", "command_timeout": "5s"}), json!({"title": "command"})] {
+            assert!(!holds_command("restart_app", &args), "{args}");
         }
     }
 
