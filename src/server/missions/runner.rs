@@ -2,10 +2,12 @@
 //! highest-priority ready task of an active mission for its owner and runs one hidden turn on it.
 //! At most one runner turn per mission and [`MAX_RUNNING`] server-wide.
 
+use super::autofix::ToCheck;
 use super::{lease_ms, transition, Actor};
 use crate::db::missions::{ClaimRefused, Mission, Task, TaskChange};
 use crate::server::busy_retry::{self, Slot as BusySlot};
 use crate::server::routes::{scope_for, turn_once, TurnOpts};
+use crate::server::run_again::check_first;
 use crate::server::AppState;
 use std::collections::HashSet;
 use std::future::Future;
@@ -107,6 +109,10 @@ pub async fn run_mission(state: &AppState, mission: &Mission, max: usize) -> (Ve
         let who = runner_of(mission, t);
         let Ok(Some(bot)) = state.db.get_kwant(&who).await else { continue };
         if picked.iter().any(|(_, k)| k.id == bot.id) {
+            continue;
+        }
+        if super::held_to_check(state, t).await {
+            reason = Some(crate::server::run_again::CHECK_FIRST.into());
             continue;
         }
         // Flight School (D7): a bot below act on an engine kwant can't gate doesn't run the task
@@ -383,6 +389,9 @@ async fn after_stop(state: &AppState, task_id: &str, started: chrono::DateTime<c
     true
 }
 
+/// Why a run failed whose turn ended with no error and nothing handed in.
+pub(super) const NO_REVIEW: &str = "the runner turn ended without a review";
+
 /// Longest reason the chat line of a stopped task gives.
 const REASON_MAX: usize = 160;
 
@@ -426,9 +435,9 @@ fn last_attempt_reason(err: Option<&str>, denied: Option<&str>) -> String {
 /// After a runner turn of `task_id`: still `working` means the bot didn't finish or let go, so the
 /// lease is released (one attempt used). With AutoFix on, a task with attempts left parks in
 /// `failed` for it (§13), and the failure is recorded: the turn's error, a denied action since
-/// `started`, or a stall; a task left waiting on the person records `needs_input`. A turn that
-/// ended on a busy browser step that may have reached outside parks its task too, whatever
-/// AutoFix is set to: the person looks first, then retries it.
+/// `started`, or a stall; a task left waiting on the person records `needs_input`. A turn that left
+/// something to check ([`super::autofix::to_check`]) parks its task too, whatever AutoFix is set to:
+/// the person looks first, then retries it.
 pub async fn after_turn(state: &AppState, task_id: &str, err: Option<&str>, started: chrono::DateTime<chrono::Utc>) {
     super::lessons::note_self_check(state, task_id, started).await;
     // Waiting on nothing (its cards were answered or withdrawn) is still working: release it
@@ -456,22 +465,26 @@ pub async fn after_turn(state: &AppState, task_id: &str, err: Option<&str>, star
         }
         return;
     }
-    // A step its run left open counts as the way it ended, whatever the turn itself said. While
-    // that can't be read the task isn't let go: its lease runs out, and the sweep asks again
-    let open = match super::autofix::open_step(state, &t.id).await {
-        Ok(open) => open.filter(|_| err.and_then(busy_retry::gave_up) != Some(busy_retry::Exit::Outward)),
+    // While what its run left can't be read the task isn't let go: its lease runs out, and the
+    // sweep asks again
+    let left = match super::autofix::to_check(state, &t.id).await {
+        Ok(left) => left,
         Err(e) => {
             tracing::warn!(task_id = %t.id, error = %e, "couldn't read how a runner turn ended");
             return;
         }
     };
-    let open = open.map(|step| format!("{step}: {}", err.unwrap_or("the runner turn ended without a review")));
+    // A step its run left open counts as the way it ended, whatever the turn itself said
+    let open = left.as_ref().filter(|c| matches!(c, ToCheck::OpenStep(_)) && err.and_then(busy_retry::gave_up) != Some(busy_retry::Exit::Outward));
+    let open = open.map(|c| c.failure(err.unwrap_or(NO_REVIEW)));
     let err = open.as_deref().or(err);
     let parks = super::autofix::parks(state, &t, true).await;
-    // AutoFix wouldn't park it, but only the person can tell whether its last step went through
-    let check_first = !parks && t.attempts + 1 < t.max_attempts && err.and_then(busy_retry::gave_up) == Some(busy_retry::Exit::Outward);
-    let park = parks || check_first;
-    let reason = if check_first { super::autofix::BUSY_OUTWARD_FIX } else { "the runner turn ended without a review" };
+    // AutoFix wouldn't park it, but only the person can tell whether what it did went through
+    let to_check = err.filter(|e| busy_retry::gave_up(e).is_some_and(|exit| exit.check_first())).and_then(|e| super::autofix::busy_fix(e, None));
+    let to_check = to_check.or(left.as_ref().map(ToCheck::fix));
+    let asks = to_check.filter(|_| !parks && t.attempts + 1 < t.max_attempts);
+    let park = parks || asks.is_some();
+    let reason = asks.unwrap_or(NO_REVIEW);
     let change = TaskChange { kind: "released".into(), reason: Some(reason.into()), attempt: true, ..Default::default() };
     let to = if park { "failed" } else { "ready" };
     if transition(state, &t.id, "working", to, Actor::Kwant, "kwant", change).await.is_err() {
@@ -481,7 +494,11 @@ pub async fn after_turn(state: &AppState, task_id: &str, err: Option<&str>, star
     if !park {
         if let Ok(Some(t)) = state.db.get_task(task_id).await {
             if t.attempts >= t.max_attempts && t.state == "ready" {
-                let change = TaskChange { reason: Some(last_attempt_reason(err, denied.as_deref())), ..Default::default() };
+                let why = last_attempt_reason(err, denied.as_deref());
+                // An error that is kwant's own give-up says it already
+                let says = err.and_then(busy_retry::gave_up).is_some_and(|exit| exit.check_first());
+                let why = if to_check.is_some() && !says { check_first(Some(&why)) } else { why };
+                let change = TaskChange { reason: Some(why), ..Default::default() };
                 let _ = transition(state, &t.id, "ready", "blocked", Actor::Kwant, "kwant", change).await;
             }
         }
@@ -489,7 +506,7 @@ pub async fn after_turn(state: &AppState, task_id: &str, err: Option<&str>, star
     match (err, denied) {
         (Some(e), _) => super::autofix::record(state, task_id, "turn", "error", e, e.lines().next().unwrap_or("the turn failed")).await,
         (None, Some(what)) => super::autofix::record(state, task_id, "turn", "denied", &what, &format!("denied: {what}")).await,
-        (None, None) => super::autofix::record(state, task_id, "turn", "stalled", "", "the runner turn ended without a review").await,
+        (None, None) => super::autofix::record(state, task_id, "turn", "stalled", "", NO_REVIEW).await,
     };
 }
 

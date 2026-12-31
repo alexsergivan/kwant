@@ -60,8 +60,8 @@ pub enum ApprovalKind {
 pub const TELEGRAM_APPROVABLE: &[ApprovalKind] = &[ApprovalKind::McpTool, ApprovalKind::BuiltinTool];
 
 /// Keys on a card's details that make it link-only whatever its kind: the payment floor, a
-/// tier-forced ask and the production floor.
-pub const FORCING_KEYS: &[&str] = &["payment_reason", "tier_reason", "prod_floor"];
+/// tier-forced ask, the production floor and a change to a bot's tool settings.
+pub const FORCING_KEYS: &[&str] = &["payment_reason", "tier_reason", "prod_floor", "settings_reason"];
 
 impl ApprovalKind {
     pub fn of(details: &Value) -> Self {
@@ -102,6 +102,9 @@ pub fn link_only_reason(details: &Value) -> Option<&'static str> {
     }
     if set("tier_reason") {
         return Some("This bot's tier needs you to approve it.");
+    }
+    if set("settings_reason") {
+        return Some("This changes what a bot's tools may do.");
     }
     // A turn that read outside text: an injected request is likeliest there
     if details["tainted"] == true {
@@ -666,6 +669,7 @@ mod tests {
             json!({"source": "mcp", "server": "files", "payment_reason": "pays"}),
             json!({"source": "mcp", "server": "files", "tier_reason": "tier"}),
             json!({"source": "claude_builtin", "tool": "Write", "outside_folder": false, "prod_floor": {"needs_backup": false}}),
+            json!({"source": "claude_builtin", "tool": "Write", "outside_folder": false, "settings_reason": "tool settings"}),
         ] {
             assert!(!approvable(&d), "{d}");
         }

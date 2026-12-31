@@ -292,6 +292,12 @@ export function approvalAction(approval: PendingApproval): string {
   return mcp ? toolAction(mcp.tool, mcp.server || null) : toolAction(approval.tool_name);
 }
 
+/** Why a change to a bot's tool settings asks, in the server's words (src/mcp/tool_settings.rs), or null for any other card. */
+export const settingsReason = (approval: PendingApproval) => {
+  const why = approval.details?.settings_reason;
+  return typeof why === 'string' && why.trim() ? why.trim() : null;
+};
+
 /** A Home Assistant call in house words (26e), or null for any other tool. */
 export function homeView(approval: PendingApproval): HomeAction | null {
   const mcp = mcpView(approval);
@@ -501,7 +507,10 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
   const botName = name ?? mcp?.kwant ?? s(approval.details?.kwant_name);
   const payment = paymentReason(approval);
   const credits = payment ? paymentCredits(approval) : null;
-  const tier = payment ? null : tierReason(approval.details);
+  // A change to a bot's tool settings: allowing covers this one call. Its note says "even with approvals off" too, so
+  // it stands alone where the Flight School one would show as well (Mira, Dec 29).
+  const settings = settingsReason(approval);
+  const tier = payment || settings ? null : tierReason(approval.details);
   const startedBy = payment || tier ? null : startedByNote(approval);
   const time = localClock(approval.asked_at);
   // A session allow doesn't count in a turn kwant started on its own (the server asks again),
@@ -513,7 +522,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
   // on your computer too (the server keeps it now); without a grant, today's rules.
   const grant = grantOf(approval);
   const grantTeam = grant ? grantTeamOf(approval) : null;
-  const offerAlways = (!shell || !!grant) && !waiting && !payment && !alwaysAsk && !homeAlwaysAsk;
+  const offerAlways = (!shell || !!grant) && !waiting && !payment && !alwaysAsk && !homeAlwaysAsk && !settings;
   // 29p: a `waiting` card's turn has stopped, so nobody would hear the reason; plain Deny only there.
   const offerWhy = !waiting;
 
@@ -718,6 +727,13 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
         <p role="note" data-lock-note className="flex items-start gap-1.5 mt-2 text-meta leading-[18px] text-warn break-words">
           <Lock size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
           {LOCK_NOTE}
+        </p>
+      )}
+
+      {settings && (
+        <p role="note" data-settings-note className="flex items-start gap-1.5 mt-2 text-meta leading-[18px] text-warn break-words">
+          <Lock size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
+          <span className="min-w-0">{settings}</span>
         </p>
       )}
 

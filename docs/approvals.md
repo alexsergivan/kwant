@@ -9,7 +9,7 @@ refuse it.
 |---|---|---|
 | `ask` | Ask before running commands | Commands that can change something show an approval card. So does reading or changing files outside the bot's folder, and using a connected MCP tool. |
 | `smart` (default for new spaces) | Ask only when risky | Ordinary work runs without a card; anything risky or unclear shows the card, with the reason. |
-| `off` | Don’t ask | Everything runs, except payments: they always ask (see [payments.md](payments.md)). |
+| `off` | Don’t ask | Everything runs, except what always asks: payments (see [payments.md](payments.md)) and the calls below. |
 
 A new space, and a fresh install's Default space, start on `smart`. A space made before that
 default (it has no approvals row) keeps asking after an upgrade, so updating kwnt never loosens
@@ -34,6 +34,13 @@ and an earlier one for the tool, cover that one call; the lights still run on th
 What the server is comes from what it said on kwnt's own connections, stored at its test
 (`POST /api/mcp/servers/:id/test`) so it holds after a restart, never from its address; a server
 kwnt never heard from asks for these calls.
+
+Whatever the mode, a bot's change to a file that sets what its tools may do in a folder shows a
+card, by a file tool or by a shell command: `settings.json`, `settings.local.json`, `hooks/`,
+`skills/`, `commands/` and `agents/` in a `.claude` folder, `config.toml`, `hooks.json`, `hooks/`
+and `rules/` in a `.codex` folder, those folders themselves, and `.claude.json`. Allow and "Always
+this session" on such a card cover that one call, and the card carries `details.settings_reason`.
+Reading these files doesn't ask for this.
 
 Whatever the mode, a call that names kwnt's own secret files (the vault, its key, the API token)
 is refused and recorded as `denied`. Calls that run without a card are recorded as
@@ -163,6 +170,25 @@ Under `ask` and `smart`, "Always this session" on a claude tool's card allows th
 person takes it back (`DELETE /api/kwants/:id/always-allowed`, see [mcp-api.md](mcp-api.md)). It doesn't cover a
 payment or a Home Assistant lock, door or alarm: "Always this session" on such a card allows that one
 call.
+
+## "Yes, and don't ask again" on a question
+
+This allows no tool. A bot that asks (`ask_user`) before it updates something already public can say
+what in the optional `update` field: `{name, address, yes_choice, tests}`. After two yeses in a row
+for the same address, tapped on the card in the same team (or, outside a team, to the same bot), the
+next card's `meta` has an `offer`. `POST /api/questions/:id/answer` with `{"choice", "always": true}`
+then answers it and saves the standing yes, or neither (`409` with `code: "standing_yes_refused"`,
+and the card stays open). It is kept as kind `update` in `always_allowed_team_risks` or
+`always_allowed_risks`, listed and taken back like the others.
+
+From then on the bot still asks, and kwant answers with one line in the chat (`kind:
+"standing_yes_used"`): no card and no notification. kwant can't check the address, nor most tests: it
+goes by what the bot says, so the line shows the address and what the bot said about the tests.
+A standing yes ends 30 days after the tap. The person is asked as before when it costs money
+or can't be undone, the bot (or a check of kwant's own) says a test failed or didn't finish, kwant holds a push the question names, it was used
+5 times in 24 hours, or the turn is a customer's, a guest's or one kwant started by itself. Where the
+person's yes on a bot's card finishes a step of a project, kwant's answer doesn't. The rules are in
+`src/server/standing_yes.rs`.
 
 ## A no stays a no
 
