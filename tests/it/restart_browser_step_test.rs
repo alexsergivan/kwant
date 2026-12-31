@@ -111,6 +111,8 @@ impl FakeBrowser {
             }
             "Target.getTargets" => json!({"targetInfos": *self.targets.lock().unwrap()}),
             "Browser.getVersion" => json!({"product": "HeadlessChrome/156"}),
+            "Page.getFrameTree" => json!({"frameTree": {"frame": {"id": "frame-1"}}}),
+            "Page.createIsolatedWorld" => json!({"executionContextId": 7}),
             "Runtime.evaluate" if is_send(cmd) && self.no_button.load(Ordering::SeqCst) => {
                 json!({"result": {"value": {"match": null, "items": [{"label": "Back"}]}}})
             }

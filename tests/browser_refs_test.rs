@@ -141,6 +141,26 @@ async fn eval(ctrl: &kwnt::sandbox::BrowserController, js: &str) {
     ctrl.send_cdp_command("Runtime.evaluate", json!({"expression": js})).await.unwrap();
 }
 
+/// The list is in kwnt's own world, where the numbers stay good after kwnt connects again.
+#[tokio::test]
+async fn the_list_of_controls_is_kept_in_kwnts_own_world() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    let ctrl = open(&e, &format!("{base}/shop")).await;
+    let light = ref_of(&get_page(&e.app, &e.bot.id).await, "· Bike Light");
+    let on_page = json!({"expression": "typeof window[Symbol.for('kwnt.refs')]", "returnByValue": true});
+    let on_page = ctrl.send_cdp_command("Runtime.evaluate", on_page).await.unwrap();
+    assert_eq!(on_page["result"]["value"], "undefined", "{on_page}");
+    e.state.browser_controllers.lock().await.clear();
+    let (status, page) = post_act(&e.app, &e.bot.id, json!({"action": "click", "ref": light})).await;
+    assert_eq!((status, &page["title"]), (StatusCode::OK, &json!("added light")), "{page}");
+}
+
 #[tokio::test]
 async fn a_click_by_ref_hits_that_control_or_nothing() {
     if computer::local_chrome_path().is_none() {
