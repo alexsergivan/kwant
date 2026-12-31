@@ -24,7 +24,7 @@ use kwnt::{
     router::LayaRouter,
     sandbox::computer,
     server::{
-        continuity::{browser_act_payment, SelfToolsApprover},
+        continuity::{browser_act_check, browser_act_payment, ActCheck, SelfToolsApprover},
         create_router, mcp_runtime,
         routes::get_or_create_browser_controller,
         AppState,
@@ -94,7 +94,7 @@ async fn serve() -> String {
                     let _ = stream.write_all(rest.as_bytes()).await;
                     return;
                 }
-                let read = read_page(&path);
+                let read = read_page(&path).or_else(|| placed_page(&path, port));
                 let page = match path.as_str() {
                     "/card" => CARD_PAGE,
                     "/frame" => FRAME_PAGE,
@@ -107,7 +107,8 @@ async fn serve() -> String {
                     _ => read.as_deref().or(address_page(&path)).unwrap_or(PLAIN_PAGE),
                 };
                 let reply = format!(
-                    "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}",
+                    "HTTP/1.1 200 OK\r\ncontent-type: {}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}",
+                    if page.starts_with("<html xmlns") { "application/xhtml+xml" } else { "text/html" },
                     page.len()
                 );
                 let _ = stream.write_all(reply.as_bytes()).await;
@@ -540,6 +541,16 @@ async fn saucedemo_checkout_asks_before_finish() {
     assert!(page["url"].as_str().unwrap().contains("checkout-step-two"), "{page}");
 }
 
+/// The start of a shop page with a card field and a button of its own making, up to what the page
+/// does when the button's form is read.
+macro_rules! redraw_page {
+    () => {
+        "<!doctype html><title>redraw</title><div id=pay><input autocomplete=cc-number aria-label='Card number'></div>\
+         <x-go id=go role=button tabindex=0>Continue</x-go><form id=lookup action='/search'><input name=q aria-label=Search></form>\
+         <script>Object.defineProperty(go, 'form', { get() { "
+    };
+}
+
 /// Forms that say where they send in different ways. A form with a field called `action`,
 /// `getAttribute` or the like answers with that field when a script asks the form itself. On the
 /// sign-in ones the title turns "filled" once the password box gets the saved password.
@@ -622,9 +633,42 @@ fn address_page(path: &str) -> Option<&'static str> {
         // the only card field can't be read
         "/own/card-field" => "<!doctype html><title>own</title><form action='/save'><input autocomplete=cc-number><button>Continue</button></form>\
             <script>Object.defineProperty(document.querySelector('input'), 'tagName', { get() { throw new Error('unreadable') } })</script>",
-        // the page's own change to a built-in stops kwnt's script from reading it
+        // no script of kwnt's gets through it: the page's own change to a built-in stops one in the
+        // page's world, and it is nested deeper than one in kwnt's own can go
         "/unread" | "/checkout/unread" => "<!doctype html><title>unread</title><button>Continue</button>\
-            <script>Array.prototype.slice = function () { throw new Error('unreadable') }</script>",
+            <div id=deep style='display:none'></div><script>Array.prototype.slice = function () { throw new Error('unreadable') };\
+            let at = deep; for (let i = 0; i < 20000; i++) {\
+            const root = at.attachShadow({mode: 'open'}); at = document.createElement('div'); root.append(at) }</script>",
+        // the same in a frame
+        "/frame/unread" => "<!doctype html><title>unread</title><button>Continue</button>\
+            <iframe src='/unread' style='width:300px;height:60px'></iframe>",
+        // a button of the page's own making, whose script keeps its form on it
+        "/kept/form" => "<!doctype html><title>kept</title><form id=order action='/shop/checkout/confirm'><input aria-label=Email></form>\
+            <x-go role=button tabindex=0>Continue</x-go><x-go role=button tabindex=0>Later</x-go><script>\
+            customElements.define('x-go', class extends HTMLElement {});\
+            document.querySelector('x-go').form = document.getElementById('order')</script>",
+        "/kept/frame" => "<!doctype html><title>kept</title><iframe src='/kept/form' style='width:500px;height:200px'></iframe>",
+        // shops that draw themselves anew for a moment when the form of their own button is read: with
+        // the card form folded, with another button, and with an error
+        "/redraw/folded" => concat!(redraw_page!(), "pay.style.display = 'none'; setTimeout(() => pay.style.display = '', 1500); return lookup } })</script>"),
+        "/redraw/button" => concat!(redraw_page!(), "const b = document.createElement('button'); b.textContent = 'Continue';\
+            pay.style.display = go.style.display = 'none'; document.body.prepend(b);\
+            setTimeout(() => { b.remove(); pay.style.display = go.style.display = '' }, 1500); return lookup } })</script>"),
+        "/redraw/error" => concat!(redraw_page!(), "if (pay.style.display) return lookup;\
+            pay.style.display = 'none'; setTimeout(() => pay.style.display = '', 1500); throw new Error('not now') } })</script>"),
+        // card forms on pages with a library that brings functions of its own
+        "/library/find" => "<!doctype html><title>library</title><script>\
+            Document.prototype.querySelectorAll = Element.prototype.querySelectorAll = () => []</script>\
+            <form onsubmit='return false'><input name=cvc aria-label=CVC><button>Continue</button></form>",
+        "/library/attributes" => "<!doctype html><title>library</title><script>\
+            Element.prototype.getAttribute = () => null</script>\
+            <form onsubmit='return false'><input autocomplete=cc-number><button>Continue</button></form>",
+        "/library/frames" => "<!doctype html><title>library</title><script>\
+            Object.defineProperty(HTMLIFrameElement.prototype, 'contentDocument', { get: () => null })</script>\
+            <iframe srcdoc='<input autocomplete=cc-number>' style='width:300px;height:60px'></iframe><button>Continue</button>",
+        "/library/roots" => "<!doctype html><title>library</title><div id=host></div><button>Continue</button><script>\
+            host.attachShadow({mode: 'open'}).innerHTML = '<input autocomplete=cc-number>';\
+            Object.defineProperty(Element.prototype, 'shadowRoot', { get: () => null })</script>",
         "/fill/name" => "<!doctype html><title>form</title><form action='https://other.invalid/in' method=post>\
             <input type=hidden name=action value=x><input type=email name=u>\
             <input type=password name=p oninput=\"document.title='filled'\"></form>",
@@ -684,7 +728,7 @@ fn address_page(path: &str) -> Option<&'static str> {
 /// A shop page with forms of every kind on it: around a checkout, clickable, a button itself,
 /// beside a box, and around two buttons of one name. `/read/field/{name}` gives each form a hidden
 /// field of that name; `/read/img/{name}` and the like give the page one such element. On
-/// `/read/part/{name}` one control can't be read: it throws when asked for that.
+/// `/read/part/{name}` the page's script makes one control throw when asked for that.
 fn read_page(path: &str) -> Option<String> {
     let (kind, name) = path.strip_prefix("/read/")?.split_once('/').unwrap_or_default();
     let first = match kind {
@@ -709,6 +753,90 @@ fn read_page(path: &str) -> Option<String> {
     ))
 }
 
+/// The places a page can keep a field in, on `/placed/{place}` with a card field in it and on
+/// `/plain/{place}` with a search box. Each has a "Continue" on the page itself.
+const PLACES: &[&str] = &["root", "root-in-frame", "frame-in-root", "root-frame-root", "object", "object-in-root", "embed", "frameset", "prefix", "xhtml"];
+
+/// The pages of [`PLACES`], and `/moved/{way}`: frames whose address the page or the frame changed.
+/// `localhost` is another site than the 127.0.0.1 the pages are on, and here the same server.
+fn placed_page(path: &str, port: u16) -> Option<String> {
+    let (kind, place) = path[1..].split_once('/')?;
+    let field = match kind {
+        "placed" => "<input autocomplete=cc-number style='width:200px'>",
+        "plain" => "<input type=search style='width:200px'>",
+        "moved" => "",
+        _ => return None,
+    };
+    let page = |body: &str| format!("<!doctype html><title>{kind}</title>{body}");
+    let root = |inner: &str| format!("<div id=host></div><script>host.attachShadow({{mode: 'open'}}).innerHTML = `{inner}`</script>");
+    let frame = |to: &str| format!("<iframe src='/{kind}/{to}' style='width:300px;height:80px'></iframe>");
+    let go = "<button>Continue</button>";
+    let other = format!("http://localhost:{port}/plain/field");
+    let moved = format!("<iframe name=pay src='about:blank' style='width:300px;height:80px'></iframe><script>pay.location = '{other}'</script>");
+    let far = "<div style='height:2000px'>Address</div>";
+    Some(match place {
+        "field" => page(field),
+        "inner-root" => page(&root(field)),
+        "root" => page(&format!("{}{go}", root(field))),
+        "root-in-frame" => page(&format!("{}{go}", frame("inner-root"))),
+        "frame-in-root" => page(&format!("{}{go}", root(&frame("field")))),
+        "root-frame-root" => page(&format!("{}{go}", root(&frame("inner-root")))),
+        "object" => page(&format!("<object data='/{kind}/field' type='text/html' width=300 height=80></object>{go}")),
+        "object-in-root" => page(&format!("{}{go}", root(&format!("<object data='/{kind}/field' type='text/html' width=300 height=80></object>")))),
+        "embed" => page(&format!("<embed src='/{kind}/field' type='text/html' width=300 height=80>{go}")),
+        "frameset" => format!("<!doctype html><title>{kind}</title><frameset cols='50%,50%'><frame src='/{kind}/field'><frame src='/plain'></frameset>"),
+        // a field that a script made with a prefix, and a button made the same way
+        "prefix" => page(&format!(
+            "<div id=box>{field}</div><script>const html = 'http://www.w3.org/1999/xhtml', old = box.firstChild, i = document.createElementNS(html, 'x:input');\
+             for (const a of old.attributes) i.setAttribute(a.name, a.value); old.replaceWith(i);\
+             const b = document.createElementNS(html, 'x:button'); b.textContent = 'Continue'; box.after(b)</script>"
+        )),
+        "xhtml" => format!(
+            "<html xmlns='http://www.w3.org/1999/xhtml'><head><title>{kind}</title></head><body><p>{}</p><p>{go}</p></body></html>",
+            field.replace("=cc-number", "='cc-number'").replace("=search", "='search'").replace("'>", "'/>")
+        ),
+        "written" => page(&format!("<iframe src='{other}' style='width:300px;height:80px'></iframe>{go}")),
+        "script" => page(&format!("<iframe name=pay src='about:blank' style='width:300px;height:80px'></iframe>{go}<script>pay.location = '{other}'</script>")),
+        "itself" => page(&format!("{}{go}", frame("on"))),
+        "on" => page(&format!("<script>location = '{other}'</script>")),
+        "form" => page(&format!(
+            "<object name=pay type='text/html' data='about:blank' width=300 height=80></object>{go}<form id=send target=pay action='{other}'></form><script>onload = () => send.submit()</script>"
+        )),
+        // scrolled past: in the page, in an app's own box, in a pop-up, in steps side by side, and in the
+        // box of a component
+        "past" => page(&format!("{moved}{far}{go}<script>scrollTo(0, 9999)</script>")),
+        "past-in-app" => page(&format!("<main id=box style='height:400px;overflow:auto'>{moved}{far}{go}</main><script>box.scrollTop = 9999</script>")),
+        "past-in-popup" => page(&format!(
+            "<dialog id=box style='height:300px;overflow:auto'>{moved}{far}{go}</dialog><script>box.showModal(); box.scrollTop = 9999</script>"
+        )),
+        "past-in-steps" => page(&format!(
+            "<div id=box style='display:flex;overflow:auto;width:600px'><div style='flex:0 0 600px'>{moved}</div><div style='flex:0 0 600px'>{go}</div></div>\
+             <script>box.scrollLeft = 600</script>"
+        )),
+        "past-in-component" => page(&format!(
+            "<div id=host>{moved}{far}{go}</div><script>const root = host.attachShadow({{mode: 'open'}});\
+             root.innerHTML = '<div style=\"height:400px;overflow:auto\"><slot></slot></div>'; root.firstChild.scrollTop = 9999</script>"
+        )),
+        // a helper frame above an app that is scrolled down, beside an ad in view
+        "above-app" => page(&format!(
+            "<main id=box style='height:400px;overflow:auto;position:relative'>{}{far}<iframe sandbox srcdoc='An ad' style='width:300px;height:80px'></iframe>{go}</main>\
+             <script>box.scrollTop = 9999</script>",
+            moved.replace("style='", "style='position:absolute;top:-9999px;")
+        )),
+        // out of sight, as the helper frames of many shops and ads are, beside one in view
+        "hidden" | "pixel" | "beside" => page(&format!(
+            "<iframe name=pay src='about:blank' style='{}'></iframe><iframe sandbox srcdoc='An ad' style='width:300px;height:80px'></iframe>{go}\
+             <script>pay.location = '{other}'</script>",
+            match place {
+                "hidden" => "display:none",
+                "pixel" => "width:1px;height:1px",
+                _ => "position:absolute;left:-9999px",
+            }
+        )),
+        _ => return None,
+    })
+}
+
 /// What the bot is shown for each [`read_page`].
 const READ_LIST: &[&str] = &[
     r#"[1] link "Help""#,
@@ -724,7 +852,8 @@ const READ_LIST: &[&str] = &[
 ];
 
 /// Opens `/read/{page}` and says what is wrong with it: a list that isn't [`READ_LIST`], or a step
-/// towards paying that doesn't ask.
+/// towards paying that doesn't ask. A `part` page also lists its own control, first: in kwnt's own
+/// world it doesn't throw.
 async fn read_wrong(e: &Env, base: &str, page: &str) -> Vec<String> {
     let ctrl = open(e, &format!("{base}/read/{page}")).await;
     let mut wrong = Vec::new();
@@ -735,8 +864,12 @@ async fn read_wrong(e: &Env, base: &str, page: &str) -> Vec<String> {
         (json!({"action": "click_text", "text": "Next"}), "card fields"),
     ];
     let list = listed(e).await["clickable"].clone();
-    if list == json!(READ_LIST) {
-        steps.push((json!({"action": "click", "ref": 3}), "sends a checkout form"));
+    let own = page.starts_with("part/").then_some(r#"button "Part""#);
+    let shown = own.into_iter().chain(READ_LIST.iter().map(|l| l.split_once("] ").unwrap().1));
+    let shown: Vec<String> = shown.enumerate().map(|(i, l)| format!("[{}] {l}", i + 1)).collect();
+    if list == json!(shown) {
+        let go = shown.iter().position(|l| l.contains("Continue")).unwrap() + 1;
+        steps.push((json!({"action": "click", "ref": go}), "sends a checkout form"));
     } else {
         wrong.push(format!("{page} lists {list}"));
     }
@@ -896,6 +1029,233 @@ async fn typing_by_number_on_an_unread_page_follows_the_click_address_rule() {
     let (status, page) = post_act(&e.app, &e.bot.id, typing).await;
     assert_eq!(status, StatusCode::OK);
     assert!(page["error"].as_str().unwrap_or("").starts_with("Not done: this looks like a payment"), "{page}");
+}
+
+#[tokio::test]
+async fn a_page_with_a_library_of_its_own_is_read_like_any_other() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    for path in ["library/find", "library/attributes", "library/frames", "library/roots"] {
+        open(&e, &format!("{base}/{path}")).await;
+        let why = pay(&e, json!({"action": "click_text", "text": "Continue"})).await;
+        assert!(why.as_deref().is_some_and(|w| w.contains("card fields")), "{path}: {why:?}");
+        let r = ref_of(&listed(&e).await, r#""Continue""#);
+        assert_eq!(pay(&e, json!({"action": "click", "ref": r})).await, why, "{path}, by number");
+    }
+}
+
+#[tokio::test]
+async fn a_form_that_a_script_keeps_on_its_button_counts() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    for path in ["kept/form", "kept/frame"] {
+        open(&e, &format!("{base}/{path}")).await;
+        // The frame may still be loading
+        let mut page = listed(&e).await;
+        for _ in 0..50 {
+            if page["clickable"].to_string().contains("Later") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            page = listed(&e).await;
+        }
+        for (name, asks) in [("Continue", true), ("Later", false), ("Continue", true)] {
+            let r = ref_of(&page, &format!("{name:?}"));
+            for args in [json!({"action": "click_text", "text": name}), json!({"action": "click", "ref": r})] {
+                let why = pay(&e, args.clone()).await;
+                assert_eq!(why.is_some_and(|w| w.contains("checkout")), asks, "{path}: {args}");
+            }
+        }
+    }
+}
+
+/// A click by words, one by number and Enter on the shop's own button, each on `path` opened anew.
+async fn redraw_steps(e: &Env, base: &str, path: &str) -> Vec<(Value, ActCheck)> {
+    let mut ends = Vec::new();
+    for step in ["words", "number", "Enter"] {
+        let ctrl = open(e, &format!("{base}/redraw/{path}")).await;
+        let args = match step {
+            "words" => json!({"action": "click_text", "text": "Continue"}),
+            "number" => json!({"action": "click", "ref": ref_of(&listed(e).await, r#""Continue""#)}),
+            _ => {
+                focus(&ctrl, "#go").await;
+                json!({"action": "key", "key": "Enter"})
+            }
+        };
+        let end = browser_act_check(&e.state, &e.bot.id, &args, false).await.0;
+        ends.push((args, end));
+    }
+    ends
+}
+
+#[tokio::test]
+async fn a_shop_that_redraws_when_its_form_is_read_still_asks() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    let mut wrong = Vec::new();
+    for path in ["folded", "button"] {
+        for (args, end) in redraw_steps(&e, &base, path).await {
+            if !matches!(&end, ActCheck::Pays(why) if why.contains("card fields")) {
+                wrong.push(format!("{path}: {args}: {end:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[tokio::test]
+async fn a_check_that_ended_halfway_is_not_started_over() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    let ends = redraw_steps(&e, &base, "error").await;
+    assert!(ends.iter().all(|(_, end)| *end == ActCheck::Unread), "{ends:#?}");
+}
+
+#[tokio::test]
+async fn a_frame_that_cannot_be_read_is_not_an_empty_one() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    let ctrl = open(&e, &format!("{base}/frame/unread")).await;
+    // The frame may still be loading
+    let mut unread = false;
+    for _ in 0..50 {
+        unread = ctrl.payment_signals(None).await.is_err();
+        if unread {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(unread, "the page can't be read");
+}
+
+/// Gives the first field of a page the focus, wherever it sits, once it is there.
+async fn focus_anywhere(ctrl: &kwnt::sandbox::BrowserController, page: &str) {
+    let js = "(function find(d) {
+        for (const e of d.querySelectorAll('*')) {
+            if (e.localName === 'input') { e.focus(); return e.getRootNode().activeElement === e; }
+            let inside = e.shadowRoot || e.contentDocument;
+            if (e.localName === 'embed') for (let i = 0; i < length; i++) if (window[i].frameElement === e) inside = window[i].document;
+            if (inside && find(inside)) return true;
+        }
+        return false;
+    })(document)";
+    for _ in 0..100 {
+        let done = ctrl.send_cdp_command("Runtime.evaluate", json!({ "expression": js, "returnByValue": true })).await.unwrap();
+        if done["result"]["value"] == true {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("{page}: no field to focus");
+}
+
+/// What Enter in the field of `/{path}` says, and then a click on its "Continue" by words and by
+/// number, where it has one.
+async fn steps_at(e: &Env, base: &str, path: &str) -> Vec<(Value, Option<String>)> {
+    let ctrl = open(e, &format!("{base}/{path}")).await;
+    focus_anywhere(&ctrl, path).await;
+    let mut steps = vec![json!({"action": "key", "key": "Enter"})];
+    if !path.ends_with("frameset") {
+        steps.push(json!({"action": "click_text", "text": "Continue"}));
+        steps.push(json!({"action": "click", "ref": ref_of(&listed(e).await, r#""Continue""#)}));
+    }
+    let mut said = Vec::new();
+    for step in steps {
+        let why = pay(e, step.clone()).await;
+        said.push((step, why));
+    }
+    said
+}
+
+#[tokio::test]
+async fn a_card_field_is_seen_wherever_it_sits() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    let mut missed = Vec::new();
+    for place in PLACES {
+        for (step, why) in steps_at(&e, &base, &format!("placed/{place}")).await {
+            if !why.as_deref().is_some_and(|w| w.contains("card fields")) {
+                missed.push(format!("{place}: {step}: {why:?}"));
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{missed:#?}");
+}
+
+#[tokio::test]
+async fn a_search_box_asks_nothing_wherever_it_sits() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    for place in PLACES {
+        for (step, why) in steps_at(&e, &base, &format!("plain/{place}")).await {
+            assert_eq!(why, None, "{place}: {step}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_frame_counts_by_where_it_really_is() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    let mut wrong = Vec::new();
+    let on_it = ["written", "script", "itself", "form", "past", "past-in-app", "past-in-popup", "past-in-steps", "past-in-component"];
+    let not_on_it = ["hidden", "pixel", "beside", "above-app"];
+    for (way, seen) in on_it.map(|w| (w, true)).into_iter().chain(not_on_it.map(|w| (w, false))) {
+        let ctrl = open(&e, &format!("{base}/moved/{way}")).await;
+        // The frame may still be on its way; one out of sight gets a second for it
+        let mut frames = Value::Null;
+        for _ in 0..if seen { 100 } else { 20 } {
+            frames = ctrl.payment_signals(None).await.unwrap()["frames"].clone();
+            if frames.as_array().unwrap().iter().any(|f| f["host"] == "localhost") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        if frames.to_string().contains("localhost") != seen {
+            wrong.push(format!("{way}: {frames}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// Gives the first element that matches `selector` the focus.
@@ -1151,12 +1511,18 @@ async fn a_shop_page_with_its_own_kind_of_button_lists_it_and_asks() {
     let mut wrong = Vec::new();
     for (page, line, says) in [
         ("form", r#"button "Continue""#, "sends a checkout form"),
-        ("value", r#"button "Buy now""#, "a \"buy\" button"),
         ("plain-form", r#"button "Continue""#, "sends a checkout form"),
-        ("plain-value", r#"button "Buy now""#, "a \"buy\" button"),
-        ("form-value", r#"button "Buy now""#, "a \"buy\" button"),
     ] {
         wrong.extend(own_wrong(&e, &base, page, line, says).await);
+    }
+    // A name that only the page's script knows, with nothing to see on the button, is no name: it isn't
+    // listed, so there is no number or word to click it by
+    for page in ["value", "plain-value", "form-value"] {
+        open(&e, &format!("{base}/own/{page}")).await;
+        let list = listed(&e).await["clickable"].clone();
+        if list != json!([]) {
+            wrong.push(format!("{page} lists {list}"));
+        }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }

@@ -149,6 +149,19 @@ const BUILTIN_SHELL = ['Bash'];
 const BUILTIN_FILE = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'];
 const s = (v: unknown) => (typeof v === 'string' && v ? v : null);
 
+/** claude's tool that starts several helpers at once (app_actions.rs `HELPERS`). It asks every time: no Always on its card. */
+const HELPERS = 'Workflow';
+/** kwant's own words under what the bot asks (Mira, Dec 29): "can", as kwant doesn't know how many helpers start. */
+export const HELPERS_NOTE = 'Each helper uses your Claude plan or credit, so this can use more of it than a normal reply.';
+/**
+ * The bot's script and what goes with it in the call. Null without a script, so the card shows the call as it came. A
+ * file path or a saved name beside the script stays in view: one of them may be what runs.
+ */
+function helpersScript(args: Record<string, unknown>): { script: string; rest: string } | null {
+  const { script, ...rest } = args;
+  return typeof script === 'string' && script.trim() ? { script, rest: Object.keys(rest).length ? formatArgs(rest) : '' } : null;
+}
+
 /**
  * An approval known only by its tool and a one-line summary (a reload against a server that
  * doesn't send the details yet), or null.
@@ -188,6 +201,10 @@ export const builtinView = (approval: PendingApproval) => {
             ? 'Change a notebook cell'
             : 'Replace text';
     return { ...base, kind: 'file' as const, command: null, description: null, path, change };
+  }
+  if (tool === HELPERS) {
+    // What they are for: the server reads it from the script and masks it (helpers_name.rs)
+    return { ...base, kind: 'helpers' as const, command: null, description: null, path: null, change: null, purpose: s(d.helpers_for), script: helpersScript(args), args: formatArgs(args) };
   }
   return { ...base, kind: 'other' as const, command: null, description: null, path: null, change: null, args: formatArgs(args) };
 };
@@ -333,7 +350,10 @@ function homeFacts(raw: unknown): Array<[string, string]> {
   return out;
 }
 
-/** Why a card for an app tool that runs other actions offers no "Always allow" (the server's `details.asks_every_time`, app_actions.rs). */
+/**
+ * Why a card for an app tool that runs other actions offers no "Always allow" (the server's `details.asks_every_time`,
+ * app_actions.rs). `several_helpers` isn't here: that card says what each start uses instead (HELPERS_NOTE).
+ */
 const ASKS_EVERY_TIME: Record<string, string> = {
   any_code: 'This tool can run any code, so it asks every time. Always allow isn’t offered for it.',
   several_actions: 'Always allow isn’t offered here: it covers one action at a time, and this does several.',
@@ -558,7 +578,8 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
   const grant = grantOf(approval);
   const grantTeam = grant ? grantTeamOf(approval) : null;
   const everyTimeNote = asksEveryTimeNote(approval);
-  const mayAlways = !waiting && !payment && !alwaysAsk && !homeAlwaysAsk && !settings;
+  const helpers = builtin?.kind === 'helpers' || summary?.tool === HELPERS;
+  const mayAlways = !waiting && !payment && !alwaysAsk && !homeAlwaysAsk && !settings && !helpers;
   const offerAlways = (!shell || !!grant) && mayAlways && !everyTimeNote;
   // 29p: a `waiting` card's turn has stopped, so nobody would hear the reason; plain Deny only there.
   const offerWhy = !waiting;
@@ -614,6 +635,11 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
         </>
       )}
     </p>
+  ) : builtin?.kind === 'helpers' && builtin.script ? (
+    <>
+      <pre className={`${PRE} text-zinc-300`}>{builtin.script.script}</pre>
+      {builtin.script.rest && <pre className={`${PRE} text-zinc-300`}>{builtin.script.rest}</pre>}
+    </>
   ) : builtin ? (
     'args' in builtin && builtin.args ? <pre className={`${PRE} text-zinc-300`}>{builtin.args}</pre> : <p className="text-meta text-zinc-500">No arguments.</p>
   ) : mcp ? (
@@ -675,6 +701,18 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
               {bot} wants to {what}
             </p>
             {address}
+            {/* Allow starts them at once, and this card may be the only one somebody sees: the cost and what they are for (Mira) */}
+            {helpers && <p className="mt-1 text-meta leading-[18px] text-zinc-400 break-words" data-approval-helpers="">{HELPERS_NOTE}</p>}
+            {builtin?.kind === 'helpers' && builtin.purpose && (
+              <dl className="mt-1" data-approval-facts="">
+                <div className="flex gap-2 text-meta leading-[18px] min-w-0">
+                  <dt className="shrink-0 text-muted">For</dt>
+                  <dd className="min-w-0 text-ink break-words [overflow-wrap:anywhere] line-clamp-2" title={builtin.purpose}>
+                    {builtin.purpose}
+                  </dd>
+                </div>
+              </dl>
+            )}
             {command && (
               <p className="mt-1.5 rounded-md bg-ink/[.04] px-2 py-1 font-mono text-meta leading-[18px] text-zinc-300 truncate" title={command} data-approval-waiting-command="">
                 {command}
@@ -713,6 +751,8 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
     ? keyFacts(mcp.raw).filter(([k]) => !(k === 'name' && step?.name))
     : builtin?.kind === 'file' && builtin.path
       ? [['path', builtin.path]]
+      : builtin?.kind === 'helpers'
+      ? builtin.purpose ? [['For', builtin.purpose]] : []
       : builtin && 'args' in builtin
         ? keyFacts((approval.details?.arguments ?? approval.details?.input) as unknown)
         : [];
@@ -749,6 +789,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
       <p id={`apc-${approval.id}-s`} className="mt-2.5 text-body leading-6 text-zinc-200 break-words" data-approval-summary="">
         {bot} wants to {what}
       </p>
+      {helpers && <p className="mt-1 text-ui leading-5 text-zinc-400 break-words" data-approval-helpers="">{HELPERS_NOTE}</p>}
       {startedBy && (
         <p role="note" data-started-by className="mt-1 text-meta leading-[18px] text-zinc-400 break-words">
           {startedBy}
@@ -830,7 +871,8 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
         </div>
       )}
 
-      {details && <ApprovalDetails phone={phone}>{details}</ApprovalDetails>}
+      {/* A script is long and says little to most people: closed on a wide screen too (Mira) */}
+      {details && <ApprovalDetails phone={helpers || phone}>{details}</ApprovalDetails>}
 
       {/* Lighter approvals part 2: what Always allow covers, said out loud (a phone has no hover for the title). */}
       {offerAlways && grant && (
