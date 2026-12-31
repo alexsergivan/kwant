@@ -11,9 +11,15 @@
 //!   it will run (a recipe, [`HIDES_STEPS`]);
 //! - an answer from before this, for the whole tool, goes on covering only the actions that
 //!   surely just read ([`only_reads`]).
+//!
+//! Of claude's own tools, [`HELPERS`] keeps no answer either: each call starts something else.
 
 use super::session::{name_words, CHANGE_WORDS};
 use serde_json::Value;
+
+/// claude's own tool that starts several helpers at once. Each of them uses the person's plan or
+/// credit, so it asks every time.
+pub const HELPERS: &str = "Workflow";
 
 /// Parts of a tool's name (any case) that mark a tool running the app actions its arguments name.
 const RUNS_NAMED_ACTIONS: &[&str] = &["MULTI_EXECUTE", "EXECUTE_TOOL"];
@@ -69,6 +75,8 @@ pub enum Covers {
     AnyCode,
     /// Nothing: which actions the call runs can't be read for certain.
     Unclear,
+    /// Nothing: the call starts several helpers ([`HELPERS`]).
+    Helpers,
 }
 
 impl Covers {
@@ -80,7 +88,7 @@ impl Covers {
                 [one] => Some(target(tool_name, one)),
                 _ => None,
             },
-            Covers::AnyCode | Covers::Unclear => None,
+            Covers::AnyCode | Covers::Unclear | Covers::Helpers => None,
         }
     }
 
@@ -91,6 +99,7 @@ impl Covers {
             Covers::Actions(actions) => (actions.len() != 1).then_some("several_actions"),
             Covers::AnyCode => Some("any_code"),
             Covers::Unclear => Some("unclear"),
+            Covers::Helpers => Some("several_helpers"),
         }
     }
 }
@@ -115,11 +124,20 @@ pub fn covers(server: &str, tool: &str, arguments: &Value) -> Covers {
     }
 }
 
+/// [`covers`] for a call to one of claude's own tools. Another server's `Workflow` isn't one.
+pub fn covers_builtin(tool: &str) -> Covers {
+    if tool == HELPERS {
+        Covers::Helpers
+    } else {
+        Covers::Tool
+    }
+}
+
 /// [`covers`] for a stored card, from its details (`server`, `tool`, `arguments`), else from the
 /// name its call was made under.
 pub fn covers_card(tool_name: &str, details: &Value) -> Covers {
     if details["source"] == "claude_builtin" {
-        return Covers::Tool;
+        return covers_builtin(details["tool"].as_str().unwrap_or(tool_name));
     }
     let (server, tool) = match (details["server"].as_str(), details["tool"].as_str()) {
         (Some(server), Some(tool)) => (server, tool),
@@ -462,6 +480,16 @@ mod tests {
         }
     }
 
+    /// workflow-card-says-what-it-starts: no answer is kept, and the card says so.
+    #[test]
+    fn starting_several_helpers_keeps_no_answer() {
+        let c = covers_builtin(HELPERS);
+        assert_eq!((c.kept_as(HELPERS), c.asks_every_time()), (None, Some("several_helpers")));
+        for tool in ["Bash", "Task", "Agent", "Write", "workflow"] {
+            assert_eq!(covers_builtin(tool), Covers::Tool, "{tool}");
+        }
+    }
+
     #[test]
     fn a_stored_card_is_read_by_its_own_details() {
         let name = "mcp__composio__COMPOSIO_MULTI_EXECUTE_TOOL";
@@ -470,6 +498,9 @@ mod tests {
         assert_eq!(covers_card(name, &json!({"arguments": one("GMAIL_FETCH_EMAILS")})), named(&["GMAIL_FETCH_EMAILS"]), "by its name");
         assert_eq!(covers_card(name, &Value::Null), Covers::Unclear);
         assert_eq!(covers_card("Bash", &json!({"source": "claude_builtin", "tool": "Bash", "arguments": {"command": "ls"}})), Covers::Tool);
+        assert_eq!(covers_card("Workflow", &json!({"source": "claude_builtin", "tool": "Workflow", "arguments": {"script": "x"}})), Covers::Helpers);
+        assert_eq!(covers_card("Workflow", &json!({"source": "claude_builtin"})), Covers::Helpers, "by its name");
+        assert_eq!(covers_card("mcp__github__Workflow", &json!({"source": "mcp", "server": "github", "tool": "Workflow"})), Covers::Tool);
         assert_eq!(covers_card("execute_shell", &json!({"source": "local_shell", "arguments": {"command": "ls"}})), Covers::Tool);
     }
 }

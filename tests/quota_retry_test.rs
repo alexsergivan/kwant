@@ -301,6 +301,11 @@ async fn a_limited_delegation_stays_open_and_its_retry_finishes_it() {
     // A kwnt restart meanwhile leaves it to the parked retry
     let (again, cut) = env.state.db.restart_open_delegations().await.unwrap();
     assert!(again.is_empty() && cut.is_empty());
+    // Also when it was read as left open before it met the limit
+    let read_before = env.state.db.get_delegation(&id).await.unwrap().unwrap();
+    let (again, cut) = env.state.db.restart_left_open(vec![read_before]).await.unwrap();
+    assert!(again.is_empty() && cut.is_empty());
+    assert_eq!(status(&env, id.clone()).await, "running");
 
     past_reset(&env).await;
     assert_eq!(parked::run_due(&env.state, later()).await, 1);

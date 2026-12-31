@@ -138,12 +138,12 @@ test('failure wording: a refused key is named; other errors keep their detail', 
 });
 
 test("the server's reasons are kwant's sentences, and only a reason that names a field starts with its name", () => {
-  const rust = (f) => readFileSync(new URL(`../../src/${f}`, import.meta.url), 'utf8').split('#[cfg(test)]')[0];
-  const suggest = rust('server/mcp_suggest.rs'), routes = suggest.slice(suggest.lastIndexOf('async fn load('));
+  const rust = (f) => readFileSync(new URL(f, import.meta.url), 'utf8').split('#[cfg(test)]')[0];
+  const suggest = rust('../../src/server/mcp_suggest.rs'), routes = suggest.slice(suggest.lastIndexOf('async fn load('));
   const said = [...suggest.slice(suggest.indexOf('fn bot_gone('), suggest.indexOf('fn bot_gone(') + 250).matchAll(/"error": "([^"]+)"/g), ...routes.matchAll(/"((?:\\"|[^"\\\n])*[a-z] (?:\\"|[^"\\\n])*)"/g)].map((x) => x[1]).filter((t) => !/^(unknown error|suggested MCP server)/.test(t));
   assert.ok(said.length >= 8, `${said.length}: the reasons are found`);
   for (const t of said) assert.match(t, /^(The server didn't start: |(?!.*\b(?:server|agent|suggestion is)\b)[A-Z])/, t);
-  const resolve = rust('mcp/registry.rs').split('pub fn resolve(')[1].split('pub fn fill_template')[0];
+  const resolve = rust('../../src/mcp/registry.rs').split('pub fn resolve(')[1].split('pub fn fill_template')[0];
   const reasons = [...resolve.matchAll(/format!\("([^"]+)"/g)].map((x) => x[1]);
   assert.equal(reasons.length, 4);
   for (const t of reasons) assert.match(t, /^(\{\} |This tool )/, t);

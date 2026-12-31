@@ -273,8 +273,8 @@ const CheckRow: React.FC<{
         data-compact
         className={
           sw
-            ? `relative shrink-0 mt-px w-9 h-5 rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 ${on ? 'bg-sky-600' : 'bg-zinc-800 ring-1 ring-inset ring-hairline'}`
-            : `shrink-0 mt-px w-[18px] h-[18px] rounded-[5px] grid place-items-center border-[1.5px] focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 ${on ? 'bg-accent border-accent text-panel' : 'border-zinc-500'}`
+            ? `relative shrink-0 mt-px w-9 h-5 rounded-full kw-focus ${on ? 'bg-sky-600' : 'bg-zinc-800 ring-1 ring-inset ring-hairline'}`
+            : `shrink-0 mt-px w-[18px] h-[18px] rounded-[5px] grid place-items-center border-[1.5px] kw-focus ${on ? 'bg-accent border-accent text-panel' : 'border-zinc-500'}`
         }
       >
         {sw ? (

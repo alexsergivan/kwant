@@ -293,6 +293,48 @@ async fn an_apps_call_runs_on_the_answers_for_all_it_does() {
     }
 }
 
+/// The answer for a production connection covers a command there only as far as it is a step the card
+/// names; a tool that runs no command goes as before.
+#[tokio::test]
+async fn an_answer_for_a_connection_covers_no_command_of_its_own() {
+    let env = setup().await;
+    let space = dev_mode_on(&env).await;
+    env.state.db.set_prod_connection(&space, "composio:box", true).await.unwrap();
+    for kind in ["push_main", "prod_key"] {
+        env.state.broker.allow_bot_wide(&env.a, &key(&space, kind), "x").await;
+    }
+    let by = approver(&env, &env.a);
+    for (tool, arguments) in [("restart_app", json!({"app": "demo"})), ("ssh_exec", json!({"command": "cd /srv && git push origin main"}))] {
+        assert_eq!(by.decide(app(&env, "box", tool, arguments.clone())).await, ApprovalOutcome::Allowed, "{tool} {arguments}");
+    }
+    for arguments in [json!({"command": "reboot"}), json!({"command": "git push origin main; reboot"}), json!({"commands": ["reboot"]}), json!({"exec": "reboot"})] {
+        assert_eq!(by.decide(app(&env, "box", "ssh_exec", arguments.clone())).await, ApprovalOutcome::Unanswered, "{arguments}");
+        assert!(!rows(&card(&env, &env.a).await, "Also").is_empty(), "{arguments}");
+    }
+}
+
+/// A push goes by the branch of the folder it runs in, and nothing beside it goes along.
+#[tokio::test]
+async fn an_answer_for_main_covers_no_other_branch_and_no_install() {
+    let env = setup().await;
+    let space = dev_mode_on(&env).await;
+    env.state.broker.allow_bot_wide(&env.a, &key(&space, "push_main"), "Bash").await;
+    for (dir, branch) in [("", "main"), ("app", "next")] {
+        let git = folder(&env).join(dir).join(".git");
+        for sub in ["objects", "refs"] {
+            std::fs::create_dir_all(git.join(sub)).unwrap();
+        }
+        std::fs::write(git.join("HEAD"), format!("ref: refs/heads/{branch}\n")).unwrap();
+    }
+    let by = approver(&env, &env.a);
+    for command in ["git push", "cd app && git push origin main"] {
+        assert_eq!(by.decide(bash(&env, &env.a, command)).await, ApprovalOutcome::Allowed, "{command}");
+    }
+    for command in ["git push origin main; cd app; git push", "git push origin main && gem update", "git push --follow-tags origin main", "git push && git checkout -bnext && git push"] {
+        assert_eq!(by.decide(bash(&env, &env.a, command)).await, ApprovalOutcome::Unanswered, "{command}");
+    }
+}
+
 /// A call that also changes a bot's tool settings asks, whatever is stored for its step; the same
 /// call on another file runs.
 #[tokio::test]

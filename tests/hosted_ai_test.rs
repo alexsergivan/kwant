@@ -1110,6 +1110,7 @@ async fn fails_after_a_tool(hosted: bool, then: Answer) -> TurnOutput {
         read_only: false,
         delivery: None,
         plan_lock: None,
+        prompt_message: None,
     };
     let driver = ApiDriver::for_custom(Some(KEY.into()), chat_url(&base, Protocol::AnthropicMessages), base).hosted_ai(hosted);
     let (tx, mut rx) = tokio::sync::mpsc::channel(256);

@@ -1,2 +1,0 @@
-### Fixed
-- When a suggested tool can't be installed and another try can't help, the card says why and no longer offers "Try again". If the bot that suggested it was deleted, the card closes and says so. If you installed it or said no to it in another window, the card shows that at once instead of an error. When "Not now" or giving Composio to your bots didn't work, you are back on the button you pressed. If Composio was already added when you add it, its own place says you can change it there, and shows the buttons for it (#0)

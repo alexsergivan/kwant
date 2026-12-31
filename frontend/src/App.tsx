@@ -240,6 +240,8 @@ import { requestSpendStopFocus } from './spendStop';
 import { SpendStopNeedsYou } from './components/SpendStop';
 import { SignInEndsNeedsYou } from './components/SignInEndsNeedsYou';
 import { BudgetNeedsYou } from './components/BotBudget';
+import { WorkFilesNeedsYou } from './components/WorkFilesNeedsYou';
+import { useWorkFilesWaiting, workFilesStore } from './workFiles';
 import { WatchdogNeedsYou, type WatchdogOpenTarget } from './components/WatchdogNeedsYou';
 import { GoalsNeedYou } from './components/GoalsNeedYou';
 import { ProposedFactsNeedYou } from './components/ProposedFactsNeedYou';
@@ -905,11 +907,14 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const [goalRows, setGoalRows] = useState(0);
   const [factRows, setFactRows] = useState(0);
   const [budgetRows, setBudgetRows] = useState(0);
+  const [workFilesRows, setWorkFilesRows] = useState(0);
   const [watchdogRows, setWatchdogRows] = useState(0);
   const [endRows, setEndRows] = useState(0);
   // sign-in-ends-soon: a Claude sign-in that will stop bots soon. One item however many end, counted on every page.
   const signInEnds = useSignInEnds(profiles, engines.engines, kwants);
-  const stripsWaiting = prepushRows + spendRows + goalRows + factRows + budgetRows + watchdogRows + endRows;
+  // a-big-temp-folder-says-so: chats whose working files fill the disk, counted on every page.
+  const workFilesWaiting = useWorkFilesWaiting(space.id);
+  const stripsWaiting = prepushRows + spendRows + goalRows + factRows + budgetRows + workFilesRows + watchdogRows + endRows;
   // A task to open on the board once it shows (from a lesson on a bot's Memory tab).
   const [pendingTaskId, setPendingTaskId] = useState<string | null>(null);
   // Unseen counts from the Inbox's first load (older servers); the Needs you number no longer reads them.
@@ -924,7 +929,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   // which also counts the review backlog. With no Inbox list at all, what /api/away says waits.
   // R1 + M1 (#1634): the page counts every strip's rows (stripsWaiting, 0 while the page is closed), so the one number takes
   // them while they are known and the facts and pushes it can always count otherwise.
-  const stripsNeeds = Math.max(factsWaiting + prepushWaiting + (signInEnds.item ? 1 : 0), stripsWaiting);
+  const stripsNeeds = Math.max(factsWaiting + prepushWaiting + workFilesWaiting + (signInEnds.item ? 1 : 0), stripsWaiting);
   const inboxCount = useMemo(() => needsYouTotal(inboxState.data, stripsNeeds, awayWaiting), [inboxState.data, stripsNeeds, awayWaiting]);
   // R2: the New tab counts unread rows only.
   const inboxUnread = useMemo(() => unreadRows(inboxState.data), [inboxState.data]);
@@ -1896,6 +1901,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         refreshContext(openCtxRef.current);
         if (!isChannelRef.current && selectedIdRef.current) loadThreads(selectedIdRef.current);
         refreshOpenDelegations();
+        void workFilesStore.refresh();
       }
       dropped = false;
     };
@@ -2147,6 +2153,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
             if (e) lifeStore.event(e);
             break;
           }
+          // The list of chats with a lot of working files changed; the event carries no numbers, so it is read again.
+          case 'work_files':
+            if (event.data?.space_id === space.id) void workFilesStore.refresh();
+            break;
           case 'dev_mode':
           case 'DevMode': {
             const d = event.data ?? {};
@@ -5989,6 +5999,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           )}
           <ProposedFactsNeedYou key={`facts:${space.id}`} facts={proposedFacts.facts} names={kwantNames} onChanged={proposedFacts.reload} onWaiting={setFactRows} />
           <BudgetNeedsYou onRaise={raiseBudget} onWaiting={setBudgetRows} />
+          <WorkFilesNeedsYou spaceId={space.id} names={kwantNames} onWaiting={setWorkFilesRows} />
           {/* cb5b: the watchdog's open findings, after the other strips (Mira's design.md). */}
           <WatchdogNeedsYou key={`watchdog:${space.id}`} onWaiting={setWatchdogRows} onOpen={openWatchdogFinding} onOpenTask={missionBoard ? (id) => { setPendingTaskId(id); showPage('board'); } : undefined} />
         </>
