@@ -52,7 +52,7 @@ Like Grok Bot, Claude Duet or OpenAI Dots, but self-hosted and on the account yo
 [Download for Windows beta](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.47/kwant_0.12.47_windows_x64_beta_setup.exe)
 [Download for Linux beta](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb)
 
-[Watch the demo 1:07](https://kwant.si/assets/media/demo-h.mp4?v=8323d0e25c)
+[Watch the demo 1:18](https://kwant.si/assets/media/demo-h.mp4?v=5d1a933390)
 
 Windows warns the first time because the app is still unsigned: click More info, then Run anyway.
 
@@ -199,20 +199,22 @@ QA wants to run gh pr create --base main and asks first. Allow once
 - 18:05
 Inbox: 4 done, 1 waiting on you. Each done task lists the checks it passed. 4 checked
 
-[The approval card in a chat: QA wants to run a command, shown in full, with Allow once, Always allow and Deny.](https://kwant.si/assets/media/desktop-approval-2880.webp?v=8226fb0d51)
+[Ann's chat. Right under the request Tests are passing. Please open the pull request for the waitlist branch, an Approval needed card says Ann wants to open a pull request on GitHub, with the title Trip waitlist with timed seat holds and the repo trailhead/storefront, and Deny, Always allow for Ann and Allow once buttons.](https://kwant.si/assets/media/desktop-approval-2880.webp?v=c5cd34301c)
 
 An approval card: QA asks before it runs the exact command.
 
-## Added in 0.12.46
+## Added in 0.12.47
 [All changes in 0.12.47 →](https://kwant.si/changelog#new-01247)
 
-- [The newest message stays in view Also when you turn your phone.](https://kwant.si/changelog#newest-message-stays-in-view)
+- [Follow-ups go to the same bot Within a minute, while it answers.](https://kwant.si/changelog#follow-ups-go-to-the-same-bot)
 
-- [One answer after the other Your next message waits its turn.](https://kwant.si/changelog#one-answer-after-the-other)
+- [Claude keeps its train of thought Across all the steps of a task.](https://kwant.si/changelog#claude-keeps-its-train-of-thought)
 
-- [Checks that read the answer Not only the notes about it.](https://kwant.si/changelog#checks-that-read-the-answer)
+- [Switches that are easy to tap In Settings, skills and tools.](https://kwant.si/changelog#switches-that-are-easy-to-tap)
 
-Also new: [smaller fixes](https://kwant.si/changelog#fixes-01246). See every release on [GitHub](https://github.com/alexsergivan/kwant/releases).
+- [A more thorough delete Summaries and to-do lists go too.](https://kwant.si/changelog#a-more-thorough-delete)
+
+Also new: [smaller fixes](https://kwant.si/changelog#fixes-01247). See every release on [GitHub](https://github.com/alexsergivan/kwant/releases).
 
 0.12.47 came out on Dec 30, one of [160 releases since Oct 25](https://github.com/alexsergivan/kwant/releases). kwant is [open source under AGPL-3.0](https://github.com/alexsergivan/kwant).
 

@@ -16,8 +16,8 @@ describe('the AI accounts on a small phone', { skip }, () => {
   const pages = {};
   before(async () => {
     assert.ok(chrome, 'no Chrome or Chromium on this computer: set CHROMIUM to its path');
-    const [app, opened] = await Promise.all([buildPage(), chromium.launch({ executablePath: chrome, args: ['--no-sandbox'] })]);
-    browser = opened;
+    browser = await chromium.launch({ executablePath: chrome, args: ['--no-sandbox'] }); // first, so that it is closed when the build fails
+    const app = await buildPage();
     await Promise.all(['accounts', 'bot'].flatMap((view) => [[true, 390], [false, 1440]].map(async ([touch, width]) => { pages[`${view}-${touch}`] = await openPage(browser, app, { width, view, touch }); })));
     assert.equal(await pages['accounts-true'].evaluate(() => matchMedia('(pointer: coarse)').matches), true, 'the phone has no touch screen');
   });

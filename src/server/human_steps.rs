@@ -47,7 +47,7 @@
 //! carries on with B, not with what the card was opened for ([`resume`]).
 
 use super::continuity::{notify, Notification, SelfScope};
-use super::routes::{scope_for, truncate_chars, try_kwant_turn, TurnOpts, CONTINUE_PROMPT};
+use super::routes::{scope_for, truncate_chars, try_kwant_turn, AskedBy, TurnOpts, CONTINUE_PROMPT};
 use super::AppState;
 use crate::db::human_steps::{clean_request, BlockedJob, HumanStep, HumanStepError, HumanStepPlace, ToolsFix, HUMAN_STEP_STATUSES, LET_GO_ENDING};
 use crate::db::models::{McpServer, MessageExtra, NewMessage};
@@ -504,11 +504,23 @@ async fn close_with(state: &AppState, id: &str, status: &'static str, reason: Op
     Some(s)
 }
 
+/// What waits for a step while it closes and its bot hears of it (see [`hold_answer`]).
+struct Held<'a> {
+    _thread: Option<super::questions::Answering<'a>>,
+    in_chat: Option<super::delegation::HeldInChat>,
+}
+
 /// Holds step `s`'s thread as being answered, from before it closes until the turn with its outcome
 /// has its own job (see [`super::questions::Answering`]). In between nothing else shows that its
-/// hand-off goes on.
-fn hold_answer<'a>(state: &'a AppState, s: &HumanStep) -> Option<super::questions::Answering<'a>> {
-    s.thread_id.as_deref().map(|t| state.questions.hold_answer(t))
+/// hand-off goes on. The same for the hand-offs that wait for it in the chat they came from: hand them
+/// to [`super::delegation::follow_in_chat`] once its bot has heard.
+async fn hold_answer<'a>(state: &'a AppState, s: &HumanStep) -> Held<'a> {
+    let _thread = s.thread_id.as_deref().map(|t| state.questions.hold_answer(t));
+    let in_chat = match s.status.as_str() {
+        "open" => super::delegation::hold_in_chat(state, &s.kwant_id, &s.context_id(), s.created_at).await,
+        _ => None,
+    };
+    Held { _thread, in_chat }
 }
 
 /// Closes the steps bot `kwant_id` still has open in `thread_id`, with why, because its hand-off there
@@ -697,7 +709,7 @@ fn on_site(s: &HumanStep) -> String {
 }
 
 /// How long ago, in words: "just now", "5 minutes ago", "1 hour ago", "3 days ago".
-fn asked_ago(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
+pub(super) fn asked_ago(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
     let minutes = (now - at).num_minutes();
     let (n, unit) = match minutes {
         ..=0 => return "just now".into(),
@@ -1213,12 +1225,13 @@ async fn watch_captcha(state: AppState, id: String, mut seen: bool) {
 /// at once, or a new turn in the chat if it already ended.
 async fn settle(state: &AppState, id: &str, outcome: Outcome) {
     let Ok(Some(open)) = state.db.get_human_step(id).await else { return };
-    let _answering = hold_answer(state, &open);
+    let mut held = hold_answer(state, &open).await;
     let Some(s) = close(state, id, outcome.status()).await else { return };
     tracing::info!(human_step_id = %s.id, status = %s.status, "CAPTCHA step closed by kwnt");
     if !state.human_steps.wake(&s.id, outcome) {
         resume(state, &s, outcome).await;
     }
+    super::delegation::follow_in_chat(state, held.in_chat.take(), &s.id, s.turn_id.as_deref());
 }
 
 // Routes
@@ -1287,7 +1300,7 @@ async fn finish(state: &AppState, id: &str, outcome: Outcome) -> Response {
     if s.status != "open" {
         return error(StatusCode::CONFLICT, format!("the step is already {}", s.status));
     }
-    let answering = hold_answer(state, &s);
+    let mut held = hold_answer(state, &s).await;
     let Some(s) = close(state, id, outcome.status()).await else {
         return error(StatusCode::CONFLICT, "the step was just closed");
     };
@@ -1307,7 +1320,8 @@ async fn finish(state: &AppState, id: &str, outcome: Outcome) -> Response {
     if !live {
         resume(state, &s, outcome).await;
     }
-    drop(answering);
+    super::delegation::follow_in_chat(state, held.in_chat.take(), &s.id, s.turn_id.as_deref());
+    drop(held);
     let siblings = match outcome {
         Outcome::Done => close_signed_in_siblings(state, &s).await,
         _ => Vec::new(),
@@ -1370,11 +1384,14 @@ async fn bot_name(state: &AppState, kwant_id: &str) -> String {
 /// tells its bot when `carry_on`: the waiting turn, or a new one. `false` when it wasn't open.
 async fn close_sibling(state: &AppState, id: &str, by: &HumanStep, reason: &str, carry_on: bool) -> bool {
     let Ok(Some(open)) = state.db.get_human_step(id).await else { return false };
-    let _answering = hold_answer(state, &open);
+    let mut held = hold_answer(state, &open).await;
     let Some(s) = close_with(state, id, Outcome::Done.status(), Some(reason)).await else { return false };
     say_closed(state, &s, reason, Some(by)).await;
-    if carry_on && !state.human_steps.wake(&s.id, Outcome::Done) {
-        resume(state, &s, Outcome::Done).await;
+    if carry_on {
+        if !state.human_steps.wake(&s.id, Outcome::Done) {
+            resume(state, &s, Outcome::Done).await;
+        }
+        super::delegation::follow_in_chat(state, held.in_chat.take(), &s.id, s.turn_id.as_deref());
     }
     true
 }
@@ -1440,11 +1457,7 @@ const SIGN_IN_LOOK_GAP: Duration = Duration::from_millis(500);
 /// One look at a page for [`past_sign_in`]: its address and the wall it shows. `None` when it
 /// couldn't be read or hasn't finished loading: unknown, never "gone".
 async fn sign_in_look(ctrl: &BrowserController) -> Option<(String, Option<&'static str>)> {
-    let ready = ctrl
-        .send_cdp_command("Runtime.evaluate", json!({"expression": "document.readyState", "returnByValue": true}))
-        .await
-        .ok()?;
-    if ready["result"]["value"].as_str() != Some("complete") {
+    if !ctrl.has_loaded().await {
         return None;
     }
     let wall = ctrl.probe_sign_in().await.ok()?;
@@ -1511,14 +1524,15 @@ pub async fn close_gone_sign_ins(state: &AppState, shown: &str) -> Vec<String> {
             continue;
         }
         let reason = page_gone_reason(&bot_name(state, &step.kwant_id).await);
-        let answering = hold_answer(state, &step);
+        let mut held = hold_answer(state, &step).await;
         let Some(s) = close_with(state, &step.id, Outcome::ResolvedAuto.status(), Some(&reason)).await else { continue };
         tracing::info!(human_step_id = %s.id, sandbox_target = %target, "the sign-in page is gone from the step's page: closed it");
         say_closed(state, &s, &reason, None).await;
         if !state.human_steps.wake(&s.id, Outcome::ResolvedAuto) {
             resume(state, &s, Outcome::ResolvedAuto).await;
         }
-        drop(answering);
+        super::delegation::follow_in_chat(state, held.in_chat.take(), &s.id, s.turn_id.as_deref());
+        drop(held);
         closed.push(s.id.clone());
         closed.extend(close_signed_in_siblings(state, &s).await);
     }
@@ -1636,10 +1650,16 @@ async fn resume(state: &AppState, s: &HumanStep, outcome: Outcome) {
     if state.turns.has_job(&once) {
         return;
     }
+    // It carries on with the work the step stopped; a Skip or a step nobody did is no go-ahead
+    let asked_by = matches!(outcome, Outcome::Done | Outcome::ResolvedAuto).then(|| {
+        // The step kwant raises for a turn that ended on a sign-in page comes after that turn's reply
+        let after_its_reply = s.source == "auto" && s.kind != "captcha";
+        AskedBy::new(s.message_id.as_deref(), s.turn_id.is_some() && !after_its_reply)
+    });
     // The specialist of an ended delegation asked for the step: its new result goes back to the
     // lead (a late Done in the thread used to end there, so the task just stalled for the person)
     if let Some(d) = delegation.clone().filter(|d| d.specialist_kwant_id == s.kwant_id) {
-        if super::delegation::resume_after_answer(state, d, &s.id, None, prompt.clone()).await {
+        if super::delegation::resume_after_answer(state, d, &s.id, None, prompt.clone(), asked_by.clone()).await {
             return;
         }
     }
@@ -1648,7 +1668,7 @@ async fn resume(state: &AppState, s: &HumanStep, outcome: Outcome) {
     let Ok(scope) = scope_for(state, &kwant, s.channel_id.clone(), s.thread_id.clone(), &job, depth).await else {
         return;
     };
-    spawn_turn(scope, kwant, prompt, job, s.turn_id.clone(), persons);
+    spawn_turn(scope, kwant, prompt, job, s.turn_id.clone(), persons, asked_by);
 }
 
 /// Starts a new turn of `kwant` in the background, holding `job` until it ends: Done on a step
@@ -1668,7 +1688,8 @@ async fn resume(state: &AppState, s: &HumanStep, outcome: Outcome) {
 ///
 /// `asked_in` is the turn this one goes on from: in a customer's or a guest's thread it has that
 /// turn's options, and its reply goes to them ([`super::outsider_turns::Follow`]). `persons`: it
-/// carries the person's own answer (see [`TurnOpts::persons_answer`]).
+/// carries the person's own answer (see [`TurnOpts::persons_answer`]). `asked_by`: the step it goes
+/// on from, for [`TurnOpts::asked_by`].
 pub(super) fn spawn_turn(
     scope: super::routes::TurnScope,
     kwant: crate::db::models::Kwant,
@@ -1676,6 +1697,7 @@ pub(super) fn spawn_turn(
     job: super::turns::JobGuard,
     asked_in: Option<String>,
     persons: bool,
+    asked_by: Option<Box<AskedBy>>,
 ) {
     tokio::spawn(async move {
         let _job = job;
@@ -1683,6 +1705,7 @@ pub(super) fn spawn_turn(
         let mut opts = TurnOpts::default();
         follow.apply(&mut opts);
         opts.persons_answer = persons && follow.is_own();
+        opts.asked_by = asked_by.filter(|_| follow.is_own());
         let prompt = follow.prompt(&scope.state, &kwant, prompt).await;
         let result = try_kwant_turn(&scope, &kwant, prompt, opts).await;
         if scope.thread_id.is_some() {

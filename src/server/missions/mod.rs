@@ -477,7 +477,10 @@ pub async fn evaluate(state: &AppState, task_id: &str) -> Option<Task> {
 
 /// `checks_summary` of a task: `passed` only when [`verdict`] could pass on them. Counts the
 /// checks that count (see [`counts`]); `needs_approval` is how many wait for the person, and
-/// `required_needs_approval` how many of those are required, so hold the task.
+/// `required_needs_approval` how many of those are required, so hold the task. `required` is how
+/// many required checks count: `pending` with none means nothing here can verify the task.
+/// `failed` is the required ones that failed, and `optional_failed` the optional ones, which say
+/// so but never move the task.
 pub fn checks_summary(task: &Task, checks: &[OutcomeCheck]) -> Value {
     let mut live: Vec<&OutcomeCheck> = checks.iter().filter(|c| counts(task, c)).collect();
     // As in [`verdict`]: the person's Verify settles a check that waits on an outside service
@@ -490,14 +493,17 @@ pub fn checks_summary(task: &Task, checks: &[OutcomeCheck]) -> Value {
     let holding = required_waiting > 0;
     let gating = |c: &&&OutcomeCheck| c.required;
     let passed = live.iter().filter(|c| c.status == "passed").count();
-    let failed = live.iter().filter(gating).filter(|c| matches!(c.status.as_str(), "failed" | "error") && !timed_out(c)).count();
+    let bad = |c: &&&OutcomeCheck| matches!(c.status.as_str(), "failed" | "error") && !timed_out(c);
+    let failed = live.iter().filter(gating).filter(bad).count();
+    let optional_failed = live.iter().filter(bad).filter(|c| !c.required).count();
     // Waiting on an outside service (or stopped at its deadline): the summary stays pending
     let waiting_n = live.iter().filter(|c| waits(c)).count();
+    let required = live.iter().filter(gating).count();
     let status = if live.is_empty() && waiting == 0 {
         "not_checked"
     } else if failed > 0 {
         "failed"
-    } else if holding || live.iter().filter(gating).any(|c| c.status != "passed") || !live.iter().any(|c| c.required) {
+    } else if holding || live.iter().filter(gating).any(|c| c.status != "passed") || required == 0 {
         "pending"
     } else {
         "passed"
@@ -506,11 +512,33 @@ pub fn checks_summary(task: &Task, checks: &[OutcomeCheck]) -> Value {
         "status": status,
         "passed": passed,
         "failed": failed,
+        "optional_failed": optional_failed,
         "needs_approval": waiting,
         "required_needs_approval": required_waiting,
         "waiting": waiting_n,
+        "required": required,
         "total": checks.len(),
     })
+}
+
+/// What a bot reads when the task it handed in stays in review: what really holds it there. Only a
+/// required check that waits for the person's OK is said to need their approval.
+pub fn held_by(task: &Task, checks: &[OutcomeCheck]) -> &'static str {
+    let summary = checks_summary(task, checks);
+    let outside: Vec<&OutcomeCheck> = checks.iter().filter(|c| c.required && counts(task, c) && waits(c)).collect();
+    if summary["status"] == "not_checked" {
+        "No checks: it stays in review (not checked) until a teammate reviews it or the person verifies it."
+    } else if summary["required_needs_approval"] != 0 {
+        "Waiting on checks that need the person's approval."
+    } else if outside.iter().any(|c| timed_out(c)) {
+        "A check stopped waiting for an outside service: it stays in review until the person lets it wait longer or verifies it."
+    } else if !outside.is_empty() {
+        "A check is waiting on an outside service: it stays in review, and kwant looks again by itself."
+    } else if summary["required"] == 0 {
+        "No required checks that count: it stays in review (not checked) until a teammate reviews it or the person verifies it."
+    } else {
+        "Its required checks haven't all passed yet: it stays in review until they do."
+    }
 }
 
 // Budget
@@ -655,9 +683,14 @@ async fn owner_needs_you(state: &AppState, task: &Task) -> Vec<Value> {
     let claim = state.db.open_claim(&task.id).await.ok().flatten();
     let context = claim.as_ref().and_then(|c| c.context_id.clone());
     let cards = state.db.open_cards_of(owner).await.unwrap_or_default();
+    // A finished hand-off also waits for what its teammate asked in the chat it came from
+    let in_chat = match (&task.source_id, task.source_kind.as_str()) {
+        (Some(id), "delegation") if !cards.is_empty() => crate::server::delegation::cards_in_chat(state, id).await,
+        _ => Vec::new(),
+    };
     cards
         .into_iter()
-        .filter(|c| c.kind == "approval" || context.is_none() || c.context.as_deref() == context.as_deref())
+        .filter(|c| c.kind == "approval" || context.is_none() || c.context.as_deref() == context.as_deref() || in_chat.contains(&c.id))
         .map(|c| {
             let chat = card_chat(&c, owner);
             json!({"kind": c.kind, "id": c.id, "text": c.text.chars().take(200).collect::<String>(), "chat": chat})
@@ -1583,6 +1616,98 @@ mod tests {
         assert_eq!(s["status"], "pending");
         assert_eq!((s["needs_approval"].as_u64(), s["required_needs_approval"].as_u64()), (Some(1), Some(0)));
         assert_eq!(checks_summary(&t, &[])["required_needs_approval"], 0);
+    }
+
+    #[test]
+    fn summary_counts_the_required_checks_that_count() {
+        let t = task("bot-a");
+        let of = |checks: &[OutcomeCheck]| {
+            let s = checks_summary(&t, checks);
+            (s["status"].as_str().unwrap_or("").to_string(), s["required"].as_u64())
+        };
+        assert_eq!(of(&[]), ("not_checked".into(), Some(0)));
+        // Only optional checks: pending whatever they say, with nothing that could verify the task
+        for status in ["pending", "running", "waiting", "passed", "failed", "error"] {
+            assert_eq!(of(&[check("command", status, Some("kwant"), false)]), ("pending".into(), Some(0)), "optional and {status}");
+        }
+        for (status, want) in [("pending", "pending"), ("running", "pending"), ("waiting", "pending"), ("passed", "passed"), ("failed", "failed"), ("error", "failed")] {
+            let checks = [check("command", status, Some("kwant"), true), check("http", "passed", Some("kwant"), false)];
+            assert_eq!(of(&checks), (want.into(), Some(1)), "required and {status}");
+        }
+        // One that waits for the person's OK, or the owner's own, doesn't count yet
+        let mut held = check("http", "needs_approval", None, true);
+        (held.approved, held.approved_by) = (false, None);
+        assert_eq!(of(&[held.clone()]), ("pending".into(), Some(0)));
+        assert_eq!(of(&[held, check("command", "running", None, true)]), ("pending".into(), Some(1)));
+        let mut own = check("file_exists", "passed", Some("kwant"), true);
+        (own.requested_by, own.approved_by) = ("bot-a".into(), Some("auto".into()));
+        assert_eq!(of(&[own, check("command", "passed", Some("kwant"), false)]), ("pending".into(), Some(0)));
+        // The person's Verify counts, and settles one that waits on an outside service
+        assert_eq!(of(&[check("command", "waiting", None, true), check("person", "passed", Some("person"), true)]), ("passed".into(), Some(1)));
+    }
+
+    #[test]
+    fn summary_counts_the_optional_checks_that_failed() {
+        let t = task("bot-a");
+        let optional = |status: &str| check("command", status, Some("kwant"), false);
+        let of = |checks: &[OutcomeCheck]| {
+            let s = checks_summary(&t, checks);
+            (s["status"].as_str().unwrap_or("").to_string(), s["optional_failed"].as_u64(), s["failed"].as_u64(), s["passed"].as_u64())
+        };
+        assert_eq!(of(&[]), ("not_checked".into(), Some(0), Some(0), Some(0)));
+        for (status, n) in [("pending", 0), ("running", 0), ("waiting", 0), ("failed", 1), ("error", 1)] {
+            assert_eq!(of(&[optional(status)]), ("pending".into(), Some(n), Some(0), Some(0)), "optional and {status}");
+        }
+        assert_eq!(of(&[optional("failed"), optional("passed")]), ("pending".into(), Some(1), Some(0), Some(1)));
+        assert_eq!(of(&[optional("failed"), optional("error")]), ("pending".into(), Some(2), Some(0), Some(0)));
+        // One that waited too long didn't fail
+        let mut late = optional("error");
+        late.timed_out_at = Some(Utc::now());
+        assert_eq!(of(&[late]), ("pending".into(), Some(0), Some(0), Some(0)));
+        // The owner's own doesn't count, so it isn't named either
+        let mut own = optional("failed");
+        (own.requested_by, own.approved_by) = ("bot-a".into(), Some("auto".into()));
+        assert_eq!(of(&[own, optional("passed")]), ("pending".into(), Some(0), Some(0), Some(1)));
+        // Next to a required one, `status` and `failed` keep their rule
+        for (status, want, failed, passed) in [("running", "pending", 0, 0), ("passed", "passed", 0, 1), ("failed", "failed", 1, 0)] {
+            let checks = [check("command", status, Some("kwant"), true), optional("failed")];
+            assert_eq!(of(&checks), (want.into(), Some(1), Some(failed), Some(passed)), "required and {status}");
+        }
+    }
+
+    #[test]
+    fn a_task_held_in_review_says_what_holds_it() {
+        let t = task("bot-a");
+        let of = |checks: &[OutcomeCheck]| held_by(&t, checks);
+        let required = |status: &str| check("command", status, Some("kwant"), true);
+        let optional = |status: &str| check("command", status, Some("kwant"), false);
+        let mut ok = check("http", "needs_approval", None, true);
+        (ok.approved, ok.approved_by) = (false, None);
+        let mut optional_ok = ok.clone();
+        optional_ok.required = false;
+        let mut late = required("error");
+        late.timed_out_at = Some(Utc::now());
+        // The person's OK comes first, whatever else waits
+        for checks in [vec![ok.clone()], vec![ok.clone(), required("waiting")], vec![ok.clone(), late.clone()], vec![ok, optional("failed")]] {
+            assert_eq!(of(&checks), "Waiting on checks that need the person's approval.");
+        }
+        // An outside service: kwant looks again until the deadline, then the person decides
+        for checks in [vec![required("waiting")], vec![required("waiting"), optional_ok.clone()], vec![required("waiting"), required("passed")]] {
+            assert_eq!(of(&checks), "A check is waiting on an outside service: it stays in review, and kwant looks again by itself.");
+        }
+        for checks in [vec![late.clone()], vec![required("waiting"), late.clone()]] {
+            assert_eq!(of(&checks), "A check stopped waiting for an outside service: it stays in review until the person lets it wait longer or verifies it.");
+        }
+        // Only optional ones, whatever they say
+        late.required = false;
+        for checks in [vec![optional("passed")], vec![optional("failed")], vec![optional("waiting")], vec![late], vec![optional_ok.clone()], vec![optional("failed"), optional("passed")]] {
+            assert_eq!(of(&checks), "No required checks that count: it stays in review (not checked) until a teammate reviews it or the person verifies it.");
+        }
+        // A required one that still runs, such as the verifier's look, isn't on the person
+        for checks in [vec![required("running")], vec![required("pending"), optional_ok], vec![required("running"), optional("waiting")]] {
+            assert_eq!(of(&checks), "Its required checks haven't all passed yet: it stays in review until they do.");
+        }
+        assert_eq!(of(&[]), "No checks: it stays in review (not checked) until a teammate reviews it or the person verifies it.");
     }
 
     #[test]

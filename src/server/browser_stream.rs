@@ -11,7 +11,7 @@ use super::{routes::PageRefusal, AppState};
 use super::show_once::{capture as recorder, stage::{Act, StageRecorder}};
 use crate::db::attachments::Attachment;
 use crate::sandbox::app_links::{self, AppLinkWatch, Verdict};
-use crate::sandbox::browser::{web_address, BrowserController, BrowserError, HeldPointer, PersonLease, ViewClaim, ViewRelease, FOCUSED_EDITABLE_JS, MOUSE_BUTTON_BITS};
+use crate::sandbox::browser::{web_address, BrowserController, BrowserError, HeldPointer, PersonLease, ViewClaim, ViewRelease, FOCUSED_EDITABLE_JS, LOCATION_JS, MOUSE_BUTTON_BITS};
 use crate::sandbox::browser_history::HistoryDirection;
 use crate::sandbox::service::{PagesSeen, SeenLocation};
 use axum::{extract::{Path, State, WebSocketUpgrade, ws::{Message, WebSocket}}, http::{HeaderMap, StatusCode}, response::Response};
@@ -555,7 +555,7 @@ fn refresh_location(cdp: &Cdp, ctrl: &BrowserController, shared: &Arc<Shared>, c
 /// answer within `PROBE_WAIT` (a dialog is open) or answers without an address; a missing title
 /// is sent empty.
 async fn read_location(cdp: &Cdp, bot: Option<&BrowserController>) -> Option<Value> {
-    let result = cdp.call("Runtime.evaluate", json!({"expression": "({url: location.href, title: document.title})", "returnByValue": true}), PROBE_WAIT).await.ok()?;
+    let result = cdp.call("Runtime.evaluate", json!({"expression": LOCATION_JS, "returnByValue": true}), PROBE_WAIT).await.ok()?;
     let read = &result["result"]["value"];
     let url = read["url"].as_str()?.to_string();
     let title = read["title"].as_str().map(str::to_string);

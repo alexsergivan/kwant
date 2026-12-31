@@ -354,9 +354,9 @@ export const KeyField: React.FC<KeyFieldProps> = ({ id, app, replace, keyUrl, ph
             spellCheck={false}
             aria-invalid={phase.s === 'refused' || undefined}
             aria-describedby={`${id}-help${err ? ` ${id}-err` : ''}`}
-            className={`w-full h-10 pl-3 pr-11 rounded-[10px] bg-zinc-950 border text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-sky-400 focus:ring-[3px] focus:ring-sky-400/25 ${
+            className={`w-full h-10 pl-3 pr-11 rounded-[10px] bg-zinc-950 border text-zinc-100 placeholder:text-zinc-500 ${
               phone ? 'text-body h-11' : 'text-ui'
-            } ${phase.s === 'refused' ? 'border-bad' : checking ? 'border-sky-400' : 'border-zinc-700'}`}
+            } ${phase.s === 'refused' ? 'border-bad' : `focus:outline-none focus:ring-[3px] focus:ring-sky-400/25 ${checking ? 'border-sky-400' : 'border-zinc-700 focus:border-sky-400'}`}`}
           />
           <button
             type="button"

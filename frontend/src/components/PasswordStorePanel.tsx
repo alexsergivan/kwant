@@ -66,6 +66,9 @@ export function usePasswordStore(enabled: boolean, peek = false, initial: StoreS
 const field = 'w-full px-2 py-1.5 bg-zinc-950 border border-zinc-800 rounded text-meta text-zinc-200 focus:outline-none focus:border-sky-500';
 const btnQuiet = 'px-2.5 py-1.5 rounded-lg text-meta font-medium bg-zinc-800 hover:bg-zinc-700 text-zinc-200 disabled:opacity-50';
 const btnMain = 'flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-meta font-semibold bg-sky-500 hover:bg-sky-400 text-zinc-950 disabled:opacity-50';
+/** The way on beside a save card's first button: outlined, so the first one leads. */
+export const BESIDE_LOOK = 'border border-zinc-600 bg-zinc-800/70 text-zinc-100 hover:bg-zinc-700';
+const btnBeside = `flex items-center gap-1.5 px-[9px] py-[5px] rounded-lg text-meta font-medium ${BESIDE_LOOK} disabled:opacity-50`; // as high as btnMain, border included
 
 const ProblemLine: React.FC<{ text: string }> = ({ text }) => (
   <p role="alert" className="flex items-start gap-1.5 text-meta text-bad leading-snug">
@@ -445,7 +448,7 @@ const DisconnectConfirm: React.FC<{ onCancel: () => void; onDone: (s: StoreStatu
         <button type="button" onClick={onCancel} className={btnQuiet}>
           Keep Bitwarden
         </button>
-        <button type="submit" disabled={busy} className="px-2.5 py-1.5 rounded-lg text-meta font-semibold bg-bad-soft hover:bg-bad/25 text-bad disabled:opacity-50">
+        <button type="submit" disabled={busy} className="px-2.5 py-1.5 rounded-lg text-meta font-semibold bg-bad-soft kw-hover-bad text-bad disabled:opacity-50">
           {busy ? 'Disconnecting…' : 'Disconnect'}
         </button>
       </div>
@@ -666,11 +669,13 @@ export const AutofillGapNote: React.FC<{ status?: StoreStatus | null }> = ({ sta
 export const MoveToBitwardenFirst: React.FC<{
   store: PasswordStoreState;
   label: string;
+  /** Beside a first button (restoring a space): outlined, as on the save cards. */
+  quiet?: boolean;
   /** After the move, with what it says ("Moved 3 passwords to Bitwarden."). */
   onMoved?: (result: string) => void;
   /** Tests open a step. */
   initialStep?: 'connect' | 'unlock' | null;
-}> = ({ store, label, onMoved, initialStep = null }) => {
+}> = ({ store, label, quiet = false, onMoved, initialStep = null }) => {
   const [step, setStep] = useState<'connect' | 'unlock' | null>(initialStep);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<string | null>(null);
@@ -704,7 +709,7 @@ export const MoveToBitwardenFirst: React.FC<{
   return (
     <div className="space-y-1.5" data-move-first>
       {s.local_count > 0 && !step && (
-        <button type="button" onClick={press} disabled={busy} className={btnMain}>
+        <button type="button" onClick={press} disabled={busy} className={quiet ? btnBeside : btnMain}>
           {busy ? <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <ArrowRight size={12} aria-hidden="true" />}
           {busy ? 'Moving…' : label}
         </button>
