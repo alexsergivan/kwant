@@ -135,7 +135,8 @@ pub fn browser_act_reason(args: &Value, page_url: Option<&str>) -> Option<String
     self_reason("browser_act", args, page_url)
 }
 
-/// kwnt's own tools: only `browser_act` can pay today. A new self tool with a money word in its
+/// kwnt's own tools: by their arguments only `browser_act` can pay; `browser_upload` is judged by
+/// the page (`upload_reason`). A new self tool with a money word in its
 /// name fails `self_tools_have_no_money_words` until it is classified here.
 fn self_reason(tool: &str, args: &Value, page_url: Option<&str>) -> Option<String> {
     if tool != "browser_act" {
@@ -195,6 +196,9 @@ pub struct TargetSignals {
     pub enter_sends_to: Vec<String>,
     /// The form has a card number or CVC field.
     pub form_card: bool,
+    /// The frames shown in the form of a file field. Read for every file field, judged only before
+    /// an upload ([`upload_reason`]).
+    pub form_frames: Vec<FrameSignal>,
     /// The element itself is a card field.
     pub card_field: bool,
     /// The label is text next to a control that has no name of its own: it can give a reason to
@@ -244,6 +248,18 @@ fn payment_frame(frame: &FrameSignal) -> Option<String> {
     (has("card") && (has("payment") || has("number") || has("input")) || has("payment") && has("input"))
         .then(|| frame.title.chars().take(60).collect())
 }
+
+/// Why handing a file to the open picker is a payment, or `None`; `field` is what the page shows at
+/// the picker's own field. A field in one form with a card field or a payment frame asks. A card form
+/// elsewhere on the page does not.
+pub fn upload_reason(field: &PageSignals) -> Option<String> {
+    let t = field.target.as_ref()?;
+    (t.form_card || t.form_frames.iter().any(|f| payment_frame(f).is_some()))
+        .then(|| UPLOAD_PAYS.to_string())
+}
+
+/// The reason on the card for such an upload.
+pub const UPLOAD_PAYS: &str = "adding a file to a form with card details can make the page send the form right away";
 
 /// The name of a key that can submit or press what has focus: Enter submits a form, and Space
 /// presses a focused button. A missing key means Enter. Every other key is `None`.
