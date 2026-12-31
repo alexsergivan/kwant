@@ -1,2 +1,0 @@
-### Fixed
-- When what you typed or picked is wrong, the field itself has a red border now, not only the words below it: Composio's link, a repo or branch in Dev mode, a token limit, a name for a trip, the access token, an idea that is too long, a letter's fields, a note about a tool and the backup command. It stays red while you fix it. When only saving or sending failed, the field stays as it was, and a screen reader no longer calls its value wrong. On a phone the "Team" picker above "Repo to watch" is as high as the field under it (#3425)

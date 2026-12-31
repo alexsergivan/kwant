@@ -723,14 +723,16 @@ export async function request<T>(method: string, url: string, body?: unknown): P
   });
   if (!res.ok) {
     let message = res.status === 404 ? 'It no longer exists.' : `Request failed (HTTP ${res.status}).`;
+    let code: string | undefined;
     try {
       const data = await res.json();
       if (data && typeof data.error === 'string' && data.error) message = data.error;
+      if (data && typeof data.code === 'string') code = data.code;
     } catch {
       // no JSON body
     }
-    // The status rides along so callers can tell a 409 or 410 apart without matching wording.
-    throw Object.assign(new Error(message), { status: res.status });
+    // The status and the server's code ride along so callers can tell a 409 or 410 apart without matching wording.
+    throw Object.assign(new Error(message), { status: res.status, code });
   }
   if (res.status === 204) return undefined as T;
   return res.json();

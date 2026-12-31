@@ -2048,6 +2048,17 @@ fn settle_drive(c: &mut Change) {
     }
 }
 
+/// Whether the person wrote `m` after `asked_at`: by its time, which is saved in whole seconds, or
+/// because it is still the newest line of `chat`.
+async fn written_since(state: &AppState, chat: &str, m: &Message, asked_at: chrono::DateTime<chrono::Utc>) -> bool {
+    m.created_at.is_some_and(|at| at >= asked_at) || is_newest(state, chat, m).await
+}
+
+/// Whether `m` is the newest line of `chat`: a message that waited for its bot's reply isn't.
+async fn is_newest(state: &AppState, chat: &str, m: &Message) -> bool {
+    state.db.list_messages(chat, 1).await.is_ok_and(|newest| newest.last().is_some_and(|n| n.id == m.id))
+}
+
 /// What a turn's prompt gets from the stage engine: the "[Framework step]" block when `kwant`
 /// wears the change's current step, else nothing. Starts the change for a person's message that
 /// asks for one (`person`: that message; `asks_change`: it asks for a change), and moves the steps
@@ -2068,6 +2079,13 @@ pub(super) async fn before_turn(scope: &TurnScope, kwant: &Kwant, person: Option
     let asks_change = asks_change && person.is_none_or(|m| {
         !standing_rule(&m.text) && !landing_request(&m.text) && !crate::router::delivery::words_for_the_chat(&m.text)
     });
+    // One that waited for the reply of another bot than the lead starts none either: that bot has the
+    // request, and the lead would be started on it as well
+    let asks_change = asks_change
+        && match person {
+            Some(m) if kwant.id != tt.team.lead_kwant_id => is_newest(state, &tt.context_id, m).await,
+            _ => true,
+        };
     if let Some(msg) = person {
         if let Some(mut old) = open.take_if(|c| replaceable(c, chrono::Utc::now()) && asks_change) {
             end_change(state, &mut old, false).await;
@@ -2098,6 +2116,12 @@ pub(super) async fn before_turn(scope: &TurnScope, kwant: &Kwant, person: Option
     };
     let (method, _) = resolve(&c.framework_id);
     let hats = hats_of(method, &c, &tt.members);
+    // A message that waited for this bot's reply may be from before the step asked the person: then
+    // it answers nothing here
+    let person = match (person, c.gate.as_ref()) {
+        (Some(m), Some(g)) if !written_since(state, &tt.context_id, m, g.asked_at).await => None,
+        _ => person,
+    };
     let mut moved = settle(state, &mut c, method).await;
     // #1784: a card answered elsewhere let the next step start; a turn the person's own message
     // started needs no other (it's theirs to carry on)
@@ -2370,20 +2394,27 @@ pub(super) async fn after_turn(scope: &TurnScope, kwant: &Kwant, reply: &str, re
 /// framework-runs-itself: whether the person said yes, since `c` last moved, on a card the lead or
 /// the current step's bot asked in the change's chat. In `never` that is the step's approval:
 /// the bot asked although nothing waits for it, and the person agreed. `taken` is a card whose
-/// answer already did something.
+/// answer already did something. A question kwant answered from the person's standing yes to updates
+/// (`super::standing_yes`) is no yes to the step, nor is one where that can't be read.
 async fn card_yes(state: &AppState, c: &Change, method: &Method, hats: &[Hat], taken: Option<&str>) -> bool {
     let Some(now) = c.now_index() else {
         return false;
     };
     let doer = wearer(method, hats, &c.lead_bot_id, &c.steps[now].id);
     let answered = state.db.list_questions(Some("answered"), Some(&c.context_id), None).await.unwrap_or_default();
-    answered.iter().any(|q| {
+    let yeses = answered.iter().filter(|q| {
         Some(q.id.as_str()) != taken
             && (q.kwant_id == c.lead_bot_id || q.kwant_id == doer)
             && q.answered_at.is_some_and(|t| t > c.updated_at)
             && asks_approval(&q.question)
             && q.answer.as_deref().is_some_and(says_yes)
-    })
+    });
+    for q in yeses {
+        if !state.db.answered_by_kwant(&q.id).await.unwrap_or(true) {
+            return true;
+        }
+    }
+    false
 }
 
 /// A card that asks the person to sign off the step's work ("Approve the design?", "OK to move on

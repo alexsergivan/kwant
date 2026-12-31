@@ -29,6 +29,10 @@
 //! - a reply after a failed step that repeats an earlier reply of the request ([`same_opening`])
 //!   ends the chain with the same Blocked card;
 //! - the "Keep going?" card says what failed instead of quoting the plan.
+//!
+//! A plain reply to the person gets no such check, with one exception (lead-hears-who-wasnt-sent): it
+//! says a teammate is on it, and nothing could be handed on. The lead then gets one of its keep-going
+//! turns at once, told who wasn't sent and why ([`after_unsent`]).
 
 use super::delivery_check::FailedStep;
 use super::routes::{try_kwant_turn, TurnOpts, TurnScope};
@@ -39,6 +43,7 @@ use crate::db::waiting::NewWaitingItem;
 use chrono::{Duration, Utc};
 use serde_json::{json, Value};
 use std::collections::HashSet;
+use tokio_util::sync::CancellationToken;
 
 /// Keep-going turns per person message; `0` turns them off. A plain setting (no API), for a
 /// kill switch and for tests that predate keep-going turns.
@@ -450,6 +455,100 @@ pub(super) async fn after_lead_turn(scope: &TurnScope, lead: &Kwant, mut snap: S
     }
 }
 
+/// lead-hears-who-wasnt-sent: `lead` answered the person's message with `reply`, and none of the work
+/// it hands on there went out; `line` is the chat's "Not sent to …" under it. The lead gets one more
+/// turn that starts with that line, at most once per message of the person, counted as one of its
+/// keep-going turns. What that turn hands on goes out as usual; refused again, it ends with the line.
+pub(super) async fn after_unsent(scope: &TurnScope, lead: &Kwant, reply: &str, line: &str) {
+    let state = &scope.state;
+    let names: Vec<&str> = scope.teammates.iter().map(|k| k.name.as_str()).collect();
+    // The reply asks the person something: their answer brings the lead back, and another reply now
+    // would close what waits for them
+    let asks = crate::router::sticky::asks_the_person(reply) && !super::asks::hands_on(reply, &names);
+    if asks || scope.delegation_depth != 0 || state.turns.asked_to_check(&scope.job_id, &lead.id) || turns_allowed(state).await == 0 {
+        return;
+    }
+    let context = scope.context_id(lead);
+    let Some((msgs, newest)) = nothing_since(state, lead, &context, &scope.job_id, &scope.cancel_token).await else { return };
+    tracing::info!(lead = %lead.id, context = %context, "nothing in a lead's reply could be handed on; it hears who wasn't sent");
+    let mut opts = TurnOpts::default();
+    // Looked at again when the turn has its place: the person may have written or pressed Stop
+    let (state, who, job, cancel) = (state.clone(), lead.clone(), scope.job_id.clone(), scope.cancel_token.clone());
+    opts.goes_ahead = Some(Box::pin(async move {
+        nothing_since(&state, &who, &context, &job, &cancel).await.is_some_and(|(_, now)| now == newest)
+    }));
+    turn_and_hand_on(scope, lead, 1, &msgs, prompt_with(&msgs, &unsent_note(line)), opts).await;
+}
+
+/// What the turn of [`after_unsent`] is told. Someone the line calls still working does have a task.
+fn unsent_note(line: &str) -> String {
+    let (nobody, task) = if line.contains(super::routes::STILL_ON_IT) {
+        (". Who is still working goes on with their earlier task, but nobody works on the rest", "the rest")
+    } else {
+        (", and nobody works on it", "that task")
+    };
+    format!(
+        "{line}. So nothing your last reply hands on was sent{nobody}, though the person may think so. \
+        Now do {task} yourself, give it to a teammate who can take it, or tell the person plainly that it isn't being \
+        done and why. Don't say someone is on it unless this reply hands it to them."
+    )
+}
+
+/// The messages of the chat `context` and the id of its newest "user" message, while all that happened
+/// there since the person's message that job `job_id` answers is the lead's own reply. `None` when the
+/// lead isn't to go on by itself, or when the chat can't be read:
+/// - Stop, or a newer message (an answer the lead's turn itself waited for isn't one);
+/// - a pause the person lifts, a list of what the team needs, a Blocked reply, a question card;
+/// - a keep-going turn already, or a hand-off made since (with the tool): its report brings the lead back.
+async fn nothing_since(state: &AppState, lead: &Kwant, context: &str, job_id: &str, cancel: &CancellationToken) -> Option<(Vec<Message>, String)> {
+    if cancel.is_cancelled() {
+        return None;
+    }
+    let msgs = match state.db.list_messages(context, 100).await {
+        Ok(msgs) => msgs,
+        Err(why) => {
+            unread(lead, context, "messages", "no turn about who wasn't sent", &why);
+            return None;
+        }
+    };
+    // The job is registered under the message it answers
+    let keys = state.turns.job_keys_holding(job_id);
+    let at = msgs.iter().rposition(|m| super::routes::is_persons(m) && keys.contains(&m.id))?;
+    let asked_at = msgs[at].created_at;
+    let mut newest = msgs[at].id.clone();
+    for m in &msgs[at + 1..] {
+        let meta = meta_of(m);
+        let kind = meta["kind"].as_str().unwrap_or("");
+        if m.sender_role == "user" {
+            if !["question_answer", "human_step_reply"].contains(&kind) {
+                return None;
+            }
+            newest = m.id.clone();
+        }
+        if [super::budget::KIND, super::budget::CAPPED_KIND, super::bot_budget::STOPPED_KIND].contains(&kind)
+            || [super::asks::META_KEY, TURN_KEY].iter().any(|key| meta.get(*key).is_some())
+            || (is_lead(m, lead) && meta.get(BLOCKED_KEY).is_some())
+        {
+            return None;
+        }
+    }
+    match lead_delegations(state, context, lead).await {
+        // One that failed brings nobody back, unless the lead's turn holds its report
+        Ok(all) => {
+            let ours = |d: &crate::db::threads::Delegation| asked_at.is_none_or(|t| d.created_at >= t);
+            if all.iter().any(|d| ours(d) && (d.status != "failed" || d.lead_turn_id.is_some())) {
+                return None;
+            }
+        }
+        // Often the very "database error" the lead is to hear about
+        Err(why) => unread(lead, context, "hand-offs", "the turn about who wasn't sent goes by the reply alone", &why),
+    }
+    let held = question_open(state, lead, context).await
+        || super::bot_budget::held(state, &lead.id).await.is_some()
+        || super::spend_stop::held(state, &lead.space_id).await.is_some();
+    (!held).then_some((msgs, newest))
+}
+
 /// 22j: the failed step when this turn's last tool step (its newest reply since `snap` that ran a
 /// tool) failed, and its reply opens like an earlier reply of the lead's ([`replies_before`]). A
 /// turn whose step worked is never blocked, however it opens.
@@ -512,9 +611,14 @@ fn keep_going_prompt(msgs: &[Message]) -> String {
 /// The keep-going prompt with `failure` (22j: " " + [`failure_note`], or empty) at the end of
 /// kwant's own line, so a turn after a failed step is told what failed and doesn't run it again.
 fn keep_going_prompt_after(msgs: &[Message], failure: &str) -> String {
+    prompt_with(msgs, &format!("{PROMPT}{failure}"))
+}
+
+/// A turn's prompt that starts with kwant's own line `told`, then quotes what the person said.
+fn prompt_with(msgs: &[Message], told: &str) -> String {
     let quoted: Vec<String> = persons_last(msgs).iter().map(|m| format!("> {}", clip(&m.text, QUOTE_CHARS).replace('\n', "\n> "))).collect();
     format!(
-        "[kwnt: {PROMPT}{failure}]\n\nThe person's last messages here, oldest first:\n{}\n\n{}",
+        "[kwnt: {told}]\n\nThe person's last messages here, oldest first:\n{}\n\n{}",
         if quoted.is_empty() { "(none)".to_string() } else { quoted.join("\n\n") },
         super::delegation::handoff_rules(),
     )
@@ -529,7 +633,12 @@ async fn keep_going_turn(scope: &TurnScope, lead: &Kwant, n: usize) -> Option<St
     // 22j: after a failed step the turn is told what failed, so it doesn't run it again
     let failure = last_failed_step(&msgs, lead).map(|step| format!(" {}", failure_note(&step))).unwrap_or_default();
     let prompt = keep_going_prompt_after(&msgs, &failure);
-    let mut opts = TurnOpts::default();
+    turn_and_hand_on(scope, lead, n, &msgs, prompt, TurnOpts::default()).await
+}
+
+/// Keep-going turn `n` of `lead` with `prompt`, then its hand-offs. `msgs`: the chat before it. `None`
+/// when it failed or didn't start.
+async fn turn_and_hand_on(scope: &TurnScope, lead: &Kwant, n: usize, msgs: &[Message], prompt: String, mut opts: TurnOpts) -> Option<String> {
     opts.label = Some("Keeping the work going".into());
     opts.extra_meta = Some(json!({ TURN_KEY: n }));
     opts.failure_meta = Some(json!({ TURN_KEY: n }));
@@ -540,7 +649,7 @@ async fn keep_going_turn(scope: &TurnScope, lead: &Kwant, n: usize) -> Option<St
     let reply = try_kwant_turn(scope, lead, prompt, opts).await.ok()?;
     // What a hand-off passes on as the request: the person's own words as they are, anyone else's
     // framed as theirs, never a customer's or a bot's as the person's (20b, 22b)
-    let user_prompt = super::delegation::asked_text(&msgs).unwrap_or_default();
+    let user_prompt = super::delegation::asked_text(msgs).unwrap_or_default();
     let handed = super::routes::run_handoffs_boxed(scope, std::slice::from_ref(&lead.id), &[(lead.clone(), reply.clone())], &user_prompt).await;
     if let Some(gate) = gate {
         gate.handed(handed);
@@ -828,6 +937,25 @@ with `Blocked: <what>. <what would unblock it>`."
         assert_eq!(first_line("\n## Passed Builder's floor-dot task.\nMore."), "Passed Builder's floor-dot task");
         assert_eq!(first_line(""), "it gave no reply");
         assert!(first_line(&"x".repeat(400)).chars().count() <= CARD_LINE_CHARS + 1);
+    }
+
+    /// lead-hears-who-wasnt-sent: the turn starts with the chat's own line, then quotes the person.
+    #[test]
+    fn the_unsent_prompt_starts_with_the_chats_line() {
+        use crate::drivers::tests::said;
+        let prompt = prompt_with(&[said("user", "Draw the chart")], &unsent_note("Not sent to Ben: database error"));
+        assert!(prompt.starts_with("[kwnt: Not sent to Ben: database error. So nothing your last reply hands on was sent, and nobody works on it,"), "{prompt}");
+        assert!(prompt.contains("tell the person plainly that it isn't being done and why. Don't say"), "{prompt}");
+        assert!(prompt.contains("oldest first:\n> Draw the chart\n\n"), "{prompt}");
+        assert!(!prompt.contains(PROMPT), "{prompt}");
+    }
+
+    /// The line also names a teammate that is still working: the lead isn't told nobody works on that.
+    #[test]
+    fn the_unsent_note_leaves_out_who_is_still_working() {
+        let note = unsent_note(&format!("Not sent to Ann: {}; Ben: database error", super::super::routes::STILL_ON_IT));
+        assert!(note.contains("Who is still working goes on with their earlier task, but nobody works on the rest, though"), "{note}");
+        assert!(note.contains("Now do the rest yourself") && !note.contains("nobody works on it"), "{note}");
     }
 
     #[test]

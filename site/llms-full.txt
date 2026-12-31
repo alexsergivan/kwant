@@ -12,7 +12,7 @@ Key facts:
 - kwant has no token (no coin, no crypto). The official X account is @kwantbot (https://x.com/kwantbot).
 - Mac app: https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg
 - Linux app (beta, x86_64): https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb (Ubuntu 22.04+, Debian 12+) or https://github.com/alexsergivan/kwant/releases/latest/download/kwant_x86_64.AppImage
-- Windows app (beta, 64-bit): https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.47/kwant_0.12.47_windows_x64_beta_setup.exe (per-user install, no admin rights; the latest one is always on https://github.com/alexsergivan/kwant/releases/latest).
+- Windows app (beta, 64-bit): https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.48/kwant_0.12.48_windows_x64_beta_setup.exe (per-user install, no admin rights; the latest one is always on https://github.com/alexsergivan/kwant/releases/latest).
 - Downloads and every way to run it (app, Railway one click, VPS or Docker, phone): https://kwant.si/deploy
 - Railway one click: a ready template deploys kwant (or kwant with the Laya router) to your Railway account; Railway bills
   you directly. https://kwant.si/deploy#railway
@@ -49,7 +49,7 @@ Key facts:
 Like Grok Bot, Claude Duet or OpenAI Dots, but self-hosted and on the account you already pay for. Risky steps wait for your OK, and “done” means a check passed.
 
 [Download for Mac](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg)
-[Download for Windows beta](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.47/kwant_0.12.47_windows_x64_beta_setup.exe)
+[Download for Windows beta](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.48/kwant_0.12.48_windows_x64_beta_setup.exe)
 [Download for Linux beta](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb)
 
 [Watch the demo 1:18](https://kwant.si/assets/media/demo-h.mp4?v=5d1a933390)
@@ -123,7 +123,7 @@ One bot answers, then hands the next step to a teammate with an @mention.
 
 ### They ask before risky steps
 
-A git push or an unknown command shows the exact command first. Payments always ask.
+A git push or sending data to a website shows the exact command first. Payments always ask.
 
 ### “Done” means checked
 
@@ -204,7 +204,7 @@ Inbox: 4 done, 1 waiting on you. Each done task lists the checks it passed. 4 ch
 An approval card: QA asks before it runs the exact command.
 
 ## Added in 0.12.47
-[All changes in 0.12.47 →](https://kwant.si/changelog#new-01247)
+[All changes in 0.12.48 →](https://kwant.si/changelog#new-01248)
 
 - [Follow-ups go to the same bot Within a minute, while it answers.](https://kwant.si/changelog#follow-ups-go-to-the-same-bot)
 
@@ -216,7 +216,7 @@ An approval card: QA asks before it runs the exact command.
 
 Also new: [smaller fixes](https://kwant.si/changelog#fixes-01247). See every release on [GitHub](https://github.com/alexsergivan/kwant/releases).
 
-0.12.47 came out on Dec 30, one of [160 releases since Oct 25](https://github.com/alexsergivan/kwant/releases). kwant is [open source under AGPL-3.0](https://github.com/alexsergivan/kwant).
+0.12.48 came out on Dec 31, one of [161 releases since Oct 25](https://github.com/alexsergivan/kwant/releases). kwant is [open source under AGPL-3.0](https://github.com/alexsergivan/kwant).
 
 ## Other AI tools say “done”. kwant shows it.
 
@@ -260,7 +260,7 @@ Free and open source. Pick where your team lives.
 
 Download it, open it and add an AI account. Your bots, chats and files stay on your computer.
 
-[Download for Mac](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg) [Download for Windows beta](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.47/kwant_0.12.47_windows_x64_beta_setup.exe) [Download for Linux beta](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb)
+[Download for Mac](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg) [Download for Windows beta](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.48/kwant_0.12.48_windows_x64_beta_setup.exe) [Download for Linux beta](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb)
 [All downloads →](https://kwant.si/deploy#download)
 
 ### Run kwant on Railway in one click
@@ -299,7 +299,7 @@ On your computer or your server, in kwant’s own data folder (~/.kwnt by defaul
 
 ### What does a bot do without asking?
 
-Ordinary work. Risky steps, like a git push or an unknown command, show you the exact command first, and payments always ask.
+Ordinary work, including adding packages to its own project. Risky steps, like a git push or sending data to a website, show you the exact command first, and payments always ask.
 
 ### Should I download it or deploy it?
 
@@ -361,7 +361,7 @@ Each verified task keeps the checks it passed and what it cost.
 
 ### Asks before risky steps
 
-Approvals stop a bot before anything you didn't OK, and checkouts always ask before paying.
+You see the exact step and decide, and checkouts always ask before paying.
 
 ### Smart Results and Goals
 
@@ -495,7 +495,7 @@ Free and open source. Pick where your team lives.
 
 Download it, open it and add an AI account. Your bots, chats and files stay on your computer.
 
-[Download for Mac](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg) [Download for Windows beta](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.47/kwant_0.12.47_windows_x64_beta_setup.exe) [Download for Linux beta](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb)
+[Download for Mac](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg) [Download for Windows beta](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.48/kwant_0.12.48_windows_x64_beta_setup.exe) [Download for Linux beta](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb)
 [All downloads →](https://kwant.si/deploy#download)
 
 ### Run kwant on Railway in one click
@@ -676,7 +676,7 @@ Your computer
 
 64-bit, a per-user install with no admin rights.
 
-[Download for Windows](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.47/kwant_0.12.47_windows_x64_beta_setup.exe)
+[Download for Windows](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.48/kwant_0.12.48_windows_x64_beta_setup.exe)
 
 It isn't signed yet, so Windows warns the first time: click More info, then Run anyway.
 
@@ -1252,7 +1252,7 @@ The Linux app is a beta. We've tested it in clean installs of Ubuntu 22.04, Ubun
 
 On 64-bit Windows there's an app too. It runs kwant on your PC with the same data folder as kwnt serve: .kwnt in your user folder.
 
-- [Download the installer](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.47/kwant_0.12.47_windows_x64_beta_setup.exe), kwant_X.Y.Z_windows_x64_beta_setup.exe from the [latest release](https://github.com/alexsergivan/kwant/releases/latest). Its SHA-256 is next to it, in the .sha256 file and in the release notes.
+- [Download the installer](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.48/kwant_0.12.48_windows_x64_beta_setup.exe), kwant_X.Y.Z_windows_x64_beta_setup.exe from the [latest release](https://github.com/alexsergivan/kwant/releases/latest). Its SHA-256 is next to it, in the .sha256 file and in the release notes.
 
 - Run it. It installs for your user only, so it needs no admin rights, and adds kwant to the Start menu.
 
@@ -1782,7 +1782,7 @@ The software is free under the AGPL-3.0, and commercial licenses are available. 
 OpenAI Dots now is, on Plus, Pro and Business plans. kwant is self-hosted, open source and on the accounts you already pay for.
 
 [Download for Mac](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg)
-[Download for Windows beta](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.47/kwant_0.12.47_windows_x64_beta_setup.exe)
+[Download for Windows beta](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.48/kwant_0.12.48_windows_x64_beta_setup.exe)
 [Download for Linux beta](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb)
 
 It isn't signed yet, so Windows warns the first time: click More info, then Run anyway.
@@ -1838,7 +1838,7 @@ The reasons are usually practical:
 
 - More than one model. kwant bots can run on Claude, Codex or Grok CLI logins, API keys, local Ollama or any OpenAI-compatible server, so you are not tied to one provider.
 
-- Control over what bots do. kwant asks before bots run commands or edit files outside their folder.
+- Control over what bots do. You choose how often kwant asks before bots run commands or edit files outside their folder.
 
 None of this makes Grok Bot a bad product. These are the cases where a self-hosted setup fits better.
 
@@ -1991,7 +1991,7 @@ The reasons are usually practical:
 
 - More than one model. kwant bots can run on Claude, Codex or Grok CLI logins, API keys, local Ollama or any OpenAI-compatible server, so you are not tied to one provider. A Claude login is one option among several.
 
-- Control over what bots do. kwant asks before bots run commands or edit files outside their folder. Payments, locks, doors and alarms always ask, in every approval mode.
+- Control over what bots do. You choose how often kwant asks before bots run commands or edit files outside their folder. Payments, locks, doors and alarms always ask, in every approval mode.
 
 None of this makes Claude Duet a bad product. These are the cases where a self-hosted setup fits better.
 
@@ -2092,7 +2092,7 @@ The reasons are usually practical:
 
 - More than one model. kwant bots can run on Claude, Codex or Grok CLI logins, API keys, local Ollama or any OpenAI-compatible server, so you are not tied to one provider.
 
-- Control over what bots do. kwant asks before bots run commands or edit files outside their folder. Payments, locks, doors and alarms always ask, in every approval mode.
+- Control over what bots do. You choose how often kwant asks before bots run commands or edit files outside their folder. Payments, locks, doors and alarms always ask, in every approval mode.
 
 None of this makes OpenAI Dots a bad product. These are the cases where a self-hosted setup fits better.
 
@@ -2213,7 +2213,7 @@ When work counts as done | See [OpenClaw's docs](https://docs.openclaw.ai/) | Ve
 
 Scheduled work | Scheduled jobs, webhooks and Gmail triggers in the Gateway scheduler ([Automations](https://docs.openclaw.ai/automation/cron-jobs)) | Routines and cron rules on your own machine; they run while the machine is on
 
-Tool safety | Tools run on the host for the main session unless you configure sandboxing ([security guide](https://docs.openclaw.ai/gateway/security), [sandboxing](https://docs.openclaw.ai/gateway/sandboxing)) | Asks before bots run commands or edit files outside their folder, with three [approval](https://kwant.si/docs/approvals) modes. Payments always ask
+Tool safety | Tools run on the host for the main session unless you configure sandboxing ([security guide](https://docs.openclaw.ai/gateway/security), [sandboxing](https://docs.openclaw.ai/gateway/sandboxing)) | You choose how often kwant asks before bots run commands or edit files outside their folder, with three [approval](https://kwant.si/docs/approvals) modes. Payments always ask
 
 What goes to the developers | A daily version check by default; anonymous feature statistics are opt-in ([telemetry](https://docs.openclaw.ai/gateway/telemetry)) | No telemetry
 
@@ -2342,7 +2342,7 @@ Learning | A built-in learning loop: it creates skills from experience and impro
 
 Scheduled work | A built-in cron scheduler with delivery to any platform ([Cron Scheduling](https://hermes-agent.nousresearch.com/docs/user-guide/features/cron)) | Routines and cron rules on your own machine; they run while the machine is on
 
-Tool safety | Command approval, DM pairing and container isolation ([Security](https://hermes-agent.nousresearch.com/docs/user-guide/security)) | Asks before bots run commands or edit files outside their folder, with three [approval](https://kwant.si/docs/approvals) modes. Payments always ask
+Tool safety | Command approval, DM pairing and container isolation ([Security](https://hermes-agent.nousresearch.com/docs/user-guide/security)) | You choose how often kwant asks before bots run commands or edit files outside their folder, with three [approval](https://kwant.si/docs/approvals) modes. Payments always ask
 
 License | MIT ([LICENSE](https://github.com/NousResearch/hermes-agent/blob/main/LICENSE)) | AGPL-3.0, with commercial licenses available
 
