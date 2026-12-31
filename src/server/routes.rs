@@ -3106,8 +3106,9 @@ impl TurnOpts {
     /// What kwnt still knows of the turn when it runs again after a wait or a restart (see
     /// [`crate::db::parked::ParkedTurn::marks`]). Its other options are gone then.
     pub(super) fn marks(&self) -> i64 {
-        // A view or a turn with a purpose is its caller's to read. Two of them are replies in the chat
-        let private = self.unsaved || self.purpose.as_deref().is_some_and(|p| p != "keep_going" && p != super::decide::PURPOSE);
+        // A view, a fresh-eyes review or a turn with a purpose is its caller's to read. Two purposes are
+        // replies in the chat
+        let private = self.unsaved || self.fresh_eyes || self.purpose.as_deref().is_some_and(|p| p != "keep_going" && p != super::decide::PURPOSE);
         let results = if self.lead_resume { crate::db::parked::RESULTS_TURN } else { 0 };
         let nothing_on = if private || self.hands_nothing_on { crate::db::parked::HANDS_NOTHING_ON } else { 0 };
         results | nothing_on
@@ -10316,6 +10317,7 @@ mod tests {
             ("a held reply's second go", purpose(decide), NOTHING, 0),
             ("a teammate's view on it", TurnOpts { unsaved: true, ..purpose(decide) }, NOTHING, NOTHING),
             ("a check", purpose("verify"), NOTHING, NOTHING),
+            ("the lead's review of a result", TurnOpts { fresh_eyes: true, ..Default::default() }, NOTHING, NOTHING),
             ("a run that hands nothing on", TurnOpts { hands_nothing_on: true, ..Default::default() }, NOTHING, NOTHING),
             ("its continuation", of(&TurnOpts { hands_nothing_on: true, ..Default::default() }), NOTHING, NOTHING),
         ] {
