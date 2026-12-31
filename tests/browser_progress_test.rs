@@ -578,7 +578,9 @@ async fn a_page_that_is_still_busy_takes_no_enter() {
     run(&ctrl, &format!("{STUCK}; window.stuck = true")).await;
     let check = in_time("check", ctrl.payment_signals(None)).await;
     assert!(matches!(check, Err(BrowserError::Timeout)), "{check:?}");
-    let enter = in_time("enter", ctrl.interact_key("Enter", None)).await;
+    // The key comes after what a new connection sets up first, which waits up to 10 seconds here
+    let enter = tokio::time::timeout(std::time::Duration::from_secs(30), ctrl.interact_key("Enter", None)).await;
+    let enter = enter.expect("enter: no answer in 30 seconds");
     assert!(matches!(enter, Err(BrowserError::Timeout)), "{enter:?}");
 }
 
