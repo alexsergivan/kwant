@@ -1,8 +1,8 @@
 //! One reply that hands on to several bots (F4) and a chain where several bots ask the person
 //! something (F5). A fake claude CLI on PATH answers as the bot named in its system prompt
 //! ("You are <name>, …"), from files under `$KWNT_TEST_BEHAVE`: `<name>` for a turn, `<name>.list`
-//! for the turn that gathers the person's questions and `<name>.resume` for a lead resumed with
-//! results. A first line "FAIL" fails the turn and "WAIT:<file>" holds it until that file exists.
+//! for the turn that gathers the person's questions, `<name>.resume` for a lead resumed with
+//! results and `<name>.unsent` for a lead told who wasn't sent. A first line "FAIL" fails the turn and "WAIT:<file>" holds it until that file exists.
 //! Every prompt is saved as `$KWNT_TEST_PROMPTS/<name>-<ns>`. Its own test binary: it changes PATH.
 
 #[path = "common/exe.rs"]
@@ -36,6 +36,7 @@ me=$(printf '%s\n' "$@" | sed -n 's/.*You are \([A-Za-z0-9]*\), .*/\1/p' | head 
 printf '%s' "$last" > "$KWNT_TEST_PROMPTS/$me-$(date +%s%N)"
 file="$KWNT_TEST_BEHAVE/$me"
 case "$last" in
+  *"[kwnt: Not sent to "*) [ -f "$file.unsent" ] && file="$file.unsent" ;;
   *"as one numbered list"*) [ -f "$file.list" ] && file="$file.list" ;;
   *"finished the task you delegated"*|*"tasks you delegated have ended"*|*"The task you delegated to "*" ended without a result"*) [ -f "$file.resume" ] && file="$file.resume" ;;
 esac
@@ -665,40 +666,52 @@ async fn a_task_isnt_sent_twice_when_the_chats_messages_cant_be_read() {
 }
 
 /// Continue on a "Paused after … hand-offs" notice while the lead's earlier hand-offs can't be read:
-/// only the teammate it was to send is named, not the others the lead's message mentions.
+/// nothing changes, and the button says why. It used to use Continue up, "Not sent to Wr15: database
+/// error". Pressed again once they can be read, Wr15 waits for An15 and runs once with its result.
 #[tokio::test]
-async fn a_continue_that_cant_read_the_earlier_hand_offs_names_only_who_was_waiting() {
+async fn a_continue_that_cant_read_the_earlier_hand_offs_can_be_pressed_again() {
     let env = setup().await;
     let (channel, ids) = team(&env, "f4-unread-continue", &["Ld15", "Wr15", "An15", "Sc15"]).await;
     let (lead, wr, an, sc) = (&ids[0], &ids[1], &ids[2], &ids[3]);
     let release = release_file("an15-release");
-    behave("An15", &format!("WAIT:{}\nRevenue is 42k.", release.display()));
+    behave("An15", &format!("WAIT:{}\nRevenue is 42k ANRESULT15.", release.display()));
+    behave("Ld15.resume", "The report is ready.");
     let task = json!({"lead_kwant_id": lead, "specialist_kwant_id": an, "task": "Crunch the numbers.", "channel_id": channel, "continue_lead": false});
     let (s, v) = call(&env.app, "POST", "/api/delegations", Some(task)).await;
     assert!(s.is_success(), "{s} {v}");
     wait_for("An15's task to run", || async { !prompts_of("An15").is_empty() }).await;
+    let first = delegation_to(&env, lead, an).await.unwrap();
     let notice = json!({
         "kind": kwnt::server::budget::CAPPED_KIND, "lead": lead, "waiting": ["Wr15"], "waiting_ids": [wr], "sent": 64,
         "text": "On it. @Sc15 please scan the market. @Wr15, once An15 has the numbers, write the summary.",
         "user_prompt": "get me the report", "resumed": false,
     });
     on_db(&env, &format!("INSERT INTO messages (id, channel_id, sender_role, sender_id, text, tokens_used, meta) VALUES ('notice15', '{channel}', 'system', 'kwnt', 'Paused', 0, '{notice}')")).await;
+    env.state.db.add_stopped(lead, Some(&channel), None, None, Some("notice15"), "Paused", Some(r#"{"type":"continue"}"#)).await.unwrap();
+    let before = messages(&env, &channel).await.len();
     on_db(&env, &format!("UPDATE delegations SET error = x'ff' WHERE specialist_kwant_id = '{an}'")).await;
 
     let (s, v) = call(&env.app, "POST", "/api/chains/notice15/continue", None).await;
-    assert_eq!(s, StatusCode::OK, "{v}");
-    let said = |start: &'static str| lines_starting(&env, &channel, start);
-    wait_for("Wr15 to be handed the work or refused", || async { said("Not sent to").await + said("Ld15 asked Wr15 to work on").await > 0 }).await;
+    assert_eq!((s, &v["error"]), (StatusCode::INTERNAL_SERVER_ERROR, &json!("not everyone has their work yet: database error. Press Continue again.")), "{v}");
     on_db(&env, "UPDATE delegations SET error = NULL").await;
-    std::fs::write(&release, "").unwrap();
-    wait_for("An15's result", || async { delegation_to(&env, lead, an).await.is_some_and(|d| d.status == "completed") }).await;
-    settle(&env, &channel).await;
     let msgs = messages(&env, &channel).await;
-    let refused: Vec<&str> = texts(&msgs).into_iter().filter(|t| t.starts_with("Not sent to")).collect();
-    assert_eq!(refused, ["Not sent to Wr15: database error"], "{:?}", texts(&msgs));
-    for other in [wr, sc] {
-        assert!(delegation_to(&env, lead, other).await.is_none(), "nothing is handed on: {:?}", texts(&msgs));
-    }
+    assert_eq!(msgs.len(), before, "the chat says nothing: {:?}", texts(&msgs));
+    assert!(needs_you(&env, "notice15").await, "it still needs the person");
+    assert!(delegation_to(&env, lead, wr).await.is_none(), "nothing is sent by itself");
+
+    assert_eq!(press_continue(&env, "notice15").await, StatusCode::OK);
+    assert!(!needs_you(&env, "notice15").await, "and now it is answered");
+    let second = delegation_to(&env, lead, wr).await.expect("Wr15 has its task");
+    assert_eq!((second.status.as_str(), second.after_delegation_id.as_deref()), ("queued", Some(first.id.as_str())), "it waits for An15");
+    std::fs::write(&release, "").unwrap();
+    wait_for("the lead's resume", || async { lead_resumed("Ld15") }).await;
+    settle(&env, &channel).await;
+    assert_eq!(not_sent(&env, &channel).await, [""; 0]);
+    let prompts = prompts_of("Wr15");
+    assert_eq!((prompts.len(), delegations_to(&env, lead, wr).await.len()), (1, 1), "Wr15 ran once");
+    assert!(prompts[0].contains("ANRESULT15"), "with An15's result: {}", prompts[0]);
+    assert!(delegation_to(&env, lead, sc).await.is_none(), "Sc15 wasn't waiting");
+    assert_eq!(press_continue(&env, "notice15").await, StatusCode::CONFLICT, "once it is done, it is done");
 }
 
 // --- one-odd-hand-off-stops-only-its-chat: a lead's mentions go by this chat's hand-offs only ---
@@ -1072,6 +1085,11 @@ async fn paused(env: &Env, channel: &str, (names, ids): (&[&str], &[String]), re
     waiting.sort();
     assert_eq!(waiting, held, "who is held back");
     notice.id
+}
+
+/// Whether the notice still stands in Needs you.
+async fn needs_you(env: &Env, notice: &str) -> bool {
+    env.state.db.list_waiting(None).await.unwrap().iter().any(|w| w.message_id.as_deref() == Some(notice))
 }
 
 async fn press_continue(env: &Env, notice: &str) -> StatusCode {
@@ -1963,15 +1981,14 @@ async fn a_continue_cut_short_between_its_tasks_sends_only_the_missing_one() {
     let notice = paused(&env, &channel, (&names, &ids), reply, 0, &["An38", "Wr38"]).await;
     settle(&env, &channel).await;
 
-    // Wr38's task can't be saved, and the notice isn't done yet: what a stop in between leaves
+    // Wr38's task can't be saved, so the notice isn't done yet, as after a stop in between
     on_db(&env, &format!("CREATE TRIGGER refuse BEFORE INSERT ON delegations WHEN NEW.specialist_kwant_id = '{wr}' BEGIN SELECT RAISE(ABORT, 'not now'); END")).await;
-    assert_eq!(press_continue(&env, &notice).await, StatusCode::OK);
+    assert_eq!(press_continue(&env, &notice).await, StatusCode::INTERNAL_SERVER_ERROR);
     wait_for("the lead to hear from An38", || async { resumes("Ld38") == 1 }).await;
     settle(&env, &channel).await;
     let before = not_sent(&env, &channel).await;
     assert_eq!(before, ["Not sent to Wr38: database error"]);
     on_db(&env, "DROP TRIGGER refuse").await;
-    on_db(&env, &format!("UPDATE messages SET meta = json_set(meta, '$.resumed', json('false')) WHERE id = '{notice}'")).await;
 
     restart(&mut env).await;
     assert_eq!(press_continue(&env, &notice).await, StatusCode::OK);
@@ -2105,6 +2122,495 @@ async fn a_report_names_only_those_who_waited_for_that_task() {
     let prompts = prompts_of("Wr42");
     assert_eq!(prompts.len(), 2, "Wr42 ran each task once");
     assert!(prompts[1].contains("ANRESULT42") && !prompts[1].contains("CHAIRS42"), "{}", prompts[1]);
+}
+
+// --- lead-hears-who-wasnt-sent: nothing in a lead's reply to the person could be handed on ---
+
+/// A team Ld`n` (the lead) and An`n`, whose lead gets `turns` keep-going turns per message, and Zed`n`,
+/// a bot of the same space that isn't in it: what the lead asks of Zed isn't sent. Returns the chat
+/// and the ids of the lead and An.
+async fn without_zed(n: u32, turns: &str) -> (Env, String, [String; 2]) {
+    let env = setup().await;
+    env.state.db.set_setting("keep_going_turns", turns).await.unwrap();
+    let (channel, ids) = team(&env, &format!("unsent-{n}"), &[&format!("Ld{n}"), &format!("An{n}")]).await;
+    add_bot(&env, &format!("Zed{n}")).await;
+    (env, channel, [ids[0].clone(), ids[1].clone()])
+}
+
+fn zed_is_on_it(n: u32) -> String {
+    format!("Zed{n} is on it. @Zed{n} please check the numbers.")
+}
+
+/// The prompts of lead `name`'s turns that tell it who wasn't sent.
+fn told(name: &str) -> Vec<String> {
+    prompts_of(name).into_iter().filter(|p| p.contains("[kwnt: Not sent to ")).collect()
+}
+
+/// Waits until the chat has `n` lines that say who wasn't sent something.
+async fn refusals_reach(env: &Env, channel: &str, n: i64) {
+    wait_for("the line about who wasn't sent", || async { lines_starting(env, channel, "Not sent to").await >= n }).await;
+}
+
+/// Lead Ld`n` works on the person's message until the returned file exists, then says `reply`.
+async fn lead_at_work(env: &Env, channel: &str, n: u32, reply: &str) -> PathBuf {
+    let (lead, release) = (format!("Ld{n}"), release_file(&format!("ld{n}-release")));
+    behave(&lead, &format!("WAIT:{}\n{reply}", release.display()));
+    say_in(env, channel, &format!("@{lead} are the numbers right?")).await;
+    wait_for("the lead's turn", || async { !prompts_of(&lead).is_empty() }).await;
+    release
+}
+
+/// "Zed is on it", and Zed isn't in this chat: the lead gets one more turn at once, told who wasn't
+/// sent and why, with the person's words.
+#[tokio::test]
+async fn a_lead_hears_at_once_who_wasnt_sent_and_why() {
+    let (env, channel, _) = without_zed(70, "2").await;
+    behave("Ld70", &zed_is_on_it(70));
+    behave("Ld70.unsent", "I checked the numbers myself: they add up.");
+    say_in(&env, &channel, "@Ld70 are the numbers right?").await;
+    wait_for("the lead to be told", || async { !told("Ld70").is_empty() }).await;
+    settle(&env, &channel).await;
+    let told = told("Ld70");
+    assert_eq!((told.len(), prompts_of("Ld70").len()), (1, 2), "exactly one more turn");
+    let at = told[0].find("[kwnt: Not sent to Zed70: not in this chat. ").expect("the line's own words");
+    assert!(told[0][at..].contains("> @Ld70 are the numbers right?"), "with what the person asked: {}", &told[0][at..]);
+    let msgs = messages(&env, &channel).await;
+    assert_eq!(not_sent(&env, &channel).await, ["Not sent to Zed70: not in this chat"], "the line is as before, once");
+    let last = msgs.last().unwrap();
+    assert_eq!(last.text, "I checked the numbers myself: they add up.");
+    assert_eq!(meta(last)["keep_going"], 1, "it is one of the message's keep-going turns");
+}
+
+/// The lead says it again: the line under it is enough, there is no third turn.
+#[tokio::test]
+async fn a_lead_refused_twice_gets_no_third_turn() {
+    let (env, channel, _) = without_zed(71, "2").await;
+    behave("Ld71", &zed_is_on_it(71));
+    say_in(&env, &channel, "@Ld71 are the numbers right?").await;
+    refusals_reach(&env, &channel, 2).await;
+    settle(&env, &channel).await;
+    assert_eq!((told("Ld71").len(), prompts_of("Ld71").len()), (1, 2));
+    assert_eq!(not_sent(&env, &channel).await.len(), 2);
+
+    // The person's next message has a turn like that of its own
+    say_in(&env, &channel, "@Ld71 and now?").await;
+    refusals_reach(&env, &channel, 4).await;
+    settle(&env, &channel).await;
+    assert_eq!((told("Ld71").len(), prompts_of("Ld71").len()), (2, 4));
+}
+
+/// "database error": the lead is told although its hand-offs can't be read. It asks again once they
+/// can, An gets the task, and the turn has used up the message's one keep-going turn: when the lead
+/// stops short of the job after An's result, the person is asked right away.
+#[tokio::test]
+async fn a_lead_told_of_a_database_error_can_ask_again_and_that_was_its_keep_going_turn() {
+    let (env, channel, [lead, an]) = without_zed(72, "1").await;
+    done_in_the_first(&env, &channel, &lead, &an).await;
+    garble(&env, &lead, &an).await;
+    let release = release_file("ld72-unsent");
+    behave("Ld72", "An72 is on it. @An72 please check the numbers.");
+    behave("Ld72.unsent", &format!("WAIT:{}\nAsking again. @An72 please check the numbers now.", release.display()));
+    behave("Ld72.resume", "An72 has looked at them.");
+    say_in(&env, &channel, "@Ld72 are the numbers right?").await;
+    wait_for("the lead to be told", || async { !told("Ld72").is_empty() }).await;
+    assert!(told("Ld72")[0].contains("[kwnt: Not sent to An72: database error. "), "{}", told("Ld72")[0]);
+
+    on_db(&env, MEND).await;
+    std::fs::write(&release, "").unwrap();
+    wait_for("the lead's resume", || async { lead_resumed("Ld72") }).await;
+    wait_for("the card", || async { messages(&env, &channel).await.iter().any(|m| meta(m).get("keep_going_card").is_some()) }).await;
+    settle(&env, &channel).await;
+    let ds = delegations_to(&env, &lead, &an).await;
+    assert_eq!(ds.iter().map(|d| d.status.as_str()).collect::<Vec<_>>(), ["completed", "completed"], "the second one is the new task");
+    assert_eq!(told("Ld72").len(), 1);
+    assert_eq!(prompts_of("Ld72").iter().filter(|p| p.contains("isn't marked done")).count(), 0, "no other keep-going turn");
+}
+
+/// Three failures in a row are told too: the reason itself says what to do.
+#[tokio::test]
+async fn a_lead_hears_that_a_teammate_failed_three_times() {
+    let (env, channel, [lead, an]) = without_zed(73, "2").await;
+    let release = lead_at_work(&env, &channel, 73, "An73 is on it. @An73 please check the numbers.").await;
+    behave("Ld73.unsent", "I checked the numbers myself: they add up.");
+    for i in 0..3 {
+        let earlier = kwnt::db::threads::NewDelegation {
+            lead_kwant_id: lead.clone(),
+            specialist_kwant_id: an.clone(),
+            origin_channel_id: Some(channel.clone()),
+            origin_kwant_id: None,
+            origin_thread_id: None,
+            team_id: None,
+            task: format!("earlier round {i}"),
+            title: "Earlier round".into(),
+            continue_lead: true,
+            depth: 1,
+            follow_up_at: None,
+        };
+        let (_, d) = env.state.db.create_delegation(&earlier).await.unwrap();
+        assert!(env.state.db.finish_delegation(&d.id, "failed", None, None).await.unwrap());
+    }
+    std::fs::write(&release, "").unwrap();
+    wait_for("the lead to be told", || async { !told("Ld73").is_empty() }).await;
+    settle(&env, &channel).await;
+    let told = told("Ld73");
+    assert_eq!(told.len(), 1);
+    assert!(told[0].contains("[kwnt: Not sent to An73: An73 failed its last 3 tasks here"), "{}", told[0]);
+}
+
+/// The lead's extra turn waits for a free place, and before it begins the person presses Stop, or
+/// writes something else (`says`): it never runs, and nothing about it is in the chat.
+async fn called_off(n: u32, says: Option<&str>) {
+    let (env, channel, [lead, _]) = without_zed(n, "2").await;
+    let name = format!("Ld{n}");
+    let release = lead_at_work(&env, &channel, n, &zed_is_on_it(n)).await;
+    // From here on the lead has one place, and it is taken when its first turn ends
+    let limiter = &env.state.turns.limiter;
+    let Ok(place) = limiter.try_acquire(&lead) else { panic!("the lead has room for a second turn") };
+    limiter.set_limits(1, limiter.limits().1);
+    std::fs::write(&release, "").unwrap();
+    refusals_reach(&env, &channel, 1).await;
+    wait_for("the lead's extra turn to be in line", || async { limiter.load(&lead).2 == 1 }).await;
+
+    behave(&name, "Fine, I leave it there.");
+    match says {
+        Some(text) => {
+            say_in(&env, &channel, &format!("@{name} {text}")).await;
+            wait_for("the next message's turn to be in line", || async { limiter.load(&lead).2 == 2 }).await;
+        }
+        None => {
+            let (s, v) = call(&env.app, "POST", "/api/chat/cancel", Some(json!({"channel_id": channel}))).await;
+            assert!(s.is_success() && v["cancelled"].as_u64() >= Some(1), "{s} {v}");
+        }
+    }
+    drop(place);
+    settle(&env, &channel).await;
+    assert!(told(&name).is_empty(), "the lead isn't told any more");
+    let msgs = messages(&env, &channel).await;
+    let answers = usize::from(says.is_some());
+    assert_eq!(msgs.iter().filter(|m| m.text == "Fine, I leave it there.").count(), answers, "{:?}", texts(&msgs));
+    assert!(msgs.iter().all(|m| meta(m).get("keep_going").is_none()), "{:?}", texts(&msgs));
+    assert_eq!(not_sent(&env, &channel).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_stop_before_the_lead_hears_who_wasnt_sent_calls_that_turn_off() {
+    called_off(74, None).await;
+}
+
+#[tokio::test]
+async fn a_new_message_before_the_lead_hears_who_wasnt_sent_calls_that_turn_off() {
+    called_off(75, Some("never mind")).await;
+}
+
+/// One mention went out and one didn't: the lead reads the line when the other one reports.
+#[tokio::test]
+async fn a_lead_that_handed_something_on_gets_no_extra_turn() {
+    let (env, channel, [lead, an]) = without_zed(76, "2").await;
+    behave("Ld76", &format!("On it. @An76 please add them up. {}", zed_is_on_it(76)));
+    behave("Ld76.resume", "They add up.\nDone: checked the numbers.");
+    behave("An76", "The sum is 42k.");
+    say_in(&env, &channel, "@Ld76 are the numbers right?").await;
+    wait_for("the lead's resume", || async { lead_resumed("Ld76") }).await;
+    settle(&env, &channel).await;
+    assert_eq!(not_sent(&env, &channel).await, ["Not sent to Zed76: not in this chat"]);
+    assert_eq!(delegations_to(&env, &lead, &an).await.len(), 1);
+    assert!(told("Ld76").is_empty());
+}
+
+/// The same when the lead's turn handed something on with the delegate tool.
+#[tokio::test]
+async fn a_lead_that_handed_something_on_with_the_tool_gets_no_extra_turn() {
+    let (env, channel, [lead, an]) = without_zed(77, "2").await;
+    let release = lead_at_work(&env, &channel, 77, &zed_is_on_it(77)).await;
+    hand_over(&env, &channel, &lead, &an).await;
+    std::fs::write(&release, "").unwrap();
+    refusals_reach(&env, &channel, 1).await;
+    settle(&env, &channel).await;
+    assert!(told("Ld77").is_empty());
+}
+
+/// Nobody was asked for anything, or they have the task already: a name no bot has, a mention in code,
+/// one that only credits a bot, and the same line to a teammate still on it.
+#[tokio::test]
+async fn a_line_about_no_real_task_starts_no_turn() {
+    let (env, channel, _) = without_zed(78, "2").await;
+    let cases = [
+        ("On it. @Nobody78 please check the numbers.", "Not sent to Nobody78: no teammate has that name here"),
+        ("You can run `ask @An78 now` for that.", "Not sent to An78: the mention was inside code. Write the name as plain text to ask them"),
+        ("As @Zed78 found, the numbers are right.", "Not sent to Zed78: not in this chat"),
+    ];
+    for (n, (reply, line)) in (1..).zip(cases) {
+        behave("Ld78", reply);
+        say_in(&env, &channel, "@Ld78 are the numbers right?").await;
+        refusals_reach(&env, &channel, n).await;
+        settle(&env, &channel).await;
+        assert_eq!(not_sent(&env, &channel).await.last().map(String::as_str), Some(line));
+        assert!(told("Ld78").is_empty(), "{line}");
+    }
+
+    let release = release_file("an78-release");
+    behave("Ld78", "On it. @An78 please add them up.");
+    behave("Ld78.resume", "They add up.\nDone: checked the numbers.");
+    behave("An78", &format!("WAIT:{}\nThe sum is 42k.", release.display()));
+    say_in(&env, &channel, "@Ld78 what do they add up to?").await;
+    wait_for("An78's task to run", || async { !prompts_of("An78").is_empty() }).await;
+    say_in(&env, &channel, "@Ld78 is it done?").await;
+    refusals_reach(&env, &channel, 4).await;
+    std::fs::write(&release, "").unwrap();
+    wait_for("the lead's resume", || async { lead_resumed("Ld78") }).await;
+    settle(&env, &channel).await;
+    assert_eq!(not_sent(&env, &channel).await.last().map(String::as_str), Some("Not sent to An78: still working on an earlier task from this chat"));
+    assert!(told("Ld78").is_empty());
+}
+
+/// At the ceiling the Continue notice goes on, not the lead.
+#[tokio::test]
+async fn a_pause_at_the_ceiling_starts_no_turn() {
+    let env = setup().await;
+    env.state.db.set_setting("keep_going_turns", "2").await.unwrap();
+    let (channel, ids) = team(&env, "unsent-79", &["Ld79", "Wr79", "An79"]).await;
+    add_bot(&env, "Zed79").await;
+    let reply = format!("On it. @Wr79 please write the summary. {}", zed_is_on_it(79));
+    paused(&env, &channel, (&["Ld79", "Wr79", "An79"], &ids), &reply, 0, &["Wr79"]).await;
+    settle(&env, &channel).await;
+    assert_eq!(not_sent(&env, &channel).await, ["Not sent to Zed79: not in this chat"]);
+    assert!(told("Ld79").is_empty());
+}
+
+/// A budget pause in the chat waits for the person, so nothing goes on by itself.
+#[tokio::test]
+async fn a_budget_pause_starts_no_turn_about_who_wasnt_sent() {
+    let (env, channel, _) = without_zed(80, "2").await;
+    let release = lead_at_work(&env, &channel, 80, &zed_is_on_it(80)).await;
+    let notice = json!({"kind": kwnt::server::budget::KIND});
+    on_db(&env, &format!("INSERT INTO messages (id, channel_id, sender_role, sender_id, text, tokens_used, meta) VALUES ('notice80', '{channel}', 'system', 'kwnt', 'Paused', 0, '{notice}')")).await;
+    std::fs::write(&release, "").unwrap();
+    refusals_reach(&env, &channel, 1).await;
+    settle(&env, &channel).await;
+    assert!(told("Ld80").is_empty());
+}
+
+/// The reply ends with a question to the person: their answer brings the lead back, and it reads the
+/// line then.
+#[tokio::test]
+async fn a_lead_that_asks_the_person_gets_no_extra_turn() {
+    let (env, channel, _) = without_zed(81, "2").await;
+    behave("Ld81", &format!("{}\nWhich month do you mean?", zed_is_on_it(81)));
+    say_in(&env, &channel, "@Ld81 are the numbers right?").await;
+    refusals_reach(&env, &channel, 1).await;
+    settle(&env, &channel).await;
+    assert!(told("Ld81").is_empty());
+}
+
+/// With keep-going turns off, nothing new happens.
+#[tokio::test]
+async fn without_keep_going_turns_the_line_stands_alone() {
+    let (env, channel, _) = without_zed(82, "0").await;
+    behave("Ld82", &zed_is_on_it(82));
+    say_in(&env, &channel, "@Ld82 are the numbers right?").await;
+    refusals_reach(&env, &channel, 1).await;
+    settle(&env, &channel).await;
+    assert_eq!(prompts_of("Ld82").len(), 1);
+}
+
+// --- refused-continue-can-be-pressed-again: a database error doesn't use Continue up ---
+
+/// New hand-offs to `who` can't be saved, until [`saves_again`].
+async fn cant_save(env: &Env, who: &[&String]) {
+    let who = who.iter().map(|id| format!("'{id}'")).collect::<Vec<_>>().join(", ");
+    on_db(env, &format!("CREATE TRIGGER refuse BEFORE INSERT ON delegations WHEN NEW.specialist_kwant_id IN ({who}) BEGIN SELECT RAISE(ABORT, 'not now'); END")).await;
+}
+
+async fn saves_again(env: &Env) {
+    on_db(env, "DROP TRIGGER refuse").await;
+}
+
+/// No task could be saved, so the notice still needs the person. Then they press twice at the same
+/// moment: one press carries the work on, and each task goes out once.
+#[tokio::test]
+async fn of_two_continues_after_a_failed_one_one_wins() {
+    let env = setup().await;
+    let names = ["Ld60", "Wr60", "An60", "Fi60"];
+    let (channel, ids) = team(&env, "f4-two-after-failed", &names).await;
+    let (lead, wr, an) = (&ids[0], &ids[1], &ids[2]);
+    behave("An60", "Revenue is 42k ANRESULT60.");
+    let reply = "On it. @An60 please crunch the numbers. @Wr60, once An60 has the numbers, write the summary.";
+    let notice = paused(&env, &channel, (&names, &ids), reply, 0, &["An60", "Wr60"]).await;
+    settle(&env, &channel).await;
+    assert!(needs_you(&env, &notice).await);
+
+    cant_save(&env, &[wr, an]).await;
+    assert_eq!(press_continue(&env, &notice).await, StatusCode::INTERNAL_SERVER_ERROR);
+    settle(&env, &channel).await;
+    assert!(needs_you(&env, &notice).await, "it still needs the person");
+    let refused = not_sent(&env, &channel).await;
+    assert!(refused.len() == 1 && refused[0].contains("An60: database error"), "{refused:?}");
+    saves_again(&env).await;
+    settle(&env, &channel).await;
+    for id in [wr, an] {
+        assert!(delegation_to(&env, lead, id).await.is_none(), "nothing is sent by itself");
+    }
+
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", env._tmp.path().join("data/kwnt.db").display())).await.unwrap();
+    let mut busy = pool.acquire().await.unwrap();
+    sqlx::query("BEGIN IMMEDIATE").execute(&mut *busy).await.unwrap();
+    let free = async {
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        sqlx::query("COMMIT").execute(&mut *busy).await.unwrap();
+    };
+    let (one, two, ()) = tokio::join!(press_continue(&env, &notice), press_continue(&env, &notice), free);
+    let mut answers = [one, two];
+    answers.sort();
+    assert_eq!(answers, [StatusCode::OK, StatusCode::CONFLICT]);
+    assert!(!needs_you(&env, &notice).await, "and now it is answered");
+    wait_for("the lead's resume", || async { resumes("Ld60") == 1 }).await;
+    settle(&env, &channel).await;
+    assert_eq!((delegations_to(&env, lead, an).await.len(), delegations_to(&env, lead, wr).await.len()), (1, 1), "one task each");
+    assert_eq!((prompts_of("An60").len(), prompts_of("Wr60").len()), (1, 1), "each ran once");
+    assert!(prompts_of("Wr60")[0].contains("ANRESULT60"), "Wr60 has An60's result");
+    assert_eq!(not_sent(&env, &channel).await, refused, "nobody else is refused");
+}
+
+/// One of three tasks couldn't be saved: Continue pressed again, with no restart in between, sends
+/// only that one.
+#[tokio::test]
+async fn a_continue_pressed_again_sends_only_what_couldnt_be_saved() {
+    let env = setup().await;
+    let names = ["Ld61", "Wr61", "An61", "Sc61", "Fi61"];
+    let (channel, ids) = team(&env, "f4-one-unsaved", &names).await;
+    let (lead, wr) = (&ids[0], &ids[1]);
+    behave("An61", "Revenue is 42k ANRESULT61.");
+    let reply = "On it. @An61 please crunch the numbers. @Wr61, once An61 has the numbers, write the summary. @Sc61 please scan the market.";
+    let notice = paused(&env, &channel, (&names, &ids), reply, 0, &["An61", "Sc61", "Wr61"]).await;
+    settle(&env, &channel).await;
+
+    cant_save(&env, &[wr]).await;
+    assert_eq!(press_continue(&env, &notice).await, StatusCode::INTERNAL_SERVER_ERROR);
+    wait_for("the lead to hear from the two that were sent", || async { lead_resumed("Ld61") }).await;
+    settle(&env, &channel).await;
+    let refused = not_sent(&env, &channel).await;
+    assert_eq!(refused, ["Not sent to Wr61: database error"]);
+    let msgs = messages(&env, &channel).await;
+    let at = |what: &str| msgs.iter().position(|m| m.text.starts_with(what)).unwrap_or_else(|| panic!("no {what}: {:?}", texts(&msgs)));
+    assert!(at("continue") < at("Ld61 asked An61"), "the person's continue stands above what it sent: {:?}", texts(&msgs));
+    saves_again(&env).await;
+    let heard = resumes("Ld61");
+
+    assert_eq!(press_continue(&env, &notice).await, StatusCode::OK);
+    wait_for("the lead to hear from Wr61", || async { resumes("Ld61") > heard }).await;
+    settle(&env, &channel).await;
+    for (name, id) in names[1..4].iter().zip(&ids[1..4]) {
+        assert_eq!((delegations_to(&env, lead, id).await.len(), prompts_of(name).len()), (1, 1), "{name} has one task and ran once");
+    }
+    assert!(prompts_of("Wr61")[0].contains("ANRESULT61"), "Wr61 has An61's result");
+    assert_eq!(not_sent(&env, &channel).await, refused, "nobody else is refused");
+    assert_eq!(press_continue(&env, &notice).await, StatusCode::CONFLICT, "once it is done, it is done");
+}
+
+/// A typed "continue" while the earlier hand-offs can't be read isn't a new request for the lead:
+/// the chat names who wasn't sent their work, only the one that waited, and the button still works.
+#[tokio::test]
+async fn a_typed_continue_that_failed_leaves_the_button() {
+    let env = setup().await;
+    let (channel, ids) = team(&env, "f4-typed-failed", &["Ld62", "Wr62", "Sc62"]).await;
+    let (lead, wr, sc) = (&ids[0], &ids[1], &ids[2]);
+    behave("Ld62.resume", "The report is ready.");
+    older_task(&env, &channel, lead, sc).await;
+    wait_for("Sc62's task to end", || async { delegation_to(&env, lead, sc).await.is_some_and(|d| d.status == "completed") }).await;
+    settle(&env, &channel).await;
+    let notice = json!({
+        "kind": kwnt::server::budget::CAPPED_KIND, "lead": lead, "waiting": ["Wr62"], "waiting_ids": [wr], "sent": 64,
+        "text": "On it. @Sc62 please scan the market. @Wr62 please write the summary.",
+        "user_prompt": "get me the report", "resumed": false,
+    });
+    on_db(&env, &format!("INSERT INTO messages (id, channel_id, sender_role, sender_id, text, tokens_used, meta) VALUES ('notice62', '{channel}', 'system', 'kwnt', 'Paused', 0, '{notice}')")).await;
+
+    on_db(&env, &format!("UPDATE delegations SET error = x'ff' WHERE specialist_kwant_id = '{sc}'")).await;
+    let (s, v) = call(&env.app, "POST", "/api/chat/send", Some(json!({"channel_id": channel, "prompt": "continue", "sender_id": "user"}))).await;
+    assert_eq!((s, &v["status"]), (StatusCode::OK, &json!("continued")), "{v}");
+    wait_for("the chat to say so", || async { lines_starting(&env, &channel, "Not sent to").await > 0 }).await;
+    on_db(&env, "UPDATE delegations SET error = NULL").await;
+    settle(&env, &channel).await;
+    assert_eq!(not_sent(&env, &channel).await, ["Not sent to Wr62: database error"]);
+    assert!(delegation_to(&env, lead, wr).await.is_none(), "nothing is sent by itself");
+    assert!(prompts_of("Ld62").is_empty(), "the lead isn't asked");
+
+    assert_eq!(press_continue(&env, "notice62").await, StatusCode::OK);
+    wait_for("the lead to hear from Wr62", || async { resumes("Ld62") == 1 }).await;
+    settle(&env, &channel).await;
+    assert_eq!((prompts_of("Wr62").len(), prompts_of("Sc62").len()), (1, 1), "each ran once");
+    assert_eq!(press_continue(&env, "notice62").await, StatusCode::CONFLICT, "once it is done, it is done");
+}
+
+/// The lead can't be read: that isn't a lead who was removed, whose notice nobody can carry on.
+#[tokio::test]
+async fn a_continue_that_cant_read_the_lead_can_be_pressed_again() {
+    let env = setup().await;
+    let names = ["Ld63", "Wr63", "Fi63"];
+    let (channel, ids) = team(&env, "f4-unread-lead", &names).await;
+    let notice = paused(&env, &channel, (&names, &ids), "On it. @Wr63 please write the summary.", 0, &["Wr63"]).await;
+    settle(&env, &channel).await;
+
+    on_db(&env, &format!("UPDATE kwants SET title = x'ff' WHERE id = '{}'", ids[0])).await;
+    assert_eq!(press_continue(&env, &notice).await, StatusCode::INTERNAL_SERVER_ERROR);
+    on_db(&env, &format!("UPDATE kwants SET title = 'Specialist' WHERE id = '{}'", ids[0])).await;
+    assert!(needs_you(&env, &notice).await, "it still needs the person");
+
+    assert_eq!(press_continue(&env, &notice).await, StatusCode::OK);
+    wait_for("the lead's resume", || async { resumes("Ld63") == 1 }).await;
+    settle(&env, &channel).await;
+    assert_eq!(prompts_of("Wr63").len(), 1, "Wr63 ran once");
+    assert!(!needs_you(&env, &notice).await, "and now it is answered");
+}
+
+/// Pressed again, a teammate that was removed would be missing again: Continue is used up, as before.
+#[tokio::test]
+async fn a_continue_for_a_teammate_that_is_gone_is_used_up() {
+    let env = setup().await;
+    let names = ["Ld64", "Wr64", "Fi64"];
+    let (channel, ids) = team(&env, "f4-gone", &names).await;
+    let notice = paused(&env, &channel, (&names, &ids), "On it. @Wr64 please write the summary.", 0, &["Wr64"]).await;
+    settle(&env, &channel).await;
+    let (s, v) = call(&env.app, "DELETE", &format!("/api/kwants/{}", ids[1]), None).await;
+    assert!(s.is_success(), "{s} {v}");
+
+    assert_eq!(press_continue(&env, &notice).await, StatusCode::OK);
+    wait_for("the notice to be answered", || async { !needs_you(&env, &notice).await }).await;
+    settle(&env, &channel).await;
+    assert_eq!(press_continue(&env, &notice).await, StatusCode::CONFLICT);
+    assert!(prompts_of("Wr64").is_empty());
+}
+
+/// A hand-off in the lead's first chat can't be read: Continue in its second chat works, and Bo65
+/// gets its work once.
+#[tokio::test]
+async fn a_continue_works_while_another_chats_hand_off_cant_be_read() {
+    let env = setup().await;
+    let ([first, second], [lead, an, bo, _]) = two_chats(&env, 65).await;
+    done_in_the_first(&env, &first, &lead, &an).await;
+    let release = release_file("bo65-release");
+    behave("Bo65", &format!("WAIT:{}\nRevenue is 42k.", release.display()));
+    behave("Ld65.resume", "The report is ready.");
+    let notice = json!({
+        "kind": kwnt::server::budget::CAPPED_KIND, "lead": lead, "waiting": ["Bo65"], "waiting_ids": [bo], "sent": 64,
+        "text": "On it. @Bo65 please crunch the numbers.", "user_prompt": "get me the report", "resumed": false,
+    });
+    on_db(&env, &format!("INSERT INTO messages (id, channel_id, sender_role, sender_id, text, tokens_used, meta) VALUES ('notice65', '{second}', 'system', 'kwnt', 'Paused', 0, '{notice}')")).await;
+    garble(&env, &lead, &an).await;
+
+    let (s, v) = call(&env.app, "POST", "/api/chains/notice65/continue", None).await;
+    assert_eq!((s, &v["status"]), (StatusCode::OK, &json!("continued")), "{v}");
+    wait_for("Bo65 to run, or a refusal", || async { !prompts_of("Bo65").is_empty() || lines_starting(&env, &second, "Not sent to").await > 0 }).await;
+    assert_eq!(not_sent(&env, &second).await, [""; 0]);
+    assert!(env.state.db.list_delegations(Some(&lead), None, 20).await.is_err(), "the first chat's row is still unreadable");
+
+    // The lead's report goes by its whole list
+    on_db(&env, MEND).await;
+    std::fs::write(&release, "").unwrap();
+    wait_for("the lead's resume", || async { lead_resumed("Ld65") }).await;
+    settle(&env, &second).await;
+    assert_eq!((delegations_to(&env, &lead, &bo).await.len(), prompts_of("Bo65").len()), (1, 1), "one task, and it ran once");
+    assert_eq!(press_continue(&env, "notice65").await, StatusCode::CONFLICT, "once it is done, it is done");
 }
 
 // --- F5: one list of what the team needs from the person ---

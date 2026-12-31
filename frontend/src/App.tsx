@@ -104,7 +104,7 @@ import { lifeEventOf, lifeStore, useLifeOn } from './life/lifeStore';
 import { lifeApi } from './life/settings';
 import { TG_EVENT, TelegramEventDetail, forThisSpace } from './telegram';
 import { approvalAction, grantOf } from './components/ModernApprovalCard';
-import { ChatApproval, OpenChat, addSettled, keepAllowedOnce, keepDenied, refusedFromRecords, settledByTime, settledFromRecords, withdrawApproval, approvalFromEvent, lateAnswerText, markApprovalWaiting, approvalsForChat, approvalsFromAway, awayTitle, syncApprovals, upsertApproval, withoutApproval } from './approvals';
+import { ChatApproval, OpenChat, addSettled, answeredByPerson, keepAllowedOnce, keepDenied, refusedFromRecords, settledByTime, settledFromRecords, withdrawApproval, approvalFromEvent, lateAnswerText, markApprovalWaiting, approvalsForChat, approvalsFromAway, awayTitle, syncApprovals, upsertApproval, withoutApproval } from './approvals';
 import type { AgentFormData } from './components/NewAgentModal';
 import { NewTeamModal } from './components/NewTeamModal';
 import { ReadyTeamsProvider, TeamNeedsTop, type ReadyTeam } from './components/ReadyTeams';
@@ -421,6 +421,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const [messagesLoadedFor, setMessagesLoadedFor] = useState<string | null>(null);
   // The open thread of the selected bot; null for its direct chat (and for channels).
   const [openThreadId, setOpenThreadId] = useState<string | null>(null);
+  const openThreadIdRef = useRef(openThreadId);
+  openThreadIdRef.current = openThreadId;
   const openCtx = openThreadId || selectedId;
   const openCtxRef = useRef(openCtx);
   openCtxRef.current = openCtx;
@@ -2297,6 +2299,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
             const { settled } = withdrawApproval(pendingRef.current, [], event.data);
             if (settled.length) setSettledApprovals((prev) => addSettled(prev, settled));
             dropApproval(event.data?.id);
+            // The server says this before it answers the press: its ask leaves the strip and the sidebar with the card.
+            if (typeof event.data?.id === 'string' && answeredByPerson(event.data)) setClearedAsks((prev) => clearAnswered(prev, event.data.id));
             break;
           }
           case 'telegram.status':
@@ -3186,6 +3190,12 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     };
   }, []);
   const [stripFocusKey, setStripFocusKey] = useState(0);
+  // The question a tapped card or row named, for the strip to open on. It lasts one render, the one that opens the chat:
+  // so it counts once, the same card works again, and nothing waits for a later chat.
+  const [stripOpensOn, setStripOpensOn] = useState<string | null>(null);
+  useEffect(() => {
+    if (stripOpensOn !== null) setStripOpensOn(null);
+  }, [stripOpensOn]);
   // The messages the chat shows now (the latest page, or a history window), and the pending landing.
   const shownMessagesRef = useRef<ChatMessage[]>([]);
   const highlightRef = useRef<string | null>(null);
@@ -3236,6 +3246,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     // not only approvals, and the landing gets the ring.
     if (!openPlace({ channel_id: t.channel_id, kwant_id: t.kwant_id, thread_id: t.thread_id, card_id: t.focus })) return;
     setRingId(t.focus);
+    setStripOpensOn(item.id);
     // Enter on a row: focus goes to the strip, so a screen reader reads the ask and Tab reaches its button.
     if (keyboardOpenRef.current) setStripFocusKey((k) => k + 1);
     // Older than the latest page: once the chat has loaded, load the messages around it and ring it. Not
@@ -3389,10 +3400,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const handleArchiveThread = async (t: Thread, archived: boolean): Promise<string | void> => {
     try {
       const next = await threadsApi.patch(t.id, { archived });
-      setThreadsByKwant((prev) => ({ ...prev, [next.kwant_id]: upsertThread(prev[next.kwant_id], next) }));
+      setThreadsByKwant((prev) => ({ ...prev, [next.kwant_id]: upsertThread(prev[next.kwant_id], next, 'archived') }));
       if (archived && openThreadId === t.id) {
         setOpenThreadId(null);
-        pushToast(`Archived “${t.title}”`, 'Find it under Archived in the conversation list.', 'ok');
+        pushToast(`Archived “${next.title}”`, 'Find it under Archived in the conversation list.', 'ok');
       }
     } catch (err) {
       return `Couldn't ${archived ? 'archive' : 'unarchive'} it: ${errText(err)}`;
@@ -3402,8 +3413,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const handleRenameThread = async (t: Thread, title: string): Promise<string | void> => {
     try {
       const next = await threadsApi.patch(t.id, { title });
-      setThreadsByKwant((prev) => ({ ...prev, [next.kwant_id]: upsertThread(prev[next.kwant_id], next) }));
+      setThreadsByKwant((prev) => ({ ...prev, [next.kwant_id]: upsertThread(prev[next.kwant_id], next, 'title') }));
     } catch (err) {
+      // The same tap can leave the conversation (Direct chat, Archive); its bar can't say it then.
+      if (openThreadIdRef.current !== t.id) return failToast(err, { what: `rename “${t.title}”`, unchanged: 'It keeps its old name.' }, 'rename-thread');
       return `Couldn't rename it: ${errText(err)}`;
     }
   };
@@ -5472,6 +5485,11 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     }
     setPhoneView('chat');
   };
+  /** A bot's own row opens its chat, the strip on the question the row names. */
+  const openBotRow = (k: Kwant) => {
+    handleSelectKwant(k);
+    setStripOpensOn(attention?.find((a) => a.kwant.id === k.id)?.needs?.item?.id ?? null);
+  };
   /** Where a waiting bot's ask opens, as its sidebar row does (Sidebar openAttention). */
   const openAttention = (a: AttentionRow<Kwant>) => {
     if (a.needs) return openNeedsRow(a.needs);
@@ -5593,7 +5611,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       needsYouRows={isPhone && section === 'chats' ? needsYouRows(awayItems, needsYouByKwant, new Set(kwants.map((k) => k.id)), needsYouToolsByKwant) : undefined}
       attention={attention}
       onOpenNeedsYou={openNeedsRow}
-      onSelectKwant={handleSelectKwant}
+      onSelectKwant={openBotRow}
       onSelectChannel={handleSelectChannel}
       onSelectTeam={handleSelectTeam}
       onUpdateTeamMembers={handleUpdateTeamMembers}
@@ -5882,6 +5900,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
       onShow={(item, o) => findAsk(item, o?.quiet)}
       onOpenInbox={() => showPage('inbox', 'new')}
       focusKey={stripFocusKey}
+      opensOn={stripOpensOn}
       hereKey={askHereKey}
       phone={isPhone}
     />
@@ -5909,9 +5928,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           <PrepushNeedsYou cards={prepush.cards} names={kwantNames} onOpen={openPrepush} acted={prepush.acted} onWaiting={setPrepushRows} />
           <SpendStopNeedsYou refreshKey={spendStopSeq} onOpenSettings={openUsageSettings} onWaiting={setSpendRows} />
           <SignInEndsNeedsYou item={signInEnds.item} onSignIn={openSettings} onPutAway={signInEnds.putAway} onOpened={refreshProfiles} onWaiting={setEndRows} />
+          {/* Each block here has a key of its own: with the same key, React kept old copies on the page. */}
           {missionBoard && (
             <GoalsNeedYou
-              key={space.id}
+              key={`goals:${space.id}`}
               onWaiting={setGoalRows}
               onOpen={(id) => {
                 showPage('board');
@@ -5919,10 +5939,10 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
               }}
             />
           )}
-          <ProposedFactsNeedYou key={space.id} facts={proposedFacts.facts} names={kwantNames} onChanged={proposedFacts.reload} onWaiting={setFactRows} />
+          <ProposedFactsNeedYou key={`facts:${space.id}`} facts={proposedFacts.facts} names={kwantNames} onChanged={proposedFacts.reload} onWaiting={setFactRows} />
           <BudgetNeedsYou onRaise={raiseBudget} onWaiting={setBudgetRows} />
           {/* cb5b: the watchdog's open findings, after the other strips (Mira's design.md). */}
-          <WatchdogNeedsYou key={space.id} onWaiting={setWatchdogRows} onOpen={openWatchdogFinding} onOpenTask={missionBoard ? (id) => { setPendingTaskId(id); showPage('board'); } : undefined} />
+          <WatchdogNeedsYou key={`watchdog:${space.id}`} onWaiting={setWatchdogRows} onOpen={openWatchdogFinding} onOpenTask={missionBoard ? (id) => { setPendingTaskId(id); showPage('board'); } : undefined} />
         </>
       }
     />

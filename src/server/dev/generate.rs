@@ -16,6 +16,7 @@ use super::{landed, notes, review};
 use super::map::cards as map_cards;
 use crate::db::dev_mode::{DevCardRow, FAILED, LANDED, READY, RELEASE_NOTES, REVIEW};
 use crate::db::models::Kwant;
+use crate::drivers::api::{error_line, is_declined};
 use crate::server::routes::{scope_for, turn_once, TurnOpts};
 use crate::server::AppState;
 use serde_json::Value;
@@ -317,7 +318,8 @@ pub(super) struct Job {
 pub(super) const CARD: Job = Job { what: "write the card's text", turn: "card", stop_on_spend: false };
 
 /// Asks `model` for `prompt`'s JSON and reads it with `parse`; a reply that doesn't read (or a
-/// failed turn) is asked for once more, saying what was wrong. The error is the card's reason.
+/// failed turn) is asked for once more, saying what was wrong; one the model declined isn't. The
+/// error is the card's reason.
 pub(super) async fn ask_json<M: Model, T>(model: &mut M, prompt: &str, parse: impl Fn(&str) -> Result<T, String>) -> Result<T, String> {
     ask_json_as(model, prompt, parse, CARD).await
 }
@@ -351,6 +353,8 @@ async fn ask_json_in<M: Model, T>(model: &mut M, prompts: [&str; 2], parse: impl
             format!("{prompt}\n\nYour last reply couldn't be used: {last}\nReply again with only the JSON object, nothing before or after it.")
         };
         match model.ask(p, NO_TOOLS).await {
+            // The model declined: the same prompt again would only be declined again
+            Ok(said) | Err(said) if is_declined(&said) => return Err(error_line(&said).unwrap_or_default().to_string()),
             Ok(reply) => match parse(&reply) {
                 Ok(t) => return Ok((t, attempt)),
                 Err(e) => last = e,
@@ -635,6 +639,17 @@ mod tests {
         assert_eq!(read(json!("a".repeat(201))), Err("`text` is longer than 200 characters".into()));
         for v in [json!(""), json!("  "), json!(null), json!(7)] {
             assert_eq!(read(v), Err("`text` is missing or empty".into()));
+        }
+    }
+
+    /// no-second-ask-after-a-refusal: as the turn's text (a card turn reads it) and as its error.
+    #[tokio::test]
+    async fn a_declined_card_is_not_asked_for_again() {
+        let line = "This request was declined by Claude Opus 5.5, so there's no answer. Word it differently, or pick another model for this bot.";
+        for said in [Ok(format!("⚠️ {line}")), Err(line.to_string())] {
+            let mut m = Stub::new(vec![said, Ok("{\"headline\": \"ok\"}".into())]);
+            assert_eq!(ask_json(&mut m, "P", parse).await, Err(line.to_string()));
+            assert_eq!(m.prompts.len(), 1, "one refusal is one attempt");
         }
     }
 
