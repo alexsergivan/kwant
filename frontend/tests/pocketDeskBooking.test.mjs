@@ -31,10 +31,20 @@ const m = await loadBundled(`
 `);
 const { React, createRoot } = m;
 const h = React.createElement;
+// Kept before any test mocks the clock: settle() has to wait for real.
+const realSetTimeout = setTimeout;
 const settle = async () => {
-  for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
+  for (let i = 0; i < 20; i++) await new Promise((r) => realSetTimeout(r, 0));
 };
-const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+// A test that looks at an answer inside its Undo time moves the clock itself, so a slow machine can't end the time early.
+// Returns "let ms go by". Each test also goes to 1 ms before the end: an answer sent too early has gone out by then.
+const ownClock = (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  return async (ms) => {
+    t.mock.timers.tick(ms);
+    await settle();
+  };
+};
 const mounted = new Set();
 const realFetch = g.fetch;
 before(() => m.bookingClock.set(m.BOOKING_TODAY));
@@ -248,7 +258,8 @@ test('requests: at most 3 cards, oldest first, then N more opens the Inbox', asy
   assert.ok(path && /inbox/.test(path), `the Inbox opens: ${path}`);
 });
 
-test('a booking’s Yes is held 5 s with Undo, then confirm is sent and Booked is a plain ok chip', async () => {
+test('a booking’s Yes is held 5 s with Undo, then confirm is sent and Booked is a plain ok chip', async (t) => {
+  const pass = ownClock(t);
   stub();
   m.deskAnswers.reset(700);
   const v = await deskCard('requests');
@@ -258,31 +269,32 @@ test('a booking’s Yes is held 5 s with Undo, then confirm is sent and Booked i
   assert.ok(held.querySelector('.kw-chip-ok[data-chip="booked"]'));
   assert.ok(!held.querySelector('[class*="holo"]'));
   assert.ok(act(v, 'undo'));
+  await pass(699); // 1 ms before the Undo time is over
   assert.equal(posts().length, 0, 'nothing sent while held');
-  await wait(1000);
-  await settle();
+  await pass(1);
   assert.deepEqual(posts()[0][2], { name: 'confirm', body: { guest: 'g-emma', slot: 's-1202-10' } });
 });
 
-test('the booking Undo timer is 5 s by default, and Undo sends nothing', async () => {
+test('the booking Undo timer is 5 s by default, and Undo sends nothing', async (t) => {
+  const pass = ownClock(t);
   stub();
   m.deskAnswers.reset();
   const v = await deskCard('requests');
   await click(acts(v, 'confirm')[0]);
-  await wait(200);
-  await settle();
-  assert.equal(posts().length, 0, 'still held after 200 ms');
+  await pass(4999);
+  assert.equal(posts().length, 0, 'still held 1 ms before the 5 s are over');
   assert.equal(m.deskAnswers.get(m.bookingKey('studio', 'g-emma', 's-1202-10')).phase, 'holding');
   m.deskAnswers.reset(600);
   await click(acts(v, 'confirm')[0]);
+  await pass(599); // Undo is still there 1 ms before the end
   await click(act(v, 'undo'));
-  await wait(800);
-  await settle();
+  await pass(800);
   assert.equal(posts().length, 0);
   assert.equal(v.host.querySelectorAll('[data-booking-allow="open"]').length, 2, 'the request card comes back');
 });
 
-test('Sorry frees the time with the host’s line, held with Undo', async () => {
+test('Sorry frees the time with the host’s line, held with Undo', async (t) => {
+  const pass = ownClock(t);
   stub();
   m.deskAnswers.reset(300);
   const v = await deskCard('requests');
@@ -293,8 +305,9 @@ test('Sorry frees the time with the host’s line, held with Undo', async () => 
   await settle();
   await click(act(v, 'decline-send'));
   assert.ok(v.host.querySelector('[data-answer="decline"]'));
-  await wait(500);
-  await settle();
+  await pass(299);
+  assert.equal(posts().length, 0, 'nothing sent while held');
+  await pass(1);
   assert.equal(posts()[0][2].name, 'decline');
   assert.equal(posts()[0][2].body.guest, 'g-emma');
 });
@@ -309,7 +322,8 @@ test('withBookingAnswers: a held Yes books at once, a failed one changes nothing
   assert.equal(failed.slots.find((s) => s.id === 's-1202-10').requested.length, 1);
 });
 
-test('answering in the Inbox closes the card’s request, and the other way round', async () => {
+test('answering in the Inbox closes the card’s request, and the other way round', async (t) => {
+  const pass = ownClock(t);
   stub();
   m.deskAnswers.reset(1200);
   const box = await inbox();
@@ -320,8 +334,9 @@ test('answering in the Inbox closes the card’s request, and the other way roun
   await click(box.host.querySelector('[data-ask="booking"] [data-action="confirm"]'));
   assert.ok(c.host.querySelector('[data-booking-allow="holding"]'), 'the card shows the held answer at once');
   assert.ok(box.host.querySelector('[data-action="undo"]'), 'the Inbox keeps Undo in reach');
-  await wait(1400);
-  await settle();
+  await pass(1199);
+  assert.equal(posts().length, 0, 'nothing sent while held');
+  await pass(1);
   assert.equal(box.host.querySelectorAll('[data-ask="booking"]').length, 0, 'sent: the Inbox row goes');
   assert.equal(posts().length, 1, 'one answer, sent once');
   m.deskAnswers.reset(200);
@@ -331,8 +346,9 @@ test('answering in the Inbox closes the card’s request, and the other way roun
   const c2 = await deskCard('requests');
   await click(c2.host.querySelector('[data-booking-allow="open"] [data-action="confirm"]'));
   assert.ok(box2.host.querySelector('[data-ask="booking"] [data-booking-allow="holding"]'), 'the Inbox shows it held too');
-  await wait(400);
-  await settle();
+  await pass(199);
+  assert.equal(posts().length, 1, 'the second answer is still held');
+  await pass(1);
   assert.equal(box2.host.querySelectorAll('[data-ask="booking"]').length, 0);
 });
 
@@ -476,7 +492,8 @@ test('desk-needs-you-buttons: never on a plain question (Luka’s price), nor fo
   assert.ok(!act(again, 'book-for'));
 });
 
-test('desk-needs-you-buttons m4/m5: the booking Yes says “Sending…in 5 s” and quotes the guest’s real line', async () => {
+test('desk-needs-you-buttons m4/m5: the booking Yes says “Sending…in 5 s” and quotes the guest’s real line', async (t) => {
+  const pass = ownClock(t);
   stub();
   m.deskAnswers.reset(400);
   const items = m.validDeskItems(m.BOOKING_WAITING);
@@ -489,6 +506,8 @@ test('desk-needs-you-buttons m4/m5: the booking Yes says “Sending…in 5 s” 
   // Mira F1: a clock, not a ✓, while held.
   assert.ok(v.host.querySelector('[data-booking-allow="holding"] [data-icon="waiting"]'));
   assert.ok(!v.host.querySelector('[data-booking-allow="holding"] [data-icon="sent"]'));
+  await pass(399);
+  assert.ok(act(v, 'undo'), 'still held 1 ms before the end');
 });
 
 test('desk-needs-you-buttons F2: a hand-off with no asked time (Luka’s price) has no “plain Yes” line, only the Guide foot line', async () => {
@@ -502,13 +521,16 @@ test('desk-needs-you-buttons F2: a hand-off with no asked time (Luka’s price) 
   assert.match(ben.host.textContent, /There’s no plain “Yes” here/);
 });
 
-test('desk-needs-you-buttons m5: without a host name the quote is the guest’s own fallback line', async () => {
+test('desk-needs-you-buttons m5: without a host name the quote is the guest’s own fallback line', async (t) => {
+  const pass = ownClock(t);
   stub();
   m.deskAnswers.reset(400);
   const items = m.validDeskItems({ items: [{ ...structuredClone(m.BOOKING_WAITING.items[0]), host_name: undefined }] });
   const v = await row(items);
   await click(v.host.querySelector('[data-booking-allow="open"] [data-action="confirm"]'));
   assert.match(v.host.textContent, /“The host confirmed your time: Wed Dec 2, 10 AM\. See you then! To change it, write here\.”/);
+  await pass(399);
+  assert.ok(act(v, 'undo'), 'still held 1 ms before the end');
 });
 
 // ------------------------------------------------------------------- booking-desk-request-yes (Rigel's M1, Radar sweep 32)
