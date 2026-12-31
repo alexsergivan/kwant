@@ -14,7 +14,7 @@ use crate::db::autofix::{Attempt, ChangeWrite, Failure, NewAttempt, NewFailure, 
 use crate::db::checkpoints::ToolCall;
 use crate::db::missions::{Task, TaskChange};
 use crate::db::DbError;
-use crate::server::{busy_retry, AppState};
+use crate::server::{busy_retry, run_again, AppState};
 use axum::{
     extract::{Path, RawQuery, State},
     http::{HeaderMap, StatusCode},
@@ -103,12 +103,13 @@ const QUOTA: [&str; 14] = [
     "every model is out",
 ];
 
-const TRANSIENT: [&str; 19] = [
+const TRANSIENT: [&str; 20] = [
     "rate limit",
     "rate-limit",
     "rate_limit",
     "overloaded",
     "too many requests",
+    "temporarily limiting requests",
     "timed out",
     "timeout",
     "connection refused",
@@ -142,6 +143,7 @@ fn is_auth(t: &str) -> bool {
 }
 
 fn is_quota(t: &str) -> bool {
+    let t = &crate::profiles::classify::without_short_limit(t);
     QUOTA.iter().any(|p| t.contains(p))
         || crate::profiles::classify::hit_your_limit(t)
         || crate::profiles::classify::has_cli_limit_line(t)
@@ -180,6 +182,9 @@ pub fn classify(source: &str, status: &str, text: &str) -> &'static str {
         // Claude, Codex or Grok couldn't be started, so nothing ran: often over in a minute (an
         // update replacing the program, a full memory), so wait instead of trying again at once
         (_, _) if crate::drivers::cli::ends_with_start_failure(&t) => "transient",
+        // The model declined the request: not the bot's doing, and not over in a minute. The person
+        // rewords it or picks another model, so nothing is planned ([`unanswered`])
+        (_, _) if crate::drivers::api::is_declined(&t) => "needs_input",
         // quota and auth before transient: "429 usage limit reached" won't pass in a minute, and
         // "401" next to "Reconnecting… timed out" is still a login problem
         (_, _) if is_quota(&t) => "quota",
@@ -208,11 +213,15 @@ pub const BUSY_FIX: &str = "The browser stayed busy. Let the other job finish or
 pub const BUSY_OUTWARD_FIX: &str = "A step that may reach outside met a busy browser. Check whether it went through, then press Retry.";
 
 /// The fix for kwnt's own give-up on a busy browser step ([`busy_retry::gave_up`]), read from a
-/// failure's summary or excerpt. Its retries already waited 1, then 2 minutes (or the step may
-/// have reached outside), so running the whole task again would only repeat that: AutoFix
-/// doesn't, whatever the class says (0.9.7, busy-retry-transient).
-fn busy_fix(summary: &str, excerpt: Option<&str>) -> Option<&'static str> {
-    Some(if busy_exit(summary, excerpt)? == busy_retry::Exit::Outward { BUSY_OUTWARD_FIX } else { BUSY_FIX })
+/// failure's summary or excerpt. Its retries already waited 1, then 2 minutes (or the step or
+/// one before it may have reached outside), so running the whole task again would only repeat
+/// that: AutoFix doesn't, whatever the class says (0.9.7, busy-retry-transient).
+pub(super) fn busy_fix(summary: &str, excerpt: Option<&str>) -> Option<&'static str> {
+    Some(match busy_exit(summary, excerpt)? {
+        busy_retry::Exit::Outward => BUSY_OUTWARD_FIX,
+        busy_retry::Exit::Acted => run_again::CHECK_FIRST,
+        _ => BUSY_FIX,
+    })
 }
 
 /// How a failure's run gave up on a busy browser step, if it did. The summary is cut short, so the
@@ -228,16 +237,52 @@ pub(super) async fn open_step(state: &AppState, task_id: &str) -> Result<Option<
     Ok(state.db.open_browser_step(task_id).await?.map(|s| busy_retry::saved_failure(&s)))
 }
 
-/// Whether the task's latest run left a browser step open that may have reached outside
-/// ([`open_step`]), or failed on one, and nothing put the task back since: only the person can tell
-/// whether that step went through.
+/// What the person checks before a task runs again.
+pub(super) enum ToCheck {
+    /// A browser step that may have gone out ([`open_step`]), in kwnt's give-up words.
+    OpenStep(String),
+    /// Its run did more than read or change files in the task's folder ([`run_again::task_acted`]).
+    Acted,
+}
+
+impl ToCheck {
+    /// What the person must do.
+    pub(super) fn fix(&self) -> &'static str {
+        match self {
+            ToCheck::OpenStep(_) => BUSY_OUTWARD_FIX,
+            ToCheck::Acted => run_again::CHECK_FIRST,
+        }
+    }
+
+    /// The failure of a run that ended because of `why`. An open step is named first; for the rest
+    /// [`fix`](Self::fix) stands next to it on the board.
+    pub(super) fn failure(&self, why: &str) -> String {
+        match self {
+            ToCheck::OpenStep(step) => format!("{step}: {why}"),
+            ToCheck::Acted => why.to_string(),
+        }
+    }
+}
+
+/// What the task's latest run left for the person to check, however it ended: the one answer for
+/// everything that would start a task of the board again. `None` once it was put back.
+pub(super) async fn to_check(state: &AppState, task_id: &str) -> Result<Option<ToCheck>, DbError> {
+    if let Some(step) = open_step(state, task_id).await? {
+        return Ok(Some(ToCheck::OpenStep(step)));
+    }
+    Ok(run_again::task_acted(&state.db, task_id).await?.then_some(ToCheck::Acted))
+}
+
+/// Whether the task's latest run left something to check ([`to_check`]), or failed on a browser step
+/// or after a step that may have reached outside, and nothing put the task back since: only the
+/// person can tell whether that went through.
 pub(super) async fn may_have_sent(state: &AppState, task_id: &str) -> Result<bool, DbError> {
-    if state.db.open_browser_step(task_id).await?.is_some() {
+    if to_check(state, task_id).await?.is_some() {
         return Ok(true);
     }
     let failures = state.db.failures_of(task_id).await?;
-    let outward = failures.last().is_some_and(|f| busy_exit(&f.summary, f.excerpt.as_deref()) == Some(busy_retry::Exit::Outward));
-    Ok(outward && !state.db.put_back_since_failure(task_id).await?)
+    let check = failures.last().and_then(|f| busy_exit(&f.summary, f.excerpt.as_deref())).is_some_and(|exit| exit.check_first());
+    Ok(check && !state.db.put_back_since_failure(task_id).await?)
 }
 
 /// Whether the runner let go of `task` (`runner::after_turn`), now failed or blocked, and the
@@ -254,6 +299,13 @@ pub(super) async fn failure_due(state: &AppState, task: &Task) -> Result<bool, D
     Ok(let_go.is_some_and(|e| e.kind == "released" && e.detail_value()["stopped"] != true && Utc::now() - e.created_at < Duration::minutes(PLAN_GRACE_MINUTES)))
 }
 
+/// What the person must do after the model declined a task's request ([`crate::drivers::api::is_declined`]).
+pub const DECLINED_FIX: &str = "Don't retry it unchanged: the same request will probably be declined again.";
+
+fn declined_fix(summary: &str, excerpt: Option<&str>) -> Option<&'static str> {
+    [Some(summary), excerpt].into_iter().flatten().any(crate::drivers::api::is_declined).then_some(DECLINED_FIX)
+}
+
 /// AutoFix's strategy for `failure`: its class's ([`strategy_for`]), except `none` for kwnt's own
 /// give-up on a busy browser step ([`busy_fix`]).
 fn strategy_of(failure: &Failure) -> &'static str {
@@ -264,11 +316,32 @@ fn strategy_of(failure: &Failure) -> &'static str {
     }
 }
 
-/// What the person must do for `failure` when AutoFix never retries it: the busy browser's fix,
-/// else its class's ([`fix_text`]).
-fn fix_of(failure: &Failure) -> Option<&'static str> {
-    busy_fix(&failure.summary, failure.excerpt.as_deref()).or_else(|| fix_text(&failure.class))
+/// Whether AutoFix would start a routine again after a run that ended with `error`, going by the
+/// error alone. Not for a lost sign-in or a used-up limit, nor after kwnt's own busy retries.
+pub fn runs_again_after(error: &str) -> bool {
+    busy_retry::gave_up(error).is_none() && strategy_for(classify("routine", "error", error)) != "none"
 }
+
+/// Why AutoFix leaves a failed task alone whatever its error, if it does: a routine's run
+/// ([`run_again::left_alone`]), or a task of the board whose run did something to check first
+/// ([`run_again::task_acted`]; also when that can't be read).
+async fn left_alone(state: &AppState, task: &Task) -> Option<&'static str> {
+    if retried_in_place(task) {
+        return run_again::task_acted(&state.db, &task.id).await.unwrap_or(true).then_some(run_again::NOT_AGAIN);
+    }
+    let run = task.source_id.as_deref().filter(|_| task.source_kind == "routine")?;
+    run_again::left_alone(state, run).await
+}
+
+/// What the person must do for `failure` when AutoFix never retries it: the busy browser's fix,
+/// a declined request's, else its class's ([`fix_text`]).
+fn fix_of(failure: &Failure) -> Option<&'static str> {
+    let (summary, excerpt) = (failure.summary.as_str(), failure.excerpt.as_deref());
+    busy_fix(summary, excerpt).or_else(|| declined_fix(summary, excerpt)).or_else(|| fix_text(&failure.class))
+}
+
+/// The reason of an attempt the person asked for: they decided, so nothing is left to check.
+const ASKED: &str = "the person asked for this retry";
 
 /// What the person must do when AutoFix stopped short of the retry budget.
 pub const RECOVERY_BUDGET_FIX: &str = "Retry budget used up: raise it or retry by hand.";
@@ -290,6 +363,8 @@ fn fix_text(class: &str) -> Option<&'static str> {
 
 const MASK: &str = "[redacted]";
 
+const KEY_PREFIXES: [&str; 8] = ["sk-", "xai-", "sess-", "ghp_", "gho_", "github_pat_", "xox", "AKIA"];
+
 /// Masks anything that looks like a key, token or password, line by line, and is safe to run
 /// twice. Three rules, each kept narrow so that command names, paths and ids stay readable:
 /// a labelled value of any length (`password=x`, `--token x`, `Authorization: Basic x`,
@@ -310,7 +385,7 @@ pub fn redact(text: &str) -> String {
                 let tail = &rest[start..];
                 let end = tail.find(|c: char| !word(c)).unwrap_or(tail.len());
                 let w = &tail[..end];
-                let prefixed = ["sk-", "xai-", "sess-", "ghp_", "gho_", "github_pat_", "xox", "AKIA"].iter().any(|p| w.starts_with(p)) && w.len() > 8;
+                let prefixed = KEY_PREFIXES.iter().any(|p| w.starts_with(p)) && w.len() > 8;
                 out.push_str(if prefixed || bare_secret(w) { MASK } else { w });
                 rest = &tail[end..];
             }
@@ -319,6 +394,36 @@ pub fn redact(text: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// [`redact`] for what a second bot is given to check, also where a key is only a part of a word, as
+/// in a link ([`mask_key_parts`]).
+pub(super) fn redact_quoted(text: &str) -> String {
+    mask_key_parts(&redact(text))
+}
+
+/// [`redact_quoted`] for the path of a file, where a part that only reads as random stays: a hashed
+/// name is how its reader finds the file.
+pub(super) fn redact_path(path: &str) -> String {
+    mask_key_parts(&crate::profiles::classify::mask_credentials(path))
+}
+
+/// Masks every part of a word, link or path that starts like a key and has a long run of letters and
+/// digits. `sk-notes-2026` is a name.
+fn mask_key_parts(text: &str) -> String {
+    let part = |c: char| c.is_ascii_alphanumeric() || "-_".contains(c);
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find(part) {
+        let (before, tail) = rest.split_at(start);
+        let (p, after) = tail.split_at(tail.find(|c: char| !part(c)).unwrap_or(tail.len()));
+        let key = KEY_PREFIXES.iter().any(|k| p.starts_with(k)) && p.split(['-', '_']).any(|run| run.len() >= 16);
+        out.push_str(before);
+        out.push_str(if key { MASK } else { p });
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 /// [`redact`] for a text shown as a failure: its links are masked too ([`mask_links`]). Not part of
@@ -645,9 +750,10 @@ fn bare_secret(w: &str) -> bool {
 /// (`Zq8VwK3mT9pL2rX7nB4c`, a hex key), while names built from words and a number
 /// (`nonexistent_cmd_xyz_ev10`, `MyServiceV2HealthCheck2026`) break into long ones. A piece ends
 /// where digits meet letters or a lower-case letter meets an upper-case one; a capital followed
-/// by lower case letters is one piece (`Health`). A UUID is an id, not a secret.
+/// by lower case letters is one piece (`Health`). A UUID is an id, not a secret, also at the end of a
+/// sentence.
 fn looks_random(w: &str) -> bool {
-    !is_uuid(w) && breaks_into_pieces(w, 3)
+    !is_uuid(w.trim_end_matches('.')) && breaks_into_pieces(w, 3)
 }
 
 /// At least 20 letters and digits, both among them, in pieces shorter than `len` on average.
@@ -724,8 +830,8 @@ pub async fn parked(state: &AppState, task: &Task) -> bool {
 /// failure at once; this only bounds a plan that never landed).
 const PLAN_GRACE_MINUTES: i64 = 10;
 
-/// Whether AutoFix plans nothing for a failure of `class`: the bot waits on the person, or the
-/// person stopped it.
+/// Whether AutoFix plans nothing for a failure of `class`: the bot waits on the person (or its model
+/// declined, which only the person can answer), or the person stopped it.
 fn unanswered(class: &str) -> bool {
     matches!(class, "needs_input" | crate::db::autofix::STOPPED_CLASS)
 }
@@ -858,11 +964,18 @@ async fn plan(state: &AppState, task: &Task, failure: &Failure) -> Option<Attemp
             strategy = "none";
         }
     }
+    let alone = if strategy == "none" { None } else { left_alone(state, task).await };
+    if alone.is_some() {
+        strategy = "none";
+    }
     let k = key(&task.id, &failure.id, strategy);
     let new = |status, not_before, reason: String| NewAttempt { task, failure_id: &failure.id, strategy, idempotency_key: k.clone(), status, not_before, reason };
     if strategy == "none" {
         // The code first, as for the other skips, so the attempt doesn't repeat the Needs-you text
-        let why = fix_of(failure).map_or_else(|| "AutoFix retried this once already".into(), |fix| format!("not_retryable: {fix}"));
+        let why = match alone {
+            Some(why) => why.to_string(),
+            None => fix_of(failure).map_or_else(|| "AutoFix retried this once already".into(), |fix| format!("not_retryable: {fix}")),
+        };
         return insert(state, &new("skipped", None, why)).await;
     }
     if strategy == "propose_change" {
@@ -987,6 +1100,14 @@ async fn execute(state: &AppState, a: &Attempt) {
         let _ = state.db.move_attempt(a, "scheduled", "skipped", Some(limit_reason(code))).await;
         emit_task(state, &task).await;
         return;
+    }
+    // The failed run's turn may have gone on after this was planned (its lease ran out first)
+    if retried_in_place(&task) && a.reason != ASKED {
+        if let Some(why) = left_alone(state, &task).await {
+            let _ = state.db.move_attempt(a, "scheduled", "skipped", Some(why)).await;
+            emit_task(state, &task).await;
+            return;
+        }
     }
     // Today's spending stop: the attempt stays scheduled ([`run_due`] starts it once it lifts),
     // and the task's history says why once a day
@@ -1242,10 +1363,17 @@ pub async fn needs_you(state: &AppState, task: &Task) -> Vec<Value> {
             };
             items.push(json!({"kind": "autofix_suggested", "id": a.id, "text": cut(&text, 200)}));
         }
-        // A step its run left open comes first: the bot may have blocked the task with no failure
-        let open = state.db.open_browser_step(&task.id).await.ok().flatten().is_some();
-        if open {
-            items.push(json!({"kind": "fix_needed", "id": last.map_or(&task.id, |f| &f.id), "text": BUSY_OUTWARD_FIX}));
+        // What its run left to check comes first. An open step also when the run has no failure: the bot
+        // may have blocked the task. Anything else only when that run failed, not when the person
+        // stopped it or the bot blocked the task itself
+        let run = state.db.latest_claim(&task.id).await.ok().flatten();
+        let failed = last.is_some_and(|f| f.class != crate::db::autofix::STOPPED_CLASS && run.is_none_or(|r| r.claimed_at <= f.created_at.timestamp_millis()));
+        let check = to_check(state, &task.id).await.ok().flatten().filter(|c| failed || matches!(c, ToCheck::OpenStep(_)));
+        if let Some(check) = check {
+            // What its failure itself needs (a sign-in, say) follows
+            let also = last.filter(|_| matches!(check, ToCheck::Acted)).and_then(|f| fix_text(&f.class));
+            let text = also.map_or_else(|| check.fix().to_string(), |also| format!("{} {also}", check.fix()));
+            items.push(json!({"kind": "fix_needed", "id": last.map_or(&task.id, |f| &f.id), "text": text}));
         } else if let Some(f) = last {
             let over_budget = || async {
                 let attempts = state.db.attempts_of(&task.id).await.unwrap_or_default();
@@ -1341,7 +1469,7 @@ pub async fn run_autofix(State(state): State<AppState>, RawQuery(q): RawQuery, h
         let a = match (attempts.iter().rev().find(|a| a.failure_id == failure.id && a.status == "suggested"), live) {
             (_, Some(live)) => live.clone(),
             (Some(s), None) => {
-                if !state.db.move_attempt(s, "suggested", "scheduled", Some("the person asked for this retry")).await.map_err(internal)? {
+                if !state.db.move_attempt(s, "suggested", "scheduled", Some(ASKED)).await.map_err(internal)? {
                     return Err(conflict("the retry changed meanwhile; look at it again"));
                 }
                 state.db.get_attempt(&s.id).await.map_err(internal)?.ok_or_else(|| not_found("autofix"))?
@@ -1358,7 +1486,7 @@ pub async fn run_autofix(State(state): State<AppState>, RawQuery(q): RawQuery, h
                     idempotency_key: key(&t.id, &failure.id, strategy),
                     status: "scheduled",
                     not_before: None,
-                    reason: "the person asked for this retry".into(),
+                    reason: ASKED.into(),
                 };
                 match state.db.insert_attempt(&new).await {
                     Ok(Some(a)) => a,
@@ -1718,13 +1846,36 @@ mod tests {
         assert_eq!(classify("turn", "error", "rate limit exceeded, retry in 20s"), "transient");
     }
 
+    /// Claude's words for a short rate limit contain "usage limit" (`NOT_A_USAGE_LIMIT`)
+    #[test]
+    fn claudes_short_rate_limit_is_a_temporary_error() {
+        for t in [
+            "API Error: Server is temporarily limiting requests (not your usage limit) · This request would exceed your rate limit.",
+            "API Error: Server is temporarily limiting requests (not your usage limit) · status code (no body)",
+        ] {
+            for source in ["turn", "routine"] {
+                assert_eq!(classify(source, "error", t), "transient", "{t}");
+            }
+            assert_eq!(fix_text(classify("turn", "error", t)), None, "{t}");
+        }
+    }
+
+    /// Guard: a real limit in the same text still is one.
+    #[test]
+    fn a_usage_limit_next_to_a_short_rate_limit_is_quota() {
+        for limit in ["You've hit your 5-hour limit · resets 9pm (UTC)", "Claude AI usage limit reached|1792162800"] {
+            let t = format!("API Error: Server is temporarily limiting requests (not your usage limit)\n{limit}");
+            assert_eq!(classify("turn", "error", &t), "quota", "{t}");
+        }
+    }
+
     #[tokio::test]
     async fn an_http_check_on_a_closed_port_is_transient_and_waits() {
-        let port = {
-            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            l.local_addr().unwrap().port()
-        };
-        let spec = json!({"url": format!("http://127.0.0.1:{port}/health")});
+        // Held without listening until the test ends, so nothing else gets the port
+        let held = tokio::net::TcpSocket::new_v4().unwrap();
+        held.set_reuseaddr(false).unwrap();
+        held.bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let spec = json!({"url": format!("http://{}/health", held.local_addr().unwrap())});
         let (status, out) = super::super::checks::run_spec("http", &spec, None, true).await;
         assert_eq!(status, "error", "{out}");
         assert!(out.contains("network error"), "{out}");
@@ -1905,6 +2056,34 @@ mod tests {
     }
 
     #[test]
+    fn a_quoted_link_or_path_keeps_its_address() {
+        let random = ["Zq8VwK3m", "T9pL2rX7nB4c"].concat();
+        let key = ["sk", "ant", "abcdefghijklmnopqrstuvwxyz0123"].join("-");
+        for text in [
+            "https://example.com/kwant/commit/2261d6e3ae89dafa020e04abbbeebda2e7358e4e?tab=files#L10".to_string(),
+            format!("Saw it (https://docs.example.com/document/d/{random}/edit), é"),
+            "https://example.com/sk-notes-2026/71579df3-4d9b-4edc-9d88-20e540399f9c.html".to_string(),
+            "It waits on 71579df3-4d9b-4edc-9d88-20e540399f9c.".to_string(),
+        ] {
+            assert_eq!(redact_quoted(&text), text);
+        }
+        for path in ["shots/9f86d081884c7d659a2feaa0c55ad015.png".to_string(), format!("/srv/out/{random}/My report.csv")] {
+            assert_eq!(redact_path(&path), path);
+        }
+        for (text, want) in [
+            (format!("https://example.com/x?run={key}&page=2"), "https://example.com/x?run=[redacted]&page=2"),
+            (format!("https://example.com/{key}/x"), "https://example.com/[redacted]/x"),
+            (format!("https://example.com/x?a=1&key={random}#top"), "https://example.com/x?a=1&[redacted]#top"),
+            ("https://bob:hunter2@example.com/x?token=abc".to_string(), "https://bob:[redacted]@example.com/x?token=[redacted]"),
+            (format!("{random} RUN={key}"), "[redacted] RUN=[redacted]"),
+        ] {
+            assert_eq!(redact_quoted(&text), want, "{text}");
+            assert_eq!(redact_quoted(want), want, "twice: {text}");
+        }
+        assert_eq!(redact_path(&format!("out/{key}.txt")), "out/[redacted].txt");
+    }
+
+    #[test]
     fn a_never_retried_failure_says_what_to_do_once() {
         for class in ["auth", "quota", "budget", "denied"] {
             let fix = fix_text(class).unwrap();
@@ -1933,8 +2112,8 @@ mod tests {
     #[test]
     fn busy_give_up_is_never_run_again() {
         use crate::server::busy_retry::{unwatched_failure, Exit, Step};
-        let step = Step { tool: "browser_act".into(), args: json!({"action": "scroll"}).to_string(), sends: false };
-        let send = Step { tool: "browser_act".into(), args: json!({"action": "click", "text": "Send"}).to_string(), sends: false };
+        let step = Step { tool: "browser_act".into(), args: json!({"action": "scroll"}).to_string(), sends: false, ..Default::default() };
+        let send = Step { tool: "browser_act".into(), args: json!({"action": "click", "text": "Send"}).to_string(), sends: false, ..Default::default() };
         for (exit, step, fix) in [(Exit::Exhausted, &step, BUSY_FIX), (Exit::Outward, &send, BUSY_OUTWARD_FIX)] {
             let err = unwatched_failure(step, &exit);
             // Classed as what it is (a temporary error, never the bot's own doing, so no lesson)…
@@ -1950,11 +2129,33 @@ mod tests {
             assert_eq!(fix_of(&failure(class, "the turn failed", Some(&err))), Some(fix));
             assert!(fix.ends_with("then press Retry.") && !fix.contains("retry:"), "{fix}");
         }
+        // A look at a busy browser after a step that did something: the person checks that step first
+        let err = unwatched_failure(&step, &Exit::Acted);
+        let f = failure(classify("turn", "error", &err), &err, Some(&err));
+        assert_eq!((f.class.as_str(), f.summary.as_str()), ("transient", err.as_str()));
+        assert_eq!((strategy_of(&f), fix_of(&f)), ("none", Some(run_again::CHECK_FIRST)), "{err}");
         // Any other temporary error still waits and runs again, with no fix line
         let other = failure("transient", "rate limit exceeded, retry in 20s", None);
         assert_eq!((strategy_of(&other), fix_of(&other)), ("wait_and_retry", None));
         let unknown = failure("unknown", "the claude driver failed: boom", None);
         assert_eq!((strategy_of(&unknown), fix_of(&unknown)), ("retry_same", None));
+    }
+
+    // declined-is-not-done: the same request is usually declined again, so only the person moves it
+    #[test]
+    fn a_declined_request_is_never_run_again() {
+        let said = "This request was declined by Claude Opus 5.5, so there's no answer. Word it differently, or pick another model for this bot.";
+        for text in [said.to_string(), crate::server::routes::routine_turn_error(said)] {
+            for source in ["turn", "routine", "handoff"] {
+                let class = classify(source, "error", &text);
+                assert!(unanswered(class), "{source}: {class}");
+                let f = failure(class, &text, Some(&text));
+                assert_eq!((strategy_of(&f), fix_of(&f)), ("none", Some(DECLINED_FIX)), "{source}");
+            }
+        }
+        // A waiting task and one the person declined a step of keep their own words
+        assert_eq!(fix_of(&failure("needs_input", "the bot is waiting on the person", None)), None);
+        assert_ne!(fix_of(&failure("denied", "denied: this request was declined by the person", None)), Some(DECLINED_FIX));
     }
 
     /// What a turn says when `name` couldn't be started, checked against the code that writes it: a

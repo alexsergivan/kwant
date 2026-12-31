@@ -211,7 +211,7 @@ const cardGoodBtn = 'bg-ok-soft text-ok font-semibold hover:bg-ok/25';
 const cardPlainBtn = 'border border-zinc-700 bg-zinc-800/80 text-zinc-100 hover:bg-zinc-700';
 const cardQuietBtn = 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800';
 const field =
-  'w-full min-h-[40px] sm:min-h-[36px] px-2.5 py-1.5 bg-zinc-950 border border-zinc-800 rounded-lg text-meta text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-sky-500';
+  'w-full min-h-[40px] sm:min-h-[36px] px-2.5 py-1.5 bg-zinc-950 border border-zinc-800 rounded-lg text-meta text-zinc-100 placeholder:text-zinc-500 focus:border-sky-500 [&:not([aria-invalid=true])]:outline-none aria-[invalid=true]:border-bad';
 const focusRing = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
 
 export const Badge: React.FC<{ tone: Tone; children: React.ReactNode; title?: string }> = ({ tone, children, title }) => (
@@ -1658,8 +1658,8 @@ export const WorkflowChangeBox: React.FC<{
   const same = rows.filter((r) => !r.changed);
   const by = change ? (change.proposed_by === 'kwant' ? 'AutoFix' : change.proposed_by_name || names[change.proposed_by] || 'A bot') : null;
   const Cell: React.FC<{ label: string; value: string; tone: 'before' | 'after' }> = ({ label, value, tone }) => (
-    <div className={`min-w-0 rounded-md px-2 py-1.5 ${tone === 'before' ? 'bg-zinc-950/60 text-zinc-400' : 'bg-ok/10 text-ok'}`}>
-      <p className="text-meta opacity-70">{label}</p>
+    <div className={`min-w-0 rounded-md px-2 py-1.5 ${tone === 'before' ? 'bg-zinc-950/60 text-zinc-400' : 'bg-ok-soft text-ok'}`}>
+      <p className="text-meta">{label}</p>
       <p className="whitespace-pre-wrap break-words font-mono text-meta">{value}</p>
     </div>
   );

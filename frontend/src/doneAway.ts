@@ -8,7 +8,7 @@ import { parseActivityMeta, plainTitle } from './activity';
 import { readableStepTitle } from './toolLabel';
 import type { DoneTrailStep, InboxGroup, InboxItem, InboxResponse, FoldedHandoff, ReviewItem, TeamMember } from './api/inbox';
 import { inboxBadge, isBeingChecked, isRechecking, isReview } from './api/inbox';
-import { type Routine, type RoutineRun, type Schedule, WEEKDAYS, monthDaysText } from './continuity';
+import { type Routine, type RoutineRun, type Schedule, WEEKDAYS, monthDaysText, weeklyFromCron } from './continuity';
 import { parseMetaObject } from './questions';
 import { relativeTime } from './away';
 import { atClock, dateText, localClock, secondsText, timeText, wallClock } from './clock';
@@ -327,8 +327,10 @@ export function scheduleShort(s: Schedule | null | undefined): string {
       return s.every_minutes % 60 === 0 ? `every ${s.every_minutes / 60} h` : `every ${s.every_minutes} min`;
     case 'monthly':
       return `monthly on ${monthDaysText(s.days)} ${wallClock(s.time)}`;
-    case 'cron':
-      return 'on a custom rule';
+    case 'cron': {
+      const weekly = weeklyFromCron(s.expression);
+      return weekly ? scheduleShort({ type: 'weekly', ...weekly, tz: s.tz }) : 'on a custom rule';
+    }
     default:
       return '';
   }

@@ -2314,12 +2314,12 @@ async fn g_s_17_after_a_cancelled_look_the_next_incident_starts_fresh() {
 
 /// How a run ends on a busy browser step that may reach outside.
 fn may_have_sent() -> String {
-    busy_retry::unwatched_failure(&Step { tool: "browser_act".into(), args: "{}".into(), sends: false }, &Exit::Outward)
+    busy_retry::unwatched_failure(&Step { tool: "browser_act".into(), args: "{}".into(), sends: false, ..Default::default() }, &Exit::Outward)
 }
 
 /// How a run ends when a step that only reads stayed busy.
 fn only_read() -> String {
-    busy_retry::unwatched_failure(&Step { tool: "browser_snapshot".into(), args: "{}".into(), sends: false }, &Exit::Exhausted)
+    busy_retry::unwatched_failure(&Step { tool: "browser_snapshot".into(), args: "{}".into(), sends: false, ..Default::default() }, &Exit::Exhausted)
 }
 
 /// The bot's run of the task ends with `error`, as the runner leaves it.
@@ -3670,4 +3670,192 @@ async fn g_s_73_nor_does_an_open_attempt_whose_task_cannot_be_read() {
     assert_eq!(status(&e, &b.id).await.0, "not_met");
     tick_at(&e.state, now()).await;
     assert_eq!(open_link(&e, &b.id).await.mission_id, l.mission_id, "read again: one mission for both");
+}
+
+// A goal held by an attempt that can't be read says so in its own timeline
+
+/// What the goal's timeline says about being held, oldest first.
+async fn held_lines(e: &Env, id: &str) -> Vec<Value> {
+    let mut out: Vec<Value> = e.state.db.goal_events(id, 200).await.unwrap().into_iter().filter(|ev| ev.kind == "no_new_fix").map(|ev| ev.detail_value()).collect();
+    out.reverse();
+    out
+}
+
+/// Two goals of one folder: the first with an open attempt, the second broken after it.
+async fn one_behind_another(e: &Env) -> (Goal, kwnt::db::goal_missions::GoalLink, Goal) {
+    let a = goal_at(e, "Site is up", "a").await;
+    let beside = goal_at(e, "Pages render", "a").await;
+    let (l, _) = opened(e, &a, "look").await;
+    break_logged(e, &beside.id).await;
+    (a, l, beside)
+}
+
+/// A new kwant process over the same database.
+fn restarted(e: &Env) -> AppState {
+    AppState::new(e.state.config.clone(), e.state.db.clone(), ToolRunner::new(e.state.config.data_dir.join("workspace")), PermissionBroker::new(), LayaRouter::new(e.state.config.laya_url.clone()))
+}
+
+#[tokio::test]
+async fn g_s_74_a_goal_held_for_an_hour_says_so_once_and_deleting_the_named_goal_frees_it() {
+    let e = setup().await;
+    let (a, l, beside) = one_behind_another(&e).await;
+    let (before, told) = (status(&e, &beside.id).await, sent(&e, &beside.id).await);
+    unreadable(&e, &l, true).await;
+    let t = now();
+    for m in [0, 1, 30, 59] {
+        tick_at(&e.state, t + m * MIN).await;
+        assert!(held_lines(&e, &beside.id).await.is_empty(), "not after {m} minutes");
+    }
+    for m in [60, 61, 120, 600] {
+        tick_at(&e.state, t + m * MIN).await;
+        assert_eq!(held_lines(&e, &beside.id).await, [json!({"goal_title": "Site is up"})], "once, after {m} minutes, and nothing but the title");
+    }
+    assert_eq!(status(&e, &beside.id).await, before, "the goal stays as it was");
+    assert_eq!(sent(&e, &beside.id).await, told, "and nobody is told");
+    // met and broken again is a new incident, with an hour of its own
+    mend_logged(&e, &beside.id).await;
+    tick_at(&e.state, t + 601 * MIN).await;
+    break_logged(&e, &beside.id).await;
+    tick_at(&e.state, t + 602 * MIN).await;
+    tick_at(&e.state, t + 661 * MIN).await;
+    assert_eq!(held_lines(&e, &beside.id).await.len(), 1);
+    tick_at(&e.state, t + 662 * MIN).await;
+    assert_eq!(held_lines(&e, &beside.id).await.len(), 2);
+    // what the text promises: without the named goal a fix starts here
+    assert_eq!(attempts(&e, &beside.id).await, 0);
+    assert_eq!(delete(&e, &a).await, StatusCode::OK);
+    tick_at(&e.state, t + 663 * MIN).await;
+    open_link(&e, &beside.id).await;
+}
+
+#[tokio::test]
+async fn g_s_75_a_restart_starts_the_hour_again_and_never_says_it_twice() {
+    let e = setup().await;
+    let (_, l, beside) = one_behind_another(&e).await;
+    unreadable(&e, &l, true).await;
+    let t = now();
+    tick_at(&e.state, t).await;
+    tick_at(&e.state, t + 50 * MIN).await;
+    let second = restarted(&e);
+    for m in [55, 70, 114] {
+        tick_at(&second, t + m * MIN).await;
+        assert!(held_lines(&e, &beside.id).await.is_empty(), "not after {m} minutes");
+    }
+    tick_at(&second, t + 115 * MIN).await;
+    assert_eq!(held_lines(&e, &beside.id).await.len(), 1);
+    let third = restarted(&e);
+    for m in [120, 180, 300] {
+        tick_at(&third, t + m * MIN).await;
+    }
+    assert_eq!(held_lines(&e, &beside.id).await.len(), 1, "it was said before the restart");
+}
+
+#[tokio::test]
+async fn g_s_76_no_goal_is_named_when_deleting_it_would_not_free_the_folder() {
+    // a delete of the goal needs the value that can't be read
+    let e = setup().await;
+    let (a, l, beside) = one_behind_another(&e).await;
+    sql(&e, &format!("UPDATE goal_mission_links SET fix_task_id = X'FF' WHERE id = {}", l.id)).await;
+    let t = now();
+    tick_at(&e.state, t).await;
+    tick_at(&e.state, t + 60 * MIN).await;
+    assert_eq!(held_lines(&e, &beside.id).await, [json!({})]);
+    assert_eq!(delete(&e, &a).await, StatusCode::INTERNAL_SERVER_ERROR, "the case this is about");
+
+    // two of the folder can't be read
+    let e = setup().await;
+    let a = goal_at(&e, "Site is up", "a").await;
+    let b = goal_at(&e, "Shop is up", "a").await;
+    let beside = goal_at(&e, "Pages render", "a").await;
+    break_logged(&e, &a.id).await;
+    break_logged(&e, &b.id).await;
+    tick_at(&e.state, now()).await;
+    let links = [open_link(&e, &a.id).await, open_link(&e, &b.id).await];
+    break_logged(&e, &beside.id).await;
+    for l in &links {
+        unreadable(&e, l, true).await;
+    }
+    let t = now();
+    tick_at(&e.state, t).await;
+    tick_at(&e.state, t + 60 * MIN).await;
+    assert_eq!(held_lines(&e, &beside.id).await, [json!({})]);
+
+    // the goal can't be read either: only its space is known
+    let e = setup().await;
+    let a = goal_at(&e, "Site is up", "a").await;
+    let same_space = goal_at(&e, "Shop is up", "b").await;
+    let (l, _) = opened(&e, &a, "look").await;
+    break_logged(&e, &same_space.id).await;
+    unreadable(&e, &l, true).await;
+    unreadable_goal(&e, &a, true).await;
+    let t = now();
+    tick_at(&e.state, t).await;
+    tick_at(&e.state, t + 60 * MIN).await;
+    assert_eq!(held_lines(&e, &same_space.id).await, [json!({})]);
+}
+
+// Guards: these hold with and without the rule above
+
+#[tokio::test]
+async fn g_s_77_nothing_is_said_in_another_folder_or_when_it_can_be_read_within_the_hour() {
+    let e = setup().await;
+    let (a, l, beside) = one_behind_another(&e).await;
+    let b = goal_at(&e, "Shop is up", "b").await;
+    break_logged(&e, &b.id).await;
+    let t = now();
+    // held for 58 minutes, twice; in between it can be read, and watch mode keeps the goal from joining it
+    for from in [0, 60] {
+        sql(&e, &format!("UPDATE goals SET mode = 'suggest' WHERE id = '{}'", beside.id)).await;
+        unreadable(&e, &l, true).await;
+        tick_at(&e.state, t + from * MIN).await;
+        tick_at(&e.state, t + (from + 58) * MIN).await;
+        unreadable(&e, &l, false).await;
+        sql(&e, &format!("UPDATE goals SET mode = 'watch' WHERE id = '{}'", beside.id)).await;
+        tick_at(&e.state, t + (from + 59) * MIN).await;
+    }
+    for g in [&a, &beside, &b] {
+        assert!(held_lines(&e, &g.id).await.is_empty(), "{}", g.title);
+    }
+    open_link(&e, &b.id).await;
+}
+
+#[tokio::test]
+async fn g_s_78_a_goal_held_for_another_reason_stays_as_it_is() {
+    let e = setup().await;
+    let (_, l, conflict) = one_behind_another(&e).await;
+    e.state.db.add_goal_event(&conflict.id, "conflict", "kwant", &json!({})).await.unwrap();
+    // its fixes of the day are used up
+    let capped_goal = goal_at(&e, "Search works", "a").await;
+    sql(&e, &format!("UPDATE goals SET max_fixes_per_day = 1 WHERE id = '{}'", capped_goal.id)).await;
+    break_logged(&e, &capped_goal.id).await;
+    sql(&e, &format!("INSERT INTO goal_mission_links (goal_id, mission_id, attempt, incident_at, opened_at, closed_at, outcome) VALUES ('{}', 'old', 1, 1, {}, 2, 'failed')", capped_goal.id, now() - MIN)).await;
+    // a fix can't be tested against its checks
+    let untestable = goal_at(&e, "Page is fast", "a").await;
+    sql(&e, &format!("UPDATE goal_checks SET kind = 'http', spec = '{{\"url\":\"http://127.0.0.1:9\"}}', metric = 'latency_ms', operator = 'lt', target = '500' WHERE goal_id = '{}'", untestable.id)).await;
+    break_logged(&e, &untestable.id).await;
+    unreadable(&e, &l, true).await;
+    let t = now();
+    for m in [0, 30, 60, 120] {
+        tick_at(&e.state, t + m * MIN).await;
+    }
+    for g in [&conflict, &capped_goal, &untestable] {
+        assert!(held_lines(&e, &g.id).await.is_empty(), "{}", g.title);
+    }
+    assert_eq!(status(&e, &conflict.id).await, ("needs_you".into(), "conflict".into()));
+    assert_eq!(status(&e, &capped_goal.id).await, ("needs_you".into(), "max_fixes".into()));
+    assert_eq!(status(&e, &untestable.id).await.0, "not_met");
+
+    // a goal whose attempt can be read is ahead of it
+    let e = setup().await;
+    let (_, l, _) = one_behind_another(&e).await;
+    tick_at(&e.state, now()).await;
+    let behind = goal_at(&e, "Search works", "a").await;
+    break_logged(&e, &behind.id).await;
+    unreadable(&e, &l, true).await;
+    let t = now();
+    for m in [0, 30, 60, 120] {
+        tick_at(&e.state, t + m * MIN).await;
+    }
+    assert!(held_lines(&e, &behind.id).await.is_empty());
+    assert_eq!(attempts(&e, &behind.id).await, 0, "the case this is about");
 }

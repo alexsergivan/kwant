@@ -164,9 +164,9 @@ test('lead_review_asked: kwant asked the lead, by name when known', () => {
   assert.equal(m.eventText({ ...ev('lead_review_asked'), detail: null }), 'Kwant asked the lead to review the hand-off');
 });
 
-test('lead_review_stopped: the person stopped the summary, so the review was skipped (32o)', () => {
-  assert.equal(m.eventText(ev('lead_review_stopped', { delegation_id: 'd1', lead_kwant_id: 'lead1' }), { lead1: 'Ada' }), 'Review skipped: you stopped the summary');
-  assert.equal(m.eventText({ ...ev('lead_review_stopped'), detail: null }), 'Review skipped: you stopped the summary');
+test('lead_review_stopped: one line that is true for a stopped summary, review and reminder (32o)', () => {
+  assert.equal(m.eventText(ev('lead_review_stopped', { delegation_id: 'd1', lead_kwant_id: 'lead1' }), { lead1: 'Ada' }), 'You stopped the review');
+  assert.equal(m.eventText({ ...ev('lead_review_stopped'), detail: null }), 'You stopped the review');
   assert.equal(m.isQuietEvent({ kind: 'lead_review_stopped' }), false);
 });
 
