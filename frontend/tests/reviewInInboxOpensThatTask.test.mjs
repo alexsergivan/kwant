@@ -387,6 +387,65 @@ test('Refresh keeps an older result open', async () => {
   assert.equal(page.q('[data-older-row]').getAttribute('aria-expanded'), 'false', 'its row closes, as before');
 });
 
+test('an answer to an earlier “Looks good” arrives: it ends only the search for its own task', async () => {
+  const plain = globalThis.fetch;
+  /** "Looks good" on the open item, then away to the board: the answer comes when the test says so. */
+  const approveThenAsk = async (first, items, older) => {
+    let answer;
+    globalThis.fetch = window.fetch = (url, init) =>
+      /\/verify$/.test(String(url)) ? new Promise((ok) => (answer = () => ok(plain(url, init)))) : plain(url, init);
+    await cached([first, MAP], 1);
+    server([first, MAP], older);
+    const before = openInbox();
+    await settle();
+    assert.equal(before.open(), first.id);
+    await press([...before.pane().querySelectorAll('button')].find((b) => /Looks good/.test(b.textContent)));
+    assert.equal(typeof answer, 'function', 'the answer is on its way');
+    await before.leave();
+    server(items, older);
+    const page = await WAYS['the Mission board'](true);
+    assert.deepEqual([page.open(), page.shown.filter((id) => id !== 'r-shop')], [null, []], 'asked for, and not there');
+    answer();
+    await settle(30);
+    return page;
+  };
+  try {
+    for (const older of [[SIGN], new Promise(noop)]) {
+      const page = await approveThenAsk(SIGN, [MAP], older);
+      assert.deepEqual([page.open(), page.shown, page.picked()], [null, [], []], 'another task’s answer opens nothing');
+      if (Array.isArray(older)) assert.match(page.text(), MISSING);
+      else assert.equal(page.pane().getAttribute('aria-label'), 'Looking for this task');
+      await page.leave();
+      s.inboxStore.reset();
+      window.history.replaceState(null, '', '/s/spc_default/inbox');
+    }
+    const own = await approveThenAsk(SHOP, [MAP], [SIGN]);
+    assert.equal(own.open(), 'r-map', 'its own answer ends it: the next one opens');
+  } finally {
+    globalThis.fetch = window.fetch = plain;
+  }
+});
+
+test('an address whose task is only in the list from before: it is looked for again, and nothing else opens', async () => {
+  for (const wide of [true, false]) {
+    for (const older of [[MAP], [SHOP], new Error('boom')]) {
+      await cached([SIGN, SHOP], 1);
+      s.select('r-sign'); // another one was open last
+      server([SIGN], older);
+      const page = await WAYS['an address with ?item='](wide);
+      assert.deepEqual(page.shown.filter((id) => id !== 'r-shop'), []);
+      if (older[0] === SHOP) assert.equal(page.open(), 'r-shop', 'it had moved to the older results');
+      else {
+        assert.equal(page.open(), null);
+        assert.match(page.text(), older instanceof Error ? /Couldn’t look for this task/ : MISSING);
+      }
+      await page.leave();
+      s.inboxStore.reset();
+      window.history.replaceState(null, '', '/s/spc_default/inbox');
+    }
+  }
+});
+
 test('guard: opened without a task, the first item is open on a computer and nothing is said', async () => {
   server([SIGN, MAP], [SHOP]);
   const page = openInbox();
