@@ -276,10 +276,11 @@ impl Database {
         Ok(done.rows_affected() == 1)
     }
 
-    /// Puts a suggestion whose install failed back to pending, with why. The server it created goes too.
-    pub async fn release_mcp_suggestion(&self, id: &str, error: &str) -> Result<(), DbError> {
-        self.undo_mcp_installs(Some(id), Some(error)).await?;
-        Ok(())
+    /// Puts a suggestion whose install failed back to pending, with why. The server it created, `server_id`, goes too.
+    /// `false`, and nothing changes, when the suggestion isn't being installed any more or is with another server: a
+    /// second kwant on the same folder installs it now.
+    pub async fn release_mcp_suggestion(&self, id: &str, server_id: &str, error: &str) -> Result<bool, DbError> {
+        Ok(self.undo_mcp_installs(Some((id, server_id)), Some(error)).await? == 1)
     }
 
     /// Installs that kwant's last stop cut off: each one's server goes, and the suggestion is pending again. Returns how
@@ -289,20 +290,22 @@ impl Database {
         self.undo_mcp_installs(None, None).await
     }
 
-    /// Ends the install of suggestion `id`, or of every one, without a server: what
+    /// Ends one install (its suggestion and the server it adds), or every one, without a server: what
     /// [`delete_mcp_server`](Database::delete_mcp_server) does to the server, and the suggestion's change, all or nothing.
-    async fn undo_mcp_installs(&self, id: Option<&str>, error: Option<&str>) -> Result<u64, DbError> {
-        const SERVERS: &str = "(SELECT server_id FROM mcp_suggestions WHERE status = 'installing' AND (?1 IS NULL OR id = ?1))";
+    async fn undo_mcp_installs(&self, install: Option<(&str, &str)>, error: Option<&str>) -> Result<u64, DbError> {
+        const SERVERS: &str = "(SELECT server_id FROM mcp_suggestions WHERE status = 'installing' AND (?1 IS NULL OR (id = ?1 AND server_id = ?2)))";
+        let (id, server_id) = install.unzip();
         let mut tx = self.pool.begin().await?;
         for table in super::MCP_SERVER_TABLES {
-            sqlx::query(&format!("DELETE FROM {table} WHERE server_id IN {SERVERS}")).bind(id).execute(&mut *tx).await?;
+            sqlx::query(&format!("DELETE FROM {table} WHERE server_id IN {SERVERS}")).bind(id).bind(server_id).execute(&mut *tx).await?;
         }
-        sqlx::query(&format!("DELETE FROM mcp_servers WHERE id IN {SERVERS}")).bind(id).execute(&mut *tx).await?;
+        sqlx::query(&format!("DELETE FROM mcp_servers WHERE id IN {SERVERS}")).bind(id).bind(server_id).execute(&mut *tx).await?;
         let done = sqlx::query(
-            "UPDATE mcp_suggestions SET status = 'pending', server_id = NULL, last_error = COALESCE(?2, last_error)
-             WHERE status = 'installing' AND (?1 IS NULL OR id = ?1)",
+            "UPDATE mcp_suggestions SET status = 'pending', server_id = NULL, last_error = COALESCE(?3, last_error)
+             WHERE status = 'installing' AND (?1 IS NULL OR (id = ?1 AND (server_id IS NULL OR server_id = ?2)))",
         )
         .bind(id)
+        .bind(server_id)
         .bind(error)
         .execute(&mut *tx)
         .await?;
@@ -423,7 +426,8 @@ mod tests {
         assert!(db.claim_mcp_suggestion(&a.id).await.unwrap());
         assert!(!db.claim_mcp_suggestion(&a.id).await.unwrap());
         assert!(!db.dismiss_mcp_suggestion(&a.id).await.unwrap());
-        db.release_mcp_suggestion(&a.id, "boom").await.unwrap();
+        assert!(db.release_mcp_suggestion(&a.id, "s", "boom").await.unwrap());
+        assert!(!db.release_mcp_suggestion(&a.id, "s", "again").await.unwrap(), "it isn't being installed any more");
         let back = db.get_mcp_suggestion(&a.id).await.unwrap().unwrap();
         assert_eq!((back.status.as_str(), back.last_error.as_deref()), ("pending", Some("boom")));
         assert!(db.dismiss_mcp_suggestion(&a.id).await.unwrap());

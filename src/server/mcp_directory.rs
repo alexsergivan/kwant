@@ -8,8 +8,9 @@ use super::mcp_suggest::{create_and_test, refuse_agent_tokens, InstallFailed, In
 use super::spaces::{ensure_active, Scope};
 use super::AppState;
 use crate::db::models::McpServer;
+use crate::db::spaces::SpaceId;
 use crate::mcp::directory::{Row, Source};
-use crate::mcp::registry::{valid_registry_name, MAX_QUERY_CHARS};
+use crate::mcp::registry::{valid_registry_name, InstallPlan, MAX_QUERY_CHARS};
 use crate::mcp::SECRET_MASK;
 use axum::{
     extract::{rejection::JsonRejection, Query, State},
@@ -21,10 +22,13 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::time::Instant;
+use uuid::Uuid;
 
 const REFUSAL: &str = "only the person can search the directory and add tools from it";
 /// Most env values plus headers one install takes.
 const MAX_VALUES: usize = 50;
+/// As in `create_and_test`, for an install that broke off.
+const NOT_SAVED: &str = "The tool couldn't be saved.";
 
 fn error(status: StatusCode, message: impl Into<String>) -> Response {
     (status, Json(json!({ "error": message.into() }))).into_response()
@@ -152,6 +156,7 @@ fn scrub(v: Value, secrets: &[String]) -> Value {
 /// typed in (for every bot), tested, and kept if it starts or only needs sign-in
 /// (`oauth_required: true`). It is named `name` when that is a valid server name, else after the
 /// entry, with a suffix on a clash. The values typed are never echoed back or logged.
+/// Once everything typed is checked, it finishes in a task of its own: closing the window ends this request, not the install.
 pub async fn install(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -171,7 +176,7 @@ pub async fn install(
     (status, Json(scrub(value, &secrets))).into_response()
 }
 
-async fn install_inner(state: &AppState, space: &crate::db::spaces::SpaceId, body: InstallBody) -> (StatusCode, Value) {
+async fn install_inner(state: &AppState, space: &SpaceId, body: InstallBody) -> (StatusCode, Value) {
     let err = |status: StatusCode, msg: &str| (status, json!({ "error": msg }));
     if let Err(r) = ensure_active(state, space).await {
         return (r.status(), json!({ "error": "this space can't be changed" }));
@@ -188,7 +193,7 @@ async fn install_inner(state: &AppState, space: &crate::db::spaces::SpaceId, bod
         Ok(None) => return err(StatusCode::NOT_FOUND, "This server isn't in the MCP Registry any more."),
         Err(e) => return (StatusCode::BAD_GATEWAY, json!({ "error": e, "unavailable": true })),
     };
-    let plan = match &entry.plan {
+    let plan = match entry.plan {
         Ok(p) => p,
         Err(why) => return err(StatusCode::UNPROCESSABLE_ENTITY, &format!("This server can't be added in one step: {why}.")),
     };
@@ -196,27 +201,72 @@ async fn install_inner(state: &AppState, space: &crate::db::spaces::SpaceId, bod
         Ok(v) => v,
         Err(e) => return err(StatusCode::BAD_REQUEST, &e),
     };
-    match create_and_test(state, space, name, body.name.as_deref(), plan, env, header_values, None).await {
-        Ok(Installed { server, test, oauth_required }) => {
-            tracing::info!(registry_name = %name, server_id = %server.id, oauth_required, "MCP server added from the directory");
-            (
-                StatusCode::OK,
-                json!({
-                    "registry_name": name,
-                    "version": entry.version,
-                    "server": view(state, &server).await,
-                    "test": test,
-                    "oauth_required": oauth_required,
-                }),
-            )
-        }
-        Err(InstallFailed { status, error, test }) => {
-            tracing::info!(registry_name = %name, status = status.as_u16(), "adding an MCP server from the directory failed");
-            let mut v = json!({ "error": error });
-            if let Some(t) = test {
-                v["test"] = t;
+    let install = InstallTask {
+        state: state.clone(),
+        space: space.clone(),
+        registry_name: name.to_string(),
+        version: entry.version,
+        server_id: Uuid::new_v4().to_string(),
+    };
+    tokio::spawn(install.run(body.name, plan, env, header_values))
+        .await
+        .unwrap_or_else(|_| err(StatusCode::INTERNAL_SERVER_ERROR, NOT_SAVED))
+}
+
+/// One press of Add tool, from the first write to the answer. It runs in a task of its own, so a tool that doesn't start
+/// goes again whether or not somebody still waits for the answer.
+#[derive(Clone)]
+struct InstallTask {
+    state: AppState,
+    space: SpaceId,
+    registry_name: String,
+    version: String,
+    /// The id the tool's server gets.
+    server_id: String,
+}
+
+impl InstallTask {
+    async fn run(self, name: Option<String>, plan: InstallPlan, env: BTreeMap<String, String>, headers: BTreeMap<String, String>) -> (StatusCode, Value) {
+        let work = self.clone();
+        self.answer_of(tokio::spawn(async move {
+            create_and_test(&work.state, &work.space, &work.registry_name, name.as_deref(), &plan, env, headers, &work.server_id, None).await
+        }))
+        .await
+    }
+
+    /// The answer of the install's work; when the work broke off, the tool it may have saved goes first, with the typed key.
+    async fn answer_of(&self, work: tokio::task::JoinHandle<Result<Installed, InstallFailed>>) -> (StatusCode, Value) {
+        let (state, name, server_id) = (&self.state, &self.registry_name, &self.server_id);
+        let Ok(done) = work.await else {
+            // Not the panic's own text: it could quote what the person typed
+            tracing::error!(registry_name = %name, "adding an MCP server from the directory broke off");
+            if let Err(e) = state.db.delete_mcp_server(server_id).await {
+                tracing::warn!(registry_name = %name, server_id = %server_id, error = %e, "MCP server from the directory not added, but not removed either");
             }
-            (status, v)
+            return (StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": NOT_SAVED }));
+        };
+        match done {
+            Ok(Installed { server, test, oauth_required }) => {
+                tracing::info!(registry_name = %name, server_id = %server.id, oauth_required, "MCP server added from the directory");
+                (
+                    StatusCode::OK,
+                    json!({
+                        "registry_name": name,
+                        "version": self.version,
+                        "server": view(state, &server).await,
+                        "test": test,
+                        "oauth_required": oauth_required,
+                    }),
+                )
+            }
+            Err(InstallFailed { status, error, test }) => {
+                tracing::info!(registry_name = %name, status = status.as_u16(), "adding an MCP server from the directory failed");
+                let mut v = json!({ "error": error });
+                if let Some(t) = test {
+                    v["test"] = t;
+                }
+                (status, v)
+            }
         }
     }
 }
@@ -234,5 +284,32 @@ mod tests {
         assert_eq!(command_line("npx", &["-y".into(), "a b".into(), "x".into()]), "npx -y 'a b' x");
         let v = scrub(json!({"error": "bad key sk_live_123", "n": [1, "Bearer sk_live_123"]}), &["sk_live_123".into()]);
         assert_eq!(v, json!({"error": format!("bad key {SECRET_MASK}"), "n": [1, format!("Bearer {SECRET_MASK}")]}));
+    }
+
+    /// An install whose work breaks off (a panic) leaves nothing: not its tool, and so not the typed key. Other tools stay.
+    #[tokio::test]
+    async fn an_install_that_breaks_off_leaves_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = crate::config::Config { data_dir: tmp.path().to_path_buf(), ..Default::default() };
+        let state = AppState::new(
+            config.clone(),
+            crate::db::Database::init(tmp.path()).await.unwrap(),
+            crate::tools::ToolRunner::new(tmp.path().join("workspace")),
+            crate::broker::PermissionBroker::new(),
+            crate::router::LayaRouter::new(config.laya_url.clone()),
+        );
+        let space = SpaceId::default_space();
+        let server = |name: &str| {
+            let input = json!({"name": name, "transport": "http", "url": "http://127.0.0.1:9/mcp", "headers": {"Authorization": "s3cret-key-123"}});
+            crate::mcp::build_server(serde_json::from_value(input).unwrap(), None).unwrap()
+        };
+        let other = state.db.create_mcp_server(&space, &server("other")).await.unwrap();
+        let task = InstallTask { state: state.clone(), space: space.clone(), registry_name: "a/one".into(), version: "1".into(), server_id: "srv-1".into() };
+        assert_eq!(state.db.create_mcp_server_as("srv-1", &space, &server("one")).await.unwrap().id, "srv-1");
+
+        let answer = task.answer_of(tokio::spawn(async { panic!("broke off with s3cret-key-123") })).await;
+        assert_eq!(answer, (StatusCode::INTERNAL_SERVER_ERROR, json!({"error": "The tool couldn't be saved."})));
+        let left: Vec<String> = state.db.list_mcp_servers(&space).await.unwrap().into_iter().map(|s| s.id).collect();
+        assert_eq!(left, [other.id]);
     }
 }

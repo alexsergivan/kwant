@@ -1393,12 +1393,16 @@ impl Database {
 
     /// Inserts `server` with a fresh id (any id passed in is ignored).
     pub async fn create_mcp_server(&self, space: &SpaceId, server: &McpServer) -> Result<McpServer, DbError> {
-        let id = Uuid::new_v4().to_string();
+        self.create_mcp_server_as(&Uuid::new_v4().to_string(), space, server).await
+    }
+
+    /// The same under an id the caller picked, so an install knows what to remove however it ends.
+    pub async fn create_mcp_server_as(&self, id: &str, space: &SpaceId, server: &McpServer) -> Result<McpServer, DbError> {
         sqlx::query(
             "INSERT INTO mcp_servers (id, name, transport, command, args, url, env, headers, enabled, timeout_secs, space_id) \
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
-        .bind(&id)
+        .bind(id)
         .bind(&server.name)
         .bind(&server.transport)
         .bind(&server.command)
@@ -1411,7 +1415,7 @@ impl Database {
         .bind(space.as_str())
         .execute(&self.pool)
         .await?;
-        self.get_mcp_server(&id)
+        self.get_mcp_server(id)
             .await?
             .ok_or_else(|| DbError::Sqlx(sqlx::Error::RowNotFound))
     }
