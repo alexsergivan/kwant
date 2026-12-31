@@ -2322,7 +2322,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
             if (settled.length) setSettledApprovals((prev) => addSettled(prev, settled));
             dropApproval(event.data?.id);
             // The server says this before it answers the press: its ask leaves the strip and the sidebar with the card.
-            if (typeof event.data?.id === 'string' && answeredByPerson(event.data)) setClearedAsks((prev) => clearAnswered(prev, event.data.id));
+            if (typeof event.data?.id === 'string' && (answeredByPerson(event.data) || event.data.outcome === 'expired')) setClearedAsks((prev) => clearAnswered(prev, event.data.id));
             break;
           }
           case 'telegram.status':
