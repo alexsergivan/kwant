@@ -1445,6 +1445,29 @@ mod tests {
     }
 
     #[test]
+    fn a_task_that_never_started_says_so_and_why() {
+        // The reasons a hand-off ends with before its bot began. A bot's name in one doesn't make it a usage limit
+        let whys = [
+            "it waited for An's result, and An's task was failed",
+            "it waits for An's result, and An asked you something first. Answer An, then ask for it again",
+            "the task it waited for no longer exists. If you still need it, ask for it again",
+            "a bot it needed no longer exists",
+            "it waited for Usage limit reached's result, and Usage limit reached's task was failed",
+        ];
+        for why in whys {
+            let reason = format!("not started: {why}");
+            for lead in [Some("Assistant"), Some("Researcher"), None] {
+                let line = failed_line("Compare three venues", 0, Some(&reason), Some("Researcher"), lead);
+                assert_eq!(line, format!("Researcher didn't start “Compare three venues”: {why}."));
+            }
+            assert_eq!(failed_line("Compare three venues", 0, Some(&reason), None, None), format!("A bot didn't start “Compare three venues”: {why}."));
+        }
+        // Only at the start of the reason
+        let other = failed_line("Compare three venues", 1, Some("the server was not started: no port"), Some("Researcher"), None);
+        assert_eq!(other, "Failed: \"Compare three venues\" didn't pass its checks after 1 attempts. Retry it on the board.");
+    }
+
+    #[test]
     fn a_task_whose_last_step_may_have_reached_outside_says_to_check_it_first() {
         let line = failed_line("Post the news", 1, Some(autofix::BUSY_OUTWARD_FIX), Some("Researcher"), Some("Assistant"));
         assert_eq!(line, format!("Failed: \"Post the news\". {}", autofix::BUSY_OUTWARD_FIX));
