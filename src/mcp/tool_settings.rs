@@ -286,21 +286,32 @@ pub fn deny_globs(folder: Option<&Path>) -> Vec<String> {
     for real in Places::of(folder.as_deref()).real {
         let real = real.to_string_lossy();
         if !names_settings(&parts(&real), false) {
-            add(literal(&real));
+            add(literal(&real, "?"));
         }
     }
     globs.extend(SETTINGS.iter().map(|(dir, _)| format!("**/{dir}")));
     globs
 }
 
-/// A path as a glob that matches only itself. A comma becomes `?`, any one character: grok splits
-/// a rule at each comma, also at an escaped one, and then doesn't start.
-fn literal(path: &str) -> String {
+/// A folder for an allow rule: the glob that opens it, and globs for a deny rule on what that one
+/// would open beside it. `[+--]` is the narrowest way to write a comma without one (see
+/// [`literal`]) and also takes `+` and `-`, so "Shop, new" would open "Shop- new" too.
+pub fn allow_globs(folder: &str) -> (String, Vec<String>) {
+    // Windows' own start of a full path is no pattern
+    let (start, path) = folder.split_at(if folder.starts_with(r"\\?\") { 4 } else { 0 });
+    let glob = |part: &str| literal(part, "[+--]");
+    let beside = path.match_indices(',').map(|(i, _)| format!("{start}{}[+-]{}", glob(&path[..i]), glob(&path[i + 1..])));
+    (format!("{start}{}", glob(path)), beside.collect())
+}
+
+/// A path as a glob that matches only itself, with `comma` for each comma: grok splits a rule at
+/// one, also at an escaped one, and then doesn't start. A `?`, any one character, does in a deny.
+fn literal(path: &str, comma: &str) -> String {
     let mut glob = String::new();
     for c in path.chars() {
         match c {
             '*' | '?' | '[' | '{' | '}' => glob.extend(['[', c, ']']),
-            ',' => glob.push('?'),
+            ',' => glob.push_str(comma),
             c => glob.push(c),
         }
     }
