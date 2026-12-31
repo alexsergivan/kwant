@@ -200,8 +200,8 @@ describe('in a real browser', { skip, concurrency: 3 }, () => {
     return [r.top + 2, r.bottom - 2].every((y) => e.contains(document.elementFromPoint(r.left + 20, y)));
   });
   /** A phone with a touch screen, its box tapped: the keyboard takes the lower part of the screen. */
-  const typing = async (t, width, height, api = app(APPROVAL)) => {
-    const page = await openApp({ newContext: (o) => browser.newContext({ ...o, hasTouch: true, isMobile: true }) }, built, { chat: 'art', width, height: 667, api });
+  const typing = async (t, width, height, api = app(APPROVAL), theme = 'dark') => {
+    const page = await openApp({ newContext: (o) => browser.newContext({ ...o, hasTouch: true, isMobile: true }) }, built, { chat: 'art', width, height: 667, api, theme });
     t.after(() => page.context().close());
     await page.locator('[data-needs-you-strip]').waitFor({ state: 'attached' });
     await look(page);
@@ -211,8 +211,7 @@ describe('in a real browser', { skip, concurrency: 3 }, () => {
     return page;
   };
 
-  // At 360x370 the card is taller than the room, with or without the line: Allow once is partly under the header.
-  for (const [width, height, button] of [[375, 400, 'Allow once'], [360, 400, 'Allow once'], [360, 370, 'Deny']])
+  for (const [width, height, button] of [[375, 400, 'Allow once'], [360, 400, 'Allow once'], [360, 370, 'Allow once']])
     test(`${width}x${height}, the phone’s keyboard is open: the line leaves its room to the card, and is back when it closes`, async (t) => {
       const page = await typing(t, width, height);
       const seen = await look(page);
@@ -371,6 +370,115 @@ describe('in a real browser', { skip, concurrency: 3 }, () => {
       assert.equal(row[0].top, row[1].top, 'one row');
       assert.ok(row[0].whole, 'Deny is whole');
     });
+
+  // a-command-is-readable-above-the-keyboard: what "Allow once" would allow can be read beside it on a small phone too.
+  const ALL = ['Allow once', 'Deny', 'Always allow any command'];
+  const LONG = 'cp art/signs/open.png build/signs/open.png && cp art/signs/shut.png build/signs/shut.png && ls -la build/signs && rm -r art/old && cp art/map/north.png build/map/north.png && cp art/map/south.png build/map/south.png';
+  /** The command's box and the buttons under it. `half`: how far into a line the box ends, 0 to 1, when there is more to scroll to. */
+  const card = (page) => page.locator('.kw-chat-log [data-approval-card]').evaluate((e) => {
+    const px = (x, k) => Math.round(parseFloat(getComputedStyle(x)[k])), pre = e.querySelector('pre'), acts = e.querySelector('[data-approval-actions]');
+    const row = [...e.querySelectorAll('[data-approval-deny-row] button')].map((b) => b.getBoundingClientRect());
+    // What Deny has beyond its word and padding: Always allow is as wide as its label, so this is what the row has to spare.
+    const deny = e.querySelector('[data-approval-deny-row] button'), spare = deny.clientWidth - 2 * px(deny, 'paddingLeft') - deny.querySelector('span').getBoundingClientRect().width;
+    const more = pre.scrollHeight > pre.clientHeight + 1;
+    return {
+      spare, more, half: more ? (((pre.clientHeight - px(pre, 'paddingTop')) / px(pre, 'lineHeight')) % 1) : null, oneRow: Math.round(row[0].top) === Math.round(row[1].top),
+      low: Math.min(...[...acts.querySelectorAll('button')].map((b) => Math.round(b.getBoundingClientRect().height))), whole: [...acts.querySelectorAll('button')].every((b) => b.scrollWidth <= b.clientWidth + 1),
+      room: [px(e, 'marginBottom'), px(e, 'paddingBottom'), px(e, 'paddingLeft'), px(acts, 'marginTop'), px(pre, 'paddingTop'), px(e.querySelector('[data-approval-say-why]'), 'marginTop'), px(document.querySelector('[data-composer-float]'), 'paddingTop')],
+      sideways: document.documentElement.scrollWidth > innerWidth,
+    };
+  });
+  for (const width of [320, 360, 375])
+    for (const height of [400, 420])
+      test(`${width}x${height}, the phone’s keyboard is open: the command can be read and every button pressed`, async (t) => {
+        const page = await typing(t, width, height);
+        await look(page);
+        assert.ok(await readable(page, 'ls art/signs'), 'the command can be read');
+        for (const button of ALL) assert.ok(await pressable(page, button), `${button} can be pressed`);
+        const seen = await card(page);
+        assert.deepEqual([seen.oneRow, seen.low, seen.whole, seen.sideways], [true, 44, true, false]);
+        assert.ok(seen.spare >= 8, `the row has ${seen.spare} px to spare`);
+        const said = await page.locator('.kw-chat-log [data-approval-card]').ariaSnapshot();
+        for (const words of ['Approval needed', 'wants to run a command', 'ls art/signs', 'won’t ask again before running any command']) assert.equal(said.replace(/^- group .*$/m, '').split(words).length, 2, `a screen reader hears "${words}" once`);
+      });
+
+  for (const [width, height] of [[320, 400], [360, 400], [320, 420], [360, 440]])
+    test(`${width}x${height}, the phone’s keyboard is open: a long command shows its start, ends in the middle of a line and scrolls`, async (t) => {
+      const page = await typing(t, width, height, ask({ arguments: { command: LONG } }));
+      await look(page);
+      assert.ok(await readable(page, LONG), 'the box is in view from its first line to its end');
+      for (const button of ALL) assert.ok(await pressable(page, button), `${button} can be pressed`);
+      const seen = await card(page);
+      assert.ok(seen.more && seen.half > 0.3 && seen.half < 0.7, `a cut line says there is more: ${seen.half}`);
+      const end = await page.locator('.kw-chat-log [data-approval-card] pre').evaluate((e) => { e.scrollTop = 9999; return e.scrollTop + e.clientHeight >= e.scrollHeight - 1; });
+      assert.ok(end, 'its end can be reached');
+    });
+
+  /** Whether the lower end of the command's box is marked, read from a picture: its edge (beside the text, where no letter stands) and its arrow. */
+  const marked = async (page) => {
+    const pre = page.locator('.kw-chat-log [data-approval-card] pre'), box = await pre.boundingBox();
+    const shot = await page.screenshot({ clip: box });
+    return page.evaluate(async (src) => {
+      const img = new Image(); img.src = src; await img.decode();
+      const c = Object.assign(document.createElement('canvas'), { width: img.width, height: img.height }), g = c.getContext('2d');
+      g.drawImage(img, 0, 0);
+      const at = (x, y) => [...g.getImageData(x, y, 1, 1).data], plain = at(4, 8);
+      const other = (x, y) => Math.max(...at(x, y).map((v, i) => Math.abs(v - plain[i]))) > 40;
+      const up = [3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((d) => img.height - d);
+      return { edge: up.some((y) => other(4, y)), arrow: up.some((y) => other(img.width - 15, y) && !other(img.width - 4, y)) };
+    }, `data:image/png;base64,${shot.toString('base64')}`);
+  };
+  // A blank line at the cut leaves nothing to see there: the box looked whole, and what came after it was the part that mattered.
+  for (const [width, height, before, theme] of [[360, 400, 2, 'dark'], [320, 420, 3, 'light'], [360, 440, 4, 'dark']])
+    test(`${width}x${height}, ${theme}, the phone’s keyboard is open: a command with a blank line at the cut says there is more, until its end`, async (t) => {
+      const command = [...['cd art/signs', 'git status', 'git diff', 'git log'].slice(0, before), '', 'rm -rf build/old', 'ls'].join('\n');
+      const page = await typing(t, width, height, ask({ arguments: { command } }), theme);
+      await look(page);
+      assert.deepEqual(await marked(page), { edge: true, arrow: true });
+      await page.locator('.kw-chat-log [data-approval-card] pre').evaluate((e) => { e.scrollTop = 9999; return new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); });
+      assert.deepEqual(await marked(page), { edge: false, arrow: false }, 'at its end there is no more');
+    });
+
+  test('guard: 360x400, the phone’s keyboard is open: a command that fits has no mark', async (t) => {
+    const page = await typing(t, 360, 400);
+    await look(page);
+    assert.deepEqual(await marked(page), { edge: false, arrow: false });
+  });
+
+  for (const width of [320, 360])
+    test(`guard: ${width}x460, the phone’s keyboard is open: the card has the room it had`, async (t) => {
+      const page = await typing(t, width, 460);
+      await look(page);
+      assert.deepEqual((await card(page)).room, [12, 12, 12, 12, 8, 0, 24]);
+    });
+
+  for (const [width, height] of [[667, 345], [740, 440]])
+    test(`${width}x${height}, a very long bot name: its button is cut, not the command`, async (t) => {
+      const name = 'Find SEO Growth Opportunities for the Whole Shop';
+      const page = await open(t, { width, height, touch: true, api: ask({ ...GRANT, kwant_name: name }) });
+      await look(page);
+      assert.ok(await readable(page, 'ls art/signs'), 'the command can be read');
+      for (const button of ['Allow once', 'Deny', `Always allow for ${name}`]) assert.ok(await pressable(page, button), `${button} can be pressed`);
+      assert.ok((await card(page)).oneRow, 'one row');
+    });
+
+  for (const [width, height] of [[667, 345], [1280, 440]])
+    test(`guard: ${width}x${height}, an ordinary bot name is whole on its button, in the one row`, async (t) => {
+      const page = await open(t, { width, height, touch: width < 1000, api: ask({ ...GRANT, kwant_name: 'GameLead' }) });
+      await look(page);
+      const label = await page.locator('.kw-chat-log [data-approval-always-bot] span').evaluate((e) => [e.textContent, e.scrollWidth <= e.clientWidth + 1]);
+      assert.deepEqual(label, ['Always allow for GameLead', true]);
+      assert.ok((await card(page)).oneRow, 'one row');
+      assert.ok(await readable(page, 'ls art/signs'), 'the command can be read');
+    });
+
+  test('1280x800, the Inbox: a team’s long line keeps the command at its end', async (t) => {
+    const page = await open(t, { width: 1280, height: 800, api: ask({ grant: { kind: 'program', target: 'kubectl rollout restart deploy', label: 'running `kubectl rollout restart deploy`' }, grant_team: { id: 'studio', name: 'Find SEO Growth Opportunities' } }) });
+    await page.locator('[data-needs-you-row]').click();
+    const line = page.locator('[data-section="needs"] [data-approval-card="a1"] [data-approval-always-line]');
+    await line.waitFor();
+    assert.deepEqual(await line.evaluate((e) => [e.textContent.endsWith('kubectl rollout restart deploy.'), e.scrollHeight > e.clientHeight + 1]), [true, false]);
+  });
 
   test('focus on the line’s Open goes to the box when the window gets low and the line goes', async (t) => {
     const page = await open(t, { width: 740, height: 400, api: app(APPROVAL) });

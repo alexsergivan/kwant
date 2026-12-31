@@ -1307,3 +1307,22 @@ button.dv-sha { cursor: copy; } button.dv-sha:hover { color: var(--accent); bord
   margin-inline: calc(-1 * var(--kw-wide-spill));
   padding-inline: var(--kw-wide-spill);
 }
+
+/* a-command-is-readable-above-the-keyboard (Mira): in a low window on a phone a long command scrolls in a small box. A soft
+   edge and an arrow at its lower end say there is more below, also where a blank line stands at the cut. The cover has the
+   box's own colour and scrolls with the text, so at the command's end it lies over both. It is 14 px high because a command
+   that is too long is so by 14 px at least. The 1 px at the end keeps a stray line from under a command that fits. */
+@media (max-width: 639.98px) and (max-height: 459.98px) and (forced-colors: none) {
+  pre.kw-more-below {
+    --box: rgb(var(--kw-zinc-950));
+    --more: rgb(var(--kw-accent-ink-rgb));
+    background-color: var(--box);
+    background-image: linear-gradient(var(--box), var(--box)), conic-gradient(from -45deg at 50% 100%, var(--more) 90deg, transparent 0),
+      linear-gradient(to top, rgb(var(--kw-accent-ink-rgb) / 0.45), transparent);
+    background-repeat: no-repeat;
+    background-attachment: local, scroll, scroll;
+    background-clip: padding-box;
+    background-size: 100% 14px, 12px 6px, 100% 12px;
+    background-position: 0 100%, calc(100% - 8px) calc(100% - 4px), 0 calc(100% - 1px);
+  }
+}
