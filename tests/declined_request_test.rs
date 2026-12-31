@@ -9,6 +9,11 @@
 //!
 //! framework-step-stops-after-a-refusal: nor does the watchdog of a team's Framework: the change shows
 //! Stuck at once, and goes on when the person writes.
+//!
+//! declined-task-isnt-sent-round-again: a lead whose teammate's model declined a task isn't told to
+//! retry it, and a card whose review was declined gets no reminder.
+//!
+//! stopped-review-card-says-so: that card doesn't say it waits for the lead, also on an open board.
 //! The model is a mock on 127.0.0.1: no network, no keys, no spend.
 
 use axum::{
@@ -612,6 +617,12 @@ impl Env {
     fn calls_with(&self, words: &str) -> usize {
         self.asked.lock().unwrap().iter().filter(|p| p.contains(words)).count()
     }
+
+    /// How many turns asked the model with `words`. A turn's first request asks for its token counts;
+    /// when that one is refused, the driver sends it once more without them, in the same turn.
+    fn turns_with(&self, words: &str) -> usize {
+        self.asked.lock().unwrap().iter().filter(|p| p.contains(words) && p.contains("\"stream_options\":{")).count()
+    }
 }
 
 /// The hand-off fails with the line, and its thread shows that as a failed turn, not as the
@@ -984,4 +995,155 @@ async fn a_step_goes_on_when_only_its_leads_turn_was_declined() {
     let s = stepping(|prompt| if prompt.contains(RESULTS) { declines() } else { says(SO_FAR) }, "never", "build").await;
     s.hand_off("Build the export", DECLINED).await;
     s.goes_on().await;
+}
+
+// declined-task-isnt-sent-round-again: what a lead hears, and its reminder to review
+
+/// In the prompt of the lead's turn that reviews a hand-off's card.
+const REVIEW_IT: &str = "Review each one now with task_review";
+/// What kwant tells a lead about a hand-off that failed for any other reason.
+const TRY_AGAIN: &str = "Decide whether to retry it";
+
+impl Env {
+    /// Quill hands Wren `task` in its own chat and is resumed with the result: the hand-off, once a
+    /// request with `words` reached the model and nothing runs any more.
+    async fn reports_back(&self, task: &str, words: &str) -> Value {
+        self.state.db.set_setting("keep_going_turns", "0").await.unwrap();
+        // The Swarm Auditor (on by default) holds a review during its audit
+        call(&self.app, "POST", "/api/settings", Some(json!({"auditor": "off"}))).await;
+        self.gate.add_permits(100);
+        let handed = json!({"lead_kwant_id": self.bots[0], "specialist_kwant_id": self.bots[1], "kwant_id": self.bots[0],
+            "task": task, "title": "Digest", "continue_lead": true});
+        let d = call(&self.app, "POST", "/api/delegations", Some(handed)).await;
+        self.asked_and_quiet(words, 1).await;
+        call(&self.app, "GET", &format!("/api/delegations/{}", d["id"].as_str().unwrap()), None).await
+    }
+
+    /// Waits until `times` requests with `words` reached the model and nothing runs any more.
+    async fn asked_and_quiet(&self, words: &str, times: usize) {
+        until("the model to be asked", || async {
+            let turns = &self.state.turns;
+            let quiet = !turns.has_job(&self.bots[0]) && turns.active_turns().is_empty();
+            (self.calls_with(words) >= times && quiet).then_some(())
+        })
+        .await;
+        // Anything kwant starts by itself after it would run by now
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+
+    /// The lead's prompt with the results.
+    fn results_prompt(&self) -> String {
+        let asked = self.asked.lock().unwrap();
+        asked.iter().find(|p| p.contains(RESULTS)).cloned().expect("the lead wasn't resumed")
+    }
+
+    /// Hands out a task whose result is in, then has the board look for cards that wait too long.
+    async fn review_and_look_again(&self) -> kwnt::db::missions::Task {
+        let d = self.reports_back("Write the digest", REVIEW_IT).await;
+        assert_eq!(d["status"], "completed", "{d}");
+        assert_eq!(self.turns_with(REVIEW_IT), 1, "no reminder straight after the review turn");
+        let id = d["id"].as_str().unwrap();
+        // It registers a reminder's job before it returns
+        missions::listener::sweep_unreviewed(&self.state, Duration::ZERO).await;
+        until("the reminder to end", || async { (!self.state.turns.has_job(id)).then_some(()) }).await;
+        self.state.db.task_by_source("delegation", id).await.unwrap().unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_lead_whose_teammate_was_declined_isnt_told_to_retry() {
+    let env = setup_with(|prompt| if prompt.contains(RESULTS) { says("Wren has no answer.") } else { by_marker(prompt) }).await;
+    let d = env.reports_back(&format!("Write the digest {DECLINE_THIS}"), RESULTS).await;
+    assert_eq!(d["status"], "failed", "{d}");
+    let p = env.results_prompt();
+    assert!(p.contains(DECLINED), "the lead reads why: {p}");
+    assert!(p.contains("Its model declined this task. Don't send the same task again, to anyone"), "{p}");
+    assert!(p.contains("a failed task may be retried as it was, but not one its model declined"), "{p}");
+    assert!(!p.contains(TRY_AGAIN), "{p}");
+}
+
+/// A guard, green before the change too.
+#[tokio::test]
+async fn a_lead_whose_teammate_failed_otherwise_still_decides_whether_to_retry() {
+    let env = setup_with(|prompt| if prompt.contains(RESULTS) { says("Wren has no answer.") } else { by_marker(prompt) }).await;
+    let d = env.reports_back(&format!("Write the digest {BREAK_THIS}"), RESULTS).await;
+    assert_eq!(d["status"], "failed", "{d}");
+    let p = env.results_prompt();
+    assert!(p.contains(TRY_AGAIN) && !p.contains("Its model declined this task"), "{p}");
+}
+
+/// The card stays in Review, and says why it waits.
+#[tokio::test]
+async fn a_declined_review_gets_no_reminder() {
+    let env = setup_with(|prompt| if prompt.contains(REVIEW_IT) { declines() } else { says("All done.") }).await;
+    let card = env.review_and_look_again().await;
+    assert_eq!(env.calls_with(REVIEW_IT), 1, "one refusal is one attempt");
+    assert_eq!(card.state, "review");
+    let events = env.state.db.task_events(&card.id, 100).await.unwrap();
+    let notes: Vec<_> = events.iter().filter(|e| e.kind == "note" && e.detail.contains("Quill's model declined to review this")).collect();
+    assert_eq!(notes.len(), 1, "{:?}", events.iter().map(|e| (&e.kind, &e.detail)).collect::<Vec<_>>());
+}
+
+/// A guard, green before the change too.
+#[tokio::test]
+async fn a_review_that_failed_otherwise_still_gets_its_reminder() {
+    let env = setup_with(|prompt| {
+        if prompt.contains(REVIEW_IT) {
+            return (StatusCode::BAD_REQUEST, Json(json!({"error": {"message": "no such model here"}}))).into_response();
+        }
+        says("All done.")
+    })
+    .await;
+    let card = env.review_and_look_again().await;
+    assert_eq!((env.turns_with(REVIEW_IT), card.state.as_str()), (2, "review"));
+    assert_eq!(env.calls_with(REVIEW_IT), 4, "each of the two turns sent its refused request once more, without the counts");
+}
+
+// stopped-review-card-says-so: a card nobody will review names no reviewer
+
+/// The `reviewer` in every update of card `id` that an open board was sent since `rx` subscribed.
+fn reviewers_sent(rx: &mut tokio::sync::broadcast::Receiver<RuntimeEvent>, id: &str) -> Vec<Value> {
+    let mut sent = Vec::new();
+    loop {
+        match rx.try_recv() {
+            Ok(event) => {
+                if let RuntimeEvent::TaskUpdated { task } = event.unscoped() {
+                    if task["id"] == id {
+                        sent.push(task["reviewer"].clone());
+                    }
+                }
+            }
+            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {}
+            Err(_) => return sent,
+        }
+    }
+}
+
+/// The board then says "Bot says done. Not checked yet" instead of "Waiting for Quill to review".
+#[tokio::test]
+async fn a_card_whose_review_was_declined_names_no_reviewer() {
+    let env = setup_with(|prompt| if prompt.contains(REVIEW_IT) { declines() } else { says("All done.") }).await;
+    let mut rx = env.state.event_sender.subscribe();
+    let card = env.review_and_look_again().await;
+    assert_eq!(card.state, "review");
+    assert_eq!(missions::task_json(&env.state, &card).await["reviewer"], Value::Null);
+    let sent = reviewers_sent(&mut rx, &card.id);
+    assert!(sent.iter().any(|r| r["name"] == "Quill"), "it waited for Quill until then: {sent:?}");
+    assert_eq!(sent.last(), Some(&Value::Null), "an open board shows it at once: {sent:?}");
+}
+
+/// A guard, green before the change too: a review that failed is asked for again, and after the
+/// reminder the card still names the lead.
+#[tokio::test]
+async fn a_card_whose_review_failed_otherwise_still_names_its_reviewer() {
+    let env = setup_with(|prompt| {
+        if prompt.contains(REVIEW_IT) {
+            return (StatusCode::BAD_REQUEST, Json(json!({"error": {"message": "no such model here"}}))).into_response();
+        }
+        says("All done.")
+    })
+    .await;
+    let card = env.review_and_look_again().await;
+    assert_eq!(card.state, "review");
+    assert_eq!(missions::task_json(&env.state, &card).await["reviewer"]["name"], "Quill");
 }

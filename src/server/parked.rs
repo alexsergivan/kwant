@@ -431,7 +431,7 @@ mod tests {
     #[test]
     fn a_run_again_is_told_by_the_request_it_holds() {
         use super::super::{busy_retry, restart_resume};
-        let busy = |of: &str| busy_retry::prompt(&busy_retry::Step { tool: "browser_open".into(), args: r#"{"url":"a.com"}"#.into(), sends: false }, of);
+        let busy = |of: &str| busy_retry::prompt(&busy_retry::Step { tool: "browser_open".into(), args: r#"{"url":"a.com"}"#.into(), sends: false, ..Default::default() }, of);
         let restarted = |of: &str| {
             let t = crate::db::continuity::RunningTurn { prompt: Some(of.into()), ..Default::default() };
             restart_resume::prompt(&t).expect("continued")
