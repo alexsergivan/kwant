@@ -115,6 +115,38 @@ impl Database {
         Ok(())
     }
 
+    /// The meta of the reply that ends the turn which put the card `card_id` in chat `context_id`:
+    /// `kwant_id`'s first reply after it that says what it ran on. `None` when that turn ended with
+    /// no reply (it failed, went silent or a restart cut it off) or the card is gone. A card kwant
+    /// made after a finished reply (`mid_turn` false) follows that reply, so it is the last one before.
+    pub async fn asking_reply_meta(&self, context_id: &str, kwant_id: &str, card_id: &str, mid_turn: bool) -> Result<Option<Value>, DbError> {
+        let (after, order) = if mid_turn { (">", "ASC") } else { ("<", "DESC") };
+        // The end of a turn without a reply; before a card it says nothing about the reply it's from
+        let ended = match mid_turn {
+            true => format!(
+                "OR (sender_role = 'kwant' AND json_extract(meta, '$.kind') IN ('{}')) \
+                 OR (json_extract(meta, '$.kind') = 'turn_interrupted' AND json_extract(meta, '$.kwant_id') = ?2)",
+                super::auditor::NO_ANSWER.join("', '")
+            ),
+            false => String::new(),
+        };
+        let found: Option<(String,)> = sqlx::query_as(&format!(
+            "SELECT meta FROM messages WHERE (channel_id = ?1 OR direct_kwant_id = ?1 OR thread_id = ?1) \
+             AND (sender_role = 'system' OR sender_id = ?2 OR sender_id = (SELECT name FROM kwants WHERE id = ?2)) \
+             AND created_at {after}= (SELECT created_at FROM messages WHERE id = ?3) \
+             AND (created_at {after} (SELECT created_at FROM messages WHERE id = ?3) OR rowid {after} (SELECT rowid FROM messages WHERE id = ?3)) \
+             AND CASE WHEN json_valid(meta) THEN (sender_role = 'kwant' AND json_type(meta, '$.ran_on') = 'object') {ended} ELSE 0 END \
+             ORDER BY created_at {order}, rowid {order} LIMIT 1"
+        ))
+        .bind(context_id)
+        .bind(kwant_id)
+        .bind(card_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let meta = found.and_then(|(m,)| serde_json::from_str::<Value>(&m).ok());
+        Ok(meta.filter(|m| m["ran_on"].is_object()))
+    }
+
     /// Every bot's `last_ran_on` by id; a bot that never replied has none.
     pub async fn last_ran_on_all(&self) -> Result<HashMap<String, Value>, DbError> {
         let rows: Vec<(String, String)> = sqlx::query_as("SELECT id, last_ran_on FROM kwants WHERE last_ran_on IS NOT NULL")
@@ -161,6 +193,48 @@ mod tests {
         };
         let m = db.insert_message_with(&msg, &crate::db::models::MessageExtra { thread_id: None, meta }).await.unwrap();
         sqlx::query("UPDATE messages SET created_at = ? WHERE id = ?").bind(at).bind(&m.id).execute(&db.pool).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_turn_that_asked_is_found_behind_its_card() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let bots: Vec<(String, String)> = sqlx::query_as("SELECT id, name FROM kwants ORDER BY name").fetch_all(&db.pool).await.unwrap();
+        let ((a, a_name), (b, b_name)) = (bots[0].clone(), bots[1].clone());
+        let ran = |tier: &str| Some(json!({"ran_on": {"tier": tier}}));
+        let kind = |k: &str| Some(json!({ "kind": k }));
+        let ids = || async { sqlx::query_scalar::<_, String>("SELECT id FROM messages ORDER BY rowid").fetch_all(&db.pool).await.unwrap() };
+        let tier = |card: String, mid_turn: bool| {
+            let (db, a) = (db.clone(), a.clone());
+            async move { db.asking_reply_meta(&a, &a, &card, mid_turn).await.unwrap().map(|m| m["ran_on"]["tier"].as_str().unwrap().to_string()) }
+        };
+        // All in one second: the order they were saved in decides
+        let at = "2026-12-27 22:17:04";
+        reply(&db, &a_name, &a, ran("fast"), at).await;
+        reply(&db, &a, &a, kind("ask_user"), at).await;
+        let card = ids().await.pop().unwrap();
+        assert_eq!(tier(card.clone(), true).await, None, "its turn hasn't ended");
+        reply(&db, &b_name, &a, ran("fast"), at).await;
+        reply(&db, &a_name, &b, ran("fast"), at).await;
+        reply(&db, &a_name, &a, kind("waiting_reminder"), at).await;
+        reply(&db, &a_name, &a, ran("deep"), at).await;
+        reply(&db, &a_name, &a, ran("fast"), "2026-12-28 09:00:00").await;
+        assert_eq!(tier(card.clone(), true).await.as_deref(), Some("deep"), "the first reply after the card, not the newest");
+        // A card kwant made from a finished reply
+        assert_eq!(tier(card, false).await.as_deref(), Some("fast"), "the last reply before the card");
+        assert_eq!(tier("gone".into(), true).await, None);
+        // The turn that asked failed, or a restart cut it off: the next reply isn't its
+        reply(&db, &a, &a, kind("ask_user"), "2026-12-28 10:00:00").await;
+        let failed = ids().await.pop().unwrap();
+        reply(&db, &a_name, &a, kind("turn_failed"), "2026-12-28 10:01:00").await;
+        reply(&db, &a_name, &a, ran("deep"), "2026-12-28 10:02:00").await;
+        assert_eq!(tier(failed, true).await, None);
+        reply(&db, &a, &a, kind("ask_user"), "2026-12-28 11:00:00").await;
+        let cut_off = ids().await.pop().unwrap();
+        reply(&db, "kwnt", &a, Some(json!({"kind": "turn_interrupted", "kwant_id": a})), "2026-12-28 11:01:00").await;
+        sqlx::query("UPDATE messages SET sender_role = 'system' WHERE sender_id = 'kwnt'").execute(&db.pool).await.unwrap();
+        reply(&db, &a_name, &a, ran("deep"), "2026-12-28 11:02:00").await;
+        assert_eq!(tier(cut_off, true).await, None);
     }
 
     #[tokio::test]

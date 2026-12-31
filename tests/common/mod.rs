@@ -33,6 +33,7 @@
 //!   result / dies with no result / hangs for 20 s and then dies.
 //! - `SLEEPONCE:<tag>:<ms>`: wait that long, printing nothing, before answering; once per tag (a
 //!   slow reply, or a stall when it waits past the stall limit).
+//! - `HOLDFILE:<path>`: wait until that file exists before answering (30 s at most).
 //! - `FAILTURN`: die with no output. `APIERROR:<tag>` / `APIERRORPLAIN:<tag>`: end with "API Error:
 //!   500 test stub" as claude's error result / as plain text, once per tag.
 //! - `ERRRESULT:<tag>`: end like a provider's 400 mid-turn: claude's result flagged `is_error`
@@ -52,6 +53,9 @@
 //!   calls and their results) before the reply; once per marker.
 //! - `HANGONCE:<tag>:<ms>`: after any `STREAMLINES`, wait that long before answering; once per tag
 //!   (a turn stopped mid-step).
+//! - `LATELINES:<base64 text>`: `STREAMLINES`, but after any `HANGONCE` ([`late_lines_marker`]).
+//! - `HOLDTURN:<tag>` in the current request (not the history): the turn goes on until the test ends it
+//!   ([`end_held`]), as a reply or as a CLI that dies.
 //! - `LATEERROR:<base64 text>`: after any `STREAMLINES` and `HANGONCE`, end with that text as claude's
 //!   error result ([`late_error_marker`]); an empty text dies with no result at all.
 //!   `LATEERRONCE:<base64 text>`: once per marker ([`late_error_once_marker`]), so a later turn that has it
@@ -158,6 +162,12 @@ so_flag = so and os.path.join(flags, "slept-" + so[-1][0])
 if so and not os.path.exists(so_flag):
     open(so_flag, "w").close()
     time.sleep(int(so[-1][1]) / 1000.0)
+# HOLDFILE:<path>: wait until the test makes that file
+for path in re.findall(r"HOLDFILE:(\S+)", prompt):
+    for _ in range(300):
+        if os.path.exists(path):
+            break
+        time.sleep(0.1)
 # A no-tools turn (--tools ""): say so first, like claude's init line, or kwnt stops the run.
 # TOOLSON: the init line still lists Bash, like a CLI that can't turn its own tools off; so does
 # an account whose home holds a tools-on file (that account only)
@@ -244,6 +254,25 @@ ho_flag = ho and os.path.join(flags, "hung-" + ho[-1][0])
 if ho and not os.path.exists(ho_flag):
     open(ho_flag, "w").close()
     time.sleep(int(ho[-1][1]) / 1000.0)
+# LATELINES:<base64>: STREAMLINES, but after the wait
+ll = re.findall(r"LATELINES:([A-Za-z0-9+/=]+)", prompt)
+if ll:
+    import hashlib
+    ll_flag = os.path.join(flags, "late-" + hashlib.sha1(ll[-1].encode()).hexdigest())
+    if not os.path.exists(ll_flag):
+        open(ll_flag, "w").close()
+        sys.stdout.write(base64.b64decode(ll[-1]).decode())
+        sys.stdout.flush()
+# HOLDTURN:<tag>: wait (up to 60 s) until the test writes held-<tag>; "fail" in it: die as FAILTURN does
+hd = re.findall(r"HOLDTURN:([A-Za-z0-9_]+)", req)
+if hd:
+    held = os.path.join(os.path.dirname(out_dir), "held-" + hd[-1])
+    for _ in range(1200):
+        if os.path.exists(held):
+            break
+        time.sleep(0.05)
+    if os.path.exists(held) and open(held).read() == "fail":
+        sys.exit(3)
 # LATEERROR:<base64>: then end with that text as claude's error result; with no text, just die
 le = re.findall(r"LATEERROR:([A-Za-z0-9+/=]*)", prompt)
 if le:
@@ -445,6 +474,15 @@ pub fn plan_replies(tag: &str, answers: &[&str]) {
     }
 }
 
+/// Ends the turn that `HOLDTURN:<tag>` holds: it replies, or dies when `fails`.
+pub fn end_held(tag: &str, fails: bool) {
+    let root = prompts_dir().parent().unwrap();
+    // Moved into place, so the CLI never reads it half written
+    let (part, held) = (root.join(format!("part-{tag}")), root.join(format!("held-{tag}")));
+    std::fs::write(&part, if fails { "fail" } else { "reply" }).unwrap();
+    std::fs::rename(part, held).unwrap();
+}
+
 /// Every CLI invocation (all its arguments, one per line) whose text contains `marker`.
 pub fn invocations_with(marker: &str) -> Vec<String> {
     std::fs::read_dir(prompts_dir())
@@ -479,6 +517,11 @@ pub fn stream_lines_marker(lines: &[Value]) -> String {
     use base64::Engine;
     let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
     format!("STREAMLINES:{}", base64::engine::general_purpose::STANDARD.encode(text))
+}
+
+/// [`stream_lines_marker`], but after the prompt's `HANGONCE` wait.
+pub fn late_lines_marker(lines: &[Value]) -> String {
+    stream_lines_marker(lines).replacen("STREAMLINES", "LATELINES", 1)
 }
 
 /// A prompt marker that makes the fake CLI end with claude's error result `text`, after any stream
