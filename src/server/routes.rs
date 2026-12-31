@@ -6132,8 +6132,10 @@ fn to_its_end<T: Send + 'static>(send: impl std::future::Future<Output = T> + Se
 
 /// Whether `m` was saved but its turn never began, so nobody answers it: its send failed after
 /// saving it, or kwant stopped in between (it is from before this start). Nothing has taken it up
-/// since, and no bot nor kwant wrote in the chat after it. Sent again with the same text, that
-/// saved message gets its turn now ([`super::waiting::save_message`]).
+/// since. That a send failed is known for certain, whatever others wrote in the chat after it; that
+/// a restart cut one off is not, so then a line of a bot or of kwant after it counts as its answer.
+/// Sent again with the same text, that saved message gets its turn now
+/// ([`super::waiting::save_message`]).
 async fn cut_off_before_its_turn(state: &AppState, m: &Message, prompt: &str) -> Result<bool, StatusCode> {
     // Messages are timed to the second
     let before_this_start = m.created_at.is_some_and(|at| at.timestamp() < state.turns.started_at.timestamp());
@@ -6141,7 +6143,7 @@ async fn cut_off_before_its_turn(state: &AppState, m: &Message, prompt: &str) ->
     if !(before_this_start || failed) || m.text != prompt || state.turns.on_its_way(&m.id) {
         return Ok(false);
     }
-    Ok(!state.db.answered_since(m).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?)
+    Ok(failed || !state.db.answered_since(m).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?)
 }
 
 async fn send_chat_routed(
