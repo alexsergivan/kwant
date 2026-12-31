@@ -53,6 +53,8 @@ pub(crate) struct Browser {
     /// kwnt's scripts about the page's controls: those in the newest world, and all others.
     in_world: Arc<AtomicUsize>,
     elsewhere: Arc<AtomicUsize>,
+    /// How often kwnt asked the page's own script for the form it keeps on a control.
+    forms: Arc<AtomicUsize>,
 }
 
 impl Browser {
@@ -76,6 +78,10 @@ impl Browser {
     /// How many scripts about the controls ran in kwnt's own world, and how many didn't.
     pub(crate) fn ran(&self) -> (usize, usize) {
         (self.in_world.swap(0, Ordering::SeqCst), self.elsewhere.swap(0, Ordering::SeqCst))
+    }
+
+    pub(crate) fn asked_for_a_form(&self) -> usize {
+        self.forms.swap(0, Ordering::SeqCst)
     }
 
     fn look(&self) -> Look {
@@ -129,6 +135,10 @@ impl Browser {
             "Runtime.evaluate" => {
                 let text = format!("A form, step {}", self.reached.load(Ordering::SeqCst));
                 json!({"result": {"value": ["https://example.com/", "Example", text, "0,0|", ""]}})
+            }
+            "Runtime.callFunctionOn" if cmd["params"]["functionDeclaration"].as_str().is_some_and(|f| f.contains("return this.form")) => {
+                self.forms.fetch_add(1, Ordering::SeqCst);
+                json!({"result": {"type": "undefined"}})
             }
             "Input.dispatchMouseEvent" if cmd["params"]["type"] == "mousePressed" => self.step(),
             "Input.dispatchKeyEvent" if cmd["params"]["type"] != "keyUp" => self.step(),
@@ -192,6 +202,13 @@ fn page(card_fields: u32) -> Value {
 
 pub(crate) fn plain() -> Look {
     Look::Answers(page(0))
+}
+
+/// The same button, of the page's own making: a script may keep its form on it.
+pub(crate) fn home_made() -> Look {
+    let mut page = page(0);
+    page["asks_form"] = json!(true);
+    Look::Answers(page)
 }
 
 pub(crate) fn checkout() -> Look {

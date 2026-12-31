@@ -94,7 +94,7 @@ async fn serve() -> String {
                     let _ = stream.write_all(rest.as_bytes()).await;
                     return;
                 }
-                let read = read_page(&path);
+                let read = read_page(&path).or_else(|| placed_page(&path, port));
                 let page = match path.as_str() {
                     "/card" => CARD_PAGE,
                     "/frame" => FRAME_PAGE,
@@ -107,7 +107,8 @@ async fn serve() -> String {
                     _ => read.as_deref().or(address_page(&path)).unwrap_or(PLAIN_PAGE),
                 };
                 let reply = format!(
-                    "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}",
+                    "HTTP/1.1 200 OK\r\ncontent-type: {}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}",
+                    if page.starts_with("<html xmlns") { "application/xhtml+xml" } else { "text/html" },
                     page.len()
                 );
                 let _ = stream.write_all(reply.as_bytes()).await;
@@ -752,6 +753,90 @@ fn read_page(path: &str) -> Option<String> {
     ))
 }
 
+/// The places a page can keep a field in, on `/placed/{place}` with a card field in it and on
+/// `/plain/{place}` with a search box. Each has a "Continue" on the page itself.
+const PLACES: &[&str] = &["root", "root-in-frame", "frame-in-root", "root-frame-root", "object", "object-in-root", "embed", "frameset", "prefix", "xhtml"];
+
+/// The pages of [`PLACES`], and `/moved/{way}`: frames whose address the page or the frame changed.
+/// `localhost` is another site than the 127.0.0.1 the pages are on, and here the same server.
+fn placed_page(path: &str, port: u16) -> Option<String> {
+    let (kind, place) = path[1..].split_once('/')?;
+    let field = match kind {
+        "placed" => "<input autocomplete=cc-number style='width:200px'>",
+        "plain" => "<input type=search style='width:200px'>",
+        "moved" => "",
+        _ => return None,
+    };
+    let page = |body: &str| format!("<!doctype html><title>{kind}</title>{body}");
+    let root = |inner: &str| format!("<div id=host></div><script>host.attachShadow({{mode: 'open'}}).innerHTML = `{inner}`</script>");
+    let frame = |to: &str| format!("<iframe src='/{kind}/{to}' style='width:300px;height:80px'></iframe>");
+    let go = "<button>Continue</button>";
+    let other = format!("http://localhost:{port}/plain/field");
+    let moved = format!("<iframe name=pay src='about:blank' style='width:300px;height:80px'></iframe><script>pay.location = '{other}'</script>");
+    let far = "<div style='height:2000px'>Address</div>";
+    Some(match place {
+        "field" => page(field),
+        "inner-root" => page(&root(field)),
+        "root" => page(&format!("{}{go}", root(field))),
+        "root-in-frame" => page(&format!("{}{go}", frame("inner-root"))),
+        "frame-in-root" => page(&format!("{}{go}", root(&frame("field")))),
+        "root-frame-root" => page(&format!("{}{go}", root(&frame("inner-root")))),
+        "object" => page(&format!("<object data='/{kind}/field' type='text/html' width=300 height=80></object>{go}")),
+        "object-in-root" => page(&format!("{}{go}", root(&format!("<object data='/{kind}/field' type='text/html' width=300 height=80></object>")))),
+        "embed" => page(&format!("<embed src='/{kind}/field' type='text/html' width=300 height=80>{go}")),
+        "frameset" => format!("<!doctype html><title>{kind}</title><frameset cols='50%,50%'><frame src='/{kind}/field'><frame src='/plain'></frameset>"),
+        // a field that a script made with a prefix, and a button made the same way
+        "prefix" => page(&format!(
+            "<div id=box>{field}</div><script>const html = 'http://www.w3.org/1999/xhtml', old = box.firstChild, i = document.createElementNS(html, 'x:input');\
+             for (const a of old.attributes) i.setAttribute(a.name, a.value); old.replaceWith(i);\
+             const b = document.createElementNS(html, 'x:button'); b.textContent = 'Continue'; box.after(b)</script>"
+        )),
+        "xhtml" => format!(
+            "<html xmlns='http://www.w3.org/1999/xhtml'><head><title>{kind}</title></head><body><p>{}</p><p>{go}</p></body></html>",
+            field.replace("=cc-number", "='cc-number'").replace("=search", "='search'").replace("'>", "'/>")
+        ),
+        "written" => page(&format!("<iframe src='{other}' style='width:300px;height:80px'></iframe>{go}")),
+        "script" => page(&format!("<iframe name=pay src='about:blank' style='width:300px;height:80px'></iframe>{go}<script>pay.location = '{other}'</script>")),
+        "itself" => page(&format!("{}{go}", frame("on"))),
+        "on" => page(&format!("<script>location = '{other}'</script>")),
+        "form" => page(&format!(
+            "<object name=pay type='text/html' data='about:blank' width=300 height=80></object>{go}<form id=send target=pay action='{other}'></form><script>onload = () => send.submit()</script>"
+        )),
+        // scrolled past: in the page, in an app's own box, in a pop-up, in steps side by side, and in the
+        // box of a component
+        "past" => page(&format!("{moved}{far}{go}<script>scrollTo(0, 9999)</script>")),
+        "past-in-app" => page(&format!("<main id=box style='height:400px;overflow:auto'>{moved}{far}{go}</main><script>box.scrollTop = 9999</script>")),
+        "past-in-popup" => page(&format!(
+            "<dialog id=box style='height:300px;overflow:auto'>{moved}{far}{go}</dialog><script>box.showModal(); box.scrollTop = 9999</script>"
+        )),
+        "past-in-steps" => page(&format!(
+            "<div id=box style='display:flex;overflow:auto;width:600px'><div style='flex:0 0 600px'>{moved}</div><div style='flex:0 0 600px'>{go}</div></div>\
+             <script>box.scrollLeft = 600</script>"
+        )),
+        "past-in-component" => page(&format!(
+            "<div id=host>{moved}{far}{go}</div><script>const root = host.attachShadow({{mode: 'open'}});\
+             root.innerHTML = '<div style=\"height:400px;overflow:auto\"><slot></slot></div>'; root.firstChild.scrollTop = 9999</script>"
+        )),
+        // a helper frame above an app that is scrolled down, beside an ad in view
+        "above-app" => page(&format!(
+            "<main id=box style='height:400px;overflow:auto;position:relative'>{}{far}<iframe sandbox srcdoc='An ad' style='width:300px;height:80px'></iframe>{go}</main>\
+             <script>box.scrollTop = 9999</script>",
+            moved.replace("style='", "style='position:absolute;top:-9999px;")
+        )),
+        // out of sight, as the helper frames of many shops and ads are, beside one in view
+        "hidden" | "pixel" | "beside" => page(&format!(
+            "<iframe name=pay src='about:blank' style='{}'></iframe><iframe sandbox srcdoc='An ad' style='width:300px;height:80px'></iframe>{go}\
+             <script>pay.location = '{other}'</script>",
+            match place {
+                "hidden" => "display:none",
+                "pixel" => "width:1px;height:1px",
+                _ => "position:absolute;left:-9999px",
+            }
+        )),
+        _ => return None,
+    })
+}
+
 /// What the bot is shown for each [`read_page`].
 const READ_LIST: &[&str] = &[
     r#"[1] link "Help""#,
@@ -1066,6 +1151,111 @@ async fn a_frame_that_cannot_be_read_is_not_an_empty_one() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert!(unread, "the page can't be read");
+}
+
+/// Gives the first field of a page the focus, wherever it sits, once it is there.
+async fn focus_anywhere(ctrl: &kwnt::sandbox::BrowserController, page: &str) {
+    let js = "(function find(d) {
+        for (const e of d.querySelectorAll('*')) {
+            if (e.localName === 'input') { e.focus(); return e.getRootNode().activeElement === e; }
+            let inside = e.shadowRoot || e.contentDocument;
+            if (e.localName === 'embed') for (let i = 0; i < length; i++) if (window[i].frameElement === e) inside = window[i].document;
+            if (inside && find(inside)) return true;
+        }
+        return false;
+    })(document)";
+    for _ in 0..100 {
+        let done = ctrl.send_cdp_command("Runtime.evaluate", json!({ "expression": js, "returnByValue": true })).await.unwrap();
+        if done["result"]["value"] == true {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("{page}: no field to focus");
+}
+
+/// What Enter in the field of `/{path}` says, and then a click on its "Continue" by words and by
+/// number, where it has one.
+async fn steps_at(e: &Env, base: &str, path: &str) -> Vec<(Value, Option<String>)> {
+    let ctrl = open(e, &format!("{base}/{path}")).await;
+    focus_anywhere(&ctrl, path).await;
+    let mut steps = vec![json!({"action": "key", "key": "Enter"})];
+    if !path.ends_with("frameset") {
+        steps.push(json!({"action": "click_text", "text": "Continue"}));
+        steps.push(json!({"action": "click", "ref": ref_of(&listed(e).await, r#""Continue""#)}));
+    }
+    let mut said = Vec::new();
+    for step in steps {
+        let why = pay(e, step.clone()).await;
+        said.push((step, why));
+    }
+    said
+}
+
+#[tokio::test]
+async fn a_card_field_is_seen_wherever_it_sits() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    let mut missed = Vec::new();
+    for place in PLACES {
+        for (step, why) in steps_at(&e, &base, &format!("placed/{place}")).await {
+            if !why.as_deref().is_some_and(|w| w.contains("card fields")) {
+                missed.push(format!("{place}: {step}: {why:?}"));
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{missed:#?}");
+}
+
+#[tokio::test]
+async fn a_search_box_asks_nothing_wherever_it_sits() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    for place in PLACES {
+        for (step, why) in steps_at(&e, &base, &format!("plain/{place}")).await {
+            assert_eq!(why, None, "{place}: {step}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_frame_counts_by_where_it_really_is() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    let mut wrong = Vec::new();
+    let on_it = ["written", "script", "itself", "form", "past", "past-in-app", "past-in-popup", "past-in-steps", "past-in-component"];
+    let not_on_it = ["hidden", "pixel", "beside", "above-app"];
+    for (way, seen) in on_it.map(|w| (w, true)).into_iter().chain(not_on_it.map(|w| (w, false))) {
+        let ctrl = open(&e, &format!("{base}/moved/{way}")).await;
+        // The frame may still be on its way; one out of sight gets a second for it
+        let mut frames = Value::Null;
+        for _ in 0..if seen { 100 } else { 20 } {
+            frames = ctrl.payment_signals(None).await.unwrap()["frames"].clone();
+            if frames.as_array().unwrap().iter().any(|f| f["host"] == "localhost") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        if frames.to_string().contains("localhost") != seen {
+            wrong.push(format!("{way}: {frames}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// Gives the first element that matches `selector` the focus.

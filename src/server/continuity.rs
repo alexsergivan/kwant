@@ -1576,14 +1576,15 @@ async fn call_browser_tool(state: &AppState, scope: &SelfScope, target: &str, na
 /// How long the control a step clicks, or what a key lands on, is read for before the step.
 const LABEL_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// What a step will land on (`on`, or what has focus), read the way the payment check reads it.
-/// `None` when the page can't be read in time.
+/// What a step will land on (`on`, or what has focus), read the way the payment check reads it, but
+/// with nothing of the page's own run: that check may still come. `None` when the page can't be read
+/// in time.
 async fn lands_where(
     opened: &Result<crate::sandbox::BrowserController, super::routes::PageRefusal>,
     on: Option<&crate::sandbox::ClickTarget>,
 ) -> Option<crate::mcp::payment_floor::PageSignals> {
     let ctrl = opened.as_ref().ok()?;
-    let page = tokio::time::timeout(LABEL_WAIT, ctrl.payment_signals(on)).await.ok()?.ok()?;
+    let page = tokio::time::timeout(LABEL_WAIT, ctrl.step_signals(on)).await.ok()?.ok()?;
     serde_json::from_value(page).ok()
 }
 
