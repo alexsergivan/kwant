@@ -10,7 +10,8 @@ export function keyboardUpNow(s: { phone: boolean; editing: boolean; height: num
   return s.phone && s.editing && s.baseline - s.height > 120 && s.height < s.baseline * 0.8;
 }
 
-const editable = (el: Element | null): boolean => {
+/** Whether typing goes into this element. */
+export const editable = (el: Element | null): boolean => {
   if (!el) return false;
   if (el instanceof HTMLTextAreaElement) return !el.readOnly && !el.disabled;
   if (el instanceof HTMLInputElement)

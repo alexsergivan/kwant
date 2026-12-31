@@ -3,6 +3,11 @@
 //! and nothing restarts the work: no keep-going turn and no "Keep going?" card. Stopping the
 //! lead's summary of its hand-offs' results runs no review turn after it, now or from the sweep,
 //! also after a server restart (32o): the Stop is kept on the card, not only in memory.
+//! stopped-review-card-says-so: such a card names no reviewer until the lead is asked again.
+//! stopped-review-stays-stopped: a Stop on the lead's review turn itself is kept the same way, so no
+//! reminder starts it again.
+//! a-stop-means-the-persons-stop: a Stop on the review right after the summary also ends what would
+//! follow the summary, and a summary that something else than the person ended still gets its review.
 //!
 //! A fake claude CLI on PATH answers as the bot named in its system prompt ("You are <name>, …"),
 //! from files under `$KWNT_TEST_BEHAVE`: `<name>.<kind>` if it exists, else `<name>` for a turn of
@@ -23,6 +28,7 @@ use kwnt::{
     broker::PermissionBroker,
     config::Config,
     db::{models::Message, Database},
+    drivers::events::RuntimeEvent,
     router::LayaRouter,
     server::{create_router, keep_going, missions, AppState},
     tools::ToolRunner,
@@ -455,6 +461,427 @@ async fn a_card_back_in_review_after_a_stopped_summary_is_reviewed_again() {
     assert_eq!(prompts_of("Ld5", "res").len(), 1, "the stopped summary isn't run again");
     assert!(prompts_of("Ld5", "kg").is_empty(), "no keep-going turn");
     assert!(card_in_review(&env, lead, ck).await.is_some(), "the fake lead never calls task_review: the card stays in Review");
+}
+
+/// The `reviewer` in every update of card `id` that an open board was sent since `rx` subscribed.
+fn reviewers_sent(rx: &mut tokio::sync::broadcast::Receiver<RuntimeEvent>, id: &str) -> Vec<Value> {
+    let mut sent = Vec::new();
+    loop {
+        match rx.try_recv() {
+            Ok(event) => {
+                if let RuntimeEvent::TaskUpdated { task } = event.unscoped() {
+                    if task["id"] == id {
+                        sent.push(task["reviewer"].clone());
+                    }
+                }
+            }
+            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {}
+            Err(_) => return sent,
+        }
+    }
+}
+
+/// stopped-review-card-says-so: after the person stopped the lead's summary nobody asks the lead, so
+/// the card doesn't say it waits for it, also on an open board and after a restart. Asked about the
+/// result again, the lead is named again.
+#[tokio::test]
+async fn a_card_whose_leads_summary_was_stopped_names_no_reviewer() {
+    let env = setup(true).await;
+    let (channel, ids) = team(&env, "stop-s6", &["Ld9", "Ck9"]).await;
+    let (lead, ck) = (&ids[0], &ids[1]);
+    let release = release_file("ld9-summary");
+    behave("Ld9", "", "On it. @Ck9 please check the parser.");
+    behave("Ld9", "res", &format!("WAIT:{}\nCk9 checked the parser.", release.display()));
+    behave("Ck9", "", "Parser checked.");
+    say_in(&env, &channel, "@Ld9 check the parser").await;
+    wait_for("the card in Review", || async { card_in_review(&env, lead, ck).await.is_some() }).await;
+    wait_for("the lead's summary turn", || async {
+        !prompts_of("Ld9", "res").is_empty() && env.state.turns.active_turns().iter().any(|t| &t.kwant_id == lead)
+    })
+    .await;
+    let card = card_in_review(&env, lead, ck).await.unwrap();
+    assert_eq!(missions::task_json(&env.state, &card).await["reviewer"]["name"], "Ld9", "it is about to be asked");
+
+    let mut rx = env.state.event_sender.subscribe();
+    let (s, v) = call(&env.app, "POST", "/api/chat/cancel", Some(json!({"channel_id": channel}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    settle(&env, &channel).await;
+    std::fs::write(&release, "").unwrap();
+    kwnt::server::delegation::forget_stopped_reviews();
+    let card = card_in_review(&env, lead, ck).await.expect("the card waits in Review");
+    assert_eq!(missions::task_json(&env.state, &card).await["reviewer"], Value::Null);
+    let sent = reviewers_sent(&mut rx, &card.id);
+    assert_eq!(sent.last(), Some(&Value::Null), "an open board shows it at once: {sent:?}");
+
+    let d = delegation_to(&env, lead, ck).await.unwrap();
+    assert!(missions::listener::lead_review_note(&env.state, &d, "Ck9").await.is_some(), "the lead is asked about it again");
+    assert_eq!(missions::task_json(&env.state, &card).await["reviewer"]["name"], "Ld9");
+    let sent = reviewers_sent(&mut rx, &card.id);
+    assert_eq!(sent.last().map(|r| r["name"].clone()), Some(json!("Ld9")), "an open board shows that too: {sent:?}");
+}
+
+/// `lead`'s review turn number `n` runs (its fake waits for a file); its turn id.
+async fn review_running(env: &Env, lead: &str, name: &str, n: usize) -> String {
+    let turn = || env.state.turns.active_turns().into_iter().find(|t| t.kwant_id == lead).map(|t| t.turn_id);
+    wait_for("the lead's review turn", || async { prompts_of(name, "review").len() == n && turn().is_some() }).await;
+    turn().expect("the review turn waits for its file")
+}
+
+/// The person presses Stop: `body` names the chat or the turn.
+async fn press_stop(env: &Env, body: Value) {
+    let (s, v) = call(&env.app, "POST", "/api/chat/cancel", Some(body)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+}
+
+/// Whether the person's Stop is kept on card `id`.
+async fn stop_on_card(env: &Env, id: &str) -> bool {
+    env.state.db.task_events(id, 500).await.unwrap().iter().any(|e| e.kind == "lead_review_stopped")
+}
+
+/// stopped-review-stays-stopped: the person stops the lead's review turn. No reminder starts it
+/// again, also after a restart, and the card names no reviewer, at once on an open board.
+#[tokio::test]
+async fn a_stopped_review_is_not_started_again() {
+    let env = setup(true).await;
+    let (channel, ids) = team(&env, "stop-v1", &["Ld10", "Ck10"]).await;
+    let (lead, ck) = (&ids[0], &ids[1]);
+    let release = release_file("ld10-review");
+    behave("Ld10", "", "On it. @Ck10 please check the parser.");
+    behave("Ld10", "review", &format!("WAIT:{}\nReviewed.", release.display()));
+    behave("Ck10", "", "Parser checked.");
+    say_in(&env, &channel, "@Ld10 check the parser").await;
+    review_running(&env, lead, "Ld10", 1).await;
+    let mut rx = env.state.event_sender.subscribe();
+    press_stop(&env, json!({"channel_id": channel})).await;
+    settle(&env, &channel).await;
+    std::fs::write(&release, "").unwrap();
+
+    let card = card_in_review(&env, lead, ck).await.expect("the card waits in Review for the person");
+    let sent = reviewers_sent(&mut rx, &card.id);
+    missions::listener::sweep_unreviewed(&env.state, Duration::ZERO).await;
+    settle(&env, &channel).await;
+    // kwnt restarts: the Stop is read from the card
+    kwnt::server::delegation::forget_stopped_reviews();
+    missions::listener::sweep_unreviewed(&env.state, Duration::ZERO).await;
+    settle(&env, &channel).await;
+    assert_eq!(prompts_of("Ld10", "review").len(), 1, "the stopped review isn't started again");
+    nothing_restarted(&env, &channel, "Ld10").await;
+    assert_eq!(missions::task_json(&env.state, &card).await["reviewer"], Value::Null);
+    assert_eq!(sent.last(), Some(&Value::Null), "an open board shows it at once: {sent:?}");
+}
+
+/// stopped-review-stays-stopped: the same for the first review of a card whose lead never heard the
+/// result (kwnt restarted before its turn), stopped by its own row's Stop, which names only the turn.
+#[tokio::test]
+async fn a_stopped_review_of_a_missed_card_is_not_started_again() {
+    let env = setup(true).await;
+    let (channel, ids) = team(&env, "stop-v2", &["Ld11", "Ck11"]).await;
+    let (lead, ck) = (&ids[0], &ids[1]);
+    let release = release_file("ld11-review");
+    behave("Ld11", "review", &format!("WAIT:{}\nReviewed.", release.display()));
+    let new = kwnt::db::threads::NewDelegation {
+        lead_kwant_id: lead.clone(),
+        specialist_kwant_id: ck.clone(),
+        origin_channel_id: Some(channel.clone()),
+        origin_kwant_id: None,
+        origin_thread_id: None,
+        team_id: None,
+        task: "Check the parser".into(),
+        title: "Parser check".into(),
+        continue_lead: true,
+        depth: 1,
+        follow_up_at: None,
+    };
+    let (_, d) = env.state.db.create_delegation(&new).await.unwrap();
+    assert!(env.state.db.finish_delegation(&d.id, "completed", None, None).await.unwrap());
+    missions::listener::on_delegation(&env.state, &d.id).await;
+    missions::listener::sweep_unreviewed(&env.state, Duration::ZERO).await;
+    let turn = review_running(&env, lead, "Ld11", 1).await;
+    press_stop(&env, json!({"turn_id": turn})).await;
+    settle(&env, &channel).await;
+    std::fs::write(&release, "").unwrap();
+
+    kwnt::server::delegation::forget_stopped_reviews();
+    missions::listener::sweep_unreviewed(&env.state, Duration::ZERO).await;
+    settle(&env, &channel).await;
+    assert_eq!(prompts_of("Ld11", "review").len(), 1, "the stopped review isn't started again");
+    let card = card_in_review(&env, lead, ck).await.expect("the card waits in Review for the person");
+    assert_eq!(missions::task_json(&env.state, &card).await["reviewer"], Value::Null);
+}
+
+/// stopped-review-stays-stopped: a Stop on the reminder. It was the last ask anyway, so what counts
+/// is that the card no longer says it waits for the lead.
+#[tokio::test]
+async fn a_card_whose_reminder_was_stopped_names_no_reviewer() {
+    let env = setup(true).await;
+    let (channel, ids) = team(&env, "stop-v3", &["Ld12", "Ck12"]).await;
+    let (lead, ck) = (&ids[0], &ids[1]);
+    let release = release_file("ld12-reminder");
+    behave("Ld12", "", "On it. @Ck12 please check the parser.");
+    behave("Ld12", "res", "Ck12 checked the parser.\\nDone: checked the parser against the brief.");
+    behave("Ck12", "", "Parser checked.");
+    say_in(&env, &channel, "@Ld12 check the parser").await;
+    wait_for("the lead's review turn", || async { !prompts_of("Ld12", "review").is_empty() }).await;
+    settle(&env, &channel).await;
+    let card = card_in_review(&env, lead, ck).await.expect("the fake lead never calls task_review");
+
+    behave("Ld12", "review", &format!("WAIT:{}\nReviewed.", release.display()));
+    missions::listener::sweep_unreviewed(&env.state, Duration::ZERO).await;
+    let turn = review_running(&env, lead, "Ld12", 2).await;
+    assert_eq!(missions::task_json(&env.state, &card).await["reviewer"]["name"], "Ld12", "it is being asked");
+    press_stop(&env, json!({"turn_id": turn})).await;
+    settle(&env, &channel).await;
+    std::fs::write(&release, "").unwrap();
+    assert_eq!(missions::task_json(&env.state, &card).await["reviewer"], Value::Null);
+    assert!(stop_on_card(&env, &card.id).await, "the Stop is kept on the card");
+}
+
+/// stopped-review-stays-stopped: the lead sent the work back, then the person stopped the review
+/// before its last sentence. The review was made, so the Stop isn't put on the card, and the fixed
+/// result is reviewed like any other.
+#[tokio::test]
+async fn a_card_sent_back_before_the_stop_gets_its_next_review() {
+    let env = setup(true).await;
+    let (channel, ids) = team(&env, "stop-v4", &["Ld13", "Ck13"]).await;
+    let (lead, ck) = (&ids[0], &ids[1]);
+    let (release, fixed) = (release_file("ld13-review"), release_file("ck13-fix"));
+    behave("Ld13", "", "On it. @Ck13 please check the parser.");
+    behave("Ld13", "res", "Ck13 checked the parser.\\nDone: checked the parser against the brief.");
+    behave("Ld13", "review", &format!("WAIT:{}\nReviewed.", release.display()));
+    behave("Ck13", "", "Parser checked.");
+    say_in(&env, &channel, "@Ld13 check the parser").await;
+    review_running(&env, lead, "Ld13", 1).await;
+    let card = card_in_review(&env, lead, ck).await.unwrap();
+
+    behave("Ck13", "", &format!("WAIT:{}\nParser fixed.", fixed.display()));
+    let scope = kwnt::server::continuity::SelfScope { kwant_id: lead.clone(), kwant_name: "Ld13".into(), ..Default::default() };
+    let args = json!({"task_id": card.id, "verdict": "fail", "evidence_ids": [], "note": "It has no test."});
+    let (out, refused) = missions::tools::call(&env.state, &scope, "task_review", &args).await;
+    assert!(!refused, "{out}");
+    wait_for("the fix at work", || async { status_to(&env, lead, ck).await == "running" }).await;
+    press_stop(&env, json!({"channel_id": channel})).await;
+    wait_for("the stopped review to end", || async { !env.state.turns.has_job(&channel) }).await;
+    std::fs::write(&release, "").unwrap();
+    assert!(!stop_on_card(&env, &card.id).await, "the lead had reviewed it: nothing holds the next review back");
+
+    std::fs::write(&fixed, "").unwrap();
+    wait_for("the review of the fix", || async { prompts_of("Ld13", "review").len() == 2 }).await;
+    settle(&env, &channel).await;
+    assert!(prompts_of("Ld13", "review")[1].contains("Parser fixed."), "it sees the new result");
+}
+
+/// stopped-review-stays-stopped: a review turn the silent-turn sweep cut off isn't the person's Stop:
+/// its one reminder still comes, and the card still waits for the lead.
+#[tokio::test]
+async fn a_review_that_went_silent_still_gets_its_reminder() {
+    let env = setup(true).await;
+    let (channel, ids) = team(&env, "stop-v5", &["Ld14", "Ck14"]).await;
+    let (lead, ck) = (&ids[0], &ids[1]);
+    let release = release_file("ld14-review");
+    behave("Ld14", "", "On it. @Ck14 please check the parser.");
+    behave("Ld14", "res", "Ck14 checked the parser.\\nDone: checked the parser against the brief.");
+    behave("Ld14", "review", &format!("WAIT:{}\nReviewed.", release.display()));
+    behave("Ck14", "", "Parser checked.");
+    say_in(&env, &channel, "@Ld14 check the parser").await;
+    let turn = review_running(&env, lead, "Ld14", 1).await;
+    assert_eq!(env.state.turns.cancel_lost(&turn), 1);
+    settle(&env, &channel).await;
+    std::fs::write(&release, "").unwrap();
+
+    let card = card_in_review(&env, lead, ck).await.expect("the card waits in Review");
+    assert!(!stop_on_card(&env, &card.id).await, "nobody pressed Stop");
+    assert_eq!(missions::task_json(&env.state, &card).await["reviewer"]["name"], "Ld14");
+    missions::listener::sweep_unreviewed(&env.state, Duration::ZERO).await;
+    wait_for("the reminder", || async { prompts_of("Ld14", "review").len() == 2 }).await;
+    settle(&env, &channel).await;
+}
+
+/// `lead`'s summary turn runs (its fake waits for a file); its turn id.
+async fn summary_running(env: &Env, lead: &str, name: &str) -> String {
+    let turn = || env.state.turns.active_turns().into_iter().find(|t| t.kwant_id == lead).map(|t| t.turn_id);
+    wait_for("the lead's summary turn", || async { !prompts_of(name, "res").is_empty() && turn().is_some() }).await;
+    turn().expect("the summary turn waits for its file")
+}
+
+/// a-stop-means-the-persons-stop: the lead's summary hands the next work to a teammate, and the
+/// review after it runs. The team chat, its lead and that teammate, and the review's turn.
+async fn a_hand_off_waits_behind_the_review(env: &Env, n: &str) -> (String, String, String, String) {
+    let [ld, ck, zd] = ["Ld", "Ck", "Zd"].map(|b| format!("{b}{n}"));
+    let (channel, ids) = team(env, &format!("stop-w{n}"), &[&ld, &ck, &zd]).await;
+    behave(&ld, "", &format!("On it. @{ck} please check the parser."));
+    behave(&ld, "res", &format!("{ck} checked the parser.\\n@{zd} please write the release note."));
+    behave(&ld, "review", &format!("WAIT:{}\nReviewed.", release_file(&format!("ld{n}-review")).display()));
+    behave(&ck, "", "Parser checked.");
+    say_in(env, &channel, &format!("@{ld} check the parser")).await;
+    let turn = review_running(env, &ids[0], &ld, 1).await;
+    assert_eq!(status_to(env, &ids[0], &ids[2]).await, "", "the hand-off waits for the review to end");
+    (channel, ids[0].clone(), ids[2].clone(), turn)
+}
+
+/// The person stops that review with `stop` (made from the chat and the turn): the teammate gets
+/// nothing, no turn follows, and the chat has the line that they stopped it.
+async fn a_stop_on_the_review_holds_the_hand_off(n: &str, stop: fn(&str, &str) -> Value) {
+    let env = setup(true).await;
+    let (channel, lead, zd, turn) = a_hand_off_waits_behind_the_review(&env, n).await;
+    press_stop(&env, stop(&channel, &turn)).await;
+    settle(&env, &channel).await;
+    std::fs::write(release_file(&format!("ld{n}-review")), "").unwrap();
+    assert_eq!(status_to(&env, &lead, &zd).await, "", "the person stopped the review, yet its lead handed the next work on");
+    assert_eq!(all_prompts_of(&format!("Zd{n}")), 0);
+    nothing_restarted(&env, &channel, &format!("Ld{n}")).await;
+    assert!(messages(&env, &channel).await.iter().any(|m| m.text == kwnt::server::routes::STOPPED_BY_PERSON), "the chat says they stopped it");
+}
+
+#[tokio::test]
+async fn a_chats_stop_on_the_review_holds_the_next_hand_off() {
+    a_stop_on_the_review_holds_the_hand_off("15", |channel, _| json!({"channel_id": channel})).await;
+}
+
+#[tokio::test]
+async fn a_rows_stop_on_the_review_holds_the_next_hand_off() {
+    a_stop_on_the_review_holds_the_hand_off("16", |_, turn| json!({"turn_id": turn})).await;
+}
+
+/// a-stop-means-the-persons-stop: the same in the lead's direct chat, whose Stop names the running
+/// turn. An @mention hands nothing on there; what would follow is a keep-going turn.
+#[tokio::test]
+async fn a_direct_chats_stop_on_the_review_starts_no_keep_going_turn() {
+    let env = setup(true).await;
+    let (lead, ck) = (add_bot(&env, "Ld17").await, add_bot(&env, "Ck17").await);
+    let release = release_file("ld17-review");
+    behave("Ld17", "res", "Ck17 checked the parser. The release note is next.");
+    behave("Ld17", "review", &format!("WAIT:{}\nReviewed.", release.display()));
+    behave("Ck17", "", "Parser checked.");
+    let task = json!({"lead_kwant_id": lead, "specialist_kwant_id": ck, "task": "Check the parser", "title": "Parser check", "kwant_id": lead});
+    let (s, v) = call(&env.app, "POST", "/api/delegations", Some(task)).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{v}");
+    let turn = review_running(&env, &lead, "Ld17", 1).await;
+    press_stop(&env, json!({"kwant_id": lead, "turn_id": turn})).await;
+    settle(&env, &lead).await;
+    std::fs::write(&release, "").unwrap();
+    nothing_restarted(&env, &lead, "Ld17").await;
+    let card = card_in_review(&env, &lead, &ck).await.expect("the card waits in Review for the person");
+    assert!(stop_on_card(&env, &card.id).await);
+}
+
+/// a-stop-means-the-persons-stop: a review that went silent holds nothing back, as before.
+#[tokio::test]
+async fn a_review_that_went_silent_lets_the_next_hand_off_go() {
+    let env = setup(true).await;
+    let (_, lead, zd, turn) = a_hand_off_waits_behind_the_review(&env, "18").await;
+    assert_eq!(env.state.turns.cancel_lost(&turn), 1);
+    wait_for("the next hand-off", || async { !status_to(&env, &lead, &zd).await.is_empty() }).await;
+}
+
+/// a-stop-means-the-persons-stop: `end` ended the lead's summary, not the person. The cards aren't
+/// kept as stopped: once the turn is over the sweep asks the lead for its review, then reminds once.
+async fn a_summary_you_didnt_stop_gets_its_review(n: &str, end: fn(&Env, &str, &str) -> usize) {
+    let env = setup(true).await;
+    let [ld, ck] = ["Ld", "Ck"].map(|b| format!("{b}{n}"));
+    let (channel, ids) = team(&env, &format!("stop-u{n}"), &[&ld, &ck]).await;
+    let release = release_file(&format!("ld{n}-summary"));
+    behave(&ld, "", &format!("On it. @{ck} please check the parser."));
+    behave(&ld, "res", &format!("WAIT:{}\n{ck} checked the parser.", release.display()));
+    behave(&ck, "", "Parser checked.");
+    say_in(&env, &channel, &format!("@{ld} check the parser")).await;
+    wait_for("the card in Review", || async { card_in_review(&env, &ids[0], &ids[1]).await.is_some() }).await;
+    let turn = summary_running(&env, &ids[0], &ld).await;
+    // Never beside the turn that still runs
+    missions::listener::sweep_unreviewed(&env.state, Duration::ZERO).await;
+    assert!(end(&env, &channel, &turn) > 0);
+    settle(&env, &channel).await;
+    std::fs::write(&release, "").unwrap();
+    assert!(prompts_of(&ld, "review").is_empty(), "nothing follows the ended turn by itself");
+    let card = card_in_review(&env, &ids[0], &ids[1]).await.expect("the card waits in Review");
+    assert!(!stop_on_card(&env, &card.id).await, "the person didn't press Stop");
+    assert_eq!(missions::task_json(&env.state, &card).await["reviewer"]["name"], ld.as_str());
+
+    // One review, one reminder, then nothing more
+    for asks in [1, 2, 2] {
+        missions::listener::sweep_unreviewed(&env.state, Duration::ZERO).await;
+        wait_for("the lead's review turn", || async { prompts_of(&ld, "review").len() >= asks }).await;
+        settle(&env, &channel).await;
+        assert_eq!(prompts_of(&ld, "review").len(), asks);
+    }
+    let reviews = prompts_of(&ld, "review");
+    // The date stands above the request in every prompt
+    let reminds = |prompt: &str| prompt.contains("Reminder: the result on");
+    assert!(reviews[0].contains("A task you handed out") && !reminds(&reviews[0]) && reminds(&reviews[1]), "{reviews:?}");
+    nothing_restarted(&env, &channel, &ld).await;
+}
+
+#[tokio::test]
+async fn a_summary_that_went_silent_gets_its_review() {
+    a_summary_you_didnt_stop_gets_its_review("19", |env, _, turn| env.state.turns.cancel_lost(turn)).await;
+}
+
+/// What a bot's call of the chat's Stop does (`routes::stop_turns`).
+#[tokio::test]
+async fn a_summary_a_bot_stopped_gets_its_review() {
+    a_summary_you_didnt_stop_gets_its_review("20", |env, channel, _| env.state.turns.cancel(Some(channel))).await;
+}
+
+/// a-stop-means-the-persons-stop: the space (or only the chat, by deleting its team) is archived
+/// during the lead's summary. The sweep asks nobody there, and asks once it is restored.
+async fn an_archive_during_the_summary(n: &str, whole_space: bool) {
+    let env = setup(true).await;
+    let [ld, ck] = ["Ld", "Ck"].map(|b| format!("{b}{n}"));
+    let ok = |method: &'static str, uri: String, body: Option<Value>| {
+        let app = env.app.clone();
+        async move {
+            let (s, v) = call(&app, method, &uri, body).await;
+            assert!(s.is_success(), "{method} {uri}: {s} {v}");
+            v
+        }
+    };
+    let id = |v: &Value| v["id"].as_str().unwrap().to_string();
+    let space = id(&ok("POST", "/api/spaces".into(), Some(json!({"name": "Side", "this_machine_enabled": true}))).await);
+    let mut ids = Vec::new();
+    for name in [&ld, &ck] {
+        let bot = json!({"name": name, "title": "Specialist", "persona_prompt": "", "avatar_sprite": "default", "driver_type": "cli", "preferred_model": "claude"});
+        ids.push(id(&ok("POST", format!("/api/kwants?space={space}"), Some(bot)).await));
+    }
+    let name = format!("stop-x{n}");
+    let team = id(&ok("POST", format!("/api/teams?space={space}"), Some(json!({"name": name, "lead_kwant_id": ids[0], "member_kwants": ids}))).await);
+    let channels = ok("GET", format!("/api/channels?space={space}"), None).await;
+    let channel = id(channels.as_array().unwrap().iter().find(|c| c["name"] == format!("team-{name}").as_str()).unwrap());
+
+    let release = release_file(&format!("ld{n}-summary"));
+    behave(&ld, "", &format!("On it. @{ck} please check the parser."));
+    behave(&ld, "res", &format!("WAIT:{}\n{ck} checked the parser.", release.display()));
+    behave(&ck, "", "Parser checked.");
+    say_in(&env, &channel, &format!("@{ld} check the parser")).await;
+    wait_for("the card in Review", || async { card_in_review(&env, &ids[0], &ids[1]).await.is_some() }).await;
+    summary_running(&env, &ids[0], &ld).await;
+    let (archive, restore) = match whole_space {
+        true => {
+            let set = |archived: bool| ("PATCH", format!("/api/spaces/{space}"), Some(json!({"archived": archived})));
+            (set(true), set(false))
+        }
+        false => (("DELETE", format!("/api/teams/{team}"), None), ("POST", format!("/api/channels/{channel}/restore"), None)),
+    };
+    ok(archive.0, archive.1, archive.2).await;
+    settle(&env, &channel).await;
+    std::fs::write(&release, "").unwrap();
+    missions::listener::sweep_unreviewed(&env.state, Duration::ZERO).await;
+    settle(&env, &channel).await;
+    let card = card_in_review(&env, &ids[0], &ids[1]).await.expect("the card waits in Review");
+    assert_eq!(missions::listener::review_asks(&env.state, &card.id).await.0, 0, "nobody is asked in an archive");
+
+    ok(restore.0, restore.1, restore.2).await;
+    missions::listener::sweep_unreviewed(&env.state, Duration::ZERO).await;
+    wait_for("the review after the restore", || async { prompts_of(&ld, "review").len() == 1 }).await;
+    settle(&env, &channel).await;
+}
+
+#[tokio::test]
+async fn a_space_archived_during_the_summary_gets_its_review_once_restored() {
+    an_archive_during_the_summary("21", true).await;
+}
+
+#[tokio::test]
+async fn a_chat_archived_during_the_summary_gets_its_review_once_restored() {
+    an_archive_during_the_summary("22", false).await;
 }
 
 /// (A) No Stop: the lead's summary is posted and its review turn runs after it, as before.

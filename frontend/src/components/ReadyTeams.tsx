@@ -26,6 +26,7 @@ import {
   botApps,
   composioGap,
   plural,
+  routinesOf,
   teamsApi,
   undoWindowOver,
   type CreatedFrom,
@@ -320,7 +321,8 @@ export const ReadyTeamsProvider: React.FC<ReadyTeamsProviderProps> = ({ space, b
     const added = r.bots.filter((b) => !b.existing).length;
     const parts = [plural(added, 'bot')];
     if (r.skills.length) parts.push(plural(r.skills.length, 'skill'));
-    if (r.routine) parts.push('1 routine (off)');
+    const routines = routinesOf(r).length;
+    if (routines) parts.push(`${plural(routines, 'routine')} (off)`);
     const text = `Created @${handle}: ${parts.join(', ')}.`;
     setToast((x) => ({ text, team: { id: r.team.id, name: handle }, n: (x?.n ?? 0) + 1 }));
     // 32r: the template is used here now; the catalogue's used_in_space hides its tile.
@@ -415,7 +417,7 @@ export const ReadyTeamsProvider: React.FC<ReadyTeamsProviderProps> = ({ space, b
           handle={confirm.info.removes.handle || confirm.team.name}
           botNames={confirm.info.removes.bots}
           skills={confirm.info.removes.skills}
-          routine={confirm.info.removes.routines > 0}
+          routines={confirm.info.removes.routines}
           messages={confirm.info.chat_messages}
           teamName={confirm.team.name}
           archivedChat={confirm.info.archived_chat}

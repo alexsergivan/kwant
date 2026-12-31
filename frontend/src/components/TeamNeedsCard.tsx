@@ -318,7 +318,8 @@ export const UndoTeamConfirm: React.FC<{
   handle: string;
   botNames: string[];
   skills: number;
-  routine: boolean;
+  /** Every routine of the team's new bots. The server doesn't say which are on, so the line can't say "(off)". */
+  routines: number;
   messages: number;
   /** The team's name: only for a server older than 0.7.6 that doesn't send `archivedChat`. */
   teamName: string;
@@ -336,7 +337,7 @@ export const UndoTeamConfirm: React.FC<{
   error?: string | null;
   onKeep: () => void;
   onUndo: () => void;
-}> = ({ label, handle, botNames, skills, routine, messages, teamName, archivedChat, alsoIn = [], editedSkills = [], busy, error, onKeep, onUndo }) => {
+}> = ({ label, handle, botNames, skills, routines, messages, teamName, archivedChat, alsoIn = [], editedSkills = [], busy, error, onKeep, onUndo }) => {
   const archivedAs = archivedChatLine(archivedChat, messages, teamName);
   const phone = useMedia(PHONE_QUERY);
   const ref = useRef<HTMLDivElement>(null);
@@ -361,13 +362,13 @@ export const UndoTeamConfirm: React.FC<{
           Undo the {label} team?
         </h3>
         <div id="undo-team-b" className="mt-2 text-ui leading-[19px] text-zinc-300">
-          <p>This removes everything the template made:</p>
+          <p>This removes the team and what its bots have:</p>
           <ul className="mt-1.5 ml-4 list-disc space-y-0.5">
             <li>
               {plural(botNames.length, 'bot')}: {botNames.join(', ')}
             </li>
             <li>{plural(skills, 'skill')}</li>
-            {routine && <li>1 routine (off)</li>}
+            {routines > 0 && <li>{plural(routines, 'routine')}</li>}
             <li>the @{handle} handle</li>
           </ul>
           {alsoIn.map((a) => (
@@ -397,7 +398,7 @@ export const UndoTeamConfirm: React.FC<{
           <button ref={keep} type="button" onClick={onKeep} disabled={busy} className={`${b} px-3.5 rounded-lg border border-zinc-700 text-ui text-zinc-100 hover:bg-ink/5 ${FOCUS}`}>
             Keep the team
           </button>
-          <button type="button" onClick={onUndo} disabled={busy} className={`${b} inline-flex items-center justify-center gap-2 px-3.5 rounded-lg bg-bad-soft hover:bg-bad/25 text-white text-ui font-medium disabled:opacity-60 ${FOCUS}`}>
+          <button type="button" onClick={onUndo} disabled={busy} className={`${b} inline-flex items-center justify-center gap-2 px-3.5 rounded-lg bg-bad-soft text-bad border border-transparent hover:border-bad text-ui font-medium disabled:opacity-60 ${FOCUS}`}>
             {busy && <Loader2 size={14} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />}
             Undo team
           </button>

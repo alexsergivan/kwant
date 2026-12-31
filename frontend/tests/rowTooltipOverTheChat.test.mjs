@@ -28,7 +28,8 @@ describe('a sidebar row’s tooltip', { skip }, () => {
   let browser, app, page, moving, phone, tablet;
   before(async () => {
     assert.ok(chrome, 'no Chrome or Chromium on this computer: set CHROMIUM to its path');
-    [app, browser] = await Promise.all([buildApp(), chromium.launch({ executablePath: chrome, args: ['--no-sandbox'] })]);
+    browser = await chromium.launch({ executablePath: chrome, args: ['--no-sandbox'] }); // first, so that it is closed when the build fails
+    app = await buildApp();
     const touch = { newContext: (o) => browser.newContext({ ...o, hasTouch: true }) };
     [page, moving, phone, tablet] = await Promise.all([[browser, { width: 1440 }], [browser, { width: 1440, motion: true }], [touch, { width: 390, height: 844 }], [touch, { width: 1366, height: 1024 }]]
       .map(([b, o]) => openApp(b, app, { chat: 'ann', api, ...o })));
@@ -235,6 +236,24 @@ describe('a sidebar row’s tooltip', { skip }, () => {
     await row('ben').hover();
     await shown();
     assert.equal(await motion(page), null);
+  });
+
+  test('with reduced motion its words are there as soon as its box is', async () => {
+    for (const open of [() => row('cleo').hover(), () => tabTo('cleo')]) {
+      await calm();
+      // Read in the page the moment it is added: a frame later is too late to see an empty box
+      await page.evaluate(() => {
+        window.firstLook = new Promise((done) => new MutationObserver((_, watch) => {
+          const t = document.querySelector('[data-row-tip]');
+          if (!t) return;
+          watch.disconnect();
+          done({ box: getComputedStyle(t).visibility, words: t.innerText.replace(/\s+/g, ' ') });
+        }).observe(document.body, { childList: true }));
+      });
+      await open();
+      await shown();
+      assert.deepEqual(await page.evaluate(() => window.firstLook), { box: 'visible', words: `Cleo · Stopped · 11:53 AM ${sentence('Cleo')}` });
+    }
   });
 
   test('a tap opens the chat and leaves no tooltip over it', async () => {

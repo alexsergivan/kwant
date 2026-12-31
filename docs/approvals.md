@@ -222,6 +222,25 @@ isn't surely a path or a readable address is called "an unclear address". The wo
 name in `HIDES_STEPS` needs its words there too. The small "Waiting for your OK" card with a reason has
 "Show details".
 
+## "Yes, and don't ask again" on a question
+
+This allows no tool. A bot that asks (`ask_user`) before it updates something already public can say
+what in the optional `update` field: `{name, address, yes_choice, tests}`. After two yeses in a row
+for the same address, tapped on the card in the same team (or, outside a team, to the same bot), the
+next card's `meta` has an `offer`. `POST /api/questions/:id/answer` with `{"choice", "always": true}`
+then answers it and saves the standing yes, or neither (`409` with `code: "standing_yes_refused"`,
+and the card stays open). It is kept as kind `update` in `always_allowed_team_risks` or
+`always_allowed_risks`, listed and taken back like the others.
+
+From then on the bot still asks, and kwant answers with one line in the chat (`kind:
+"standing_yes_used"`): no card and no notification. kwant can't check the address, nor most tests: it
+goes by what the bot says, so the line shows the address and what the bot said about the tests.
+A standing yes ends 30 days after the tap. The person is asked as before when it costs money
+or can't be undone, the bot (or a check of kwant's own) says a test failed or didn't finish, kwant holds a push the question names, it was used
+5 times in 24 hours, or the turn is a customer's, a guest's or one kwant started by itself. Where the
+person's yes on a bot's card finishes a step of a project, kwant's answer doesn't. The rules are in
+`src/server/standing_yes.rs`.
+
 ## A no stays a no
 
 When the person presses Deny, the bot is told not to try it again or another way, and for the

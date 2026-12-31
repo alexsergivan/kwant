@@ -61,7 +61,10 @@ export interface TeamTemplate {
   needs: TemplateNeed[];
   never: string[];
   skills: TemplateSkill[];
+  /** The first routine; read `routinesOf`, which has them all. */
   routine: TemplateRoutine | null;
+  /** api.md §1: every routine, only when there are two or more. */
+  routines?: TemplateRoutine[];
   first_prompts: string[];
   used_in_space?: boolean;
 }
@@ -135,6 +138,8 @@ export interface CreatedTeam {
   bots: { key: string; id: string; name: string; preset: string; lead: boolean; existing: boolean }[];
   skills: { id: string; name: string; owner_id: string }[];
   routine: { id: string; name: string; enabled: boolean } | null;
+  /** api.md §3: every routine made, only when there are two or more. */
+  routines?: { id: string; name: string; enabled: boolean }[];
   undo_until: string;
 }
 
@@ -448,17 +453,25 @@ export function resolveClashes(bots: { key: string; name: string }[], handle: st
   return { names, notes, handle: h, handleNote: h !== handle ? `@${handle} is taken here, so this team is @${h}.` : null };
 }
 
-/** "3 bots · 2 skills · 1 routine, off" */
-export function summaryLine(t: Pick<TeamTemplate, 'bots' | 'skills' | 'routine'>, bots = t.bots.length): string {
+/** Every routine of a template or a created team: `routines` (sent only for two or more), else the one `routine`. */
+export function routinesOf<R>(x: { routine?: R | null; routines?: R[] | null }): R[] {
+  if (x.routines?.length) return x.routines;
+  return x.routine ? [x.routine] : [];
+}
+
+/** "3 bots · 2 skills · 3 routines, off" */
+export function summaryLine(t: Pick<TeamTemplate, 'bots' | 'skills' | 'routine' | 'routines'>, bots = t.bots.length): string {
   const parts = [plural(bots, 'bot'), plural(t.skills.length, 'skill')];
-  if (t.routine) parts.push('1 routine, off');
+  const routines = routinesOf(t).length;
+  if (routines) parts.push(`${plural(routines, 'routine')}, off`);
   return parts.join(' · ');
 }
 
-/** "3 bots, 2 skills and 1 routine (off)" */
-export function summaryProse(t: Pick<TeamTemplate, 'bots' | 'skills' | 'routine'>, bots = t.bots.length): string {
+/** "3 bots, 2 skills and 3 routines". The setup card stays after a routine is turned on, so it can't say "(off)". */
+export function summaryProse(t: Pick<TeamTemplate, 'bots' | 'skills' | 'routine' | 'routines'>, bots = t.bots.length): string {
   const parts = [plural(bots, 'bot'), plural(t.skills.length, 'skill')];
-  if (t.routine) parts.push('1 routine (off)');
+  const routines = routinesOf(t).length;
+  if (routines) parts.push(plural(routines, 'routine'));
   return parts.length === 3 ? `${parts[0]}, ${parts[1]} and ${parts[2]}` : parts.join(' and ');
 }
 

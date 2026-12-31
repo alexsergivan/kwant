@@ -35,11 +35,18 @@ import {
 import { ModernAvatar } from '../ModernAvatar';
 import { PixelMoon, PixelStar } from './TodayPage';
 import { CalendarHelpSheet } from './CalendarHelpSheet';
+import { NeedsBitwarden } from '../LooseEndsView';
+import { useFocusAfterRender } from '../../focusAfterRender';
+import { useFocusOnCard } from '../../useSaveGate';
 import { LG_QUERY } from '../../layout';
 import { useMedia } from '../../useMedia';
 import { lifeStore } from '../../life/lifeStore';
 import {
+  CALENDAR_SAVE_WHY,
+  CALENDAR_STAYS,
   CALENDAR_WHY,
+  CONTACTS_SAVE_WHY,
+  CONTACTS_STAY,
   LIFE_KINDS,
   LIFE_KIND_LABELS,
   LifeApiError,
@@ -371,16 +378,26 @@ export function LifeSettings({ spaceId, phone, onOpenExport }: LifeSettingsProps
 
 type SourceRowProps = { spaceId: string; sources: LifeSource[]; setSources: React.Dispatch<React.SetStateAction<LifeSource[]>>; readOnly: boolean; onError: (e: unknown) => void };
 
+/** What the server wants decided (or unlocked) before it keeps a source here; null for every other refusal. */
+type SaveAsk = { locked: boolean; canAccept: boolean };
+const saveAsk = (err: unknown): SaveAsk | null =>
+  err instanceof LifeApiError && (err.needsBitwarden || err.locked) ? { locked: err.locked, canAccept: err.canAccept } : null;
+
 function CalendarRow({ spaceId, sources, setSources, phone, readOnly, onError }: SourceRowProps & { phone: boolean }) {
   const cal = sources.find((x) => x.kind === 'ics');
   const [link, setLink] = useState('');
   const [why, setWhy] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [help, setHelp] = useState(false);
+  const [ask, setAsk] = useState<SaveAsk | null>(null);
+  const form = useRef<HTMLFormElement>(null);
+  const focusAfterRender = useFocusAfterRender();
+  useFocusOnCard(form, ask && '[data-needs-bitwarden]');
   const id = useId();
 
-  const add = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const add = async (e?: React.FormEvent, accept = false) => {
+    e?.preventDefault();
+    setAsk(null);
     const c = checkCalendarLink(link);
     if (!c.ok) {
       setWhy(CALENDAR_WHY[c.why]);
@@ -389,12 +406,14 @@ function CalendarRow({ spaceId, sources, setSources, phone, readOnly, onError }:
     setBusy(true);
     setWhy(null);
     try {
-      const src = await lifeSettingsSource.addSource(spaceId, { kind: 'ics', url: c.url });
+      const src = await lifeSettingsSource.addSource(spaceId, { kind: 'ics', url: c.url, ...(accept && { accept_risk: true as const }) });
       setSources((xs) => [...xs.filter((x) => x.id !== src.id), src]);
       setLink('');
     } catch (err) {
       // The server's refusal (public_only, not a calendar) is shown under the field, in its words.
-      if (err instanceof LifeApiError && err.status !== 403) setWhy(err.message);
+      const wants = saveAsk(err);
+      if (wants) setAsk(wants);
+      else if (err instanceof LifeApiError && err.status !== 403) setWhy(err.message);
       else onError(err);
     } finally {
       setBusy(false);
@@ -435,7 +454,7 @@ function CalendarRow({ spaceId, sources, setSources, phone, readOnly, onError }:
       <span aria-hidden className="shrink-0 self-start pt-0.5 text-muted">
         <CalendarDays size={16} />
       </span>
-      <form onSubmit={add} className="min-w-0 flex-1" noValidate>
+      <form ref={form} onSubmit={add} className="min-w-0 flex-1" noValidate>
         <label htmlFor={`${id}-link`} className="block text-ui font-medium text-ink">
           Add your calendar link
         </label>
@@ -462,8 +481,13 @@ function CalendarRow({ spaceId, sources, setSources, phone, readOnly, onError }:
           </button>
         </div>
         <p id={`${id}-hint`} className={`mt-1 text-meta ${why ? 'text-bad' : 'text-muted'}`} role={why ? 'alert' : undefined}>
-          {why ?? 'kwant only reads it, every 30 minutes, and keeps it locked away. Remove it any time.'}
+          {why ?? (ask ? 'kwant only reads it, every 30 minutes. Remove it any time.' : 'kwant only reads it, every 30 minutes, and keeps it locked away. Remove it any time.')}
         </p>
+        {ask && (
+          <div className="mt-2">
+            <NeedsBitwarden message={CALENDAR_SAVE_WHY} stays={CALENDAR_STAYS} locked={ask.locked} canAccept={ask.canAccept} onReady={(accept) => void add(undefined, accept)} onCancel={() => (setAsk(null), focusAfterRender(() => form.current?.querySelector('input')))} />
+          </div>
+        )}
         <button type="button" onClick={() => setHelp(true)} className="mt-1 min-h-[44px] text-meta font-medium text-ink underline decoration-hairline-strong underline-offset-2 hover:decoration-current md:min-h-0" data-calendar-help-open>
           Where do I find my calendar link?
         </button>
@@ -478,24 +502,36 @@ function ContactsRow({ spaceId, sources, setSources, readOnly, onError }: Source
   const file = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [why, setWhy] = useState<string | null>(null);
+  const [ask, setAsk] = useState<(SaveAsk & { text: string; name: string }) | null>(null);
+  const choice = useRef<HTMLDivElement>(null);
+  const addFile = useRef<HTMLButtonElement>(null);
+  const focusAfterRender = useFocusAfterRender();
+  useFocusOnCard(choice, ask && '[data-needs-bitwarden]');
 
   const pick = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0];
     e.target.value = '';
     if (!f) return;
     setWhy(null);
+    setAsk(null);
     const text = f.size <= 5 * 1024 * 1024 ? await f.text() : '';
     const bad = checkVcard(f.name, f.size, text);
     if (bad) {
       setWhy(bad);
       return;
     }
+    await add(text, f.name);
+  };
+  const add = async (text: string, name: string, accept = false) => {
     setBusy(true);
+    setAsk(null);
     try {
-      const src = await lifeSettingsSource.addSource(spaceId, { kind: 'vcard', text, name: f.name });
+      const src = await lifeSettingsSource.addSource(spaceId, { kind: 'vcard', text, name, ...(accept && { accept_risk: true as const }) });
       setSources((xs) => [...xs.filter((x) => x.kind !== 'vcard'), src]);
     } catch (err) {
-      if (err instanceof LifeApiError && err.status !== 403) setWhy(err.message);
+      const wants = saveAsk(err);
+      if (wants) setAsk({ ...wants, text, name });
+      else if (err instanceof LifeApiError && err.status !== 403) setWhy(err.message);
       else onError(err);
     } finally {
       setBusy(false);
@@ -515,6 +551,7 @@ function ContactsRow({ spaceId, sources, setSources, readOnly, onError }: Source
   };
 
   return (
+    <>
     <Row
       icon={<BookUser size={16} />}
       title="Contacts"
@@ -527,11 +564,17 @@ function ContactsRow({ spaceId, sources, setSources, readOnly, onError }: Source
           Remove
         </button>
       ) : (
-        <button type="button" onClick={() => file.current?.click()} disabled={readOnly || busy} className="kw-button kw-button-quiet kw-button-edge shrink-0 min-h-[44px] md:min-h-0">
+        <button ref={addFile} type="button" onClick={() => file.current?.click()} disabled={readOnly || busy} className="kw-button kw-button-quiet kw-button-edge shrink-0 min-h-[44px] md:min-h-0">
           {busy ? <Loader2 size={14} className="animate-spin motion-reduce:animate-none" aria-hidden /> : null} Add file
         </button>
       )}
     </Row>
+    {ask && (
+      <div ref={choice} className="border-b border-hairline px-4 py-3" data-life-contacts-ask>
+        <NeedsBitwarden message={CONTACTS_SAVE_WHY} stays={CONTACTS_STAY} locked={ask.locked} canAccept={ask.canAccept} onReady={(accept) => void add(ask.text, ask.name, accept)} onCancel={() => (setAsk(null), focusAfterRender(() => addFile.current))} />
+      </div>
+    )}
+    </>
   );
 }
 
