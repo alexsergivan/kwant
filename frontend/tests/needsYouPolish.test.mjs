@@ -38,6 +38,12 @@ const channelRow = (d, name = 'general') => [...d.querySelectorAll('button')].fi
 const cls = (el) => el.getAttribute('class').split(/\s+/);
 const borderW = (el) => (cls(el).includes('border') ? 1 : 0);
 const here = (d) => [...d.querySelectorAll('[aria-current="page"]')];
+/** Exactly one is lit, and it is `el`. Not deepEqual: in plain HTML like this, that finds any two elements of the same kind equal. */
+const onlyHere = (d, el) => {
+  const lit = here(d);
+  assert.equal(lit.length, 1);
+  assert.equal(lit[0], el);
+};
 
 test('(2) the channel row keeps a 1 px border lit or not, so leaving the chat moves nothing below it', () => {
   const onChannel = { selectedId: 'c1', isChannel: true };
@@ -59,23 +65,23 @@ test('(2) the channel row keeps a 1 px border lit or not, so leaving the chat mo
 
 test('(3) exactly one aria-current="page": the lit channel, team or bot row in a chat, the Needs you row on Inbox', () => {
   const ch = doc({ selectedId: 'c1', isChannel: true, onChat: true });
-  assert.deepEqual(here(ch), [channelRow(ch)]);
+  onlyHere(ch, channelRow(ch));
   assert.equal(channelRow(ch, 'random').getAttribute('aria-current'), null);
 
   // aria-current sits on the row's one real button, not the data-team-row/data-bot-row div around it
   // (Pixel's FIX on #1186: that div isn't focusable or clickable, so it isn't what's "current").
   const tm = doc({ teams: [team], channels: [], selectedId: 't1', selectedTeamId: 't1', isChannel: true, onChat: true });
-  assert.deepEqual(here(tm), [tm.querySelector('[data-team-row="t1"] > button')]);
+  onlyHere(tm, tm.querySelector('[data-team-row="t1"] > button'));
 
   const bt = doc({ selectedId: 'iri', onChat: true });
-  assert.deepEqual(here(bt), [bt.querySelector('[data-bot-row="iri"] > button')]);
+  onlyHere(bt, bt.querySelector('[data-bot-row="iri"] > button'));
 
   // new-look-shell B1: no pinned copy any more; a bot that needs you is listed once, and that row says "here"
   const ask = { kwant: kwants[1], rank: 1, line: 'Wants your OK', item: { kind: 'approval', id: 'a-pix', kwant_id: 'pix', kwant_name: 'pix',
     title: 'Deploy', summary: '', status: 'waiting', timestamp: new Date().toISOString(), link: {} } };
   const pinned = doc({ selectedId: 'pix', onChat: true, attention: [ask] });
   assert.equal(pinned.querySelector('[data-pin-row]'), null, 'no pinned copy');
-  assert.deepEqual(here(pinned), [pinned.querySelector('[data-bot-row="pix"] > button')]);
+  onlyHere(pinned, pinned.querySelector('[data-bot-row="pix"] > button'));
 
   const inbox = doc({ selectedId: 'c1', isChannel: true, onChat: false, inboxActive: true });
   const h = here(inbox);

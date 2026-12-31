@@ -69,6 +69,9 @@ const RULED_GUIDE = /\bAsk (?:me|anything) about kwant\b|\byour kwant guide\b|\b
 // version in its server rows and the too-old line ("{server}, kwant {version}", "{server} runs kwant {version}").
 const RULED_MOVE = /^, kwant\s*$|\bruns kwant\s*$/g;
 
+// Connect email's reason line (packs-ask-for-mail-bots-can-read): Mira's words name kwant, the program that can't read the app list.
+const RULED_MAIL = /\bso kwant can’t see which apps are connected\b/g;
+
 // Review runs elsewhere (review-runs-elsewhere, Oleks Dec 7 "kwant tries another reviewer itself"; errors-said-once
 // mockup 02): kwant, the program that picks the reviewer, is the subject of the moved-review line "so kwant moved it
 // to …". The row itself says "Couldn't run here. Tried …" with no kwant. RAW_REVIEW_ERROR in src/dev/prepushFixtures.ts
@@ -114,6 +117,9 @@ const RULED_WORK = /\bChecked by kwant\b|\bkwant checked it\b/g;
 const RULED_START = /^kwant isn’t answering\./g;
 // 15 seconds without an answer to a sign-in (Mira's autonomy/sign-in-link-says-no-answer/design-check.md, A, B and C): the same.
 const RULED_UNANSWERED = /^kwant hasn’t answered (?:this sign-in link yet\. (?:It may be used up|Open it again),|yet\. Press Continue to send the access token again\.$)/g;
+// A goal held by an earlier fix attempt (Mira's autonomy/held-goal-says-so/design-check.md, the two exact sentences):
+// kwant, the program that reads the attempt and starts fixes, is the one that can't read it and keeps trying.
+const RULED_HELD = /^No new fix for now: kwant can’t read an earlier fix attempt\b/g;
 
 export function findBareWording() {
   const hits = [];
@@ -125,7 +131,7 @@ export function findBareWording() {
       else if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) s = node.text;
       else if (ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) s = node.text;
       if (s !== null) {
-        const stripped = s.replace(MAESTRO, '').replace(RULED, '').replace(RULED_HA, '').replace(RULED_PW, '').replace(RULED_GUIDE, '').replace(RULED_RRE, '').replace(RULED_DEPLOY, '').replace(RULED_MOVE, '').replace(RULED_MSG, '').replace(RULED_OUTAGE, '').replace(RULED_LIFE, '').replace(RULED_CLOUD, '').replace(RULED_PLUGINS, '').replace(RULED_WORK, '').replace(RULED_START, '').replace(RULED_UNANSWERED, '').replace(ALLOWED, '');
+        const stripped = s.replace(MAESTRO, '').replace(RULED, '').replace(RULED_HA, '').replace(RULED_PW, '').replace(RULED_GUIDE, '').replace(RULED_RRE, '').replace(RULED_MAIL, '').replace(RULED_DEPLOY, '').replace(RULED_MOVE, '').replace(RULED_MSG, '').replace(RULED_OUTAGE, '').replace(RULED_LIFE, '').replace(RULED_CLOUD, '').replace(RULED_PLUGINS, '').replace(RULED_WORK, '').replace(RULED_START, '').replace(RULED_UNANSWERED, '').replace(RULED_HELD, '').replace(ALLOWED, '');
         // URLs, paths, event names and storage keys (kwnt:..., kwant.x) are not prose.
         // Example paths a person reads (~/dev/x) stay in.
         const prose = stripped.replace(/(?<!\S)(?!~)\S*(?:[:./_#=]\w)\S*/g, (w) => (/^[A-Za-z]+[.,;:!?)]?$/.test(w) ? w : ''));

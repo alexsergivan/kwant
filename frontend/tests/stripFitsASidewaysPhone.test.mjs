@@ -38,9 +38,15 @@ describe('the Needs you strip', { skip }, () => {
     assert.deepEqual(page?.errors ?? [], []);
   });
 
+  /** A window of this size, once the app has drawn its phone or its desktop layout for it: past 768 px it draws the whole
+   *  chat anew, a moment after the window changed. */
+  async function turn(width, height) {
+    await page.setViewportSize({ width, height });
+    await page.waitForFunction(([w, h]) => innerWidth === w && innerHeight === h && !!document.querySelector('.kw-space-row') === w >= 768 && document.querySelector('[data-needs-you-strip]'), [width, height]);
+  }
   /** Shows question `id` in a window of this size; `scroll` is how far down its text is (0 to 1). */
   async function show(id, width, height, scroll = 0) {
-    await page.setViewportSize({ width, height });
+    await turn(width, height);
     for (let left = waiting.length; left > 0; left -= 1) {
       const on = await page.locator('[data-needs-you-strip]').getAttribute('data-needs-you-strip');
       if (on === id) break;
@@ -48,7 +54,9 @@ describe('the Needs you strip', { skip }, () => {
       await page.locator(`[aria-label="${back ? 'Previous' : 'Next'} ask"]`).evaluate((b) => b.click());
       await page.waitForFunction((was) => document.querySelector('[data-needs-you-strip]')?.getAttribute('data-needs-you-strip') !== was, on);
     }
-    return read(scroll);
+    const s = await read(scroll);
+    assert.equal(s.on, id, `${width}x${height}: ${JSON.stringify(s)}`);
+    return s;
   }
   /** Waits until the strip has looked the same for 6 frames, then reads it. Every number is in px. */
   const read = (scroll = 0) => page.evaluate(async (scroll) => {
@@ -65,7 +73,7 @@ describe('the Needs you strip', { skip }, () => {
         const b = e.getBoundingClientRect(), i = e.querySelector('svg').getBoundingClientRect();
         return { left: b.left, top: b.top, width: b.width, seen: seen(e), icon: i.width, cut: e.scrollWidth > e.clientWidth, filled: e.classList.contains('kw-btn-primary') };
       };
-      return { on: strip.getAttribute('data-needs-you-strip'), height: box.height, heading: seen(strip.querySelector('h2')), scrolls: text.scrollHeight > text.clientHeight + 1, mask: getComputedStyle(text).maskImage,
+      return { on: strip.getAttribute('data-needs-you-strip'), height: box.height, heading: seen(strip.querySelector('h2')), scrolls: text.scrollHeight > text.clientHeight + 1, text: `${text.clientHeight} of ${text.scrollHeight}`, error: !!strip.querySelector('[data-strip-error]'), mask: getComputedStyle(text).maskImage,
         handled: button(strip.querySelector('[data-strip-dismiss]')), action: button(strip.querySelector('[data-strip-action]')) };
     };
     let last = '', same = 0;
@@ -110,9 +118,26 @@ describe('the Needs you strip', { skip }, () => {
 
   test('text scrolled under the heading fades over 12 px there, and the fade at the bottom stays until the end', async () => {
     for (const [width, height] of [[390, 640], [844, 390]]) {
-      const at = async (scroll) => { const s = await show('long', width, height, scroll); assert.ok(s.scrolls); return fades(s.mask); };
+      // Another question in between, so no error is left from the test before.
+      await show('browser', width, height);
+      const at = async (scroll) => { const s = await show('long', width, height, scroll); assert.ok(s.scrolls && !s.error, `${width}x${height}: ${JSON.stringify(s)}`); return fades(s.mask); };
       assert.deepEqual([await at(0), await at(0.5), await at(1)], [{ top: 0, bottom: 16 }, { top: 12, bottom: 16 }, { top: 12, bottom: 0 }], `${width}x${height}`);
     }
+  });
+
+  test('turning the phone and back keeps the question on screen, and its error', async () => {
+    await show('long', 390, 640);
+    await page.locator('[data-strip-dismiss]').click();
+    await page.locator('[data-strip-error]').waitFor();
+    for (const [width, height] of [[844, 390], [390, 640]]) {
+      await turn(width, height);
+      const s = await read();
+      assert.deepEqual([s.on, s.error], ['long', true], `${width}x${height}: ${JSON.stringify(s)}`);
+      assert.ok(s.handled.seen && s.action.seen, `${width}x${height}: ${JSON.stringify(s)}`);
+    }
+    // The error still goes with its question.
+    await show('browser', 390, 640);
+    assert.equal((await show('long', 390, 640)).error, false);
   });
 
   test('phone below 390 px: Mark handled’s check icon is whole beside Retry, Continue, Ask again and Run again', async () => {

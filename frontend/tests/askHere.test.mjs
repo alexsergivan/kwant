@@ -9,7 +9,7 @@ import { loadBundled } from './bundle.mjs';
 
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/', pretendToBeVisual: true });
 const g = globalThis;
-for (const k of ['window', 'document', 'navigator', 'HTMLElement', 'Node', 'DOMParser', 'localStorage', 'sessionStorage', 'getComputedStyle']) {
+for (const k of ['window', 'document', 'navigator', 'HTMLElement', 'Node', 'DOMParser', 'localStorage', 'sessionStorage', 'getComputedStyle', 'requestAnimationFrame', 'cancelAnimationFrame', 'MutationObserver']) {
   if (k in dom.window) Object.defineProperty(g, k, { value: dom.window[k], configurable: true, writable: true });
 }
 g.IS_REACT_ACT_ENVIRONMENT = false;
@@ -408,15 +408,43 @@ test('bot row (was the pinned row) tooltip: shows at once on keyboard focus, aft
     attention: m.attentionRows({ kwants, needs, now: Date.parse('2026-11-15T17:45:00Z') }),
   })));
   const row = host.querySelector('[data-bot-row="quant"]');
-  const tip = () => host.querySelector('#pin-tip-none-quant');
+  // row-tooltip-over-the-chat: the drawn tooltip stands in <body>; the row keeps the hidden words its button is described by
+  const tip = () => document.querySelector('body > [data-row-tip]');
   row.dispatchEvent(new window.MouseEvent('mouseover', { bubbles: true, relatedTarget: document.body }));
   await tick();
-  assert.ok(tip().hidden, 'not yet: hover waits 300 ms');
+  assert.equal(tip(), null, 'not yet: hover waits 300 ms');
   await wait(330);
-  assert.ok(!tip().hidden, 'shown after hover');
+  assert.equal(tip()?.textContent, host.querySelector('#pin-tip-none-quant').textContent, 'shown after hover');
   row.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   await tick();
-  assert.ok(tip().hidden, 'Esc hides it');
+  assert.equal(tip(), null, 'Esc hides it');
+  m.flushSync(() => root.unmount());
+  host.remove();
+});
+
+test('bot row tooltip: a row that loses its sentence takes its tooltip with it, and the next sentence opens none by itself', async () => {
+  const kwants = [bot('quant', 'Quant')];
+  const needs = m.needsYouRows([stopped], {}, new Set(['quant']));
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = m.createRoot(host);
+  const draw = (attention) => m.flushSync(() => root.render(h(m.Sidebar, {
+    space, spaces: [space], onSwitchSpace: noop, onCreateSpace: noop, onOpenSpaceSettings: noop, onOpenArchived: noop, onOpenSearch: noop,
+    kwants, channels: [], teams: [], selectedId: null, isChannel: false, onSelectKwant: noop, onSelectChannel: noop, onSelectTeam: noop,
+    onSummonKwant: noop, onCreateTeam: noop, onOpenInbox: noop, onOpenNeedsYou: noop, busyKwants: {}, botStatus: {}, attention,
+  })));
+  const waits = m.attentionRows({ kwants, needs, now: Date.parse('2026-11-15T17:45:00Z') });
+  const open = () => document.querySelectorAll('body > [data-row-tip], [data-pin-tip]:not([hidden])').length;
+  draw(waits);
+  host.querySelector('[data-bot-row="quant"]').dispatchEvent(new window.MouseEvent('mouseover', { bubbles: true, relatedTarget: document.body }));
+  await wait(330);
+  assert.equal(open(), 1);
+  draw([]);
+  await tick();
+  assert.equal(open(), 0, 'nothing left to say');
+  draw(waits);
+  await tick();
+  assert.equal(open(), 0, 'it came back by itself');
   m.flushSync(() => root.unmount());
   host.remove();
 });
@@ -668,11 +696,13 @@ test('29w: App passes stripOnlyApproval; ChatView keeps approvalCardInView from 
   assert.match(check, /setApprovalCardInView\(buttonsVisible\)/);
   // errors-said-once B3 added the held-push half (onlyHold / holdInView / followingHold) to the same call;
   // #1798 ORs in gaveUpInChat (the gave-up notice in the chat already carries Update key and Retry).
-  assert.match(chat, /const stripAside = stripStepsAside\(\{\s*strip: !!needsYouStrip,\s*onlyApproval: stripOnlyApproval,\s*cardInView: approvalCardInView,\s*followingCard,\s*onlyHold: !!stripHoldCard,\s*holdInView,\s*followingHold,\s*\}\)(?: \|\| gaveUpInChat)?;/);
+  // holdSettling: a held push the person let go, whose ask is about to close.
+  assert.match(chat, /const stripAside = stripStepsAside\(\{\s*strip: !!needsYouStrip,\s*onlyApproval: stripOnlyApproval,\s*cardInView: approvalCardInView,\s*followingCard,\s*onlyHold: !!stripHoldCard(?: \|\| holdSettling)?,\s*holdInView(?:: holdInView \|\| holdSettling)?,\s*followingHold,\s*\}\)(?: \|\| gaveUpInChat)?;/);
   // Round 3 (Rigel): followingCard comes from the same measurement, after onScroll has updated stickRef.
   assert.match(check, /setFollowingCard\(stickRef\.current && rows\.length > 0\)/);
   // Kept mounted (no re-enter animation, its state stays) and hidden at once: no new motion.
-  assert.match(chat, /className=\{stripAside \? 'hidden' : 'contents'\}.*\n\s*\{stripNode\}\n\s*<\/div>/);
+  // open-line-stays-without-the-strip: all but its line to another place, which nothing else in the chat repeats.
+  assert.match(chat, /className=\{lineAside \? 'hidden' : stripAside \? 'contents \[&>:not\(\[data-needs-elsewhere\]\)\]:hidden' : 'contents'\}.*\n\s*\{stripNode\}\n\s*<\/div>/);
   assert.doesNotMatch(chat, /\n\s*\{(?:needsYouStrip|stripNode)\}\n\n\s*<form/);
   // Round 2 (Mira): only keyboard focus hands off to the composer; a tap (Android focuses the button) must not
   // raise the soft keyboard over Allow / Deny.
@@ -820,6 +850,14 @@ test('33h: a stopped ask with Retry says the Retry advice once in the band; the 
   assert.equal(m.bandLine(crash, null), m.askLine(crash));
   // A line that is nothing but the advice keeps it.
   assert.equal(m.bandLine(item('stopped', { title: RETRY_IN_CHAT }), 'retry'), RETRY_IN_CHAT);
+});
+
+// kept-message-loose-ends: a message nothing answered in a day names no button, as its card may have another one
+test('the band with its own Retry drops "Send it again in the chat." too', () => {
+  const late = item('stopped', { title: 'Your message waited 24 hours without an answer. Send it again in the chat.', retry: null });
+  assert.equal(m.bandLine(late, 'retry'), 'Your message waited 24 hours without an answer.');
+  assert.equal(m.bandLine(late, null), m.askLine(late));
+  assert.match(m.askLine(late), /Send it again in the chat\.$/);
 });
 
 // strip-says-check-first: the strip says what to check before Run again, like the Inbox row.

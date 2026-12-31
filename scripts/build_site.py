@@ -1073,13 +1073,18 @@ def expand(body, root):
 REEL = "assets/media/demo-h.mp4"
 REEL_VTT = "assets/media/demo-h.vtt"
 REEL_POSTERS = ("assets/media/demo-h-poster-960.webp", "assets/media/demo-h-poster.webp")
-REEL_DESC = ("kwant demo, 67 seconds. A team of bots shares one chat and hands off work; a risky step waits for your "
-             "OK with the exact command, even from your phone. Ask for a quiz, a sign-up sheet or a Secret Santa and "
-             "friends join with a QR code, or start from a ready-made team for your shop, inbox or code. It runs on "
-             "your Mac, your PC, your own server or on Railway in one click. Recorded on a sample demo workspace, "
-             "with no real account or repo.")
-# The real length (demos-v2/final/demo-h.json: 67.00 s, ffprobe-confirmed). The label never claims a full minute.
-REEL_LENGTH = "1:07"
+REEL_DESC = ("kwant demo, 78 seconds, with a voiceover. You ask a team of AI bots to fix a slow checkout page. The "
+             "lead hands it to a teammate and checks the answer, and the task turns Verified. Before the code is "
+             "pushed, kwant finds a test that was switched off and holds the push until the bot turns it back on "
+             "(this check is part of Dev mode, which you turn on). A deploy waits for your OK with the exact "
+             "command, and is allowed from a phone (the phone app needs kwant on a server with an https address). "
+             "One sentence sets up a daily routine, and a friend joins a quiz with a QR code, no account needed. "
+             "kwant is free and open source. Recorded in a sample workspace, with no real account or repo.")
+# Shown under the player for the demo only (the feature clips share the dialog): what the video shows that not
+# every install has.
+REEL_NOTE = "The phone app needs kwant on a server with https. The push check is part of Dev mode."
+# The real length (demos-v3/final/demo-h.json: 1:18; ffprobe says 78.30 s).
+REEL_LENGTH = "1:18"
 
 
 def reel_markup(root):
@@ -1100,6 +1105,7 @@ def reel_markup(root):
     </video>
     <button type="button" class="reel-play" data-reel-play hidden aria-label="Play video">{px_icon(IC["play"])}</button>
   </div>
+  <p class="reel-note">{REEL_NOTE}</p>
   <p class="sr-only" id="reel-desc">{REEL_DESC}</p>
 </dialog>"""
     return pill, dialog
@@ -1912,7 +1918,7 @@ def version_css():
 
 
 ASSET_URL = re.compile(
-    r'(?<=["\s,])((?:\.\./)*|/)?((?:assets/[\w./-]+\.(?:css|js|woff2|png|webp|jpg|svg|mp4))|favicon\.svg|favicon-32\.png|apple-touch-icon\.png)(?=["\s,])'
+    r'(?<=["\s,])((?:\.\./)*|/)?((?:assets/[\w./-]+\.(?:css|js|woff2|png|webp|jpg|svg|mp4|vtt))|favicon\.svg|favicon-32\.png|apple-touch-icon\.png)(?=["\s,])'
 )
 
 

@@ -13,6 +13,7 @@ pub mod fetch_risk;
 pub mod home_floor;
 pub mod media;
 pub mod oauth;
+pub mod own_folder;
 pub mod payment_floor;
 pub mod prod_floor;
 pub mod oauth_mock;
@@ -22,6 +23,8 @@ pub mod repeat_guard;
 pub mod risk_key;
 pub mod session;
 pub mod shell_risk;
+pub mod sign_in;
+pub mod tool_settings;
 
 pub use client::{McpClient, McpError, McpTool};
 pub use oauth::OAuthStatus;
@@ -30,6 +33,7 @@ use crate::db::models::McpServer;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -292,6 +296,9 @@ pub fn runs_folder_file(server: &McpServer, folder: &std::path::Path) -> bool {
         })
 }
 
+/// What [`start_in`] runs: the folder is `$0`, the server's own program and arguments follow.
+const START_IN: &str = r#"cd -- "$0" && exec "$@""#;
+
 /// Makes stdio `server` start from `dir`, whatever folder its starter runs it in (D4, C8):
 /// `/bin/sh -c 'cd -- "$0" && exec "$@"' <dir> <command> <args...>`. Both starters honour it:
 /// kwnt's own client, which sets the folder it's given, and a CLI agent, which starts the servers
@@ -303,10 +310,31 @@ pub fn start_in(server: &mut McpServer, dir: &std::path::Path) {
         return;
     }
     let Some(program) = server.command.take() else { return };
-    let mut args = vec!["-c".to_string(), r#"cd -- "$0" && exec "$@""#.to_string(), dir.to_string_lossy().into_owned(), program];
+    let mut args = vec!["-c".to_string(), START_IN.to_string(), dir.to_string_lossy().into_owned(), program];
     args.append(&mut server.args);
     server.command = Some("/bin/sh".into());
     server.args = args;
+}
+
+/// A hash of where a server is ([`entry_hash`]).
+pub type EntryHash = [u8; 32];
+
+/// A hash of where `server` is: its address, or its program with arguments and environment (a
+/// proxy can take its address from there). Only the hash is kept, since those can hold keys. A
+/// turn's or a test's copy of a server hashes as its stored row does: headers don't count, so a
+/// sign-in changes nothing, and [`start_in`]'s wrapper is taken off first.
+pub fn entry_hash(server: &McpServer) -> EntryHash {
+    let (mut command, mut args) = (server.command.as_deref(), server.args.as_slice());
+    while server.transport == "stdio" && command == Some("/bin/sh") {
+        let [flag, script, _dir, program, rest @ ..] = args else { break };
+        if flag != "-c" || script != START_IN {
+            break;
+        }
+        command = Some(program.as_str());
+        args = rest;
+    }
+    let entry = serde_json::json!([server.transport, server.url, command, args, server.env]);
+    Sha256::digest(entry.to_string().as_bytes()).into()
 }
 
 /// Replaces every non-empty secret in `text` with [`SECRET_MASK`].
@@ -434,6 +462,12 @@ pub trait ToolApprover: Send + Sync {
         false
     }
 
+    /// Every call that starts another agent (`builtin_tools::SUBAGENT_TOOLS`) is refused this
+    /// turn, so the prompt must not send the bot to one. Default: they may run.
+    fn refuses_subagents(&self) -> bool {
+        false
+    }
+
     /// The person switched approvals off for this call's bot, so whatever runs is kept on record
     /// as `auto_allowed` by [`decide`](Self::decide). Default: not off.
     async fn approvals_off(&self, _request: &ToolApprovalRequest) -> bool {
@@ -506,7 +540,14 @@ pub enum ApprovalOutcome {
     /// 27b: the person already declined a call of this kind in this chat ([`declined`]), so it was
     /// refused with no card. Recorded as `denied`.
     DeclinedBefore,
+    /// A click or key in kwant's browser whose page couldn't be opened or read first: the step wasn't
+    /// done and nobody was asked. Recorded as `error`: it is no answer of the person's.
+    Unread,
 }
+
+/// What the bot is told of a step that ended as [`ApprovalOutcome::Unread`]: the words of
+/// `BrowserError::Timeout`, which a tab that doesn't answer ends a step with too.
+pub const UNREAD_TEXT: &str = "Operation timed out";
 
 /// What the bot is told when the person refused a call: that, and [`NOT_ANOTHER_WAY_TEXT`].
 pub const DENIED_TEXT: &str = "The user denied this tool call. Don't try it again or another way unless the person asks.";
@@ -550,7 +591,8 @@ tokio::task_local! {
 
 /// 29o: runs `decide` (an approver's [`ToolApprover::decide`] or
 /// [`decide_granted`](ToolApprover::decide_granted)) and hears the reason the person gave if they
-/// denied its card with one. [`ApprovalOutcome`] stays `Copy` and every approver that wraps
+/// denied its card with one, or what to say of a step on an [`ApprovalOutcome::Unread`] page
+/// instead of [`UNREAD_TEXT`]. [`ApprovalOutcome`] stays `Copy` and every approver that wraps
 /// another passes it through unchanged: the reason travels beside it, in this task only.
 pub async fn hear_deny_reason<F>(decide: F) -> (ApprovalOutcome, Option<String>)
 where
@@ -559,7 +601,7 @@ where
     let slot = Arc::new(Mutex::new(None));
     let outcome = DENY_REASON.scope(slot.clone(), decide).await;
     let reason = slot.lock().ok().and_then(|mut s| s.take());
-    (outcome, reason.filter(|_| outcome == ApprovalOutcome::Denied))
+    (outcome, reason.filter(|_| matches!(outcome, ApprovalOutcome::Denied | ApprovalOutcome::Unread)))
 }
 
 /// 29o: hands the person's reason for a Deny to the caller waiting in [`hear_deny_reason`];
@@ -650,6 +692,7 @@ impl ApprovalOutcome {
             ApprovalOutcome::Unanswered => UNANSWERED_TEXT,
             ApprovalOutcome::Rehearsed => REHEARSED_TEXT,
             ApprovalOutcome::DeclinedBefore => DECLINED_BEFORE_TEXT,
+            ApprovalOutcome::Unread => UNREAD_TEXT,
             _ => DENIED_TEXT,
         }
     }
@@ -659,6 +702,7 @@ impl ApprovalOutcome {
     pub fn refusal(self, reason: Option<&str>) -> String {
         match (self, reason) {
             (ApprovalOutcome::Denied, Some(why)) => denied_with_reason_text(why),
+            (ApprovalOutcome::Unread, Some(text)) => text.to_string(),
             _ => self.refusal_text().to_string(),
         }
     }
@@ -670,6 +714,7 @@ impl ApprovalOutcome {
             ApprovalOutcome::Denied | ApprovalOutcome::DeclinedBefore => "denied",
             ApprovalOutcome::Unanswered => "unanswered",
             ApprovalOutcome::Rehearsed => "rehearsed",
+            ApprovalOutcome::Unread => "error",
         }
     }
 }
@@ -735,6 +780,9 @@ pub struct McpTurnContext {
     /// turn's chat ([`media::MediaSink`]). `None` (no chat to post into): the model is told a
     /// file came back but couldn't be saved.
     pub media: Option<Arc<dyn media::MediaSink>>,
+    /// The servers whose `Authorization` header kwnt added, to renew it while the turn runs
+    /// ([`sign_in::SignIns`]). `None` when there are none.
+    pub sign_ins: Option<Arc<dyn sign_in::SignIns>>,
 }
 
 /// Where an agent CLI reaches this turn's MCP gateway. The token is sent as a bearer token.
@@ -781,7 +829,8 @@ impl McpTurnContext {
     }
 
     pub fn secret_values(&self) -> Vec<String> {
-        self.servers.iter().flat_map(|s| s.secret_values()).collect()
+        let renewed = self.sign_ins.iter().flat_map(|s| s.secrets());
+        self.servers.iter().flat_map(|s| s.secret_values()).chain(renewed).collect()
     }
 }
 
@@ -794,6 +843,7 @@ impl std::fmt::Debug for McpTurnContext {
             .field("gateway", &self.gateway)
             .field("max_tool_iterations", &self.max_tool_iterations)
             .field("media", &self.media.as_ref().map(|_| "<set>"))
+            .field("sign_ins", &self.sign_ins.as_ref().map(|_| "<set>"))
             .finish()
     }
 }
@@ -974,6 +1024,22 @@ If what they said points to another way, you may try that; it will ask them agai
         assert!(missed_status("denied") && !reminds("denied"));
     }
 
+    /// A step on a page that couldn't be read ends like one on a tab that doesn't answer: a failed
+    /// step, never the person's no.
+    #[tokio::test]
+    async fn a_step_on_an_unread_page_ends_as_a_timeout() {
+        assert_eq!(UNREAD_TEXT, crate::sandbox::BrowserError::Timeout.to_string());
+        assert_eq!(ApprovalOutcome::Unread.refusal(None), UNREAD_TEXT);
+        assert_eq!(ApprovalOutcome::Unread.record_status(), "error");
+        assert!(!ApprovalOutcome::Unread.allowed());
+        let (outcome, text) = hear_deny_reason(async {
+            tell_deny_reason("stopped".into());
+            ApprovalOutcome::Unread
+        })
+        .await;
+        assert_eq!(outcome.refusal(text.as_deref()), "stopped");
+    }
+
     fn input(json: Value) -> McpServerInput {
         serde_json::from_value(json).unwrap()
     }
@@ -1038,6 +1104,51 @@ If what they said points to another way, you may try that; it will ask them agai
             Some(&created)
         )
         .is_err());
+    }
+
+    #[test]
+    fn an_entry_is_its_address_or_its_program() {
+        let stored = build_server(
+            input(serde_json::json!({"name": "gh", "transport": "stdio", "command": "npx", "args": ["-y", "x"], "env": {"AT": "one"}})),
+            None,
+        )
+        .unwrap();
+        let entry = entry_hash(&stored);
+        // A turn's copy, started from another folder, also twice
+        let mut copy = stored.clone();
+        for dir in ["/tmp/a", "/tmp/b"] {
+            start_in(&mut copy, std::path::Path::new(dir));
+            assert_eq!(entry_hash(&copy), entry, "{dir}");
+        }
+        // Another name, time limit or switch
+        let mut same = stored.clone();
+        same.name = "hub".into();
+        same.timeout_secs = 5;
+        same.enabled = false;
+        assert_eq!(entry_hash(&same), entry);
+        // Another program, argument or environment
+        let mut others = vec![stored.clone(), stored.clone(), stored.clone()];
+        others[0].command = Some("uvx".into());
+        others[1].args.push("y".into());
+        others[2].env.insert("AT".into(), "two".into());
+        // A person's own shell line isn't the wrapper
+        for script in ["exec x", "exec y"] {
+            let mut shell = stored.clone();
+            shell.command = Some("/bin/sh".into());
+            shell.args = vec!["-c".into(), script.into(), "a".into(), "npx".into(), "-y".into(), "x".into()];
+            others.push(shell);
+        }
+        let hashes: std::collections::HashSet<EntryHash> = others.iter().map(entry_hash).collect();
+        assert_eq!(hashes.len(), 5);
+        assert!(!hashes.contains(&entry));
+
+        // A sign-in only adds a header
+        let mut http = build_server(input(serde_json::json!({"name": "gh", "transport": "http", "url": "https://one.example/mcp"})), None).unwrap();
+        let entry = entry_hash(&http);
+        http.headers.insert("Authorization".into(), "Bearer t".into());
+        assert_eq!(entry_hash(&http), entry);
+        http.url = Some("https://two.example/mcp".into());
+        assert_ne!(entry_hash(&http), entry);
     }
 
     #[test]

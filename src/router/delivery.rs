@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "lowercase")]
 pub enum Deliverable {
     /// "What cool feature can we add?": a few grounded ideas, each with a mockup, and one pick.
+    /// Ideas about nothing the person looks at ("a dinner idea") are an ordinary answer
+    /// ([`DeliveryPlan::without_mockups`]).
     Ideas,
     /// "Show me", "a mockup", "a screenshot": an image shared in the chat.
     Visual,
@@ -133,6 +135,14 @@ impl DeliveryPlan {
         }
     }
 
+    /// sent-back-only-when-something-is-missing: the plan for a request that only publishes or
+    /// deploys what is already built ("Let's publish this game", [`only_publishes`]). Still a
+    /// [`Deliverable::Change`], but with no PR link (there may be no PR at all) and no before and
+    /// after picture to check, so a reply without them gets no continuation.
+    pub fn publishing(source: PlanSource) -> Self {
+        Self { show: vec![Show::Text], done_when: vec![PUBLISHED_DONE.into()], ..Self::for_kind(Deliverable::Change, source) }
+    }
+
     /// The plan for a change to something the person looks at (a button, the styling, a page):
     /// the PR link and a before and after picture.
     pub fn visible_change(source: PlanSource) -> Self {
@@ -153,10 +163,23 @@ impl DeliveryPlan {
         self.show.contains(&Show::Image)
     }
 
+    /// This Ideas plan for ideas nobody looks at (a dinner, a gift, a name): an ordinary answer, so
+    /// no mockups, and nothing for the delivery check to miss. An analyzer's `who` stays.
+    pub fn without_mockups(mut self) -> Self {
+        self.show.retain(|s| *s != Show::Image);
+        if self.show.is_empty() {
+            self.show.push(Show::Text);
+        }
+        self.done_when.clear();
+        self
+    }
+
     /// The one-line "[What to deliver]" prompt hint, starting with a blank line; empty for
-    /// [`Deliverable::Other`].
+    /// [`Deliverable::Other`], and for ideas without a mockup unless a team shares the work.
     pub fn hint(&self) -> String {
         let what = match self.kind {
+            Deliverable::Ideas if !self.wants_picture() && self.who.is_empty() => return String::new(),
+            Deliverable::Ideas if !self.wants_picture() => "An answer.",
             Deliverable::Ideas => "Ideas: read the project first, then give 2–3 ideas grounded in it, each with why, what it \
                 would change and a rough effort, and a mockup of each rendered in the browser with the project's real CSS, \
                 screenshotted and shared in the chat. End with one recommendation and one choice card for which to build.",
@@ -164,6 +187,10 @@ impl DeliveryPlan {
             Deliverable::Change if self.landing => "Landing work that is already done: push or merge it as asked, with \
                 nothing new to plan or build and no new PR to open for it. Say which commit, PR or sha is now on the branch, \
                 or plainly that nothing was left to push.",
+            // Every other change shows a link (publishing)
+            Deliverable::Change if !self.show.contains(&Show::Link) => "Putting out work that is already built: publish or \
+                deploy it as asked, with the approvals it needs, nothing new to build and no PR to open for it. Say what is \
+                out now and where to see it, or plainly what still stands in the way.",
             // A change to something they look at, whichever planner said so
             Deliverable::Change if self.wants_picture() => "A change to something the person looks at: screenshot it before \
                 you change it, make the change on a branch, run the checks, open the PR and screenshot it after. Share both \
@@ -188,6 +215,9 @@ impl DeliveryPlan {
 /// What a request to land done work is done by ([`DeliveryPlan::landing`]).
 pub const LANDED_DONE: &str = "the reply names the commit, PR or sha now on the branch, or says nothing was left to push";
 
+/// What a request to publish built work is done by ([`DeliveryPlan::publishing`]).
+pub const PUBLISHED_DONE: &str = "the reply says what is out now and where to see it, or what still stands in the way";
+
 /// The check a visible change adds.
 pub const BEFORE_AFTER_DONE: &str = "a before and after screenshot is shared in the chat";
 
@@ -206,6 +236,38 @@ const FEATURE_ASK: &[&str] = &["new", "add", "cool", "could", "can", "should", "
 const IDEA_PHRASES: &[&str] = &[
     "what could we add", "what can we add", "what should we add", "what else could", "what else can",
     "what would you add", "what would make", "how could we make", "how can we make",
+];
+/// What an idea can be about that the person looks at: only then do ideas come with a mockup of
+/// each. In doubt a word isn't here ("card", "theme", "menu", "style"): a missing mockup can be
+/// asked for, an unwanted one costs a second turn.
+const IDEA_LOOKS: &[&str] = &[
+    "page", "pages", "homepage", "webpage", "website", "websites", "site", "sites", "app", "apps", "screen", "screens",
+    "dashboard", "dashboards", "feature", "features", "design", "designs", "redesign", "layout", "layouts", "ui", "ux",
+    "interface", "hero", "header", "footer", "navbar", "sidebar", "button", "buttons", "css", "styling", "font", "fonts",
+    "typography",
+];
+/// The [`IDEA_LOOKS`] that are always a picture, whatever is said about them ("a logo with our name").
+const IDEA_PICTURES: &[&str] = &[
+    "logo", "logos", "icon", "icons", "banner", "banners", "poster", "posters", "flyer", "flyers", "thumbnail",
+    "thumbnails", "illustration", "illustrations", "mockup", "mockups", "mock-up", "mock-ups", "wireframe", "wireframes",
+];
+/// Phrases that ask for a picture with the ideas.
+const IDEA_PICTURE_PHRASES: &[&str] = &[
+    "book cover", "cover ideas", "with a picture", "with pictures", "with an image", "with images", "picture of each",
+    "image of each", "picture for each", "image for each",
+];
+/// Things made of words: "names for the app", "a post about our new feature" and "page title ideas"
+/// ask for words, not for a mockup of the app, the feature or the page.
+const IDEA_TEXTS: &[&str] = &[
+    "name", "names", "title", "titles", "headline", "headlines", "tagline", "taglines", "slogan", "slogans", "caption",
+    "captions", "copy", "wording", "text", "texts", "post", "posts", "tweet", "tweets", "article", "articles",
+    "newsletter", "newsletters", "email", "emails", "message", "messages",
+];
+/// Words around a request for ideas that names nothing they are for ("any other ideas?", "give me
+/// three more", "how can we make it better?").
+const BARE_IDEA_FILLER: &[&str] = &[
+    "any", "other", "else", "different", "better", "good", "best", "have", "got", "give", "do", "what", "how", "would",
+    "should", "come", "with", "for", "about", "on", "make", "add", "next", "two", "three", "2", "3", "5",
 ];
 /// Words that ask to see something.
 const SEE_WORDS: &[&str] = &[
@@ -384,22 +446,24 @@ pub fn expected_kind(prompt: &str, recent: &[&str]) -> Deliverable {
 
 /// The fast plan for every turn, from the message's words alone (no model call): its kind, what
 /// to show and the plain checks for it. A change to something the person looks at shows a before
-/// and after picture ([`DeliveryPlan::visible_change`]). `who` stays empty; Juno's analyzer fills
+/// and after picture ([`DeliveryPlan::visible_change`]), and only ideas about such a thing come
+/// with mockups ([`ideas_want_mockups`]). `who` stays empty; Juno's analyzer fills
 /// it for team chats. It is firm or lean ([`DeliveryPlan::firm`], see [`asks_firmly`]): a
 /// complaint with no change verb ("the button is not aligned!!") is a lean visible Change, while
 /// "fix it" / "Fix differences!" after it is firm.
 pub fn keyword_plan(prompt: &str, recent: &[&str]) -> DeliveryPlan {
     let (kind, visible) = plan_kind(prompt, recent);
     let firm = text_that_gave(kind, prompt, recent).is_some_and(|t| asks_firmly(&t, kind));
-    let base = if kind == Deliverable::Change && visible {
-        DeliveryPlan::visible_change(PlanSource::Keywords)
-    } else {
-        DeliveryPlan::for_kind(kind, PlanSource::Keywords)
+    let base = match kind {
+        Deliverable::Change if visible => DeliveryPlan::visible_change(PlanSource::Keywords),
+        Deliverable::Ideas if !visible => DeliveryPlan::for_kind(kind, PlanSource::Keywords).without_mockups(),
+        _ => DeliveryPlan::for_kind(kind, PlanSource::Keywords),
     };
     DeliveryPlan { firm, ..base }
 }
 
-/// The kind `prompt` expects, and for a change whether it's to something the person looks at:
+/// The kind `prompt` expects, and for ideas ([`ideas_want_mockups`]) or a change whether it's about
+/// something the person looks at:
 /// its own words say so, or for a bare "fix it" / "Fix differences!" or a follow-up ("again"),
 /// the person's last earlier message that asked for something.
 fn plan_kind(prompt: &str, recent: &[&str]) -> (Deliverable, bool) {
@@ -434,6 +498,7 @@ fn plan_kind(prompt: &str, recent: &[&str]) -> (Deliverable, bool) {
                 || (is_bare_change(&own) && earlier().is_some_and(|(_, t)| names_something_visible(&t)));
             (Deliverable::Change, visible)
         }
+        Some(Deliverable::Ideas) => (Deliverable::Ideas, ideas_want_mockups(&own, recent)),
         Some(kind) => (kind, false),
         None if super::team::reads_as_follow_up(&own) => inherited(),
         None => (Deliverable::Other, false),
@@ -496,6 +561,51 @@ fn names_something_visible(text: &str) -> bool {
         let next = words.get(i + 1).map(String::as_str);
         !(matches!(w, "look" | "looks") && next.is_some_and(|n| NOT_LOOKS_AFTER.contains(&n)))
     })
+}
+
+/// Whether the ideas `text` asks for are about something the person looks at ([`names_idea_looks`]):
+/// in its own words, or, when it names nothing itself ("any other ideas?"), in the person's earlier
+/// message it follows up on. `recent` is oldest first.
+pub(crate) fn ideas_want_mockups(text: &str, recent: &[&str]) -> bool {
+    if names_idea_looks(text) {
+        return true;
+    }
+    let bare = tokens(text).iter().all(|w| {
+        let w = w.as_str();
+        [IDEA_WORDS, LEAD_IN, ARTICLES, BARE_OBJECTS, BARE_IDEA_FILLER].iter().any(|list| list.contains(&w))
+    });
+    let earlier = || recent.iter().enumerate().rev().find_map(|(i, m)| without_acknowledgements(m).map(|t| (i, t)));
+    bare && earlier().is_some_and(|(i, t)| ideas_want_mockups(&t, &recent[..i]))
+}
+
+/// Whether `text` names something ideas can be drawn for: [`IDEA_PICTURES`], a phrase that asks for
+/// a picture, or one of [`IDEA_LOOKS`] that isn't only what some words are for ([`IDEA_TEXTS`]
+/// before it or right after it), "screen time", or an app or site to recommend ("suggest a good app").
+fn names_idea_looks(text: &str) -> bool {
+    let words = tokens(text);
+    let joined = format!(" {} ", words.join(" "));
+    if any_in(&words, IDEA_PICTURES) || IDEA_PICTURE_PHRASES.iter().any(|p| joined.contains(&format!(" {p} "))) {
+        return true;
+    }
+    let is_text = |w: &String| IDEA_TEXTS.contains(&w.as_str());
+    words.iter().enumerate().any(|(i, w)| {
+        IDEA_LOOKS.contains(&w.as_str())
+            && !words[..i].iter().any(is_text)
+            && !words.get(i + 1).is_some_and(|n| is_text(n) || (w == "screen" && n == "time"))
+            && !is_recommended(&words, i)
+    })
+}
+
+/// Whether the word at `i` is an app or a site to recommend, not to draw: "suggest a good app for
+/// learning Spanish", "suggest some websites"; not "suggest a change to the app".
+fn is_recommended(words: &[String], i: usize) -> bool {
+    if !["app", "apps", "site", "sites", "website", "websites"].contains(&words[i].as_str()) {
+        return false;
+    }
+    let Some(asked) = words[..i].iter().rposition(|w| w == "suggest") else { return false };
+    let between = &words[asked + 1..i];
+    let articles = between.iter().take_while(|w| ARTICLES.contains(&w.as_str())).count();
+    articles > 0 && between.len() - articles <= 1
 }
 
 /// Whether a change ask names nothing but its verb and a pointer back ("fix it", "Fix differences!").
@@ -573,6 +683,26 @@ fn is_negated(words: &[String], i: usize) -> bool {
 /// footer" asks for nothing).
 fn has_change_verb(words: &[String]) -> bool {
     words.iter().enumerate().any(|(i, w)| CHANGE_VERBS.contains(&w.as_str()) && !is_negated(words, i))
+}
+
+/// Whether `text` asks for something new or changed: a change verb that isn't negated, or a word
+/// that asks for ideas, anywhere in it ("Do research on garden games, then build one"). Not a
+/// question: "How do I add a page?", "Is the build green?". Wider than [`classify`], whose picture
+/// words ("a game with nice images") hide a request behind them.
+pub(crate) fn asks_for_work(text: &str) -> bool {
+    let words = tokens(text);
+    let after_lead_in = words.iter().find(|w| !LEAD_IN.contains(&w.as_str()));
+    let opens_with = |list: &[&str]| words.first().into_iter().chain(after_lead_in).any(|w| list.contains(&w.as_str()));
+    if opens_with(WH_WORDS) || (text.contains('?') && opens_with(QUESTION_WORDS)) {
+        return false;
+    }
+    has_change_verb(&words) || any_in(&words, IDEA_WORDS)
+}
+
+/// Whether `word` only says how much or how well ("properly", "really", "fully"): one of
+/// [`NEGATION_SKIP`], which name nothing on their own.
+pub(crate) fn says_only_how(word: &str) -> bool {
+    NEGATION_SKIP.contains(&word)
 }
 
 /// The words [`expected_kind`] read `kind` from: the message without its thanks, or for a
@@ -669,11 +799,21 @@ pub fn plan_for_turn(t: TurnPlanInput<'_>) -> Option<DeliveryPlan> {
             && crate::server::stage_engine::landing_request(m)
             && keyword_plan(m, t.recent).kind == Deliverable::Change
     });
+    // The same for words to write in the chat, and for publishing with nothing to build
+    // (sent-back-only-when-something-is-missing)
+    let for_the_chat = t.person_message.is_some_and(words_for_the_chat);
+    let publishing = t.person_message.is_some_and(only_publishes);
     t.carried
         .or_else(|| t.person_message.map(|m| keyword_plan(m, t.recent)))
         .map(|p| {
-            if landing && !p.landing && p.kind == Deliverable::Change {
+            if p.kind != Deliverable::Change || p.landing {
+                p
+            } else if landing {
                 DeliveryPlan { who: p.who, ..DeliveryPlan::landing(p.source) }
+            } else if for_the_chat {
+                DeliveryPlan { who: p.who, ..DeliveryPlan::for_kind(Deliverable::Explain, p.source) }
+            } else if publishing {
+                DeliveryPlan { who: p.who, ..DeliveryPlan::publishing(p.source) }
             } else {
                 p
             }
@@ -692,6 +832,196 @@ pub fn only_asks(text: &str) -> bool {
     without_acknowledgements(text).is_some_and(|own| {
         !asks_to_redo(&own) && classify(&own) == Some(Deliverable::Explain) && !has_change_verb(&tokens(&own))
     })
+}
+
+// ── sent-back-only-when-something-is-missing: asks a change verb leads, with nothing to change ──
+
+/// Words that may open an ask before its verb, besides [`LEAD_IN`]: "no, just write…".
+const OPENERS: &[&str] = &["no", "nope", "yes", "yeah", "yep", "actually", "instead", "well", "first", "simply", "only"];
+/// What "write" makes when it asks for words in the chat.
+const CHAT_WORDS: &[&str] = &[
+    "instruction", "instructions", "steps", "summary", "summaries", "answer", "answers", "explanation", "explanations",
+    "overview", "recap", "text", "reply",
+];
+/// Words between "write" and its [`CHAT_WORDS`], besides [`ARTICLES`]: "write down a short summary".
+const CHAT_ADJECTIVES: &[&str] = &[
+    "down", "up", "out", "short", "shorter", "brief", "small", "little", "simple", "clear", "plain", "concise", "long",
+    "detailed", "full", "complete", "exact", "step-by-step",
+];
+/// What may follow the [`CHAT_WORDS`]: another word makes it part of a name ("a summary page", "a
+/// text file", "the steps component"), which is something to build.
+const AFTER_CHAT_WORDS: &[&str] = &[
+    "here", "in", "for", "of", "on", "about", "to", "how", "what", "why", "where", "when", "which", "who", "that",
+    "with", "without", "so", "and", "or", "then", "from", "as", "only", "again", "now", "first", "please", "pls",
+    "instead", "before", "after", "i", "we", "you", "by", "into", "at", "inside", "under", "no", "not", "don't", "dont",
+    "thanks", "myself", "directly", "just",
+];
+/// Where the words go when they stay in the chat: "in the chat", "in your reply".
+const CHAT_PLACES: &[&str] =
+    &["chat", "here", "reply", "answer", "message", "thread", "channel", "conversation", "question", "questions"];
+/// A file or document to write in: named as the place, it's a change ("the instructions in the README").
+const FILE_PLACES: &[&str] = &[
+    "readme", "doc", "docs", "documentation", "document", "file", "files", "folder", "wiki", "changelog", "md", "txt",
+    "html", "pdf", "docstring", "docstrings", "comment", "comments", "template", "notion", "handbook",
+];
+/// Part of the project: a place only after "in", "for" and the like ("a short text for the app").
+const PROJECT_PLACES: &[&str] = &[
+    "app", "site", "website", "homepage", "repo", "repository", "codebase", "code", "project", "section", "form", "menu",
+    "hero", "popup", "tooltip", "pr", "branch", "issue", "ticket",
+];
+/// Words that open a place: "in the README", "on the page", "under the button".
+const PLACE_PREPOSITIONS: &[&str] = &["in", "into", "inside", "onto", "on", "to", "at", "under", "above", "below"];
+/// How the words are written, after "in" or "on": "in plain English", "in two lines", "on how to…".
+const MANNERS: &[&str] = &[
+    "english", "german", "french", "spanish", "italian", "polish", "ukrainian", "plain", "simple", "short", "detail",
+    "details", "bullet", "bullets", "points", "words", "lines", "sentences", "order", "general", "markdown", "one", "two",
+    "three", "four", "five", "few", "how", "what", "why", "when", "where", "which",
+];
+/// Words before a noun: "the fix", "the last deploy".
+const DETERMINERS: &[&str] = &[
+    "the", "a", "an", "this", "that", "these", "those", "our", "my", "your", "its", "each", "every", "last", "latest",
+    "next", "same", "team", "group",
+];
+/// Longer asks say more than "write it here": they stay what they were.
+const CHAT_ASK_MAX_WORDS: usize = 40;
+const PUBLISH_ASK_MAX_WORDS: usize = 14;
+/// What may follow "publish" or "deploy" when it is there already: "publish this game", "deploy it".
+const PUBLISH_OBJECTS: &[&str] = &[
+    "the", "this", "that", "it", "them", "these", "those", "our", "my", "your", "all", "everything", "to", "now", "again",
+    "please", "version",
+];
+/// Words that ask for more than publishing: something still to make ("a post about…", "with a dark
+/// mode", "after the fix"), or the PR and its link.
+const MORE_THAN_PUBLISHING: &[&str] = &[
+    "a", "an", "another", "with", "without", "but", "should", "must", "after", "once", "when", "first", "until", "instead",
+    "pr", "prs", "pull", "link", "branch", "show",
+];
+
+/// The words of an ask from its verb on, without the bots it names ("@Ann"), web addresses and what
+/// opens it. `None` when nothing is left, it says "no need to", or it has over `max` words.
+fn ask_words(text: &str, max: usize) -> Option<Vec<String>> {
+    let own = without_acknowledgements(text)?;
+    let kept: Vec<&str> = own
+        .split_whitespace()
+        .filter(|w| !w.starts_with('@') && !w.starts_with("http://") && !w.starts_with("https://"))
+        .collect();
+    let mut words = tokens(&kept.join(" "));
+    let verb = words.iter().take_while(|w| LEAD_IN.contains(&w.as_str()) || OPENERS.contains(&w.as_str())).count();
+    if verb == words.len() || words.len() - verb > max || is_negated(&words, verb) {
+        return None;
+    }
+    Some(words.split_off(verb))
+}
+
+/// Whether `text` names a file by its name or path ("notes.md", "docs/setup"), web addresses aside.
+fn names_a_file(text: &str) -> bool {
+    text.split_whitespace().filter(|w| !w.starts_with("http://") && !w.starts_with("https://")).any(|w| {
+        let w = w.trim_matches(|c: char| !c.is_alphanumeric());
+        let inner_dot = w.split_once('.').is_some_and(|(a, b)| !a.is_empty() && b.starts_with(char::is_alphanumeric));
+        inner_dot || w.contains('/') || w.contains('\\')
+    })
+}
+
+/// Whether the change verb at `i` only describes ("how to install it", "steps to deploy", "the last
+/// fix", "how we deploy it") instead of asking for the work ("and fix it", "I want you to fix it").
+fn only_describes(words: &[String], i: usize) -> bool {
+    let before = |n: usize| i.checked_sub(n).and_then(|j| words.get(j)).map(String::as_str);
+    match before(1) {
+        Some("to") => before(2).is_some_and(|w| !LEAD_IN.contains(&w) && !matches!(w, "forget" | "remember" | "sure" | "try")),
+        Some("i" | "we" | "you") => before(2) == Some("how") || before(3) == Some("how"),
+        Some(w) => DETERMINERS.contains(&w),
+        None => false,
+    }
+}
+
+/// Whether `words` after its first one asks for a change too ("…and fix the login"), other than with `but`.
+fn asks_for_more(words: &[String], but: &[&str]) -> bool {
+    words.iter().enumerate().skip(1).any(|(i, w)| {
+        let w = w.as_str();
+        CHANGE_VERBS.contains(&w) && !but.contains(&w) && !is_negated(words, i) && !only_describes(words, i)
+    })
+}
+
+/// The words after the preposition at `i` and its determiners, three at most: "in the team chat" → chat.
+fn place_after(words: &[String], i: usize) -> &[String] {
+    let from = (i + 1..words.len()).find(|&j| !DETERMINERS.contains(&words[j].as_str())).unwrap_or(words.len());
+    &words[from..words.len().min(from + 3)]
+}
+
+/// Whether `rest`, what follows "write a summary", names a place in the project to write it in.
+/// `here`: it also says "here" or "in the chat", so only a second place counts ("here and in the
+/// README"), not what the words are about ("here for the docs page").
+fn names_a_project_place(rest: &[String], here: bool) -> bool {
+    let part = |w: &String| PROJECT_PLACES.contains(&w.as_str()) || VISIBLE_WORDS.contains(&w.as_str());
+    let about = |i: usize| rest[i.saturating_sub(3)..i].iter().any(|w| matches!(w.as_str(), "of" | "about" | "for" | "from"));
+    if rest.iter().enumerate().any(|(i, w)| FILE_PLACES.contains(&w.as_str()) && !(here && about(i))) {
+        return true;
+    }
+    rest.iter().enumerate().any(|(i, w)| {
+        let w = w.as_str();
+        let place = place_after(rest, i);
+        let Some(first) = place.first() else { return false };
+        if w == "for" {
+            return !here && place.iter().any(part);
+        }
+        if !PLACE_PREPOSITIONS.contains(&w) || PLACE_PREPOSITIONS.contains(&first.as_str()) || CHAT_PLACES.contains(&first.as_str()) {
+            return false;
+        }
+        if here {
+            // "here in the footer", "here and on the page"; not "here to log in to the app"
+            let second = i.checked_sub(1).is_none_or(|j| matches!(rest[j].as_str(), "here" | "chat" | "and" | "or" | "also"));
+            return second && w != "to" && place.iter().any(part);
+        }
+        match w {
+            // "to the app"; not "to deploy it", "to me"
+            "to" => part(first) || rest.get(i + 1).is_some_and(|n| DETERMINERS.contains(&n.as_str())),
+            "in" | "on" => !MANNERS.contains(&first.as_str()) && !first.starts_with(|c: char| c.is_ascii_digit()),
+            _ => true,
+        }
+    })
+}
+
+/// sent-back-only-when-something-is-missing: whether `text` only asks to write words in the chat:
+/// "just write instructions here", "write a short summary", "write the steps to install it in the
+/// chat". It is an answer to give, not a change to the project: no Framework change opens for it and
+/// no PR link is expected. Anything else stays a change, as does every doubt: a file or a part of
+/// the project named as the place ("write the instructions in the README", "write a short text for
+/// the footer"), a longer name ("write a summary page"), or a second ask ("…and fix the login").
+pub fn words_for_the_chat(text: &str) -> bool {
+    let Some(words) = ask_words(text, CHAT_ASK_MAX_WORDS) else { return false };
+    if words[0] != "write" || names_a_file(text) || any_in(&words, PICTURE_WORDS) || any_in(&words, &["show"]) {
+        return false;
+    }
+    let skipped = |w: &str| w == "here" || ARTICLES.contains(&w) || CHAT_ADJECTIVES.contains(&w);
+    let Some(at) = (1..words.len()).find(|&i| !skipped(&words[i])) else { return false };
+    let rest = &words[at + 1..];
+    if !CHAT_WORDS.contains(&words[at].as_str()) || rest.first().is_some_and(|w| !AFTER_CHAT_WORDS.contains(&w.as_str())) {
+        return false;
+    }
+    let in_the_chat = |i: usize| {
+        matches!(rest[i].as_str(), "in" | "into" | "to" | "on")
+            && place_after(rest, i).first().is_some_and(|w| CHAT_PLACES.contains(&w.as_str()) && !w.starts_with("question"))
+    };
+    let here = words.iter().any(|w| w == "here") || (0..rest.len()).any(in_the_chat);
+    // "a text for…" with no place is mostly copy for something
+    let copy = words[at] == "text" && !here && any_in(rest, &["for"]);
+    !copy && !names_a_project_place(rest, here) && !asks_for_more(&words, &[])
+}
+
+/// sent-back-only-when-something-is-missing: whether `text` only asks to publish or deploy what is
+/// there already: "Let's publish this game", "deploy it to production". Nothing is built for it, so
+/// there may be no PR to link ([`DeliveryPlan::publishing`]). An ask that names something still to
+/// make or fix ("publish a post about…", "deploy it with a dark mode", "deploy it, the menu is
+/// broken") or the PR itself keeps the change's own plan.
+pub fn only_publishes(text: &str) -> bool {
+    let Some(words) = ask_words(text, PUBLISH_ASK_MAX_WORDS) else { return false };
+    let publish = &["publish", "deploy"];
+    publish.contains(&words[0].as_str())
+        && words.get(1).is_none_or(|w| PUBLISH_OBJECTS.contains(&w.as_str()))
+        && !any_in(&words, MORE_THAN_PUBLISHING)
+        && !any_in(&words, PICTURE_WORDS)
+        && !has_defect(text)
+        && !asks_for_more(&words, publish)
 }
 
 /// How many folders [`in_git_repo`] looks at: `dir` and its parents.
@@ -716,6 +1046,10 @@ fn classify(text: &str) -> Option<Deliverable> {
     let words = tokens(text);
     if words.is_empty() {
         return None;
+    }
+    // "just write instructions here" asks for the words, not for a change to the project
+    if words_for_the_chat(text) {
+        return Some(Deliverable::Explain);
     }
     let joined = words.join(" ");
     let lead_in = words.iter().take_while(|w| LEAD_IN.contains(&w.as_str())).count();
@@ -770,6 +1104,22 @@ fn classify(text: &str) -> Option<Deliverable> {
 mod tests {
     use super::*;
     use Deliverable::*;
+
+    #[test]
+    fn a_request_for_work_is_told_from_a_question() {
+        for t in [
+            "Do research on garden games, then build one with nice images",
+            "Can you build a greenhouse level?",
+            "Suggest three names for the tulip level",
+        ] {
+            assert!(asks_for_work(t), "{t}");
+        }
+        for t in ["How do I add a page?", "so what would you change", "Is the build green?", "please don't change the footer", "The door is stuck", ""] {
+            assert!(!asks_for_work(t), "{t}");
+        }
+        assert!(says_only_how("properly") && says_only_how("fully"));
+        assert!(!says_only_how("research") && !says_only_how("working"));
+    }
 
     #[test]
     fn his_messages_map_to_what_they_ask_for() {
@@ -1017,6 +1367,93 @@ mod tests {
         }
     }
 
+    /// a-dinner-idea-is-no-picture: ideas come with mockups only when they are about something the
+    /// person looks at. All other ideas are an ordinary answer: no hint, no picture to miss.
+    #[test]
+    fn only_ideas_about_something_to_look_at_come_with_mockups() {
+        let with_mockups = [
+            "Any ideas for the landing page?",
+            "give me 3 logo ideas for my bakery, with our name in it",
+            "Suggest a new layout for the home screen",
+            "Can you brainstorm some features for our app?",
+            "What cool feature could we add next?",
+            "How would you improve the checkout page?",
+            "any ideas to make our website look less boring?",
+            "I need some inspiration for a poster for the school fair",
+            "Suggest improvements for the dashboard",
+            "what could we add to the footer",
+            "propose a redesign of the settings screen",
+            "ideas for the book cover please, it's a garden planner",
+            "Brainstorm three designs for a loyalty card",
+            "Any ideas for the landing page so more people read our posts?",
+            "how can we make the sign-up button easier to find?",
+            "Suggest a better app layout for older people",
+            "Every Monday, send me one idea to improve the shop page",
+            "Give me two dinner ideas with a picture of each",
+            "suggest a change to the app that our regulars would like",
+        ];
+        let no_mockups = [
+            "Every morning at 7, can you post the weather and a dinner idea here?",
+            "give me a dinner idea",
+            "any gift ideas for my mum?",
+            "Suggest three names for our new app",
+            "Can you suggest a good app for learning Spanish?",
+            "Any ideas for a blog post about our new feature?",
+            "brainstorm a title for my talk about gardening",
+            "what's a good idea for a rainy weekend with two kids?",
+            "Suggest a restaurant near the station for Friday",
+            "How can I improve my sleep?",
+            "ideas for a trip to Slovenia in May, 5 days",
+            "Can you improve this email to my landlord?",
+            "I need inspiration for a birthday speech",
+            "Any ideas to cut my kids' screen time?",
+            "Suggest a better headline for the landing page",
+            "help me discover ideas for my book club",
+            "Let's brainstorm how to get more regulars on Tuesdays",
+            "show me some dinner ideas",
+            "suggest a time for the call with Anna",
+            "Do you have an idea why the invoice is so high?",
+            "propose a budget for the move",
+        ];
+        for (msgs, want) in [(&with_mockups[..], true), (&no_mockups[..], false)] {
+            for msg in msgs {
+                let plan = keyword_plan(msg, &[]);
+                assert_eq!(plan.kind, Ideas, "{msg}");
+                assert_eq!(plan.wants_picture(), want, "{msg}");
+                if want {
+                    let firm = plan.firm;
+                    assert_eq!(plan, DeliveryPlan { firm, ..DeliveryPlan::for_kind(Ideas, PlanSource::Keywords) }, "{msg}");
+                } else {
+                    assert_eq!((plan.hint().as_str(), plan.show, plan.done_when), ("", vec![Show::Text], vec![]), "{msg}");
+                }
+            }
+        }
+    }
+
+    /// A request for ideas that names nothing itself is about the person's message before it.
+    #[test]
+    fn bare_ideas_are_about_what_was_said_before() {
+        let page = "The landing page feels empty";
+        let rows: &[(&str, &[&str], bool)] = &[
+            ("any ideas?", &[page], true),
+            ("any other ideas?", &["Any ideas for the landing page?", "thanks!"], true),
+            ("more", &["Any ideas for the landing page?"], true),
+            ("give me three more ideas", &["Any ideas for the landing page?", "any other ideas?"], true),
+            ("how can we make it better?", &["show me the footer"], true),
+            ("any other ideas?", &["give me a dinner idea"], false),
+            ("more", &["give me a dinner idea"], false),
+            ("any other ideas?", &["Suggest three names for our new app"], false),
+            // It names what it is for, or the page is further back
+            ("any dinner ideas?", &[page], false),
+            ("any other ideas?", &[page, "give me a dinner idea"], false),
+            ("any ideas?", &[], false),
+        ];
+        for (msg, recent, want) in rows {
+            let plan = keyword_plan(msg, recent);
+            assert_eq!((plan.kind, plan.wants_picture()), (Ideas, *want), "{msg} after {recent:?}");
+        }
+    }
+
     #[test]
     fn a_leading_change_verb_wins_over_idea_and_picture_words() {
         // Ada's review of #470, must-fix 3
@@ -1251,6 +1688,125 @@ mod tests {
         let carried = |git_repo| plan_for_turn(TurnPlanInput { carried: Some(change.clone()), git_repo, ..Default::default() });
         assert_eq!(carried(true), Some(change.clone()));
         assert_eq!(carried(false), None);
+    }
+
+    const FOR_THE_CHAT: &[&str] = &[
+        "just write instructions here",
+        "Just write the instructions here please",
+        "no, just write instructions here",
+        "@Ann just write instructions here",
+        "thanks! write the steps here",
+        "write a summary",
+        "write a short text",
+        "write the answer",
+        "write me a short summary in the chat",
+        "can you write down the steps to install it here?",
+        "write step-by-step instructions on how to deploy it",
+        "write a short text about the summer sale in your reply",
+        "write a summary of the last deploy in two lines",
+        "write the answer to my question in plain English",
+        "write instructions here, don't change anything",
+        "write the instructions here for the docs page",
+        "write a summary of https://example.com/a/b here",
+    ];
+    const FOR_THE_PROJECT: &[&str] = &[
+        "write a test",
+        "write a script",
+        "write a function",
+        "write a docs page",
+        "write the instructions in the README",
+        "write the instructions here and in the README",
+        "write the steps to docs/setup.md",
+        "write a summary in the wiki",
+        "write a summary page",
+        "write a steps component here",
+        "write a text file",
+        "write a short text for the footer",
+        "write a short text for the summer sale",
+        "write the text on the pricing page",
+        "write instructions for the app",
+        "write the answer here in the footer",
+        "write a summary and fix the login",
+        "write the steps here, then add them to the menu",
+        "write a summary, I want you to fix the login",
+        "write a short email to Anna",
+        "write it",
+        "write here",
+    ];
+
+    /// sent-back-only-when-something-is-missing: words to write in the chat are an answer, from
+    /// keywords or over the analyzer's Change; a doubt stays a change with its PR link.
+    #[test]
+    fn words_to_write_in_the_chat_are_no_change() {
+        let plan = |m: &str, carried: Option<DeliveryPlan>| {
+            plan_for_turn(TurnPlanInput { person_message: Some(m), carried, git_repo: true, ..Default::default() }).expect("a plan")
+        };
+        let change = DeliveryPlan { who: vec![("b1".into(), "write it".into())], ..DeliveryPlan::for_kind(Change, PlanSource::Analyzer) };
+        for ask in FOR_THE_CHAT {
+            assert_eq!(keyword_plan(ask, &[]).kind, Explain, "{ask}");
+            for carried in [None, Some(change.clone())] {
+                let who = carried.as_ref().map(|p| p.who.clone()).unwrap_or_default();
+                let p = plan(ask, carried);
+                assert!(p.kind == Explain && p.show == [Show::Text] && p.done_when.is_empty(), "{ask}: {p:?}");
+                assert_eq!(p.who, who, "{ask}: who does what stays");
+                assert!(!p.hint().contains("PR"), "{ask}: {}", p.hint());
+            }
+        }
+        for ask in FOR_THE_PROJECT {
+            assert_eq!(keyword_plan(ask, &[]).kind, Change, "{ask}");
+            for carried in [None, Some(change.clone())] {
+                let p = plan(ask, carried);
+                assert!(p.kind == Change && p.show.contains(&Show::Link), "{ask}: {p:?}");
+            }
+        }
+        // Not wanting it written is no ask for it
+        for no in ["don't write instructions here", "no need to write a summary"] {
+            assert!(!words_for_the_chat(no), "{no}");
+        }
+    }
+
+    /// sent-back-only-when-something-is-missing: "Let's publish this game" got a second go for a PR
+    /// link when publishing was a setting. With nothing to build there is no PR to link.
+    #[test]
+    fn publishing_what_is_built_needs_no_pr_link() {
+        let plan = |m: &str, carried: Option<DeliveryPlan>| {
+            plan_for_turn(TurnPlanInput { person_message: Some(m), carried, git_repo: true, ..Default::default() }).expect("a plan")
+        };
+        let change = DeliveryPlan::for_kind(Change, PlanSource::Analyzer);
+        for ask in [
+            "Let's publish this game",
+            "publish it",
+            "can you publish the page now?",
+            "ok, go ahead and deploy it",
+            "deploy the app to production",
+            "deploy the latest build",
+            "publish",
+        ] {
+            assert_eq!(keyword_plan(ask, &[]).kind, Change, "{ask}: whether a change opens stays as it is");
+            for carried in [None, Some(change.clone())] {
+                let p = plan(ask, carried);
+                assert!(p.kind == Change && p.show == [Show::Text] && !p.landing, "{ask}: {p:?}");
+                assert_eq!(p.done_when, [PUBLISHED_DONE], "{ask}");
+                let hint = p.hint();
+                assert!(hint.contains("Putting out work that is already built") && !hint.contains("open the PR"), "{ask}: {hint}");
+                assert!(!hint.trim().contains('\n'), "one line: {hint}");
+            }
+        }
+        for ask in [
+            "publish a post about the summer sale",
+            "deploy it with a dark mode",
+            "fix the login and deploy it",
+            "deploy it and add a menu",
+            "deploy it, the menu button is broken",
+            "publish it and open the PR",
+            "deploy script needs a retry",
+            "build the app and publish it",
+        ] {
+            let p = plan(ask, None);
+            assert!(p.kind == Change && p.show.contains(&Show::Link), "{ask}: {p:?}");
+        }
+        // Without a git project there is no plan, as for any change
+        assert_eq!(plan_for_turn(TurnPlanInput { person_message: Some("publish it"), ..Default::default() }), None);
     }
 
     #[test]
