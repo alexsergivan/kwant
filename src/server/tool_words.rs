@@ -80,6 +80,7 @@ const VERBS: &[Verb] = &[
     ("find_files", "looking for files", "look for files", false),
     ("list_dir", "listing files", "list files", false),
     ("ask_helper", "asking a helper", "ask a helper", false),
+    ("start_helpers", "starting several helpers at once", "start several helpers at once", false),
     ("notebookedit", "changing a notebook", "change a notebook", false),
     ("apply_patch", "changing files", "change files", false),
     ("bashoutput", "checking a running command", "check a running command", false),
@@ -91,8 +92,8 @@ const VERBS: &[Verb] = &[
 
 /// Claude's own built-in names and the key they read as (toolLabel.ts `BUILT_IN_ALIASES`). Only
 /// for a built-in: an MCP server's own `read` tool isn't claude's Read.
-/// specific-step-titles: `glob`, `grep`, `ls`, `task`, `agent` and `skill` too, names a server's
-/// own tool could share.
+/// specific-step-titles: `glob`, `grep`, `ls`, `task`, `agent`, `workflow` and `skill` too, names a
+/// server's own tool could share.
 const BUILT_IN_ALIASES: &[(&str, &str)] = &[
     ("read", "read_file"),
     ("write", "write_file"),
@@ -103,6 +104,7 @@ const BUILT_IN_ALIASES: &[(&str, &str)] = &[
     ("ls", "list_dir"),
     ("task", "ask_helper"),
     ("agent", "ask_helper"),
+    ("workflow", "start_helpers"),
     ("skill", "use_skill"),
 ];
 
@@ -479,6 +481,8 @@ mod tests {
             ("update_plan", None, "updating its plan"),
             // ...but a server's own `task` or `grep` keeps its name
             ("mcp__linear__task", None, "using task (linear)"),
+            ("Workflow", None, "starting several helpers at once"),
+            ("mcp__github__workflow", None, "using workflow (github)"),
             ("grep", Some("fs"), "using grep (fs)"),
             ("apply-patch", None, "using apply patch"),
             ("", None, "using a tool"),
@@ -556,6 +560,7 @@ mod tests {
             ("create_issue", Some("github"), Some("mcp"), "open an issue on GitHub"),
             ("mcp__browser__agent_browser_tab_new", None, Some("mcp"), "use the browser"),
             ("Glob", None, Some("claude_builtin"), "look for files"),
+            ("Workflow", None, Some("claude_builtin"), "start several helpers at once"),
         ] {
             assert_eq!(known_wants_to(tool, server, source).as_deref(), Some(words), "{tool} {server:?}");
             assert_eq!(known_wants_to(tool, server, source).unwrap(), wants_to(tool, server), "{tool}: the push's words");
@@ -571,6 +576,8 @@ mod tests {
             // An MCP server's own `read` or `task` isn't claude's
             ("read", Some("fs"), Some("mcp")),
             ("mcp__linear__task", None, None),
+            ("workflow", Some("github"), Some("mcp")),
+            ("Workflow", None, Some("mcp")),
             // 33u: an MCP card named `Bash` with a blank or no server keeps its name
             ("Bash", Some(""), Some("mcp")),
             ("Bash", Some("  "), Some("mcp")),

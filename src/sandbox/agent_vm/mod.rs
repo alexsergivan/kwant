@@ -29,8 +29,9 @@ pub use crate::config::AgentsInVmConfig;
 /// the person changes it, and outside vm mode it has no effect (D1).
 pub const SETTING_KEY: &str = "computer_isolate_claude";
 /// The Claude Code version baked into the agent image. The model names a bot's `opus` and `sonnet`
-/// show follow it (`drivers::model_catalog::facts_on_version`).
-pub const CLAUDE_VERSION: &str = "2.1.354";
+/// show follow it (`drivers::model_catalog::facts_on_version`). A new version needs a new recording of
+/// what it sends (`proto/agents-in-vm/evidence/`): the broker's tests compare the two.
+pub const CLAUDE_VERSION: &str = "2.1.358";
 /// Where the CLI in the container reaches the broker (socat in the container).
 pub const IN_CONTAINER_ORIGIN: &str = "http://127.0.0.1:8080";
 const CONTAINER_HOME: &str = "/home/agent";
@@ -1795,6 +1796,8 @@ mod tests {
         assert!(!all.contains("sk-real") && !all.contains("AWS_SECRET") && !all.contains("/home/p/.claude"), "{args:?}");
         assert!(args.contains(&format!("ANTHROPIC_BASE_URL=http://127.0.0.1:8080/t/{key}/anthropic")));
         assert!(args.contains(&format!("ANTHROPIC_API_KEY={DUMMY_API_KEY}")));
+        // Also keeps feature flags out, and with them the betas and tools the broker refuses
+        assert!(args.contains(&"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1".to_string()), "{args:?}");
         assert!(args.contains(&"CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1".to_string()));
         assert!(args.contains(&"CLAUDE_CODE_ENABLE_TODO_TOOLS=1".to_string()), "the plan's task tools reach claude in the container");
         // The approval wait's limits reach claude in the container too (QA F-2)
