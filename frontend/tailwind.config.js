@@ -4,6 +4,23 @@ const ch = (name) => `rgb(var(--kw-${name}) / <alpha-value>)`;
 const ramp = (fam) => Object.fromEntries(SHADES.map((n) => [n, ch(`${fam}-${n}`)]));
 const tok = (name) => ch(`${name}-rgb`);
 
+/**
+ * The low windows an approval card asks for, in one place. Each name is a variant (`low-phone:mb-0`), `low:` is any of them, and
+ * modern.css reads the same ones with theme('windows.…'). The order counts: a later one wins, and `sm:` and up
+ * win over all of them, so from 640 px a class that has an `sm:` one beside it needs its `!` (`low-wide:!pb-2`).
+ */
+// A phone with its keyboard open. From 600 px of height the card as it always was has room for a command of four rows.
+const lowPhone = '(max-width: 639.98px) and (max-height: 599.98px)';
+const windows = {
+  'low-phone': lowPhone,
+  // ... too narrow for Deny and "Always allow any command" in one row
+  'low-narrow': `${lowPhone} and (max-width: 343.98px)`,
+  // ... with a row to spare for how long "Always allow" lasts
+  'low-roomy': `${lowPhone} and (min-height: 460px)`,
+  // A phone on its side, a laptop at 200%
+  'low-wide': '(min-width: 640px) and (max-height: 459.98px)',
+};
+
 export default {
   content: [
     "./index.html",
@@ -11,6 +28,7 @@ export default {
   ],
   theme: {
     extend: {
+      windows,
       // new-look-foundation (PR A): every ramp kwant paints with is a channel var from src/styles/generated/look.css
       // (built from look.json), so [data-theme] on <html> flips the whole app and `/50` opacity keeps working.
       // Dark = Lantern dark (rose, amber and teal stay Tailwind stock); light = the inverted ramp. Names: impl.md §Names.
@@ -103,5 +121,10 @@ export default {
       },
     },
   },
-  plugins: [],
+  plugins: [
+    ({ addVariant }) => {
+      addVariant('low', `@media ${windows['low-phone']}, ${windows['low-wide']}`);
+      for (const [name, query] of Object.entries(windows)) addVariant(name, `@media ${query}`);
+    },
+  ],
 }

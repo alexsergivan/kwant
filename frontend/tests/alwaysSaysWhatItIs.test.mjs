@@ -79,7 +79,7 @@ test('a named grant’s short row says what and until when; in the Inbox’s nar
   const push = ask('Bash', { command: 'git push' }, { grant: { kind: 'program', target: 'git push', label: 'running `git push`' } });
   const chat = card(push), inbox = card(push, { stackWhy: true });
   assert.equal(chat.querySelector('[data-approval-always-short]').textContent, 'Always allow: running git push, until you take it back.');
-  assert.match(line(chat).className, /max-height:459\.98px\)\]:sr-only/);
+  assert.match(line(chat).className, /\blow:sr-only\b/);
   assert.equal(inbox.querySelector('[data-approval-always-short]'), null);
   assert.doesNotMatch(line(inbox).className, /sr-only/);
 });

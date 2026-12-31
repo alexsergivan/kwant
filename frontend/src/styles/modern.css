@@ -1308,11 +1308,36 @@ button.dv-sha { cursor: copy; } button.dv-sha:hover { color: var(--accent); bord
   padding-inline: var(--kw-wide-spill);
 }
 
-/* a-command-is-readable-above-the-keyboard (Mira): in a low window on a phone a long command scrolls in a small box. A soft
-   edge and an arrow at its lower end say there is more below, also where a blank line stands at the cut. The cover has the
-   box's own colour and scrolls with the text, so at the command's end it lies over both. It is 14 px high because a command
-   that is too long is so by 14 px at least. The 1 px at the end keeps a stray line from under a command that fits. */
-@media (max-width: 639.98px) and (max-height: 459.98px) and (forced-colors: none) {
+/* a-command-is-readable-above-the-keyboard, a-command-is-readable-at-460-too: in a chat on a phone the box of a long command is
+   as high as there is room for between the header and the card's buttons, so the command starts in view at every height, and
+   scrolls. --rest is what stands above and below the box: less where the card is tight (the low windows, tailwind.config.js).
+   The box ends in the middle of a line: --cut is its border, its upper padding and 8 px of a line. */
+@media (max-width: 639.98px) {
+  .kw-chat-log pre.kw-more-below {
+    --rest: 457px;
+    --cut: 18px;
+    --room: calc(var(--kwnt-app-height, 100dvh) - var(--rest) - var(--cut));
+    max-height: clamp(50px, calc(var(--room) + var(--cut)), 240px);
+    max-height: clamp(50px, calc(round(down, var(--room), 18px) + var(--cut)), 240px);
+  }
+}
+/* Deny and "Always allow any command" stand one above the other */
+@media (max-width: 389.98px) {
+  .kw-chat-log pre.kw-more-below { --rest: 509px; }
+}
+@media theme('windows.low-phone') {
+  .kw-chat-log pre.kw-more-below { --rest: 349px; --cut: 14px; }
+}
+@media theme('windows.low-roomy') {
+  .kw-chat-log pre.kw-more-below { --rest: 369px; }
+  /* the short row names a permission and may take a second row of 16 px */
+  .kw-chat-log pre.kw-names-grant { --rest: 385px; }
+}
+/* (Mira) A soft edge and an arrow at its lower end say there is more below, also where a blank line stands at the cut. The cover
+   has the box's own colour and scrolls with the text, so at the command's end it lies over both. It is 14 px high because a
+   command that is too long is so by 14 px at least. The 1 px at the end keeps a stray line from under a command that fits.
+   From 761 px of height the box has its full 240 px and looks as it always did. */
+@media (max-width: 639.98px) and (max-height: 760.98px) and (forced-colors: none) {
   pre.kw-more-below {
     --box: rgb(var(--kw-zinc-950));
     --more: rgb(var(--kw-accent-ink-rgb));
