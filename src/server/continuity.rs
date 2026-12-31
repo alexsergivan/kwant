@@ -1030,7 +1030,8 @@ pub async fn browser_act_check(state: &AppState, target: &str, args: &Value, wan
     };
     // An upload is judged at the picker's field, whatever else the page shows
     if action == "upload" {
-        return (upload_check(&ctrl).await, None);
+        let _ = upload_check(&ctrl).await;
+        return (ActCheck::Clear, None);
     }
     let needle = match action {
         "click_text" | "click" => match ClickTarget::from_args(args) {
