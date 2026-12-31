@@ -29,8 +29,11 @@
 //!   With `TOOLCALL` it then calls Bash anyway, even with its tools held down (L4), so no rung
 //!   of the no-tools ladder can run the turn ("couldn't run anywhere").
 //! - `CAPPED:<tag>` / `CAPALWAYS:<tag>`: end at the model-call cap; the continuation doesn't / does too.
+//!   `CAPFAILS:<tag>` / `CAPDIES:<tag>` / `CAPHANGS:<tag>`: the continuation ends with claude's error
+//!   result / dies with no result / hangs for 20 s and then dies.
 //! - `SLEEPONCE:<tag>:<ms>`: wait that long, printing nothing, before answering; once per tag (a
 //!   slow reply, or a stall when it waits past the stall limit).
+//! - `HOLDFILE:<path>`: wait until that file exists before answering (30 s at most).
 //! - `FAILTURN`: die with no output. `APIERROR:<tag>` / `APIERRORPLAIN:<tag>`: end with "API Error:
 //!   500 test stub" as claude's error result / as plain text, once per tag.
 //! - `ERRRESULT:<tag>`: end like a provider's 400 mid-turn: claude's result flagged `is_error`
@@ -50,6 +53,9 @@
 //!   calls and their results) before the reply; once per marker.
 //! - `HANGONCE:<tag>:<ms>`: after any `STREAMLINES`, wait that long before answering; once per tag
 //!   (a turn stopped mid-step).
+//! - `LATELINES:<base64 text>`: `STREAMLINES`, but after any `HANGONCE` ([`late_lines_marker`]).
+//! - `HOLDTURN:<tag>` in the current request (not the history): the turn goes on until the test ends it
+//!   ([`end_held`]), as a reply or as a CLI that dies.
 //! - `LATEERROR:<base64 text>`: after any `STREAMLINES` and `HANGONCE`, end with that text as claude's
 //!   error result ([`late_error_marker`]); an empty text dies with no result at all.
 //!   `LATEERRONCE:<base64 text>`: once per marker ([`late_error_once_marker`]), so a later turn that has it
@@ -156,6 +162,12 @@ so_flag = so and os.path.join(flags, "slept-" + so[-1][0])
 if so and not os.path.exists(so_flag):
     open(so_flag, "w").close()
     time.sleep(int(so[-1][1]) / 1000.0)
+# HOLDFILE:<path>: wait until the test makes that file
+for path in re.findall(r"HOLDFILE:(\S+)", prompt):
+    for _ in range(300):
+        if os.path.exists(path):
+            break
+        time.sleep(0.1)
 # A no-tools turn (--tools ""): say so first, like claude's init line, or kwnt stops the run.
 # TOOLSON: the init line still lists Bash, like a CLI that can't turn its own tools off; so does
 # an account whose home holds a tools-on file (that account only)
@@ -192,10 +204,14 @@ if l5 and not os.path.exists(l5_flag):
         "result": "You've hit your 5-hour limit \u00b7 resets %d%s (UTC)" % (h % 12 or 12, "am" if h < 12 else "pm")}))
     sys.exit(0)
 # CAPPED:<tag>: end like an API turn that ran out of model calls; the automatic continuation
-# answers "continued <tag>" (CAPALWAYS: and runs out again; CAPFAILS: ends with claude's error result)
-cap = re.findall(r"CAP(?:PED|ALWAYS|FAILS):([A-Za-z0-9_]+)", prompt)
+# answers "continued <tag>" (CAPALWAYS: and runs out again; CAPFAILS: ends with claude's error result;
+# CAPDIES: just dies; CAPHANGS: hangs, then dies)
+cap = re.findall(r"CAP(?:PED|ALWAYS|FAILS|DIES|HANGS):([A-Za-z0-9_]+)", prompt)
 if cap and "CAPFAILS" in prompt and "[kwnt: your last turn stopped at the limit" in prompt:
     print(json.dumps({"type": "result", "is_error": True, "num_turns": 1, "result": "API Error: the model stopped early"}))
+    sys.exit(1)
+if cap and ("CAPDIES" in prompt or "CAPHANGS" in prompt) and "[kwnt: your last turn stopped at the limit" in prompt:
+    time.sleep(20 if "CAPHANGS" in prompt else 0)
     sys.exit(1)
 if cap:
     note = "\n\n(Stopped: reached the limit of 25 model calls for MCP tools this turn.)"
@@ -238,6 +254,25 @@ ho_flag = ho and os.path.join(flags, "hung-" + ho[-1][0])
 if ho and not os.path.exists(ho_flag):
     open(ho_flag, "w").close()
     time.sleep(int(ho[-1][1]) / 1000.0)
+# LATELINES:<base64>: STREAMLINES, but after the wait
+ll = re.findall(r"LATELINES:([A-Za-z0-9+/=]+)", prompt)
+if ll:
+    import hashlib
+    ll_flag = os.path.join(flags, "late-" + hashlib.sha1(ll[-1].encode()).hexdigest())
+    if not os.path.exists(ll_flag):
+        open(ll_flag, "w").close()
+        sys.stdout.write(base64.b64decode(ll[-1]).decode())
+        sys.stdout.flush()
+# HOLDTURN:<tag>: wait (up to 60 s) until the test writes held-<tag>; "fail" in it: die as FAILTURN does
+hd = re.findall(r"HOLDTURN:([A-Za-z0-9_]+)", req)
+if hd:
+    held = os.path.join(os.path.dirname(out_dir), "held-" + hd[-1])
+    for _ in range(1200):
+        if os.path.exists(held):
+            break
+        time.sleep(0.05)
+    if os.path.exists(held) and open(held).read() == "fail":
+        sys.exit(3)
 # LATEERROR:<base64>: then end with that text as claude's error result; with no text, just die
 le = re.findall(r"LATEERROR:([A-Za-z0-9+/=]*)", prompt)
 if le:
@@ -402,13 +437,15 @@ if cu:
 print(json.dumps(res))
 "#;
 
-/// Dev mode's secrets and package checks never reach GitHub's releases or a real registry from a
-/// test: both point at a closed port, so a poll's scan reads `not_run`.
+/// Dev mode's secrets, package and structure checks never reach GitHub or a real registry from a
+/// test: all point at a closed port, so a poll's scan reads `not_run`.
 pub fn no_network_scans() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         std::env::set_var("KWANT_DEV_GITLEAKS_URL", "http://127.0.0.1:9");
         std::env::set_var("KWANT_DEV_REGISTRIES_URL", "http://127.0.0.1:9");
+        std::env::set_var("KWANT_DEV_ARCHIFY_URL", "http://127.0.0.1:9");
+        std::env::set_var("KWANT_DEV_TREE_SITTER_URL", "http://127.0.0.1:9");
     });
 }
 
@@ -435,6 +472,15 @@ pub fn plan_replies(tag: &str, answers: &[&str]) {
     for (i, a) in answers.iter().enumerate() {
         std::fs::write(root.join(format!("seq-{tag}-{}", i + 1)), a).unwrap();
     }
+}
+
+/// Ends the turn that `HOLDTURN:<tag>` holds: it replies, or dies when `fails`.
+pub fn end_held(tag: &str, fails: bool) {
+    let root = prompts_dir().parent().unwrap();
+    // Moved into place, so the CLI never reads it half written
+    let (part, held) = (root.join(format!("part-{tag}")), root.join(format!("held-{tag}")));
+    std::fs::write(&part, if fails { "fail" } else { "reply" }).unwrap();
+    std::fs::rename(part, held).unwrap();
 }
 
 /// Every CLI invocation (all its arguments, one per line) whose text contains `marker`.
@@ -471,6 +517,11 @@ pub fn stream_lines_marker(lines: &[Value]) -> String {
     use base64::Engine;
     let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
     format!("STREAMLINES:{}", base64::engine::general_purpose::STANDARD.encode(text))
+}
+
+/// [`stream_lines_marker`], but after the prompt's `HANGONCE` wait.
+pub fn late_lines_marker(lines: &[Value]) -> String {
+    stream_lines_marker(lines).replacen("STREAMLINES", "LATELINES", 1)
 }
 
 /// A prompt marker that makes the fake CLI end with claude's error result `text`, after any stream
@@ -613,6 +664,33 @@ pub async fn wait_reply(env: &Env, context_id: &str, needle: &str) -> kwnt::db::
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     panic!("timed out waiting for a reply with {needle}");
+}
+
+/// [`wait_reply`] for a reply that also has its `results` (its table or card), which it returns.
+/// kwnt saves the reply first and its block set a moment later, so [`wait_reply`] can come back
+/// between the two.
+pub async fn wait_reply_with_results(env: &Env, context_id: &str, needle: &str) -> kwnt::db::models::Message {
+    let mut without = None;
+    for _ in 0..300 {
+        let found = messages(env, context_id).await.into_iter().find(|m| m.sender_role == "kwant" && m.text.contains(needle));
+        if let Some(mut m) = found {
+            env.state.db.attach_results(std::slice::from_mut(&mut m)).await;
+            if m.results.is_some() {
+                return m;
+            }
+            without = Some(m.id);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    match without {
+        Some(id) => panic!("the reply with {needle} came (message {id}), but its `results` didn't"),
+        None => panic!("timed out waiting for a reply with {needle}"),
+    }
+}
+
+/// Waits until no turn runs or waits: whatever a turn saves with its reply is saved by then.
+pub async fn wait_turns_over(env: &Env) {
+    wait_for("every turn to end", || async { env.state.turns.active_turns().is_empty() }).await;
 }
 
 /// Sends a user message to `kwant`'s direct chat.

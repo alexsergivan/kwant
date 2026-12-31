@@ -2208,10 +2208,23 @@ impl Repo {
     /// the person's own config (`isolated`), no credential helper, no redirect, `pin` (from
     /// [`checked_push_remote`]) holding git to the checked addresses, and the mirror's size cap.
     pub async fn fetch_heads_with(&self, url: &str, auth: &Auth, pin: &[String]) -> Result<Vec<(String, String)>, GitError> {
+        self.fetch_refs_with(url, auth, pin, &[]).await
+    }
+
+    /// [`Self::fetch_heads_with`], with `more` refspecs (kwant's own, never a bot's text) after the
+    /// branches.
+    pub async fn fetch_refs_with(&self, url: &str, auth: &Auth, pin: &[String], more: &[String]) -> Result<Vec<(String, String)>, GitError> {
         if self.local || fetch_url(url).as_deref() != Some(url) {
             return Err(GitError::Refused);
         }
-        let args = ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--prune", "--", url, "+refs/heads/*:refs/heads/*"];
+        // With borrowed objects git would list the lending repo's refs by running git in that
+        // repo, which the bot writes. This fetch holds the token, so nothing of it runs there:
+        // `true` lists none, and [`Self::borrow_known`] wrote the commits down already
+        let mut args = vec![
+            "-c", "core.alternateRefsCommand=true",
+            "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--prune", "--", url, "+refs/heads/*:refs/heads/*",
+        ];
+        args.extend(more.iter().map(String::as_str));
         let o = Opts { timeout: FETCH_TIMEOUT, max_out: MAX_OUT, auth: Some(auth), file: false, pin, fsize: None, isolated: true };
         self.fetch_capped(&args, o, crate::server::dev::mirror_cap()).await?;
         let out = self.text(&["for-each-ref", "--format=%(objectname) %(refname)", "refs/heads/"]).await?;
@@ -2258,6 +2271,99 @@ impl Repo {
         args.extend(specs.iter().map(String::as_str));
         let o = Opts { timeout: FETCH_TIMEOUT, max_out: MAX_OUT, auth: None, file: true, pin: &[], fsize: None, isolated: true };
         run("git", Some(&self.dir), &args, o).await.map(|_| ())
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// every-fetch-uses-the-connection: the throwaway mirror starts from what the bot's repo has, so
+// GitHub sends only what is new; and it can stand in for GitHub while one command of the bot runs.
+
+/// The most commits of the bot's repo [`Repo::borrow_known`] names to GitHub.
+const MAX_KNOWN: usize = 5000;
+/// Where a mirror keeps kwant's own refs: never shown to whoever reads from it
+/// ([`Repo::stand_in`]).
+const OWN_REFS: &str = "refs/kwant";
+
+/// The refspec that brings one commit, by its full id, into a mirror for [`Repo::stand_in`]: it may
+/// be on no branch.
+pub fn id_spec(sha: &str) -> String {
+    format!("+{sha}:{OWN_REFS}/want/{sha}")
+}
+
+/// The refspec that brings GitHub's `HEAD` into a mirror for [`Repo::stand_in`].
+pub fn head_spec() -> String {
+    format!("+HEAD:{OWN_REFS}/head")
+}
+
+impl Repo {
+    /// Fills this empty mirror with what team folder `folder` (`from` is its repo) already has,
+    /// without copying it: the folder's objects are borrowed ([`Self::borrow_objects`]) and its
+    /// branch tips and tags written down as this mirror's own refs, so the next fetch tells
+    /// GitHub about them and gets only the rest. git reads `from`'s refs with no token, before
+    /// the fetch. Refused where the folder may lack history or files its commits name (a shallow
+    /// or partial clone), and wherever [`Self::borrow_objects`] refuses: the fetch then gets
+    /// everything, as it always did.
+    pub async fn borrow_known(&self, from: &Repo, folder: &Path, data_dir: &Path) -> Result<(), GitError> {
+        if self.local || !from.local {
+            return Err(GitError::Refused);
+        }
+        let dir = folder.to_path_buf();
+        let whole = tokio::task::spawn_blocking(move || -> Result<bool, GitError> {
+            let (_, common) = own_git_dirs(&dir)?;
+            let mut packs = std::fs::read_dir(common.join("objects").join("pack")).into_iter().flatten().flatten();
+            let partial = packs.any(|e| e.path().extension().is_some_and(|x| x == "promisor"));
+            Ok(!partial && common.join("shallow").symlink_metadata().is_err())
+        })
+        .await
+        .map_err(|_| GitError::Failed)??;
+        if !whole {
+            return Err(GitError::Refused);
+        }
+        let out = from.text(&["for-each-ref", "--format=%(objectname)", "refs/remotes/", "refs/heads/", "refs/tags/"]).await?;
+        let known: std::collections::BTreeSet<&str> = out.lines().filter(|l| is_sha(l)).take(MAX_KNOWN).collect();
+        if known.is_empty() {
+            return Err(GitError::NotFound);
+        }
+        self.borrow_objects(folder, data_dir).await?;
+        let refs: String = known.iter().enumerate().map(|(i, sha)| format!("{sha} {OWN_REFS}/known/{i}\n")).collect();
+        tokio::fs::write(self.dir.join("packed-refs"), refs).await.map_err(|_| GitError::Failed)
+    }
+
+    /// Readies this filled mirror to stand in for the remote it was fetched from: `HEAD` names the
+    /// branch GitHub's does ([`head_spec`] fetched it), kwant's own refs are hidden, a commit may be
+    /// fetched by its id as from GitHub, and **every push into it is turned down**, so a push that
+    /// ends up here fails instead of saying it worked.
+    pub async fn stand_in(&self) -> Result<(), GitError> {
+        if self.local {
+            return Err(GitError::Refused);
+        }
+        let tip = self.resolve(&format!("{OWN_REFS}/head")).await?;
+        let at = self.text(&["for-each-ref", "--format=%(refname)", "--points-at", &tip, "refs/heads/"]).await?;
+        let names: Vec<&str> = at.lines().collect();
+        // As git guesses it from a server that only gives the commit
+        let named = ["refs/heads/main", "refs/heads/master"].into_iter().find(|b| names.contains(b)).or(names.first().copied());
+        let head = named.map_or(format!("{tip}\n"), |b| format!("ref: {b}\n"));
+        tokio::fs::write(self.dir.join("HEAD"), head).await.map_err(|_| GitError::Failed)?;
+        let config = self.dir.join("config");
+        let mut text = tokio::fs::read_to_string(&config).await.map_err(|_| GitError::Failed)?;
+        text.push_str(&format!("[uploadpack]\n\thideRefs = {OWN_REFS}\n\tallowFilter = true\n\tallowAnySHA1InWant = true\n[receive]\n\thideRefs = refs\n"));
+        tokio::fs::write(&config, text).await.map_err(|_| GitError::Failed)
+    }
+
+    /// `(name, value)` of the settings git reads in this team folder's repo that say where a
+    /// remote is and how a pull ends: `remote.*`, `branch.*`, `pull.*` and `merge.*`, in git's
+    /// order. The repo writes them, so they are data.
+    pub async fn remote_settings(&self) -> Result<Vec<(String, String)>, GitError> {
+        if !self.local {
+            return Err(GitError::Refused);
+        }
+        let out = self.text(&["config", "--null", "--get-regexp", r"^(remote|branch|pull|merge)\."]).await?;
+        Ok(out
+            .split('\0')
+            .filter(|e| !e.is_empty())
+            .map(|e| e.split_once('\n').unwrap_or((e, "")))
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect())
     }
 }
 
@@ -2400,6 +2506,47 @@ mod tests {
         sh(dir, &["add", "-A"]);
         sh(dir, &["commit", "-q", "--allow-empty", "-m", msg]);
         sh(dir, &["rev-parse", "HEAD"])
+    }
+
+    // every-fetch-uses-the-connection
+    #[tokio::test]
+    async fn a_mirror_builds_on_a_whole_folder_only_and_stands_in_without_taking_a_push() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().canonicalize().unwrap();
+        let (w, _) = upstream(&root);
+        let data = root.join("data");
+        let clone = |name: &str, more: &[&str]| {
+            let dir = root.join(name);
+            let from = format!("file://{}", w.display());
+            let mut args = vec!["clone", "-q"];
+            args.extend(more);
+            args.extend([from.as_str(), dir.to_str().unwrap()]);
+            sh(&root, &args);
+            dir
+        };
+        let (whole, shallow) = (clone("whole", &[]), clone("shallow", &["--depth", "1"]));
+        // Lacks what `git clone --filter` leaves out
+        let partial = clone("partial", &[]);
+        std::fs::write(partial.join(".git/objects/pack/pack-x.promisor"), b"").unwrap();
+        for (i, (dir, ok)) in [(&whole, true), (&shallow, false), (&partial, false)].into_iter().enumerate() {
+            let from = Repo::local(dir, &data).await.unwrap();
+            let m = Repo::mirror(&data, "s1", &format!("m{i}")).await.unwrap();
+            assert_eq!(m.borrow_known(&from, dir, &data).await.is_ok(), ok, "{}", dir.display());
+            assert_eq!(m.dir.join("objects/info/alternates").exists(), ok, "nothing borrowed when refused");
+        }
+
+        // A mirror as a fetch leaves it, standing in: a clone of it has everything but kwant's refs
+        let m = Repo::mirror(&data, "s1", "full").await.unwrap();
+        let tip = sh(&w, &["rev-parse", "main"]);
+        sh(&m.dir, &["fetch", "-q", w.to_str().unwrap(), "+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*", &head_spec()]);
+        m.stand_in().await.unwrap();
+        let at = m.dir.to_str().unwrap().to_string();
+        let listed = sh(&root, &["ls-remote", "--symref", &at]);
+        assert!(listed.starts_with(&format!("ref: refs/heads/main\tHEAD\n{tip}\tHEAD\n")), "{listed}");
+        assert!(listed.contains("refs/heads/feature") && listed.contains("refs/tags/v0.1.0") && !listed.contains("refs/kwant"), "{listed}");
+        let push = Command::new("git").arg("-C").arg(&w).args(["push", &at, "main:refs/heads/new", "main:refs/tags/v9"]).output().unwrap();
+        assert!(!push.status.success(), "a push into it fails");
+        assert_eq!(sh(&root, &["ls-remote", "--symref", &at]), listed, "and changes nothing");
     }
 
     /// A work repo with: a root commit, a feature branch merged with a merge commit, a rename, a

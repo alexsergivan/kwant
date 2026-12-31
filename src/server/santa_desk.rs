@@ -173,9 +173,17 @@ impl ToolApprover for MakerApprover {
         self.inner.note(req, decision, approval_id).await
     }
 
+    fn refuses_subagents(&self) -> bool {
+        true
+    }
+
     /// Calls the permission hook would let through on its own come to [`Self::decide`] too.
     async fn tier_gate(&self, req: &ToolApprovalRequest) -> Option<String> {
         (!maker_allows(req)).then(|| "a Santa desk turn only makes a Secret Santa".into())
+    }
+
+    async fn always_asks(&self, req: &ToolApprovalRequest) -> bool {
+        self.inner.always_asks(req).await
     }
 }
 
@@ -531,6 +539,7 @@ mod tests {
             assert!(matches!(a.decide(r.clone()).await, ApprovalOutcome::Denied), "{server}/{tool}");
             assert!(a.tier_gate(&r).await.is_some(), "{server}/{tool} reaches decide even when the hook would allow it");
         }
+        assert!(a.refuses_subagents(), "so the prompt names no helper");
         let notes = rec.0.lock().unwrap().clone();
         assert_eq!(notes[0], format!("{}:auto_allowed", santa_tool::TOOL));
         assert!(notes[1..].iter().all(|n| n.ends_with(":denied")));

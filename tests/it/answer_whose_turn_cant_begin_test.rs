@@ -16,7 +16,7 @@ const NOT_BEGUN: &str = "couldn't start on your answer";
 const OLD_RESULT: &str = "It is from before the person's answer";
 
 /// The lines in the chat or thread `id` that say an answer's turn couldn't begin.
-async fn not_begun(env: &Env, id: &str) -> Vec<String> {
+pub(crate) async fn not_begun(env: &Env, id: &str) -> Vec<String> {
     let mut found = messages(env, id).await;
     found.retain(|m| m.sender_role == "system" && m.text.contains(NOT_BEGUN));
     found.into_iter().map(|m| m.text).collect()
