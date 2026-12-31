@@ -14,6 +14,7 @@ pub mod fetch_risk;
 pub mod home_floor;
 pub mod media;
 pub mod oauth;
+pub mod own_folder;
 pub mod payment_floor;
 pub mod prod_floor;
 pub mod oauth_mock;
@@ -459,6 +460,12 @@ pub trait ToolApprover: Send + Sync {
     /// A strict turn (kwant started it on its own to run something the person hasn't reviewed,
     /// such as a Skill Foundry draft): everything but plain reads asks. Default: not strict.
     fn strict_turn(&self) -> bool {
+        false
+    }
+
+    /// Every call that starts another agent (`builtin_tools::SUBAGENT_TOOLS`) is refused this
+    /// turn, so the prompt must not send the bot to one. Default: they may run.
+    fn refuses_subagents(&self) -> bool {
         false
     }
 

@@ -10,7 +10,7 @@ import { queuedText } from '../claudeVm';
 import { stepsWho } from '../toolLabel';
 import { QueuedBeside } from './QueuedBeside';
 import { WaitingBanner } from './WaitingBanner';
-import type { NeedsYouStripProps } from './NeedsYouStrip';
+import { StripAside, type NeedsYouStripProps } from './NeedsYouStrip';
 import { answerPlaceholder, bannerYieldsToStrip, isTeamTurn, onlyAskOpen, turnRail, waitingStopLabel } from '../waitingState';
 import type { SwitchEntry } from '../watchLive';
 import { emptyTrialReplyLine, trialCardsAfter, trialOf } from '../showOnce';
@@ -97,6 +97,7 @@ import {
 } from '../attachments';
 import type { Attachment } from '../attachments';
 import { dropDraftUpload, patchDraftUpload, trackUpload, useComposerDraft } from '../composerDrafts';
+import { newSendId } from '../sendOnce';
 import type { PointSink } from './PointLayer';
 import { DropRecipient, FOLDER_NOTE, dragHasFiles, dropAnnouncement, dropCard, leaveMs, modalOpen, previewDrag, splitDrop, windowDragWatch } from '../dragPreview';
 import { DropBot, DropLayer, DropPhase } from './DropLayer';
@@ -146,7 +147,7 @@ import { ideaBlockedLine, ideaLength } from '../ideaShell';
 import { JarIcon } from './JarIcon';
 import { consultedNames, hideStreamingDecisions, messageDecisions, parseWorkAhead } from '../decideFirst';
 import { approvalScrollAction, fullyVisible, streamView, holdPlaceBy, inputStopsFollowing, isAtBottom, isNearBottom, lazyRowsHold, movedByShrinking, nextFollowing, roomForCards, scrollIntent } from '../approvalVisibility';
-import { approvalPillShows, isBlockedOnPerson, isolationCardAsks, replyPlaceholder, stripOnlyGaveUpNotice, stripStepsAside } from '../askHere';
+import { HOLD_SETTLE_MS, approvalPillShows, isBlockedOnPerson, isolationCardAsks, replyPlaceholder, stripOnlyGaveUpNotice, stripStepsAside } from '../askHere';
 import { DecidingLine, DecisionChips, WorkAheadBody } from './Proactive';
 import { RouteChoiceMeta, parseRouteChoiceMeta, questionsOfReplies } from '../routeChoice';
 import { SmartActionsSlot } from './results/SmartActions';
@@ -226,6 +227,8 @@ export interface SendOptions {
   quiet?: boolean;
   /** The bot message this one replies to. */
   replyTo?: ChatMessage;
+  /** The id this message goes out with; the same one when a failed send's text is sent again unchanged. Absent: a new one. */
+  clientId?: string;
   /** steps-path-chip: the steps the person picked for this message; absent when the lead picks. */
   stepsPath?: 'all' | 'fewer';
   /** Retry: the person's last message again. The server refuses it while the chat asks to check a step first, and the app asks. */
@@ -385,6 +388,8 @@ export interface ChatViewProps {
   /** errors-said-once PX-01: the last send in this chat that didn't go. Shown once, right above the composer. */
   sendFail?: PlainError | null;
   onDismissSendFail?: () => void;
+  /** Whether the send with this id arrived after all and someone took it up; a new function whenever that may have changed. */
+  sendTakenUp?: (clientId: string) => boolean;
   /** deleted-bot-says-so (#1814): this bot was deleted (another tab, the API). One calm line, composer read-only. */
   removed?: RemovedBot | null;
   /** Saves the person's thumbs on a bot reply; absent hides the thumbs. */
@@ -817,6 +822,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   streamingSpeakerName,
   onSendMessage,
   sendFail,
+  sendTakenUp,
   onDismissSendFail,
   removed = null,
   onReact,
@@ -1840,13 +1846,28 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const stripAsks = React.isValidElement<NeedsYouStripProps>(needsYouStrip) ? needsYouStrip.props.asks ?? [] : [];
   // #1798: the gave-up notice in the chat already carries Update key and Retry: said once, there.
   const gaveUpInChat = !!onOpenAccounts && stripOnlyGaveUpNotice(stripAsks, messages);
+  // The one ask the strip left to its held push card. When that card moves on first, the strip stays aside for it a moment.
+  const leftToHoldRef = useRef<string | null>(null);
+  const [, holdSettled] = useState(0);
+  const onlyAsk = stripAsks.length === 1 ? stripAsks[0].id : null;
+  if (stripHoldCard) leftToHoldRef.current = holdInView || followingHold ? onlyAsk : null;
+  else if (leftToHoldRef.current !== onlyAsk) leftToHoldRef.current = null;
+  const holdSettling = !stripHoldCard && leftToHoldRef.current !== null;
+  useEffect(() => {
+    if (!holdSettling) return;
+    const t = window.setTimeout(() => {
+      leftToHoldRef.current = null;
+      holdSettled((n) => n + 1);
+    }, HOLD_SETTLE_MS);
+    return () => window.clearTimeout(t);
+  }, [holdSettling]);
   const stripAside = stripStepsAside({
     strip: !!needsYouStrip,
     onlyApproval: stripOnlyApproval,
     cardInView: approvalCardInView,
     followingCard,
-    onlyHold: !!stripHoldCard,
-    holdInView,
+    onlyHold: !!stripHoldCard || holdSettling,
+    holdInView: holdInView || holdSettling,
     followingHold,
   }) || gaveUpInChat;
   // The strip's line to another place stays without it, except where that takes the room the card's buttons need.
@@ -1854,7 +1875,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // thread-waiting-once (Mira's m6): the strip shows the same question, so the banner isn't drawn; the strip takes
   // its Stop (not in a thread: the thread header has Stop) and the team rail. Without the strip the banner stays.
   const bannerYields = bannerYieldsToStrip({ askOnly, askerId: awaitingBot?.id, stripQuestionBots, stripAside });
-  const stripNode =
+  const stripDrawn =
     (bannerYields || isolationInView) && React.isValidElement<NeedsYouStripProps>(needsYouStrip)
       ? React.cloneElement(needsYouStrip, {
           ...(isolationInView && { onCards: isolationInView.split(' ') }),
@@ -1863,6 +1884,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           }),
         })
       : needsYouStrip;
+  const stripNode = <StripAside.Provider value={stripAside}>{stripDrawn}</StripAside.Provider>;
   const stripSlotRef = useRef<HTMLDivElement | null>(null);
   const stripHadFocusRef = useRef(false);
   // Its "Go to the approval" brings the card into view and the strip goes: focus that was in it goes to the
@@ -2236,6 +2258,24 @@ export const ChatView: React.FC<ChatViewProps> = ({
     el.style.height = 'auto';
     if (el.value) el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
   }, [composer.id, composer.draft.back]);
+  // a-message-sent-again-arrives-once: the text a failed send gave back did arrive and was taken up, so the unchanged box lets it go.
+  const firstSend = composer.draft.sent;
+  useLayoutEffect(() => {
+    if (!firstSend || !sendTakenUp?.(firstSend.id)) return;
+    setInputVal('');
+    setUploads([]);
+    setReplyTo((now) => (now?.id === firstSend.replyTo ? null : now));
+    setStepsPath('lead');
+    if (textareaRef.current) textareaRef.current.style.height = 'auto';
+  }, [firstSend, sendTakenUp]);
+  // Two sends lost at once: the second waited with its reply and steps, and takes the box once the first has left it.
+  const boxEmpty = !inputVal && uploads.length === 0;
+  useEffect(() => {
+    const next = boxEmpty ? composer.takeNext() : null;
+    if (!next) return;
+    setReplyTo(next.replyTo);
+    setStepsPath(next.stepsPath ?? 'lead');
+  }, [composer.id, boxEmpty]);
   // The @ list and the note under the files were about the chat that was open.
   useLayoutEffect(() => {
     chipUndo.current = null;
@@ -2297,6 +2337,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       />
     ) : null;
   const startReply = (msg: ChatMessage) => {
+    if (msg.id !== replyTo?.id) composer.changed();
     setReplyTo(msg);
     setChangeFor(null);
     focusComposer();
@@ -2323,6 +2364,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     return null;
   }, [chatHidden, messages, knownBots]);
   const cancelReply = () => {
+    composer.changed();
     setReplyTo(null);
     setChangeFor(null);
     focusComposer();
@@ -2568,7 +2610,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const draftKey = contextKey;
     const refs = readyAttachments(uploads);
     const steps = frameworkTeam && stepsPath !== 'lead' ? stepsPath : undefined;
-    const sent = onSendMessage(inputVal.trim(), refs, replying || steps ? { ...(replying ? { replyTo: replying } : {}), ...(steps ? { stepsPath: steps } : {}) } : undefined);
+    // Given back by a failed send and not changed since: the same message, so the same id.
+    const again = composer.draft.sent;
+    const first = again && again.replyTo === replying?.id ? again : { id: newSendId(), replyTo: replying?.id };
+    const sent = onSendMessage(inputVal.trim(), refs, { clientId: first.id, ...(replying ? { replyTo: replying } : {}), ...(steps ? { stepsPath: steps } : {}) });
     if (steps) setStepsPath('lead');
     if (!hintDone) {
       markHintLearned();
@@ -2580,7 +2625,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (sent && typeof (sent as Promise<unknown>).then === 'function')
       void (sent as Promise<boolean | void>).then((ok) => {
         if (ok !== false) return;
-        composer.giveBack(draftText, draftUploads);
+        // Another failed send is in the box: this one waits, with all that belongs to it.
+        if (!composer.giveBack(draftText, draftUploads, first) && composer.wait({ text: draftText, uploads: draftUploads, sent: first, replyTo: replying, stepsPath: steps })) return;
         // Moved to another chat meanwhile: the toast says it; this chat's box stays as it is (QA F1).
         if (contextKeyRef.current !== draftKey) return;
         if (replying) setReplyTo((now) => now ?? replying);
@@ -2654,6 +2700,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
     if (e.key === 'Escape' && replyTo) {
       e.preventDefault();
+      composer.changed();
       setReplyTo(null);
       return;
     }
@@ -4106,7 +4153,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               <button
                 type="button"
                 onClick={onCancelDiscussion}
-                className="shrink-0 flex items-center gap-1 px-2.5 py-1 bg-bad/20 hover:bg-bad/30 text-bad rounded border border-bad/30 transition-colors cursor-pointer"
+                className="shrink-0 flex items-center gap-1 px-2.5 py-1 max-sm:min-h-[44px] bg-bad-soft kw-hover-bad text-bad rounded border border-bad/30 transition-colors cursor-pointer"
               >
                 <Square size={11} fill="currentColor" />
                 {/* 32n: a handoff has no discussion, so it just says Stop, like its cards in the stream */}
@@ -4742,7 +4789,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 stopPressedRef.current = true;
                 onCancelDiscussion?.();
               }}
-              className="w-11 h-11 sm:w-9 sm:h-9 rounded-xl flex items-center justify-center transition-colors flex-shrink-0 bg-bad/20 hover:bg-bad/30 text-bad border border-bad/30 cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-bad"
+              className="w-11 h-11 sm:w-9 sm:h-9 rounded-xl flex items-center justify-center transition-colors flex-shrink-0 bg-bad-soft kw-hover-bad text-bad border border-bad/30 cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-bad"
               title={discussionState?.inProgress && discussionState.kind !== 'handoff' ? 'Stop Discussion' : 'Stop'}
               aria-label={discussionState?.inProgress && discussionState.kind !== 'handoff' ? 'Stop discussion' : 'Stop'}
             >

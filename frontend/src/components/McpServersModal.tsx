@@ -978,7 +978,7 @@ export const McpServersModal: React.FC<McpServersModalProps> = ({ isOpen, onClos
               <button
                 type="button"
                 onClick={() => disconnect(server)}
-                className="px-2.5 py-1 rounded-md font-medium text-bad bg-bad-soft hover:bg-bad/25 transition-colors"
+                className="px-2.5 py-1 rounded-md font-medium text-bad bg-bad-soft kw-hover-bad transition-colors"
               >
                 Disconnect
               </button>
@@ -996,7 +996,7 @@ export const McpServersModal: React.FC<McpServersModalProps> = ({ isOpen, onClos
               <button
                 type="button"
                 onClick={() => handleDelete(server)}
-                className="px-2.5 py-1 rounded-md font-medium text-bad bg-bad-soft hover:bg-bad/25 transition-colors"
+                className="px-2.5 py-1 rounded-md font-medium text-bad bg-bad-soft kw-hover-bad transition-colors"
               >
                 Delete
               </button>
@@ -1004,14 +1004,14 @@ export const McpServersModal: React.FC<McpServersModalProps> = ({ isOpen, onClos
           ) : (
             <>
               <label className="flex items-center gap-2 text-meta text-zinc-400 cursor-pointer select-none">
-                {/* On a phone the button is 44 x 44 around its 32 x 18 track: more above than below, where Test connection can wrap to 8 px away. */}
+                {/* On a phone the button is 44 x 44 around its 32 x 18 track: more above than below, where Test connection can wrap to 8 px away. Its focus ring is inside there: around it, it would touch the word. */}
                 <button
                   type="button"
                   role="switch"
                   aria-checked={server.enabled}
                   aria-label={`${server.enabled ? 'Pause' : 'Turn on'} ${server.name}`}
                   onClick={() => toggleEnabled(server)}
-                  className="shrink-0 rounded-full max-sm:rounded-lg max-sm:-mx-1.5 max-sm:-mt-[18px] max-sm:-mb-2 max-sm:px-1.5 max-sm:pt-[18px] max-sm:pb-2"
+                  className="shrink-0 rounded-full max-sm:rounded-lg max-sm:-mx-1.5 max-sm:-mt-[18px] max-sm:-mb-2 max-sm:px-1.5 max-sm:pt-[18px] max-sm:pb-2 max-sm:focus-visible:-outline-offset-2"
                 >
                   <span className={`relative block w-8 h-[18px] rounded-full transition-colors ${server.enabled ? 'bg-sky-600' : 'bg-zinc-700'}`}>
                     <span className={`absolute top-0.5 w-3.5 h-3.5 rounded-full bg-white shadow transition-all ${server.enabled ? 'left-[16px]' : 'left-0.5'}`} />

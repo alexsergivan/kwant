@@ -260,7 +260,8 @@ pub fn settings(places: &Places, seatbelt: bool, ssh_auth_sock: Option<&str>) ->
 
 /// Merges `extra` into the `--settings` JSON already in `args` (a profile's env overrides), or
 /// appends `--settings extra`. Claude reads one `--settings`, so they must be one object.
-/// 21d: `hooks` merge per event (both lists of matchers run); any other key is replaced.
+/// 21d: `hooks` merge per event (both lists of matchers run) and `env` per variable (a profile's
+/// overrides stay); any other key is replaced.
 pub fn merge_settings_arg(args: &mut Vec<String>, extra: Value) {
     if let Some(i) = args.iter().position(|a| a == "--settings") {
         if let Some(Ok(Value::Object(mut have))) = args.get(i + 1).map(|v| serde_json::from_str::<Value>(v)) {
@@ -275,6 +276,10 @@ pub fn merge_settings_arg(args: &mut Vec<String>, extra: Value) {
                                 }
                             }
                         }
+                        continue;
+                    }
+                    if let (true, Some(Value::Object(old)), Value::Object(new)) = (k == "env", have.get_mut("env"), &v) {
+                        old.extend(new.clone());
                         continue;
                     }
                     have.insert(k, v);
@@ -423,6 +428,15 @@ mod tests {
         let mut args = vec!["-p".to_string(), "hi".to_string()];
         merge_settings_arg(&mut args, guard.clone());
         assert_eq!(args[3], guard.to_string());
+    }
+
+    #[test]
+    fn env_merges_per_variable_into_the_one_settings() {
+        let mut args = vec!["--settings".to_string(), json!({ "env": { "ANTHROPIC_BASE_URL": "", "A": "0" }, "hooks": { "Stop": [] } }).to_string()];
+        merge_settings_arg(&mut args, json!({ "env": { "A": "1", "B": "2" } }));
+        assert_eq!(args.len(), 2, "{args:?}");
+        let v: Value = serde_json::from_str(&args[1]).unwrap();
+        assert_eq!(v, json!({ "env": { "ANTHROPIC_BASE_URL": "", "A": "1", "B": "2" }, "hooks": { "Stop": [] } }));
     }
 
     #[test]

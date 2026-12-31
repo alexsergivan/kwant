@@ -519,7 +519,7 @@ mod tests {
     use std::time::Duration;
 
     fn act(args: serde_json::Value) -> Step {
-        Step { tool: "browser_act".into(), args: args.to_string(), sends: false }
+        Step { tool: "browser_act".into(), args: args.to_string(), sends: false, ..Default::default() }
     }
 
     /// What a fake runner task did: the outcome, the prompts its turns got and the waits

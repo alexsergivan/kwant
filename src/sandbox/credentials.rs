@@ -196,6 +196,17 @@ fn load_or_create_key(path: &Path, rng: &SystemRandom) -> Result<[u8; 32], Store
     Ok(key)
 }
 
+/// A mark of `what` that only this kwant can make: the same `what` gives the same mark, and without
+/// the key file nobody can find it by trying, however short it is. The key is derived from the
+/// vault's for this `purpose` alone. `None` when the key file can't be used.
+pub(crate) fn keyed_mark(data_dir: &Path, purpose: &str, what: &[u8]) -> Option<String> {
+    use ring::hmac::{sign, Key, HMAC_SHA256};
+    let vault = load_or_create_key(&data_dir.join(KEY_FILE), &SystemRandom::new()).ok()?;
+    let own = sign(&Key::new(HMAC_SHA256, &vault), purpose.as_bytes());
+    let mark = sign(&Key::new(HMAC_SHA256, own.as_ref()), what);
+    Some(mark.as_ref()[..16].iter().map(|b| format!("{b:02x}")).collect())
+}
+
 /// The owner each `*.bin` file in `dir` is named after, live or not: every file the built-in
 /// store holds. A hashed name (`h-…`) can't be opened by its stem, so it is counted, not moved.
 pub fn stored_owners(dir: &Path) -> Vec<String> {
@@ -466,6 +477,21 @@ mod tests {
         }
         assert!(store.delete("team-1", &meta.id).await.unwrap());
         assert!(!dir.path().join(VAULT_DIR).join("team-1.bin").exists());
+    }
+
+    #[test]
+    fn a_mark_is_the_same_only_for_the_same_text_purpose_and_key() {
+        let (dir, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let mark = |dir: &Path, purpose: &str, what: &str| keyed_mark(dir, purpose, what.as_bytes()).unwrap();
+        let pin = mark(dir.path(), "a", "4711");
+        assert_eq!(pin.len(), 32);
+        assert_eq!(mark(dir.path(), "a", "4711"), pin, "also with the key read from its file again");
+        for another in [mark(dir.path(), "a", "4712"), mark(dir.path(), "b", "4711"), mark(other.path(), "a", "4711")] {
+            assert_ne!(another, pin);
+        }
+        std::fs::write(other.path().join(KEY_FILE), b"short").unwrap();
+        assert_eq!(keyed_mark(other.path(), "a", b"4711"), None);
+        assert_eq!(std::fs::read(other.path().join(KEY_FILE)).unwrap(), b"short", "never replaced");
     }
 
     #[tokio::test]

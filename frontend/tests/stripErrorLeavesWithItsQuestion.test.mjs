@@ -53,10 +53,15 @@ function strip(t, props = {}, asks = [ann, ben]) {
   };
   const draw = async (list) => { m.flushSync(() => root.render(h(m.NeedsYouStrip, { ...all, asks: list }))); await settle(); };
   m.flushSync(() => root.render(h(m.NeedsYouStrip, { ...all, asks })));
+  let turns = 0;
   const q = (s) => host.querySelector(s);
   const press = async (s) => { m.flushSync(() => q(s).click()); await settle(); };
   return {
     q, draw, calls,
+    /** The phone is turned past 768 px: the app draws the chat anew, in one go. */
+    turn: async () => { m.flushSync(() => root.render(h(m.NeedsYouStrip, { key: turns += 1, ...all, asks }))); await settle(); },
+    /** Out of the chat, and in again. */
+    leave: async () => { m.flushSync(() => root.render(null)); await settle(); m.flushSync(() => root.render(h(m.NeedsYouStrip, { ...all, asks }))); await settle(); },
     next: () => press('[aria-label="Next ask"]'),
     back: () => press('[aria-label="Previous ask"]'),
     retry: () => press('[data-strip-action]'),
@@ -79,6 +84,41 @@ const clean = (s, id) => {
   for (const b of ['[data-strip-dismiss]', '[data-strip-action]']) assert.equal(s.q(b).disabled, false, b);
 };
 const fails = async () => { throw new Error('database is locked'); };
+
+test('turning the phone keeps the question on screen and its error', async (t) => {
+  const s = strip(t, { hereKey: 'd:ann', onDismiss: () => Promise.reject(new Error('HTTP 500')) });
+  await s.next();
+  await s.handled();
+  const said = s.error();
+  assert.ok(said);
+  for (let i = 0; i < 2; i += 1) {
+    await s.turn();
+    assert.deepEqual([s.on(), s.error()], ['w2', said]);
+  }
+  await s.back();
+  assert.equal(s.error(), null);
+});
+
+test('turning the phone during a press leaves no button that waits forever', async (t) => {
+  const press = held();
+  const s = strip(t, { hereKey: 'd:ann', onDismiss: () => press.p });
+  await s.next();
+  await s.handled();
+  assert.equal(s.state(), 'clearing');
+  await s.turn();
+  assert.deepEqual([s.on(), s.state(), s.q('[data-strip-dismiss]').disabled], ['w2', 'idle', false]);
+  press.ok();
+  await settle();
+});
+
+test('guard: leaving the chat and coming back starts at its first question, without the error', async (t) => {
+  const s = strip(t, { hereKey: 'd:ann', onDismiss: () => Promise.reject(new Error('HTTP 500')) });
+  await s.next();
+  await s.handled();
+  assert.ok(s.error());
+  await s.leave();
+  assert.deepEqual([s.on(), s.error()], ['w1', null]);
+});
 
 test('Mark handled fails, then a step: the error stays behind, and stepping back finds the question ready to try again', async (t) => {
   const s = strip(t, { onDismiss: fails });

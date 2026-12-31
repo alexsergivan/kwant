@@ -3,6 +3,7 @@ import type { Tg } from './tg/launch';
 import { Api, Env, Live } from './api';
 import { AVATARS, add, creature, fmt, h, icon, Kid, quizmaster } from './dom';
 import { CREATURE_NAMES } from './art';
+import { somebodyWon } from '../../src/winVerb';
 import type { Answer, BoardRow, GuestView, Question, Reveal } from './view';
 
 const TOAST_MS = 4000;
@@ -376,7 +377,7 @@ export class GuestApp {
   private barRight(scr: string): string {
     const v = this.view;
     if (!v || scr === 'removed' || scr === 'full' || scr === 'ended' || scr === 'loading') return '';
-    if (v.me && scr !== 'lobby' && scr !== 'join') return `${fmt(v.me.score)} pts`;
+    if (v.me && scr !== 'lobby' && scr !== 'join') return `${fmt(v.me.score)} ${v.me.score === 1 ? 'pt' : 'pts'}`;
     if (!v.starts_at) return '';
     const t = when(v.starts_at, this.env.now()).text;
     return v.me ? `Starts ${t}` : t;
@@ -696,7 +697,8 @@ export class GuestApp {
   // 2f Ended
   private ended(v: GuestView): HTMLElement {
     const e = v.ended;
-    const won = e?.winner ? `${e.winner} won${e.points != null ? ` with ${fmt(e.points)} point${e.points === 1 ? '' : 's'}` : ''}. ` : '';
+    // Best score 0 or below: nobody won, so nobody is named, as after a tie.
+    const won = e?.winner && (e.points == null || somebodyWon(e.points)) ? `${e.winner} won${e.points != null ? ` with ${fmt(e.points)} point${e.points === 1 ? '' : 's'}` : ''}. ` : '';
     const del = v.deletes_on ? `Your name and answers are deleted on ${day(v.deletes_on)}.` : v.retention?.kind === 'at_end' ? 'Your name and answers are deleted now that it has ended.' : privacyLine(v);
     return this.message(quizmaster(96, 'finished'), `This ${noun(v)} has ended`, `${won}Thanks for playing!`, del);
   }

@@ -26,7 +26,8 @@ describe('the add box on the Routines page', { skip }, () => {
   let browser, app, page;
   before(async () => {
     assert.ok(chrome, 'no Chrome or Chromium on this computer: set CHROMIUM to its path');
-    [app, browser] = await Promise.all([buildApp(ENTRY), chromium.launch({ executablePath: chrome, args: ['--no-sandbox'] })]);
+    browser = await chromium.launch({ executablePath: chrome, args: ['--no-sandbox'] }); // first, so that it is closed when the build fails
+    app = await buildApp(ENTRY);
   });
   after(() => browser?.close());
   afterEach(async () => {

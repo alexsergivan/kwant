@@ -635,30 +635,43 @@ structure problems the push introduces:
 - a file the push made too big to review easily,
 - a function whose branching or nesting got worse on lines the push changed.
 
+Loops and hubs are looked for in JS/TS, Python and Java. In Rust, Go, C#, C/C++, PHP and Ruby kwant
+checks functions and file size only, and the row says so.
+
 A loop that was already there doesn't appear, even when the push touches one of its files. Each
 finding is in kwant's own words with a one-line fix. The bot gets them once, after its push goes:
 fix them in the next commit, or say in the PR why one stays. The row **never blocks a push**.
 When the check can't run, the row says why ("Didn't run: …") and the push goes as usual.
 
-- **Languages:** JS/TS, Python and Java, whichever the push changes most. Anything else shows
-  "Structure check covers JS/TS, Python and Java for now". Tests, dependencies, build output and
-  dot-folders are left out, and so is a push that changes only those.
-- **What is read:** the nearest folder above the changed files that has a project file
-  (`package.json`, `pyproject.toml`, `pom.xml` …), only its top folders that the push touches. kwant
-  writes both versions itself with its own git into a private folder; nothing else is read. More
-  than 1000 files or 16 MB in one version shows "Didn't run" with the count.
-- **What it needs:** Node 22 or newer on the server. On first use kwant downloads the analyzer once
-  (5.8 MB, unpacked to 17 MB in kwant's data folder), checks it against a pinned checksum, and
-  checks it again before every run. If the download fails, the row says "couldn't fetch the
-  structure checker (offline?)" and kwant tries again on the next push.
-- **How it runs:** under Node's permission model, reading only the analyzer and the two versions
-  and writing only its own output folder: no programs, no workers, no add-ons, no network, an empty
-  environment and 90 seconds per version. It adds about 10 to 60 seconds to a card, run alongside
-  the review.
+- **Languages:** JS/TS, Python, Java, Rust, Go, C#, C/C++, PHP and Ruby. A push in several of them is
+  checked in each. When one can't be checked, the row names it, says why, and still shows what the
+  others found. Anything else shows "Structure check covers JS/TS, Python, Java, Rust, Go, C#, C/C++,
+  PHP and Ruby". Tests, generated files, dependencies, build output and dot-folders are left out, and
+  so is a push that changes only those.
+- **What is read, JS/TS, Python and Java:** the nearest folder above the changed files that has a
+  project file (`package.json`, `pyproject.toml`, `pom.xml` …), only its top folders that the push
+  touches. More than 1000 files or 16 MB in one version isn't checked, and the row gives the count.
+- **What is read, the others:** only the files the push changes, before and after, up to 300 files and
+  8 MB. A function the parser can't read (in C, C++ and C# mostly because of macros or `#if` lines) is
+  skipped, never guessed, and so is a file over 1 MB; the row says how many files that touches. Code
+  inside a macro call isn't counted.
+- kwant writes both versions itself with its own git into a private folder; nothing else is read.
+- **What it needs:** Node 22 or newer on the server. On first use kwant downloads each reader once, when
+  a push needs it: Archify (5.8 MB, unpacked to 17 MB in kwant's data folder) and the tree-sitter
+  parsers (2 MB, unpacked to 15 MB). Each is checked against a pinned checksum, and again before every
+  run. If a download fails, the row says "couldn't fetch the structure checker (offline?)" and kwant
+  tries again on the next push. `KWANT_DEV_ARCHIFY_URL` and `KWANT_DEV_TREE_SITTER_URL` can point at a
+  mirror; the checksums still apply.
+- **How it runs:** under Node's permission model, reading only the reader and the two versions and
+  writing only its own output folder: no programs, no workers, no add-ons, no network, an empty
+  environment. JS/TS, Python and Java add about 10 to 60 seconds to a card, at most 3 minutes for all of
+  them; the others a few seconds, at most 90. The whole check, downloads and all, ends within 6 minutes,
+  half of what a card may take. It runs alongside the review.
 - **On the card:** at most 20 findings; the row counts them all. A GitHub tool's write isn't
   checked (it sends whole files).
 
 Structure checks use Archify's Code Analysis (MIT), github.com/tt-a1i/archify; kwant is not affiliated with Archify.
+Rust, Go, C#, C/C++, PHP and Ruby are read with tree-sitter's parsers as Microsoft packages them (@vscode/tree-sitter-wasm, MIT); kwant is not affiliated with either.
 
 ### Known limits
 

@@ -164,6 +164,18 @@ pub struct NewSource {
     pub trusted_servers: Vec<String>,
 }
 
+impl NewSource {
+    /// Whether [`add`] would put something in the password store: a calendar or contacts link, or
+    /// a mailbox password. Not for letters, and not for what [`add`] refuses by its shape alone.
+    pub fn saves_a_secret(&self) -> bool {
+        match Kind::parse(self.kind.trim()) {
+            Some(Kind::Ics | Kind::Vcard) => fetch::normalize(self.url.as_deref().unwrap_or("")).is_ok(),
+            Some(Kind::Mailbox) => self.password.as_deref().is_some_and(|p| !p.is_empty()) && self.mailbox.as_ref().is_some_and(|m| m.validate().is_ok()),
+            Some(Kind::Letters) | None => false,
+        }
+    }
+}
+
 /// A mailbox source's `config`.
 #[derive(Debug, Clone, serde::Serialize, Deserialize)]
 pub struct MailboxConfig {

@@ -63,7 +63,21 @@ pub struct PermissionSession {
     /// 0.11: the pre-push design notes of pushes claude was allowed to run, by tool-use id, until
     /// the call's PostToolUse hook gives the note to the model (or its failure drops it).
     pass_notes: Arc<std::sync::Mutex<std::collections::HashMap<String, super::dev::prepush::PassNote>>>,
+    /// every-fetch-uses-the-connection: the repo copies lent to commands claude is running, by
+    /// tool-use id, until the command's hook says it ended (or the turn ends).
+    lent: Arc<std::sync::Mutex<std::collections::HashMap<String, LentTo>>>,
 }
+
+/// A repo copy lent to one command ([`super::dev::connected_fetch::lend`]), and that command as
+/// the bot wrote it. The copy is deleted with this.
+struct LentTo {
+    command: String,
+    _copy: super::dev::connected_fetch::Lent,
+}
+
+/// The most copies one turn's commands may hold at once: a repo that can't be borrowed from is
+/// copied whole.
+const LENT_AT_ONCE: usize = 4;
 
 impl PermissionSession {
     pub fn new(kwant_id: String, kwant_name: String, turn_id: String, ctx: McpTurnContext, cwd: Option<PathBuf>) -> Self {
@@ -78,7 +92,47 @@ impl PermissionSession {
             repeats: Default::default(),
             linked: Vec::new(),
             pass_notes: Default::default(),
+            lent: Default::default(),
         }
+    }
+
+    /// `command` for `tool_use_id`, ready to run with a copy of its repo in place of GitHub when
+    /// it names a fetch kwant can make for it: the copy stays until [`Self::ended_call`].
+    async fn lend(&self, state: &AppState, tool_use_id: &str, command: &str, folder: &FsPath) -> Option<String> {
+        let full = || self.lent.lock().unwrap_or_else(|e| e.into_inner()).len() >= LENT_AT_ONCE;
+        if full() {
+            return None;
+        }
+        let copy = Box::pin(super::dev::connected_fetch::lend(state, &self.kwant_id, command, folder)).await?;
+        let runs = copy.command(command);
+        let mut lent = self.lent.lock().unwrap_or_else(|e| e.into_inner());
+        // Under the lock, so a turn that ends now either clears this one or keeps it from starting
+        if self.ended.is_cancelled() || lent.len() >= LENT_AT_ONCE {
+            return None;
+        }
+        lent.insert(tool_use_id.to_string(), LentTo { command: command.to_string(), _copy: copy });
+        Some(runs)
+    }
+
+    /// A hook's `msg` about a Bash call that ran with a lent copy: its command reads as the bot
+    /// wrote it again (the repeat guard counts that one), and the copy is given back unless the
+    /// command still runs in the background, where it stays until the turn ends.
+    fn ended_call(&self, msg: &mut Value) -> Option<LentTo> {
+        let ended = msg["hook_event_name"] == "PostToolUse" || msg["hook_event_name"] == "PostToolUseFailure";
+        if !ended || msg["tool_name"] != "Bash" {
+            return None;
+        }
+        let id = msg["tool_use_id"].as_str()?.to_string();
+        let mut lent = self.lent.lock().unwrap_or_else(|e| e.into_inner());
+        let command = lent.get(&id)?.command.clone();
+        if let Some(input) = msg.get_mut("tool_input").and_then(Value::as_object_mut) {
+            input.insert("command".into(), Value::String(command));
+        }
+        let background = msg["tool_input"]["run_in_background"] == true || msg["tool_response"]["backgroundTaskId"].is_string();
+        if background {
+            return None;
+        }
+        lent.remove(&id)
     }
 
     /// Keeps a push's design note for its call's PostToolUse hook (at most 20 per turn).
@@ -127,6 +181,10 @@ impl PermissionSession {
     /// gateway's connections close (stdio servers are stopped).
     async fn close(&self) {
         self.ended.cancel();
+        let lent = std::mem::take(&mut *self.lent.lock().unwrap_or_else(|e| e.into_inner()));
+        if !lent.is_empty() {
+            let _ = tokio::task::spawn_blocking(move || drop(lent)).await;
+        }
         let Some(mut open) = self.gateway.lock().await.take() else { return };
         // A server that listens for MCP's cancel notice gets to undo a half-done call first
         if tokio::time::timeout(CANCEL_NOTICE_BOUND, open.cancel_pending("turn ended")).await.is_err() {
@@ -1528,6 +1586,10 @@ impl ToolApprover for RehearseApprover {
         ApprovalOutcome::Rehearsed
     }
 
+    fn refuses_subagents(&self) -> bool {
+        true
+    }
+
     /// Subagents are refused too: their own calls aren't held to the scratch folder.
     async fn tier_gate(&self, req: &ToolApprovalRequest) -> Option<String> {
         mcp::builtin_tools::SUBAGENT_TOOLS.contains(&req.tool_name.as_str()).then(|| "a replay starts no subagents".into())
@@ -1557,6 +1619,10 @@ impl ToolApprover for PrepushApprover {
 
     async fn tier_gate(&self, req: &ToolApprovalRequest) -> Option<String> {
         self.inner.tier_gate(req).await
+    }
+
+    fn refuses_subagents(&self) -> bool {
+        self.inner.refuses_subagents()
     }
 
     async fn always_asks(&self, req: &ToolApprovalRequest) -> bool {
@@ -2090,7 +2156,13 @@ pub async fn permission_endpoint(
                                 (None, "Bash", Some(command), Some(folder)) => super::dev::connected_fetch::run(&state, &session.kwant_id, command, &folder).await,
                                 _ => None,
                             };
-                            let command = sent.as_ref().map(super::dev::connected_push::bash_command).or(fetched.as_ref().map(super::dev::connected_fetch::Fetched::bash_command)).or(pass.pinned);
+                            // every-fetch-uses-the-connection: any other command that names a fetch runs as the
+                            // bot wrote it, with git reading GitHub's address from a copy kwant just fetched
+                            let lent = match (&fetched, &pass.push, &pass.pinned, call, tool_name, input["command"].as_str(), mcp::builtin_tools::canonical_folder(session.cwd.as_deref())) {
+                                (None, None, None, Some(call), "Bash", Some(command), Some(folder)) => session.lend(&state, call, command, &folder).await,
+                                _ => None,
+                            };
+                            let command = sent.as_ref().map(super::dev::connected_push::bash_command).or(fetched.as_ref().map(super::dev::connected_fetch::Fetched::bash_command)).or(lent).or(pass.pinned);
                             if let (Some(command), Some(input)) = (command, decision.get_mut("updatedInput").and_then(Value::as_object_mut)) {
                                 // What goes is the commit kwant checked, even if a parallel call commits
                                 input.insert("command".into(), Value::String(command));
@@ -2151,11 +2223,17 @@ pub const HOOK_BODY_LIMIT: usize = 64 * 1024 * 1024;
 /// `allow`. An unknown token is a 404, which the hook takes for no answer ([`mcp::cli_hooks`]).
 /// 26h D3: a PostToolUse for one of the bot's MCP tools saves the files in its result in the
 /// turn's chat ([`mcp::media::finish_claude`]) and answers the text the model reads instead.
+/// A command that would start outside the bot's own folder is denied too ([`mcp::own_folder`]).
 pub async fn permission_hook_endpoint(State(state): State<AppState>, Path(token): Path<String>, Json(msg): Json<Value>) -> Response {
     let session = state.mcp_sessions.lock().await.get(&token).cloned();
     let Some(session) = session else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    // every-fetch-uses-the-connection: the command has ended, so its copy of the repo goes
+    let mut msg = msg;
+    if let Some(lent) = session.ended_call(&mut msg) {
+        let _ = tokio::task::spawn_blocking(move || drop(lent)).await;
+    }
     // cb5a: a result the bot read, for the watchdog's steered-send rule (it only notes)
     if msg["hook_event_name"] == "PostToolUse" {
         if let Some(tool) = msg["tool_name"].as_str() {
@@ -2175,6 +2253,23 @@ pub async fn permission_hook_endpoint(State(state): State<AppState>, Path(token)
             }
             None => StatusCode::NO_CONTENT.into_response(),
         };
+    }
+    // A command that would start outside the bot's own folder doesn't run, whatever its rules say
+    if msg["hook_event_name"] == "PreToolUse" && msg["tool_name"] == "Bash" {
+        let (folder, asked) = (session.cwd.clone(), msg.clone());
+        let why = tokio::task::spawn_blocking(move || mcp::own_folder::refusal(folder.as_deref(), &asked)).await.unwrap_or_default();
+        if let Some(why) = why {
+            tracing::info!(kwant = %session.kwant_id, turn = %session.turn_id, cwd = %msg["cwd"], "refused a claude command outside the bot's folder");
+            super::activity::refused(&session.turn_id, "Bash", msg["tool_use_id"].as_str(), &msg["tool_input"], mcp::BLOCKED_STEP_DETAIL);
+            return Json(json!({
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": why,
+                }
+            }))
+            .into_response();
+        }
     }
     // #1782: the plan waits for the person, so no code edit or commit yet. The hook runs before
     // claude's own permission check, so this also beats allow rules in the person's settings
