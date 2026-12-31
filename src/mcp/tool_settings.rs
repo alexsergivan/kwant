@@ -286,21 +286,32 @@ pub fn deny_globs(folder: Option<&Path>) -> Vec<String> {
     for real in Places::of(folder.as_deref()).real {
         let real = real.to_string_lossy();
         if !names_settings(&parts(&real), false) {
-            add(literal(&real));
+            add(literal(&real, "?"));
         }
     }
     globs.extend(SETTINGS.iter().map(|(dir, _)| format!("**/{dir}")));
     globs
 }
 
-/// A path as a glob that matches only itself. A comma becomes `?`, any one character: grok splits
-/// a rule at each comma, also at an escaped one, and then doesn't start.
-fn literal(path: &str) -> String {
+/// A folder for an allow rule: the glob that opens it, and globs for a deny rule on what that one
+/// would open beside it. `[+--]` is the narrowest way to write a comma without one (see
+/// [`literal`]) and also takes `+` and `-`, so "Shop, new" would open "Shop- new" too.
+pub fn allow_globs(folder: &str) -> (String, Vec<String>) {
+    // Windows' own start of a full path is no pattern
+    let (start, path) = folder.split_at(if folder.starts_with(r"\\?\") { 4 } else { 0 });
+    let glob = |part: &str| literal(part, "[+--]");
+    let beside = path.match_indices(',').map(|(i, _)| format!("{start}{}[+-]{}", glob(&path[..i]), glob(&path[i + 1..])));
+    (format!("{start}{}", glob(path)), beside.collect())
+}
+
+/// A path as a glob that matches only itself, with `comma` for each comma: grok splits a rule at
+/// one, also at an escaped one, and then doesn't start. A `?`, any one character, does in a deny.
+fn literal(path: &str, comma: &str) -> String {
     let mut glob = String::new();
     for c in path.chars() {
         match c {
             '*' | '?' | '[' | '{' | '}' => glob.extend(['[', c, ']']),
-            ',' => glob.push('?'),
+            ',' => glob.push_str(comma),
             c => glob.push(c),
         }
     }
@@ -315,6 +326,83 @@ fn mentions_at_all(text: &str) -> bool {
 /// Whether text that is code, or part of it, names one of the files.
 fn mentions(text: &str) -> bool {
     text.split(|c: char| !(c.is_alphanumeric() || "_.-~+@%/\\*?".contains(c))).any(|piece| names_settings(&parts(piece), true))
+}
+
+// ---- For a CLI that can only be told places (codex)
+
+/// The settings folders' names.
+pub fn folders() -> Vec<&'static str> {
+    SETTINGS.iter().map(|(dir, _)| *dir).collect()
+}
+
+/// What such a CLI may only read in a folder it writes in.
+#[derive(Debug, Default)]
+pub struct ReadOnly {
+    /// By name, straight inside the folder.
+    pub names: Vec<&'static str>,
+    /// Where the rest really is when something there is a link.
+    pub places: Vec<PathBuf>,
+}
+
+/// The whole settings folders, also when they aren't there yet. A link itself can't be held (codex's
+/// shell wouldn't start), so a linked one counts where it leads.
+pub fn read_only(folder: &Path) -> ReadOnly {
+    let root = follow(folder);
+    let (mut names, mut places) = (folders(), Places::of(Some(&root)).real);
+    if root.join(HOME_FILE).exists() {
+        names.push(HOME_FILE);
+    }
+    names.retain(|name| {
+        let at = root.join(name);
+        let link = at.is_symlink();
+        if link {
+            places.push(follow(&at));
+        }
+        !link
+    });
+    // Not what is held by name already, and never the bot's whole folder
+    places.retain(|p| p.exists() && !root.starts_with(p) && !names.iter().any(|name| p.starts_with(root.join(name))));
+    places.sort();
+    places.dedup();
+    ReadOnly { names, places }
+}
+
+/// Keeps the settings folders of one folder there while a turn runs: codex holds a missing one by
+/// putting an empty file in its place, which git and other bots would see. Those kwnt made and
+/// nobody used go when the last such turn in the folder is over.
+#[derive(Debug)]
+pub struct Held(Vec<PathBuf>);
+
+/// How many turns use each folder kwnt made.
+static MADE: std::sync::Mutex<std::collections::BTreeMap<PathBuf, usize>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+impl Held {
+    pub fn new(folder: &Path) -> Self {
+        let root = follow(folder);
+        let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
+        let mine = folders().into_iter().map(|name| root.join(name)).filter(|dir| std::fs::create_dir(dir).is_ok() || made.contains_key(dir));
+        let mine: Vec<PathBuf> = mine.collect();
+        for dir in &mine {
+            *made.entry(dir.clone()).or_default() += 1;
+        }
+        Self(mine)
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
+        for dir in &self.0 {
+            let left = made.get(dir).map_or(0, |n| n - 1);
+            if left > 0 {
+                made.insert(dir.clone(), left);
+            } else {
+                made.remove(dir);
+                // Only an empty folder goes
+                let _ = std::fs::remove_dir(dir);
+            }
+        }
+    }
 }
 
 // ---- Commands
@@ -2948,5 +3036,48 @@ mod tests {
         assert!(!shell_call(&nested, Some(&ws)));
         assert!(shell_call(&format!("{nested}; rm .claude/settings.json"), Some(&ws)));
         assert!(shell_call(&format!("{} mkdir .claude", "true;".repeat(2000)), Some(&ws)));
+    }
+
+    #[test]
+    fn a_folder_kwnt_made_for_a_turn_goes_when_the_last_turn_is_over_and_nobody_used_it() {
+        let (_tmp, ws) = folder();
+        std::fs::create_dir(ws.join(".codex")).unwrap();
+        let (one, two) = (Held::new(&ws), Held::new(&ws));
+        assert!(ws.join(".claude").is_dir());
+        drop(one);
+        assert!(ws.join(".claude").is_dir(), "the other turn still runs");
+        drop(two);
+        assert!(!ws.join(".claude").exists());
+        assert!(ws.join(".codex").is_dir(), "it was there before");
+        let one = Held::new(&ws);
+        std::fs::write(ws.join(".claude/settings.json"), "{}").unwrap();
+        drop(one);
+        assert!(ws.join(".claude/settings.json").exists(), "somebody used it");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_only_places_follow_links_but_never_hold_the_whole_folder() {
+        use std::os::unix::fs::symlink;
+        let (_tmp, ws) = folder();
+        assert_eq!(read_only(&ws).names, folders());
+        assert!(read_only(&ws).places.is_empty());
+        std::fs::write(ws.join(HOME_FILE), "{}").unwrap();
+        assert!(read_only(&ws).names.contains(&HOME_FILE));
+        // The whole settings folder is a link: held where it leads, not by name
+        std::fs::create_dir_all(ws.join("shared/claude")).unwrap();
+        symlink("shared/claude", ws.join(".claude")).unwrap();
+        let only = read_only(&ws);
+        assert!(!only.names.contains(&".claude") && only.names.contains(&".codex"), "{only:?}");
+        assert_eq!(only.places, [ws.join("shared/claude")]);
+        // Through a link to the bot's folder it is the same
+        symlink(&ws, ws.with_file_name("other")).unwrap();
+        assert_eq!(read_only(&ws.with_file_name("other")).places, only.places);
+        // A link to the folder itself, or to nothing
+        for to in [".", "..", "nowhere"] {
+            std::fs::remove_file(ws.join(".claude")).unwrap();
+            symlink(to, ws.join(".claude")).unwrap();
+            assert!(read_only(&ws).places.iter().all(|p| *p != ws && !ws.starts_with(p) && p.exists()), "{to}");
+        }
     }
 }
