@@ -57,6 +57,7 @@ fn turn(store: &Database, engine: &str, folder: &Path) -> TurnInput {
         read_only: false,
         delivery: None,
         plan_lock: None,
+        prompt_message: None,
     }
 }
 
