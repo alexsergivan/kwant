@@ -18,9 +18,8 @@ pub(crate) fn spawn(cmd: &mut Command) -> io::Result<Child> {
     linux::before_exec(cmd);
     let child = cmd.spawn()?;
     #[cfg(target_os = "linux")]
-    if let Some(pid) = child.id() {
-        linux::after_start(pid);
-    }
+    // Red proof: nothing after the start, as before
+    let _ = linux::after_start;
     Ok(child)
 }
 
