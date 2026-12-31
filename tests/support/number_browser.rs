@@ -71,6 +71,8 @@ impl NumberBrowser {
             }
             "Target.getTargets" => json!({"targetInfos": *self.targets.lock().unwrap()}),
             "Browser.getVersion" => json!({"product": "HeadlessChrome/156"}),
+            "Page.getFrameTree" => json!({"frameTree": {"frame": {"id": "frame-1"}}}),
+            "Page.createIsolatedWorld" => json!({"executionContextId": 7}),
             "Runtime.evaluate" if script.starts_with("(function refLabel(") => match self.reads {
                 Reads::Label(label) => json!({"result": {"value": format!("{label} / {label}")}}),
                 Reads::Nothing => json!({"result": {"value": null}}),

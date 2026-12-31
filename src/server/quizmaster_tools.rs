@@ -785,6 +785,7 @@ pub fn judge_turn_input(host: &Kwant, prompt: String, model: Option<String>, dir
         fresh_eyes: true,
         expects: String::new(),
         plan_lock: None,
+        prompt_message: None,
     }
 }
 
