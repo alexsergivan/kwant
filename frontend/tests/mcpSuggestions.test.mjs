@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { loadBundled } from './bundle.mjs';
@@ -109,11 +110,31 @@ test('a failed install keeps the form and offers to try again', () => {
   assert.match(html, /type="password"/, 'the field is still there');
 });
 
+test('only the key is marked when the tool\'s server turned it down; when it couldn\'t be sent or started, no field is', () => {
+  const fields = (last_error) => {
+    const inputs = [{ name: 'X-Shop', kind: 'header', required: true, secret: false }, { name: 'X-Key', kind: 'header', required: true, secret: true }];
+    return [...ui.render(props(httpMeta({ last_error, inputs }))).matchAll(/<input[^>]*>/g)].map(([tag]) => /aria-invalid="true"/.test(tag));
+  };
+  assert.ok(readFileSync(new URL('../../src/server/mcp_suggest.rs', import.meta.url), 'utf8').includes('"The server didn\'t start: '), 'the server still says it this way');
+  assert.deepEqual(fields("The server didn't start: transport error: HTTP 401 Unauthorized"), [false, true]);
+  assert.deepEqual(fields('X-Shop must be one line of at most 8192 characters'), [true, false], 'kwant names the field');
+  for (const failed of ["The server didn't start: timed out", 'Failed to fetch', 'Request failed (HTTP 502).', 'forbidden']) assert.deepEqual(fields(failed), [false, false], failed);
+  assert.match(ui.render(props(httpMeta({ last_error: 'forbidden' }))), /It didn’t install\. forbidden\./, "kwant's own 403 isn't about the key");
+});
+
+test('after a reload the card says the same: only a value that can be the reason is worth a check', () => {
+  const says = (last_error, over = {}) => ui.render(props(httpMeta({ last_error, inputs: [{ name: 'X-Shop', kind: 'header', required: true, secret: false }], ...over }))).match(/It didn’t install\. ([^<]*)</)[1].replaceAll('&#x27;', "'");
+  assert.equal(says("The server didn't start: timed out"), "The server didn't start: timed out. Check what you typed and try again.");
+  assert.equal(says('X-Shop is required'), 'X-Shop is required. Check what you typed and try again.');
+  assert.equal(says('an MCP server with that name already exists'), 'an MCP server with that name already exists. You can try again.');
+  assert.equal(says("The server didn't start: timed out.", { inputs: [] }), "The server didn't start: timed out. You can try again.");
+});
+
 test('failure wording: a refused key is named; other errors keep their detail', () => {
+  const inputs = [{ name: 'X-Key', kind: 'header', required: true, secret: true }];
   const raw = "The server didn't start: transport error: HTTP 401 Unauthorized (sign in to this server from the Tools screen)";
-  assert.equal(s.failureText(raw, true), 'The server turned down the key. Check it and try again.');
-  assert.equal(s.failureText("The server didn't start: connection refused", true), "The server didn't start: connection refused. Check what you typed and try again.");
-  assert.equal(s.failureText("The server didn't start: timed out.", false), "The server didn't start: timed out. You can try again.");
+  assert.equal(s.failureText(raw, inputs), 'The server turned down the key. Check it and try again.');
+  assert.equal(s.failureText("The server didn't start: connection refused", inputs), "The server didn't start: connection refused. Check what you typed and try again.");
 });
 
 test('installing, installed, needs sign-in and dismissed states', () => {

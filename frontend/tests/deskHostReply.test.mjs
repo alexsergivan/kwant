@@ -89,7 +89,7 @@ test('deskSentTo: the host\'s reply the server saved in the thread (meta to_gues
 });
 
 // ---- the composer, mounted, against a fake box
-function fakeBox({ getStatus = 200, replyStatus = 200, ended = false } = {}) {
+function fakeBox({ getStatus = 200, replyStatus = 200, reply = null, ended = false } = {}) {
   const calls = [];
   let hostSaid = [];
   g.fetch = g.window.fetch = async (url, init = {}) => {
@@ -98,6 +98,7 @@ function fakeBox({ getStatus = 200, replyStatus = 200, ended = false } = {}) {
     calls.push({ url: String(url), method, body });
     const pocket = { code: 'seaview', state: ended ? 'ended' : 'live', ended_at: null };
     if (String(url).startsWith('/api/pockets/seaview/action')) {
+      if (reply) return { ok: false, status: replyStatus, json: async () => reply };
       if (replyStatus !== 200) return { ok: false, status: replyStatus, json: async () => ({ error: replyStatus === 410 ? 'ended' : 'oops', message: replyStatus === 410 ? 'This pocket app has ended.' : 'The box had a problem.' }) };
       hostSaid = [...hostSaid, { id: `h${hostSaid.length + 1}`, from: 'host', text: body.body.text, at: '2026-11-28T16:31:00Z' }];
       return { ok: true, status: 200, json: async () => ({ pocket, summary: null, removed: 0 }) };
@@ -187,6 +188,22 @@ test('the desk has ended (or the guest left): one muted line in place of the box
   await settle();
   assert.ok(v.host.querySelector('[data-desk-composer="closed"]'));
   v.done();
+});
+
+test('the reply is marked as wrong only when it is too long itself, not when it could not be sent', async () => {
+  for (const [replyStatus, reply, marked] of [[413, { error: 'too_long', message: 'A reply can have up to 1000 characters.' }, 'true'], [500, null, null], [503, { error: 'busy' }, null]]) {
+    fakeBox({ replyStatus, reply });
+    const v = mount(GUEST);
+    await settle();
+    const box = v.host.querySelector('textarea[data-desk-reply]');
+    type(box, 'On my way');
+    await settle();
+    box.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await settle();
+    assert.ok(v.host.querySelector('[data-desk-error]'), `${replyStatus}: it says why`);
+    assert.equal(box.getAttribute('aria-invalid'), marked, String(replyStatus));
+    v.done();
+  }
 });
 
 test('a send that fails keeps the words and says why; a pocket that ended on send closes the box', async () => {

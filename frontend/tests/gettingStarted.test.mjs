@@ -1,6 +1,7 @@
 // 0.7.6 O2: the Get started card (design next-076/onboarding). Step logic (already signed in → steps
 // 1–2 done, 3 open), the install tracker (409 wait, 422 admin step, failures), device-code sign-in
 // with polling and cancel, the Terminal fallback before O3, failure rows, the banner and its strings.
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
@@ -278,6 +279,13 @@ function loginFake({ startError = null, polls = 2, end = 'done' } = {}) {
     },
   };
 }
+
+test('Claude\'s code is wrong only when the server says it isn\'t one; its other answers are about the sign-in', () => {
+  const rust = readFileSync(new URL('../../src/profiles/login.rs', import.meta.url), 'utf8');
+  const [, sentence] = rust.match(/if !valid \{\s*return Err\("([^"]+)"/);
+  assert.equal(m.codeRefused(new m.LoginError(sentence, 400)), true, sentence);
+  for (const [text, status] of [['a code was already sent', 400], ['this sign-in is not waiting for a code', 400], ['no such sign-in', 404], ['HTTP 502', 502], ['Couldn’t reach the server.', 0]]) assert.equal(m.codeRefused(new m.LoginError(text, status)), false, text);
+});
 
 test('startOrResume picks up the sign-in already running (409 with its id)', async () => {
   const api = loginFake();
