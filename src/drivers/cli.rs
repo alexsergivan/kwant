@@ -2212,7 +2212,7 @@ impl Driver for CliDriver {
         // 21d: the curl config claude's repeat-guard hooks post through; lives as long as the CLI
         let mut repeat_hook: Option<crate::mcp::cli_config::ConfigFile> = None;
         // 26h D3: which hooks that config serves (claude's own tools; the bot's MCP tools' files)
-        let (mut builtins_hook, mut media_hook) = (false, false);
+        let (mut builtins_hook, mut servers_hook, mut media_hook) = (false, false, false);
         // Whether this computer's `--settings` already went in (claude: before its prompt)
         let mut settings_added = false;
 
@@ -2511,6 +2511,8 @@ impl Driver for CliDriver {
                                 && ctx.media.is_some()
                                 && ctx.servers.iter().any(|s| crate::mcp::cli_hooks::saves_media_for(&s.name));
                             media_hook = media;
+                            // Before those servers' tools claude also hears whether to ask kwnt
+                            servers_hook = ctx.servers.iter().any(|s| crate::mcp::cli_hooks::saves_media_for(&s.name));
                             builtins_hook = builtins;
                             // B2a: linked folders, on this computer only (a VM turn can't see them)
                             if file.is_some() && builtins {
@@ -2554,7 +2556,7 @@ impl Driver for CliDriver {
                     super::mac_local::merge_settings_arg(&mut settings, serde_json::json!({ "env": { CLAUDE_STAY_IN_FOLDER_ENV: "1" } }));
                     if let Some(hook) = &repeat_hook {
                         // 21d: in the same one `--settings`, joined with any hooks already there
-                        super::mac_local::merge_settings_arg(&mut settings, crate::mcp::cli_hooks::settings(&hook.path, builtins_hook, media_hook));
+                        super::mac_local::merge_settings_arg(&mut settings, crate::mcp::cli_hooks::settings(&hook.path, builtins_hook, servers_hook, media_hook));
                     }
                     cmd.args(settings);
                     settings_added = true;
