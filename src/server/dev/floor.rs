@@ -490,7 +490,7 @@ where
                 beyond
             }
             Covers::AnyCode => vec![ANY_CODE.into()],
-            Covers::Unclear => vec![UNCLEAR.into()],
+            Covers::Unclear | Covers::Helpers => vec![UNCLEAR.into()],
         },
     }
 }

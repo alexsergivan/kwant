@@ -71,6 +71,7 @@ mod a_mark_keeps_the_table_test;
 mod deleted_chats_test;
 
 // Group 8: approvals
+mod several_helpers_ask_test;
 mod tool_settings_ask_test;
 
 // Group 7: hand-offs between bots
