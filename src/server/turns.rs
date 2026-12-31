@@ -1426,6 +1426,39 @@ mod tests {
         assert_eq!(got.as_deref(), Some("music"));
     }
 
+    /// A guest's message began the job in which a teammate's bot asked, and somebody else answered.
+    #[tokio::test]
+    async fn an_answer_doesnt_send_another_persons_next_message_to_the_bot_that_asked() {
+        let t0 = std::time::Instant::now();
+        let at = |secs| t0 + std::time::Duration::from_secs(secs);
+        let reg = super::TurnRegistry::default();
+        let first = reg.note_sent_at("chat", "guest", None, t0);
+        let job = reg.start_job(["chat", "t1", "t2"]);
+        reg.note_pick(&first, &job.id, "lead");
+        reg.set_turn(turn("t1", "lead"));
+        reg.end_turn("t1");
+        reg.answered(&job.id);
+        reg.set_turn(turn("t2", "builder"));
+        reg.note_tap("chat", "ann", None, at(20), "t2", "builder");
+        assert_eq!(next(&reg, "chat", "guest", t0, 40).await, None, "the lead is done with the guest's message");
+        assert_eq!(next_on_tap(&reg, "chat", "ann", t0, 41).as_deref(), Some("builder"));
+    }
+
+    /// Words that left a review's card open run in a job with the card's id, and so does the tap after them.
+    #[test]
+    fn a_tap_follows_the_newest_job_with_the_card() {
+        let t0 = std::time::Instant::now();
+        // The jobs are in no order, so one try can find the right one by luck
+        for _ in 0..50 {
+            let reg = super::TurnRegistry::default();
+            let words = reg.start_job(["chat", "card"]);
+            let _tap = reg.start_job(["chat", "card"]);
+            reg.note_tap("chat", "ann", None, t0, "card", "builder");
+            drop(words);
+            assert_eq!(next_on_tap(&reg, "chat", "ann", t0, 30).as_deref(), Some("builder"));
+        }
+    }
+
     #[test]
     fn old_messages_are_forgotten() {
         let reg = super::TurnRegistry::default();
