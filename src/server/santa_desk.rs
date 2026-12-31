@@ -181,6 +181,14 @@ impl ToolApprover for MakerApprover {
     async fn tier_gate(&self, req: &ToolApprovalRequest) -> Option<String> {
         (!maker_allows(req)).then(|| "a Santa desk turn only makes a Secret Santa".into())
     }
+
+    async fn always_asks(&self, req: &ToolApprovalRequest) -> bool {
+        self.inner.always_asks(req).await
+    }
+
+    async fn refuses(&self, req: &ToolApprovalRequest) -> bool {
+        !maker_allows(req)
+    }
 }
 
 // ---- What the bot is told ------------------------------------------------------------------

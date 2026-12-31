@@ -818,6 +818,14 @@ impl ToolApprover for MapApprover {
     async fn tier_gate(&self, req: &ToolApprovalRequest) -> Option<String> {
         (!map_allows(req)).then(|| "a map turn only reads".into())
     }
+
+    async fn always_asks(&self, req: &ToolApprovalRequest) -> bool {
+        self.inner.always_asks(req).await
+    }
+
+    async fn refuses(&self, req: &ToolApprovalRequest) -> bool {
+        !map_allows(req)
+    }
 }
 
 #[cfg(test)]
