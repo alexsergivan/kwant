@@ -116,7 +116,8 @@ describe('the first frame after a resize', { skip, timeout: 180000, concurrency:
   const errors = [];
   before(async () => {
     assert.ok(chrome, 'no Chrome or Chromium on this computer: set CHROMIUM to its path');
-    [built, browser] = await Promise.all([buildPage(ENTRY), chromium.launch({ executablePath: chrome, args: ['--no-sandbox'] })]);
+    browser = await chromium.launch({ executablePath: chrome, args: ['--no-sandbox'] }); // first, so that it is closed when the build fails
+    built = await buildPage(ENTRY);
   });
   after(async () => {
     await browser?.close();

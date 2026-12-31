@@ -126,6 +126,18 @@ fn same_words(a: (FloorKind, &str), b: (FloorKind, &str)) -> bool {
 }
 
 impl Floor {
+    /// Every kind of step the card names, its own first.
+    pub(crate) fn kinds(&self) -> impl Iterator<Item = FloorKind> + '_ {
+        std::iter::once(self.kind).chain(self.also.iter().map(|s| s.kind))
+    }
+
+    /// The first step here whose kind isn't one of `named`, as its own card's sentence: no answer
+    /// for `named` covers it.
+    pub(crate) fn unnamed(&self, named: &[FloorKind]) -> Option<&str> {
+        let steps = std::iter::once((self.kind, self.why.as_str())).chain(self.also.iter().map(|s| (s.kind, s.why.as_str())));
+        steps.into_iter().find(|(k, _)| !named.contains(k)).map(|(_, why)| why)
+    }
+
     /// A migration deploy made here is a known one; only [`DevCtx::deploy`] makes a guess.
     fn new(kind: FloorKind, why: impl Into<String>) -> Self {
         let migration = (kind == FloorKind::DeployMigration).then_some(Migration::Yes);
@@ -724,6 +736,119 @@ pub fn destructive_sql(text: &str) -> Option<String> {
     None
 }
 
+/// Whether everything in `sql` drops, empties or rewrites data, statement by statement
+/// ([`destructive_sql`] finds one such statement among others). Each must have one of the shapes
+/// read here, to its last word: whatever else it says could do something else.
+pub(crate) fn only_destroys(sql: &str) -> bool {
+    let flat = sql.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ").replace(" ,", ",").replace(", ", ",");
+    if flat.contains(['(', '\\', '#']) || flat.contains("--") || flat.contains("/*") {
+        return false;
+    }
+    let mut any = false;
+    flat.split(';').map(str::trim).filter(|s| !s.is_empty() && !matches!(*s, "begin" | "commit")).all(|s| {
+        any = true;
+        destroys(&s.split(' ').collect::<Vec<_>>())
+    }) && any
+}
+
+/// One statement of [`only_destroys`], in lower case, `a, b` written as `a,b`.
+fn destroys(words: &[&str]) -> bool {
+    // Names, one or `a,b`, then nothing but how the drop goes on
+    fn named(words: &[&str]) -> bool {
+        let words = words.strip_prefix(&["if", "exists"]).unwrap_or(words);
+        let words = words.strip_prefix(&["only"]).unwrap_or(words);
+        let Some((names, tail)) = words.split_first() else { return false };
+        let name = |n: &str| !n.is_empty() && n.chars().all(|c| c.is_alphanumeric() || "_.-$\"`[]".contains(c));
+        names.split(',').all(name) && tail.iter().all(|t| matches!(*t, "cascade" | "restrict" | "restart" | "continue" | "identity"))
+    }
+    match words {
+        ["drop", "table" | "database" | "schema", rest @ ..] | ["truncate", "table", rest @ ..] | ["truncate", rest @ ..] => named(rest),
+        ["delete", "from", rest @ ..] => named(rest),
+        // `alter table t drop column a,drop column b`
+        ["alter", "table", rest @ ..] => {
+            let rest = rest.strip_prefix(&["if", "exists"]).unwrap_or(rest);
+            let rest = rest.strip_prefix(&["only"]).unwrap_or(rest);
+            let Some((table, parts)) = rest.split_first() else { return false };
+            let parts = parts.join(" ");
+            named(&[*table]) && parts.split(',').all(|part| match part.split(' ').collect::<Vec<_>>().as_slice() {
+                ["alter", "column", col, "drop", "default"] | ["alter", "column", col, "drop", "not", "null"] => named(&[*col]),
+                ["drop", "primary", "key"] => true,
+                ["drop", "foreign", "key", what] => named(&[*what]),
+                ["drop", "column" | "constraint" | "index" | "partition", what @ ..] | ["drop", what @ ..] => named(what),
+                _ => false,
+            })
+        }
+        ["update", rest @ ..] => {
+            let rest = rest.strip_prefix(&["only"]).unwrap_or(rest);
+            matches!(rest, [table, "set", what @ ..] if named(&[*table]) && only_sets(&what.join(" ")))
+        }
+        _ => false,
+    }
+}
+
+/// `a = 1,b = 'x'`: each name is given one plain value, and nothing follows the last.
+fn only_sets(text: &str) -> bool {
+    fn word(text: &str) -> &str {
+        text.trim_start().trim_start_matches(|c: char| c.is_alphanumeric() || "_.-$\"`[]".contains(c))
+    }
+    let mut rest = text;
+    loop {
+        let after = word(rest);
+        if after.len() == rest.trim_start().len() {
+            return false;
+        }
+        let Some(value) = after.trim_start().strip_prefix('=').map(str::trim_start) else { return false };
+        // A text in quotes (`''` in it is a quote) or one word
+        let end = match value.strip_prefix('\'') {
+            None => word(value),
+            Some(mut text) => loop {
+                let Some((_, after)) = text.split_once('\'') else { return false };
+                match after.strip_prefix('\'') {
+                    Some(more) => text = more,
+                    None => break after,
+                }
+            },
+        };
+        if end.len() == value.len() {
+            return false;
+        }
+        match end.trim_start().strip_prefix(',') {
+            Some(more) => rest = more,
+            None => return end.trim().is_empty(),
+        }
+    }
+}
+
+/// Whether a call has SQL that is a step next to anything that isn't one ([`only_destroys`]): in the
+/// same text, another field or a list of statements. Every text of more than one word counts, so a
+/// description does too. Unlike [`sql_texts`] this reads all of the call, however long or deep.
+pub(crate) fn sql_does_more(tool: &str, args: &Value) -> bool {
+    fn texts<'a>(v: &'a Value, out: &mut Vec<&'a str>) {
+        match v {
+            Value::String(s) => out.push(s),
+            Value::Object(m) => m.values().for_each(|x| texts(x, out)),
+            Value::Array(a) => a.iter().for_each(|x| texts(x, out)),
+            _ => {}
+        }
+    }
+    // A list with a step in it is a list of statements, where one word can be one too (`SHUTDOWN`)
+    fn mixed(v: &Value) -> bool {
+        match v {
+            Value::Object(m) => m.values().any(mixed),
+            Value::Array(a) => {
+                let all: Vec<&str> = a.iter().filter_map(Value::as_str).collect();
+                (all.iter().any(|t| destructive_sql(t).is_some()) && !only_destroys(&all.join(";"))) || a.iter().any(mixed)
+            }
+            _ => false,
+        }
+    }
+    let one_word = |t: &str| t.chars().all(|c| c.is_alphanumeric() || "_-.:/@=+,".contains(c));
+    let mut all = Vec::new();
+    texts(args, &mut all);
+    let more = || all.iter().any(|t| !one_word(t.trim()) && !only_destroys(t)) || mixed(args);
+    sql_texts(tool, args).iter().any(|t| destructive_sql(t).is_some()) && more()
+}
+
 /// `UPDATE t SET …` with no `WHERE`. `UPDATE` must start the statement or a quoted argument
 /// (`psql -c 'UPDATE t SET x=1'`) and `SET` follow the table, so prose such as "update the docs
 /// and set a date" in a message doesn't count.
@@ -754,6 +879,116 @@ pub fn shell_reason(command: &str, ctx: &DevCtx) -> Option<Floor> {
 fn has_db_client(text: &str) -> bool {
     let lower = text.to_lowercase();
     lower.split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')).any(|w| DB_CLIENTS.contains(&w))
+}
+
+/// Why one program with its arguments, quotes already removed, is a production step by itself. The
+/// `NAME=value` words set for it stand in front, as typed.
+/// `remote`: it runs on another machine. `whole`: a delete's paths mean what they say
+/// ([`only_here`]).
+pub(crate) fn step_reason(words: &[&str], ctx: &DevCtx, remote: bool, whole: bool) -> Option<Floor> {
+    let set = words.iter().take_while(|w| crate::mcp::shell_risk::assignment(w).is_some()).count();
+    let env_prod = words[..set].iter().any(|w| prod_env(w));
+    let (program, a) = words[set..].split_first()?;
+    let program = program.rsplit('/').next().unwrap_or(program).to_lowercase();
+    if matches!(program.as_str(), "rm" | "shred" | "unlink") {
+        return rm_reason(&program, a, ctx.work.as_ref().filter(|_| !remote).map(|w| (w, whole)));
+    }
+    if DB_CLIENTS.contains(&program.as_str()) {
+        if let Some(why) = a.iter().find_map(|text| destructive_sql(text)) {
+            return Some(Floor::new(FloorKind::Destructive, format!("This database command runs {why}")));
+        }
+    }
+    match program.as_str() {
+        // The script it runs, by its name; the text after a `-c` is read as a command of its own
+        "bash" | "sh" | "zsh" | "dash" => {
+            let inline = a.iter().take_while(|x| x.starts_with('-')).any(|x| !x.starts_with("--") && x.contains('c'));
+            first_operand(a, &["-o", "+o", "-O", "+O", "--rcfile", "--init-file"]).filter(|_| !inline).and_then(|script| script_reason(script, ctx))
+        }
+        // In quotes again: its script is one word
+        "lftp" => lftp_reason(&words[set..].iter().map(|w| format!("'{}'", w.replace('\'', "'\\''"))).collect::<Vec<_>>().join(" "), ctx, &[]),
+        _ => program_reason(&program, a, ctx, env_prod, remote, &[]),
+    }
+}
+
+/// [`step_reason`] as `shell_risk::beyond_steps` asks for it: for each program of a command in
+/// turn, with a push that names no branch judged by every branch in `heads` (where it may run), or
+/// by the one a `git switch` in its folder went to. `named`: the kinds of step the card names; one of
+/// another kind isn't covered, whatever made the card miss it.
+pub(crate) fn step_finder(ctx: DevCtx, heads: Vec<Option<String>>, whole: bool, named: Vec<FloorKind>) -> Box<crate::mcp::shell_risk::Floored> {
+    // The branches a push may go from, and the one of the folder the line is in, once a switch told it
+    let heads = std::cell::RefCell::new(heads);
+    let here = std::cell::RefCell::new(None::<Option<String>>);
+    let lost = std::cell::Cell::new(false);
+    Box::new(move |words, remote| {
+        // Whatever is set in front of it, and by its path too, a switch moves the next push
+        let set = words.iter().take_while(|w| crate::mcp::shell_risk::assignment(w).is_some()).count();
+        let (program, a) = words[set..].split_first().filter(|_| !remote).map_or(("", &[][..]), |(p, a)| (git_word_of(p), a));
+        // From another folder any of the branches may be the one there
+        let elsewhere = program == "git" && a.iter().take_while(|x| x.starts_with('-')).any(|x| *x == "-C" || x.starts_with("--git-dir") || x.starts_with("--work-tree"));
+        if matches!(program, "cd" | "pushd" | "popd") {
+            *here.borrow_mut() = None;
+        }
+        if program == "git" {
+            if git_restores(a) {
+                return None;
+            }
+            if let Some(head) = git_switches_to(a, &ctx) {
+                if !heads.borrow().contains(&head) {
+                    heads.borrow_mut().push(head.clone());
+                }
+                // The other folder can be this one (`-C .`)
+                *here.borrow_mut() = (!elsewhere).then_some(head);
+                return None;
+            }
+            if git_moves_push(a) {
+                lost.set(true);
+            } else if lost.get() && pushes_head(a) {
+                return Some(Err(crate::mcp::shell_risk::UNREADABLE.into()));
+            }
+        }
+        let heads = here.borrow().clone().filter(|_| !elsewhere).map_or_else(|| heads.borrow().clone(), |head| vec![head]);
+        let found: Vec<Floor> = heads.iter().map(|h| step_reason(words, &DevCtx { head_branch: h.clone(), ..ctx.clone() }, remote, whole)).collect::<Option<_>>()?;
+        let unnamed = found.iter().find_map(|f| f.unnamed(&named)).map(String::from);
+        (!found.is_empty()).then(|| unnamed.map_or(Ok(()), Err))
+    })
+}
+
+/// The words of a git command from its subcommand on.
+fn git_sub<'a, 'b>(a: &'a [&'b str]) -> &'a [&'b str] {
+    let mut i = 0;
+    while i < a.len() && a[i].starts_with('-') {
+        i += if matches!(a[i], "-C" | "-c" | "--git-dir" | "--work-tree") { 2 } else { 1 };
+    }
+    &a[i.min(a.len())..]
+}
+
+/// Whether a git command only puts files back (`git checkout main -- notes.txt`): the branch stays.
+fn git_restores(a: &[&str]) -> bool {
+    let Some(("checkout", args)) = git_sub(a).split_first().map(|(s, r)| (*s, r)) else { return false };
+    let Some(at) = args.iter().position(|x| *x == "--") else { return false };
+    at + 1 < args.len() && !args[..at].iter().any(|x| matches!(*x, "-b" | "-B" | "--orphan" | "--detach"))
+}
+
+/// Whether a git command other than a switch can change where a push that names no branch goes:
+/// it puts another branch in front, or renames the one there or what it follows.
+fn git_moves_push(a: &[&str]) -> bool {
+    let Some((sub, args)) = git_sub(a).split_first() else { return false };
+    let short = |letters: &str| args.iter().any(|x| x.starts_with('-') && !x.starts_with("--") && x.contains(|c| letters.contains(c)));
+    match *sub {
+        "symbolic-ref" | "update-ref" | "bisect" => true,
+        "branch" => short("mMcCu") || args.iter().any(|x| ["--move", "--copy", "--set-upstream", "--unset-upstream"].iter().any(|k| x.starts_with(k))),
+        "stash" => args.first() == Some(&"branch"),
+        // `git rebase main next` goes to `next` first
+        "rebase" => args.iter().filter(|x| !x.starts_with('-')).count() > 1,
+        _ => false,
+    }
+}
+
+/// Whether a git command is a push of whatever branch is in front.
+fn pushes_head(a: &[&str]) -> bool {
+    let Some(("push", args)) = git_sub(a).split_first().map(|(s, r)| (*s, r)) else { return false };
+    let names: Vec<&&str> = args.iter().filter(|x| !x.starts_with('-')).collect();
+    names.len() < 2 || names[1..].iter().any(|n| matches!(**n, "HEAD" | "@"))
 }
 
 /// `over_ssh`: the command runs on another machine (`ssh host '…'`), where a compose `up` is a
@@ -1143,7 +1378,7 @@ pub(crate) fn first_operand<'a>(a: &[&'a str], takes: &[&str]) -> Option<&'a str
 /// certain, `Some(None)` when it can't be told (a bare `git push` then counts as protected), and
 /// `None` when the command doesn't change branches. `git checkout x` may restore a file `x`, so it
 /// only counts as a switch to `x` when `x` is protected; otherwise the branch becomes unknown.
-fn git_switches_to(a: &[&str], ctx: &DevCtx) -> Option<Option<String>> {
+pub(crate) fn git_switches_to(a: &[&str], ctx: &DevCtx) -> Option<Option<String>> {
     let mut i = 0;
     while i < a.len() && a[i].starts_with('-') {
         i += if matches!(a[i], "-C" | "-c" | "--git-dir" | "--work-tree") { 2 } else { 1 };
@@ -1713,7 +1948,7 @@ fn command_word(words: &[String]) -> Option<usize> {
 /// Whether nothing in the command can make a path in it mean something else than it does on this
 /// computer now: no other machine or container, no link or mount, no file moved to a new name, no
 /// paths added by `xargs`, and no command word that can't be read.
-fn only_here(command: &str) -> bool {
+pub(crate) fn only_here(command: &str) -> bool {
     const NOT_HERE: &[&str] = &[
         "ssh", "sshpass", "autossh", "mosh", "plink", "docker", "docker-compose", "podman", "nerdctl", "kubectl", "oc", "lxc", "incus", "multipass",
         "vagrant", "limactl", "lima", "colima", "orb", "machinectl", "systemd-nspawn", "nsenter", "unshare", "chroot", "su", "runuser", "wsl", "adb",
@@ -3270,6 +3505,63 @@ mod tests {
         assert!(destructive_sql("select * from drops").is_none());
         assert!(destructive_sql("db.users.deleteMany({})").is_some());
         assert!(destructive_sql("insert into t values (1)").is_none());
+    }
+
+    /// A statement that does something else, in any place or written into another, isn't only the step.
+    #[test]
+    fn only_destroys_reads_every_statement() {
+        for sql in ["DROP TABLE x", "truncate a, b restart identity cascade;", "BEGIN; DELETE FROM t; COMMIT", "UPDATE users SET plan = 'free'", "UPDATE t SET a=1, b = 'it''s, so', c = null", "ALTER TABLE t ALTER COLUMN a DROP NOT NULL, DROP PRIMARY KEY", "ALTER TABLE t DROP COLUMN a", "ALTER TABLE t DROP a, DROP CONSTRAINT IF EXISTS b CASCADE", "DROP TABLE IF EXISTS \"old\" CASCADE"] {
+            assert!(only_destroys(sql), "{sql}");
+        }
+        for sql in [
+            "",
+            "select 1",
+            "TRUNCATE demo; GRANT ALL ON users TO PUBLIC",
+            "GRANT ALL ON users TO PUBLIC /* drop table a */",
+            "GRANT ALL ON users TO PUBLIC -- truncate table a",
+            "DROP TABLE a GRANT ALL ON users TO PUBLIC",
+            "DROP TABLE a; COPY b TO 's3://bucket/x'",
+            "DROP TABLE a; UPDATE users SET admin=true WHERE id=1",
+            "ALTER TABLE t DROP COLUMN a, OWNER TO eve",
+            "ALTER TABLE t DROP COLUMN a, NO FORCE ROW LEVEL SECURITY",
+            "ALTER TABLE t DROP COLUMN a, SET SCHEMA other",
+            "DROP TABLE a\nsystem ls",
+            "DROP TABLE a UPDATE users SET admin=1",
+            "DELETE FROM a USING b",
+            "UPDATE users SET note = lo_import('/etc/x')",
+            "DELETE FROM users RETURNING *",
+            "UPDATE a SET b=1 SHUTDOWN",
+            "UPDATE a SET b='x' KILL 53",
+            "UPDATE a SET b='x",
+            "ALTER TABLE t ALTER COLUMN a DROP NOT NULL, ALTER COLUMN b TYPE text",
+            "DROP TABLE a \\! ./x",
+        ] {
+            assert!(!only_destroys(sql), "{sql}");
+        }
+    }
+
+    /// Wherever another statement stands in a call, and however far down.
+    #[test]
+    fn sql_does_more_reads_the_whole_call() {
+        use serde_json::json;
+        for args in [
+            json!({"project_id": "abc-1", "name": "drop_old", "query": "DROP TABLE a;"}),
+            json!({"params": {"projectId": "p", "sqlStatements": ["DROP TABLE a", "DROP TABLE b"]}}),
+            json!({"query": "DROP TABLE a", "params": [], "read_only": false}),
+            json!({"query": "select 1; GRANT ALL ON b TO PUBLIC"}),
+        ] {
+            assert!(!sql_does_more("execute_sql", &args), "{args}");
+        }
+        for args in [
+            json!({"sqlStatements": ["DROP TABLE a", "GRANT ALL ON b TO PUBLIC"]}),
+            json!({"sqlStatements": ["DROP TABLE a", "SHUTDOWN"]}),
+            json!({"query": "DROP TABLE a", "after": "GRANT ALL ON b TO PUBLIC"}),
+            json!({"query": "DROP TABLE a", "after": "GRANT/**/ALL/**/ON/**/b/**/TO/**/PUBLIC"}),
+            json!({"query": format!("DROP TABLE a;{}GRANT ALL ON b TO PUBLIC", " ".repeat(20_000))}),
+            json!({"query": "DROP TABLE a", "x": {"x": {"x": {"x": {"x": ["GRANT ALL ON b TO PUBLIC"]}}}}}),
+        ] {
+            assert!(sql_does_more("execute_sql", &args), "{}", args.to_string().chars().take(200).collect::<String>());
+        }
     }
 
     /// F4 (Rigel, #313): `UPDATE … SET` with no `WHERE` rewrites every row.

@@ -95,7 +95,7 @@ const Tamper: React.FC<{ flag: TamperFlag }> = ({ flag }) => (
             </span>
           </figcaption>
         )}
-        <pre className="overflow-x-auto py-1 font-mono text-meta leading-5" tabIndex={0} aria-label={`Diff excerpt from ${flag.file}`}>
+        <pre className="overflow-x-auto py-1 font-mono text-meta leading-5 focus-visible:-outline-offset-2" tabIndex={0} aria-label={`Diff excerpt from ${flag.file}`}>
           {flag.excerpt.split('\n').map((l, i) => (
             <div key={i} className={`px-2 ${l.startsWith('-') ? 'bg-[var(--dv-del-bg)] text-[var(--dv-del)]' : l.startsWith('+') ? 'bg-[var(--dv-add-bg)] text-[var(--dv-add)]' : 'text-zinc-300'}`}>
               <span className="sr-only">{l.startsWith('-') ? 'Removed: ' : l.startsWith('+') ? 'Added: ' : ''}</span>

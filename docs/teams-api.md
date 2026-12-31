@@ -50,8 +50,8 @@ The catalogue. Static data from the built-in business packs in `packs/` (§10), 
         }
       ],
       "needs": [
-        {"id": "email", "label": "Connect email", "why": "So InboxManager can read new mail. Read-only (IMAP).",
-         "required": true, "opens": "loose_ends_imap", "done_when": "An IMAP source in Loose ends checks OK"}
+        {"id": "email", "label": "Connect email", "why": "So InboxManager can read new mail. Connect Gmail or Outlook; drafts are saved there, still unsent.",
+         "required": true, "opens": "connections", "done_when": "A Gmail or Outlook app connection is active"}
       ],
       "never": ["Sends, forwards or replies to mail. It drafts; you send.", "…", "…"],
       "skills": [
@@ -463,7 +463,7 @@ A ready-made team as a folder anyone can write, check and share. The built-in te
   "mission": "…",
   "instructions": "…\nAbout the business\n- Name: {{business_name}}\n- What we offer: {{what_you_sell}}\n- Where we work: {{area}}\n…",
   "asks": [{"id": "business_name", "label": "What is your business called?", "example": "Bright Spark Electrical"}, "…"],
-  "needs": [{"id": "email", "label": "Connect email", "why": "…", "required": true, "opens": "loose_ends_imap", "done_when": "An IMAP source in Loose ends checks OK"}, "…"],
+  "needs": [{"id": "email", "label": "Connect email", "why": "…", "required": true, "opens": "connections", "done_when": "A Gmail or Outlook app connection is active"}, "…"],
   "never": ["Changes prices or quotes one that isn't on your price list.", "…"],
   "routines": [{"name": "Morning enquiries", "when": "Weekdays at 8:00", "cron": "0 8 * * 1-5", "bot": "FrontDesk", "enabled": false, "prompt": "…"}, "…"],
   "first_prompts": ["What enquiries need me today?", "…"],
