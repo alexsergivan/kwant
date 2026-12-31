@@ -148,12 +148,29 @@ pub fn ask_subject(question: &str) -> String {
             .find(|l| !l.is_empty())
             .unwrap_or("A question"),
     );
-    if first.chars().count() <= 70 {
+    let n = first.chars().count();
+    // 71 with the "…": a subject this function already cut stays as it is
+    if n <= 70 || (n == 71 && first.ends_with('…')) {
         return first;
     }
     let cut: String = first.chars().take(70).collect();
     let at = cut.rfind(' ').filter(|&i| i >= 20).unwrap_or(cut.len());
     format!("{}…", cut[..at].trim_end())
+}
+
+/// The subject of the person's own mail, for a reply to it: without its "Re:" (the reply puts one
+/// in front), on one line and cut like [`ask_subject`]. "A question" when nothing is left.
+pub fn own_subject(subject: &str) -> String {
+    let line = clean_line(subject);
+    let mut rest = line.trim();
+    while let Some(after) = rest
+        .get(..2)
+        .filter(|re| re.eq_ignore_ascii_case("re"))
+        .and_then(|_| rest[2..].trim_start().strip_prefix(':'))
+    {
+        rest = after.trim_start();
+    }
+    ask_subject(rest)
 }
 
 fn link_lines(link: Option<&str>, label: &str) -> String {
@@ -390,6 +407,45 @@ mod tests {
         );
     }
 
+    /// telegram-question-says-how-to-answer: a reply to a mail whose question can't be read keeps
+    /// that mail's subject. It comes from outside, so it goes into the header as one clean line.
+    #[test]
+    fn a_reply_keeps_the_subject_of_the_persons_own_mail() {
+        for (theirs, ours) in [
+            ("Re: Which day?", "Which day?"),
+            ("Which day?", "Which day?"),
+            ("RE: re : Re:Which day?", "Which day?"),
+            ("Reply: Which day?", "Reply: Which day?"),
+            ("Really: yes", "Really: yes"),
+            ("é: Zürich", "é: Zürich"),
+            ("", "A question"),
+            (" \t ", "A question"),
+            ("Re: ", "A question"),
+            ("\u{202e}\u{200f}\u{7}", "A question"),
+            ("Re: Which day?\r\nBcc: evil@example.net", "Which day? Bcc: evil@example.net"),
+            ("Which day?\rBcc: evil@example.net", "Which day?Bcc: evil@example.net"),
+            ("Which\u{2028}day\u{85}?\u{0}", "Which day?"),
+        ] {
+            let got = own_subject(theirs);
+            assert_eq!(got, ours, "{theirs:?}");
+            let mut d = draft();
+            d.subject = format!("Re: {got}");
+            let m = build(&d, &["owner@example.org".into()], &[]).unwrap_or_else(|e| panic!("{theirs:?}: {e}"));
+            let p = parse(&m.bytes, &[]).unwrap();
+            assert_eq!(p.mail.subject, format!("Re: {ours}"));
+            let head = String::from_utf8_lossy(&m.bytes).split("\r\n\r\n").next().unwrap().to_ascii_lowercase();
+            assert!(!head.lines().any(|l| l.starts_with("bcc:")), "{head}");
+        }
+        let long = format!("Re: {}", "very long words ".repeat(400));
+        let s = own_subject(&long);
+        assert!(s.starts_with("very long words") && s.ends_with('…') && s.chars().count() <= 71, "{s}");
+        // kwant's own subject, cut when the question went out, comes back as it was
+        let asked = ask_subject("Which of these three launch dates works best for the post about the spring catalogue and the sale?");
+        assert_eq!(own_subject(&format!("Re: {asked}")), asked);
+        let exact = ask_subject(&"x".repeat(90));
+        assert_eq!((exact.chars().count(), own_subject(&format!("Re: {exact}"))), (71, exact));
+    }
+
     #[test]
     fn subjects_and_texts() {
         assert_eq!(ask_subject("Ship it?\nMore context"), "Ship it?");
@@ -397,6 +453,7 @@ mod tests {
         let s = ask_subject(long);
         assert!(s.ends_with('…') && s.chars().count() <= 71, "{s}");
         assert!(!s.contains("  "));
+        assert_eq!(ask_subject(&s), s, "cut once");
         let t = ask_text(
             "Drafter",
             "My space › #launch",

@@ -131,10 +131,10 @@ async fn pool(state: &AppState) -> SqlitePool {
         .unwrap()
 }
 
-/// Sets a timestamp the way kwnt writes it (sqlx's encoding), so comparisons line up.
+/// Sets when a message was sent, in the format kwnt saves it in, so comparisons line up.
 async fn set_time(state: &AppState, id: &str, t: DateTime<Utc>) {
     let pool = pool(state).await;
-    sqlx::query("UPDATE messages SET created_at = ? WHERE id = ?").bind(t).bind(id).execute(&pool).await.unwrap();
+    sqlx::query("UPDATE messages SET created_at = datetime(?) WHERE id = ?").bind(t).bind(id).execute(&pool).await.unwrap();
     pool.close().await;
 }
 

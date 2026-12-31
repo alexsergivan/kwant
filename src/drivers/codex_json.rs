@@ -23,7 +23,8 @@ pub struct CodexStream {
     /// The turn's errors, one per line, retries left out.
     pub errors: String,
     /// An item that is neither the reply, reasoning, an error nor a tool kwnt knows (a tool a
-    /// later codex adds, say): counted as a tool by [`CodexStream::used_tools`].
+    /// later codex adds, say), or a tool without an id: counted as a tool by
+    /// [`CodexStream::used_tools`], and told once ([`RuntimeEvent::UnknownStep`]).
     unknown_items: bool,
     /// Each open `todo_list` item: the id of the plan call that shows its newest list, and how
     /// many lists came before it.
@@ -38,8 +39,13 @@ fn as_tool(item: &Value) -> Option<(String, Value)> {
     Some(match item["type"].as_str()? {
         "command_execution" => ("command_execution".into(), json!({ "command": item["command"] })),
         "file_change" => {
-            let path = item["changes"].as_array().and_then(|c| c.first()).map(|c| c["path"].clone());
-            ("file_change".into(), json!({ "path": path.unwrap_or(Value::Null) }))
+            let paths: Vec<Value> = item["changes"].as_array().into_iter().flatten().map(|c| c["path"].clone()).collect();
+            let mut args = json!({ "path": paths.first().unwrap_or(&Value::Null) });
+            // The title names the first; what the step may have changed goes by all of them
+            if paths.len() > 1 {
+                args["paths"] = Value::Array(paths);
+            }
+            ("file_change".into(), args)
         }
         "mcp_tool_call" => (format!("mcp__{}__{}", s("server"), s("tool")), item["arguments"].clone()),
         "web_search" => ("web_search".into(), json!({ "query": item["query"] })),
@@ -146,9 +152,11 @@ impl CodexStream {
         }
         if matches!(v["type"].as_str(), Some("item.started" | "item.updated" | "item.completed"))
             && !matches!(item["type"].as_str(), Some("agent_message" | "reasoning" | "error"))
-            && as_tool(item).is_none()
+            && (id.is_empty() || as_tool(item).is_none())
+            && !std::mem::replace(&mut self.unknown_items, true)
         {
-            self.unknown_items = true;
+            let kind = item["type"].as_str().unwrap_or("unknown").chars().take(60).collect();
+            events.push(RuntimeEvent::UnknownStep { kind });
         }
         match v["type"].as_str() {
             Some("error") => self.keep_error(v["message"].as_str().unwrap_or_default()),
@@ -203,8 +211,11 @@ mod tests {
         s.line(r#"{"type":"item.completed","item":{"id":"m","type":"agent_message","text":"hi"}}"#);
         s.line(r#"{"type":"turn.completed","usage":{}}"#);
         assert!(!s.used_tools());
-        s.line(r#"{"type":"item.started","item":{"id":"x","type":"image_view","path":"/etc/passwd"}}"#);
+        let view = r#"{"type":"item.started","item":{"id":"x","type":"image_view","path":"/etc/passwd"}}"#;
+        let told = s.line(view);
+        assert!(matches!(told.as_slice(), [RuntimeEvent::UnknownStep { kind }] if kind == "image_view"), "{told:?}");
         assert!(s.used_tools(), "a new kind of item fails closed");
+        assert!(s.line(view).is_empty(), "told once");
     }
 
     fn kinds(events: &[RuntimeEvent]) -> Vec<String> {
@@ -347,6 +358,19 @@ mod tests {
         let RuntimeEvent::ToolCallPending { args, .. } = &events[0] else { panic!() };
         assert_eq!(args["items"][0]["text"], "Ship it");
         assert!(s.line(l).is_empty());
+    }
+
+    #[test]
+    fn codex_json_names_every_file_of_a_change() {
+        for (paths, args) in [
+            (vec!["/w/a.md"], json!({"path": "/w/a.md"})),
+            (vec!["/w/a.md", "/b.md"], json!({"path": "/w/a.md", "paths": ["/w/a.md", "/b.md"]})),
+            (vec![], json!({"path": null})),
+        ] {
+            let changes: Vec<Value> = paths.iter().map(|p| json!({"path": p, "kind": "add"})).collect();
+            let events = CodexStream::default().line(&json!({"type": "item.completed", "item": {"id": "f", "type": "file_change", "changes": changes}}).to_string());
+            assert!(matches!(&events[0], RuntimeEvent::ToolCallPending { args: a, .. } if *a == args), "{events:?}");
+        }
     }
 
     #[test]

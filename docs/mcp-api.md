@@ -156,8 +156,23 @@ Forgets the tokens. `200` → `{"status": "disconnected"}`. `404` unknown server
 - Tokens are stored in the database like other secrets, never returned or logged, and redacted
   from tool output and errors. Changing a server's `url` or `transport`, or deleting it, drops
   its tokens and registrations.
-- The claude CLI gets the current access token in its per-turn config file; a turn longer than
-  the token's lifetime is not refreshed mid-turn.
+- A token can run out while a turn runs. Then:
+  - Codex, Grok and API agents: when the server answers a message with 401, kwnt refreshes the
+    token once and sends that message once more. No other error is repeated, and turns that
+    notice at the same moment share one refresh. If the new token is refused as well, that
+    connection doesn't refresh again.
+  - Claude Code 2.1.248 or later on macOS and Linux: the per-turn config file holds no token but
+    a `headersHelper` command (`kwnt mcp-sign-in-header`), which Claude Code runs when it connects
+    and again after a 401. The command reads the turn's key from the config file and asks the
+    route below.
+  - Everywhere else (an older Claude Code, Windows, the Mac app, a turn in a sandbox) the config
+    file holds the token the turn started with, and it is not refreshed mid-turn.
+
+### `POST /api/mcp/permission/:token/sign-in` (for the helper only)
+Body: `{"server": "<server id>"}`. `:token` is the turn's own key, no API token needed.
+`200` → `{"Authorization": "Bearer …"}`, refreshed first if it is about to expire. `404` with no
+body for everything else: an unknown or ended turn, a turn whose config has no helper, a server
+the turn doesn't have, a server with the person's own `Authorization` header, or a sign-in that is gone.
 
 For local checks, `kwnt mcp-oauth-mock-server [--port 7790] [--expires-in 3600]` runs an
 OAuth-protected mock MCP server at `http://127.0.0.1:<port>/mcp` whose sign-in page has an
@@ -395,15 +410,20 @@ bot's approvals are `off`, or `smart` and the server marks the tool `readOnlyHin
    `always_allow` lets that kwant use that tool in that conversation (the thread, else the channel,
    else the direct chat) without asking again, also after kwnt restarts (table `always_allowed`,
    kept out of exports and imports). Never for a payment, a production step, a shell card or an
-   always-ask tool. The person sees each one, and takes it back, in the bot's settings; both
+   always-ask tool, and for a tool that runs other app actions only for the one on the card (see
+   [approvals.md](approvals.md)). The person sees each one, and takes it back, in the bot's settings; both
    routes are person-only:
    - `GET /api/kwants/:id/always-allowed` →
      `[{"tool_name","conversation","conversation_kind":"thread"|"channel"|"direct"|"unknown","conversation_label","created_at"}]`,
      newest first (`conversation_label` is the thread's title, `#<channel>` or `your chat`).
    - `DELETE /api/kwants/:id/always-allowed` with `{"conversation","tool_name"}` takes back that
-     one, with `{}` all of them → `{"revoked": <count>, "always_allowed": [...what is left]}`.
+     one, with `{}` all of them → `{"revoked": <count>, "always_allowed": [...what is left], "still_allowed"}`.
+     `still_allowed` is true when another answer still covers something the one taken back did.
      An empty body or only one of the two fields is `400`. The next call asks again, no restart
      needed. Deleting the bot, or its thread or channel, removes its answers too.
+   - A row of kind `update` is no tool's: it is the person's standing yes to updates of one public
+     address, with `name`, `address` and `until`, when it ends by itself (see
+     [approvals.md](approvals.md)). `{"id"}` takes it back.
    On a Home Assistant server (its test or kwnt's last connection got `serverInfo.name`
    `home-assistant`; kept per server in `mcp_server_facts`, forgotten when its address changes),
    a call that acts on a lock, a door, a garage door, a gate or an alarm (see

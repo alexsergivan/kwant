@@ -562,8 +562,8 @@ pub fn block(p: &Pick, n: usize, of: usize, attachment_name: &str, attachment_id
 
 /// The script installed once per document in the isolated world. It returns the world's token;
 /// `__kp.at`, `__kp.nb` and `__kp.cap` answer plain JSON (an element, or `{err}`).
-pub const POINT_JS: &str = r#"(() => {
-if (globalThis.__kp) return globalThis.__kp.tok;
+pub const POINT_JS: &str = concat!(r#"(() => {
+if (globalThis.__kp) return globalThis.__kp.tok;"#, crate::sandbox::browser::page_reads!(), r#"
 const tok = Math.random().toString(36).slice(2, 10).replace(/[^a-z0-9]/g, '') || 'w';
 const kept = new Map(), ids = new WeakMap(); let seq = 0;
 const keep = el => {
@@ -572,49 +572,49 @@ const keep = el => {
   if (kept.size > 2000) kept.delete(kept.keys().next().value);
   return tok + '.' + id;
 };
-const find = h => { const [t, i] = String(h).split('.'); if (t !== tok) return null; const r = kept.get(+i); const el = r && r.deref(); return el && el.isConnected ? el : null; };
-const win = el => el.ownerDocument.defaultView;
+const find = h => { const [t, i] = String(h).split('.'); if (t !== tok) return null; const r = kept.get(+i); const el = r && r.deref(); return el && get(el, 'isConnected') ? el : null; };
+const win = el => get(el, 'ownerDocument').defaultView;
 const style = el => win(el).getComputedStyle(el);
-const isFrame = el => el.tagName === 'IFRAME' || el.tagName === 'FRAME';
-const inner = el => { try { const d = el.contentDocument; return d && d.documentElement ? d : null; } catch (e) { return null; } };
-const hostOf = el => { try { return new URL(el.getAttribute('src') || '', el.ownerDocument.baseURI).host; } catch (e) { return ''; } };
+const isFrame = el => get(el, 'tagName') === 'IFRAME' || get(el, 'tagName') === 'FRAME';
+const inner = el => { try { const d = get(el, 'contentDocument'); return d && d.documentElement ? d : null; } catch (e) { return null; } };
+const hostOf = el => { try { return new URL(run(el, 'getAttribute', 'src') || '', get(el, 'ownerDocument').baseURI).host; } catch (e) { return ''; } };
 const px = v => parseFloat(v) || 0;
-const contentOffset = f => { const r = f.getBoundingClientRect(), s = style(f); return [r.left + f.clientLeft + px(s.paddingLeft), r.top + f.clientTop + px(s.paddingTop)]; };
+const contentOffset = f => { const r = run(f, 'getBoundingClientRect'), s = style(f); return [r.left + get(f, 'clientLeft') + px(s.paddingLeft), r.top + get(f, 'clientTop') + px(s.paddingTop)]; };
 const frameOffset = el => { let x = 0, y = 0, w = win(el); while (w && w !== window) { const f = w.frameElement; if (!f) break; const [fx, fy] = contentOffset(f); x += fx; y += fy; w = win(f); } return [x, y]; };
 const hit = (doc, x, y) => {
   const el = doc.elementFromPoint(x, y);
   if (el && isFrame(el)) { const d = inner(el); if (d) { const [fx, fy] = contentOffset(el); const sub = hit(d, x - fx, y - fy); if (sub) return sub; } }
   return el;
 };
-const stableId = el => { const id = el.getAttribute('id'); return !!id && id.length <= 64 && /^[A-Za-z][\w-]*$/.test(id) && !/\d{4,}/.test(id); };
+const stableId = el => { const id = run(el, 'getAttribute', 'id'); return !!id && id.length <= 64 && /^[A-Za-z][\w-]*$/.test(id) && !/\d{4,}/.test(id); };
 const stableClass = c => c.length <= 40 && /^[A-Za-z_-][\w-]*$/.test(c) && !/^(css|sc|jsx|emotion|svelte|tw)-/.test(c)
   && !(/\d/.test(c) && /[_-][A-Za-z0-9]{5,}$/.test(c)) && !/^(is-|has-)?(hover|hovered|active|focus|focused|selected|open)$/.test(c);
-const tag = el => el.localName;
-const seg = (el, n) => stableId(el) ? tag(el) + '#' + CSS.escape(el.id)
-  : tag(el) + Array.from(el.classList).filter(stableClass).slice(0, n).map(c => '.' + CSS.escape(c)).join('');
+const tag = el => get(el, 'localName');
+const seg = (el, n) => stableId(el) ? tag(el) + '#' + CSS.escape(get(el, 'id'))
+  : tag(el) + Array.from(get(el, 'classList')).filter(stableClass).slice(0, n).map(c => '.' + CSS.escape(c)).join('');
 const unique = (doc, s, el) => { try { const l = doc.querySelectorAll(s); return l.length === 1 && l[0] === el; } catch (e) { return false; } };
 const selector = el => {
-  const doc = el.ownerDocument;
+  const doc = get(el, 'ownerDocument');
   if (el === doc.documentElement) return 'html';
   if (el === doc.body) return 'body';
-  if (stableId(el)) { const s = '#' + CSS.escape(el.id); if (unique(doc, s, el)) return s; }
-  const tid = el.getAttribute('data-testid');
+  if (stableId(el)) { const s = '#' + CSS.escape(get(el, 'id')); if (unique(doc, s, el)) return s; }
+  const tid = run(el, 'getAttribute', 'data-testid');
   if (tid && tid.length <= 80) { const s = tag(el) + '[data-testid="' + tid.replace(/["\\]/g, '\\$&') + '"]'; if (unique(doc, s, el)) return s; }
   const parts = [], nodes = []; let cur = el;
-  for (let d = 0; cur && cur.nodeType === 1 && d < 8; d++) {
+  for (let d = 0; cur && get(cur, 'nodeType') === 1 && d < 8; d++) {
     parts.unshift(seg(cur, 2)); nodes.unshift(cur);
     const s = parts.join(' > ');
     if (unique(doc, s, el)) return s;
-    if (cur === doc.body || (stableId(cur) && unique(doc, '#' + CSS.escape(cur.id), cur))) break;
-    cur = cur.parentElement;
+    if (cur === doc.body || (stableId(cur) && unique(doc, '#' + CSS.escape(get(cur, 'id')), cur))) break;
+    cur = get(cur, 'parentElement');
   }
   for (let k = nodes.length - 1; k >= 0; k--) {
-    const n = nodes[k], p = n.parentElement; if (!p) continue;
-    const same = Array.from(p.children).filter(c => c.tagName === n.tagName);
+    const n = nodes[k], p = get(n, 'parentElement'); if (!p) continue;
+    const same = Array.from(get(p, 'children')).filter(c => get(c, 'tagName') === get(n, 'tagName'));
     if (same.length > 1) { parts[k] += ':nth-of-type(' + (same.indexOf(n) + 1) + ')'; const s = parts.join(' > '); if (unique(doc, s, el)) return s; }
   }
   const full = []; cur = el;
-  while (cur && cur.parentElement) { const p = cur.parentElement; const same = Array.from(p.children).filter(c => c.tagName === cur.tagName);
+  while (cur && get(cur, 'parentElement')) { const p = get(cur, 'parentElement'); const same = Array.from(get(p, 'children')).filter(c => get(c, 'tagName') === get(cur, 'tagName'));
     full.unshift(tag(cur) + (same.length > 1 ? ':nth-of-type(' + (same.indexOf(cur) + 1) + ')' : '')); cur = p; }
   const s = 'html > ' + full.join(' > ');
   return unique(doc, s, el) ? s : null;
@@ -625,12 +625,12 @@ const label = el => seg(el, 1);
 const head = (t, n) => { if (t.length <= n) return t; const c = t.charCodeAt(n - 1); return t.slice(0, c >= 0xD800 && c <= 0xDBFF ? n - 1 : n); };
 // Form fields are named by their label, placeholder or name: never by what is typed in them.
 const FIELD = new Set(['INPUT', 'TEXTAREA', 'SELECT']);
-const fieldName = el => (el.labels && el.labels[0] ? el.labels[0].textContent : '') || el.getAttribute('placeholder') || el.getAttribute('name') || '';
+const fieldName = el => (get(el, 'labels') && get(el, 'labels')[0] ? get(el, 'labels')[0].textContent : '') || run(el, 'getAttribute', 'placeholder') || run(el, 'getAttribute', 'name') || '';
 const text = el => {
-  if (el === el.ownerDocument.body || el === el.ownerDocument.documentElement) return '';
-  const t = el.getAttribute('aria-label') || el.getAttribute('alt')
-    || (FIELD.has(el.tagName) ? fieldName(el) : el.childElementCount < 40 ? el.innerText : head(el.textContent, 400))
-    || el.getAttribute('title') || '';
+  if (el === get(el, 'ownerDocument').body || el === get(el, 'ownerDocument').documentElement) return '';
+  const t = run(el, 'getAttribute', 'aria-label') || run(el, 'getAttribute', 'alt')
+    || (FIELD.has(get(el, 'tagName')) ? fieldName(el) : get(el, 'childElementCount') < 40 ? get(el, 'innerText') : head(get(el, 'textContent'), 400))
+    || run(el, 'getAttribute', 'title') || '';
   return head(String(t).replace(/\s+/g, ' ').trim(), 160);
 };
 const frameOf = el => {
@@ -638,11 +638,11 @@ const frameOf = el => {
   const w = win(el); if (w !== window && w.frameElement) { let h = ''; try { h = w.location.host; } catch (e) {} return { host: h, cross_site: false }; }
   return null;
 };
-const box = el => { const r = el.getBoundingClientRect(), [fx, fy] = frameOffset(el); return { x: r.left + fx, y: r.top + fy, width: r.width, height: r.height }; };
+const box = el => { const r = run(el, 'getBoundingClientRect'), [fx, fy] = frameOffset(el); return { x: r.left + fx, y: r.top + fy, width: r.width, height: r.height }; };
 const info = (el, edge) => ({ handle: keep(el), label: label(el), selector: selector(el), box: box(el), viewport: { width: innerWidth, height: innerHeight }, text: text(el), frame: frameOf(el), edge: !!edge });
 const skip = new Set(['SCRIPT', 'STYLE', 'TEMPLATE', 'HEAD', 'META', 'LINK', 'NOSCRIPT']);
-const visible = e => { if (skip.has(e.tagName)) return false; const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && style(e).visibility !== 'hidden'; };
-const sib = (el, step) => { let s = el[step]; while (s && !visible(s)) s = s[step]; return s; };
+const visible = e => { if (skip.has(get(e, 'tagName'))) return false; const r = run(e, 'getBoundingClientRect'); return r.width > 0 && r.height > 0 && style(e).visibility !== 'hidden'; };
+const sib = (el, step) => { let s = get(el, step); while (s && !visible(s)) s = get(s, step); return s; };
 const hex = c => {
   const m = /^rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)$/.exec(c); if (!m) return c;
   const a = m[4] === undefined ? 1 : +m[4]; if (a === 0) return 'transparent';
@@ -673,10 +673,10 @@ const css = el => {
 const VOID = new Set(['AREA', 'BASE', 'BR', 'COL', 'EMBED', 'HR', 'IMG', 'INPUT', 'LINK', 'META', 'SOURCE', 'TRACK', 'WBR']);
 const esc = t => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const cut = (t, n) => t.length > n ? head(t, n) + '…' : t;
-const secret = el => el.tagName === 'INPUT' && String(el.getAttribute('type')).toLowerCase() === 'password';
+const secret = el => get(el, 'tagName') === 'INPUT' && String(run(el, 'getAttribute', 'type')).toLowerCase() === 'password';
 const open = el => {
   let s = '<' + tag(el);
-  for (const a of Array.from(el.attributes)) {
+  for (const a of Array.from(get(el, 'attributes'))) {
     const n = a.name, v = a.value.replace(/[\n\r\v\f\u0085\u2028\u2029]+/g, ' ');
     if (n === 'value' && secret(el)) continue;
     if ((n === 'style' || n.startsWith('data-')) && v.length > 120) continue;
@@ -687,15 +687,15 @@ const open = el => {
 };
 const ser = (el, budget) => {
   const o = open(el);
-  if (VOID.has(el.tagName)) return o;
+  if (VOID.has(get(el, 'tagName'))) return o;
   const c = '</' + tag(el) + '>';
-  if (el.tagName === 'SCRIPT' || el.tagName === 'STYLE') return o + (el.textContent.trim() ? '…' : '') + c;
+  if (get(el, 'tagName') === 'SCRIPT' || get(el, 'tagName') === 'STYLE') return o + (get(el, 'textContent').trim() ? '…' : '') + c;
   let out = o, left = budget - o.length - c.length;
-  const kids = el.tagName === 'TEMPLATE' ? [] : Array.from(el.childNodes);
+  const kids = get(el, 'tagName') === 'TEMPLATE' ? [] : Array.from(get(el, 'childNodes'));
   for (let i = 0; i < kids.length; i++) {
     const k = kids[i]; let piece;
-    if (k.nodeType === 3) { const t = k.textContent.replace(/\s+/g, ' '); if (!t.trim()) continue; piece = esc(cut(t, 80)); }
-    else if (k.nodeType === 1) piece = ser(k, left);
+    if (get(k, 'nodeType') === 3) { const t = get(k, 'textContent').replace(/\s+/g, ' '); if (!t.trim()) continue; piece = esc(cut(t, 80)); }
+    else if (get(k, 'nodeType') === 1) piece = ser(k, left);
     else continue;
     if (piece.length > left) { out += '<!-- … -->'; break; }
     out += piece; left -= piece.length;
@@ -723,8 +723,8 @@ globalThis.__kp = {
     const el = find(h); if (!el) return { err: 'stale' };
     if (dir === 'self') return info(el);
     let n = null;
-    if (dir === 'parent') { n = el.parentElement; if (!n) { const w = win(el); n = (w !== window && w.frameElement) || null; } }
-    else if (dir === 'child') { const d = isFrame(el) ? inner(el) : null; n = d ? d.body : Array.from(el.children).find(visible) || null; }
+    if (dir === 'parent') { n = get(el, 'parentElement'); if (!n) { const w = win(el); n = (w !== window && w.frameElement) || null; } }
+    else if (dir === 'child') { const d = isFrame(el) ? inner(el) : null; n = d ? d.body : Array.from(get(el, 'children')).find(visible) || null; }
     else if (dir === 'prev') n = sib(el, 'previousElementSibling');
     else if (dir === 'next') n = sib(el, 'nextElementSibling');
     return n ? info(n) : info(el, true);
@@ -732,11 +732,11 @@ globalThis.__kp = {
   cap: h => guard(() => {
     const el = find(h); if (!el) return { err: 'stale' };
     const i = info(el), cross = isFrame(el) && !inner(el);
-    return Object.assign(i, { url: location.href, html: ser(el, 2048), html_full: new Blob([el.outerHTML]).size, css: cross ? [] : css(el), clip: clip(el) });
+    return Object.assign(i, { url: location.href, html: ser(el, 2048), html_full: new Blob([get(el, 'outerHTML')]).size, css: cross ? [] : css(el), clip: clip(el) });
   }),
 };
 return tok;
-})()"#;
+})()"#);
 
 #[cfg(test)]
 mod tests {
