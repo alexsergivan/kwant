@@ -102,6 +102,8 @@ pub struct Held {
     /// The held turn was the lead hearing its hand-offs' results: so is the decided reply when a usage
     /// limit makes it wait (see `TurnOpts::marks`).
     pub lead_resume: bool,
+    /// See `TurnOpts::hands_nothing_on`.
+    pub hands_nothing_on: bool,
 }
 
 /// Shared with a turn's save step (see [`TurnOpts`]): whether to hold a reply with open choices,
@@ -1021,6 +1023,7 @@ pub(super) async fn decide(scope: &TurnScope, kwant: &Kwant, held: Held, handove
     opts.failed_before = held.failed_before;
     opts.asked_by = held.asked_by.clone();
     opts.lead_resume = held.lead_resume;
+    opts.hands_nothing_on = held.hands_nothing_on;
     opts.for_run = for_run;
     opts.chat_handover = handover;
     let mut extra = json!({"decide_first": {

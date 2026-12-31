@@ -1686,6 +1686,7 @@ async fn continue_capped(
     let error_result = ErrorResult::default();
     let opts = TurnOpts {
         label: Some("Automatic continuation (once): the last turn ran out of model calls".into()),
+        follows_up: true,
         busy_slot: busy_slot.cloned(),
         error_result: Some(error_result.clone()),
         ..opts
@@ -2669,6 +2670,7 @@ async fn run_discussion(scope: &TurnScope, team: &Team, planned: Vec<Kwant>, use
         });
         let opts = TurnOpts {
             label: Some(discussion::summary_label(&team.name, &contributors)),
+            hands_nothing_on: true,
             discussion: None,
             routing: None,
             on_started: None,
@@ -2829,6 +2831,12 @@ pub(super) struct TurnOpts {
     pub(super) every_call: bool,
     /// This turn is the delivery check's one automatic continuation: it never gets another.
     pub(super) delivery_continued: bool,
+    /// The turn goes on after a reply of its own (at the model-call limit). When it can't run now, its
+    /// caller hands that reply on, so its run after the wait hands nothing on (see [`TurnOpts::kept`]).
+    pub(super) follows_up: bool,
+    /// The @mentions in its reply start nobody, also when it runs again after a wait: its caller
+    /// doesn't hand it on (a summary, a list of questions), or an earlier reply was handed on already.
+    pub(super) hands_nothing_on: bool,
     /// Set by the save step when the reply missed what the person expected: the continuation's
     /// prompt and the plan it is checked against, for [`try_kwant_turn`] to run once the turn has
     /// ended. A held reply passes it on to the decided reply (see [`super::decide::Held`]).
@@ -3098,12 +3106,21 @@ impl TurnOpts {
     /// What kwnt still knows of the turn when it runs again after a wait or a restart (see
     /// [`crate::db::parked::ParkedTurn::marks`]). Its other options are gone then.
     pub(super) fn marks(&self) -> i64 {
-        if self.lead_resume { crate::db::parked::RESULTS_TURN } else { 0 }
+        // A view or a turn with a purpose is its caller's to read. Two of them are replies in the chat
+        let private = self.unsaved || self.purpose.as_deref().is_some_and(|p| p != "keep_going" && p != super::decide::PURPOSE);
+        let results = if self.lead_resume { crate::db::parked::RESULTS_TURN } else { 0 };
+        let nothing_on = if private || self.hands_nothing_on { crate::db::parked::HANDS_NOTHING_ON } else { 0 };
+        results | nothing_on
     }
 
-    /// What the turn's row keeps when it waits for a usage limit or a budget.
+    /// What the turn's row keeps when it waits for a usage limit or a budget. The turn failed for its
+    /// caller then: one that follows up a reply (a continuation, a held reply's second go) leaves that
+    /// reply to be handed on now, so its own run hands nothing on. A restart ends the caller too: the
+    /// first reply went nowhere, and [`TurnOpts::marks`] says nothing about it.
     pub(super) fn kept(&self) -> super::parked::Kept {
-        super::parked::Kept { delegation_id: self.delegation_id.clone(), marks: self.marks() }
+        let follows_up = self.follows_up || self.delivery_continued || self.purpose.as_deref() == Some(super::decide::PURPOSE);
+        let nothing_on = if follows_up { crate::db::parked::HANDS_NOTHING_ON } else { 0 };
+        super::parked::Kept { delegation_id: self.delegation_id.clone(), marks: self.marks() | nothing_on }
     }
 
     /// The turn was started by the person's own message or answer, also when the chat's newest line is
@@ -3410,6 +3427,8 @@ struct Carried {
     beside_running: bool,
     /// The lead's resume is continued as a resume: its `Done:` still finishes no step before the build.
     lead_resume: bool,
+    /// See [`TurnOpts::hands_nothing_on`].
+    hands_nothing_on: bool,
     /// The delivery it belongs to: the continuation counts what the first turn already did.
     delivery_seen: Option<DeliverySeen>,
     /// Who started the turn: the delivery check's continuation answers the same message.
@@ -3437,6 +3456,7 @@ impl Carried {
             task: o.task.clone(),
             beside_running: o.beside_running,
             lead_resume: o.lead_resume,
+            hands_nothing_on: o.hands_nothing_on,
             delivery_seen: o.delivery_seen.clone(),
             source: o.source.clone(),
             mention_push: o.mention_push.clone(),
@@ -3445,8 +3465,8 @@ impl Carried {
     }
 
     fn into_opts(self) -> TurnOpts {
-        let Carried { always_ask, every_call, strict_ask, started_by, delegation_id, routed, routing, tier, asked_by, brief, purpose, task, beside_running, lead_resume, delivery_seen: _, source, mention_push, error_result_fails } = self;
-        TurnOpts { always_ask, every_call, strict_ask, started_by, delegation_id, routed, routing, tier, asked_by, brief, purpose, task, beside_running, lead_resume, source, mention_push, error_result_fails, ..Default::default() }
+        let Carried { always_ask, every_call, strict_ask, started_by, delegation_id, routed, routing, tier, asked_by, brief, purpose, task, beside_running, lead_resume, hands_nothing_on, delivery_seen: _, source, mention_push, error_result_fails } = self;
+        TurnOpts { always_ask, every_call, strict_ask, started_by, delegation_id, routed, routing, tier, asked_by, brief, purpose, task, beside_running, lead_resume, hands_nothing_on, source, mention_push, error_result_fails, ..Default::default() }
     }
 
     /// The delivery check's continuation of the turn: checked against the first turn's `plan`
@@ -5773,6 +5793,7 @@ async fn run_kwant_turn_inner(
                                 failed_before,
                                 asked_by: opts.asked_by.clone(),
                                 lead_resume: opts.lead_resume,
+                                hands_nothing_on: opts.hands_nothing_on,
                             });
                         }
                     }
@@ -10273,6 +10294,33 @@ mod tests {
         let expect = Expect::from_plan(&ideas).unwrap();
         let v = check("Still no picture.", Some(&expect), next.delivery_continued, &Seen::default());
         assert!(v.continue_with.is_none() && v.outcome.is_some(), "{v:?}");
+    }
+
+    /// A turn that waits says whether its run hands work on: not one that follows up a reply its caller
+    /// hands on meanwhile, nor one nobody hands on. After a restart the follow-up's run does.
+    #[test]
+    fn a_turn_that_waits_says_whether_its_run_hands_on() {
+        use crate::db::parked::{HANDS_NOTHING_ON as NOTHING, RESULTS_TURN as RESULTS};
+        let label = crate::server::delivery_check::continuation_label(&[crate::server::delivery_check::Missing::Image]);
+        let of = |o: &TurnOpts| Carried::of(o).continuation(None, label, ChatHandover::default(), None);
+        let purpose = |p: &str| TurnOpts { purpose: Some(p.into()), ..Default::default() };
+        let decide = crate::server::decide::PURPOSE;
+        // (the turn, its marks after a limit or budget, after a restart or a busy browser)
+        for (what, opts, waits, cut_off) in [
+            ("the person's message", person_turn(), 0, 0),
+            ("a keep-going turn", purpose("keep_going"), 0, 0),
+            ("a results turn", TurnOpts { lead_resume: true, ..Default::default() }, RESULTS, RESULTS),
+            ("a continuation", of(&person_turn()), NOTHING, 0),
+            ("a results turn's continuation", of(&TurnOpts { lead_resume: true, ..Default::default() }), RESULTS | NOTHING, RESULTS),
+            ("one at the model-call limit", TurnOpts { follows_up: true, ..Default::default() }, NOTHING, 0),
+            ("a held reply's second go", purpose(decide), NOTHING, 0),
+            ("a teammate's view on it", TurnOpts { unsaved: true, ..purpose(decide) }, NOTHING, NOTHING),
+            ("a check", purpose("verify"), NOTHING, NOTHING),
+            ("a run that hands nothing on", TurnOpts { hands_nothing_on: true, ..Default::default() }, NOTHING, NOTHING),
+            ("its continuation", of(&TurnOpts { hands_nothing_on: true, ..Default::default() }), NOTHING, NOTHING),
+        ] {
+            assert_eq!((opts.kept().marks, opts.marks()), (waits, cut_off), "{what}");
+        }
     }
 
     /// 0.9.4 follow-through: a continuation with no plan stays without one (kwant's prompt can't

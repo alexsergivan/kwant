@@ -77,7 +77,7 @@ fn asked_in(msgs: &[Message], fits: impl Fn(&Message) -> bool) -> Option<&Messag
 /// are, anyone else's framed as theirs by [`crate::drivers::user_history_text`] (a customer's, a
 /// connected agent's, a bot's chat-API message), so a customer's message never reaches the next
 /// bot as the owner's request. Framed after clipping, so the frame's end marker is never cut off.
-fn as_asked(m: &Message, text: String) -> String {
+pub(super) fn as_asked(m: &Message, text: String) -> String {
     if super::routes::is_persons(m) {
         return text;
     }
