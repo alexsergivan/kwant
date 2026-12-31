@@ -15,8 +15,10 @@ use super::{
 use crate::server::dev::web_guidance::{PACKAGE, VERSION};
 use std::path::{Path, PathBuf};
 
+mod parts;
 mod steps;
-pub use steps::{beyond_steps, remote_beyond, Floored, UNREADABLE};
+pub(crate) use parts::starts_another;
+pub use steps::{beyond_steps, remote_beyond, Floored, Runs, UNREADABLE};
 
 /// One word as the shell will pass it on, quotes removed.
 #[derive(Debug, Clone, Default)]
@@ -33,8 +35,8 @@ struct Word {
 #[derive(Debug, Clone)]
 enum Tok {
     Word(Word),
-    /// `;`, `&&`, `||`, `|`, `&`: the end of one simple command.
-    Sep,
+    /// The end of one simple command: `;`, `|`, `&`, `a` for `&&`, `o` for `||`, or a new line.
+    Sep(char),
     /// `>`, `>>`, `<`, `&>`, `<>`: the next word is a file.
     Redirect,
     /// `>&2`, `2>&1`: no file.
@@ -75,7 +77,7 @@ fn lex_lines(command: &str, lines: bool) -> Result<Vec<Tok>, String> {
             '\n' => {
                 flush(&mut toks, &mut word, &mut started);
                 if lines {
-                    toks.push(Tok::Sep);
+                    toks.push(Tok::Sep('\n'));
                 } else {
                     line_over = !toks.is_empty();
                 }
@@ -126,21 +128,22 @@ fn lex_lines(command: &str, lines: bool) -> Result<Vec<Tok>, String> {
             '(' | ')' | '{' | '}' => return Err("it uses a subshell, a group or a brace expansion".into()),
             ';' => {
                 flush(&mut toks, &mut word, &mut started);
-                toks.push(Tok::Sep);
+                toks.push(Tok::Sep(';'));
             }
             '|' => {
                 flush(&mut toks, &mut word, &mut started);
+                let or = chars.get(i + 1) == Some(&'|');
                 if matches!(chars.get(i + 1), Some('|' | '&')) {
                     i += 1;
                 }
-                toks.push(Tok::Sep);
+                toks.push(Tok::Sep(if or { 'o' } else { '|' }));
             }
             '&' => {
                 flush(&mut toks, &mut word, &mut started);
                 match chars.get(i + 1) {
                     Some('&') => {
                         i += 1;
-                        toks.push(Tok::Sep);
+                        toks.push(Tok::Sep('a'));
                     }
                     Some('>') => {
                         i += 1;
@@ -149,7 +152,7 @@ fn lex_lines(command: &str, lines: bool) -> Result<Vec<Tok>, String> {
                         }
                         toks.push(Tok::Redirect);
                     }
-                    _ => toks.push(Tok::Sep),
+                    _ => toks.push(Tok::Sep('&')),
                 }
             }
             '>' | '<' => {
@@ -218,7 +221,7 @@ pub(crate) fn simple_commands(command: &str) -> Option<Vec<Vec<String>>> {
     while let Some(tok) = toks.next() {
         match tok {
             Tok::Word(w) => commands.last_mut()?.push(w.text),
-            Tok::Sep => commands.push(Vec::new()),
+            Tok::Sep(_) => commands.push(Vec::new()),
             Tok::Redirect => {
                 toks.next();
             }
@@ -239,7 +242,7 @@ pub(crate) fn plain_commands(command: &str) -> Option<Vec<Vec<String>>> {
         match tok {
             Tok::Word(w) if w.glob || w.tilde => return None,
             Tok::Word(w) => commands.last_mut()?.push(w.text),
-            Tok::Sep => commands.push(Vec::new()),
+            Tok::Sep(_) => commands.push(Vec::new()),
             Tok::Redirect => match toks.next() {
                 Some(Tok::Word(target)) if target.text == "/dev/null" => {}
                 _ => return None,
@@ -382,6 +385,10 @@ struct Ctx<'a> {
     /// Set by [`beyond_steps`]: a production step the person's answer covers doesn't ask, and
     /// everything else that would is noted there.
     steps: Option<&'a steps::Steps>,
+    /// Set by [`parts::judge`], and always with `steps`: each program gets the rules there too.
+    split: bool,
+    /// What the command reads as its input, when the line holds it (`<<EOF`); with `split` only.
+    fed: Option<String>,
 }
 
 /// A host name lookup, as [`super::fetch_risk::fetch_risk_with`] takes it.
@@ -392,7 +399,8 @@ pub type Resolver = dyn Fn(&str, u16) -> Option<Vec<std::net::IpAddr>>;
 /// (anywhere but a secret place), writes only inside the space's folders, installs only into the
 /// project, fetches only with a public GET, and names no email address, outside web address or
 /// path outside the space. One kwnt can't fully read (`$VAR`, subshells, heredocs) gets a
-/// looser word-by-word look ([`loose_scan`]). Never weaker than kwnt's other checks: a push,
+/// looser word-by-word look ([`loose_scan`]). What passes is then judged part by part
+/// ([`parts::judge`]), so a step that asks alone asks in a longer line too. Never weaker than kwnt's other checks: a push,
 /// a publish, a global install, kwnt's own address and the local network still ask.
 pub fn classify_in(command: &str, places: &Places) -> SmartVerdict {
     classify_in_with(command, places, &super::fetch_risk::system_resolve)
@@ -405,13 +413,20 @@ pub fn classify_in_with(command: &str, places: &Places, resolve: &Resolver) -> S
 
 /// [`classify_in_with`], judged as on Windows or not (tests).
 fn classify_in_on(command: &str, places: &Places, resolve: &Resolver, windows: bool) -> SmartVerdict {
-    let strict = classify_on(command, &places.folder, windows);
-    if matches!(strict, SmartVerdict::Allow(_)) {
-        return strict;
+    let verdict = match classify_on(command, &places.folder, windows) {
+        SmartVerdict::Ask(_) => match check_light(command, places, resolve, 0, windows, None) {
+            Ok(()) => SmartVerdict::Allow("works in the space's folders and does nothing risky".into()),
+            Err(why) => SmartVerdict::Ask(why),
+        },
+        allowed => allowed,
+    };
+    if !verdict.is_allowed() || is_web_guidance_lookup(command) {
+        return verdict;
     }
-    match check_light(command, places, resolve, 0, windows, None) {
-        Ok(()) => SmartVerdict::Allow("works in the space's folders and does nothing risky".into()),
-        Err(why) => SmartVerdict::Ask(why),
+    let ctx = Ctx { folder: &places.folder, cwd: places.folder.clone(), light: Some(places), reading: false, resolve, depth: 0, windows, steps: None, split: true, fed: None };
+    match parts::judge(command, &ctx) {
+        Ok(()) => verdict,
+        Err(why) => SmartVerdict::Ask(why.replace(parts::UNKNOWN, "$…")),
     }
 }
 
@@ -427,7 +442,7 @@ fn check_light(command: &str, places: &Places, resolve: &Resolver, depth: u8, wi
     }
     match lex(command) {
         Ok(toks) => {
-            let ctx = Ctx { folder: &places.folder, cwd: places.folder.clone(), light: Some(places), reading: false, resolve, depth, windows, steps };
+            let ctx = Ctx { folder: &places.folder, cwd: places.folder.clone(), light: Some(places), reading: false, resolve, depth, windows, steps, split: steps.is_some(), fed: None };
             walk(toks, ctx)
         }
         // Which part is the production step can't be told
@@ -499,8 +514,66 @@ const GIT_READS: &[&str] = &[
 /// that writes a file or runs a program, there are no `VAR=` assignments, and output goes nowhere
 /// but `/dev/null`. Anything else is `false` (and goes on to ask).
 pub fn reads_only(command: &str, folder: &Path) -> bool {
+    !command.trim().is_empty() && lex_lines(command, true).is_ok_and(|toks| every_command(toks, folder, folder, simple_reads_only))
+}
+
+/// Whether `command`, run in `cwd`, only looks at things inside `folder` (both canonical):
+/// [`reads_only`] and a few more commands claude runs without a question of its own (`sed -n 1,80p a.rs`,
+/// `find . -name x`, `git branch`; seen with claude 2.1.358). For claude's hook alone, so it brings no
+/// question about those.
+pub fn looks_only(command: &str, folder: &Path, cwd: &Path) -> bool {
     let Ok(toks) = lex_lines(command, true) else { return false };
-    if command.trim().is_empty() || check_toks(toks.clone(), folder, cfg!(windows), None).is_err() {
+    !command.trim().is_empty() && cd_holds(&toks, cwd) && every_command(toks, folder, cwd, |words| !may_do_more(words) && (simple_reads_only(words) || simple_looks_only(words)))
+}
+
+/// Whether the commands after a `cd` surely run where it goes: it is the first and only one, names one folder that
+/// is there (with no `..` after a name, which bash reads without following links), `&&`, `;` or a new line follows
+/// it, and nothing runs in the background.
+fn cd_holds(toks: &[Tok], cwd: &Path) -> bool {
+    let commands: Vec<&[Tok]> = toks.split_inclusive(|t| matches!(t, Tok::Sep(_))).filter(|c| matches!(c[0], Tok::Word(_) | Tok::Redirect | Tok::Dup)).collect();
+    let moves = |c: &&[Tok]| c.iter().find_map(|t| if let Tok::Word(w) = t { Some(w.text == "cd") } else { None }).unwrap_or(false);
+    match commands.iter().filter(|c| moves(c)).count() {
+        0 => true,
+        1 => {
+            matches!(commands[0], [Tok::Word(_), Tok::Word(to), rest @ ..] if plain_step(&to.text) && cwd.join(&to.text).is_dir() && matches!(rest, [] | [Tok::Sep('a' | ';' | '\n')]))
+                && moves(&commands[0])
+                && !toks.iter().any(|t| matches!(t, Tok::Sep('&')))
+        }
+        _ => false,
+    }
+}
+
+/// Whether `dir` has no `..` after a folder's name.
+fn plain_step(dir: &str) -> bool {
+    let mut named = false;
+    Path::new(dir).components().all(|c| match c {
+        std::path::Component::ParentDir => !named,
+        std::path::Component::Normal(_) => {
+            named = true;
+            true
+        }
+        _ => true,
+    })
+}
+
+/// An option with which one of these commands does more than look (git also takes the start of its name).
+fn may_do_more(words: &[Word]) -> bool {
+    let Some(first) = words.first() else { return false };
+    let args = || words[1..].iter().map(|w| w.text.as_str());
+    let short = |c: char| args().any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains(c));
+    match first.text.as_str() {
+        "printf" | "test" | "[" => args().any(|a| a.starts_with("-v") || a.starts_with("-R")),
+        "grep" | "egrep" | "fgrep" => short('R') || args().any(|a| a.starts_with("--de")),
+        "rg" => short('L') || args().any(|a| a == "--follow"),
+        "git" => args().any(|a| a.starts_with("--op")),
+        _ => false,
+    }
+}
+
+/// Whether the command read as `toks`, run in `cwd`, passes [`check`], sends its output nowhere but `/dev/null`, and
+/// each of its simple commands is `fine`.
+fn every_command(toks: Vec<Tok>, folder: &Path, cwd: &Path, fine: impl Fn(&[Word]) -> bool) -> bool {
+    if check_from(toks.clone(), folder, cwd, cfg!(windows), None).is_err() {
         return false;
     }
     let mut simple: Vec<Word> = Vec::new();
@@ -513,14 +586,33 @@ pub fn reads_only(command: &str, folder: &Path) -> bool {
                 Some(Tok::Word(target)) if target.text == "/dev/null" => {}
                 _ => return false,
             },
-            Tok::Sep => {
-                if !simple_reads_only(&std::mem::take(&mut simple)) {
+            Tok::Sep(_) => {
+                if !fine(&std::mem::take(&mut simple)) {
                     return false;
                 }
             }
         }
     }
-    simple_reads_only(&simple)
+    fine(&simple)
+}
+
+/// One command of [`looks_only`] that [`simple_reads_only`] leaves out.
+fn simple_looks_only(words: &[Word]) -> bool {
+    let Some(first) = words.first() else { return true };
+    let args: Vec<&str> = words[1..].iter().map(|w| w.text.as_str()).collect();
+    match first.text.as_str() {
+        // `check` refused what runs, deletes or writes (`-exec`, `-delete`, `-fprint`, a script's `w`)
+        "find" => true,
+        "sed" => light_reads(words),
+        "sort" => !args.iter().any(|a| a.starts_with("--o") || (a.starts_with('-') && !a.starts_with("--") && a.contains('o'))),
+        "uniq" => args.iter().all(|a| a.starts_with('-')),
+        "sleep" | "seq" | "expr" | "uname" | "whoami" | "id" | "base64" => true,
+        "git" => matches!(
+            args.as_slice(),
+            ["branch"] | ["branch", "-a" | "-r" | "-v" | "-vv" | "--show-current"] | ["remote"] | ["remote", "-v"] | ["stash" | "worktree", "list"] | ["tag"]
+        ),
+        _ => false,
+    }
 }
 
 /// One command of [`reads_only`]; an empty one (after a trailing `;`) reads nothing.
@@ -566,7 +658,7 @@ pub fn changes_only_inside(command: &str, folder: &Path) -> bool {
             Tok::Redirect => {
                 toks.next();
             }
-            Tok::Sep => {
+            Tok::Sep(_) => {
                 if !known(&std::mem::take(&mut simple)) {
                     return false;
                 }
@@ -752,7 +844,7 @@ fn only_known(args: &[Word], known: &Known, ctx: &Ctx) -> bool {
 pub fn works_only_inside(command: &str, folder: &Path) -> bool {
     let Ok(toks) = lex(command) else { return false };
     let no_lookup = |_: &str, _: u16| None;
-    let mut ctx = Ctx { folder, cwd: folder.to_path_buf(), light: None, reading: false, resolve: &no_lookup, depth: 0, windows: cfg!(windows), steps: None };
+    let mut ctx = Ctx { folder, cwd: folder.to_path_buf(), light: None, reading: false, resolve: &no_lookup, depth: 0, windows: cfg!(windows), steps: None, split: false, fed: None };
     let mut simple: Vec<Word> = Vec::new();
     let mut toks = toks.into_iter();
     let mut any = false;
@@ -764,7 +856,7 @@ pub fn works_only_inside(command: &str, folder: &Path) -> bool {
                 Some(Tok::Word(file)) if path_inside(&file, &ctx).is_ok() => {}
                 _ => return false,
             },
-            end @ (Some(Tok::Sep) | None) => {
+            end @ (Some(Tok::Sep(_)) | None) => {
                 let words = std::mem::take(&mut simple);
                 any |= !words.is_empty();
                 // The second also follows a `cd`
@@ -783,13 +875,13 @@ fn check(command: &str, folder: &Path, windows: bool, steps: Option<&steps::Step
     if command.trim().is_empty() {
         return Err("the command is empty".into());
     }
-    check_toks(lex(command)?, folder, windows, steps)
+    check_from(lex(command)?, folder, folder, windows, steps)
 }
 
-/// [`check`] of a command read as `toks`.
-fn check_toks(toks: Vec<Tok>, folder: &Path, windows: bool, steps: Option<&steps::Steps>) -> Verdict {
+/// [`check`] of a command, read as `toks`, that starts in `cwd`.
+fn check_from(toks: Vec<Tok>, folder: &Path, cwd: &Path, windows: bool, steps: Option<&steps::Steps>) -> Verdict {
     let no_lookup = |_: &str, _: u16| None;
-    let ctx = Ctx { folder, cwd: folder.to_path_buf(), light: None, reading: false, resolve: &no_lookup, depth: 0, windows, steps };
+    let ctx = Ctx { folder, cwd: cwd.to_path_buf(), light: None, reading: false, resolve: &no_lookup, depth: 0, windows, steps, split: steps.is_some(), fed: None };
     walk(toks, ctx)
 }
 
@@ -813,7 +905,7 @@ fn walk(toks: Vec<Tok>, mut ctx: Ctx) -> Verdict {
                 }
                 _ => return Err("it has a redirect kwnt can't read".into()),
             },
-            Tok::Sep => {
+            Tok::Sep(_) => {
                 let judged = simple_command(&std::mem::take(&mut simple), &mut ctx);
                 steps::noted(judged, ctx.steps)?;
             }
@@ -844,6 +936,7 @@ fn simple_command(words: &[Word], ctx: &mut Ctx) -> Verdict {
         return Ok(());
     }
     ctx.reading = ctx.light.is_some() && light_reads(rest);
+    let lost = ctx.steps.is_some_and(|s| s.lost());
     program(rest, ctx)?;
     if matches!(rest[0].text.as_str(), "cd" | "pushd") {
         if let Some(dir) = rest[1..].iter().find(|a| !a.text.starts_with('-')) {
@@ -852,7 +945,12 @@ fn simple_command(words: &[Word], ctx: &mut Ctx) -> Verdict {
                 _ => Some(ctx.cwd.join(&dir.text)),
             };
             match target.and_then(|t| t.canonicalize().ok()) {
-                Some(real) => ctx.cwd = real,
+                Some(real) => {
+                    ctx.cwd = real;
+                    if let Some(steps) = ctx.steps {
+                        steps.followed(lost);
+                    }
+                }
                 // Later commands would be judged in the wrong folder
                 None if ctx.light.is_some() => return Err("kwnt can't tell which folder it moves to".into()),
                 None => {}
@@ -914,7 +1012,10 @@ fn program(words: &[Word], ctx: &Ctx) -> Verdict {
         // A step the card doesn't name asks, also where the rules below would let it go
         Some(Err(why)) => Err(why),
         Some(Ok(true)) => Ok(()),
-        _ => program_alone(words, ctx),
+        _ => {
+            program_alone(words, ctx)?;
+            if ctx.split { parts::more(words, ctx) } else { Ok(()) }
+        }
     }
 }
 
@@ -1051,8 +1152,8 @@ fn program_alone(words: &[Word], ctx: &Ctx) -> Verdict {
             all_paths_inside(args, ctx)
         }
         "grep" | "egrep" | "fgrep" | "rg" | "ag" | "ack" => search(name, args, ctx),
-        "sed" => sed(args, ctx),
-        "awk" | "gawk" | "mawk" | "nawk" => awk(args, ctx),
+        "sed" => sed(&parts::filled_in(args), ctx),
+        "awk" | "gawk" | "mawk" | "nawk" => awk(&parts::filled_in(args), ctx),
         "tar" | "gtar" | "bsdtar" => tar(args, ctx),
         "rm" => rm(args, ctx),
         "cd" | "pushd" => match args.iter().find(|a| !a.text.starts_with('-') || a.text == "-") {
@@ -1168,6 +1269,11 @@ fn wrapped(name: &str, args: &[Word], flags: &[&str], valued: &[&str], positiona
 
 /// `python x.py` runs a file kwnt can place; `python -c …` or code on stdin it can't judge.
 fn interpreter(name: &str, args: &[Word], ctx: &Ctx) -> Verdict {
+    // Only says its version. Not `python -v`, which reads code
+    let version = |t: &str| t == "--version" || t == if name.starts_with("python") { "-V" } else { "-v" };
+    if ctx.light.is_some() && matches!(args, [a] if version(&a.text)) {
+        return Ok(());
+    }
     let inline = args.iter().any(|a| {
         let t = a.text.as_str();
         match name {
@@ -1193,7 +1299,8 @@ fn interpreter(name: &str, args: &[Word], ctx: &Ctx) -> Verdict {
             return script_args(name, args, ctx);
         }
     }
-    if !args.iter().any(|a| !a.text.starts_with('-')) {
+    // Code the line itself holds was looked at with it
+    if ctx.fed.is_none() && !args.iter().any(|a| !a.text.starts_with('-')) {
         return Err(format!("`{name}` reads code kwnt can't see"));
     }
     script_args(name, args, ctx)
@@ -1370,7 +1477,8 @@ fn git(args: &[Word], ctx: &Ctx) -> Verdict {
             || long("--extcmd")
             || long("--config")
             || long("--template")
-            || t.contains("::")
+            // An address (`ext::sh …`); elsewhere `std::string` in a message
+            || (t.contains("::") && (ctx.light.is_none() || matches!(sub, "clone" | "fetch" | "pull" | "ls-remote" | "remote" | "submodule" | "config")))
             || match sub {
                 "rebase" => short('x'),
                 "clone" | "fetch" | "pull" => short('u') || short('c'),
@@ -2364,6 +2472,10 @@ fn shell_inline(name: &str, args: &[Word], ctx: &Ctx) -> Verdict {
     let script = args.get(i).ok_or_else(|| format!("`{name} -c` has no command"))?;
     let read = || check_light(&script.text, places, ctx.resolve, ctx.depth + 1, ctx.windows, ctx.steps);
     ctx.steps.map_or_else(read, |s| s.inside(read))?;
+    // With `steps`, `read` had these rules already, but from the bot's own folder
+    if ctx.split && (ctx.steps.is_none() || ctx.cwd != places.folder) {
+        parts::judge(&script.text, &Ctx { depth: ctx.depth + 1, ..ctx.clone() })?;
+    }
     script_args(name, &args[i + 1..], ctx)
 }
 
@@ -2571,7 +2683,8 @@ fn light_path(word: &Word, ctx: &Ctx, places: &Places) -> Verdict {
     // path's text can hold a `?` of its own before the wildcard (Windows' `\\?\C:\` prefix,
     // or a folder named `a?b`), and a folder of "." would be judged from kwnt's own folder
     let dir_text = glob_dir(candidate);
-    let after = &candidate[dir_text.len().min(candidate.len())..];
+    // The folder can be a `.` the word doesn't have, and its first letter longer than that
+    let after = candidate.get(dir_text.len()..).unwrap_or(candidate);
     if after.starts_with('.') || after.split('/').any(|p| p == ".." || p.starts_with('.')) {
         return Err("its wildcard could match hidden files, which can hold passwords or keys".into());
     }
@@ -3662,6 +3775,28 @@ mod tests {
         }
         for cmd in ["git grep --only-matching a", "git grep -n a", "git log --oneline", "printf '%s' -v", "test -f a", "test -n a"] {
             assert!(reads_only(cmd, &ws), "{cmd} only reads");
+        }
+    }
+
+    #[test]
+    fn looks_only_adds_the_looks_claude_makes_by_itself() {
+        let (_tmp, ws) = folder();
+        for cmd in [
+            "ls -la", "sed -n 1,80p src/a.rs", "cd src && sed -n '/a/,/b/p' a.rs | head -5", "find . -name '*.rs' | sort | uniq -c", "git branch -a",
+            "git stash list; git remote -v", "sleep 5; tail -3 a.log", "# The list\nls -la", "ls # all\ncat src/a.rs", "ls\n\ncat src/a.rs\n",
+            "# Look\ncd src && cat a.rs", "cd src\ncat a.rs", "# Look\r\nls", "cd ./src; ls ..",
+        ] {
+            assert!(looks_only(cmd, &ws, &ws), "{cmd} only looks");
+        }
+        for cmd in [
+            "sed -i s/a/b/ a.rs", "sed -n 'w out.txt' a.rs", "find . -name a -delete", "find . -exec rm {} +", "sort -o a.txt b.txt", "sort -uo a.txt b.txt",
+            "sort --output=a.txt b.txt", "uniq a.txt b.txt", "git branch new", "git branch -D a", "git tag v1", "git remote add a b", "git stash",
+            "ls > out.txt", "sed -n 1p /etc/hostname", "find / -name a", "./find .", "npm test", "ls; touch a", "# Look\ntouch a", "ls # a\ntouch a",
+            "ls\ntouch a", "cd src | cat ../a.rs", "cd src & cat ../a.rs", "ls a && cd src; cat ../a.rs", "true || cd src; cat ../a.rs",
+            "cd src || cat ../a.rs", "cd src b; cat ../a.rs", "cd src/a.rs; cat a.rs", "cd src/..; cat a.rs",
+            "ls >&1#a; touch a", "# Look\r\ntouch a", "printf -v 'x[1]' 1", "test -v 'x[1]'", "grep -R a .", "git grep --open=less a",
+        ] {
+            assert!(!looks_only(cmd, &ws, &ws), "{cmd} is more than a look");
         }
     }
 
