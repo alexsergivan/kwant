@@ -655,6 +655,8 @@ pub const AT_MENTIONED: &str = "was @mentioned in your message";
 
 /// Why a message went to the bot that still answers the person's last one ([`follow_up`]).
 pub const FOLLOW_UP: &str = "You sent this right after your last message, so the same bot answers both";
+/// The same when the last thing they did there was to answer that bot's question card.
+pub const FOLLOW_TAP: &str = "You sent this right after answering this bot's question, so it gets this too";
 
 /// Whether `text` names one of `bots`, @mentioned or in plain words, also a name of several words.
 pub fn names_a_bot(text: &str, bots: &[Kwant]) -> bool {
@@ -665,11 +667,12 @@ pub fn names_a_bot(text: &str, bots: &[Kwant]) -> bool {
 }
 
 /// The route of a message sent right after another one that `bot` still answers: both go to it,
-/// so one bot sees the whole request (see [`crate::server::turns::QUICK_FOLLOW_UP`]).
-pub fn follow_up(bot: &Kwant) -> ChannelRoute {
+/// so one bot sees the whole request (see [`crate::server::turns::QUICK_FOLLOW_UP`]). `after_tap`:
+/// what came before it was the person's answer on `bot`'s question card.
+pub fn follow_up(bot: &Kwant, after_tap: bool) -> ChannelRoute {
     ChannelRoute {
         kwant_id: bot.id.clone(),
-        reason: FOLLOW_UP.into(),
+        reason: if after_tap { FOLLOW_TAP } else { FOLLOW_UP }.into(),
         fallback: false,
         matched_terms: vec![],
         basis: "followup".into(),
@@ -1600,10 +1603,12 @@ mod tests {
     #[test]
     fn a_follow_up_always_routes_and_shows_no_matched_words() {
         let (_, bots) = make_test_fixture();
-        let route = follow_up(&bots[1]);
-        assert_eq!((route.kwant_id.as_str(), route.basis.as_str()), ("kwant-2", "followup"));
-        assert!(matches!(settle(&route, true, true), Settle::Route) && matches!(settle(&route, false, false), Settle::Route));
-        assert!(!route.reason.contains(&bots[1].name) && shown_terms(&route.basis, route.matched_terms).is_empty());
+        for (after_tap, reason) in [(false, FOLLOW_UP), (true, FOLLOW_TAP)] {
+            let route = follow_up(&bots[1], after_tap);
+            assert_eq!((route.kwant_id.as_str(), route.basis.as_str(), route.reason.as_str()), ("kwant-2", "followup", reason));
+            assert!(matches!(settle(&route, true, true), Settle::Route) && matches!(settle(&route, false, false), Settle::Route));
+            assert!(!route.reason.contains(&bots[1].name) && shown_terms(&route.basis, route.matched_terms).is_empty());
+        }
     }
 
     pub(super) fn make_test_fixture() -> (Team, Vec<Kwant>) {

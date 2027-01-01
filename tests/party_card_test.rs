@@ -495,6 +495,61 @@ async fn a_reply_card_loses_its_guests_names_and_notes_when_the_pocket_expires()
     }
 }
 
+/// cleared-card-keeps-your-thumb: the page puts the copy it is sent in place of its own, so the reply
+/// whose card lost its guests' names still has the person's 👍 and the message it replies to.
+#[tokio::test]
+async fn a_reply_card_that_loses_its_names_is_sent_with_its_thumb_and_reply() {
+    let e = chat_setup(true).await;
+    e.state.db.set_setting(pocket::address::PUBLIC_URL_SETTING, GUEST_BASE).await.unwrap();
+    let asked = NewMessage {
+        channel_id: None,
+        direct_kwant_id: Some(e.bot.id.clone()),
+        sender_role: "user".into(),
+        sender_id: "user".into(),
+        text: "Make a sign-up for the potluck".into(),
+        reasoning_content: None,
+        tool_calls: None,
+        tokens_used: 0,
+    };
+    let asked = e.state.db.insert_message(&asked).await.unwrap();
+    let (code, text) = make(&e, "gather_create", potluck()).await;
+    let names = ["Ana", "Ben", "Zofia", "Marek"];
+    for (name, words) in [("Ana", "Zofia's lemon tart"), ("Ben", "Quiche for Marek")] {
+        let (g, _) = pocket::join(&e.state, &code, JoinRequest { name: name.into(), avatar: None, team: None, pin: Some(PIN.into()) }).await.unwrap();
+        pocket::act(&e.state, &code, &Viewer::Guest(g.id), "take", &json!({ "slot": 0, "note": words })).await.unwrap();
+    }
+    let m = reply(&e, "gather_create", potluck(), &text).await;
+    let before = pocket_block(&m).unwrap_or_else(|| panic!("no card in {:?}", m.results)).to_string();
+    for name in names {
+        assert!(before.contains(name), "the host sees {name} until the date: {before}");
+    }
+    e.state.db.set_reply_to(&m.id, &asked.id).await.unwrap();
+    e.state.db.set_reaction(&m.id, Some("up")).await.unwrap();
+
+    let expires = pocket::snapshot(&e.state, &code).await.unwrap().unwrap().row.expires_at.expect("a deletion date");
+    let mut rx = e.state.event_sender.subscribe();
+    schedule::run_once(&e.state, expires + Duration::minutes(1)).await;
+    let mut sent = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        if let kwnt::drivers::events::RuntimeEvent::MessageAdded { message } = ev {
+            if message["id"] == json!(m.id) {
+                sent.push(message);
+            }
+        }
+    }
+    assert_eq!(sent.len(), 1, "the open chat hears of it once: {sent:?}");
+    let sent = &sent[0];
+    for name in names {
+        assert!(!sent.to_string().contains(name), "{name} went out again: {sent}");
+    }
+    let mut shown = vec![e.state.db.get_message(&m.id).await.unwrap().unwrap()];
+    e.state.db.attach_chat_fields(&mut shown).await;
+    let shown = serde_json::to_value(&shown[0]).unwrap();
+    assert_eq!((&shown["reaction"], &shown["reply_to"]["id"]), (&json!("up"), &json!(asked.id)), "the chat has both: {shown}");
+    assert_eq!((&sent["reaction"], &sent["reply_to"]), (&shown["reaction"], &shown["reply_to"]), "the open page gets both with the cleared card");
+    assert_eq!(sent["results"], shown["results"], "and the card the chat has");
+}
+
 /// Rigel's QA F5: a pocket made from chat has two noted messages, the reply that carries its
 /// card and the results post. The Inbox's Done row is the results post's, whichever id sorts
 /// first (the reply's id here sorts before any other, as about half of real ones do).

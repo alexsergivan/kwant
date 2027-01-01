@@ -4,7 +4,7 @@ import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
 import { findChrome } from './realApp.mjs';
-import { buildRings, clearChange, countClear, openRings, readRing } from './focusRingsPage.mjs';
+import { buildRings, clearChange, countClear, hasFocus, openRings, readRing } from './focusRingsPage.mjs';
 import { controlsInSource } from './focusSkeleton.mjs';
 
 const chrome = findChrome();
@@ -57,7 +57,7 @@ describe('focus without an outline', { skip, concurrency: 3 }, () => {
         await page.keyboard.press('Tab');
         await (go ? go(page) : page.locator(at).first().focus());
         await page.locator(at).first().waitFor();
-        assert.ok(await page.evaluate((at) => document.activeElement === document.querySelector(at), at), `${at} has the focus`);
+        await hasFocus(page, at);
         for (const theme of ['dark', 'light']) {
           await page.evaluate((theme) => { document.documentElement.dataset.theme = theme; }, theme);
           const changed = await clearChange(page), where = `${width} px, ${theme}`;
@@ -105,7 +105,8 @@ describe('focus without an outline', { skip, concurrency: 3 }, () => {
       await page.locator('#typed').pressSequentially('hi');
       await page.locator(open).first().click();
       await page.locator(at).first().waitFor();
-      assert.deepEqual(await page.evaluate((at) => { const e = document.querySelector(at); return [document.activeElement === e, e.matches(':focus-visible')]; }, at), [true, false], view);
+      await hasFocus(page, at, `${view}: ${at}`);
+      assert.equal(await page.evaluate((at) => document.querySelector(at).matches(':focus-visible'), at), false, view);
       assert.equal((await page.evaluate(readRing)).style, 'none', view);
     });
   });

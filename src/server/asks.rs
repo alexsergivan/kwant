@@ -150,6 +150,7 @@ pub(super) async fn consolidate(scope: &TurnScope) {
     let seen: std::collections::HashSet<&str> = recent.iter().map(|m| m.id.as_str()).collect();
     let mut opts = TurnOpts::default();
     opts.label = Some("One list of what the team needs from you".into());
+    opts.hands_nothing_on = true;
     if try_kwant_turn(scope, &coordinator, prompt, opts).await.is_err() {
         return;
     }
