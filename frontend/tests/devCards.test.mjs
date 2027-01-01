@@ -348,7 +348,7 @@ test('the floor card never offers "always allow", in any case', () => {
   for (const ap of [fx.FLOOR_DEPLOY_FRESH, fx.FLOOR_DESTRUCTIVE, fx.FLOOR_MIGRATION, fx.FLOOR_DEPLOY_OLD, fx.FLOOR_PAGES, fx.FLOOR_NO_COMMAND, fx.FLOOR_FAILED]) {
     const out = html(m.ModernApprovalCard, { approval: ap, onResolve() {} });
     assert.match(out, /data-prod-floor=/);
-    assert.doesNotMatch(out, /Always Allow|Always this session/);
+    assert.doesNotMatch(out, /Always allow/i);
     assert.match(heading(out), /^Production floor: /);
   }
   const fresh = html(m.ModernApprovalCard, { approval: fx.FLOOR_DEPLOY_FRESH, onResolve() {} });

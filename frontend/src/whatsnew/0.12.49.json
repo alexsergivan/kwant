@@ -1,0 +1,92 @@
+{
+  "version": "0.12.49",
+  "date": "2026-12-31",
+  "highlights": [
+    {
+      "id": "teams-keep-moving",
+      "title": "Teams keep moving",
+      "icon": "bot",
+      "text": "When a bot finishes its part and ends with a question to you, the next bot in line still starts its own task.",
+      "image": "teams-keep-moving.webp",
+      "open": null
+    },
+    {
+      "id": "know-before-several-helpers-start",
+      "title": "Know before several helpers start",
+      "icon": "approval",
+      "text": "When a Claude bot wants to start several helpers at once, the card says so, and says that each one uses your Claude plan or credit. Unless approvals are off, it asks every time.",
+      "image": "know-before-several-helpers-start.webp",
+      "open": null
+    },
+    {
+      "id": "less-clutter-on-your-disk",
+      "title": "Less clutter on your disk",
+      "icon": "inbox",
+      "text": "kwant clears bots' working files about six hours after a chat goes quiet. When they take up a lot of space before that, Needs you says so, and one button clears them. Your own files stay.",
+      "image": "less-clutter-on-your-disk.webp",
+      "open": null
+    }
+  ],
+  "fixes": [
+    {
+      "text": "With \"Ask only when risky\", kwant reads more kinds of commands.",
+      "area": "bots"
+    },
+    {
+      "text": "An \"Always allow\" for a production step covers that step alone, the one named on its card.",
+      "area": "bots"
+    },
+    {
+      "text": "In Needs you, a warning about a spending jump or a burst of messages leaves by itself after a day.",
+      "area": "chat"
+    },
+    {
+      "text": "Answer a question the moment it appears, and its card shows your answer right away.",
+      "area": "chat"
+    },
+    {
+      "text": "A message that failed to send gets its answer when you send it again, also in a busy chat.",
+      "area": "chat"
+    },
+    {
+      "text": "In Needs you, the reason a step is stuck has room for three lines, also with a longer bot name.",
+      "area": "chat"
+    },
+    {
+      "text": "With the Tab key, you see where you are on more switches, boxes and tabs, such as in Skills and Routines.",
+      "area": "bots"
+    },
+    {
+      "text": "When a bot says a site is live but hasn't looked at it since its last change, kwant adds a note.",
+      "area": "bots"
+    },
+    {
+      "text": "After running your project's own publish script, a bot tells you once that it's live.",
+      "area": "bots"
+    },
+    {
+      "text": "Bots also get an answer from web pages with unusual scripts, and can keep using a tab after a slow page.",
+      "area": "bots"
+    },
+    {
+      "text": "Grok bots can edit files in folders with a comma or square brackets in their name.",
+      "area": "bots"
+    },
+    {
+      "text": "In long chats, a bot on an API key reads your newest message once, which uses fewer tokens.",
+      "area": "models"
+    },
+    {
+      "text": "Work you hand to a bot while kwant is still starting up runs exactly once.",
+      "area": "bots"
+    },
+    {
+      "text": "\"Run Claude inside the VM\" now uses Claude Code 2.1.358. Your first message there starts a new setup. Press Retry when it's done.",
+      "area": "bots"
+    },
+    {
+      "text": "When a Claude bot may only read, as in a dry run, kwant says no to a few more commands.",
+      "area": "bots"
+    }
+  ]
+}

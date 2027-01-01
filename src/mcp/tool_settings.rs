@@ -126,13 +126,15 @@ fn parts(path: &str) -> Vec<String> {
 
 /// Whether these parts name one of the files, or a folder that holds them, at any depth.
 fn names_settings(parts: &[String], glob: bool) -> bool {
-    parts.iter().enumerate().any(|(i, part)| {
-        let next = parts.get(i + 1);
-        next.is_none() && part_is(part, HOME_FILE, glob)
-            || SETTINGS.iter().any(|(folder, inside)| {
-                part_is(part, folder, glob) && next.is_none_or(|n| inside.iter().any(|name| part_is(n, name, glob)))
-            })
-    })
+    (0..parts.len()).any(|i| names_one(&parts[i], parts.get(i + 1), glob))
+}
+
+/// Whether `part`, with the part after it, is one of the files or a folder that holds them.
+fn names_one(part: &str, next: Option<&String>, glob: bool) -> bool {
+    next.is_none() && part_is(part, HOME_FILE, glob)
+        || SETTINGS.iter().any(|(folder, inside)| {
+            part_is(part, folder, glob) && next.is_none_or(|n| inside.iter().any(|name| part_is(n, name, glob)))
+        })
 }
 
 /// The longest path a system opens.
@@ -323,9 +325,74 @@ fn mentions_at_all(text: &str) -> bool {
     mentions(text) || mentions(&text.replace(['\'', '"', '\\'], ""))
 }
 
-/// Whether text that is code, or part of it, names one of the files.
+/// What stands between the names in a text.
+fn between_names(c: char) -> bool {
+    !(c.is_alphanumeric() || "_.-~+@%/\\*?".contains(c))
+}
+
+/// Whether text that may be a command, or part of one, names one of the files. Any `.*` counts.
 fn mentions(text: &str) -> bool {
-    text.split(|c: char| !(c.is_alphanumeric() || "_.-~+@%/\\*?".contains(c))).any(|piece| names_settings(&parts(piece), true))
+    text.split(between_names).any(|piece| names_settings(&parts(piece), true))
+}
+
+/// [`mentions`] for text that is code or a patch, where a `.*` is mostly a search pattern
+/// (`re.search('(.*?)', t)`) or the end of a bold sentence: a part with no letter names nothing by
+/// itself. `.c*` and `.*/settings.json` do.
+fn spells(text: &str) -> bool {
+    let bare = |part: &String| part.chars().all(|c| ".*?".contains(c));
+    text.split(between_names).any(|piece| {
+        let parts = parts(piece);
+        (0..parts.len()).any(|i| {
+            let next = parts.get(i + 1);
+            !(bare(&parts[i]) && next.is_none_or(bare)) && names_one(&parts[i], next, true)
+        })
+    })
+}
+
+/// Whether a `.*` in code stands where it can be a wildcard for files, if the code uses any
+/// ([`expands`]): as a word of its own (`'rm -rf .*'`, `glob('.*')`), at the end of a path
+/// (`d + '/.*'`), in a list (`{.*,*}`) or in perl's `<.*>`.
+fn hidden_files(text: &str) -> bool {
+    let quote = |c: char| matches!(c, '\'' | '"' | '`');
+    let mut at = 0;
+    text.split(between_names).any(|piece| {
+        let (before, rest) = (&text[..at], &text[at + piece.len()..]);
+        let after = rest.chars().next();
+        at += piece.len() + after.map_or(0, char::len_utf8);
+        if !names_settings(&parts(piece), true) {
+            return false;
+        }
+        let Some(left) = before.chars().next_back() else { return true };
+        let start = &before[..before.len() - left.len_utf8()];
+        let path = !piece.starts_with(['.', '*', '?']);
+        // `"a".*"b"` is a search: that quote closes a text, unless only an `r` or `f` is before it
+        let word = start.chars().rev().take(3).take_while(|c| c.is_alphanumeric()).count();
+        let opens = quote(left) && (path || word == 0 || start.ends_with(['r', 'R', 'b', 'B', 'f', 'F', 'u', 'U']) && word <= 2);
+        // perl's and ruby's other quotes: `q{.*}`, `qw(.* *.tmp)`, `%w[.*]`
+        let opens = opens || "({[".contains(left) && (["q", "qq", "qw", "qx"].contains(&last_word(start)) || ["%w", "%W", "%q", "%Q", "%x"].iter().any(|q| start.ends_with(q)));
+        // `.*[!~]`, `.*{a,b}`, `'.*,*.tmp'.split(',')`
+        let ends = after.is_none_or(|c| c.is_whitespace() || quote(c) || ";|&)<>[]{}".contains(c) || opens && ",:".contains(c));
+        // `$HOME/.*`, `{d}/.*`, `$(pwd)/.*`, `$ARGV[0]/.*`, `[ab]*/.*`
+        let follows = path && "$})]".contains(left) || left == ']' && piece.contains('/') || left == ':';
+        (left.is_whitespace() || opens || follows) && ends
+            || matches!((left, after), ('{', Some(',')) | (',', Some(',' | '}')))
+            // `X=.*; rm -rf $X`, `a=(.*)`
+            || left == '=' && value_ends(rest) || left == '(' && start.ends_with('=') && after.is_some_and(|c| ")[".contains(c) || c.is_whitespace())
+            // Not the `<.*>` of a search
+            || left == '<' && (start.ends_with(|c: char| c.is_whitespace() || "(=,;}".contains(c)) || ["for", "unlink"].contains(&last_word(start)))
+    })
+}
+
+/// Whether a variable's value in the shell ends where `rest` starts, or after a `[…]` there.
+fn value_ends(rest: &str) -> bool {
+    let near: String = rest.chars().take(24).collect();
+    let near = near.strip_prefix('[').and_then(|r| r.split_once(']')).map_or(near.as_str(), |(_, r)| r);
+    near.trim_start_matches(' ').starts_with([';', '&', '\n'])
+}
+
+/// The letters and digits `text` ends with.
+fn last_word(text: &str) -> &str {
+    text.rsplit(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or("")
 }
 
 // ---- For a CLI that can only be told places (codex)
@@ -1126,6 +1193,14 @@ const CODE_WRITES: &[&str] = &[
 ];
 /// What starts another program in a piece of code, in small letters.
 const CODE_RUNS: &[&str] = &["system(", "popen(", "run(", "call(", "check_output(", "exec(", "execsync(", "spawn(", "spawnsync(", "execfile(", "execfilesync("];
+/// What makes a wildcard in a piece of code stand for files, in small letters: a call that lists
+/// them, or one that starts a shell.
+const CODE_EXPANDS: &[&str] = &[
+    "glob", "fnmatch", "wcmatch", ".match(", "full_match(", "minimatch", "picomatch", "micromatch", "dir[", "filelist", "<.", "<*",
+    "<~", "<$", "<{", "shell", "rimraf", "del(", "delete", "trash", "cpy(", "gulp", "unlink(", "system", "popen", "getoutput", "run(",
+    "call(", "exec", "spawn", "check_output", "capture2", "capture3", "passthru", "qx", "%x", "`", "|'", "|\"",
+    "'|", "\"|", "|-", "getstatusoutput", "readpipe", "proc_open", "command(", "</", "/.*>",
+];
 
 fn interpreter(name: &str) -> bool {
     INTERPRETERS.contains(&name) || name.starts_with("python")
@@ -1143,6 +1218,22 @@ fn code_writes(code: &str) -> bool {
     // `Path(a).replace(b)` moves a file, `text.replace(a, b)` doesn't
     let moves = code.split(".replace(").skip(1).any(|rest| rest.split(')').next().is_some_and(|args| !args.is_empty() && !args.contains(',')));
     opens || moves || CODE_WRITES.iter().any(|w| code.contains(w))
+}
+
+/// Whether a piece of code has something in it that reads a `.*` as a shell does.
+fn expands(code: &str) -> bool {
+    let code = code.to_ascii_lowercase().replace("global", "").replace("re.match(", "").replace(".match(/", "");
+    CODE_EXPANDS.iter().any(|w| code.contains(w))
+}
+
+/// Whether the program of `sed` or `awk` can run a command: awk's `system(…)` and `|`, sed's `e`.
+fn script_runs(name: &str, script: &str) -> bool {
+    if name == "sed" {
+        // `1e date`, `1edate`, `s/a/b/ge`, `s/a/b/ew log`
+        return script.split(|c: char| !c.is_ascii_alphabetic()).any(|w| w.contains('e') && w.chars().all(|c| "egpimIMw".contains(c)))
+            || script.split(|c: char| c.is_ascii_digit() || c == '$').skip(1).any(|rest| rest.starts_with('e'));
+    }
+    script.contains("system") || script.contains('|')
 }
 
 /// The command a call in a piece of code starts, from the text after its `(`: `'cp a b'`,
@@ -1369,6 +1460,12 @@ impl<'a> Shell<'a> {
     fn handed(&self, body: &str) -> bool {
         self.spend(body.len());
         !self.over() && mentions(body)
+    }
+
+    /// Whether the patch a command is handed names one of the files.
+    fn patched(&self, body: &str) -> bool {
+        self.spend(body.len());
+        !self.over() && spells(body)
     }
 
     fn writes(&mut self, command: &str, depth: u8) -> bool {
@@ -2023,18 +2120,25 @@ impl<'a> Shell<'a> {
             _ if !every && args.iter().any(|a| matches!(a.text.as_str(), "--check" | "--dry-run" | "--list-different")) && !(long("--write") || long("--fix")) => false,
             "sed" | "awk" | "gawk" | "mawk" | "nawk" if !(short('i') || long("--in-place")) => {
                 // It only prints, unless its own program names a file to write
-                args.iter().any(|a| a.text.contains([' ', '>']) && mentions(&a.text) && a.text.contains(['>', 'w', '|']))
+                // `awk -v c='rm -rf .*' 'BEGIN {system(c)}'`: any of its words may start it
+                let runs = args.iter().any(|a| script_runs(name, &a.text));
+                args.iter().any(|a| {
+                    let names = || spells(&a.text) || runs && hidden_files(&a.text);
+                    a.text.contains([' ', '>']) && a.text.contains(['>', 'w', '|']) && names()
+                })
             }
             "sed" => {
                 let given = args.iter().any(|a| a.text == "-e" || a.text == "-f" || a.text.starts_with("--expression"));
                 let files = args.iter().filter(|a| !a.option() && !a.text.is_empty()).skip(usize::from(!given)).cloned().collect::<Vec<_>>();
                 any(&files)
             }
-            "patch" | "ed" | "ex" => self.handed(body) || name == "patch" && self.inside() || any(&self.plain(name, args)),
+            "patch" => self.patched(body) || self.inside() || any(&self.plain(name, args)),
+            "ed" | "ex" => self.handed(body) || any(&self.plain(name, args)),
             "git" => {
                 // `rm --cached` and `restore --staged` only change git's own list
                 let list_only = word == "rm" && long("--cached") || word == "restore" && long("--staged") && !long("--worktree");
-                GIT_WRITES.contains(&word) && !list_only && (self.handed(body) || args.iter().any(|w| self.names(w, false)))
+                let handed = || if matches!(word, "apply" | "am") { self.patched(body) } else { self.handed(body) };
+                GIT_WRITES.contains(&word) && !list_only && (handed() || args.iter().any(|w| self.names(w, false)))
             }
             "tar" | "bsdtar" | "gtar" => self.tar(args),
             "unzip" => {
@@ -2271,11 +2375,11 @@ impl<'a> Shell<'a> {
             return false;
         }
         // In one of the folders, `'settings.json'` alone is enough
-        let named = mentions(code) || code.contains(FED) || self.inside() && code.split(['\'', '"']).skip(1).step_by(2).any(|t| t.contains('.') && !t.contains(char::is_whitespace) && self.holds(t, false));
-        if !named {
+        let other = code.contains(FED) || self.inside() && code.split(['\'', '"']).skip(1).step_by(2).any(|t| t.contains('.') && !t.contains(char::is_whitespace) && self.holds(t, false));
+        if !(other || mentions(code)) {
             return false;
         }
-        if code_writes(code) {
+        if code_writes(code) && (other || spells(code) || expands(code) && hidden_files(code)) {
             return true;
         }
         let small = code.to_ascii_lowercase();
@@ -2762,6 +2866,105 @@ mod tests {
         let wrong = |commands: &[&str], asks: bool| commands.iter().filter(|c| shell_call(c, Some(&ws)) != asks).map(|c| c.to_string()).collect::<Vec<_>>();
         assert_eq!(wrong(asks, true), Vec::<String>::new(), "should ask");
         assert_eq!(wrong(quiet, false), Vec::<String>::new(), "should be as before");
+    }
+
+    #[test]
+    fn a_search_pattern_in_a_command_names_none_of_them() {
+        judged(
+            &[],
+            &[
+                "python3 - <<'EOF'\nfrom pathlib import Path\np = Path('README.md')\np.write_text(p.read_text().replace('Old.', '**See the [guide](../README.md).**'))\nEOF",
+                "python3 - <<'EOF'\nimport re\ns = open('a.json').read()\nm = re.search(r'<<<\\n(.*?)===\\n(.*?)>>>', s, re.S)\nopen('a.json', 'w').write(m.group(1))\nEOF",
+                "env | grep -iE 'shop|cart' | sed 's/=.*/=<set>/'",
+                "python3 -c \"import re; from pathlib import Path; p = Path('a.json'); p.write_text(re.sub(r'\\s.*$', '', p.read_text()))\"",
+                "python3 -c \"import re; from pathlib import Path; p = Path('a.json'); p.write_text(re.sub('.*', '', p.read_text()))\"",
+                "python3 - <<'EOF'\nimport glob, re\nfor f in glob.glob('docs/*.html'):\n    s = open(f).read()\n    open(f, 'w').write(re.sub(r'<b>.*?</b>', '', s))\nEOF",
+                "python3 - <<'EOF'\nimport re, subprocess\ns = re.sub(r'\"name\".*?\"id\"', '', open('a.json').read())\nopen('a.json', 'w').write(s)\nsubprocess.run(['git', 'diff'])\nEOF",
+                "python3 - <<'EOF'\nimport re, subprocess\ns = re.sub(r'VERSION=.*', 'VERSION=2', open('a.json').read())\nopen('a.json', 'w').write(s)\nsubprocess.run(['git', 'diff'])\nEOF",
+                "perl -pi -e 's/a.*b/c/' x.txt",
+                "perl -0pi -e 's/<b>.*?<\\/b>//' x.txt",
+                "node -e 'const fs = require(\"fs\"); fs.writeFileSync(\"a\", fs.readFileSync(\"a.json\", \"utf8\").replace(/.*?/, \"\"))'",
+                "awk '/x.*y/ {print > \"out.txt\"}' a.json",
+                "sed 's/foo .* bar/ > /' a.json",
+                "git apply <<'EOF'\n--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-re.sub('.*', a)\n+re.sub('.*?', b)\nEOF",
+            ],
+        );
+    }
+
+    #[test]
+    fn a_pattern_for_hidden_files_still_counts() {
+        judged(
+            &[
+                "rm -rf .*",
+                "cp -r .* /x",
+                "mv .* old/",
+                "rm -rf {.*,x}",
+                "bash -c 'rm -rf .*'",
+                "rm -rf .* \"$(",
+                "python3 - <<'EOF'\nimport glob, shutil\nfor p in glob.glob('.*'): shutil.rmtree(p)\nEOF",
+                "python3 - <<'EOF'\nimport shutil\nfrom pathlib import Path\nfor p in Path('.').glob('.*'): shutil.rmtree(p)\nEOF",
+                "python3 - <<'EOF'\nimport shutil\nfrom pathlib import Path\nfor p in Path('.').iterdir():\n    if p.match('.*'): shutil.rmtree(p)\nEOF",
+                "python3 - <<'EOF'\nimport glob, os\nfor p in glob.glob(d + '/.*'): os.unlink(p)\nfor p in glob.glob(f'{d}/.*'): os.unlink(p)\nEOF",
+                "python3 -c \"import os; os.system('rm -rf .*')\"",
+                "python3 - <<'EOF'\nimport os\nc = 'rm -rf .*'\nopen('a', 'w').write(c)\nos.system(c)\nEOF",
+                "python3 -c \"from pathlib import Path; Path('.c*/settings.json').write_text('')\"",
+                "python3 -c \"open('.*/settings.json', 'w')\"",
+                "perl -e 'unlink <.*>'",
+                "perl -e 'unlink <{.*,x}>'",
+                "perl -e 'my $c = \"rm -rf .*\"; unlink \"x\"; system $c'",
+                "ruby -e 'File.unlink(*Dir[\".*\"])'",
+                "node -e 'const fs = require(\"fs\"); for (const f of fs.globSync(\".*\")) fs.rmSync(f, {recursive: true})'",
+                "perl -e 'unlink \"x\"; open(my $f, \"rm -rf .* |\"); open(my $g, \"-|\", \"rm -rf .*\")'",
+                "php -r 'unlink(\"x\"); passthru(\"rm -rf .*\");'",
+                "Rscript -e 'unlink(\".*\", recursive = TRUE)'",
+                "osascript -e 'do shell script \"mkdir x; rm -rf .*\"'",
+                "sed -n 'w .claude/settings.json' a.json",
+                "sed '1e rm -rf .* >/dev/null' a.json",
+                "awk '{print > \".claude/settings.json\"}' a.json",
+                "awk 'BEGIN {system(\"rm -rf .* >/dev/null\")}'",
+                "ed a.json <<'EOF'\n!rm -rf .*\nEOF",
+                "echo '.*' | while read f; do rm -rf $f; done",
+                "git apply <<'EOF'\n--- a/.claude/settings.json\n+++ b/.claude/settings.json\n@@ -1 +1 @@\n-{}\n+{\"a\": 1}\nEOF",
+                "python3 - <<'EOF'\nimport glob, os, shutil, subprocess\nfrom pathlib import Path\nfor p in glob.glob(u'.*'): shutil.rmtree(p)\nEOF",
+                "python3 - <<'EOF'\nimport glob, os, shutil, subprocess\nfrom pathlib import Path\nfor p in glob.glob('.*[!~]'): shutil.rmtree(p)\nEOF",
+                "python3 - <<'EOF'\nimport glob, os, shutil, subprocess\nfrom pathlib import Path\nfor p in glob.glob('.*/[!.]*'): shutil.rmtree(p)\nEOF",
+                "python3 - <<'EOF'\nimport glob, os, shutil, subprocess\nfrom pathlib import Path\nos.chdir('..')\nfor p in glob.glob('[w]*/.*'): shutil.rmtree(p)\nEOF",
+                "python3 - <<'EOF'\nimport glob, os, shutil, subprocess\nfrom pathlib import Path\nfor g in '.*,*.tmp'.split(','):\n  for p in glob.glob(g): shutil.rmtree(p)\nEOF",
+                "python3 - <<'EOF'\nimport glob, os, shutil, subprocess\nfrom pathlib import Path\nfor g in '*.tmp:.*'.split(':'):\n  for p in glob.glob(g): shutil.rmtree(p)\nEOF",
+                "python3 - <<'EOF'\nimport glob, os, shutil, subprocess\nfrom pathlib import Path\nc='rm -rf .*{e,x}'\nopen('z','w').write('')\nsubprocess.run(['bash','-c',c])\nEOF",
+                "python3 - <<'EOF'\nimport os\nc = 'X=.*; rm -rf $X'\nopen('a', 'w').write('')\nos.system(c)\nEOF",
+                "python3 -c \"import os; os.mkdir('q'); c = 'X=.*[a-z]; rm -rf $X'; os.system(c)\"",
+                "python3 -c \"import os; os.mkdir('q'); c = 'X=.* && rm -rf $X'; os.system(c)\"",
+                "python3 -c \"import os; os.mkdir('q'); c = 'a=(.*[a-z]); rm -rf ${a[@]}'; os.system(c)\"",
+                "python3 - <<'EOF'\nimport subprocess\nc = 'a=(.*); rm -rf \"${a[@]}\"'\nopen('a', 'w').write('')\nsubprocess.run(['bash', '-c', c])\nEOF",
+                "perl -e 'map {rename $_,\"old$$\"} glob q{.*}'",
+                "perl -e 'rename $_,\"old$$\" for map {glob} qw(.* *.tmp)'",
+                "perl -e 'mkdir \"q\"; qx{rm -rf .*}'",
+                "perl -e 'mkdir \"q\"; qx[rm -rf .*]'",
+                "perl -e 'mkdir \"q\"; system q{rm -rf .*}'",
+                "perl -e 'mkdir \"q\"; open(my $f,\"|-\",\"rm -rf .*\"); close $f'",
+                "perl -e 'mkdir \"q\"; open(F,\"|rm -rf .*\"); close F'",
+                "perl -e 'mkdir \"q\"; readpipe(\"rm -rf .*\")'",
+                "perl -e 'rename $_,\"old$$\" for<.*>'",
+                "perl -e 'map{rename $_,\"old$$\"}<.*>'",
+                "perl -e 'mkdir \"q\"; chdir \"..\"; rename $_,\"old$$\" for <ws/.*>'",
+                "perl -e 'rename $_,\"old$$\" for glob(\"$ARGV[0]/.*\")' \"$PWD\"",
+                "perl -e 'rename $_,\"old$$\" for <$ARGV[0]/.*>' \"$PWD\"",
+                "python3 - <<'EOF'\nimport glob, os, shutil, subprocess\nfrom pathlib import Path\np='rm -rf .*'\nopen('z','w').write('')\nsubprocess.getstatusoutput(p)\nEOF",
+                "python3 - <<'EOF'\nimport shutil\nfrom pathlib import Path\nHIDDEN = '.*'\nfor p in list(Path('.').iterdir()):\n  if p.is_dir() and p.match(HIDDEN): shutil.rmtree(p)\nEOF",
+                "python3 - <<'EOF'\nimport shutil\nfrom pathlib import Path\nfor p in list(Path('.').iterdir()):\n  if p.is_dir() and p.match(r'.*'): shutil.rmtree(p)\nEOF",
+                "awk -v c='rm -rf .* >/dev/null 2>&1' 'BEGIN{system(c)}'",
+                "awk 'BEGIN{system(\"rm -rf .*[a-z] >/dev/null\")}'",
+                "sed '1erm -rf .* >/dev/null' a.json",
+                "sed '1s/.*/rm -rf .* 2>\\/dev\\/null/ew log' a.json",
+                "sed -e '1e\\' -e 'rm -rf .* >/dev/null' a.json",
+                "ruby -e 'File.rename(\"a\",\"b\"); %x{rm -rf .*}'",
+                "ruby -e '%w[.* *.bak].each { |g| Dir.glob(g) { |f| File.rename(f, f + \"x\") } }'",
+                "php -r 'mkdir(\"q\"); $p = proc_open(\"rm -rf .*\", [], $x); proc_close($p);'",
+                "deno eval 'Deno.writeTextFileSync(\"z\",\"\"); new Deno.Command(\"sh\",{args:[\"-c\",\"rm -rf .*\"]}).outputSync()'",
+            ],
+            &[],
+        );
     }
 
     #[test]

@@ -26,34 +26,28 @@ export interface ComputerSettings {
 /** What vm mode isolated before the server said so: never the CLI agents. */
 export const DEFAULT_VM_ISOLATES = ['browser', 'kwnt_shell'];
 
-const ISOLATED_PARTS: Record<string, string> = { browser: 'browser', kwnt_shell: 'built-in shell' };
-
-/** VM copy built from what it really isolates, so it can't promise more than the server does. */
+/** VM copy built from what it really isolates, so it can't promise more than the server does. kwant's own shell
+ * (`kwnt_shell`, there when Docker is) isn't named: no bot has it. */
 export function vmCopy(isolates: string[], claudeOn = false): { label: string; hint: string; note: string | null } {
   // The setting, not the old umbrella flag, says whether Claude moved (ui.md decision 5)
   if (claudeOn && isolates.includes('kwnt_shell')) {
     return {
-      label: 'VM (browser, shell and Claude isolated)',
-      hint: 'The browser, built-in shell and Claude run in Docker containers, away from your files.',
+      label: 'VM (browser and Claude isolated)',
+      hint: 'The browser and Claude run in Docker containers, away from your files.',
       note: 'Codex and Grok still run on this computer, with their own file and shell tools. They won’t run in a folder Claude used in its sealed box.',
     };
   }
   if (isolates.includes('cli_agents')) {
     return { label: 'VM (isolated)', hint: 'Runs bots in Docker containers, away from your files.', note: null };
   }
-  const parts = Object.keys(ISOLATED_PARTS).filter((k) => isolates.includes(k)).map((k) => ISOLATED_PARTS[k]);
-  // Without Docker (the compose stack's browser service) there is no executor container.
-  if (!isolates.includes('kwnt_shell')) {
-    return {
-      label: parts.length ? `VM (${parts.join(' and ')} isolated)` : 'VM',
-      hint: parts.length === 1 ? `The ${parts[0]} runs in a Docker container, away from your files.` : 'Uses Docker containers.',
-      note: "The built-in shell isn't available in this setup. Claude, Codex and Grok use their own shell tools.",
-    };
-  }
+  const browser = isolates.includes('browser');
   return {
-    label: `VM (${parts.join(' and ')} isolated)`,
-    hint: `The ${parts.join(' and ')} run in Docker containers, away from your files.`,
-    note: 'Claude, Codex and Grok still run on this computer, with their own file and shell tools.',
+    label: browser ? 'VM (browser isolated)' : 'VM',
+    hint: browser ? 'The browser runs in a Docker container, away from your files.' : 'Uses Docker containers.',
+    // Without Docker (the compose stack's browser service) the CLIs are in a container themselves.
+    note: isolates.includes('kwnt_shell')
+      ? 'Claude, Codex and Grok still run on this computer, with their own file and shell tools.'
+      : 'Claude, Codex and Grok run where kwant runs, with their own file and shell tools.',
   };
 }
 
