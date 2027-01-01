@@ -885,4 +885,14 @@ mod tests {
         assert_eq!(remote_beyond("TOKEN=abc123 ./x.sh; git push origin main", finder(ALL)), ["`./x.sh` runs on another computer"]);
         assert_eq!(remote_beyond("git push origin main; docker compose up -d", finder(&[FloorKind::PushMain])).len(), 1);
     }
+
+    /// An answer for `git push` to a branch is for `git`: the same step under another name asks by itself.
+    #[test]
+    fn a_step_under_another_name_asks_by_itself() {
+        for command in ["git.exe push origin main", "GIT push origin main", "/usr/bin/git.exe push origin main", "rm.exe -rf /srv/app/data", "FLY deploy", "git.exe switch main && git push"] {
+            for light in [true, false] {
+                assert!(!beyond_at(command, light, ALL, &[Some("next")]).is_empty(), "{command} (light: {light})");
+            }
+        }
+    }
 }

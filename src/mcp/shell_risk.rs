@@ -1005,6 +1005,31 @@ pub(crate) fn assignment(text: &str) -> Option<(&str, ())> {
     ((first.is_ascii_alphabetic() || first == '_') && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')).then_some((name, ()))
 }
 
+/// The name a program is judged by: lower case, without the ending Windows starts it by (`GIT`, `git.exe` and
+/// `npm.cmd` are `git` and `npm`). The same on every system.
+pub(crate) fn plain_name(name: &str) -> String {
+    let name = name.to_lowercase();
+    let bare = [".exe", ".cmd", ".bat", ".com"].iter().find_map(|e| name.strip_suffix(e)).filter(|n| !n.is_empty());
+    bare.map(String::from).unwrap_or(name)
+}
+
+/// The program's own word, without its folder.
+fn program_word(words: &[Word]) -> &str {
+    words[0].text.rsplit('/').next().unwrap_or_default()
+}
+
+/// `words` with the program under its [`plain_name`], in the folder it was written with; none when it is written so already.
+fn plainly(words: &[Word]) -> Option<Vec<Word>> {
+    let (cmd, args) = words.split_first()?;
+    let (dir, written) = cmd.text.split_at(cmd.text.rfind('/').map_or(0, |i| i + 1));
+    let name = match plain_name(written) {
+        // The one program the lists here know by a capital
+        name if name == "rscript" => "Rscript".to_string(),
+        name => name,
+    };
+    (name != written).then(|| [&[Word { text: format!("{dir}{name}"), ..cmd.clone() }], args].concat())
+}
+
 /// Judges `words[0]` run with `words[1..]`. With [`Ctx::steps`], a production step the answer
 /// covers is fine too.
 fn program(words: &[Word], ctx: &Ctx) -> Verdict {
@@ -1013,8 +1038,18 @@ fn program(words: &[Word], ctx: &Ctx) -> Verdict {
         Some(Err(why)) => Err(why),
         Some(Ok(true)) => Ok(()),
         _ => {
-            program_alone(words, ctx)?;
-            if ctx.split { parts::more(words, ctx) } else { Ok(()) }
+            let judge = |words: &[Word]| {
+                program_alone(words, ctx)?;
+                if ctx.split { parts::more(words, ctx) } else { Ok(()) }
+            };
+            // As written and under its plain name: either can ask, so another spelling never runs what the plain one doesn't
+            let Some(plain) = plainly(words) else { return judge(words) };
+            match (judge(&plain), judge(words)) {
+                // The plain name's reason says more, unless it says the same about both
+                (Err(why), Err(written)) if written.replace(program_word(words), program_word(&plain)) == why => Err(written),
+                (Err(why), _) => Err(why),
+                (_, written) => written,
+            }
         }
     }
 }
