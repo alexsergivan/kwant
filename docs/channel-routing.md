@@ -76,6 +76,12 @@ where a new request would otherwise go to the lead. Code: `TurnRegistry::note_se
 
 - While the first message is still being routed, the second waits for its bot, a little longer than
   routing may take.
+- An answer on a bot's question card counts as the person's last message too, when they gave it
+  themselves: what they write within a minute goes to the bot that asked, while it goes on with that
+  answer. A tap has no sender, so it counts for what the app sends (`APP_SENDER` in
+  `src/server/questions.rs`), or for the paired Telegram when it was given there. Once that bot is
+  done, the message before the tap counts as if there had been no tap. A permission card isn't a
+  question, and a card in a thread doesn't count. Code: `TurnRegistry::note_tap` and `still_on_tap`.
 - Routed by its own words as before: a message that @mentions or names a bot, a reply to a bot's
   message, an answer to an open question, a message from someone else, from a bot or a routine, and
   one sent after the bot answered or was stopped. In #general, so is a real question about the app.

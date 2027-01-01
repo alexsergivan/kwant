@@ -68,12 +68,21 @@ struct LastSent {
     picked: watch::Receiver<Option<String>>,
 }
 
+/// The newest answer of a [`Writer`] on a bot's question card, until they write again: when it came,
+/// and the job in which that bot goes on with it.
+struct LastTap {
+    at: std::time::Instant,
+    job_id: String,
+}
+
 /// A person's message on its way to a bot (see [`TurnRegistry::note_sent`]). Dropped without a
 /// pick (a discussion, a card, an error), the next message is routed on its own.
 pub struct Sent {
     picked: watch::Sender<Option<String>>,
     /// Their message just before this one, if it came within [`QUICK_FOLLOW_UP`].
     before: Option<watch::Receiver<Option<String>>>,
+    /// The job of the card they answered since then, if that was within [`QUICK_FOLLOW_UP`] too.
+    tapped: Option<String>,
 }
 
 /// A turn the UI can show: running, or waiting for a slot.
@@ -141,6 +150,8 @@ struct Inner {
     stopped_runs: HashSet<String>,
     /// Each person's newest message in a chat, for [`QUICK_FOLLOW_UP`] (see [`TurnRegistry::note_sent`]).
     last_sent: HashMap<Writer, LastSent>,
+    /// Each person's newest answer on a card since then (see [`TurnRegistry::note_tap`]).
+    last_tap: HashMap<Writer, LastTap>,
 }
 
 /// What a running turn's `turn_usage` needs beyond its driver's numbers.
@@ -285,8 +296,26 @@ impl TurnRegistry {
         let mut inner = self.lock();
         // Old ones go here, so what a client sends as its sender can't pile up
         inner.last_sent.retain(|_, s| now.saturating_duration_since(s.at) <= QUICK_FOLLOW_UP);
+        inner.last_tap.retain(|_, t| now.saturating_duration_since(t.at) <= QUICK_FOLLOW_UP);
+        let tapped = inner.last_tap.remove(&writer).map(|t| t.job_id);
         let before = inner.last_sent.insert(writer, LastSent { at: now, picked: rx }).map(|s| s.picked);
-        Sent { picked, before }
+        Sent { picked, before, tapped }
+    }
+
+    /// The person answered `kwant_id`'s question card in `chat` at `at`, and that bot goes on with it in
+    /// the job that holds `key`: their next message there can follow it like one they wrote. Call it
+    /// before the bot can be done with the answer.
+    pub fn note_tap(&self, chat: &str, sender: &str, source: Option<&str>, at: std::time::Instant, key: &str, kwant_id: &str) {
+        let writer = (chat.to_string(), sender.to_string(), source.map(str::to_string));
+        let mut inner = self.lock();
+        // They wrote while the answer was still being taken: that message is their last word
+        if inner.last_sent.get(&writer).is_some_and(|s| s.at > at) {
+            return;
+        }
+        let Some((job_id, job)) = inner.jobs.iter_mut().find(|(_, j)| j.keys.iter().any(|k| k == key)) else { return };
+        job.answering = Some(Answering { kwant_id: kwant_id.to_string(), ended: false });
+        let job_id = job_id.clone();
+        inner.last_tap.insert(writer, LastTap { at, job_id });
     }
 
     /// `kwant_id` answers the message `sent` in job `job_id`.
@@ -309,8 +338,19 @@ impl TurnRegistry {
     pub async fn still_answering(&self, sent: &mut Sent, wait: Duration) -> Option<String> {
         let before = sent.before.as_mut()?;
         let job_id = tokio::time::timeout(wait, before.wait_for(Option::is_some)).await.ok()?.ok()?.clone()?;
+        self.answering_in(&job_id)
+    }
+
+    /// The bot still going on with the card the person answered just before `sent`
+    /// ([`Self::note_tap`]). `None` when there is none, it finished or was stopped.
+    pub fn still_on_tap(&self, sent: &Sent) -> Option<String> {
+        self.answering_in(sent.tapped.as_deref()?)
+    }
+
+    /// The bot that answers the person in this job, while it does.
+    fn answering_in(&self, job_id: &str) -> Option<String> {
         let inner = self.lock();
-        let job = inner.jobs.get(&job_id).filter(|j| !j.token.is_cancelled())?;
+        let job = inner.jobs.get(job_id).filter(|j| !j.token.is_cancelled())?;
         let bot = job.answering.as_ref()?;
         // Its answer may take a second turn (a link it still owes)
         let listed = || inner.turns.values().any(|t| t.kwant_id == bot.kwant_id && job.keys.contains(&t.turn_id));
@@ -1315,6 +1355,82 @@ mod tests {
         assert_eq!(reg.still_answering(&mut fifth, std::time::Duration::from_millis(20)).await, None);
     }
 
+    /// `who` answers a card of `bot` in "chat", `secs` after `t0`; the bot goes on with it in the job.
+    fn tap(reg: &super::TurnRegistry, who: &str, bot: &str, t0: std::time::Instant, secs: u64) -> super::JobGuard {
+        let card = format!("card {secs} of {bot}");
+        let job = reg.start_job(["chat", card.as_str()]);
+        reg.note_tap("chat", who, None, t0 + std::time::Duration::from_secs(secs), &card, bot);
+        job
+    }
+
+    /// [`next`], for the card the person answered before it.
+    fn next_on_tap(reg: &super::TurnRegistry, chat: &str, who: &str, t0: std::time::Instant, secs: u64) -> Option<String> {
+        reg.still_on_tap(&reg.note_sent_at(chat, who, None, t0 + std::time::Duration::from_secs(secs)))
+    }
+
+    #[test]
+    fn a_message_right_after_a_tap_follows_the_bot_that_asked_for_a_minute() {
+        let t0 = std::time::Instant::now();
+        for (chat, who, secs, follows) in
+            [("chat", "ann", 41, true), ("chat", "ann", 60, true), ("chat", "ann", 61, false), ("chat", "ben", 41, false), ("other", "ann", 41, false)]
+        {
+            let reg = super::TurnRegistry::default();
+            let _job = tap(&reg, "ann", "builder", t0, 0);
+            let got = next_on_tap(&reg, chat, who, t0, secs);
+            assert_eq!(got.as_deref(), follows.then_some("builder"), "{who} in {chat} after {secs} s");
+        }
+        // Tapped in kwant, written on Telegram: as two messages sent that way, not one after the other
+        let reg = super::TurnRegistry::default();
+        let _job = tap(&reg, "ann", "builder", t0, 0);
+        assert_eq!(reg.still_on_tap(&reg.note_sent_at("chat", "ann", Some("telegram"), t0)), None);
+    }
+
+    #[test]
+    fn a_tap_counts_only_while_the_bot_goes_on_with_it() {
+        let t0 = std::time::Instant::now();
+        let reg = super::TurnRegistry::default();
+        let job = tap(&reg, "ann", "builder", t0, 0);
+        reg.add_keys(&job.id, &["t1".into()]);
+        reg.set_turn(turn("t1", "builder"));
+        reg.end_turn("t1");
+        assert_eq!(next_on_tap(&reg, "chat", "ann", t0, 1), None, "the bot finished; its hand-offs may still run");
+        let job = tap(&reg, "ann", "builder", t0, 2);
+        reg.stop(&job.id);
+        assert_eq!(next_on_tap(&reg, "chat", "ann", t0, 3), None, "stopped");
+        drop(tap(&reg, "ann", "builder", t0, 4));
+        assert_eq!(next_on_tap(&reg, "chat", "ann", t0, 5), None, "over");
+        // Nothing goes on with the answer
+        reg.note_tap("chat", "ann", None, t0 + std::time::Duration::from_secs(6), "no such job", "builder");
+        assert_eq!(next_on_tap(&reg, "chat", "ann", t0, 7), None);
+    }
+
+    #[tokio::test]
+    async fn the_newest_of_a_tap_and_a_message_counts() {
+        let t0 = std::time::Instant::now();
+        let reg = super::TurnRegistry::default();
+        let first = reg.note_sent_at("chat", "ann", None, t0);
+        let music = reg.start_job(["chat"]);
+        reg.note_pick(&first, &music.id, "music");
+        // A tap after the message, then one more tap: the last one
+        let (_a, builder) = (tap(&reg, "ann", "painter", t0, 5), tap(&reg, "ann", "builder", t0, 10));
+        assert_eq!(next_on_tap(&reg, "chat", "ann", t0, 20).as_deref(), Some("builder"));
+        // That message is their last now: the tap counts once
+        assert_eq!(next_on_tap(&reg, "chat", "ann", t0, 21), None);
+        // One written while the answer was still being taken came after the tap
+        let _c = tap(&reg, "ann", "builder", t0, 15);
+        assert_eq!(next_on_tap(&reg, "chat", "ann", t0, 22), None);
+        drop(builder);
+
+        // The bot that asked is done: the message before the tap counts as it always did
+        let second = reg.note_sent_at("chat", "ann", None, t0 + std::time::Duration::from_secs(30));
+        reg.note_pick(&second, &music.id, "music");
+        drop(tap(&reg, "ann", "builder", t0, 35));
+        let mut sent = reg.note_sent_at("chat", "ann", None, t0 + std::time::Duration::from_secs(40));
+        assert_eq!(reg.still_on_tap(&sent), None);
+        let got = reg.still_answering(&mut sent, std::time::Duration::from_millis(50)).await;
+        assert_eq!(got.as_deref(), Some("music"));
+    }
+
     #[test]
     fn old_messages_are_forgotten() {
         let reg = super::TurnRegistry::default();
@@ -1324,6 +1440,10 @@ mod tests {
         }
         drop(reg.note_sent_at("chat", "ann", None, t0 + super::QUICK_FOLLOW_UP * 2));
         assert_eq!(reg.lock().last_sent.len(), 1);
+        let _job = tap(&reg, "cleo", "builder", t0, 0);
+        assert_eq!(reg.lock().last_tap.len(), 1);
+        drop(reg.note_sent_at("chat", "ben", None, t0 + super::QUICK_FOLLOW_UP * 4));
+        assert!(reg.lock().last_tap.is_empty());
     }
 
     #[test]
