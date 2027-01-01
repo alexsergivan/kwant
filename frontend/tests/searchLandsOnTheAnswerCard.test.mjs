@@ -123,13 +123,13 @@ const press = (el, key) => {
 };
 
 /** Picks a message far up; the smooth scroll ends with it above the view, as when rows on the way settle taller. */
-async function endedShort(t, between) {
-  const c = await pick(t, TWO, 'u1');
+const endedShort = async (t, between) => endsShort(await pick(t, TWO, 'u1'), between);
+async function endsShort(c, between) {
   const box = c.host.querySelector('[role="log"]');
   box.getBoundingClientRect = () => ({ top: 0, bottom: 600, left: 0, right: 0, width: 0, height: 600 });
   c.row('u1').getBoundingClientRect = () => ({ top: -300, bottom: -100, left: 0, right: 0, width: 0, height: 200 });
   centred = [];
-  between?.(box);
+  await between?.(box);
   box.dispatchEvent(new dom.window.Event('scrollend'));
   await tick(250);
   return centred;
@@ -158,6 +158,227 @@ test(T + "guard: a reader who presses the middle mouse button during the jump is
   const down = (button) => (box) => box.querySelector('[data-message-id]').dispatchEvent(new dom.window.MouseEvent('pointerdown', { button, bubbles: true }));
   assert.deepEqual(await endedShort(t, down(1)), []);
   assert.deepEqual(await endedShort(t, down(0)), ['u1'], 'a plain click leaves the jump alone');
+});
+
+// the-strips-count-stays-put: a jump took back whatever moved the chat next, for up to 3 seconds when nothing had to scroll.
+const S = 'the-strips-count-stays-put: ';
+
+test(S + 'a jump to a message already in place is over after a moment: a later scroll is not taken back', async (t) => {
+  const c = await pick(t, TWO, 'u1');
+  await tick(700);
+  const box = c.host.querySelector('[role="log"]');
+  box.getBoundingClientRect = () => ({ top: 0, bottom: 600, left: 0, right: 0, width: 0, height: 600 });
+  c.row('u1').getBoundingClientRect = () => ({ top: -300, bottom: -100, left: 0, right: 0, width: 0, height: 200 });
+  centred = [];
+  // A screen reader or the browser's find scrolls: the page is told of no input.
+  box.dispatchEvent(new dom.window.Event('scroll'));
+  box.dispatchEvent(new dom.window.Event('scrollend'));
+  await tick(250);
+  assert.deepEqual(centred, []);
+});
+
+test(S + 'a message sent during the jump ends it: the chat stays with the new message', async (t) => {
+  let sent = 0;
+  const c = await pick(t, TWO, 'u1', { onSendMessage: async () => { sent += 1; } });
+  const field = c.host.querySelector('textarea');
+  Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, 'value').set.call(field, 'Make it blue.');
+  field.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  await tick();
+  assert.deepEqual(await endsShort(c, () => press(field, 'Enter')), []);
+  assert.equal(sent, 1);
+});
+
+test(S + 'the "Approval waiting" button during the jump ends it: the chat stays with the approval', async (t) => {
+  const approval = { id: 'ap1', tool_name: 'execute_shell', details: { source: 'local_shell', tool: 'execute_shell', arguments: { command: 'ls', cwd: '/tmp' }, kwant_name: 'Quant' } };
+  const c = await pick(t, TWO, 'u1', { pendingApprovals: [approval] });
+  const pill = () => [...c.host.querySelectorAll('[role="status"] button')].find((b) => b.textContent.includes('Approval waiting'));
+  c.host.querySelector('[data-approval-actions]').getBoundingClientRect = () => ({ top: 900, bottom: 940, left: 0, right: 0, width: 0, height: 40 });
+  const box = c.host.querySelector('[role="log"]');
+  // Scrolled up, so the chat doesn't follow its end.
+  Object.defineProperties(box, { scrollHeight: { value: 3000 }, clientHeight: { value: 600 } });
+  for (const top of [2400, 100]) { box.scrollTop = top; box.dispatchEvent(new dom.window.Event('scroll')); }
+  assert.ok(await until(pill), 'the button is there');
+  assert.deepEqual(await endsShort(c, () => pill().click()), []);
+});
+
+test(S + 'guard: a jump that scrolls for longer than that still lands', async (t) => {
+  assert.deepEqual(await endedShort(t, async (box) => {
+    for (let i = 0; i < 6; i++) { box.dispatchEvent(new dom.window.Event('scroll')); await tick(100); }
+    assert.deepEqual(centred, [], 'not over while it scrolls');
+  }), ['u1']);
+});
+
+test(S + 'guard: in a browser that never says the scroll is over, the jump still lands', async (t) => {
+  const c = await pick(t, TWO, 'u1');
+  centred = [];
+  c.host.querySelector('[role="log"]').dispatchEvent(new dom.window.Event('scroll'));
+  assert.deepEqual(centred, []);
+  for (let i = 0; i < 70 && !centred.length; i++) await tick(50);
+  assert.deepEqual(centred, ['u1']);
+});
+
+/** A jump on a page too busy to scroll: each landing moves the chat by the next of `moves`, then tells of its scroll. */
+async function busyJump(t, moves) {
+  const c = await pick(t, TWO, 'u1');
+  const box = c.host.querySelector('[role="log"]');
+  const seen = (top) => { c.row('u1').getBoundingClientRect = () => ({ top, bottom: top + 200, left: 0, right: 0, width: 0, height: 200 }); };
+  box.getBoundingClientRect = () => ({ top: 0, bottom: 600, left: 0, right: 0, width: 0, height: 600 });
+  seen(-5000);
+  let top = 5000;
+  Object.defineProperty(box, 'scrollTop', { configurable: true, get: () => top, set: (v) => { top = v; } });
+  centred = [];
+  c.row('u1').scrollIntoView = () => {
+    const by = moves(centred.push('u1'));
+    if (!by) return;
+    top -= by;
+    seen(200);
+    // The next frame: the scroll is told while the rows still have their estimate, then they settle.
+    setTimeout(() => {
+      for (const type of ['scroll', 'scrollend']) box.dispatchEvent(new dom.window.Event(type));
+      seen(4000);
+    }, 30);
+  };
+  return c;
+}
+
+test(S + 'a jump on a slow page lands again when its landing moved the chat: the rows there settle after it', async (t) => {
+  await busyJump(t, (n) => (n < 3 ? 900 : 0));
+  assert.ok(await (async () => { for (let i = 0; i < 80 && centred.length < 3; i++) await tick(50); return centred.length === 3; })(), `landed ${centred.length} times`);
+  await tick(1200);
+  assert.equal(centred.length, 3, 'over once a landing moves nothing');
+});
+
+test(S + "guard: a reader who scrolls between two landings isn't pulled back", async (t) => {
+  const c = await busyJump(t, () => 900);
+  for (let i = 0; i < 80 && !centred.length; i++) await tick(50);
+  c.host.querySelector('[role="log"]').dispatchEvent(new dom.window.WheelEvent('wheel', { deltaY: 120, bubbles: true }));
+  await tick(1200);
+  assert.equal(centred.length, 1);
+});
+
+test(S + 'guard: rows that never rest do not hold the chat for good', async (t) => {
+  await busyJump(t, () => 900);
+  for (let i = 0; i < 120 && centred.length < 8; i++) await tick(50);
+  await tick(1500);
+  assert.ok(centred.length >= 1 && centred.length <= 8, `landed ${centred.length} times`);
+});
+
+test(S + "a reply that streams in after a landing doesn't keep the jump waiting: no pull back once it stops", async (t) => {
+  const c = await busyJump(t, (n) => (n === 1 ? 900 : 0));
+  for (let i = 0; i < 80 && !centred.length; i++) await tick(50);
+  const box = c.host.querySelector('[role="log"]');
+  for (let i = 0; i < 24; i++) { box.dispatchEvent(new dom.window.Event('scroll')); await tick(50); }
+  const n = centred.length;
+  assert.ok(n >= 1, 'landed');
+  await tick(900);
+  assert.equal(centred.length, n, 'no landing after the last word');
+});
+
+test(S + 'while a jump runs, a reply streaming in does not take the chat back to its end', async (t) => {
+  const c = await pick(t, TWO, 'u1');
+  const box = c.host.querySelector('[role="log"]');
+  Object.defineProperties(box, { scrollHeight: { value: 3000 }, clientHeight: { value: 600 } });
+  box.scrollTop = 2300;
+  const said = (streamingText) => c.draw(chat(TWO, { isStreaming: true, streamingText }));
+  said('One');
+  said('One two');
+  await tick(50);
+  assert.equal(box.scrollTop, 2300, 'the jump goes on');
+  await tick(3300);
+  said('One two three');
+  await tick(50);
+  assert.equal(box.scrollTop, 3000, 'the jump is over: the chat follows the reply again');
+});
+
+test(S + 'a jump on its way goes on when the page itself touches the end of the chat (rows above settle shorter)', async (t) => {
+  const c = await pick(t, TWO, 'u1');
+  const box = c.host.querySelector('[role="log"]');
+  Object.defineProperties(box, { scrollHeight: { value: 3000 }, clientHeight: { value: 600 } });
+  centred = [];
+  for (const top of [2400, 2380, 2400]) { box.scrollTop = top; box.dispatchEvent(new dom.window.Event('scroll')); }
+  await tick(1000);
+  assert.ok(centred.length >= 1, 'it lands');
+});
+
+/** A jump to the last message, on screen already; 100 ms later the chat has one message more. Each landing moves the
+ *  chat, and the row above, drawn anew, pushes the message back. */
+async function newDuringJump(t, extra = {}) {
+  const v = ui.mount(chat(TWO, extra), true);
+  t.after(v.unmount);
+  const box = v.host.querySelector('[role="log"]');
+  const row = v.host.querySelector('[data-message-id="u2"]');
+  let height = 3000;
+  Object.defineProperties(box, { scrollHeight: { get: () => height }, clientHeight: { value: 600 } });
+  box.getBoundingClientRect = () => ({ top: 0, bottom: 600, left: 0, right: 0, width: 0, height: 600 });
+  row.getBoundingClientRect = () => ({ top: 450, bottom: 550, left: 0, right: 0, width: 0, height: 100 });
+  let landings = 0;
+  row.scrollIntoView = (o) => {
+    if (o.behavior !== 'auto') return;
+    landings += 1;
+    box.scrollTop = 2000 + landings * 50;
+    setTimeout(() => box.dispatchEvent(new dom.window.Event('scroll')), 20);
+  };
+  let lit = false;
+  v.draw(chat(TWO, { ...extra, highlightMessageId: 'u2', onHighlightDone: () => { lit = true; } }));
+  assert.ok(await until(() => lit), 'the jump began');
+  await tick(100);
+  height = 3400;
+  v.draw(chat([...TWO, said('u9', 'One more thing.')], extra));
+  await tick(1500);
+  return { box, landings };
+}
+
+test(S + 'something new during a jump to a message already on screen: the chat shows it, and does not shake', async (t) => {
+  const { box, landings } = await newDuringJump(t);
+  assert.ok(landings <= 1, `landed ${landings} times`);
+  assert.equal(box.scrollTop, 3400, 'at the newest message');
+});
+
+test(S + 'while a reply streams in, a jump to a message on screen goes on: the reader tapped to leave the reply', async (t) => {
+  const { box, landings } = await newDuringJump(t, { isStreaming: true, streamingText: 'One two' });
+  assert.ok(landings >= 1, 'it lands');
+  assert.notEqual(box.scrollTop, 3400);
+});
+
+test(S + 'guard: another chat opened during a jump shows its newest message', async (t) => {
+  const c = await pick(t, TWO, 'u1');
+  const box = c.host.querySelector('[role="log"]');
+  Object.defineProperties(box, { scrollHeight: { value: 3000 }, clientHeight: { value: 600 } });
+  box.scrollTop = 100;
+  c.draw(chat([said('x1', 'Hello.')], { contextKey: 'other' }));
+  await tick(50);
+  assert.equal(box.scrollTop, 3000);
+});
+
+test(S + 'a row above that grows after the jump leaves the message where it is', async (t) => {
+  const watching = [];
+  const { ResizeObserver } = globalThis;
+  globalThis.ResizeObserver = class { constructor(f) { this.f = f; this.on = new Set(); watching.push(this); } observe(el) { this.on.add(el); } unobserve(el) { this.on.delete(el); } disconnect() { this.on.clear(); } };
+  t.after(() => { globalThis.ResizeObserver = ResizeObserver; delete dom.window.document.elementFromPoint; });
+  const c = await pick(t, TWO, 'u1');
+  const box = c.host.querySelector('[role="log"]');
+  const row = c.row('u1');
+  const scrolled = () => box.dispatchEvent(new dom.window.Event('scroll'));
+  let at = 4300; // where the message is in the chat; on screen it is at `at - scrollTop`
+  Object.defineProperties(box, { scrollHeight: { value: 9000 }, clientHeight: { value: 600 } });
+  box.getBoundingClientRect = () => ({ top: 0, bottom: 600, left: 0, right: 0, width: 0, height: 600 });
+  row.getBoundingClientRect = () => ({ top: at - box.scrollTop, bottom: at - box.scrollTop + 200, left: 0, right: 0, width: 0, height: 200 });
+  dom.window.document.elementFromPoint = () => row;
+  centred = [];
+  row.scrollIntoView = () => {
+    centred.push('u1');
+    if (box.scrollTop === at - 200) return;
+    box.scrollTop = at - 200;
+    setTimeout(scrolled, 30);
+  };
+  // The reader was at the end; the jump has gone some of the way.
+  for (const top of [8400, 5000]) { box.scrollTop = top; scrolled(); }
+  for (let i = 0; i < 80 && !centred.length; i++) await tick(50);
+  await tick(900);
+  assert.equal(at - box.scrollTop, 200, 'landed');
+  at += 300;
+  for (const w of watching) if (w.on.has(row)) w.f([{ target: row, contentRect: { height: 200 } }]);
+  assert.equal(at - box.scrollTop, 200, 'still there');
 });
 
 /** Reduced motion jumps at once: which rows it centres, before and after rows had a moment to settle. */

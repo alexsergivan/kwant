@@ -215,9 +215,10 @@ describe('the Needs you strip opens on the tapped card', { skip }, () => {
     await page.locator('[data-isolation-action="retry"]').waitFor();
     await page.locator('[data-strip-count]', { hasText: 'of 2' }).waitFor();
     await on('check', '1 of 2');
-    // Scrolled away from its card, the question is in the strip again: the one on screen stays.
-    await page.locator('[data-message-id="m-old12"]').scrollIntoViewIfNeeded();
-    await page.locator('[data-message-id="m-old0"]').scrollIntoViewIfNeeded();
+    // Scrolled away from its card, the question is in the strip again: the one on screen stays. With the wheel: the chat
+    // goes to the card once more 200 ms after the tap, unless the person scrolls.
+    await page.locator('[data-message-id="m-newer"]').hover();
+    await page.mouse.wheel(0, -1500);
     await page.locator('[data-strip-count]', { hasText: 'of 3' }).waitFor();
     await on('check', '1 of 3');
   });
