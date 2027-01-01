@@ -408,25 +408,26 @@ export const LOCK_NOTE = 'Locks, doors, garage doors, gates and alarms always as
 
 /** The pre/JSON style inside a card: wraps between words, and only splits a word too long for the line. */
 /** "Show details": closed on a phone, so Allow is on screen with the card's top; open on desktop. `tight`: in a low phone window its
- *  44 px reach into the free room above and below, and only its words take a row. `shortRow`: AlwaysShort comes next, 4 px below, not the buttons. */
+ *  44 px reach into the free room above and below, and only its words take a row. The row itself takes no presses there: it lies over the
+ *  box's lower edge from side to side, and a finger there must still scroll the command. `shortRow`: AlwaysShort comes next, 4 px below, not the buttons. */
 const ApprovalDetails: React.FC<{ phone?: boolean; tight?: boolean; shortRow?: boolean; children: React.ReactNode }> = ({ phone, tight = false, shortRow = false, children }) => {
   const [open, setOpen] = useState(() => !(phone ?? isPhoneLayout()));
   const id = useId();
   return (
-    <div className={`mt-1.5${tight ? ` low-phone:-mt-1.5${open ? '' : ` low-phone:-mb-1.5${shortRow ? ' low-roomy:-mb-1' : ''}`}` : ''}`}>
+    <div className={`mt-1.5${tight ? ` low-phone:pointer-events-none low-phone:-mt-1.5${open ? '' : ` low-phone:-mb-1.5${shortRow ? ' low-roomy:-mb-1' : ''}`}` : ''}`}>
       <button
         type="button"
         aria-expanded={open}
         aria-controls={id}
         onClick={() => setOpen((o) => !o)}
         data-approval-details-toggle=""
-        className={`-ml-2 inline-flex items-center gap-1 min-h-[44px] sm:min-h-[32px] px-2 rounded-lg text-ui text-muted hover:text-zinc-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-ink${tight ? ' low-phone:focus-visible:[outline-offset:-6px]' : ''}`}
+        className={`-ml-2 inline-flex items-center gap-1 min-h-[44px] sm:min-h-[32px] px-2 rounded-lg text-ui text-muted hover:text-zinc-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-ink${tight ? ' low-phone:pointer-events-auto low-phone:focus-visible:[outline-offset:-6px]' : ''}`}
       >
         {open ? 'Hide details' : 'Show details'}
         <ChevronDown size={14} aria-hidden="true" className={`transition-transform motion-reduce:transition-none ${open ? 'rotate-180' : ''}`} />
       </button>
       {open && (
-        <div id={id} className="mt-1 space-y-1.5" data-approval-details="">
+        <div id={id} className={`mt-1 space-y-1.5${tight ? ' low-phone:pointer-events-auto' : ''}`} data-approval-details="">
           {children}
         </div>
       )}

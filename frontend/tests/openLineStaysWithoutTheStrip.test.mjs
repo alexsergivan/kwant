@@ -645,6 +645,62 @@ describe('in a real browser', { skip, concurrency: 3 }, () => {
     for (const button of ALL) assert.ok(await pressable(page, button), `${button} can be pressed`);
   });
 
+  // Rigel's S1: the clear row around "Show details" lay over the box's lowest 6 px from side to side, and a finger there moved nothing.
+  // Short lines: where a letter of the command stood under the finger, it did scroll.
+  for (const width of [320, 375])
+    test(`${width}x470, the phone’s keyboard is open: a finger on the lower edge of a very long command’s box scrolls it, beside "Show details"`, async (t) => {
+      const page = await typing(t, width, 470, ask({ arguments: { command: Array(40).fill('ls art').join('\n') }, ...FOLDER }));
+      await look(page);
+      const pre = page.locator('.kw-chat-log [data-approval-card] pre'), cdp = await page.context().newCDPSession(page);
+      const finger = (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+      const from = await pre.evaluate((e) => {
+        const box = e.getBoundingClientRect(), toggle = e.closest('[data-approval-card]').querySelector('[data-approval-details-toggle]').getBoundingClientRect();
+        return { beside: toggle.right + 12, arrow: box.right - 20, y: box.bottom - 3 };
+      });
+      for (const at of ['beside', 'arrow']) {
+        await pre.evaluate((e) => { e.scrollTop = 0; });
+        await look(page);
+        await finger('touchStart', from[at], from.y);
+        for (let i = 1; i <= 10; i++) { await finger('touchMove', from[at], from.y - i * 6); await page.waitForTimeout(16); }
+        await finger('touchEnd');
+        await look(page);
+        assert.ok(await pre.evaluate((e) => e.scrollTop) > 20, `${at}: the command scrolls`);
+      }
+    });
+
+  for (const width of [320, 375])
+    test(`${width}x470, the phone’s keyboard is open: "Show details" opens from each of its edges, "Allow once" under it has its own press, and so have the open details`, async (t) => {
+      const page = await typing(t, width, 470, ask({ arguments: { command: HUGE }, ...FOLDER }));
+      const toggle = page.locator('.kw-chat-log [data-approval-details-toggle]'), details = page.locator('.kw-chat-log [data-approval-details]');
+      await page.evaluate(() => {
+        // Written down, and "Allow once" held back: the card must stay for the next press.
+        window.addEventListener('click', (e) => {
+          window.__hit = ['[data-approval-allow]', '[data-approval-details-toggle]', '[data-approval-details]'].find((q) => e.target.closest(q)) ?? e.target.tagName;
+          if (window.__hit === '[data-approval-allow]') { e.stopImmediatePropagation(); e.preventDefault(); }
+        }, true);
+      });
+      const tap = async (x, y) => { await page.evaluate(() => { window.__hit = null; }); await page.touchscreen.tap(x, y); await look(page); return page.evaluate(() => window.__hit); };
+      for (const [edge, x, y] of [['top', 0.5, 2], ['bottom', 0.5, -2], ['left', 2, 0.5], ['right', -2, 0.5]]) {
+        await look(page);
+        const b = await toggle.boundingBox(), on = (start, size, d) => start + (d === 0.5 ? size / 2 : d < 0 ? size + d : d);
+        assert.equal(await tap(on(b.x, b.width, x), on(b.y, b.height, y)), '[data-approval-details-toggle]', `its ${edge} edge`);
+        assert.equal(await toggle.getAttribute('aria-expanded'), 'true', `its ${edge} edge opens it`);
+        if (edge === 'right') break;
+        await toggle.evaluate((e) => e.click());
+        await look(page);
+        assert.equal(await details.count(), 0, 'closed again');
+      }
+      const folder = details.getByText(/In folder/).first();
+      await folder.scrollIntoViewIfNeeded();
+      await look(page);
+      const words = await folder.boundingBox();
+      assert.equal(await tap(words.x + 20, words.y + words.height / 2), '[data-approval-details]', 'a press in the open details');
+      await toggle.evaluate((e) => e.click());
+      await look(page);
+      const b = await toggle.boundingBox(), allow = await page.locator('.kw-chat-log [data-approval-allow]').boundingBox();
+      assert.equal(await tap(b.x + b.width / 2, allow.y + 2), '[data-approval-allow]', 'right under "Show details"');
+    });
+
   test('360x440, the phone’s keyboard is open: a payment’s command of two rows is whole, the amount too', async (t) => {
     const page = await typing(t, 360, 440, paying(PAID['a command']));
     await look(page);
