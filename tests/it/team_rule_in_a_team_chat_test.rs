@@ -243,6 +243,13 @@ async fn a_rule_is_the_persons_own_whole_sentence() {
     ] {
         assert!(got.contains(line), "{line}: {got}");
     }
+    // With something quoted in it a message makes no rule: the "never" can stand there or right under it
+    for text in ["> Should updates go out at night?\nNo, I never want this:\n\nUpdates go out at night.", "```\nnever do this\n```\n\nUpdates go out at night."] {
+        says(&env, &chat, "user", "user", text, None).await;
+        let (told, failed) = save(&env, &next, "Updates go out at night.").await;
+        assert!(failed && told.contains("quoted or pasted") && told.contains("in a message of its own"), "{told}");
+    }
+    assert!(!prompt(&env, &env.a, Some(&team_id)).await.contains("at night"));
     // Never cut: a message too long to read whole makes no rule
     says(&env, &chat, "user", "user", &format!("No emojis in our texts. {}", "Thanks for all the work. ".repeat(50)), None).await;
     let (told, failed) = save(&env, &next, "No emojis in our texts.").await;

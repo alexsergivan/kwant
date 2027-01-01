@@ -144,9 +144,10 @@ impl Database {
     }
 
     /// Saves a rule with its line in the chat (`line`, from the rule's id), both or neither. One that
-    /// holds already in the same words gets the new message and date and no second row. `same` says
-    /// whether a rule from this very message is this one. Everything is looked at inside the one write,
-    /// so two bots, or a bot and the person's Undo, can't pass each other.
+    /// holds already in the same words gets the new message and date and no second row, unless the person
+    /// said it again since: what stands beside the newer one counts. `same` says whether a rule from this
+    /// very message is this one. Everything is looked at inside the one write, so two bots, or a bot and
+    /// the person's Undo, can't pass each other.
     pub async fn save_team_rule(
         &self, new: &NewRule<'_>, same: impl Fn(&TeamRule) -> bool, line: impl FnOnce(&str) -> (NewMessage, MessageExtra),
     ) -> Result<Saved, DbError> {
@@ -171,13 +172,18 @@ impl Database {
             tx.rollback().await?;
             return Ok(Saved::Already(r.rule));
         }
-        let holds: Option<(String,)> = sqlx::query_as("SELECT id FROM team_rules WHERE team_id = ? AND rule_key = ? AND ended_at IS NULL")
+        let holds: Option<(String, String, bool)> = sqlx::query_as("SELECT id, rule, julianday(said_at) > julianday(?) FROM team_rules WHERE team_id = ? AND rule_key = ? AND ended_at IS NULL")
+            .bind(new.said_at)
             .bind(new.team_id)
             .bind(new.key)
             .fetch_optional(&mut *tx)
             .await?;
         let id = match holds {
-            Some((id,)) => {
+            Some((_, rule, true)) => {
+                tx.rollback().await?;
+                return Ok(Saved::Already(rule));
+            }
+            Some((id, ..)) => {
                 sqlx::query("UPDATE team_rules SET said = ?, message = ?, message_id = ?, said_at = ?, kwant_id = ? WHERE id = ?")
                     .bind(new.said)
                     .bind(new.message)
@@ -334,6 +340,11 @@ mod tests {
         let (again, _) = save(&db, "No emojis", "m3", 10).await;
         assert_eq!((again.id, again.message_id.as_str()), (older.id, "m3"));
         assert_eq!(words(db.team_rules("tr-team").await.unwrap()), ["No emojis", "Nothing goes out on Fridays"]);
+        // A late bot in another chat names an older message: the newer one stays
+        let late = db.save_team_rule(&rule("No emojis", "m-older", 25), |_| true, line("late")).await.unwrap();
+        assert!(matches!(late, Saved::Already(r) if r == "No emojis"));
+        let now = db.team_rules("tr-team").await.unwrap();
+        assert_eq!((now.len(), now[0].message_id.as_str()), (2, "m3"));
     }
 
     #[tokio::test]
