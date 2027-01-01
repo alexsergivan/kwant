@@ -731,6 +731,12 @@ pub async fn answer_by_message(state: &AppState, id: &str, text: &str) -> bool {
 /// [`answer_from`]): also the note on a held push their yes let go, for the caller to add to
 /// what the asking bot hears when no turn was waiting.
 pub async fn answer_typed(state: &AppState, id: &str, text: &str, person: bool) -> (bool, Option<String>) {
+    answer_sent(state, id, text, person, None).await
+}
+
+/// [`answer_typed`] for the message `sent`: the turn that waits for the answer has it from here on, so
+/// the person's next message can follow it ([`super::turns::TurnRegistry::note_answer`]).
+pub(super) async fn answer_sent(state: &AppState, id: &str, text: &str, person: bool, sent: Option<&super::turns::Sent>) -> (bool, Option<String>) {
     let whole = text.trim();
     let text: String = text.trim().chars().take(MAX_ANSWER_CHARS).collect();
     if typed_keeps_open(state, id, &text).await {
@@ -743,6 +749,10 @@ pub async fn answer_typed(state: &AppState, id: &str, text: &str, person: bool) 
     let Some(q) = close(state, id, "answered", Some(&text)).await else {
         return (false, None);
     };
+    // Before the waiting turn has the answer: it can be over right after. Not in a thread, as for a tap
+    if let (Some(sent), Some(turn)) = (sent, q.turn_id.as_deref().filter(|_| q.thread_id.is_none() && state.questions.is_waiting(&q.id))) {
+        state.turns.note_answer(sent, turn, &q.kwant_id);
+    }
     let told = with_release(state, &q, &text, whole, person).await;
     let note = (told != whole).then(|| told[whole.len()..].to_string());
     let live = match state.questions.take(id) {
