@@ -192,6 +192,10 @@ impl Database {
         let _writes = self.life_on.writes.lock().await;
         let mut tx = self.pool.begin().await?;
         let mut forgot = Forgot::default();
+        // About you (onboarding G1b): `location` back to blank only if it still holds what Life
+        // wrote (read before `life_spaces` goes), then every ledger row of its mirror
+        super::life_about::clear_location_in(&mut tx, space).await?;
+        super::life_about::purge_in(&mut tx, space.as_str(), None).await?;
         // Children before parents, as `life_prune` does; the switch's own row last
         for (table, count) in [
             // S5's read log has no count of its own in the answer; it goes with the rest
@@ -209,6 +213,7 @@ impl Database {
             ("life_moments", Some(&mut forgot.moments)),
             ("life_sources", Some(&mut forgot.sources)),
             ("life_kind_prefs", Some(&mut forgot.kind_prefs)),
+            ("life_about", None),
             ("life_spaces", None),
         ] {
             let n = sqlx::query(&format!("DELETE FROM {table} WHERE space_id = ?")).bind(space.as_str()).execute(&mut *tx).await?.rows_affected();

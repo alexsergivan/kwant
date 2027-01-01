@@ -113,7 +113,7 @@ const IN_FORCE: &str = "f.status IN ('proposed', 'accepted', 'disputed') \
 /// A `disputed` fact with no open dispute left goes back to where it was: `accepted` when someone
 /// decided it or it is the bot's own note, else `proposed` (an outside note, a shared proposal).
 /// Two statements, event first (the purge runs them too, binding a `?1` they don't use).
-const RESTORE: &[&str] = &[
+pub(super) const RESTORE: &[&str] = &[
     "INSERT INTO fact_events (fact_id, kind, actor, created_at) \
      SELECT f.id, 'restored', 'system', strftime('%Y-%m-%dT%H:%M:%fZ', 'now') FROM knowledge_facts f \
      WHERE f.status = 'disputed' AND NOT EXISTS (SELECT 1 FROM fact_disputes d \
@@ -199,12 +199,7 @@ fn triggers() -> Vec<String> {
              DELETE FROM fact_provenance WHERE memory_id = old.id; END"
         ),
         // Status rules (contract §2.2, §5 rules 1–2)
-        "CREATE TRIGGER IF NOT EXISTS knowledge_facts_terminal BEFORE UPDATE ON knowledge_facts \
-         WHEN old.status = 'superseded' AND (new.status IS NOT 'superseded' OR new.statement IS NOT old.statement \
-           OR new.trust IS NOT old.trust OR new.scope IS NOT old.scope OR new.decided_by IS NOT old.decided_by \
-           OR (old.superseded_by IS NOT NULL AND new.superseded_by IS NOT old.superseded_by)) BEGIN \
-         SELECT RAISE(ABORT, 'superseded facts are final'); END"
-            .into(),
+        super::life_about::LIFE_TRIGGER_SQL[3].1.into(),
         // A bot's own note (bot scope, bot trust) goes back to `accepted` once its last open dispute
         // is dismissed or settled: it was accepted before, so nobody needs to decide it again.
         "CREATE TRIGGER IF NOT EXISTS knowledge_facts_decided BEFORE UPDATE OF status ON knowledge_facts \
@@ -217,11 +212,7 @@ fn triggers() -> Vec<String> {
         "CREATE TRIGGER IF NOT EXISTS fact_disputes_final BEFORE UPDATE ON fact_disputes WHEN old.status <> 'open' BEGIN \
          SELECT RAISE(ABORT, 'a resolved or dismissed dispute is final'); END"
             .into(),
-        "CREATE TRIGGER IF NOT EXISTS fact_disputes_no_delete BEFORE DELETE ON fact_disputes \
-         WHEN NOT EXISTS (SELECT 1 FROM knowledge_facts f JOIN fact_purge_permits p ON p.scope_id = f.scope_id \
-           WHERE f.scope = 'bot' AND f.id IN (old.fact_a, old.fact_b)) BEGIN \
-         SELECT RAISE(ABORT, 'disputes are deleted only with their bot or import'); END"
-            .into(),
+        super::life_about::LIFE_TRIGGER_SQL[2].1.into(),
         "CREATE TRIGGER IF NOT EXISTS knowledge_facts_rules_insert BEFORE INSERT ON knowledge_facts \
          WHEN (new.trust = 'outside' AND new.status = 'accepted' AND new.decided_by IS NOT 'person') \
            OR (new.scope <> 'bot' AND (new.trust = 'outside' OR new.status = 'accepted') AND new.decided_by IS NOT 'person') BEGIN \
@@ -244,15 +235,8 @@ fn triggers() -> Vec<String> {
             .into(),
         // Facts and their events are deleted only by the privacy paths, which hold a permit for the
         // bot (PURGE_BOT_FACTS). Events of a fact that is already gone may go too.
-        "CREATE TRIGGER IF NOT EXISTS knowledge_facts_no_delete BEFORE DELETE ON knowledge_facts \
-         WHEN NOT (old.scope = 'bot' AND EXISTS (SELECT 1 FROM fact_purge_permits WHERE scope_id = old.scope_id)) BEGIN \
-         SELECT RAISE(ABORT, 'facts are deleted only with their bot or import'); END"
-            .into(),
-        "CREATE TRIGGER IF NOT EXISTS fact_events_no_delete BEFORE DELETE ON fact_events \
-         WHEN EXISTS (SELECT 1 FROM knowledge_facts f WHERE f.id = old.fact_id \
-           AND NOT (f.scope = 'bot' AND EXISTS (SELECT 1 FROM fact_purge_permits p WHERE p.scope_id = f.scope_id))) BEGIN \
-         SELECT RAISE(ABORT, 'fact_events is append-only'); END"
-            .into(),
+        super::life_about::LIFE_TRIGGER_SQL[0].1.into(),
+        super::life_about::LIFE_TRIGGER_SQL[1].1.into(),
     ]
 }
 
@@ -536,6 +520,52 @@ pub(super) async fn open_dispute_in(conn: &mut SqliteConnection, a: &str, b: &st
     Ok(Some(id))
 }
 
+/// [`Database::insert_fact`] inside the caller's transaction (kwant Life's About you writes its
+/// row and the mirror together). The new fact's id.
+pub(super) async fn insert_fact_tx(conn: &mut SqliteConnection, f: &NewFact<'_>) -> Result<String, sqlx::Error> {
+    let id = format!("f_{}", &uuid::Uuid::new_v4().simple().to_string()[..24]);
+    let at = now();
+    sqlx::query(
+        "INSERT INTO knowledge_facts (id, space_id, scope, scope_id, statement, subject, source_kind, source_ref, author_kwant_id, \
+             trust, status, valid_from, pinned, decided_by, decided_at, created_at, updated_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(f.space_id)
+    .bind(f.scope)
+    .bind(f.scope_id)
+    .bind(f.statement)
+    .bind(f.subject)
+    .bind(f.source_kind)
+    .bind(f.source_ref)
+    .bind(f.author_kwant_id)
+    .bind(f.trust)
+    .bind(if f.decided_by_person { "accepted" } else { "proposed" })
+    .bind(&at)
+    .bind(f.decided_by_person.then_some("person"))
+    .bind(f.decided_by_person.then_some(at.as_str()))
+    .bind(&at)
+    .bind(&at)
+    .execute(&mut *conn)
+    .await?;
+    event(conn, &id, "created", f.actor, None).await?;
+    Ok(id)
+}
+
+/// kwant Life About you (onboarding spec §2.4): a fact only About you may change. The ledger's
+/// promote, expire and resolve-as-loser refuse it before writing anything.
+async fn refuse_about(conn: &mut SqliteConnection, space: &str, id: &str) -> Result<(), DbError> {
+    let source_ref: Option<Option<String>> = sqlx::query_scalar("SELECT source_ref FROM knowledge_facts WHERE id = ? AND space_id = ?")
+        .bind(id)
+        .bind(space)
+        .fetch_optional(&mut *conn)
+        .await?;
+    if super::life_about::is_about_ref(source_ref.flatten().as_deref()) {
+        return Err(DbError::Conflict(super::life_about::EDIT_IN_ABOUT_YOU.into()));
+    }
+    Ok(())
+}
+
 /// Dismisses dispute `id` if it is still open, inside the caller's transaction (the memory tidy's
 /// Undo takes back the disputes its run opened): both sides go back to where they were, like the
 /// person's "Not a conflict". True when this call dismissed it.
@@ -737,11 +767,13 @@ impl Database {
     }
 
     /// Team facts of `teams` and space facts of `space` in force, oldest first; only `accepted`
-    /// ones with `accepted_only` (what a bot's prompt shows).
-    pub async fn shared_facts(&self, space: &str, teams: &[String], accepted_only: bool) -> Result<Vec<Fact>, DbError> {
+    /// ones with `accepted_only` (what a bot's prompt shows). `skip_life_about` leaves out kwant
+    /// Life's About facts, which the prompt already has in `[About the person]`.
+    pub async fn shared_facts(&self, space: &str, teams: &[String], accepted_only: bool, skip_life_about: bool) -> Result<Vec<Fact>, DbError> {
         let status = if accepted_only { " AND f.status = 'accepted'" } else { "" };
+        let about = if skip_life_about { " AND (f.source_ref IS NULL OR f.source_ref NOT GLOB 'life_about:*')" } else { "" };
         Ok(sqlx::query_as::<_, Fact>(&format!(
-            "SELECT f.* FROM knowledge_facts f WHERE f.space_id = ? AND {IN_FORCE}{status} \
+            "SELECT f.* FROM knowledge_facts f WHERE f.space_id = ? AND {IN_FORCE}{status}{about} \
              AND (f.scope = 'space' OR (f.scope = 'team' AND f.scope_id IN (SELECT value FROM json_each(?)))) \
              ORDER BY f.created_at, f.rowid LIMIT ?"
         ))
@@ -825,6 +857,10 @@ impl Database {
         } else {
             return Ok(DisputeDecision::BadWinner);
         };
+        {
+            let mut conn = self.pool.acquire().await?;
+            refuse_about(&mut conn, space, &loser).await?;
+        }
         let at = now();
         let mut tx = self.pool.begin().await?;
         let res = sqlx::query(
@@ -1020,33 +1056,8 @@ impl Database {
 
     /// Writes a fact that isn't a memory: the person's own (accepted) or a bot's shared proposal.
     pub async fn insert_fact(&self, f: &NewFact<'_>) -> Result<Fact, DbError> {
-        let id = format!("f_{}", &uuid::Uuid::new_v4().simple().to_string()[..24]);
-        let at = now();
         let mut tx = self.pool.begin().await?;
-        sqlx::query(
-            "INSERT INTO knowledge_facts (id, space_id, scope, scope_id, statement, subject, source_kind, source_ref, author_kwant_id, \
-                 trust, status, valid_from, pinned, decided_by, decided_at, created_at, updated_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)",
-        )
-        .bind(&id)
-        .bind(f.space_id)
-        .bind(f.scope)
-        .bind(f.scope_id)
-        .bind(f.statement)
-        .bind(f.subject)
-        .bind(f.source_kind)
-        .bind(f.source_ref)
-        .bind(f.author_kwant_id)
-        .bind(f.trust)
-        .bind(if f.decided_by_person { "accepted" } else { "proposed" })
-        .bind(&at)
-        .bind(f.decided_by_person.then_some("person"))
-        .bind(f.decided_by_person.then_some(at.as_str()))
-        .bind(&at)
-        .bind(&at)
-        .execute(&mut *tx)
-        .await?;
-        event(&mut tx, &id, "created", f.actor, None).await?;
+        let id = insert_fact_tx(&mut tx, f).await?;
         tx.commit().await?;
         self.get_fact_any(&id).await?.ok_or(DbError::Sqlx(sqlx::Error::RowNotFound))
     }
@@ -1066,6 +1077,10 @@ impl Database {
     pub async fn expire_fact(&self, space: &str, id: &str, until: Option<&str>) -> Result<Option<Fact>, DbError> {
         let until = until.map(str::to_string).unwrap_or_else(now);
         let mut tx = self.pool.begin().await?;
+        if let Err(e) = refuse_about(&mut tx, space, id).await {
+            tx.rollback().await?;
+            return Err(e);
+        }
         let res = sqlx::query(&format!("UPDATE knowledge_facts SET valid_until = ?, updated_at = ? WHERE id = ? AND space_id = ? AND status IN {LIVE}"))
             .bind(&until)
             .bind(now())
@@ -1087,6 +1102,9 @@ impl Database {
     /// whose source is the old one (which stays as it is).
     pub async fn promote_fact(&self, space: &str, id: &str, scope: &str, scope_id: &str) -> Result<Option<Fact>, DbError> {
         let Some(old) = self.get_fact(space, id).await? else { return Ok(None) };
+        if super::life_about::is_about_ref(old.source_ref.as_deref()) {
+            return Err(DbError::Conflict(super::life_about::EDIT_IN_ABOUT_YOU.into()));
+        }
         if !LIVE.contains(&format!("'{}'", old.status)) {
             return Ok(None);
         }
