@@ -62,9 +62,9 @@ impl Ended {
 pub struct TeamRule {
     pub id: String,
     pub team_id: String,
-    /// The rule as one plain sentence, in the bot's words.
+    /// The rule on one line, in the person's own words.
     pub rule: String,
-    /// The piece of the person's message it rests on, as they wrote it.
+    /// The same as it stands in their message, to find its place there.
     pub said: String,
     pub message_id: String,
     /// When the person wrote that message: the newest rule counts.
@@ -95,6 +95,10 @@ pub struct NewRule<'a> {
 pub enum Saved {
     /// It holds now; its line in the chat.
     Done(Box<(TeamRule, Message)>),
+    /// It stands already, from this very message: another bot answered it too. That rule.
+    Already(String),
+    /// The person ended a rule of this team after they wrote the message.
+    TakenBack,
     /// The team has [`MAX_RULES`] rules.
     Full,
     /// The team is gone, or the same rule landed from elsewhere at this moment.
@@ -129,33 +133,39 @@ impl Database {
         Ok(sqlx::query_as(&sql).bind(team_id).bind(Utc::now() - Duration::days(ENDED_DAYS)).bind(ENDED_SHOWN).fetch_all(&self.pool).await?)
     }
 
-    /// Every rule that came from this message, also the ended ones.
-    pub async fn team_rules_from(&self, team_id: &str, message_id: &str) -> Result<Vec<TeamRule>, DbError> {
-        let sql = format!("SELECT {COLUMNS} FROM team_rules WHERE team_id = ? AND message_id = ? ORDER BY rowid");
-        Ok(sqlx::query_as(&sql).bind(team_id).bind(message_id).fetch_all(&self.pool).await?)
-    }
-
-    /// Whether the person ended this very rule after `at`, a message's time: what they wrote before that
-    /// can't bring it back. That time has whole seconds, so one in the same second isn't "before".
-    pub async fn team_rule_ended_after(&self, team_id: &str, key: &str, at: DateTime<Utc>) -> Result<bool, DbError> {
-        let (n,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM team_rules WHERE team_id = ? AND rule_key = ? AND julianday(ended_at) > julianday(?)")
-            .bind(team_id)
-            .bind(key)
-            .bind(at + Duration::seconds(1))
-            .fetch_one(&self.pool)
-            .await?;
-        Ok(n > 0)
-    }
-
     pub async fn team_rule(&self, id: &str) -> Result<Option<TeamRule>, DbError> {
         let sql = format!("SELECT {COLUMNS} FROM team_rules WHERE id = ?");
         Ok(sqlx::query_as(&sql).bind(id).fetch_optional(&self.pool).await?)
     }
 
     /// Saves a rule with its line in the chat (`line`, from the rule's id), both or neither. One that
-    /// holds already in the same words gets the new message and date and no second row.
-    pub async fn save_team_rule(&self, new: &NewRule<'_>, line: impl FnOnce(&str) -> (NewMessage, MessageExtra)) -> Result<Saved, DbError> {
+    /// holds already in the same words gets the new message and date and no second row. `same` says
+    /// whether a rule from this very message is this one. Everything is looked at inside the one write,
+    /// so two bots, or a bot and the person's Undo, can't pass each other.
+    pub async fn save_team_rule(
+        &self, new: &NewRule<'_>, same: impl Fn(&TeamRule) -> bool, line: impl FnOnce(&str) -> (NewMessage, MessageExtra),
+    ) -> Result<Saved, DbError> {
         let mut tx = self.begin_write().await?;
+        // A message's time has whole seconds, so one in the same second isn't "before". A copy of the chat keeps it
+        let (back,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM team_rules WHERE team_id = ?1 AND ended_at IS NOT NULL AND (message_id = ?2 OR julianday(ended_at) > julianday(?3))")
+            .bind(new.team_id)
+            .bind(new.message_id)
+            .bind(new.said_at + Duration::seconds(1))
+            .fetch_one(&mut *tx)
+            .await?;
+        if back > 0 {
+            tx.rollback().await?;
+            return Ok(Saved::TakenBack);
+        }
+        let from_here: Vec<TeamRule> = sqlx::query_as(&format!("SELECT {COLUMNS} FROM team_rules WHERE team_id = ? AND message_id = ? AND ended_at IS NULL"))
+            .bind(new.team_id)
+            .bind(new.message_id)
+            .fetch_all(&mut *tx)
+            .await?;
+        if let Some(r) = from_here.into_iter().find(|r| same(r)) {
+            tx.rollback().await?;
+            return Ok(Saved::Already(r.rule));
+        }
         let holds: Option<(String,)> = sqlx::query_as("SELECT id FROM team_rules WHERE team_id = ? AND rule_key = ? AND ended_at IS NULL")
             .bind(new.team_id)
             .bind(new.key)
@@ -301,7 +311,7 @@ mod tests {
     }
 
     async fn save(db: &Database, words: &str, message: &str, minutes_ago: i64) -> (TeamRule, Message) {
-        match db.save_team_rule(&rule(words, message, minutes_ago), line(words)).await.unwrap() {
+        match db.save_team_rule(&rule(words, message, minutes_ago), |_| true, line(words)).await.unwrap() {
             Saved::Done(made) => *made,
             other => panic!("{other:?}"),
         }
@@ -338,9 +348,10 @@ mod tests {
         let (new, _) = save(&db, "No emojis", "m3", 0).await;
         assert_ne!(new.id, r.id);
         assert!(db.ended_team_rules("tr-team").await.unwrap().is_empty(), "it holds again");
-        for (seconds_ago, before) in [(60, true), (0, false)] {
-            let at = Utc::now() - Duration::seconds(seconds_ago);
-            assert_eq!(db.team_rule_ended_after("tr-team", "No emojis", at).await.unwrap(), before, "{seconds_ago}");
+        // Written before the person took one back: no rule, whatever it says. Nor the message it came from
+        for (message, minutes_ago, back) in [("m-older", 5, true), ("m2", 0, true), ("m-new", 0, false)] {
+            let late = db.save_team_rule(&rule("Nothing on Fridays", message, minutes_ago), |_| false, line("late")).await.unwrap();
+            assert_eq!(matches!(late, Saved::TakenBack), back, "{message}");
         }
         db.end_team_rule(&new.id, Ended::Removed, "Removed.").await.unwrap().unwrap();
         let ended = db.ended_team_rules("tr-team").await.unwrap();
@@ -353,7 +364,7 @@ mod tests {
         for i in 0..MAX_RULES {
             save(&db, &format!("Rule {i}"), &format!("m{i}"), 100 - i).await;
         }
-        assert!(matches!(db.save_team_rule(&rule("One more", "m-more", 0), line("One more")).await.unwrap(), Saved::Full));
+        assert!(matches!(db.save_team_rule(&rule("One more", "m-more", 0), |_| true, line("One more")).await.unwrap(), Saved::Full));
         let (n,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM messages WHERE text = 'One more'").fetch_one(&db.pool).await.unwrap();
         assert_eq!((n, db.team_rules("tr-team").await.unwrap().len() as i64), (0, MAX_RULES));
         // One that holds already can still be said again
@@ -367,6 +378,6 @@ mod tests {
         assert_eq!(db.bots_of_team("tr-team").await.unwrap(), ["tr-finn", "tr-wren"]);
         db.delete_team("tr-team").await.unwrap();
         assert!(db.team_rule(&r.id).await.unwrap().is_none());
-        assert!(matches!(db.save_team_rule(&rule("No emojis", "m2", 0), line("x")).await.unwrap(), Saved::Not));
+        assert!(matches!(db.save_team_rule(&rule("No emojis", "m2", 0), |_| true, line("x")).await.unwrap(), Saved::Not));
     }
 }

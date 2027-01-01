@@ -22,9 +22,8 @@ export interface TeamRuleMeta {
 
 export interface TeamRule {
   id: string;
+  /** The person's own sentence, as they wrote it. */
   rule: string;
-  /** The person's own words it rests on. */
-  said: string;
   said_at: string;
 }
 

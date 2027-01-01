@@ -3,13 +3,13 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { ChevronDown, Loader2, Trash2, Undo2, Users } from 'lucide-react';
 import { onContinuity } from '../continuity';
-import { useAfterRender } from '../focusAfterRender';
+import { useAfterRender, useFocusAfterRender } from '../focusAfterRender';
 import { RuleState, TeamRule, TeamRuleMeta, TeamRules, onDay, sentence, teamRulesApi } from '../teamRules';
 import { useUndoableDelete } from '../undoDelete';
 import { UndoNotice } from './UndoNotice';
 
 const BUTTON =
-  'inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-[24px] sm:-my-1 px-1 -ml-1 font-medium text-zinc-200 underline-offset-2 hover:underline disabled:opacity-60 rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
+  'inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-[24px] sm:-my-1 px-1 -ml-1 font-medium text-zinc-200 underline-offset-2 hover:underline aria-disabled:opacity-60 rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
 
 /** The line in the chat. One tap on Undo ends the rule, without an "are you sure". */
 export const TeamRuleLine: React.FC<{ meta: TeamRuleMeta; messageId?: string; flash?: boolean; now?: number; onOpenRules?: (meta: TeamRuleMeta) => void }> = ({
@@ -63,7 +63,8 @@ export const TeamRuleLine: React.FC<{ meta: TeamRuleMeta; messageId?: string; fl
           {state === 'saved' && (
             // One wrapper: the two move to the next row together
             <div className="flex flex-wrap items-center gap-x-3">
-              <button type="button" onClick={undo} disabled={step === 'busy'} aria-label={`Undo team rule: ${meta.rule}`} className={`${BUTTON} max-sm:min-w-[44px]`} data-team-rule-undo="">
+              {/* Not `disabled` while it waits: the keyboard focus would be lost when it fails */}
+              <button type="button" onClick={undo} aria-disabled={step === 'busy'} aria-label={`Undo team rule: ${meta.rule}`} className={`${BUTTON} max-sm:min-w-[44px]`} data-team-rule-undo="">
                 {step === 'busy' && <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />}
                 Undo
               </button>
@@ -118,6 +119,13 @@ export function useTeamRules(kwantId: string): { teams: TeamRules[]; failed: boo
 
 const RuleRow: React.FC<{ rule: TeamRule; now: number; focused: boolean; onRemoved: () => void }> = ({ rule, now, focused, onRemoved }) => {
   const removal = useUndoableDelete(onRemoved);
+  const trash = useRef<HTMLButtonElement>(null);
+  // Undo had the keyboard focus and went with its notice, whether it was pressed or the Remove failed
+  const waited = useRef(false);
+  useEffect(() => {
+    if (waited.current && !removal.pending && document.activeElement === document.body) trash.current?.focus({ preventScroll: true });
+    waited.current = removal.pending;
+  }, [removal.pending]);
   // The glow lasts its 2.4 s, then the class goes, like a note reached from search
   const [flashing, setFlashing] = useState(focused);
   useEffect(() => {
@@ -135,11 +143,10 @@ const RuleRow: React.FC<{ rule: TeamRule; now: number; focused: boolean; onRemov
       <div className="flex items-start gap-2">
         <div className="min-w-0 flex-1 space-y-1">
           <p className="text-meta text-zinc-200 break-words [overflow-wrap:anywhere]">{rule.rule}</p>
-          <p className="text-meta text-zinc-400 break-words [overflow-wrap:anywhere]">
-            You said{said && ` ${said}`}: “{rule.said}”
-          </p>
+          <p className="text-meta text-zinc-400">You said this{said && ` ${said}`}.</p>
         </div>
         <button
+          ref={trash}
           type="button"
           onClick={() => removal.start((leaving) => teamRulesApi.end(rule.id, 'remove', leaving))}
           aria-label={`Remove team rule: ${rule.rule}`}
@@ -162,7 +169,7 @@ const RuleRow: React.FC<{ rule: TeamRule; now: number; focused: boolean; onRemov
 const SHOWN = 3;
 
 /** One team's rules. The same list for every bot in the team. */
-export const TeamRulesGroup: React.FC<{ team: TeamRules; focusRuleId?: string | null; now?: number; onChanged: () => void }> = ({ team, focusRuleId = null, now = Date.now(), onChanged }) => {
+export const TeamRulesGroup: React.FC<{ team: TeamRules; focusRuleId?: string | null; now?: number; headingRef?: React.Ref<HTMLHeadingElement>; onChanged: () => void }> = ({ team, focusRuleId = null, now = Date.now(), headingRef, onChanged }) => {
   const heading = useId();
   const list = useId();
   const box = useRef<HTMLElement>(null);
@@ -182,7 +189,7 @@ export const TeamRulesGroup: React.FC<{ team: TeamRules; focusRuleId?: string | 
 
   return (
     <section ref={box} aria-labelledby={heading} className="space-y-1.5" data-team-rules={team.team_id}>
-      <h3 id={heading} className="flex items-start gap-1.5 text-meta font-medium text-zinc-300">
+      <h3 ref={headingRef} id={heading} tabIndex={-1} className="flex items-start gap-1.5 text-meta font-medium text-zinc-300 focus:outline-none">
         <Users size={13} className="mt-[3px] shrink-0 text-zinc-400" aria-hidden="true" />
         <span className="min-w-0 break-words [overflow-wrap:anywhere]">Team rules for {team.team}</span>
       </h3>
@@ -208,11 +215,18 @@ export const TeamRulesGroup: React.FC<{ team: TeamRules; focusRuleId?: string | 
 /** The top of the Memory tab: the rules of every team the bot is in, then a heading for its own notes. Nothing without rules. */
 export const TeamRulesOnMemoryTab: React.FC<{ kwantId: string; kwantName: string; focusRuleId?: string | null }> = ({ kwantId, kwantName, focusRuleId }) => {
   const { teams, failed, reload } = useTeamRules(kwantId);
+  const first = useRef<HTMLHeadingElement>(null);
+  const focus = useFocusAfterRender();
+  const again = async () => {
+    await reload();
+    // The button goes once it worked, and the keyboard focus moves to what came in its place
+    focus(() => (document.activeElement === document.body ? first.current : null));
+  };
   if (failed && teams.length === 0)
     return (
       <p className="flex flex-wrap items-center gap-x-2 text-meta text-bad" role="alert">
         Couldn’t load the team rules.
-        <button type="button" onClick={() => void reload()} className={BUTTON}>
+        <button type="button" onClick={() => void again()} className={BUTTON}>
           Try again
         </button>
       </p>
@@ -220,8 +234,8 @@ export const TeamRulesOnMemoryTab: React.FC<{ kwantId: string; kwantName: string
   if (teams.length === 0) return null;
   return (
     <>
-      {teams.map((t) => (
-        <TeamRulesGroup key={t.team_id} team={t} focusRuleId={focusRuleId} onChanged={() => void reload()} />
+      {teams.map((t, i) => (
+        <TeamRulesGroup key={t.team_id} headingRef={i === 0 ? first : undefined} team={t} focusRuleId={focusRuleId} onChanged={() => void reload()} />
       ))}
       <h3 className="border-t border-zinc-800 pt-3 text-meta font-medium text-zinc-300 break-words" data-own-notes="">
         {kwantName}’s own notes
