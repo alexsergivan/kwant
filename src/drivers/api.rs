@@ -1063,7 +1063,7 @@ const DEFER_TOOLS_ABOVE_CHARS: usize = 12_000;
 const UPFRONT_TOOLS_CHARS: usize = 8_000;
 /// kwnt's own tools a turn always gets in full: talking to the person, memory, teammates, the
 /// browser and files. The rest (routines, bots, spaces, settings, …) are a lookup away.
-pub(crate) const CORE_SELF_TOOLS: [&str; 19] = [
+pub(crate) const CORE_SELF_TOOLS: [&str; 20] = [
     "ask_user",
     "search_history",
     "memory_add",
@@ -1086,6 +1086,8 @@ pub(crate) const CORE_SELF_TOOLS: [&str; 19] = [
     "method_doc",
     // kwant-help (kg2): the prompt names it for every "how do I" about kwant
     "kwant_help",
+    // a team's chat only: the prompt names it there
+    "team_rule_save",
 ];
 /// kwnt's own tools a lean bot's turn sends in full (lean-bot-prompt, #2055); all its other tools
 /// stay a [`FIND_TOOLS`] lookup away, so lean changes what is listed, never what it may call.

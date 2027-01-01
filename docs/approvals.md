@@ -229,6 +229,19 @@ or can't be undone, the bot (or a check of kwant's own) says a test failed or di
 person's yes on a bot's card finishes a step of a project, kwant's answer doesn't. The rules are in
 `src/server/standing_yes.rs`.
 
+## A rule for the whole team
+
+When the person gives a team a lasting rule in its chat ("finished updates go out without asking me"), the bot that
+answers saves it with `team_rule_save`, and every bot of the team has it in its prompt from its next turn. kwant saves
+it only when the piece the bot names is in a message the person wrote in that chat: never from a page, a file, a tool,
+another bot, an outside person or a routine. In a turn that read something from outside, the rule itself has to be in
+the person's words too. The chat shows one line with Undo, and the Memory tab lists the team's rules with Remove; after
+either, the bots are told that it no longer counts.
+
+A rule spares a question a bot would ask in its own words. It is text in the prompt and nothing else: no card, floor,
+"Always allow" or standing yes reads it, so every card on this page comes as before. The rules are in
+`src/server/team_rules.rs`.
+
 ## A no stays a no
 
 When the person presses Deny, the bot is told not to try it again or another way, and for the

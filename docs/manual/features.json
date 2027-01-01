@@ -678,7 +678,7 @@
     "id": "tool-memory",
     "kind": "tool",
     "title": "What bots remember",
-    "summary": "Bots keep short notes from your chats, such as preferences, decisions and names, and update a note when a fact changes. Notes stay on your machine and you can edit them.",
+    "summary": "Bots keep short notes from your chats, such as preferences, decisions and names, and update a note when a fact changes. Notes stay on your machine and you can edit them. In a team's chat, a lasting rule you give (\"no emojis from now on\") counts for every bot in the team: the chat shows one line with Undo, and the Memory tab of each of its bots lists the team's rules.",
     "path": [],
     "url": "https://kwant.si/docs/memory-skills#memory",
     "keywords": [
@@ -686,11 +686,14 @@
       "remember",
       "bot notes",
       "forget",
-      "what bots remember"
+      "what bots remember",
+      "team rules",
+      "rule for the whole team"
     ],
     "tools": [
       "memory_add",
-      "memory_update"
+      "memory_update",
+      "team_rule_save"
     ]
   },
   {

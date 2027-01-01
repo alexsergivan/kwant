@@ -210,6 +210,7 @@ import {
   turnsAwaitingAnswer,
   questionView,
 } from './questions';
+import { TeamRuleMeta, botForRule } from './teamRules';
 import { AwayError, AwayItem, affectsAway, awayApi, clearAnswered, handOffRetryTask, resolveBody } from './away';
 import { scrollToDispute } from './memoryTidy';
 import { askAction, asksHere, closedId, markHolds, needsYouListedIds, onlyHeldPush, stripOwnsRetry, onlyLiveApproval, stripHasLiveApproval, isHandOff, dismissKind, dropClosed, loadAskWindow, openTarget as askOpenTarget, resendTarget, retryRoute, RetryStopped, switchFor, type AskAction, type Here } from './askHere';
@@ -3077,6 +3078,12 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     setEditingTab(tab);
     setEditingKwant(kwant);
     playSfx('click');
+  };
+  const openTeamRules = (meta: TeamRuleMeta) => {
+    const id = botForRule(meta, teams);
+    const k = kwants.find((x) => x.id === id);
+    if (k) openAgentSettings(k, 'memory', meta.rule_id);
+    else pushToast('That bot no longer exists.');
   };
   raiseBudgetRef.current = (kwantId: string) => {
     const k = kwants.find((x) => x.id === kwantId);
@@ -6346,6 +6353,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           renderBotAction={renderBotAction}
           renderBotPlan={renderBotPlan}
           onOpenToolNote={openToolNote}
+          onOpenTeamRules={openTeamRules}
           onOpenConnections={openConnections}
           renderWatchReport={renderWatchReport}
           renderHire={renderHire}

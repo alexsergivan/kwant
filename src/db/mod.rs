@@ -27,6 +27,7 @@ pub mod team_templates;
 pub mod approval_modes;
 pub mod always_allowed;
 pub mod standing_yes;
+pub mod team_rules;
 pub mod mcp_server_facts;
 pub mod parked;
 pub mod waiting;
@@ -456,6 +457,9 @@ impl Database {
         // step that can rebuild `kwants`, `threads` or `channels`, which would drop its triggers
         db.migrate_always_allowed().await?;
         db.migrate_standing_yes().await?;
+        // The lasting rules the person gave a whole team in its chat (add-only, outside exports). After
+        // every step that can rebuild `teams`, which would drop its trigger
+        db.migrate_team_rules().await?;
         // 0.9.21 26f: what each MCP server says it is (add-only). After every step that can
         // rebuild `mcp_servers`, which would drop its trigger
         db.migrate_mcp_server_facts().await?;
