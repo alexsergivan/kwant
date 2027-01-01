@@ -3,7 +3,8 @@
 //! ("You are <name>, …"), from files under `$KWNT_TEST_BEHAVE`: `<name>` for a turn, `<name>.list`
 //! for the turn that gathers the person's questions, `<name>.resume` for a lead resumed with
 //! results and `<name>.unsent` for a lead told who wasn't sent. A first line "FAIL" fails the turn and "WAIT:<file>" holds it until that file exists.
-//! Every prompt is saved as `$KWNT_TEST_PROMPTS/<name>-<ns>`. Its own test binary: it changes PATH.
+//! Every prompt is saved as `$KWNT_TEST_PROMPTS/<name>-<ns>`, once that turn has read its reply: what a
+//! test writes after it saw the prompt is for the next turn. Its own test binary: it changes PATH.
 
 #[path = "common/exe.rs"]
 mod exe;
@@ -33,27 +34,25 @@ case "$1" in
 esac
 for a; do last="$a"; done
 me=$(printf '%s\n' "$@" | sed -n 's/.*You are \([A-Za-z0-9]*\), .*/\1/p' | head -n 1)
-printf '%s' "$last" > "$KWNT_TEST_PROMPTS/$me-$(date +%s%N)"
 file="$KWNT_TEST_BEHAVE/$me"
 case "$last" in
   *"[kwnt: Not sent to "*) [ -f "$file.unsent" ] && file="$file.unsent" ;;
   *"as one numbered list"*) [ -f "$file.list" ] && file="$file.list" ;;
   *"finished the task you delegated"*|*"tasks you delegated have ended"*|*"The task you delegated to "*" ended without a result"*) [ -f "$file.resume" ] && file="$file.resume" ;;
 esac
-if [ ! -f "$file" ]; then
-  echo '{"type":"result","is_error":false,"num_turns":1,"result":"Done."}'
-  exit 0
-fi
-first=$(head -n 1 "$file")
+# Read before the prompt is saved: a test that sees the prompt may write the next reply already
+reply=$(cat "$file" 2>/dev/null) || reply="Done."
+printf '%s' "$last" > "$KWNT_TEST_PROMPTS/$me-$(date +%s%N)"
+first=$(printf '%s\n' "$reply" | head -n 1)
 case "$first" in
   FAIL) echo "boom" >&2; exit 1 ;;
   WAIT:*)
     release="${first#WAIT:}"
     i=0
     while [ ! -f "$release" ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done
-    out=$(tail -n +2 "$file" | sed -e ':a' -e 'N' -e '$!ba' -e 's/\n/\\n/g') ;;
-  *) out=$(sed -e ':a' -e 'N' -e '$!ba' -e 's/\n/\\n/g' "$file") ;;
+    reply=$(printf '%s\n' "$reply" | tail -n +2) ;;
 esac
+out=$(printf '%s\n' "$reply" | sed -e ':a' -e 'N' -e '$!ba' -e 's/\n/\\n/g')
 printf '{"type":"result","is_error":false,"num_turns":1,"result":"%s"}\n' "$out"
 "#;
 
@@ -1570,7 +1569,7 @@ impl Stuck {
         assert_eq!(self.ended(&self.parked).await.status, "completed");
         self.settled().await;
         let (n, prompts) = (self.n, self.wr_prompts());
-        assert_eq!(prompts.len(), 1, "Wr ran once");
+        assert_eq!(prompts.len(), 1, "Wr ran once: {prompts:#?}");
         let (old, new) = (prompts[0].find(&format!("OLDRESULT{n}")), prompts[0].find(&format!("NEWRESULT{n}")));
         assert!(old.is_some() && old < new, "both results, the older first: {}", prompts[0]);
     }
@@ -1847,6 +1846,105 @@ async fn restart(env: &mut Env) {
     env.state = boot(&env._tmp).await;
     env.app = create_router(env.state.clone());
     kwnt::server::delegation::interrupt_open(&env.state).await;
+}
+
+/// `kwnt serve` on what `env` holds, stopped where its scheduler takes up what the last run left
+/// open: the page is up by then. `then` gets kwnt's address, and lets the scheduler go on.
+async fn served<F, Fut>(env: &Env, then: F)
+where
+    F: FnOnce(String, std::sync::Arc<tokio::sync::Notify>) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let free = || std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let config = Config { host: "127.0.0.1".into(), port: free(), pocket_port: Some(free()), laya_managed: false, ..env.state.config.clone() };
+    let url = format!("http://127.0.0.1:{}", config.port);
+    let (reached, go) = kwnt::server::delegation::pause_release(&format!("startup:{}", config.data_dir.display()));
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let kwnt = kwnt::serve::run(config, async move {
+        let _ = stopped.await;
+    });
+    let test = async {
+        tokio::time::timeout(Duration::from_secs(30), reached.notified()).await.expect("the scheduler starts");
+        wait_for("kwnt to answer", || async { reqwest::get(format!("{url}/api/health")).await.is_ok() }).await;
+        then(url.clone(), go).await;
+        let _ = stop.send(());
+    };
+    let (served, ()) = tokio::join!(kwnt, test);
+    served.unwrap();
+}
+
+/// A task as [`left_open`](kwnt::db::Database::left_open_delegations) by a kwnt that stopped.
+async fn cut_short(env: &Env, lead: &str, to: &str, title: &str) -> String {
+    let task = kwnt::db::threads::NewDelegation {
+        lead_kwant_id: lead.into(),
+        specialist_kwant_id: to.into(),
+        origin_channel_id: None,
+        origin_kwant_id: Some(lead.into()),
+        origin_thread_id: None,
+        team_id: None,
+        task: title.into(),
+        title: title.into(),
+        continue_lead: false,
+        depth: 1,
+        follow_up_at: None,
+    };
+    env.state.db.create_delegation(&task).await.unwrap().1.id
+}
+
+/// Work handed on while kwnt still starts isn't taken for work the last run left open: it runs once.
+/// It used to be started a second time, told that a restart had cut it short. What the last run did
+/// leave is tried again.
+#[tokio::test]
+async fn work_handed_on_while_kwnt_starts_runs_once() {
+    let env = setup().await;
+    let (lead, wr, an) = (add_bot(&env, "Ld83").await, add_bot(&env, "Wr83").await, add_bot(&env, "An83").await);
+    let left = cut_short(&env, &lead, &an, "Crunch the numbers").await;
+    let release = release_file("wr83");
+    behave("Wr83", &format!("WAIT:{}\nSummary written.", release.display()));
+    let ended = |id: String| {
+        let db = env.state.db.clone();
+        move || {
+            let (db, id) = (db.clone(), id.clone());
+            async move { !db.get_delegation(&id).await.unwrap().unwrap().is_open() }
+        }
+    };
+    served(&env, |url, go| async move {
+        let work = json!({"lead_kwant_id": lead, "specialist_kwant_id": wr, "kwant_id": lead, "task": "Write the summary", "continue_lead": false});
+        let sent = reqwest::Client::new().post(format!("{url}/api/delegations")).json(&work).send().await.unwrap();
+        assert_eq!(sent.status().as_u16(), 202);
+        let new: Value = sent.json().await.unwrap();
+        wait_for("Wr83's turn", || async { !prompts_of("Wr83").is_empty() }).await;
+        go.notify_one();
+        // Tried again once the scheduler has looked at every open one
+        wait_for("the task left open to end", ended(left)).await;
+        std::fs::write(&release, "").unwrap();
+        wait_for("the new task to end", ended(new["id"].as_str().unwrap().into())).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    })
+    .await;
+    let (wr, an) = (prompts_of("Wr83"), prompts_of("An83"));
+    assert_eq!(wr.len(), 1, "the new work ran once: {wr:#?}");
+    assert!(an.len() == 1 && an[0].contains(kwnt::server::delegation::RESTARTED_NOTE), "what was left open ran again: {an:#?}");
+}
+
+/// The person stops a task the last run left open before kwnt has started it again: it stays stopped.
+#[tokio::test]
+async fn work_left_open_and_stopped_while_kwnt_starts_stays_stopped() {
+    let env = setup().await;
+    let (lead, wr, an) = (add_bot(&env, "Ld84").await, add_bot(&env, "Wr84").await, add_bot(&env, "An84").await);
+    let (stopped, left) = (cut_short(&env, &lead, &wr, "Write the summary").await, cut_short(&env, &lead, &an, "Crunch the numbers").await);
+    let db = env.state.db.clone();
+    let (id, db_then) = (stopped.clone(), db.clone());
+    served(&env, |url, go| async move {
+        let sent = reqwest::Client::new().post(format!("{url}/api/delegations/{id}/cancel")).send().await.unwrap();
+        assert_eq!(sent.status().as_u16(), 200);
+        go.notify_one();
+        wait_for("the other task to end", || async { !db_then.get_delegation(&left).await.unwrap().unwrap().is_open() }).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    })
+    .await;
+    assert_eq!(db.get_delegation(&stopped).await.unwrap().unwrap().status, "cancelled");
+    assert_eq!((prompts_of("Wr84").len(), prompts_of("An84").len()), (0, 1), "only the other one ran again");
 }
 
 /// Two presses at the same moment: the database is busy until both have read the notice. One

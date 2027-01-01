@@ -1,4 +1,4 @@
-use super::{events::RuntimeEvent, Driver, DriverError, TurnInput, TurnOutput};
+use super::{events::RuntimeEvent, work_files::WorkFolder, Driver, DriverError, TurnInput, TurnOutput};
 use async_trait::async_trait;
 use std::path::Path;
 use std::process::Stdio;
@@ -396,26 +396,32 @@ pub fn grok_builtin_rules(folder: Option<&Path>) -> Vec<String> {
 
 /// [`grok_builtin_rules`] for a turn that may hold a plan lock (#1880): with `plan_lock`, edits are
 /// allowed only under its planning paths inside the folder (none for kwant default), so headless
-/// grok refuses every other edit, as it refuses its shell.
+/// grok refuses every other edit, as it refuses its shell. A folder's name is no pattern, whatever
+/// is in it; a comma in it also brings deny rules (see [`crate::mcp::tool_settings::allow_globs`]).
 pub fn grok_edit_rules(folder: Option<&Path>, plan_lock: Option<&[String]>) -> Vec<String> {
     let mut rules = Vec::new();
     // grok matches paths lexically, so the folder's real path keeps a symlinked folder working
     if let Some(dir) = folder.and_then(|d| d.canonicalize().ok()) {
-        let dir = dir.display().to_string().replace(')', "\\)");
+        let dir = dir.display();
         let places: Vec<String> = match plan_lock {
-            None => vec![format!("{dir}/**")],
+            None => vec![dir.to_string()],
             Some(paths) => paths
                 .iter()
                 .map(|p| p.trim_end_matches('/'))
                 .filter(|p| !p.is_empty() && !p.contains(['*', '(', ')', '?', '[', ']']) && !p.split('/').any(|c| c == ".."))
-                .map(|p| format!("{dir}/{p}/**"))
+                .map(|p| format!("{dir}/{p}"))
                 .collect(),
         };
-        for place in places {
+        let mut rule = |verb: &str, glob: &str| {
             for tool in ["Edit", "Write"] {
-                rules.push("--allow".into());
-                rules.push(format!("{tool}({place})"));
+                rules.push(verb.into());
+                rules.push(format!("{tool}({}/**)", glob.replace(')', "\\)")));
             }
+        };
+        for place in places {
+            let (itself, beside) = crate::mcp::tool_settings::allow_globs(&place);
+            rule("--allow", &itself);
+            beside.iter().for_each(|glob| rule("--deny", glob));
         }
     }
     rules
@@ -503,6 +509,12 @@ fn no_shell_line(windows: bool, gits_bash: bool, own_tools: bool) -> String {
 When a step needs a command, tell the person: {}",
         crate::tools::shell::GIT_MISSING
     )
+}
+
+/// Whether the turn's bot can make files with its CLI's own tools, so it is told where its working
+/// files go: not one with no tools, a customer's, a turn that only reads or one whose plan waits.
+fn writes_files(input: &TurnInput) -> bool {
+    !input.no_tools && !input.read_only && input.plan_lock.is_none() && !input.mcp.as_ref().is_some_and(|c| c.kwnt_only)
 }
 
 pub fn grok_disallowed_args() -> [String; 2] {
@@ -704,7 +716,8 @@ pub fn plan_lock_refusal(tool_kind: &str, input: &TurnInput) -> Option<String> {
 /// codex's sandbox for a turn ([`codex_read_only_args`] aside): read-only for a plan-locked turn
 /// (#1880; codex exec has no approval hook, and its workspace-write sandbox always lets it write
 /// the whole folder, so the planning paths can't be its only writable place), else workspace-write
-/// when the bot's folder exists, else codex's own default.
+/// when the bot's folder exists, else codex's own default. A codex that can hold single files
+/// read-only in that folder gets [`super::codex_folder::start`] in place of workspace-write.
 pub fn codex_sandbox_args(input: &TurnInput) -> Vec<String> {
     if input.plan_lock.is_some() {
         vec!["--sandbox".into(), "read-only".into()]
@@ -930,6 +943,8 @@ pub struct CliDriver {
     /// The user's grok home to take model settings and login from; `None` means `$GROK_HOME`
     /// or `~/.grok`. Only read, never written.
     pub grok_home: Option<std::path::PathBuf>,
+    /// Where the chats' temp folders are; `None` means [`super::work_files::root`].
+    pub work_root: Option<std::path::PathBuf>,
     /// Set when the turn runs on a `cli_home` profile: points the CLI at the profile's home and
     /// removes credential variables that would override its login.
     pub profile_env: Option<crate::profiles::CliEnv>,
@@ -972,6 +987,7 @@ impl CliDriver {
             cli_binary: bin,
             tool_kind: kind,
             grok_home: None,
+            work_root: None,
             profile_env: None,
             account: None,
             isolation: None,
@@ -1084,6 +1100,8 @@ enum GrokAuth {
 struct GrokLaunch<'a> {
     bin_path: &'a str,
     input: &'a TurnInput,
+    /// The chat's temp folder, which grok and its commands get as theirs.
+    work: Option<&'a WorkFolder>,
     args: Vec<String>,
     /// Goes in a file in the temp home, never in `args`: Linux refuses one of 131,072 bytes.
     prompt: &'a str,
@@ -1177,6 +1195,9 @@ impl CliDriver {
         cmd.env("BROWSER", "none");
         cmd.env("DISPLAY", "");
         cmd.env("GROK_HOME", home);
+        if let Some(work) = launch.work {
+            work.set_env(&mut cmd);
+        }
         for (key, value) in super::grok::ISOLATION_ENV {
             cmd.env(key, value);
         }
@@ -1377,6 +1398,7 @@ impl CliDriver {
         &self,
         bin_path: &str,
         input: &TurnInput,
+        work: Option<&WorkFolder>,
         mut args: Vec<String>,
         prompt: &str,
         event_tx: &mpsc::Sender<RuntimeEvent>,
@@ -1422,6 +1444,7 @@ impl CliDriver {
         let launch = GrokLaunch {
             bin_path,
             input,
+            work,
             args,
             prompt,
             config,
@@ -2202,6 +2225,8 @@ impl Driver for CliDriver {
             }
         }
         let mut codex_out_file: Option<String> = None;
+        // Until this turn's codex is over (see `codex_folder`)
+        let mut codex_held = Vec::new();
         // What claude and codex read from stdin: Linux refuses a single argument of 128 KiB or
         // more, and a long chat's prompt can be longer
         let mut stdin_prompt: Option<String> = None;
@@ -2229,7 +2254,16 @@ impl Driver for CliDriver {
             "invoking local CLI"
         );
 
-        let mut system_prompt = input.format_system_prompt();
+        // The chat's own temp folder, held until this turn ends. A VM turn has the VM's
+        let work = match isolated {
+            None => WorkFolder::for_turn(&self.work_root.clone().unwrap_or_else(super::work_files::root), &input.thread_id),
+            Some(_) => None,
+        };
+        if let Some(work) = &work {
+            work.set_env(&mut cmd);
+        }
+        let work_block = work.as_ref().filter(|_| writes_files(&input)).map(WorkFolder::prompt_block).unwrap_or_default();
+        let mut system_prompt = input.format_system_prompt() + &work_block;
         let effective_prompt = plain_prompt(&self.tool_kind, build_cli_prompt(&input), &input, isolated.is_some());
 
         // Prevent CLI tools from spawning desktop browser windows on host
@@ -2312,7 +2346,18 @@ impl Driver for CliDriver {
                     // codex exec has no approval hook: its sandbox keeps file writes (and shell
                     // commands' writes) inside the bot's working folder instead of read-only
                     // everywhere, and stops them all while the plan waits for the person (#1880)
-                    cmd.args(codex_sandbox_args(&input));
+                    let sandbox = codex_sandbox_args(&input);
+                    match input.workspace_dir.as_deref().filter(|_| sandbox.iter().any(|a| a == "workspace-write")) {
+                        // Not on Windows yet: nobody has seen codex's sandbox there take a profile
+                        Some(folder) if !cfg!(windows) && super::engines::codex_takes_profiles(&bin_path).await => {
+                            let start = super::codex_folder::start(folder, super::codex_folder::home(self.profile_env.as_ref()).as_deref());
+                            cmd.args(start.args);
+                            codex_held.extend(start.held);
+                        }
+                        _ => {
+                            cmd.args(sandbox);
+                        }
+                    }
                 }
                 if let Some(gateway) = input.mcp.as_ref().and_then(|c| c.gateway.as_ref()) {
                     cmd.env(crate::mcp::GATEWAY_TOKEN_ENV, &gateway.token);
@@ -2350,7 +2395,7 @@ impl Driver for CliDriver {
                 }
                 args.extend(["--rules".into(), system_prompt.clone()]);
                 let mut is_error = false;
-                let (text, tokens) = match self.run_grok(&bin_path, &input, args, &effective_prompt, &event_tx).await {
+                let (text, tokens) = match self.run_grok(&bin_path, &input, work.as_ref(), args, &effective_prompt, &event_tx).await {
                     Ok(run) if input.no_tools && run.no_tools_problem().is_some() => {
                         let what = run.no_tools_problem().unwrap_or_default();
                         tracing::warn!(cli = "grok", %what, "no-tools grok run stopped");
@@ -2532,7 +2577,7 @@ impl Driver for CliDriver {
                             let mut bare = input.clone();
                             bare.drop_app_tools();
                             bare.mcp = None;
-                            system_prompt = bare.format_system_prompt();
+                            system_prompt = bare.format_system_prompt() + &work_block;
                             let _ = event_tx
                                 .send(RuntimeEvent::ThinkingDelta("MCP tools are unavailable this turn (config file error).".into()))
                                 .await;
@@ -3580,6 +3625,36 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
         assert_eq!(grok_edit_rules(Some(tmp.path()), None), grok_builtin_rules(Some(tmp.path())));
     }
 
+    /// grok-works-in-any-folder: grok reads `[x]` as a pattern and splits a rule at a comma. The
+    /// rules here were tried on grok 1.0.62.
+    #[test]
+    fn grok_may_edit_in_a_folder_with_any_name_and_not_beside_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = format!("{}{}", tmp.path().canonicalize().unwrap().display(), std::path::MAIN_SEPARATOR);
+        for (name, allowed, denied) in [
+            ("shop (old)", "shop (old\\)", &[][..]),
+            ("site [x]", "site [[]x]", &[]),
+            ("Shop, new", "Shop[+--] new", &["Shop[+-] new"]),
+            ("a,b [x],{c}", "a[+--]b [[]x][+--][{]c[}]", &["a[+-]b [[]x][+--][{]c[}]", "a[+--]b [[]x][+-][{]c[}]"]),
+        ] {
+            let folder = tmp.path().join(name);
+            std::fs::create_dir(&folder).unwrap();
+            let both = |verb: &str, glob: &str| ["Edit", "Write"].map(|tool| [verb.to_string(), format!("{tool}({real}{glob}/**)")]).concat();
+            let want: Vec<String> = both("--allow", allowed).into_iter().chain(denied.iter().flat_map(|glob| both("--deny", glob))).collect();
+            assert_eq!(grok_builtin_rules(Some(&folder)), want, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_comma_in_a_planning_path_doesnt_stop_grok() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().canonicalize().unwrap().display().to_string();
+        let rules = grok_edit_rules(Some(tmp.path()), Some(&["plans, new/".to_string()][..]));
+        let want = [("--allow", "[+--]"), ("--deny", "[+-]")]
+            .map(|(verb, comma)| ["Edit", "Write"].map(|tool| [verb.to_string(), format!("{tool}({real}/plans{comma} new/**)")]).concat());
+        assert_eq!(rules, want.concat());
+    }
+
     #[test]
     fn a_grok_name_that_removed_nothing_is_noticed() {
         let offered = |tools: &[&str]| tools.iter().map(|t| t.to_string()).collect::<Vec<_>>();
@@ -3782,6 +3857,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             fresh_eyes: false,
             expects: String::new(),
             plan_lock: None,
+            prompt_message: None,
         };
 
         let result = build_cli_prompt(&input);
@@ -3907,6 +3983,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             fresh_eyes: false,
             expects: String::new(),
             plan_lock: None,
+            prompt_message: None,
         };
 
         let result = build_cli_prompt(&input);
@@ -3963,6 +4040,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
                 fresh_eyes: false,
                 expects: String::new(),
                 plan_lock: None,
+                prompt_message: None,
             }
         }
 
@@ -4047,6 +4125,45 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
                 let out = self.driver().stream_turn(input, tx).await;
                 drain.await.unwrap();
                 out
+            }
+        }
+
+        /// a-chats-temp-folder: every CLI and what it starts get the chat's own temp folder, and a
+        /// bot that can make files is told to use it (`TMPDIR` alone doesn't stop a `/tmp/<name>`)
+        #[tokio::test]
+        async fn every_cli_gets_the_chats_own_temp_folder() {
+            const TEMP: &str = "printf '%s' \"${TMPDIR:-unset}\" > {dir}/temp";
+            let fake = |kind: &str| match kind {
+                "claude" => Fake::new("claude", &format!("{TEMP}\n{RECORD}\n{READ_PROMPT}\necho '{CLAUDE_INIT_EMPTY}'\necho '{CLAUDE_RESULT}'")),
+                "grok" => grok_reading_its_prompt(TEMP),
+                _ => fake_codex(TEMP),
+            };
+            // Its own root: the running kwant's data folder, which names the usual one, is another test's to change
+            let tmp = tempfile::tempdir().unwrap();
+            let root = &tmp.path().join("kwnt-work-1a2b3c4d");
+            let run = |kind: &'static str, input: TurnInput| async move {
+                let fake = fake(kind);
+                let (tx, mut rx) = mpsc::channel(256);
+                let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
+                let driver = CliDriver { work_root: Some(root.clone()), ..fake.driver() };
+                driver.stream_turn(input, tx).await.unwrap_or_else(|e| panic!("{kind}: {e}"));
+                drain.await.unwrap();
+                let told = format!("{}\n{}", fake.argv().join("\n"), fake.prompt());
+                (PathBuf::from(std::fs::read_to_string(fake.path("temp")).unwrap()), told)
+            };
+            for kind in ["claude", "codex", "grok"] {
+                let chat = |id: &str| TurnInput { thread_id: id.into(), ..turn(false) };
+                let (temp, told) = run(kind, chat("one")).await;
+                assert!(temp.is_dir() && temp.parent() == Some(root.as_path()), "{kind}: {temp:?}");
+                assert!(told.contains(&format!("use {} instead", temp.display())), "{kind} is told: {told}");
+                assert_eq!(run(kind, chat("one")).await.0, temp, "{kind}: the chat's next turn");
+                assert_ne!(run(kind, chat("two")).await.0, temp, "{kind}: another chat's");
+                // Nothing to tell a bot that has no tools; and no chat, no folder
+                let (same, told) = run(kind, TurnInput { thread_id: "one".into(), ..turn(true) }).await;
+                assert_eq!(same, temp, "{kind}");
+                assert!(!told.contains("[Working files]"), "{kind}: {told}");
+                let (none, told) = run(kind, turn(false)).await;
+                assert!(!none.starts_with(root) && !told.contains("[Working files]"), "{kind}: {none:?}");
             }
         }
 
@@ -4969,6 +5086,26 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             assert_eq!(codex_sandbox_args(&locked(&[])), ["--sandbox", "read-only"], "kwant default: no planning paths");
         }
 
+        /// Its folder's settings folders are there while it runs, and gone after it.
+        #[cfg(not(windows))]
+        #[tokio::test]
+        async fn a_writing_codex_turn_holds_the_settings_folders_and_an_older_codex_starts_as_before() {
+            for (version, profiles) in [("0.162.1", true), ("0.130.0", false)] {
+                let fake = fake_codex(&format!("[ \"$1\" = --version ] && echo 'codex-cli {version}'\nls -A > {{dir}}/seen"));
+                let folder = tempfile::tempdir().unwrap();
+                let mut input = turn(false);
+                input.workspace_dir = Some(folder.path().to_path_buf());
+                fake.run(input).await.expect("the turn runs");
+                let argv = fake.argv();
+                assert_eq!(has_pair(&argv, "-c", "default_permissions=\"kwnt_turn\""), profiles, "{argv:?}");
+                // codex drops the profile without a word when it is given --sandbox too
+                assert_eq!(argv.iter().any(|a| a == "--sandbox"), !profiles, "{argv:?}");
+                let seen = std::fs::read_to_string(fake.path("seen")).unwrap();
+                assert_eq!(seen.lines().any(|l| l == ".claude"), profiles, "{seen}");
+                assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0, "nothing stays behind");
+            }
+        }
+
         #[tokio::test]
         async fn a_plan_locked_codex_turn_runs_read_only_and_is_told_why() {
             let fake = fake_codex(r#"echo '{"type":"item.completed","item":{"id":"m","type":"agent_message","text":"The card."}}'"#);
@@ -5245,12 +5382,13 @@ done"#;
 
         #[tokio::test]
         async fn a_short_prompt_reaches_grok_byte_for_byte() {
-            for text in ["hi", "- milk\n- \"eggs\" 'and' $HOME `x` \\n\n\n  \u{17e}\u{1f95a}\n\n", "/cost of living, please"] {
+            for text in ["hi", "- milk\n- \"eggs\" 'and' $HOME `x` \\n\n\n  \u{17e}\u{1f95a}\n\n", "/cost of living, please", "/always-approve on"] {
                 for no_tools in [false, true] {
                     let fake = grok_reading_its_prompt("");
                     fake.run(TurnInput { prompt: text.into(), ..turn(no_tools) }).await.unwrap();
                     let got = grok_prompt(&fake);
                     assert!(got.ends_with(&request_of(text)), "{got:?}");
+                    assert!(got.starts_with("[Current date]"), "grok runs a `/` at the very start as its own command: {got:?}");
                     assert!(!fake.argv().iter().any(|a| a == "--verbatim"), "short prompts go as before");
                 }
             }
