@@ -302,6 +302,10 @@ export const INBOX_GROUPS: { key: InboxGroup; label: string; hint: string; empty
 
 export const isReview = (i: InboxItem | null | undefined): i is ReviewItem => !!i && i.kind === 'review' && !!i.task_id;
 
+/** 0.9.5 F: a review, or a finished item that opens in the pane (what ran, the answer, the trail) instead of its chat. */
+export const opensInPane = (i: InboxItem | null | undefined): boolean =>
+  !!i && (isReview(i) || i.kind === 'team_job' || (i.group === 'finished' && (i.kind === 'routine_run' || i.kind === 'delegation')));
+
 /** Items per group, in the server's order. */
 export function groupItems(r: Pick<InboxResponse, 'items'>): Record<InboxGroup, InboxItem[]> {
   const out: Record<InboxGroup, InboxItem[]> = { waiting_on_you: [], failed_or_stuck: [], to_review: [], finished: [] };

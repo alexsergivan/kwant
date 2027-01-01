@@ -64,7 +64,7 @@ test('no Always and no sentence about it, also from an older server or a short s
     assert.ok(text(html).includes(NOTE));
   }
   // claude's other tools keep theirs
-  assert.match(m.card({ id: 'ap3', tool_name: 'KillShell', details: { source: 'claude_builtin', tool: 'KillShell', arguments: {} } }), /Always this session/);
+  assert.match(m.card({ id: 'ap3', tool_name: 'KillShell', details: { source: 'claude_builtin', tool: 'KillShell', arguments: {} } }), /Always allow in this chat/);
 });
 
 test('the details start closed on a wide screen and hold the script with its own lines', () => {
