@@ -1,25 +1,36 @@
 /** @type {import('tailwindcss').Config} */
+import { LOW_HEIGHTS } from './src/lowHeights.js';
+
 const SHADES = ['50', '100', '200', '300', '400', '500', '600', '700', '800', '900', '950'];
 const ch = (name) => `rgb(var(--kw-${name}) / <alpha-value>)`;
 const ramp = (fam) => Object.fromEntries(SHADES.map((n) => [n, ch(`${fam}-${n}`)]));
 const tok = (name) => ch(`${name}-rgb`);
 
 /**
- * The low windows an approval card asks for, in one place. Each name is a variant (`low-phone:mb-0`), `low:` is any of them, and
- * modern.css reads the same ones with theme('windows.…'). The order counts: a later one wins, and `sm:` and up
+ * The low windows an approval card asks for, in one place. Each name is a variant (`low-phone:mb-0`), `low:` is a phone
+ * or a wide one, and modern.css takes the same ones with @apply. The order counts: a later one wins, and `sm:` and up
  * win over all of them, so from 640 px a class that has an `sm:` one beside it needs its `!` (`low-wide:!pb-2`).
  */
-// A phone with its keyboard open. From 600 px of height the card as it always was has room for a command of four rows.
-const lowPhone = '(max-width: 639.98px) and (max-height: 599.98px)';
+const PHONE = '(max-width: 639.98px)';
 const windows = {
-  'low-phone': lowPhone,
+  // A phone with its keyboard open. From 600 px of height the card as it always was has room for a command of four rows.
+  'low-phone': { width: PHONE, under: LOW_HEIGHTS.phone },
   // ... too narrow for Deny and "Always allow any command" in one row
-  'low-narrow': `${lowPhone} and (max-width: 343.98px)`,
+  'low-narrow': { width: `${PHONE} and (max-width: 343.98px)`, under: LOW_HEIGHTS.phone },
   // ... with a row to spare for how long "Always allow" lasts
-  'low-roomy': `${lowPhone} and (min-height: 460px)`,
+  'low-roomy': { width: PHONE, under: LOW_HEIGHTS.phone, from: LOW_HEIGHTS.short },
   // A phone on its side, a laptop at 200%
-  'low-wide': '(min-width: 640px) and (max-height: 459.98px)',
+  'low-wide': { width: '(min-width: 640px)', under: LOW_HEIGHTS.short },
+  // A phone where the box of a long command is cut (modern.css)
+  'cut-box': { width: PHONE, under: LOW_HEIGHTS.box },
 };
+// Each window is asked twice: of the window itself, or of the mark trackAppHeight (pwa.ts) puts on <html> while a keyboard
+// covers the page, which iPhones before iOS 27.3 do without making the window smaller. While the mark is there only the mark
+// counts, so a window that is "roomy" with 300 px in view is not. :where() adds no weight.
+const formats = ({ width, under, from }) => [
+  `@media ${width} and (max-height: ${under - 0.02}px)${from ? ` and (min-height: ${from}px)` : ''} { :where(html:not([data-kw-covered])) & }`,
+  `@media ${width} { :where(html[data-kw-covered~="${under}"]${from ? `:not([data-kw-covered~="${from}"])` : ''}) & }`,
+];
 
 export default {
   content: [
@@ -28,7 +39,6 @@ export default {
   ],
   theme: {
     extend: {
-      windows,
       // new-look-foundation (PR A): every ramp kwant paints with is a channel var from src/styles/generated/look.css
       // (built from look.json), so [data-theme] on <html> flips the whole app and `/50` opacity keeps working.
       // Dark = Lantern dark (rose, amber and teal stay Tailwind stock); light = the inverted ramp. Names: impl.md §Names.
@@ -123,8 +133,8 @@ export default {
   },
   plugins: [
     ({ addVariant }) => {
-      addVariant('low', `@media ${windows['low-phone']}, ${windows['low-wide']}`);
-      for (const [name, query] of Object.entries(windows)) addVariant(name, `@media ${query}`);
+      addVariant('low', [...formats(windows['low-phone']), ...formats(windows['low-wide'])]);
+      for (const [name, asked] of Object.entries(windows)) addVariant(name, formats(asked));
     },
   ],
 }
