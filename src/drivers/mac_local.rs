@@ -64,6 +64,11 @@ fn data_dir_for(running: Option<PathBuf>, env: Option<std::ffi::OsString>) -> Pa
         .unwrap_or_else(crate::config::default_data_dir)
 }
 
+/// [`data_dir_for`] this process.
+pub(crate) fn data_dir() -> PathBuf {
+    data_dir_for(DATA_DIR.read().ok().and_then(|d| d.clone()), std::env::var_os("KWNT_DATA_DIR"))
+}
+
 /// One denied place: an absolute Mac path, a folder (`dir`) or a file, and whether reading it is
 /// denied too (`read`) or only changing it (kwnt's own config and the programs it starts).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -260,7 +265,8 @@ pub fn settings(places: &Places, seatbelt: bool, ssh_auth_sock: Option<&str>) ->
 
 /// Merges `extra` into the `--settings` JSON already in `args` (a profile's env overrides), or
 /// appends `--settings extra`. Claude reads one `--settings`, so they must be one object.
-/// 21d: `hooks` merge per event (both lists of matchers run); any other key is replaced.
+/// 21d: `hooks` merge per event (both lists of matchers run) and `env` per variable (a profile's
+/// overrides stay); any other key is replaced.
 pub fn merge_settings_arg(args: &mut Vec<String>, extra: Value) {
     if let Some(i) = args.iter().position(|a| a == "--settings") {
         if let Some(Ok(Value::Object(mut have))) = args.get(i + 1).map(|v| serde_json::from_str::<Value>(v)) {
@@ -275,6 +281,10 @@ pub fn merge_settings_arg(args: &mut Vec<String>, extra: Value) {
                                 }
                             }
                         }
+                        continue;
+                    }
+                    if let (true, Some(Value::Object(old)), Value::Object(new)) = (k == "env", have.get_mut("env"), &v) {
+                        old.extend(new.clone());
                         continue;
                     }
                     have.insert(k, v);
@@ -405,7 +415,7 @@ mod tests {
     fn hooks_merge_per_event_into_the_one_settings() {
         let mine = json!({"matcher": "Bash", "hooks": [{"type": "command", "command": "mine"}]});
         let mut args = vec!["--settings".to_string(), json!({ "env": { "A": "1" }, "hooks": { "PreToolUse": [mine], "Stop": [] } }).to_string()];
-        let guard = crate::mcp::cli_hooks::settings(std::path::Path::new("/d/claude-hook-1.curl"), true, false);
+        let guard = crate::mcp::cli_hooks::settings(std::path::Path::new("/d/claude-hook-1.curl"), true, false, false);
         merge_settings_arg(&mut args, guard.clone());
         merge_settings_arg(&mut args, settings(&places(), true, None));
         assert_eq!(args.iter().filter(|a| *a == "--settings").count(), 1, "{args:?}");
@@ -413,9 +423,9 @@ mod tests {
         assert_eq!(v["env"]["A"], "1");
         assert_eq!(v["sandbox"]["enabled"], true);
         let pre = v["hooks"]["PreToolUse"].as_array().unwrap();
-        assert_eq!(pre.len(), 2, "the existing PreToolUse hook stays: {pre:?}");
+        assert_eq!(pre.len(), 3, "the existing PreToolUse hook stays: {pre:?}");
         assert_eq!(pre[0]["hooks"][0]["command"], "mine");
-        assert_eq!(pre[1], guard["hooks"]["PreToolUse"][0]);
+        assert_eq!(pre[1..], guard["hooks"]["PreToolUse"].as_array().unwrap()[..]);
         assert_eq!(v["hooks"]["PostToolUse"], guard["hooks"]["PostToolUse"]);
         assert_eq!(v["hooks"]["PostToolUseFailure"], guard["hooks"]["PostToolUseFailure"]);
         assert_eq!(v["hooks"]["Stop"], json!([]));
@@ -423,6 +433,15 @@ mod tests {
         let mut args = vec!["-p".to_string(), "hi".to_string()];
         merge_settings_arg(&mut args, guard.clone());
         assert_eq!(args[3], guard.to_string());
+    }
+
+    #[test]
+    fn env_merges_per_variable_into_the_one_settings() {
+        let mut args = vec!["--settings".to_string(), json!({ "env": { "ANTHROPIC_BASE_URL": "", "A": "0" }, "hooks": { "Stop": [] } }).to_string()];
+        merge_settings_arg(&mut args, json!({ "env": { "A": "1", "B": "2" } }));
+        assert_eq!(args.len(), 2, "{args:?}");
+        let v: Value = serde_json::from_str(&args[1]).unwrap();
+        assert_eq!(v, json!({ "env": { "ANTHROPIC_BASE_URL": "", "A": "1", "B": "2" }, "hooks": { "Stop": [] } }));
     }
 
     #[test]

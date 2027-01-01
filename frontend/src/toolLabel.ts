@@ -71,6 +71,7 @@ const VERBS: Record<string, Verb> = {
   find_files: ['looking for files', 'look for files'],
   list_dir: ['listing files', 'list files'],
   ask_helper: ['asking a helper', 'ask a helper'],
+  start_helpers: ['starting several helpers at once', 'start several helpers at once'],
   notebookedit: ['changing a notebook', 'change a notebook'],
   apply_patch: ['changing files', 'change files'],
   bashoutput: ['checking a running command', 'check a running command'],
@@ -95,6 +96,7 @@ const BUILT_IN_ALIASES: Record<string, string> = {
   ls: 'list_dir',
   task: 'ask_helper',
   agent: 'ask_helper',
+  workflow: 'start_helpers',
   skill: 'use_skill',
 };
 
@@ -204,6 +206,8 @@ export function noteCallTitle(name: string | null | undefined, server: string | 
 }
 
 const serverName = (s: string) => SERVERS[s.toLowerCase()] ?? s;
+/** An app's name as kwant writes it (`googlecalendar` → `Google Calendar`), or null for one it doesn't know. */
+export const appSpelling = (app: string): string | null => (has(SERVERS, app.toLowerCase()) ? SERVERS[app.toLowerCase()] : null);
 const spaced = (t: string) => t.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
 
 function verb(name: string, server: string | null | undefined, form: 0 | 1): string {
@@ -260,13 +264,17 @@ const SETTLED_HUMAN_STEP: Record<string, string> = {
  * settled human step says what happened ("You did it: <reason>").
  */
 export function readableStepTitle(title: string, status?: string): string {
+  // Several helpers work on after the step that started them, so a finished step says "Started", never "done"
+  const helpers = /^Starting several helpers(?=$|: )/;
+  if (status === 'ok' && helpers.test(title)) return title.replace(helpers, 'Started several helpers');
   const human = /^Waiting for you: (.+)$/s.exec(title);
   const humanSettled = human && status ? SETTLED_HUMAN_STEP[status] : undefined;
   if (human && humanSettled) return `${humanSettled}: ${human[1]}`;
   const using = /^Using `?([A-Za-z0-9_.:-]+)`?(?: \(([^)]+)\))?$/;
   const approval = /^Waiting for your approval: (.+)$/.exec(title);
   if (approval) {
-    const rest = approval[1].trim();
+    // What several helpers are for stands on their own step: two colons in one line read badly
+    const rest = approval[1].trim().replace(/^(Starting several helpers): .*$/s, '$1');
     const inner = using.exec(rest);
     const ha = inner ? homeAction(inner[1]) : null;
     const settled = status ? SETTLED_APPROVAL[status] : undefined;

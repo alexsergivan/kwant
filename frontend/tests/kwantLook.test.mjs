@@ -17,6 +17,8 @@
 //   (i) a zinc-50 or zinc-100 label on a full sky-600 or sky-700 fill, in class strings and in CSS rules. Zinc turns
 //       over with the theme and this purple doesn't, so the label is near black in light (2.4 to 2.9:1). Use text-white
 //       or theme('colors.white'): 5.1:1 or more in both themes. Tints (bg-sky-600/35) are fine.
+//   (j) a violet button (bg-sky-500 to 700, bg-accent, bg-accent-gradient) that names a focus ring of its own with no
+//       distance: the ring touches a fill of its own colour, so nobody sees it. Use kw-focus: 2 px, 2 px away.
 // 26g-2 (Rigel's finding 5 on #767): rose and amber are Tailwind's stock families in kwant, so
 //   (f) text-white on an opaque bg-rose-50..500 or bg-amber-50..600 fails too (rose-500 3.67:1, amber-600 3.19:1),
 //       hover: included; /alpha tints are fine. Use bg-rose-600 hover:bg-rose-700, or dark ink on amber.
@@ -224,6 +226,98 @@ export function cssZincOnPurple(text, vars = cssVars(text)) {
   return out;
 }
 
+// (j) A button's class list is often put together: `${btn} bg-sky-600`, with the ring in btn. So this reads every string of
+// a file with the constants it names filled in (its own, and ones it imports), one reading per branch of a ternary.
+// Switches, checkboxes and tabs count as buttons here. Some colour a track beside or inside the control that has the
+// focus, so a fill can hang on peer-checked: and the like, and a ring on peer-focus-visible: or group-focus-visible:.
+const VIOLET = /(?<![\w:-])(?:(?:(?:peer-|group-)?(?:checked|aria-(?:checked|selected|pressed)|data-\[[^\]\s]+\])|has-\[[^\]\s]+\]):)?bg-(?:sky-[567]00|accent|accent-gradient)(?![\w/-])|(?<![\w:-])kw-(?:btn|button)-primary(?![\w-])/;
+const FOCUSED = String.raw`(?:(?:peer-|group-)?focus(?:-visible)?|has-\[[^\]\s]*:focus-visible\]):`;
+const OWN_RING = new RegExp(String.raw`(?<![\w:-])${FOCUSED}(?:outline|ring)(?!-none|-offset)(?![\w])`);
+const AWAY = new RegExp(String.raw`(?<![\w-])(?:kw-focus|(?:${FOCUSED})?(?:outline|ring)-offset-(?:[1248]|\[[1-9]px\]))(?![\w-])`);
+const TOUCHES = new RegExp(String.raw`(?<![\w-])(?:${FOCUSED})?(?:-outline-offset-|(?:outline|ring)-offset-(?:0(?![\w-])|\[-))`);
+const KW_FOCUS = /(?<![\w-])kw-focus(?![\w-])/;
+const NO_OUTLINE = /(?<![\w:-])focus(?:-visible)?:outline-none(?![\w-])/;
+/** Where a bar cuts off what sticks out: inside the button, and then white, the only one you see on violet. */
+const INSIDE = /(?=.*(?<![\w-])focus-visible:-outline-offset-[24](?![\w-]))(?=.*(?<![\w-])focus-visible:outline-white(?![\w-]))/;
+/** Why this class list hides its focus ring, or null. */
+export function ringOnViolet(list) {
+  if (KW_FOCUS.test(list) && NO_OUTLINE.test(list)) return `kw-focus next to ${list.match(NO_OUTLINE)[0]}, which takes its ring away. Drop ${list.match(NO_OUTLINE)[0]}`;
+  const own = VIOLET.test(list) && (OWN_RING.test(list) || KW_FOCUS.test(list));
+  if (!own || INSIDE.test(list) || (AWAY.test(list) && !TOUCHES.test(list))) return null;
+  const from = list.match(/(?<![\w:-])(?:(?:peer|group)-focus(?:-visible)?|has-\[[^\]\s]*:focus-visible\]):/)?.[0];
+  return `${list.match(VIOLET)[0]} with a focus ring that touches it: violet on violet, so nobody sees it. ${from ? `Add ${from}outline-offset-2` : 'Use kw-focus (2 px, 2 px away) instead of a ring of its own'}`;
+}
+const isQuote = (c) => c === '"' || c === "'" || c === '`';
+/** The string that starts at `i`: where it ends and its pieces, text or the code in ${…}. Null if it isn't a string. */
+function stringAt(t, i) {
+  const q = t[i], parts = [];
+  let text = '', j = i + 1;
+  for (; j < t.length && t[j] !== q; j++) {
+    if (t[j] === '\\') text += t[++j];
+    else if (t[j] === '\n' && q !== '`') return null;
+    else if (q === '`' && t.startsWith('${', j)) {
+      const from = j + 2;
+      let depth = 1;
+      for (j = from; j < t.length; j++) {
+        if (isQuote(t[j])) j = (stringAt(t, j)?.end ?? j + 1) - 1;
+        else if (t[j] === '{') depth++;
+        else if (t[j] === '}' && --depth === 0) break;
+      }
+      parts.push({ text }, { code: t.slice(from, j) });
+      text = '';
+    } else text += t[j];
+  }
+  return j < t.length ? { end: j + 1, parts: [...parts, { text }] } : null;
+}
+/** Every string in a file, also inside ${…}. An apostrophe in a word (don't) and comments aren't strings. */
+function* strings(t, base = 0) {
+  for (let i = 0; i < t.length; i++) {
+    if (t.startsWith('/*', i)) i = Math.max(i, t.indexOf('*/', i + 2) + 1);
+    else if (t.startsWith('//', i) && t[i - 1] !== ':') i = t.indexOf('\n', i) < 0 ? t.length : t.indexOf('\n', i);
+    else if (isQuote(t[i]) && !(t[i] === "'" && /\w/.test(t[i - 1] ?? ''))) {
+      const s = stringAt(t, i);
+      if (!s) continue;
+      yield { at: base + i, parts: s.parts };
+      let from = i + 1;
+      for (const p of s.parts) if (p.code !== undefined) { from = t.indexOf(p.code, from); yield* strings(p.code, base + from); from += p.code.length; }
+      i = s.end - 1;
+    }
+  }
+}
+const named = (t) => new Map([...t.matchAll(/\bconst\s+([\w$]+)[^=\n]*=\s*(?=['"`])/g)].map((m) => [m[1], stringAt(t, m.index + m[0].length)]).filter(([, s]) => s));
+/** What the pieces of a string can read, constants filled in. `consts` looks a name up; an unknown one reads as nothing. */
+function readings(parts, consts, depth = 0) {
+  if (depth > 6) return [''];
+  return parts.reduce((so, p) => {
+    if (p.text !== undefined) return so.map((x) => x + p.text);
+    const name = p.code.trim().match(/^[\w$]+/)?.[0], whole = name && consts(name);
+    let to;
+    if (whole && !/[?&|]/.test(p.code)) to = readings(whole.parts, consts, depth + 1);
+    else {
+      to = [...strings(p.code)].filter((s) => !/[=!]==\s*$/.test(p.code.slice(0, s.at))).flatMap((s) => readings(s.parts, consts, depth + 1));
+      for (const m of p.code.matchAll(/[?:]\s*([\w$]+)\s*(?=:|$)/g)) if (consts(m[1])) to.push(...readings(consts(m[1]).parts, consts, depth + 1));
+      if (!to.length) to = [''];
+    }
+    return [...new Set(so.flatMap((x) => to.map((y) => x + y)))].slice(0, 256);
+  }, ['']);
+}
+/** Every place in these files ([{ file, text }]) where a violet button, switch, box or tab hides its ring. */
+export function hiddenRings(files) {
+  const own = new Map(files.map(({ file, text }) => [file, named(text)])), out = [];
+  const shared = new Map(files.flatMap(({ file, text }) => [...text.matchAll(/\bexport const ([\w$]+)/g)].map((m) => [m[1], own.get(file).get(m[1])])).filter(([, s]) => s));
+  for (const { file, text } of files) {
+    const imports = [...text.matchAll(/\bimport\s[^;]*?from/g)].map((m) => m[0]).join(' ');
+    const names = new Set(imports.match(/[\w$]+/g)), consts = (name) => own.get(file).get(name) ?? (names.has(name) ? shared.get(name) : undefined);
+    if (!VIOLET.test(text) && !KW_FOCUS.test(text) && ![...shared.keys()].some((name) => names.has(name))) continue;
+    for (const { at, parts } of strings(text)) {
+      const why = readings(parts, consts).map(ringOnViolet).find(Boolean);
+      if (!why) continue;
+      out.push(`${file}:${text.slice(0, at).split('\n').length} ${why}`);
+    }
+  }
+  return out;
+}
+
 export function scan() {
   const out = [];
   const vars = [...walk(src)].filter((p) => p.endsWith('.css')).flatMap((p) => cssVars(readFileSync(p, 'utf8')));
@@ -268,6 +362,32 @@ export function scan() {
 test('frontend/src stays in the kwant palette (no stock zinc/sky hex, no off-theme colour families, no white on light lavender, no zinc label on purple)', () => {
   const hits = scan();
   assert.deepEqual(hits, [], `${hits.length} place(s) bypass kwant's look:\n  ${hits.join('\n  ')}\n`);
+});
+
+test('a violet button, switch, box or tab never hides its focus ring: kw-focus, or a distance of its own', () => {
+  const files = [...walk(src)].filter((p) => !p.endsWith('.css')).map((p) => ({ file: relative(root, p), text: readFileSync(p, 'utf8') }));
+  const hits = hiddenRings(files);
+  assert.deepEqual(hits, [], `${hits.length} violet control(s) with a ring nobody sees:\n  ${hits.join('\n  ')}\n`);
+});
+
+test('the ring check itself: put-together class lists, branches, imports, switches and tabs; not tints or quiet buttons', () => {
+  const lines = (text, more = []) => hiddenRings([{ file: 'x.tsx', text }, ...more]).filter((h) => h.startsWith('x.tsx')).map((h) => +h.match(/x\.tsx:(\d+)/)[1]);
+  const ring = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500';
+  assert.deepEqual(lines(`const btn =\n  'px-3 ${ring}';\nconst main = \`\${btn} bg-sky-600 text-white\`;\nconst quiet = \`\${btn} bg-zinc-800\`;`), [3], 'the ring in one constant, the fill in another');
+  assert.deepEqual(lines(`const ring = '${ring}';\nconst btn = \`px-3 \${ring}\`;\n<button className={\`\${btn} bg-sky-500\`} />\n<button className={\`\${btn} \${on ? 'bg-accent' : 'border'}\`} />`), [3, 4], 'two steps away, and a branch');
+  assert.deepEqual(lines(`<button className="bg-sky-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300" />`), [1], 'a ring as a shadow');
+  assert.equal(lines(`import { MAIN } from './y';\n<button className={\`h-8 \${MAIN}\`} />`, [{ file: 'y.tsx', text: `const r = '${ring}';\nexport const MAIN = 'bg-sky-600 ${ring}';` }]).length, 1, 'imported');
+  assert.deepEqual(lines(`<p>Don't, it's</p>\n<button className="bg-sky-600 ${ring}" />\n// a \` in a comment\n<button className="bg-accent-gradient ${ring}" />`), [2, 4], 'apostrophes and comments');
+  assert.deepEqual(lines(`<button className="kw-focus bg-sky-600 focus-visible:outline-offset-0" />\n<button className="bg-sky-600 ${ring} focus-visible:-outline-offset-2" />`), [1, 2], 'no distance, or inside the violet');
+  const fine = ['kw-focus bg-sky-600', 'kw-focus bg-sky-600 focus-visible:-outline-offset-4 focus-visible:outline-white', `bg-sky-600 ${ring} focus-visible:outline-offset-2`, `bg-sky-600 ${ring} focus-visible:outline-offset-1`, 'bg-sky-600 focus-visible:ring-2 focus-visible:ring-offset-2', `bg-sky-500/10 ${ring}`, `hover:bg-sky-600 ${ring}`, `bg-zinc-800 ${ring}`, 'bg-sky-600 focus:outline-none', 'bg-sky-600 text-white'];
+  assert.deepEqual(lines(fine.map((c) => `<button className="${c}" />`).join('\n')), []);
+  assert.deepEqual(lines(`<button\n  role="switch"\n  onClick={() => {\n    flip();\n  }}\n  className={\`${ring} \${on ? 'bg-sky-600' : 'bg-zinc-700'}\`}\n/>\n<button role="tab" className={\`${ring} \${on ? 'bg-accent' : 'text-ink2'}\`} />`), [6, 8], 'a switch and a tab');
+  const peer = ring.replaceAll('focus-visible', 'peer-focus-visible'), group = ring.replaceAll('focus-visible', 'group-focus-visible');
+  assert.deepEqual(lines(`<span className="peer-checked:bg-sky-600 ${peer}" />\n<span className={\`${group} \${on ? 'bg-sky-600' : 'bg-zinc-800'}\`} />\n<label className="has-[:checked]:bg-accent has-[:focus-visible]:ring-2" />`), [1, 2, 3], 'the track beside or inside the control');
+  assert.deepEqual(lines(`<span className="peer-checked:bg-sky-600 ${peer} peer-focus-visible:outline-offset-2" />\n<span className="bg-sky-600 ${group} group-focus-visible:outline-offset-2" />`), [], 'the same, with a distance');
+  assert.deepEqual(lines(`const ring = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300';\n<button className={\`kw-btn-primary mt-3 \${ring}\`} />\n<button className="kw-btn-primary" />\n<button className={\`kw-btn-ghost \${ring}\`} />`), [2], 'kw-btn-primary is violet and has a ring already');
+  assert.deepEqual(lines(`<button className="kw-focus focus:outline-none bg-sky-600" />\n<a className={\`kw-focus \${quiet} focus-visible:outline-none\`} />\n<p className="kw-focus outline-none" />`), [1, 2], 'kw-focus with its outline taken away');
+  assert.deepEqual(lines(`<button className={\`${ring} \${on ? 'border' : 'text-zinc-200'}\`}><i className="bg-sky-600" /></button>`), [], 'the fill of something inside');
 });
 
 test('the guard itself catches what it should and lets kwant tokens through', () => {

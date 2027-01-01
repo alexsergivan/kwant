@@ -10,19 +10,19 @@ use kwnt::server::{delegation, questions, AppState};
 use kwnt::tools::ToolRunner;
 use serde_json::json;
 
-async fn add_bot(env: &Env, name: &str) -> String {
+pub(crate) async fn add_bot(env: &Env, name: &str) -> String {
     let body = json!({"name": name, "title": "Growth Marketer", "persona_prompt": "", "soul": "", "avatar_sprite": "default", "driver_type": "cli", "preferred_model": "claude"});
     let (s, v) = call(&env.app, "POST", "/api/kwants", Some(body)).await;
     assert!(s.is_success(), "{s} {v}");
     v["id"].as_str().or(v["kwant"]["id"].as_str()).unwrap().to_string()
 }
 
-async fn quiet(env: &Env) {
+pub(crate) async fn quiet(env: &Env) {
     wait_for("every turn to end", || async { env.state.turns.active_turns().is_empty() }).await;
 }
 
 /// The lines in the lead's chat that contain `text`.
-async fn lines(env: &Env, text: &str) -> usize {
+pub(crate) async fn lines(env: &Env, text: &str) -> usize {
     messages(env, &env.a).await.iter().filter(|m| m.text.contains(text)).count()
 }
 
@@ -81,7 +81,7 @@ async fn a_retried_task_still_runs_after_a_restart() {
 // --- What it needs couldn't be read when the awaited one ended: it goes on by itself ---
 
 /// The scheduler's passes from `from` on, one every half minute for `minutes`, as kwnt makes them.
-async fn passes(state: &AppState, from: DateTime<Utc>, minutes: i64) {
+pub(crate) async fn passes(state: &AppState, from: DateTime<Utc>, minutes: i64) {
     for half in 0..=minutes * 2 {
         delegation::follow_ups(state, from + Duration::seconds(half * 30)).await;
     }
@@ -96,7 +96,7 @@ async fn result_readable(env: &Env, d: &Delegation, readable: bool) {
 
 /// Reading bot `id` is an error from here on. Out of the space's list too: no bot of a space has a
 /// turn while that list can't be read.
-async fn garble_bot(env: &Env, id: &str) {
+pub(crate) async fn garble_bot(env: &Env, id: &str) {
     run_sql(env, &format!("UPDATE kwants SET title = x'ff', space_id = 'elsewhere' WHERE id = '{id}'")).await;
     assert!(env.state.db.get_kwant(id).await.is_err(), "the bot can't be read");
 }
@@ -116,7 +116,7 @@ async fn waits(env: &Env, d: &Delegation) -> bool {
     d.status == "queued" && d.after_delegation_id.is_some()
 }
 
-fn never_ran(title: &str) {
+pub(crate) fn never_ran(title: &str) {
     assert!(invocations_with(&format!("Task: {title}\n")).is_empty(), "“{title}” never runs");
 }
 
@@ -151,8 +151,10 @@ async fn a_task_whose_awaited_one_is_gone_ends_with_a_reason() {
 
     let (second, third) = (stored(&env, &second.id).await, stored(&env, &third.id).await);
     assert_eq!((second.status.as_str(), third.status.as_str()), ("failed", "failed"));
-    assert_eq!(second.error.as_deref(), Some("not started: the task it waited for no longer exists"));
-    assert_eq!(lines(&env, "didn't start “Pmgone second”: the task it waited for no longer exists").await, 1);
+    assert_eq!(second.error.as_deref(), Some("not started: the task it waited for no longer exists. If you still need it, ask for it again"));
+    let said: Vec<String> = messages(&env, &env.a).await.into_iter().map(|m| m.text).filter(|t| t.contains("didn't start “Pmgone second”")).collect();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].ends_with("“Pmgone second”: the task it waited for no longer exists. If you still need it, ask for it again."), "one full stop: {said:?}");
     assert_eq!(lines(&env, "didn't start “Pmgone third”").await, 1, "the one behind it doesn't wait for ever either");
     never_ran("Pmgone second");
 }
@@ -223,14 +225,14 @@ async fn a_waiting_task_that_cant_be_read_doesnt_hold_the_others() {
 // --- The person's answer is on its way: the pass keeps away until its turn has begun ---
 
 /// Bot `by` asked the person `first`'s question, and nobody has answered it yet.
-async fn asked_in(env: &Env, first: &Delegation, by: &str) -> String {
+pub(crate) async fn asked_in(env: &Env, first: &Delegation, by: &str) -> String {
     let place = QuestionPlace { kwant_id: by.into(), thread_id: Some(first.thread_id.clone()), ..Default::default() };
     env.state.db.create_question(&place, "May I push it?", &[]).await.unwrap().id
 }
 
 /// Answers question `id` up to the moment its answer is saved: what comes next there, a push the yes
 /// lets go, can take minutes. Go on with the returned `Notify`.
-async fn answer_that_takes_long(env: &Env, id: &str, text: &str) -> (tokio::task::JoinHandle<bool>, std::sync::Arc<tokio::sync::Notify>) {
+pub(crate) async fn answer_that_takes_long(env: &Env, id: &str, text: &str) -> (tokio::task::JoinHandle<bool>, std::sync::Arc<tokio::sync::Notify>) {
     let (reached, go) = delegation::pause_release(id);
     let (state, id, text) = (env.state.clone(), id.to_string(), text.to_string());
     let answer = tokio::spawn(async move { questions::answer_with(&state, &id, &text).await.is_some() });
@@ -242,7 +244,7 @@ async fn answer_that_takes_long(env: &Env, id: &str, text: &str) -> (tokio::task
 async fn only_the_answer_holds(env: &Env, first: &Delegation) {
     assert!(env.state.db.list_questions(Some("open"), Some(&first.thread_id), None).await.unwrap().is_empty(), "the question is closed");
     assert!(!env.state.turns.has_job(&first.id) && !env.state.turns.has_job(&first.thread_id), "its turn hasn't begun");
-    let over = env.state.db.list_ended_waits().await.unwrap();
+    let over = env.state.db.list_ended_waits(Utc::now()).await.unwrap();
     assert!(over.iter().any(|(id, _)| id == &first.id), "the pass finds what waits for it: {over:?}");
 }
 

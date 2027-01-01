@@ -106,6 +106,7 @@ fn ctx(url: &str, approver: Arc<dyn ToolApprover>, max: usize) -> McpTurnContext
         records: Default::default(),
         kwnt_only: false,
         media: None,
+        sign_ins: None,
     }
 }
 
@@ -327,6 +328,7 @@ fn input(mcp: McpTurnContext) -> TurnInput {
         read_only: false,
         delivery: None,
         plan_lock: None,
+        prompt_message: None,
     }
 }
 

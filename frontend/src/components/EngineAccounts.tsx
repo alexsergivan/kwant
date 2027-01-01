@@ -21,6 +21,7 @@ import {
   usageRows,
   usageStale,
   isThirdPartyLabel,
+  lacksKey,
   newAccountFor,
   profilesApi,
   customKindText,
@@ -214,7 +215,8 @@ export const AccountUsageBars: React.FC<{ profile: Profile; canCheck: boolean; d
   };
   const spin = checking ? 'animate-spin motion-reduce:animate-none' : '';
   return (
-    <div data-usage data-usage-stale={stale || undefined} className={`space-y-1.5 ${dim ? 'opacity-70' : ''}`}>
+    <div data-usage data-usage-stale={stale || undefined} className={`space-y-1.5 max-sm:pt-2 ${dim ? 'opacity-70' : ''}`}>
+      {/* On phones Check now is 44 px tall and reaches above this line: the room over it keeps it off the account's switch. */}
       <div className="flex items-center gap-1 min-h-6 text-meta">
         <span className="font-medium text-zinc-300">Usage</span>
         <span role="status" data-usage-note className={failed !== null && !checking ? 'text-bad' : 'text-zinc-500'}>
@@ -245,7 +247,10 @@ export const AccountUsageBars: React.FC<{ profile: Profile; canCheck: boolean; d
   );
 };
 
-/** A small on/off switch with its name for screen readers. */
+/** Below sm a 32 x 18 px switch reacts to a tap in 44 x 44 px. It needs 13 px free above and below, 6 px on each side. */
+export const SWITCH_TOUCH = "max-sm:before:absolute max-sm:before:-inset-x-1.5 max-sm:before:-inset-y-[13px] max-sm:before:content-['']";
+
+/** A small on/off switch with its name for screen readers. On phones it's at the right edge and 44 px to the touch. */
 const Switch: React.FC<{ on: boolean; label: string; disabled?: boolean; onChange: (on: boolean) => void }> = ({ on, label, disabled, onChange }) => (
   <button
     type="button"
@@ -258,7 +263,7 @@ const Switch: React.FC<{ on: boolean; label: string; disabled?: boolean; onChang
       playSfx('click');
       onChange(!on);
     }}
-    className={`relative shrink-0 w-8 h-[18px] rounded-full transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400 ${
+    className={`relative shrink-0 max-sm:ml-auto ${SWITCH_TOUCH} w-8 h-[18px] rounded-full transition-colors disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400 ${
       on ? 'bg-sky-600' : 'bg-zinc-700'
     }`}
   >
@@ -712,6 +717,9 @@ const AccountRow: React.FC<{
   const hasKeySlot = p.kind === 'api_key' || isCustom;
   const isSystem = p.kind === 'system';
   const nameId = `account-${p.id}-name`;
+  // One main button at a time: with a refused or missing key that's the key's, since checking again can't help until
+  // it's fixed. A key is optional only on servers not known to need one.
+  const keyIsMain = p.custom?.status === 'key_rejected' || status.label === 'Key rejected' || lacksKey(p);
 
   useEffect(() => setName(p.name), [p.name]);
   useEffect(() => setPriority(String(p.priority)), [p.priority]);
@@ -771,8 +779,10 @@ const AccountRow: React.FC<{
         inUse ? 'border-ok/35 bg-ok/[0.05]' : off ? 'border-zinc-800/70 bg-zinc-950/30' : 'border-zinc-800 bg-zinc-950/50'
       }`}
     >
-      <div className="flex items-start gap-2">
-        <div className={`flex-1 min-w-0 space-y-0.5 ${off ? 'opacity-70' : ''}`}>
+      {/* On phones the name has the full width, with the chip and the switch on the next line. The room below keeps the
+          switch's touch area off the buttons under it (padding: a margin would collapse into the list's own). */}
+      <div className="flex flex-wrap items-start gap-2 max-sm:pb-1">
+        <div className={`grow basis-full sm:basis-0 min-w-0 space-y-0.5 ${off ? 'opacity-70' : ''}`}>
           <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
             {editingName ? (
               <form
@@ -800,7 +810,7 @@ const AccountRow: React.FC<{
               </form>
             ) : (
               <span className="inline-flex items-center gap-1 min-w-0">
-                <span id={nameId} className={`text-meta font-semibold ${isSystem ? 'break-words' : 'truncate max-w-[12rem]'} ${off ? 'text-zinc-400' : 'text-zinc-100'}`}>
+                <span id={nameId} className={`text-meta font-semibold ${isSystem ? 'break-words' : 'truncate sm:max-w-[12rem]'} ${off ? 'text-zinc-400' : 'text-zinc-100'}`}>
                   {isSystem ? systemTitle(p, status) : p.name}
                 </span>
                 {!isSystem && (
@@ -823,7 +833,7 @@ const AccountRow: React.FC<{
             {inUse && <span className="px-1.5 py-0.5 rounded-md bg-ok/15 text-meta font-medium text-ok">In use</span>}
           </div>
           <p className="text-meta leading-snug text-zinc-400 break-words">
-            {status.detail && <span className={isCustom ? statusText : status.tone === 'warn' || status.tone === 'error' ? 'text-warn' : status.tone === 'ok' ? 'text-zinc-200' : ''}>{status.detail}</span>}
+            {status.detail && <span className={isCustom || status.label === 'Key rejected' ? statusText : status.tone === 'warn' || status.tone === 'error' ? 'text-warn' : status.tone === 'ok' ? 'text-zinc-200' : ''}>{status.detail}</span>}
             {status.detail && <span className="text-zinc-500"> · </span>}
             <span className="text-zinc-500">{kindText}</span>
           </p>
@@ -892,7 +902,7 @@ const AccountRow: React.FC<{
               type="button"
               disabled={busy}
               onClick={() => run(() => profilesApi.check(p.id))}
-              className={p.custom?.status && p.custom.status !== 'ready' ? primaryBtn : quietBtn}
+              className={p.custom?.status && p.custom.status !== 'ready' && !keyIsMain ? primaryBtn : quietBtn}
             >
               <RefreshCw size={11} aria-hidden="true" /> Check again
             </button>
@@ -906,8 +916,7 @@ const AccountRow: React.FC<{
             type="button"
             disabled={busy}
             onClick={() => setKeyOpen((v) => !v)}
-            // A key is optional on a custom server, unless its server just refused the one it has.
-            className={p.custom?.status === 'key_rejected' || (!isCustom && !p.has_key) ? primaryBtn : quietBtn}
+            className={keyIsMain ? primaryBtn : quietBtn}
             aria-expanded={keyOpen}
             data-key-button
           >
@@ -925,7 +934,7 @@ const AccountRow: React.FC<{
           </button>
         )}
         {busy && <Loader2 size={12} className="text-sky-400 animate-spin motion-reduce:animate-none" aria-label="Saving" />}
-        <span className="ml-auto inline-flex items-center gap-1">
+        <span className="ml-auto inline-flex max-sm:flex-wrap items-center justify-end gap-1">
           <button
             type="button"
             aria-expanded={detailsOpen}
@@ -937,20 +946,20 @@ const AccountRow: React.FC<{
           </button>
           {!isSystem &&
             (confirmDelete ? (
-              <>
+              <span className="inline-flex max-sm:flex-wrap items-center justify-end gap-1">
                 <span className="text-meta text-bad">Remove?</span>
                 <button
                   type="button"
                   disabled={busy}
                   onClick={() => run(() => profilesApi.remove(p.id))}
-                  className={`${smallBtn} border-bad/40 bg-bad/15 text-bad hover:bg-bad/25`}
+                  className={`${smallBtn} max-sm:min-h-[44px] border-bad/40 bg-bad-soft text-bad kw-hover-bad`}
                 >
                   Remove
                 </button>
-                <button type="button" onClick={() => setConfirmDelete(false)} className={quietBtn}>
+                <button type="button" onClick={() => setConfirmDelete(false)} className={`${quietBtn} max-sm:min-h-[44px]`}>
                   Keep
                 </button>
-              </>
+              </span>
             ) : (
               <button
                 type="button"

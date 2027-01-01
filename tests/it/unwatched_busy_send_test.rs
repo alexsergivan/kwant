@@ -20,7 +20,7 @@ fn send() -> Value {
     json!({"action": "click", "name": "Send"})
 }
 
-fn harmless() -> Value {
+pub(crate) fn harmless() -> Value {
     json!({"action": "scroll"})
 }
 

@@ -5,7 +5,7 @@
 
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { ChevronDown, Info, KeyRound, Loader2, Lock, Plus } from 'lucide-react';
-import { CatalogEntry, ConnectionsError, connectionsApi } from '../connections';
+import { CatalogEntry, ConnectionsError, connectionsApi, isComposioUrl } from '../connections';
 import { listNames, removeServer, serverIdOf, setServerEnabled } from '../appsAccounts';
 import { editorProps } from '../escape';
 import { KeyField, KeyPhase } from './FindTool';
@@ -54,9 +54,9 @@ const btn =
 const quietBtn = `${btn} border border-zinc-700 bg-zinc-800/80 text-zinc-100 hover:bg-zinc-700 hover:border-zinc-600`;
 const primaryBtn = `${btn} border border-sky-600 bg-sky-600 text-white hover:bg-sky-700`;
 const roseBtn = `${btn} border border-zinc-700 bg-transparent text-bad hover:bg-bad/10 hover:border-bad/40`;
-const roseFill = `${btn} border border-bad bg-bad-soft text-bad hover:bg-bad/25`;
+const roseFill = `${btn} border border-bad bg-bad-soft text-bad kw-hover-bad`;
 const field =
-  'w-full min-h-[40px] px-3 py-1.5 bg-zinc-950 border border-zinc-700 rounded-[10px] text-ui text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-sky-400 focus:ring-[3px] focus:ring-sky-400/25';
+  'w-full min-h-[40px] px-3 py-1.5 bg-zinc-950 border border-zinc-700 rounded-[10px] text-ui text-zinc-100 placeholder:text-zinc-500 focus:border-sky-400 focus:ring-sky-400/25 [&:not([aria-invalid=true])]:focus:ring-[3px] [&:not([aria-invalid=true])]:outline-none aria-[invalid=true]:border-bad';
 
 /** "Ann and Ben", or "Ann, Ben and 3 more" from three names on. */
 export function shortList(names: string[], joiner = 'and'): string {
@@ -93,7 +93,8 @@ export const ComposioTile: React.FC<ComposioTileProps> = (p) => {
   const [linkOpen, setLinkOpen] = useState(false);
   const [url, setUrl] = useState('');
   const [linkKey, setLinkKey] = useState('');
-  const [linkError, setLinkError] = useState<string | null>(null);
+  // `wrong`: the link itself, by the server's own rule. Anything else (already added, no answer) isn't the link's fault.
+  const [linkError, setLinkError] = useState<{ text: string; wrong: boolean } | null>(null);
   const [linkSaving, setLinkSaving] = useState(false);
 
   useEffect(() => {
@@ -197,7 +198,7 @@ export const ComposioTile: React.FC<ComposioTileProps> = (p) => {
     setLinkError(null);
     const problem = await p.onAddLink(url.trim(), linkKey.trim(), false);
     setLinkSaving(false);
-    if (problem) setLinkError(problem);
+    if (problem) setLinkError({ text: problem, wrong: !isComposioUrl(url) });
     else (setLinkOpen(false), setUrl(''), setLinkKey(''), close());
   };
 
@@ -320,7 +321,7 @@ export const ComposioTile: React.FC<ComposioTileProps> = (p) => {
                     placeholder="https://backend.composio.dev/v3/mcp/…"
                     value={url}
                     onChange={(e) => setUrl(e.target.value)}
-                    aria-invalid={linkError ? true : undefined}
+                    aria-invalid={linkError?.wrong || undefined}
                     aria-describedby={`${id}-url-h${linkError ? ` ${id}-url-err` : ''}`}
                   />
                   <p id={`${id}-url-h`} className="text-meta text-zinc-400">
@@ -335,7 +336,7 @@ export const ComposioTile: React.FC<ComposioTileProps> = (p) => {
                 </div>
                 {linkError && (
                   <p id={`${id}-url-err`} role="alert" className="px-3 py-2 rounded-lg border border-bad/40 bg-bad/10 text-meta text-bad">
-                    {linkError}
+                    {linkError.text}
                   </p>
                 )}
                 <button type="submit" className={quietBtn} disabled={linkSaving || !url.trim()}>

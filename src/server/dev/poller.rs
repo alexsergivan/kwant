@@ -769,6 +769,7 @@ pub fn landed_facts(mode: &DevRepoRow, c: &Commit, pr: Option<&Change>, files: V
         forge: None,
         no_forge: false,
         prior_answers: vec![],
+        cleared_before: vec![],
     }
 }
 
@@ -800,6 +801,7 @@ pub fn review_facts(mode: &DevRepoRow, p: &Change, head: Option<&Commit>, files:
         forge: None,
         no_forge: false,
         prior_answers: vec![],
+        cleared_before: vec![],
     }
 }
 

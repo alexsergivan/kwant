@@ -33,9 +33,11 @@ pub mod model_usage;
 mod ollama_window;
 pub mod budget;
 pub mod spend_stop;
+pub mod step_pass;
 pub mod bot_budget;
 pub mod sign_in_hold;
 pub mod kept_messages;
+pub mod thread_words;
 pub mod run_cost;
 pub mod scheduler;
 pub mod scheduler_heartbeat;
@@ -56,6 +58,7 @@ pub mod home_claims;
 pub mod picture_claims;
 pub mod point;
 pub mod delivery_check;
+pub mod site_looks;
 pub mod video;
 pub mod watch_video;
 pub mod questions;
@@ -70,6 +73,7 @@ pub mod space_move;
 pub mod space_move_relay;
 pub mod move_seal;
 pub mod asks;
+pub mod at_work;
 pub mod away;
 pub mod glance;
 pub mod computer;
@@ -109,6 +113,7 @@ pub mod inbox_done;
 pub mod inbox_pockets;
 pub mod isolated_folders_routes;
 pub mod always_allowed;
+pub mod standing_yes;
 pub mod approval_modes;
 pub mod passwords;
 pub mod loose_ends_owner;
@@ -121,11 +126,13 @@ pub mod push;
 pub mod waiting;
 pub mod stopped;
 pub mod restart_resume;
+pub mod run_again;
 pub mod browser_down;
 pub mod busy_retry;
 pub mod decide;
 pub mod reactions;
 pub mod work_ahead;
+pub mod work_files;
 pub mod idea_jar;
 pub mod life_sources;
 pub mod missions;
@@ -201,6 +208,8 @@ pub struct AppState {
     pub approval_wait_ms: Arc<std::sync::atomic::AtomicU64>,
     /// Hand-offs whose end the scheduler's pass tries again for the tasks still waiting for them.
     pub waiting_tries: Arc<delegation::WaitingTries>,
+    /// What the last goal remediation tick couldn't read, so it is logged once and not every tick.
+    pub goals_unread: Arc<goals_remediation::Unread>,
     /// Wakes the scheduler early when routines change.
     pub scheduler_wake: Arc<tokio::sync::Notify>,
     /// When the scheduler's loop last started and finished a pass (`/api/health` → `scheduler`).
@@ -249,6 +258,8 @@ pub struct AppState {
     pub pocket: Arc<crate::pocket::Hub>,
     /// Away P1b: move jobs, and the servers this Mac signed in to
     pub moves: Arc<space_move_relay::Moves>,
+    /// The rows about chats' large working files (see [`work_files`])
+    pub work_files: Arc<crate::drivers::work_files::rows::Rows>,
     /// kwant Cloud O2: `/api/ready`'s reused database and vault results
     pub ready: Arc<ready::ReadyCache>,
 }
@@ -310,6 +321,8 @@ impl AppState {
                 crate::mcp::APPROVAL_CARD_WAIT_SECS * 1000,
             )),
             waiting_tries: Default::default(),
+            goals_unread: Arc::default(),
+            work_files: Arc::default(),
             scheduler_wake: Default::default(),
             scheduler_heartbeat: Default::default(),
             questions: Default::default(),
@@ -616,6 +629,7 @@ pub fn create_router(state: AppState) -> Router {
             "/api/mcp/permission/:token/hook",
             post(mcp_runtime::permission_hook_endpoint).layer(axum::extract::DefaultBodyLimit::max(mcp_runtime::HOOK_BODY_LIMIT)),
         )
+        .route("/api/mcp/permission/:token/sign-in", post(mcp_runtime::sign_in_endpoint))
         .route("/api/mcp/gateway", post(mcp_runtime::gateway_endpoint))
         .route("/api/mcp/gateway/grok", post(mcp_runtime::gateway_grok_endpoint))
         .route("/api/mcp/self", post(continuity::self_endpoint))
@@ -643,6 +657,8 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/hires", get(hires::list))
         .route("/api/hires/:id/accept", post(hires::accept_route))
         .route("/api/hires/:id/deny", post(hires::deny_route))
+        .route("/api/spaces/:id/work-files", get(work_files::list))
+        .route("/api/spaces/:id/work-files/:chat/clear", post(work_files::clear))
         .route("/api/spaces/:id/hire-policy", get(hires::get_policy).put(hires::put_policy))
         .route("/api/spaces/:id/transcribe", get(transcribe::status).post(transcribe::transcribe))
         .route("/api/channels/:id", get(continuity::get_channel).patch(continuity::patch_channel))

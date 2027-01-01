@@ -29,8 +29,9 @@ pub use crate::config::AgentsInVmConfig;
 /// the person changes it, and outside vm mode it has no effect (D1).
 pub const SETTING_KEY: &str = "computer_isolate_claude";
 /// The Claude Code version baked into the agent image. The model names a bot's `opus` and `sonnet`
-/// show follow it (`drivers::model_catalog::facts_on_version`).
-pub const CLAUDE_VERSION: &str = "2.1.354";
+/// show follow it (`drivers::model_catalog::facts_on_version`). A new version needs a new recording of
+/// what it sends (`proto/agents-in-vm/evidence/`): the broker's tests compare the two.
+pub const CLAUDE_VERSION: &str = "2.1.358";
 /// Where the CLI in the container reaches the broker (socat in the container).
 pub const IN_CONTAINER_ORIGIN: &str = "http://127.0.0.1:8080";
 const CONTAINER_HOME: &str = "/home/agent";
@@ -991,7 +992,7 @@ fn primary_api_key(path: &Path) -> Option<String> {
 
 /// Environment the CLI keeps inside the container; everything else kwnt set is dropped.
 const PASS_ENV: &[&str] = &[
-    "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR",
+    crate::drivers::cli::CLAUDE_STAY_IN_FOLDER_ENV,
     // work transparency: claude's task tools, so an isolated turn shows its plan too
     crate::drivers::cli::CLAUDE_TASK_TOOLS_ENV,
     "MCP_TOOL_TIMEOUT",
@@ -1044,6 +1045,11 @@ impl IsolatedTurn {
 
     pub fn workdir(&self) -> &Path {
         &self.workdir
+    }
+
+    /// The bot's own Claude home as this computer sees it (`~/.claude` in the container).
+    pub fn claude_home(&self) -> PathBuf {
+        self.run_dir.with_file_name("home").join(".claude")
     }
 
     /// Whether the turn asked for more model calls than its cap (the CLI then got a 429).
@@ -1772,6 +1778,8 @@ mod tests {
         let vm = AgentVm::with_parts(d.path(), BrokerConfig::new(d.path().join("broker.log")), None, AgentsInVmConfig::default(), None);
         let mut turn = test_turn(&vm, None, d.path());
         let key = turn.lease.key().to_string();
+        // The folder mounted as the container's home holds claude's own (`home` next to `run`)
+        assert_eq!(turn.claude_home(), d.path().join("home/.claude"));
         let mut cmd = Command::new("/host/claude");
         cmd.env("CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR", "1")
             .env("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1")
@@ -1788,6 +1796,8 @@ mod tests {
         assert!(!all.contains("sk-real") && !all.contains("AWS_SECRET") && !all.contains("/home/p/.claude"), "{args:?}");
         assert!(args.contains(&format!("ANTHROPIC_BASE_URL=http://127.0.0.1:8080/t/{key}/anthropic")));
         assert!(args.contains(&format!("ANTHROPIC_API_KEY={DUMMY_API_KEY}")));
+        // Also keeps feature flags out, and with them the betas and tools the broker refuses
+        assert!(args.contains(&"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1".to_string()), "{args:?}");
         assert!(args.contains(&"CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1".to_string()));
         assert!(args.contains(&"CLAUDE_CODE_ENABLE_TODO_TOOLS=1".to_string()), "the plan's task tools reach claude in the container");
         // The approval wait's limits reach claude in the container too (QA F-2)
@@ -1828,6 +1838,7 @@ mod tests {
             records: Default::default(),
             kwnt_only: false,
             media: None,
+            sign_ins: None,
         };
         let (path, mut dropped) = turn.write_mcp_config(&ctx).unwrap();
         dropped.sort();

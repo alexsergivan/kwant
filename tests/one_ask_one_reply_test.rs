@@ -147,6 +147,20 @@ async fn a_continuation_carries_meta_continues() {
     assert!(first.get("continue_reason").is_none(), "{first}");
 }
 
+/// sent-back-only-when-something-is-missing: "Let's publish this game" with an edit on the way got
+/// a second go for a PR link, though publishing had none to give. One ask, one reply.
+#[tokio::test]
+async fn publishing_what_is_built_is_not_sent_back_for_a_pr_link() {
+    let env = setup().await;
+    let a = env.a.clone();
+    in_a_repo(&env, &a);
+
+    send_direct(&env, &a, &format!("Let's publish this game. {} REPLYTAG:oaqpublish", edits_a_file()), json!({})).await;
+    let replies = settle(&env, &a, 1).await;
+    assert_eq!(replies.len(), 1, "one ask, one reply: {replies:#?}");
+    assert_eq!(continuations(&env), 0, "no second go for a link: {:#?}", runs(&env));
+}
+
 /// The start of kwant's continuation prompt for a claimed deploy no deploy step made.
 const DEPLOY_CONTINUATION: &str = "no deploy step in this reply worked";
 
@@ -190,5 +204,147 @@ async fn a_claimed_deploy_is_still_sent_back_once() {
     let (replies, asked) = answered_in_dev_mode("Deployed to production. The site is now live.").await;
     assert_eq!((replies.len(), asked), (2, 1), "{replies:#?}");
     assert_eq!(meta_of(&replies[1])["continues"], json!(replies[0].id));
+    assert!(replies[1].text.contains("_kwant: No deploy step worked in this reply"), "{}", replies[1].text);
+}
+
+/// A `curl` of the live site that worked, streamed before the reply.
+fn reads_the_live_site() -> String {
+    stream_lines_marker(&[
+        json!({"type": "assistant", "message": {"id": "msg_live", "content": [{"type": "tool_use", "id": "toolu_live", "name": "Bash", "input": {"command": "curl -s https://example.com/version.txt"}}]}}),
+        json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_live", "is_error": false, "content": "5"}]}}),
+    ])
+}
+
+/// sent-back-only-when-something-is-missing: a bot that read the live site says "version 5 is
+/// live". The second go lets it keep that, and kwant adds no line that contradicts it. Before, it
+/// was told not to say it's live, and took a true line back.
+#[tokio::test]
+async fn a_live_version_the_bot_read_is_kept() {
+    const KEPT: &str = "Version 5 is live. I read it from the site's version file in this chat.";
+    let env = setup().await;
+    let a = env.a.clone();
+    let space = env.state.db.get_kwant(&a).await.unwrap().unwrap().space_id;
+    env.state.db.put_dev_mode(&space, true, "demo-org/demo-app", "main", None, None).await.unwrap();
+    plan_replies("oaolive", &["Version 5 is live.", KEPT]);
+    // Not "which version do people see?": "see" makes the plan expect a picture, and a reply
+    // without one gets its own line for that
+    send_direct(&env, &a, &format!("Which version is live? {} REPLYSEQ:oaolive", reads_the_live_site()), json!({})).await;
+
+    let replies = settle(&env, &a, 2).await;
+    assert_eq!(replies.len(), 2, "{replies:#?}");
+    assert_eq!((replies[0].text.as_str(), replies[1].text.as_str()), ("Version 5 is live.", KEPT));
+    let sent_back: Vec<String> = runs(&env).into_iter().filter(|r| r.contains(DEPLOY_CONTINUATION)).collect();
+    assert_eq!(sent_back.len(), 1, "{sent_back:#?}");
+    assert!(sent_back[0].contains("you checked it, keep it and say how you checked"), "{}", sent_back[0]);
+}
+
+/// a-look-counts-after-the-last-step: one ask in a space with Dev mode on that the bot answers
+/// twice with "The fix is live." after the steps `calls` (`(tool, arguments)`): its replies.
+async fn live_twice_after(tag: &str, calls: &[(&str, Value)]) -> Vec<kwnt::db::models::Message> {
+    let env = setup().await;
+    let a = env.a.clone();
+    let space = env.state.db.get_kwant(&a).await.unwrap().unwrap().space_id;
+    env.state.db.put_dev_mode(&space, true, "demo-org/demo-app", "main", None, None).await.unwrap();
+    let lines: Vec<Value> = calls
+        .iter()
+        .enumerate()
+        .flat_map(|(i, (tool, input))| {
+            let id = format!("toolu_{tag}{i}");
+            [
+                json!({"type": "assistant", "message": {"id": format!("msg_{tag}{i}"), "content": [{"type": "tool_use", "id": id, "name": tool, "input": input}]}}),
+                json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": id, "is_error": false, "content": "ok"}]}}),
+            ]
+        })
+        .collect();
+    plan_replies(tag, &["The fix is live.", "The fix is live."]);
+    send_direct(&env, &a, &format!("Which version is live? {} REPLYSEQ:{tag}", stream_lines_marker(&lines)), json!({})).await;
+    settle(&env, &a, 2).await
+}
+
+/// A bot that read the live site, edited and says twice that the fix is live has not seen it live.
+#[tokio::test]
+async fn a_live_line_read_before_the_edit_still_gets_kwants_line() {
+    let look = ("Bash", json!({"command": "curl -s https://example.com/version.txt"}));
+    let edit = ("Edit", json!({"file_path": "src/login.rs", "old_string": "30", "new_string": "60"}));
+    let replies = live_twice_after("oaolookedit", &[look, edit]).await;
+    assert_eq!(replies.len(), 2, "{replies:#?}");
+    assert!(replies[1].text.contains("_kwant: No deploy step worked in this reply"), "{}", replies[1].text);
+}
+
+/// ...and one that looked after the edit keeps it with no line. Passes before and after.
+#[tokio::test]
+async fn a_live_line_read_after_the_edit_is_kept() {
+    let edit = ("Edit", json!({"file_path": "src/login.rs", "old_string": "30", "new_string": "60"}));
+    let look = ("Bash", json!({"command": "curl -s https://example.com/version.txt"}));
+    let replies = live_twice_after("oaoeditlook", &[edit, look]).await;
+    assert_eq!(replies.len(), 2, "{replies:#?}");
+    assert_eq!(replies[1].text, "The fix is live.");
+}
+
+/// ...while a deploy said with no deploy step gets no such way out, and "it's live" said twice
+/// with no look at all still gets kwant's line.
+#[tokio::test]
+async fn a_live_line_nobody_checked_still_gets_kwants_line() {
+    let (replies, asked) = answered_in_dev_mode("Version 5 is live.").await;
+    assert_eq!((replies.len(), asked), (2, 1), "{replies:#?}");
+    assert!(replies[1].text.contains("_kwant: No deploy step worked in this reply"), "{}", replies[1].text);
+    let (replies, asked) = answered_in_dev_mode("Deployed to production.").await;
+    assert_eq!((replies.len(), asked), (2, 1), "{replies:#?}");
+    assert!(replies[1].text.contains("_kwant: No deploy step worked in this reply"), "{}", replies[1].text);
+}
+
+/// own-upload-backs-its-live: in a space with Dev mode on, the bot asks whether it may publish and
+/// hears `answer` after its turn ended. The turn with the answer runs one long command, saved cut
+/// inside the name of the upload script it ends with, and says "Version 6 is live.": the replies of
+/// that turn on, and how many turns asked the bot to prove a deploy.
+async fn live_after_the_answer(tag: &str, answer: &str) -> (Vec<kwnt::db::models::Message>, usize) {
+    let env = setup().await;
+    let a = env.a.clone();
+    let space = env.state.db.get_kwant(&a).await.unwrap().unwrap().space_id;
+    env.state.db.put_dev_mode(&space, true, "demo-org/demo-app", "main", None, None).await.unwrap();
+    env.state.questions.set_wait(Duration::from_millis(300));
+    let ask = json!({
+        "question": "The fix is ready. May it go on the public page?",
+        "choices": ["Yes, publish it", "Not yet"],
+        "why_you": "outside",
+        "checked": "The build passes.",
+    });
+    send_direct(&env, &a, &format!("How is it going? {} REPLYTAG:{tag}asked", call_tool_marker("ask_user", ask)), json!({})).await;
+    // The card, and the reply that ends the turn
+    let before = settle(&env, &a, 2).await.len();
+    let open = env.state.db.list_questions(Some("open"), Some(&a), None).await.unwrap();
+    assert_eq!(open.len(), 1, "{open:#?}");
+
+    let command = format!("npm run build:all && echo '{}' && python3 tools/upload.py --all site.zip", "checked ".repeat(56));
+    let id = format!("toolu_{tag}");
+    let steps = stream_lines_marker(&[
+        json!({"type": "assistant", "message": {"id": format!("msg_{tag}"), "content": [{"type": "tool_use", "id": id, "name": "Bash", "input": {"command": command}}]}}),
+        json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": id, "is_error": false, "content": "ok"}]}}),
+    ]);
+    plan_replies(tag, &["Version 6 is live."]);
+    let answer = json!({ "text": format!("{answer} {steps} REPLYSEQ:{tag}") });
+    let (status, body) = call(&env.app, "POST", &format!("/api/questions/{}/answer", open[0].id), Some(answer)).await;
+    assert_eq!((status.as_u16(), &body["resumed"]), (200, &json!("new_turn")), "{body}");
+    let replies = settle(&env, &a, before + 1).await.split_off(before);
+    let saved = meta_of(&replies[0])["activity"]["steps"].to_string();
+    assert!(saved.contains("python3 tools/") && !saved.contains("tools/upload.py"), "the saved command is cut in the name: {saved}");
+    let asked = runs(&env).iter().filter(|r| r.contains(DEPLOY_CONTINUATION)).count();
+    (replies, asked)
+}
+
+/// The person said yes to publishing it and the bot did something after that: one reply, no second
+/// go and no line from kwant.
+#[tokio::test]
+async fn a_live_line_after_a_yes_and_an_upload_is_one_reply() {
+    let (replies, asked) = live_after_the_answer("oaoyes", "Yes, publish it.").await;
+    assert_eq!((replies.len(), asked), (1, 0), "{replies:#?}");
+    assert_eq!(replies[0].text, "Version 6 is live.");
+}
+
+/// ...and after "Not yet" it is sent back once, as before.
+#[tokio::test]
+async fn a_live_line_after_not_yet_is_still_sent_back_once() {
+    let (replies, asked) = live_after_the_answer("oaonotyet", "Not yet.").await;
+    assert_eq!((replies.len(), asked), (2, 1), "{replies:#?}");
     assert!(replies[1].text.contains("_kwant: No deploy step worked in this reply"), "{}", replies[1].text);
 }

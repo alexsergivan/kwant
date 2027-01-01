@@ -148,7 +148,7 @@ async fn test_mock_cdp_controller_lifecycle() {
                                 "Page.captureScreenshot" => json!({ "data": "dGVzdC1zY3JlZW5zaG90" }),
                                 "Runtime.evaluate" => {
                                     let expr = parsed["params"]["expression"].as_str().unwrap();
-                                    if expr == "[location.href, document.title]" {
+                                    if expr.contains("[location.href, ") && !expr.contains("innerText") {
                                         json!({ "result": { "type": "object", "value": ["https://kwants.internal/app", "Kwants Sandbox Test"] } })
                                     } else if expr == "document.title" {
                                         json!({ "result": { "type": "string", "value": "Kwants Sandbox Test" } })
@@ -841,6 +841,31 @@ async fn autofill_goes_only_to_the_exact_origin_in_kwnts_own_world() {
         assert_eq!(script.contains("DUMMY-F5-PW"), filled, "{page}");
         assert!(!script.contains("window.__kwnt_captured_creds"));
         assert!(calls.iter().any(|(m, p)| m == "Page.createIsolatedWorld" && p["frameId"] == "F1"));
+    }
+}
+
+/// Chrome stops a script that only reads a page once its answer is no longer waited for. One that
+/// clicks, and the payment check, run to their end.
+#[tokio::test]
+async fn a_script_that_only_reads_the_controls_has_a_time_limit() {
+    use kwnt::sandbox::ClickTarget;
+    let url = Arc::new(tokio::sync::Mutex::new("https://example.com/".to_string()));
+    let (port, recorded) = fake_page(url, Value::Null).await;
+    let ctrl = BrowserController::new(port);
+    for (step, limited) in [("list", true), ("label", true), ("check", true), ("hover", true), ("replace", true), ("payment", false), ("click", false)] {
+        recorded.lock().await.clear();
+        match step {
+            "list" => drop(ctrl.list_clickables(5).await),
+            "label" => drop(ctrl.ref_label(3).await),
+            "check" => drop(ctrl.click_ref(3).await),
+            "hover" => drop(ctrl.hover_target(&ClickTarget::Ref(3)).await),
+            "replace" => drop(ctrl.check_replace(3).await),
+            "payment" => drop(ctrl.payment_signals(None).await),
+            _ => drop(ctrl.click_text("Send").await),
+        }
+        let calls = recorded.lock().await.clone();
+        let script = calls.iter().find(|(m, _)| m == "Runtime.evaluate").unwrap_or_else(|| panic!("{step}: {calls:?}"));
+        assert_eq!(script.1["timeout"].is_u64(), limited, "{step}");
     }
 }
 

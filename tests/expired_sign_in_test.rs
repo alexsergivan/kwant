@@ -8,6 +8,9 @@
 //! turn was refused, for an account that worked before.
 //!
 //! removed-key-forgets-its-refusal: a refusal goes with the key it was about.
+//!
+//! claude-401-is-signed-out: Claude refuses the sign-in with a 401 while its own sign-in check still
+//! says signed in. The same, but only while the turn did nothing yet.
 
 #[path = "common/exe.rs"]
 mod exe;
@@ -46,8 +49,9 @@ use tokio::sync::{broadcast, Mutex, MutexGuard};
 use tower::ServiceExt;
 
 /// `$FAKE_DIR/login` holds the state of the sign-in: `good`, `expired` (the next turn is refused and
-/// Claude Code drops the saved login, so it becomes `out`), `out`, or `unreadable` (the sign-in check
-/// gives no clear answer). An account with its own sign-in folder has its own `login` file there.
+/// Claude Code drops the saved login, so it becomes `out`), `out`, `unreadable` (the sign-in check
+/// gives no clear answer), `revoked` (every turn is refused with a 401, the check still says signed
+/// in) or `revoked-midway` (the same, once a turn has run a tool: a line in `$FAKE_DIR/tool-runs`). An account with its own sign-in folder has its own `login` file there.
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
 # An account's claude gets kwnt's provider overrides first, as `claude --settings <json> auth …`
 if [ "$1" = --settings ]; then shift 2; fi
@@ -59,6 +63,17 @@ case "$1" in
     if [ "$login" = out ]; then echo '{"loggedIn":false}'; exit 1; fi
     if [ "$login" = unreadable ]; then echo 'Error: could not read the settings file'; exit 1; fi
     echo '{"loggedIn":true,"authMethod":"claude.ai"}'; exit 0 ;;
+esac
+case "$login" in revoked*)
+  turns=1
+  if [ "$login" = revoked-midway ]; then
+    turns=2
+    echo ran >> "$FAKE_DIR/tool-runs"
+    echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_1","name":"Bash","input":{"command":"./send.sh"}}]}}'
+    echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu_1","content":"sent"}]}}'
+  fi
+  echo '{"type":"result","subtype":"success","is_error":true,"num_turns":'$turns',"api_error_status":401,"result":"Failed to authenticate. API Error: 401 OAuth access token is invalid.","usage":{"input_tokens":0,"output_tokens":0}}'
+  exit 1 ;;
 esac
 if [ "$login" != good ]; then
   echo out > "$file"
@@ -203,6 +218,17 @@ impl Env {
 
     /// The same for another bot.
     async fn turn_of(&self, bot: &str) -> (String, Value) {
+        let streamed = self.send_to(bot).await;
+        for raw in NOT_ALLOWED {
+            assert!(!streamed.contains(raw), "{streamed}");
+        }
+        let chat = self.chat_of(bot).await;
+        let last = chat.iter().rev().find(|m| m.sender_role == "kwant").expect("a saved reply");
+        (last.text.clone(), meta(last))
+    }
+
+    /// Sends "hi" to a bot and waits for its turn to end: what was streamed.
+    async fn send_to(&self, bot: &str) -> String {
         let mut rx = self.state.event_sender.subscribe();
         ok(&self.app, "POST", "/api/chat/send", Some(json!({"kwant_id": bot, "prompt": "hi", "sender_id": "user"}))).await;
         let mut streamed = String::new();
@@ -219,12 +245,7 @@ impl Env {
         })
         .await
         .expect("the turn ends in 60 s");
-        for raw in NOT_ALLOWED {
-            assert!(!streamed.contains(raw), "{streamed}");
-        }
-        let chat = self.chat_of(bot).await;
-        let last = chat.iter().rev().find(|m| m.sender_role == "kwant").expect("a saved reply");
-        (last.text.clone(), meta(last))
+        streamed
     }
 
     async fn last_error(&self, profile: &str) -> Value {
@@ -419,6 +440,41 @@ async fn with_no_other_account_the_chat_says_to_sign_in_again_until_someone_does
     let (reply, _) = env.turn().await;
     assert_eq!(reply.trim(), "hello from fake claude");
     assert_eq!(env.last_error("prf_system_claude").await, Value::Null, "an answered turn forgets the lost sign-in");
+}
+
+#[tokio::test]
+async fn a_sign_in_claude_refuses_moves_the_turn_to_the_next_account() {
+    let env = setup("revoked", &[EngineId::Claude, EngineId::Codex]).await;
+    let (reply, meta) = env.turn().await;
+    assert_eq!(reply.trim(), "hello from fake codex");
+    assert_eq!(meta["ran_on"]["engine"], "codex", "{meta}");
+    assert_eq!(env.last_error("prf_system_claude").await, "auth");
+}
+
+#[tokio::test]
+async fn a_sign_in_claude_refuses_is_named_until_someone_signs_in() {
+    let env = setup("revoked", &[EngineId::Claude]).await;
+    let (reply, meta) = env.turn().await;
+    assert!(reply.contains("Claude on this computer is signed out"), "{reply}");
+    assert_eq!((&meta["gave_up"], &meta["account"]["fix"]), (&json!(true), &json!("sign_in")), "{meta}");
+    assert_eq!(card(env.turn().await.1), claude_here("prf_system_claude"));
+
+    env.check_finds("good").await;
+    assert_eq!(env.turn().await.0.trim(), "hello from fake claude");
+    assert_eq!(env.last_error("prf_system_claude").await, Value::Null, "an answered turn forgets the lost sign-in");
+}
+
+/// Guard: a 401 once a tool ran never runs the work again, here or on the next account.
+#[tokio::test]
+async fn a_sign_in_refused_midway_runs_nothing_again() {
+    let env = setup("revoked-midway", &[EngineId::Claude, EngineId::Codex]).await;
+    let runs = env.login.with_file_name("tool-runs");
+    let _ = std::fs::remove_file(&runs);
+    let streamed = env.send_to(&env.ann).await;
+    assert!(!streamed.contains("hello from fake codex"), "{streamed}");
+    assert_eq!(std::fs::read_to_string(&runs).unwrap(), "ran\n", "the tool ran once");
+    let chat = env.state.db.list_messages(&env.ann, 100).await.unwrap();
+    assert_eq!(chat.iter().filter(|m| m.sender_role == "kwant").count(), 1, "one answer to one message");
 }
 
 /// Guard: a space where no account ever worked is still asked to add one.

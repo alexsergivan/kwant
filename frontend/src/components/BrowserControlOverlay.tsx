@@ -499,8 +499,9 @@ export const BrowserControlOverlay: React.FC<BrowserControlOverlayProps> = ({
               handBack();
             }}
             data-primary={step || handBackQuiet ? undefined : true}
-            className={`shrink-0 inline-flex items-center gap-1.5 h-11 px-3 rounded-[10px] text-ui font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 ${
-              step || handBackQuiet ? 'bg-overlay border border-zinc-700 text-sky-100 hover:bg-zinc-800' : 'bg-sky-600 hover:bg-sky-700 text-white'
+            // The bar is 2 px higher than this button and cuts off a ring around it: the violet one has it inside, in white.
+            className={`shrink-0 inline-flex items-center gap-1.5 h-11 px-3 rounded-[10px] text-ui font-semibold ${
+              step || handBackQuiet ? 'focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 bg-overlay border border-zinc-700 text-sky-100 hover:bg-zinc-800' : 'kw-focus focus-visible:-outline-offset-4 focus-visible:outline-white bg-sky-600 hover:bg-sky-700 text-white'
             }`}
           >
             <Hand size={15} aria-hidden="true" /> Hand back
@@ -527,7 +528,7 @@ export const BrowserControlOverlay: React.FC<BrowserControlOverlayProps> = ({
             )}
           </p>
         ) : step ? (
-          <div className="min-h-[52px] pl-3 pr-2 pb-2 flex items-center gap-2 text-ui leading-[18px]">
+          <div className="min-h-[56px] pl-3 pr-2 pt-1 pb-2 flex items-center gap-2 text-ui leading-[18px]">
             <span role="status" aria-live="polite" className="flex-1 min-w-0 truncate font-semibold text-warn">
               @{botName} {step.need}
             </span>
@@ -536,7 +537,7 @@ export const BrowserControlOverlay: React.FC<BrowserControlOverlayProps> = ({
               onClick={answerStep}
               disabled={stepBusy}
               data-primary
-              className="shrink-0 inline-flex items-center gap-1.5 h-11 px-[14px] rounded-[12px] bg-sky-600 hover:bg-sky-700 text-white text-body font-semibold disabled:opacity-60 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300"
+              className="shrink-0 inline-flex items-center gap-1.5 h-11 px-[14px] rounded-[12px] bg-sky-600 hover:bg-sky-700 text-white text-body font-semibold disabled:opacity-60 kw-focus"
             >
               {stepBusy ? <Loader2 size={14} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <CheckCircle2 size={14} aria-hidden="true" />}
               {step.doneLabel}

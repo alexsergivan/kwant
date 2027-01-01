@@ -105,7 +105,8 @@ impl PartialEq for Awaiting<'_> {
 /// came after the person's last message counts:
 /// 0. a list that gathered several bots' questions into one (`meta.consolidated_asks`, see
 ///    `server::asks`): its bot gets the answer and passes it on;
-/// 1. the newest open `ask_user` question asked since then by one of `members`;
+/// 1. the newest open `ask_user` question asked since then by one of `members`, or the one that
+///    message left open (`server::stage_engine::KEPT_KEY`);
 /// 2. else the last bot message since then, when it is an `ask_user` card or ends by asking
 ///    something (and isn't handing on to a teammate with an @mention).
 ///
@@ -156,9 +157,11 @@ fn awaiting_since<'a>(
         return Some((Awaiting { kwant, question_id: None, card: true, from }, at));
     }
 
+    // A card the person's last message left open waits on, as if asked again after it
+    let kept = from.checked_sub(1).map(|i| meta_of(&recent[i])[crate::server::stage_engine::KEPT_KEY].clone()).unwrap_or_default();
     let asked = open
         .iter()
-        .filter(|q| q.status == "open" && since.is_none_or(|t| q.created_at >= t))
+        .filter(|q| q.status == "open" && (since.is_none_or(|t| q.created_at >= t) || kept == q.id.as_str()))
         .filter_map(|q| member(&q.kwant_id).map(|k| (q.created_at, k, q)))
         .max_by_key(|(at, _, _)| *at);
     if let Some((at, kwant, q)) = asked {
@@ -191,6 +194,13 @@ pub fn asks_the_person(text: &str) -> bool {
 /// The question the last line of `text` asks the person, if it asks one (see [`asks_the_person`]).
 pub fn person_question(text: &str) -> Option<String> {
     questions(last_line(text)).into_iter().rev().find(|q| !is_closer(q)).map(|q| q.trim().to_string())
+}
+
+/// Every question the last line of `text` asks the person, on one line, if it asks any (see
+/// [`asks_the_person`]).
+pub fn person_questions(text: &str) -> Option<String> {
+    let asked: Vec<String> = questions(last_line(text)).into_iter().filter(|q| !is_closer(q)).map(|q| q.trim().to_string()).collect();
+    (!asked.is_empty()).then(|| asked.join(" "))
 }
 
 /// Closing offers that end a finished answer rather than wait for one. Matched on the question
@@ -369,6 +379,24 @@ mod tests {
         assert_eq!(awaiting_answer(&chat, &[], &m).map(|a| a.kwant.id.as_str()), Some("Community"));
     }
 
+    /// review-card-takes-a-question: the person asked something about an open card instead of
+    /// answering it. The card waits on, so what they write next can answer it; a newer one wins.
+    #[test]
+    fn a_card_their_last_message_left_open_still_waits() {
+        let m = members();
+        let mut asked = msg(20, "user", "user", "which ones?");
+        let chat = |asked: Message| [msg(10, "kwant", "Architect", "It found two things."), asked, msg(30, "kwant", "Architect", "The retry and the title.")];
+        let open = [question(5, "Architect", "open"), question(6, "Analyst", "open")];
+        assert_eq!(awaiting_answer(&chat(asked.clone()), &open, &m), None, "an older card alone doesn't");
+        asked.meta = Some(r#"{"kept_card":"q5"}"#.into());
+        let a = awaiting_answer(&chat(asked.clone()), &open, &m).expect("the card waits");
+        assert_eq!((a.kwant.id.as_str(), a.question_id.as_deref(), a.card), ("Architect", Some("q5"), true));
+        let newer = [question(5, "Architect", "open"), question(25, "Analyst", "open")];
+        assert_eq!(awaiting_answer(&chat(asked.clone()), &newer, &m).map(|a| a.kwant.id.as_str()), Some("Analyst"));
+        let closed = [question(5, "Architect", "answered")];
+        assert_eq!(awaiting_answer(&chat(asked), &closed, &m), None);
+    }
+
     /// Two bots asked, the lead gathered both into one list: the answer goes to the lead,
     /// not to whichever card is newest.
     #[test]
@@ -395,6 +423,16 @@ mod tests {
         assert_eq!(person_question("Done.\nWhich city are you in? Anything else?").as_deref(), Some("Which city are you in?"));
         assert_eq!(person_question("Done. Anything else?"), None);
         assert_eq!(person_question("Which week?\nI'll start once you say."), None);
+    }
+
+    #[test]
+    fn every_real_question_of_the_last_line_is_told() {
+        let line = "Which week?\n**Open:** May I publish it? And may I tell the list? Until then it stays a draft. Anything else?";
+        assert_eq!(person_questions(line).as_deref(), Some("**Open:** May I publish it? And may I tell the list?"));
+        for none in ["Done. Anything else?", "Which week?\nI'll start once you say.", "It is at https://example.com/?a=1 now.", ""] {
+            assert_eq!(person_questions(none), None, "{none}");
+            assert!(!asks_the_person(none), "{none}");
+        }
     }
 
     fn after(reply: &str) -> Option<String> {

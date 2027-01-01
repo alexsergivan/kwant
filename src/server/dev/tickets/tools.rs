@@ -613,10 +613,22 @@ impl ToolApprover for BriefApprover {
         self.inner.note(req, decision, approval_id).await
     }
 
+    fn refuses_subagents(&self) -> bool {
+        true
+    }
+
     /// Calls the permission hook would let through on its own (in-folder writes, subagents, web
     /// lookups) come to [`Self::decide`] too, which refuses them.
     async fn tier_gate(&self, req: &ToolApprovalRequest) -> Option<String> {
         (!brief_allows(req)).then(|| "a brief turn only reads".into())
+    }
+
+    async fn always_asks(&self, req: &ToolApprovalRequest) -> bool {
+        self.inner.always_asks(req).await
+    }
+
+    async fn refuses(&self, req: &ToolApprovalRequest) -> bool {
+        !brief_allows(req)
     }
 }
 
@@ -672,6 +684,7 @@ mod tests {
             assert_eq!(a.decide(req("", tool, Some(false))).await, ApprovalOutcome::Denied, "{tool}");
             assert!(a.tier_gate(&req("", tool, Some(false))).await.is_some(), "{tool} reaches decide even when the hook would allow it");
         }
+        assert!(a.refuses_subagents(), "so the prompt names no helper");
         for tool in ["settings_update", "memory_add", "ask_user", "delegate", "task_create", "browser_open", "skill_draft", "settings_get"] {
             assert_eq!(a.decide(req(SELF_SERVER_NAME, tool, None)).await, ApprovalOutcome::Denied, "{tool}");
         }

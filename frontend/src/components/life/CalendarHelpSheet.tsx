@@ -52,13 +52,16 @@ export function CalendarHelpSheet({ phone, onClose, start = 'google' }: { phone:
   const panel = useRef<HTMLDivElement>(null);
   const tabs = useRef<Array<HTMLButtonElement | null>>([]);
 
+  // The newest one, so that a new drawing doesn't run the effect below again: it moves the focus, and gives it back when the sheet closes.
+  const close = useRef(onClose);
+  close.current = onClose;
   useEffect(() => {
     const opener = document.activeElement as HTMLElement | null;
     panel.current?.querySelector<HTMLElement>('[data-sheet-title]')?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
-        onClose();
+        close.current();
         return;
       }
       // Focus stays inside the sheet: Tab from the last control goes to the first, Shift+Tab the other way.
@@ -82,7 +85,7 @@ export function CalendarHelpSheet({ phone, onClose, start = 'google' }: { phone:
       document.removeEventListener('keydown', onKey, true);
       opener?.focus?.();
     };
-  }, [onClose]);
+  }, []);
 
   // Roving tabs: arrows move between Google, iCloud and Outlook.
   const onTabKey = (e: React.KeyboardEvent, i: number) => {
@@ -134,7 +137,7 @@ export function CalendarHelpSheet({ phone, onClose, start = 'google' }: { phone:
               tabIndex={app === a ? 0 : -1}
               onClick={() => setApp(a)}
               onKeyDown={(e) => onTabKey(e, i)}
-              className={`min-h-[44px] rounded-[var(--kw-r-sm)] text-ui font-semibold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus ${
+              className={`min-h-[44px] rounded-[var(--kw-r-sm)] text-ui font-semibold transition-colors kw-focus ${
                 app === a ? 'bg-accent text-on-accent' : 'text-ink2 hover:text-ink'
               }`}
             >

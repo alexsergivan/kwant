@@ -64,7 +64,8 @@
 .tg-field { width: 100%; min-height: 36px; padding: 6px 10px; background: theme('colors.zinc.950'); border: 1px solid theme('colors.zinc.700'); border-radius: 8px; font-size: var(--kw-fs-ui); color: theme('colors.zinc.100'); }
 .tg-field::placeholder { color: theme('colors.zinc.500'); }
 .tg-field:focus { outline: none; border-color: theme('colors.sky.500'); box-shadow: 0 0 0 1px theme('colors.sky.500'); }
-.tg-field.bad { border-color: rgb(var(--kw-bad-rgb)); box-shadow: 0 0 0 1px rgb(var(--kw-bad-rgb)); }
+.tg-field.bad { border-color: rgb(var(--kw-bad-rgb)); box-shadow: none; } /* not deleted: :focus above would add its violet edge */
+.tg-field.bad:focus-visible { outline: 2px solid var(--kw-focus); outline-offset: 2px; }
 .tg-field[type=password] { font-family: 'JetBrains Mono', ui-monospace, monospace; letter-spacing: 1px; }
 
 .tg-pair { display: flex; gap: 20px; align-items: flex-start; }

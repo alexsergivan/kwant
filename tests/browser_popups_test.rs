@@ -34,6 +34,11 @@ const OPENER: &str = "<!doctype html><html><head><title>opener</title></head><bo
 /// The sign-in: a button over all of it posts the answer to the opener and closes the popup.
 const POPUP: &str = "<!doctype html><html><head><title>popup</title></head><body style=margin:0>\
 <button onclick=\"opener.postMessage('ok','*');window.close()\" style='position:fixed;inset:0'>Choose account</button></body></html>";
+/// Two windows, each closed by a click anywhere on it.
+const ONE: &str = "<!doctype html><html><head><title>one</title></head><body style=margin:0>\
+<button onclick=\"window.close()\" style='position:fixed;inset:0'>Close</button></body></html>";
+const TWO: &str = "<!doctype html><html><head><title>two</title></head><body style=margin:0>\
+<button onclick=\"window.close()\" style='position:fixed;inset:0'>Close</button></body></html>";
 
 async fn serve() -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -47,6 +52,8 @@ async fn serve() -> String {
                 let page = match req.split_whitespace().nth(1).unwrap_or("/") {
                     "/opener" => OPENER,
                     "/popup" => POPUP,
+                    "/one" => ONE,
+                    "/two" => TWO,
                     _ => "<!doctype html><title>plain</title>",
                 };
                 let reply = format!("HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}", page.len());
@@ -115,6 +122,91 @@ async fn a_popup_the_page_opens_is_where_the_bots_tools_act_until_it_closes() {
     assert_eq!(title_becomes(&ctrl, "signed in: ok").await, "signed in: ok", "back on the opener once the popup closed, with its answer");
     ctrl.navigate(&format!("{base}/plain")).await.expect("the bot's tools still work on the opener");
     assert_eq!(title_becomes(&ctrl, "plain").await, "plain");
+}
+
+/// The ids of the browser's open pages.
+async fn open_pages(endpoint: &str) -> Vec<String> {
+    let listed: Value = reqwest::get(format!("{endpoint}/json/list")).await.unwrap().json().await.unwrap();
+    listed.as_array().unwrap().iter().filter(|t| t["type"] == "page").map(|t| t["id"].as_str().unwrap().to_string()).collect()
+}
+
+/// Opens `url` in a window from the page `from`, as a click there does, and returns its id. What
+/// Chrome answered to the `window.open` is in the failure, so a refused window is told from a slow one.
+async fn open_window(endpoint: &str, from: &str, url: &str) -> String {
+    let before = open_pages(endpoint).await;
+    let (mut ws, _) = connect_async(format!("{}/devtools/page/{from}", endpoint.replacen("http", "ws", 1))).await.unwrap();
+    let expression = format!("!!window.open('{url}','_blank','width=480,height=600')");
+    let open = json!({"id": 1, "method": "Runtime.evaluate", "params": {"expression": expression, "userGesture": true, "returnByValue": true}});
+    ws.send(WsMessage::Text(open.to_string())).await.unwrap();
+    // a busy runner can take many seconds to make a window
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let answer = tokio::time::timeout_at(deadline, async {
+        loop {
+            let message = ws.next().await.expect("the page's DevTools connection stays open").unwrap();
+            let WsMessage::Text(text) = message else { continue };
+            let reply: Value = serde_json::from_str(&text).unwrap();
+            if reply["id"] == 1 { return reply; }
+        }
+    }).await.unwrap_or_else(|_| panic!("{url} didn't open: no answer to window.open in 30 s"));
+    assert_eq!(answer["result"]["result"]["value"], true, "{url} didn't open: {answer}");
+    while tokio::time::Instant::now() < deadline {
+        if let Some(id) = open_pages(endpoint).await.into_iter().find(|id| !before.contains(id)) { return id; }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("{url} didn't open: window.open said it did, but no new page is listed");
+}
+
+/// The bot's page in a Chrome of its own, with two windows open: the second opened by the first
+/// (`nested`) or by the bot's page too. Chrome names its pages to a new connection sorted by
+/// their random ids, so they are opened until the second is named before the first.
+async fn two_windows_open(profile: &std::path::Path, nested: bool) -> (String, String) {
+    let (endpoint, _) = computer::ensure_local_chrome(profile, true).await.expect("Chrome starts");
+    let base = serve().await;
+    let home = open_pages(&endpoint).await.remove(0);
+    let ctrl = BrowserController::at_endpoint(&endpoint, Some(home.clone()), false);
+    ctrl.navigate(&format!("{base}/opener")).await.unwrap();
+    assert_eq!(title_becomes(&ctrl, "opener").await, "opener");
+    for _ in 0..20 {
+        let one = open_window(&endpoint, &home, &format!("{base}/one")).await;
+        let two = open_window(&endpoint, if nested { &one } else { &home }, &format!("{base}/two")).await;
+        assert_eq!(title_becomes(&ctrl, "two").await, "two", "followed while they open");
+        if two < one { return (endpoint, home); }
+        for id in [two, one] { reqwest::get(format!("{endpoint}/json/close/{id}")).await.unwrap(); }
+        assert_eq!(title_becomes(&ctrl, "opener").await, "opener");
+    }
+    panic!("the second window was never named first");
+}
+
+#[tokio::test]
+async fn after_a_reconnect_a_window_opened_by_a_window_is_in_front_and_closes_one_step_back() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let tmp = tempdir().unwrap();
+    let _chrome = ChromeGuard(tmp.path().join("chrome"));
+    let (endpoint, home) = two_windows_open(&tmp.path().join("chrome"), true).await;
+    let ctrl = BrowserController::at_endpoint(&endpoint, Some(home), false);
+    assert_eq!(title_becomes(&ctrl, "two").await, "two", "a new connection is on the window in front");
+    click(&ctrl).await;
+    assert_eq!(title_becomes(&ctrl, "one").await, "one", "its close goes back to the window that opened it");
+    click(&ctrl).await;
+    assert_eq!(title_becomes(&ctrl, "opener").await, "opener", "and that one's to the bot's page");
+}
+
+#[tokio::test]
+async fn after_a_reconnect_the_newer_of_two_windows_is_in_front() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let tmp = tempdir().unwrap();
+    let _chrome = ChromeGuard(tmp.path().join("chrome"));
+    let (endpoint, home) = two_windows_open(&tmp.path().join("chrome"), false).await;
+    let ctrl = BrowserController::at_endpoint(&endpoint, Some(home), false);
+    assert_eq!(title_becomes(&ctrl, "two").await, "two", "a new connection is on the newer window");
+    click(&ctrl).await;
+    assert_eq!(title_becomes(&ctrl, "one").await, "one", "its close goes back to the older one");
 }
 
 type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;

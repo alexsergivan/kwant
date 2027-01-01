@@ -15,6 +15,11 @@ use super::{
 use crate::server::dev::web_guidance::{PACKAGE, VERSION};
 use std::path::{Path, PathBuf};
 
+mod parts;
+mod steps;
+pub(crate) use parts::starts_another;
+pub use steps::{beyond_steps, remote_beyond, Floored, Runs, UNREADABLE};
+
 /// One word as the shell will pass it on, quotes removed.
 #[derive(Debug, Clone, Default)]
 struct Word {
@@ -30,8 +35,8 @@ struct Word {
 #[derive(Debug, Clone)]
 enum Tok {
     Word(Word),
-    /// `;`, `&&`, `||`, `|`, `&`: the end of one simple command.
-    Sep,
+    /// The end of one simple command: `;`, `|`, `&`, `a` for `&&`, `o` for `||`, or a new line.
+    Sep(char),
     /// `>`, `>>`, `<`, `&>`, `<>`: the next word is a file.
     Redirect,
     /// `>&2`, `2>&1`: no file.
@@ -40,13 +45,21 @@ enum Tok {
 
 type Verdict = Result<(), String>;
 
-/// Splits `command` into words and operators, or says why it can't be read.
+/// Splits `command` into words and operators, or says why it can't be read. More than one line can't
+/// be read; empty lines and lines that are only a comment don't count.
 fn lex(command: &str) -> Result<Vec<Tok>, String> {
+    lex_lines(command, false)
+}
+
+/// [`lex`]; with `lines`, a new line ends a command like `;` does.
+fn lex_lines(command: &str, lines: bool) -> Result<Vec<Tok>, String> {
     let chars: Vec<char> = command.chars().collect();
     let mut toks = Vec::new();
     let mut word = Word::default();
     // Whether `word` has started (an empty quoted string is still a word)
     let mut started = false;
+    // Without `lines`: a line with something in it is over
+    let mut line_over = false;
     let mut i = 0;
     let flush = |toks: &mut Vec<Tok>, word: &mut Word, started: &mut bool| {
         if *started {
@@ -56,10 +69,29 @@ fn lex(command: &str) -> Result<Vec<Tok>, String> {
     };
     while i < chars.len() {
         let c = chars[i];
+        if line_over && !matches!(c, ' ' | '\t' | '\n' | '#') {
+            return Err("it has more than one line".into());
+        }
         match c {
             ' ' | '\t' => flush(&mut toks, &mut word, &mut started),
-            '\n' | '\r' => return Err("it has more than one line".into()),
-            '#' if !started => break, // a comment runs to the end of the line
+            '\n' => {
+                flush(&mut toks, &mut word, &mut started);
+                if lines {
+                    toks.push(Tok::Sep('\n'));
+                } else {
+                    line_over = !toks.is_empty();
+                }
+            }
+            '\r' => return Err("it has more than one line".into()),
+            // A comment ends with its line (a Windows line end too)
+            '#' if !started => {
+                while chars.get(i + 1).is_some_and(|c| !matches!(c, '\n' | '\r')) {
+                    i += 1;
+                }
+                if chars[i + 1..].starts_with(&['\r', '\n']) {
+                    i += 1;
+                }
+            }
             '\'' => {
                 started = true;
                 let end = chars[i + 1..].iter().position(|&c| c == '\'').ok_or("it has an unclosed quote")?;
@@ -96,21 +128,22 @@ fn lex(command: &str) -> Result<Vec<Tok>, String> {
             '(' | ')' | '{' | '}' => return Err("it uses a subshell, a group or a brace expansion".into()),
             ';' => {
                 flush(&mut toks, &mut word, &mut started);
-                toks.push(Tok::Sep);
+                toks.push(Tok::Sep(';'));
             }
             '|' => {
                 flush(&mut toks, &mut word, &mut started);
+                let or = chars.get(i + 1) == Some(&'|');
                 if matches!(chars.get(i + 1), Some('|' | '&')) {
                     i += 1;
                 }
-                toks.push(Tok::Sep);
+                toks.push(Tok::Sep(if or { 'o' } else { '|' }));
             }
             '&' => {
                 flush(&mut toks, &mut word, &mut started);
                 match chars.get(i + 1) {
                     Some('&') => {
                         i += 1;
-                        toks.push(Tok::Sep);
+                        toks.push(Tok::Sep('a'));
                     }
                     Some('>') => {
                         i += 1;
@@ -119,7 +152,7 @@ fn lex(command: &str) -> Result<Vec<Tok>, String> {
                         }
                         toks.push(Tok::Redirect);
                     }
-                    _ => toks.push(Tok::Sep),
+                    _ => toks.push(Tok::Sep('&')),
                 }
             }
             '>' | '<' => {
@@ -147,7 +180,9 @@ fn lex(command: &str) -> Result<Vec<Tok>, String> {
                     while chars.get(j).is_some_and(|c| c.is_ascii_digit() || *c == '-') {
                         j += 1;
                     }
-                    if j == start {
+                    // `>&1x` is a file's name
+                    let ends = chars.get(j).is_none_or(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | ';' | '|' | '&' | '<' | '>'));
+                    if j == start || !ends {
                         return Err("it has a redirect kwnt can't read".into());
                     }
                     toks.push(Tok::Dup);
@@ -186,7 +221,7 @@ pub(crate) fn simple_commands(command: &str) -> Option<Vec<Vec<String>>> {
     while let Some(tok) = toks.next() {
         match tok {
             Tok::Word(w) => commands.last_mut()?.push(w.text),
-            Tok::Sep => commands.push(Vec::new()),
+            Tok::Sep(_) => commands.push(Vec::new()),
             Tok::Redirect => {
                 toks.next();
             }
@@ -207,7 +242,7 @@ pub(crate) fn plain_commands(command: &str) -> Option<Vec<Vec<String>>> {
         match tok {
             Tok::Word(w) if w.glob || w.tilde => return None,
             Tok::Word(w) => commands.last_mut()?.push(w.text),
-            Tok::Sep => commands.push(Vec::new()),
+            Tok::Sep(_) => commands.push(Vec::new()),
             Tok::Redirect => match toks.next() {
                 Some(Tok::Word(target)) if target.text == "/dev/null" => {}
                 _ => return None,
@@ -347,6 +382,13 @@ struct Ctx<'a> {
     /// Judged as on Windows, where an unquoted `\` hides a path ([`escape_hides_the_path`]).
     /// `cfg!(windows)`; tests set it to check the rule on every system.
     windows: bool,
+    /// Set by [`beyond_steps`]: a production step the person's answer covers doesn't ask, and
+    /// everything else that would is noted there.
+    steps: Option<&'a steps::Steps>,
+    /// Set by [`parts::judge`], and always with `steps`: each program gets the rules there too.
+    split: bool,
+    /// What the command reads as its input, when the line holds it (`<<EOF`); with `split` only.
+    fed: Option<String>,
 }
 
 /// A host name lookup, as [`super::fetch_risk::fetch_risk_with`] takes it.
@@ -357,7 +399,8 @@ pub type Resolver = dyn Fn(&str, u16) -> Option<Vec<std::net::IpAddr>>;
 /// (anywhere but a secret place), writes only inside the space's folders, installs only into the
 /// project, fetches only with a public GET, and names no email address, outside web address or
 /// path outside the space. One kwnt can't fully read (`$VAR`, subshells, heredocs) gets a
-/// looser word-by-word look ([`loose_scan`]). Never weaker than kwnt's other checks: a push,
+/// looser word-by-word look ([`loose_scan`]). What passes is then judged part by part
+/// ([`parts::judge`]), so a step that asks alone asks in a longer line too. Never weaker than kwnt's other checks: a push,
 /// a publish, a global install, kwnt's own address and the local network still ask.
 pub fn classify_in(command: &str, places: &Places) -> SmartVerdict {
     classify_in_with(command, places, &super::fetch_risk::system_resolve)
@@ -370,20 +413,27 @@ pub fn classify_in_with(command: &str, places: &Places, resolve: &Resolver) -> S
 
 /// [`classify_in_with`], judged as on Windows or not (tests).
 fn classify_in_on(command: &str, places: &Places, resolve: &Resolver, windows: bool) -> SmartVerdict {
-    let strict = classify_on(command, &places.folder, windows);
-    if matches!(strict, SmartVerdict::Allow(_)) {
-        return strict;
+    let verdict = match classify_on(command, &places.folder, windows) {
+        SmartVerdict::Ask(_) => match check_light(command, places, resolve, 0, windows, None) {
+            Ok(()) => SmartVerdict::Allow("works in the space's folders and does nothing risky".into()),
+            Err(why) => SmartVerdict::Ask(why),
+        },
+        allowed => allowed,
+    };
+    if !verdict.is_allowed() || is_web_guidance_lookup(command) {
+        return verdict;
     }
-    match check_light(command, places, resolve, 0, windows) {
-        Ok(()) => SmartVerdict::Allow("works in the space's folders and does nothing risky".into()),
-        Err(why) => SmartVerdict::Ask(why),
+    let ctx = Ctx { folder: &places.folder, cwd: places.folder.clone(), light: Some(places), reading: false, resolve, depth: 0, windows, steps: None, split: true, fed: None };
+    match parts::judge(command, &ctx) {
+        Ok(()) => verdict,
+        Err(why) => SmartVerdict::Ask(why.replace(parts::UNKNOWN, "$…")),
     }
 }
 
 /// How many `bash -c "…"` levels [`check_light`] reads into.
 const LIGHT_DEPTH: u8 = 3;
 
-fn check_light(command: &str, places: &Places, resolve: &Resolver, depth: u8, windows: bool) -> Verdict {
+fn check_light(command: &str, places: &Places, resolve: &Resolver, depth: u8, windows: bool, steps: Option<&steps::Steps>) -> Verdict {
     if depth >= LIGHT_DEPTH {
         return Err("it nests commands deeper than kwnt reads".into());
     }
@@ -392,9 +442,11 @@ fn check_light(command: &str, places: &Places, resolve: &Resolver, depth: u8, wi
     }
     match lex(command) {
         Ok(toks) => {
-            let ctx = Ctx { folder: &places.folder, cwd: places.folder.clone(), light: Some(places), reading: false, resolve, depth, windows };
+            let ctx = Ctx { folder: &places.folder, cwd: places.folder.clone(), light: Some(places), reading: false, resolve, depth, windows, steps, split: steps.is_some(), fed: None };
             walk(toks, ctx)
         }
+        // Which part is the production step can't be told
+        Err(_) if steps.is_some() => Err(steps::UNREADABLE.into()),
         Err(_) => loose_scan(command, places),
     }
 }
@@ -410,7 +462,7 @@ fn classify_on(command: &str, folder: &Path, windows: bool) -> SmartVerdict {
     if is_web_guidance_lookup(command) {
         return SmartVerdict::Allow(format!("only looks up Modern Web Guidance with the pinned {PACKAGE}@{VERSION}"));
     }
-    match check(command, folder, windows) {
+    match check(command, folder, windows, None) {
         Ok(()) => SmartVerdict::Allow("runs inside the bot's folder and does nothing risky".into()),
         Err(why) => SmartVerdict::Ask(why),
     }
@@ -462,10 +514,68 @@ const GIT_READS: &[&str] = &[
 /// that writes a file or runs a program, there are no `VAR=` assignments, and output goes nowhere
 /// but `/dev/null`. Anything else is `false` (and goes on to ask).
 pub fn reads_only(command: &str, folder: &Path) -> bool {
-    if check(command, folder, cfg!(windows)).is_err() {
+    !command.trim().is_empty() && lex_lines(command, true).is_ok_and(|toks| every_command(toks, folder, folder, simple_reads_only))
+}
+
+/// Whether `command`, run in `cwd`, only looks at things inside `folder` (both canonical):
+/// [`reads_only`] and a few more commands claude runs without a question of its own (`sed -n 1,80p a.rs`,
+/// `find . -name x`, `git branch`; seen with claude 2.1.358). For claude's hook alone, so it brings no
+/// question about those.
+pub fn looks_only(command: &str, folder: &Path, cwd: &Path) -> bool {
+    let Ok(toks) = lex_lines(command, true) else { return false };
+    !command.trim().is_empty() && cd_holds(&toks, cwd) && every_command(toks, folder, cwd, |words| !may_do_more(words) && (simple_reads_only(words) || simple_looks_only(words)))
+}
+
+/// Whether the commands after a `cd` surely run where it goes: it is the first and only one, names one folder that
+/// is there (with no `..` after a name, which bash reads without following links), `&&`, `;` or a new line follows
+/// it, and nothing runs in the background.
+fn cd_holds(toks: &[Tok], cwd: &Path) -> bool {
+    let commands: Vec<&[Tok]> = toks.split_inclusive(|t| matches!(t, Tok::Sep(_))).filter(|c| matches!(c[0], Tok::Word(_) | Tok::Redirect | Tok::Dup)).collect();
+    let moves = |c: &&[Tok]| c.iter().find_map(|t| if let Tok::Word(w) = t { Some(w.text == "cd") } else { None }).unwrap_or(false);
+    match commands.iter().filter(|c| moves(c)).count() {
+        0 => true,
+        1 => {
+            matches!(commands[0], [Tok::Word(_), Tok::Word(to), rest @ ..] if plain_step(&to.text) && cwd.join(&to.text).is_dir() && matches!(rest, [] | [Tok::Sep('a' | ';' | '\n')]))
+                && moves(&commands[0])
+                && !toks.iter().any(|t| matches!(t, Tok::Sep('&')))
+        }
+        _ => false,
+    }
+}
+
+/// Whether `dir` has no `..` after a folder's name.
+fn plain_step(dir: &str) -> bool {
+    let mut named = false;
+    Path::new(dir).components().all(|c| match c {
+        std::path::Component::ParentDir => !named,
+        std::path::Component::Normal(_) => {
+            named = true;
+            true
+        }
+        _ => true,
+    })
+}
+
+/// An option with which one of these commands does more than look (git also takes the start of its name).
+fn may_do_more(words: &[Word]) -> bool {
+    let Some(first) = words.first() else { return false };
+    let args = || words[1..].iter().map(|w| w.text.as_str());
+    let short = |c: char| args().any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains(c));
+    match first.text.as_str() {
+        "printf" | "test" | "[" => args().any(|a| a.starts_with("-v") || a.starts_with("-R")),
+        "grep" | "egrep" | "fgrep" => short('R') || args().any(|a| a.starts_with("--de")),
+        "rg" => short('L') || args().any(|a| a == "--follow"),
+        "git" => args().any(|a| a.starts_with("--op")),
+        _ => false,
+    }
+}
+
+/// Whether the command read as `toks`, run in `cwd`, passes [`check`], sends its output nowhere but `/dev/null`, and
+/// each of its simple commands is `fine`.
+fn every_command(toks: Vec<Tok>, folder: &Path, cwd: &Path, fine: impl Fn(&[Word]) -> bool) -> bool {
+    if check_from(toks.clone(), folder, cwd, cfg!(windows), None).is_err() {
         return false;
     }
-    let Ok(toks) = lex(command) else { return false };
     let mut simple: Vec<Word> = Vec::new();
     let mut iter = toks.into_iter();
     while let Some(tok) = iter.next() {
@@ -476,14 +586,33 @@ pub fn reads_only(command: &str, folder: &Path) -> bool {
                 Some(Tok::Word(target)) if target.text == "/dev/null" => {}
                 _ => return false,
             },
-            Tok::Sep => {
-                if !simple_reads_only(&std::mem::take(&mut simple)) {
+            Tok::Sep(_) => {
+                if !fine(&std::mem::take(&mut simple)) {
                     return false;
                 }
             }
         }
     }
-    simple_reads_only(&simple)
+    fine(&simple)
+}
+
+/// One command of [`looks_only`] that [`simple_reads_only`] leaves out.
+fn simple_looks_only(words: &[Word]) -> bool {
+    let Some(first) = words.first() else { return true };
+    let args: Vec<&str> = words[1..].iter().map(|w| w.text.as_str()).collect();
+    match first.text.as_str() {
+        // `check` refused what runs, deletes or writes (`-exec`, `-delete`, `-fprint`, a script's `w`)
+        "find" => true,
+        "sed" => light_reads(words),
+        "sort" => !args.iter().any(|a| a.starts_with("--o") || (a.starts_with('-') && !a.starts_with("--") && a.contains('o'))),
+        "uniq" => args.iter().all(|a| a.starts_with('-')),
+        "sleep" | "seq" | "expr" | "uname" | "whoami" | "id" | "base64" => true,
+        "git" => matches!(
+            args.as_slice(),
+            ["branch"] | ["branch", "-a" | "-r" | "-v" | "-vv" | "--show-current"] | ["remote"] | ["remote", "-v"] | ["stash" | "worktree", "list"] | ["tag"]
+        ),
+        _ => false,
+    }
 }
 
 /// One command of [`reads_only`]; an empty one (after a trailing `;`) reads nothing.
@@ -505,13 +634,254 @@ fn simple_reads_only(words: &[Word]) -> bool {
     GIT_READS.contains(&sub.text.as_str()) && !words[2..].iter().any(writes)
 }
 
-fn check(command: &str, folder: &Path, windows: bool) -> Verdict {
+/// Programs that only change the files they name: none of their options runs another program that
+/// [`check`] lets through. Not `git`, whose changes run the repository's hooks.
+const CHANGES_FILES: &[&str] = &["mkdir", "rmdir", "touch", "cp", "mv", "rm", "tee", "sort", "uniq", "sed"];
+
+/// Whether all `command` can do is read, and change files inside `folder`, where it runs. Far
+/// stricter than [`classify`] (which it must pass first): that also lets a program run whose own
+/// code kwnt can't see (`cargo test`, `npm install`, `git commit`, a script), and such a program can
+/// do anything. Here every program is one in [`CHANGES_FILES`] or only reads ([`reads_only`]).
+pub fn changes_only_inside(command: &str, folder: &Path) -> bool {
+    if check(command, folder, cfg!(windows), None).is_err() {
+        return false;
+    }
+    let Ok(toks) = lex(command) else { return false };
+    let known = simple_changes_files;
+    let mut simple: Vec<Word> = Vec::new();
+    let mut toks = toks.into_iter();
+    while let Some(tok) = toks.next() {
+        match tok {
+            Tok::Word(w) => simple.push(w),
+            Tok::Dup => {}
+            // `check` found its file inside the folder
+            Tok::Redirect => {
+                toks.next();
+            }
+            Tok::Sep(_) => {
+                if !known(&std::mem::take(&mut simple)) {
+                    return false;
+                }
+            }
+        }
+    }
+    known(&simple)
+}
+
+/// One command of [`changes_only_inside`].
+fn simple_changes_files(words: &[Word]) -> bool {
+    words.first().is_some_and(|w| CHANGES_FILES.contains(&w.text.as_str())) || simple_reads_only(words)
+}
+
+/// What [`project_command`] knows of a program. Any other option makes the command unknown: it may
+/// start another program (`go test -exec`) or lead out of the folder (`npm --prefix`).
+#[derive(Clone, Copy)]
+struct Known {
+    flags: &'static [&'static str],
+    /// Take a value that names no file, in the next word or after `=`.
+    values: &'static [&'static str],
+    /// Take a file or folder, which has to be inside.
+    paths: &'static [&'static str],
+    rest: Rest,
+}
+
+/// What the words that aren't options may be.
+#[derive(Clone, Copy, PartialEq)]
+enum Rest {
+    Nothing,
+    /// Files and folders inside, or names of tests.
+    Inside,
+    /// The same, but Go code of the project: `./...`, not a package by its import path.
+    GoCode,
+}
+
+const CARGO: Known = Known {
+    flags: &[
+        "--all", "--workspace", "--all-targets", "--all-features", "--no-default-features", "--release", "-r", "--lib", "--bins", "--tests",
+        "--examples", "--benches", "--doc", "--locked", "--offline", "--frozen", "--no-run", "--no-fail-fast", "--keep-going", "--no-deps", "-q",
+        "--quiet", "-v", "-vv", "--verbose",
+    ],
+    values: &["-p", "--package", "--exclude", "-F", "--features", "--test", "--bin", "--example", "--bench", "--profile", "-j", "--jobs", "--color", "--message-format"],
+    paths: &["--manifest-path", "--target-dir"],
+    rest: Rest::Nothing,
+};
+const CARGO_TEST: Known = Known { rest: Rest::Inside, ..CARGO };
+const CARGO_FMT: Known = Known { flags: &["--all", "--check"], values: &["-p", "--package"], paths: &["--manifest-path"], rest: Rest::Nothing };
+/// After `--`: what `cargo test`, `clippy` and `fmt` hand to the program they start.
+const TEST_BINARY: Known = Known {
+    flags: &["--nocapture", "--no-capture", "--ignored", "--include-ignored", "--exact", "--show-output", "-q", "--quiet"],
+    values: &["--skip", "--test-threads", "--color"],
+    paths: &[],
+    rest: Rest::Inside,
+};
+const LINTS: Known = Known { flags: &[], values: &["-D", "--deny", "-W", "--warn", "-A", "--allow", "-F", "--forbid"], paths: &[], rest: Rest::Nothing };
+const FMT_CHECK: Known = Known { flags: &["--check"], values: &[], paths: &[], rest: Rest::Nothing };
+const GO: Known = Known {
+    flags: &["-v", "-race", "-short", "-cover", "-failfast", "-json", "-benchmem"],
+    values: &["-run", "-skip", "-count", "-timeout", "-tags", "-bench", "-parallel", "-p"],
+    paths: &["-o", "-coverprofile"],
+    rest: Rest::GoCode,
+};
+const PYTEST: Known = Known {
+    flags: &["-q", "-qq", "-v", "-vv", "-x", "-s", "-l", "-ra", "-rA", "--lf", "--ff", "--quiet", "--verbose", "--exitfirst", "--collect-only", "--no-header"],
+    values: &["-k", "-m", "-n", "--maxfail", "--tb", "--durations"],
+    paths: &["--rootdir", "--junitxml"],
+    rest: Rest::Inside,
+};
+const TSC: Known = Known {
+    flags: &["--noEmit", "-b", "--build", "--pretty", "--strict", "--skipLibCheck", "--incremental"],
+    values: &[],
+    paths: &["-p", "--project", "--outDir"],
+    rest: Rest::Inside,
+};
+const ESLINT: Known = Known {
+    flags: &["--fix", "--quiet", "--cache", "--no-error-on-unmatched-pattern"],
+    values: &["--ext", "--max-warnings"],
+    paths: &["-o", "--output-file"],
+    rest: Rest::Inside,
+};
+const PRETTIER: Known = Known {
+    flags: &["-w", "--write", "-c", "--check", "-l", "--list-different", "-u", "--ignore-unknown", "--cache"],
+    values: &["--log-level"],
+    paths: &[],
+    rest: Rest::Inside,
+};
+/// No package by name: that one is new to the project ([`new_package_in`]).
+const INSTALL: Known = Known {
+    flags: &["-s", "--silent", "--no-audit", "--no-fund", "--offline", "--prefer-offline", "--frozen-lockfile", "--immutable", "--ignore-scripts", "--legacy-peer-deps"],
+    values: &[],
+    paths: &[],
+    rest: Rest::Nothing,
+};
+/// Nothing is handed on to the script: kwnt can't tell what it does with it.
+const PACKAGE_SCRIPT: Known = Known { flags: &["-s", "--silent"], values: &[], paths: &[], rest: Rest::Nothing };
+const GIT_ADD: Known = Known {
+    flags: &["-A", "--all", "-u", "--update", "-v", "--verbose", "-n", "--dry-run", "-f", "--force", "-N", "--intent-to-add"],
+    values: &[],
+    paths: &[],
+    rest: Rest::Inside,
+};
+const GIT_COMMIT: Known = Known {
+    flags: &["-a", "--all", "-q", "--quiet", "-v", "--verbose", "-s", "--signoff", "-n", "--no-verify", "--amend", "--no-edit", "--allow-empty"],
+    values: &["-m", "-am", "-qm", "-sm", "-qam", "-aqm", "--message", "--author", "--date"],
+    paths: &["-F", "--file"],
+    rest: Rest::Inside,
+};
+/// After `--` of git.
+const FILES: Known = Known { flags: &[], values: &[], paths: &[], rest: Rest::Inside };
+/// The scripts of a project that `npm run` and the like may run, by their exact name.
+const SCRIPTS: &[&str] = &["test", "lint", "typecheck", "check", "format", "build"];
+
+/// Whether `words` are one of the few commands a bot repeats many times while it works on a project:
+/// build, check, test, lint and format it, install what it lists, commit. A fixed list.
+fn project_command(words: &[Word], ctx: &Ctx) -> bool {
+    let exact = |i: usize| words.get(i).filter(|w| !w.glob && !w.tilde && !w.escaped).map_or("", |w| w.text.as_str());
+    // How many words name the command, what is known of the rest, and of what follows `--`
+    let (named, known, handed_on) = match [exact(0), exact(1)] {
+        ["pytest", _] => (1, PYTEST, None),
+        ["tsc", _] => (1, TSC, None),
+        ["eslint", _] => (1, ESLINT, None),
+        ["prettier", _] => (1, PRETTIER, None),
+        ["cargo", "build" | "check"] => (2, CARGO, None),
+        ["cargo", "clippy"] => (2, CARGO, Some(LINTS)),
+        ["cargo", "fmt"] => (2, CARGO_FMT, Some(FMT_CHECK)),
+        ["cargo", "test"] => (2, CARGO_TEST, Some(TEST_BINARY)),
+        ["cargo", "nextest"] if exact(2) == "run" => (3, CARGO_TEST, Some(TEST_BINARY)),
+        ["go", "build" | "test" | "vet"] => (2, GO, None),
+        // `yarn ci` would run a script of that name
+        ["npm" | "pnpm" | "yarn", "install"] | ["npm" | "pnpm", "ci"] => (2, INSTALL, None),
+        ["npm" | "pnpm" | "yarn", "test"] => (2, PACKAGE_SCRIPT, None),
+        ["npm" | "pnpm" | "yarn", "run"] if SCRIPTS.contains(&exact(2)) => (3, PACKAGE_SCRIPT, None),
+        ["git", "add"] => (2, GIT_ADD, Some(FILES)),
+        ["git", "commit"] => (2, GIT_COMMIT, Some(FILES)),
+        _ => return false,
+    };
+    let args = &words[named..];
+    // With no message git starts the person's editor
+    let says = |w: &Word| ["--no-edit", "-F"].contains(&w.text.as_str()) || w.text.starts_with("--message") || w.text.starts_with("--file") || w.text.starts_with('-') && !w.text.starts_with("--") && w.text.ends_with('m');
+    if exact(0) == "git" && exact(1) == "commit" && !args.iter().any(says) {
+        return false;
+    }
+    match args.iter().position(|w| w.text == "--") {
+        None => only_known(args, &known, ctx),
+        Some(i) => only_known(&args[..i], &known, ctx) && handed_on.is_some_and(|k| only_known(&args[i + 1..], &k, ctx)),
+    }
+}
+
+/// Whether every one of `args` is in `known`, and every file they name is inside the folder.
+fn only_known(args: &[Word], known: &Known, ctx: &Ctx) -> bool {
+    let value = |w: &Word| !w.glob && !w.tilde && !w.text.is_empty() && !w.text.starts_with('-');
+    // Not `@options.txt` (options from a file) or git's `:/` (from the top of its repository)
+    let inside = |w: &Word| {
+        // pytest's `tests/a.py::test_x`
+        let file = Word { text: w.text.split("::").next().unwrap_or_default().to_string(), ..w.clone() };
+        !w.text.is_empty() && !w.text.starts_with(['-', '@', ':']) && !w.text.contains("://") && path_inside(&as_path(&file), ctx).is_ok()
+    };
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let text = arg.text.as_str();
+        let fits = if !text.starts_with('-') {
+            let project = text.starts_with('.') || text.ends_with(".go");
+            known.rest != Rest::Nothing && inside(arg) && (known.rest != Rest::GoCode || project)
+        } else if known.flags.contains(&text) {
+            true
+        } else {
+            let (name, given) = text.split_once('=').map_or((text, None), |(name, v)| (name, Some(Word { text: v.to_string(), ..arg.clone() })));
+            let (free, path) = (known.values.contains(&name), known.paths.contains(&name));
+            (free || path) && given.or_else(|| args.next().cloned()).is_some_and(|v| value(&v) && (free || inside(&v)))
+        };
+        if !fits {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether `command` only changes files inside `folder`, as in [`changes_only_inside`], or also runs
+/// the project's own everyday commands there ([`project_command`]). Those run code kwnt can't see
+/// (tests, install scripts, commit hooks), and that code could do more. They pass because a bot runs
+/// them again and again within one turn anyway. Nothing in front of them (`VAR=x`, `time`).
+pub fn works_only_inside(command: &str, folder: &Path) -> bool {
+    let Ok(toks) = lex(command) else { return false };
+    let no_lookup = |_: &str, _: u16| None;
+    let mut ctx = Ctx { folder, cwd: folder.to_path_buf(), light: None, reading: false, resolve: &no_lookup, depth: 0, windows: cfg!(windows), steps: None, split: false, fed: None };
+    let mut simple: Vec<Word> = Vec::new();
+    let mut toks = toks.into_iter();
+    let mut any = false;
+    loop {
+        match toks.next() {
+            Some(Tok::Word(w)) => simple.push(w),
+            Some(Tok::Dup) => {}
+            Some(Tok::Redirect) => match toks.next() {
+                Some(Tok::Word(file)) if path_inside(&file, &ctx).is_ok() => {}
+                _ => return false,
+            },
+            end @ (Some(Tok::Sep(_)) | None) => {
+                let words = std::mem::take(&mut simple);
+                any |= !words.is_empty();
+                // The second also follows a `cd`
+                if !project_command(&words, &ctx) && !(simple_changes_files(&words) && simple_command(&words, &mut ctx).is_ok()) {
+                    return false;
+                }
+                if end.is_none() {
+                    return any;
+                }
+            }
+        }
+    }
+}
+
+fn check(command: &str, folder: &Path, windows: bool, steps: Option<&steps::Steps>) -> Verdict {
     if command.trim().is_empty() {
         return Err("the command is empty".into());
     }
-    let toks = lex(command)?;
+    check_from(lex(command)?, folder, folder, windows, steps)
+}
+
+/// [`check`] of a command, read as `toks`, that starts in `cwd`.
+fn check_from(toks: Vec<Tok>, folder: &Path, cwd: &Path, windows: bool, steps: Option<&steps::Steps>) -> Verdict {
     let no_lookup = |_: &str, _: u16| None;
-    let ctx = Ctx { folder, cwd: folder.to_path_buf(), light: None, reading: false, resolve: &no_lookup, depth: 0, windows };
+    let ctx = Ctx { folder, cwd: cwd.to_path_buf(), light: None, reading: false, resolve: &no_lookup, depth: 0, windows, steps, split: steps.is_some(), fed: None };
     walk(toks, ctx)
 }
 
@@ -527,19 +897,22 @@ fn walk(toks: Vec<Tok>, mut ctx: Ctx) -> Verdict {
                 Some(Tok::Word(target)) => {
                     // A redirect counts as a write, `<` too: kwnt doesn't tell them apart
                     ctx.reading = false;
-                    path_inside(&target, &ctx).map_err(|why| match ctx.light {
+                    let file = path_inside(&target, &ctx).map_err(|why| match ctx.light {
                         Some(_) => why,
                         None => "it writes or reads a file outside the bot's folder".to_string(),
-                    })?
+                    });
+                    steps::noted(file, ctx.steps)?
                 }
                 _ => return Err("it has a redirect kwnt can't read".into()),
             },
-            Tok::Sep => {
-                simple_command(&std::mem::take(&mut simple), &mut ctx)?;
+            Tok::Sep(_) => {
+                let judged = simple_command(&std::mem::take(&mut simple), &mut ctx);
+                steps::noted(judged, ctx.steps)?;
             }
         }
     }
-    simple_command(&simple, &mut ctx)
+    let judged = simple_command(&simple, &mut ctx);
+    steps::noted(judged, ctx.steps)
 }
 
 /// One command with its arguments (redirects already checked). A `cd` moves `ctx.cwd` for the
@@ -547,6 +920,9 @@ fn walk(toks: Vec<Tok>, mut ctx: Ctx) -> Verdict {
 fn simple_command(words: &[Word], ctx: &mut Ctx) -> Verdict {
     let mut rest = words;
     ctx.reading = false;
+    if let Some(steps) = ctx.steps {
+        steps.sets(words);
+    }
     // Leading `VAR=value` assignments
     while let Some((name, _)) = rest.first().and_then(|w| assignment(&w.text)) {
         if !var_allowed(name, ctx) {
@@ -560,6 +936,7 @@ fn simple_command(words: &[Word], ctx: &mut Ctx) -> Verdict {
         return Ok(());
     }
     ctx.reading = ctx.light.is_some() && light_reads(rest);
+    let lost = ctx.steps.is_some_and(|s| s.lost());
     program(rest, ctx)?;
     if matches!(rest[0].text.as_str(), "cd" | "pushd") {
         if let Some(dir) = rest[1..].iter().find(|a| !a.text.starts_with('-')) {
@@ -568,7 +945,12 @@ fn simple_command(words: &[Word], ctx: &mut Ctx) -> Verdict {
                 _ => Some(ctx.cwd.join(&dir.text)),
             };
             match target.and_then(|t| t.canonicalize().ok()) {
-                Some(real) => ctx.cwd = real,
+                Some(real) => {
+                    ctx.cwd = real;
+                    if let Some(steps) = ctx.steps {
+                        steps.followed(lost);
+                    }
+                }
                 // Later commands would be judged in the wrong folder
                 None if ctx.light.is_some() => return Err("kwnt can't tell which folder it moves to".into()),
                 None => {}
@@ -623,8 +1005,21 @@ pub(crate) fn assignment(text: &str) -> Option<(&str, ())> {
     ((first.is_ascii_alphabetic() || first == '_') && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')).then_some((name, ()))
 }
 
-/// Judges `words[0]` run with `words[1..]`.
+/// Judges `words[0]` run with `words[1..]`. With [`Ctx::steps`], a production step the answer
+/// covers is fine too.
 fn program(words: &[Word], ctx: &Ctx) -> Verdict {
+    match ctx.steps.map(|s| s.covers(words, ctx)) {
+        // A step the card doesn't name asks, also where the rules below would let it go
+        Some(Err(why)) => Err(why),
+        Some(Ok(true)) => Ok(()),
+        _ => {
+            program_alone(words, ctx)?;
+            if ctx.split { parts::more(words, ctx) } else { Ok(()) }
+        }
+    }
+}
+
+fn program_alone(words: &[Word], ctx: &Ctx) -> Verdict {
     let cmd = &words[0];
     let args = &words[1..];
     if cmd.glob || cmd.tilde {
@@ -757,8 +1152,8 @@ fn program(words: &[Word], ctx: &Ctx) -> Verdict {
             all_paths_inside(args, ctx)
         }
         "grep" | "egrep" | "fgrep" | "rg" | "ag" | "ack" => search(name, args, ctx),
-        "sed" => sed(args, ctx),
-        "awk" | "gawk" | "mawk" | "nawk" => awk(args, ctx),
+        "sed" => sed(&parts::filled_in(args), ctx),
+        "awk" | "gawk" | "mawk" | "nawk" => awk(&parts::filled_in(args), ctx),
         "tar" | "gtar" | "bsdtar" => tar(args, ctx),
         "rm" => rm(args, ctx),
         "cd" | "pushd" => match args.iter().find(|a| !a.text.starts_with('-') || a.text == "-") {
@@ -771,6 +1166,8 @@ fn program(words: &[Word], ctx: &Ctx) -> Verdict {
         },
         // Options of otherwise plain tools that run another program
         "sort" if args.iter().any(|a| a.text.starts_with("--compress-program")) => Err("`sort --compress-program` runs another program".into()),
+        "printf" if args.first().is_some_and(|a| a.text.starts_with("-v")) => Err("`printf -v` sets a variable".into()),
+        "test" | "[" if args.iter().any(|a| matches!(a.text.as_str(), "-v" | "-R")) => Err(format!("`{name}` looks at a variable")),
         "zip" if args.iter().any(|a| a.text.starts_with("--unzip-command") || (a.text.starts_with("-T") && a.text.contains("TT"))) => {
             Err("`zip -TT` runs another program".into())
         }
@@ -872,6 +1269,11 @@ fn wrapped(name: &str, args: &[Word], flags: &[&str], valued: &[&str], positiona
 
 /// `python x.py` runs a file kwnt can place; `python -c …` or code on stdin it can't judge.
 fn interpreter(name: &str, args: &[Word], ctx: &Ctx) -> Verdict {
+    // Only says its version. Not `python -v`, which reads code
+    let version = |t: &str| t == "--version" || t == if name.starts_with("python") { "-V" } else { "-v" };
+    if ctx.light.is_some() && matches!(args, [a] if version(&a.text)) {
+        return Ok(());
+    }
     let inline = args.iter().any(|a| {
         let t = a.text.as_str();
         match name {
@@ -897,7 +1299,8 @@ fn interpreter(name: &str, args: &[Word], ctx: &Ctx) -> Verdict {
             return script_args(name, args, ctx);
         }
     }
-    if !args.iter().any(|a| !a.text.starts_with('-')) {
+    // Code the line itself holds was looked at with it
+    if ctx.fed.is_none() && !args.iter().any(|a| !a.text.starts_with('-')) {
         return Err(format!("`{name}` reads code kwnt can't see"));
     }
     script_args(name, args, ctx)
@@ -1064,7 +1467,8 @@ fn git(args: &[Word], ctx: &Ctx) -> Verdict {
     // Options that make git run a command it is given
     let runs = |a: &Word| {
         let t = a.text.as_str();
-        let long = |o: &str| t == o || t.starts_with(&format!("{o}="));
+        // git also takes the start of a long option's name
+        let long = |o: &str| t.split('=').next().is_some_and(|name| name.len() > 3 && o.starts_with(name));
         let short = |c: char| t.starts_with('-') && !t.starts_with("--") && t[1..].contains(c);
         long("--exec")
             || long("--upload-pack")
@@ -1073,7 +1477,8 @@ fn git(args: &[Word], ctx: &Ctx) -> Verdict {
             || long("--extcmd")
             || long("--config")
             || long("--template")
-            || t.contains("::")
+            // An address (`ext::sh …`); elsewhere `std::string` in a message
+            || (t.contains("::") && (ctx.light.is_none() || matches!(sub, "clone" | "fetch" | "pull" | "ls-remote" | "remote" | "submodule" | "config")))
             || match sub {
                 "rebase" => short('x'),
                 "clone" | "fetch" | "pull" => short('u') || short('c'),
@@ -2065,7 +2470,12 @@ fn shell_inline(name: &str, args: &[Word], ctx: &Ctx) -> Verdict {
         return Err(format!("`{name}` reads commands kwnt can't see"));
     }
     let script = args.get(i).ok_or_else(|| format!("`{name} -c` has no command"))?;
-    check_light(&script.text, places, ctx.resolve, ctx.depth + 1, ctx.windows)?;
+    let read = || check_light(&script.text, places, ctx.resolve, ctx.depth + 1, ctx.windows, ctx.steps);
+    ctx.steps.map_or_else(read, |s| s.inside(read))?;
+    // With `steps`, `read` had these rules already, but from the bot's own folder
+    if ctx.split && (ctx.steps.is_none() || ctx.cwd != places.folder) {
+        parts::judge(&script.text, &Ctx { depth: ctx.depth + 1, ..ctx.clone() })?;
+    }
     script_args(name, &args[i + 1..], ctx)
 }
 
@@ -2273,7 +2683,8 @@ fn light_path(word: &Word, ctx: &Ctx, places: &Places) -> Verdict {
     // path's text can hold a `?` of its own before the wildcard (Windows' `\\?\C:\` prefix,
     // or a folder named `a?b`), and a folder of "." would be judged from kwnt's own folder
     let dir_text = glob_dir(candidate);
-    let after = &candidate[dir_text.len().min(candidate.len())..];
+    // The folder can be a `.` the word doesn't have, and its first letter longer than that
+    let after = candidate.get(dir_text.len()..).unwrap_or(candidate);
     if after.starts_with('.') || after.split('/').any(|p| p == ".." || p.starts_with('.')) {
         return Err("its wildcard could match hidden files, which can hold passwords or keys".into());
     }
@@ -3293,6 +3704,102 @@ mod tests {
         }
     }
 
+    /// A comment changes nothing about the command below it.
+    #[test]
+    fn a_comment_above_a_command_changes_no_answer() {
+        let (_tmp, ws) = folder();
+        let places = Places::around(&ws);
+        let no_lookup = |_: &str, _: u16| None;
+        for cmd in ALLOWED.iter().chain(ASKED).filter(|c| !c.is_empty()) {
+            for above in ["# A look\n", "#\n\n  # Two of them\n", "# A Windows line\r\n"] {
+                let with = format!("{above}{cmd}");
+                assert_eq!(classify(&with, &ws), classify(cmd, &ws), "{with:?}");
+                assert_eq!(reads_only(&with, &ws), reads_only(cmd, &ws), "{with:?}");
+                assert_eq!(simple_commands(&with), simple_commands(cmd), "{with:?}");
+                assert_eq!(plain_commands(&with), plain_commands(cmd), "{with:?}");
+                // A command kwnt can't fully read is judged word by word, the comment's words too
+                if lex(cmd).is_ok() {
+                    assert_eq!(classify_in_with(&with, &places, &no_lookup), classify_in_with(cmd, &places, &no_lookup), "{with:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_comment_ends_with_its_line() {
+        let (_tmp, ws) = folder();
+        let places = Places::around(&ws);
+        for cmd in [
+            "ls # all\ntouch ../a",
+            "ls;# all\ntouch ../a",
+            "ls | # all\ntouch ../a",
+            "ls && # all\ntouch ../a",
+            "# all \\\ntouch ../a",
+            "# all\r\ntouch ../a",
+            "# all\rtouch ../a",
+            "ls # it's all\n# 'more'\ntouch ../a",
+        ] {
+            assert!(!reads_only(cmd, &ws), "{cmd:?} is more than a read");
+            assert!(!classify(cmd, &ws).is_allowed(), "{cmd:?} asks");
+            assert!(!classify_in(cmd, &places).is_allowed(), "{cmd:?} asks");
+        }
+        for cmd in ["ls # all of it", "ls #", "# The list\nls -la", "ls # all\ncat src/a.rs", "# a\nls\n\n# b\ncat src/a.rs\n", "cd src\nls"] {
+            assert!(reads_only(cmd, &ws), "{cmd:?} only reads");
+        }
+        for cmd in ["ls\ntouch a", "ls # a\ntouch a", "# a\n# b\ntouch a", "ls >\na", ""] {
+            assert!(!reads_only(cmd, &ws), "{cmd:?} isn't only a read");
+        }
+        for cmd in ["# Run the tests\nnpm test", "# Build\nnpm run build && ls dist\n", "ls # a\nnpm test"] {
+            assert!(classify_in(cmd, &places).is_allowed(), "{cmd:?} runs");
+        }
+    }
+
+    #[test]
+    fn a_hash_inside_a_word_is_no_comment() {
+        let (_tmp, ws) = folder();
+        for cmd in ["ls a#b; touch ../a", "ls ''#; touch ../a", "ls '#'; touch ../a", "ls \\#; touch ../a", "ls >&1#a; touch ../a", "ls 2>&1#a; touch ../a"] {
+            assert!(!reads_only(cmd, &ws), "{cmd} is more than a read");
+            assert!(!classify(cmd, &ws).is_allowed(), "{cmd} asks");
+        }
+        for cmd in ["ls 2>&1 # all", "ls 2>&1; pwd", "ls 2>&1|head", "ls 2>&1\npwd", "ls >/dev/null 2>&1", "ls 2>&-"] {
+            assert!(reads_only(cmd, &ws), "{cmd:?} only reads");
+        }
+    }
+
+    #[test]
+    fn options_that_do_more_than_look_ask() {
+        let (_tmp, ws) = folder();
+        for cmd in ["git grep --open=less a", "git grep --op less a", "printf -v a b", "printf -va b", "test -v a", "[ ! -v a ]"] {
+            assert!(!reads_only(cmd, &ws), "{cmd} is more than a read");
+            assert!(!classify(cmd, &ws).is_allowed(), "{cmd} asks");
+        }
+        for cmd in ["git grep --only-matching a", "git grep -n a", "git log --oneline", "printf '%s' -v", "test -f a", "test -n a"] {
+            assert!(reads_only(cmd, &ws), "{cmd} only reads");
+        }
+    }
+
+    #[test]
+    fn looks_only_adds_the_looks_claude_makes_by_itself() {
+        let (_tmp, ws) = folder();
+        for cmd in [
+            "ls -la", "sed -n 1,80p src/a.rs", "cd src && sed -n '/a/,/b/p' a.rs | head -5", "find . -name '*.rs' | sort | uniq -c", "git branch -a",
+            "git stash list; git remote -v", "sleep 5; tail -3 a.log", "# The list\nls -la", "ls # all\ncat src/a.rs", "ls\n\ncat src/a.rs\n",
+            "# Look\ncd src && cat a.rs", "cd src\ncat a.rs", "# Look\r\nls", "cd ./src; ls ..",
+        ] {
+            assert!(looks_only(cmd, &ws, &ws), "{cmd} only looks");
+        }
+        for cmd in [
+            "sed -i s/a/b/ a.rs", "sed -n 'w out.txt' a.rs", "find . -name a -delete", "find . -exec rm {} +", "sort -o a.txt b.txt", "sort -uo a.txt b.txt",
+            "sort --output=a.txt b.txt", "uniq a.txt b.txt", "git branch new", "git branch -D a", "git tag v1", "git remote add a b", "git stash",
+            "ls > out.txt", "sed -n 1p /etc/hostname", "find / -name a", "./find .", "npm test", "ls; touch a", "# Look\ntouch a", "ls # a\ntouch a",
+            "ls\ntouch a", "cd src | cat ../a.rs", "cd src & cat ../a.rs", "ls a && cd src; cat ../a.rs", "true || cd src; cat ../a.rs",
+            "cd src || cat ../a.rs", "cd src b; cat ../a.rs", "cd src/a.rs; cat a.rs", "cd src/..; cat a.rs",
+            "ls >&1#a; touch a", "# Look\r\ntouch a", "printf -v 'x[1]' 1", "test -v 'x[1]'", "grep -R a .", "git grep --open=less a",
+        ] {
+            assert!(!looks_only(cmd, &ws, &ws), "{cmd} is more than a look");
+        }
+    }
+
     /// 0.9.7: what a turn kwnt started on its own may run under "Ask only when risky" without a
     /// card. Oleks's command (Nov 13) is the first one.
     #[test]
@@ -3348,6 +3855,77 @@ mod tests {
             "GIT_EXTERNAL_DIFF=./x git diff",
         ] {
             assert!(!reads_only(cmd, &ws), "{cmd} must not count as read-only");
+        }
+    }
+
+    #[test]
+    fn only_plain_file_commands_change_nothing_but_the_folder() {
+        let (_tmp, ws) = folder();
+        for cmd in [
+            "git status && ls",
+            "mkdir -p out/a && touch out/a/x.md",
+            "cp run.sh copy.sh; mv copy.sh old.sh",
+            "rm -rf src",
+            "echo hi >> notes.md",
+            "cat run.sh | sort | uniq > sorted.txt 2>&1",
+            "sed -i s/a/b/ run.sh",
+        ] {
+            assert!(changes_only_inside(cmd, &ws), "{cmd}");
+        }
+        for cmd in [
+            // Run code kwnt can't see, though each may run without a card
+            "cargo test", "npm install", "npm test", "make", "./run.sh", "bash run.sh", "python3 x.py", "git commit -m x", "git checkout -b x",
+            "git push", "curl https://example.com", "curl -X POST -d a=b https://example.com", "wrangler deploy", "mail a@b.co",
+            "cat run.sh | mail a@b.co", "touch x && git push", "touch x; ./run.sh", "echo $(curl https://example.com)", "touch x\ngit push",
+            // A comment ends with its line
+            "touch x # a note\ngit push", "ls # look\ncurl -X POST -d a=b https://example.com",
+            // Leave the folder, or can't be read
+            "touch /tmp/x", "echo x > ../x", "cp run.sh ~/x", "mv run.sh /tmp/", "sed -i s/a/b/ /etc/hosts", "rm -rf .", "rm -rf ../x",
+            "sort --compress-program=./x run.sh", "sed s/a/b/e run.sh", "tee $OUT", "RUST_LOG=1 touch x", "", "find . -delete",
+        ] {
+            assert!(!changes_only_inside(cmd, &ws), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn a_projects_everyday_commands_count_as_work_inside_the_folder() {
+        let (_tmp, ws) = folder();
+        for cmd in [
+            "cargo build --release", "cargo check --workspace --all-targets", "cargo test", "cargo test -p kwnt my_test -- --nocapture --test-threads=1",
+            "cargo nextest run --no-fail-fast", "cargo clippy --all-targets -- -D warnings", "cargo fmt --all -- --check", "cargo fmt",
+            "cargo test --manifest-path src/Cargo.toml --target-dir target",
+            "go build ./...", "go test -race -run 'TestX$' -count=1 ./src", "go vet ./...",
+            "pytest", "pytest -q tests/test_a.py::test_b -k 'a and not b' --maxfail=1", "tsc --noEmit -p .", "eslint . --fix --max-warnings 0", "prettier --write src",
+            "npm install", "npm ci --no-audit", "npm test", "npm run build", "pnpm install --frozen-lockfile", "pnpm run typecheck", "yarn install", "yarn test", "yarn run lint",
+            "git add -A", "git add src/main.rs run.sh", "git commit -m 'Fix the path /etc/x, see a@b.co'", "git commit -am done", "git add -- run.sh",
+            // Together with what stays in the folder anyway
+            "cd src && cargo test 2>&1 | tail -20", "cargo test > out.txt", "mkdir -p out; npm run build && git add -A && git commit -m x", "touch a.txt", "git status",
+        ] {
+            assert!(works_only_inside(cmd, &ws), "{cmd}");
+        }
+        for cmd in [
+            // Reaches others, or a command not on the list
+            "git push", "npm publish", "npm run deploy", "npm run release", "npm run test:e2e", "npm start", "yarn deploy", "yarn ci", "cargo publish", "cargo run",
+            "cargo install x", "cargo nextest", "cargo nextest archive", "go run .", "go install ./...", "go generate ./...", "npx eslint .", "make", "make test", "./run.sh",
+            "bash run.sh", "python3 -m pytest", "docker build .", "psql -c x", "curl https://example.com", "git checkout -b x", "git", "npm", "npm run", "cargo", "",
+            // One such part is enough
+            "cargo test && git push", "npm test; npm publish", "cargo test | mail a@b.co", "npm run build && ./run.sh", "cargo test & curl https://example.com",
+            // An option that starts another program, leads out, or that kwnt doesn't know
+            "git -c core.hooksPath=/tmp/h commit -m x", "git -C /tmp commit -m x", "git -C src add x", "git commit --template=/tmp/x", "git commit",
+            "git commit -F /etc/passwd", "git add ../x", "git add :/", "git add /tmp/x", "cargo --config x test", "cargo test --config build.rustc-wrapper=./x", "cargo +nightly test",
+            "cargo test --manifest-path /tmp/Cargo.toml", "cargo test --manifest-path=../Cargo.toml", "cargo build --target-dir /tmp/t", "cargo build --target-dir",
+            "cargo clippy -- -C linker=./x", "cargo fmt -- --config-path /tmp", "cargo check -- x", "go test -exec ./x ./...", "go build -toolexec=./x ./...", "go build -o /tmp/x .",
+            "go test -C /tmp ./...", "go vet -vettool=./x ./...", "go build example.com/x", "npm --prefix /tmp test", "npm test --prefix /tmp", "npm run build --prefix=/tmp",
+            "npm test -- a@b.co", "npm install left-pad", "npm install -g x", "npm install ../lib", "npm install --script-shell=./x", "pnpm -C /tmp test", "yarn --cwd /tmp test",
+            "pytest -p evil", "pytest --rootdir=/tmp", "pytest --rootdir /tmp", "pytest -c /tmp/x.ini", "pytest /tmp/t", "pytest ../t", "eslint -c /tmp/x.js .", "eslint --rulesdir x .",
+            "eslint -f ./x.js .", "eslint -o /tmp/x .", "prettier --plugin=./x.js -w .", "prettier -w ~/x", "tsc --outDir /tmp/x", "tsc @/tmp/options",
+            // Something in front, or can't be read whole
+            "RUSTC_WRAPPER=./x cargo test", "CI=1 npm test", "time cargo test", "env cargo test", "./cargo test", "/tmp/cargo test", "cargo test > /tmp/x", "cargo test > ../x",
+            "cd .. && cargo test", "cd /tmp && npm test", "git commit -m \"$(cat x)\"", "cargo test\ngit push", "cargo te*",
+            // A comment ends with its line
+            "cargo test # run the tests\ngit push", "git add -A # all of it\ngit commit -m x\n./deploy.sh",
+        ] {
+            assert!(!works_only_inside(cmd, &ws), "{cmd}");
         }
     }
 

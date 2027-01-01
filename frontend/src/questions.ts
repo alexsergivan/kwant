@@ -1,5 +1,6 @@
 // Ask-user: an agent's one-tap question in a chat (batch 2 / C).
 import { request } from './threads';
+import { StandingOffer, StandingYes, parseOffer, parseStanding } from './standingYes';
 
 export type QuestionStatus = 'open' | 'answered' | 'cancelled';
 
@@ -42,9 +43,21 @@ export interface QuestionMeta {
   answered_via?: string | null;
   /** Why kwant closed it ("channel_archived"). */
   closed_reason?: string | null;
+  /** yes-once-for-the-same-update, all three null from an older server. `offer`: kwant's own extra choice, for an open card only. */
+  offer?: StandingOffer | null;
+  /** The standing yes this card's answer gave. */
+  standing?: StandingYes | null;
+  /** Why it asks although a standing yes covers it, ready to show. */
+  asks_anyway?: string | null;
 }
 
+/** What the person answers with. `always`: also "don't ask again", only with the choice an {@link StandingOffer} names. */
+export type Answer = { choice: number; always?: true } | { text: string };
+
 export const ANSWER_MAX = 2000;
+
+/** How an answer went: an error message, or `stillOpen` when it picked neither choice of a review's card (a question, "wait"). */
+export type AnswerOutcome = string | { stillOpen: boolean } | void;
 
 /** Message `meta` comes as a JSON string (or, from some paths, already parsed). */
 export function parseMetaObject(raw: unknown): Record<string, unknown> | null {
@@ -75,8 +88,23 @@ export function parseQuestionMeta(raw: unknown): QuestionMeta | null {
     checked: typeof m.checked === 'string' && m.checked.trim() ? m.checked.trim() : null,
     answered_via: typeof m.answered_via === 'string' ? m.answered_via : null,
     closed_reason: typeof m.closed_reason === 'string' ? m.closed_reason : null,
+    offer: parseOffer(m.offer, choices.length),
+    standing: parseStanding(m.standing),
+    asks_anyway: asksAnyway(m.asks_anyway),
   };
 }
+
+const asksAnyway = (raw: unknown): string | null => {
+  const text = parseMetaObject(raw)?.text;
+  return typeof text === 'string' && text.trim() ? text.trim() : null;
+};
+
+/**
+ * What the card says when kwant can't save "don't ask again" (any more), else null. It comes as a 409 like a question
+ * answered elsewhere, but it answered nothing: unless the question was closed meanwhile, its card stays open.
+ */
+export const standingYesRefused = (err: unknown): string | null =>
+  err instanceof Error && (err as { code?: unknown }).code === 'standing_yes_refused' ? err.message : null;
 
 /**
  * 14c: an answer shows once. Answering on a card saves the answer as the person's message with
@@ -209,7 +237,7 @@ export const questionsApi = {
   /** archived-channel-quiet D1: a chat's cancelled questions, to tell the archive's close from a skip after a reload. */
   listCancelledIn: (contextId: string) => request<Question[]>('GET', `/api/questions?status=cancelled&context_id=${enc(contextId)}`),
   get: (id: string) => request<{ question: Question; waiting: boolean }>('GET', `/api/questions/${enc(id)}`),
-  answer: (id: string, a: { choice: number } | { text: string }) =>
+  answer: (id: string, a: Answer) =>
     request<{ question: Question; resumed: 'turn' | 'new_turn' }>('POST', `/api/questions/${enc(id)}/answer`, a),
   cancel: (id: string) => request<Question>('POST', `/api/questions/${enc(id)}/cancel`),
 };

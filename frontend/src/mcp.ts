@@ -697,7 +697,35 @@ export const parseToolCalls = (raw: unknown): RecordedToolCall[] => {
     });
 };
 
-/** Pretty-prints tool arguments; strings that hold JSON are unpacked first. */
+/** As deep as the server itself reads a call (serde_json's limit), and as many blanks in front of lines as a real call never needs. */
+const MAX_DEPTH = 128;
+const MAX_BLANKS = 1_000_000;
+
+/** Whether a value can be printed with two spaces a level. Counted without recursion, so nesting can't run it out of stack. */
+const printsWell = (value: unknown): boolean => {
+  const todo: Array<[v: unknown, depth: number]> = [[value, 1]];
+  let blanks = 0;
+  while (todo.length) {
+    const [v, depth] = todo.pop()!;
+    if (!v || typeof v !== 'object') continue;
+    const inner = Object.values(v);
+    blanks += 2 * depth * inner.length;
+    if (depth > MAX_DEPTH || blanks > MAX_BLANKS) return false;
+    for (const x of inner) if (x && typeof x === 'object') todo.push([x, depth + 1]);
+  }
+  return true;
+};
+
+/** `JSON.stringify` on one line, or null for a value nested too deeply for it: a browser throws there, and the page with it. */
+export const oneLineJson = (value: unknown): string | null => {
+  try {
+    return JSON.stringify(value) ?? null;
+  } catch {
+    return null;
+  }
+};
+
+/** Pretty-prints tool arguments; strings that hold JSON are unpacked first. What is nested too deeply to print stays as it came. */
 export const formatArgs = (args: unknown): string => {
   if (args === undefined || args === null) return '';
   let value = args;
@@ -709,7 +737,8 @@ export const formatArgs = (args: unknown): string => {
     }
   }
   if (value && typeof value === 'object' && Object.keys(value).length === 0) return '';
-  return JSON.stringify(value, null, 2);
+  if (printsWell(value)) return JSON.stringify(value, null, 2);
+  return typeof args === 'string' ? args : oneLineJson(value) ?? 'Nested too deeply to show.';
 };
 
 export interface EngineKeys {

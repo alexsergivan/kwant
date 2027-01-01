@@ -57,8 +57,8 @@ pub fn owners(event: &RuntimeEvent) -> Vec<Owner> {
         | E::ToolCallPending { .. }
         | E::ToolCallCompleted { .. }
         | E::Activity { .. } => Vec::new(),
-        // Never broadcast: the turn's stall watchdog and spend meter take them
-        E::Progress | E::UsageSoFar { .. } | E::UsageDetail(_) | E::WaitingForRoom { .. } | E::RoomTaken => Vec::new(),
+        // Never broadcast: the turn's stall watchdog, spend meter and routine run take them
+        E::Progress | E::UnknownStep { .. } | E::UsageSoFar { .. } | E::UsageDetail(_) | E::WaitingForRoom { .. } | E::RoomTaken => Vec::new(),
         E::ApprovalRequired { id, .. } | E::ApprovalWithdrawn { id, .. } | E::ApprovalWaiting { id, .. } => {
             vec![Owner::Approval(id.clone())]
         }
@@ -138,7 +138,8 @@ pub fn owners(event: &RuntimeEvent) -> Vec<Owner> {
         | E::TelegramExpired { space_id }
         | E::TelegramStatus { space_id }
         | E::BotRemoved { space_id, .. }
-        | E::BotUpdated { space_id, .. } => vec![Owner::Space(space_id.clone())],
+        | E::BotUpdated { space_id, .. }
+        | E::WorkFiles { space_id } => vec![Owner::Space(space_id.clone())],
         E::Notify { space_id, kwant_id, channel_id, .. } => {
             let mut out: Vec<Owner> = space_id.iter().cloned().map(Owner::Space).collect();
             out.extend(contexts([channel_id, &Some(kwant_id.clone())]));
@@ -263,6 +264,7 @@ mod tests {
             E::ToolCallPending { id: s("x"), name: s("x"), args: json!({}) },
             E::ToolCallCompleted { id: s("x"), result: json!({}) },
             E::Progress,
+            E::UnknownStep { kind: s("x") },
             E::WaitingForRoom { reason: s("vm_busy"), position: 1, slots: 2 },
             E::RoomTaken,
             E::UsageSoFar { fresh: 1 },
@@ -385,6 +387,7 @@ mod tests {
             E::IdeaUpdated { id: s("i"), status: s("ready"), space_id: s("spc_x") },
             E::BotRemoved { space_id: s("spc_x"), kwant_id: s("k"), name: s("Ava") },
             E::BotUpdated { space_id: s("spc_x"), kwant_id: s("k"), name: s("Ava") },
+            E::WorkFiles { space_id: s("spc_x") },
             E::Notify {
                 kind: s("x"),
                 kwant_id: s("k"),
@@ -398,6 +401,8 @@ mod tests {
                 thread_id: None,
                 card_id: None,
                 goal_id: None,
+                routine_id: None,
+                waiting_for: None,
             },
         ];
         for e in &all {
@@ -407,6 +412,7 @@ mod tests {
                 | E::ToolCallPending { .. }
                 | E::ToolCallCompleted { .. }
                 | E::Progress
+                | E::UnknownStep { .. }
                 | E::WaitingForRoom { .. }
                 | E::RoomTaken
                 | E::UsageSoFar { .. }
@@ -468,6 +474,7 @@ mod tests {
                 | E::IdeaUpdated { .. }
                 | E::BotRemoved { .. }
                 | E::BotUpdated { .. }
+                | E::WorkFiles { .. }
                 | E::Notify { .. } => {}
             }
         }
@@ -481,7 +488,7 @@ mod tests {
     #[test]
     fn every_event_is_placed_in_a_space_or_is_global() {
         // Only ever sent inside a turn; bare, they are dropped from scoped streams on purpose
-        let turn_only = ["TextDelta", "ThinkingDelta", "ToolCallPending", "ToolCallCompleted", "Progress", "WaitingForRoom", "RoomTaken", "UsageSoFar", "UsageDetail", "activity"];
+        let turn_only = ["TextDelta", "ThinkingDelta", "ToolCallPending", "ToolCallCompleted", "Progress", "UnknownStep", "WaitingForRoom", "RoomTaken", "UsageSoFar", "UsageDetail", "activity"];
         for e in samples() {
             let t = wire_type(&e);
             if turn_only.contains(&t.as_str()) && !matches!(e, RuntimeEvent::Scoped { .. }) {

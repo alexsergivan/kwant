@@ -125,6 +125,11 @@ impl TurnActivity {
         });
     }
 
+    /// Whether the call with the engine's id `call` never ran (see [`ActivityLog::never_ran`]).
+    pub fn never_ran(&self, call: &str) -> bool {
+        self.with_log(|log| log.never_ran(call))
+    }
+
     /// Masks these values on every step from now on (the turn's MCP secrets).
     pub fn add_secrets(&self, secrets: Vec<String>) {
         self.with_log(|log| log.add_secrets(secrets));
@@ -332,6 +337,15 @@ pub fn approval_waiting(turn_id: &str, ticket: &str, tool_name: &str) {
     if let Some(turn) = TurnActivity::find(turn_id) {
         let (title, _) = crate::drivers::activity::summarize(tool_name, &Value::Null);
         turn.wait("approval", ticket, &format!("Waiting for your approval: {title}"), Some(tool_name));
+    }
+}
+
+/// `text` with what turn `turn_id` hides masked ([`TurnActivity::redact`]); as it is when the turn
+/// has no steps kept.
+pub fn masked(turn_id: &str, text: String) -> String {
+    match TurnActivity::find(turn_id) {
+        Some(turn) => turn.redact(&text),
+        None => text,
     }
 }
 
@@ -592,6 +606,7 @@ mod tests {
             ("mcp__kwnt__web_search", json!({"q": words}), "Searching the web"),
             ("Task", json!({"description": format!("Find {words} in the mail")}), "Starting a helper"),
             ("Agent", json!({"subagent_type": words}), "Starting a helper"),
+            ("Workflow", json!({"script": format!("export const meta = {{ description: '{words}' }}")}), "Starting several helpers"),
             ("WebSearch", Value::Null, "Searching the web"),
         ];
         let (tx, _rx) = broadcast::channel(64);

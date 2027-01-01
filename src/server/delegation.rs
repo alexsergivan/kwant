@@ -5,6 +5,7 @@
 use super::routes::{continue_once_if_capped_as, scope_for, try_kwant_turn, TurnOpts};
 use super::AppState;
 use crate::db::models::{Kwant, Message, MessageExtra, NewMessage};
+use crate::db::human_steps::HumanStep;
 use crate::db::questions::Question;
 use crate::db::spaces::SpaceId;
 use crate::db::threads::{Delegation, DelegationLinks, NewDelegation, Thread, MAX_TASK_CHARS};
@@ -552,11 +553,92 @@ pub(super) async fn create_after(state: &AppState, req: StartRequest, ended_coun
     emit_thread(state, &thread);
     emit_delegation(state, &d);
     tracing::info!(delegation = %d.id, lead = %req.lead.id, specialist = %req.specialist.id, depth = d.depth, after = ?d.after_delegation_id, "delegation started");
+    // Before the caller starts it. One that waits itself may start and even end first: the scheduler
+    // then lets what moved behind it go on. Boxed: rarely more than one read, and everything that
+    // hands work on carries this future
+    Box::pin(follow_newer(state, &d)).await;
     let next = match prereq {
         Some(p) => Next::Wait { over: !p.is_open(), after: p.id },
         None => Next::Run(Box::new((req.lead, req.specialist))),
     };
     Ok(Created { delegation: d, next })
+}
+
+/// Held while [`follow_newer`] moves tasks, so two moves can't each miss the other and close a circle.
+static MOVING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// A lead handed a teammate `new`: the tasks of the same lead and chat that only wait for the person's
+/// answer to that teammate's earlier, completed task (or for a step it asked them for) wait for `new`
+/// instead, with the earlier result already added. Without this, newer work that settles the matter
+/// would leave them waiting for an answer nobody needs any more. The question or step itself stays open.
+///
+/// Each is moved in one write that only counts while it still waits for the earlier one, so the answer
+/// can't start it as well; the task's line in the chat notes it (see [`crate::db::Database::waited_for`]).
+/// One that can't be read or saved, or that `new` would itself end up waiting for, stays where it is.
+/// `new` goes out in any case.
+async fn follow_newer(state: &AppState, new: &Delegation) {
+    let _moving = MOVING.lock().await;
+    let waiting = match state.db.list_waiting_for_an_answer_to(new, captchas_since(state).await).await {
+        Ok(waiting) => waiting,
+        Err(e) => return tracing::warn!(delegation = %new.id, error = %e, "could not read which tasks wait for its bot's earlier one: they stay parked there"),
+    };
+    for mut d in waiting {
+        let Some(after) = d.after_delegation_id.clone() else { continue };
+        let task = match task_with_earlier(state, &d, &after, new).await {
+            Ok(Some(task)) => task,
+            Ok(None) => continue,
+            Err(e) => {
+                tracing::warn!(delegation = %d.id, %after, newer = %new.id, error = %e, "could not read what a parked task needs to wait for newer work: it stays parked where it is");
+                continue;
+            }
+        };
+        match state.db.move_parked_delegation(&d.id, &after, &task, &new.id).await {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(e) => {
+                tracing::warn!(delegation = %d.id, %after, newer = %new.id, error = %e, "could not save that a parked task waits for newer work: it stays parked where it is");
+                continue;
+            }
+        }
+        tracing::info!(delegation = %d.id, %after, newer = %new.id, "parked delegation waits for its teammate's newer task");
+        d.task = task;
+        d.after_delegation_id = Some(new.id.clone());
+        emit_delegation(state, &d);
+    }
+}
+
+/// The task of `d`, parked behind the completed hand-off `after`, with that one's result added, for
+/// [`follow_newer`] to park it behind `new`. `None` when it should stay where it is: `new` may wait for
+/// `d` or for `after` too, or `after` waits for the person no more, so it lets `d` go on itself.
+async fn task_with_earlier(state: &AppState, d: &Delegation, after: &str, new: &Delegation) -> Result<Option<String>, DbError> {
+    if may_wait_for(state, new, &[&d.id, after]).await? {
+        return Ok(None);
+    }
+    let Some(p) = state.db.get_delegation(after).await? else { return Ok(None) };
+    let Left { asked: Some(_), result, .. } = left_behind(state, &p).await? else { return Ok(None) };
+    let who = name_of(state, &p.specialist_kwant_id).await;
+    pause_point(&d.id).await;
+    Ok(Some(with_result(&d.task, &who, "", &earlier_result(&d.task, &who, &result))))
+}
+
+/// Whether `d` waits for one of `ids`, directly or down the chain, or may do so later: a parked task
+/// can still have an older one of its own bot to wait for (see [`own_task_first`]).
+async fn may_wait_for(state: &AppState, d: &Delegation, ids: &[&str]) -> Result<bool, DbError> {
+    let mut seen = std::collections::HashSet::new();
+    let mut ahead = vec![d.clone()];
+    while let Some(d) = ahead.pop() {
+        let Some(after) = d.after_delegation_id.clone().filter(|_| is_parked(&d)) else { continue };
+        if !seen.insert(d.id.clone()) {
+            continue;
+        }
+        let mut next = state.db.list_own_open_at(&d).await?;
+        next.extend(state.db.get_delegation(&after).await?);
+        if ids.contains(&after.as_str()) || next.iter().any(|n| ids.contains(&n.id.as_str())) {
+            return Ok(true);
+        }
+        ahead.append(&mut next);
+    }
+    Ok(false)
 }
 
 /// Starts a delegation's run in the background. A plain function, so the futures of [`run`] and
@@ -578,15 +660,29 @@ pub(super) struct Released {
 /// What a parked task gets of the result it waited for, at most.
 const WAITED_RESULT_CHARS: usize = 4000;
 
+/// A result that ends by asking the person needs this much besides its last line to be work a parked
+/// task can go on with. With less, it is hardly more than the question.
+const WORK_BESIDE_A_QUESTION_CHARS: usize = 200;
+
+/// How the reason of a hand-off that ended before its bot ever began starts.
+pub(super) const NOT_STARTED: &str = "not started: ";
+
+/// The line for the task `title` that `name` never began, with the reason after [`NOT_STARTED`].
+pub(super) fn never_began_line(name: &str, title: &str, why: &str) -> String {
+    format!("{name} didn't start “{title}”: {why}.")
+}
+
 /// The delegations parked until `prereq_id` ended (see [`StartRequest::after`]) go on, and so on
 /// down the chain:
-/// - it completed and asked the person nothing: each starts, with the result added to its task. One
+/// - it completed, with no card or step open: each starts, with the result added to its task, and with
+///   the question if the result ends by asking the person one (see [`ended_asking`]). One
 ///   whose bot was still on an older task of its own when it was handed this one gets the result too,
 ///   and then waits for that task as it would have for that alone (see [`own_task_first`]);
-/// - it completed but waits for the person's answer: they stay parked, and the chat says so
-///   (the answer continues it, and [`resume_after_answer`] calls this again);
-/// - it failed, was stopped or cut short: they don't start and end as failed, saying why;
-/// - what decides this can't be read (the result, an open question, a bot): they stay parked as they
+/// - it completed but waits for the person's answer or step (see [`Waiting`]): they stay parked, and the
+///   chat says so (either continues it, and [`resume_after_answer`] calls this again);
+/// - it failed, was stopped or cut short, or its result is hardly more than a question to the person:
+///   they don't start and end as failed, saying why;
+/// - what decides this can't be read (the result, an open question or step, a bot): they stay parked as they
 ///   are. An error is no answer. The scheduler's pass tries again (see [`let_waiting_go_on`]);
 /// - it no longer exists (its bot was removed with its history): they end as failed, saying so.
 ///
@@ -596,7 +692,7 @@ pub(super) async fn release_dependents(state: &AppState, prereq_id: &str) -> Rel
 }
 
 /// [`release_dependents`]. `again`: the scheduler's pass tries it once more, so it says nothing about
-/// tasks that wait for the person's answer.
+/// tasks that wait for the person.
 async fn release(state: &AppState, prereq_id: &str, again: bool) -> Released {
     pause_point(prereq_id).await;
     let mut released = Released::default();
@@ -623,7 +719,7 @@ async fn release(state: &AppState, prereq_id: &str, again: bool) -> Released {
         let Some(p) = p else {
             for d in waiting {
                 let name = name_of(state, &d.specialist_kwant_id).await;
-                let why = "not started: the task it waited for no longer exists";
+                let why = "not started: the task it waited for no longer exists. If you still need it, ask for it again";
                 if let Some(id) = end_parked(state, &d, "failed", why, &name, held.then_some(&mut ending)).await {
                     released.ended.push(id.clone());
                     work.push(id);
@@ -631,10 +727,15 @@ async fn release(state: &AppState, prereq_id: &str, again: bool) -> Released {
             }
             continue;
         };
+        // The person answered in the chat and it goes on there: that turn's end lets them start
+        // ([`tell_what_came_in_chat`])
+        if p.status == "completed" && state.turns.has_job(&chat_answer_job(&p.id)) {
+            continue;
+        }
         let who = name_of(state, &p.specialist_kwant_id).await;
-        // Only a completed one's question and result decide anything
-        let left = if p.status == "completed" { left_behind(state, &p).await } else { Ok((None, String::new())) };
-        let (asked, result) = match left {
+        // Only a completed one's question or step and its result decide anything
+        let left = if p.status == "completed" { left_behind(state, &p).await } else { Ok(Left::default()) };
+        let Left { asked, result, newest, answered_since } = match left {
             Ok(left) => left,
             Err(e) => {
                 let parked: Vec<&str> = waiting.iter().map(|d| d.id.as_str()).collect();
@@ -645,9 +746,11 @@ async fn release(state: &AppState, prereq_id: &str, again: bool) -> Released {
         if again && asked.is_some() {
             continue;
         }
-        // A result whose last line asks the person: there is no card to answer, so nothing
-        // would start the waiting task later; it ends as not started, saying why
-        let asked_in_reply = asked.is_none() && crate::router::sticky::asks_the_person(&result);
+        // A result whose last line asks the person: there is no card to answer, so nothing would start
+        // the waiting task later. With work in it, the task starts now and is told the question; with
+        // hardly more than the question, it ends as not started, saying why
+        let question = if asked.is_none() { crate::router::sticky::person_questions(&newest) } else { None };
+        let asked_in_reply = question.is_some() && only_asks(&result, &newest);
         for mut d in waiting {
             let bots = match (state.db.get_kwant(&d.lead_kwant_id).await, state.db.get_kwant(&d.specialist_kwant_id).await) {
                 (Ok(lead), Ok(specialist)) => lead.zip(specialist),
@@ -669,8 +772,22 @@ async fn release(state: &AppState, prereq_id: &str, again: bool) -> Released {
             };
             match (p.status.as_str(), &asked) {
                 ("completed", None) if !asked_in_reply => {
-                    let result = clip(&result, WAITED_RESULT_CHARS);
-                    let task = clip(&format!("{}{}{result}", d.task, waited_result(&who)), MAX_TASK_CHARS);
+                    // A result from before the person's answer isn't passed off as one that used it
+                    let (from, mut note) = match &answered_since {
+                        Some(question) => (
+                            " from before your answer",
+                            format!(
+                                ". It is from before the person's answer: {who} asked them “{}”, they answered, and {who} hasn't \
+                                 given a new result since. Don't take it as if the answer had been used",
+                                clip(question, 200)
+                            ),
+                        ),
+                        None => ("", String::new()),
+                    };
+                    if let Some(question) = &question {
+                        note.push_str(&ended_asking(&who, question));
+                    }
+                    let task = with_result(&d.task, &who, &note, &result);
                     let own = match own_task_first(state, &d, &p).await {
                         Ok(own) => own,
                         Err(e) => {
@@ -700,7 +817,7 @@ async fn release(state: &AppState, prereq_id: &str, again: bool) -> Released {
                         }
                         continue;
                     }
-                    match state.db.unpark_delegation(&d.id, &task).await {
+                    match state.db.unpark_delegation(&d.id, &p.id, &task).await {
                         Ok(true) => {}
                         Ok(false) => continue,
                         Err(e) => {
@@ -717,7 +834,7 @@ async fn release(state: &AppState, prereq_id: &str, again: bool) -> Released {
                         &d,
                         "system",
                         "kwnt",
-                        format!("{who} has finished, so {} starts on “{}” now, with {who}'s result.", specialist.name, d.title),
+                        format!("{who} has finished, so {} starts on “{}” now, with {who}'s result{from}.", specialist.name, d.title),
                         meta("delegation_started", &d, &specialist.name),
                     )
                     .await;
@@ -726,7 +843,7 @@ async fn release(state: &AppState, prereq_id: &str, again: bool) -> Released {
                     spawn_run(state, d, lead, specialist);
                     released.started += 1;
                 }
-                ("completed", Some(q)) => {
+                ("completed", Some(waiting)) => {
                     let mut m = meta("delegation_waiting", &d, &specialist.name);
                     m["after_delegation_id"] = json!(p.id);
                     post_to_origin(
@@ -734,13 +851,7 @@ async fn release(state: &AppState, prereq_id: &str, again: bool) -> Released {
                         &d,
                         "system",
                         "kwnt",
-                        format!(
-                            "{} hasn't started “{}”: it waits for {who}'s result, and {who} asked you “{}” first. Once you answer, {who} continues and {} starts.",
-                            specialist.name,
-                            d.title,
-                            clip(&q.question, 200),
-                            specialist.name
-                        ),
+                        waiting.not_started_line(&who, &specialist.name, &d.title),
                         m,
                     )
                     .await;
@@ -768,14 +879,46 @@ async fn release(state: &AppState, prereq_id: &str, again: bool) -> Released {
     released
 }
 
-/// What stands in a task before the result of `who` that it waited for.
+/// How a task's part with the result of `who` that it waited for begins. A colon and the result follow,
+/// or first that the result is from before the person's answer (see [`release`]).
 fn waited_result(who: &str) -> String {
-    format!("\n\n{who}'s result, which this task waited for:\n")
+    format!("\n\n{who}'s result, which this task waited for")
 }
 
-/// The tasks from `b`'s lead and chat that have the result of `b`'s bot `who` and are still parked,
-/// now behind an older task of their own bot (see [`own_task_first`]).
-async fn waiting_with_result(state: &AppState, b: &Delegation, who: &str) -> Vec<Delegation> {
+/// Whether a `result` whose `newest` reply ends by asking the person holds hardly more than that last line.
+fn only_asks(result: &str, newest: &str) -> bool {
+    let last = newest.trim_end().lines().last().unwrap_or("").trim();
+    result.trim().chars().count().saturating_sub(last.chars().count()) < WORK_BESIDE_A_QUESTION_CHARS
+}
+
+/// What a task that starts with the result of `who` is told about the `question` to the person that the
+/// result ends with. It stands before the result, which may be cut before its last line.
+fn ended_asking(who: &str, question: &str) -> String {
+    format!(
+        ". {who} ended it with a question to the person: “{}”. It may still be open. Do the part of your task that doesn't \
+         need the answer. Don't do what the question asks about until the person has said yes, and don't guess the answer. \
+         If {who}'s own part is missing, or nothing can be done without the answer, say in one line what is missing. The result",
+        clip(question, crate::db::questions::MAX_QUESTION_CHARS)
+    )
+}
+
+/// `task` with the `result` of `who` that it waited for, both within their limits. `note`: what to know
+/// about the result first, or nothing.
+fn with_result(task: &str, who: &str, note: &str, result: &str) -> String {
+    clip(&format!("{task}{}{note}:\n{}", waited_result(who), clip(result, WAITED_RESULT_CHARS)), MAX_TASK_CHARS)
+}
+
+/// The `result` of `who`'s earlier task for a `task` that waits for its newer one too: at most half of
+/// the room left, so the newer one, which counts more and is added last, isn't cut away.
+fn earlier_result(task: &str, who: &str, result: &str) -> String {
+    let taken = task.chars().count() + 2 * waited_result(who).chars().count();
+    clip(result, MAX_TASK_CHARS.saturating_sub(taken) / 2)
+}
+
+/// The tasks from `b`'s lead and chat that waited for `b`, have its result and are still parked, now
+/// behind an older task of their own bot (see [`own_task_first`]) or a newer one of `b`'s bot (see
+/// [`follow_newer`]). One that was moved behind `b` waited for it too.
+async fn waiting_with_result(state: &AppState, b: &Delegation) -> Vec<Delegation> {
     let parked = match state.db.list_parked_delegations().await {
         Ok(parked) => parked,
         Err(e) => {
@@ -783,9 +926,16 @@ async fn waiting_with_result(state: &AppState, b: &Delegation, who: &str) -> Vec
             return Vec::new();
         }
     };
-    let result = waited_result(who);
     let same_chat = |d: &Delegation| d.lead_kwant_id == b.lead_kwant_id && d.origin_context() == b.origin_context();
-    parked.into_iter().filter(|d| same_chat(d) && d.after_delegation_id.as_deref() != Some(b.id.as_str()) && d.task.contains(&result)).collect()
+    let mut with_result = Vec::new();
+    for d in parked.into_iter().filter(|d| same_chat(d) && d.after_delegation_id.as_deref() != Some(b.id.as_str())) {
+        match state.db.waited_for(&d.id, &b.id).await {
+            Ok(true) => with_result.push(d),
+            Ok(false) => {}
+            Err(e) => tracing::warn!(delegation = %d.id, after = %b.id, error = %e, "could not read what a task waited for: the lead isn't told of it"),
+        }
+    }
+    with_result
 }
 
 /// The older hand-off of `d`'s own bot, from the same lead and channel, that it was still on when it
@@ -861,7 +1011,7 @@ async fn end_parked(
         &done,
         "system",
         "kwnt",
-        format!("{name} didn't start “{}”: {}.", done.title, why.trim_start_matches("not started: ")),
+        never_began_line(name, &done.title, why.trim_start_matches(NOT_STARTED)),
         meta("delegation_result", &done, name),
     )
     .await
@@ -931,9 +1081,9 @@ impl WaitingTries {
 
 /// The second try for tasks still parked although what they waited for is over, because something
 /// [`release_dependents`] needs couldn't be read then. Part of the scheduler's pass (see
-/// [`follow_ups`]). A task that waits for the person's answer isn't touched: its answer lets it go on.
+/// [`follow_ups`]). A task that waits for the person's answer or step isn't touched: that lets it go on.
 async fn let_waiting_go_on(state: &AppState, now: DateTime<Utc>) {
-    let over = match state.db.list_ended_waits().await {
+    let over = match state.db.list_ended_waits(captchas_since(state).await).await {
         Ok(over) => over,
         Err(e) => return tracing::warn!(error = %e, "could not read which tasks still wait for an ended hand-off"),
     };
@@ -945,6 +1095,7 @@ async fn let_waiting_go_on(state: &AppState, now: DateTime<Utc>) {
         let busy = thread.as_deref().is_some_and(|t| state.questions.is_being_answered(t))
             || Releasing::holds(&after)
             || state.turns.has_job(&after)
+            || state.turns.has_job(&chat_answer_job(&after))
             || thread.is_some_and(|t| state.turns.has_job(&t));
         if !state.waiting_tries.take(&after, now, busy) {
             continue;
@@ -961,7 +1112,7 @@ async fn let_waiting_go_on(state: &AppState, now: DateTime<Utc>) {
 /// hasn't started. `false` when that couldn't be done for all of them.
 async fn say_still_waiting(state: &AppState, after: &str) -> bool {
     // It was opened again, or waits for the person since
-    match state.db.list_ended_waits().await {
+    match state.db.list_ended_waits(captchas_since(state).await).await {
         Ok(over) if over.iter().any(|(id, _)| id == after) => {}
         Ok(_) => return true,
         Err(_) => return false,
@@ -993,7 +1144,7 @@ async fn say_still_waiting(state: &AppState, after: &str) -> bool {
         m["after_delegation_id"] = json!(after);
         m["still_waiting"] = json!(d.id);
         let text = format!(
-            "{teammate} hasn't started “{}” yet: it waits for {}'s result, and kwant couldn't read everything it needs to start it. kwant keeps trying by itself.",
+            "{teammate} hasn't started “{}” yet: kwant couldn't start it after {}'s task ended. kwant keeps trying by itself.",
             d.title,
             line.awaited.as_deref().unwrap_or("another bot")
         );
@@ -1071,7 +1222,10 @@ static RELEASE_PAUSES: std::sync::OnceLock<std::sync::Mutex<std::collections::Ha
 /// and waits for the second, so a test can run another report in that moment. With a question's id:
 /// the same once its answer is saved, before a push it lets go and before its bot hears it. With a
 /// chat's id (only with `test-seams`): the same once the person's next message there is saved,
-/// before its turn has a job.
+/// before its turn has a job. With `asked:` and a chat's id (only with `test-seams`): the same once a
+/// question there is saved with its card, before anyone is told of it.
+/// With `startup:<data folder>`: the same in the scheduler's start, before it takes up what the
+/// last run left open.
 #[doc(hidden)]
 pub fn pause_release(id: &str) -> Pause {
     let pause: Pause = Default::default();
@@ -1098,6 +1252,12 @@ async fn run(state: AppState, job: super::turns::JobGuard, d: Delegation, lead: 
     };
     // H3: a hand-off held for a stuck or waiting specialist starts once it can take it
     if !super::bot_status::wait_released(&state, &d.id, &job.token).await {
+        return finish(&state, &d, &specialist, Err("stopped".into()), told, None, None).await;
+    }
+    // teammate-at-work-isnt-asked-twice: never beside its bot's run in the chat it came from. The
+    // person's answer goes on at once: it belongs to this task alone
+    let mut d = d;
+    if answer.is_none() && !Box::pin(after_its_run(&state, &mut d, &specialist, &job)).await {
         return finish(&state, &d, &specialist, Err("stopped".into()), told, None, None).await;
     }
     let scope = match scope_for(&state, &specialist, None, Some(d.thread_id.clone()), &job, d.depth).await {
@@ -1138,6 +1298,14 @@ async fn run(state: AppState, job: super::turns::JobGuard, d: Delegation, lead: 
             and the chat it came from, so make it a complete, self-contained answer.",
             lead = lead.name,
         ),
+    };
+    // What it did in the chat after the person's answer isn't in its own session there
+    let opening = match from_the_chat(&state, &d).await.filter(|_| carry_on.is_some() || sent_back.is_some()) {
+        Some(reply) => format!(
+            "{opening}\n\nAfter the person's answer you went on in the chat the task came from, and replied there:\n{}",
+            crate::drivers::peer_message(&specialist.name, &clip_noted(&reply, 2000, "The whole reply is in this thread.")),
+        ),
+        None => opening,
     };
     let prompt = match answer {
         // The task is above in the thread: the bot goes on from there with the person's answer
@@ -1193,6 +1361,22 @@ async fn run(state: AppState, job: super::turns::JobGuard, d: Delegation, lead: 
         Err(_) => None,
     };
     finish(&state, &d, &specialist, outcome, told, Some(&reporting.token), failover).await;
+}
+
+/// Holds hand-off `d` while its bot is at work in the chat it came from (see [`super::at_work::wait`]).
+/// It stays queued meanwhile, and starts with what was replied there as it does behind an earlier hand-off:
+/// kept in its task, so a restart or a retry after a usage limit has it too. `false`: `d` was stopped.
+async fn after_its_run(state: &AppState, d: &mut Delegation, specialist: &Kwant, job: &super::turns::JobGuard) -> bool {
+    let Ok(replies) = super::at_work::wait(state, d, job).await else { return false };
+    if !replies.is_empty() {
+        let each = WAITED_RESULT_CHARS / replies.len();
+        let replies: Vec<String> = replies.iter().map(|r| clip(r, each)).collect();
+        d.task = clip(&format!("{}{}:\n{}", d.task, waited_result(&specialist.name), replies.join("\n\n")), MAX_TASK_CHARS);
+        if let Err(e) = state.db.set_delegation_task(&d.id, &d.task).await {
+            tracing::warn!(delegation = %d.id, error = %e, "could not keep the reply a hand-off waited for: only this run has it");
+        }
+    }
+    true
 }
 
 /// Says in the chat `d` came from that it waits as `p` (a usage limit, or the specialist's monthly
@@ -1372,19 +1556,15 @@ async fn finish(
     if let Some(id) = &result_id {
         let _ = state.db.set_delegation_result_message(&done.id, id).await;
     }
-    // The specialist asked the person something and ended its turn waiting: say where to answer
-    if let Some(q) = open_question(state, &done).await {
+    // The specialist asked the person something and ended its turn waiting: say where to answer or do it
+    // (one it asked in this chat has its card here)
+    if let Some(waiting) = read_waiting(state, &done).await.ok().flatten().filter(|w| !w.in_chat(&done)) {
         post_to_origin(
             state,
             &done,
             "system",
             "kwnt",
-            format!(
-                "{} is waiting for your answer to “{}” in the thread of “{}”. Answer it there; the result will come back here.",
-                specialist.name,
-                clip(&q.question, 200),
-                done.title
-            ),
+            waiting.waiting_line(&specialist.name, &done.title),
             meta("delegation_waiting", &done, &specialist.name),
         )
         .await;
@@ -1426,6 +1606,7 @@ async fn finish(
         return report_to_lead(state, &done, None, stop).await;
     }
     // Its batch already went to the lead: this result goes on its own (a stop was the person's)
+    waits_no_more(&[done.id.as_str()]);
     if done.continue_lead && status != "cancelled" {
         let opening = format!("{} carried on with the task you delegated (“{}”) after it was sent back.", specialist.name, done.title);
         continue_lead(state, &done, std::slice::from_ref(&done), Some(opening), stop).await;
@@ -1557,11 +1738,33 @@ pub(super) fn release_held(state: &AppState, turn_id: &str, held: Vec<String>) {
     let state = state.clone();
     rt.spawn(async move {
         for id in held {
-            if let Ok(Some(d)) = state.db.get_delegation(&id).await {
-                spawn_report_to_lead(&state, d);
+            match read_again(|| state.db.get_delegation(&id)).await {
+                Ok(Some(d)) => spawn_report_to_lead(&state, d),
+                Ok(None) => {}
+                Err(why) => tracing::warn!(delegation = %id, "a held hand-off can't be read, so the lead isn't told of it: {why}"),
             }
         }
     });
+}
+
+/// How long to wait before each further try of [`read_again`].
+const READ_AGAIN: [std::time::Duration; 3] =
+    [std::time::Duration::from_millis(300), std::time::Duration::from_millis(900), std::time::Duration::from_secs(2)];
+
+/// `read`, tried again a few times over a few seconds when it fails: a busy database is soon free
+/// again. The last error when it never works.
+async fn read_again<T, F, Fut>(mut read: F) -> Result<T, DbError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, DbError>>,
+{
+    for wait in READ_AGAIN {
+        if let Ok(got) = read().await {
+            return Ok(got);
+        }
+        tokio::time::sleep(wait).await;
+    }
+    read().await
 }
 
 /// Past the hold limit the held hand-offs go to the lead even though the turn that started them
@@ -1580,32 +1783,487 @@ fn spawn_hold_limit(state: &AppState, turn_id: String) {
 
 /// After a restart: the hand-offs of turns it cut short waited for those turns to end, which
 /// they never will now. Each such turn's batch goes to its lead (one still open reports when
-/// it ends, as usual).
+/// it ends, as usual). In the background: a list that can't be read is tried again.
 pub async fn release_cut_short(state: &AppState, turns: &[crate::db::continuity::RunningTurn]) {
-    for t in turns {
-        let held = state
-            .db
-            .list_delegations(Some(&t.kwant_id), None, 50)
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .find(|d| d.lead_turn_id.as_deref() == Some(t.turn_id.as_str()) && !d.is_open());
-        if let Some(d) = held {
-            tracing::info!(turn_id = %t.turn_id, delegation = %d.id, "a restart cut short the lead's turn: reporting the hand-offs it held");
-            spawn_report_to_lead(state, d);
+    for turn_id in turns.iter().map(|t| t.turn_id.clone()) {
+        let state = state.clone();
+        tokio::spawn(async move {
+            match read_again(|| state.db.list_ended_ids_for_turn(&turn_id)).await {
+                Ok(held) => release_held(&state, &turn_id, held),
+                Err(why) => tracing::warn!(turn_id, "the hand-offs of a turn a restart cut short can't be read, so its lead isn't told of them: {why}"),
+            }
+        });
+    }
+}
+
+/// What a hand-off waits on the person for (hand-off-waits-for-your-step): a question its specialist
+/// asked in the hand-off's own thread, or a step it (or kwnt for it) asked them to do there, from any
+/// of its turns. The answer, or Done or Skip, starts a turn that brings the hand-off's new result
+/// ([`resume_after_answer`]), so until then the result it has isn't the last word.
+///
+/// question-in-the-chat-holds-the-review: one the specialist asked in the chat the hand-off came from
+/// counts too ([`Database::waits_in_chat`](crate::db::Database::waits_in_chat) says which). Its answer
+/// runs in that chat, and [`follow_in_chat`] brings the reply back as the new result.
+///
+/// Every kind of step counts: each has a card with Done and Skip. Only a CAPTCHA counts for as long as
+/// it can be solved ([`captchas_since`]), as nobody has to act on it after that.
+enum Waiting {
+    Question(Question),
+    Step(HumanStep),
+}
+
+/// What the person is asked to do in step `s`, without its last full stop: it is quoted in a sentence.
+fn step_text(s: &HumanStep) -> String {
+    clip(s.reason.trim_end().trim_end_matches('.'), 200)
+}
+
+impl Waiting {
+    /// Whether it was asked in the chat `d` came from, not in its own thread.
+    fn in_chat(&self, d: &Delegation) -> bool {
+        let thread = match self {
+            Self::Question(q) => &q.thread_id,
+            Self::Step(s) => &s.thread_id,
+        };
+        thread.as_deref() != Some(d.thread_id.as_str())
+    }
+
+    /// The line in the lead's chat when `who`'s run on `title` ended waiting.
+    fn waiting_line(&self, who: &str, title: &str) -> String {
+        match self {
+            Self::Question(q) => format!(
+                "{who} is waiting for your answer to “{}” in the thread of “{title}”. Answer it there; the result will come back here.",
+                clip(&q.question, 200)
+            ),
+            Self::Step(s) => format!(
+                "{who} is waiting for you to do a step: “{}”. Do it in the thread of “{title}” and press Done or Skip there; the result will come back here.",
+                step_text(s)
+            ),
+        }
+    }
+
+    /// The line in the lead's chat for the task `title` of `name` that is parked behind `who`'s.
+    fn not_started_line(&self, who: &str, name: &str, title: &str) -> String {
+        let (asked, once) = match self {
+            Self::Question(q) => (format!("asked you “{}” first", clip(&q.question, 200)), "answer"),
+            Self::Step(s) => (format!("needs a step from you first: “{}”", step_text(s)), "press Done or Skip"),
+        };
+        format!("{name} hasn't started “{title}”: it waits for {who}'s result, and {who} {asked}. Once you {once}, {who} continues and {name} starts.")
+    }
+
+    /// What the lead's turn is told about it. `d`: the hand-off that waits.
+    fn note_for_lead(&self, who: &str, d: &Delegation) -> String {
+        match self {
+            Self::Question(q) if self.in_chat(d) => format!(
+                "(Waiting: {who} asked the person “{}” in this chat, and its card is still open here. Don't redo this task, \
+                don't hand it on again and don't ask the person the same thing yourself: that card is enough. When they answer \
+                it, {who} continues here and you get its result.)\n",
+                clip(&q.question, 200)
+            ),
+            Self::Step(s) if self.in_chat(d) => format!(
+                "(Waiting: {who} needs the person to do a step, “{}”, and its card is open in this chat. Don't redo this task, \
+                don't hand it on again and don't ask for the same step yourself: that card is enough. When they press Done or \
+                Skip on it, {who} continues here and you get its result.)\n",
+                step_text(s)
+            ),
+            Self::Question(q) => format!(
+                "(Waiting: {who} asked the person “{}” in its thread and has no answer yet. Don't redo this task and don't ask \
+                the person the same thing yourself: tell them the question is waiting in that thread. When they answer, {who} \
+                continues and you get its result.)\n",
+                clip(&q.question, 200)
+            ),
+            Self::Step(s) => format!(
+                "(Waiting: {who} needs the person to do a step, “{}”, and its card is open in {who}'s thread. Don't redo this task, \
+                don't hand it on again and don't ask for the same step yourself: tell the person the step is waiting in that \
+                thread. When they press Done or Skip there, {who} continues and you get its result.)\n",
+                step_text(s)
+            ),
         }
     }
 }
 
-/// A question the specialist asked in the delegation's thread that the person hasn't answered.
-/// One that can't be read counts as none; [`read_open_question`] tells the two apart.
-async fn open_question(state: &AppState, d: &Delegation) -> Option<Question> {
-    read_open_question(state, d).await.ok().flatten()
+/// When a CAPTCHA step was asked at the earliest to still wait for the person: the time they have to
+/// solve one, and a minute for kwnt to close it. After a restart nothing closes one that ran out.
+async fn captchas_since(state: &AppState) -> DateTime<Utc> {
+    let limit = super::human_steps::captcha_timeout(state).await + std::time::Duration::from_secs(60);
+    Utc::now() - chrono::Duration::from_std(limit).unwrap_or_default()
 }
 
-async fn read_open_question(state: &AppState, d: &Delegation) -> Result<Option<Question>, DbError> {
-    let open = state.db.list_questions(Some("open"), Some(&d.thread_id), None).await?;
-    Ok(open.into_iter().find(|q| q.kwant_id == d.specialist_kwant_id && q.thread_id.as_deref() == Some(d.thread_id.as_str())))
+/// What `d` waits on the person for, a question before a step. An error is no answer: each caller
+/// says what it does then.
+async fn read_waiting(state: &AppState, d: &Delegation) -> Result<Option<Waiting>, DbError> {
+    let thread = Some(d.thread_id.as_str());
+    let asked = state.db.list_questions(Some("open"), thread, None).await?;
+    if let Some(q) = asked.into_iter().find(|q| q.kwant_id == d.specialist_kwant_id && q.thread_id.as_deref() == thread) {
+        return Ok(Some(Waiting::Question(q)));
+    }
+    let since = captchas_since(state).await;
+    let steps = state.db.list_human_steps(Some("open"), thread, None).await?;
+    let counts = |s: &HumanStep| s.kwant_id == d.specialist_kwant_id && s.thread_id.as_deref() == thread && (s.kind != "captcha" || s.created_at >= since);
+    if let Some(s) = steps.into_iter().find(counts) {
+        return Ok(Some(Waiting::Step(s)));
+    }
+    let (questions, steps) = state.db.waits_in_chat(&d.id, since, false).await?;
+    for id in questions {
+        // Answered since it was listed: then it is on its way ([`goes_on`])
+        if let Some(q) = state.db.get_question(&id).await?.filter(|q| q.status == "open") {
+            return Ok(Some(Waiting::Question(q)));
+        }
+    }
+    for id in steps {
+        if let Some(s) = state.db.get_human_step(&id).await?.filter(|s| s.status == "open") {
+            return Ok(Some(Waiting::Step(s)));
+        }
+    }
+    Ok(None)
+}
+
+/// The cards completed hand-off `id` waits for in the chat it came from, by id: its board card needs
+/// the person for them, as for one in its own thread.
+pub(super) async fn cards_in_chat(state: &AppState, id: &str) -> Vec<String> {
+    if !state.db.get_delegation(id).await.ok().flatten().is_some_and(|d| d.status == "completed") {
+        return Vec::new();
+    }
+    let (mut cards, steps) = state.db.waits_in_chat(id, captchas_since(state).await, false).await.unwrap_or_default();
+    cards.extend(steps);
+    cards
+}
+
+/// Whether `d` waits for the person ([`Waiting`]). One that can't be read counts as waiting: nothing
+/// goes ahead past something the person may still have to do.
+pub(super) async fn waits_for_the_person(state: &AppState, d: &Delegation) -> bool {
+    match read_waiting(state, d).await {
+        Ok(waiting) => waiting.is_some(),
+        Err(e) => {
+            tracing::warn!(delegation = %d.id, error = %e, "could not read whether a hand-off waits for the person: nothing goes past it now");
+            true
+        }
+    }
+}
+
+/// The job key of the turn after a late answer while its new result is being saved: the thread is
+/// free by then, but the hand-off still has its old result.
+fn late_result_job(id: &str) -> String {
+    format!("late-result:{id}")
+}
+
+/// Whether completed hand-off `d` isn't over yet: it waits for the person, their answer is on its way
+/// to its specialist, or the turn with it runs or saves its result. In that order, as one takes over
+/// from the other, so there is always one to see.
+pub(super) async fn goes_on(state: &AppState, d: &Delegation) -> bool {
+    waits_for_the_person(state, d).await
+        || state.questions.is_being_answered(&d.thread_id)
+        || state.turns.has_job(&d.thread_id)
+        || state.turns.has_job(&late_result_job(&d.id))
+        || state.turns.has_job(&chat_answer_job(&d.id))
+}
+
+/// The job key of a hand-off whose specialist goes on with the person's answer in the chat it came from
+/// ([`HeldInChat`]).
+fn chat_answer_job(id: &str) -> String {
+    format!("chat-answer:{id}")
+}
+
+/// Hand-offs held for what a bot asked the person in the chat they came from, from just before the card
+/// closes until the turn with the answer has ended (see [`follow_in_chat`]). Dropped, it holds nothing.
+pub(super) struct HeldInChat {
+    kwant_id: String,
+    chat: String,
+    /// The bot's newest reply in the chat before the answer: what it writes after that is new.
+    before: Option<String>,
+    /// Each hand-off's id, and the job that keeps it going meanwhile ([`goes_on`]).
+    held: Vec<(String, super::turns::JobGuard)>,
+}
+
+/// Holds the hand-offs that wait for what `kwant_id` asked in `chat` at `asked_at`, before that card
+/// closes. `None` when none does: then nothing changes.
+pub(super) async fn hold_in_chat(state: &AppState, kwant_id: &str, chat: &str, asked_at: DateTime<Utc>) -> Option<HeldInChat> {
+    let ids = match state.db.held_by_chat_card(kwant_id, chat, asked_at).await {
+        Ok(ids) => ids,
+        Err(e) => {
+            tracing::warn!(kwant = kwant_id, chat, error = %e, "could not read which hand-offs wait for an answer in the chat");
+            return None;
+        }
+    };
+    if ids.is_empty() {
+        return None;
+    }
+    let held = ids.into_iter().map(|id| (id.clone(), state.turns.start_job([chat_answer_job(&id)]))).collect();
+    let before = replies_in(state, kwant_id, chat).await.pop().map(|m| m.id);
+    Some(HeldInChat { kwant_id: kwant_id.into(), chat: chat.into(), before, held })
+}
+
+/// The latest replies bot `kwant_id` wrote in `chat`, oldest first: no card, no shared file and no
+/// hand-off's result.
+async fn replies_in(state: &AppState, kwant_id: &str, chat: &str) -> Vec<Message> {
+    let Ok(Some(bot)) = state.db.get_kwant(kwant_id).await else { return Vec::new() };
+    let mut messages = state.db.list_messages(chat, 100).await.unwrap_or_default();
+    messages.retain(|m| super::routes::is_reply_by(m, &bot.name) && meta_of(m)["kind"].is_null() && !m.text.trim().is_empty());
+    messages
+}
+
+/// Those of `replies` written after the one with id `before`. When that one is too far back to be
+/// listed, only the newest counts.
+fn written_after(mut replies: Vec<Message>, before: Option<&str>) -> Vec<Message> {
+    let Some(before) = before else { return replies };
+    match replies.iter().position(|m| m.id == before) {
+        Some(i) => replies.split_off(i + 1),
+        None => replies.pop().into_iter().collect(),
+    }
+}
+
+fn meta_of(m: &Message) -> Value {
+    m.meta.as_deref().and_then(|meta| serde_json::from_str(meta).ok()).unwrap_or(Value::Null)
+}
+
+/// How often [`follow_in_chat`] looks whether the turn with the answer still runs.
+const FOLLOW_EVERY: std::time::Duration = std::time::Duration::from_millis(400);
+/// How long that turn may take to begin: the person's typed answer goes through the router first.
+const FOLLOW_START: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// The person answered card `card_id` (asked in turn `asked_in`), which `held` waits for. The answer
+/// runs in the chat, in the turn that asked or a new one. In the background: once the bot has nothing
+/// running there any more, what it replied is the hand-offs' new result ([`keep_chat_replies`]), and
+/// their lead hears it ([`tell_what_came_in_chat`]). Not `async`, as
+/// [`super::human_steps::spawn_turn`]: a step can close from inside a turn.
+pub(super) fn follow_in_chat(state: &AppState, held: Option<HeldInChat>, card_id: &str, asked_in: Option<&str>) {
+    let Some(held) = held else { return };
+    let (state, card_id, asked_in) = (state.clone(), card_id.to_string(), asked_in.map(str::to_string));
+    tokio::spawn(async move {
+        let at_work = || {
+            let here = |t: &super::turns::ActiveTurn| t.kwant_id == held.kwant_id && t.context_id == held.chat && t.purpose.is_none();
+            state.turns.on_its_way(&card_id)
+                || asked_in.as_deref().is_some_and(|t| state.turns.has_turn(t))
+                || state.turns.active_turns().iter().any(here)
+        };
+        let answered = std::time::Instant::now();
+        let (mut began, mut quiet) = (false, 0);
+        // Quiet twice in a row: a turn that goes on in another one isn't seen for a moment
+        while quiet < 2 {
+            if at_work() {
+                (began, quiet) = (true, 0);
+            } else if began || answered.elapsed() >= FOLLOW_START {
+                quiet += 1;
+            }
+            tokio::time::sleep(FOLLOW_EVERY).await;
+        }
+        let HeldInChat { kwant_id, chat, before, held } = held;
+        let new = written_after(replies_in(&state, &kwant_id, &chat).await, before.as_deref());
+        let held = keep_chat_replies(&state, held, &new).await;
+        // Its end is still being told to the lead: this comes after that, so the review comes once
+        while held.iter().any(|(id, _)| state.turns.has_job(id)) {
+            tokio::time::sleep(FOLLOW_EVERY).await;
+        }
+        tell_what_came_in_chat(&state, &kwant_id, &chat, held).await;
+    });
+}
+
+/// One at a time: answers whose turns end together read the same replies, and only the last of them
+/// tells the lead.
+static CHAT_REPLIES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Keeps `new`, what the bot wrote in the chat after an answer, in the thread of each hand-off that was
+/// held for it, each reply once. Also when it asked something else since: what it did until then is
+/// part of the result, whatever becomes of that question. Returns those whose lead is still to be told:
+/// not one that is over, nor one that still runs, whose own end tells it ([`result_with_chat`]).
+async fn keep_chat_replies(state: &AppState, held: Vec<(String, super::turns::JobGuard)>, new: &[Message]) -> Vec<(String, super::turns::JobGuard)> {
+    let _one = CHAT_REPLIES.lock().await;
+    let mut to_tell = Vec::new();
+    for (id, holding) in held {
+        let Ok(Some(d)) = state.db.get_delegation(&id).await else { continue };
+        let card = state.db.task_by_source("delegation", &id).await.ok().flatten();
+        let over = card.is_some_and(|t| matches!(t.state.as_str(), "verified" | "failed" | "cancelled"));
+        if over || !(d.is_open() || d.status == "completed") {
+            continue;
+        }
+        let kept: Vec<Value> = match state.db.list_messages(&d.thread_id, 100).await {
+            Ok(messages) => messages.iter().map(meta_of).filter(|m| m["kind"] == CHAT_REPLY).map(|m| m["message_id"].clone()).collect(),
+            Err(e) => {
+                tracing::warn!(delegation = %id, error = %e, "could not read which replies from the chat a hand-off has");
+                continue;
+            }
+        };
+        for reply in new.iter().filter(|m| !kept.contains(&json!(m.id))) {
+            keep_chat_reply(state, &d, reply).await;
+        }
+        // Read again: one that ended meanwhile may have been told without them
+        if state.db.get_delegation(&id).await.ok().flatten().is_some_and(|d| d.status == "completed") {
+            to_tell.push((id, holding));
+        }
+    }
+    to_tell
+}
+
+/// The turn with the person's answer ended in the chat: the lead of the hand-offs that waited for it
+/// gets one turn with what came of it, as after an answer in the thread ([`resume_after_answer`]).
+/// Nothing when nothing new came (the turn failed, was stopped or never began): the result they have
+/// counts and the review comes as usual. Nor for one that went on or is over meanwhile, that waits for
+/// the next thing its bot asked, or that is held for another answer too: the last one tells it.
+async fn tell_what_came_in_chat(state: &AppState, kwant_id: &str, chat: &str, held: Vec<(String, super::turns::JobGuard)>) {
+    let mut batches: Vec<Vec<Delegation>> = Vec::new();
+    let mut reporting = Vec::new();
+    let taking = CHAT_REPLIES.lock().await;
+    for (id, holding) in held {
+        // Busy until the lead's own job took over, as in `run`
+        let job = state.turns.start_job([id.clone(), chat.to_string()]);
+        drop(holding);
+        if state.turns.has_job(&chat_answer_job(&id)) {
+            continue;
+        }
+        let Ok(Some(d)) = state.db.get_delegation(&id).await else { continue };
+        if d.status != "completed" || waits_for_the_person(state, &d).await {
+            continue;
+        }
+        let card = state.db.task_by_source("delegation", &id).await.ok().flatten();
+        if card.is_some_and(|t| matches!(t.state.as_str(), "verified" | "failed" | "cancelled")) {
+            continue;
+        }
+        // The newest reply, unless the lead has heard it or the hand-off's own result came after it
+        let untold = said_so_far(state, &d).await.into_iter().next().and_then(|s| s.from_chat).filter(|m| Some(m) != d.result_message_id.as_ref());
+        let Some(reply) = untold else {
+            let released = release_dependents(state, &id).await;
+            report_ended(state, &released).await;
+            emit_delegation(state, &d);
+            continue;
+        };
+        if let Err(e) = state.db.set_delegation_result_message(&id, &reply).await {
+            tracing::warn!(delegation = %id, error = %e, "could not save which reply is a hand-off's result");
+        }
+        reporting.push(job);
+        let d = state.db.get_delegation(&id).await.ok().flatten().unwrap_or(d);
+        emit_delegation(state, &d);
+        tracing::info!(delegation = %id, message = %reply, "a hand-off has the reply after the person's answer in its chat");
+        // A teammate waited for this result: it starts now, and the lead hears from both when it ends
+        if release_dependents(state, &id).await.started > 0 || !d.continue_lead {
+            continue;
+        }
+        match batches.iter_mut().find(|b| b[0].lead_kwant_id == d.lead_kwant_id) {
+            Some(batch) => batch.push(d),
+            None => batches.push(vec![d]),
+        }
+    }
+    drop(taking);
+    let who = name_of(state, kwant_id).await;
+    for batch in batches {
+        for part in super::outsider_turns::split_batch(state, batch).await {
+            let titles: Vec<String> = part.iter().map(|d| format!("“{}”", d.title)).collect();
+            let opening = match part.len() {
+                1 => late_opening(&who, &part[0].title, false, false),
+                _ => format!("{who} got the person's reply and continued the tasks you delegated ({}).", titles.join(", ")),
+            };
+            // A Stop on the chat meanwhile: the lead isn't resumed
+            let stop = reporting.iter().find(|j| j.token.is_cancelled()).or(reporting.first()).map(|j| &j.token);
+            continue_lead(state, &part[0], &part, Some(opening), stop).await;
+        }
+    }
+}
+
+/// `meta.kind` of a reply from the chat, kept in a hand-off's thread as part of its result.
+const CHAT_REPLY: &str = "reply_from_chat";
+
+/// Keeps `reply`, which the specialist of `d` wrote in the chat after the person's answer there, in the
+/// hand-off's own thread, where its result is read from: for its lead, for what waits for it, and for
+/// the specialist itself if the task is sent back.
+async fn keep_chat_reply(state: &AppState, d: &Delegation, reply: &Message) {
+    let copy = NewMessage {
+        channel_id: None,
+        direct_kwant_id: None,
+        sender_role: reply.sender_role.clone(),
+        sender_id: reply.sender_id.clone(),
+        text: reply.text.clone(),
+        reasoning_content: None,
+        tool_calls: None,
+        tokens_used: 0,
+    };
+    let extra = MessageExtra { thread_id: Some(d.thread_id.clone()), meta: Some(json!({"kind": CHAT_REPLY, "message_id": reply.id})) };
+    match state.db.insert_message_with(&copy, &extra).await {
+        Ok(saved) => {
+            let _ = state.db.touch_thread(&d.thread_id).await;
+            let _ = state.event_sender.send(RuntimeEvent::MessageAdded { message: serde_json::to_value(&saved).unwrap_or(Value::Null) });
+        }
+        Err(e) => tracing::warn!(delegation = %d.id, error = %e, "could not keep the reply from the chat as a hand-off's result"),
+    }
+}
+
+/// One thing the specialist of a hand-off said about it.
+struct Said {
+    text: String,
+    /// The message in the chat, for a reply that was kept from there.
+    from_chat: Option<String>,
+}
+
+/// What the specialist of `d` said last, newest first: its own result, and its replies from the chat
+/// ([`keep_chat_replies`]) since that one or since the one before it (the answer can have run beside the
+/// hand-off).
+async fn said_so_far(state: &AppState, d: &Delegation) -> Vec<Said> {
+    let lead = name_of(state, &d.lead_kwant_id).await;
+    let messages = state.db.list_messages(&d.thread_id, 100).await.unwrap_or_default();
+    let mut said = Vec::new();
+    let mut own = false;
+    for m in messages.into_iter().rev().filter(|m| m.sender_role == "kwant" && m.sender_id != lead) {
+        let meta = meta_of(&m);
+        if meta["kind"] == CHAT_REPLY {
+            said.push(Said { text: m.text, from_chat: Some(meta["message_id"].as_str().unwrap_or_default().to_string()) });
+        } else if meta["kind"].is_null() {
+            if std::mem::replace(&mut own, true) {
+                break;
+            }
+            said.push(Said { text: m.text, from_chat: None });
+        }
+    }
+    said
+}
+
+/// What the specialist of `d` replied in the chat after the person's answers, oldest first.
+async fn from_the_chat(state: &AppState, d: &Delegation) -> Option<String> {
+    let said = said_so_far(state, d).await;
+    let replies: Vec<String> = said.into_iter().rev().filter(|s| s.from_chat.is_some()).map(|s| s.text).collect();
+    (!replies.is_empty()).then(|| replies.join("\n\n"))
+}
+
+/// The whole result of a hand-off that went on in the chat: the newest reply first, then what was said
+/// before it. The newest alone may only say that the last step is done. `None` for any other hand-off.
+pub(super) async fn result_with_chat(state: &AppState, d: &Delegation) -> Option<String> {
+    let said = said_so_far(state, d).await;
+    if said.iter().all(|s| s.from_chat.is_none()) {
+        return None;
+    }
+    let all: Vec<String> = said.into_iter().map(|s| s.text).collect();
+    Some(all.join("\n\n[Reported earlier, before the reply above:]\n"))
+}
+
+/// Closes what the specialist of `d` still has open for the person in its thread, with why: `d` goes on
+/// or ends without it, and a Done on a card left behind would do the same work again. Starts no turn.
+/// What it asked in the chat `d` came from stays: another turn asked it, for that chat, and it may
+/// still need the answer.
+async fn close_left(state: &AppState, d: &Delegation, why: &str) {
+    super::human_steps::close_left(state, &d.specialist_kwant_id, &d.thread_id, why).await;
+    super::questions::close_left(state, &d.specialist_kwant_id, &d.thread_id, why).await;
+}
+
+/// The board card of hand-off `id` was finished or `cancelled`. When the hand-off itself had ended,
+/// what it still waited on the person for closes. After a cancel the tasks parked behind it are
+/// stopped first: closing would let them start with a result the person didn't want.
+pub(super) async fn card_closed(state: &AppState, id: &str, cancelled: bool) {
+    let Ok(Some(d)) = state.db.get_delegation(id).await else { return };
+    if d.status != "completed" {
+        return;
+    }
+    // Its card is over, so what was asked in the chat holds it no more; it did until now
+    let in_chat = state.db.waits_in_chat(&d.id, captchas_since(state).await, true).await;
+    if !matches!(read_waiting(state, &d).await, Ok(Some(_))) && in_chat.is_ok_and(|(q, s)| q.is_empty() && s.is_empty()) {
+        return;
+    }
+    if cancelled {
+        let who = name_of(state, &d.specialist_kwant_id).await;
+        let why = format!("not started: {who}'s task was stopped");
+        for parked in dependents(state, &d.id).await {
+            let name = name_of(state, &parked.specialist_kwant_id).await;
+            if let Some(id) = end_parked(state, &parked, "cancelled", &why, &name, None).await {
+                release_dependents(state, &id).await;
+            }
+        }
+    }
+    close_left(state, &d, if cancelled { "The task was cancelled" } else { "The task is finished" }).await;
 }
 
 /// A late answer to a question the specialist asked in an ended delegation's thread: the
@@ -1615,7 +2273,17 @@ async fn read_open_question(state: &AppState, d: &Delegation) -> Result<Option<Q
 /// stopped, and the lead isn't resumed. One that a limit stopped before it did anything opens the
 /// delegation again until its retry has run ([`wait_late`]). `false` when the delegation can't
 /// continue (a bot is gone, or it is still running and the answer is just a new turn in its thread).
-pub async fn resume_after_answer(state: &AppState, d: Delegation, question_id: &str, prompt: String) -> bool {
+/// `question_id`: what was answered, a browser step's id too; `asked`: the question itself, whose chat
+/// hears it when the turn can't begin. `asked_by`: what they answered, so the turn keeps to the tier of
+/// the one that asked.
+pub async fn resume_after_answer(
+    state: &AppState,
+    d: Delegation,
+    question_id: &str,
+    asked: Option<&Question>,
+    prompt: String,
+    asked_by: Option<Box<super::routes::AskedBy>>,
+) -> bool {
     if d.is_open() {
         return false;
     }
@@ -1625,11 +2293,16 @@ pub async fn resume_after_answer(state: &AppState, d: Delegation, question_id: &
         return false;
     };
     let job = state.turns.start_job([d.id.clone(), d.thread_id.clone(), question_id.to_string()]);
-    let state = state.clone();
+    let (state, asked, question) = (state.clone(), asked.cloned(), question_id.to_string());
     tokio::spawn(async move {
         let scope = match scope_for(&state, &specialist, None, Some(d.thread_id.clone()), &job, d.depth).await {
             Ok(s) => s,
-            Err(_) => return,
+            Err(why) => {
+                if let Some(q) = &asked {
+                    super::questions::say_not_started(&state, q, &why).await;
+                }
+                return;
+            }
         };
         let mark = thread_mark(&state, &d.thread_id).await;
         // Nobody watches this turn either: a busy browser step it ends on is retried or fails it, as in `run`
@@ -1643,6 +2316,8 @@ pub async fn resume_after_answer(state: &AppState, d: Delegation, question_id: &
             // #1480, as in `run`: an engine result flagged as an error (a provider's 400) fails this
             // turn, so it's posted as "Couldn't finish … after your reply", never as the result
             opts.error_result_fails = true;
+            opts.asked_by = asked_by.clone().filter(|_| follow.is_own());
+            opts.goes_ahead = Some(super::questions::begins(&state, &question));
             follow.apply(&mut opts);
             let (scope, specialist, follow) = (&scope, &specialist, &follow);
             async move {
@@ -1651,9 +2326,12 @@ pub async fn resume_after_answer(state: &AppState, d: Delegation, question_id: &
             }
         })
         .await;
+        // One that ended in the line (stopped, over the budget) is told below
+        let _ = state.db.settle_answer(&question).await;
         let outcome = if_stopped(&state, &job, outcome);
         // Busy until the result is posted and the lead's own job took over, as in `run`
         let reporting = state.turns.start_job([d.id.clone(), d.origin_context().unwrap_or(&d.lead_kwant_id).to_string()]);
+        let saving = state.turns.start_job([late_result_job(&d.id)]);
         drop(job);
         if let Err(why) = &outcome {
             if wait_late(&state, &d, &specialist, &prompt, why == "stopped").await {
@@ -1697,6 +2375,7 @@ pub async fn resume_after_answer(state: &AppState, d: Delegation, question_id: &
         if let Some(id) = posted {
             let _ = state.db.set_delegation_result_message(&d.id, &id).await;
         }
+        drop(saving);
         if changed {
             if let Ok(Some(now)) = state.db.get_delegation(&d.id).await {
                 emit_delegation(&state, &now);
@@ -1706,6 +2385,10 @@ pub async fn resume_after_answer(state: &AppState, d: Delegation, question_id: &
         let released = release_dependents(&state, &d.id).await;
         // A teammate waited for this result: it starts now, and the lead hears from both when it ends
         if released.started > 0 {
+            if d.continue_lead {
+                forget_batches(&d.id);
+                waits_for_others(&d);
+            }
             return;
         }
         if d.continue_lead {
@@ -1798,9 +2481,9 @@ async fn end_late(state: &AppState, d: &Delegation, outcome: &Result<String, Str
     (changed || (now.status == status && now.ended_at == d.ended_at)).then_some((now, changed))
 }
 
-/// Hand-offs whose lead's results turn the person stopped (or whose resume a Stop skipped), so
-/// [`super::missions::listener::sweep_unreviewed`] doesn't ask the lead to review their cards
-/// later (32h): the cards wait in Review for the person. The fast path, in memory like
+/// Hand-offs whose lead's results or review turn the person stopped (or whose resume a Stop
+/// skipped), so [`super::missions::listener::sweep_unreviewed`] doesn't ask the lead to review their
+/// cards later (32h): the cards wait in Review for the person. The fast path, in memory like
 /// [`RESUMED_BATCHES`]; the Stop is also logged on each card (32o, see
 /// [`super::missions::listener::note_review_stopped`]), so it still holds after a restart.
 static STOPPED_REVIEWS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
@@ -1826,7 +2509,7 @@ pub fn forget_stopped_reviews() {
     }
 }
 
-/// Whether the person stopped the lead's turn on hand-off `id`'s result (see [`STOPPED_REVIEWS`]).
+/// Whether the person stopped the lead's results or review turn on hand-off `id` (see [`STOPPED_REVIEWS`]).
 pub fn review_stopped(id: &str) -> bool {
     STOPPED_REVIEWS.get().is_some_and(|s| s.lock().unwrap_or_else(|e| e.into_inner()).contains(id))
 }
@@ -1850,15 +2533,46 @@ enum Ended {
 }
 
 /// Batches whose lead was already resumed, by their sorted ids, and with [`ALL_STOPPED`] before
-/// them those given out as [`Ended::Stopped`] (see [`finished_batch`]).
+/// them those given out as [`Ended::Stopped`] (see [`finished_batch`]). A hand-off whose result went to
+/// the lead without the rest of its batch (see [`without_the_list`]) is in here with [`ALONE`] before it.
 static RESUMED_BATCHES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
 const ALL_STOPPED: &str = "stopped:";
+const ALONE: &str = "alone:";
+
+/// Hand-offs that ended while another of their batch still ran (or the lead's turn that started one),
+/// so the last one to end reports them, by id. Kept for when that one can't read the list (see
+/// [`without_the_list`]).
+static WAITING_RESULTS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, Delegation>>> = std::sync::OnceLock::new();
+
+fn waiting_results() -> std::sync::MutexGuard<'static, std::collections::HashMap<String, Delegation>> {
+    WAITING_RESULTS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn waits_for_others(d: &Delegation) {
+    let mut waiting = waiting_results();
+    if waiting.len() >= 1_000 {
+        waiting.clear();
+    }
+    waiting.insert(d.id.clone(), d.clone());
+}
+
+fn waits_no_more(ids: &[&str]) {
+    waiting_results().retain(|id, _| !ids.contains(&id.as_str()));
+}
+
+/// Whether the lead was already resumed with hand-off `id`, in a batch or without one.
+fn lead_has(claimed: &std::collections::HashSet<String>, id: &str) -> bool {
+    claimed
+        .iter()
+        .filter(|batch| !batch.starts_with(ALL_STOPPED))
+        .any(|batch| batch.strip_prefix(ALONE).unwrap_or(batch).split(',').any(|b| b == id))
+}
 
 /// Hand-off `id` was opened again after its lead heard of it and ended anew: the batches it was in are
 /// no longer claimed, so this end is told too.
 fn forget_batches(id: &str) {
     if let Some(claimed) = RESUMED_BATCHES.get() {
-        claimed.lock().unwrap_or_else(|e| e.into_inner()).retain(|batch| !batch.split(',').any(|b| b == id));
+        claimed.lock().unwrap_or_else(|e| e.into_inner()).retain(|batch| !batch.strip_prefix(ALONE).unwrap_or(batch).split(',').any(|b| b == id));
     }
 }
 
@@ -1870,12 +2584,19 @@ fn forget_batches(id: &str) {
 /// under write contention the latest one could check while a sibling was still open, the
 /// sibling then saw it wasn't the latest, and nobody resumed the lead (1 run in 5 of a 4-bot
 /// team on 2026-10-24: every teammate replied and the lead never answered).
+///
+/// A list that can't be read, also not a few seconds later, doesn't mean one still runs: then the
+/// lead gets what is known to have ended (see [`without_the_list`]).
 async fn finished_batch(state: &AppState, d: &Delegation) -> Option<Ended> {
-    let siblings: Vec<Delegation> = state
-        .db
-        .list_delegations(Some(&d.lead_kwant_id), None, 50)
-        .await
-        .ok()?
+    let context = d.origin_context().unwrap_or(&d.lead_kwant_id);
+    let from_here = match read_again(|| state.db.list_delegations_from(context, Some(&d.lead_kwant_id), 50)).await {
+        Ok(from_here) => from_here,
+        Err(why) => {
+            tracing::warn!(delegation = %d.id, "the lead's hand-offs can't be read, so it gets this result without the others: {why}");
+            return without_the_list(state, d).await;
+        }
+    };
+    let siblings: Vec<Delegation> = from_here
         .into_iter()
         // A task parked behind one that waits for the person, or behind its own bot's older one
         // (see `own_task_first`), isn't running: the lead reports
@@ -1920,11 +2641,15 @@ async fn finished_batch(state: &AppState, d: &Delegation) -> Option<Ended> {
     // starting while this result was still being posted), this result was never reported
     // because that task's own batch doesn't reach back to it
     if batch.iter().any(Delegation::is_open) {
+        if !batch[0].is_open() {
+            waits_for_others(&batch[0]);
+        }
         return None;
     }
     // One of them ended while the lead's turn that started it runs: that turn reports the batch
     // when it ends (see `release_held`)
     if batch.iter().any(|b| b.lead_turn_id.as_deref().is_some_and(|t| state.turns.holding(t))) {
+        waits_for_others(&batch[0]);
         return None;
     }
     let mut ids: Vec<&str> = batch.iter().map(|b| b.id.as_str()).collect();
@@ -1939,12 +2664,56 @@ async fn finished_batch(state: &AppState, d: &Delegation) -> Option<Ended> {
     // and stopped then, has had its answer
     let stopped = batch.iter().all(|b| b.status == "cancelled");
     let first = if stopped { !claimed.contains(&key) && claimed.insert(format!("{ALL_STOPPED}{key}")) } else { claimed.insert(key) };
+    waits_no_more(&ids);
+    // What the lead got without the others isn't told again; of the rest, a stopped one alone
+    // doesn't wake it
+    let all = batch.len();
+    batch.retain(|b| !claimed.contains(&format!("{ALONE}{}", b.id)));
     drop(claimed);
-    if !first {
+    if !first || (batch.len() < all && batch.iter().all(|b| b.status == "cancelled")) {
         return None;
     }
     batch.sort_by_key(|b| b.created_at);
     Some(if stopped { Ended::Stopped(batch) } else { Ended::Results(batch) })
+}
+
+/// [`finished_batch`] for `d` when the lead's hand-offs can't be read, so nobody can say what else is
+/// in its batch: `d` itself and those of the same lead and chat that ended earlier and waited for
+/// another one to report them, without any the lead already has. Whatever still runs is reported when
+/// it ends, without these. A stopped one alone doesn't resume the lead, and stays to be told with the
+/// next result.
+async fn without_the_list(state: &AppState, d: &Delegation) -> Option<Ended> {
+    let earlier: Vec<Delegation> = waiting_results()
+        .values()
+        .filter(|w| w.id != d.id && w.lead_kwant_id == d.lead_kwant_id && w.origin_context() == d.origin_context())
+        .filter(|w| !w.lead_turn_id.as_deref().is_some_and(|t| state.turns.holding(t)))
+        .cloned()
+        .collect();
+    let mut batch = vec![d.clone()];
+    for w in earlier {
+        match state.db.get_delegation(&w.id).await {
+            // Opened again (sent back, retried): it reports when it ends
+            Ok(Some(now)) if now.is_open() => {}
+            Ok(Some(now)) => batch.push(now),
+            Ok(None) => {}
+            Err(_) => batch.push(w),
+        }
+    }
+    let mut claimed = RESUMED_BATCHES.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    batch.retain(|b| !lead_has(&claimed, &b.id));
+    if batch.is_empty() {
+        return None;
+    }
+    batch.sort_by_key(|b| b.created_at);
+    if batch.iter().all(|b| b.status == "cancelled") {
+        drop(claimed);
+        batch.iter().for_each(waits_for_others);
+        return Some(Ended::Stopped(batch));
+    }
+    claimed.extend(batch.iter().map(|b| format!("{ALONE}{}", b.id)));
+    drop(claimed);
+    waits_no_more(&batch.iter().map(|b| b.id.as_str()).collect::<Vec<_>>());
+    Some(Ended::Results(batch))
 }
 
 /// What stands for the result of a specialist that wrote no message.
@@ -1953,24 +2722,60 @@ const NO_REPLY: &str = "(The result is in the chat above.)";
 /// The specialist's last reply in a delegation thread. One that can't be read counts as none;
 /// [`left_behind`] tells the two apart.
 async fn result_of(state: &AppState, d: &Delegation) -> String {
+    if let Some(result) = result_with_chat(state, d).await {
+        return result;
+    }
     let lead = name_of(state, &d.lead_kwant_id).await;
-    last_reply(state, d, &lead).await.unwrap_or_else(|_| NO_REPLY.into())
+    last_reply(state, d, &lead).await.ok().flatten().map_or_else(|| NO_REPLY.into(), |(reply, _)| reply.text)
 }
 
-/// The last message in `d`'s thread that a bot other than `lead` wrote, or [`NO_REPLY`].
-async fn last_reply(state: &AppState, d: &Delegation, lead: &str) -> Result<String, DbError> {
-    let messages = state.db.list_messages(&d.thread_id, 100).await?;
-    let reply = messages.into_iter().rev().find(|m| m.sender_role == "kwant" && m.sender_id != lead);
-    Ok(reply.map_or_else(|| NO_REPLY.into(), |m| m.text))
+/// The last message in `d`'s thread that a bot other than `lead` wrote, and the messages after it.
+async fn last_reply(state: &AppState, d: &Delegation, lead: &str) -> Result<Option<(Message, Vec<Message>)>, DbError> {
+    let mut messages = state.db.list_messages(&d.thread_id, 100).await?;
+    let Some(last) = messages.iter().rposition(|m| m.sender_role == "kwant" && m.sender_id != lead) else {
+        return Ok(None);
+    };
+    let later = messages.split_off(last + 1);
+    Ok(messages.pop().map(|reply| (reply, later)))
 }
 
-/// What a completed hand-off left for the tasks parked behind it: the question it still has open and
-/// its result. An error when one of them can't be read. So is a lead that can't be read: without its
-/// name, the task it wrote into the thread could pass for the result.
-async fn left_behind(state: &AppState, d: &Delegation) -> Result<(Option<Question>, String), DbError> {
-    let asked = read_open_question(state, d).await?;
+/// Whether `m` is the person's answer to `question`, as [`super::questions::answer_from`] saves it.
+fn is_answer_to(m: &Message, question: &str) -> bool {
+    let meta = m.meta.as_deref().and_then(|meta| serde_json::from_str::<Value>(meta).ok());
+    meta.is_some_and(|meta| meta["kind"] == "question_answer" && meta["question_id"] == question)
+}
+
+/// What a completed hand-off left for the tasks parked behind it.
+#[derive(Default)]
+struct Left {
+    /// What it still waits on the person for.
+    asked: Option<Waiting>,
+    result: String,
+    /// Its newest reply alone; `result` also has what came before it ([`result_with_chat`]).
+    newest: String,
+    /// The question of its specialist that the person answered after `result` was written: the turn with
+    /// the answer never began, was cut off (a restart), or wrote nothing.
+    answered_since: Option<String>,
+}
+
+/// What `d` left. An error when a part of it can't be read. So is a lead that can't be read: without
+/// its name, the task it wrote into the thread could pass for the result.
+async fn left_behind(state: &AppState, d: &Delegation) -> Result<Left, DbError> {
+    let asked = read_waiting(state, d).await?;
+    let answered = state.db.last_answered_in(&d.thread_id, &d.specialist_kwant_id).await?;
     let lead = state.db.get_kwant(&d.lead_kwant_id).await?.map_or_else(|| "A bot".to_string(), |k| k.name);
-    Ok((asked, last_reply(state, d, &lead).await?))
+    let Some((reply, later)) = last_reply(state, d, &lead).await? else {
+        return Ok(Left { asked, result: NO_REPLY.into(), newest: NO_REPLY.into(), answered_since: None });
+    };
+    // By the order in the thread. A message's time is in whole seconds, so it only decides in a later
+    // second, for an answer whose message wasn't saved
+    let answered_since = answered
+        .filter(|(id, _, at)| {
+            later.iter().any(|m| is_answer_to(m, id)) || reply.created_at.is_some_and(|written| at.timestamp() > written.timestamp())
+        })
+        .map(|(_, question, _)| question);
+    let result = result_with_chat(state, d).await.unwrap_or_else(|| reply.text.clone());
+    Ok(Left { asked, result, newest: reply.text, answered_since })
 }
 
 /// Gives the lead one turn in the origin chat with every result of the batch, so it checks them
@@ -2017,11 +2822,28 @@ async fn continue_lead(
         return;
     };
     let budget = 4000 / batch.len().max(1);
+    // Whether this turn's own note quotes what a teammate answered the person in its thread since
+    // (see `thread_words::hears` and `note`): only the person's own turn, outside a customer's or guest's chat
+    let has_note = follow.is_own() && !super::outsider_turns::is_outsiders_thread(state, d.origin_thread_id.as_deref()).await;
     let mut results = String::new();
     for b in batch {
         let who = name_of(state, &b.specialist_kwant_id).await;
         let body = match b.status.as_str() {
-            "completed" => clip_noted(&result_of(state, b).await, budget, "The whole result is in the delegation's thread."),
+            "completed" => {
+                // A reply from the chat that is in the result below is told with it, not once more
+                let from_chat = said_so_far(state, b).await.into_iter().next().and_then(|s| s.from_chat);
+                if let Some(reply) = from_chat.filter(|m| Some(m) != b.result_message_id.as_ref()) {
+                    let _ = state.db.set_delegation_result_message(&b.id, &reply).await;
+                }
+                // Such an answer isn't its result where the note quotes it. A turn without the note
+                // reads the newest reply, or nothing would tell it of a correction
+                let own = if has_note { super::thread_words::reported(state, &b.thread_id, &who).await } else { None };
+                let result = match own {
+                    Some(r) => r,
+                    None => result_of(state, b).await,
+                };
+                clip_noted(&result, budget, "The whole result is in the delegation's thread.")
+            }
             _ => format!("({}: {})", b.status, b.error.as_deref().unwrap_or("no result")),
         };
         results.push_str(&format!("### {who}: “{}”\n{}\n", b.title, crate::drivers::peer_message(&who, &body)));
@@ -2033,32 +2855,38 @@ async fn continue_lead(
         }
         if follow.is_theirs() {
             // The follow-up answers someone outside: nothing here is for them to act on
-            if b.status != "completed" || open_question(state, b).await.is_some() {
+            if b.status != "completed" || matches!(read_waiting(state, b).await, Ok(Some(_))) {
                 results.push_str("(This part isn't done. Don't start it again and don't say it is done.)\n");
             }
             results.push('\n');
             continue;
         }
-        let asked = read_open_question(state, b).await;
-        if let Ok(Some(q)) = &asked {
+        let asked = read_waiting(state, b).await;
+        if let Ok(Some(waiting)) = &asked {
+            results.push_str(&waiting.note_for_lead(&who, b));
+        }
+        // Answered while it still ran: what comes of that is told in a turn of its own
+        let answered = matches!(asked, Ok(None)) && b.status == "completed" && state.turns.has_job(&chat_answer_job(&b.id));
+        if answered {
             results.push_str(&format!(
-                "(Waiting: {who} asked the person “{}” in its thread and has no answer yet. Don't redo this task: tell the \
-                person the question is waiting in that thread. When they answer, {who} continues and you get its result.)\n",
-                clip(&q.question, 200)
+                "(The person has answered what {who} asked in this chat, and {who} is going on with it here. Don't redo this task, \
+                don't hand it on again and don't ask the person the same thing: if more comes of it, you get it in a turn of its own.)\n"
             ));
         }
         // The board review of the card is not asked here: this turn has the whole chat, so it
         // runs as its own fresh-eyes turn right after (B1, see `review_turn`)
-        if let Some(next) = status_guidance(&b.status) {
+        if let Some(next) = status_guidance(&b.status, b.error.as_deref()) {
             results.push_str(next);
             results.push('\n');
         }
         for parked in dependents(state, &b.id).await {
-            // Only a question that is really open makes it wait for the person
+            // Only a question or a step that is really open makes it wait for the person
             let when = match &asked {
-                Ok(Some(_)) => format!("It starts by itself once {who} has the person's answer"),
-                Ok(None) => "kwant couldn't read everything it needs to start it and keeps trying by itself; it isn't waiting for the person".into(),
-                Err(_) => "kwant couldn't read everything it needs to start it and keeps trying by itself".into(),
+                Ok(Some(Waiting::Question(_))) => format!("It starts by itself once {who} has the person's answer"),
+                Ok(Some(Waiting::Step(_))) => format!("It starts by itself once the person has done or skipped {who}'s step and {who} has finished"),
+                Ok(None) if answered => format!("It starts by itself once {who} has finished what the person answered"),
+                Ok(None) => "kwant couldn't start it yet and keeps trying by itself; it isn't waiting for the person".into(),
+                Err(_) => "kwant couldn't start it yet and keeps trying by itself".into(),
             };
             results.push_str(&format!(
                 "(Not started yet: {} waits for {who}'s result on “{}”. {when}; don't hand it on again.)\n",
@@ -2066,9 +2894,18 @@ async fn continue_lead(
                 parked.title
             ));
         }
-        for parked in waiting_with_result(state, b, &who).await {
+        for parked in waiting_with_result(state, b).await {
+            let newer = match &parked.after_delegation_id {
+                Some(after) => state.db.get_delegation(after).await.ok().flatten().is_some_and(|p| p.specialist_kwant_id == b.specialist_kwant_id),
+                None => false,
+            };
+            let first = if newer && parked.specialist_kwant_id != b.specialist_kwant_id {
+                format!("waits for {who}'s newer task too")
+            } else {
+                "first finishes an earlier task of its own".into()
+            };
             results.push_str(&format!(
-                "(Not started yet: {} has {who}'s result for “{}” and first finishes an earlier task of its own. It starts by itself \
+                "(Not started yet: {} has {who}'s result for “{}” and {first}. It starts by itself \
                 then; don't hand it on again.)\n",
                 name_of(state, &parked.specialist_kwant_id).await,
                 parked.title
@@ -2128,11 +2965,15 @@ async fn continue_lead(
         let result = std::mem::replace(&mut outcome, Err("answered outside".into()));
         follow.deliver(state, &lead, result).await;
     }
-    // 32h: the person stopped the lead's turn: nothing runs after it, no review turn either (it
-    // posted "Both pass: …" under the stopped summary). The cards wait in Review for the person
+    // 32h: the lead's turn was stopped: nothing runs after it, no review turn either (it posted
+    // "Both pass: …" under the stopped summary). Only the person's own Stop leaves the cards to
+    // them: after a turn that went silent, or that something else ended, the sweep asks the lead
     if scope.cancel_token.is_cancelled() {
-        stop_reviews(state, batch).await;
-        return tracing::info!(delegation = %d.id, "the person stopped the lead's results turn: no review turn after it");
+        let by_person = state.turns.stopped_by_person(&job.id);
+        if by_person {
+            stop_reviews(state, batch).await;
+        }
+        return tracing::info!(delegation = %d.id, by_person, "the lead's results turn was stopped: no review turn after it");
     }
     // The cards of the batch are reviewed in a turn of their own that sees only each brief and
     // result (fresh eyes). A card still waiting after it gets its one reminder from the sweep, after
@@ -2140,7 +2981,13 @@ async fn continue_lead(
     // the reminder ran straight after and the lead posted the same reply twice or three times).
     // A results turn that failed left no summary in the chat, so its review line is the only word
     // there and is kept whole, as for a missed card (#2440 QA F2)
-    review_turn_as(state, batch, reviewed_as).await;
+    let stopped = review_turn_as(state, batch, reviewed_as).await;
+    // The person's Stop on that review counts like one on the summary: no hand-off, keep-going turn
+    // or next step follows. A direct chat's Stop names only the review's turn, which has a job of
+    // its own; a team chat's ends this job too, which the hand-offs below don't look at
+    if stopped || scope.cancel_token.is_cancelled() {
+        return tracing::info!(delegation = %d.id, "the review after the lead's results turn was stopped: nothing follows");
+    }
     if let Ok(reply) = outcome {
         let mut spoken = vec![lead.id.clone()];
         spoken.extend(batch.iter().map(|b| b.specialist_kwant_id.clone()));
@@ -2170,7 +3017,7 @@ pub async fn batch_running(state: &AppState, d: &Delegation) -> bool {
     }
     state
         .db
-        .list_delegations(Some(&d.lead_kwant_id), None, 50)
+        .list_delegations_from(d.origin_context().unwrap_or(&d.lead_kwant_id), Some(&d.lead_kwant_id), 50)
         .await
         .unwrap_or_default()
         .iter()
@@ -2205,7 +3052,7 @@ fn lead_turn_runs<'a>(state: &AppState, batch: impl Iterator<Item = &'a Delegati
 /// turn), and as the one reminder, which the sweep sends after its grace time. Cards no longer waiting in Review are left out; nothing runs
 /// when none is.
 pub async fn review_turn(state: &AppState, batch: &[Delegation], reminder: bool) {
-    review_turn_as(state, batch, if reminder { ReviewKind::Reminder } else { ReviewKind::Missed }).await
+    review_turn_as(state, batch, if reminder { ReviewKind::Reminder } else { ReviewKind::Missed }).await;
 }
 
 /// Which review turn runs (see [`review_turn`]).
@@ -2222,14 +3069,15 @@ enum ReviewKind {
     Reminder,
 }
 
-async fn review_turn_as(state: &AppState, batch: &[Delegation], kind: ReviewKind) {
+/// Runs the review turn of `kind` (see [`review_turn`]); whether the person stopped it.
+async fn review_turn_as(state: &AppState, batch: &[Delegation], kind: ReviewKind) -> bool {
     let reminder = kind == ReviewKind::Reminder;
-    let Some(d) = batch.first() else { return };
-    let Ok(Some(lead)) = state.db.get_kwant(&d.lead_kwant_id).await else { return };
+    let Some(d) = batch.first() else { return false };
+    let Ok(Some(lead)) = state.db.get_kwant(&d.lead_kwant_id).await else { return false };
     let context = d.origin_context().unwrap_or(&lead.id).to_string();
     let job = state.turns.start_job(std::iter::once(context).chain(batch.iter().map(|b| b.id.clone())));
     let Ok(scope) = scope_for(state, &lead, d.origin_channel_id.clone(), d.origin_thread_id.clone(), &job, d.depth - 1).await else {
-        return;
+        return false;
     };
     let mut cards = String::new();
     let mut titles = Vec::new();
@@ -2249,7 +3097,7 @@ async fn review_turn_as(state: &AppState, batch: &[Delegation], kind: ReviewKind
         asked.push(b.id.clone());
     }
     if titles.is_empty() {
-        return;
+        return false;
     }
     let opening = match (reminder, titles.len()) {
         (true, 1) => format!("Reminder: the result on {} is still waiting for your review on the board.", titles[0]),
@@ -2281,11 +3129,34 @@ async fn review_turn_as(state: &AppState, batch: &[Delegation], kind: ReviewKind
     let from_outside = super::outsider_turns::follow_batch(state, batch).await;
     from_outside.asking().apply(&mut opts);
     if kind == ReviewKind::AfterResults {
-        opts.after_results_review = Some(AfterResults { delegation_ids: asked, since: Utc::now() });
+        opts.after_results_review = Some(AfterResults { delegation_ids: asked.clone(), since: Utc::now() });
     }
-    if let Err(e) = try_kwant_turn(&scope, &lead, prompt, opts).await {
-        tracing::info!(delegation = %d.id, error = %e, "a lead review turn failed");
+    let outcome = try_kwant_turn(&scope, &lead, prompt, opts).await;
+    // The person stopped the review: the sweep doesn't start it again, and the cards still in Review
+    // wait for them. Only their own Stop counts: a turn that went silent, or that something else
+    // ended, still gets its reminder
+    if state.turns.stopped_by_person(&job.id) {
+        let mut waiting = Vec::new();
+        for b in batch.iter().filter(|b| asked.contains(&b.id)) {
+            if super::missions::listener::waits_in_review(state, b).await {
+                waiting.push(b.clone());
+            }
+        }
+        stop_reviews(state, &waiting).await;
+        tracing::info!(delegation = %d.id, "the person stopped the lead's review turn: no reminder after it");
+        return true;
     }
+    match outcome {
+        // The reminder would send the declined request once more: the cards wait for the person
+        Ok(reply) if crate::drivers::api::is_declined(&reply) => {
+            for b in batch.iter().filter(|b| asked.contains(&b.id)) {
+                super::missions::listener::note_review_declined(state, b, &lead.name).await;
+            }
+        }
+        Ok(_) => {}
+        Err(e) => tracing::info!(delegation = %d.id, error = %e, "a lead review turn failed"),
+    }
+    false
 }
 
 /// The review turn right after a lead's results turn (review-verdict-on-card, Dec 20 2026: after
@@ -2410,7 +3281,7 @@ pub fn handoff_rules() -> String {
     a teammate who just reported, too. Only say you're handing off, asking or waiting for someone when you @mention them \
     with a task in this reply; to merely refer to a teammate, write the name without @. Keep handing on as the work needs. \
     kwnt skips a mention, and tells you why under your reply, when it repeats exactly a task that teammate already finished \
-    or was cancelled on for this user message (a failed task may be retried as it was), or when that teammate failed its last {streak} tasks in a row here: then do it yourself or give it \
+    or was cancelled on for this user message (a failed task may be retried as it was, but not one its model declined), or when that teammate failed its last {streak} tasks in a row here: then do it yourself or give it \
     to someone else. Only after {ceiling} hand-offs for one user message does the person press Continue; then tell them \
     what's waiting instead of claiming a handoff.\n\n\
     End every reply in one of four ways: (1) hand the next step on by @mention, or do it yourself in this reply; \
@@ -2424,9 +3295,15 @@ pub fn handoff_rules() -> String {
     )
 }
 
-/// What the lead should do about a task that ended without a result.
-fn status_guidance(status: &str) -> Option<&'static str> {
+/// What the lead should do about a task that ended without a result. One the teammate's model
+/// declined isn't sent round again: its line, quoted above this, tells the person to word it
+/// differently, which is theirs to do.
+fn status_guidance(status: &str, error: Option<&str>) -> Option<&'static str> {
     match status {
+        "failed" if error.is_some_and(crate::drivers::api::is_declined) => Some(
+            "(Its model declined this task. Don't send the same task again, to anyone, also not in other words. Tell the person \
+            what was declined: they decide how to go on. Go on only with parts that don't need it.)",
+        ),
         "failed" => Some("(It failed. Decide whether to retry it, give it to someone else or do it yourself, and tell the person which.)"),
         "cancelled" => Some("(It was stopped. Don't restart it unless the person asks.)"),
         "interrupted" => Some("(kwnt restarted twice while it ran, so it may be partly done. Tell the person and offer to run it again.)"),
@@ -2461,6 +3338,8 @@ pub async fn cancel(state: &AppState, id: &str) -> Option<Delegation> {
         let _ = state.db.set_delegation_result_message(&done.id, &mid).await;
     }
     emit_delegation(state, &done);
+    // One that the stopped turn itself waits on closes with that turn
+    close_left(state, &done, "The task was stopped").await;
     release_dependents(state, &done.id).await;
     drop(releasing);
     // A stopped task alone doesn't wake the lead, but other results of its batch must not be lost
@@ -2511,10 +3390,19 @@ pub async fn follow_ups(state: &AppState, now: chrono::DateTime<Utc>) -> usize {
     due.len()
 }
 
-/// Delegations a restart cut short are restarted once, with a note where they came from; one
-/// cut short again becomes `interrupted`.
+/// [`go_on_after_restart`] with every delegation that is open now: only right while this kwnt hasn't
+/// started any itself.
 pub async fn interrupt_open(state: &AppState) {
-    let Ok((again, cut)) = state.db.restart_open_delegations().await else {
+    if let Ok(left) = state.db.left_open_delegations().await {
+        go_on_after_restart(state, left).await;
+    }
+}
+
+/// Delegations a restart cut short (`left`) are restarted once, with a note where they came from; one
+/// cut short again becomes `interrupted`. `left` is read before this kwnt starts any work: one that it
+/// started itself since then is open too, and would run twice.
+pub async fn go_on_after_restart(state: &AppState, left: Vec<Delegation>) {
+    let Ok((again, cut)) = state.db.restart_left_open(left).await else {
         return;
     };
     // Every one of them ended at once: each reports once all of their parked tasks moved on
@@ -2533,7 +3421,7 @@ pub async fn interrupt_open(state: &AppState) {
             &done,
             "system",
             "kwnt",
-            format!("kwnt restarted again before {specialist} finished “{}”, after one retry. Ask again to restart it.", done.title),
+            format!("kwant restarted again before {specialist} finished “{}”, after one retry. Ask again to restart it.", done.title),
             meta("delegation_result", &done, &specialist),
         )
         .await;
@@ -2545,24 +3433,32 @@ pub async fn interrupt_open(state: &AppState) {
         spawn_report_to_lead(state, done);
     }
     // Tasks parked behind one that ended while kwnt was down go on (or give up) now
+    let mut gave_up = Released::default();
     for parked in state.db.list_parked_delegations().await.unwrap_or_default() {
         if let Some(after) = &parked.after_delegation_id {
             if !state.db.get_delegation(after).await.ok().flatten().is_some_and(|p| p.is_open()) {
-                release_dependents(state, after).await;
+                gave_up.ended.append(&mut release_dependents(state, after).await.ended);
             }
         }
     }
+    // Nobody else tells the lead of those that gave up: the one they waited for ended before the
+    // restart. Those behind one in `cut` ended above and are in its report
+    report_ended(state, &gave_up).await;
     for d in again {
         let Ok(Some(d)) = state.db.get_delegation(&d.id).await else {
             continue;
         };
+        // The person stopped it meanwhile
+        if !d.is_open() {
+            continue;
+        }
         let specialist = name_of(state, &d.specialist_kwant_id).await;
         post_to_origin(
             state,
             &d,
             "system",
             "kwnt",
-            format!("kwnt restarted before {specialist} finished “{}”: retrying it once now.", d.title),
+            format!("kwant restarted before {specialist} finished “{}”: retrying it once now.", d.title),
             meta("delegation_started", &d, &specialist),
         )
         .await;
@@ -2674,6 +3570,8 @@ pub async fn carry_on(state: &AppState, d: &Delegation) -> bool {
         meta("delegation_started", &open, &specialist.name),
     )
     .await;
+    // The new run asks again for what it needs
+    close_left(state, &open, "The task started again").await;
     let job = state.turns.start_job([open.id.clone(), open.thread_id.clone()]);
     tracing::info!(delegation = %open.id, "delegation carried on");
     tokio::spawn(run(state.clone(), job, open, lead, specialist, RunAs { carry_on: Some(why), ..Default::default() }));
@@ -2707,6 +3605,7 @@ pub async fn send_back(state: &AppState, d: &Delegation, note: &str) -> bool {
         meta("delegation_started", &open, &specialist.name),
     )
     .await;
+    close_left(state, &open, "The task was sent back").await;
     let job = state.turns.start_job([open.id.clone(), open.thread_id.clone()]);
     tracing::info!(delegation = %open.id, "delegation sent back by its review");
     tokio::spawn(run(state.clone(), job, open, lead, specialist, RunAs { sent_back: Some(note.to_string()), ..Default::default() }));
@@ -3084,9 +3983,13 @@ pub async fn tool_delegate(state: &AppState, scope: &super::continuity::SelfScop
         }
         Next::Wait { .. } => None,
     };
+    let busy = match &created.next {
+        Next::Run(pair) if super::at_work::is_busy(state, &created.delegation) => Some(pair.1.name.clone()),
+        _ => None,
+    };
     let d = created.start(state).await;
-    match held {
-        Some((name, h)) => (
+    match (held, busy) {
+        (Some((name, h)), _) => (
             format!(
                 "Delegated as [{}]. {}",
                 d.id,
@@ -3094,7 +3997,15 @@ pub async fn tool_delegate(state: &AppState, scope: &super::continuity::SelfScop
             ),
             false,
         ),
-        None => (
+        (None, Some(name)) => (
+            format!(
+                "Delegated as [{}]. {name} is still at work in this chat on something asked earlier, so this starts once that run has \
+                ended, with its reply. Its result will be posted to this chat and you'll get a turn to continue. Don't send it again.",
+                d.id
+            ),
+            false,
+        ),
+        (None, None) => (
             format!(
                 "Delegated as [{}]. It runs in the background; its result will be posted to this chat and you'll get a turn to continue. \
                 Tell the user who is working on it, then carry on.",
@@ -3617,6 +4528,65 @@ mod clip_noted_tests {
         let short = "a whole result";
         assert_eq!(clip_noted(short, 3000, "x"), short);
         assert_eq!(clip_noted(&"b".repeat(3000), 3000, "x"), "b".repeat(3000));
+    }
+}
+
+#[cfg(test)]
+mod earlier_result_tests {
+    use super::*;
+
+    /// What a task that waited for `earlier` and then for `newer` starts with.
+    fn both(task: &str, earlier: &str, newer: &str) -> String {
+        let moved = with_result(task, "An", "", &earlier_result(task, "An", earlier));
+        with_result(&moved, "An", "", newer)
+    }
+
+    #[test]
+    fn a_long_earlier_result_leaves_room_for_the_newer_one() {
+        let (earlier, newer) = ("e".repeat(4000), "n".repeat(4000));
+        for (len, at_least) in [(2000, 2900), (3900, 1900), (5000, 1400), (7000, 400)] {
+            let text = both(&"t".repeat(len), &earlier, &newer);
+            let count = |c: char| text.chars().filter(|x| *x == c).count();
+            assert!(text.chars().count() <= MAX_TASK_CHARS, "{len}");
+            // The line above each result has a few of these letters too
+            assert!(count('n') >= at_least && count('e') >= at_least, "{len}: {} and {}", count('e'), count('n'));
+        }
+    }
+
+    #[test]
+    fn two_results_that_fit_are_whole_and_the_earlier_one_comes_first() {
+        assert_eq!(both("Write it up", "old", "new"), format!("Write it up{0}:\nold{0}:\nnew", waited_result("An")));
+    }
+
+    #[test]
+    fn a_result_that_ends_by_asking_counts_as_work_from_200_characters_on() {
+        let asks = |before: usize| format!("{}\nMay I publish it?", "é".repeat(before));
+        // The line break counts as one
+        assert!(only_asks(&asks(198), &asks(198)) && !only_asks(&asks(199), &asks(199)));
+        assert!(only_asks("I can pull them.\nWhich quarter should I use?", "I can pull them.\nWhich quarter should I use?"));
+        assert!(only_asks("Which quarter?\n\n", "Which quarter?\n\n"), "empty lines are no work");
+        let long = format!("May I publish it? {}", "Until then it stays a draft. ".repeat(20));
+        assert!(only_asks(&long, &long), "all of it is the last line");
+        // One that went on in the chat: what was reported before the newest reply is work too
+        let newest = "Got it.\nMay I publish it?";
+        let all = |before: &str| format!("{newest}\n\n[Reported earlier, before the reply above:]\n{before}");
+        assert!(only_asks(&all("Which region?"), newest) && !only_asks(&all(&"The page is built. ".repeat(20)), newest));
+    }
+
+    #[test]
+    fn the_question_is_told_before_the_result_and_survives_its_cut() {
+        let result = format!("{}\nMay I publish it?", "a".repeat(9000));
+        let task = with_result("Write it up", "An", &ended_asking("An", "May I publish it?"), &result);
+        assert!(task.starts_with("Write it up\n\nAn's result, which this task waited for. An ended it with a question to the person: “May I publish it?”. "), "{task}");
+        assert!(task.contains("say in one line what is missing. The result:\naaa"), "{task}");
+        assert_eq!(task.matches("May I publish it?").count(), 1, "the result was cut before it");
+        assert!(ended_asking("An", &"b".repeat(3000)).chars().count() < 1000, "a long question is cut");
+    }
+
+    #[test]
+    fn a_task_with_no_room_left_stays_within_the_limit() {
+        let task = "t".repeat(MAX_TASK_CHARS);
+        assert_eq!(both(&task, "old", "new").chars().count(), MAX_TASK_CHARS);
     }
 }
 

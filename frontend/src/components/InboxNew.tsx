@@ -71,9 +71,10 @@ import {
   inboxStore,
 } from '../inboxStore';
 import { atClock, localClock } from '../clock';
-import { checkFirst } from '../askHere';
+import { checkFirst, isStuck } from '../askHere';
 import { runAgain, runAgainId } from '../routineRunAgain';
 import { fixLabel } from '../toolFailures';
+import { winVerb } from '../winVerb';
 import { OlderResults } from './OlderResults';
 import { type DeskChatLink, type DeskItem, DeskNeedsRow, openDeskItems, useDeskAnswers, useDeskItems, withoutDeskItems } from './results/PocketDesk';
 
@@ -284,6 +285,18 @@ const AwaySubline: React.FC<{ item: InboxItem }> = ({ item }) => {
       </>
     );
   }
+  // Stuck work: a line that doesn't fit beside the word gets three of its own below it, so the reason isn't cut away. A
+  // change's line names the change, which is the row's title right below, so the row leaves the name out.
+  if (showSum && isStuck(item as AwayItem)) {
+    return (
+      <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0">
+        {word}
+        <span className="min-w-0 line-clamp-3 text-zinc-400" data-stuck-why>
+          {sum.replace(` of “${item.title}”`, '')}
+        </span>
+      </span>
+    );
+  }
   return (
     <span className="flex items-center gap-1.5 min-w-0">
       {word}
@@ -346,6 +359,11 @@ export function pocketMeta(i: Pick<InboxItem, 'meta'>): string {
 /** pa4c: when the quiz ended (falls back to the item's time). */
 export const pocketEndedAt = (i: Pick<InboxItem, 'meta' | 'timestamp'>): string => i.meta?.ended_at || i.timestamp;
 
+/** The winner's verb. The row knows no teams, but the server calls a single player "Player 1" (quiz_kit.rs results), and
+ * its title already says "wins" for a vote's one option. */
+export const pocketWinVerb = (i: Pick<InboxItem, 'title' | 'winner'>): 'win' | 'wins' =>
+  i.winner?.name === 'Player 1' || (!!i.winner && i.title.endsWith(`: ${i.winner.name} wins`)) ? winVerb(1, false) : winVerb(1, true);
+
 /** pa4c: the Done row for a finished pocket quiz. Opens its chat at the results card. */
 const PocketRow: React.FC<{ item: InboxItem; selected: boolean; focusable: boolean; onPick: (i: InboxItem) => void }> = ({ item, selected, focusable, onPick }) => {
   const unread = isUnread(item);
@@ -397,7 +415,7 @@ const PocketRow: React.FC<{ item: InboxItem; selected: boolean; focusable: boole
               </span>
             )}
             {item.winner && (
-              <span className={`${meta ? 'ml-2 ' : ''}inline-block align-middle`} title={`${item.winner.name} win`}>
+              <span className={`${meta ? 'ml-2 ' : ''}inline-block align-middle`} title={`${item.winner.name} ${pocketWinVerb(item)}`}>
                 <Sticker tone="holo" size="sm" ariaLabel={`Winners: ${item.winner.name}`}>
                   Winners
                 </Sticker>

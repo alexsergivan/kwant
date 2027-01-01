@@ -125,7 +125,8 @@ export function watchConnection(
  * - After a stream was slow to open, or while `held()`, an open stream isn't proof. The checks go on and `onOpen` waits
  *   until an `alive` (the server's event after 15 quiet seconds) comes on time: see `ALIVE_GAP_MS`.
  * - An open stream that falls silent for `QUIET_MS` is an error when it has sent an `alive` before. When it hasn't, the
- *   server may be an older one without that event, so the stream stays and only the checks start again.
+ *   server may be an older one without that event, so the stream stays and only the checks start again. On that server
+ *   nothing would ever end them, so after `CALM_MS` without a reply (`busy()`) they come every `CALM_CHECK_MS` only.
  * A stream that opens at once and is live asks nothing.
  */
 export const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 5000];
@@ -138,6 +139,15 @@ export const OPEN_LIMIT_MS = 30_000;
 
 /** How often the sign-in check is asked while a stream is still opening, or open but not known to be live. */
 export const CHECK_MS = 5000;
+
+/**
+ * long-reply-checks-know-an-older-server: how long nothing may run or wait before the checks on an open stream that has
+ * never sent an `alive` slow down. Behind a proxy those checks bring the replies, so a follow-up soon after one isn't late.
+ */
+export const CALM_MS = 180_000;
+
+/** How often those checks are asked then. A reply that starts brings `CHECK_MS` back at its next beat. */
+export const CALM_CHECK_MS = 60_000;
 
 /** How long an open stream may bring nothing at all: clearly more than two signs of life, which come every 15 s. */
 export const QUIET_MS = 40_000;
@@ -176,6 +186,7 @@ export function keepStreamOpen({
   onSignedOut = () => undefined,
   onReach,
   held = () => false,
+  busy = () => true,
   delays = RECONNECT_DELAYS_MS,
   timers = browserTimers,
   clock = () => Date.now(),
@@ -191,6 +202,8 @@ export function keepStreamOpen({
   onReach?: (answered: boolean) => void;
   /** Whether the person was told that live updates are held back. */
   held?: () => boolean;
+  /** Whether a reply runs or waits, as far as the app knows. Without it the checks never slow down. */
+  busy?: () => boolean;
   delays?: readonly number[];
   timers?: Timers;
   clock?: () => number;
@@ -249,6 +262,8 @@ export function keepStreamOpen({
     let doubt = !!onReach;
     let signs = false;
     let lastAt = 0;
+    let calmSince = clock();
+    let askedAt = 0;
     const live = () => {
       if (beat !== null) timers.clear(beat);
       beat = null;
@@ -296,6 +311,7 @@ export function keepStreamOpen({
         else if (signs) fail();
         else if (!doubt) {
           doubt = true;
+          calmSince = clock();
           listen(0);
         }
       }, QUIET_MS);
@@ -312,11 +328,19 @@ export function keepStreamOpen({
       s.addEventListener?.('message', () => came(false));
       s.addEventListener?.('alive', () => came(true));
     }
+    /** This beat asks nothing: all has been calm for a while and the last check is recent. */
+    const calm = () => {
+      const at = clock();
+      if (!opened || signs || held() || busy()) calmSince = at;
+      return at - calmSince >= CALM_MS && Math.abs(at - askedAt) < CALM_CHECK_MS;
+    };
     /** `silent`: how many checks in a row got no answer. */
     const listen = (silent: number) => {
       const wait = silent ? delays[Math.min(silent, delays.length) - 1] : CHECK_MS;
       beat = timers.set(() => {
         beat = null;
+        if (!silent && calm()) return listen(0);
+        askedAt = clock();
         ask((state) => {
           if (stream !== s || !doubt) return;
           if (!opened && state === 'in') slow = true;

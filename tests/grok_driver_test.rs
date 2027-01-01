@@ -8,7 +8,7 @@ mod exe;
 use kwnt::{
     db::models::Kwant,
     db::models::McpServer,
-    drivers::{events::RuntimeEvent, CliDriver, Driver, TurnInput},
+    drivers::{events::RuntimeEvent, CliDriver, Driver, TurnInput, TurnOutput},
     mcp::{FixedApprover, GatewayAccess, McpTurnContext},
 };
 use std::collections::BTreeMap;
@@ -77,6 +77,7 @@ fn turn(mcp: Option<McpTurnContext>) -> TurnInput {
         read_only: false,
         delivery: None,
         plan_lock: None,
+        prompt_message: None,
     }
 }
 
@@ -125,6 +126,37 @@ impl FakeGrok {
 
     fn homes(&self) -> Vec<PathBuf> {
         self.out("homes").lines().map(PathBuf::from).collect()
+    }
+
+    /// What a turn ended with, and the text it put on screen.
+    async fn ends(&self) -> (TurnOutput, String) {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+        let drain = tokio::spawn(async move {
+            let mut shown = String::new();
+            while let Some(ev) = rx.recv().await {
+                if let RuntimeEvent::TextDelta(t) = ev {
+                    shown.push_str(&t);
+                }
+            }
+            shown
+        });
+        let out = self.driver().stream_turn(turn(None), tx).await.unwrap();
+        (out, drain.await.unwrap())
+    }
+
+    /// The rules of one kind (`--allow`, `--deny`) grok got for a turn in `folder`.
+    async fn rules(&self, kind: &str, folder: &Path, change: impl FnOnce(&mut TurnInput)) -> Vec<String> {
+        let mut input = turn(None);
+        input.workspace_dir = Some(folder.to_path_buf());
+        change(&mut input);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+        let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
+        self.driver().stream_turn(input, tx).await.unwrap();
+        drain.await.unwrap();
+        let argv = self.out("argv");
+        let lines: Vec<&str> = argv.lines().collect();
+        assert!(lines.contains(&"--output-format"), "no turn ran: {argv}");
+        lines.windows(2).filter(|w| w[0] == kind).map(|w| w[1].to_string()).collect()
     }
 
     async fn run(&self, mcp: Option<McpTurnContext>) -> (String, Vec<String>) {
@@ -339,6 +371,7 @@ fn mcp_ctx(dir: &Path) -> McpTurnContext {
         records: Default::default(),
         kwnt_only: false,
         media: None,
+        sign_ins: None,
     }
 }
 
@@ -400,10 +433,66 @@ async fn grok_without_tools_gets_no_gateway() {
     // grok's own WebFetch can't ask kwnt first, so it is off rather than pre-allowed: a Grok bot
     // could otherwise read kwnt's own API (http://localhost:<port>/api/...) in every approval mode
     assert!(!argv.contains("--allow\nWebFetch"), "{argv}");
-    assert!(argv.contains("--disallowed-tools\nSchedulerCreate,SchedulerDelete,SchedulerList,WebFetch\n"), "{argv}");
+    assert!(argv.contains("--disallowed-tools\nscheduler_create,scheduler_delete,scheduler_list,web_fetch\n"), "{argv}");
     assert!(argv.contains("--output-format\nstreaming-json\n"), "{argv}");
     assert_eq!(env_value(&grok.out("env"), "KWNT_MCP_GATEWAY_TOKEN"), None);
     assert!(!grok.out("config.toml").contains("mcp_servers"));
+}
+
+/// The files that set what a bot's tools may do, as grok's rules name them.
+const TOOL_SETTINGS: [&str; 13] = [
+    "**/.claude.json", "**/.claude", "**/.claude/settings.json", "**/.claude/settings.local.json", "**/.claude/agents/**",
+    "**/.claude/commands/**", "**/.claude/hooks/**", "**/.claude/skills/**", "**/.codex", "**/.codex/config.toml",
+    "**/.codex/hooks.json", "**/.codex/hooks/**", "**/.codex/rules/**",
+];
+
+fn assert_denied(denied: &[String], places: &[String]) {
+    for place in places {
+        for tool in ["Edit", "Write"] {
+            let rule = format!("{tool}({place})");
+            assert!(denied.contains(&rule), "{rule} missing: {denied:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_grok_turn_leaves_tool_settings_files_alone() {
+    let (grok, folder) = (FakeGrok::new("echo ok"), tempdir().unwrap());
+    let denied = grok.rules("--deny", folder.path(), |_| {}).await;
+    assert_denied(&denied, &TOOL_SETTINGS.map(String::from));
+}
+
+#[tokio::test]
+async fn a_plan_locked_grok_turn_leaves_them_alone_too() {
+    let (grok, folder) = (FakeGrok::new("echo ok"), tempdir().unwrap());
+    // Also when a planning path is the settings folder itself, and when there is none
+    for paths in [vec![".claude/".to_string()], vec![]] {
+        let denied = grok.rules("--deny", folder.path(), |t| t.plan_lock = Some(paths)).await;
+        assert_denied(&denied, &TOOL_SETTINGS.map(String::from));
+    }
+}
+
+#[tokio::test]
+async fn a_grok_turn_leaves_a_linked_settings_folder_alone_where_it_really_is() {
+    let (grok, folder) = (FakeGrok::new("echo ok"), tempdir().unwrap());
+    let real = folder.path().canonicalize().unwrap();
+    std::fs::create_dir(real.join("shared (a)")).unwrap();
+    std::os::unix::fs::symlink("shared (a)", real.join(".claude")).unwrap();
+    let denied = grok.rules("--deny", folder.path(), |_| {}).await;
+    let place = format!("{}/shared (a\\)", real.display());
+    assert_denied(&denied, &[format!("{place}/settings.json"), format!("{place}/skills/**")]);
+}
+
+#[tokio::test]
+async fn a_grok_turn_still_edits_the_rest_of_its_folder() {
+    let (grok, folder) = (FakeGrok::new("echo ok"), tempdir().unwrap());
+    let real = folder.path().canonicalize().unwrap().display().to_string();
+    let whole = [format!("Edit({real}/**)"), format!("Write({real}/**)")];
+    assert_eq!(grok.rules("--allow", folder.path(), |_| {}).await, whole);
+    let denied = grok.rules("--deny", folder.path(), |_| {}).await;
+    for rule in &denied {
+        assert!(rule.contains(".claude") || rule.contains(".codex"), "{rule} holds more than tool settings");
+    }
 }
 
 #[tokio::test]
@@ -425,6 +514,40 @@ async fn grok_refusing_a_tool_explains_instead_of_replying_empty() {
         reply.contains("needed approval for “run_terminal_cmd”"),
         "{reply}"
     );
+}
+
+/// A fake grok that prints `events` and ends with `why`.
+fn grok_ending(events: &str, why: &str) -> FakeGrok {
+    FakeGrok::new(&format!(r#"printf '%s\n' {events} '{{"type":"end","stopReason":"{why}"}}'"#))
+}
+
+/// declined-task-isnt-sent-round-again: an error with kwant's own line, as from any other model, so a
+/// hand-off or a routine fails. A part of an answer that came first isn't kept.
+#[tokio::test]
+async fn a_request_grok_declined_is_an_error_and_not_a_reply() {
+    const LINE: &str = "⚠️ This request was declined by Grok, so there's no answer.";
+    let half = r#"'{"type":"text","data":"Half of it"}'"#;
+    let step = r#"'{"type":"tool_call","toolCallId":"c1"}'"#;
+    for (events, before, ran_tools) in [("", "", false), (half, "Half of it\n\n", false), (step, "", true)] {
+        let (out, shown) = grok_ending(events, "refusal").ends().await;
+        assert!(out.is_error, "a declined request passed for a reply: {:?}", out.text);
+        assert!(out.text.starts_with(LINE) && out.text.lines().count() == 1, "{}", out.text);
+        assert_eq!(out.text.contains("Steps already run weren't undone"), ran_tools, "{}", out.text);
+        assert_eq!(shown, format!("{before}{}", out.text));
+        assert!(out.failure.is_none(), "a declined request must not move the turn to another account");
+    }
+}
+
+/// A guard, green before the change too.
+#[tokio::test]
+async fn a_grok_run_that_ended_empty_for_another_reason_is_as_it_was() {
+    for (why, says) in [
+        ("end_turn", "grok finished without a reply (stop reason: end_turn)."),
+        ("cancelled", "grok's turn was cancelled before it replied."),
+    ] {
+        let (out, _) = grok_ending("", why).ends().await;
+        assert_eq!((out.text, out.is_error), (format!("⚠️ [Ada] {says}"), false), "{why}");
+    }
 }
 
 #[tokio::test]

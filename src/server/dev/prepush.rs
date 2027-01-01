@@ -16,9 +16,10 @@
 //!   Semgrep runs only when it is installed *and* the repo carries its own `.semgrep.yml`; kwant
 //!   bundles no rule packs. The design check ([`super::design`], 0.11) runs Hallmark's sloplint on
 //!   the screen files the push changes, when node 22+ is installed; it is optional and never blocks.
-//!   The structure check ([`super::structure`]) runs Archify's Code Analysis on the code before and
-//!   after the push and shows only what the push introduces (a new import cycle, a new hub …); it
-//!   runs beside the reviewer turn, is optional and never blocks.
+//!   The structure check ([`super::structure`]) runs Archify's Code Analysis, and kwant's own count
+//!   for Rust, Go, C#, C/C++, PHP and Ruby, on the code before and after the push and shows only
+//!   what the push introduces (a new import cycle, a tangled function …); it runs beside the
+//!   reviewer turn, is optional and never blocks.
 //! - **What blocks:** a possible secret, a package that doesn't exist, any open finding rated
 //!   critical or high (a test switched off counts), and a reviewer turn that failed. A space with
 //!   no other bot to review isn't blocked for that alone; the card says so.
@@ -38,12 +39,16 @@ use crate::drivers::events::RuntimeEvent;
 use crate::mcp::{prod_floor, PrepushGrant};
 use crate::server::AppState;
 use serde_json::{json, Value};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 /// How long the checks may take before the card goes `failed`.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(12 * 60);
+/// Past that limit the card fails and holds the push, so the optional structure check may never
+/// come near it (structure-check-more-languages).
+const _: () = assert!(super::structure::LONGEST.as_secs() * 2 <= CHECK_TIMEOUT.as_secs());
 /// A card still `checking` after this (a restart mid-check) is dropped and the push checks again.
 const STUCK_MS: i64 = 15 * 60 * 1000;
 /// Semgrep's own time limit, and how much of its output kwant reads.
@@ -81,7 +86,11 @@ pub enum Parsed {
 
 const SEGMENT_SPLIT: [char; 7] = [';', '&', '|', '\n', '(', ')', '`'];
 
-/// What a bot is told when something runs before its push in the same command.
+/// What a bot is told when something runs before its push in the same command. Before loosening
+/// this: a stored "Always allow" then has to follow each push to the branch of its own folder
+/// (`prod_floor::step_finder`). That one reads the branch before the line runs, so it also needs an
+/// answer for a line that puts another repository in place first (`cp -r`, `mv`, `ln -s`, `tar`,
+/// `git clone`, a write to `.git/HEAD`).
 pub const RUN_ALONE: &str = "kwant checks the commit a push sends before the command runs, so nothing else may run before \
      `git push` in the same command (a commit, an amend, a pull or a merge would change what is sent). Run them first, \
      then run `git push` as its own command (`cd <repo> && git push` is fine).";
@@ -117,7 +126,7 @@ pub fn pushes_in(command: &str, folder: Option<&Path>) -> Parsed {
         if words.first().map(String::as_str) == Some("cd") || words.first().map(String::as_str) == Some("pushd") {
             cds += 1;
             let quoted = quoted_cd(segment);
-            match quoted.or(words.get(1).map(String::as_str)) {
+            match quoted.as_deref().or(words.get(1).map(String::as_str)) {
                 // `cd "$X app"`, `cd ""`, `cd -`: the shell goes somewhere the first word alone doesn't name
                 _ if quoted.is_none() && (odd_space(segment) || segment.split_whitespace().nth(1).is_some_and(|w| open_quote(w) || matches!(w, "\"\"" | "''") || w.starts_with('-'))) => dir = PathBuf::from(".."),
                 None | Some("~") => dir = PathBuf::new(),
@@ -126,6 +135,10 @@ pub fn pushes_in(command: &str, folder: Option<&Path>) -> Parsed {
                     None => dir = PathBuf::from(".."), // anything later is refused
                 },
             }
+            continue;
+        }
+        // The `1` of `2>&1` belongs to the step before it
+        if copies_stream(command, segment) {
             continue;
         }
         let Some(at) = words.iter().position(|w| is_git(w)) else {
@@ -142,11 +155,13 @@ pub fn pushes_in(command: &str, folder: Option<&Path>) -> Parsed {
         if options.unsure && prod_floor::says_push(rest) {
             return Parsed::Refused(C_UNREAD.into());
         }
-        let rest = flat_words(rest.split(SEGMENT_SPLIT).next().unwrap_or_default());
-        if options.odd_folder && rest.first().map(String::as_str) == Some("push") {
+        // Where its output goes is no branch, and the words after a copied stream are still git's
+        let rest = flat_words(&prod_floor::rest_of_step(rest));
+        let rest = prod_floor::strip_redirects(&rest.iter().map(String::as_str).collect::<Vec<_>>());
+        if options.odd_folder && rest.first() == Some(&"push") {
             return Parsed::Refused(C_UNREAD.into());
         }
-        let a: Vec<&str> = options.words.iter().chain(&rest).map(String::as_str).collect();
+        let a: Vec<&str> = options.words.iter().map(String::as_str).chain(rest).collect();
         let mut i = 0;
         let mut refused = words[..at].iter().find(|w| moves_git(w)).map(|w| {
             let name = w.split('=').next().unwrap_or(w);
@@ -220,15 +235,25 @@ pub(super) fn odd_space(text: &str) -> bool {
     text.contains(|c: char| c.is_whitespace() && !matches!(c, ' ' | '\t'))
 }
 
-/// The folder in a segment that is exactly `cd "<path>"` or `cd '<path>'`, so one with a space in
-/// it is read too: letters, digits, spaces and `-_./@+` only, which mean themselves inside either
-/// quote. `None` for anything else (`$`, a backtick, a backslash, another quote, a second word).
-/// Only spaces and tabs around it are dropped, as the shell does.
-pub(super) fn quoted_cd(segment: &str) -> Option<&str> {
+/// The folder in a segment that is exactly `cd "<path>"`, `cd '<path>'` or `cd <path>` with each
+/// space written `\ ` (`cd Two\ Words`), so one with a space in it is read too: letters, digits,
+/// spaces and `-_./@+` only, which mean themselves in all three. `None` for anything else (`$`, a
+/// backtick, a backslash before anything but a space, another quote, a second word). Only spaces
+/// and tabs around it are dropped, as the shell does.
+pub(super) fn quoted_cd(segment: &str) -> Option<Cow<'_, str>> {
     let word = segment.trim_matches([' ', '\t']).strip_prefix("cd")?.strip_prefix([' ', '\t'])?.trim_start_matches([' ', '\t']);
-    let quote = word.chars().next().filter(|c| matches!(c, '"' | '\''))?;
-    let path = word.strip_prefix(quote)?.strip_suffix(quote)?;
-    prod_floor::plain_folder(path).then_some(path)
+    let path = match word.chars().next()? {
+        quote @ ('"' | '\'') => Cow::Borrowed(word.strip_prefix(quote)?.strip_suffix(quote)?),
+        _ => {
+            // Every space escaped, at least one: what is left between them has neither
+            let parts: Vec<&str> = word.split("\\ ").collect();
+            if parts.len() < 2 || parts.iter().any(|p| p.contains([' ', '\\'])) {
+                return None;
+            }
+            Cow::Owned(parts.join(" "))
+        }
+    };
+    prod_floor::plain_folder(&path).then_some(path)
 }
 
 /// Whether `word` opens a quote it doesn't close (`"my` of `cd "my app"`).
@@ -258,6 +283,13 @@ fn piped_on(command: &str, segment: &str) -> bool {
     let end = segment.as_ptr() as usize - command.as_ptr() as usize + segment.len();
     let rest = &command[end.min(command.len())..];
     rest.starts_with('|') && !rest.starts_with("||")
+}
+
+/// Whether `segment` (a slice of `command`) is only the stream a redirect before it copies.
+fn copies_stream(command: &str, segment: &str) -> bool {
+    let before = &command[..segment.as_ptr() as usize - command.as_ptr() as usize];
+    let after = |op: &str| before.ends_with(op) && prod_floor::copied_stream(segment).is_some_and(|n| segment[n..].trim_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\'')).is_empty());
+    after(">&") || after("<&")
 }
 
 /// Whether all that runs before `segment` (a slice of `command`) is joined by `&&`, so each step
@@ -546,6 +578,50 @@ async fn answered_findings(state: &AppState, row: &PrepushRow, message: &str) ->
     out
 }
 
+/// How many earlier answers a review is given ([`cleared_before`]).
+const CLEARED_BEFORE: usize = 10;
+
+/// The review findings answered on earlier pushes of `row`'s branch, from any checkout of its repo
+/// ([`cards_before`]), that the review which read the answer let go: see [`cleared_in`].
+async fn cleared_before(state: &AppState, row: &PrepushRow, answered: &[Answered]) -> Vec<super::facts::PriorAnswer> {
+    match cards_before(state, row).await {
+        Ok(cards) => cleared_in(&cards, answered),
+        Err(e) => {
+            tracing::warn!(card = %row.id, "dev: could not read what was answered earlier on a pushed branch: {e}");
+            Vec::new()
+        }
+    }
+}
+
+/// The answers `cards` (newest first) saved as `cleared` for a finding of the review itself, at most
+/// [`CLEARED_BEFORE`]. The newest word on a title counts, so one that a later review raised again is
+/// left out, and so is one this push answers itself (`answered`). A card whose review didn't run says
+/// nothing: its answers are `cleared` though nobody judged them. Only a row saved with its `source`
+/// counts, so never a secret, a package, a test or a risk rule, nor a card from before `source`.
+fn cleared_in(cards: &[PrepushRow], answered: &[Answered]) -> Vec<super::facts::PriorAnswer> {
+    let norm = |t: &str| t.trim().to_ascii_lowercase();
+    let mut settled: std::collections::HashSet<String> = answered.iter().map(|a| norm(&a.title)).collect();
+    let mut out = Vec::new();
+    for card in cards.iter().filter_map(|c| serde_json::from_str::<Value>(c.card.as_deref()?).ok()) {
+        if card["fresh_eyes"]["checked"] != json!(true) {
+            continue;
+        }
+        let raised = card["blockers"].as_array().into_iter().flatten().filter(|b| b["source"] == "review" && !is_failed_check(&card, b));
+        settled.extend(raised.filter_map(|b| b["title"].as_str()).map(norm));
+        for a in card["answers"].as_array().into_iter().flatten().filter(|a| a["source"] == "review") {
+            let (Some(finding), Some(answer)) = (a["finding"].as_str(), a["answer"].as_str()) else { continue };
+            if !settled.insert(norm(finding)) || a["verdict"] != "cleared" {
+                continue;
+            }
+            out.push(super::facts::PriorAnswer { finding: finding.to_string(), answer: answer.to_string() });
+            if out.len() == CLEARED_BEFORE {
+                return out;
+            }
+        }
+    }
+    out
+}
+
 /// Sets `card["answers"]`, one row per [`Answered`], and drops a cleared one from `card["blockers"]`
 /// so the push can actually go. A "review" finding clears when the new card no longer has an open
 /// blocker of the same title — the fresh-eyes reviewer judged it, in spirit, by not re-raising it —
@@ -558,8 +634,9 @@ async fn answered_findings(state: &AppState, row: &PrepushRow, message: &str) ->
 /// the bypass this gate exists to stop (Dec 14 re-QA, D5), so it stays `still_open` for as long as the
 /// scanner still finds it, same as a review finding the reviewer raises again. [`NOT_ANSWERABLE`]
 /// regardless, for one a trailer can't clear at all (a possible secret, a missing package). Each row
-/// also carries `why` (one line on what decided it, for the hand-off lines Iris's card shows) and,
-/// when this try had a reviewer, `reviewer` (its name).
+/// also carries `why` (one line on what decided it, for the hand-off lines Iris's card shows), the
+/// finding's `source` (what [`cleared_in`] goes by at a later push) and, when this try had a
+/// reviewer, `reviewer` (its name).
 fn apply_answers(card: &mut Value, answered: &[Answered]) {
     if answered.is_empty() {
         return;
@@ -612,6 +689,7 @@ fn apply_answers(card: &mut Value, answered: &[Answered]) {
                 "answer": a.answer,
                 "verdict": verdict,
                 "why": why,
+                "source": a.source,
             });
             if let Some(name) = reviewer {
                 row["reviewer"] = json!(name);
@@ -801,13 +879,13 @@ fn pushed_again_text(row: &PrepushRow) -> String {
 }
 
 /// prepush-friction d: what the bot is told when it pushes a commit the override's one push sent
-/// already (the remote has it): nothing more to send, and nothing to ask anyone.
+/// already (the remote has it): nothing more to send, and nothing to ask anyone. The commit id is
+/// whole, as in [`super::connected_push::pushed`]: the bot merges with it next.
 fn already_pushed_text(row: &PrepushRow) -> String {
-    let short = row.head_sha.get(..9).unwrap_or(&row.head_sha);
     format!(
-        "{short} is already on {} (the person let pre-push card {} go, and that push went), so there's nothing more to push. \
+        "{} is already on {} (the person let pre-push card {} go, and that push went), so there's nothing more to push. \
          Don't push this commit again; a new commit gets a new check.",
-        row.branch, row.id
+        row.head_sha, row.branch, row.id
     )
 }
 
@@ -1040,13 +1118,18 @@ pub async fn check_command_held(state: &AppState, kwant_id: &str, command: &str,
     let Some((space_id, ctx)) = super::floor::ctx_for_kwant(&state.db, kwant_id, Some((folder, folder))).await else {
         return Ok(Pass::default());
     };
-    if parsed == Parsed::Refused(C_UNREAD.into()) {
-        return Err(C_UNREAD.to_string().into());
+    // Before the floor: a push kwant can't read, and one that something else runs before, go back to
+    // the bot whatever a card would ask about
+    if let Parsed::Refused(why) = &parsed {
+        if why == C_UNREAD || why == RUN_ALONE {
+            return Err(why.clone().into());
+        }
     }
-    // The production floor's card asks the person about this command already. It reads the same
-    // branches ([`super::floor::push_heads`]), and may read the bot's own folder's too
+    // The production floor's card asks the person about this push already. It reads the same
+    // branches ([`super::floor::push_heads`]), and may read the bot's own folder's too. A card
+    // about other steps only leaves the push to be checked here
     let (heads, _) = super::floor::push_heads(&parsed, command, folder);
-    if let Some(floor) = super::floor::over_heads(&heads, &ctx, |c| prod_floor::shell_reason(command, c)) {
+    if let Some(floor) = super::floor::over_heads(&heads, &ctx, |c| prod_floor::shell_reason(command, c)).filter(prod_floor::Floor::asks_push) {
         let mut pass = Pass::default();
         if let (prod_floor::FloorKind::PushMain, Parsed::Pushes(list)) = (floor.kind, &parsed) {
             if let [push] = list.as_slice() {
@@ -1253,7 +1336,7 @@ fn pinned_text(cds: &[String], remote: &str, sha: &str, branch: &str) -> String 
 /// prepush-friction: with the bot's `folder`, an absolute `cd <path>` or a `git -C <path>` inside
 /// it ([`moved`]) is kept as a `cd`, and a `sleep <n>`, `true` or `:` before the push is dropped
 /// (it changes nothing that is sent), so those pushes are pinned, and sent with the bot's GitHub
-/// connection, like the plain shape. A quoted `cd "<path>"` ([`quoted_cd`]) is kept too.
+/// connection, like the plain shape. A `cd` to a folder with a space ([`quoted_cd`]) is kept too.
 fn pin_parts(command: &str, sha: &str, branch: &str, local_src: bool, folder: Option<&Path>) -> Option<(Vec<String>, String)> {
     let root = folder.and_then(|f| f.canonicalize().ok());
     let root = root.as_deref();
@@ -1971,7 +2054,7 @@ async fn resume_author(
     let job = state.turns.start_job([origin.context_id.clone(), row.id.clone()]);
     let scope = crate::server::routes::scope_for(state, &kwant, channel_id, thread_id, &job, 0).await.ok()?;
     let turn = job.token.clone();
-    crate::server::human_steps::spawn_turn(scope, kwant, prompt, job, Some(origin.turn_id.clone()), false);
+    crate::server::human_steps::spawn_turn(scope, kwant, prompt, job, Some(origin.turn_id.clone()), false, None);
     Some(turn)
 }
 
@@ -2216,8 +2299,8 @@ async fn build(state: &AppState, row: &PrepushRow, dir: &Path, base: &str) -> Re
     // The design check, on the screen files' changed lines (optional, never blocks)
     let design = super::design::check(&repo, &row.head_sha, &files).await;
     security.findings.extend(design.1.iter().cloned());
-    // The structure check: both trees are written now, while the repo is open; Archify runs on
-    // them beside the reviewer turn (optional, never blocks)
+    // The structure check: the code before and after is written now, while the repo is open; its
+    // two readers run beside the reviewer turn (optional, never blocks)
     let structure = match against.sha() {
         Some(b) => super::structure::prepare(&repo, b, &row.head_sha, &files).await,
         None => Err(Tile::not_run("there is no base to compare the structure with")),
@@ -2227,8 +2310,8 @@ async fn build(state: &AppState, row: &PrepushRow, dir: &Path, base: &str) -> Re
     let tools = scan::Config::new(&state.config.data_dir).tools_dir;
     let structure = async {
         match structure {
-            Ok(p) => super::structure::finish(p, &tools, &super::structure::Source::pinned()).await,
-            Err(tile) => (tile, Vec::new()),
+            Ok(w) => super::structure::finish(w, &tools, &super::structure::Source::pinned(), &super::structure::reader::pinned()).await,
+            Err(tile) => super::structure::Outcome::not_run(tile),
         }
     };
     let (mut card, structure) = tokio::join!(judge(state, row, base, title, files, security, &answered), structure);
@@ -2244,9 +2327,9 @@ async fn build(state: &AppState, row: &PrepushRow, dir: &Path, base: &str) -> Re
 
 /// Puts the structure tile and its findings on a judged card. Its findings are `low` and
 /// optional, so the card's blockers (worked out by [`judge`]) don't change.
-fn add_structure(card: &mut Value, (tile, found): (Tile, Vec<super::structure::Found>)) {
-    card["security"]["structure"] = serde_json::to_value(&tile).unwrap_or(Value::Null);
-    let more = found.iter().map(super::structure::Found::card_json);
+fn add_structure(card: &mut Value, structure: super::structure::Outcome) {
+    card["security"]["structure"] = structure.tile_json();
+    let more = structure.found.iter().map(super::structure::Found::card_json);
     match card["findings"].as_array_mut() {
         Some(list) => list.extend(more),
         None => card["findings"] = Value::Array(more.collect()),
@@ -2255,7 +2338,8 @@ fn add_structure(card: &mut Value, (tile, found): (Tile, Vec<super::structure::F
 
 /// The checks every card gets once its files are read: the review card's rules over `files`
 /// and `security`, then one reviewer turn by another bot that sees only the diff. `answered`:
-/// this push's `Prepush-Answer:` trailers, given to the reviewer as prior answers to judge.
+/// this push's `Prepush-Answer:` trailers, given to the reviewer as prior answers to judge. What
+/// was answered on the branch's earlier pushes goes along as a list of its own ([`cleared_before`]).
 async fn judge(state: &AppState, row: &PrepushRow, base: &str, title: String, files: Vec<FileDiff>, security: scan::Security, answered: &[Answered]) -> Value {
     let kwant = state.db.get_kwant(&row.kwant_id).await.ok().flatten();
     let author = Author {
@@ -2292,6 +2376,7 @@ async fn judge(state: &AppState, row: &PrepushRow, base: &str, title: String, fi
         forge: None,
         no_forge: true,
         prior_answers: answered.iter().map(|a| super::facts::PriorAnswer { finding: a.title.clone(), answer: a.answer.clone() }).collect(),
+        cleared_before: cleared_before(state, row, answered).await,
     };
     // review-runs-elsewhere A2: a reviewer that can't run with no tools hands it to the next one
     let cands = super::review::pick_reviewers(state, &row.space_id, &facts.author).await;
@@ -2423,7 +2508,7 @@ pub fn write_id(tool: &str, args: &Value) -> String {
 }
 
 /// [`check_command`] for an MCP call: `Ok` when it writes to no GitHub branch, Dev mode is off,
-/// or the production floor asks instead; else its card must be `clear` or `overridden`. Call
+/// or the production floor asks about that write instead; else its card must be `clear` or `overridden`. Call
 /// [`use_up`] once the call is allowed. The card's folder is `mcp:<server>/<owner>/<repo>`.
 pub async fn check_mcp(state: &AppState, kwant_id: &str, server: &str, tool: &str, args: &Value) -> Result<Pass, String> {
     Box::pin(check_mcp_held(state, kwant_id, server, tool, args)).await.map_err(|h| h.text)
@@ -2454,7 +2539,7 @@ pub async fn check_mcp_held(state: &AppState, kwant_id: &str, server: &str, tool
         payment: None,
         click: None,
     };
-    if prod_floor::reason(&req, &ctx).is_some() {
+    if prod_floor::reason(&req, &ctx).is_some_and(|f| f.asks_push()) {
         return Ok(Pass::default());
     }
     if writes.len() > 1 {
@@ -2838,14 +2923,15 @@ fn structure_row(tile: &Value, open: usize, on_card: usize) -> Value {
     let row = |state: &str, text: String| json!({"key": "structure", "state": state, "text": text, "required": false});
     let count = open as u64 + tile["count"].as_u64().unwrap_or(0).saturating_sub(on_card as u64);
     let reason = tile["reason"].as_str();
+    if let Some((state, text)) = st::row_words(tile, count) {
+        return row(state, text);
+    }
     match tile["state"].as_str() {
-        Some("pass" | "hit") if count == 0 => row("pass", "No new cycles, hubs or tangled functions".into()),
-        Some("pass" | "hit") => row("hit", format!("{count} new structure problem{} to look at", if count == 1 { "" } else { "s" })),
         None => row("not_installed", "Not checked: this card is older than the structure check.".into()),
         _ if reason == Some(super::design::NO_NODE) || reason.is_some_and(|r| r.contains("too old")) => {
             row("not_installed", "Needs Node 22 or newer on the server. Optional, never blocks a push.".into())
         }
-        _ if reason == Some(st::OTHER_LANGS) => row("not_installed", format!("{}. Optional, never blocks a push.", st::OTHER_LANGS)),
+        _ if reason.is_some_and(|r| r == st::OTHER_LANGS || r == st::OLD_OTHER_LANGS) => row("not_installed", format!("{}. Optional, never blocks a push.", reason.unwrap_or_default())),
         _ if reason == Some(st::ONLY_TESTS) => row("not_installed", "Only tests or generated code in this push.".into()),
         _ if reason == Some(st::MCP_WRITE) => row("not_installed", "Not run for a GitHub tool's write: it sends whole files, so kwant can't compare before and after.".into()),
         _ => row("error", reason.map_or_else(|| "Didn't run. Optional, never blocks a push.".to_string(), |r| format!("Didn't run: {r}. Optional, never blocks a push."))),
@@ -3249,6 +3335,52 @@ fn names_a_branch(text: &str) -> bool {
         })
 }
 
+/// The pushes kwant held when `kwant_id` asked something at `asked`: its own and those of every
+/// bot in a team with it, newest first, and the names of those bots by id.
+async fn held_near(
+    state: &AppState,
+    kwant_id: &str,
+    asked: chrono::DateTime<chrono::Utc>,
+) -> Result<(Vec<PrepushRow>, std::collections::HashMap<String, String>), crate::db::DbError> {
+    let mut names: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let Some(space) = state.db.space_of_kwant(kwant_id).await? else { return Ok((Vec::new(), names)) };
+    // The asker, and everyone in a team with it
+    let mut mates = vec![kwant_id.to_string()];
+    for t in state.db.list_teams(&space).await? {
+        let members = serde_json::from_str::<Vec<String>>(&t.member_kwants).unwrap_or_default();
+        if t.lead_kwant_id == kwant_id || members.iter().any(|m| m == kwant_id) {
+            mates.push(t.lead_kwant_id.clone());
+            mates.extend(members);
+        }
+    }
+    for id in &mates {
+        if !names.contains_key(id) {
+            let name = state.db.get_kwant(id).await.ok().flatten().map(|k| k.name).unwrap_or_default();
+            names.insert(id.clone(), name);
+        }
+    }
+    let asked = asked.timestamp_millis() + ASKED_SLACK_MS;
+    let mut held = state.db.prepush_cards(space.as_str(), 200).await?;
+    held.retain(|r| (r.status == BLOCKED || r.status == PREPUSH_FAILED) && r.created_at <= asked && names.contains_key(&r.kwant_id));
+    Ok((held, names))
+}
+
+/// Whether a push kwant holds belongs to a question `kwant_id` asked at `asked` (yes-once-for-the-
+/// same-update). Only looks, and sees more than [`release_on_yes`]: also a question that names the
+/// card or its branch while it asks for something else, since the person then decides about both.
+pub async fn holds_push_in(state: &AppState, kwant_id: &str, question: &str, asked: chrono::DateTime<chrono::Utc>) -> Result<bool, crate::db::DbError> {
+    let (held, names) = held_near(state, kwant_id, asked).await?;
+    let lower = question.to_lowercase();
+    Ok(held.iter().any(|r| {
+        let branch = r.branch.trim().to_lowercase();
+        let named = match branch.contains(['/', '-', '_']) {
+            true => crate::server::waiting::names_branch(&lower, &branch),
+            false => !branch.is_empty() && lower.contains(&format!("`{branch}`")),
+        };
+        named || question.contains(&r.id) || asks_about(question, r, &names[&r.kwant_id]) != (false, false)
+    }))
+}
+
 /// The person answered question `q` with `answer`. When it is a yes to a question a bot asked
 /// about a push kwant holds (a blocked or failed card, by the asker or a bot in a team with it,
 /// made before the question, that the question names), it does exactly what "Push anyway" does
@@ -3263,32 +3395,7 @@ pub async fn release_on_yes(state: &AppState, q: &crate::db::questions::Question
     if !says_go(answer, tapped) {
         return None;
     }
-    let space = state.db.space_of_kwant(&q.kwant_id).await.ok()??;
-    // The asker, and everyone in a team with it
-    let mut mates = vec![q.kwant_id.clone()];
-    for t in state.db.list_teams(&space).await.unwrap_or_default() {
-        let members = serde_json::from_str::<Vec<String>>(&t.member_kwants).unwrap_or_default();
-        if t.lead_kwant_id == q.kwant_id || members.contains(&q.kwant_id) {
-            mates.push(t.lead_kwant_id.clone());
-            mates.extend(members);
-        }
-    }
-    let mut names: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-    for id in &mates {
-        if !names.contains_key(id) {
-            let name = state.db.get_kwant(id).await.ok().flatten().map(|k| k.name).unwrap_or_default();
-            names.insert(id.clone(), name);
-        }
-    }
-    let asked = q.created_at.timestamp_millis() + ASKED_SLACK_MS;
-    let held: Vec<PrepushRow> = state
-        .db
-        .prepush_cards(space.as_str(), 200)
-        .await
-        .ok()?
-        .into_iter()
-        .filter(|r| (r.status == BLOCKED || r.status == PREPUSH_FAILED) && r.created_at <= asked && names.contains_key(&r.kwant_id))
-        .collect();
+    let (held, names) = held_near(state, &q.kwant_id, q.created_at).await.ok()?;
     let mut named: Option<&PrepushRow> = None;
     let mut by_name: Vec<&PrepushRow> = Vec::new();
     // Newest first: the card for the branch's newest held commit
@@ -4540,6 +4647,25 @@ mod tests {
         assert_eq!(pushes("git commit -am x && git push --dry-run"), Parsed::NoPush);
     }
 
+    /// Where a redirect goes is no branch, and a copied stream (`2>&1`) is no step of its own.
+    #[test]
+    fn a_push_with_a_redirect_is_the_same_push() {
+        let bare = Parsed::Pushes(vec![one("HEAD", None)]);
+        for cmd in ["git push origin 2>&1", "git push > log", "git push origin > push.log 2>&1", "git push origin 2> err.log", "git push 2>/dev/null", "git push origin 2>&1 | tail -3", "bash -c \"git push origin 2>&1\""] {
+            assert_eq!(pushes(cmd), bare, "{cmd}");
+        }
+        let named = Parsed::Pushes(vec![one("juno-x", Some("juno-x"))]);
+        for cmd in ["git push origin juno-x 2>&1", "git push origin 2>&1 juno-x", "git push 2>&1 origin juno-x", "git push > log origin juno-x", "git push origin >&2 juno-x"] {
+            assert_eq!(pushes(cmd), named, "{cmd}");
+        }
+        assert_eq!(pushes("git push origin a 2>&1 && git push origin b 2>&1"), Parsed::Pushes(vec![one("a", Some("a")), one("b", Some("b"))]));
+        assert_eq!(pushes("cd app 2>&1 && git push origin juno-x"), Parsed::Pushes(vec![Push { dir: PathBuf::from("app"), src: "juno-x".into(), dst: Some("juno-x".into()) }]));
+        // What runs before it still counts
+        for cmd in ["make fmt 2>&1 && git push origin juno-x", "echo x 2>&1 && git push origin juno-x"] {
+            assert_eq!(pushes(cmd), Parsed::Refused(RUN_ALONE.into()), "{cmd}");
+        }
+    }
+
     /// Must-fix 3: a matching `:` refspec and `--repo` push branches kwant didn't pin, so they're
     /// refused like `--all`.
     #[test]
@@ -4828,6 +4954,7 @@ mod tests {
             (super::super::design::NO_NODE.into(), "not_installed"),
             ("node 20 is too old: the check needs node 22 or newer".into(), "not_installed"),
             (st::OTHER_LANGS.into(), "not_installed"),
+            (st::OLD_OTHER_LANGS.into(), "not_installed"),
             (st::ONLY_TESTS.into(), "not_installed"),
             (st::MCP_WRITE.into(), "not_installed"),
             (st::NO_FETCH.into(), "error"),
@@ -4845,6 +4972,14 @@ mod tests {
             assert_eq!((r["state"].as_str(), r["required"].as_bool()), (Some(state), Some(false)), "{reason}");
             assert!(r["text"].as_str().unwrap().len() > 10);
         }
+        // A card from before the check knew more languages still says what was true then
+        let mut sec = pass();
+        sec["structure"] = json!({"state": "not_run", "reason": st::OLD_OTHER_LANGS});
+        let c = card(json!([]), sec);
+        assert_eq!(
+            checks(CLEAR, Some(&c)).iter().find(|r| r["key"] == "structure").unwrap()["text"],
+            "Structure check covers JS/TS, Python and Java for now. Optional, never blocks a push."
+        );
         // The checksum row says "didn't run" once
         let mut sec = pass();
         sec["structure"] = json!({"state": "not_run", "reason": st::BAD_SHA});
@@ -4856,19 +4991,42 @@ mod tests {
         );
     }
 
+    /// A Rust push's row never says loops were checked, and a language that couldn't be checked is
+    /// named; neither ever holds the push (structure-check-more-languages).
+    #[test]
+    fn the_structure_row_says_what_was_checked_and_never_blocks() {
+        let row_of = |tile: Value| {
+            let mut sec = pass();
+            sec["structure"] = tile;
+            let c = card(json!([]), sec);
+            assert!(blockers(&c, false).is_empty(), "{c}");
+            let r = checks(CLEAR, Some(&c)).into_iter().find(|r| r["key"] == "structure").unwrap();
+            assert_eq!(r["required"], json!(false));
+            (r["state"].as_str().unwrap().to_string(), r["text"].as_str().unwrap().to_string())
+        };
+        let (state, text) = row_of(json!({"state": "pass", "count": 0, "covered": {"loops": [], "functions": ["Rust"], "missed": [], "unread": 0}}));
+        assert_eq!((state.as_str(), text.as_str()), ("pass", "No new tangled functions or oversized files in Rust. Cycles and hubs aren't checked there."));
+        let missed = json!([{"langs": ["JS/TS"], "why": "the structure check took longer than 90 seconds"}]);
+        let (state, text) = row_of(json!({"state": "not_run", "count": 0, "reason": "the structure check took longer than 90 seconds", "covered": {"loops": [], "functions": ["Rust"], "missed": missed, "unread": 0}}));
+        assert_eq!(state, "error");
+        assert_eq!(text, "JS/TS not checked: the structure check took longer than 90 seconds. No new tangled functions or oversized files in Rust. Optional, never blocks a push.");
+    }
+
     /// The structure tile and findings land on a judged card without touching its blockers.
     #[test]
     fn add_structure_appends_findings_and_the_tile() {
-        use super::super::structure::Found;
+        use super::super::structure::{Covered, Found, Outcome};
         let f = Finding { id: "st1".into(), severity: "low".into(), title: "t".into(), file: "a.ts".into(), line: None, detail: "d".into(), fix: "f.".into(), source: "structure".into() };
         let mut c = json!({"security": {}, "findings": [{"id": "f1", "source": "review"}], "blockers": []});
-        add_structure(&mut c, (Tile { state: State::Hit, count: 1, missing: 0, reason: None }, vec![Found { finding: f.clone(), names: vec!["a.ts".into()] }]));
+        let covered = Covered { functions: vec!["Rust"], ..Covered::default() };
+        add_structure(&mut c, Outcome { tile: Tile { state: State::Hit, count: 1, missing: 0, reason: None }, found: vec![Found { finding: f.clone(), names: vec!["a.ts".into()] }], covered });
+        assert_eq!(c["security"]["structure"]["covered"]["functions"], json!(["Rust"]));
         assert_eq!(c["security"]["structure"]["state"], "hit");
         assert_eq!(c["findings"].as_array().unwrap().len(), 2);
         assert_eq!((c["findings"][1]["source"].as_str(), c["findings"][1]["names"][0].as_str()), (Some("structure"), Some("a.ts")));
         assert!(c["blockers"].as_array().unwrap().is_empty());
         let mut bare = json!({"security": {}});
-        add_structure(&mut bare, (Tile::not_run("x"), Vec::new()));
+        add_structure(&mut bare, Outcome::not_run(Tile::not_run("x")));
         assert_eq!((bare["security"]["structure"]["state"].as_str(), bare["findings"].as_array().map(Vec::len)), (Some("not_run"), Some(0)));
     }
 
@@ -5138,6 +5296,42 @@ mod friction_tests {
             assert_eq!(pushes_in(&cmd, Some(&folder)), Parsed::Refused(OUTSIDE.into()), "{cmd}");
             assert_eq!(pin_parts(&cmd, sha, "feat/x", true, Some(&folder)), None, "{cmd}");
         }
+    }
+
+    /// fetch-after-a-look-uses-the-connection: `cd my\ app` is read like `cd "my app"`.
+    #[test]
+    fn a_cd_with_escaped_spaces_inside_the_bots_folder_is_a_push_there() {
+        let (_tmp, folder, _) = folders();
+        std::fs::create_dir_all(folder.join("my app")).unwrap();
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        let f = folder.display();
+        for (cd, pinned) in [("cd my\\ app".to_string(), "cd 'my app'".to_string()), (format!("cd {f}/my\\ app"), format!("cd '{f}/my app'"))] {
+            let cmd = format!("{cd} && git push origin feat/x");
+            assert_eq!(pushes_in(&cmd, Some(&folder)), push_in("my app"), "{cmd}");
+            let (cds, remote) = pin_parts(&cmd, sha, "feat/x", true, Some(&folder)).unwrap_or_else(|| panic!("{cmd}"));
+            assert_eq!(pinned_text(&cds, &remote, sha, "feat/x"), format!("{pinned} && git push origin {sha}:refs/heads/feat/x"), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn a_cd_with_escaped_spaces_out_of_the_bots_folder_is_still_refused() {
+        let (_tmp, folder, base) = folders();
+        std::fs::create_dir_all(base.join("other app")).unwrap();
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        for cd in ["cd ../other\\ app".to_string(), format!("cd {}/other\\ app", base.display())] {
+            let cmd = format!("{cd} && git push origin feat/x");
+            assert_eq!(pushes_in(&cmd, Some(&folder)), Parsed::Refused(OUTSIDE.into()), "{cmd}");
+            assert_eq!(pin_parts(&cmd, sha, "feat/x", true, Some(&folder)), None, "{cmd}");
+        }
+    }
+
+    /// The same through a symlink inside the folder that leads out.
+    #[test]
+    fn a_cd_with_escaped_spaces_through_a_symlink_out_is_refused() {
+        let (_tmp, folder, base) = folders();
+        std::fs::create_dir_all(base.join("other app")).unwrap();
+        std::os::unix::fs::symlink(base.join("other app"), folder.join("way out")).unwrap();
+        assert_eq!(pushes_in("cd way\\ out && git push origin feat/x", Some(&folder)), Parsed::Refused(OUTSIDE.into()));
     }
 
     #[test]

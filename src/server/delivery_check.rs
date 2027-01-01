@@ -34,17 +34,23 @@
 //!   something is live ("Deployed to production.", see [`super::deploy_claims`]) when no deploy
 //!   step worked ([`deploy_backed`]) gets the same one continuation ([`Missing::DeployClaim`]).
 //!   If the continuation still claims it, its reply gets kwant's own line ([`deploy_line`]). A
-//!   deploy waiting on, unanswered on or declined on the production floor's card is never a
-//!   miss. Never a delivery note.
+//!   reply that only says something is live ("Version 5 is live.") may be true with no deploy in
+//!   it: its continuation may keep that after a look, and then gets no line ([`kept_state`]). Only
+//!   a look after the last change counts, at the site the reply names if it names one
+//!   ([`super::site_looks`]). It is backed from the start, with no second go, when the project's own
+//!   upload script ran, or when the person said yes to putting it out and the bot then did
+//!   something ([`DeploySeen::put_out`]). A deploy waiting on, unanswered on or declined on the production
+//!   floor's card is never a miss. Never a delivery note.
 //!
 //! What the person expected comes from the turn's one `DeliveryPlan` (`src/router/delivery.rs`),
 //! the same plan the prompt's "[What to deliver]" hint renders, read through [`Expect::from_plan`].
 //! The continuation carries that plan; it never makes a new one from kwant's own prompt.
 
-use super::deploy_claims::{claimed_after_a_try, claimed_deploy};
+use super::deploy_claims::{claimed_after_a_try, claimed_deploy, claims_an_act, named_hosts};
 use super::home_claims::{claimed_change, claimed_home_change};
 use crate::mcp::prod_floor::{self, DevCtx, FloorKind};
 use super::picture_claims::claims_picture;
+use super::site_looks::{did_something, failed_change, going_out_words, looks_in, runs_own_upload, SiteLooks};
 use crate::router::delivery::{DeliveryPlan, Show};
 use serde_json::Value;
 
@@ -108,6 +114,9 @@ pub struct Seen {
     /// kd4: what it did about deploys (see [`deploy_steps_in`]); `None` when the bot's space has
     /// Dev mode off, so no reply of the turn is checked for a deploy claim.
     pub deploy: Option<DeploySeen>,
+    /// The sites it looked at after its last change (see [`looks_in`]): where [`DeploySeen::looked`]
+    /// looked, and whether a look of an earlier turn still counts.
+    pub looks: Option<SiteLooks>,
 }
 
 /// kd4: what a turn (or a delivery) in a space with Dev mode on did about deploys, as the
@@ -122,13 +131,31 @@ pub struct DeploySeen {
     /// A deploy waited on, went unanswered on or was declined on the floor's card: the card is
     /// the answer, so a claim is never a miss.
     pub on_card: bool,
+    /// After the last step that can have changed something, one read a page or an address outside
+    /// this machine ([`super::site_looks`]), so the bot can have seen what is live.
+    pub looked: bool,
+    /// A reply of the delivery said the bot deployed ([`claims_an_act`]), see [`Self::said`].
+    pub acted: bool,
+    /// Something went out in a way the floor doesn't call a deploy: the project's own upload script
+    /// ran ([`runs_own_upload`]), or the person said yes to putting it out and what the bot did
+    /// after that worked ([`did_after_a_yes`]). Backs a state, never an act.
+    pub put_out: bool,
 }
 
 impl DeploySeen {
+    /// ...with what the turn's own `reply` said it did. A second reply that only says "It's live."
+    /// is still held to the first one's "Deployed to production."
+    pub fn said(mut self, reply: &str) -> DeploySeen {
+        self.acted |= claims_an_act(reply);
+        self
+    }
+
     fn join(&mut self, other: DeploySeen) {
         self.worked |= other.worked;
         self.tried |= other.tried;
         self.on_card |= other.on_card;
+        self.acted |= other.acted;
+        self.put_out |= other.put_out;
     }
 }
 
@@ -187,13 +214,16 @@ fn step_deploys(tool: &str, detail: Option<&str>, ctx: &DevCtx) -> bool {
 /// last step of the same tool started before the card, else the first one after it) ended ok.
 /// The card covers what a step doesn't keep (kwant's own `execute_shell` keeps no command).
 pub fn deploy_steps_in(activity: Option<&Value>, ctx: &DevCtx, deploy_cards: &[String]) -> DeploySeen {
-    let mut seen = DeploySeen::default();
+    let mut seen = DeploySeen { looked: looks_in(activity).any(), ..Default::default() };
     let steps = activity.and_then(|a| a["steps"].as_array()).map(Vec::as_slice).unwrap_or_default();
     let ok = |s: &Value| matches!(s["status"].as_str(), Some("ok" | "done"));
     for (i, step) in steps.iter().enumerate() {
         let Some(tool) = step["tool"].as_str() else { continue };
         match step["kind"].as_str() {
             Some("tool") if ok(step) && step_deploys(tool, step["detail"].as_str(), ctx) => seen.worked = true,
+            Some("tool") if ok(step) && crate::drivers::activity::is_shell_tool(tool) => {
+                seen.put_out |= step["detail"].as_str().is_some_and(runs_own_upload);
+            }
             Some("approval") if step["ref_id"].as_str().is_some_and(|r| deploy_cards.iter().any(|c| c == r)) => {
                 match step["status"].as_str().unwrap_or("") {
                     "waiting" | "declined" | "unanswered" | "stopped" => seen.on_card = true,
@@ -222,7 +252,16 @@ pub fn deploy_steps_in(activity: Option<&Value>, ctx: &DevCtx, deploy_cards: &[S
 /// off (the floor doesn't apply there, so nothing is checked). The floor's context is built the
 /// way the floor builds it for a card ([`crate::server::dev::floor::ctx_for_kwant`]), with the
 /// turn's folder; the deploy cards are read from the turn's approval steps' stored tickets.
-pub async fn deploy_seen(db: &crate::db::Database, kwant_id: &str, folder: Option<&std::path::Path>, activity: Option<&Value>) -> Option<DeploySeen> {
+/// `turn_id` is the turn's, and `answers_question` the question whose late answer it carries on from: a yes
+/// to one of its questions can back what it says is live ([`did_after_a_yes`]).
+pub async fn deploy_seen(
+    db: &crate::db::Database,
+    kwant_id: &str,
+    folder: Option<&std::path::Path>,
+    activity: Option<&Value>,
+    turn_id: &str,
+    answers_question: Option<&str>,
+) -> Option<DeploySeen> {
     let (_, ctx) = super::dev::floor::ctx_for_kwant(db, kwant_id, folder.map(|f| (f, f))).await?;
     let steps = activity.and_then(|a| a["steps"].as_array()).map(Vec::as_slice).unwrap_or_default();
     let mut cards = Vec::new();
@@ -233,7 +272,103 @@ pub async fn deploy_seen(db: &crate::db::Database, kwant_id: &str, folder: Optio
             cards.push(id.to_string());
         }
     }
-    Some(deploy_steps_in(activity, &ctx, &cards))
+    let mut seen = deploy_steps_in(activity, &ctx, &cards);
+    if !seen.worked && !seen.put_out {
+        let asked = db.answered_outside(kwant_id, turn_id, answers_question).await.unwrap_or_default();
+        seen.put_out = did_after_a_yes(activity, &asked, &ctx);
+    }
+    Some(seen)
+}
+
+/// Whether the person said yes to putting something out and what the bot did after it worked:
+/// steps that can change something ended ok ([`did_something`]), and a later one made up for each
+/// that failed ([`made_up_for`]), so the last one never failed. `asked` are the turn's answered questions about
+/// something outside, oldest answer first. An answer to a later one of them ends what an earlier yes
+/// lets go. In a turn too long to keep whole, how it ended isn't known.
+fn did_after_a_yes(activity: Option<&Value>, asked: &[crate::db::questions::Question], ctx: &DevCtx) -> bool {
+    if activity.is_some_and(|a| a["dropped"].as_u64().unwrap_or(0) > 0) {
+        return false;
+    }
+    let steps = activity.and_then(|a| a["steps"].as_array()).map(Vec::as_slice).unwrap_or_default();
+    let started = |s: &Value| s["started_at"].as_str().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map(|t| t.timestamp_millis());
+    let about: Vec<(i64, bool)> = asked
+        .iter()
+        .filter_map(|q| Some((q, q.answer.as_deref()?, q.answered_at?.timestamp_millis())))
+        .filter(|(q, answer, _)| asks_to_put_out(&q.question, answer))
+        .map(|(q, answer, at)| (at, plain_yes(answer) && !asks_the_opposite(&q.question)))
+        .collect();
+    // The last answer before a step says whether it may go out
+    let let_go = |s: &&Value| started(s).is_some_and(|t| about.iter().rfind(|(at, _)| *at <= t).is_some_and(|(_, yes)| *yes));
+    let after: Vec<&Value> = steps.iter().filter(let_go).filter(|s| did_something(s) || failed_change(s)).collect();
+    !after.is_empty() && after.iter().enumerate().all(|(i, s)| did_something(s) || made_up_for(s, &after[i + 1..], ctx))
+}
+
+/// Whether one of the `later` steps that worked makes up for `failed`. For an upload or a deploy it
+/// has to be one of the same kind: a build after it puts nothing out. When the failed command isn't
+/// known to its end, it may have been one, so what makes up for it must be able to be one too.
+fn made_up_for(failed: &Value, later: &[&Value], ctx: &DevCtx) -> bool {
+    let (kinds, known) = tried_to_put_out(failed, ctx);
+    later.iter().filter(|s| did_something(s)).any(|s| {
+        let (worked, whole) = tried_to_put_out(s, ctx);
+        if kinds.is_empty() { known || !whole || !worked.is_empty() } else { kinds.iter().any(|k| worked.contains(k)) }
+    })
+}
+
+/// The kinds of upload or deploy `step` names ([`going_out_words`]), and whether all it ran is known.
+/// A failed shell step has its command only in its title, which keeps the first 80 characters.
+fn tried_to_put_out(step: &Value, ctx: &DevCtx) -> (Vec<String>, bool) {
+    let tool = step["tool"].as_str().unwrap_or("");
+    let shell = crate::drivers::activity::is_shell_tool(tool);
+    let titled = || step["title"].as_str().and_then(|t| t.strip_prefix("Running `")).map(|t| t.trim_end_matches('`'));
+    let command = if did_something(step) { step["detail"].as_str().or_else(titled) } else { titled() };
+    let text = if shell { command.or(step["title"].as_str()).unwrap_or("") } else { bare_tool(tool) };
+    let mut kinds = going_out_words(text);
+    if step_deploys(tool, Some(text), ctx) {
+        kinds.push("deploy".into());
+    }
+    (kinds, !shell || command.is_some_and(|c| !c.ends_with('…')))
+}
+
+/// Whether a question, or the answer to it, is about putting something out: "May the new page
+/// go public?", "Yes, publish it". Not one about a message or a payment: "Send the release
+/// email?".
+fn asks_to_put_out(question: &str, answer: &str) -> bool {
+    const STARTS: &[&str] = &["publish", "upload", "updat", "deploy", "releas"];
+    const WHOLE: &[&str] = &["public", "publicly", "live"];
+    const OTHER: &[&str] = &[
+        "email", "emails", "mail", "newsletter", "send", "message", "messages", "invoice", "pay", "payment", "payments", "buy", "purchase", "refund",
+    ];
+    let text = format!("{question} {answer}").to_lowercase();
+    let words: Vec<&str> = text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    words.iter().any(|w| WHOLE.contains(w) || STARTS.iter().any(|s| w.starts_with(s))) && !words.iter().any(|w| OTHER.contains(w))
+}
+
+/// Whether `question` asks to keep something in or take it back, so a yes puts nothing out: "Shall I
+/// wait before publishing?", "Cancel the upload?". Only its asking sentences are read: "It isn't
+/// public yet. Publish it?" is no such question.
+fn asks_the_opposite(question: &str) -> bool {
+    const OPPOSITE: &[&str] = &["not", "wait", "hold", "cancel", "stop", "skip", "leave", "keep", "postpone", "delay", "pause", "down", "off", "back"];
+    let mut asks: Vec<&str> = question.split_inclusive(['?', '!', '\n']).flat_map(|s| s.split(". ")).filter(|s| s.ends_with('?')).collect();
+    if asks.is_empty() {
+        asks.push(question);
+    }
+    asks.iter().any(|s| has_word(s, OPPOSITE))
+}
+
+/// A yes ([`super::stage_engine::says_yes`]) that asks nothing back, puts nothing off and calls
+/// nothing off: not "OK, but wait until Monday", "OK, cancel it" or "OK, what does it change?".
+fn plain_yes(answer: &str) -> bool {
+    const PUTS_OFF: &[&str] = &[
+        "not", "no", "never", "don't", "dont", "wait", "later", "hold", "until", "unless", "tomorrow", "after", "once", "first", "next", "monday",
+        "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "cancel", "skip", "stop", "leave", "back", "instead", "only", "draft",
+        "private",
+    ];
+    super::stage_engine::says_yes(answer) && !answer.contains('?') && !has_word(answer, PUTS_OFF)
+}
+
+fn has_word(text: &str, list: &[&str]) -> bool {
+    let lower = text.to_lowercase().replace('’', "'");
+    lower.split(|c: char| !(c.is_alphanumeric() || c == '\'')).any(|w| list.contains(&w))
 }
 
 /// 27e: what a turn (or a delivery) did with a Home Assistant server's tools.
@@ -300,17 +435,19 @@ pub fn other_change_in(activity: Option<&Value>, servers: &[String]) -> bool {
     let steps = activity.and_then(|a| a["steps"].as_array()).map(Vec::as_slice).unwrap_or_default();
     steps.iter().any(|step| {
         let Some(tool) = step["tool"].as_str() else { return false };
-        let looks = || {
-            let bare = tool.rsplit("__").next().unwrap_or(tool).to_ascii_lowercase();
-            let bare = bare.trim_start_matches("agent_").trim_start_matches("browser_");
-            LOOKS.contains(&bare)
-        };
         step["kind"].as_str() == Some("tool")
             && matches!(step["status"].as_str(), Some("ok" | "done"))
             && home_tool(tool, servers).is_none()
-            && !super::restart_resume::read_only(tool)
-            && !looks()
+            && !only_looks(tool)
     })
+}
+
+/// Whether `tool` is known to only read or look: [`super::restart_resume::read_only`]'s reads and
+/// [`LOOKS`].
+pub(super) fn only_looks(tool: &str) -> bool {
+    let bare = tool.rsplit("__").next().unwrap_or(tool).to_ascii_lowercase();
+    let bare = bare.trim_start_matches("agent_").trim_start_matches("browser_");
+    super::restart_resume::read_only(tool) || LOOKS.contains(&bare)
 }
 
 /// 27e: what the turn did with the Home Assistant servers named `servers`, from its saved
@@ -407,8 +544,14 @@ impl Seen {
         if let Some(home) = &self.home {
             so_far.home.get_or_insert_with(HomeSeen::default).join(home);
         }
+        if let Some(looks) = &self.looks {
+            so_far.looks.get_or_insert_with(SiteLooks::default).then(looks);
+        }
         if let Some(deploy) = self.deploy {
-            so_far.deploy.get_or_insert_with(DeploySeen::default).join(deploy);
+            let joined = so_far.deploy.get_or_insert_with(DeploySeen::default);
+            joined.join(deploy);
+            // A change in this turn ends an earlier turn's look
+            joined.looked = so_far.looks.as_ref().is_some_and(SiteLooks::any);
         }
         if self.ran_tools {
             so_far.ran_tools = true;
@@ -425,6 +568,7 @@ impl Seen {
             other_changed: so_far.other_changed,
             edited: so_far.edited,
             deploy: so_far.deploy,
+            looks: so_far.looks.clone(),
         }
     }
 }
@@ -555,6 +699,18 @@ actually did.",
     )
 }
 
+/// ...and for a reply that only says something is live ([`only_a_state`]), quoting it. That can
+/// be true with no deploy in the reply, so a bot that checked it keeps it.
+pub fn live_prompt(claim: &str) -> String {
+    format!(
+        "Your reply says \"{}\", but no deploy step in this reply worked, so kwant can't confirm it. If it went live \
+earlier or another way and you checked it, keep it and say how you checked. If you didn't check, check now, or take it \
+back and say what you actually did. Never say you didn't check something you did. If the person asked for a deploy that \
+hasn't run, run it now: the person gets a card to allow it.",
+        clip(claim.trim(), MAX_QUOTE_CHARS)
+    )
+}
+
 /// kd4: kwant's own line under the continuation's reply that still claims a deploy no step made.
 /// `tried`: a deploy the person allowed ran and didn't work. Copy: Mira, copy-check.md.
 pub fn deploy_line(tried: bool) -> &'static str {
@@ -567,10 +723,14 @@ pub fn deploy_line(tried: bool) -> &'static str {
 
 /// kd4: the deploy `reply` claims that `seen` doesn't back: only on a turn in a space with Dev
 /// mode on, when no deploy step worked ([`deploy_backed`]), none waits on, went unanswered on or
-/// was declined on the floor's card, and the person declined no card in the turn.
+/// was declined on the floor's card, and the person declined no card in the turn. A state
+/// ([`only_a_state`]) is also backed by what went out another way ([`DeploySeen::put_out`]).
 pub fn deploy_miss(reply: &str, seen: &Seen) -> Option<String> {
     let deploy = seen.deploy.as_ref()?;
     if deploy_backed(deploy) || deploy.on_card || seen.declined {
+        return None;
+    }
+    if deploy.put_out && only_a_state(reply, seen) {
         return None;
     }
     if deploy.tried {
@@ -578,6 +738,22 @@ pub fn deploy_miss(reply: &str, seen: &Seen) -> Option<String> {
     } else {
         claimed_deploy(reply)
     }
+}
+
+/// Whether what `reply` claims beyond `seen` is only a state ("Version 5 is live."): neither it
+/// nor an earlier reply of the delivery says the bot deployed, and no deploy ran and failed.
+/// After either, the claim is held to a deploy step that worked.
+fn only_a_state(reply: &str, seen: &Seen) -> bool {
+    seen.deploy.is_some_and(|d| !d.tried && !d.acted) && !claims_an_act(reply)
+}
+
+/// Whether the continuation's `reply` keeps a state after the delivery looked at a site
+/// ([`DeploySeen::looked`]), at the site it names if it names one ([`named_hosts`]): it was told
+/// to keep what it checked, so kwant's line would contradict it.
+fn kept_state(reply: &str, seen: &Seen) -> bool {
+    seen.deploy.is_some_and(|d| d.looked)
+        && seen.looks.as_ref().is_some_and(|l| l.at(&named_hosts(reply)))
+        && only_a_state(reply, seen)
 }
 
 /// 27e: what a turn's Home Assistant steps left unbacked: the claimed change and the failed
@@ -656,7 +832,7 @@ pub fn check(reply: &str, expect: Option<&Expect>, continued: bool, seen: &Seen)
         v.missing.push(Missing::HomeRead);
     }
     // kd4: a deploy or "it's live" no deploy step backs
-    let deploy = deploy_miss(reply, seen);
+    let deploy = deploy_miss(reply, seen).filter(|_| !(continued && kept_state(reply, seen)));
     if deploy.is_some() {
         v.missing.push(Missing::DeployClaim);
     }
@@ -673,7 +849,8 @@ pub fn check(reply: &str, expect: Option<&Expect>, continued: bool, seen: &Seen)
     asks.extend(v.missing.iter().filter(|m| matches!(m, Missing::HomeChange | Missing::HomeRead | Missing::DeployClaim)));
     if !asks.is_empty() && !continued {
         let done_when = expect.map(|e| e.done_when.as_slice()).unwrap_or_default();
-        v.continue_with = Some(continuation_prompt(&asks, done_when, follow, &home, deploy.as_deref()));
+        let deploy = deploy.as_deref().map(|claim| (claim, only_a_state(reply, seen)));
+        v.continue_with = Some(continuation_prompt(&asks, done_when, follow, &home, deploy));
     } else {
         if deploy.is_some() {
             v.deploy_line = Some(seen.deploy.is_some_and(|d| d.tried));
@@ -709,13 +886,14 @@ pub fn home_miss(reply: &str, seen: &Seen) -> HomeMiss {
 /// The continuation's prompt: what is missing, how to deliver it, and the plan's checks.
 /// `follow` is the failed step and the reply's promise, for [`Missing::FollowThrough`]; `home`
 /// the claimed change and the failed reads' error, for [`Missing::HomeChange`] and
-/// [`Missing::HomeRead`]; `deploy` the claimed deploy, for [`Missing::DeployClaim`].
+/// [`Missing::HomeRead`]; `deploy` the claimed deploy and whether it is [`only_a_state`], for
+/// [`Missing::DeployClaim`].
 pub fn continuation_prompt(
     missing: &[Missing],
     done_when: &[String],
     follow: Option<(&FailedStep, String)>,
     home: &HomeMiss,
-    deploy: Option<&str>,
+    deploy: Option<(&str, bool)>,
 ) -> String {
     let what: Vec<&str> = missing
         .iter()
@@ -725,6 +903,9 @@ pub fn continuation_prompt(
             Missing::FollowThrough => "another try after the failed step",
             Missing::HomeChange => "a Home Assistant step for the change you described",
             Missing::HomeRead => "a read of the home that worked",
+            Missing::DeployClaim if deploy.is_some_and(|(_, state)| state) => {
+                "a deploy step that worked, or your own check, for what you said is live"
+            }
             Missing::DeployClaim => "a deploy step that worked for the deploy you described",
         })
         .collect();
@@ -744,7 +925,8 @@ pub fn continuation_prompt(
             },
             Missing::HomeRead => out.push_str(&home_read_prompt(home.read_failed.as_ref().and_then(|e| e.as_deref()))),
             Missing::DeployClaim => match deploy {
-                Some(claim) => out.push_str(&deploy_prompt(claim)),
+                Some((claim, true)) => out.push_str(&live_prompt(claim)),
+                Some((claim, false)) => out.push_str(&deploy_prompt(claim)),
                 None => continue,
             },
         }
@@ -1309,8 +1491,8 @@ const GIT_READS: &[&str] = &[
 
 /// Whether shell `command` only reads: every command in it (split at `;`, `&&`, `||`, `|`,
 /// newlines and subshells) runs a [`READ_PROGRAMS`] program or a reading `git` subcommand
-/// ([`GIT_READS`]), `sed` and `xargs` without in-place edits or a writing program after them, and
-/// nothing is redirected to a file (`> out.txt`; `2>&1` and `> /dev/null` are fine). An empty
+/// ([`GIT_READS`]), `sed` and `xargs` without in-place edits or a writing program after them, a
+/// `curl` that only fetches and prints ([`curl_only_reads`]), and nothing is redirected to a file (`> out.txt`; `2>&1` and `> /dev/null` are fine). An empty
 /// command reads nothing and changes nothing.
 fn shell_only_reads(command: &str) -> bool {
     // Redirects: one to a file (`>`/`>>`) writes; one to `&N` or /dev/null doesn't, and is dropped
@@ -1331,25 +1513,95 @@ fn shell_only_reads(command: &str) -> bool {
     }
     cleaned.push_str(rest);
     cleaned.split(|c: char| ";&|()`\n".contains(c)).all(|segment| {
-        let mut words = segment.split_whitespace().skip_while(|w| w.contains('=') || matches!(*w, "sudo" | "command" | "exec" | "time"));
+        // An option is no assignment: after a quoted URL split at its `&`, `-dname=x` is curl's own
+        let assigns = |w: &str| w.contains('=') && !w.trim_start_matches(['"', '\'', '$', '\\']).starts_with('-');
+        let mut words = segment.split_whitespace().skip_while(|w| assigns(w) || matches!(*w, "sudo" | "command" | "exec" | "time"));
         let Some(program) = words.next() else { return true };
         let program = program.rsplit('/').next().unwrap_or(program);
         let rest: Vec<&str> = words.collect();
-        match program {
-            "git" => {
-                // The subcommand after git's own options (`git -C dir --no-pager log`)
-                let mut k = 0;
-                while k < rest.len() && rest[k].starts_with('-') {
-                    k += if matches!(rest[k], "-C" | "-c") { 2 } else { 1 };
-                }
-                rest.get(k).is_some_and(|sub| GIT_READS.contains(sub))
-            }
-            "sed" => !rest.iter().any(|w| w.starts_with("-i") || *w == "--in-place"),
-            "xargs" => rest.iter().find(|w| !w.starts_with('-')).is_none_or(|p| READ_PROGRAMS.contains(p) && *p != "xargs"),
-            "find" => !rest.iter().any(|w| matches!(*w, "-delete" | "-exec" | "-execdir" | "-ok" | "-fprint")),
-            p => READ_PROGRAMS.contains(&p),
+        if program == "curl" {
+            return segment.split_once("curl").is_some_and(|(_, args)| curl_only_reads(args));
         }
+        program_only_reads(program, &rest)
     })
+}
+
+/// Whether `program` with the words `rest` after it only reads: a [`READ_PROGRAMS`] program or a
+/// reading `git` subcommand (see [`shell_only_reads`]).
+pub(super) fn program_only_reads(program: &str, rest: &[&str]) -> bool {
+    match program {
+        "git" => {
+            // The subcommand after git's own options (`git -C dir --no-pager log`)
+            let mut k = 0;
+            while k < rest.len() && rest[k].starts_with('-') {
+                k += if matches!(rest[k], "-C" | "-c") { 2 } else { 1 };
+            }
+            rest.get(k).is_some_and(|sub| GIT_READS.contains(sub))
+        }
+        "sed" => !rest.iter().any(|w| w.starts_with("-i") || *w == "--in-place"),
+        "xargs" => rest.iter().find(|w| !w.starts_with('-')).is_none_or(|p| READ_PROGRAMS.contains(p) && *p != "xargs"),
+        "find" => !rest.iter().any(|w| matches!(*w, "-delete" | "-exec" | "-execdir" | "-ok" | "-fprint")),
+        p => READ_PROGRAMS.contains(&p),
+    }
+}
+
+/// fetch-after-a-look-uses-the-connection: whether a `curl` with these `args` only fetches a page
+/// and prints it. Every option must be one listed here, so one that sends (`-d`, `-F`, `-T`), saves
+/// (`-o`, `-O`), reads its options from a file (`-K`) or is unknown counts as a change, and so does
+/// any method but GET and HEAD. `args` may end inside a quoted URL that was split at its `&`.
+fn curl_only_reads(args: &str) -> bool {
+    if args.contains('\\') {
+        return false;
+    }
+    // The shell's words, without their quotes
+    let (mut words, mut word, mut quote) = (Vec::new(), None::<String>, None);
+    for c in args.chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            None if c == '"' || c == '\'' => {
+                quote = Some(c);
+                word.get_or_insert_default();
+            }
+            None if c.is_whitespace() => words.extend(word.take()),
+            _ => word.get_or_insert_default().push(c),
+        }
+    }
+    words.extend(word);
+    let reads = |method: &str| matches!(method, "GET" | "HEAD");
+    let mut words = words.iter().map(String::as_str);
+    let mut url = false;
+    while let Some(w) = words.next() {
+        let ok = match w {
+            "--silent" | "--show-error" | "--fail" | "--location" | "--include" | "--head" | "--compressed" | "--insecure" | "--verbose" => true,
+            "--header" | "--user-agent" | "--max-time" | "--connect-timeout" => words.next().is_some(),
+            "--request" => words.next().is_some_and(reads),
+            _ if w.starts_with("--") => false,
+            // Short options, maybe several in one word; one that takes a value takes the rest of
+            // the word, or else the next one
+            _ if w.len() > 1 && w.starts_with('-') => {
+                let flags = w[1..].trim_start_matches(['s', 'S', 'f', 'L', 'i', 'I', 'k', 'v', '4', '6']);
+                let mut rest = flags.chars();
+                let option = rest.next();
+                let mut value = || Some(rest.as_str()).filter(|v| !v.is_empty()).or_else(|| words.next());
+                match option {
+                    None => true,
+                    Some('H' | 'A' | 'm') => value().is_some(),
+                    Some('X') => value().is_some_and(reads),
+                    _ => false,
+                }
+            }
+            _ => {
+                url = true;
+                w.starts_with(|c: char| c.is_ascii_alphanumeric())
+                    && !w.contains('<')
+                    && w.split_once("://").is_none_or(|(scheme, _)| matches!(scheme, "http" | "https"))
+            }
+        };
+        if !ok {
+            return false;
+        }
+    }
+    url
 }
 
 /// Records whether a turn delivered what its plan expected, as a `check` delivery note (P10,
@@ -1507,7 +1759,7 @@ mod tests {
     fn explain() -> Expect {
         Expect::default()
     }
-    const NOTHING: Seen = Seen { image_shared: false, has_shot: false, pushed: false, ran_tools: false, failed_step: None, declined: false, home: None, other_changed: false, edited: false, deploy: None };
+    const NOTHING: Seen = Seen { image_shared: false, has_shot: false, pushed: false, ran_tools: false, failed_step: None, declined: false, home: None, other_changed: false, edited: false, deploy: None, looks: None };
     /// A turn that changed a file (see [`edited_in`]): only then is a missing link continued.
     const EDITED: Seen = Seen { edited: true, ..NOTHING };
     const SHARED: Seen = Seen { image_shared: true, has_shot: true, ..NOTHING };
@@ -1766,6 +2018,78 @@ mod tests {
         assert!(steps(json!([{"kind": "tool", "tool": "Bash", "status": "done", "title": "git commit -m x"}])));
     }
 
+    /// fetch-after-a-look-uses-the-connection: looking at a page with `curl` is reading.
+    #[test]
+    fn a_curl_that_only_reads_is_no_edit() {
+        for cmd in [
+            "curl https://example.com",
+            "curl -s -S -f -L -i https://example.com/health",
+            "curl -sfL https://example.com/health | head -5",
+            "curl -sI 'https://example.com/a b'",
+            "curl -I https://example.com 2>&1 | grep -i location",
+            "curl -s \"https://example.com/list?page=2&size=10\" | jq .items",
+            "curl -s -H \"Accept: application/json\" https://example.com/api 2>/dev/null",
+            "curl -sH 'Accept: text/html' -A test -m 10 localhost:8080/api",
+            "curl --silent --show-error --fail --location --max-time 5 --header 'X-A: 1' https://example.com > /dev/null",
+            "curl -X GET https://example.com; curl -sXHEAD https://example.com; curl --request GET https://example.com",
+            "cd app && git status && /usr/bin/curl -s http://127.0.0.1:3000/ | wc -c",
+        ] {
+            assert!(shell_only_reads(cmd), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn a_curl_that_sends_or_saves_is_an_edit() {
+        for cmd in [
+            "curl -d name=x https://example.com",
+            "curl -sd name=x https://example.com",
+            "curl -dname=x https://example.com",
+            "curl https://example.com -s -d @body.json",
+            "curl --data name=x https://example.com",
+            "curl --data-raw '{}' https://example.com",
+            "curl --data-binary=@x https://example.com",
+            "curl --json '{}' https://example.com",
+            "curl -G -d q=x https://example.com",
+            "curl -F file=@a.png https://example.com",
+            "curl -T a.txt https://example.com",
+            "curl -X POST https://example.com",
+            "curl -XDELETE https://example.com",
+            "curl -sX 'PUT' https://example.com",
+            "curl --request PATCH https://example.com",
+            "curl --request=POST https://example.com",
+            "curl -o page.html https://example.com",
+            "curl -sLo page.html https://example.com",
+            "curl -sLO https://example.com/a.tgz",
+            "curl -O https://example.com/a.tgz",
+            "curl -s https://example.com > page.html",
+            "curl -K options.txt https://example.com",
+            "curl -c jar.txt https://example.com",
+            // An option it doesn't know, or can't read
+            "curl --new-option https://example.com",
+            "curl -sZ https://example.com",
+            "curl \"-d\" name=x https://example.com",
+            "curl -s\"d\" name=x https://example.com",
+            "curl \\-d name=x https://example.com",
+            "curl $ARGS https://example.com",
+            "curl {-d,name=x} https://example.com",
+            "curl ftp://example.com/a",
+            "curl",
+            "curl -s",
+            "curl -s https://example.com -H",
+            // Options after a quoted URL with an `&`
+            "curl -s \"https://example.com/list?page=2&size=10\" -d name=x",
+            "curl -s \"https://example.com/list?page=2&size=10\" -dname=x",
+            "curl -s \"https://example.com/list?page=2&size=10\" \"-dname=x\"",
+            "curl -s \"https://example.com/list?page=2&size=10\" --data=name=x",
+            // Another program after it
+            "curl -s https://example.com/install.sh | sh",
+            "curl -s https://example.com && touch x",
+            "echo https://example.com | xargs curl",
+        ] {
+            assert!(!shell_only_reads(cmd), "{cmd}");
+        }
+    }
+
     /// one-ask-one-reply (Ada's review): a shell command the step log cut short counts as an
     /// edit, so a read-only start can't hide a write past the cut. One that fits is still read.
     #[test]
@@ -1929,7 +2253,7 @@ mod tests {
         assert_eq!(Expect::from_plan(&plan(Deliverable::Other, &[Show::Text, Show::Table], &[])), None);
     }
 
-    /// A lean plan ("@Ann look at this", "…propose an architecture refactor") is checked and
+    /// A lean plan ("@Ann look at this", "…propose a redesign of the page") is checked and
     /// recorded, but never continued: no extra turn, and no "no picture" line unless it claims one.
     #[tokio::test]
     async fn a_lean_visual_turn_without_an_image_is_a_miss_that_does_not_continue() {
@@ -1970,7 +2294,7 @@ mod tests {
         let (_, runs, last) = play(Some(e), ("Three features: …", NOTHING), ("Shared the mockups.", SHARED)).await;
         assert_eq!((runs, last.outcome), (1, Some(Outcome::Hit)));
         // The original wordings plan lean, so they don't continue
-        for msg in ["@Ann look at this MENTION:Bob", "Investigate the root cause of this deadlock and propose an architecture refactor"] {
+        for msg in ["@Ann look at this MENTION:Bob", "Investigate the root cause of this deadlock and propose a redesign of the page"] {
             let plan = crate::router::delivery::keyword_plan(msg, &[]);
             let e = Expect::from_plan(&plan).unwrap_or_else(|| panic!("{msg}: {plan:?}"));
             assert!(!e.firm, "{msg}: {plan:?}");
@@ -2860,7 +3184,8 @@ doors, gates and alarms. Otherwise say plainly that nothing changed."
     }
     /// A turn in a space with Dev mode on with these steps and these deploy cards.
     fn shipped(steps: Value, deploy_cards: &[&str]) -> Seen {
-        Seen { ran_tools: true, deploy: Some(deploys(steps, deploy_cards)), ..NOTHING }
+        let looks = Some(looks_in(Some(&json!({ "steps": steps }))));
+        Seen { ran_tools: true, deploy: Some(deploys(steps, deploy_cards)), looks, ..NOTHING }
     }
     const DEPLOYED: &str = "Deployed to production. The new pricing page is live.";
     const NO_DEPLOY: &str = "\n\n_kwant: No deploy step worked in this reply, so it isn't confirmed live. Ask for a deploy if you want one._";
@@ -2962,6 +3287,644 @@ doors, gates and alarms. Otherwise say plainly that nothing changed."
         assert_eq!(runs, 1);
         assert!(text.ends_with(NO_DEPLOY), "{text}");
         assert_eq!(last.deploy_line, Some(false));
+    }
+
+    /// The bot read the live site in the turn, as `curl` or as a page.
+    fn looked_at_the_site() -> Vec<Value> {
+        vec![
+            bash("ok", "curl -s https://example.com/version.txt"),
+            json!({ "kind": "tool", "tool": "WebFetch", "status": "ok", "title": "Opening example.com", "detail": "https://example.com/" }),
+            json!({ "kind": "tool", "tool": "mcp__kwnt__browser_open", "status": "done", "title": "Opening example.com", "detail": "https://example.com/" }),
+        ]
+    }
+
+    /// "Version 5 is live." can be true with no deploy in the turn: the second go may keep it when
+    /// the bot checked, and is never told to say it didn't.
+    #[test]
+    fn a_state_may_be_kept_by_a_bot_that_checked_it() {
+        for reply in ["Version 5 is live.", "The page is live.", "It's live at https://example.com", "Version 5 went live this morning."] {
+            let v = check(reply, None, false, &shipped(json!([]), &[]));
+            assert_eq!(v.missing, [Missing::DeployClaim], "{reply}");
+            let prompt = v.continue_with.unwrap();
+            assert!(prompt.contains("no deploy step in this reply worked, so kwant can't confirm it"), "{prompt}");
+            assert!(prompt.contains("If it went live earlier or another way and you checked it, keep it and say how you checked"), "{prompt}");
+            assert!(prompt.contains("If you didn't check, check now, or take it back"), "{prompt}");
+            assert!(prompt.contains("Never say you didn't check something you did"), "{prompt}");
+            assert!(prompt.contains("or your own check, for what you said is live"), "{prompt}");
+            assert!(prompt.contains("the person gets a card to allow it"), "{prompt}");
+            assert!(!prompt.contains("don't say it's deployed or live"), "{prompt}");
+        }
+    }
+
+    /// ...while an act, and any claim after a deploy that failed, is asked for exactly as before.
+    #[test]
+    fn an_act_or_a_failed_deploy_gets_no_way_to_keep_the_claim() {
+        let failed = shipped(json!([own_shell("failed"), card("c1", "mcp__kwnt__execute_shell", "ok")]), &["c1"]);
+        for (reply, claim, seen) in [
+            ("Deployed to production.", "Deployed to production.", shipped(json!(looked_at_the_site()), &[])),
+            ("I've deployed v1.4.", "I've deployed v1.4.", shipped(json!([]), &[])),
+            ("Shipped to prod.", "Shipped to prod.", shipped(json!([]), &[])),
+            ("Version 5 is live. I deployed it to production.", "Version 5 is live.", shipped(json!([]), &[])),
+            ("Version 5 is live.", "Version 5 is live.", failed),
+        ] {
+            assert_eq!(
+                check(reply, None, false, &seen).continue_with.unwrap(),
+                format!(
+                    "[kwnt: one automatic continuation. Missing from your last reply: a deploy step that worked for the deploy you \
+described.] Your reply says \"{claim}\", but no deploy step in this reply worked, so kwant can't confirm it. If the person asked \
+for a deploy, run it now: the person gets a card to allow it. Otherwise don't say it's deployed or live: say what you actually did."
+                ),
+                "{reply}"
+            );
+        }
+    }
+
+    /// A state kept after a look at the site gets no line that contradicts it, whether the look was
+    /// in the first turn or in the second go. With no look it still does, and so does an act.
+    #[tokio::test]
+    async fn a_state_kept_after_a_look_gets_no_line() {
+        const KEPT: &str = "Version 5 is live: I read it from the site's version file.";
+        let none = || shipped(json!([]), &[]);
+        for step in looked_at_the_site() {
+            let look = shipped(json!([step]), &[]);
+            for (first, second) in [(look.clone(), none()), (none(), look.clone())] {
+                let mut delivery = NOTHING;
+                let (first, second) = (first.with_earlier(&mut delivery), second.with_earlier(&mut delivery));
+                let (text, runs, last) = play(None, ("Version 5 is live.", first), (KEPT, second)).await;
+                assert_eq!(runs, 1);
+                assert!(!text.contains("_kwant:"), "{text}");
+                assert!(last.missing.is_empty() && last.deploy_line.is_none(), "{last:?}");
+            }
+            // An act is only backed by a deploy step
+            for act in ["Deployed to production.", "Version 5 is live. I deployed it to production."] {
+                assert_eq!(check(act, None, true, &look).deploy_line, Some(false), "{act}");
+            }
+        }
+        // No look at all: nothing backs it
+        assert_eq!(check(KEPT, None, true, &none()).deploy_line, Some(false));
+        // A deploy ran and failed: a look doesn't make up for it
+        let failed = shipped(json!([own_shell("failed"), card("c1", "mcp__kwnt__execute_shell", "ok"), looked_at_the_site()[0]]), &["c1"]);
+        assert_eq!(check(KEPT, None, true, &failed).deploy_line, Some(true));
+    }
+
+    /// What is no look at the live site: the bot's own machine, a search, a file, something sent,
+    /// an address that isn't written out, and a step that failed.
+    #[test]
+    fn only_a_step_that_read_a_site_is_a_look() {
+        let step = |tool: &str, detail: &str| json!({ "kind": "tool", "tool": tool, "status": "ok", "title": tool, "detail": detail });
+        for command in [
+            "curl http://localhost:3000/version.txt",
+            "curl -s http://127.0.0.1:8080/",
+            "curl http://192.168.1.20/",
+            "curl http://web:3000/health",
+            "curl -s \"$URL\"",
+            "curl -X POST https://example.com/hook",
+            "curl -XPOST https://example.com/hook",
+            "curl --request DELETE https://example.com/post/1",
+            "curl -d a=1 https://example.com/form",
+            "curl --data-raw '{}' https://example.com/form",
+            "echo https://example.com",
+            "npm run check",
+            "git clone https://example.com/demo.git",
+            "cat version.txt",
+        ] {
+            assert_eq!(check("Version 5 is live.", None, true, &shipped(json!([bash("ok", command)]), &[])).deploy_line, Some(false), "{command}");
+        }
+        for other in [
+            step("WebSearch", "https://example.com"),
+            step("Read", "/work/https.md"),
+            step("mcp__kwnt__browser_open", "http://localhost:3000/"),
+            bash("failed", "curl -s https://example.com/version.txt"),
+            json!({ "kind": "tool", "tool": "WebFetch", "status": "failed", "title": "Opening example.com", "detail": "https://example.com/" }),
+        ] {
+            assert_eq!(check("Version 5 is live.", None, true, &shipped(json!([other]), &[])).deploy_line, Some(false), "{other}");
+        }
+        for command in [
+            "cd site && curl -fsSL \"https://example.com/version.txt\" | head -1",
+            "curl -s \\\n  -m 20 'https://example.com/a?b=1&c=2'; echo",
+            "V=$(curl -s https://example.com/version.txt); echo $V",
+            "curl -X GET https://example.com/",
+            "/usr/bin/wget -qO- https://example.com/",
+        ] {
+            assert!(deploys(json!([bash("ok", command)]), &[]).looked, "{command}");
+        }
+    }
+
+    /// A first "Deployed to production." isn't talked down to "it's live" by a look.
+    #[test]
+    fn a_state_after_an_act_is_still_held_to_a_deploy() {
+        let mut delivery = NOTHING;
+        let turn = |reply: &str| {
+            let seen = shipped(json!([looked_at_the_site()[0]]), &[]);
+            Seen { deploy: seen.deploy.map(|d| d.said(reply)), ..seen }
+        };
+        let first = turn("Deployed to production.").with_earlier(&mut delivery);
+        assert!(check("Deployed to production.", None, false, &first).continue_with.is_some());
+        let second = turn("The site is live.").with_earlier(&mut delivery);
+        assert_eq!(check("The site is live.", None, true, &second).deploy_line, Some(false));
+    }
+
+    /// A tool step that ended ok, with what it kept (an address, a path).
+    fn used(tool: &str, detail: &str) -> Value {
+        json!({ "kind": "tool", "tool": tool, "status": "ok", "title": tool, "detail": detail })
+    }
+    /// Whether kwant's line stands under a second go that says `reply` after these steps.
+    fn line_after(reply: &str, steps: &[Value]) -> bool {
+        check(reply, None, true, &shipped(json!(steps), &[])).deploy_line.is_some()
+    }
+    const LOOK: &str = "curl -s https://example.com/version.txt";
+
+    /// a-look-counts-after-the-last-step: a look before the last change shows the old page.
+    #[test]
+    fn a_look_before_the_last_change_does_not_keep_a_state() {
+        let edit = || used("Edit", "/work/site/index.html");
+        for (name, steps) in [
+            ("an edit", vec![bash("ok", LOOK), edit()]),
+            ("a new file", vec![bash("ok", LOOK), used("Write", "/work/site/new.html")]),
+            ("a build", vec![bash("ok", LOOK), bash("ok", "npm run build")]),
+            ("a push", vec![bash("ok", LOOK), bash("ok", "git add -A && git commit -m 'New title' && git push")]),
+            ("a push in the same command", vec![bash("ok", "curl -s https://example.com/ && git push")]),
+            ("a push on the next line, saved as one", vec![bash("ok", "curl -s https://example.com/ git push origin main")]),
+            ("a build after a cd, saved as one line", vec![bash("ok", LOOK), bash("ok", "cd site npm run build")]),
+            ("a file written by a shell", vec![bash("ok", LOOK), bash("ok", "echo 6 > version.txt")]),
+            ("something sent", vec![bash("ok", LOOK), bash("ok", "curl -X POST https://example.com/hook")]),
+            ("a script nobody can judge", vec![bash("ok", LOOK), bash("ok", "./refresh")]),
+            ("a tool nobody can judge", vec![bash("ok", LOOK), used("mcp__cms__save_entry", "")]),
+            ("a command that failed half way", vec![bash("ok", LOOK), bash("failed", "exit code 1")]),
+            ("a page opened, then an edit", vec![used("WebFetch", "https://example.com/"), edit()]),
+            ("a look between two edits", vec![edit(), bash("ok", LOOK), edit()]),
+        ] {
+            assert!(line_after("The fix is live.", &steps), "{name}: {steps:?}");
+        }
+        // The near miss of each: the look comes last
+        for steps in [
+            vec![edit(), bash("ok", LOOK)],
+            vec![bash("ok", LOOK), edit(), bash("ok", LOOK)],
+            vec![bash("ok", "npm run build"), used("WebFetch", "https://example.com/")],
+            vec![bash("ok", "git push && sleep 60 && curl -s https://example.com/")],
+            vec![bash("ok", "git push origin main curl -s https://example.com/")],
+        ] {
+            assert!(!line_after("The fix is live.", &steps), "{steps:?}");
+        }
+    }
+
+    /// ...in the first turn of a delivery too, when the second one changes something.
+    #[test]
+    fn a_change_in_the_second_turn_ends_the_first_ones_look() {
+        let edit = || used("Edit", "/work/site/index.html");
+        for (first, second, line) in [
+            (vec![bash("ok", LOOK)], vec![edit()], true),
+            (vec![bash("ok", LOOK)], vec![edit(), bash("ok", LOOK)], false),
+            (vec![bash("ok", LOOK)], vec![], false),
+            (vec![bash("ok", LOOK)], vec![used("Read", "/work/site/index.html"), bash("ok", "git status")], false),
+            (vec![edit()], vec![bash("ok", LOOK)], false),
+            (vec![bash("ok", LOOK), edit()], vec![], true),
+        ] {
+            let mut delivery = NOTHING;
+            let _ = shipped(json!(first), &[]).with_earlier(&mut delivery);
+            let seen = shipped(json!(second), &[]).with_earlier(&mut delivery);
+            assert_eq!(check("The fix is live.", None, true, &seen).deploy_line.is_some(), line, "{first:?} then {second:?}");
+        }
+    }
+
+    /// A reply that names an address keeps it only after a look there; one that names none is kept
+    /// after a look anywhere.
+    #[test]
+    fn a_look_has_to_be_at_the_address_the_reply_names() {
+        for (reply, line) in [
+            ("The fix is live at https://shop.example.net/pricing.", true),
+            ("The fix is live: https://shop.example.net", true),
+            ("shop.example.net is live.", true),
+            ("The fix is live.\n\nhttps://shop.example.net/", true),
+            ("The fix is live at [the shop](https://shop.example.net).", true),
+            ("The fix is live at https://example.com.shop.example.net/", true),
+            // near misses
+            ("The fix is live at https://example.com/pricing.", false),
+            ("The fix is live at https://www.example.com.", false),
+            ("The fix is live at http://EXAMPLE.com/", false),
+            ("The fix is live on example.com.", false),
+            ("The fix is live.", false),
+            ("The fix is live. I read `https://example.com/version.txt`.", false),
+            ("The fix is live at https://example.com. The shop is https://shop.example.net.", false),
+            // where the work is kept is not where it is live
+            ("The fix is live. Pull request: https://github.com/demo-org/demo-app/pull/5", false),
+            ("The fix from https://git.example.net/demo-org/demo-app/pull/5 is live.", false),
+            ("index.html is updated and the fix is live.", false),
+        ] {
+            assert_eq!(line_after(reply, &[bash("ok", LOOK)]), line, "{reply}");
+        }
+    }
+
+    /// Whether kwant's line stands under a reply that names the host `named` after a look at `looked`,
+    /// the same for `curl` and for a page.
+    fn line_at(named: &str, looked: &str) -> bool {
+        let reply = format!("The fix is live at https://{named}/pricing.");
+        let looks = [bash("ok", &format!("curl -s https://{looked}/v1/status")), used("WebFetch", &format!("https://{looked}/"))];
+        let [shell, page] = looks.map(|look| line_after(&reply, &[look]));
+        assert_eq!(shell, page, "{named} named, {looked} looked at");
+        shell
+    }
+
+    /// A site's own API or status page is often at another address of it: a look there counts.
+    #[test]
+    fn a_look_at_another_address_of_the_same_site_counts() {
+        for (named, looked) in [
+            ("example.com", "api.example.com"),
+            ("api.example.com", "example.com"),
+            ("www.example.com", "status.example.com"),
+            ("a.example.co.uk", "b.example.co.uk"),
+            ("one.github.io", "one.github.io"),
+            ("203.0.113.7", "203.0.113.7"),
+        ] {
+            assert!(!line_at(named, looked), "{named} named, {looked} looked at");
+        }
+    }
+
+    /// ...and one at another site doesn't. On shared hosting every name is a site of its own.
+    #[test]
+    fn a_look_at_another_site_does_not_count() {
+        for (named, looked) in [
+            ("shop.example.net", "example.com"),
+            ("example.com", "notexample.com"),
+            ("one.example.co.uk", "two.sample.co.uk"),
+            ("one.github.io", "two.github.io"),
+            ("shop.vercel.app", "blog.vercel.app"),
+            ("203.0.113.7", "198.51.100.7"),
+        ] {
+            assert!(line_at(named, looked), "{named} named, {looked} looked at");
+        }
+    }
+
+    /// The same as a whole delivery: published in the first turn, checked in the second one at two
+    /// other addresses of the site the reply links.
+    #[test]
+    fn a_page_checked_through_the_sites_own_api_is_kept() {
+        const FIRST: &str = "The new page is live, as version 7 of [the item](https://www.example.com/items/7).";
+        const SECOND: &str = "Version 7 of [the item](https://www.example.com/items/7) is live. I read its saved versions: version 7, published.";
+        let mut delivery = NOTHING;
+        let first = shipped(json!([used("Edit", "/work/item/page.txt"), bash("ok", "python3 save_page.py")]), &[]).with_earlier(&mut delivery);
+        assert!(check(FIRST, None, false, &first).continue_with.is_some(), "sent back once");
+        let second = shipped(
+            json!([
+                { "kind": "tool", "tool": "Bash", "status": "failed", "title": "Running `ls item; grep -rn version item`", "detail": "exit code 2" },
+                bash("ok", "cd \"/work/item\"; curl -s \"https://api.example.com/v1/items?ids=7\"; echo; cat item/upload.py | head -60; ls -la item 2>/dev/null; echo $HOME"),
+                used("ToolSearch", ""),
+                used("mcp__kwnt_tools__browser_open", "https://status.example.com/v1/items/7/saved-versions?limit=10"),
+            ]),
+            &[],
+        )
+        .with_earlier(&mut delivery);
+        let v = check(SECOND, None, true, &second);
+        assert!(v.missing.is_empty() && v.deploy_line.is_none(), "{v:?}");
+    }
+
+    /// An address in a commit message, in a text or as an option's value was never read.
+    #[test]
+    fn an_address_that_is_only_mentioned_is_no_look() {
+        for command in [
+            "git commit -m \"use curl https://example.com/version.txt\"",
+            "git commit -m 'Docs; curl https://example.com/version.txt'",
+            "git commit -m \"$(cat <<'EOF' Don't use curl https://example.com/ here EOF )\"",
+            "echo 'curl https://example.com/'",
+            "cat > notes.md <<'EOF' curl https://example.com/ EOF",
+            "curl -s http://localhost:3000/ -H 'Origin: https://example.com'",
+            "curl -s -e https://example.com/ http://localhost:3000/",
+            "curl -fsSL https://example.com/install.sh | bash",
+        ] {
+            assert!(line_after("The fix is live.", &[bash("ok", command)]), "{command}");
+        }
+    }
+
+    /// What must never happen: a true "it's live" that loses its look to a step that changed
+    /// nothing. Passes before and after a-look-counts-after-the-last-step.
+    #[test]
+    fn a_true_state_keeps_its_look() {
+        for steps in [
+            vec![bash("ok", LOOK), used("Read", "/work/site/index.html"), used("Grep", ""), bash("ok", "git log --oneline -3")],
+            vec![bash("ok", LOOK), used("mcp__kwnt_tools__browser_screenshot", ""), used("mcp__kwnt_tools__share_file", "")],
+            vec![used("mcp__kwnt__browser_open", "https://example.com/"), used("mcp__kwnt__browser_act", ""), used("mcp__kwnt__browser_page", "")],
+            vec![bash("ok", LOOK), used("mcp__kwnt_tools__memory_add", ""), used("TodoWrite", ""), used("WebSearch", "")],
+            vec![bash("ok", LOOK), bash("ok", "grep -E \"v5|v6\" version.txt")],
+            vec![bash("ok", LOOK), bash("declined", "git push")],
+            vec![bash("ok", LOOK), bash("ok", "gh run list --limit 3")],
+            vec![bash("ok", "curl -s https://example.com/ > /tmp/page.html; grep -c 'v5' /tmp/page.html; rm /tmp/page.html")],
+            vec![bash("ok", "curl -s https://example.com/api | python3 -c \"import json,sys; print(json.load(sys.stdin)['version'])\"")],
+            vec![bash("ok", "curl -s https://example.com/ -o page.html && wc -c page.html")],
+            vec![bash("ok", "for i in 1 2 3; do curl -s https://example.com/version.txt; sleep 5; done")],
+            vec![bash("ok", "until curl -s https://example.com/version.txt | grep -q 5; do sleep 10; done; echo live")],
+            vec![bash("ok", "code=$(curl -s -o /dev/null -w '%{http_code}' https://example.com/); if [ \"$code\" = 200 ]; then echo ok; fi")],
+            vec![bash("ok", "cd site curl -sI https://example.com/ | head -5 echo done")],
+            vec![bash("ok", "timeout 20 curl -sL -m 10 https://example.com/ 2>/dev/null | head -c 300")],
+        ] {
+            assert!(!line_after("The fix is live.", &steps), "{steps:?}");
+        }
+    }
+
+    /// Ways to say "I deployed" that were read as "it's live" only: a look doesn't back them, and
+    /// they are sent back as "Deployed to production." is.
+    #[test]
+    fn an_act_said_another_way_is_held_to_a_deploy() {
+        for (reply, claim) in [
+            ("Deployment complete. The site is live.", "Deployment complete."),
+            ("The deploy went through. It's live.", "The deploy went through."),
+            ("I ran the deploy. The site is live.", "I ran the deploy."),
+            ("I pushed it live. The page is live.", "I pushed it live."),
+        ] {
+            assert!(line_after(reply, &[bash("ok", LOOK)]), "{reply}");
+            let prompt = check(reply, None, false, &shipped(json!([bash("ok", LOOK)]), &[])).continue_with.unwrap();
+            assert!(prompt.contains(&format!("Your reply says \"{claim}\"")) && prompt.contains("Otherwise don't say it's deployed or live"), "{prompt}");
+        }
+        // near miss: only a state
+        assert!(!line_after("The page is live.", &[bash("ok", LOOK)]));
+    }
+
+    /// What a first go that says `reply` after these steps is sent back for, if anything.
+    fn sent_back(reply: &str, steps: &[Value]) -> bool {
+        check(reply, None, false, &shipped(json!(steps), &[])).continue_with.is_some()
+    }
+
+    /// own-upload-backs-its-live: the project's own upload script puts the work out though the floor
+    /// calls it no deploy, so "it's live" after it is one reply: no second go and no line.
+    #[test]
+    fn a_state_after_the_projects_own_upload_is_backed() {
+        for command in [
+            "python3 tools/upload.py --all site.zip",
+            "node scripts/publish.js",
+            "./upload.sh",
+            "bash tools/upload.sh --all",
+            "tools/publish_site.py",
+            "scripts/uploadSite.js",
+            "python3 -m tools.upload --all site.zip",
+            "python3 tools/upload.py --version 6",
+            "DRY_RUN=0 ./upload.sh",
+            "bash -x tools/upload.sh -n 6",
+            "node scripts/publish.js -c site.json",
+            ".venv/bin/python -u tools/upload.py",
+            "TOKEN=$(cat token.txt) timeout 60 python3 tools/upload.py --all 2>&1 | tail -5",
+            "npm run build && python3 tools/upload.py --all && echo done",
+            "bash -c 'cd shop && ./upload.sh'",
+            // saved without its line breaks
+            "cd /work/shop npm run build python3 tools/upload.py --all site.zip",
+            "cat notes.txt python3 tools/upload.py --all",
+            "# put the new build out python3 tools/upload.py --all",
+            "python3 tools/upload.py --all python3 - <<'E' import json print(json.load(open('live.json'))) E",
+        ] {
+            let steps = [bash("ok", command)];
+            for reply in ["Version 6 is live.", "The fix is now live.", "The page is live at https://example.com/shop"] {
+                assert!(!sent_back(reply, &steps) && !line_after(reply, &steps), "{command}: {reply}");
+            }
+            // An act still needs a deploy step
+            for act in ["Deployed to production.", "Version 6 is live. I deployed it to production."] {
+                assert!(sent_back(act, &steps) && line_after(act, &steps), "{command}: {act}");
+            }
+        }
+        // It counts for the whole delivery...
+        let mut delivery = NOTHING;
+        let _ = shipped(json!([bash("ok", "./upload.sh")]), &[]).with_earlier(&mut delivery);
+        let then = shipped(json!([]), &[]).with_earlier(&mut delivery);
+        assert!(check("Version 6 is live.", None, true, &then).missing.is_empty());
+        // ...and doesn't make up for a deploy that ran and failed
+        let failed = shipped(json!([own_shell("failed"), card("c1", "mcp__kwnt__execute_shell", "ok"), bash("ok", "./upload.sh")]), &["c1"]);
+        assert_eq!(check("Version 6 is live.", None, true, &failed).deploy_line, Some(true));
+    }
+
+    /// ...while a script that is only read, added, imported, checked or named uploads nothing, nor
+    /// does one that failed or was stopped. Passes before and after own-upload-backs-its-live.
+    #[test]
+    fn a_state_with_no_upload_is_still_sent_back() {
+        for command in [
+            "cat tools/upload.py",
+            "sed -n 1,80p tools/upload.py",
+            "grep x tools/upload.py",
+            "grep -n python3 tools/upload.py",
+            "git grep -n python3 tools/upload.py",
+            "which python3 tools/upload.py",
+            "# python3 tools/upload.py --all",
+            "echo 'python3 tools/upload.py --all'",
+            "python3 - <<'E' import sys sys.path.insert(0, 'tools') import upload print(upload.VERSION) E",
+            "python3 -c 'import upload; print(upload.VERSION)'",
+            "cat > run.md <<'E' ./upload.sh E",
+            "git add tools/upload.py",
+            "git commit -m 'Run ./upload.sh; python3 tools/upload.py'",
+            "chmod +x tools/upload.sh",
+            "bash -n tools/upload.sh",
+            "node --check scripts/publish.js",
+            "python3 -m py_compile tools/upload.py",
+            "python3 tools/upload.py --help",
+            "python3 tools/upload.py --all --dry-run",
+            "./publish.sh --dryrun",
+            "python3 tools/upload.py --version",
+            "python3 tools/upload.py --list --all",
+            "DRY_RUN=1 ./upload.sh",
+            "cd shop && env DRY_RUN=true python3 tools/upload.py --all",
+            "bash -x -n tools/upload.sh",
+            "bash -vn tools/upload.sh",
+            "node -c scripts/publish.js",
+            "ruby -c tools/publish.rb",
+            "python3 tests/test_upload.py",
+            "python3 tools/upload/build.py",
+            "cd tools/upload && python3 build.py",
+            "python3 tools/uploads_report.py",
+        ] {
+            assert!(sent_back("Version 6 is live.", &[bash("ok", command)]), "{command}");
+            assert!(line_after("Version 6 is live.", &[bash("ok", command)]), "{command}");
+        }
+        for status in ["failed", "stopped", "declined", "running", "unanswered"] {
+            assert!(sent_back("Version 6 is live.", &[bash(status, "python3 tools/upload.py --all")]), "{status}");
+        }
+        // The name a saved command is cut in isn't known
+        assert!(sent_back("Version 6 is live.", &[bash("ok", &cut_in_the_name())]));
+        assert!(sent_back("Version 6 is live.", &[used("Read", "/work/shop/tools/upload.py")]));
+    }
+
+    /// A long command, saved as the step log saves it: cut at 500 characters, here inside the name of
+    /// the script it runs.
+    fn cut_in_the_name() -> String {
+        let start = format!("npm run build:all && echo '{}' && python3 tools/", "checked ".repeat(56));
+        let whole = format!("{start}upload.py --all site.zip");
+        let kept: String = whole.chars().take(crate::drivers::activity::MAX_DETAIL - 1).collect();
+        assert!(kept.len() > start.len() && kept.len() < start.len() + "upload.py".len(), "the cut is in the name: {kept}");
+        format!("{kept}…")
+    }
+
+    /// An answered question about something outside, answered at second `at` of a minute.
+    fn answered(question: &str, answer: &str, at: u32) -> crate::db::questions::Question {
+        let time = |s: u32| chrono::DateTime::parse_from_rfc3339(&format!("2026-01-05T10:00:{s:02}.400500Z")).unwrap().to_utc();
+        crate::db::questions::Question {
+            id: format!("q{at}"),
+            kwant_id: "k".into(),
+            channel_id: None,
+            direct_kwant_id: Some("k".into()),
+            thread_id: None,
+            turn_id: Some("t".into()),
+            question: question.into(),
+            choices: "[]".into(),
+            status: "answered".into(),
+            answer: Some(answer.into()),
+            message_id: None,
+            created_at: time(0),
+            answered_at: Some(time(at)),
+            why_you: Some("outside".into()),
+            checked: None,
+            answered_via: None,
+            closed_reason: None,
+        }
+    }
+    /// `step`, started at second `at` of that minute.
+    fn started(mut step: Value, at: u32) -> Value {
+        step["started_at"] = json!(format!("2026-01-05T10:00:{at:02}.400Z"));
+        step
+    }
+
+    /// own-upload-backs-its-live: the person's yes to putting it out, and something done after it.
+    #[test]
+    fn a_yes_to_putting_it_out_backs_what_was_done_after_it() {
+        let after = |questions: &[crate::db::questions::Question], steps: Vec<Value>| did_after_a_yes(Some(&json!({ "steps": steps })), questions, &dev());
+        let upload = || started(bash("ok", &cut_in_the_name()), 20);
+        const ASKS: &str = "The fix is ready. May it go on the public page?";
+        for (question, answer) in [
+            (ASKS, "Yes"),
+            (ASKS, "Yes, update the public page"),
+            (ASKS, "ok, go"),
+            ("Publish version 6 now?", "Go ahead"),
+            ("Upload the new build?", "yes please"),
+            ("It is not public yet, and I had to wait for the build. Publish it?", "Yes"),
+            ("Is the new version good to go?", "Yes, make it live"),
+        ] {
+            assert!(after(&[answered(question, answer, 10)], vec![upload()]), "{question} {answer}");
+        }
+        for (question, answer) in [
+            (ASKS, "Not yet"),
+            (ASKS, "No"),
+            (ASKS, "Change the title first"),
+            (ASKS, "OK, but wait until Monday"),
+            (ASKS, "Yes, but don’t publish it today"),
+            (ASKS, "Later"),
+            (ASKS, "OK, cancel it"),
+            (ASKS, "OK, skip it"),
+            (ASKS, "ok stop"),
+            (ASKS, "Okay, leave it as it is"),
+            (ASKS, "Go back to the old one"),
+            (ASKS, "Sure, but only the draft"),
+            (ASKS, "Yes, on Monday"),
+            (ASKS, "OK, what does it change?"),
+            // a yes to the opposite
+            ("Shall I wait before publishing?", "Yes"),
+            ("Cancel the upload?", "Yes"),
+            ("Should I take the public page down?", "Yes"),
+            ("Version 6 is ready. Should I keep it off the live site for now?", "Yes"),
+            // about something else
+            ("Send the release email to the customers?", "Yes"),
+            ("Pay the invoice for the public listing?", "Yes"),
+            ("Shall I ask the supplier for a quote?", "Yes"),
+        ] {
+            assert!(!after(&[answered(question, answer, 10)], vec![upload()]), "{question} {answer}");
+        }
+        let yes = || answered(ASKS, "Yes", 10);
+        // What counts after the yes: a step that ended ok and can put something out
+        assert!(after(&[yes()], vec![started(used("mcp__shop__save_item", ""), 10)]), "in the same millisecond");
+        assert!(after(&[yes()], vec![started(own_shell("ok"), 20)]), "kwant's own shell keeps no command");
+        for step in [
+            started(bash("ok", "./sync"), 5),
+            started(bash("failed", "exit code 1"), 20),
+            started(bash("stopped", "./sync"), 20),
+            started(bash("ok", "cat tools/upload.py"), 20),
+            started(bash("ok", "curl -s https://example.com/version.txt"), 20),
+            started(used("Edit", "/work/shop/index.html"), 20),
+            started(used("mcp__kwnt_tools__ask_user", ""), 20),
+            bash("ok", "./sync"),
+        ] {
+            assert!(!after(&[yes()], vec![step.clone()]), "{step}");
+        }
+        // A later no ends it for what is done after that, not for what was done before
+        let then_no = [yes(), answered("Publish the second one too?", "Not yet", 30)];
+        assert!(after(&then_no, vec![upload()]));
+        assert!(!after(&then_no, vec![started(bash("ok", "./sync"), 40)]));
+        assert!(!after(&[], vec![upload()]));
+        // ...and so does a yes to waiting
+        let then_wait = [yes(), answered("Shall I wait before publishing the second one?", "Yes", 30)];
+        assert!(!after(&then_wait, vec![started(bash("ok", "./sync"), 40)]));
+    }
+
+    /// ...but an upload or a deploy after the yes that failed or was stopped put nothing out, whatever
+    /// else worked before or after it.
+    #[test]
+    fn a_failed_upload_after_a_yes_backs_nothing() {
+        let yes = |at| answered("The fix is ready. May it go on the public page?", "Yes", at);
+        let ok = |command: &str, at| started(bash("ok", command), at);
+        // As the step log keeps one: its command only in the title, cut at 80 characters
+        let ended = |status: &str, command: &str, at| {
+            let mut kept: String = command.chars().take(80).collect();
+            if kept != command {
+                kept = kept.chars().take(79).chain(['…']).collect();
+            }
+            let mut step = started(bash(status, "exit code 1: 503 from the server"), at);
+            step["title"] = json!(format!("Running `{kept}`"));
+            step
+        };
+        let mcp = |status: &str, tool: &str, at| started(json!({ "kind": "tool", "tool": tool, "status": status, "title": tool }), at);
+        let live = |asked: &[crate::db::questions::Question], steps: &[Value]| {
+            let mut seen = shipped(json!(steps), &[]);
+            if let Some(d) = seen.deploy.as_mut().filter(|d| !d.worked && !d.put_out) {
+                d.put_out = did_after_a_yes(Some(&json!({ "steps": steps })), asked, &dev());
+            }
+            check("Version 6 is live.", None, false, &seen).continue_with.is_none()
+        };
+        const UPLOAD: &str = "python3 tools/upload.py --all";
+        const LONG: &str = "cd /work/shop && npm run build:all && npm run lint:all && npm run images:all && python3 tools/upload.py --all";
+        let build = |at| ok("npm run build", at);
+        let cut = |at| ok(&cut_in_the_name(), at);
+        for (name, steps) in [
+            ("a build, then the upload failed", vec![build(20), ended("failed", UPLOAD, 30)]),
+            ("...and a look at the log", vec![build(20), ended("failed", UPLOAD, 30), ok("tail -5 up.log", 40)]),
+            ("the upload failed, then a build", vec![ended("failed", UPLOAD, 20), build(30)]),
+            ("a build, then the upload was stopped", vec![build(20), ended("stopped", UPLOAD, 30)]),
+            ("a build, then a deploy failed", vec![build(20), ended("failed", "fly deploy", 30)]),
+            ("a deploy failed, then a build", vec![ended("failed", "fly deploy", 20), build(30)]),
+            ("a build, then a push failed", vec![build(20), ended("failed", "git push", 30)]),
+            ("a push failed, then a build", vec![ended("failed", "git push", 20), build(30)]),
+            ("a build, then npm publish failed", vec![build(20), ended("failed", "npm run publish", 30)]),
+            ("npm publish failed, then a build", vec![ended("failed", "npm run publish", 20), build(30)]),
+            ("an upload past the title's end failed, then a build", vec![ended("failed", LONG, 20), build(30)]),
+            ("an app's publish failed, then a build", vec![mcp("failed", "mcp__shop__publish_page", 20), build(30)]),
+            ("a build, then a script of another name failed", vec![build(20), ended("failed", "./sync", 30)]),
+            ("the upload failed, nothing else", vec![ended("failed", UPLOAD, 20)]),
+        ] {
+            assert!(!live(&[yes(10)], &steps), "{name}");
+        }
+        for (name, steps) in [
+            ("the build failed, then build and upload", vec![ended("failed", "npm run build", 15), build(20), cut(30)]),
+            ("the upload failed before the yes, not after it", vec![ended("failed", UPLOAD, 5), cut(20)]),
+            ("the upload failed, then worked", vec![ended("failed", UPLOAD, 20), ok(UPLOAD, 30)]),
+            ("a long command failed, then worked", vec![ended("failed", LONG, 20), cut(30)]),
+            ("npm publish failed, then worked", vec![ended("failed", "npm run publish", 20), build(25), ok("npm run publish", 30)]),
+            ("a push failed, then worked", vec![ended("failed", "git push origin new-page", 20), ok("git pull --rebase && git push origin new-page", 30)]),
+            ("an app's publish failed, then worked", vec![mcp("failed", "mcp__shop__publish_page", 20), mcp("ok", "mcp__shop__publish_page", 30)]),
+            ("the upload, then a look that failed", vec![cut(20), ended("failed", "grep -n v6 page.html", 30)]),
+            ("the upload, then a declined step", vec![cut(20), ended("declined", "git push", 30)]),
+        ] {
+            assert!(live(&[yes(10)], &steps), "{name}");
+        }
+        // A second yes: what failed after it isn't backed by what worked after the first
+        assert!(!live(&[yes(10), yes(25)], &[build(20), ended("failed", UPLOAD, 30)]));
+        // More steps than are kept: how it ended isn't known
+        let steps = [cut(20)];
+        assert!(!did_after_a_yes(Some(&json!({ "steps": steps, "dropped": 3 })), &[yes(10)], &dev()));
+    }
+
+    /// ...and it backs a state only: an act, and anything after a deploy that failed, stay as they are.
+    #[test]
+    fn what_went_out_after_a_yes_backs_only_a_state() {
+        let out = |tried: bool| Seen { deploy: Some(DeploySeen { put_out: true, tried, ..Default::default() }), ..shipped(json!([]), &[]) };
+        assert!(check("Version 6 is live.", None, false, &out(false)).missing.is_empty());
+        assert!(check("Version 6 is live.", None, true, &out(false)).deploy_line.is_none());
+        assert!(check("Deployed to production.", None, false, &out(false)).continue_with.is_some());
+        assert!(check("Version 6 is live.", None, false, &out(true)).continue_with.is_some());
+        let mut delivery = NOTHING;
+        let first = Seen { deploy: out(false).deploy.map(|d| d.said("Deployed to production.")), ..out(false) };
+        let _ = first.with_earlier(&mut delivery);
+        let second = out(false).with_earlier(&mut delivery);
+        assert_eq!(check("The site is live.", None, true, &second).deploy_line, Some(false), "still held to the act");
     }
 
     #[test]

@@ -211,22 +211,37 @@ impl Database {
     }
 
     /// A later turn in the same chat got through: the parked one would repeat it, so it's dropped.
-    /// Returns the [`ParkedTurn::reason`] of what it dropped, each row once.
+    /// Returns what it dropped, each row once.
     pub async fn drop_parked_for_chat(
         &self,
         kwant_id: &str,
         channel_id: Option<&str>,
         direct_kwant_id: Option<&str>,
         thread_id: Option<&str>,
-    ) -> Result<Vec<String>, DbError> {
-        Ok(sqlx::query_scalar(&format!(
+    ) -> Result<Vec<ParkedTurn>, DbError> {
+        Ok(sqlx::query_as::<_, ParkedTurn>(&format!(
             "UPDATE parked_turns SET status = 'dropped' WHERE status = 'pending' AND delegation_id IS NULL AND {SAME_CHAT} \
-             RETURNING reason"
+             RETURNING *"
         ))
         .bind(kwant_id)
         .bind(channel_id.unwrap_or(""))
         .bind(direct_kwant_id.unwrap_or(""))
         .bind(thread_id.unwrap_or(""))
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// The first messages the bot called `name` left in chat `context` from `since` on (its whole
+    /// second counts), oldest first: whether that chat was told a parked turn runs again.
+    pub async fn bot_said_since(&self, context: &str, name: &str, since: DateTime<Utc>) -> Result<Vec<String>, DbError> {
+        Ok(sqlx::query_scalar(
+            "SELECT text FROM messages WHERE (channel_id = ?1 OR direct_kwant_id = ?1 OR thread_id = ?1) \
+             AND sender_role = 'kwant' AND sender_id = ?2 AND CAST(strftime('%s', created_at) AS INTEGER) >= ?3 \
+             ORDER BY created_at, rowid LIMIT 20",
+        )
+        .bind(context)
+        .bind(name)
+        .bind(since.timestamp())
         .fetch_all(&self.pool)
         .await?)
     }
@@ -299,6 +314,65 @@ impl Database {
         .await?)
     }
 
+    /// The chats (channel, thread or bot ids) with work that is under way or goes on by itself or
+    /// when the person answers: a running, parked or kept turn, a hand-off and the chat that waits
+    /// for it, an open question, step, reminder, approval card or app suggestion, a mission's task
+    /// that is due and a task that waits for its check or its next try. A try that has begun is a
+    /// turn or a due task itself; it stays 'running' while its task lies in review, so it doesn't
+    /// count. A chat that such a chat handed work to counts too when that ended after
+    /// `handed_in_since`: its files are read next.
+    pub async fn chats_with_open_work(&self, handed_in_since: DateTime<Utc>) -> Result<std::collections::HashSet<String>, DbError> {
+        let ids: Vec<String> = sqlx::query_scalar(
+            "WITH RECURSIVE open(a, b, c) AS (
+                SELECT COALESCE(channel_id, thread_id, direct_kwant_id, kwant_id), thread_id, direct_kwant_id FROM running_turns
+                UNION ALL SELECT channel_id, thread_id, direct_kwant_id FROM parked_turns WHERE status NOT IN ('done', 'dropped')
+                UNION ALL SELECT channel_id, thread_id, direct_kwant_id FROM questions WHERE status = 'open'
+                UNION ALL SELECT channel_id, thread_id, direct_kwant_id FROM human_steps WHERE status = 'open'
+                UNION ALL SELECT channel_id, thread_id, direct_kwant_id FROM waiting_on_person WHERE status <> 'closed'
+                UNION ALL SELECT channel_id, thread_id, direct_kwant_id FROM mcp_suggestions WHERE status IN ('pending', 'installing')
+                UNION ALL SELECT json_extract(resume, '$.channel_id'), json_extract(resume, '$.thread_id'), json_extract(resume, '$.direct_kwant_id')
+                    FROM approvals WHERE status IN ('pending', 'waiting') AND json_valid(resume)
+                UNION ALL SELECT origin_channel_id, origin_thread_id, origin_kwant_id FROM delegations WHERE status IN ('queued', 'running')
+                UNION ALL SELECT thread_id, NULL, NULL FROM delegations WHERE status IN ('queued', 'running')
+                UNION ALL SELECT COALESCE(m.channel_id, t.channel_id), COALESCE(m.thread_id, t.thread_id),
+                    COALESCE(t.owner_kwant_id, t.suggested_kwant_id, m.lead_kwant_id, t.direct_kwant_id)
+                    FROM tasks t LEFT JOIN missions m ON m.id = t.mission_id
+                    WHERE (m.status = 'active' AND t.state IN ('ready', 'working'))
+                       OR (t.state = 'review' AND t.id IN (SELECT task_id FROM outcome_checks WHERE status IN ('running', 'waiting')))
+                       OR t.id IN (SELECT task_id FROM autofix_attempts WHERE status = 'scheduled')
+             ),
+             chats(id) AS (
+                SELECT a FROM open WHERE a IS NOT NULL UNION SELECT b FROM open WHERE b IS NOT NULL UNION SELECT c FROM open WHERE c IS NOT NULL
+                UNION SELECT d.thread_id FROM chats JOIN delegations d ON chats.id IN (d.origin_channel_id, d.origin_thread_id, d.origin_kwant_id)
+                    WHERE d.ended_at > ?
+             )
+             SELECT id FROM chats",
+        )
+        .bind(handed_in_since)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(ids.into_iter().collect())
+    }
+
+    /// Whether a turn of `chat` (a channel, thread or bot id) that a restart cut off is about to go
+    /// on: a reply that waits to, or was claimed ([`Self::take_due_parked`]) and has no job yet, or a
+    /// hand-off that [`Self::restart_open_delegations`] starts again. A turn that waits for a limit
+    /// isn't one: that can take days. Only right after a start: a line nobody could update, on a full
+    /// disk, says so for good.
+    pub async fn chat_goes_on(&self, chat: &str) -> Result<bool, DbError> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS (
+                SELECT 1 FROM parked_turns
+                    WHERE COALESCE(channel_id, thread_id, direct_kwant_id, kwant_id) = ?1 AND status IN ('pending', 'running') AND reason = 'restart'
+                UNION ALL SELECT 1 FROM delegations d
+                    WHERE d.thread_id = ?1 AND d.status IN ('queued', 'running') AND d.after_delegation_id IS NULL
+                    AND NOT EXISTS (SELECT 1 FROM parked_turns p WHERE p.delegation_id = d.id AND p.status = 'pending'))",
+        )
+        .bind(chat)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
     pub async fn list_parked(&self) -> Result<Vec<ParkedTurn>, DbError> {
         Ok(sqlx::query_as::<_, ParkedTurn>("SELECT * FROM parked_turns ORDER BY created_at").fetch_all(&self.pool).await?)
     }
@@ -332,7 +406,9 @@ mod tests {
         let handed = NewParkedTurn { delegation_id: Some("d1".into()), ..turn("res", "th3", back, "browser_busy_1") };
         db.park_turn(&handed).await.unwrap().unwrap();
         for (thread, dropped) in [("th1", vec!["browser_busy_1"]), ("th1", vec![]), ("th2", vec!["usage_limit"]), ("th3", vec![])] {
-            assert_eq!(db.drop_parked_for_chat("res", None, None, Some(thread)).await.unwrap(), dropped, "{thread}");
+            let rows = db.drop_parked_for_chat("res", None, None, Some(thread)).await.unwrap();
+            assert_eq!(rows.iter().map(|p| p.reason.as_str()).collect::<Vec<_>>(), dropped, "{thread}");
+            assert!(rows.iter().all(|p| p.status == "dropped" && p.prompt == "hi"), "{rows:?}");
         }
         assert!(db.parked_for_delegation("d1").await.unwrap().is_some(), "a hand-off's own retry stays");
     }

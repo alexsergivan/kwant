@@ -18,6 +18,12 @@ pub enum RuntimeEvent {
     /// A driver is still working: it printed something that isn't reply text or a tool call.
     /// Only feeds the turn's stall watchdog; it is never broadcast.
     Progress,
+    /// The engine ran a step of a kind kwant doesn't know, so all there is to say is that there was
+    /// one: a routine's run counts it as a step that may have done something
+    /// (`server::run_again`). Once per run of the engine; never broadcast.
+    UnknownStep {
+        kind: String,
+    },
     /// The driver waits for room before its engine can start: an isolated Claude reply behind
     /// others in the VM (`reason` "vm_busy"; `position` 1 is next; `slots` run at once). The
     /// server stops the turn's stall watchdog and shows the turn as queued (`turn_queued`) until
@@ -470,6 +476,10 @@ pub enum RuntimeEvent {
     /// open tabs of its space read `GET /api/kwants` again.
     #[serde(rename = "bot_updated", alias = "BotUpdated")]
     BotUpdated { space_id: String, kwant_id: String, name: String },
+    /// The rows about chats' large working files changed in this space (one came, went or says
+    /// something else); refetch `GET /api/spaces/:id/work-files`.
+    #[serde(rename = "work_files", alias = "WorkFiles")]
+    WorkFiles { space_id: String },
     /// Something the user asked to be told about. `kind` is one of `continuity::NOTIFY_KINDS`
     /// ("turn_finished", "approval_needed", "human_step", …). `body` never holds chat text, tool arguments or secrets,
     /// except a reply's own closing `Blocked:` / `Done:` line (33e) and the bot's one-line description of a
@@ -501,6 +511,12 @@ pub enum RuntimeEvent {
         /// The goal a goal notice is about (34d): a tap opens it on the Mission board. Absent on other kinds.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         goal_id: Option<String>,
+        /// `routine_failed` only: the routine it is about.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        routine_id: Option<String>,
+        /// Set when that routine waits instead of having failed: `"sign_in"` or `"key"`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        waiting_for: Option<String>,
     },
 }
 

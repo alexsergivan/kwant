@@ -67,10 +67,12 @@ fn is_ollama(model: &str) -> bool {
 /// The model id to send. A model picked for the turn wins. Otherwise routing ids are resolved:
 /// "local_ollama" to a pulled model, and a bare family ("claude", "codex", "grok") to the
 /// provider's model of the effort's tier from its own model list, since none of those names is a
-/// model the provider knows. `Err` when no model can be found.
+/// model the provider knows. `wish` picks from that list instead of the effort, and is never sent as it
+/// is: without the list there is nothing to match it against. `Err` when no model can be found.
 async fn api_model_name(
     target_model: &str,
     picked: Option<&str>,
+    wish: Option<&super::engines::ModelWish>,
     url: &str,
     api_key: Option<&str>,
     effort: &str,
@@ -96,12 +98,17 @@ async fn api_model_name(
         Some(key) => list_api_models(engine, url, key).await,
         None => Vec::new(),
     };
+    let wish = wish.filter(|_| !listed.is_empty());
     // Mistral's tier models are known by name: a list that didn't load still picks one
     if listed.is_empty() && engine == super::engines::EngineId::MistralApi {
         listed = super::engines::mistral_fallback_models();
     }
     let tier = super::engines::Tier::from_effort(effort);
-    match super::engines::choose_model(&listed, None, tier) {
+    let choice = match wish {
+        Some(wish) => wish.choose(&listed, tier),
+        None => super::engines::choose_model(&listed, None, tier),
+    };
+    match choice {
         Some(m) => Ok(m.id),
         None if engine == super::engines::EngineId::AnthropicApi => Ok(DEFAULT_CLAUDE_MODEL.into()),
         None => Err(format!(
@@ -174,16 +181,64 @@ pub const DEFAULT_CLAUDE_MODEL: &str = "claude-opus-5-6";
 /// can stop mid-sentence, and without a mark it read as the whole answer.
 const CUT_OFF_NOTE: &str = "(Cut off: this reply reached its output limit of ";
 
-/// Why the provider stopped a reply that has no tool calls, as a line for the person: the output
-/// limit (Anthropic `max_tokens`, OpenAI-style `length`) or a refusal. `None` when it just finished.
-fn stop_note(reply: &Value, max_tokens: i64) -> Option<String> {
-    let anthropic = reply["stop_reason"].as_str();
-    let openai = reply["choices"][0]["finish_reason"].as_str();
-    match anthropic.or(openai) {
-        Some("max_tokens" | "length") => Some(format!("{CUT_OFF_NOTE}{max_tokens} tokens before it finished.)")),
-        Some("refusal") => Some("(The model declined to answer this request.)".into()),
+/// Why the provider stopped a reply before it was finished.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stop {
+    /// At the output limit: Anthropic `max_tokens`, OpenAI-style `length`.
+    Cut,
+    /// The model, or its provider's filter, declined the request. The answer still comes with HTTP
+    /// 200 and may hold a part of the text, which isn't an answer (declined-is-not-done).
+    Declined,
+}
+
+/// Why `reply` stopped, `None` when it just finished: a whole reply, or one event of a streamed one
+/// (Anthropic's `message_delta`, an OpenAI-style chunk). Declined is Anthropic's `refusal`, and
+/// OpenAI's `content_filter` or words in the message's own `refusal` field.
+fn stop_of(reply: &Value) -> Option<Stop> {
+    let choice = &reply["choices"][0];
+    if ["message", "delta"].iter().any(|k| choice[*k]["refusal"].as_str().is_some_and(|r| !r.is_empty())) {
+        return Some(Stop::Declined);
+    }
+    let why = [&reply["stop_reason"], &reply["delta"]["stop_reason"], &choice["finish_reason"]].into_iter().find_map(Value::as_str);
+    match why? {
+        "max_tokens" | "length" => Some(Stop::Cut),
+        "refusal" | "content_filter" => Some(Stop::Declined),
         _ => None,
     }
+}
+
+/// The line under a reply that was cut at the output limit; `None` for any other.
+fn stop_note(reply: &Value, max_tokens: i64) -> Option<String> {
+    (stop_of(reply) == Some(Stop::Cut)).then(|| cut_note(max_tokens))
+}
+
+fn cut_note(max_tokens: i64) -> String {
+    format!("{CUT_OFF_NOTE}{max_tokens} tokens before it finished.)")
+}
+
+/// What a turn that model `name` declined says; `ran_tools`: steps of it ran before that.
+pub(crate) fn declined_line(name: &str, ran_tools: bool) -> String {
+    declined_by(name, "it differently, or pick another model for this bot.", ran_tools)
+}
+
+fn declined_by(name: &str, next: &str, ran_tools: bool) -> String {
+    let word = if ran_tools { "Steps already run weren't undone, so check them first. Then word" } else { "Word" };
+    format!("⚠️ {DECLINED_BY}{name}{NO_ANSWER} {word} {next}")
+}
+
+/// What a declined turn says before and after the model's name ([`declined_line`]).
+const DECLINED_BY: &str = "This request was declined by ";
+const NO_ANSWER: &str = ", so there's no answer.";
+
+/// Whether a failed run's error (any case) is kwant's own line about a declined request: it opens
+/// with it, as the turn or the routine run (`routine_turn_error`) recorded it. The same line quoted
+/// later in a text isn't one. The same request is usually declined again, so nothing runs it again
+/// by itself: the person decides.
+pub(crate) fn is_declined(error: &str) -> bool {
+    let t = error.trim_start().to_lowercase();
+    let t = t.strip_prefix("the bot's turn failed: ").unwrap_or(&t);
+    let t = t.trim_start_matches("⚠️").trim_start();
+    t.strip_prefix(&DECLINED_BY.to_lowercase()).is_some_and(|rest| rest.contains(NO_ANSWER))
 }
 
 fn is_anthropic(url: &str) -> bool {
@@ -379,6 +434,13 @@ fn gateway_sentence(e: &ApiError) -> Option<&str> {
     Some(sentence.trim()).filter(|s| known && !s.is_empty())
 }
 
+/// Whether the gateway's refusal `e` stays the same however often it is asked: the month's AI is used
+/// up, the AI is off, or the prompt is too long. Trouble at the provider and asking too often pass.
+fn refused_for_good(e: &ApiError) -> bool {
+    let code = e.message.split_once(':').map_or("", |(code, _)| code);
+    matches!(code, "kwant_ai_paused" | "kwant_ai_not_active" | "kwant_ai_too_long")
+}
+
 /// What a hosted turn says when kwant AI failed without a sentence of its own: the person can't
 /// see or fix its server, so neither the address nor the raw error is theirs to read.
 const NOT_ANSWERING: &str = "kwant AI isn't answering right now. Try again in a few minutes.";
@@ -551,6 +613,42 @@ fn volatile(role: &str, content: &str) -> Value {
     let mut m = json!({"role": role, "content": content});
     m[VOLATILE] = json!(true);
     m
+}
+
+/// On an assistant message in the list `anthropic_body` takes: the reply's own content blocks, sent in
+/// place of the ones made from its text and `tool_calls`. Only for the turn in progress and only in
+/// memory: thinking and its signatures are never saved or logged.
+const KEPT: &str = "kwant_kept";
+
+/// The content of a reply Claude thought in, as it came, to send back with its tools' results. The
+/// API wants every block of the turn in progress, also the empty and the redacted ones, unchanged
+/// and in order; without them Claude starts its reasoning again at every step. `None` for a reply
+/// without thinking (its text and calls say it all), or with a call whose result couldn't name it.
+fn kept_content(reply: &Value) -> Option<Value> {
+    let blocks = reply["content"].as_array()?;
+    let calls_have_ids =
+        blocks.iter().filter(|b| b["type"] == "tool_use").all(|b| b["id"].as_str().is_some_and(|id| !id.is_empty()));
+    (calls_have_ids && blocks.iter().any(is_thinking)).then(|| json!(blocks))
+}
+
+fn is_thinking(block: &Value) -> bool {
+    matches!(block["type"].as_str(), Some("thinking" | "redacted_thinking"))
+}
+
+/// Takes every reply's own blocks out of `messages`, so each is sent as its text and calls. Whether
+/// there were any.
+fn drop_kept(messages: &mut [Value]) -> bool {
+    messages.iter_mut().filter_map(Value::as_object_mut).filter_map(|m| m.remove(KEPT)).count() > 0
+}
+
+/// Whether the API refused a request over the blocks in [`KEPT`]: its errors about thinking blocks
+/// name `thinking` or `redacted_thinking`, or have it in the path (`content.0.thinking.signature`).
+/// A blank text block counts too: a reply can hold one next to its thinking, and it may be refused.
+/// An error about the effort or the thinking setting isn't one.
+fn refuses_kept(e: &ApiError) -> bool {
+    let says = e.message.to_lowercase();
+    e.status == Some(400)
+        && ["`thinking`", "redacted_thinking", "thinking block", ".thinking.", "text content blocks"].iter().any(|w| says.contains(w))
 }
 
 /// How long the Anthropic API keeps a cached prefix after its last use (`ephemeral`'s default).
@@ -789,14 +887,16 @@ fn summary_request(bot: &str, earlier: Option<&str>, messages: &[crate::db::mode
 /// Turns the OpenAI-style message list into an Anthropic Messages body: system prompts move to
 /// the top-level `system`, same-role neighbours share one message and the first message is the
 /// user's. An assistant message's `tool_calls` become `tool_use` blocks and `tool` messages become
-/// the next user message's `tool_result` blocks, so a tool loop can keep the OpenAI shape.
+/// the next user message's `tool_result` blocks, so a tool loop can keep the OpenAI shape. One with
+/// [`KEPT`] blocks is sent as those, unchanged.
 ///
 /// Prompt caching: system prompts become one block each, stable ones first, with a
 /// `cache_control` breakpoint on the last stable one (the tools, which come before the system
 /// prompt, are cached with it). In `messages` the breakpoint is on the last block that isn't
 /// `VOLATILE` before the volatile ones, which become their own blocks after it; a tool round adds
 /// one on its last tool result. That is three breakpoints at most (the API allows 4), and each
-/// call reads the prefix the previous one wrote.
+/// call reads the prefix the previous one wrote. A thinking block never gets one (the API refuses
+/// that): the block before it does.
 fn anthropic_body(model: &str, messages: &[Value], max_tokens: i64) -> Value {
     let mut stable_system = Vec::new();
     let mut volatile_system = Vec::new();
@@ -818,8 +918,11 @@ fn anthropic_body(model: &str, messages: &[Value], max_tokens: i64) -> Value {
             continue;
         }
         let mut blocks = Vec::new();
-        let calls = m["tool_calls"].as_array().filter(|c| !c.is_empty());
-        if role == "tool" {
+        let kept = m[KEPT].as_array();
+        let calls = m["tool_calls"].as_array().filter(|c| !c.is_empty() && kept.is_none());
+        if let Some(kept) = kept {
+            blocks.extend(kept.iter().cloned());
+        } else if role == "tool" {
             blocks.push(json!({
                 "type": "tool_result",
                 "tool_use_id": m["tool_call_id"].as_str().unwrap_or_default(),
@@ -866,15 +969,15 @@ fn anthropic_body(model: &str, messages: &[Value], max_tokens: i64) -> Value {
     } else {
         model
     };
-    // (turn, block) of every block in order
-    let order: Vec<(usize, usize, bool)> = turns
+    // (turn, block, volatile, may carry a breakpoint) of every block in order
+    let order: Vec<(usize, usize, bool, bool)> = turns
         .iter()
         .enumerate()
-        .flat_map(|(i, (_, blocks))| blocks.iter().enumerate().map(move |(j, (_, v))| (i, j, *v)))
+        .flat_map(|(i, (_, blocks))| blocks.iter().enumerate().map(move |(j, (b, v))| (i, j, *v, !*v && !is_thinking(b))))
         .collect();
     let first_volatile = order.iter().position(|b| b.2).unwrap_or(order.len());
-    let before_volatile = order[..first_volatile].iter().rposition(|b| !b.2);
-    let last_stable = order.iter().rposition(|b| !b.2);
+    let before_volatile = order[..first_volatile].iter().rposition(|b| b.3);
+    let last_stable = order.iter().rposition(|b| b.3);
     let breakpoints: Vec<(usize, usize)> =
         [before_volatile, last_stable].into_iter().flatten().map(|k| (order[k].0, order[k].1)).collect();
     let messages = turns
@@ -1676,17 +1779,39 @@ fn round_body(
 /// What a reply with no text says.
 const NO_CONTENT: &str = "No response content";
 
+/// Starts the note under a streamed reply that broke off, before why.
+const STOPPED_EARLY: &str = "⚠️ The reply stopped early: ";
+
+/// The line of an error result's `text` that says why it failed, without its own ⚠️: a broken
+/// stream's note, which stands under what had arrived ([`stream_reply`]), else the first line.
+pub(crate) fn error_line(text: &str) -> Option<&str> {
+    let note = text.lines().rev().find(|l| l.starts_with(STOPPED_EARLY));
+    note.into_iter().chain(text.lines()).map(|l| l.trim().trim_start_matches("⚠️").trim_start()).find(|l| !l.is_empty())
+}
+
+/// What [`stream_reply`] read.
+struct Streamed {
+    text: String,
+    usage: Option<Usage>,
+    stop: Option<Stop>,
+    /// A declined reply's policy area, for the log.
+    category: Option<String>,
+    /// The stream broke off: `text` is what had arrived and a note, not a whole reply.
+    broke: bool,
+}
+
 /// Reads a streamed reply (server-sent events, OpenAI or Anthropic shaped), sending each piece
 /// of text as it arrives. A server that answers with one JSON body instead is read whole. Returns
 /// the full text and token counts; a stream cut off midway keeps what arrived, with a note. A
 /// reply with no text is [`NO_CONTENT`], and isn't sent. With `may_ask_again`, a stream that failed
-/// before any text or thinking was sent is `None`, with nothing sent about it.
+/// before any text or thinking was sent is `None`, with nothing sent about it. Why the provider
+/// stopped it comes back too, for the caller to say.
 async fn stream_reply(
     mut resp: reqwest::Response,
     anthropic: bool,
     may_ask_again: bool,
     event_tx: &mpsc::Sender<RuntimeEvent>,
-) -> Option<(String, Option<Usage>)> {
+) -> Option<Streamed> {
     let is_sse = resp
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
@@ -1699,11 +1824,12 @@ async fn stream_reply(
         if let Some(thinking) = reply_reasoning(&reply) {
             let _ = event_tx.send(RuntimeEvent::ThinkingDelta(thinking)).await;
         }
-        let Some(text) = reply_text(&reply) else {
-            return Some((NO_CONTENT.into(), Usage::parse(&reply["usage"])));
+        let (usage, stop, category) = (Usage::parse(&reply["usage"]), stop_of(&reply), declined_category(&reply));
+        let Some(text) = reply_text(&reply).filter(|_| stop != Some(Stop::Declined)) else {
+            return Some(Streamed { text: NO_CONTENT.into(), usage, stop, category, broke: false });
         };
         let _ = event_tx.send(RuntimeEvent::TextDelta(text.clone())).await;
-        return Some((text, Usage::parse(&reply["usage"])));
+        return Some(Streamed { text, usage, stop, category, broke: false });
     }
     // Until something is shown or the wait ran out: a server that hung for that long isn't asked twice
     let mut may_ask_again = may_ask_again;
@@ -1711,6 +1837,8 @@ async fn stream_reply(
     let mut usage: Option<Usage> = None;
     let mut pending: Vec<u8> = Vec::new();
     let mut failure: Option<String> = None;
+    let mut stop: Option<Stop> = None;
+    let mut category: Option<String> = None;
     'read: loop {
         let chunk = match resp.chunk().await {
             Ok(Some(c)) => c,
@@ -1737,6 +1865,10 @@ async fn stream_reply(
             if event.get("error").is_some_and(|e| !e.is_null()) {
                 failure = Some(error_message(data));
                 break 'read;
+            }
+            if stop != Some(Stop::Declined) {
+                stop = stop_of(&event).or(stop);
+                category = declined_category(&event);
             }
             if let Some(thinking) = stream_reasoning(&event, anthropic).filter(|t| !t.is_empty()) {
                 may_ask_again = false;
@@ -1767,12 +1899,17 @@ async fn stream_reply(
             }
         }
     }
+    // Declined is how the reply ended, whatever happened to the stream after it: not asked again
+    let failure = failure.filter(|_| stop != Some(Stop::Declined));
+    let broke = failure.is_some();
     if let Some(why) = failure {
+        // The line below says how it ended
+        stop = None;
         if may_ask_again && text.is_empty() {
             tracing::info!(error = %why, "a streamed reply failed before anything was shown");
             return None;
         }
-        let note = format!("{}⚠️ The reply stopped early: {why}", if text.is_empty() { "" } else { "\n\n" });
+        let note = format!("{}{STOPPED_EARLY}{why}", if text.is_empty() { "" } else { "\n\n" });
         text.push_str(&note);
         let _ = event_tx.send(RuntimeEvent::TextDelta(note)).await;
     } else if text.is_empty() {
@@ -1783,7 +1920,13 @@ async fn stream_reply(
     if let Some(u) = usage.as_mut() {
         u.cost = u.cost.or(header_cost);
     }
-    Some((text, usage.filter(|u| u.tokens() > 0)))
+    Some(Streamed { text, usage: usage.filter(|u| u.tokens() > 0), stop, category, broke })
+}
+
+/// The policy area Anthropic names for a declined reply (`stop_details.category`), in a whole reply
+/// or a stream's `message_delta`. For the log only: the person reads kwant's own sentence.
+fn declined_category(reply: &Value) -> Option<String> {
+    [&reply["stop_details"], &reply["delta"]["stop_details"]].into_iter().find_map(|d| d["category"].as_str()).map(str::to_string)
 }
 
 struct ChatRequest<'a> {
@@ -1836,6 +1979,10 @@ struct Tally {
     cost_unknown: bool,
     /// Ollama only: the largest call's [`word_chars`] and the prompt tokens reported for it.
     largest: (usize, u64),
+    /// The model declined the request, so the turn's text is kwant's line about that, not a reply.
+    declined: bool,
+    /// The turn's streamed reply broke off, so its text is a part of an answer and a note.
+    broke: bool,
 }
 
 impl ChatRequest<'_> {
@@ -1855,6 +2002,19 @@ impl ChatRequest<'_> {
             return super::model_catalog::facts(Some(super::engines::EngineId::Ollama), self.model);
         }
         super::model_catalog::facts_on_account(self.url, self.model)
+    }
+
+    /// Ends the turn as declined: what it says, in place of any part of an answer that came. kwant
+    /// doesn't reword the request or ask another model; the person decides. `ran_tools`: steps of
+    /// this turn ran before that.
+    fn declined(&self, category: Option<&str>, ran_tools: bool) -> String {
+        tracing::warn!(model = self.model, category, ran_tools, "the model declined the request");
+        self.tally().declined = true;
+        // The hosted account's model is an alias, and the person can't pick another
+        if self.hosted {
+            return declined_by("kwant AI", "it differently and try again.", ran_tools);
+        }
+        declined_line(self.model_facts().name.unwrap_or(self.model), ran_tools)
     }
 
     /// The turn's usage so far for the status bar; `None` until a call reported usage.
@@ -2004,6 +2164,8 @@ pub struct ApiDriver {
     /// [`hosted_alias`], keeps the cost the gateway reports, and shows the gateway's sentence
     /// or [`NOT_ANSWERING`], never its address.
     hosted_ai: bool,
+    /// The bot's own model, for a turn that comes without one (see [`Driver::wish_model`]).
+    wish: Option<super::engines::ModelWish>,
 }
 
 impl ApiDriver {
@@ -2015,6 +2177,7 @@ impl ApiDriver {
             env_keys: true,
             custom_base: None,
             hosted_ai: false,
+            wish: None,
         }
     }
 
@@ -2197,6 +2360,10 @@ impl ApiDriver {
     /// they are while there are at most `HISTORY_WINDOW`; past that, all but the newest
     /// `KEEP_RECENT` are folded into a new summary. When there is nowhere to keep a summary, or
     /// writing one fails, the turn sends the newest `HISTORY_WINDOW` messages as before.
+    ///
+    /// The message the prompt is (`prompt_message`) isn't sent here as well. It still counts for
+    /// when to fold and is folded like any other: a summary without it would lose it for every
+    /// later turn.
     async fn conversation_history(&self, request: &ChatRequest<'_>, input: &TurnInput) -> History {
         let fallback = || History { messages: input.history.clone(), ..History::default() };
         let Some(db) = conversation_store(input) else {
@@ -2213,11 +2380,14 @@ impl ApiDriver {
             Some((s, pending)) => (Some(s.summary.as_str()), pending),
             None => (None, recent),
         };
+        let sent = |messages: &[crate::db::models::Message]| -> Vec<crate::db::models::Message> {
+            messages.iter().filter(|m| input.prompt_message.as_ref() != Some(&m.id)).cloned().collect()
+        };
         if pending.len() <= HISTORY_WINDOW {
             if earlier.is_none() {
                 return fallback();
             }
-            return History { summary: earlier.map(str::to_string), messages: pending, refused: None };
+            return History { summary: earlier.map(str::to_string), messages: sent(&pending), refused: None };
         }
         let split = pending.len() - KEEP_RECENT;
         let (fold, keep) = pending.split_at(split);
@@ -2238,7 +2408,8 @@ impl ApiDriver {
             Ok(reply) => {
                 let usage = Usage::parse(&reply["usage"]);
                 record_call(request, crate::db::usage::PURPOSE_SUMMARY, usage, &body).await;
-                reply_text(&reply).filter(|t| !t.trim().is_empty())
+                // A part of a declined summary would stand in for the whole conversation from then on
+                reply_text(&reply).filter(|t| !t.trim().is_empty() && stop_of(&reply) != Some(Stop::Declined))
             }
             Err(e) => {
                 tracing::warn!(error = %e, "could not summarise the conversation; sending its newest messages");
@@ -2250,7 +2421,7 @@ impl ApiDriver {
             // Today's behaviour, after the summary we already have
             let from = pending.len().saturating_sub(HISTORY_WINDOW);
             return match earlier {
-                Some(earlier) => History { summary: Some(earlier.to_string()), messages: pending[from..].to_vec(), refused },
+                Some(earlier) => History { summary: Some(earlier.to_string()), messages: sent(&pending[from..]), refused },
                 None => History { refused, ..fallback() },
             };
         };
@@ -2259,7 +2430,7 @@ impl ApiDriver {
         if let Err(e) = db.save_api_summary(kwant_id, context_id, &saved).await {
             tracing::warn!(error = %e, "could not save the conversation summary");
         }
-        History { summary: Some(saved.summary), messages: keep.to_vec(), refused: None }
+        History { summary: Some(saved.summary), messages: sent(keep), refused: None }
     }
 
     /// Calls the model, running any MCP tool calls it asks for and calling it again with the
@@ -2298,6 +2469,11 @@ impl ApiDriver {
             counts: !request.hosted,
         };
         let mut told_to_write = false;
+        let mut ran_tools = false;
+        // Claude's thinking goes back with each step's results, until the API refuses it. Its blocks are
+        // tied to all that was sent before them, so a turn that keeps them only ever adds at the end:
+        // that holds on the plain Anthropic API, where nothing is trimmed or folded
+        let mut keeps_thinking = is_anthropic(request.url) && !request.hosted && self.custom_base.is_none();
         if request.stream && tools.is_empty() {
             if request.hosted && !fit_budget(&mut messages, &[], &mut history, &mut results, Budget::now()) {
                 return Ok((TOO_LONG_TO_SEND.into(), 0, false));
@@ -2322,14 +2498,28 @@ impl ApiDriver {
                 let resp = self.send_giving_way(request, &mut body, &mut asked).await?;
                 reply = stream_reply(resp, anthropic, false, event_tx).await;
             }
-            let (text, usage) = reply.unwrap_or_else(|| (NO_CONTENT.into(), None));
+            let Streamed { mut text, usage, stop, category, broke } =
+                reply.unwrap_or_else(|| Streamed { text: NO_CONTENT.into(), usage: None, stop: None, category: None, broke: false });
+            request.tally().broke = broke;
             if let Some(u) = usage {
                 u.log(request.model);
             }
             record_call(request, crate::db::usage::PURPOSE_REPLY, usage, &body).await;
             request.send_usage_detail(event_tx).await;
+            if stop == Some(Stop::Declined) {
+                let said = request.declined(category.as_deref(), false);
+                // A part of the answer may be on screen; what is saved is the line alone
+                let shown = if text == NO_CONTENT { said.clone() } else { format!("\n\n{said}") };
+                let _ = event_tx.send(RuntimeEvent::TextDelta(shown)).await;
+                return Ok((said, usage.map_or(45, |u| u.tokens() as usize), true));
+            }
             // `stream_reply` writes this when the reply had no text
             if text != NO_CONTENT {
+                if stop == Some(Stop::Cut) {
+                    let note = format!("\n\n{}", cut_note(asked.max_tokens));
+                    text.push_str(&note);
+                    let _ = event_tx.send(RuntimeEvent::TextDelta(note)).await;
+                }
                 return Ok((text, usage.map_or(45, |u| u.tokens() as usize), true));
             }
             // All thinking and no text (it ran out of room): ask again the way a reply that isn't
@@ -2349,7 +2539,14 @@ impl ApiDriver {
             let shape = RoundShape { tools, last_word, strict_roles };
             let mut body = round_body(request, &messages, &shape, &asked, &mut wire_ids);
             let mut sent = self.post_with_retry(request, &body).await;
-            while sent.as_ref().is_err_and(|e| asked.give_way(&mut body, e)) {
+            while let Err(e) = &sent {
+                if keeps_thinking && refuses_kept(e) && drop_kept(&mut messages) {
+                    tracing::warn!("the model API refused the turn's own thinking; sending the rest of the turn without it");
+                    keeps_thinking = false;
+                    body = round_body(request, &messages, &shape, &asked, &mut wire_ids);
+                } else if !asked.give_way(&mut body, e) {
+                    break;
+                }
                 sent = self.post_with_retry(request, &body).await;
             }
             // Too long for the gateway after all: compacted once a turn, sent once more
@@ -2384,6 +2581,10 @@ impl ApiDriver {
                 let _ = event_tx.send(RuntimeEvent::UsageSoFar { fresh }).await;
             }
             request.send_usage_detail(event_tx).await;
+            // Before anything of it is shown or run: a declined reply can hold a part of an answer or of a call
+            if stop_of(&reply) == Some(Stop::Declined) {
+                return Ok((request.declined(declined_category(&reply).as_deref(), ran_tools), tokens, false));
+            }
             let thinking = reply_reasoning(&reply);
             if let Some(thinking) = &thinking {
                 let _ = event_tx.send(RuntimeEvent::ThinkingDelta(thinking.clone())).await;
@@ -2443,6 +2644,9 @@ impl ApiDriver {
                 }
             }
             let calls = assistant["tool_calls"].as_array().cloned().unwrap_or_default();
+            if let Some(kept) = keeps_thinking.then(|| kept_content(&reply)).flatten() {
+                assistant[KEPT] = kept;
+            }
             messages.push(assistant);
             results.start_round();
             let step = Instant::now();
@@ -2478,6 +2682,7 @@ impl ApiDriver {
                     .send(RuntimeEvent::ToolCallPending { id: id.to_string(), name: name.to_string(), args: shown_args })
                     .await;
                 let outcome = session.call(caller, id, name, raw_args).await;
+                ran_tools |= !matches!(outcome.status, "denied" | "unanswered");
                 let _ = event_tx
                     .send(RuntimeEvent::ToolCallCompleted { id: id.to_string(), result: live_result(&outcome, name) })
                     .await;
@@ -2492,7 +2697,7 @@ impl ApiDriver {
                 }
             };
             tracing::info!(kwant = %caller.kwant_id, stopped = last_word, "the turn's last steps brought nothing new");
-            let _ = event_tx.send(RuntimeEvent::ThinkingDelta(told.to_string())).await;
+            let _ = event_tx.send(RuntimeEvent::ThinkingDelta(format!("{told}\n"))).await;
             if last_word && !strict_roles {
                 messages.push(json!({"role": "user", "content": told}));
             } else if let Some(last) = messages.last_mut() {
@@ -2559,7 +2764,7 @@ impl Driver for ApiDriver {
                     "This Custom API account has no model to run: enter a model id for it under Settings › This space › Apps & accounts, or pin one on the bot (\"custom:<model>\").".into(),
                 ));
             }
-            let model = match api_model_name(target_model, input.model.as_deref(), &url, api_key.as_deref(), effort).await {
+            let model = match api_model_name(target_model, input.model.as_deref(), self.wish.as_ref(), &url, api_key.as_deref(), effort).await {
                 Ok(m) => m,
                 Err(why) => return Err(DriverError::Execution(why)),
             };
@@ -2693,10 +2898,11 @@ impl Driver for ApiDriver {
             session.finish().await;
             // #1480: a provider error that didn't fail over is the turn's result, flagged as an
             // error, so a caller that must not take it for a reply (a hand-off) fails instead
-            let mut gateway_said = false;
+            let (mut gateway_said, mut for_good) = (false, false);
             let (text, tokens, streamed, is_error) = match outcome {
                 Ok((text, tokens, streamed)) => {
-                    let failed = text.starts_with(FAILED_AFTER_TOOLS) || text == NO_ROOM_LEFT || text == TOO_LONG_TO_SEND;
+                    let ended = { let t = request.tally(); t.declined || t.broke };
+                    let failed = ended || text.starts_with(FAILED_AFTER_TOOLS) || text == NO_ROOM_LEFT || text == TOO_LONG_TO_SEND;
                     (text, tokens, streamed, failed)
                 }
                 // The hosted account is the only one: its pause, a prompt too long and an outage
@@ -2704,6 +2910,7 @@ impl Driver for ApiDriver {
                 Err(e) if self.hosted_ai && gateway_sentence(&e).is_some() => {
                     tracing::warn!(status = ?e.status, "kwant AI refused the turn");
                     gateway_said = true;
+                    for_good = refused_for_good(&e);
                     (gateway_sentence(&e).unwrap_or_default().to_string(), 0, false, true)
                 }
                 Err(e) => {
@@ -2741,6 +2948,7 @@ impl Driver for ApiDriver {
                 let usage = *request.turn_usage.lock().unwrap_or_else(|e| e.into_inner());
                 let catalog_cost_usd = request.usage_detail().and_then(|d| d.catalog_cost_usd);
                 let (chars, prompt_tokens) = request.tally().largest;
+                let ends_the_same = for_good || is_error && [NO_ROOM_LEFT, TOO_LONG_TO_SEND].contains(&text.as_str());
                 let ollama_sent = (ollama_engine && !is_error).then(|| {
                     Box::new(super::OllamaSent { root: super::ollama_root(Some(&url)), model: model.clone(), chars, prompt_tokens })
                 });
@@ -2752,6 +2960,7 @@ impl Driver for ApiDriver {
                     model: Some(model.clone()),
                     is_error,
                     gateway_said,
+                    ends_the_same,
                     catalog_cost_usd,
                     ollama_sent,
                     ..Default::default()
@@ -2803,6 +3012,10 @@ impl Driver for ApiDriver {
     /// An API turn's only tools are kwant's and its MCP servers': no shell, no file reads (#715)
     fn needs_folder_tools(&self) -> bool {
         true
+    }
+
+    fn wish_model(&mut self, wish: super::engines::ModelWish) {
+        self.wish = Some(wish);
     }
 }
 
@@ -3067,8 +3280,8 @@ mod tests {
         assert_eq!(body["output_config"], json!({"effort": "high"}));
     }
 
-    /// harness-audit-1: a reply stopped at the output limit, or refused, says so instead of
-    /// reading as the whole answer (or as "No response content").
+    /// harness-audit-1: a reply stopped at the output limit says so instead of reading as the whole
+    /// answer (or as "No response content"). A declined one: `tests/declined_request_test.rs`.
     #[tokio::test]
     async fn a_reply_cut_at_the_output_limit_says_so() {
         let caller = Caller { kwant_id: "k".into(), kwant_name: "K".into(), turn_id: "t".into() };
@@ -3076,7 +3289,6 @@ mod tests {
             (json!({"content": [{"type": "text", "text": "The first half"}], "stop_reason": "max_tokens"}), "The first half\n\n(Cut off: this reply reached its output limit of 100 tokens before it finished.)"),
             // All thinking and no text is asked once more to write (room-to-think); still nothing says so
             (json!({"content": [{"type": "thinking", "thinking": ""}], "stop_reason": "max_tokens"}), NO_ROOM_LEFT),
-            (json!({"content": [], "stop_reason": "refusal"}), "(The model declined to answer this request.)"),
             (json!({"content": [{"type": "text", "text": "Done."}], "stop_reason": "end_turn"}), "Done."),
         ];
         for (reply, want) in cases {
@@ -3095,6 +3307,65 @@ mod tests {
         assert_eq!(stop_note(&reply, 512).as_deref(), Some("(Cut off: this reply reached its output limit of 512 tokens before it finished.)"));
         let done = json!({"choices": [{"message": {"content": "abc"}, "finish_reason": "stop"}]});
         assert_eq!(stop_note(&done, 512), None);
+    }
+
+    /// declined-is-not-done: the providers' own fields say a request was declined, never the words.
+    #[test]
+    fn only_the_providers_own_fields_count_as_declined() {
+        let openai = |message: Value, why: &str| json!({"choices": [{"message": message, "finish_reason": why}]});
+        for reply in [
+            json!({"content": [], "stop_reason": "refusal"}),
+            json!({"type": "message_delta", "delta": {"stop_reason": "refusal", "stop_details": {"category": "cyber"}}}),
+            openai(json!({"content": "Half"}), "content_filter"),
+            openai(json!({"content": null, "refusal": "I can't help with that."}), "stop"),
+            json!({"choices": [{"delta": {"refusal": "I"}, "finish_reason": null}]}),
+        ] {
+            assert_eq!(stop_of(&reply), Some(Stop::Declined), "{reply}");
+        }
+        for reply in [
+            json!({"content": [{"type": "text", "text": "refusal"}], "stop_reason": "end_turn"}),
+            json!({"type": "content_block_delta", "delta": {"type": "text_delta", "text": "refusal"}}),
+            openai(json!({"content": "I declined this request, so there is no answer.", "refusal": null}), "stop"),
+            openai(json!({"content": "Hi", "refusal": ""}), "stop"),
+            json!({}),
+            Value::Null,
+        ] {
+            assert_eq!(stop_of(&reply), None, "{reply}");
+        }
+    }
+
+    /// Each form of the line is known as kwant's own, so AutoFix leaves the run alone.
+    #[test]
+    fn the_declined_line_names_the_model_and_is_known_again() {
+        let mut r = request("https://api.anthropic.com/v1/messages", "k");
+        r.model = "claude-opus-5-5";
+        assert!(!r.tally().declined);
+        let plain = r.declined(None, false);
+        assert_eq!(plain, "⚠️ This request was declined by Claude Opus 5.5, so there's no answer. Word it differently, or pick another model for this bot.");
+        assert!(r.tally().declined);
+        let after_steps = r.declined(Some("cyber"), true);
+        assert_eq!(
+            after_steps,
+            "⚠️ This request was declined by Claude Opus 5.5, so there's no answer. Steps already run weren't undone, so check them first. \
+             Then word it differently, or pick another model for this bot."
+        );
+        r.model = "my-own-model";
+        let own = r.declined(None, false);
+        assert!(own.contains("declined by my-own-model, so"), "{own}");
+        r.hosted = true;
+        let hosted = r.declined(None, false);
+        assert_eq!(hosted, "⚠️ This request was declined by kwant AI, so there's no answer. Word it differently and try again.");
+        let hosted_after_steps = r.declined(None, true);
+        assert!(hosted_after_steps.ends_with("so check them first. Then word it differently and try again."), "{hosted_after_steps}");
+        for said in [plain, after_steps, own, hosted, hosted_after_steps] {
+            let bare = said.trim_start_matches("⚠️").trim_start();
+            for text in [said.clone(), bare.into(), said.to_lowercase(), format!("the bot's turn failed: {bare}")] {
+                assert!(is_declined(&text), "{text}");
+            }
+            assert!(!is_declined(&format!("The log says: {bare}")), "a quote isn't the turn's own line");
+        }
+        assert!(is_declined(&declined_line("Grok", false)) && is_declined(&declined_line("Grok", true)));
+        assert!(!is_declined("This request was declined by the person."));
     }
 
     #[tokio::test]
@@ -3218,6 +3489,17 @@ mod tests {
             record_call(&r, crate::db::usage::PURPOSE_REPLY, Some(u), &json!({"model": "kwant-ai/everyday"})).await;
             let rows = db.recent_usage(bot, 1).await.unwrap();
             assert_eq!(rows[0].cost_usd, want, "hosted={hosted}");
+        }
+    }
+
+    #[test]
+    fn a_month_used_up_an_ai_that_is_off_and_a_long_prompt_end_the_same_every_time() {
+        let e = |m: &str| ApiError { status: Some(402), message: m.into(), retry_after: None, unreachable: None };
+        for code in ["kwant_ai_paused", "kwant_ai_not_active", "kwant_ai_too_long"] {
+            assert!(refused_for_good(&e(&format!("{code}: Sorry."))), "{code}");
+        }
+        for text in ["kwant_ai_unavailable: Try later.", "kwant_ai_busy: Slow down.", "kwant_ai_paused", "overloaded_error: busy", ""] {
+            assert!(!refused_for_good(&e(text)), "{text}");
         }
     }
 
@@ -3555,6 +3837,82 @@ mod tests {
     }
 
     #[test]
+    fn a_breakpoint_never_lands_on_a_thinking_block() {
+        let kept = |blocks: Value| {
+            let mut m = json!({"role": "assistant", "content": "made from its text"});
+            m[KEPT] = blocks;
+            m
+        };
+        let (empty, sealed) = (json!({"type": "thinking", "thinking": "", "signature": "s"}), json!({"type": "redacted_thinking", "data": "d"}));
+        let said = json!({"type": "text", "text": "on it"});
+        let start = [json!({"role": "system", "content": "rules"}), json!({"role": "user", "content": "hi"})];
+        for (blocks, marked) in [(json!([said, empty, sealed]), "on it"), (json!([empty, sealed]), "hi")] {
+            for end in [vec![], vec![volatile("user", "[Current date]")]] {
+                let messages = [start.to_vec(), vec![kept(blocks.clone())], end].concat();
+                let body = anthropic_body("claude-opus-5-5", &messages, 100);
+                let mut all = body["system"].as_array().unwrap().clone();
+                for m in body["messages"].as_array().unwrap() {
+                    all.extend(m["content"].as_array().unwrap().iter().cloned());
+                }
+                let marks: Vec<&str> =
+                    all.iter().filter(|b| b.get("cache_control").is_some()).map(|b| b["text"].as_str().unwrap_or("thinking")).collect();
+                assert_eq!(marks, ["rules", marked]);
+                let sent = body["messages"][1]["content"].as_array().unwrap();
+                assert_eq!(sent.len(), blocks.as_array().unwrap().len());
+                assert_eq!(sent[sent.len() - 2..], [empty.clone(), sealed.clone()], "the thinking goes out as it came");
+                assert!(!body.to_string().contains(KEPT), "the marker never reaches the API");
+            }
+        }
+    }
+
+    #[test]
+    fn a_reply_is_kept_whole_only_when_claude_thought_in_it() {
+        let call = |id: Value| json!({"type": "tool_use", "id": id, "name": "t", "input": {}});
+        let (thought, text) = (json!({"type": "thinking", "thinking": "", "signature": "s"}), json!({"type": "text", "text": "hi"}));
+        let whole = json!([thought, text, call(json!("c1"))]);
+        assert_eq!(kept_content(&json!({"content": whole})), Some(whole));
+        let sealed = json!([{"type": "redacted_thinking", "data": "d"}, call(json!("c1"))]);
+        assert_eq!(kept_content(&json!({"content": sealed})), Some(sealed));
+        assert_eq!(kept_content(&json!({"content": [text, call(json!("c1"))]})), None, "no thinking");
+        for id in [json!(""), Value::Null] {
+            assert_eq!(kept_content(&json!({"content": [thought, call(id)]})), None, "its result would name another call");
+        }
+        assert_eq!(kept_content(&json!({"choices": [{"message": {"content": "hi", "reasoning_content": "hm"}}]})), None);
+    }
+
+    /// The API's messages as its docs give them (Dec 28 2026).
+    #[test]
+    fn only_an_error_about_the_kept_blocks_drops_them() {
+        let refuses = |status: u16, message: &str| {
+            let body = json!({"type": "error", "error": {"type": "invalid_request_error", "message": message}}).to_string();
+            refuses_kept(&ApiError { status: Some(status), message: error_message(&body), retry_after: None, unreachable: None })
+        };
+        let bound = "messages.1.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation.";
+        for message in [
+            bound,
+            "messages.3.content.1: `thinking` or `redacted_thinking` blocks in the latest assistant message cannot be modified.",
+            "messages.1.content.0.thinking.signature: Field required",
+            "messages.1.content.0.thinking.cache_control: Extra inputs are not permitted",
+            "messages.1.content: thinking blocks may only be in `assistant` messages",
+            "messages: text content blocks must be non-empty",
+        ] {
+            assert!(refuses(400, message), "{message}");
+        }
+        for message in [
+            "adaptive thinking is not supported on this model",
+            "\"thinking.type.enabled\" is not supported for this model. Use \"thinking.type.adaptive\" and \"output_config.effort\".",
+            "output_config.effort 'xhigh' is not supported when thinking is disabled on this model.",
+            "max_tokens: 200000 > 128000, which is the maximum allowed number of output tokens",
+            "messages.2.content.0.tool_result.content: Input should be a valid string",
+        ] {
+            assert!(!refuses(400, message), "{message}");
+        }
+        for status in [422, 429, 500, 529] {
+            assert!(!refuses(status, bound), "{status}");
+        }
+    }
+
+    #[test]
     fn anthropic_body_without_history_caches_only_the_system_prompt() {
         let body = anthropic_body(
             "claude",
@@ -3664,10 +4022,18 @@ mod tests {
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let resp = reqwest::Client::new().post(&url).send().await.unwrap();
         let (tx, _rx) = mpsc::channel(8);
-        let (text, usage) = stream_reply(resp, true, false, &tx).await.unwrap();
+        let Streamed { text, usage, .. } = stream_reply(resp, true, false, &tx).await.unwrap();
         assert_eq!(text, "Hi");
         let u = usage.unwrap();
         assert_eq!((u.input, u.cache_read, u.output, u.tokens()), (3, 2000, 5, 2008));
+    }
+
+    #[test]
+    fn an_error_results_reason_is_its_note_or_its_first_line() {
+        assert_eq!(error_line("Half\n\nof it\n\n⚠️ The reply stopped early: the stream was cut off"), Some("The reply stopped early: the stream was cut off"));
+        assert_eq!(error_line("⚠️ The reply stopped early: overloaded"), Some("The reply stopped early: overloaded"));
+        assert_eq!(error_line("\n⚠️ API Error: 400\nmore"), Some("API Error: 400"));
+        assert_eq!(error_line(" \n⚠️\n"), None);
     }
 
     #[test]
@@ -3838,7 +4204,7 @@ mod tests {
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let resp = reqwest::Client::new().post(&url).send().await.unwrap();
         let (tx, mut rx) = mpsc::channel(32);
-        let (text, _) = stream_reply(resp, anthropic, false, &tx).await.unwrap();
+        let Streamed { text, .. } = stream_reply(resp, anthropic, false, &tx).await.unwrap();
         drop(tx);
         let mut events = Vec::new();
         while let Some(e) = rx.recv().await {
@@ -3945,6 +4311,7 @@ mod tests {
             fresh_eyes: false,
             expects: String::new(),
             plan_lock: None,
+            prompt_message: None,
         }
     }
 
@@ -3979,6 +4346,7 @@ mod tests {
             records: Default::default(),
             kwnt_only: false,
             media: None,
+            sign_ins: None,
         });
         match driver.stream_turn(input, tx).await {
             Err(DriverError::Execution(why)) => assert!(why.contains("MCP servers"), "{why}"),
@@ -4031,6 +4399,7 @@ mod tests {
             records: Default::default(),
             kwnt_only: false,
             media: None,
+            sign_ins: None,
         });
         for input in [input, with_servers] {
             match driver.stream_turn(input, tx.clone()).await {
@@ -4329,6 +4698,7 @@ mod tests {
                 records: Default::default(),
                 kwnt_only: false,
                 media: None,
+                sign_ins: None,
             });
             input.delivery = Some(crate::router::delivery::keyword_plan(complaint, &[]));
             driver.stream_turn(input, tx).await.unwrap();
@@ -4726,6 +5096,70 @@ mod tests {
         assert_eq!(SUMMARY_MAX_TOKENS, 1024);
     }
 
+    /// message-stands-once-in-a-long-chat: the message the prompt is isn't sent as history too. What
+    /// is folded, and where the summary ends, is the same as for a prompt that is no saved message.
+    #[tokio::test]
+    async fn the_message_the_prompt_is_is_left_out_of_what_is_sent_and_never_of_the_summary() {
+        let ids = |messages: &[crate::db::models::Message]| -> Vec<String> { messages.iter().map(|m| m.id.clone()).collect() };
+        // (messages, the summary there is covers this many, which one the prompt is, how many are folded)
+        for (n, covered, prompt, folded) in [
+            (12, 4, Some(12), 0), // the newest one, beside a summary
+            (12, 4, Some(9), 0),  // one that waited behind another reply
+            (12, 4, None, 0),     // a prompt that is no saved message
+            (12, 4, Some(3), 0),  // one the summary covers already
+            (21, 0, Some(21), 13), // the turn that writes the first summary
+            (30, 4, Some(30), 18), // and one that writes the next
+            (30, 4, Some(22), 18), // the last message it folds
+            (30, 4, Some(10), 18), // one in the middle of what it folds
+            (30, 4, None, 18),
+        ] {
+            let case = format!("{n} messages, {covered} covered, the prompt is {prompt:?}");
+            let (url, seen) = mock(200, json!({"content": [{"type": "text", "text": "new summary"}]})).await;
+            let driver = ApiDriver::new(Some("sk-ant-test-key".into()), Some(url.clone()));
+            let (_tmp, db, all) = conversation(n).await;
+            if covered > 0 {
+                let earlier = crate::db::api_context::ApiSummary { summary: "earlier".into(), through_id: all[covered - 1].id.clone() };
+                db.save_api_summary("k1", "t1", &earlier).await.unwrap();
+            }
+            let mut input = turn("the prompt", vec![]);
+            input.store = Some(db.clone());
+            input.prompt_message = prompt.map(|p: usize| all[p - 1].id.clone());
+            let history = driver.conversation_history(&request(&url, "sk-ant-test-key"), &input).await;
+
+            let through = covered + folded;
+            let expected: Vec<String> = ids(&all[through..]).into_iter().filter(|id| input.prompt_message.as_ref() != Some(id)).collect();
+            assert_eq!(ids(&history.messages), expected, "{case}");
+            assert_eq!(history.summary.as_deref(), Some(if folded > 0 { "new summary" } else { "earlier" }), "{case}");
+            assert_eq!(db.api_summary("k1", "t1").await.unwrap().unwrap().through_id, all[through - 1].id, "{case}");
+            let bodies: Vec<Value> = seen.lock().unwrap().iter().map(|(_, b)| b.clone()).collect();
+            assert_eq!(bodies.len(), usize::from(folded > 0), "{case}");
+            for body in &bodies {
+                let asked = format!("{}\n", texts(body).join("\n"));
+                for (i, m) in all.iter().enumerate() {
+                    assert_eq!(asked.contains(&format!("{}\n", m.text)), (covered..through).contains(&i), "{case}: {}", m.text);
+                }
+            }
+        }
+    }
+
+    /// The same when a new summary can't be written: the newest messages go out without it.
+    #[tokio::test]
+    async fn the_message_the_prompt_is_is_sent_once_when_a_summary_fails() {
+        let (url, _) = mock(400, json!({"error": {"message": "bad request"}})).await;
+        let driver = ApiDriver::new(Some("sk-ant-test-key".into()), Some(url.clone()));
+        let (_tmp, db, all) = conversation(30).await;
+        let earlier = crate::db::api_context::ApiSummary { summary: "earlier".into(), through_id: all[2].id.clone() };
+        db.save_api_summary("k1", "t1", &earlier).await.unwrap();
+        let mut input = turn("message 30", vec![]);
+        input.store = Some(db.clone());
+        input.prompt_message = Some(all[29].id.clone());
+        let history = driver.conversation_history(&request(&url, "sk-ant-test-key"), &input).await;
+        let sent: Vec<&str> = history.messages.iter().map(|m| m.id.as_str()).collect();
+        let expected: Vec<&str> = all[10..29].iter().map(|m| m.id.as_str()).collect();
+        assert_eq!((history.summary.as_deref(), sent), (Some("earlier"), expected));
+        assert_eq!(db.api_summary("k1", "t1").await.unwrap(), Some(earlier));
+    }
+
     #[tokio::test]
     async fn a_failed_summary_sends_the_newest_messages_as_before() {
         let (url, seen) = mock(400, json!({"error": {"message": "bad request"}})).await;
@@ -4753,6 +5187,21 @@ mod tests {
         db.save_api_summary("k1", "t1", &lost).await.unwrap();
         let history = driver.conversation_history(&request(&url, "sk-ant-test-key"), &input).await;
         assert_eq!((history.summary, history.messages.len()), (None, 20));
+    }
+
+    /// A part of a summary the model declined halfway isn't saved: it would stand in for the whole
+    /// conversation from then on.
+    #[tokio::test]
+    async fn a_declined_summary_is_not_kept() {
+        let (url, seen) = mock(200, json!({"content": [{"type": "text", "text": "Half a summary"}], "stop_reason": "refusal"})).await;
+        let driver = ApiDriver::new(Some("sk-ant-test-key".into()), Some(url.clone()));
+        let (_tmp, db, all) = conversation(30).await;
+        let mut input = turn("message 30", all[10..].to_vec());
+        input.store = Some(db.clone());
+        let history = driver.conversation_history(&request(&url, "sk-ant-test-key"), &input).await;
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert_eq!((history.summary, history.messages.len()), (None, HISTORY_WINDOW));
+        assert_eq!(db.api_summary("k1", "t1").await.unwrap(), None);
     }
 
     #[tokio::test]
@@ -5520,6 +5969,7 @@ printf '%s\n' '{"method":"exited"}' >> "$DIR/read.jsonl""#;
             records: Default::default(),
             kwnt_only: false,
             media: None,
+            sign_ins: None,
         };
         let (session, problems) = McpToolSession::open(&ctx, None).await;
         assert!(problems.is_empty(), "{problems:?}");
@@ -5580,6 +6030,7 @@ printf '%s\n' '{"method":"exited"}' >> "$DIR/read.jsonl""#;
             records: Default::default(),
             kwnt_only: false,
             media: None,
+            sign_ins: None,
         };
         let (session, problems) = McpToolSession::open(&ctx, Some(dir.path())).await;
         assert!(problems.is_empty(), "{problems:?}");
@@ -5671,3 +6122,7 @@ printf '%s\n' '{"method":"exited"}' >> "$DIR/read.jsonl""#;
 #[cfg(test)]
 #[path = "api_mistral_tests.rs"]
 mod mistral_tests;
+
+#[cfg(test)]
+#[path = "api_model_wish_tests.rs"]
+mod model_wish_tests;

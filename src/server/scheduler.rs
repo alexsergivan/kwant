@@ -6,11 +6,12 @@
 // Handler helpers return the ready-made error `Response`
 #![allow(clippy::result_large_err)]
 
-use super::continuity::{notify, Notification};
+use super::continuity::{notify_routine, Notification};
 use super::spaces::Scope;
 use super::AppState;
 use super::scheduler_heartbeat::Step;
 use crate::db::continuity::{NewRoutine, RoutineRow, RoutineRun};
+use crate::db::threads::Delegation;
 use crate::drivers::events::RuntimeEvent;
 use crate::routines::Schedule;
 use axum::{
@@ -87,6 +88,11 @@ pub struct RoutineView {
     /// routine-answered-later: the last run's question was answered after it ended, so the
     /// card's header badge reads "Answered later".
     pub last_answered_later: bool,
+    /// waiting-routine-says-waiting: its time came while its account was signed out, so it runs after
+    /// `"sign_in"` (signing in again) or `"key"` (a new key); `"unknown"`: held before kwant kept
+    /// which. Absent: it isn't waiting.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waiting_for: Option<&'static str>,
     pub created_at: DateTime<Utc>,
     /// The schedule in words, e.g. "monthly on the 1st at 09:00 Europe/Berlin".
     pub schedule_text: String,
@@ -140,10 +146,23 @@ impl From<RoutineRow> for RoutineView {
             last_status: r.last_status,
             last_error: r.last_error,
             last_answered_later: r.last_answered_later,
+            waiting_for: None,
             created_at: r.created_at,
             webhook: r.webhook,
         }
     }
+}
+
+/// Routines as the API returns them, each with what it waits for.
+async fn views(state: &AppState, rows: Vec<RoutineRow>) -> Vec<RoutineView> {
+    let waiting = super::sign_in_hold::waiting(state, &rows).await;
+    let view = |r: RoutineRow| RoutineView { waiting_for: waiting.get(&r.id).copied(), ..r.into() };
+    rows.into_iter().map(view).collect()
+}
+
+/// [`views`] of one routine.
+async fn view(state: &AppState, row: RoutineRow) -> Json<Option<RoutineView>> {
+    Json(views(state, vec![row]).await.pop())
 }
 
 /// A routine's stored checks, specs masked as everywhere checks are shown.
@@ -381,16 +400,14 @@ pub(crate) async fn build(
 
 pub async fn list(State(state): State<AppState>, Scope(space): Scope) -> Response {
     match state.db.list_routines(&space).await {
-        Ok(list) => {
-            Json(list.into_iter().map(RoutineView::from).collect::<Vec<_>>()).into_response()
-        }
+        Ok(list) => Json(views(&state, list).await).into_response(),
         Err(_) => internal(),
     }
 }
 
 pub async fn get(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     match state.db.get_routine(&id).await {
-        Ok(Some(r)) => Json(RoutineView::from(r)).into_response(),
+        Ok(Some(r)) => view(&state, r).await.into_response(),
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(_) => internal(),
     }
@@ -480,7 +497,7 @@ pub async fn update_by(state: &AppState, id: String, p: RoutinePayload, by: By) 
                     tracing::warn!(error = %e, routine = %id, "recording a discovered routine's switch");
                 }
             }
-            Json(RoutineView::from(r)).into_response()
+            view(state, r).await.into_response()
         }
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(e) => db_error(e),
@@ -719,6 +736,18 @@ async fn start(
             }
             _ => (status, err),
         };
+        // A step of the run may have done something, so it isn't started again by itself and the
+        // person hears what to check first. A run whose reply was saved keeps its own error: that
+        // reply, which Needs you shows, says how far it came. One the person stopped they know about
+        let not_again = matches!(status, "error" | "incomplete")
+            && !state.turns.run_stopped(&run_id)
+            && super::missions::autofix::runs_again_after(err.as_deref().unwrap_or_default())
+            && super::run_again::acted(&state, &run_id).await;
+        let why = err;
+        let err = match status {
+            "error" if not_again => Some(super::run_again::check_first(why.as_deref())),
+            _ => why.clone(),
+        };
         let err = err.as_deref();
         // browser-outage-cause: a run that ended not-ok while its last browser call found the
         // browser down says so (`cause`), from that error, never from text. Written with the
@@ -758,6 +787,7 @@ async fn start(
         } else {
             None
         };
+        super::run_again::decided(&run_id);
         state.turns.forget_stopped_run(&run_id);
         if let Some(retries) = retries.filter(|_| !stopped) {
             // A routine that posts in a thread opens it (routine-inbox-tidy), while it still exists
@@ -773,7 +803,7 @@ async fn start(
                 .flatten()
                 .map(|k| k.name)
                 .unwrap_or_default();
-            notify(
+            notify_routine(
                 &state,
                 Notification {
                     kind: "routine_failed",
@@ -781,10 +811,15 @@ async fn start(
                     kwant_name,
                     channel_id: routine.channel_id.clone(),
                     title: format!("Routine \"{}\" failed", routine.name),
-                    body: failed_body(&routine.name, err, retries),
+                    body: match not_again {
+                        true => not_again_body(why.as_deref(), retries),
+                        false => failed_body(&routine.name, err, retries),
+                    },
                     thread_id,
                     card_id: None,
                 },
+                &routine.id,
+                None,
             )
             .await;
         }
@@ -807,6 +842,20 @@ pub fn failed_body(name: &str, err: Option<&str>, retries: i64) -> String {
             None => format!("The routine \"{name}\" did not finish. Open the routine to see the run or run it again."),
         },
     };
+    with_retries(body, retries)
+}
+
+/// The notification for a failed run that isn't started again because a step of it may have done
+/// something ([`super::run_again`]): what to check, then why it failed.
+fn not_again_body(why: Option<&str>, retries: i64) -> String {
+    // Cut before it is clipped, so no half of a "Try again" is left
+    let why = why.map(super::run_again::without_try_again);
+    let why = short_why(why.as_deref()).map(|w| format!("{w}."));
+    with_retries(super::run_again::check_first(why.as_deref()), retries)
+}
+
+/// `body`, and how often AutoFix ran the routine again before it.
+fn with_retries(body: String, retries: i64) -> String {
     match retries {
         n if n <= 0 => body,
         1 => format!("{body} It was retried once."),
@@ -1040,10 +1089,12 @@ fn take(left: &mut Vec<&str>, tool: &str) -> bool {
 
 /// What a run's own replies show: their steps, the id of the last one, and the questions
 /// (`ask_user` ids) they left unanswered.
+/// `stopped`: one of its turns ended on a Stop.
 struct OwnReplies {
     steps: Vec<StepSeen>,
     last_id: Option<String>,
     questions: Vec<String>,
+    stopped: bool,
 }
 
 /// The bot's replies after the routine's message (`prompt_id`) that belong to run `run_id` (its
@@ -1058,7 +1109,7 @@ async fn own_replies(
     run_id: &str,
 ) -> OwnReplies {
     let messages = state.db.list_messages(chat, 40).await.unwrap_or_default();
-    let mut own = OwnReplies { steps: Vec::new(), last_id: None, questions: Vec::new() };
+    let mut own = OwnReplies { steps: Vec::new(), last_id: None, questions: Vec::new(), stopped: false };
     let Some(start) = messages.iter().position(|m| m.id == prompt_id) else {
         return own;
     };
@@ -1076,6 +1127,7 @@ async fn own_replies(
         }
         own.steps.extend(steps_seen(parse(&m.tool_calls).as_ref(), meta.as_ref()));
         own.questions.extend(unanswered_questions(meta.as_ref()));
+        own.stopped |= meta.as_ref().is_some_and(|v| v["kind"] == "stopped_by_person");
         own.last_id = Some(m.id.clone());
     }
     own
@@ -1257,7 +1309,7 @@ async fn execute(state: &AppState, routine: &RoutineRow, run_id: &str, event: Op
     )
     .to_string();
     let in_chat = RunInChat::new(&kwant.id, &chat, &routine.id, run_id);
-    let reply_id = super::routes::run_routine_turn(
+    let turn = super::routes::run_routine_turn(
         state,
         &kwant,
         routine.channel_id.clone(),
@@ -1267,10 +1319,17 @@ async fn execute(state: &AppState, routine: &RoutineRow, run_id: &str, event: Op
         &routine.name,
         run_id,
     )
-    .await?;
+    .await;
     drop(in_chat);
     let own = own_replies(state, &chat, &kwant.name, &saved.id, run_id).await;
     let outcome = run_outcome(&own.steps);
+    let reply_id = match turn {
+        Ok(reply_id) => reply_id,
+        // A turn that failed while a card or question of it is still open waits for the person all
+        // the same. A stopped one doesn't: whoever stopped it closed that work
+        Err(_) if outcome.0 == "needs_you" && !own.stopped => None,
+        Err(why) => return Err(why),
+    };
     // routine-answered-later: a run that ends waiting on its questions is linked to them, so
     // answering one later (on its card, in the chat or elsewhere) shows on the run's History row.
     // Linked before the run's status is written: an answer in between still counts
@@ -1632,6 +1691,12 @@ pub async fn tick_seen(state: &AppState, now: DateTime<Utc>, awake: Awake) -> us
 
 /// Runs the scheduler until `shutdown`.
 pub fn spawn(state: AppState, shutdown: CancellationToken) -> tokio::task::JoinHandle<()> {
+    spawn_after(state, None, shutdown)
+}
+
+/// [`spawn`]. `left`: the hand-offs the last run left open, read before anything could start one (see
+/// [`super::delegation::go_on_after_restart`]); `None` reads them once the scheduler gets there.
+fn spawn_after(state: AppState, left: Option<Vec<Delegation>>, shutdown: CancellationToken) -> tokio::task::JoinHandle<()> {
     // 0.9.53: the heartbeat's stale clock starts now, so a startup step that hangs shows too
     state.scheduler_heartbeat.spawned();
     spawn_heartbeat_watch(state.clone(), shutdown.clone());
@@ -1653,7 +1718,15 @@ pub fn spawn(state: AppState, shutdown: CancellationToken) -> tokio::task::JoinH
         hb.step(Step::StartupLoadTurnLimits);
         super::routes::load_turn_limits(&state).await;
         hb.step(Step::StartupInterruptOpen);
-        super::delegation::interrupt_open(&state).await;
+        super::delegation::pause_point(&format!("startup:{}", state.config.data_dir.display())).await;
+        match left {
+            // Stopped and sent back to its bot since: that run has it
+            Some(left) => {
+                let left = left.into_iter().filter(|d| !state.turns.has_job(&d.id)).collect();
+                super::delegation::go_on_after_restart(&state, left).await;
+            }
+            None => super::delegation::interrupt_open(&state).await,
+        }
         // A kept message that was about to be answered when kwant stopped waits again
         let _ = state.db.keep_unstarted_messages().await;
         hb.step(Step::StartupRescheduleAll);
@@ -1735,8 +1808,8 @@ fn spawn_heartbeat_watch(state: AppState, shutdown: CancellationToken) {
 }
 
 /// Starts the scheduler and the notifier. With the scheduler [`off`], only what serves the person's
-/// own screen and chats.
-pub fn spawn_background(state: AppState, shutdown: CancellationToken) {
+/// own screen and chats. `left`: see [`spawn_after`].
+pub fn spawn_background(state: AppState, left: Option<Vec<Delegation>>, shutdown: CancellationToken) {
     if off() {
         super::bot_status::spawn_watcher(state.clone());
         state.mcp_directory.arm(state.mcp_registry.clone(), shutdown);
@@ -1758,8 +1831,11 @@ pub fn spawn_background(state: AppState, shutdown: CancellationToken) {
     super::missions::discovery::spawn(state.clone(), shutdown.clone());
     super::dev::poller::spawn(state.clone(), shutdown.clone());
     super::dev::worktrees::spawn(state.clone(), shutdown.clone());
+    super::work_files::spawn(state.clone(), shutdown.clone());
     // Repo copies no project links any more (project-map-copy-sweep)
     super::dev::map::linked::spawn_sweep(state.clone());
+    // Copies a fetch was using when kwant stopped (every-fetch-uses-the-connection)
+    super::dev::connected_fetch::spawn_sweep(&state);
     super::dev::tickets::pickup::spawn(state.clone(), shutdown.clone());
     super::telegram::spawn(state.clone(), shutdown.clone());
     super::bot_email::spawn(state.clone(), shutdown.clone());
@@ -1768,7 +1844,7 @@ pub fn spawn_background(state: AppState, shutdown: CancellationToken) {
     super::telegram::customers::spawn(state.clone(), shutdown.clone());
     // Find a tool's registry copy syncs from the first search, not from startup (perf-idle-memory)
     state.mcp_directory.arm(state.mcp_registry.clone(), shutdown.clone());
-    spawn(state, shutdown);
+    spawn_after(state, left, shutdown);
 }
 
 #[cfg(test)]

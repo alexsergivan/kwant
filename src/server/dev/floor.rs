@@ -6,10 +6,12 @@
 //! plain **Allow** while no backup is fresh, so the person's "Allow without a backup" is explicit
 //! and recorded ([`record_without_backup`]).
 
+use crate::broker::PermissionBroker;
 use crate::db::Database;
 use crate::mcp::prod_floor::{self, DevCtx, Floor, WorkFolders};
 use crate::mcp::risk_key::RiskKey;
-use crate::mcp::ToolApprovalRequest;
+use crate::mcp::builtin_tools::Places;
+use crate::mcp::{shell_risk, ToolApprovalRequest};
 use crate::server::dev::prepush::{pushes_in, quoted_cd, Parsed};
 use crate::server::gitfile::{self, plain_ref};
 use serde_json::{json, Value};
@@ -204,10 +206,15 @@ fn worktree_head(root: &Dir, folder: &Path, at: &[OsString], text: &str) -> Opti
     gitfile::read(&root.open_dir(&joined(&stack)).ok()?, "HEAD", gitfile::REF_MAX)
 }
 
-/// The card's `prod_floor` object: `{kind, why, blast, needs_backup, space_id, space_name, backup}`.
+/// The card's `prod_floor` object: `{kind, why, blast, also, needs_backup, space_id, space_name,
+/// backup}`, and `beyond` once [`name_beyond`] looked at the rest of the call. Each step in `also` has a row "Also" in `blast`, with its own card's sentence
+/// and a period.
 /// `space_name` (0.12.14, null when the space has none) names the space on the card's Always allow.
 pub async fn payload(db: &Database, space_id: &str, floor: &Floor, ctx: &DevCtx) -> Value {
     let mut v = serde_json::to_value(floor).unwrap_or_else(|_| json!({}));
+    if let Some(rows) = v["blast"].as_array_mut() {
+        rows.extend(floor.also.iter().map(|s| json!(["Also", format!("{}.", s.why)])));
+    }
     v["space_id"] = json!(space_id);
     let name = db.get_space(&crate::db::spaces::SpaceId::new(space_id)).await.ok().flatten().map(|s| s.name);
     v["space_name"] = json!(name.filter(|n| !n.trim().is_empty()));
@@ -260,17 +267,42 @@ pub fn over_heads(heads: &[Option<String>], ctx: &DevCtx, judge: impl Fn(&DevCtx
 
 /// The floor for a tool call (an MCP tool, or one of claude's own), with its payload.
 pub async fn for_call(db: &Database, req: &ToolApprovalRequest) -> Option<(Floor, Value)> {
-    // The call's folder is the turn's own folder, set by the host (`PermissionSession::cwd`),
-    // never one the bot names, so it is the bot folder too
-    let cwd = req.builtin.as_ref().and_then(|b| b.cwd.as_deref()).map(Path::new);
-    let (space_id, ctx) = ctx_for_kwant(db, &req.kwant_id, cwd.map(|c| (c, c))).await?;
-    let shell = if req.builtin.is_some() { req.tool == "Bash" } else { req.tool == "execute_shell" };
-    let floor = match (cwd, req.arguments["command"].as_str().filter(|_| shell)) {
+    for_turn_call(db, req, None).await
+}
+
+/// [`for_call`] for a call to the turn's server with this id: its production mark is found by the
+/// id, and counts under the name the turn knows the server by.
+pub async fn for_turn_call(db: &Database, req: &ToolApprovalRequest, server_id: Option<&str>) -> Option<(Floor, Value)> {
+    let (space_id, ctx) = ctx_for_call(db, req, server_id).await?;
+    let floor = match shell_call(req) {
         (Some(cwd), Some(command)) => over_heads(&card_heads(command, cwd, &ctx), &ctx, |c| prod_floor::reason(req, c))?,
         _ => prod_floor::reason(req, &ctx)?,
     };
     let p = payload(db, &space_id, &floor, &ctx).await;
     Some((floor, p))
+}
+
+/// The folder a call runs in and, for a shell, its command.
+fn shell_call(req: &ToolApprovalRequest) -> (Option<&Path>, Option<&str>) {
+    let cwd = req.builtin.as_ref().and_then(|b| b.cwd.as_deref()).map(Path::new);
+    let shell = if req.builtin.is_some() { req.tool == "Bash" } else { req.tool == "execute_shell" };
+    (cwd, req.arguments["command"].as_str().filter(|_| shell))
+}
+
+/// The Dev mode context a call is judged in, and its space.
+async fn ctx_for_call(db: &Database, req: &ToolApprovalRequest, server_id: Option<&str>) -> Option<(String, DevCtx)> {
+    // The call's folder is the turn's own folder, set by the host (`PermissionSession::cwd`),
+    // never one the bot names, so it is the bot folder too
+    let cwd = req.builtin.as_ref().and_then(|b| b.cwd.as_deref()).map(Path::new);
+    let (space_id, mut ctx) = ctx_for_kwant(db, &req.kwant_id, cwd.map(|c| (c, c))).await?;
+    if let Some(id) = server_id {
+        let marked = db.prod_connections(&space_id).await.unwrap_or_default();
+        let known = ctx.prod_connections.iter().any(|name| name.eq_ignore_ascii_case(&req.server));
+        if !known && marked.iter().any(|m| m.strip_prefix("mcp:") == Some(id)) {
+            ctx.prod_connections.push(req.server.clone());
+        }
+    }
+    Some((space_id, ctx))
 }
 
 /// The floor for a command kwant's own shell runs for a bot (`execute_shell`).
@@ -291,11 +323,453 @@ pub fn may_skip_backup(floor: &Value) -> bool {
 
 /// The bot-wide "Always allow" a floor card offers: one floor kind in one space, for the card's
 /// bot (the grant store keys on the bot). Target `<space_id>:<kind>`, such as
-/// `spc_1:destructive`. None without a space or a known kind.
+/// `spc_1:destructive`. None without a space or a known kind, on a card about more than one kind
+/// of step, and on one whose call does something besides its step ([`name_beyond`]): it never
+/// saves more than the card says.
 pub fn grant_key(floor: &Value) -> Option<RiskKey> {
+    if floor["beyond"].as_array().is_some_and(|b| !b.is_empty()) {
+        return None;
+    }
+    let mut keys = grant_keys(floor)?;
+    keys.pop().filter(|_| keys.is_empty())
+}
+
+/// The grants that together cover every step of a floor card, one per kind. None when a kind or
+/// the space can't be read, or the card doesn't say whether it has other steps (made before
+/// 0.12.45).
+fn grant_keys(floor: &Value) -> Option<Vec<RiskKey>> {
     let space = floor["space_id"].as_str().filter(|s| !s.is_empty() && !s.contains(':'))?;
-    let kind = floor["kind"].as_str().filter(|k| prod_floor::FLOOR_KINDS.contains(k))?;
-    RiskKey::new(crate::mcp::risk_key::PROD_FLOOR, &format!("{space}:{kind}"))
+    let mut keys: Vec<RiskKey> = Vec::new();
+    for step in std::iter::once(floor).chain(floor["also"].as_array()?) {
+        let kind = step["kind"].as_str().filter(|k| prod_floor::FLOOR_KINDS.contains(k))?;
+        let key = RiskKey::new(crate::mcp::risk_key::PROD_FLOOR, &format!("{space}:{kind}"))?;
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    Some(keys)
+}
+
+/// Whether the person's Always allow, for this bot or its team, covers every kind of step on this
+/// floor card: the audit the step keeps when it runs without one ([`grant_audit`], with the other
+/// kinds' in `also`). None when any kind isn't covered, when the call does something besides these
+/// steps, and when nobody looked whether it does ([`name_beyond`]).
+pub async fn allowed_by_grants(broker: &PermissionBroker, kwant_id: &str, floor: &Value) -> Option<Value> {
+    if !floor["beyond"].as_array()?.is_empty() {
+        return None;
+    }
+    let mut audits = Vec::new();
+    for key in grant_keys(floor)? {
+        let mut audit = grant_audit(&key);
+        if !broker.is_allowed_bot_wide(kwant_id, &key).await {
+            if !broker.is_allowed_team_wide(kwant_id, &key).await {
+                return None;
+            }
+            audit["scope"] = json!("team");
+        }
+        audits.push(audit);
+    }
+    let mut first = (!audits.is_empty()).then(|| audits.remove(0))?;
+    if !audits.is_empty() {
+        first["also"] = json!(audits);
+    }
+    Some(first)
+}
+
+/// The rows a card gets for what its call does besides its production steps, after the floor's own
+/// rows: one [`ALSO_ROW`] a part, then how many more there are, then why no Always allow is offered.
+pub const ALSO_ROW: &str = "Also";
+const ALWAYS_ROW: (&str, &str) = ("Always allow", "It covers only the kind of step named at the top, so it isn't offered here.");
+/// How many other parts are named, and how long each may be: the app shows a row of at most 400
+/// characters.
+const ALSO_SHOWN: usize = 3;
+const ALSO_CHARS: usize = 300;
+
+/// Writes what the call does besides its production steps (`beyond`, from [`beyond_call`] or
+/// [`beyond_shell`]) into its floor card: the sentences in `beyond`, and the rows for them. An
+/// "Always allow" is for the kind of step the card names, so a call that does more asks and its
+/// card says why it offers none.
+pub fn name_beyond(card: &mut Value, beyond: &[String]) {
+    let mut said: Vec<String> = Vec::new();
+    for line in beyond.iter().map(|b| sentence(b)) {
+        if !said.contains(&line) {
+            said.push(line);
+        }
+    }
+    let other_parts = grant_keys(card).is_some_and(|kinds| kinds.len() > 1 || !said.is_empty());
+    if let Some(rows) = card["blast"].as_array_mut() {
+        rows.extend(said.iter().take(ALSO_SHOWN).map(|line| json!([ALSO_ROW, line])));
+        match said.len().saturating_sub(ALSO_SHOWN) {
+            0 => {}
+            1 => rows.push(json!([ALSO_ROW, "1 more thing."])),
+            n => rows.push(json!([ALSO_ROW, format!("{n} more things.")])),
+        }
+        if other_parts {
+            rows.push(json!([ALWAYS_ROW.0, ALWAYS_ROW.1]));
+        }
+    }
+    card["beyond"] = json!(said);
+}
+
+/// A reason as its own sentence on a card. A name in backticks stands bare at the start and in
+/// quotation marks after it; "it", "its" and "the" at the start become a sentence's, and the app
+/// has its own name.
+fn sentence(reason: &str) -> String {
+    let mut out = String::new();
+    for (i, part) in reason.split('`').enumerate() {
+        match (i % 2 == 1, out.is_empty()) {
+            (true, true) => out.push_str(part),
+            (true, false) => out.push_str(&format!("“{part}”")),
+            (false, _) => out.push_str(&part.replace("kwnt", "kwant")),
+        }
+    }
+    if !reason.starts_with('`') {
+        for (from, to) in [("it ", "This command "), ("its ", "This command's "), ("the ", "The ")] {
+            if let Some(rest) = out.strip_prefix(from) {
+                out = format!("{to}{rest}");
+                break;
+            }
+        }
+    }
+    match out.char_indices().nth(ALSO_CHARS) {
+        Some((end, _)) => {
+            let cut = out[..end].trim_end();
+            let open = cut.matches('“').count() > cut.matches('”').count();
+            format!("{cut}…{}", if open { "”" } else { "" })
+        }
+        None if out.ends_with('.') => out,
+        None => out + ".",
+    }
+}
+
+/// Why a call through an app isn't covered: its tool runs any code, or doesn't show what it runs.
+const ANY_CODE: &str = "This tool can run any code";
+const UNCLEAR: &str = "kwant can't tell exactly what this tool will do";
+
+/// What a call at the floor ([`for_turn_call`]) does besides its production steps, one reason for
+/// each part that "Ask only when risky" would ask about; empty when an Always allow for its steps
+/// covers all of it. `floor`: what the card names; a step of another kind is such a part too, also
+/// when the card missed it. `own` tells which of an app call's actions have an answer of their own.
+pub async fn beyond_call<F, Fut>(db: &Database, req: &ToolApprovalRequest, server_id: Option<&str>, floor: &Floor, own: F) -> Vec<String>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    use crate::mcp::app_actions::{self, Covers};
+    let Some((_, ctx)) = ctx_for_call(db, req, server_id).await else { return vec![shell_risk::UNREADABLE.into()] };
+    match shell_call(req) {
+        (Some(cwd), Some(command)) => beyond_here(command, cwd, &ctx, true, floor).await,
+        _ => match app_actions::covers(&req.server, &req.tool, &req.arguments) {
+            // One tool doing one thing is the step; a shell of an app is read like one
+            Covers::Tool => {
+                let there = DevCtx { work: None, ..ctx };
+                let commands: Vec<&str> = ["command", "cmd", "script"].iter().filter_map(|k| req.arguments[*k].as_str()).collect();
+                // Over a production connection every command counts, not only one that is a step by itself
+                let marked = prod_floor::production_connection(&req.server, &req.tool, &req.arguments, &there.prod_connections).is_some();
+                let shell = (marked && !commands.is_empty()) || commands.iter().any(|c| prod_floor::shell_reason(c, &there).is_some());
+                // Calls of its own under a name kwant doesn't know, or SQL that also does something else
+                if req.arguments["tools"].as_array().is_some_and(|t| !t.is_empty()) || (!shell && prod_floor::sql_does_more(&req.tool, &req.arguments)) {
+                    return vec![UNCLEAR.into()];
+                }
+                if !shell {
+                    return if marked && holds_command(&req.tool, &req.arguments) { vec![UNCLEAR.into()] } else { Vec::new() };
+                }
+                if req.arguments.as_object().is_some_and(|o| o.iter().any(|(k, v)| may_run_more(k, v))) {
+                    return vec![UNCLEAR.into()];
+                }
+                let finder = || prod_floor::step_finder(there.clone(), vec![there.head_branch.clone()], false, floor.kinds().collect(), false, |_| None);
+                commands.into_iter().flat_map(|c| shell_risk::remote_beyond(c, finder())).collect()
+            }
+            Covers::Actions(actions) => {
+                let mut beyond = Vec::new();
+                for action in actions {
+                    if !action_is_step(req, &action, &ctx, floor) && !own(action.clone()).await {
+                        beyond.push(app_actions::action_words(&action));
+                    }
+                }
+                beyond
+            }
+            Covers::AnyCode => vec![ANY_CODE.into()],
+            Covers::Unclear | Covers::Helpers => vec![UNCLEAR.into()],
+        },
+    }
+}
+
+/// Whether a field beside an app shell's command could hold more commands: a list or an object with
+/// something in it, a text of several words that isn't a description, or a field named for it.
+fn may_run_more(key: &str, value: &Value) -> bool {
+    // Only these, written so, are read as commands
+    let read = matches!(key, "command" | "cmd" | "script");
+    let words = prod_floor::words(key);
+    let key = key.to_lowercase();
+    match value {
+        _ if read => !value.is_string(),
+        Value::String(t) if t.trim().is_empty() => false,
+        Value::String(t) => {
+            let runs = ["command", "cmd", "script", "stdin", "input", "code", "exec"].iter().any(|w| key.contains(w)) && words.last().is_none_or(|w| w != "timeout")
+                || words.iter().any(|w| matches!(w.as_str(), "run" | "before" | "after" | "then" | "hook" | "env"));
+            let said = matches!(key.as_str(), "description" | "reason" | "explanation" | "title" | "thought" | "summary" | "intent" | "purpose" | "comment");
+            !said && (runs || t.trim().contains(char::is_whitespace))
+        }
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(o) => !o.is_empty(),
+        _ => false,
+    }
+}
+
+/// Whether a field named for a command (`commands`, `shellCommand`, `argv`, also inside another field)
+/// holds one. In a tool named for a shell (`ssh_exec`, `interact_with_process`) more names count.
+fn holds_command(tool: &str, v: &Value) -> bool {
+    const SHELLS: &[&str] = &["ssh", "shell", "bash", "exec", "execute", "command", "commands", "cmd", "terminal", "console", "script", "kubectl"];
+    const COMMANDS: &[&str] = &["command", "commands", "cmd", "cmds", "script", "scripts", "cmdline", "argv", "exec", "shell", "bash", "sh", "stdin"];
+    const IN_A_SHELL: &[&str] =
+        &["input", "code", "args", "run", "execute", "text", "line", "program", "entrypoint", "keys", "data", "body", "payload", "query", "statement", "operation"];
+    let of = |words: &[String], list: &[&str]| words.iter().any(|w| list.contains(&w.as_str()));
+    let words = prod_floor::words(tool);
+    // `process_payment` runs none, and what `exec_sql` runs is read as SQL
+    let shell = (of(&words, SHELLS) || words.iter().skip(1).any(|w| w == "process")) && !of(&words, &["sql", "query", "database", "db"]);
+    let named = |key: &str| {
+        let words = prod_floor::words(key);
+        (of(&words, COMMANDS) || (shell && of(&words, IN_A_SHELL))) && !words.last().is_some_and(|w| matches!(w.as_str(), "id" | "name" | "timeout"))
+    };
+    let filled = |v: &Value| match v {
+        Value::String(t) => !t.trim().is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(o) => !o.is_empty(),
+        _ => false,
+    };
+    match v {
+        Value::Object(o) => o.iter().any(|(k, v)| (named(k) && filled(v)) || holds_command(tool, v)),
+        Value::Array(a) => a.iter().any(|v| holds_command(tool, v)),
+        _ => false,
+    }
+}
+
+/// [`beyond_call`] for a command kwant's own shell runs ([`for_shell`]).
+pub async fn beyond_shell(db: &Database, kwant_id: &str, command: &str, cwd: &Path, floor: &Floor) -> Vec<String> {
+    match ctx_for_kwant(db, kwant_id, Some((cwd, cwd))).await {
+        Some((_, ctx)) => beyond_here(command, cwd, &ctx, false, floor).await,
+        None => vec![shell_risk::UNREADABLE.into()],
+    }
+}
+
+/// `shell_risk::beyond_steps` for a command run in `cwd` on this computer. It may look up a host
+/// name, so it runs off the async workers.
+async fn beyond_here(command: &str, cwd: &Path, ctx: &DevCtx, light: bool, floor: &Floor) -> Vec<String> {
+    let named: Vec<_> = floor.kinds().collect();
+    let (command, cwd, ctx) = (command.to_string(), cwd.to_path_buf(), ctx.clone());
+    let judged = tokio::task::spawn_blocking(move || {
+        let folder = cwd.canonicalize().ok()?;
+        let heads = card_heads(&command, &cwd, &ctx);
+        let whole = prod_floor::only_here(&command);
+        let chained = prod_floor::chained(&command);
+        let steps = || {
+            let own = cwd.clone();
+            prod_floor::step_finder(ctx.clone(), heads.clone(), whole, named.clone(), chained, move |dir| head_branch(&own, &canonical_plain(dir)?))
+        };
+        Some(shell_risk::beyond_steps(&command, &Places::around(&folder), light, &steps))
+    });
+    judged.await.ok().flatten().unwrap_or_else(|| vec![shell_risk::UNREADABLE.into()])
+}
+
+/// Whether one action of an app call is a production step by itself, of a kind the card names,
+/// judged as a call of its own with every item of `tools` that names it.
+fn action_is_step(req: &ToolApprovalRequest, action: &str, ctx: &DevCtx, floor: &Floor) -> bool {
+    let named: Vec<_> = floor.kinds().collect();
+    let one = |arguments: Value| {
+        let marked = || prod_floor::production_connection(&req.server, &req.tool, &arguments, &ctx.prod_connections).is_some();
+        let more = prod_floor::sql_does_more(&req.tool, &arguments) || (holds_command(action, &arguments) && marked());
+        !more && prod_floor::reason(&ToolApprovalRequest { arguments, ..req.clone() }, ctx).is_some_and(|f| f.unnamed(&named).is_none())
+    };
+    match req.arguments["tools"].as_array() {
+        Some(tools) => tools.iter().filter(|t| t["tool_slug"] == action).all(|t| one(json!({"tools": [t]}))),
+        None => one(req.arguments.clone()),
+    }
+}
+
+#[cfg(test)]
+mod beyond_tests {
+    use super::*;
+
+    /// The rows of the card of `command`, which also does `beyond`, and the answer it offers.
+    fn card(command: &str, beyond: &[&str]) -> (Value, Option<RiskKey>) {
+        let ctx = DevCtx { branch: "main".into(), ..DevCtx::default() };
+        let mut card = serde_json::to_value(prod_floor::shell_reason(command, &ctx).unwrap()).unwrap();
+        card["space_id"] = json!("spc_1");
+        name_beyond(&mut card, &beyond.iter().map(|b| b.to_string()).collect::<Vec<_>>());
+        let key = grant_key(&card);
+        (card, key)
+    }
+
+    fn rows(card: &Value) -> Vec<(&str, &str)> {
+        card["blast"].as_array().unwrap().iter().map(|r| (r[0].as_str().unwrap(), r[1].as_str().unwrap())).collect()
+    }
+
+    #[test]
+    fn one_step_offers_its_answer_and_adds_no_row() {
+        let (card, key) = card("git push origin main", &[]);
+        assert_eq!(key.unwrap().target, "spc_1:push_main");
+        assert_eq!(rows(&card), [("What changes", "New commits land on main.")]);
+    }
+
+    #[test]
+    fn a_call_that_does_more_names_each_part_and_offers_nothing() {
+        let (card, key) = card("git push origin main", &["`curl` sends a POST request", "it changes something outside the space's folders", "`curl` sends a POST request"]);
+        assert_eq!(key, None);
+        assert_eq!(
+            rows(&card),
+            [
+                ("What changes", "New commits land on main."),
+                ("Also", "curl sends a POST request."),
+                ("Also", "This command changes something outside the space's folders."),
+                ("Always allow", "It covers only the kind of step named at the top, so it isn't offered here."),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_field_beside_a_command_can_hold_more_commands() {
+        for (key, value) in [("command", json!("x y")), ("cwd", json!("/srv")), ("timeout", json!(5)), ("env", json!({})), ("args", json!([])), ("description", json!("Push the fix")), ("summary", json!("Push the fix")), ("exec_timeout", json!("30s"))] {
+            assert!(!may_run_more(key, &value), "{key}");
+        }
+        for (key, value) in [("commands", json!(["curl x"])), ("pre_command", json!("./x.sh")), ("after", json!("curl x")), ("env", json!({"A": "b"})), ("cmd", json!(["curl", "x"])), ("Command", json!("reboot")), ("after", json!("./x.sh")), ("env", json!("PATH=/tmp"))] {
+            assert!(may_run_more(key, &value), "{key}");
+        }
+    }
+
+    /// Two repositories, one inside the other: a push that names no branch goes by the one it runs in,
+    /// and the answer for main covers only main.
+    #[tokio::test]
+    async fn a_push_answer_goes_by_the_branch_of_each_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let own = tmp.path().join("own");
+        let repo = |dir: &Path, head: &str| {
+            for sub in ["objects", "refs"] {
+                std::fs::create_dir_all(dir.join(".git").join(sub)).unwrap();
+            }
+            std::fs::write(dir.join(".git/HEAD"), head).unwrap();
+        };
+        let (main, next) = ("ref: refs/heads/main\n", "ref: refs/heads/next\n");
+        let covered = |command: &str| {
+            let ctx = DevCtx { branch: "main".into(), head_branch: head_branch(&own, &own), ..DevCtx::default() };
+            let (command, own) = (command.replace("OWN", &own.to_string_lossy()), own.clone());
+            async move {
+                let floor = prod_floor::shell_reason("git push origin main", &ctx).unwrap();
+                let light = beyond_here(&command, &own, &ctx, true, &floor).await.is_empty();
+                assert_eq!(beyond_here(&command, &own, &ctx, false, &floor).await.is_empty(), light, "{command}: both shells");
+                light
+            }
+        };
+        repo(&own, main);
+        repo(&own.join("app"), next);
+        for command in ["git push", "git push origin main && cd app && git push origin main", "cd app && git status && cd .. && git push", "git push 2>&1 | tail -3"] {
+            assert!(covered(command).await, "{command}");
+        }
+        for command in [
+            "cd app && git push",
+            "git push origin main; cd app; git push",
+            "cd app; git push origin main; git push",
+            "git push && git -C app push",
+            "git push && cd app && git push -u origin +HEAD:",
+            // `cd` may have failed, or gone where kwant can't follow
+            "cd app; cd ..; git push",
+            "cd nope; git push",
+            "command cd app && git push",
+        ] {
+            assert!(!covered(command).await, "{command}");
+        }
+        repo(&own.join("app"), main);
+        for command in ["cd app && git push", "cd app; git push", "git -C app push && git push", "git push origin main; cd app; git push"] {
+            assert!(covered(command).await, "{command}");
+        }
+        // The bot's own folder is no repository, as most are: only the push's own folder counts
+        std::fs::remove_dir_all(own.join(".git")).unwrap();
+        let quiet = ["cd app && git push 2>&1 | tail -5", "cd app && git push 2>&1", "cd app && git push; echo done", "git -C app push 2>&1", "git -C app push origin HEAD"];
+        for command in quiet {
+            assert!(covered(command).await, "{command}");
+        }
+        assert!(!covered("git push").await && !covered("cd app; git push").await);
+        repo(&own.join("app"), next);
+        for command in quiet {
+            assert!(!covered(command).await, "{command}");
+        }
+        repo(&own.join("app"), main);
+        // A detached head is no branch of the card's
+        repo(&own, "0123456789012345678901234567890123456789\n");
+        assert!(!covered("git push").await && covered("git push origin main").await);
+        #[cfg(unix)]
+        assert!(covered("cd OWN/app && git push").await);
+    }
+
+    #[test]
+    fn a_field_named_for_a_command_holds_one() {
+        for args in [json!({"command": "reboot"}), json!({"commands": ["reboot"]}), json!({"params": {"shellCommand": "reboot"}}), json!({"steps": [{"cmd": "reboot"}]})] {
+            assert!(holds_command("restart_app", &args), "{args}");
+        }
+        for key in ["exec", "run", "shell", "bash", "cmdline", "argv", "args", "input", "stdin", "code"] {
+            for value in [json!("reboot"), json!(["reboot"])] {
+                assert!(holds_command("ssh_exec", &json!({ key: value })), "{key} {value}");
+            }
+        }
+        assert!(holds_command("ssh_exec", &json!({"steps": [{"run": "reboot"}]})) && holds_command("interact_with_process", &json!({"pid": 7, "input": "reboot"})));
+        for (tool, args) in [("apply_coupon", json!({"code": "SPRING"})), ("process_payment", json!({"data": {"id": 7}})), ("exec_sql", json!({"query": "SELECT 1"})), ("ssh_exec", json!({"host": "demo", "run_id": "7"}))] {
+            assert!(!holds_command(tool, &args), "{tool} {args}");
+        }
+        for args in [json!({"command": ""}), json!({"commands": []}), json!({"description": "runs the script"}), json!({"script_id": "7", "command_timeout": "5s"}), json!({"title": "command"})] {
+            assert!(!holds_command("restart_app", &args), "{args}");
+        }
+    }
+
+    /// Several kinds of step are the reason too, with nothing else in the call.
+    #[test]
+    fn a_card_about_two_kinds_says_why_it_offers_nothing() {
+        let (card, key) = card("git push origin main && ./deploy.sh", &[]);
+        assert_eq!(key, None);
+        assert_eq!(rows(&card).last().unwrap().0, "Always allow", "{card}");
+    }
+
+    #[test]
+    fn what_is_left_out_is_counted() {
+        let last = |n: usize| {
+            let whys: Vec<String> = (0..n).map(|i| format!("it runs {i}")).collect();
+            let (card, _) = card("git push origin main", &whys.iter().map(String::as_str).collect::<Vec<_>>());
+            assert_eq!(card["beyond"].as_array().unwrap().len(), n);
+            rows(&card).iter().rev().nth(1).unwrap().1.to_string()
+        };
+        assert_eq!([last(3), last(4), last(5)], ["This command runs 2.", "1 more thing.", "2 more things."]);
+    }
+
+    /// Only a call that was looked at runs on a stored answer.
+    #[tokio::test]
+    async fn a_call_nobody_looked_at_does_not_run_on_an_answer() {
+        let broker = PermissionBroker::new();
+        let (mut card, key) = card("git push origin main", &[]);
+        broker.allow_bot_wide("b", &key.unwrap(), "Bash").await;
+        assert!(allowed_by_grants(&broker, "b", &card).await.is_some());
+        card["beyond"] = json!(["curl sends a POST request."]);
+        assert!(allowed_by_grants(&broker, "b", &card).await.is_none());
+        card.as_object_mut().unwrap().remove("beyond");
+        assert!(allowed_by_grants(&broker, "b", &card).await.is_none());
+    }
+
+    #[test]
+    fn a_reason_reads_as_a_sentence() {
+        for (reason, said) in [
+            ("`curl` sends a POST request", "curl sends a POST request."),
+            ("it names `~/x/kwnt.db`, outside the space's folders", "This command names “~/x/kwnt.db”, outside the space's folders."),
+            ("its tar archive is on another computer", "This command's tar archive is on another computer."),
+            ("the `awk` program could run commands or write files", "The “awk” program could run commands or write files."),
+            ("kwnt can't tell where `$X`", "kwant can't tell where “$X”."),
+            ("`it` is given `-c`, which isn't a plain GET kwnt knows", "it is given “-c”, which isn't a plain GET kwant knows."),
+            (shell_risk::UNREADABLE, "kwant can't read every part of this command, so it may do more than this card says."),
+            ("Slack: send message", "Slack: send message."),
+        ] {
+            assert_eq!(sentence(reason), said);
+        }
+        // The app cuts a longer row
+        let long = sentence(&format!("it names `{}`", "é".repeat(500)));
+        assert!(long.chars().count() <= 400 && long.ends_with("…”"), "{long}");
+    }
 }
 
 /// The audit a step that ran on its floor grant keeps (`prod_floor.allowed_by_grant`), with no card.
@@ -920,13 +1394,30 @@ mod tests {
 
     #[test]
     fn a_floor_grant_is_one_kind_in_one_space() {
-        let k = grant_key(&json!({"kind": "destructive", "space_id": "spc_1", "needs_backup": true})).unwrap();
+        let k = grant_key(&json!({"kind": "destructive", "space_id": "spc_1", "needs_backup": true, "also": []})).unwrap();
         assert_eq!((k.kind, k.target.as_str()), ("prod_floor", "spc_1:destructive"));
         assert_eq!(k.label(), "deleting data");
-        assert_eq!(grant_key(&json!({"kind": "prod_key", "space_id": "spc_1"})).unwrap().target, "spc_1:prod_key");
+        assert_eq!(grant_key(&json!({"kind": "prod_key", "space_id": "spc_1", "also": []})).unwrap().target, "spc_1:prod_key");
         for bad in [json!({"kind": "destructive"}), json!({"kind": "nope", "space_id": "spc_1"}), json!({"kind": "deploy", "space_id": "a:b"}), json!({"kind": "deploy", "space_id": ""}), Value::Null] {
+            let mut bad = bad;
+            if bad.is_object() {
+                bad["also"] = json!([]);
+            }
             assert_eq!(grant_key(&bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn a_floor_grant_never_covers_another_kind_of_step() {
+        let card = |also: Value| json!({"kind": "deploy", "space_id": "spc_1", "also": also});
+        let step = |kind: &str| json!({"kind": kind, "why": "git push sends new commits to main"});
+        for also in [json!([step("push_main")]), json!([step("deploy"), step("push_main")]), json!([step("nope")]), json!([{"why": "x"}]), json!("deploy"), Value::Null] {
+            assert_eq!(grant_key(&card(also.clone())), None, "{also}");
+        }
+        // A card that can't say whether it had another step
+        assert_eq!(grant_key(&json!({"kind": "deploy", "space_id": "spc_1"})), None);
+        // Two steps of one kind are one kind
+        assert_eq!(grant_key(&card(json!([step("deploy")]))).unwrap().target, "spc_1:deploy");
     }
 
     #[tokio::test]

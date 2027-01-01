@@ -678,8 +678,8 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
           touch();
           setPointing((p) => !p);
         }}
-        className={`${narrow ? 'h-11 flex-1 justify-center' : 'h-8'} px-3 rounded-[10px] inline-flex items-center gap-1.5 text-ui font-semibold whitespace-nowrap cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 border ${
-          pointOn ? 'bg-sky-600 border-sky-400 text-white ring-[3px] ring-sky-500/25' : 'border-zinc-700 text-zinc-200 hover:bg-ink/5'
+        className={`${narrow ? 'h-11 flex-1 justify-center' : 'h-8'} px-3 rounded-[10px] inline-flex items-center gap-1.5 text-ui font-semibold whitespace-nowrap cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 border ${
+          pointOn ? 'kw-focus bg-sky-600 border-sky-400 text-white ring-[3px] ring-sky-500/25 focus-visible:ring-0' : 'focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 border-zinc-700 text-zinc-200 hover:bg-ink/5'
         }`}
       >
         <Crosshair size={14} aria-hidden="true" />
@@ -821,7 +821,7 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
             setActiveTab('browser');
           }}
           aria-pressed={activeTab === 'browser'}
-          className={`flex-1 py-2 flex items-center justify-center gap-1.5 transition-colors border-b-2 cursor-pointer ${
+          className={`flex-1 py-2 flex items-center justify-center gap-1.5 transition-colors border-b-2 cursor-pointer focus-visible:-outline-offset-2 ${
             activeTab === 'browser'
               ? 'border-sky-500 text-sky-400 bg-sky-500/10'
               : 'border-transparent text-zinc-400 hover:text-zinc-200'
@@ -838,7 +838,7 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
             setActiveTab('terminal');
           }}
           aria-pressed={activeTab === 'terminal'}
-          className={`flex-1 py-2 flex items-center justify-center gap-1.5 transition-colors border-b-2 cursor-pointer ${
+          className={`flex-1 py-2 flex items-center justify-center gap-1.5 transition-colors border-b-2 cursor-pointer focus-visible:-outline-offset-2 ${
             activeTab === 'terminal'
               ? 'border-sky-500 text-sky-400 bg-sky-500/10'
               : 'border-transparent text-zinc-400 hover:text-zinc-200'
@@ -855,7 +855,7 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
             setActiveTab('vault');
           }}
           aria-pressed={activeTab === 'vault'}
-          className={`flex-1 py-2 flex items-center justify-center gap-1.5 transition-colors border-b-2 cursor-pointer relative ${
+          className={`flex-1 py-2 flex items-center justify-center gap-1.5 transition-colors border-b-2 cursor-pointer focus-visible:-outline-offset-2 relative ${
             activeTab === 'vault'
               ? 'border-sky-500 text-sky-400 bg-sky-500/10'
               : 'border-transparent text-zinc-400 hover:text-zinc-200'
@@ -921,7 +921,7 @@ export const VirtualMachinePane: React.FC<VirtualMachinePaneProps> = ({
             )}
             {/* Browser Address Bar (not on a phone: the trail's host says where it is, typing a URL is a Take over job) */}
             {!narrow && (
-            <div className="flex items-center gap-1.5 p-1.5 bg-zinc-900 border border-zinc-800 rounded-lg text-meta">
+            <div className="flex items-center gap-1.5 p-1.5 bg-zinc-900 border border-zinc-800 rounded-lg text-meta has-[input:focus-visible]:border-sky-500">
               <Globe size={13} className="text-zinc-400 flex-shrink-0" />
               <input
                 type="text"

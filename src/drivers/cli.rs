@@ -1,4 +1,4 @@
-use super::{events::RuntimeEvent, Driver, DriverError, TurnInput, TurnOutput};
+use super::{events::RuntimeEvent, work_files::WorkFolder, Driver, DriverError, TurnInput, TurnOutput};
 use async_trait::async_trait;
 use std::path::Path;
 use std::process::Stdio;
@@ -396,60 +396,125 @@ pub fn grok_builtin_rules(folder: Option<&Path>) -> Vec<String> {
 
 /// [`grok_builtin_rules`] for a turn that may hold a plan lock (#1880): with `plan_lock`, edits are
 /// allowed only under its planning paths inside the folder (none for kwant default), so headless
-/// grok refuses every other edit, as it refuses its shell.
+/// grok refuses every other edit, as it refuses its shell. A folder's name is no pattern, whatever
+/// is in it; a comma in it also brings deny rules (see [`crate::mcp::tool_settings::allow_globs`]).
 pub fn grok_edit_rules(folder: Option<&Path>, plan_lock: Option<&[String]>) -> Vec<String> {
     let mut rules = Vec::new();
     // grok matches paths lexically, so the folder's real path keeps a symlinked folder working
     if let Some(dir) = folder.and_then(|d| d.canonicalize().ok()) {
-        let dir = dir.display().to_string().replace(')', "\\)");
+        let dir = dir.display();
         let places: Vec<String> = match plan_lock {
-            None => vec![format!("{dir}/**")],
+            None => vec![dir.to_string()],
             Some(paths) => paths
                 .iter()
                 .map(|p| p.trim_end_matches('/'))
                 .filter(|p| !p.is_empty() && !p.contains(['*', '(', ')', '?', '[', ']']) && !p.split('/').any(|c| c == ".."))
-                .map(|p| format!("{dir}/{p}/**"))
+                .map(|p| format!("{dir}/{p}"))
                 .collect(),
         };
-        for place in places {
+        let mut rule = |verb: &str, glob: &str| {
             for tool in ["Edit", "Write"] {
-                rules.push("--allow".into());
-                rules.push(format!("{tool}({place})"));
+                rules.push(verb.into());
+                rules.push(format!("{tool}({}/**)", glob.replace(')', "\\)")));
             }
+        };
+        for place in places {
+            let (itself, beside) = crate::mcp::tool_settings::allow_globs(&place);
+            rule("--allow", &itself);
+            beside.iter().for_each(|glob| rule("--deny", glob));
         }
     }
     rules
 }
 
+/// grok's deny rules for the files that set what a bot's tools may do, from the one list in
+/// [`crate::mcp::tool_settings`]. A deny wins over the allow of [`grok_edit_rules`], in any case and
+/// through links, and grok tells the model which rule refused, so the turn goes on. With such rules
+/// headless grok also refuses a shell command whose files it can't tell (`grep -r`, `cat *.txt`);
+/// its own read and grep tools do that work. Checked on grok 1.0.62.
+pub fn grok_settings_rules(folder: Option<&Path>) -> Vec<String> {
+    let globs = crate::mcp::tool_settings::deny_globs(folder);
+    let rule = |tool: &str, glob: &str| ["--deny".to_string(), format!("{tool}({})", glob.replace(')', "\\)"))];
+    globs.iter().flat_map(|g| ["Edit", "Write"].into_iter().flat_map(move |t| rule(t, g))).collect()
+}
+
 /// claude's own product features that would work outside kwnt, where the person can't see or
 /// undo them: its scheduler (cron, wake-ups, the `schedule`/`loop` skills, cloud routines), push
-/// notifications, and messaging other claude sessions. kwnt has its own routines and teammates.
+/// notifications, messaging other claude sessions, and its background watches (`Monitor`). kwnt
+/// has its own routines, follow-ups and teammates.
 pub const CLAUDE_DISALLOWED_TOOLS: &[&str] = &[
     "CronCreate",
     "CronDelete",
     "CronList",
     "ScheduleWakeup",
     "RemoteTrigger",
+    "Monitor",
     "PushNotification",
     "ListAgents",
     "SendMessage",
     "Skill(schedule)",
     "Skill(loop)",
+    // Its git worktrees: a bot works in its own folder. Goes with `mcp::own_folder`: change both or neither
+    "EnterWorktree",
+    "ExitWorktree",
 ];
 
 /// grok's own scheduler, for the same reason. Its subagents are already off (`--no-subagents`).
 /// Its WebFetch too: grok can't ask kwnt before fetching, so a fetch of kwnt's own API
 /// (`http://localhost:<port>/api/...`) would run without a card (see [`grok_builtin_rules`]).
-pub const GROK_DISALLOWED_TOOLS: &[&str] = &["SchedulerCreate", "SchedulerDelete", "SchedulerList", "WebFetch"];
+/// By tool id: that is what grok removes tools by. Checked on grok 1.0.62.
+pub const GROK_DISALLOWED_TOOLS: &[&str] = &["scheduler_create", "scheduler_delete", "scheduler_list", "web_fetch"];
 
 /// codex features kept off for the same reason: its local automations and its cross-session
 /// memories. `-c features.<name>=false` rather than `--disable`, which refuses names a later codex
 /// drops and would stop every turn.
 pub const CODEX_DISABLED_FEATURES: &[&str] = &["in_app_local_automation", "memories"];
 
+/// claude's second shell on Windows. kwant's bots run their commands in Git's bash, so it is off
+/// there, with Git installed or not. Goes with the hooks' form on Windows (`cli_hooks::settings`):
+/// change both or neither.
+const CLAUDE_POWERSHELL: &str = "PowerShell";
+
+/// Tells claude on Windows which bash is Git's (it also looks for one itself).
+const CLAUDE_BASH_ENV: &str = "CLAUDE_CODE_GIT_BASH_PATH";
+
+/// On Windows, Git's bash, when it is there: claude runs a bot's commands in it, as kwant's own
+/// shell does. `None` on other systems, where claude uses the system's bash.
+fn claude_bash() -> Option<std::path::PathBuf> {
+    #[cfg(windows)]
+    return crate::tools::shell::git_bash();
+    #[cfg(not(windows))]
+    None
+}
+
 /// One `--disallowedTools` value: claude reads a comma-separated list.
 pub fn claude_disallowed_args() -> [String; 2] {
-    ["--disallowedTools".into(), CLAUDE_DISALLOWED_TOOLS.join(",")]
+    claude_disallowed_on(cfg!(windows))
+}
+
+/// [`claude_disallowed_args`] on Windows or not, so both are tested everywhere.
+fn claude_disallowed_on(windows: bool) -> [String; 2] {
+    let more = windows.then_some(CLAUDE_POWERSHELL);
+    ["--disallowedTools".into(), CLAUDE_DISALLOWED_TOOLS.iter().copied().chain(more).collect::<Vec<_>>().join(",")]
+}
+
+/// The prompt's line for a claude turn with its own tools on a Windows computer without Git's bash:
+/// it has no shell, so the bot can tell the person what to install.
+fn no_shell_line(windows: bool, gits_bash: bool, own_tools: bool) -> String {
+    if !windows || gits_bash || !own_tools {
+        return String::new();
+    }
+    format!(
+        "\n\nThis computer has no shell for you yet, so you can't run commands (Bash); your other tools work. \
+When a step needs a command, tell the person: {}",
+        crate::tools::shell::GIT_MISSING
+    )
+}
+
+/// Whether the turn's bot can make files with its CLI's own tools, so it is told where its working
+/// files go: not one with no tools, a customer's, a turn that only reads or one whose plan waits.
+fn writes_files(input: &TurnInput) -> bool {
+    !input.no_tools && !input.read_only && input.plan_lock.is_none() && !input.mcp.as_ref().is_some_and(|c| c.kwnt_only)
 }
 
 pub fn grok_disallowed_args() -> [String; 2] {
@@ -574,8 +639,15 @@ pub const GROK_NO_TOOLS: &[&str] = &[
 
 /// grok's arguments for a no-tools turn, in place of [`grok_disallowed_args`].
 pub fn grok_no_tools_args() -> Vec<String> {
-    let all: Vec<&str> = GROK_DISALLOWED_TOOLS.iter().chain(GROK_NO_TOOLS).copied().collect();
-    vec!["--disallowed-tools".into(), all.join(","), "--disable-web-search".into()]
+    vec!["--disallowed-tools".into(), GROK_NO_TOOLS.join(","), "--disable-web-search".into()]
+}
+
+/// What a grok run shows of a name in `--disallowed-tools` that removed nothing, for the log:
+/// grok's own warning, or a tool of [`GROK_DISALLOWED_TOOLS`] that it `offered` all the same.
+fn grok_kept_tools(stderr: &str, offered: &[String]) -> Option<String> {
+    let warning = stderr.lines().find(|l| l.contains("--disallowed-tools") && l.contains("no tool"));
+    let kept = || GROK_DISALLOWED_TOOLS.iter().find(|t| offered.iter().any(|o| o == *t)).map(|t| format!("{t} is still offered"));
+    warning.map(|l| l.trim().to_string()).or_else(kept)
 }
 
 /// Why this driver won't run a no-tools turn, or `None` when it runs it with no tools. Only
@@ -644,7 +716,8 @@ pub fn plan_lock_refusal(tool_kind: &str, input: &TurnInput) -> Option<String> {
 /// codex's sandbox for a turn ([`codex_read_only_args`] aside): read-only for a plan-locked turn
 /// (#1880; codex exec has no approval hook, and its workspace-write sandbox always lets it write
 /// the whole folder, so the planning paths can't be its only writable place), else workspace-write
-/// when the bot's folder exists, else codex's own default.
+/// when the bot's folder exists, else codex's own default. A codex that can hold single files
+/// read-only in that folder gets [`super::codex_folder::start`] in place of workspace-write.
 pub fn codex_sandbox_args(input: &TurnInput) -> Vec<String> {
     if input.plan_lock.is_some() {
         vec!["--sandbox".into(), "read-only".into()]
@@ -769,7 +842,8 @@ fn codex_server_names(json: &[u8]) -> Result<Vec<String>, String> {
 pub(crate) fn claude_system_prompt(system_prompt: &str, input: &TurnInput) -> String {
     let folder = input.workspace_dir.as_deref().filter(|d| d.exists());
     let tools_block = match &input.mcp {
-        Some(ctx) => crate::mcp::builtin_tools::prompt_block(folder, ctx.approvals),
+        // A customer's turn has none of claude's own tools; other turns may refuse its Agent tool
+        Some(ctx) => crate::mcp::builtin_tools::prompt_block(folder, ctx.approvals, !ctx.kwnt_only && !ctx.approver.refuses_subagents()),
         None => String::new(),
     };
     format!("{system_prompt}{tools_block}{}", linked_block(input))
@@ -869,6 +943,8 @@ pub struct CliDriver {
     /// The user's grok home to take model settings and login from; `None` means `$GROK_HOME`
     /// or `~/.grok`. Only read, never written.
     pub grok_home: Option<std::path::PathBuf>,
+    /// Where the chats' temp folders are; `None` means [`super::work_files::root`].
+    pub work_root: Option<std::path::PathBuf>,
     /// Set when the turn runs on a `cli_home` profile: points the CLI at the profile's home and
     /// removes credential variables that would override its login.
     pub profile_env: Option<crate::profiles::CliEnv>,
@@ -880,6 +956,9 @@ pub struct CliDriver {
     /// instead of switched off. It runs in an empty temp folder with no MCP, every call that would
     /// ask is denied, and any tool call still stops the run. Only for [`HELD_CLIS`].
     pub tools_held: bool,
+    /// Where bots keep the programs they install for later, named in the prompt of a turn with a
+    /// shell here; `None` outside kwant's image (see [`super::programs`]).
+    pub programs: Option<std::path::PathBuf>,
 }
 
 /// Where and how a Claude turn runs isolated: "Run Claude inside the VM" is on, the computer is
@@ -908,10 +987,12 @@ impl CliDriver {
             cli_binary: bin,
             tool_kind: kind,
             grok_home: None,
+            work_root: None,
             profile_env: None,
             account: None,
             isolation: None,
             tools_held: false,
+            programs: super::programs::server_folder(crate::doctor::Platform::detect(), dirs::home_dir()),
         }
     }
 
@@ -968,6 +1049,17 @@ impl CliDriver {
         self
     }
 
+    /// The Claude home of the sign-in profile the turn runs on, if it runs on one.
+    fn profile_claude_home(&self) -> Option<std::path::PathBuf> {
+        let env = self.profile_env.as_ref()?;
+        env.set.iter().find(|(k, _)| k == "CLAUDE_CONFIG_DIR").map(|(_, v)| std::path::PathBuf::from(v))
+    }
+
+    /// Where claude keeps its files when it runs on this computer.
+    fn claude_home(&self) -> Option<std::path::PathBuf> {
+        self.profile_claude_home().or_else(|| crate::profiles::Engine::Claude.system_home())
+    }
+
     /// Arguments for a turn on this computer (not in the VM): the profile's overrides and, for
     /// Claude on a Mac, the local hardening ([`super::mac_local`]), as one `--settings` object.
     fn local_settings_args(&self, is_mac: bool) -> Vec<String> {
@@ -975,10 +1067,7 @@ impl CliDriver {
         if !super::mac_local::applies(is_mac, &self.tool_kind, false) {
             return args;
         }
-        let profile_home = self.profile_env.as_ref().and_then(|e| {
-            e.set.iter().find(|(k, _)| k == "CLAUDE_CONFIG_DIR").map(|(_, v)| std::path::PathBuf::from(v))
-        });
-        let Some(places) = super::mac_local::Places::here(profile_home) else {
+        let Some(places) = super::mac_local::Places::here(self.profile_claude_home()) else {
             tracing::warn!("no home folder: Claude runs without the Mac hardening");
             return args;
         };
@@ -1011,6 +1100,8 @@ enum GrokAuth {
 struct GrokLaunch<'a> {
     bin_path: &'a str,
     input: &'a TurnInput,
+    /// The chat's temp folder, which grok and its commands get as theirs.
+    work: Option<&'a WorkFolder>,
     args: Vec<String>,
     /// Goes in a file in the temp home, never in `args`: Linux refuses one of 131,072 bytes.
     prompt: &'a str,
@@ -1043,6 +1134,21 @@ struct GrokRun {
 }
 
 impl GrokRun {
+    fn as_empty(&self) -> super::grok::EmptyRun<'_> {
+        super::grok::EmptyRun {
+            stderr: &self.stderr,
+            errors: &self.errors,
+            stop_reason: self.stop_reason.as_deref(),
+            exit_code: self.exit_code,
+        }
+    }
+
+    /// The model declined the request, whether or not a part of an answer came first. An account
+    /// that is out or signed out isn't that: the turn can move on from it.
+    fn declined(&self) -> bool {
+        self.killed.is_none() && self.as_empty().declined() && refusal(&self.stderr).is_none()
+    }
+
     /// What makes this run unusable as a no-tools turn, if anything.
     /// A run that printed nothing has no reply to use and is judged by the usual failure path
     /// (a crash is a failed turn, not an engine that can't run with no tools).
@@ -1089,6 +1195,9 @@ impl CliDriver {
         cmd.env("BROWSER", "none");
         cmd.env("DISPLAY", "");
         cmd.env("GROK_HOME", home);
+        if let Some(work) = launch.work {
+            work.set_env(&mut cmd);
+        }
         for (key, value) in super::grok::ISOLATION_ENV {
             cmd.env(key, value);
         }
@@ -1246,6 +1355,9 @@ impl CliDriver {
         group.disarm();
         drop(home);
         run.stderr = stderr;
+        if let Some(what) = grok_kept_tools(&run.stderr, run.offered_tools.as_deref().unwrap_or_default()) {
+            tracing::warn!(cli = "grok", %what, "a tool kwnt removes wasn't removed");
+        }
         Ok(run)
     }
 
@@ -1286,6 +1398,7 @@ impl CliDriver {
         &self,
         bin_path: &str,
         input: &TurnInput,
+        work: Option<&WorkFolder>,
         mut args: Vec<String>,
         prompt: &str,
         event_tx: &mpsc::Sender<RuntimeEvent>,
@@ -1304,6 +1417,9 @@ impl CliDriver {
             .map(std::path::PathBuf::from)
             .or_else(|| user_home.map(|h| h.join("auth.json")))
             .filter(|p| p.is_file());
+        if !input.no_tools {
+            args.extend(grok_settings_rules(input.workspace_dir.as_deref()));
+        }
         let gateway = input
             .mcp
             .as_ref()
@@ -1328,6 +1444,7 @@ impl CliDriver {
         let launch = GrokLaunch {
             bin_path,
             input,
+            work,
             args,
             prompt,
             config,
@@ -1356,7 +1473,12 @@ impl CliDriver {
 
 /// A provider refusal (quota, auth) in a CLI's error output, if that's what stopped it.
 fn refusal(text: &str) -> Option<crate::profiles::ProviderFailure> {
-    let (class, retry_at) = crate::profiles::classify(None, text, chrono::Utc::now())?;
+    refusal_with_status(None, text)
+}
+
+/// [`refusal`], for a CLI that also reports the HTTP status of the answer that stopped it.
+fn refusal_with_status(status: Option<u16>, text: &str) -> Option<crate::profiles::ProviderFailure> {
+    let (class, retry_at) = crate::profiles::classify(status, text, chrono::Utc::now())?;
     class
         .fails_over()
         .then(|| crate::profiles::ProviderFailure {
@@ -1394,6 +1516,21 @@ fn codex_had_effects(stderr: &str) -> bool {
     })
 }
 
+/// The line of a grok run that ended because the model declined the request, as for any other model
+/// ([`super::api::declined_line`]). A part of an answer may be on screen; what is saved is the line alone.
+async fn declined_grok_reply(
+    input: &TurnInput,
+    run: &GrokRun,
+    event_tx: &mpsc::Sender<RuntimeEvent>,
+) -> String {
+    let facts = input.model.as_deref().map(|m| super::model_catalog::facts(Some(super::engines::EngineId::Grok), m));
+    let line = super::api::declined_line(facts.and_then(|f| f.name).unwrap_or("Grok"), run.tool_calls);
+    tracing::warn!(model = ?input.model, ran_tools = run.tool_calls, "grok declined the request");
+    let shown = if run.stdout.trim().is_empty() { line.clone() } else { format!("\n\n{line}") };
+    let _ = event_tx.send(RuntimeEvent::TextDelta(shown)).await;
+    line
+}
+
 /// Says why grok gave no reply, so the chat never shows an empty message.
 async fn empty_grok_reply(
     input: &TurnInput,
@@ -1414,15 +1551,7 @@ async fn empty_grok_reply(
     );
     let notice = match &run.killed {
         Some(line) => line.clone(),
-        None => super::grok::empty_reply_notice(
-            &super::grok::EmptyRun {
-                stderr: &run.stderr,
-                errors: &run.errors,
-                stop_reason: run.stop_reason.as_deref(),
-                exit_code: run.exit_code,
-            },
-            &secrets,
-        ),
+        None => super::grok::empty_reply_notice(&run.as_empty(), &secrets),
     };
     tracing::warn!(exit_code = ?run.exit_code, stop_reason = ?run.stop_reason, "grok gave no reply");
     let msg = format!("⚠️ [{}] {notice}", input.kwant.name);
@@ -1437,8 +1566,20 @@ const CLAUDE_LINE_MAX: usize = 16 * 1024 * 1024;
 const CLAUDE_PLAIN_MAX: usize = 8 * 1024 * 1024;
 /// Longest tool input shown on a claude tool call's `ToolCallPending`.
 const CLAUDE_SHOWN_ARGS_MAX: usize = 2000;
+/// A tool input too long to show: `shown`, its text, cut at `max`. One that names a file keeps that
+/// name beside the text, so it's still known which file the step changes.
+fn long_input(input: &serde_json::Value, shown: &str, max: usize) -> serde_json::Value {
+    let file = ["file_path", "notebook_path"].into_iter().find_map(|key| Some((key, input[key].as_str()?)));
+    match file.filter(|(_, path)| path.len() <= max / 4) {
+        Some((key, path)) => serde_json::json!({ key: path, "input": crate::mcp::truncate_text(shown, max / 2) }),
+        None => serde_json::Value::String(crate::mcp::truncate_text(shown, max)),
+    }
+}
+
 /// Turns on claude's task tools (Claude Code 2.1): checked in its 2.1.353 build, Dec 19 2026.
 pub const CLAUDE_TASK_TOOLS_ENV: &str = "CLAUDE_CODE_ENABLE_TODO_TOOLS";
+/// Each of claude's Bash calls starts in the bot's folder, wherever the last one went.
+pub const CLAUDE_STAY_IN_FOLDER_ENV: &str = "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR";
 /// Longest input kept on a plan tool's call (`TodoWrite`), so a long to-do list reaches the plan
 /// whole: 50 items of a 160-character text and active form, with room to spare.
 const CLAUDE_PLAN_ARGS_MAX: usize = 24_000;
@@ -1451,7 +1592,7 @@ const CLAUDE_PROGRESS_EVERY: Duration = Duration::from_secs(1);
 /// finishes, and `Progress` for anything else, so the turn's stall watchdog sees a claude that is still working and pauses while a tool
 /// (or its approval card) runs. Keeps the final `result` line for [`ClaudeResult::parse`].
 #[derive(Default)]
-struct ClaudeStream {
+pub(crate) struct ClaudeStream {
     /// Tool calls started and not yet finished, by `tool_use` id.
     running: std::collections::HashSet<String>,
     /// Tool calls already reported, so a repeated message isn't reported twice.
@@ -1525,7 +1666,7 @@ fn tool_result_text(content: &serde_json::Value) -> String {
 }
 
 impl ClaudeStream {
-    fn line(&mut self, line: &str, now: Instant) -> Vec<RuntimeEvent> {
+    pub(crate) fn line(&mut self, line: &str, now: Instant) -> Vec<RuntimeEvent> {
         let line = line.trim();
         if line.is_empty() {
             return Vec::new();
@@ -1631,7 +1772,7 @@ impl ClaudeStream {
                     }
                     let args = match b["input"].to_string() {
                         _ if plan_call && helper => serde_json::json!({}),
-                        shown if shown.len() > max => serde_json::Value::String(crate::mcp::truncate_text(&shown, max)),
+                        shown if shown.len() > max => long_input(&b["input"], &shown, max),
                         _ => b["input"].clone(),
                     };
                     if super::activity::opens_page(&name) {
@@ -1904,9 +2045,22 @@ struct ClaudeResult {
     /// Time the run spent waiting on the model, in ms (tools and approvals excluded).
     #[serde(default)]
     duration_api_ms: Option<u64>,
+    /// The HTTP status of the API answer that ended the run: a number, else null or not there
+    /// (claude 2.1.100 and older). Any other shape is let through, so it never costs the line.
+    #[serde(default)]
+    api_error_status: Option<serde_json::Value>,
 }
 
 impl ClaudeResult {
+    /// 401 when Anthropic refused this account's sign-in or key: claude's sentence for it changes
+    /// ("Failed to authenticate. API Error: 401 OAuth access token is invalid."), the number
+    /// doesn't. Only 401: a 403 can be about one model or organization, and the rest isn't a lost
+    /// sign-in, so those are still judged by their text alone.
+    fn refused_status(&self) -> Option<u16> {
+        let status = self.api_error_status.as_ref().and_then(serde_json::Value::as_u64);
+        (self.is_error && status == Some(401)).then_some(401)
+    }
+
     /// The result line of claude's JSON output, if it printed one.
     fn parse(stdout: &str) -> Option<Self> {
         stdout
@@ -2071,15 +2225,19 @@ impl Driver for CliDriver {
             }
         }
         let mut codex_out_file: Option<String> = None;
+        // Until this turn's codex is over (see `codex_folder`)
+        let mut codex_held = Vec::new();
         // What claude and codex read from stdin: Linux refuses a single argument of 128 KiB or
         // more, and a long chat's prompt can be longer
         let mut stdin_prompt: Option<String> = None;
+        // Claude's own copy of this turn (`session_files`): deleted when the turn ends, however it does
+        let mut session_files: Option<super::session_files::SessionFiles> = None;
         // Lives until the CLI exits; dropping it deletes the per-turn MCP config file.
         let mut _mcp_config: Option<crate::mcp::cli_config::ConfigFile> = None;
         // 21d: the curl config claude's repeat-guard hooks post through; lives as long as the CLI
         let mut repeat_hook: Option<crate::mcp::cli_config::ConfigFile> = None;
         // 26h D3: which hooks that config serves (claude's own tools; the bot's MCP tools' files)
-        let (mut builtins_hook, mut media_hook) = (false, false);
+        let (mut builtins_hook, mut servers_hook, mut media_hook) = (false, false, false);
         // Whether this computer's `--settings` already went in (claude: before its prompt)
         let mut settings_added = false;
 
@@ -2096,7 +2254,16 @@ impl Driver for CliDriver {
             "invoking local CLI"
         );
 
-        let mut system_prompt = input.format_system_prompt();
+        // The chat's own temp folder, held until this turn ends. A VM turn has the VM's
+        let work = match isolated {
+            None => WorkFolder::for_turn(&self.work_root.clone().unwrap_or_else(super::work_files::root), &input.thread_id),
+            Some(_) => None,
+        };
+        if let Some(work) = &work {
+            work.set_env(&mut cmd);
+        }
+        let work_block = work.as_ref().filter(|_| writes_files(&input)).map(WorkFolder::prompt_block).unwrap_or_default();
+        let mut system_prompt = input.format_system_prompt() + &work_block;
         let effective_prompt = plain_prompt(&self.tool_kind, build_cli_prompt(&input), &input, isolated.is_some());
 
         // Prevent CLI tools from spawning desktop browser windows on host
@@ -2112,7 +2279,8 @@ impl Driver for CliDriver {
                     (Some(_), false) => format!("\n\n{}", crate::server::plan_lock::READ_ONLY_NOTE),
                     _ => String::new(),
                 };
-                let full_prompt = format!("[System Context: {}{}{}]\n\n{}", system_prompt, linked_block(&input), locked_note, effective_prompt);
+                let programs = super::programs::block(self.programs.as_deref(), "codex", &input, false).await;
+                let full_prompt = format!("[System Context: {}{}{}{}]\n\n{}", system_prompt, linked_block(&input), programs, locked_note, effective_prompt);
                 // Fail closed: without the names, the user's own servers would run with no
                 // approval card (and despite a per-kwant opt-out). Same for a user server named
                 // like the gateway, which can't be switched off while the gateway uses its name.
@@ -2178,7 +2346,18 @@ impl Driver for CliDriver {
                     // codex exec has no approval hook: its sandbox keeps file writes (and shell
                     // commands' writes) inside the bot's working folder instead of read-only
                     // everywhere, and stops them all while the plan waits for the person (#1880)
-                    cmd.args(codex_sandbox_args(&input));
+                    let sandbox = codex_sandbox_args(&input);
+                    match input.workspace_dir.as_deref().filter(|_| sandbox.iter().any(|a| a == "workspace-write")) {
+                        // Not on Windows yet: nobody has seen codex's sandbox there take a profile
+                        Some(folder) if !cfg!(windows) && super::engines::codex_takes_profiles(&bin_path).await => {
+                            let start = super::codex_folder::start(folder, super::codex_folder::home(self.profile_env.as_ref()).as_deref());
+                            cmd.args(start.args);
+                            codex_held.extend(start.held);
+                        }
+                        _ => {
+                            cmd.args(sandbox);
+                        }
+                    }
                 }
                 if let Some(gateway) = input.mcp.as_ref().and_then(|c| c.gateway.as_ref()) {
                     cmd.env(crate::mcp::GATEWAY_TOKEN_ENV, &gateway.token);
@@ -2215,11 +2394,16 @@ impl Driver for CliDriver {
                     args.extend(grok_disallowed_args());
                 }
                 args.extend(["--rules".into(), system_prompt.clone()]);
-                let (text, tokens) = match self.run_grok(&bin_path, &input, args, &effective_prompt, &event_tx).await {
+                let mut is_error = false;
+                let (text, tokens) = match self.run_grok(&bin_path, &input, work.as_ref(), args, &effective_prompt, &event_tx).await {
                     Ok(run) if input.no_tools && run.no_tools_problem().is_some() => {
                         let what = run.no_tools_problem().unwrap_or_default();
                         tracing::warn!(cli = "grok", %what, "no-tools grok run stopped");
                         return Err(no_tools_broken("grok", &what));
+                    }
+                    Ok(run) if run.declined() => {
+                        is_error = true;
+                        (declined_grok_reply(&input, &run, &event_tx).await, run.stdout.len() / 4)
                     }
                     Ok(run) if run.stdout.trim().is_empty() && !run.tool_calls => {
                         match refusal(&format!("{}\n{}", run.errors.join("\n"), run.stderr)) {
@@ -2260,6 +2444,7 @@ impl Driver for CliDriver {
                     text,
                     reasoning: Some(self.executed_via(effort)),
                     tokens_used: tokens,
+                    is_error,
                     ..Default::default()
                 });
             }
@@ -2274,9 +2459,19 @@ impl Driver for CliDriver {
                 // config) would approve Bash itself and never ask kwnt, so no card and no record.
                 // A held run (no-tools-unblocks L4) denies every call that would ask instead
                 cmd.arg("--permission-mode").arg(if held { CLAUDE_HELD_PERMISSION_MODE } else { "default" });
+                if self.tool_kind == "claude" {
+                    let home = match &isolated {
+                        Some(t) => Some(t.claude_home()),
+                        None => self.claude_home(),
+                    };
+                    session_files = home.map(super::session_files::SessionFiles::new);
+                    if let Some(files) = &session_files {
+                        cmd.args(files.args());
+                    }
+                }
                 // Each Bash call starts in the bot's folder, so a `cd` kwnt approved once doesn't
                 // carry later commands somewhere "Ask only when risky" never judged
-                cmd.env("CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR", "1");
+                cmd.env(CLAUDE_STAY_IN_FOLDER_ENV, "1");
                 // Work transparency: claude's task tools (TaskCreate, TaskUpdate, TaskList,
                 // TaskGet) keep its plan one task per call, and kwnt shows it (`task_tools`).
                 // Tracking only, like TodoWrite; deferred, so the tool list grows ~26 tokens
@@ -2292,6 +2487,13 @@ impl Driver for CliDriver {
                 }
                 // kwnt's routines and teammates, never claude's own scheduler or sessions
                 cmd.args(claude_disallowed_args());
+                // The bash kwant found, so both use the same one. A VM turn has the VM's own
+                let gits_bash = if isolated.is_none() { claude_bash() } else { None };
+                if let Some(bash) = &gits_bash {
+                    cmd.env(CLAUDE_BASH_ENV, bash);
+                }
+                let own_tools = !input.no_tools && !input.mcp.as_ref().is_some_and(|c| c.kwnt_only);
+                let no_shell = no_shell_line(cfg!(windows) && isolated.is_none(), gits_bash.is_some(), own_tools);
                 if input.no_tools || input.mcp.as_ref().is_some_and(|c| c.kwnt_only) {
                     // No built-in tools or skills; no MCP server either, as `input.mcp` is None.
                     // B1: a customer's turn keeps only kwnt's own servers (`--strict-mcp-config`
@@ -2301,6 +2503,13 @@ impl Driver for CliDriver {
                 if let Some(ctx) = &input.mcp {
                     // Isolated: the config lives where the container sees it, and lists only
                     // kwnt's own endpoints (through the broker); the bot's other servers stay off
+                    // A sign-in kwnt added is asked for by a helper, so it can be renewed while the turn
+                    // runs. Where that can't work, the header is written as it is now
+                    let mut helper = crate::mcp::sign_in::helper_binary()
+                        .filter(|_| isolated.is_none() && ctx.sign_ins.is_some() && self.tool_kind == "claude");
+                    if helper.is_some() && !super::engines::claude_takes_header_helper(&bin_path).await {
+                        helper = None;
+                    }
                     let written = match isolated.as_mut() {
                         Some(t) => t.write_mcp_config(ctx).map(|(path, dropped)| {
                             if !dropped.is_empty() {
@@ -2308,7 +2517,7 @@ impl Driver for CliDriver {
                             }
                             (std::ffi::OsString::from(path), None, dropped)
                         }),
-                        None => crate::mcp::cli_config::write_claude_config(ctx)
+                        None => crate::mcp::cli_config::write_claude_config_with(ctx, helper)
                             .map(|file| (file.path.clone().into_os_string(), Some(file), Vec::new())),
                     };
                     match written {
@@ -2347,6 +2556,8 @@ impl Driver for CliDriver {
                                 && ctx.media.is_some()
                                 && ctx.servers.iter().any(|s| crate::mcp::cli_hooks::saves_media_for(&s.name));
                             media_hook = media;
+                            // Before those servers' tools claude also hears whether to ask kwnt
+                            servers_hook = ctx.servers.iter().any(|s| crate::mcp::cli_hooks::saves_media_for(&s.name));
                             builtins_hook = builtins;
                             // B2a: linked folders, on this computer only (a VM turn can't see them)
                             if file.is_some() && builtins {
@@ -2366,14 +2577,19 @@ impl Driver for CliDriver {
                             let mut bare = input.clone();
                             bare.drop_app_tools();
                             bare.mcp = None;
-                            system_prompt = bare.format_system_prompt();
+                            system_prompt = bare.format_system_prompt() + &work_block;
                             let _ = event_tx
                                 .send(RuntimeEvent::ThinkingDelta("MCP tools are unavailable this turn (config file error).".into()))
                                 .await;
                         }
                     }
                 }
-                cmd.arg("--append-system-prompt").arg(claude_system_prompt(&system_prompt, &input));
+                // Without the turn's MCP config kwant can't be asked, so claude's shell is refused
+                let programs = match &_mcp_config {
+                    Some(_) => super::programs::block(self.programs.as_deref(), &self.tool_kind, &input, isolated.is_some()).await,
+                    None => String::new(),
+                };
+                cmd.arg("--append-system-prompt").arg(format!("{}{no_shell}{programs}", claude_system_prompt(&system_prompt, &input)));
                 // JSON lines as claude works, ending in one result that tells a usage limit or
                 // sign-out apart from a reply; partial messages keep a long answer from looking stalled
                 cmd.arg("--output-format").arg("stream-json").arg("--verbose").arg("--include-partial-messages");
@@ -2381,9 +2597,11 @@ impl Driver for CliDriver {
                 // and any prompt after it (QA 21d round 3)
                 if isolated.is_none() {
                     let mut settings = self.local_settings_args(cfg!(target_os = "macos"));
+                    // Here too: the `env` in the person's own claude settings beats the environment
+                    super::mac_local::merge_settings_arg(&mut settings, serde_json::json!({ "env": { CLAUDE_STAY_IN_FOLDER_ENV: "1" } }));
                     if let Some(hook) = &repeat_hook {
                         // 21d: in the same one `--settings`, joined with any hooks already there
-                        super::mac_local::merge_settings_arg(&mut settings, crate::mcp::cli_hooks::settings(&hook.path, builtins_hook, media_hook));
+                        super::mac_local::merge_settings_arg(&mut settings, crate::mcp::cli_hooks::settings(&hook.path, builtins_hook, servers_hook, media_hook));
                     }
                     cmd.args(settings);
                     settings_added = true;
@@ -2459,6 +2677,9 @@ impl Driver for CliDriver {
                 group.disarm();
                 // Something the CLI left running may still hold its stdin open, unread
                 drop(feed);
+                if let Some(files) = session_files.take() {
+                    files.clear().await;
+                }
                 if input.no_tools {
                     let problem = if is_codex {
                         codex_stream.used_tools().then(|| "used a tool".to_string())
@@ -2518,7 +2739,7 @@ impl Driver for CliDriver {
                             // the CLI flagged it as an error: it is never the reply
                             let bare_limit = crate::profiles::classify::is_limit_line(&result.result);
                             if (result.is_error && result.num_turns <= 1) || bare_limit {
-                                if let Some(failure) = refusal(&result.result) {
+                                if let Some(failure) = refusal_with_status(result.refused_status(), &result.result) {
                                     return Ok(TurnOutput::refused(failure).with_usage(rate_limits));
                                 }
                             }
@@ -3137,6 +3358,13 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
         let RuntimeEvent::ToolCallPending { args, .. } = &events[0] else { panic!("{events:?}") };
         assert!(args.as_str().is_some_and(|a| a.len() < 2100 && a.ends_with("[truncated]")), "{args}");
 
+        // A file's name stays, whole
+        let call = serde_json::json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"f","name":"Write","input":{"content": "x".repeat(10_000), "file_path": "/w/report.md"}}]}});
+        let events = s.line(&call.to_string(), Instant::now());
+        let RuntimeEvent::ToolCallPending { args, .. } = &events[0] else { panic!("{events:?}") };
+        assert_eq!(args["file_path"], "/w/report.md");
+        assert!(args.to_string().len() < 2100 && args["input"].as_str().is_some_and(|a| a.ends_with("[truncated]")), "{args}");
+
         // An older claude that prints plain text: the text is the reply
         let mut old = ClaudeStream::default();
         old.line("hello", Instant::now());
@@ -3397,19 +3625,61 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
         assert_eq!(grok_edit_rules(Some(tmp.path()), None), grok_builtin_rules(Some(tmp.path())));
     }
 
+    /// grok-works-in-any-folder: grok reads `[x]` as a pattern and splits a rule at a comma. The
+    /// rules here were tried on grok 1.0.62.
+    #[test]
+    fn grok_may_edit_in_a_folder_with_any_name_and_not_beside_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = format!("{}{}", tmp.path().canonicalize().unwrap().display(), std::path::MAIN_SEPARATOR);
+        for (name, allowed, denied) in [
+            ("shop (old)", "shop (old\\)", &[][..]),
+            ("site [x]", "site [[]x]", &[]),
+            ("Shop, new", "Shop[+--] new", &["Shop[+-] new"]),
+            ("a,b [x],{c}", "a[+--]b [[]x][+--][{]c[}]", &["a[+-]b [[]x][+--][{]c[}]", "a[+--]b [[]x][+-][{]c[}]"]),
+        ] {
+            let folder = tmp.path().join(name);
+            std::fs::create_dir(&folder).unwrap();
+            let both = |verb: &str, glob: &str| ["Edit", "Write"].map(|tool| [verb.to_string(), format!("{tool}({real}{glob}/**)")]).concat();
+            let want: Vec<String> = both("--allow", allowed).into_iter().chain(denied.iter().flat_map(|glob| both("--deny", glob))).collect();
+            assert_eq!(grok_builtin_rules(Some(&folder)), want, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_comma_in_a_planning_path_doesnt_stop_grok() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().canonicalize().unwrap().display().to_string();
+        let rules = grok_edit_rules(Some(tmp.path()), Some(&["plans, new/".to_string()][..]));
+        let want = [("--allow", "[+--]"), ("--deny", "[+-]")]
+            .map(|(verb, comma)| ["Edit", "Write"].map(|tool| [verb.to_string(), format!("{tool}({real}/plans{comma} new/**)")]).concat());
+        assert_eq!(rules, want.concat());
+    }
+
+    #[test]
+    fn a_grok_name_that_removed_nothing_is_noticed() {
+        let offered = |tools: &[&str]| tools.iter().map(|t| t.to_string()).collect::<Vec<_>>();
+        let warning = "warning: --disallowed-tools \"OldName\" names no tool, so it removes nothing";
+        assert_eq!(grok_kept_tools(&format!("starting\n{warning}\n"), &[]).as_deref(), Some(warning));
+        let several = "warning: --disallowed-tools \"OldName\", \"Older\" name no tool, so they remove nothing";
+        assert_eq!(grok_kept_tools(several, &offered(&["read_file"])).as_deref(), Some(several));
+        let kept = grok_kept_tools("", &offered(&["read_file", "web_fetch"]));
+        assert_eq!(kept.as_deref(), Some("web_fetch is still offered"), "also when grok says nothing");
+        assert_eq!(grok_kept_tools("error: no tool answered", &offered(&["read_file", "grep"])), None);
+    }
+
     #[test]
     fn engine_schedulers_and_sessions_are_switched_off() {
         let [flag, list] = claude_disallowed_args();
         assert_eq!(flag, "--disallowedTools");
         let tools: Vec<&str> = list.split(',').collect();
-        for tool in ["CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "RemoteTrigger", "PushNotification", "Skill(schedule)", "Skill(loop)"] {
+        for tool in ["CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "RemoteTrigger", "Monitor", "PushNotification", "Skill(schedule)", "Skill(loop)"] {
             assert!(tools.contains(&tool), "{tool} missing from {list}");
         }
         // kwnt's own tools and claude's lookups stay usable
         assert!(!tools.iter().any(|t| t.starts_with("mcp__") || ["WebSearch", "WebFetch", "Read"].contains(t)));
 
         // grok's WebFetch would read kwnt's own API with no card, so it is removed
-        assert_eq!(grok_disallowed_args(), ["--disallowed-tools", "SchedulerCreate,SchedulerDelete,SchedulerList,WebFetch"]);
+        assert_eq!(grok_disallowed_args(), ["--disallowed-tools", "scheduler_create,scheduler_delete,scheduler_list,web_fetch"]);
 
         let codex = codex_feature_args();
         assert_eq!(codex, ["-c", "features.in_app_local_automation=false", "-c", "features.memories=false"]);
@@ -3417,6 +3687,39 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             let table: toml::Table = pair.parse().unwrap();
             assert_eq!(table["features"].as_table().unwrap().values().next(), Some(&toml::Value::Boolean(false)), "{pair}");
         }
+    }
+
+    #[test]
+    fn claude_starts_no_worktree_of_its_own() {
+        for windows in [false, true] {
+            let [_, list] = claude_disallowed_on(windows);
+            let off: Vec<&str> = list.split(',').collect();
+            assert!(off.contains(&"EnterWorktree") && off.contains(&"ExitWorktree"), "{list}");
+            // Helpers stay
+            assert!(!off.iter().any(|t| ["Bash", "Task", "Agent", "Workflow"].contains(t)), "{list}");
+        }
+    }
+
+    #[test]
+    fn claude_runs_commands_in_bash_only_on_windows_too() {
+        let off = |windows: bool| claude_disallowed_on(windows)[1].split(',').map(str::to_string).collect::<Vec<_>>();
+        assert!(off(true).contains(&"PowerShell".to_string()), "with Git's bash or without");
+        assert_eq!(off(false), CLAUDE_DISALLOWED_TOOLS, "Linux and Mac: as before");
+        assert!(!off(true).contains(&"Bash".to_string()));
+        for tool in CLAUDE_DISALLOWED_TOOLS {
+            assert!(off(true).contains(&tool.to_string()), "{tool}");
+        }
+        assert_eq!(claude_disallowed_args(), claude_disallowed_on(cfg!(windows)));
+        assert!(cfg!(windows) || claude_bash().is_none());
+    }
+
+    #[test]
+    fn a_claude_bot_without_gits_bash_can_say_what_to_install() {
+        let line = no_shell_line(true, false, true);
+        assert!(line.contains(crate::tools::shell::GIT_MISSING), "{line}");
+        assert_eq!(no_shell_line(true, true, true), "", "Git's bash is there");
+        assert_eq!(no_shell_line(false, false, true), "", "Linux, Mac and a VM have their own bash");
+        assert_eq!(no_shell_line(true, false, false), "", "a turn without claude's own tools");
     }
 
     #[test]
@@ -3554,6 +3857,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             fresh_eyes: false,
             expects: String::new(),
             plan_lock: None,
+            prompt_message: None,
         };
 
         let result = build_cli_prompt(&input);
@@ -3679,6 +3983,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             fresh_eyes: false,
             expects: String::new(),
             plan_lock: None,
+            prompt_message: None,
         };
 
         let result = build_cli_prompt(&input);
@@ -3735,6 +4040,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
                 fresh_eyes: false,
                 expects: String::new(),
                 plan_lock: None,
+                prompt_message: None,
             }
         }
 
@@ -3750,6 +4056,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
                 records: Default::default(),
                 kwnt_only: false,
                 media: None,
+                sign_ins: None,
             }
         }
 
@@ -3818,6 +4125,45 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
                 let out = self.driver().stream_turn(input, tx).await;
                 drain.await.unwrap();
                 out
+            }
+        }
+
+        /// a-chats-temp-folder: every CLI and what it starts get the chat's own temp folder, and a
+        /// bot that can make files is told to use it (`TMPDIR` alone doesn't stop a `/tmp/<name>`)
+        #[tokio::test]
+        async fn every_cli_gets_the_chats_own_temp_folder() {
+            const TEMP: &str = "printf '%s' \"${TMPDIR:-unset}\" > {dir}/temp";
+            let fake = |kind: &str| match kind {
+                "claude" => Fake::new("claude", &format!("{TEMP}\n{RECORD}\n{READ_PROMPT}\necho '{CLAUDE_INIT_EMPTY}'\necho '{CLAUDE_RESULT}'")),
+                "grok" => grok_reading_its_prompt(TEMP),
+                _ => fake_codex(TEMP),
+            };
+            // Its own root: the running kwant's data folder, which names the usual one, is another test's to change
+            let tmp = tempfile::tempdir().unwrap();
+            let root = &tmp.path().join("kwnt-work-1a2b3c4d");
+            let run = |kind: &'static str, input: TurnInput| async move {
+                let fake = fake(kind);
+                let (tx, mut rx) = mpsc::channel(256);
+                let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
+                let driver = CliDriver { work_root: Some(root.clone()), ..fake.driver() };
+                driver.stream_turn(input, tx).await.unwrap_or_else(|e| panic!("{kind}: {e}"));
+                drain.await.unwrap();
+                let told = format!("{}\n{}", fake.argv().join("\n"), fake.prompt());
+                (PathBuf::from(std::fs::read_to_string(fake.path("temp")).unwrap()), told)
+            };
+            for kind in ["claude", "codex", "grok"] {
+                let chat = |id: &str| TurnInput { thread_id: id.into(), ..turn(false) };
+                let (temp, told) = run(kind, chat("one")).await;
+                assert!(temp.is_dir() && temp.parent() == Some(root.as_path()), "{kind}: {temp:?}");
+                assert!(told.contains(&format!("use {} instead", temp.display())), "{kind} is told: {told}");
+                assert_eq!(run(kind, chat("one")).await.0, temp, "{kind}: the chat's next turn");
+                assert_ne!(run(kind, chat("two")).await.0, temp, "{kind}: another chat's");
+                // Nothing to tell a bot that has no tools; and no chat, no folder
+                let (same, told) = run(kind, TurnInput { thread_id: "one".into(), ..turn(true) }).await;
+                assert_eq!(same, temp, "{kind}");
+                assert!(!told.contains("[Working files]"), "{kind}: {told}");
+                let (none, told) = run(kind, turn(false)).await;
+                assert!(!none.starts_with(root) && !told.contains("[Working files]"), "{kind}: {none:?}");
             }
         }
 
@@ -3891,20 +4237,124 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             assert_eq!(one("grok", false, true), Vec::<String>::new());
         }
 
-        /// The flag reaches the CLI: on macOS the fake claude sees one `--settings` with the deny
-        /// rules; elsewhere it sees none (no profile)
+        /// The flag reaches the CLI: the fake claude sees one `--settings`, on macOS with the deny
+        /// rules
         #[tokio::test]
         async fn the_hardening_reaches_claudes_command_line_on_a_mac_only() {
             let fake = Fake::new("claude", &format!("{RECORD}\necho '{CLAUDE_RESULT}'"));
             fake.run(turn(false)).await.unwrap();
             let argv = fake.argv();
             let settings: Vec<&String> = argv.windows(2).filter(|w| w[0] == "--settings").map(|w| &w[1]).collect();
+            assert_eq!(settings.len(), 1, "{argv:?}");
             if cfg!(target_os = "macos") {
-                assert_eq!(settings.len(), 1, "{argv:?}");
                 assert!(settings[0].contains("\"deny\"") && settings[0].contains(".claude/**"), "{argv:?}");
             } else {
-                assert!(settings.is_empty(), "{argv:?}");
+                assert!(!settings[0].contains("\"deny\""), "{argv:?}");
             }
+        }
+
+        /// Every claude turn on this computer hands over the folder switch in its one `--settings`,
+        /// with or without hooks and tools; a profile's overrides and the hooks stay in it.
+        #[tokio::test]
+        async fn every_claude_turn_here_stays_in_the_bots_folder() {
+            let (cfg, profile) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let with_mcp = |kwnt_only: bool| TurnInput {
+                mcp: Some(crate::mcp::McpTurnContext {
+                    permission_url: Some("http://127.0.0.1:8790/api/mcp/permission/tokTOK123".into()),
+                    kwnt_only,
+                    ..mcp_context(cfg.path())
+                }),
+                ..turn(false)
+            };
+            for (name, input, hooks) in [
+                ("with hooks", with_mcp(false), true),
+                ("no MCP", turn(false), false),
+                ("a customer's", with_mcp(true), false),
+                ("no tools", turn(true), false),
+            ] {
+                for with_profile in [false, true] {
+                    let fake = Fake::new("claude", &format!("{RECORD}\necho '{CLAUDE_INIT_EMPTY}'\necho '{CLAUDE_RESULT}'"));
+                    let mut driver = fake.driver();
+                    if with_profile {
+                        driver = driver.with_profile_home(crate::profiles::Engine::Claude, profile.path().to_path_buf());
+                    }
+                    let (tx, mut rx) = mpsc::channel(256);
+                    let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
+                    // Only the command line counts here, not what each kind of turn makes of the reply
+                    let _ = driver.stream_turn(input.clone(), tx).await;
+                    drain.await.unwrap();
+                    let argv = fake.argv();
+                    let settings: Vec<&String> = argv.windows(2).filter(|w| w[0] == "--settings").map(|w| &w[1]).collect();
+                    assert_eq!(settings.len(), 1, "{name}: {argv:?}");
+                    let v: serde_json::Value = serde_json::from_str(settings[0]).unwrap();
+                    assert_eq!(v["env"][CLAUDE_STAY_IN_FOLDER_ENV], "1", "{name}: {v}");
+                    assert_eq!(v["env"].get("ANTHROPIC_BASE_URL").is_some(), with_profile, "{name}, the profile's overrides: {v}");
+                    assert_eq!(v["hooks"]["PreToolUse"].is_array(), hooks, "{name}: {v}");
+                }
+            }
+        }
+
+        /// A claude (or other CLI) that leaves a session file, tool output and a plan in its home,
+        /// under the id it was given or one of its own (`own-id`), then runs `end`.
+        fn keeps_sessions(kind: &'static str, end: &str) -> Fake {
+            let body = r#"
+                id=own-id; prev=
+                for a in "$@"; do [ "$prev" = --session-id ] && id=$a; prev=$a; done
+                h={dir}/home
+                mkdir -p "$h/projects/-w/$id/tool-results" "$h/tasks/$id"
+                echo said > "$h/projects/-w/$id.jsonl"; echo long > "$h/projects/-w/$id/tool-results/a.txt"; echo plan > "$h/tasks/$id/1.json"
+                echo "$id" >> {dir}/ids
+            "#;
+            Fake::new(kind, &format!("{RECORD}\n{READ_PROMPT}\n{body}\n{end}"))
+        }
+
+        /// claude-keeps-no-session-files: claude's own copy of the turn goes when the turn ends,
+        /// after a reply, an error result or a crash; a session that was there before stays
+        #[tokio::test]
+        async fn a_claude_turn_leaves_no_session_files_however_it_ends() {
+            let error = r#"echo '{"type":"result","is_error":true,"num_turns":2,"result":"API Error: 400"}'"#;
+            let reply = format!("echo '{CLAUDE_RESULT}'");
+            for end in [reply.as_str(), error, "exit 3"] {
+                let fake = keeps_sessions("claude", end);
+                let home = fake.path("home");
+                std::fs::create_dir_all(home.join("projects/-w")).unwrap();
+                std::fs::write(home.join("projects/-w/mine.jsonl"), "mine").unwrap();
+                let driver = fake.driver().with_profile_home(crate::profiles::Engine::Claude, home.clone());
+                let (tx, mut rx) = mpsc::channel(256);
+                let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
+                let _ = driver.stream_turn(turn(false), tx).await;
+                drain.await.unwrap();
+                assert!(fake.path("ids").exists(), "it ran and wrote its files: {end}");
+                let left = |d: &str| -> Vec<_> { std::fs::read_dir(home.join(d)).unwrap().flatten().map(|e| e.file_name()).collect() };
+                assert_eq!(left("projects/-w"), ["mine.jsonl"], "{end}");
+                assert!(left("tasks").is_empty(), "{end}: {:?}", left("tasks"));
+            }
+        }
+
+        /// Each claude run gets an id of its own. Never `--no-session-persistence`: with it claude
+        /// 2.1.358 saves a connected tool's files where kwnt can't find them
+        #[tokio::test]
+        async fn each_claude_run_gets_a_session_id_of_its_own() {
+            let mut ids = std::collections::HashSet::new();
+            for _ in 0..2 {
+                let fake = Fake::new("claude", &format!("{RECORD}\necho '{CLAUDE_RESULT}'"));
+                fake.run(turn(false)).await.unwrap();
+                let argv = fake.argv();
+                let at = argv.iter().position(|a| a == "--session-id").unwrap_or_else(|| panic!("no session id: {argv:?}"));
+                assert!(uuid::Uuid::parse_str(&argv[at + 1]).is_ok(), "{argv:?}");
+                assert!(!argv.iter().any(|a| a == "--no-session-persistence"), "{argv:?}");
+                ids.insert(argv[at + 1].clone());
+            }
+            assert_eq!(ids.len(), 2, "{ids:?}");
+        }
+
+        /// Another CLI started the same way may not know the option, and its files are its own
+        #[tokio::test]
+        async fn another_cli_gets_no_session_id_and_keeps_its_files() {
+            let fake = keeps_sessions("other", "echo hello");
+            fake.run(turn(false)).await.unwrap();
+            assert!(!fake.argv().iter().any(|a| a == "--session-id"), "{:?}", fake.argv());
+            assert!(fake.path("home/projects/-w/own-id.jsonl").exists());
         }
 
         /// 21d: a claude turn with kwnt's tools gets the repeat guard's three hooks in its one
@@ -4067,6 +4517,21 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             assert!(!argv.iter().any(|a| a == "--tools" || a == "--disable-slash-commands"), "{argv:?}");
         }
 
+        /// short-claude-limit-isnt-out-of-usage: Claude Code's words for a short rate limit contain
+        /// "usage limit". On the first call and after a tool, they are the turn's error, never a
+        /// refusal that marks the account.
+        #[tokio::test]
+        async fn a_short_rate_limit_is_the_turns_error_not_a_refusal() {
+            let said = "API Error: Server is temporarily limiting requests (not your usage limit) · This request would exceed your rate limit.";
+            for turns in [1, 2] {
+                let line = serde_json::json!({"type": "result", "subtype": "success", "is_error": true, "num_turns": turns, "api_error_status": 429, "result": said});
+                let fake = Fake::new("claude", &format!("printf '%s\\n' '{line}'\nexit 1"));
+                let out = fake.run(turn(false)).await.unwrap();
+                assert_eq!(out.failure, None, "num_turns {turns}");
+                assert_eq!((out.text.as_str(), out.is_error), (said, true), "num_turns {turns}");
+            }
+        }
+
         /// A result Claude flags as an error after it did something (so no refusal to move on
         /// from) comes back as text, flagged: a caller can tell it from a reply (#513 S-2)
         #[tokio::test]
@@ -4100,6 +4565,83 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
                 assert!(at > started && at <= chrono::Utc::now() + chrono::Duration::hours(24), "{at}");
                 assert_eq!(at.format("%H:%M:%S").to_string(), "21:00:00", "{at}");
             }
+        }
+
+        /// claude-401-is-signed-out: what Claude Code 2.1.358 answers when its sign-in is refused.
+        const CLAUDE_401: &str = "Failed to authenticate. API Error: 401 OAuth access token is invalid.";
+
+        /// A claude that prints `before`, then ends with an error result as the real one does, exit 1.
+        /// `status` is the JSON of `api_error_status`, `None` for a claude that doesn't have it.
+        async fn claude_error(before: &str, turns: u32, status: Option<&str>, said: &str) -> TurnOutput {
+            let mut line = serde_json::json!({"type": "result", "subtype": "success", "is_error": true, "num_turns": turns, "result": said});
+            if let Some(status) = status {
+                line["api_error_status"] = serde_json::from_str(status).unwrap();
+            }
+            let fake = Fake::new("claude", &format!("{before}\nprintf '%s\\n' '{line}'\nexit 1"));
+            fake.run(turn(false)).await.unwrap()
+        }
+
+        #[tokio::test]
+        async fn a_401_from_claude_is_a_lost_sign_in_whatever_it_says() {
+            for said in [CLAUDE_401, "Failed to authenticate. API Error: 401 OAuth token has been revoked.", "Words of a later claude."] {
+                let out = claude_error("", 1, Some("401"), said).await;
+                let failure = out.failure.unwrap_or_else(|| panic!("replied {:?}", out.text));
+                assert_eq!((failure.class, failure.retry_at), (crate::profiles::FailClass::Auth, None), "{said}");
+                assert_eq!(failure.detail, said);
+                assert!(out.text.is_empty(), "{:?}", out.text);
+            }
+        }
+
+        /// Guard: a refused key and a claude without the number are known by their words, as before.
+        #[tokio::test]
+        async fn a_refusal_claude_names_in_words_is_still_one() {
+            // 2.1.100 and older: no number, but the API's whole answer
+            let older = r#"Failed to authenticate. API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"OAuth access token is invalid."}}"#;
+            let key = "Invalid API key · Fix external API key";
+            for (status, said) in [(None, older), (Some("401"), key), (None, key), (Some("null"), "Not logged in · Please run /login")] {
+                let failure = claude_error("", 1, status, said).await.failure.unwrap_or_else(|| panic!("{said}"));
+                assert_eq!((failure.class, failure.detail.as_str()), (crate::profiles::FailClass::Auth, said));
+            }
+        }
+
+        /// Guard: only a 401 counts. Every other number changes nothing: the words decide, as before.
+        #[tokio::test]
+        async fn another_status_from_claude_changes_nothing() {
+            let seen = |out: TurnOutput| (out.failure.map(|f| f.class), out.text, out.is_error);
+            for (status, said) in [
+                ("403", "API Error: 403 Your organization does not have access to this model."),
+                ("429", "API Error: Server is temporarily limiting requests (not your usage limit) · This request would exceed your rate limit."),
+                ("500", "API Error: 500 Internal server error. This is a server-side issue, usually temporary — try again in a moment."),
+                ("529", "API Error: 529 Overloaded. This is a server-side issue, usually temporary — try again in a moment."),
+                // A shape claude doesn't have today doesn't cost the line
+                (r#"{"code":401}"#, "boom"),
+            ] {
+                let with = seen(claude_error("", 1, Some(status), said).await);
+                assert_eq!(with, seen(claude_error("", 1, None, said).await), "{status}");
+                assert_ne!(with.0, Some(crate::profiles::FailClass::Auth), "{status}");
+            }
+            // The words of a 401 alone aren't one: a tool's error can say them too
+            for status in [None, Some("null")] {
+                assert_eq!(seen(claude_error("", 1, status, CLAUDE_401).await), (None, CLAUDE_401.to_string(), true));
+            }
+        }
+
+        /// Guard: a 401 after claude used a tool stays this turn's error, so nothing runs it again.
+        /// So does a tool's own 401 in a turn that claude finished.
+        #[tokio::test]
+        async fn a_401_after_or_from_a_tool_is_no_refused_turn() {
+            let call = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_1","name":"Bash","input":{"command":"ls"}}]}}"#;
+            let answer = |error: bool, text: &str| {
+                serde_json::json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "tu_1", "is_error": error, "content": text}]}})
+            };
+            let out = claude_error(&format!("echo '{call}'\necho '{}'", answer(false, "a.txt")), 2, Some("401"), CLAUDE_401).await;
+            assert_eq!(out.failure, None);
+            assert_eq!((out.text.as_str(), out.is_error), (CLAUDE_401, true));
+
+            let done = r#"{"type":"result","subtype":"success","is_error":false,"num_turns":2,"api_error_status":null,"result":"The calendar said 401: failed to authenticate."}"#;
+            let fake = Fake::new("claude", &format!("echo '{call}'\necho '{}'\necho '{done}'", answer(true, "401 Unauthorized: failed to authenticate")));
+            let out = fake.run(turn(false)).await.unwrap();
+            assert_eq!((out.failure, out.text.as_str(), out.is_error), (None, "The calendar said 401: failed to authenticate.", false));
         }
 
         #[tokio::test]
@@ -4544,6 +5086,26 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             assert_eq!(codex_sandbox_args(&locked(&[])), ["--sandbox", "read-only"], "kwant default: no planning paths");
         }
 
+        /// Its folder's settings folders are there while it runs, and gone after it.
+        #[cfg(not(windows))]
+        #[tokio::test]
+        async fn a_writing_codex_turn_holds_the_settings_folders_and_an_older_codex_starts_as_before() {
+            for (version, profiles) in [("0.162.1", true), ("0.130.0", false)] {
+                let fake = fake_codex(&format!("[ \"$1\" = --version ] && echo 'codex-cli {version}'\nls -A > {{dir}}/seen"));
+                let folder = tempfile::tempdir().unwrap();
+                let mut input = turn(false);
+                input.workspace_dir = Some(folder.path().to_path_buf());
+                fake.run(input).await.expect("the turn runs");
+                let argv = fake.argv();
+                assert_eq!(has_pair(&argv, "-c", "default_permissions=\"kwnt_turn\""), profiles, "{argv:?}");
+                // codex drops the profile without a word when it is given --sandbox too
+                assert_eq!(argv.iter().any(|a| a == "--sandbox"), !profiles, "{argv:?}");
+                let seen = std::fs::read_to_string(fake.path("seen")).unwrap();
+                assert_eq!(seen.lines().any(|l| l == ".claude"), profiles, "{seen}");
+                assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0, "nothing stays behind");
+            }
+        }
+
         #[tokio::test]
         async fn a_plan_locked_codex_turn_runs_read_only_and_is_told_why() {
             let fake = fake_codex(r#"echo '{"type":"item.completed","item":{"id":"m","type":"agent_message","text":"The card."}}'"#);
@@ -4585,6 +5147,156 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
             // kwnt's gateway (jira_read and the rest) is there; the user's own server isn't
             assert!(argv.iter().any(|a| a.contains("bearer_token_env_var")), "{argv:?}");
             assert!(argv.iter().any(|a| a.contains(r#""usersrv"={enabled=false}"#)), "{argv:?}");
+        }
+
+        /// bots-find-the-programs-they-installed: a server's `~/.local/bin` with these programs.
+        fn programs(names: &[&str]) -> tempfile::TempDir {
+            let dir = tempfile::tempdir().unwrap();
+            for name in names {
+                add_program(dir.path(), name);
+            }
+            dir
+        }
+
+        fn add_program(folder: &std::path::Path, name: &str) {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(folder.join(name), "").unwrap();
+            std::fs::set_permissions(folder.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        /// Runs `input` on `fake` with `folder` as the server's programs (`None`: a person's own
+        /// computer), and gives back everything the CLI was told.
+        async fn told(fake: &Fake, folder: Option<&std::path::Path>, input: TurnInput) -> String {
+            let (tx, mut rx) = mpsc::channel(256);
+            let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
+            let driver = CliDriver { programs: folder.map(PathBuf::from), ..fake.driver() };
+            driver.stream_turn(input, tx).await.expect("the turn runs");
+            drain.await.unwrap();
+            let argv = fake.argv();
+            match argv.windows(2).find(|w| w[0] == "--append-system-prompt") {
+                Some(w) => w[1].clone(),
+                None => format!("{}\n{}", argv.join("\n"), fake.prompt()),
+            }
+        }
+
+        fn claude_that_records() -> Fake {
+            Fake::new("claude", &format!("{RECORD}\necho '{CLAUDE_INIT_EMPTY}'\necho '{CLAUDE_RESULT}'"))
+        }
+
+        fn codex_that_answers() -> Fake {
+            fake_codex(r#"echo '{"type":"item.completed","item":{"id":"m","type":"agent_message","text":"The card."}}'"#)
+        }
+
+        const WHERE_PROGRAMS_GO: &str = "When you install a program that later turns will need, put it or a link to it in ~/.local/bin.";
+
+        #[tokio::test]
+        async fn claude_is_told_which_programs_bots_installed_on_the_server() {
+            let tmp = tempfile::tempdir().unwrap();
+            let folder = programs(&["uv", "rojo", "run me first"]);
+            let mine = || TurnInput { mcp: Some(mcp_context(tmp.path())), ..turn(false) };
+            let fake = claude_that_records();
+            let first = told(&fake, Some(folder.path()), mine()).await;
+            let line = format!(
+                "\n\nPrograms bots have installed on this server are in ~/.local/bin: rojo, uv. It isn't on the PATH, so call a program there \
+                 by its full path, like ~/.local/bin/rojo. {WHERE_PROGRAMS_GO} Don't search the disk for programs."
+            );
+            assert!(first.ends_with(&line), "{first}");
+            assert!(!first.contains(&folder.path().display().to_string()), "no real path: {first}");
+            // The prompt cache: the same words next turn, and a new program changes only the end
+            assert_eq!(told(&fake, Some(folder.path()), mine()).await, first);
+            add_program(folder.path(), "lune");
+            let third = told(&fake, Some(folder.path()), mine()).await;
+            assert!(third.contains("~/.local/bin: lune, rojo, uv. ") && third.starts_with(first.strip_suffix(&line).unwrap()), "{third}");
+        }
+
+        #[tokio::test]
+        async fn claude_on_a_server_with_no_such_programs_is_told_where_to_put_one() {
+            let tmp = tempfile::tempdir().unwrap();
+            let empty = programs(&[]);
+            let missing = empty.path().join("none");
+            let line = format!(
+                "\n\n{WHERE_PROGRAMS_GO} It isn't on the PATH, so call a program there by its full path. Don't search the disk for programs."
+            );
+            for folder in [empty.path(), missing.as_path()] {
+                let said = told(&claude_that_records(), Some(folder), TurnInput { mcp: Some(mcp_context(tmp.path())), ..turn(false) }).await;
+                assert!(said.ends_with(&line), "{said}");
+                assert!(!said.contains("Programs bots have installed"), "{said}");
+            }
+            assert!(!missing.exists(), "kwant makes no folder");
+        }
+
+        #[tokio::test]
+        async fn more_than_twenty_programs_are_counted_not_named() {
+            let tmp = tempfile::tempdir().unwrap();
+            let names: Vec<String> = (10..33).map(|n| format!("tool{n}")).collect();
+            let folder = programs(&names.iter().map(String::as_str).collect::<Vec<_>>());
+            let said = told(&claude_that_records(), Some(folder.path()), TurnInput { mcp: Some(mcp_context(tmp.path())), ..turn(false) }).await;
+            assert!(said.contains(&format!("~/.local/bin: {} and 3 more. ", names[..20].join(", "))), "{said}");
+            assert!(!said.contains("tool30"), "{said}");
+        }
+
+        /// Codex's sandbox writes only in the bot's folder, and a turn whose plan waits or that
+        /// checks another bot's work installs nothing: they hear what is there, not to add to it.
+        #[tokio::test]
+        async fn a_turn_that_cant_install_is_only_told_what_is_there() {
+            let tmp = tempfile::tempdir().unwrap();
+            let (folder, empty) = (programs(&["rojo"]), programs(&[]));
+            let line = "Programs bots have installed on this server are in ~/.local/bin: rojo. It isn't on the PATH, so call a program there by \
+                        its full path, like ~/.local/bin/rojo. Don't search the disk for programs.";
+            let mine = || TurnInput { mcp: Some(mcp_context(tmp.path())), ..turn(false) };
+            let turns = [
+                (codex_that_answers(), turn(false)),
+                (claude_that_records(), TurnInput { plan_lock: Some(vec![]), ..mine() }),
+                (claude_that_records(), TurnInput { fresh_eyes: true, ..mine() }),
+            ];
+            for (fake, input) in turns {
+                let said = told(&fake, Some(folder.path()), input.clone()).await;
+                assert!(said.contains(line) && !said.contains(WHERE_PROGRAMS_GO), "{}: {said}", fake.kind);
+                let said = told(&fake, Some(empty.path()), input).await;
+                assert!(!said.contains(".local/bin"), "{}: {said}", fake.kind);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_turn_without_a_shell_on_the_server_hears_nothing_of_its_programs() {
+            let tmp = tempfile::tempdir().unwrap();
+            let folder = programs(&["rojo"]);
+            let mine = || TurnInput { mcp: Some(mcp_context(tmp.path())), ..turn(false) };
+            let customer = TurnInput { mcp: Some(crate::mcp::McpTurnContext { kwnt_only: true, ..mcp_context(tmp.path()) }), ..turn(false) };
+            let grok = || Fake::new("grok", &format!("{RECORD}\n{}\n{GROK_TEXT}", grok_tools("[]")));
+            let turns = [
+                ("claude, no tools", claude_that_records(), turn(true)),
+                ("claude, a customer's turn", claude_that_records(), customer),
+                ("claude, reading only", claude_that_records(), TurnInput { read_only: true, ..mine() }),
+                ("claude, nobody to ask", claude_that_records(), turn(false)),
+                ("codex, no tools", codex_that_answers(), turn(true)),
+                ("codex, reading only", codex_that_answers(), TurnInput { read_only: true, ..turn(false) }),
+                ("grok", grok(), turn(false)),
+            ];
+            for (who, fake, input) in turns {
+                let said = told(&fake, Some(folder.path()), input).await;
+                assert!(said.contains("Vega"), "{who}: the prompt was read: {said}");
+                assert!(!said.contains(".local/bin") && !said.contains("rojo"), "{who}: {said}");
+            }
+            // A person's own computer, and a folder that can't be read
+            let not_a_folder = folder.path().join("rojo");
+            for place in [None, Some(not_a_folder.as_path())] {
+                for (fake, input) in [(claude_that_records(), mine()), (codex_that_answers(), turn(false))] {
+                    let said = told(&fake, place, input).await;
+                    assert!(said.contains("Vega") && !said.contains(".local/bin"), "{place:?}, {}: {said}", fake.kind);
+                }
+            }
+        }
+
+        /// In its own container a bot has another `~/.local/bin`; the same turn on the server is told.
+        #[tokio::test]
+        async fn claude_in_the_bots_own_container_hears_nothing_of_the_servers_programs() {
+            let tmp = tempfile::tempdir().unwrap();
+            let folder = programs(&["rojo"]);
+            let mine = TurnInput { mcp: Some(mcp_context(tmp.path())), ..turn(false) };
+            let block = |isolated: bool| crate::drivers::programs::block(Some(folder.path()), "claude", &mine, isolated);
+            assert_eq!(block(true).await, "");
+            assert!(block(false).await.contains("rojo"));
         }
 
         #[tokio::test]
@@ -4670,12 +5382,13 @@ done"#;
 
         #[tokio::test]
         async fn a_short_prompt_reaches_grok_byte_for_byte() {
-            for text in ["hi", "- milk\n- \"eggs\" 'and' $HOME `x` \\n\n\n  \u{17e}\u{1f95a}\n\n", "/cost of living, please"] {
+            for text in ["hi", "- milk\n- \"eggs\" 'and' $HOME `x` \\n\n\n  \u{17e}\u{1f95a}\n\n", "/cost of living, please", "/always-approve on"] {
                 for no_tools in [false, true] {
                     let fake = grok_reading_its_prompt("");
                     fake.run(TurnInput { prompt: text.into(), ..turn(no_tools) }).await.unwrap();
                     let got = grok_prompt(&fake);
                     assert!(got.ends_with(&request_of(text)), "{got:?}");
+                    assert!(got.starts_with("[Current date]"), "grok runs a `/` at the very start as its own command: {got:?}");
                     assert!(!fake.argv().iter().any(|a| a == "--verbatim"), "short prompts go as before");
                 }
             }

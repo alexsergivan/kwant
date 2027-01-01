@@ -2,6 +2,7 @@ use futures::{SinkExt, StreamExt};
 use super::credentials::CredentialStore;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -165,6 +166,58 @@ async fn await_reply(ws: &mut WsStream, id: u64) -> Result<Result<Value, Browser
     Err(BrowserError::Closed)
 }
 
+/// `get(el, name)` and `run(el, name, …)` for the page scripts: `el.name` and `el.name(…)`, but
+/// never a form's own field of that name, nor, in the page's own world, the document's form, image
+/// or frame. For those the browser's own answer counts (`past`). Everything else, also what a
+/// page's script keeps on an element, reads as `el.name` does.
+///
+/// A page can answer with its own functions, so a script that goes from one node of it to the next
+/// stops after a fixed number of steps, far more than a real page has (Chrome nests a page's HTML
+/// 512 deep), and then takes the careful side.
+macro_rules! page_reads {
+    () => {
+        r#"
+  function past(el, name) {
+    for (var p = Object.getPrototypeOf(el), d, i = 0; p && !d && i < 100; p = Object.getPrototypeOf(p), i++) d = Object.getOwnPropertyDescriptor(p, name);
+    return d && (d.get ? d.get.call(el) : d.value);
+  }
+  function get(el, name) {
+    var v = el[name], own = v && typeof v === 'object' && Object.getOwnPropertyDescriptor(el, name);
+    if (!own || own.get) return v;
+    // A script's own value is mostly writable on a form, and no form is a field of one. On a
+    // document only the page's elements tell
+    var named = past(el, 'nodeType') === 9 ? past(el, 'querySelector').call(el, '[name=' + name + '],[id=' + name + ']')
+      : past(el, 'localName') === 'form' && !own.writable && own.configurable && past(v, 'localName') !== 'form';
+    return named ? past(el, name) : v;
+  }
+  function run(el, name, ...args) { return get(el, name).apply(el, args); }"#
+    };
+}
+pub(crate) use page_reads;
+
+/// The page's address and title.
+pub(crate) const LOCATION_JS: &str = concat!("(function () {", page_reads!(), "
+  return { url: location.href, title: get(document, 'title') };
+})()");
+
+/// kwnt's own JavaScript world in a page, for the scripts that list its controls, look at the one a
+/// step lands on, and click it or type in it. They all run there, so a number is the same element in
+/// each of them.
+const CONTROLS_WORLD: &str = "kwnt_controls";
+
+/// Whether Chrome's error says that the script had no document to run in.
+fn never_ran(error: &str) -> bool {
+    ["Cannot find context", "No frame for given id"].iter().any(|e| error.contains(e))
+}
+
+/// An error of the payment check once the page has been asked for a control's form.
+fn cut_short(error: BrowserError) -> BrowserError {
+    match error {
+        BrowserError::Protocol(why) => BrowserError::CheckCutShort(why),
+        other => other,
+    }
+}
+
 /// `function(needle, probe)` evaluated in the page. Collects visible interactive elements (incl.
 /// open shadow roots and same-origin iframes), topmost first. After them it lists, at most 40 of
 /// each, controls that show only on hover (opacity 0 or visibility hidden inside a shown card: a
@@ -182,7 +235,8 @@ async fn await_reply(ws: &mut WsStream, id: u64) -> Result<Result<Value, Browser
 /// `hover: true`. With `probe`, returns the matched item itself (with its element and the label
 /// the payment floor judged before icon words were read) and touches nothing; with no needle
 /// either, returns all items (with their elements).
-const CLICKABLES_JS: &str = r#"function (needle, probe) {
+/// This script and those that use its list run in [`CONTROLS_WORLD`].
+const CLICKABLES_JS: &str = concat!(r#"function (needle, probe) {"#, page_reads!(), r#"
   var SEL = 'button,a[href],[role=button],[role=link],[role=menuitem],[role=tab],[role=checkbox],[role=option],input,textarea,select,summary,label,[onclick]';
   // Clickable cards (a div with a JS click listener) and controls shown only on hover are listed
   // at most this many each, after the ordinary controls, so a busy page doesn't flood the list
@@ -205,26 +259,29 @@ const CLICKABLES_JS: &str = r#"function (needle, probe) {
   function clean(s) { return (s || '').replace(/\s+/g, ' ').trim().slice(0, 80); }
   function style(el) { var s = styles.get(el); if (!s) { s = getComputedStyle(el); styles.set(el, s); } return s; }
   // The parent element, also out of a shadow root (to its host); null at a document's top
-  function up(el) { return el.parentElement || (el.parentNode && el.parentNode.host) || null; }
-  // Whether el or an element around it is fully see-through (opacity 0)
+  function up(el) { return get(el, 'parentElement') || (get(el, 'parentNode') && get(get(el, 'parentNode'), 'host')) || null; }
+  // Whether el or an element around it is fully see-through (opacity 0). One that is around
+  // itself can't be read, and neither can what is in it
   function faded(el) {
-    if (!el || el.nodeType !== 1) return false;
+    if (!el || get(el, 'nodeType') !== 1) return false;
+    if (fades.get(el) === null) throw new Error('around itself');
     if (fades.has(el)) return fades.get(el);
+    fades.set(el, null);
     var f = Number(style(el).opacity) === 0 || faded(up(el));
     fades.set(el, f);
     return f;
   }
   // innerText leaves out the text of a visibility:hidden element; a control shown on hover still has a name
   function textOf(el) {
-    var t = el.innerText;
-    if (!clean(t) && style(el).visibility !== 'visible') t = el.textContent;
+    var t = get(el, 'innerText');
+    if (!clean(t) && style(el).visibility !== 'visible') t = get(el, 'textContent');
     return t || '';
   }
   // A control a role for the ref list: what it is, in one word
   function roleOf(el) {
-    var role = (el.getAttribute('role') || '').toLowerCase();
+    var role = (run(el, 'getAttribute', 'role') || '').toLowerCase();
     if (role) return role;
-    var tag = el.tagName, t = (el.type || '').toLowerCase();
+    var tag = get(el, 'tagName'), t = (get(el, 'type') || '').toLowerCase();
     if (tag === 'A') return 'link';
     if (tag === 'SELECT') return 'select';
     if (tag === 'LABEL') return 'label';
@@ -235,40 +292,40 @@ const CLICKABLES_JS: &str = r#"function (needle, probe) {
   // The icon-font word an icon-only control shows (its whole text, in an icon element), or ''
   function iconWord(el, text) {
     if (!/^[a-z][a-z0-9]*(_[a-z0-9]+)*$/.test(text)) return '';
-    var icons = [el].concat(Array.prototype.slice.call(el.querySelectorAll(ICON_SEL)));
+    var icons = [el].concat(Array.prototype.slice.call(run(el, 'querySelectorAll', ICON_SEL)));
     for (var i = 0; i < icons.length; i++) {
-      if ((i > 0 || el.matches(ICON_SEL)) && clean(icons[i].textContent) === text) return text;
+      if ((i > 0 || run(el, 'matches', ICON_SEL)) && clean(get(icons[i], 'textContent')) === text) return text;
     }
     return '';
   }
   // With old, the name as it was before icon words were read (the payment floor judges that one)
   function nameOf(el, old) {
-    var tag = el.tagName;
+    var tag = get(el, 'tagName');
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
-      var t = (el.type || '').toLowerCase();
-      if (t === 'submit' || t === 'button') return clean(el.value);
+      var t = (get(el, 'type') || '').toLowerCase();
+      if (t === 'submit' || t === 'button') return clean(get(el, 'value'));
       if (t === 'hidden') return '';
-      return clean(el.getAttribute('aria-label') || el.placeholder || el.name || el.id);
+      return clean(run(el, 'getAttribute', 'aria-label') || get(el, 'placeholder') || get(el, 'name') || get(el, 'id'));
     }
-    if (old) return clean(el.innerText || el.getAttribute('aria-label') || el.title || el.value);
+    if (old) return clean(get(el, 'innerText') || run(el, 'getAttribute', 'aria-label') || get(el, 'title') || get(el, 'value'));
     var text = textOf(el), word = iconWord(el, clean(text));
-    if (word) return clean(el.getAttribute('aria-label') || el.title) || (ICONS.hasOwnProperty(word) ? ICONS[word] : word);
-    return clean(text || el.getAttribute('aria-label') || el.title || el.value);
+    if (word) return clean(run(el, 'getAttribute', 'aria-label') || get(el, 'title')) || (ICONS.hasOwnProperty(word) ? ICONS[word] : word);
+    return clean(text || run(el, 'getAttribute', 'aria-label') || get(el, 'title') || get(el, 'value'));
   }
   // The outermost element of a text editor (its paragraphs and marks are not listed)
   function isEditor(el) {
-    if (!el.isContentEditable || el.tagName === 'HTML') return false;
+    if (!get(el, 'isContentEditable') || get(el, 'tagName') === 'HTML') return false;
     var p = up(el);
-    return el.tagName === 'BODY' || !p || !p.isContentEditable;
+    return get(el, 'tagName') === 'BODY' || !p || !get(p, 'isContentEditable');
   }
-  function inEditor(el) { var p = up(el); return !!p && !!p.isContentEditable && !isEditor(el); }
+  function inEditor(el) { var p = up(el); return !!p && !!get(p, 'isContentEditable') && !isEditor(el); }
   // A field, editor or dropdown: the controls listed even with no name of their own
   function fieldish(el) {
-    var tag = el.tagName, t = (el.type || '').toLowerCase();
+    var tag = get(el, 'tagName'), t = (get(el, 'type') || '').toLowerCase();
     if (tag === 'INPUT') return ['hidden', 'submit', 'button', 'image', 'reset'].indexOf(t) < 0;
     if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
-    if (tag === 'BUTTON' || tag === 'A' || /^(button|link)$/i.test(el.getAttribute('role') || '')) return false;
-    return isEditor(el) || el.matches(ROLES);
+    if (tag === 'BUTTON' || tag === 'A' || /^(button|link)$/i.test(run(el, 'getAttribute', 'role') || '')) return false;
+    return isEditor(el) || run(el, 'matches', ROLES);
   }
   function shownAtAll(el) { var cs = style(el); return cs.display !== 'none' && cs.visibility === 'visible'; }
   // A line with a letter or a digit in it: the first one, or the last (the one nearest what follows)
@@ -280,41 +337,41 @@ const CLICKABLES_JS: &str = r#"function (needle, probe) {
   }
   // What a label says, without what the fields inside it show (a select's options)
   function wordsOf(label) {
-    var out = '';
+    var out = '', steps = 0;
     (function read(node) {
-      for (var c = node.firstChild; c && out.length < 200; c = c.nextSibling) {
-        if (c.nodeType === 3) out += c.nodeValue;
-        else if (c.nodeType === 1 && !c.matches(FIELDS) && style(c).display !== 'none') { out += ' '; read(c); out += ' '; }
+      for (var c = get(node, 'firstChild'); c && out.length < 200 && steps++ < 1000; c = get(c, 'nextSibling')) {
+        if (get(c, 'nodeType') === 3) out += get(c, 'nodeValue');
+        else if (get(c, 'nodeType') === 1 && !run(c, 'matches', FIELDS) && style(c).display !== 'none') { out += ' '; read(c); out += ' '; }
       }
     })(label);
     return clean(out);
   }
   function labelledBy(el) {
-    var ids = (el.getAttribute('aria-labelledby') || '').split(/\s+/), root = el.getRootNode(), said = [];
+    var ids = (run(el, 'getAttribute', 'aria-labelledby') || '').split(/\s+/), root = run(el, 'getRootNode'), said = [];
     for (var i = 0; i < ids.length; i++) {
-      var n = ids[i] && root.getElementById ? root.getElementById(ids[i]) : null;
+      var n = ids[i] && get(root, 'getElementById') ? run(root, 'getElementById', ids[i]) : null;
       if (n && n !== el) said.push(wordsOf(n));
     }
     return clean(said.join(' '));
   }
   // The field's own <label>: one for its id, or one around it
   function ownLabels(el) {
-    var found = Array.prototype.slice.call(el.labels || []), root = el.getRootNode();
-    if (!found.length && el.id && root.querySelector) {
-      var bound = root.querySelector('label[for="' + CSS.escape(el.id) + '"]');
+    var found = Array.prototype.slice.call(get(el, 'labels') || []), root = run(el, 'getRootNode');
+    if (!found.length && get(el, 'id') && get(root, 'querySelector')) {
+      var bound = run(root, 'querySelector', 'label[for="' + CSS.escape(get(el, 'id')) + '"]');
       if (bound) found.push(bound);
     }
-    if (!found.length && el.closest('label')) found.push(el.closest('label'));
+    if (!found.length && run(el, 'closest', 'label')) found.push(run(el, 'closest', 'label'));
     for (var i = 0; i < found.length; i++) if (wordsOf(found[i])) return wordsOf(found[i]);
     return '';
   }
   // node and what is in it, the first few: a chip's remove mark, a dropdown drawn with boxes
-  function parts(node) { return [node].concat(Array.prototype.slice.call(node.querySelectorAll('*'), 0, 40)); }
+  function parts(node) { return [node].concat(Array.prototype.slice.call(run(node, 'querySelectorAll', '*'), 0, 40)); }
   function clicky(node) { return parts(node).some(function (n) { return style(n).cursor === 'pointer'; }); }
   function dropbox(node) {
     return parts(node).some(function (n) {
-      if (n.matches('button,a,label,[role=button]') || style(n).cursor !== 'pointer' || style(up(n)).cursor === 'pointer') return false;
-      var r = n.getBoundingClientRect();
+      if (run(n, 'matches', 'button,a,label,[role=button]') || style(n).cursor !== 'pointer' || style(up(n)).cursor === 'pointer') return false;
+      var r = run(n, 'getBoundingClientRect');
       return r.width >= 80 && r.height >= 20;
     });
   }
@@ -325,26 +382,26 @@ const CLICKABLES_JS: &str = r#"function (needle, probe) {
   function textBefore(el, labelFirst) {
     var buttons = 'button,[role=button]', line = '';
     for (var a = el, d = 0; a && d < 6; a = up(a), d++) {
-      if (a.tagName === 'BODY' || a.tagName === 'FORM' || a.tagName === 'HTML') break;
-      for (var s = a.previousSibling, k = 0; s && k < 8; s = s.previousSibling) {
-        if (s.nodeType === 3) line = line || lineOf(s.nodeValue, true);
-        if (s.nodeType !== 1) continue;
+      if (get(a, 'tagName') === 'BODY' || get(a, 'tagName') === 'FORM' || get(a, 'tagName') === 'HTML') break;
+      for (var s = get(a, 'previousSibling'), k = 0, i = 0; s && k < 8 && i < 1000; s = get(s, 'previousSibling'), i++) {
+        if (get(s, 'nodeType') === 3) line = line || lineOf(get(s, 'nodeValue'), true);
+        if (get(s, 'nodeType') !== 1) continue;
         k++;
-        if (style(s).display === 'none' || s.matches('[role=toolbar]')) continue;
+        if (style(s).display === 'none' || run(s, 'matches', '[role=toolbar]')) continue;
         var other = FIELDS + ',' + ROLES;
-        if (s.matches(other) || s.querySelector(other)) return line;
-        var l = s.matches('label,legend') ? s : null;
+        if (run(s, 'matches', other) || run(s, 'querySelector', other)) return line;
+        var l = run(s, 'matches', 'label,legend') ? s : null;
         if (!l) {
           if (dropbox(s)) return line;
-          l = s.querySelector('label,legend');
+          l = run(s, 'querySelector', 'label,legend');
         }
         if (l) {
-          if ((l.htmlFor && l.htmlFor !== el.id) || (l.control && l.control !== el)) return line;
+          if ((l.htmlFor && l.htmlFor !== get(el, 'id')) || (l.control && l.control !== el)) return line;
           if (wordsOf(l)) return wordsOf(l);
         }
         // A toolbar, or a tag with its remove mark, is not the field's name
-        if (line || !shownAtAll(s) || s.matches(buttons) || s.querySelector(buttons) || clicky(s)) continue;
-        line = lineOf(s.innerText, true);
+        if (line || !shownAtAll(s) || run(s, 'matches', buttons) || run(s, 'querySelector', buttons) || clicky(s)) continue;
+        line = lineOf(get(s, 'innerText'), true);
       }
       if (line && !labelFirst) return line;
     }
@@ -353,60 +410,60 @@ const CLICKABLES_JS: &str = r#"function (needle, probe) {
   // The name of a control that has none of its own: the page's words next to it. '' only for an
   // empty pointer box, which is listed only when a label or text names it
   function madeName(el) {
-    var field = /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName), editor = isEditor(el);
-    var role = (el.getAttribute('role') || '').toLowerCase();
-    var box = !el.matches(SEL) && !editor && !el.matches(ROLES);
-    var choice = /^(combobox|listbox)$/.test(role) || el.getAttribute('aria-haspopup') === 'listbox';
+    var field = /^(INPUT|TEXTAREA|SELECT)$/.test(get(el, 'tagName')), editor = isEditor(el);
+    var role = (run(el, 'getAttribute', 'role') || '').toLowerCase();
+    var box = !run(el, 'matches', SEL) && !editor && !run(el, 'matches', ROLES);
+    var choice = /^(combobox|listbox)$/.test(role) || run(el, 'getAttribute', 'aria-haspopup') === 'listbox';
     var menu = !field && !editor && !box && !choice && role !== 'textbox';
-    var name = box ? '' : clean(el.getAttribute('aria-label'));
+    var name = box ? '' : clean(run(el, 'getAttribute', 'aria-label'));
     name = name || labelledBy(el) || ownLabels(el);
     // A menu's trigger says what it is; a dropdown shows its value, so the words before it come first
-    if (!name && menu) name = lineOf(el.innerText);
+    if (!name && menu) name = lineOf(get(el, 'innerText'));
     name = name || textBefore(el, choice);
-    if (!name && !box) name = clean(el.title || el.getAttribute('aria-placeholder') || el.getAttribute('data-placeholder'));
-    if (!name && choice && !field) name = lineOf(el.innerText);
-    var frame = !name && el.tagName === 'BODY' && el.ownerDocument.defaultView.frameElement;
+    if (!name && !box) name = clean(get(el, 'title') || run(el, 'getAttribute', 'aria-placeholder') || run(el, 'getAttribute', 'data-placeholder'));
+    if (!name && choice && !field) name = lineOf(get(el, 'innerText'));
+    var frame = !name && get(el, 'tagName') === 'BODY' && get(get(el, 'ownerDocument'), 'defaultView').frameElement;
     if (frame) name = clean(frame.title || frame.getAttribute('aria-label')) || textBefore(frame);
     return name.slice(0, 60) || (box ? '' : 'field without a name');
   }
   // The name as listed before fields without one were: '' for what only ROLES or a box lists
-  function ownName(el, old) { return el.matches(SEL) ? nameOf(el, old) : ''; }
+  function ownName(el, old) { return run(el, 'matches', SEL) ? nameOf(el, old) : ''; }
   function labelOf(el, old) {
-    var name = ownName(el, old), tag = el.tagName, t = (el.type || '').toLowerCase();
+    var name = ownName(el, old), tag = get(el, 'tagName'), t = (get(el, 'type') || '').toLowerCase();
     // A made-up name never stands in for part of a control's own, only for none at all
-    if (!name && !ownName(el, false) && (!el.matches(SEL) || fieldish(el))) name = madeName(el);
+    if (!name && !ownName(el, false) && (!run(el, 'matches', SEL) || fieldish(el))) name = madeName(el);
     if (!name || !(tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') || t === 'submit' || t === 'button') return name;
     return name + ' (' + (t === 'checkbox' || t === 'radio' ? t : 'field') + ')';
   }
   // A card's name: its aria-label or title, else its first line of text that isn't one of its own
   // controls or icons (a tile's ⋮ button reads more_vert), else an image's alt text
   function cardLabel(el) {
-    var named = clean(el.getAttribute('aria-label') || el.title);
+    var named = clean(run(el, 'getAttribute', 'aria-label') || get(el, 'title'));
     if (named) return named.slice(0, 60);
-    var own = new Set(), inner = el.querySelectorAll(SEL + ',' + ICON_SEL);
+    var own = new Set(), inner = run(el, 'querySelectorAll', SEL + ',' + ICON_SEL);
     for (var i = 0; i < inner.length; i++) {
-      var ls = (inner[i].innerText || inner[i].textContent || '').split('\n');
+      var ls = (get(inner[i], 'innerText') || get(inner[i], 'textContent') || '').split('\n');
       for (var k = 0; k < ls.length; k++) own.add(clean(ls[k]));
     }
-    var lines = (el.innerText || '').split('\n');
+    var lines = (get(el, 'innerText') || '').split('\n');
     for (var j = 0; j < lines.length; j++) {
       var line = clean(lines[j]);
       if (line && !own.has(line)) return line.slice(0, 60);
     }
-    var img = el.querySelector('img[alt]:not([alt=""])');
+    var img = run(el, 'querySelector', 'img[alt]:not([alt=""])');
     return img ? clean(img.alt).slice(0, 60) : '';
   }
   // The text that tells a repeated control apart (the product a repeated "Add to cart" belongs
   // to): the first line of the largest block around it that holds no other control of that name
   function contextOf(el, name, twins) {
     var block = null;
-    for (var a = el.parentElement, depth = 0; a && depth < 10; a = a.parentElement, depth++) {
+    for (var a = get(el, 'parentElement'), depth = 0; a && depth < 10; a = get(a, 'parentElement'), depth++) {
       var shared = false;
-      for (var t = 0; t < twins.length; t++) if (twins[t] !== el && a.contains(twins[t])) { shared = true; break; }
+      for (var t = 0; t < twins.length; t++) if (twins[t] !== el && run(a, 'contains', twins[t])) { shared = true; break; }
       if (shared) break;
       block = a;
     }
-    var lines = block ? (block.innerText || '').split('\n') : [];
+    var lines = block ? (get(block, 'innerText') || '').split('\n') : [];
     for (var i = 0; i < lines.length; i++) {
       var line = clean(lines[i]).slice(0, 50);
       if (line && line !== name) return line;
@@ -417,8 +474,8 @@ const CLICKABLES_JS: &str = r#"function (needle, probe) {
   // larger than el (the tile, not a wrapper of the button's own size)
   function cardFor(el, r0) {
     for (var a = up(el), d = 0; a && d < 12; a = up(a), d++) {
-      if (a.tagName === 'BODY' || a.tagName === 'HTML') return null;
-      var r = a.getBoundingClientRect();
+      if (get(a, 'tagName') === 'BODY' || get(a, 'tagName') === 'HTML') return null;
+      var r = run(a, 'getBoundingClientRect');
       if (r.width < r0.width + 8 && r.height < r0.height + 8) continue;
       var cs = style(a);
       if (cs.display === 'none' || cs.visibility !== 'visible' || faded(a)) continue;
@@ -428,16 +485,16 @@ const CLICKABLES_JS: &str = r#"function (needle, probe) {
   }
   // A card: the outermost element with a pointer cursor that isn't (in) a listed control
   function isCard(el) {
-    if (el.tagName === 'BODY' || el.tagName === 'HTML' || style(el).cursor !== 'pointer') return false;
+    if (get(el, 'tagName') === 'BODY' || get(el, 'tagName') === 'HTML' || style(el).cursor !== 'pointer') return false;
     var p = up(el);
     if (p && style(p).cursor === 'pointer') return false;
-    return !el.closest(SEL);
+    return !run(el, 'closest', SEL);
   }
   // One control covers (nearly) all of it: that control is listed itself
   function filled(el, r) {
-    var inner = el.querySelectorAll(SEL);
+    var inner = run(el, 'querySelectorAll', SEL);
     for (var i = 0; i < inner.length; i++) {
-      var q = inner[i].getBoundingClientRect();
+      var q = run(inner[i], 'getBoundingClientRect');
       if (q.width * q.height >= 0.8 * r.width * r.height) return true;
     }
     return false;
@@ -448,46 +505,47 @@ const CLICKABLES_JS: &str = r#"function (needle, probe) {
     var inView = x >= 0 && y >= 0 && x <= innerWidth && y <= innerHeight;
     var onTop = false;
     if (inView) {
-      var hit = root.elementFromPoint ? root.elementFromPoint(lx, ly) : null;
-      onTop = !hit || hit === el || el.contains(hit) || hit.contains(el);
+      var hit = get(root, 'elementFromPoint') ? run(root, 'elementFromPoint', lx, ly) : null;
+      onTop = !hit || hit === el || run(el, 'contains', hit) || run(hit, 'contains', el);
     }
     return { x: Math.round(x), y: Math.round(y), inView: inView, onTop: onTop };
   }
   // Something inside el that is listed by itself, so el is only its wrapper
   function holds(el) {
-    var inner = el.querySelectorAll('*');
+    var inner = run(el, 'querySelectorAll', '*');
     for (var i = 0; i < inner.length; i++) {
-      var c = inner[i], control = (c.matches(SEL) && c.tagName !== 'LABEL') || isEditor(c);
+      var c = inner[i], control = (run(c, 'matches', SEL) && get(c, 'tagName') !== 'LABEL') || isEditor(c);
       var pointer = !control && style(c).cursor === 'pointer' && style(up(c)).cursor !== 'pointer';
       if (!control && !pointer) continue;
-      var q = c.getBoundingClientRect();
-      if (q.width < 2 || q.height < 2 || !shownAtAll(c) || faded(c) || c.closest('[aria-hidden=true]')) continue;
+      var q = run(c, 'getBoundingClientRect');
+      if (q.width < 2 || q.height < 2 || !shownAtAll(c) || faded(c) || run(c, 'closest', '[aria-hidden=true]')) continue;
       if (control || q.width >= 80 || cardLabel(c)) return true;
     }
     return false;
   }
-  // A listed card around el that is hardly larger than it: the same box
+  // A listed card around el that is hardly larger than it: the same box. So is one with no end to
+  // what is around it: it isn't listed
   function sameAsTile(el, r) {
-    for (var a = up(el); a; a = up(a)) {
+    for (var a = up(el), d = 0; a && d < 2000; a = up(a), d++) {
       if (!tiles.has(a)) continue;
-      var q = a.getBoundingClientRect();
+      var q = run(a, 'getBoundingClientRect');
       return q.width * q.height < 2 * r.width * r.height;
     }
-    return false;
+    return d >= 2000;
   }
   // Lists a control that has no name of its own: a field, editor, dropdown or empty box
   function addMade(el, r, root, ox, oy) {
-    var cs = style(el), win = el.ownerDocument.defaultView || window, t = (el.type || '').toLowerCase();
+    var cs = style(el), win = get(get(el, 'ownerDocument'), 'defaultView') || window, t = (get(el, 'type') || '').toLowerCase();
     if (r.width < 2 || r.height < 2 || cs.display === 'none' || cs.visibility !== 'visible' || faded(el)) return;
-    if (el.closest('[aria-hidden=true]') || inEditor(el) || r.right + win.scrollX <= 0 || r.bottom + win.scrollY <= 0) return;
+    if (run(el, 'closest', '[aria-hidden=true]') || inEditor(el) || r.right + win.scrollX <= 0 || r.bottom + win.scrollY <= 0) return;
     // A checkbox or radio with a label is reached through the label, which is listed
     if ((t === 'checkbox' || t === 'radio') && ownLabels(el)) return;
-    var field = /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName), editor = isEditor(el);
+    var field = /^(INPUT|TEXTAREA|SELECT)$/.test(get(el, 'tagName')), editor = isEditor(el);
     if (!field && !editor && (holds(el) || sameAsTile(el, r))) return;
     var label = labelOf(el, false);
     if (!label) return;
     var name = label.replace(/ \((field|checkbox|radio)\)$/, '');
-    var explicit = (el.getAttribute('role') || '').toLowerCase();
+    var explicit = (run(el, 'getAttribute', 'role') || '').toLowerCase();
     var role = editor || explicit === 'textbox' ? 'field' : field ? roleOf(el) : 'combobox';
     var p = place(el, r, root, ox, oy);
     made.push({ seq: seq++, label: label, old: label, name: name, role: role, kind: 'control', made: true,
@@ -496,57 +554,64 @@ const CLICKABLES_JS: &str = r#"function (needle, probe) {
   // Lists el as a card, if it is one; an empty box as wide as a field takes a label's name
   function addCard(el, root, ox, oy) {
     if (!isCard(el)) return false;
-    var r = el.getBoundingClientRect();
-    var win = el.ownerDocument.defaultView || window;
+    var r = run(el, 'getBoundingClientRect');
+    var win = get(get(el, 'ownerDocument'), 'defaultView') || window;
     if (r.width < 16 || r.height < 16 || (r.width >= win.innerWidth * 0.95 && r.height >= win.innerHeight * 0.95)) return false;
     var cs = style(el);
     if (cs.visibility !== 'visible' || cs.display === 'none' || faded(el) || filled(el, r)) return false;
     var name = cardLabel(el);
     if (!name) {
-      if (r.width < 80 || r.height < 20 || r.height > 120 || el.matches(ROLES) || isEditor(el)) return false;
-      if (el.querySelector('img,video,canvas') || holds(el)) return false;
+      if (r.width < 80 || r.height < 20 || r.height > 120 || run(el, 'matches', ROLES) || isEditor(el)) return false;
+      if (run(el, 'querySelector', 'img,video,canvas') || holds(el)) return false;
       addMade(el, r, root, ox, oy);
       return true;
     }
     var p = place(el, r, root, ox, oy);
-    var explicit = (el.getAttribute('role') || '').toLowerCase();
-    var role = isEditor(el) || explicit === 'textbox' ? 'field' : el.matches(ROLES) ? 'combobox' : 'card';
+    var explicit = (run(el, 'getAttribute', 'role') || '').toLowerCase();
+    var role = isEditor(el) || explicit === 'textbox' ? 'field' : run(el, 'matches', ROLES) ? 'combobox' : 'card';
     tiles.add(el);
     cards.push({ seq: seq++, label: name, old: name, name: name, role: role, kind: 'card', x: p.x, y: p.y, inView: p.inView, onTop: p.onTop, el: el, tier: 1 });
     return true;
   }
+  // Each document and shadow root once
+  var walked = new Set();
   function walk(root, ox, oy) {
     var all;
-    try { all = root.querySelectorAll('*'); } catch (e) { return; }
+    if (walked.has(root) || walked.size >= 10000) return;
+    walked.add(root);
+    try { all = run(root, 'querySelectorAll', '*'); } catch (e) { return; }
     for (var i = 0; i < all.length; i++) {
       var el = all[i];
-      if (el.shadowRoot) walk(el.shadowRoot, ox, oy);
-      if (el.tagName === 'IFRAME') {
-        try { var d = el.contentDocument; if (d) { var fr = el.getBoundingClientRect(); walk(d, ox + fr.left, oy + fr.top); } } catch (e) {}
-        continue;
-      }
-      var r, cs, p;
-      if (!el.matches(SEL)) {
-        if (!addCard(el, root, ox, oy) && (isEditor(el) || el.matches(ROLES))) addMade(el, el.getBoundingClientRect(), root, ox, oy);
-        continue;
-      }
-      r = el.getBoundingClientRect();
-      if (r.width < 2 || r.height < 2) continue;
-      cs = style(el);
-      if (cs.display === 'none') continue;
-      if (fieldish(el) && !nameOf(el, false)) { addMade(el, r, root, ox, oy); continue; }
-      // Hidden only until the mouse is over something around it: a ⋮ button at opacity 0 on a tile
-      var hidden = cs.visibility === 'hidden' || Number(cs.opacity) === 0;
-      var role = roleOf(el), card = null;
-      if (hidden || faded(up(el))) card = role === 'field' || role === 'checkbox' || role === 'radio' || role === 'select' ? null : cardFor(el, r);
-      if (hidden && !card) continue;
-      var label = labelOf(el, false);
-      if (!label) continue;
-      p = place(el, r, root, ox, oy);
-      var item = { seq: seq++, label: label, old: labelOf(el, true), name: nameOf(el, false), role: role, kind: 'control',
-                   x: p.x, y: p.y, inView: p.inView, onTop: p.onTop, el: el, tier: hidden ? 1 : 0,
-                   card: card, cardLabel: card ? cardLabel(card) : '' };
-      (hidden ? hovers : items).push(item);
+      // An element that can't be read is left out; it never costs the rest of the list
+      try {
+        if (get(el, 'shadowRoot')) walk(get(el, 'shadowRoot'), ox, oy);
+        if (get(el, 'tagName') === 'IFRAME') {
+          try { var d = get(el, 'contentDocument'); if (d) { var fr = run(el, 'getBoundingClientRect'); walk(d, ox + fr.left, oy + fr.top); } } catch (e) {}
+          continue;
+        }
+        var r, cs, p;
+        if (!run(el, 'matches', SEL)) {
+          if (!addCard(el, root, ox, oy) && (isEditor(el) || run(el, 'matches', ROLES))) addMade(el, run(el, 'getBoundingClientRect'), root, ox, oy);
+          continue;
+        }
+        r = run(el, 'getBoundingClientRect');
+        if (r.width < 2 || r.height < 2) continue;
+        cs = style(el);
+        if (cs.display === 'none') continue;
+        if (fieldish(el) && !nameOf(el, false)) { addMade(el, r, root, ox, oy); continue; }
+        // Hidden only until the mouse is over something around it: a ⋮ button at opacity 0 on a tile
+        var hidden = cs.visibility === 'hidden' || Number(cs.opacity) === 0;
+        var role = roleOf(el), card = null;
+        if (hidden || faded(up(el))) card = role === 'field' || role === 'checkbox' || role === 'radio' || role === 'select' ? null : cardFor(el, r);
+        if (hidden && !card) continue;
+        var label = labelOf(el, false);
+        if (!label) continue;
+        p = place(el, r, root, ox, oy);
+        var item = { seq: seq++, label: label, old: labelOf(el, true), name: nameOf(el, false), role: role, kind: 'control',
+                     x: p.x, y: p.y, inView: p.inView, onTop: p.onTop, el: el, tier: hidden ? 1 : 0,
+                     card: card, cardLabel: card ? cardLabel(card) : '' };
+        (hidden ? hovers : items).push(item);
+      } catch (e) {}
     }
   }
   walk(document, 0, 0);
@@ -584,9 +649,9 @@ const CLICKABLES_JS: &str = r#"function (needle, probe) {
         registry().hovered = { el: m, label: match.label, old: match.old, kind: match.kind, card: match.card, cardLabel: match.cardLabel };
         match = { label: match.label, hover: true, clicked: false };
       } else if (!match.onTop) {
-        m.scrollIntoView({ block: 'center' });
-        if (typeof m.focus === 'function') m.focus();
-        m.click();
+        run(m, 'scrollIntoView', { block: 'center' });
+        if (typeof get(m, 'focus') === 'function') run(m, 'focus');
+        run(m, 'click');
         match = { label: match.label, clicked: true };
       } else {
         match = { label: match.label, x: match.x, y: match.y, clicked: false };
@@ -603,7 +668,7 @@ const CLICKABLES_JS: &str = r#"function (needle, probe) {
   // A peek (no needle, probe): the items with their elements, without numbering them
   if (!needle && probe) return items;
   if (!needle) {
-    // A listing numbers the controls (ref = position + 1) and keeps their elements in the page,
+    // A listing numbers the controls (ref = position + 1) and keeps their elements in this world,
     // so the next `act` by ref hits exactly this element or says it is gone
     // Names repeat among the controls that have their own; one without also counts the rest
     var twins = {}, all = {};
@@ -635,7 +700,7 @@ const CLICKABLES_JS: &str = r#"function (needle, probe) {
     }) };
   }
   return { items: items.map(function (i) { return { label: i.label, onTop: i.onTop }; }), match: match };
-}"#;
+}"#);
 
 /// Finds control `ref` from the last listing (see [`CLICKABLES_JS`]), or with `"hovered"` the
 /// hover-only control a click by label picked. With `probe` true, returns `{el, label}` (or
@@ -645,7 +710,7 @@ const CLICKABLES_JS: &str = r#"function (needle, probe) {
 /// top-page pixels, or `{ok: false, why}`. A control that shows on hover and isn't shown yet
 /// returns `{ok: false, hover: {x, y, card}}`: where to put the mouse first; with `probe` 'spot'
 /// that place comes back as `{ok: true, x, y, label, card}`.
-const REF_JS: &str = r#"function (ref, probe) {
+const REF_JS: &str = concat!(r#"function (ref, probe) {"#, page_reads!(), r#"
   function clean(s) { return (s || '').replace(/\s+/g, ' ').trim().slice(0, 80); }
   var reg = window[Symbol.for('kwnt.refs')];
   // 'hovered': the control a click by label picked that shows only on hover
@@ -653,37 +718,38 @@ const REF_JS: &str = r#"function (ref, probe) {
   if (probe === true) return item ? { el: item.el, label: item.old || item.label } : null;
   if (!item) return { ok: false, why: reg ? 'there is no ref ' + ref + ' in the last list' : 'this page has no list of refs yet (it changed or reloaded)' };
   var el = item.el;
-  if (!el.isConnected) return { ok: false, why: 'it is no longer on the page' };
+  if (!get(el, 'isConnected')) return { ok: false, why: 'it is no longer on the page' };
   var label = item.kind === 'card' ? (reg.cardLabel ? reg.cardLabel(el) : item.label) : reg.labelOf ? reg.labelOf(el) : item.label;
   if (label !== item.label) return { ok: false, why: 'it now reads "' + label + '", not "' + item.label + '"' };
-  // A control shown on hover counts as shown only when nothing around it is see-through either
+  // A control shown on hover counts as shown only when nothing around it is see-through either,
+  // and what is around it has an end
   function seeThrough(node) {
-    for (var a = node; a && a.nodeType === 1; a = a.parentElement || (a.parentNode && a.parentNode.host)) {
+    for (var a = node, d = 0; a && get(a, 'nodeType') === 1 && d < 2000; a = get(a, 'parentElement') || (get(a, 'parentNode') && get(get(a, 'parentNode'), 'host')), d++) {
       if (Number(getComputedStyle(a).opacity) === 0) return true;
     }
-    return false;
+    return d >= 2000;
   }
   function shown(node, whole) {
-    var r = node.getBoundingClientRect();
+    var r = run(node, 'getBoundingClientRect');
     if (r.width < 2 || r.height < 2) return null;
     var cs = getComputedStyle(node);
     if (cs.visibility === 'hidden' || cs.display === 'none' || Number(cs.opacity) === 0) return null;
     if (whole && (cs.visibility !== 'visible' || seeThrough(node))) return null;
     return r;
   }
-  function covers(hit, target) { return !hit || hit === target || target.contains(hit) || hit.contains(target); }
+  function covers(hit, target) { return !hit || hit === target || run(target, 'contains', hit) || run(hit, 'contains', target); }
   function what(hit) {
-    var t = clean(hit.innerText || hit.getAttribute('aria-label') || '').slice(0, 40);
-    return hit.tagName.toLowerCase() + (t ? ' "' + t + '"' : '');
+    var t = clean(get(hit, 'innerText') || run(hit, 'getAttribute', 'aria-label') || '').slice(0, 40);
+    return get(hit, 'tagName').toLowerCase() + (t ? ' "' + t + '"' : '');
   }
   // Where to put the mouse on node, in top-page pixels: its center, scrolled into view, and
   // nothing over it (so a cookie banner or modal over it is reported, not clicked through)
   function spot(node, whole) {
     var r = shown(node, whole);
     if (!r) return { ok: false, why: 'it is hidden now' };
-    var win = node.ownerDocument.defaultView;
+    var win = get(get(node, 'ownerDocument'), 'defaultView');
     if (r.top < 0 || r.left < 0 || r.bottom > win.innerHeight || r.right > win.innerWidth) {
-      node.scrollIntoView({ block: 'center', inline: 'center' });
+      run(node, 'scrollIntoView', { block: 'center', inline: 'center' });
       r = shown(node, whole);
       if (!r) return { ok: false, why: 'it is hidden now' };
     }
@@ -691,16 +757,17 @@ const REF_JS: &str = r#"function (ref, probe) {
     // The top-page point: add the offsets of the (same-origin) frames it sits in
     var x = lx, y = ly, frames = [];
     for (var w = win; w !== w.top && w.frameElement; w = w.parent) {
+      if (frames.length >= 100) return { ok: false, why: 'its place on the page can\'t be told' };
       var fr = w.frameElement.getBoundingClientRect();
       x += fr.left; y += fr.top;
       frames.push(w.frameElement);
     }
     if (x < 0 || y < 0 || x > innerWidth || y > innerHeight) return { ok: false, why: 'it is outside the window' };
-    var root = node.getRootNode();
-    var hit = root.elementFromPoint ? root.elementFromPoint(lx, ly) : null;
+    var root = run(node, 'getRootNode');
+    var hit = get(root, 'elementFromPoint') ? run(root, 'elementFromPoint', lx, ly) : null;
     if (!covers(hit, node)) return { ok: false, why: 'it is covered by ' + what(hit) };
     if (frames.length) {
-      var top = document.elementFromPoint(x, y), outer = frames[frames.length - 1];
+      var top = run(document, 'elementFromPoint', x, y), outer = frames[frames.length - 1];
       if (!covers(top, outer)) return { ok: false, why: 'it is covered by ' + what(top) };
     }
     return { ok: true, x: Math.round(x), y: Math.round(y) };
@@ -708,7 +775,7 @@ const REF_JS: &str = r#"function (ref, probe) {
   var card = item.card;
   if (card && !shown(el, true)) {
     // Shown only on hover: say where to hover (its card), or why that can't be done
-    if (!card.isConnected) return { ok: false, why: 'it is hidden now' };
+    if (!get(card, 'isConnected')) return { ok: false, why: 'it is hidden now' };
     var c = spot(card, true);
     if (!c.ok) return { ok: false, why: 'it shows on hover, and its card "' + item.cardLabel + '" ' + c.why.replace(/^it /, '') };
     if (probe === 'spot') return { ok: true, x: c.x, y: c.y, label: item.label, card: item.cardLabel };
@@ -717,13 +784,14 @@ const REF_JS: &str = r#"function (ref, probe) {
   var s = spot(el, !!card);
   if (!s.ok) return s;
   return { ok: true, x: s.x, y: s.y, label: item.label, hovered: !!card };
-}"#;
+}"#);
 
 /// `refLabel(ref)` evaluated in the page: what control `ref` of the last list reads, by both of the
-/// names [`CLICKABLES_JS`] keeps for it, or null. One lookup: no page walk, nothing is touched.
+/// names [`CLICKABLES_JS`] keeps for it and its name for screen readers, or null. One lookup: no
+/// page walk, nothing is touched.
 const REF_LABEL_JS: &str = r#"function refLabel(ref) {
   var reg = window[Symbol.for('kwnt.refs')], item = reg && reg.items && reg.items[ref - 1];
-  return item ? item.label + ' / ' + (item.old || '') : null;
+  return item ? [item.label, item.old || '', Element.prototype.getAttribute.call(item.el, 'aria-label') || ''].join(' / ') : null;
 }"#;
 
 /// `function(target)`: a label or a ref to hover. Finds it (as a click would), keeps what is
@@ -774,99 +842,230 @@ const APPEARED_JS: &str = r#"function () {
 /// What the payment floor needs from the page before a `browser_act` (see
 /// `payment_floor::PageSignals`): the element a click on `needle` would hit (the same match as
 /// `click_text`) or, with no needle, the focused element; visible card fields; and frames by host.
-const PAYMENT_SIGNALS_JS: &str = r#"function (needle) {
+/// `asks_form`: that element has no form as the browser knows it, but the page's script may keep one
+/// on it, which only the page's own world shows. [`BrowserController::hand_over_form`] fetches it, and
+/// a look with `true` as the needle reads that same element with it: `null` when it has none.
+/// `closed`: which of `frames` may hold a field and couldn't be looked into, for [`BrowserController::real_addresses`].
+const PAYMENT_SIGNALS_JS: &str = concat!(r#"function (needle) {"#, page_reads!(), r#"
   var CLICK = __CLICKABLES__;
   var REF = __REF__;
   var CARD = /card.?num|cardnumber|cc.?num|credit.?card|card.?cvc|\bcvc2?\b|\bcvv2?\b/i;
+  var FRAME = /^(IFRAME|FRAME|OBJECT|EMBED)$/;
+  // The tag as HTML writes it: an `x:input` that a script made and the `input` of an XHTML page are
+  // INPUT too
+  function tagOf(el) {
+    return get(el, 'namespaceURI') === 'http://www.w3.org/1999/xhtml' ? get(el, 'localName').toUpperCase() : get(el, 'tagName');
+  }
+  // The document in a frame, an object or an embed. null: there is none, or it is another site's
+  function documentIn(el) {
+    var tag = tagOf(el);
+    if (!FRAME.test(tag)) return null;
+    if (tag !== 'EMBED') return get(el, 'contentDocument') || null;
+    // An embed doesn't say, but the window it is in does
+    var w = get(get(el, 'ownerDocument'), 'defaultView');
+    for (var i = 0; w && i < w.length && i < 1000; i++) {
+      try { if (w[i].frameElement === el) return w[i].document; } catch (e) {}
+    }
+    return null;
+  }
   function isCard(el) {
-    if (!el || el.tagName !== 'INPUT') return false;
-    var t = (el.type || '').toLowerCase();
+    if (!el || tagOf(el) !== 'INPUT') return false;
+    var t = (get(el, 'type') || '').toLowerCase();
     if (['hidden', 'checkbox', 'radio', 'submit', 'button', 'image', 'reset'].indexOf(t) >= 0) return false;
-    var ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+    var ac = (run(el, 'getAttribute', 'autocomplete') || '').toLowerCase();
     if (/\bcc-(number|csc|exp)/.test(ac)) return true;
-    return CARD.test([el.name, el.id, el.placeholder, el.getAttribute('aria-label'), el.getAttribute('data-stripe')].join(' '));
+    return CARD.test([get(el, 'name'), get(el, 'id'), get(el, 'placeholder'), run(el, 'getAttribute', 'aria-label'), run(el, 'getAttribute', 'data-stripe')].join(' '));
   }
   function shown(el) {
-    var r = el.getBoundingClientRect();
+    var r = run(el, 'getBoundingClientRect');
     if (r.width < 2 || r.height < 2) return false;
     var cs = getComputedStyle(el);
     return cs.visibility !== 'hidden' && cs.display !== 'none';
   }
-  var cards = 0, frames = [];
+  // Whether a field fits in a frame that is on the page: many shops and ads have helper frames of a
+  // pixel or beside the page. One that was scrolled past, in the page or in a box of its own, is on it
+  function holdsAField(el) {
+    if (el.clientWidth < 20 || el.clientHeight < 8) return false;
+    var r = run(el, 'getBoundingClientRect'), x = r.right, y = r.bottom;
+    for (var p = el, d = 0; p && (x <= 0 || y <= 0); d++) {
+      if (d >= 2000) return true;
+      x += Math.abs(get(p, 'scrollLeft'));
+      y += Math.abs(get(p, 'scrollTop'));
+      p = get(p, 'assignedSlot') || get(p, 'parentElement') || get(run(p, 'getRootNode'), 'host');
+    }
+    return x > 0 && y > 0;
+  }
+  // closed: the frames in view whose document this can't read, by their place in `frames`
+  var cards = 0, frames = [], closed = [], walked = new Set();
   function walk(root) {
-    var all;
-    try { all = root.querySelectorAll('*'); } catch (e) { return; }
+    if (walked.has(root)) return;
+    // What isn't looked at any more counts as a card field too, so a button asks
+    if (walked.size >= 10000) { cards++; return; }
+    walked.add(root);
+    // An error here ends the look: a page that can't be gone through isn't one with nothing on it
+    var all = run(root, 'querySelectorAll', '*');
     for (var i = 0; i < all.length; i++) {
-      var el = all[i];
-      if (el.shadowRoot) walk(el.shadowRoot);
-      if (el.tagName === 'IFRAME') {
-        var host = '';
-        try { host = new URL(el.src, location.href).hostname; } catch (e) {}
-        if (shown(el)) frames.push({ host: host, title: (el.title || el.name || '').slice(0, 120) });
-        try { var d = el.contentDocument; if (d) walk(d); } catch (e) {}
-        continue;
+      var el = all[i], inside = null;
+      // One that can't be read never stops the check: it counts as a card field, so a button asks.
+      // Only a page nested too deep to go through does
+      try {
+        inside = get(el, 'shadowRoot');
+        if (FRAME.test(tagOf(el))) {
+          var host = '';
+          try { host = new URL(tagOf(el) === 'OBJECT' ? el.data : el.src, location.href).hostname; } catch (e) {}
+          inside = documentIn(el);
+          if (shown(el)) {
+            if (!inside && frames.length < 40 && holdsAField(el)) closed.push({ at: frames.length, el: el });
+            frames.push({ host: host, title: (get(el, 'title') || get(el, 'name') || '').slice(0, 120) });
+          }
+        } else if (isCard(el) && shown(el)) cards++;
+      } catch (e) {
+        if (e instanceof RangeError) throw e;
+        cards++;
       }
-      if (isCard(el) && shown(el)) cards++;
+      if (inside) walk(inside);
     }
   }
   walk(document);
+  window[Symbol.for('kwnt.closed')] = closed.map(function (c) { return c.el; });
+  var ASKED = Symbol.for('kwnt.asked'), asked = needle === true && window[ASKED], asksForm = false;
+  delete window[ASKED];
   function formOf(el) {
-    var f = el.form || (el.closest && el.closest('form'));
+    var f = (asked && asked.el === el && asked.form) || get(el, 'form') || (get(el, 'closest') && run(el, 'closest', 'form'));
     return f || null;
   }
-  // Where a form sends. A form answers `f.action`, `f.getAttribute` and the like with its field
-  // of that name when it has one, so these are read past its fields
-  function formAddress(f) {
-    var a = Element.prototype.getAttribute.call(f, 'action');
+  // The address a form or a button names. A form answers `f.action`, `f.getAttribute` and the like
+  // with its field of that name when it has one, so these are read past its fields
+  function address(el, attribute) {
+    var a = Element.prototype.getAttribute.call(el, attribute);
     if (!a) return '';
-    try { return new URL(a, Object.getOwnPropertyDescriptor(Node.prototype, 'baseURI').get.call(f)).href; } catch (e) { return a; }
+    try { return new URL(a, Object.getOwnPropertyDescriptor(Node.prototype, 'baseURI').get.call(el)).href; } catch (e) { return a; }
   }
+  function formElements(f) {
+    return Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, 'elements').get.call(f);
+  }
+  // The addresses that the submit buttons Enter may press in a field name for themselves. That is
+  // the form's first one in page order; each says which form it belongs to, which counts those
+  // outside it too, and image buttons, which `f.elements` leaves out
+  function enterSendsTo(el, f) {
+    var field = tagOf(el) === 'LABEL' ? get(el, 'control') : el;
+    if (!f || !field) return [];
+    var tag = tagOf(field), type = tag === 'INPUT' ? get(field, 'type') : '', all;
+    var oneLine = tag === 'SELECT' || (tag === 'INPUT' && ['submit', 'button', 'image', 'reset'].indexOf(type) < 0);
+    // In these the page's own script says what Enter does, so each button counts
+    var scripted = tag === 'TEXTAREA' || tag.indexOf('-') > 0 || (get(field, 'isContentEditable') && ['BUTTON', 'A', 'SUMMARY', 'INPUT'].indexOf(tag) < 0);
+    if (!oneLine && !scripted) return [];
+    try { all = run(Node.prototype.getRootNode.call(f), 'querySelectorAll', 'button, input'); } catch (e) { all = formElements(f); }
+    var buttons = Array.prototype.filter.call(all, function (b) {
+      return b.form === f && (b.type === 'submit' || b.type === 'image');
+    });
+    function on(b) { return !b.matches(':disabled'); }
+    if (oneLine) {
+      // A disabled first button stops Enter in a text box (HTML standard, "Implicit submission").
+      // From a date, a checkbox and the like Chrome presses the first one that isn't disabled
+      if (!/^(text|search|email|password|tel|url|number)$/.test(type)) buttons = buttons.filter(on);
+      buttons = buttons.slice(0, 1).filter(on);
+    }
+    return buttons.map(function (b) { return address(b, 'formaction'); }).filter(Boolean);
+  }
+  // Whether Enter here searches, filters or picks from an open list, so it sends nothing: by the
+  // field's type and role, its form, or a name that starts with such a word ("Search mail", not
+  // "Message #search")
+  function looksUp(el, f) {
+    function attr(n) { return run(el, 'getAttribute', n) || ''; }
+    if ((get(el, 'type') || '') === 'search' || /^searchbox$/i.test(attr('role')) || run(el, 'closest', '[role="search" i], search')) return true;
+    // A dropdown outside a form only opens
+    if (tagOf(el) === 'SELECT' && !f) return true;
+    // An open list of suggestions with one marked: Enter takes that one
+    var root = run(el, 'getRootNode'), marked = attr('aria-activedescendant');
+    if (marked && attr('aria-expanded') === 'true' && get(root, 'getElementById') && run(root, 'getElementById', marked)) return true;
+    if (f && /^get$/i.test(Element.prototype.getAttribute.call(f, 'method') || '')) return true;
+    if (/^(q|s|query)$/i.test(attr('name'))) return true;
+    var named = get(el, 'labels') && get(el, 'labels')[0] ? get(el, 'labels')[0].innerText : '';
+    return [attr('aria-label'), named, attr('placeholder'), attr('data-placeholder'), attr('title'), attr('name'), get(el, 'id')].some(function (n) {
+      return /^[^a-z]*(search|find|filter)(?![a-z])/i.test(n || '');
+    });
+  }
+  // The names of the submit buttons of a one-line field's form, the one Enter presses first. One
+  // empty name when the focus is where this can't look: another site's frame, a closed shadow root
+  function pressedByEnter(el, f) {
+    if (FRAME.test(tagOf(el)) || (tagOf(el).indexOf('-') > 0 && !run(el, 'hasAttribute', 'tabindex'))) return [''];
+    if (!f || (tagOf(el) !== 'INPUT' && tagOf(el) !== 'SELECT')) return [];
+    return Array.prototype.filter.call(formElements(f), function (b) {
+      return b.type === 'submit' && (tagOf(b) === 'BUTTON' || tagOf(b) === 'INPUT');
+    }).slice(0, 10).map(function (b) {
+      var name = b.getAttribute('aria-label') || (tagOf(b) === 'INPUT' ? b.value : b.innerText) || b.title || '';
+      return name.replace(/\s+/g, ' ').trim().slice(0, 80);
+    });
+  }
+  // What read says, or other when it meets a control that can't be read
+  function or(other, read) { try { return read(); } catch (e) { return other; } }
   // made: the name is the page's words next to a control that had none (see CLICKABLES_JS)
   function describe(el, label, made) {
     if (!el) return null;
-    var tag = el.tagName, role = (el.getAttribute('role') || '').toLowerCase(), t = (el.type || '').toLowerCase();
+    if (!('form' in el) && !asked) {
+      asksForm = true;
+      window[ASKED] = { el: el };
+    }
+    var tag = tagOf(el), role = (run(el, 'getAttribute', 'role') || '').toLowerCase(), t = (get(el, 'type') || '').toLowerCase();
     var kind = 'other';
     if (tag === 'BUTTON' || role === 'button' || (tag === 'INPUT' && ['submit', 'button', 'image', 'reset'].indexOf(t) >= 0)
-        || el.hasAttribute('onclick') || tag === 'SUMMARY') kind = 'button';
+        || run(el, 'hasAttribute', 'onclick') || tag === 'SUMMARY') kind = 'button';
     else if (tag === 'A' || role === 'link') kind = 'link';
     else if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') kind = 'field';
     // Such a box or dropdown may be a button in all but name, so it is judged as one
-    if (made && kind !== 'field' && !el.isContentEditable && role !== 'textbox') kind = 'button';
+    if (made && kind !== 'field' && !get(el, 'isContentEditable') && role !== 'textbox') kind = 'button';
     var f = formOf(el), action = '', formCard = false;
     if (f) {
-      var a = el.getAttribute && el.getAttribute('formaction') ? el.formAction : formAddress(f);
+      var a = get(el, 'getAttribute') && run(el, 'getAttribute', 'formaction') ? get(el, 'formAction') : address(f, 'action');
       action = String(a || '');
       var inputs = Element.prototype.querySelectorAll.call(f, 'input');
-      for (var i = 0; i < inputs.length; i++) if (isCard(inputs[i])) { formCard = true; break; }
+      for (var i = 0; i < inputs.length; i++) if (or(true, function () { return isCard(inputs[i]); })) { formCard = true; break; }
     }
     // What typing fills in rather than presses; a label stands for its control
-    var held = tag === 'LABEL' ? el.control : el, takesText = false;
-    if (held && !/^(button|link)$/i.test(held.getAttribute('role') || '')) {
-      var h = held.tagName;
-      if (h === 'INPUT') takesText = !held.readOnly && ['submit', 'button', 'image', 'reset', 'checkbox', 'radio', 'file'].indexOf(held.type) < 0;
-      else takesText = h === 'TEXTAREA' || h === 'SELECT' || (h !== 'BUTTON' && h !== 'A' && h !== 'SUMMARY' && held.isContentEditable);
+    var held = tag === 'LABEL' ? get(el, 'control') : el, takesText = false;
+    if (held && !/^(button|link)$/i.test(run(held, 'getAttribute', 'role') || '')) {
+      var h = tagOf(held);
+      if (h === 'INPUT') takesText = !held.readOnly && ['submit', 'button', 'image', 'reset', 'checkbox', 'radio', 'file'].indexOf(get(held, 'type')) < 0;
+      else takesText = h === 'TEXTAREA' || h === 'SELECT' || (h !== 'BUTTON' && h !== 'A' && h !== 'SUMMARY' && get(held, 'isContentEditable'));
     }
-    return { label: label || '', kind: kind, in_form: !!f, form_action: action, form_card: formCard, card_field: isCard(el), made_name: !!made, takes_text: takesText };
+    return { label: label || '', kind: kind, in_form: !!f, form_action: action, form_card: formCard, card_field: isCard(el), made_name: !!made, takes_text: takesText,
+      enter_sends_to: or([], function () { return enterSendsTo(el, f); }), enter_looks_up: or(false, function () { return looksUp(el, f); }),
+      enter_presses: or([''], function () { return pressedByEnter(el, f); }) };
   }
   var target = null;
-  if (needle) {
+  if (needle === true) {
+    if (!asked || !asked.form) return null;
+    target = describe(asked.el);
+  } else if (needle) {
     var m = typeof needle === 'number' ? REF(needle, true) : CLICK(needle, true);
     var listed = typeof needle === 'number' && window[Symbol.for('kwnt.refs')];
-    if (m) target = describe(m.el, m.label, listed ? !!listed.items[needle - 1].made : m.made);
+    if (m) {
+      target = describe(m.el, m.label, listed ? !!listed.items[needle - 1].made : m.made);
+      // What the bot's list calls it, and its name for screen readers ("Go" may be "Submit order")
+      target.also_reads = [listed ? listed.items[needle - 1].label : m.item.label, Element.prototype.getAttribute.call(m.el, 'aria-label')]
+        .map(function (n) { return (n || '').replace(/\s+/g, ' ').trim().slice(0, 80); }).filter(Boolean);
+    }
   } else {
-    var a = document.activeElement;
-    try { while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement; } catch (e) {}
-    try { while (a && a.tagName === 'IFRAME' && a.contentDocument && a.contentDocument.activeElement) a = a.contentDocument.activeElement; } catch (e) {}
-    if (a && a !== document.body && a !== document.documentElement) {
+    var a = get(document, 'activeElement'), steps = 0;
+    // Into a shadow root or a frame at each step, as either may be in the other
+    try {
+      for (var root, on; steps < 100 && a && (root = get(a, 'shadowRoot') || documentIn(a)) && (on = get(root, 'activeElement')); steps++) a = on;
+    } catch (e) {}
+    if (steps >= 100) {
+      // No telling what has the focus: judged as a card field, so Enter asks
+      target = { label: '', kind: 'other', card_field: true, enter_presses: [''] };
+    } else if (a && a !== get(document, 'body') && a !== get(document, 'documentElement')) {
       // A focused button or link is named by what it shows, so Enter or Space on "Place order" reads as that
-      var presses = a.tagName === 'BUTTON' || a.tagName === 'A' || /^(button|link)$/i.test(a.getAttribute('role') || '');
-      var shows = presses ? (a.innerText || '') : (a.tagName === 'INPUT' && /^(submit|button)$/i.test(a.type || '') ? a.value : '');
-      var name = a.getAttribute('aria-label') || shows.replace(/\s+/g, ' ').trim() || a.name || a.id || '';
+      var presses = tagOf(a) === 'BUTTON' || tagOf(a) === 'A' || /^(button|link)$/i.test(run(a, 'getAttribute', 'role') || '');
+      var shows = presses ? (get(a, 'innerText') || '') : (tagOf(a) === 'INPUT' && /^(submit|button)$/i.test(get(a, 'type') || '') ? get(a, 'value') : '');
+      var name = run(a, 'getAttribute', 'aria-label') || shows.replace(/\s+/g, ' ').trim() || get(a, 'name') || get(a, 'id') || '';
       target = describe(a, name.slice(0, 80));
     }
   }
-  return { url: location.href, target: target, card_fields: cards, frames: frames.slice(0, 40) };
-}"#;
+  return { url: location.href, target: target, card_fields: cards, frames: frames.slice(0, 40), asks_form: asksForm,
+    closed: closed.map(function (c) { return c.at; }) };
+}"#);
 
 #[derive(Error, Debug)]
 pub enum BrowserError {
@@ -905,6 +1104,10 @@ pub enum BrowserError {
     /// `replace` on something that isn't a text field it may type over (see [`REPLACE_JS`]).
     #[error("{0}")]
     NotReplaced(String),
+    /// The payment check asked the page for a control's form and couldn't finish. The page may have
+    /// redrawn itself for that, so the check isn't started over.
+    #[error("payment check ended halfway: {0}")]
+    CheckCutShort(String),
     /// The driving bot's site rules refused the page its address led to, once it was opening (see
     /// [`super::site_guard`]).
     #[error("{}", .0.message)]
@@ -1246,12 +1449,12 @@ fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
-pub(crate) const FOCUSED_EDITABLE_JS: &str = r#"(() => {
-  let el = document.activeElement;
+pub(crate) const FOCUSED_EDITABLE_JS: &str = concat!(r#"(() => {"#, page_reads!(), r#"
+  let el = get(document, 'activeElement');
   for (let i = 0; el && i < 8; i++) {
     if (el.shadowRoot && el.shadowRoot.activeElement) { el = el.shadowRoot.activeElement; continue; }
     if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
-      try { const inner = el.contentDocument && el.contentDocument.activeElement; if (inner) { el = inner; continue; } } catch (e) {}
+      try { const inner = el.contentDocument && get(el.contentDocument, 'activeElement'); if (inner) { el = inner; continue; } } catch (e) {}
       return false;
     }
     break;
@@ -1262,19 +1465,19 @@ pub(crate) const FOCUSED_EDITABLE_JS: &str = r#"(() => {
   if (el.tagName !== 'INPUT') return false;
   const t = (el.type || 'text').toLowerCase();
   return !el.readOnly && !el.disabled && ['text','search','email','url','tel','password','number','date','datetime-local','month','time','week'].includes(t);
-})()"#;
+})()"#);
 
 /// What `browser_act`'s `replace` checks before it types over a field, so it only ever selects the
 /// text of one plain text field: never a page editor, where selecting all takes the document.
 /// `(ref, after, text)`: with `after` false, before the click on `ref`, so a control that is no
 /// text field isn't even clicked; with `after` true, on the focused element (followed into shadow
 /// roots and same-origin frames), which it then selects. Returns null, or why not. The field's old
-/// value stays in the page: [`REPLACED_JS`] only says whether it is different now.
-pub(crate) const REPLACE_JS: &str = r#"function (ref, after, text) {
+/// value stays in the browser: [`REPLACED_JS`] only says whether it is different now.
+pub(crate) const REPLACE_JS: &str = concat!(r#"function (ref, after, text) {"#, page_reads!(), r#"
   var reg = window[Symbol.for('kwnt.refs')];
   var item = ref && reg && reg.items && reg.items[ref - 1];
   var want = item && item.el;
-  if (want && want.tagName === 'LABEL' && want.control) want = want.control;
+  if (want && get(want, 'tagName') === 'LABEL' && get(want, 'control')) want = get(want, 'control');
   var only = 'replace only works in a one-line or multi-line text field.';
   var editor = 'this is a page editor, where selecting all would take the whole document, and ' + only;
   function why(el) {
@@ -1294,18 +1497,18 @@ pub(crate) const REPLACE_JS: &str = r#"function (ref, after, text) {
   }
   if (!after) {
     // A ref that is gone is the click's to report
-    if (!want || !want.isConnected) return null;
+    if (!want || !get(want, 'isConnected')) return null;
     // A wrapper with the field inside it: the click decides where the focus lands
-    var box = !want.matches('input, textarea, button, a, select, [role=button]') && !want.isContentEditable
-      && (want.querySelector('input, textarea') || (want.shadowRoot && want.shadowRoot.querySelector('input, textarea')));
+    var box = !run(want, 'matches', 'input, textarea, button, a, select, [role=button]') && !get(want, 'isContentEditable')
+      && (run(want, 'querySelector', 'input, textarea') || (get(want, 'shadowRoot') && run(get(want, 'shadowRoot'), 'querySelector', 'input, textarea')));
     return box ? null : why(want);
   }
-  var f = document.activeElement;
+  var f = get(document, 'activeElement');
   for (var i = 0; f && i < 8; i++) {
     if (f.shadowRoot && f.shadowRoot.activeElement) { f = f.shadowRoot.activeElement; continue; }
     if (f.tagName === 'IFRAME' || f.tagName === 'FRAME') {
       var inner = null;
-      try { inner = f.contentDocument && f.contentDocument.activeElement; } catch (e) {}
+      try { inner = f.contentDocument && get(f.contentDocument, 'activeElement'); } catch (e) {}
       if (inner) { f = inner; continue; }
     }
     break;
@@ -1313,7 +1516,7 @@ pub(crate) const REPLACE_JS: &str = r#"function (ref, after, text) {
   if (ref) {
     // Another field may have had the focus before the click and kept it: never empty that one
     var n = f;
-    while (n && n !== want) n = n.parentNode || n.host || (n.nodeType === 9 && n.defaultView && n.defaultView.frameElement);
+    for (var d = 0; n && n !== want; d++) n = d >= 2000 ? null : get(n, 'parentNode') || get(n, 'host') || (get(n, 'nodeType') === 9 && get(n, 'defaultView') && get(n, 'defaultView').frameElement);
     if (!want || !n) return 'clicking ref ' + ref + ' left the focus somewhere else; if the right field has the focus now, leave out ref.';
   }
   if (!f) return 'no field has the focus, and ' + only;
@@ -1327,7 +1530,7 @@ pub(crate) const REPLACE_JS: &str = r#"function (ref, after, text) {
   // The field's own selection, not a Ctrl+A: a page can cancel the key, and the text would be added
   f.select();
   return null;
-}"#;
+}"#);
 
 /// Whether the field [`REPLACE_JS`] selected holds something else now (null: the page is another).
 pub(crate) const REPLACED_JS: &str = r#"(() => {
@@ -1346,7 +1549,7 @@ pub(crate) const REPLACED_JS: &str = r#"(() => {
 /// Whether the page is a sign-in wall (0.9.5): a visible one-time-code field is `"two_factor"`,
 /// a visible password field `"sign_in"`, else `null`. Only fields a person can see count, so a
 /// hidden login form in a page's header or a modal that isn't open doesn't.
-pub const SIGN_IN_PROBE_JS: &str = r##"(function () {
+pub const SIGN_IN_PROBE_JS: &str = concat!(r##"(function () {"##, page_reads!(), r##"
   function shown(el) {
     if (!el || el.disabled || el.type === 'hidden') return false;
     var r = el.getBoundingClientRect();
@@ -1354,7 +1557,7 @@ pub const SIGN_IN_PROBE_JS: &str = r##"(function () {
     var s = window.getComputedStyle(el);
     return s.visibility !== 'hidden' && s.display !== 'none' && Number(s.opacity) > 0.05;
   }
-  var inputs = Array.prototype.slice.call(document.querySelectorAll('input'));
+  var inputs = Array.prototype.slice.call(run(document, 'querySelectorAll', 'input'));
   var otp = inputs.some(function (el) {
     if (!shown(el)) return false;
     var ac = (el.getAttribute('autocomplete') || '').toLowerCase();
@@ -1365,7 +1568,7 @@ pub const SIGN_IN_PROBE_JS: &str = r##"(function () {
   if (otp) return 'two_factor';
   if (inputs.some(function (el) { return el.type === 'password' && shown(el); })) return 'sign_in';
   return null;
-})()"##;
+})()"##);
 
 /// The kind of sign-in wall a page shows ([`SIGN_IN_PROBE_JS`]): `"sign_in"` or `"two_factor"`.
 pub fn sign_in_kind(value: &Value) -> Option<&'static str> {
@@ -1376,7 +1579,7 @@ pub fn sign_in_kind(value: &Value) -> Option<&'static str> {
     }
 }
 
-pub const CAPTCHA_PROBE_JS: &str = r##"(function () {
+pub const CAPTCHA_PROBE_JS: &str = concat!(r##"(function () {"##, page_reads!(), r##"
   var VENDORS = [
     ['recaptcha', /(^|\.)google\.com\/recaptcha\/|recaptcha\.net\/recaptcha\//i],
     ['hcaptcha', /(^|\/\/|\.)hcaptcha\.com\//i],
@@ -1402,9 +1605,10 @@ pub const CAPTCHA_PROBE_JS: &str = r##"(function () {
     return st.display !== 'none' && st.visibility !== 'hidden' && parseFloat(st.opacity || '1') > 0.05;
   }
   function frameOffset(win) {
-    var x = 0, y = 0;
+    var x = 0, y = 0, n = 0;
     try {
       while (win && win !== window && win.frameElement) {
+        if (n++ >= 100) return null;
         var r = win.frameElement.getBoundingClientRect();
         x += r.left; y += r.top; win = win.parent;
       }
@@ -1414,7 +1618,8 @@ pub const CAPTCHA_PROBE_JS: &str = r##"(function () {
   function box(kind, el) {
     var r = el.getBoundingClientRect();
     if (!visible(el, r)) return null;
-    var off = frameOffset(el.ownerDocument.defaultView);
+    var off = frameOffset(get(el.ownerDocument, 'defaultView'));
+    if (!off) return {kind: kind, offscreen: true, x: 0, y: 0, width: 0, height: 0};
     var left = r.left + off[0], top = r.top + off[1];
     var x = Math.max(0, left), y = Math.max(0, top);
     var w = Math.min(vw, left + r.width) - x, h = Math.min(vh, top + r.height) - y;
@@ -1422,33 +1627,34 @@ pub const CAPTCHA_PROBE_JS: &str = r##"(function () {
     return {kind: kind, x: Math.round(x), y: Math.round(y), width: Math.round(w), height: Math.round(h)};
   }
   function captchaLike(n) {
-    var tag = ((n.id || '') + ' ' + (typeof n.className === 'string' ? n.className : '')).toLowerCase();
+    var tag = ((get(n, 'id') || '') + ' ' + (typeof get(n, 'className') === 'string' ? get(n, 'className') : '')).toLowerCase();
     return CAPTCHA_LIKE.test(tag);
   }
   function container(el) {
     for (var n = el, i = 0; n && i < 12; i++) {
-      if (n.nodeType === 1 && captchaLike(n)) return n;
-      n = n.parentNode || n.host;
+      if (get(n, 'nodeType') === 1 && captchaLike(n)) return n;
+      n = get(n, 'parentNode') || get(n, 'host');
     }
     return null;
   }
   // A page that is nothing but the check (Google's "sorry" page, a bare verify form): no field a
   // person would fill in and little text. A contact form or a page with a footer form isn't.
   function wallPage() {
-    var fields = document.querySelectorAll('input, textarea, select');
+    var fields = run(document, 'querySelectorAll', 'input, textarea, select');
     for (var i = 0; i < fields.length; i++) {
       var t = (fields[i].getAttribute('type') || 'text').toLowerCase();
       if (fields[i].tagName === 'INPUT' && /^(hidden|submit|button|image|reset|checkbox|radio)$/.test(t)) continue;
       var r = fields[i].getBoundingClientRect();
       if (r.width > 0 && r.height > 0) return false;
     }
-    return ((document.body && document.body.innerText) || '').trim().length < 1000;
+    return ((get(document, 'body') && get(get(document, 'body'), 'innerText')) || '').trim().length < 1000;
   }
-  var roots = [];
+  var roots = [], seen = new Set(), texts = 0;
   function collect(root, depth) {
-    if (!root || depth > 6) return;
+    if (!root || depth > 6 || roots.length >= 10000 || seen.has(root)) return;
+    seen.add(root);
     roots.push(root);
-    var all = root.querySelectorAll('*');
+    var all = run(root, 'querySelectorAll', '*');
     for (var i = 0; i < all.length; i++) {
       var el = all[i];
       if (el.shadowRoot) collect(el.shadowRoot, depth + 1);
@@ -1460,7 +1666,7 @@ pub const CAPTCHA_PROBE_JS: &str = r##"(function () {
   collect(document, 0);
   var found = null, anchor = null;
   for (var ri = 0; ri < roots.length && !found; ri++) {
-    var frames = roots[ri].querySelectorAll('iframe');
+    var frames = run(roots[ri], 'querySelectorAll', 'iframe');
     for (var f = 0; f < frames.length && !found; f++) {
       var src = frames[f].getAttribute('src') || '';
       if (frames[f].closest && frames[f].closest('.grecaptcha-badge')) continue;
@@ -1491,29 +1697,29 @@ pub const CAPTCHA_PROBE_JS: &str = r##"(function () {
     var TS = ['.cf-turnstile, #cf-turnstile', '#turnstile-wrapper, #challenge-stage'];
     for (var q = 0; q < TS.length && !found; q++) {
       for (var rt = 0; rt < roots.length && !found; rt++) {
-        var ts = roots[rt].querySelectorAll(TS[q]);
+        var ts = run(roots[rt], 'querySelectorAll', TS[q]);
         for (var t = 0; t < ts.length && !found; t++) found = box('turnstile', ts[t]);
       }
     }
   }
   for (var ri2 = 0; ri2 < roots.length && !found; ri2++) {
     for (var s = 0; s < SELECTORS.length && !found; s++) {
-      var els = roots[ri2].querySelectorAll(SELECTORS[s][1]);
+      var els = run(roots[ri2], 'querySelectorAll', SELECTORS[s][1]);
       for (var e = 0; e < els.length && !found; e++) found = box(SELECTORS[s][0], els[e]);
     }
   }
   for (var ri3 = 0; ri3 < roots.length && !found; ri3++) {
     var root = roots[ri3];
-    var walker = (root.ownerDocument || root).createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    var walker = run(get(root, 'ownerDocument') || root, 'createTreeWalker', root, NodeFilter.SHOW_TEXT);
     var node;
-    while (!found && (node = walker.nextNode())) {
+    while (!found && texts++ < 1000000 && (node = walker.nextNode())) {
       if (!PHRASES.test(node.nodeValue || '')) continue;
       var c = container(node.parentNode);
       if (c) found = box(/tiktok/i.test(location.hostname) ? 'tiktok' : 'puzzle', c);
     }
   }
   return found;
-})()"##;
+})()"##);
 
 pub const CAPTCHA_KINDS: &[&str] = &["recaptcha", "hcaptcha", "turnstile", "arkose", "geetest", "datadome", "perimeterx", "tiktok", "puzzle"];
 
@@ -1570,8 +1776,9 @@ impl CaptchaHit {
 
 /// Clicks only "reject" / "decline optional" in known cookie banners (OneTrust, Cookiebot,
 /// Didomi, Usercentrics, Quantcast, Google, TikTok) and in containers that are clearly a
-/// consent banner. Never accepts. Returns the clicked label or null.
-pub const CONSENT_REJECT_JS: &str = r##"(function () {
+/// consent banner. Never accepts. Returns the clicked label or null. `function (press)`: without
+/// `press` it only looks, and returns the label it would click.
+const CONSENT_REJECT_JS: &str = concat!(r##"function (press) {"##, page_reads!(), r##"
   var KNOWN = ['#onetrust-reject-all-handler', '#CybotCookiebotDialogBodyButtonDecline',
     '#didomi-notice-disagree-button', '[data-testid="uc-deny-all-button"]',
     '.qc-cmp2-summary-buttons button[mode="secondary"]', '#truste-consent-required',
@@ -1580,39 +1787,39 @@ pub const CONSENT_REJECT_JS: &str = r##"(function () {
   var ACCEPT = /accept|allow|agree|consent|got it|^\s*ok\s*$|akzept|accepter|aceptar|accetta|zustimmen/i;
   var NEGATED = /\b(not|don't|reject|decline|deny|refuse|necessary|essential|required)\b|ablehnen|refuser|rechazar|rifiuta/i;
   var BANNER = /cookie|consent|gdpr|cmp|privacy|onetrust|didomi|usercentrics|cookiebot|qc-cmp|truste/i;
-  function label(el) { return (el.innerText || el.textContent || el.getAttribute('aria-label') || el.value || '').replace(/\s+/g, ' ').trim(); }
-  function shown(el) { var r = el.getBoundingClientRect(); var st = getComputedStyle(el); return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none'; }
-  function click(el) { var l = label(el); if (ACCEPT.test(l) && !NEGATED.test(l)) return null; el.click(); return l || 'reject'; }
-  var roots = [];
-  (function collect(root, d) { if (!root || d > 4) return; roots.push(root);
-    var all = root.querySelectorAll('*');
+  function label(el) { return (get(el, 'innerText') || get(el, 'textContent') || run(el, 'getAttribute', 'aria-label') || get(el, 'value') || '').replace(/\s+/g, ' ').trim(); }
+  function shown(el) { var r = run(el, 'getBoundingClientRect'); var st = getComputedStyle(el); return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none'; }
+  function click(el) { var l = label(el); if (ACCEPT.test(l) && !NEGATED.test(l)) return null; if (press) run(el, 'click'); return l || 'reject'; }
+  var roots = [], seen = new Set();
+  (function collect(root, d) { if (!root || d > 4 || roots.length >= 10000 || seen.has(root)) return; seen.add(root); roots.push(root);
+    var all = run(root, 'querySelectorAll', '*');
     for (var i = 0; i < all.length; i++) { if (all[i].shadowRoot) collect(all[i].shadowRoot, d + 1);
       if (all[i].tagName === 'IFRAME') { try { if (all[i].contentDocument) collect(all[i].contentDocument, d + 1); } catch (e) {} } }
   })(document, 0);
   for (var r = 0; r < roots.length; r++) {
     for (var k = 0; k < KNOWN.length; k++) {
-      var el = roots[r].querySelector(KNOWN[k]);
+      var el = run(roots[r], 'querySelector', KNOWN[k]);
       if (el && shown(el)) { var c = click(el); if (c) return c; }
     }
   }
   for (var r2 = 0; r2 < roots.length; r2++) {
-    var host = roots[r2].host;
-    var buttons = roots[r2].querySelectorAll('button, [role="button"], a[href="#"], input[type="button"]');
+    var host = get(roots[r2], 'host');
+    var buttons = run(roots[r2], 'querySelectorAll', 'button, [role="button"], a[href="#"], input[type="button"]');
     for (var b = 0; b < buttons.length; b++) {
       var btn = buttons[b], text = label(btn);
       if (!REJECT.test(text) || !shown(btn)) continue;
       var inBanner = false;
-      for (var n = btn, i = 0; n && i < 10; i++, n = n.parentNode || n.host) {
-        if (n.nodeType !== 1) continue;
-        var tag = (n.id || '') + ' ' + (typeof n.className === 'string' ? n.className : '') + ' ' + (n.getAttribute('aria-label') || '') + ' ' + n.tagName;
+      for (var n = btn, i = 0; n && i < 10; i++, n = get(n, 'parentNode') || get(n, 'host')) {
+        if (get(n, 'nodeType') !== 1) continue;
+        var tag = (get(n, 'id') || '') + ' ' + (typeof get(n, 'className') === 'string' ? get(n, 'className') : '') + ' ' + (run(n, 'getAttribute', 'aria-label') || '') + ' ' + get(n, 'tagName');
         if (BANNER.test(tag)) { inBanner = true; break; }
       }
       if (!inBanner && host) inBanner = BANNER.test(host.tagName + ' ' + (host.id || '') + ' ' + (host.className || ''));
-      if (inBanner) { btn.click(); return text; }
+      if (inBanner) { if (press) btn.click(); return text; }
     }
   }
   return null;
-})()"##;
+}"##);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NavigationResult {
@@ -1657,8 +1864,8 @@ pub struct Vault {
 const KWNT_WORLD: &str = "kwnt-autofill";
 
 /// Runs in [`KWNT_WORLD`]; `window` here is that world's own global, not the page's.
-const AUTOFILL_SCRIPT: &str = r#"
-(function(creds) {
+const AUTOFILL_SCRIPT: &str = concat!(r#"
+(function(creds) {"#, page_reads!(), r#"
     var USER = 'input[type="text"], input[type="email"], input:not([type]), input[name*="user"], input[name*="login"], input[name*="email"], input[id*="user"], input[id*="login"]';
     function visible(el) {
         var r = el.getBoundingClientRect();
@@ -1695,7 +1902,7 @@ const AUTOFILL_SCRIPT: &str = r#"
         });
         if (!pass || pass.value) return;
         var scope = pass.form || document;
-        var user = Array.prototype.find.call(scope.querySelectorAll(USER), visible);
+        var user = Array.prototype.find.call(run(scope, 'querySelectorAll', USER), visible);
         if (user && !user.value && creds.username) set(user, creds.username);
         set(pass, creds.password);
     }
@@ -1708,9 +1915,9 @@ const AUTOFILL_SCRIPT: &str = r#"
     window.__kwntCaptureInstalled = true;
     function record(scope) {
         if (!scope) return;
-        var pass = scope.querySelector('input[type="password"]');
+        var pass = run(scope, 'querySelector', 'input[type="password"]');
         if (!pass || !pass.value) return;
-        var user = scope.querySelector(USER);
+        var user = run(scope, 'querySelector', USER);
         window.__kwntCaptured = { username: user ? user.value : '', password: pass.value };
     }
     document.addEventListener('submit', function(e) { record(e.target); }, true);
@@ -1719,7 +1926,7 @@ const AUTOFILL_SCRIPT: &str = r#"
         if (btn) record(btn.closest('form') || document);
     }, true);
 })(__KWNT_CREDS__);
-"#;
+"#);
 
 const COLLECT_SCRIPT: &str = r#"
 (function() {
@@ -2159,9 +2366,7 @@ impl BrowserController {
     }
 
     pub async fn refresh_location(&self) -> Result<(), BrowserError> {
-        let result = self.send_cdp_command("Runtime.evaluate", json!({
-            "expression": "({url: location.href, title: document.title})", "returnByValue": true
-        })).await?;
+        let result = self.read_page(LOCATION_JS).await?;
         if let Some(url) = result["result"]["value"]["url"].as_str() {
             *self.current_url.lock().await = Some(url.to_string());
         }
@@ -2291,9 +2496,13 @@ impl BrowserController {
         if self.popups.is_watching() {
             return;
         }
-        let Some(browser_ws) = self.browser_ws().await else { return };
+        // the list says in which order the pages came to the front, which the watch isn't told
+        let (browser_ws, listed) = tokio::join!(self.browser_ws(), self.devtools_json("/json/list"));
+        let Some(browser_ws) = browser_ws else { return };
+        let listed = listed.unwrap_or_default();
+        let newest_first = listed.as_array().into_iter().flatten().filter_map(|page| page["id"].as_str().map(str::to_string)).collect();
         super::identity::keep(browser_ws.clone()).await;
-        self.popups.watch(browser_ws).await;
+        self.popups.watch(browser_ws, newest_first).await;
     }
 
     /// The DevTools target id of this controller's page (the bot's page, never a popup it opened:
@@ -2443,6 +2652,33 @@ impl BrowserController {
                 *guard = None;
                 Err(BrowserError::Timeout)
             }
+        }
+    }
+
+    /// Runs a page script that only reads, and gives Chrome's reply. The script has as long as the
+    /// answer has: then Chrome stops it, so a page whose own functions keep it busy answers the next
+    /// command. Chrome counts from the script's own start and stops nothing else, so a page at work
+    /// of its own finishes that first.
+    ///
+    /// Not for a script that clicks, fills in or writes to the page: what the page does in answer
+    /// runs inside it and would be cut off halfway. [`Self::payment_signals`] keeps its own way.
+    async fn read_page(&self, expression: &str) -> Result<Value, BrowserError> {
+        self.read_in(None, expression).await
+    }
+
+    /// [`Self::read_page`] in the world `context`, or in the page's own.
+    async fn read_in(&self, context: Option<i64>, expression: &str) -> Result<Value, BrowserError> {
+        let time = answer_wait(&self.endpoint).as_millis() as u64;
+        let mut params = json!({"expression": expression, "returnByValue": true, "timeout": time});
+        if let Some(context) = context {
+            params["contextId"] = json!(context);
+        }
+        match self.send_cdp_command("Runtime.evaluate", params).await {
+            Err(BrowserError::Protocol(reply)) if reply.contains("Execution was terminated") => {
+                tracing::debug!("a page script was stopped: it took too long");
+                Err(BrowserError::Timeout)
+            }
+            reply => reply,
         }
     }
 
@@ -2836,24 +3072,22 @@ impl BrowserController {
     /// The page as one [`Snapshot`](super::progress::Snapshot) (url, title, the rendered text in
     /// lines, scroll and field state, and focus), in one read. Also updates the stored location.
     pub async fn snapshot(&self) -> Option<super::progress::Snapshot> {
-        let expression = r#"
-            (function() {
+        let expression = concat!(r#"
+            (function() {"#, page_reads!(), r#"
                 // The rendered text, laid out in lines (hidden parts, scripts and styles left out)
-                var text = document.body ? document.body.innerText.substring(0, 10000) : '';
+                var body = get(document, 'body');
+                var text = body ? body.innerText.substring(0, 10000) : '';
                 // Lengths and checks only: a field's value never leaves the page
                 var fields = [];
-                document.querySelectorAll('input,textarea,select').forEach(function (el) {
+                run(document, 'querySelectorAll', 'input,textarea,select').forEach(function (el) {
                     fields.push((el.value || '').length + (el.checked ? 'c' : ''));
                 });
-                var a = document.activeElement;
-                var focus = a ? a.tagName + '#' + (a.id || a.name || '') : '';
-                return [location.href, document.title, text, Math.round(scrollX) + ',' + Math.round(scrollY) + '|' + fields.join(','), focus];
+                var a = get(document, 'activeElement');
+                var focus = a ? get(a, 'tagName') + '#' + (get(a, 'id') || get(a, 'name') || '') : '';
+                return [location.href, get(document, 'title'), text, Math.round(scrollX) + ',' + Math.round(scrollY) + '|' + fields.join(','), focus];
             })()
-        "#;
-        let res = self
-            .send_cdp_command("Runtime.evaluate", json!({ "expression": expression, "returnByValue": true }))
-            .await
-            .ok()?;
+        "#);
+        let res = self.read_page(expression).await.ok()?;
         let v = res["result"]["value"].as_array()?;
         let s = |i: usize| v.get(i).and_then(Value::as_str).unwrap_or_default().to_string();
         let snap = super::progress::Snapshot { url: s(0), title: s(1), text: s(2), state: s(3), focus: s(4) };
@@ -2869,8 +3103,8 @@ impl BrowserController {
     /// first), for citing what a bot read ([`super::cite`]). Frames from other sites can't be read
     /// from the page, so they are left out.
     pub async fn frame_texts(&self) -> Option<Vec<super::cite::FrameText>> {
-        let expression = r#"
-            (function() {
+        let expression = concat!(r#"
+            (function() {"#, page_reads!(), r#"
                 var out = [];
                 function walk(win, depth) {
                     var doc;
@@ -2878,7 +3112,8 @@ impl BrowserController {
                     // A frame without an address of its own (about:blank, srcdoc) can't be linked to
                     var href = String(win.location.href);
                     if (depth === 0 || !/^about:/.test(href)) {
-                        out.push([href, doc.body ? doc.body.innerText.substring(0, 200000) : '']);
+                        var body = get(doc, 'body');
+                        out.push([href, body ? body.innerText.substring(0, 200000) : '']);
                     }
                     if (depth > 3 || out.length > 20) return;
                     for (var i = 0; i < win.frames.length; i++) {
@@ -2888,11 +3123,8 @@ impl BrowserController {
                 walk(window, 0);
                 return out;
             })()
-        "#;
-        let res = self
-            .send_cdp_command("Runtime.evaluate", json!({ "expression": expression, "returnByValue": true }))
-            .await
-            .ok()?;
+        "#);
+        let res = self.read_page(expression).await.ok()?;
         let frames: Vec<super::cite::FrameText> = res["result"]["value"]
             .as_array()?
             .iter()
@@ -2906,23 +3138,17 @@ impl BrowserController {
     }
 
     pub async fn extract_content(&self) -> Result<String, BrowserError> {
-        let expression = r#"
-            (function() {
-                if (!document.body) return '';
-                var clone = document.body.cloneNode(true);
-                var scripts = clone.getElementsByTagName('script');
-                while(scripts.length > 0) { scripts[0].parentNode.removeChild(scripts[0]); }
-                var styles = clone.getElementsByTagName('style');
-                while(styles.length > 0) { styles[0].parentNode.removeChild(styles[0]); }
+        let expression = concat!(r#"
+            (function() {"#, page_reads!(), r#"
+                var body = get(document, 'body');
+                if (!body) return '';
+                var clone = body.cloneNode(true);
+                // One pass: a page's own remove() may leave the element where it is
+                clone.querySelectorAll('script,style').forEach(function (e) { try { e.remove(); } catch (x) {} });
                 return clone.innerText.substring(0, 10000);
             })()
-        "#;
-        let res = self
-            .send_cdp_command(
-                "Runtime.evaluate",
-                json!({ "expression": expression, "returnByValue": true }),
-            )
-            .await?;
+        "#);
+        let res = self.read_page(expression).await?;
 
         let text = res["result"]["value"].as_str().unwrap_or("").to_string();
         Ok(text)
@@ -2979,29 +3205,30 @@ impl BrowserController {
     /// Whether the page's focused element takes typing (a text field or editable area), followed
     /// into open shadow roots and same-origin frames. The live view opens the phone keyboard on it.
     pub async fn focused_editable(&self) -> bool {
-        let Ok(res) = self.send_cdp_command("Runtime.evaluate", json!({
-            "expression": FOCUSED_EDITABLE_JS, "returnByValue": true
-        })).await else { return false };
+        let Ok(res) = self.read_page(FOCUSED_EDITABLE_JS).await else { return false };
         res["result"]["value"].as_bool().unwrap_or(false)
     }
 
     /// A visible CAPTCHA widget on the page, if any. `Err` when the page couldn't be read
     /// (mid-navigation, say): callers treat that as unknown, never as "gone".
     pub async fn probe_captcha(&self) -> Result<Option<CaptchaHit>, BrowserError> {
-        let res = self.send_cdp_command("Runtime.evaluate", json!({
-            "expression": CAPTCHA_PROBE_JS, "returnByValue": true
-        })).await?;
+        let res = self.read_page(CAPTCHA_PROBE_JS).await?;
         if res.get("exceptionDetails").is_some() {
             return Err(BrowserError::Protocol("CAPTCHA probe failed".into()));
         }
         Ok(CaptchaHit::parse(&res["result"]["value"]))
     }
 
+    /// Whether the page has finished loading; `false` also when it can't be read.
+    pub async fn has_loaded(&self) -> bool {
+        let expression = concat!("(function () {", page_reads!(), " return get(document, 'readyState'); })()");
+        let read = self.read_page(expression).await;
+        read.is_ok_and(|v| v["result"]["value"] == "complete")
+    }
+
     /// The sign-in wall the page shows, if any (see [`SIGN_IN_PROBE_JS`]).
     pub async fn probe_sign_in(&self) -> Result<Option<&'static str>, BrowserError> {
-        let res = self.send_cdp_command("Runtime.evaluate", json!({
-            "expression": SIGN_IN_PROBE_JS, "returnByValue": true
-        })).await?;
+        let res = self.read_page(SIGN_IN_PROBE_JS).await?;
         if res.get("exceptionDetails").is_some() {
             return Err(BrowserError::Protocol("sign-in probe failed".into()));
         }
@@ -3013,9 +3240,10 @@ impl BrowserController {
         // Consent managers often render a moment after load: look twice
         for attempt in 0..2 {
             if attempt > 0 { tokio::time::sleep(Duration::from_millis(700)).await; }
-            let Ok(res) = self.send_cdp_command("Runtime.evaluate", json!({
-                "expression": CONSENT_REJECT_JS, "returnByValue": true
-            })).await else { return None };
+            let Ok(seen) = self.read_page(&format!("({CONSENT_REJECT_JS})(false)")).await else { return None };
+            if !seen["result"]["value"].is_string() { continue; }
+            let press = json!({"expression": format!("({CONSENT_REJECT_JS})(true)"), "returnByValue": true});
+            let Ok(res) = self.send_cdp_command("Runtime.evaluate", press).await else { return None };
             if let Some(label) = res["result"]["value"].as_str() {
                 tokio::time::sleep(Duration::from_millis(300)).await;
                 return Some(label.chars().take(80).collect());
@@ -3067,13 +3295,8 @@ impl BrowserController {
     /// Re-reads the page's real URL and title, since user clicks/keys can navigate
     /// without going through `navigate()`.
     pub async fn sync_location(&self) -> Option<(String, String)> {
-        let res = self
-            .send_cdp_command(
-                "Runtime.evaluate",
-                json!({ "expression": "[location.href, document.title]", "returnByValue": true }),
-            )
-            .await
-            .ok()?;
+        let expression = concat!("(function () {", page_reads!(), " return [location.href, get(document, 'title')]; })()");
+        let res = self.read_page(expression).await.ok()?;
         let vals = res["result"]["value"].as_array()?;
         let url = vals.first()?.as_str()?.to_string();
         let title = vals.get(1).and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -3085,25 +3308,188 @@ impl BrowserController {
         Some((url, title))
     }
 
-    /// What the page shows for the payment floor before `action` (see [`PAYMENT_SIGNALS_JS`]):
-    /// for a click the element `needle` would hit, for a key the focused element. Reads only.
-    pub async fn payment_signals(&self, target: Option<&ClickTarget>) -> Result<Value, BrowserError> {
+    /// The id of [`CONTROLS_WORLD`] in the document in front, made if it isn't there yet.
+    async fn controls_world(&self) -> Result<i64, BrowserError> {
+        let missing = || BrowserError::Protocol("the page has no world for kwnt's scripts".into());
+        let tree = self.send_cdp_command("Page.getFrameTree", json!({})).await?;
+        let frame = tree["frameTree"]["frame"]["id"].as_str().ok_or_else(missing)?;
+        let world = json!({ "frameId": frame, "worldName": CONTROLS_WORLD });
+        let world = self.send_cdp_command("Page.createIsolatedWorld", world).await?;
+        world["executionContextId"].as_i64().ok_or_else(missing)
+    }
+
+    /// Runs one of kwnt's scripts about the page's controls, in [`CONTROLS_WORLD`]. Chrome gives the
+    /// same world for the same name, after a reconnect too, and a new document gets a new one. Its id
+    /// is asked for each time, as an old id may stand for another world once the page has moved on. A
+    /// script whose document went, or whose page is no longer the one in front, never ran: it is sent
+    /// once more. Any other error is the caller's. Runs to its end: [`Self::read_controls`] is for a
+    /// script that only reads.
+    async fn run_on_controls(&self, expression: &str) -> Result<Value, BrowserError> {
+        self.in_controls_world(expression, false).await
+    }
+
+    /// [`Self::run_on_controls`] for a script that only reads: it has as long as its answer has (see
+    /// [`Self::read_page`]).
+    async fn read_controls(&self, expression: &str) -> Result<Value, BrowserError> {
+        self.in_controls_world(expression, true).await
+    }
+
+    async fn in_controls_world(&self, expression: &str, only_reads: bool) -> Result<Value, BrowserError> {
+        let mut again = true;
+        loop {
+            let front = self.popups.generation();
+            let world = self.controls_world().await;
+            let moved = front != self.popups.generation();
+            let result = match world {
+                Ok(_) if moved => Err(BrowserError::Protocol("another page came to the front".into())),
+                Ok(context) if only_reads => self.read_in(Some(context), expression).await,
+                Ok(context) => {
+                    let script = json!({ "expression": expression, "contextId": context, "returnByValue": true });
+                    self.send_cdp_command("Runtime.evaluate", script).await
+                }
+                Err(error) => Err(error),
+            };
+            match result {
+                Err(BrowserError::Protocol(why)) if again && (moved || never_ran(&why)) => again = false,
+                other => return other,
+            }
+        }
+    }
+
+    /// What the page shows where a step will land (see [`PAYMENT_SIGNALS_JS`]): for a click the
+    /// element `target` would hit, for a key the focused element. Runs nothing of the page's own, so
+    /// the page is the same for the payment check after it.
+    pub async fn step_signals(&self, target: Option<&ClickTarget>) -> Result<Value, BrowserError> {
         let needle = match target {
             Some(ClickTarget::Text(t)) => json!(t),
             Some(ClickTarget::Ref(n)) => json!(n),
             None => Value::Null,
         };
+        self.look_for_payment(&needle).await
+    }
+
+    /// What the page shows for the payment floor before `action`: [`Self::step_signals`] with where
+    /// its frames really are, and the form its script keeps on a control. Reads only.
+    pub async fn payment_signals(&self, target: Option<&ClickTarget>) -> Result<Value, BrowserError> {
+        let mut page = self.step_signals(target).await?;
+        self.real_addresses(&mut page).await?;
+        if page["asks_form"] != true || !self.hand_over_form().await? {
+            return Ok(page);
+        }
+        // The page may redraw itself when its form is asked for. So what the first look saw stands,
+        // and this one, at the same element, only adds to it
+        let kept = self.look_for_payment(&json!(true)).await.map_err(cut_short)?;
+        if !kept["target"].is_object() {
+            return Err(BrowserError::CheckCutShort("the page changed".into()));
+        }
+        let form_card = page["target"]["form_card"] == true || kept["target"]["form_card"] == true;
+        for part in ["in_form", "form_action", "enter_sends_to", "enter_looks_up", "enter_presses"] {
+            page["target"][part] = kept["target"][part].clone();
+        }
+        page["target"]["form_card"] = json!(form_card);
+        if kept["card_fields"].as_u64() > page["card_fields"].as_u64() {
+            page["card_fields"] = kept["card_fields"].clone();
+        }
+        if let (Some(frames), Some(more)) = (page["frames"].as_array_mut(), kept["frames"].as_array()) {
+            frames.extend(more.iter().cloned());
+        }
+        Ok(page)
+    }
+
+    async fn look_for_payment(&self, needle: &Value) -> Result<Value, BrowserError> {
         let script = PAYMENT_SIGNALS_JS.replace("__CLICKABLES__", CLICKABLES_JS).replace("__REF__", REF_JS);
-        let res = self
-            .send_cdp_command(
-                "Runtime.evaluate",
-                json!({ "expression": format!("({script})({needle})"), "returnByValue": true }),
-            )
-            .await?;
+        let res = self.run_on_controls(&format!("({script})({needle})")).await?;
         if let Some(err) = res.get("exceptionDetails") {
             return Err(BrowserError::Protocol(format!("payment check failed: {}", err["text"])));
         }
         Ok(res["result"]["value"].clone())
+    }
+
+    /// Adds to `page["frames"]` where the frames in `page["closed"]` really are. A page sees only the
+    /// address it wrote on another site's frame, not the one a script or the frame itself moved on to;
+    /// Chrome knows both. The written one stays too. Costs one or two short questions, and more only
+    /// when Chrome names a site that `page` doesn't.
+    async fn real_addresses(&self, page: &mut Value) -> Result<(), BrowserError> {
+        const GROUP: &str = "kwnt_frames";
+        let closed = page["closed"].as_array().cloned().unwrap_or_default();
+        if closed.is_empty() {
+            return Ok(());
+        }
+        let host = |url: &Value| url::Url::parse(url.as_str()?).ok()?.host_str().map(str::to_string);
+        // Those in a process of their own, then those that share the page's
+        let targets = self.send_cdp_command("Target.getTargets", json!({ "filter": [{ "type": "iframe" }] })).await?;
+        let tree = self.send_cdp_command("Page.getFrameTree", json!({})).await?;
+        let own = targets["targetInfos"].as_array().into_iter().flatten().filter(|t| t["type"] == "iframe");
+        let mut at: HashMap<String, String> = own.filter_map(|t| Some((t["targetId"].as_str()?.to_string(), host(&t["url"])?))).collect();
+        let mut trees = vec![&tree["frameTree"]];
+        while let Some(tree) = trees.pop() {
+            for child in tree["childFrames"].as_array().into_iter().flatten() {
+                if let (Some(id), Some(host)) = (child["frame"]["id"].as_str(), host(&child["frame"]["url"])) {
+                    at.insert(id.to_string(), host);
+                }
+                trees.push(child);
+            }
+        }
+        let mut known: HashSet<String> = page["frames"].as_array().into_iter().flatten().filter_map(|f| f["host"].as_str().map(str::to_string)).collect();
+        known.extend(host(&page["url"]));
+        if at.values().all(|host| known.contains(host)) {
+            return Ok(());
+        }
+        let context = self.controls_world().await?;
+        for (i, place) in closed.iter().enumerate() {
+            let frame = json!({ "expression": format!("window[Symbol.for('kwnt.closed')][{i}]"), "contextId": context, "objectGroup": GROUP });
+            let frame = self.send_cdp_command("Runtime.evaluate", frame).await?;
+            let node = self.send_cdp_command("DOM.describeNode", json!({ "objectId": frame["result"]["objectId"] })).await?;
+            let Some(host) = node["node"]["frameId"].as_str().and_then(|id| at.get(id)) else { continue };
+            let mut frame = page["frames"][place.as_u64().unwrap_or(0) as usize].clone();
+            if let Some(frames) = page["frames"].as_array_mut().filter(|_| frame["host"] != json!(host)) {
+                frame["host"] = json!(host);
+                frames.push(frame);
+            }
+        }
+        let _ = self.send_cdp_command("Runtime.releaseObjectGroup", json!({ "objectGroup": GROUP })).await;
+        Ok(())
+    }
+
+    /// Takes the form that the page's script keeps on the control just looked at (`control.form`)
+    /// into [`CONTROLS_WORLD`], for the next look. `false`: it keeps none.
+    async fn hand_over_form(&self) -> Result<bool, BrowserError> {
+        const GROUP: &str = "kwnt_form";
+        let context = self.controls_world().await?;
+        let control = json!({ "expression": "window[Symbol.for('kwnt.asked')].el", "contextId": context, "objectGroup": GROUP });
+        let control = self.send_cdp_command("Runtime.evaluate", control).await?;
+        let control = self.as_seen_in(None, &control, GROUP).await?;
+        let form = json!({ "objectId": control, "functionDeclaration": "function () { return this.form; }" });
+        // From here on the page may have redrawn itself
+        let form = self.send_cdp_command("Runtime.callFunctionOn", form).await.map_err(cut_short)?;
+        if let Some(err) = form.get("exceptionDetails") {
+            return Err(BrowserError::CheckCutShort(err["text"].to_string()));
+        }
+        let mut kept = false;
+        if form["result"]["subtype"] == "node" {
+            let form = self.as_seen_in(Some(context), &form, GROUP).await.map_err(cut_short)?;
+            let keep = "function () {
+              if (Object.getOwnPropertyDescriptor(Element.prototype, 'tagName').get.call(this) !== 'FORM') return false;
+              window[Symbol.for('kwnt.asked')].form = this;
+              return true;
+            }";
+            let keep = json!({ "objectId": form, "functionDeclaration": keep, "returnByValue": true });
+            kept = self.send_cdp_command("Runtime.callFunctionOn", keep).await.map_err(cut_short)?["result"]["value"] == true;
+        }
+        let _ = self.send_cdp_command("Runtime.releaseObjectGroup", json!({ "objectGroup": GROUP })).await;
+        Ok(kept)
+    }
+
+    /// The element a script answered with, as the world `context` sees it, or the page's own.
+    async fn as_seen_in(&self, context: Option<i64>, answer: &Value, group: &str) -> Result<Value, BrowserError> {
+        let node = json!({ "objectId": answer["result"]["objectId"] });
+        let node = self.send_cdp_command("DOM.describeNode", node).await?;
+        let mut element = json!({ "backendNodeId": node["node"]["backendNodeId"], "objectGroup": group });
+        if let Some(context) = context {
+            element["executionContextId"] = json!(context);
+        }
+        let element = self.send_cdp_command("DOM.resolveNode", element).await?;
+        Ok(element["object"]["objectId"].clone())
     }
 
     /// The page's controls as numbered refs (see [`ref_line`]), topmost (e.g. modal buttons)
@@ -3111,13 +3497,7 @@ impl BrowserController {
     /// [`Self::click_ref`] resolves.
     pub async fn list_clickables(&self, limit: usize) -> Vec<String> {
         let expression = format!("({})(null)", CLICKABLES_JS);
-        let Ok(res) = self
-            .send_cdp_command(
-                "Runtime.evaluate",
-                json!({ "expression": expression, "returnByValue": true }),
-            )
-            .await
-        else {
+        let Ok(res) = self.read_controls(&expression).await else {
             return Vec::new();
         };
         res["result"]["value"]["items"]
@@ -3138,23 +3518,13 @@ impl BrowserController {
     /// What control `r` of the last list reads (see [`REF_LABEL_JS`]), for noting a click by
     /// number. `None` when the page lists no such control.
     pub async fn ref_label(&self, r: u32) -> Result<Option<String>, BrowserError> {
-        let res = self
-            .send_cdp_command(
-                "Runtime.evaluate",
-                json!({ "expression": format!("({REF_LABEL_JS})({r})"), "returnByValue": true }),
-            )
-            .await?;
+        let res = self.read_controls(&format!("({REF_LABEL_JS})({r})")).await?;
         Ok(res["result"]["value"].as_str().map(str::to_string))
     }
 
     /// One [`REF_JS`] check of `key` (a ref, or `"hovered"`).
     async fn ref_check(&self, key: &Value) -> Result<Value, BrowserError> {
-        let res = self
-            .send_cdp_command(
-                "Runtime.evaluate",
-                json!({ "expression": format!("({REF_JS})({key}, false)"), "returnByValue": true }),
-            )
-            .await?;
+        let res = self.read_controls(&format!("({REF_JS})({key}, false)")).await?;
         if let Some(err) = res.get("exceptionDetails") {
             return Err(BrowserError::Protocol(format!("ref check failed: {}", err["text"])));
         }
@@ -3210,12 +3580,7 @@ impl BrowserController {
             ClickTarget::Text(t) => json!(t),
         };
         let script = HOVER_JS.replace("__CLICKABLES__", CLICKABLES_JS).replace("__REF__", REF_JS);
-        let res = self
-            .send_cdp_command(
-                "Runtime.evaluate",
-                json!({ "expression": format!("({script})({arg})"), "returnByValue": true }),
-            )
-            .await?;
+        let res = self.read_controls(&format!("({script})({arg})")).await?;
         if let Some(err) = res.get("exceptionDetails") {
             return Err(BrowserError::Protocol(format!("hover check failed: {}", err["text"])));
         }
@@ -3232,12 +3597,7 @@ impl BrowserController {
         }
         self.mouse_move(v["x"].as_i64().unwrap_or(0), v["y"].as_i64().unwrap_or(0)).await?;
         tokio::time::sleep(HOVER_SETTLE + Duration::from_millis(50)).await;
-        let res = self
-            .send_cdp_command(
-                "Runtime.evaluate",
-                json!({ "expression": format!("({})()", APPEARED_JS.replace("__CLICKABLES__", CLICKABLES_JS)), "returnByValue": true }),
-            )
-            .await?;
+        let res = self.read_controls(&format!("({})()", APPEARED_JS.replace("__CLICKABLES__", CLICKABLES_JS))).await?;
         let appeared: Vec<String> = res["result"]["value"]
             .as_array()
             .map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_string)).collect())
@@ -3260,12 +3620,7 @@ impl BrowserController {
     pub async fn click_text(&self, text: &str) -> Result<String, BrowserError> {
         let needle = serde_json::to_string(text).map_err(|e| BrowserError::Protocol(e.to_string()))?;
         let expression = format!("({})({})", CLICKABLES_JS, needle);
-        let res = self
-            .send_cdp_command(
-                "Runtime.evaluate",
-                json!({ "expression": expression, "returnByValue": true }),
-            )
-            .await?;
+        let res = self.run_on_controls(&expression).await?;
         let value = &res["result"]["value"];
         let Some(label) = value["match"]["label"].as_str().map(str::to_string) else {
             let options: Vec<&str> = value["items"]
@@ -3353,20 +3708,13 @@ impl BrowserController {
     pub async fn replace_text(&self, r: Option<u32>, text: &str) -> Result<bool, BrowserError> {
         self.replace_step(r, true, text).await?;
         self.interact_type(text).await?;
-        let res = self
-            .send_cdp_command("Runtime.evaluate", json!({ "expression": REPLACED_JS, "returnByValue": true }))
-            .await;
+        let res = self.read_controls(REPLACED_JS).await;
         Ok(res.is_ok_and(|v| v["result"]["value"].as_bool() == Some(true)))
     }
 
     async fn replace_step(&self, r: Option<u32>, after: bool, text: &str) -> Result<(), BrowserError> {
         let args = format!("{}, {after}, {}", r.unwrap_or(0), json!(text));
-        let res = self
-            .send_cdp_command(
-                "Runtime.evaluate",
-                json!({ "expression": format!("({REPLACE_JS})({args})"), "returnByValue": true }),
-            )
-            .await?;
+        let res = self.read_controls(&format!("({REPLACE_JS})({args})")).await?;
         if let Some(err) = res.get("exceptionDetails") {
             return Err(BrowserError::Protocol(format!("field check failed: {}", err["text"])));
         }
