@@ -1,17 +1,20 @@
 pub mod activity;
 pub mod api;
 pub mod cli;
+pub mod codex_folder;
 pub mod codex_json;
 pub mod custom;
 pub mod engines;
 pub mod events;
 pub mod grok;
+mod helpers_name;
 pub mod mac_local;
 pub mod model_catalog;
 pub mod plain_at;
 pub mod plan;
 pub mod programs;
 mod session_files;
+pub mod work_files;
 #[cfg(windows)]
 pub(crate) mod win_job;
 
@@ -129,6 +132,11 @@ pub struct TurnInput {
     /// plan's one-line hint. Empty for the keyword plan alone.
     #[serde(default)]
     pub expects: String,
+    /// The saved message `prompt` is, already taken out of `history` ([`take_current_message`]). A
+    /// driver that reads the conversation back from `store` leaves it out of what it sends too.
+    /// `None` when the prompt is no saved message (a routine, a hand-off, kwant's own words).
+    #[serde(default)]
+    pub prompt_message: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1765,6 +1773,7 @@ pub(crate) mod tests {
             fresh_eyes: false,
             expects: String::new(),
             plan_lock: None,
+            prompt_message: None,
         }
     }
 

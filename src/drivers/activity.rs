@@ -1366,12 +1366,16 @@ enum WordsTool {
     Files,
     Web,
     Helper,
+    /// claude's `Workflow`: several helpers at once, which work on after the step has ended.
+    Helpers,
 }
 
 impl WordsTool {
-    /// `tool` is the name without its `mcp__server__` prefix, lowercased.
-    fn of(tool: &str) -> Option<Self> {
-        match tool {
+    /// The kind of tool `name`, ignoring an `mcp__server__` prefix and case. `Workflow` only as
+    /// claude's own: another server's `workflow` is something else.
+    fn of(name: &str) -> Option<Self> {
+        match tool_part(name).to_ascii_lowercase().as_str() {
+            "workflow" if !name.starts_with("mcp__") => Some(Self::Helpers),
             "glob" | "grep" | "search_files" | "list_dir" | "ls" | "find" => Some(Self::Files),
             "websearch" | "web_search" | "search" => Some(Self::Web),
             "task" | "agent" => Some(Self::Helper),
@@ -1386,15 +1390,23 @@ impl WordsTool {
             Self::Files => "Searching files",
             Self::Web => "Searching the web",
             Self::Helper => "Starting a helper",
+            Self::Helpers => "Starting several helpers",
         }
     }
 }
 
 /// The desktop island's title for a search or helper tool (`Grep`, `WebSearch`, `Task`,
 /// `mcp__x__grep`), ignoring an `mcp__server__` prefix and case: "Searching files", "Searching the
-/// web" or "Starting a helper", never the query or brief (19a). `None` for every other tool.
+/// web", "Starting a helper" or "Starting several helpers", never the query or brief (19a). `None` for
+/// every other tool.
 pub fn island_kind_title(name: &str) -> Option<&'static str> {
-    WordsTool::of(&tool_part(name).to_ascii_lowercase()).map(WordsTool::bare)
+    WordsTool::of(name).map(WordsTool::bare)
+}
+
+/// What a call of claude's `Workflow` starts its helpers for, as its step and its card say it: at
+/// most 80 characters, with secrets masked before the cut. None when that can't be read for certain.
+pub fn helpers_for(args: &Value) -> Option<String> {
+    super::helpers_name::read(args).map(|words| cut(&redact(&words, &[]), 80))
 }
 
 /// The tools that read, edit or write one file, by what they do. The one list of them: [`summarize`]
@@ -1488,11 +1500,12 @@ pub fn summarize(name: &str, args: &Value) -> (String, Option<String>) {
     let lower = tool.to_ascii_lowercase();
     let path = arg(args, &["file_path", "path", "filePath", "notebook_path", "target_file"]);
     let url = arg(args, &["url", "href", "uri"]);
-    if let Some(kind) = WordsTool::of(&lower) {
+    if let Some(kind) = WordsTool::of(name) {
         let title = match kind {
             WordsTool::Files => arg(args, &["pattern", "query", "glob", "path"]).map(|p| format!("Searching files for `{}`", cut(p, 60))),
             WordsTool::Web => arg(args, &["query", "q"]).map(|q| format!("Searching the web for “{}”", cut(q, 80))),
             WordsTool::Helper => arg(args, &["description", "subagent_type"]).map(|d| format!("Starting a helper: {}", cut(d, 80))),
+            WordsTool::Helpers => helpers_for(args).map(|d| format!("Starting several helpers: {d}")),
         };
         return (title.unwrap_or_else(|| kind.bare().to_string()), None);
     }
@@ -2351,6 +2364,12 @@ mod tests {
             ("Task", json!({"description": "Find the bug"}), "Starting a helper: Find the bug"),
             ("Agent", json!({"subagent_type": "Explore"}), "Starting a helper: Explore"),
             ("Task", json!({}), "Starting a helper"),
+            ("Workflow", json!({"script": "export const meta = { name: 'lab', description: 'lab run' }"}), "Starting several helpers: lab run"),
+            ("Workflow", json!({"name": "deep-research"}), "Starting several helpers: deep-research"),
+            ("Workflow", json!({"script": "await agent('x')", "name": "lab"}), "Starting several helpers"),
+            ("Workflow", json!({}), "Starting several helpers"),
+            // Another server's tool of that name is something else
+            ("mcp__github__workflow", json!({"name": "ci.yml"}), "Using workflow (github)"),
             ("mcp__kwnt__ask_user", json!({}), "Asking you a question"),
             ("mcp__linear__list_issues", json!({}), "Using list_issues (linear)"),
             ("something_else", json!({}), "Using something_else"),
@@ -2358,6 +2377,11 @@ mod tests {
         for (name, args, want) in cases {
             assert_eq!(summarize(name, &args).0, want, "{name}");
         }
+        // What the helpers are for: at most 80 characters, and a key is masked before the cut
+        let meta = |words: &str| json!({"script": format!("export const meta = {{ description: '{words}' }}")});
+        assert_eq!(helpers_for(&meta(&"y ".repeat(60))).unwrap().chars().count(), 80);
+        let key = format!("{} ghp_{}", "y".repeat(65), "a1B2".repeat(9));
+        assert_eq!(helpers_for(&meta(&key)).as_deref(), Some(format!("{} [redacted]", "y".repeat(65)).as_str()));
         let long = "x".repeat(300);
         let mut log = ActivityLog::default();
         let s = log.observe(&pending("1", "Bash", json!({"command": long})));
@@ -2412,6 +2436,8 @@ mod tests {
             ("web_search", Some("Searching the web")),
             ("Task", Some("Starting a helper")),
             ("mcp__x__agent", Some("Starting a helper")),
+            ("Workflow", Some("Starting several helpers")),
+            ("mcp__x__workflow", None),
             ("Bash", None),
             ("Read", None),
             ("WebFetch", None),
