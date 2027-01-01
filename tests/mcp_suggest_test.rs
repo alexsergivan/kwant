@@ -483,8 +483,8 @@ async fn server_that_needs_sign_in_is_kept_and_says_so() {
 
 // ---- suggested-tool-reasons-in-kwants-words: what the person reads when Install or "Not now" can't work ----
 
-fn bot_gone() -> Value {
-    json!({"error": "The bot that suggested this tool no longer exists.", "retry": false, "gone": true})
+fn bot_gone(code: &str) -> Value {
+    json!({"error": "The bot that suggested this tool no longer exists.", "code": code, "retry": false, "gone": true})
 }
 
 async fn press(e: &Env, id: &str, what: &str, body: Value) -> (StatusCode, Value) {
@@ -501,14 +501,14 @@ async fn a_deleted_bots_suggestion_says_so_and_that_nothing_is_left_to_decide() 
     assert!(e.state.db.delete_kwant_and_history(&e.bot.id, &e.other.id).await.unwrap());
     for what in ["install", "dismiss"] {
         let (status, v) = press(&e, &id, what, json!({})).await;
-        assert_eq!((status, v), (StatusCode::NOT_FOUND, bot_gone()), "{what}");
+        assert_eq!((status, v), (StatusCode::NOT_FOUND, bot_gone("not_found")), "{what}");
     }
 
     // The bot goes while its suggestion stays: only between two reads, so made by hand here
     let left = NewMcpSuggestion { kwant_id: e.bot.id.clone(), ..by_hand(&e, "a", &http_plan(json!({}))) };
     let (s, ..) = e.state.db.create_mcp_suggestion_with_card(&left, |_| None).await.unwrap();
     let (status, v) = press(&e, &s.id, "install", json!({})).await;
-    assert_eq!((status, v), (StatusCode::CONFLICT, bot_gone()));
+    assert_eq!((status, v), (StatusCode::CONFLICT, bot_gone("conflict")));
 }
 
 fn http_plan(fixed_headers: Value) -> String {
@@ -546,7 +546,7 @@ async fn a_faulty_plan_offers_no_other_try_after_a_reload_either() {
     let e = setup().await;
     let (s, ..) = e.state.db.create_mcp_suggestion_with_card(&by_hand(&e, "odd", &http_plan(json!({"x y": "1"}))), |_| None).await.unwrap();
     let (status, v) = press(&e, &s.id, "install", json!({})).await;
-    assert_eq!((status, v), (StatusCode::BAD_REQUEST, json!({"error": "This tool can't be set up: invalid header name 'x y'.", "retry": false})));
+    assert_eq!((status, v), (StatusCode::BAD_REQUEST, json!({"error": "This tool can't be set up: invalid header name 'x y'.", "code": "bad_request", "retry": false})));
     let now = &suggestions(&e).await[0];
     assert_eq!((&now["status"], &now["last_error"]), (&json!("pending"), &Value::Null), "no failed try is kept");
 }
@@ -563,7 +563,7 @@ async fn a_suggestion_settled_in_another_window_comes_with_the_answer() {
         let now = suggestions(&e).await[0].clone();
         for what in ["install", "dismiss"] {
             let (status, v) = press(&e, &id, what, json!({})).await;
-            assert_eq!((status, v), (StatusCode::CONFLICT, json!({"error": says, "retry": false, "suggestion": now})), "{entry}: {what}");
+            assert_eq!((status, v), (StatusCode::CONFLICT, json!({"error": says, "code": "conflict", "retry": false, "suggestion": now})), "{entry}: {what}");
         }
     }
     // Still being installed there: it may fail, so another try can help
@@ -589,7 +589,7 @@ async fn a_value_the_tool_does_not_take_is_refused_in_kwants_words() {
         (json!({"Authorization": "a\nb"}), "Authorization must be one line of at most 4096 characters"),
     ] {
         let (status, v) = press(&e, &id, "install", json!({"headers": headers})).await;
-        assert_eq!((status, v), (StatusCode::BAD_REQUEST, json!({"error": says})));
+        assert_eq!((status, v), (StatusCode::BAD_REQUEST, json!({"error": says, "code": "bad_request"})));
     }
     assert!(servers(&e).await.is_empty());
 }
@@ -661,7 +661,7 @@ async fn a_bot_deleted_while_its_tool_is_installed_leaves_no_tool_and_no_key() {
         assert!(e.state.db.delete_kwant_and_history(&e.bot.id, &e.other.id).await.unwrap());
     })
     .await;
-    assert_eq!(answer, (StatusCode::NOT_FOUND, bot_gone()));
+    assert_eq!(answer, (StatusCode::NOT_FOUND, bot_gone("not_found")));
     nothing_left(&e).await;
 }
 
