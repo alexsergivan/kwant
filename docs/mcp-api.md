@@ -407,17 +407,23 @@ bot's approvals are `off`, or `smart` and the server marks the tool `readOnlyHin
    and stores the ticket in `approvals`.
 2. The UI resolves it with the existing `POST /api/approvals/:id/resolve`
    `{"decision": "allow_once" | "always_allow" | "deny"}`.
-   `always_allow` lets that kwant use that tool in that conversation (the thread, else the channel,
-   else the direct chat) without asking again, also after kwnt restarts (table `always_allowed`,
-   kept out of exports and imports). Never for a payment, a production step, a shell card or an
-   always-ask tool, and for a tool that runs other app actions only for the one on the card (see
-   [approvals.md](approvals.md)). The person sees each one, and takes it back, in the bot's settings; both
-   routes are person-only:
+   `always_allow` is stored and holds after kwnt restarts, until the person takes it back (kept out
+   of exports and imports). When the card's `details` carry `grant` (`{kind, target, label}`, `kind`
+   is `host`, `program`, `app_tool` or `prod_floor`), it covers that for this kwant in every chat, or
+   for every kwant in the team when they also carry `grant_team` (`{id, name}`). Without `grant` it
+   covers that tool in that conversation (the thread, else the channel, else the direct chat). For a
+   tool that runs other app actions, it covers only the action on the card. For a payment, a lock,
+   door or alarm, or a production step without `grant`, it allows the one call and stores nothing.
+   See [approvals.md](approvals.md). The person sees each one, and takes it back, in the bot's
+   settings; both routes are person-only:
    - `GET /api/kwants/:id/always-allowed` →
      `[{"tool_name","conversation","conversation_kind":"thread"|"channel"|"direct"|"unknown","conversation_label","created_at"}]`,
-     newest first (`conversation_label` is the thread's title, `#<channel>` or `your chat`).
+     newest first (`conversation_label` is the thread's title, `#<channel>` or `your chat`). Each row
+     has `scope`: `conversation`, or `bot` or `team` for a `grant`. Those two have an `id`, `kind`,
+     `target` and `label`, and `conversation` is null.
    - `DELETE /api/kwants/:id/always-allowed` with `{"conversation","tool_name"}` takes back that
-     one, with `{}` all of them → `{"revoked": <count>, "always_allowed": [...what is left], "still_allowed"}`.
+     one, with `{"id"}` a `bot` or `team` row (a `team` one for the whole team), with `{}` all of
+     them, the team ones that cover this kwant included → `{"revoked": <count>, "always_allowed": [...what is left], "still_allowed"}`.
      `still_allowed` is true when another answer still covers something the one taken back did.
      An empty body or only one of the two fields is `400`. The next call asks again, no restart
      needed. Deleting the bot, or its thread or channel, removes its answers too.

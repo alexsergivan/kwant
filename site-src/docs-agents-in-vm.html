@@ -40,8 +40,7 @@ card_art: avatar:devops
 <h2 id="not-protected">What it doesn't protect against</h2>
 <ul>
   <li><strong>Spending your credits.</strong> The bot uses your real Claude account through kwant. The request limit bounds one reply, not a day of replies.</li>
-  <li><strong>Actions through kwant's own tools.</strong> kwant's browser, shell, files, teammates and approvals still work for the bot, as they do without isolation. They follow each bot's approval settings, so a bot that may run commands without asking still can.</li>
-  <li><strong>kwant's built-in shell.</strong> It runs in kwant's own VM container, which keeps its network.</li>
+  <li><strong>Actions through kwant's own tools.</strong> kwant's browser, files, teammates and approvals still work for the bot, as they do without isolation. They follow each bot's approval settings, so a bot that may run commands without asking still can.</li>
   <li><strong>Files you run later.</strong> A bot can still write git hooks, <code>.envrc</code>, package scripts or editor tasks in its folder. They run if <em>you</em> use them on your own computer.</li>
   <li><strong>Codex, Grok, and Claude API-key or Custom accounts.</strong> They run on your computer as before.</li>
   <li><strong>A Docker or kernel escape.</strong> The container drops every capability and runs as your user with a read-only root and no network, but it shares the kernel.</li>

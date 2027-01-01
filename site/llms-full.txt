@@ -1427,7 +1427,7 @@ Disk and memory. As docker image ls counts them, the images take about 0.6 GB fo
 
 Instead of CLIs you can add an API key in the app under Settings → This space → Accounts. CLI sign-ins persist in the kwnt-home volume and data in kwnt-data. The UI is published on 127.0.0.1:8799 only: put an HTTPS reverse proxy in front and set KWNT_ALLOWED_ORIGINS=https://your.domain in .env. With Caddy that's a two-line Caddyfile: your.domain { reverse_proxy 127.0.0.1:8799 }.
 
-Requests through Docker's published port count as remote, so sign in with a one-time link: docker compose exec kwnt kwnt signin-link prints a new one (and a QR code), or paste the token from docker compose exec kwnt kwnt token --raw. kwant's own execute_shell tool isn't available in this stack, because it would need the host's Docker socket; the CLIs' shell tools work. Upgrading from an older image, where kwnt ran as root? If it says /data isn't writable, run once: docker compose run --rm -u root kwnt chown -R 10001:10001 /data.
+Requests through Docker's published port count as remote, so sign in with a one-time link: docker compose exec kwnt kwnt signin-link prints a new one (and a QR code), or paste the token from docker compose exec kwnt kwnt token --raw. The CLIs' own shell tools work inside the container. Upgrading from an older image, where kwnt ran as root? If it says /data isn't writable, run once: docker compose run --rm -u root kwnt chown -R 10001:10001 /data.
 
 ## On Railway, in one click
 

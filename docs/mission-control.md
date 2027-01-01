@@ -666,11 +666,10 @@ mode: it can add a card, never remove one. Scorecards and tier proposals are C4,
 
 ### The gate
 
-`flight_school::tier_gate(db, data_dir, req)` is the one function, asked at four points:
+`flight_school::tier_gate(db, data_dir, req)` is the one function, asked at three points:
 `BrokerApprover::classified` (MCP tools and claude's tools that ask), the built-in Allow of claude's
-permission prompt (an allowed in-folder write falls through to the approver instead), `SelfToolsApprover`
-(kwant's own tools) and `approve_local_shell_in` (the API drivers' `execute_shell`). It reads the policy on
-every call. In order:
+permission prompt (an allowed in-folder write falls through to the approver instead) and `SelfToolsApprover`
+(kwant's own tools). It reads the policy on every call. In order:
 
 1. The payment floor (`payment_floor::reason`). No tier skips it; at `act` a payment still cards.
 2. Flight School off, or the turn works no task → no gate.
@@ -694,8 +693,7 @@ tool in that chat does (D9), except on a payment.
 and `date` inside the turn's folder without asking kwnt. They never reach the gate, with Flight School
 on or off, and no ledger row is written. A command that changes something, or that reads outside the
 folder, still asks, so at `sandbox` "commands that can change things ask" is what holds, not "every
-command". The API drivers' `execute_shell` goes through `approve_local_shell_in`, so there every
-command asks below `act`. Accepted 2026-10-28 (Rigel's C3 check, Ada's decision): nothing can be written
+command". Bots on an API key have no shell. Accepted 2026-10-28 (Rigel's C3 check, Ada's decision): nothing can be written
 this way, and the bot can read only its own folder.
 
 **A card answered in time** sends no event of its own. `POST /api/approvals/:id/resolve` re-runs

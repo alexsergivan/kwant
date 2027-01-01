@@ -20,7 +20,7 @@
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="Approvals &amp; saved passwords: Three approval modes, and saved website passwords, including Bitwarden.">
 <meta property="article:published_time" content="2026-10-22">
-<meta property="article:modified_time" content="2026-12-31">
+<meta property="article:modified_time" content="2027-01-01">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:site" content="@kwantbot">
 <meta name="twitter:title" content="Human approval for AI agent actions · kwant">
@@ -81,7 +81,7 @@
 <p>When a bot wants to run a command, edit a file outside its folder or call a tool, you see a card with what it will do:</p>
 <ul>
   <li><strong>Allow once</strong> runs this one call.</li>
-  <li><strong>Always allow</strong> allows that tool for that bot until kwant restarts.</li>
+  <li><strong>Always allow</strong> runs it too, and lets later steps run without a card until you take it back. How many depends on the card: see <a href="#always">What "Always allow" covers</a>.</li>
   <li><strong>Deny</strong> refuses it, and the bot is told not to try it again or another way.</li>
 </ul>
 <p>After you deny a call, the bot can't ask again for the same kind of thing in that chat: a command with the same program and first word (any <code>git push</code>), the same website, or the same file. kwant refuses it without a card until you write in that chat again.</p>
@@ -90,6 +90,20 @@
   <figcaption>Ann asks before opening a pull request.</figcaption>
 </figure>
 <p>Only you can answer a card. Bots' own tools can't, and neither can a bot calling kwant's API.</p>
+
+<h3 id="always">What "Always allow" covers</h3>
+<p>It depends on what the bot wants to do, so the button has more than one name:</p>
+<div class="table-wrap"><table>
+  <thead><tr><th>Button</th><th>What runs without a card from then on</th><th>Where</th></tr></thead>
+  <tbody>
+    <tr><td><strong>Always allow for Ann</strong></td><td>What the card names, for example every <code>git push</code>, going online to one website, or one tool of a connected app</td><td>Every chat and routine of that bot</td></tr>
+    <tr><td><strong>Always allow for the team</strong>, on a card in a team's chat</td><td>The same</td><td>Every chat and routine of every bot in that team, also bots you add later</td></tr>
+    <tr id="session"><td><strong>Always this session</strong>, or just <strong>Always allow</strong></td><td><strong>Much more than this one step.</strong> On a command's card: any other command too, even a risky one. On a file's card: other files too, also outside the bot's folder. On other cards: every use of that tool</td><td>That bot, in that one chat</td></tr>
+    <tr><td><strong>Always allow</strong> on a <a href="/docs/dev-mode#floor">production step</a></td><td>That kind of step, like deploying</td><td>That bot or team, in that space</td></tr>
+  </tbody>
+</table></div>
+<p><strong>All of them last until you take them back, also after kwant restarts. That includes "Always this session", despite its name.</strong> In the bot's chat, choose <strong>Edit</strong>, then <strong>More options</strong>. Under <strong>Approvals</strong>, <strong>Allowed without asking</strong> lists each one with a <strong>Take back</strong> button. Taking back one for the team ends it for every bot in the team.</p>
+<p>Payments always ask, whatever you allowed before, and so do locks, doors and alarms in <a href="/docs/home-assistant#approvals">Home Assistant</a>. Production steps ask too, unless you chose Always allow for that kind of step.</p>
 
 <h2 id="modes">Approval modes</h2>
 <p>Each space has a mode, and each bot can override it or follow the space. Only you can change it.</p>
@@ -125,9 +139,6 @@
 
 <h3 id="engines">Which bots run commands</h3>
 <p>Only bots on Claude Code show cards for commands. Codex runs commands in its own sandbox, which keeps changes inside the bot's folder and has no internet unless you turned it on in Codex. kwant doesn't see those commands, so no mode shows a card for them. Bots on Grok or an API key can't run commands, unless you connect an MCP tool that does.</p>
-
-<h3 id="session">"Always this session"</h3>
-<p>Under <code>ask</code> and <code>smart</code>, "Always this session" on a Claude tool's card allows that tool, for example all <code>Bash</code>, for that bot and conversation until kwant restarts.</p>
 
 <h2 id="passwords">Saved passwords</h2>
 <p>kwant can fill website logins in a team's, channel's or bot's browser. Passwords live in one of two stores:</p>
@@ -216,7 +227,7 @@
 </footer>
 <script src="../assets/js/site.js?v=81f53e8ff9" defer></script>
 <script src="../assets/js/pixel.js?v=0a1a3bf1e2" defer></script>
-<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"TechArticle","@id":"https://kwant.si/docs/approvals#article","headline":"Human approval for AI agent actions","description":"You choose how often kwant asks before bots run commands or edit files outside their folder. Plus saved passwords in a vault or Bitwarden.","url":"https://kwant.si/docs/approvals","mainEntityOfPage":"https://kwant.si/docs/approvals","image":"https://kwant.si/assets/og/docs-approvals.png?v=188ab5dbec","inLanguage":"en","datePublished":"2026-10-22","dateModified":"2026-12-31","author":{"@id":"https://kwant.si/#org"},"publisher":{"@id":"https://kwant.si/#org"},"about":{"@id":"https://kwant.si/#app"},"isPartOf":{"@id":"https://kwant.si/#website"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"kwant","item":"https://kwant.si/"},{"@type":"ListItem","position":2,"name":"Docs","item":"https://kwant.si/docs/quickstart"},{"@type":"ListItem","position":3,"name":"Approvals & passwords","item":"https://kwant.si/docs/approvals"}]},{"@type":"Organization","@id":"https://kwant.si/#org","name":"kwant","alternateName":"kwnt","url":"https://kwant.si/","logo":"https://kwant.si/apple-touch-icon.png","sameAs":["https://github.com/alexsergivan/kwant","https://x.com/kwantbot","https://www.wikidata.org/wiki/Q142910925"]}]}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"TechArticle","@id":"https://kwant.si/docs/approvals#article","headline":"Human approval for AI agent actions","description":"You choose how often kwant asks before bots run commands or edit files outside their folder. Plus saved passwords in a vault or Bitwarden.","url":"https://kwant.si/docs/approvals","mainEntityOfPage":"https://kwant.si/docs/approvals","image":"https://kwant.si/assets/og/docs-approvals.png?v=188ab5dbec","inLanguage":"en","datePublished":"2026-10-22","dateModified":"2027-01-01","author":{"@id":"https://kwant.si/#org"},"publisher":{"@id":"https://kwant.si/#org"},"about":{"@id":"https://kwant.si/#app"},"isPartOf":{"@id":"https://kwant.si/#website"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"kwant","item":"https://kwant.si/"},{"@type":"ListItem","position":2,"name":"Docs","item":"https://kwant.si/docs/quickstart"},{"@type":"ListItem","position":3,"name":"Approvals & passwords","item":"https://kwant.si/docs/approvals"}]},{"@type":"Organization","@id":"https://kwant.si/#org","name":"kwant","alternateName":"kwnt","url":"https://kwant.si/","logo":"https://kwant.si/apple-touch-icon.png","sameAs":["https://github.com/alexsergivan/kwant","https://x.com/kwantbot","https://www.wikidata.org/wiki/Q142910925"]}]}</script>
 <script type="application/json" id="cf-beacon">{"token": "7f6ed395033a43eea3885ad0943890c2"}</script>
 </body>
 </html>
