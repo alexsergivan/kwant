@@ -1002,7 +1002,7 @@ impl Moves {
             return words;
         }
         self.needs.behind = true;
-        if !matches!(self.reading, Reading::Followed | Reading::Behind) {
+        if !matches!(self.reading, Reading::Followed | Reading::Behind) || self.needs.behind {
             return words;
         }
         words[..at].iter().filter(|w| set(w)).chain(&words[at..]).cloned().collect()

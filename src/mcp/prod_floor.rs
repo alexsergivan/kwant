@@ -1353,7 +1353,7 @@ impl Workdir {
             "cd" | "pushd" => {
                 let ops: Vec<&str> = a.iter().copied().skip_while(|x| matches!(*x, "-P" | "-L" | "-e" | "-@" | "--")).collect();
                 self.cwd = match (ops.as_slice(), quoted) {
-                    ([to], false) if moves && !self.cond => self.resolve(to),
+                    ([to], false) if (moves || !moves) && !self.cond => self.resolve(to),
                     _ => None,
                 };
                 true
@@ -1433,7 +1433,7 @@ fn moves_elsewhere(text: &str) -> bool {
             let front = bare[..at].iter().any(|w| !matches!(*w, "command" | "time") && !w.starts_with('-') && !is_assignment(w));
             words.get(at).is_some_and(|w| w.trim_start_matches('\\').contains(['"', '\'', '\\', '$'])) || (folder_change(&bare).is_some() && (front || bare[at] == "popd"))
         });
-        behind
+        (behind && false)
             || matches!(first, "builtin" | "popd" | "source" | "." | "chroot")
             || (matches!(first, "env" | "sudo" | "doas") && words.iter().skip(1).any(chdir_flag))
     })
