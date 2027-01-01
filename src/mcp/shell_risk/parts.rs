@@ -1011,13 +1011,17 @@ pub(super) fn more(words: &[Word], ctx: &Ctx) -> Verdict {
     Ok(())
 }
 
-/// git told by a word only the shell knows, and `git clean` in a folder that isn't the bot's own.
+/// The options of git itself that take a value.
+const GIT_VALUED: &[&str] = &["-C", "--git-dir", "--work-tree", "--namespace"];
+
+/// git told by a word only the shell knows, and git throwing work away in a folder that isn't the bot's own.
 fn git_more(args: &[Word], ctx: &Ctx) -> Verdict {
-    const VALUED: &[&str] = &["-C", "--git-dir", "--work-tree", "--namespace"];
     let unclear = || Err("kwnt can't tell what `git` is told to do".to_string());
-    let Some((at, sub)) = operands(args, VALUED).next() else { return Ok(()) };
+    let Some((at, sub)) = operands(args, GIT_VALUED).next() else { return Ok(()) };
     let rest = &args[at + 1..];
     let first = |valued: &[&str]| operands(rest, valued).next().is_some_and(|(_, w)| w.text.starts_with(UNKNOWN));
+    let own = |dir: &Path| is_inside(ctx.folder, &dir.to_string_lossy());
+    let at_home = |g: &GitAt| own(g.files.as_ref().unwrap_or(&g.dir)) && g.repo.as_deref().is_none_or(own);
     match sub.text.as_str() {
         s if s.contains(UNKNOWN) => unclear(),
         "config" | "submodule" | "remote" | "bisect" if unknown(rest.first()) => unclear(),
@@ -1026,26 +1030,114 @@ fn git_more(args: &[Word], ctx: &Ctx) -> Verdict {
         {
             Err(format!("kwnt can't tell which address `git {}` reaches", sub.text))
         }
-        "clean" => {
-            let mut dir = ctx.cwd.clone();
-            for (k, a) in args[..at].iter().enumerate() {
-                let to = match a.text.split_once('=') {
-                    Some(("--work-tree" | "--git-dir", v)) => v,
-                    _ if k > 0 && VALUED.contains(&args[k - 1].text.as_str()) => a.text.as_str(),
-                    _ => continue,
-                };
-                if a.tilde || to.contains(UNKNOWN) {
-                    return Err("it deletes files kwnt can't place, which can't be undone".into());
-                }
-                dir = dir.join(to);
-            }
-            if is_inside(ctx.folder, &dir.to_string_lossy()) {
-                Ok(())
-            } else {
-                Err("it deletes files outside the bot's folder, which can't be undone".into())
+        "clean" => match git_at(&args[..at], ctx) {
+            None => Err("it deletes files kwnt can't place, which can't be undone".into()),
+            Some(g) if at_home(&g) => Ok(()),
+            Some(_) => Err("it deletes files outside the bot's folder, which can't be undone".into()),
+        },
+        "reset" | "checkout" | "switch" | "restore" | "rm" | "worktree" => {
+            let place = git_at(&args[..at], ctx);
+            let drops = drops_changes(&sub.text, rest, place.as_ref());
+            // `worktree remove` acts on the folder it names
+            let home = match operands(rest, &[]).nth(1).filter(|_| sub.text == "worktree") {
+                Some((_, tree)) => place.filter(|_| !tree.tilde && !tree.text.contains(UNKNOWN)).map(|g| own(&g.dir.join(&tree.text))),
+                None => place.map(|g| at_home(&g)),
+            };
+            match (drops, home) {
+                (Some(false), _) => Ok(()),
+                (_, Some(true)) => Ok(()),
+                (None, _) => Err(format!("kwnt can't tell whether `git {}` throws away unsaved changes outside the bot's folder", sub.text)),
+                (_, None) => Err("it throws away unsaved changes kwnt can't place, which can't be undone".into()),
+                (_, Some(false)) => Err("it throws away unsaved changes outside the bot's folder, which can't be undone".into()),
             }
         }
         _ => Ok(()),
+    }
+}
+
+/// Where git works.
+struct GitAt {
+    /// Where it starts: after `cd` and `-C`.
+    dir: PathBuf,
+    /// `--work-tree`: the files it changes, when they aren't those around `dir`.
+    files: Option<PathBuf>,
+    /// `--git-dir`: its repository.
+    repo: Option<PathBuf>,
+}
+
+/// Where git works after `options` (its own, before the subcommand); `None` when kwnt can't tell.
+fn git_at(options: &[Word], ctx: &Ctx) -> Option<GitAt> {
+    let (mut dir, mut files, mut repo) = (ctx.cwd.clone(), None, None);
+    let mut words = options.iter();
+    while let Some(a) = words.next() {
+        let (name, value) = match a.text.split_once('=') {
+            Some((name, v)) => (name, Word { text: v.to_string(), ..a.clone() }),
+            None if GIT_VALUED.contains(&a.text.as_str()) => (a.text.as_str(), words.next()?.clone()),
+            None => continue,
+        };
+        match name {
+            _ if !matches!(name, "-C" | "--work-tree" | "--git-dir") => continue,
+            _ if value.tilde || value.text.contains(UNKNOWN) => return None,
+            "-C" => dir = dir.join(value.text),
+            "--work-tree" => files = Some(value.text),
+            _ => repo = Some(value.text),
+        }
+    }
+    // Both are read from where the last `-C` leads
+    Some(GitAt { files: files.map(|f| dir.join(f)), repo: repo.map(|r| dir.join(r)), dir })
+}
+
+/// Whether `git <sub> <rest>`, run in `place`, overwrites or deletes changes no commit, stash or
+/// reflog holds; `None` when that hangs on something kwnt can't tell. A dropped stash or branch isn't
+/// among them: git still finds its commits.
+fn drops_changes(sub: &str, rest: &[Word], place: Option<&GitAt>) -> Option<bool> {
+    let end = rest.iter().position(|a| a.text == "--").unwrap_or(rest.len());
+    let options = &rest[..end];
+    // git takes the start of a long option's name
+    let long = |o: &str| options.iter().any(|a| a.text.split('=').next().is_some_and(|name| name.len() > 2 && o.starts_with(name)));
+    // `-qf`, but not the `f` of `-bfix`: past a letter in `valued` comes that one's value
+    let short = |c: char, valued: &[char]| {
+        options.iter().filter_map(|a| a.text.strip_prefix('-').filter(|s| !s.starts_with('-'))).any(|s| s.split_inclusive(valued).next().is_some_and(|s| s.contains(c)))
+    };
+    // `$X` or `--$X` may be the option that does it
+    let open = |a: &Word| a.text.starts_with('-') && a.text.split('=').next().is_some_and(|name| name.contains(UNKNOWN));
+    let known = |drops: bool| if !drops && options.iter().any(|a| unknown(Some(a)) || open(a)) { None } else { Some(drops) };
+    match sub {
+        // `--merge` drops what was done by hand in a merge
+        "reset" => known(long("--hard") || long("--merge")),
+        "switch" if short('f', &['c', 'C']) || long("--force") || long("--discard-changes") => Some(true),
+        "switch" if short('c', &['c', 'C']) || short('C', &['c', 'C']) || long("--create") || long("--force-create") || long("--orphan") => Some(false),
+        "switch" => known(false),
+        "restore" => {
+            let staged = short('S', &['s']) || long("--staged");
+            Some(!staged || short('W', &['s']) || long("--worktree"))
+        }
+        "rm" if long("--cached") => Some(false),
+        "rm" => known(short('f', &[]) || long("--force")),
+        "worktree" if !rest.first().is_some_and(|a| a.text == "remove" || unknown(Some(a))) => Some(false),
+        "worktree" => known(short('f', &[]) || long("--force")),
+        "checkout" => {
+            const NEW: &[char] = &['b', 'B'];
+            if short('f', NEW) || short('p', NEW) || long("--force") || long("--patch") || long("--pathspec-from-file") || end + 1 < rest.len() {
+                return Some(true);
+            }
+            if short('b', NEW) || short('B', NEW) || long("--orphan") {
+                return Some(false);
+            }
+            if options.iter().any(open) {
+                return None;
+            }
+            let named: Vec<&Word> = operands(options, &["--conflict"]).map(|(_, w)| w).collect();
+            match named[..] {
+                [] => Some(false),
+                // A branch, or a file to put back: no branch has these signs, and a file has to be there to lose something
+                [one] if one.text.contains(['*', '?', '[', ':', '\\']) => Some(true),
+                [one] if one.tilde || one.text.contains(UNKNOWN) => None,
+                [one] => place.map(|g| [Some(&g.dir), g.files.as_ref()].into_iter().flatten().any(|d| d.join(&one.text).symlink_metadata().is_ok())),
+                _ => Some(true),
+            }
+        }
+        _ => Some(false),
     }
 }
 
@@ -1139,6 +1231,9 @@ mod tests {
         "unlink ../ben/notes.txt",
         "git -C ../ben clean -fdx",
         "cd ../ben && git clean -fdx",
+        "git -C ../ben reset --hard",
+        "cd ../ben && git checkout -- .",
+        "git -C ../ben restore notes.txt",
         "curl -H 'PRIVATE-TOKEN: abc' https://example.com/x",
         "curl -sH 'X-Shop: sk-abcdefghijklmnop1234' https://example.com/x",
         "wget --header='X-Vault-Token: abc' https://example.com/x",
@@ -1299,6 +1394,74 @@ mod tests {
         ]);
     }
 
+    /// What git does to changes nobody saved: `{}` is where it works.
+    const DROPS: &[&str] = &[
+        "git {} reset --hard", "git {} reset -q --hard origin/main", "git {} reset HEAD~1 --har", "git {} reset --merge",
+        "git {} checkout -- .", "git {} checkout -- notes.txt", "git {} checkout .", "git {} checkout notes.txt", "git {} checkout '*.txt'",
+        "git {} checkout :/", "git {} checkout -f", "git {} checkout -qf main", "git {} checkout --forc main", "git {} checkout -fb new",
+        "git {} checkout main -- notes.txt", "git {} checkout main notes.txt", "git {} checkout --theirs notes.txt", "git {} checkout -p",
+        "git {} switch -f main", "git {} switch -qf main", "git {} switch --discard-changes main", "git {} switch --disc main", "git {} switch -fc new",
+        "git {} restore .", "git {} restore notes.txt", "git {} restore --source main notes.txt", "git {} restore -s main -- notes.txt",
+        "git {} restore --staged --worktree .", "git {} restore -SW .", "git {} rm -f notes.txt", "git {} rm -rqf .", "git {} rm --forc notes.txt",
+    ];
+
+    #[test]
+    fn git_asks_before_it_drops_changes_elsewhere() {
+        let lines: Vec<String> = DROPS.iter().flat_map(|c| [c.replace("{}", "-C ../ben"), format!("cd ../ben && {}", c.replace("{} ", ""))]).collect();
+        all_ask(&lines.iter().map(String::as_str).collect::<Vec<_>>());
+        all_ask(&[
+            "git --work-tree=../ben --git-dir=../ben/.git reset --hard",
+            "git --git-dir=src/.git --work-tree=../ben reset --hard",
+            "git --git-dir=src/.git --work-tree=../ben clean -fdx",
+            "git --git-dir=../ben/.git --work-tree=../ben checkout ./notes.txt",
+            "cd ../ben && git --git-dir=../ann/.git clean -fdx",
+            "git -C \"$DIR\" reset --hard",
+            "git -C \"$DIR\" checkout main",
+            "git -C ../ben checkout \"$B\"",
+            "git -C ../ben reset $MODE",
+            "git -C ../ben reset --$MODE",
+            "git -C ../ben checkout -$F main",
+            "git -C ../ben switch --$F main",
+            "git -C ../ben worktree remove --$F ../tree",
+            "git worktree remove --force ../tree",
+            "git worktree remove -f \"$TREE\"",
+            "cd ../ben && git worktree remove --force tree",
+        ]);
+    }
+
+    #[test]
+    fn git_runs_in_the_bots_own_folder_and_where_it_drops_nothing() {
+        let own = |c: &&str| [c.replace("{} ", ""), c.replace("{}", "-C src"), format!("cd src && {}", c.replace("{} ", "")), format!("cd ../ben && {}", c.replace("{}", "-C ../ann"))];
+        let lines: Vec<String> = DROPS.iter().flat_map(own).collect();
+        all_run(&lines.iter().map(String::as_str).collect::<Vec<_>>());
+        all_run(&["git --git-dir=.git --work-tree=. reset --hard", "git reset $MODE", "git checkout \"$B\"", "git worktree \"$X\"", "git worktree add wt && git worktree remove --force wt", "cd ../ben && git worktree remove --force ../ann/wt"]);
+        for c in [
+            "reset", "reset --soft HEAD~1", "reset --keep main", "reset HEAD notes.txt", "reset -- --hard", "checkout -b new", "checkout -b new origin/main",
+            "checkout -bfix", "checkout -B new \"$B\"", "checkout main", "checkout -q origin/main", "checkout HEAD~1", "checkout -", "checkout --detach main", "checkout",
+            "switch main", "switch -c new", "switch -C new \"$B\"", "switch -cfix", "restore --staged .", "restore --staged \"$F\"", "restore -S notes.txt",
+            "rm notes.txt", "rm --cached -f notes.txt", "stash", "stash pop", "stash drop", "stash clear", "branch -D old", "worktree list", "worktree add ../tree",
+            "worktree remove ../tree", "status", "commit -am 'reset --hard'",
+        ] {
+            all_run(&[&format!("git -C ../ben {c}")]);
+            // `cd` elsewhere in a line with a `$` asks by itself
+            if !c.contains('$') {
+                all_run(&[&format!("cd ../ben && git {c}")]);
+            }
+        }
+    }
+
+    /// A project the person linked into the bot's folder is the person's: the link is followed.
+    #[cfg(unix)]
+    #[test]
+    fn git_asks_in_a_linked_project() {
+        let (_tmp, ann) = space();
+        std::os::unix::fs::symlink(ann.join("../ben"), ann.join("shop")).unwrap();
+        for command in ["git -C shop clean -fdx", "git -C shop reset --hard", "cd shop && git checkout -- .", "git -C shop checkout notes.txt"] {
+            assert!(!verdict(command, &ann).is_allowed(), "{command}");
+        }
+        assert!(verdict("git -C shop checkout main", &ann).is_allowed());
+    }
+
     #[test]
     fn a_longer_text_is_read_as_commands_too() {
         all_ask(&[
@@ -1332,6 +1495,9 @@ mod tests {
         for (command, why) in [
             ("npm install -g left-pad && echo $(date)", "`npm` installs for the whole account"),
             ("echo $X; git -C ../ben clean -fdx", "it deletes files outside the bot's folder, which can't be undone"),
+            ("echo $X; git -C ../ben reset --hard", "it throws away unsaved changes outside the bot's folder, which can't be undone"),
+            ("git -C \"$DIR\" checkout -- .", "it throws away unsaved changes kwnt can't place, which can't be undone"),
+            ("git -C ../ben checkout \"$B\"", "kwnt can't tell whether `git checkout` throws away unsaved changes outside the bot's folder"),
             ("go run \"$PKG\"", "`go run $…` can download and run a package's code"),
         ] {
             assert_eq!(verdict(command, &ann), SmartVerdict::Ask(why.into()), "{command}");
@@ -1372,7 +1538,7 @@ mod tests {
     #[test]
     fn the_stricter_rules_are_as_before() {
         let (_tmp, ann) = space();
-        for command in ["gem update", "go run example.com/tool@latest", "git clean -fdx"] {
+        for command in ["gem update", "go run example.com/tool@latest", "git clean -fdx", "git reset --hard"] {
             assert!(classify(command, &ann).is_allowed(), "{command}");
         }
         for command in ["node --version", "git commit -m 'std::string'", "echo {}", "if ls; then ls; fi"] {
