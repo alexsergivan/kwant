@@ -229,7 +229,8 @@ fn cut_short(error: BrowserError) -> BrowserError {
 /// `aria-labelledby`, `<label>` or the text just before it (`field without a name` with no such
 /// text), and so is an empty pointer box under a label. These are matched after everything else,
 /// and everything listed without them is matched as before and keeps its order. Past the first few,
-/// they are listed after the other ordinary controls that are as much in view.
+/// those with no words to go by are listed after the other ordinary controls that are as much in
+/// view.
 /// With a needle, picks the best label match (controls listed before cards and hover controls
 /// existed first) and either returns its viewport center (when nothing covers it), clicks it
 /// directly, or, for a control shown on hover, keeps it for `REF_JS('hovered')` and says
@@ -247,9 +248,10 @@ const CLICKABLES_JS: &str = concat!(r#"function (needle, probe) {"#, page_reads!
   var ROLES = '[role=textbox],[role=combobox],[role=listbox],[aria-haspopup]:not([aria-haspopup=false])';
   // What holds another field's value: the text before it is that field's name, not ours
   var FIELDS = 'input:not([type=hidden]),textarea,select,iframe,[contenteditable]:not([contenteditable=false]),[role=textbox],[role=combobox]';
-  // Controls that had no name, listed at most this many. The first few keep their place among the
-  // ordinary controls, so a field stays beside its button; the rest wait behind the controls with
-  // a name of their own, so a long form never pushes "Save" out of a capped list
+  // Controls that had no name, listed at most this many. One with words beside it keeps its place
+  // among the ordinary controls, and so do the first few with none, so a field stays beside its
+  // button; the other "field without a name" lines wait behind, so a long form of them never pushes
+  // "Save" out of a capped list
   var MADE_CAP = 40, MADE_IN_PLACE = 10;
   // The word a person reads for an icon-only control's icon-font word (Material icons and symbols)
   var ICONS = { more_vert: 'More', more_horiz: 'More', download: 'Download', file_download: 'Download',
@@ -258,6 +260,8 @@ const CLICKABLES_JS: &str = concat!(r#"function (needle, probe) {"#, page_reads!
     upload: 'Upload', file_upload: 'Upload', add: 'Add', arrow_back: 'Back', favorite: 'Like', favorite_border: 'Like' };
   var ICON_SEL = 'i,mat-icon,[class*=icon],[class*=Icon],[class*=symbol],[class*=Symbol]';
   var items = [], cards = [], hovers = [], made = [], tiles = new Set(), seq = 0;
+  // Whether the search for a made-up name goes past an unseen field (see textBefore)
+  var pastUnseen = true;
   var styles = new Map(), fades = new Map();
   function clean(s) { return (s || '').replace(/\s+/g, ' ').trim().slice(0, 80); }
   function style(el) { var s = styles.get(el); if (!s) { s = getComputedStyle(el); styles.set(el, s); } return s; }
@@ -397,7 +401,7 @@ const CLICKABLES_JS: &str = concat!(r#"function (needle, probe) {"#, page_reads!
         if (get(s, 'nodeType') !== 1) continue;
         k++;
         if (style(s).display === 'none' || run(s, 'matches', '[role=toolbar]')) continue;
-        if (run(s, 'matches', FIELDS) && unseen(s)) { stand = s; continue; }
+        if (pastUnseen && run(s, 'matches', FIELDS) && unseen(s)) { stand = s; continue; }
         var other = FIELDS + ',' + ROLES;
         if (run(s, 'matches', other) || run(s, 'querySelector', other)) return line;
         var l = run(s, 'matches', 'label,legend') ? s : null;
@@ -562,7 +566,10 @@ const CLICKABLES_JS: &str = concat!(r#"function (needle, probe) {"#, page_reads!
     var el = item.el, label = labelOf(el, false);
     if (!label) return false;
     var explicit = (run(el, 'getAttribute', 'role') || '').toLowerCase();
-    item.label = item.old = label;
+    item.label = label;
+    // The payment check judges the name as it was while an unseen field ended the search
+    pastUnseen = false;
+    try { item.old = labelOf(el, false); } finally { pastUnseen = true; }
     item.name = label.replace(/ \((field|checkbox|radio)\)$/, '');
     item.role = isEditor(el) || explicit === 'textbox' ? 'field' : /^(INPUT|TEXTAREA|SELECT)$/.test(get(el, 'tagName')) ? roleOf(el) : 'combobox';
     return true;
@@ -641,7 +648,7 @@ const CLICKABLES_JS: &str = concat!(r#"function (needle, probe) {"#, page_reads!
     try { if (nameMade(item)) listable.push(item); } catch (e) {}
     return listable.length >= MADE_CAP;
   });
-  listable.slice(MADE_IN_PLACE).forEach(function (item) { item.late = true; });
+  listable.slice(MADE_IN_PLACE).forEach(function (item) { item.late = item.name === 'field without a name'; });
   items = items.concat(listable).sort(order)
     .concat(hovers.sort(order).slice(0, HOVER_CAP), cards.sort(order).slice(0, CARD_CAP));
   function registry() {

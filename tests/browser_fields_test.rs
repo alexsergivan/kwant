@@ -116,6 +116,24 @@ const SELECT_PAGE: &str = r#"<!doctype html><meta charset="utf-8"><title>Booking
   <div><label>Guide</label><input><span role="combobox" aria-haspopup="true" tabindex="0"></span></div>
 </form>"#;
 
+/// A box that only reads "Buy now", beyond a dropdown library's hidden `<select>` from a label.
+const PLAN_PAGE: &str = r#"<!doctype html><meta charset="utf-8"><title>Boxes</title>
+<style>
+  .hidden { border: 0; clip: rect(0 0 0 0); height: 1px; margin: -1px; overflow: hidden; padding: 0; position: absolute; width: 1px; }
+  .drop { width: 300px; height: 36px; border: 1px solid gray; cursor: pointer; }
+</style>
+<form>
+  <div><label>Plan</label><select class="hidden" tabindex="-1" aria-hidden="true"><option value=""></option></select>
+    <span>Buy now</span><div class="drop"></div></div>
+</form>"#;
+
+/// Twenty fields named by the words beside them, then more links than a step shows.
+const WORDED_PAGE: &str = r#"<!doctype html><meta charset="utf-8"><title>Details</title><form></form><nav></nav>
+<script>
+  for (let i = 1; i <= 20; i++) document.querySelector('form').insertAdjacentHTML('beforeend', '<div>Detail ' + i + ' <input></div>');
+  for (let i = 1; i <= 35; i++) document.querySelector('nav').insertAdjacentHTML('beforeend', '<a href="/t' + i + '">Topic ' + i + '</a> ');
+</script>"#;
+
 /// Thousands of fields, each with a name of its own or none (`__NAME__`).
 const HUGE_PAGE: &str = r#"<!doctype html><meta charset="utf-8"><title>Grid</title><form></form>
 <script>document.querySelector('form').innerHTML = '<input__NAME__> '.repeat(5000);</script>"#;
@@ -158,6 +176,8 @@ async fn serve() -> String {
                     "/huge-named" => HUGE_PAGE.replace("__NAME__", r#" aria-label="Cell""#),
                     "/dialog" => DIALOG_PAGE.to_string(),
                     "/named" => NAMED_PAGE.to_string(),
+                    "/plan" => PLAN_PAGE.to_string(),
+                    "/worded" => WORDED_PAGE.to_string(),
                     _ => FORM_PAGE.to_string(),
                 };
                 let response = format!(
@@ -318,6 +338,25 @@ async fn a_name_read_from_the_page_only_adds_reasons_to_ask() {
     assert_eq!(pay(&e, json!({"action": "type", "ref": note, "text": "thanks"})).await, None);
 }
 
+#[tokio::test]
+async fn a_label_found_past_a_hidden_select_does_not_stop_a_click_asking() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    open(&e, &format!("{base}/plan")).await;
+    let page = get_page(&e.app, &e.bot.id).await;
+
+    // Whatever the list calls the box (its label now), the payment check still reads "Buy now".
+    // It is found by its role, so this holds with and without the new name
+    let boxed = ref_of(&page, r#"combobox ""#);
+    assert!(pay(&e, json!({"action": "click", "ref": boxed})).await.is_some());
+    assert!(pay(&e, json!({"action": "type", "ref": boxed, "text": "x"})).await.is_some());
+}
+
 /// The list a bot reads, each line without its number.
 async fn listed(ctrl: &kwnt::sandbox::BrowserController) -> Vec<String> {
     let lines = ctrl.list_clickables(400).await;
@@ -410,4 +449,20 @@ async fn a_dialogs_fields_and_a_page_of_named_controls_are_listed_as_before() {
             r#"button "Save""#,
         ]
     );
+}
+
+#[tokio::test]
+async fn fields_with_words_beside_them_keep_their_place() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    let ctrl = open(&e, &format!("{base}/worded")).await;
+
+    // All of them are in the thirty lines a step shows, ahead of the links
+    let lines = listed(&ctrl).await;
+    assert_eq!(lines.iter().take(30).filter(|l| l.starts_with(r#"field "Detail "#)).count(), 20, "{lines:#?}");
 }
