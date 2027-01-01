@@ -46,6 +46,15 @@ pub(crate) struct Browser {
     reached: Arc<AtomicUsize>,
     /// The page answers nothing, not even its address.
     pub(crate) hangs: Arc<AtomicBool>,
+    /// How many more times the page has no world of kwnt's own when kwnt asks for one.
+    pub(crate) no_world: Arc<AtomicUsize>,
+    /// The worlds kwnt was given. Each has a number of its own, and only the newest is there.
+    worlds: Arc<AtomicUsize>,
+    /// kwnt's scripts about the page's controls: those in the newest world, and all others.
+    in_world: Arc<AtomicUsize>,
+    elsewhere: Arc<AtomicUsize>,
+    /// How often kwnt asked the page's own script for the form it keeps on a control.
+    forms: Arc<AtomicUsize>,
 }
 
 impl Browser {
@@ -66,6 +75,15 @@ impl Browser {
         self.targets.lock().unwrap().clear();
     }
 
+    /// How many scripts about the controls ran in kwnt's own world, and how many didn't.
+    pub(crate) fn ran(&self) -> (usize, usize) {
+        (self.in_world.swap(0, Ordering::SeqCst), self.elsewhere.swap(0, Ordering::SeqCst))
+    }
+
+    pub(crate) fn asked_for_a_form(&self) -> usize {
+        self.forms.swap(0, Ordering::SeqCst)
+    }
+
     fn look(&self) -> Look {
         self.looked.fetch_add(1, Ordering::SeqCst);
         let mut looks = self.looks.lock().unwrap();
@@ -75,6 +93,10 @@ impl Browser {
     /// The reply to `cmd` without its id. `None` when none comes; an error ends the connection.
     fn reply(&self, cmd: &Value) -> Result<Option<Value>, ()> {
         let script = cmd["params"]["expression"].as_str().unwrap_or_default();
+        if script.contains("Symbol.for('kwnt.re") {
+            let newest = cmd["params"]["contextId"] == json!(100 + self.worlds.load(Ordering::SeqCst));
+            if newest { &self.in_world } else { &self.elsewhere }.fetch_add(1, Ordering::SeqCst);
+        }
         let result = match cmd["method"].as_str().unwrap_or_default() {
             "Target.createBrowserContext" => json!({"browserContextId": "context-1"}),
             "Target.createTarget" => {
@@ -85,6 +107,15 @@ impl Browser {
             }
             "Target.getTargets" => json!({"targetInfos": *self.targets.lock().unwrap()}),
             "Browser.getVersion" => json!({"product": "HeadlessChrome/156"}),
+            "Page.getFrameTree" => json!({"frameTree": {"frame": {"id": "frame-1"}}}),
+            "Page.createIsolatedWorld" => {
+                let left = self.no_world.load(Ordering::SeqCst);
+                if left > 0 {
+                    self.no_world.store(left - 1, Ordering::SeqCst);
+                    return Ok(Some(json!({"error": {"code": -32000, "message": "No frame for given id found"}})));
+                }
+                json!({"executionContextId": 101 + self.worlds.fetch_add(1, Ordering::SeqCst)})
+            }
             "Page.captureScreenshot" => json!({"data": "aGVsbG8="}),
             "Runtime.evaluate" if self.hangs.load(Ordering::SeqCst) => return Ok(None),
             "Runtime.evaluate" if script.contains("card_fields") => match self.look() {
@@ -104,6 +135,10 @@ impl Browser {
             "Runtime.evaluate" => {
                 let text = format!("A form, step {}", self.reached.load(Ordering::SeqCst));
                 json!({"result": {"value": ["https://example.com/", "Example", text, "0,0|", ""]}})
+            }
+            "Runtime.callFunctionOn" if cmd["params"]["functionDeclaration"].as_str().is_some_and(|f| f.contains("return this.form")) => {
+                self.forms.fetch_add(1, Ordering::SeqCst);
+                json!({"result": {"type": "undefined"}})
             }
             "Input.dispatchMouseEvent" if cmd["params"]["type"] == "mousePressed" => self.step(),
             "Input.dispatchKeyEvent" if cmd["params"]["type"] != "keyUp" => self.step(),
@@ -167,6 +202,13 @@ fn page(card_fields: u32) -> Value {
 
 pub(crate) fn plain() -> Look {
     Look::Answers(page(0))
+}
+
+/// The same button, of the page's own making: a script may keep its form on it.
+pub(crate) fn home_made() -> Look {
+    let mut page = page(0);
+    page["asks_form"] = json!(true);
+    Look::Answers(page)
 }
 
 pub(crate) fn checkout() -> Look {
