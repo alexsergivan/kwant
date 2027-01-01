@@ -5,7 +5,8 @@
 //! - writing files runs without asking inside the working folder, and needs the person's OK
 //!   anywhere else, and for the files that set what its tools may do ([`super::tool_settings`]);
 //! - reading outside the working folder, shell commands and any tool kwnt doesn't know need the
-//!   person's OK (an approval card, where "Always this session" is honoured).
+//!   person's OK (an approval card, where "Always allow any command", "any file" or "in this chat"
+//!   is honoured).
 //!
 //! Under "Ask only when risky" ([`smart_verdict`]) shell commands the classifier in
 //! [`super::shell_risk`] finds safe, and reads outside the folder that don't touch credentials,
@@ -47,7 +48,11 @@ const ASK_USER_TOOL: &str = "AskUserQuestion";
 /// Tools that read files: free inside the working folder.
 const READ_TOOLS: &[&str] = &["Read", "Glob", "Grep", "LS", "NotebookRead"];
 /// Tools that write files: free inside the working folder.
-pub(super) const WRITE_TOOLS: &[&str] = &["Write", "Edit", "MultiEdit", "NotebookEdit"];
+pub(crate) const WRITE_TOOLS: &[&str] = &["Write", "Edit", "MultiEdit", "NotebookEdit"];
+/// What "Always allow any file" is kept under: one answer for every tool in [`WRITE_TOOLS`]. No
+/// tool can have this name (a space), so a kwant from before it finds no answer and asks. An
+/// answer from before it, kept under one tool's own name, still covers only that tool.
+pub const ANY_FILE: &str = "any file";
 
 /// Whether `tool` is a built-in tool kwnt knows (a Skill Foundry draft may list only those).
 pub fn known(tool: &str) -> bool {

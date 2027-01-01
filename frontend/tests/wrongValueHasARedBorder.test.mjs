@@ -4,7 +4,7 @@ import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
 import { findChrome } from './realApp.mjs';
-import { buildRings, openRings, readRing } from './focusRingsPage.mjs';
+import { buildRings, hasFocus, openRings, readRing } from './focusRingsPage.mjs';
 import { redBorder, setTheme } from './fieldMistakePlaces.mjs';
 import { answer, BACK, SENT, TOOL_SAYS, WAYS, WRONG } from './wrongValuePlaces.mjs';
 
@@ -40,6 +40,7 @@ describe('a wrong value has a red border', { skip, concurrency: 3 }, () => {
   };
   const isRed = async (page, { place, at, box, own, offset = '2px' }, width) => {
     await page.locator(`${at}[aria-invalid="true"]`).first().waitFor();
+    await hasFocus(page, at, `${place}, ${width} px`);
     for (const theme of ['dark', 'light']) {
       await setTheme(page, theme);
       const where = `${place}, ${width} px, ${theme}`, now = await page.evaluate(look, [at, box]), ring = await page.evaluate(readRing, '[data-edge]');
