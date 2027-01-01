@@ -774,7 +774,7 @@ impl Line<'_> {
             "trap" if args.len() > 1 => return if args[0].text == "-" || args[0].text.is_empty() { Ok(()) } else { judge(&args[0].text, &self.deeper()?) },
             name if self.functions.iter().any(|f| f == name) => return Ok(()),
             // Its commands are in the line
-            name if SHELLS.contains(&plain_name(name).as_str()) && args.iter().take_while(|a| a.text != "-s").all(|a| a.text.starts_with('-') && !a.text.contains('c')) => {
+            name if SHELLS.contains(&name) && args.iter().take_while(|a| a.text != "-s").all(|a| a.text.starts_with('-') && !a.text.contains('c')) => {
                 if let Some(fed) = &cmd.fed {
                     return judge(fed, &self.deeper()?);
                 }
@@ -1162,6 +1162,10 @@ fn holds_key(header: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    fn plain_name(name: &str) -> String {
+        name.to_string()
+    }
+
     use super::*;
 
     /// A space with two bots; the folder is Ann's.

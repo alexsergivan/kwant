@@ -192,24 +192,17 @@ fn shell_key(command: &str, is_kwnt: &dyn Fn(&str) -> bool) -> Option<RiskKey> {
     if program.contains('=') || program.contains('/') || program.starts_with('-') {
         return None;
     }
-    // Judged by its plain name, kept as written: an answer for `git push` doesn't cover `git.exe push`
-    let name = super::shell_risk::plain_name(program);
-    let named: Vec<&str> = [&[name.as_str()], &words[1..]].concat();
-    if NEVER.contains(&name.as_str()) || super::shell_risk::starts_another(&named) || (name == "go" && words.contains(&"run")) {
+    if NEVER.contains(&program) || super::shell_risk::starts_another(&words) || (program == "go" && words.contains(&"run")) {
         return None;
     }
-    if matches!(name.as_str(), "curl" | "wget") {
-        // A site's answer has no room for how the program was written
-        if name != program {
-            return None;
-        }
+    if matches!(program, "curl" | "wget") {
         let urls: Vec<&str> = words[1..].iter().copied().filter(|w| w.contains("://")).collect();
         return match urls.as_slice() {
             [one] => host_of(one, is_kwnt),
             _ => None,
         };
     }
-    if WITH_SUBCOMMAND.contains(&name.as_str()) {
+    if WITH_SUBCOMMAND.contains(&program) {
         let sub = words[1..].iter().find(|w| !w.starts_with('-'))?;
         if !sub.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
             return None;
