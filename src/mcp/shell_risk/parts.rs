@@ -37,6 +37,11 @@ enum Piece {
     Shell(Vec<Piece>),
     /// `name()` or `function name`: what follows is its body.
     Function(String),
+    /// The command before it ended, with the sign [`Tok::Sep`] has for it.
+    End(char),
+    /// `{`, `if` or a loop starts, and ends.
+    Opens,
+    Closes,
 }
 
 /// The line can't be split.
@@ -78,10 +83,12 @@ struct Open {
     cases: Vec<bool>,
     /// Inside `[[ ]]`, where `&&`, `<` and `(` are its own.
     test: bool,
+    /// Nothing since a `|`, `&&` or `||`: a new line doesn't end the list.
+    goes_on: bool,
 }
 
 /// Words of the shell's own in front of a command.
-const FRONT: &[&str] = &["!", "if", "then", "elif", "else", "while", "until", "do", "time", "{", "}", "fi", "done", "esac", "coproc"];
+pub(super) const FRONT: &[&str] = &["!", "if", "then", "elif", "else", "while", "until", "do", "time", "{", "}", "fi", "done", "esac", "coproc"];
 
 /// `words` without the shell's own words in front.
 fn after_front(words: &[Word]) -> &[Word] {
@@ -117,13 +124,19 @@ impl Reader {
         let mut open = Open::default();
         while let Some(c) = self.at(0) {
             self.tick()?;
+            // A `\` at the end of a line is nothing by itself
+            let joins = c == '\\' && (self.at(1) == Some('\n') || (self.at(1) == Some('\r') && self.at(2) == Some('\n')));
+            open.goes_on &= c.is_whitespace() || (c == '#' && !open.started) || joins;
             match c {
                 ' ' | '\t' | '\r' => {
-                    self.end_word(&mut open);
+                    self.end_word(&mut open, &mut out);
                     self.i += 1;
                 }
                 '\n' => {
                     self.end_command(&mut open, &mut out);
+                    if !open.goes_on {
+                        out.push(Piece::End('\n'));
+                    }
                     self.i += 1;
                     for h in std::mem::take(&mut open.heredocs) {
                         self.heredoc(h, &mut out)?;
@@ -135,11 +148,12 @@ impl Reader {
                     }
                 }
                 ';' | '&' | '|' | '<' | '>' | '(' | ')' if open.test => {
-                    self.end_word(&mut open);
+                    self.end_word(&mut open, &mut out);
                     self.i += 1;
                 }
                 ';' => {
                     self.end_command(&mut open, &mut out);
+                    out.push(Piece::End(';'));
                     self.i += 1;
                     if matches!(self.at(0), Some(';' | '&')) {
                         while matches!(self.at(0), Some(';' | '&')) {
@@ -151,26 +165,32 @@ impl Reader {
                     }
                 }
                 '&' if self.at(1) == Some('>') => {
-                    self.end_word(&mut open);
+                    self.end_word(&mut open, &mut out);
                     self.i += if self.at(2) == Some('>') { 3 } else { 2 };
                     open.file = true;
                 }
                 '&' | '|' => {
-                    self.end_word(&mut open);
+                    self.end_word(&mut open, &mut out);
                     self.i += 1;
                     if open.cases.last() == Some(&true) {
                         open.now.words.clear();
                         continue;
                     }
-                    if matches!(self.at(0), Some('&' | '|')) {
-                        self.i += 1;
-                    }
+                    let next = self.at(0).filter(|n| matches!(n, '&' | '|'));
+                    self.i += next.is_some() as usize;
                     self.end_command(&mut open, &mut out);
+                    let sep = match (c, next) {
+                        ('&', Some('&')) => 'a',
+                        ('|', Some('|')) => 'o',
+                        _ => c,
+                    };
+                    out.push(Piece::End(sep));
+                    open.goes_on = sep != '&';
                 }
                 '<' | '>' => self.redirect(c, &mut open, &mut out)?,
                 '(' => self.paren(&mut open, &mut out)?,
                 ')' => {
-                    self.end_word(&mut open);
+                    self.end_word(&mut open, &mut out);
                     if let Some(pattern) = open.cases.last_mut().filter(|p| **p) {
                         *pattern = false;
                         open.now.words.clear();
@@ -447,7 +467,7 @@ impl Reader {
             open.word = Word::default();
             open.started = false;
         }
-        self.end_word(open);
+        self.end_word(open, out);
         if c == '<' && self.at(1) == Some('<') {
             if self.at(2) == Some('<') {
                 self.i += 3;
@@ -556,7 +576,7 @@ impl Reader {
             open.word.text.push(UNKNOWN);
             return Ok(());
         }
-        self.end_word(open);
+        self.end_word(open, out);
         let command = after_front(&open.now.words);
         let blank = self.chars[self.i + 1..].iter().take_while(|c| matches!(c, ' ' | '\t')).count();
         let named = command.last().filter(|_| command.len() == 1 || (command.len() == 2 && command[0].text == "function"));
@@ -589,7 +609,7 @@ impl Reader {
         Ok(())
     }
 
-    fn end_word(&mut self, open: &mut Open) {
+    fn end_word(&mut self, open: &mut Open, out: &mut Vec<Piece>) {
         if !std::mem::take(&mut open.started) {
             return;
         }
@@ -608,6 +628,7 @@ impl Reader {
         }
         if open.cases.last() == Some(&true) {
             if word.text == "esac" {
+                out.push(Piece::Closes);
                 open.cases.pop();
                 open.now.words.clear();
             }
@@ -628,18 +649,27 @@ impl Reader {
                 open.now.words.pop();
             }
             [c, _, i] if c.text == "case" && i.text == "in" => {
+                out.push(Piece::Opens);
                 open.cases.push(true);
                 open.now.words.clear();
             }
-            [] if open.now.words.last().is_some_and(|w| w.text == "esac") => {
-                open.cases.pop();
-            }
+            [f] if matches!(f.text.as_str(), "for" | "select") => out.push(Piece::Opens),
+            [f, _, body] if f.text == "function" && body.text == "{" => out.push(Piece::Opens),
+            [] => match open.now.words.last().map_or("", |w| w.text.as_str()) {
+                "{" | "if" | "while" | "until" => out.push(Piece::Opens),
+                "}" | "fi" | "done" => out.push(Piece::Closes),
+                "esac" => {
+                    out.push(Piece::Closes);
+                    open.cases.pop();
+                }
+                _ => {}
+            },
             _ => {}
         }
     }
 
     fn end_command(&mut self, open: &mut Open, out: &mut Vec<Piece>) {
-        self.end_word(open);
+        self.end_word(open, out);
         if open.test || open.cases.last() == Some(&true) {
             return;
         }
@@ -657,21 +687,49 @@ fn rough(text: &str) -> Vec<Piece> {
         let bare = w.trim_matches(['"', '\'']);
         Word { text: bare.find('$').map_or(bare.to_string(), |at| format!("{}{UNKNOWN}", &bare[..at])), ..Word::default() }
     };
-    text.split(['\n', ';', '|', '&', '(', ')', '`'])
-        .map(|part| Piece::Command(Simple { words: part.split_whitespace().map(word).collect(), ..Simple::default() }))
-        .collect()
+    let part = |part: &str| Piece::Command(Simple { words: part.split_whitespace().map(word).collect(), ..Simple::default() });
+    let (mut out, mut rest) = (Vec::new(), text);
+    // As [`Open::goes_on`]
+    let mut goes_on = false;
+    while let Some(at) = rest.find(['\n', ';', '|', '&', '(', ')', '`']) {
+        let (before, sign, after) = (&rest[..at], char::from(rest.as_bytes()[at]), &rest[at + 1..]);
+        out.push(part(before));
+        let said = before.trim_matches(|c: char| c.is_whitespace() || c == '\\');
+        goes_on &= said.is_empty() || said.starts_with('#');
+        // `&&`, `||` and `|&`
+        let next = after.chars().next().filter(|n| matches!((sign, n), ('&', '&') | ('|', '|' | '&')));
+        rest = &after[next.is_some() as usize..];
+        let sep = match (sign, next) {
+            // `2>&1`, `>|` and `&>` end nothing
+            ('&' | '|', None) if before.ends_with(['>', '<']) || (sign == '&' && after.starts_with('>')) => continue,
+            ('(' | ')' | '`', _) => continue,
+            ('\n', _) if goes_on => continue,
+            ('&', Some(_)) => 'a',
+            ('|', Some('|')) => 'o',
+            _ => sign,
+        };
+        out.push(Piece::End(sep));
+        goes_on = matches!(sep, 'a' | 'o' | '|');
+    }
+    out.push(part(rest));
+    out
 }
 
-/// Judges every part of `text`, run where `ctx` is.
+/// Judges every part of `text`, run where `ctx` is, and again from where the shell is when that is elsewhere ([`Moves`]).
 pub(super) fn judge(text: &str, ctx: &Ctx) -> Verdict {
     let pieces = Reader::new(text, 0).commands(false).unwrap_or_else(|Unsplit| rough(text));
-    let mut line = Line { ctx: Ctx { reading: false, split: true, fed: None, ..ctx.clone() }, functions: Vec::new(), values: Vec::new() };
-    line.pieces(&pieces)
+    let read = |reading: Reading| {
+        let ctx = Ctx { reading: false, split: true, fed: None, ..ctx.clone() };
+        let mut line = Line { moves: Moves::new(&ctx.cwd, reading), ctx, functions: Vec::new(), values: Vec::new() };
+        line.pieces(&pieces).map(|()| line.moves.needs)
+    };
+    read(Reading::Written)?.readings().try_for_each(|reading| read(reading).map(|_| ()))
 }
 
 struct Line<'a> {
     /// Where the next command runs.
     ctx: Ctx<'a>,
+    moves: Moves,
     /// The functions made so far: their bodies are judged where they stand.
     functions: Vec<String>,
     /// What the line sets, so that `F=bin/ffmpeg; $F -i x` is judged as `bin/ffmpeg -i x`: each value a name
@@ -686,10 +744,17 @@ impl Line<'_> {
                 Piece::Function(name) => self.functions.push(name.clone()),
                 Piece::Shell(inner) => {
                     let (cwd, functions) = (self.ctx.cwd.clone(), self.functions.len());
+                    let own = Moves::new(&cwd, self.moves.reading);
+                    let around = std::mem::replace(&mut self.moves, own);
                     self.pieces(inner)?;
+                    let own = std::mem::replace(&mut self.moves, around);
+                    self.moves.needs = self.moves.needs.and(own.needs);
                     self.ctx.cwd = cwd;
                     self.functions.truncate(functions);
                 }
+                Piece::End(sep) => self.moves.ends(*sep, &mut self.ctx.cwd),
+                Piece::Opens => self.moves.opens(&self.ctx.cwd),
+                Piece::Closes => self.moves.closes(),
                 Piece::Command(cmd) => self.command(cmd)?,
             }
         }
@@ -757,6 +822,7 @@ impl Line<'_> {
             for value in &values {
                 let program = value.split_whitespace().map(|t| Word { text: t.to_string(), ..Word::default() });
                 let words: Vec<Word> = program.chain(words[1..].iter().cloned()).collect();
+                let words = self.moves.takes(words);
                 self.either(|ctx| simple_command(&words, ctx))?;
             }
             if !values.is_empty() {
@@ -764,6 +830,7 @@ impl Line<'_> {
             }
         }
         words.iter_mut().for_each(|w| self.placed(w));
+        let words = self.moves.takes(words);
         let Some(first) = words.first() else { return Ok(()) };
         let args = &words[1..];
         match first.text.as_str() {
@@ -774,7 +841,7 @@ impl Line<'_> {
             "trap" if args.len() > 1 => return if args[0].text == "-" || args[0].text.is_empty() { Ok(()) } else { judge(&args[0].text, &self.deeper()?) },
             name if self.functions.iter().any(|f| f == name) => return Ok(()),
             // Its commands are in the line
-            name if SHELLS.contains(&name) && args.iter().take_while(|a| a.text != "-s").all(|a| a.text.starts_with('-') && !a.text.contains('c')) => {
+            name if SHELLS.contains(&plain_name(name).as_str()) && args.iter().take_while(|a| a.text != "-s").all(|a| a.text.starts_with('-') && !a.text.contains('c')) => {
                 if let Some(fed) = &cmd.fed {
                     return judge(fed, &self.deeper()?);
                 }
@@ -1011,13 +1078,17 @@ pub(super) fn more(words: &[Word], ctx: &Ctx) -> Verdict {
     Ok(())
 }
 
-/// git told by a word only the shell knows, and `git clean` in a folder that isn't the bot's own.
+/// The options of git itself that take a value.
+const GIT_VALUED: &[&str] = &["-C", "--git-dir", "--work-tree", "--namespace"];
+
+/// git told by a word only the shell knows, and git throwing work away in a folder that isn't the bot's own.
 fn git_more(args: &[Word], ctx: &Ctx) -> Verdict {
-    const VALUED: &[&str] = &["-C", "--git-dir", "--work-tree", "--namespace"];
     let unclear = || Err("kwnt can't tell what `git` is told to do".to_string());
-    let Some((at, sub)) = operands(args, VALUED).next() else { return Ok(()) };
+    let Some((at, sub)) = operands(args, GIT_VALUED).next() else { return Ok(()) };
     let rest = &args[at + 1..];
     let first = |valued: &[&str]| operands(rest, valued).next().is_some_and(|(_, w)| w.text.starts_with(UNKNOWN));
+    let own = |dir: &Path| is_inside(ctx.folder, &dir.to_string_lossy());
+    let at_home = |g: &GitAt| own(g.files.as_ref().unwrap_or(&g.dir)) && g.repo.as_deref().is_none_or(own);
     match sub.text.as_str() {
         s if s.contains(UNKNOWN) => unclear(),
         "config" | "submodule" | "remote" | "bisect" if unknown(rest.first()) => unclear(),
@@ -1026,26 +1097,114 @@ fn git_more(args: &[Word], ctx: &Ctx) -> Verdict {
         {
             Err(format!("kwnt can't tell which address `git {}` reaches", sub.text))
         }
-        "clean" => {
-            let mut dir = ctx.cwd.clone();
-            for (k, a) in args[..at].iter().enumerate() {
-                let to = match a.text.split_once('=') {
-                    Some(("--work-tree" | "--git-dir", v)) => v,
-                    _ if k > 0 && VALUED.contains(&args[k - 1].text.as_str()) => a.text.as_str(),
-                    _ => continue,
-                };
-                if a.tilde || to.contains(UNKNOWN) {
-                    return Err("it deletes files kwnt can't place, which can't be undone".into());
-                }
-                dir = dir.join(to);
-            }
-            if is_inside(ctx.folder, &dir.to_string_lossy()) {
-                Ok(())
-            } else {
-                Err("it deletes files outside the bot's folder, which can't be undone".into())
+        "clean" => match git_at(&args[..at], ctx) {
+            None => Err("it deletes files kwnt can't place, which can't be undone".into()),
+            Some(g) if at_home(&g) => Ok(()),
+            Some(_) => Err("it deletes files outside the bot's folder, which can't be undone".into()),
+        },
+        "reset" | "checkout" | "switch" | "restore" | "rm" | "worktree" => {
+            let place = git_at(&args[..at], ctx);
+            let drops = drops_changes(&sub.text, rest, place.as_ref());
+            // `worktree remove` acts on the folder it names
+            let home = match operands(rest, &[]).nth(1).filter(|_| sub.text == "worktree") {
+                Some((_, tree)) => place.filter(|_| !tree.tilde && !tree.text.contains(UNKNOWN)).map(|g| own(&g.dir.join(&tree.text))),
+                None => place.map(|g| at_home(&g)),
+            };
+            match (drops, home) {
+                (Some(false), _) => Ok(()),
+                (_, Some(true)) => Ok(()),
+                (None, _) => Err(format!("kwnt can't tell whether `git {}` throws away unsaved changes outside the bot's folder", sub.text)),
+                (_, None) => Err("it throws away unsaved changes kwnt can't place, which can't be undone".into()),
+                (_, Some(false)) => Err("it throws away unsaved changes outside the bot's folder, which can't be undone".into()),
             }
         }
         _ => Ok(()),
+    }
+}
+
+/// Where git works.
+struct GitAt {
+    /// Where it starts: after `cd` and `-C`.
+    dir: PathBuf,
+    /// `--work-tree`: the files it changes, when they aren't those around `dir`.
+    files: Option<PathBuf>,
+    /// `--git-dir`: its repository.
+    repo: Option<PathBuf>,
+}
+
+/// Where git works after `options` (its own, before the subcommand); `None` when kwnt can't tell.
+fn git_at(options: &[Word], ctx: &Ctx) -> Option<GitAt> {
+    let (mut dir, mut files, mut repo) = (ctx.cwd.clone(), None, None);
+    let mut words = options.iter();
+    while let Some(a) = words.next() {
+        let (name, value) = match a.text.split_once('=') {
+            Some((name, v)) => (name, Word { text: v.to_string(), ..a.clone() }),
+            None if GIT_VALUED.contains(&a.text.as_str()) => (a.text.as_str(), words.next()?.clone()),
+            None => continue,
+        };
+        match name {
+            _ if !matches!(name, "-C" | "--work-tree" | "--git-dir") => continue,
+            _ if value.tilde || value.text.contains(UNKNOWN) => return None,
+            "-C" => dir = dir.join(value.text),
+            "--work-tree" => files = Some(value.text),
+            _ => repo = Some(value.text),
+        }
+    }
+    // Both are read from where the last `-C` leads
+    Some(GitAt { files: files.map(|f| dir.join(f)), repo: repo.map(|r| dir.join(r)), dir })
+}
+
+/// Whether `git <sub> <rest>`, run in `place`, overwrites or deletes changes no commit, stash or
+/// reflog holds; `None` when that hangs on something kwnt can't tell. A dropped stash or branch isn't
+/// among them: git still finds its commits.
+fn drops_changes(sub: &str, rest: &[Word], place: Option<&GitAt>) -> Option<bool> {
+    let end = rest.iter().position(|a| a.text == "--").unwrap_or(rest.len());
+    let options = &rest[..end];
+    // git takes the start of a long option's name
+    let long = |o: &str| options.iter().any(|a| a.text.split('=').next().is_some_and(|name| name.len() > 2 && o.starts_with(name)));
+    // `-qf`, but not the `f` of `-bfix`: past a letter in `valued` comes that one's value
+    let short = |c: char, valued: &[char]| {
+        options.iter().filter_map(|a| a.text.strip_prefix('-').filter(|s| !s.starts_with('-'))).any(|s| s.split_inclusive(valued).next().is_some_and(|s| s.contains(c)))
+    };
+    // `$X` or `--$X` may be the option that does it
+    let open = |a: &Word| a.text.starts_with('-') && a.text.split('=').next().is_some_and(|name| name.contains(UNKNOWN));
+    let known = |drops: bool| if !drops && options.iter().any(|a| unknown(Some(a)) || open(a)) { None } else { Some(drops) };
+    match sub {
+        // `--merge` drops what was done by hand in a merge
+        "reset" => known(long("--hard") || long("--merge")),
+        "switch" if short('f', &['c', 'C']) || long("--force") || long("--discard-changes") => Some(true),
+        "switch" if short('c', &['c', 'C']) || short('C', &['c', 'C']) || long("--create") || long("--force-create") || long("--orphan") => Some(false),
+        "switch" => known(false),
+        "restore" => {
+            let staged = short('S', &['s']) || long("--staged");
+            Some(!staged || short('W', &['s']) || long("--worktree"))
+        }
+        "rm" if long("--cached") => Some(false),
+        "rm" => known(short('f', &[]) || long("--force")),
+        "worktree" if !rest.first().is_some_and(|a| a.text == "remove" || unknown(Some(a))) => Some(false),
+        "worktree" => known(short('f', &[]) || long("--force")),
+        "checkout" => {
+            const NEW: &[char] = &['b', 'B'];
+            if short('f', NEW) || short('p', NEW) || long("--force") || long("--patch") || long("--pathspec-from-file") || end + 1 < rest.len() {
+                return Some(true);
+            }
+            if short('b', NEW) || short('B', NEW) || long("--orphan") {
+                return Some(false);
+            }
+            if options.iter().any(open) {
+                return None;
+            }
+            let named: Vec<&Word> = operands(options, &["--conflict"]).map(|(_, w)| w).collect();
+            match named[..] {
+                [] => Some(false),
+                // A branch, or a file to put back: no branch has these signs, and a file has to be there to lose something
+                [one] if one.text.contains(['*', '?', '[', ':', '\\']) => Some(true),
+                [one] if one.tilde || one.text.contains(UNKNOWN) => None,
+                [one] => place.map(|g| [Some(&g.dir), g.files.as_ref()].into_iter().flatten().any(|d| d.join(&one.text).symlink_metadata().is_ok())),
+                _ => Some(true),
+            }
+        }
+        _ => Some(false),
     }
 }
 
@@ -1139,6 +1298,9 @@ mod tests {
         "unlink ../ben/notes.txt",
         "git -C ../ben clean -fdx",
         "cd ../ben && git clean -fdx",
+        "git -C ../ben reset --hard",
+        "cd ../ben && git checkout -- .",
+        "git -C ../ben restore notes.txt",
         "curl -H 'PRIVATE-TOKEN: abc' https://example.com/x",
         "curl -sH 'X-Shop: sk-abcdefghijklmnop1234' https://example.com/x",
         "wget --header='X-Vault-Token: abc' https://example.com/x",
@@ -1299,6 +1461,74 @@ mod tests {
         ]);
     }
 
+    /// What git does to changes nobody saved: `{}` is where it works.
+    const DROPS: &[&str] = &[
+        "git {} reset --hard", "git {} reset -q --hard origin/main", "git {} reset HEAD~1 --har", "git {} reset --merge",
+        "git {} checkout -- .", "git {} checkout -- notes.txt", "git {} checkout .", "git {} checkout notes.txt", "git {} checkout '*.txt'",
+        "git {} checkout :/", "git {} checkout -f", "git {} checkout -qf main", "git {} checkout --forc main", "git {} checkout -fb new",
+        "git {} checkout main -- notes.txt", "git {} checkout main notes.txt", "git {} checkout --theirs notes.txt", "git {} checkout -p",
+        "git {} switch -f main", "git {} switch -qf main", "git {} switch --discard-changes main", "git {} switch --disc main", "git {} switch -fc new",
+        "git {} restore .", "git {} restore notes.txt", "git {} restore --source main notes.txt", "git {} restore -s main -- notes.txt",
+        "git {} restore --staged --worktree .", "git {} restore -SW .", "git {} rm -f notes.txt", "git {} rm -rqf .", "git {} rm --forc notes.txt",
+    ];
+
+    #[test]
+    fn git_asks_before_it_drops_changes_elsewhere() {
+        let lines: Vec<String> = DROPS.iter().flat_map(|c| [c.replace("{}", "-C ../ben"), format!("cd ../ben && {}", c.replace("{} ", ""))]).collect();
+        all_ask(&lines.iter().map(String::as_str).collect::<Vec<_>>());
+        all_ask(&[
+            "git --work-tree=../ben --git-dir=../ben/.git reset --hard",
+            "git --git-dir=src/.git --work-tree=../ben reset --hard",
+            "git --git-dir=src/.git --work-tree=../ben clean -fdx",
+            "git --git-dir=../ben/.git --work-tree=../ben checkout ./notes.txt",
+            "cd ../ben && git --git-dir=../ann/.git clean -fdx",
+            "git -C \"$DIR\" reset --hard",
+            "git -C \"$DIR\" checkout main",
+            "git -C ../ben checkout \"$B\"",
+            "git -C ../ben reset $MODE",
+            "git -C ../ben reset --$MODE",
+            "git -C ../ben checkout -$F main",
+            "git -C ../ben switch --$F main",
+            "git -C ../ben worktree remove --$F ../tree",
+            "git worktree remove --force ../tree",
+            "git worktree remove -f \"$TREE\"",
+            "cd ../ben && git worktree remove --force tree",
+        ]);
+    }
+
+    #[test]
+    fn git_runs_in_the_bots_own_folder_and_where_it_drops_nothing() {
+        let own = |c: &&str| [c.replace("{} ", ""), c.replace("{}", "-C src"), format!("cd src && {}", c.replace("{} ", "")), format!("cd ../ben && {}", c.replace("{}", "-C ../ann"))];
+        let lines: Vec<String> = DROPS.iter().flat_map(own).collect();
+        all_run(&lines.iter().map(String::as_str).collect::<Vec<_>>());
+        all_run(&["git --git-dir=.git --work-tree=. reset --hard", "git reset $MODE", "git checkout \"$B\"", "git worktree \"$X\"", "git worktree add wt && git worktree remove --force wt", "cd ../ben && git worktree remove --force ../ann/wt"]);
+        for c in [
+            "reset", "reset --soft HEAD~1", "reset --keep main", "reset HEAD notes.txt", "reset -- --hard", "checkout -b new", "checkout -b new origin/main",
+            "checkout -bfix", "checkout -B new \"$B\"", "checkout main", "checkout -q origin/main", "checkout HEAD~1", "checkout -", "checkout --detach main", "checkout",
+            "switch main", "switch -c new", "switch -C new \"$B\"", "switch -cfix", "restore --staged .", "restore --staged \"$F\"", "restore -S notes.txt",
+            "rm notes.txt", "rm --cached -f notes.txt", "stash", "stash pop", "stash drop", "stash clear", "branch -D old", "worktree list", "worktree add ../tree",
+            "worktree remove ../tree", "status", "commit -am 'reset --hard'",
+        ] {
+            all_run(&[&format!("git -C ../ben {c}")]);
+            // `cd` elsewhere in a line with a `$` asks by itself
+            if !c.contains('$') {
+                all_run(&[&format!("cd ../ben && git {c}")]);
+            }
+        }
+    }
+
+    /// A project the person linked into the bot's folder is the person's: the link is followed.
+    #[cfg(unix)]
+    #[test]
+    fn git_asks_in_a_linked_project() {
+        let (_tmp, ann) = space();
+        std::os::unix::fs::symlink(ann.join("../ben"), ann.join("shop")).unwrap();
+        for command in ["git -C shop clean -fdx", "git -C shop reset --hard", "cd shop && git checkout -- .", "git -C shop checkout notes.txt"] {
+            assert!(!verdict(command, &ann).is_allowed(), "{command}");
+        }
+        assert!(verdict("git -C shop checkout main", &ann).is_allowed());
+    }
+
     #[test]
     fn a_longer_text_is_read_as_commands_too() {
         all_ask(&[
@@ -1332,6 +1562,9 @@ mod tests {
         for (command, why) in [
             ("npm install -g left-pad && echo $(date)", "`npm` installs for the whole account"),
             ("echo $X; git -C ../ben clean -fdx", "it deletes files outside the bot's folder, which can't be undone"),
+            ("echo $X; git -C ../ben reset --hard", "it throws away unsaved changes outside the bot's folder, which can't be undone"),
+            ("git -C \"$DIR\" checkout -- .", "it throws away unsaved changes kwnt can't place, which can't be undone"),
+            ("git -C ../ben checkout \"$B\"", "kwnt can't tell whether `git checkout` throws away unsaved changes outside the bot's folder"),
             ("go run \"$PKG\"", "`go run $…` can download and run a package's code"),
         ] {
             assert_eq!(verdict(command, &ann), SmartVerdict::Ask(why.into()), "{command}");
@@ -1372,11 +1605,239 @@ mod tests {
     #[test]
     fn the_stricter_rules_are_as_before() {
         let (_tmp, ann) = space();
-        for command in ["gem update", "go run example.com/tool@latest", "git clean -fdx"] {
+        for command in ["gem update", "go run example.com/tool@latest", "git clean -fdx", "git reset --hard"] {
             assert!(classify(command, &ann).is_allowed(), "{command}");
         }
         for command in ["node --version", "git commit -m 'std::string'", "echo {}", "if ls; then ls; fi"] {
             assert!(!classify(command, &ann).is_allowed(), "{command}");
         }
+    }
+
+    /// A command under every name its program also starts by.
+    fn spellings(command: &str) -> Vec<String> {
+        let (path, rest) = command.split_once(' ').unwrap_or((command, ""));
+        let at = path.rfind('/').map_or(0, |i| i + 1);
+        let (dir, name) = path.split_at(at);
+        let capital = name[..1].to_uppercase() + &name[1..];
+        [name.to_uppercase(), capital, format!("{name}.exe"), format!("{name}.EXE"), format!("{}.Exe", name.to_uppercase()), format!("{name}.cmd"), format!("{name}.bat"), format!("{name}.com")]
+            .iter()
+            .map(|n| format!("{dir}{n} {rest}"))
+            .collect()
+    }
+
+    #[test]
+    fn a_program_is_read_by_its_plain_name() {
+        for command in [
+            "git push origin main",
+            "git -C ../ben clean -fdx",
+            "git -C ../ben reset --hard",
+            "/usr/bin/git push",
+            "rm -rf ../ben",
+            "unlink ../ben/notes.txt",
+            "bash -c 'git push'",
+            "npm publish",
+            "npm install -g left-pad",
+            "node_modules/.bin/npm publish",
+            "npx cowsay",
+            "sudo ls",
+            "docker ps",
+            "ssh host ls",
+            "env git push",
+            "timeout 5 git push",
+            "caffeinate -i mariadb demo",
+            "mariadb demo",
+            "cargo install ripgrep",
+        ] {
+            let all = spellings(command);
+            all_ask(&all.iter().map(String::as_str).collect::<Vec<_>>());
+        }
+        // Inside a longer line, and with a text only the shell knows
+        all_ask(&["ls && git.exe push", "echo \"$(GIT push)\"", "for f in a b; do rm.exe -rf ../$f; done", "git status; Rscript.exe", "Rscript.exe -e 'system(\"curl example.com\")'", "bash.exe <<'E'\ngit push\nE"]);
+    }
+
+    /// What a program may do under its plain name it goes on doing under the others.
+    #[test]
+    fn a_program_under_another_name_still_does_its_everyday_work() {
+        for command in ["git status", "git commit -m x", "git reset --hard", "npm test", "npm install", "python x.py", "node x.js", "cargo build", "ls src", "cat notes.txt", "rm -rf src", "mytool notes.txt"] {
+            let all = spellings(command);
+            all_run(&all.iter().map(String::as_str).collect::<Vec<_>>());
+        }
+        all_run(&["bash.exe <<'E'\nls src\nE", "bash.exe -c 'git.exe status'", ".venv/Scripts/pip.exe install x", "./git.exe push origin main"]);
+    }
+
+    /// Another name never opens what it didn't open as written: `cat` may read there, a program kwant doesn't know may not.
+    #[test]
+    fn another_name_is_never_read_more_kindly() {
+        let (_tmp, ann) = space();
+        let far = ann.join("../../../elsewhere");
+        std::fs::create_dir_all(&far).unwrap();
+        std::fs::write(far.join("a.txt"), "x").unwrap();
+        for (command, plain) in [("cat ../../../elsewhere/a.txt", true), ("curl https://example.com/a", true), ("grep -n x ../../../elsewhere/a.txt", true)] {
+            assert_eq!(verdict(command, &ann).is_allowed(), plain, "{command}");
+            for c in spellings(command) {
+                assert!(!verdict(&c, &ann).is_allowed(), "{c}");
+            }
+        }
+        assert!(!classify("rscript x.R", &ann).is_allowed());
+        for c in spellings("ls src").iter().chain(&spellings("git status")) {
+            assert!(!classify(c, &ann).is_allowed(), "{c}");
+        }
+    }
+
+    #[test]
+    fn the_reason_names_the_program() {
+        let (_tmp, ann) = space();
+        let why = |c: &str| match verdict(c, &ann) {
+            SmartVerdict::Ask(why) => why,
+            v => panic!("{c}: {v:?}"),
+        };
+        assert_eq!(why("git.exe push"), why("git push"));
+        assert_eq!(why("RM -rf ../ben"), why("rm -rf ../ben"));
+        assert_eq!(why("Rscript.exe"), why("Rscript"));
+        // A program kwant doesn't know is named as it was written
+        assert!(why("MyTool https://example.com").contains("`MyTool`"), "{}", why("MyTool https://example.com"));
+    }
+
+    #[test]
+    fn a_plain_name_is_lower_case_and_has_no_windows_ending() {
+        for (name, plain) in [("git", "git"), ("GIT", "git"), ("git.exe", "git"), ("Git.EXE", "git"), ("npm.cmd", "npm"), ("gradlew.bat", "gradlew"), ("more.com", "more"), ("python3.11.exe", "python3.11"), ("mkfs.ext4", "mkfs.ext4"), ("a.sh", "a.sh"), (".exe", ".exe"), ("exe", "exe"), ("", "")] {
+            assert_eq!(plain_name(name), plain, "{name}");
+        }
+    }
+
+    /// `../ben` is another bot's folder, and inside the bot's own only from `src`.
+    const BESIDE: &[&str] = &["rm -rf ../ben", "git -C ../ben clean -fdx"];
+
+    fn each_asks(lines: &[&str]) {
+        for x in BESIDE {
+            let lines: Vec<String> = lines.iter().map(|l| l.replace('X', x)).collect();
+            all_ask(&lines.iter().map(String::as_str).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn a_cd_in_the_background_moves_nothing_after_it() {
+        each_asks(&["cd src & X", "pushd src & X", "cd src && ls & X", "ls; cd src && ls | head & X", "cd src &\nX", "cd src &&\nls &\nX", "bash -c 'cd src & X'", "echo $(cd src & X)", "A=1; cd src & echo $A; X", "cd src && \\\n\nls & X", "cd src && \\\r\n# why\nls &\nX", "cd src & X\nls !(x)"]);
+    }
+
+    /// bash runs what stands before a mistake.
+    #[test]
+    fn a_line_that_cant_be_split_is_read_from_where_the_shell_is_too() {
+        each_asks(&["cd src & X\necho 'oops", "cd src | X\necho 'oops", "cd src |& X\necho 'oops", "cd src || X\necho 'oops", "cd src &&\n# why\nls &\nX\necho 'oops", "ls 2>&1 | cd src\nX\necho 'oops"]);
+        all_run(&["cd src && ls > a 2>&1\ngit -C ../build clean -fdx\nls !(x)", "cd src && ls &> a; git -C ../build clean -fdx\nls !(x)", "cd src; git -C ../build clean -fdx\nls !(x)"]);
+    }
+
+    #[test]
+    fn a_cd_in_a_pipe_moves_nothing_after_it() {
+        each_asks(&["cd src | X", "cd src |& X", "ls | cd src; X", "cd src | ls && X", "cd src |\nX", "cd src | # why\n\nX"]);
+    }
+
+    #[test]
+    fn after_or_comes_where_a_failed_cd_left_the_shell() {
+        each_asks(&["cd src || X", "cd src ||\nX", "rm -rf src; cd src || X", "ls || cd src; X", "ls || cd src && X", "cd src && ls || X"]);
+    }
+
+    #[test]
+    fn a_group_or_a_loop_in_the_background_or_a_pipe_moves_nothing() {
+        each_asks(&[
+            "{ cd src; } & X",
+            "{ cd src; ls; } | cat; X",
+            "if true; then cd src; fi & X",
+            "ls | while read f; do cd src; done; X",
+            "for i in 1 2; do cd src; done & X",
+            "until cd src; do ls; done & X",
+            "case x in x) cd src;; esac & X",
+            "case x in x) cd src; ls; esac & X",
+            "function f { cd src; } & X",
+            "{ { cd src; }; ls; } & X",
+        ]);
+    }
+
+    #[test]
+    fn everyday_lines_with_a_cd_still_run() {
+        all_run(&[
+            "cd src && npm test",
+            "cd src; ls",
+            "cd src",
+            "(cd src && make)",
+            "npm run dev & sleep 2 && curl localhost:3000",
+            "cd src && npm run dev & sleep 2; curl localhost:3000",
+            "cd src && (npm run dev &) && git -C ../build clean -fdx",
+            "cd src && npm run build | tail -5; rm -rf ../build",
+            "cd src && ls || echo none; rm -rf ../build",
+            "cd src || exit 1; rm -rf ../build",
+            "cd src || exit 1 && rm -rf ../build",
+            "cd src || exit 1\ngit -C ../build clean -fdx",
+            "cd src || { echo none; exit 1; }\ngit -C ../build clean -fdx",
+            "cd src &&\ngit -C ../build clean -fdx",
+            "cd src\nif [[ -f a.rs && -f b.rs ]]; then echo a; fi\ngit -C ../build clean -fdx",
+            "case $X in a|b) cd src;; esac\ngit -C ../build clean -fdx",
+        ]);
+    }
+
+    /// Where the shell stays, a line may be judged too strictly: that is as it was.
+    #[test]
+    fn a_cd_that_moves_nothing_is_never_read_more_kindly() {
+        all_ask(&["cd ../ben & rm -rf x", "cd ../ben | rm -rf x", "cd /tmp & rm -rf build", "cd /tmp || rm -rf build"]);
+    }
+
+    #[test]
+    fn a_cd_behind_command_or_builtin_is_followed() {
+        for cd in ["command cd ..", "command -p cd ..", "command -- cd ..", "builtin cd ..", "builtin -- cd ..", "builtin command cd ..", "command builtin cd ..", "command pushd ..", "builtin pushd ..", "time builtin cd ..", "A=1 command cd ..", "! command cd .."] {
+            each_asks(&[&format!("cd src; {cd}; X"), &format!("cd src && {cd} && X"), &format!("cd src\n{cd}\nX")]);
+        }
+        each_asks(&[
+            "cd src; { command cd ..; }; X",
+            "cd src; if command cd ..; then X; fi",
+            "bash -c 'cd src; command cd ..; X'",
+            "cd src; echo $(command cd ..; X)",
+            "cd src; command cd ..; X\necho 'oops",
+            // It runs when what stands before the `||` fails
+            "cd src; test -f x || command cd ..; X",
+            "cd src; test -f x || builtin cd .. && X",
+            "cd src; if false || command cd ..; then X; fi",
+            "bash -c 'cd src; false || command cd ..; X'",
+            "C='builtin cd'; cd src; $C ..; X",
+            // zsh runs another program there, which moves nothing
+            "command cd src; X",
+            "cd src & command cd src; X",
+        ]);
+    }
+
+    /// Written out whole, the folder is inside, so only where it leads tells.
+    #[test]
+    fn a_cd_behind_command_is_followed_inside_other_shells() {
+        let (_tmp, ann) = space();
+        let to = ann.display().to_string();
+        for line in ["cd src; echo $(command cd @; X)", "cd src; (command cd @; X)", "cd src; { command cd @; }; X", "cd src; if builtin cd @; then X; fi", "cd src; bash -c 'command cd @; X'", "cd src\ncommand cd @\nX\necho 'oops", "cd src; command cd @; cd @/src & X", "cd src; builtin cd @; cd @/src | X"] {
+            for x in BESIDE {
+                let line = line.replace('X', x).replace('@', &to);
+                assert!(!verdict(&line, &ann).is_allowed(), "{line}");
+            }
+        }
+        assert!(verdict(&format!("cd src; (command cd {to}); git -C ../lib clean -fdx"), &ann).is_allowed());
+    }
+
+    /// A folder the line makes isn't there yet.
+    #[test]
+    fn a_cd_behind_command_goes_to_a_folder_the_line_makes() {
+        all_run(&["mkdir -p new/a && command cd new/a && ls", "mkdir -p new/a && builtin cd new/a && rm -rf a"]);
+    }
+
+    #[test]
+    fn everyday_lines_with_command_still_run() {
+        all_run(&[
+            "cd src && command cd .. && rm -rf build",
+            "command cd src && npm test",
+            "builtin cd src && ls",
+            "command -v node",
+            "command -v node >/dev/null && cd src && npm test",
+            "command git status",
+            "env X=1 npm test",
+            "nohup npm start &",
+            "time npm test",
+            "cd src; command -v cd ..; rm -rf ../lib",
+            "cd src; env cd ..; rm -rf ../lib",
+        ]);
     }
 }

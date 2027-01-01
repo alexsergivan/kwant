@@ -4,6 +4,7 @@
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
+import { finger } from './finger.mjs';
 import { buildApp, findChrome, openApp, server } from './realApp.mjs';
 
 const chrome = findChrome();
@@ -58,23 +59,6 @@ describe('What’s new on a phone slides down to close', { skip, timeout: 180000
     return { page, sheet, top, still, rest, middle, finger: await finger(page) };
   }
 
-  /** One finger: `slide(from, down, ms)` moves it in `steps` and leaves it on the glass. */
-  async function finger(page) {
-    const cdp = await page.context().newCDPSession(page);
-    let now = Date.now() / 1000, x, y;
-    const send = (type, points, ms = 0) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points, timestamp: (now += ms / 1000) });
-    return {
-      async slide([fromX, fromY], down, ms = 800, steps = 8) {
-        [x, y] = [fromX, fromY];
-        await send('touchStart', [{ x, y, id: 1 }]);
-        for (let i = 1; i <= steps; i++) await send('touchMove', [{ x, y: (y = fromY + (down * i) / steps), id: 1 }], ms / steps);
-      },
-      /** `held`: how long it stays where it is before it leaves. */
-      lift: (held = 300) => send('touchEnd', [], held),
-      second: () => send('touchStart', [{ x, y, id: 1 }, { x: 200, y: 600, id: 2 }], 20),
-      taken: () => send('touchCancel', [], 20),
-    };
-  }
   const near = (is, should, what) => assert.ok(Math.abs(is - should) <= 2, `${what}: ${is}, not ${should}`);
   const closed = async ({ page, sheet }) => {
     await sheet.waitFor({ state: 'detached' });
@@ -139,6 +123,19 @@ describe('What’s new on a phone slides down to close', { skip, timeout: 180000
     const s = await open(t);
     await s.finger.slide(await s.middle('h2'), 60, 90, 1);
     await s.finger.lift(18);
+    await closed(s);
+  });
+
+  test('a flick back up means no, also past 96 px; a calm way back up does not', async (t) => {
+    const s = await open(t);
+    await s.finger.slide(await s.middle('h2'), 220);
+    await s.finger.move(-60, 100);
+    near(await s.top(), s.rest + 160, 'under the finger');
+    await s.finger.lift(8);
+    await back(s);
+    await s.finger.slide(await s.middle('h2'), 220);
+    await s.finger.move(-60, 400);
+    await s.finger.lift(8);
     await closed(s);
   });
 

@@ -1,4 +1,5 @@
 // Installing kwant bots: the service worker, the install hint and button, and the app height.
+import { LOW_HEIGHTS } from './lowHeights';
 
 /** Registers /sw.js (built by vite.config.ts). Only in a build, and only where browsers allow
  * one: HTTPS or localhost. Plain http on a home network still works, just not installed. */
@@ -197,24 +198,38 @@ export async function runInstallPrompt(): Promise<void> {
   setInstallState({ prompt: null, installed: installState.installed || outcome === 'accepted' });
 }
 
+/** A keyboard takes more than this (px) of the window, and Safari's own bars take less. */
+const KEYBOARD_TAKES = 120;
+
 /** Keeps --kwnt-app-height at the visible height, so the iOS keyboard doesn't cover the message
- * box (Android resizes the page itself: interactive-widget=resizes-content in index.html). */
+ * box (Android and iOS 27.3 resize the page itself: interactive-widget=resizes-content in index.html).
+ * Where the keyboard only covers the page, no height query sees it, so <html> is marked for as long:
+ * data-kw-covered lists the heights of lowHeights.js that the visible part is under, and the low
+ * windows (tailwind.config.js) ask that instead of the window. */
 export function trackAppHeight(win: Window = window): () => void {
   const vv = win.visualViewport;
   if (!vv) return () => undefined;
   const root = win.document.documentElement;
   const update = () => {
     // Pinch zoom shrinks the visible area too; times the zoom it's the page height again.
-    root.style.setProperty('--kwnt-app-height', `${Math.round(vv.height * vv.scale)}px`);
+    const height = Math.round(vv.height * vv.scale);
+    root.style.setProperty('--kwnt-app-height', `${height}px`);
+    // Asked of the media queries themselves: is the window they see much taller than what is in view?
+    if (win.matchMedia?.(`(min-height: ${height + KEYBOARD_TAKES}px)`).matches)
+      root.setAttribute('data-kw-covered', Object.values(LOW_HEIGHTS).filter((limit) => height < limit).join(' '));
+    else root.removeAttribute('data-kw-covered');
     // iOS scrolls the whole page up to show the field; the app already fits, so undo that.
     if (vv.scale === 1 && (vv.offsetTop > 0 || win.scrollY > 0)) win.scrollTo(0, 0);
   };
   update();
   vv.addEventListener('resize', update);
   vv.addEventListener('scroll', update);
+  // The window's own size is half of what the mark asks.
+  win.addEventListener?.('resize', update);
   return () => {
     vv.removeEventListener('resize', update);
     vv.removeEventListener('scroll', update);
+    win.removeEventListener?.('resize', update);
   };
 }
 
