@@ -11,7 +11,10 @@
 //! The lists err on the side of asking: an extra card costs a tap, a missed deploy can cost a
 //! site. What the floor can't see is written down in docs/dev-mode.md.
 
-use super::{shell_risk::plain_name, ToolApprovalRequest};
+use super::{
+    shell_risk::{before_command, folder_change, plain_name},
+    ToolApprovalRequest,
+};
 use serde::Serialize;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -1216,7 +1219,8 @@ fn shell_reason_at(command: &str, ctx: &DevCtx, depth: usize, over_ssh: bool) ->
         let args: Vec<String> = read.map_or_else(|| args.to_vec(), |(words, _)| words);
         let a: Vec<&str> = args.iter().map(String::as_str).collect();
         // A `cd` or a plain `mkdir` here, on this machine, moves or makes the working folder
-        if !over_ssh && !renamed && dir.follow(&program, &a, segment) {
+        let bare: Vec<&str> = words.iter().map(|w| w.trim_start_matches('\\')).collect();
+        if !over_ssh && !renamed && dir.follow(&program, &a, segment, folder_change(&bare).is_some()) {
             continue;
         }
         // `rm -rf *` in a scratch folder this command made or moved to under /tmp clears only
@@ -1341,14 +1345,15 @@ impl Workdir {
     }
 
     /// Follows `cd`/`pushd` and a plain `mkdir`; true when the segment was a `cd` (nothing else
-    /// to classify in it).
-    fn follow(&mut self, program: &str, a: &[&str], segment: &str) -> bool {
+    /// to classify in it). `moves`: it moves this shell; behind `env` or `command -v` it doesn't, and the
+    /// folder is unknown.
+    fn follow(&mut self, program: &str, a: &[&str], segment: &str, moves: bool) -> bool {
         let quoted = self.in_quote || segment.contains(['\'', '"', '\\']);
         match program {
             "cd" | "pushd" => {
                 let ops: Vec<&str> = a.iter().copied().skip_while(|x| matches!(*x, "-P" | "-L" | "-e" | "-@" | "--")).collect();
                 self.cwd = match (ops.as_slice(), quoted) {
-                    ([to], false) if !self.cond => self.resolve(to),
+                    ([to], false) if moves && !self.cond => self.resolve(to),
                     _ => None,
                 };
                 true
@@ -1421,7 +1426,15 @@ fn moves_elsewhere(text: &str) -> bool {
         let first = plain_name(first.rsplit('/').next().unwrap_or(first));
         let first = first.as_str();
         let chdir_flag = |w: &&str| matches!(*w, "-C" | "-D" | "--chdir") || w.starts_with("--chdir=") || w.starts_with("-C") || w.starts_with("-D");
-        matches!(first, "builtin" | "popd" | "source" | "." | "chroot")
+        // What [`Workdir::follow`] doesn't see as a `cd`: one behind `builtin` or a `!`, and one behind
+        // `command` that is spelled so it can't be read
+        let bare: Vec<&str> = words.iter().map(|w| w.trim_matches(['"', '\'', '\\'])).collect();
+        let behind = before_command(&bare).filter(|at| *at > 0).is_some_and(|at| {
+            let front = bare[..at].iter().any(|w| !matches!(*w, "command" | "time") && !w.starts_with('-') && !is_assignment(w));
+            words.get(at).is_some_and(|w| w.trim_start_matches('\\').contains(['"', '\'', '\\', '$'])) || (folder_change(&bare).is_some() && (front || bare[at] == "popd"))
+        });
+        behind
+            || matches!(first, "builtin" | "popd" | "source" | "." | "chroot")
             || (matches!(first, "env" | "sudo" | "doas") && words.iter().skip(1).any(chdir_flag))
     })
 }
@@ -3178,6 +3191,17 @@ mod tests {
             "cd /tmp/x && cd$IFS/srv/app/data && rm -rf *",
             "cd /tmp/x && cd${IFS}/srv/app/data && rm -rf *",
             "cd /tmp/x && 'cd' /srv/app/data && rm -rf *",
+            // Behind other words, and where it only looks like a move to /tmp
+            "cd /tmp/x && command cd /srv/app/data && rm -rf *",
+            "cd /tmp/x && command builtin cd /srv/app/data && rm -rf *",
+            "cd /tmp/x && time builtin -- cd /srv/app/data && rm -rf *",
+            "cd /tmp/x && ! cd /srv/app/data && rm -rf *",
+            "cd /tmp/x && { cd /srv/app/data && rm -rf *; }",
+            "cd /srv/app/data && pushd /tmp/x && command popd && rm -rf *",
+            "cd /tmp/x && command c\"d\" /srv/app/data && rm -rf *",
+            "command -v cd /tmp/x && rm -rf *",
+            "env cd /tmp/x && rm -rf *",
+            "nohup cd /tmp/x && rm -rf *",
         ] {
             assert_eq!(kind(cmd, &c), Some(FloorKind::Destructive), "{cmd}");
         }

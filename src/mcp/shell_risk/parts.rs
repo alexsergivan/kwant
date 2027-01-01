@@ -88,7 +88,7 @@ struct Open {
 }
 
 /// Words of the shell's own in front of a command.
-const FRONT: &[&str] = &["!", "if", "then", "elif", "else", "while", "until", "do", "time", "{", "}", "fi", "done", "esac", "coproc"];
+pub(super) const FRONT: &[&str] = &["!", "if", "then", "elif", "else", "while", "until", "do", "time", "{", "}", "fi", "done", "esac", "coproc"];
 
 /// `words` without the shell's own words in front.
 fn after_front(words: &[Word]) -> &[Word] {
@@ -718,15 +718,12 @@ fn rough(text: &str) -> Vec<Piece> {
 /// Judges every part of `text`, run where `ctx` is, and again from where the shell is when that is elsewhere ([`Moves`]).
 pub(super) fn judge(text: &str, ctx: &Ctx) -> Verdict {
     let pieces = Reader::new(text, 0).commands(false).unwrap_or_else(|Unsplit| rough(text));
-    let read = |stays: bool| {
+    let read = |reading: Reading| {
         let ctx = Ctx { reading: false, split: true, fed: None, ..ctx.clone() };
-        let mut line = Line { moves: Moves::new(&ctx.cwd, stays), ctx, functions: Vec::new(), values: Vec::new() };
-        line.pieces(&pieces).map(|()| line.moves.parted)
+        let mut line = Line { moves: Moves::new(&ctx.cwd, reading), ctx, functions: Vec::new(), values: Vec::new() };
+        line.pieces(&pieces).map(|()| line.moves.needs)
     };
-    if read(false)? {
-        read(true)?;
-    }
-    Ok(())
+    read(Reading::Written)?.readings().try_for_each(|reading| read(reading).map(|_| ()))
 }
 
 struct Line<'a> {
@@ -747,11 +744,11 @@ impl Line<'_> {
                 Piece::Function(name) => self.functions.push(name.clone()),
                 Piece::Shell(inner) => {
                     let (cwd, functions) = (self.ctx.cwd.clone(), self.functions.len());
-                    let own = Moves::new(&cwd, self.moves.stays);
+                    let own = Moves::new(&cwd, self.moves.reading);
                     let around = std::mem::replace(&mut self.moves, own);
                     self.pieces(inner)?;
                     let own = std::mem::replace(&mut self.moves, around);
-                    self.moves.parted |= own.parted;
+                    self.moves.needs = self.moves.needs.and(own.needs);
                     self.ctx.cwd = cwd;
                     self.functions.truncate(functions);
                 }
@@ -825,6 +822,7 @@ impl Line<'_> {
             for value in &values {
                 let program = value.split_whitespace().map(|t| Word { text: t.to_string(), ..Word::default() });
                 let words: Vec<Word> = program.chain(words[1..].iter().cloned()).collect();
+                let words = self.moves.takes(words);
                 self.either(|ctx| simple_command(&words, ctx))?;
             }
             if !values.is_empty() {
@@ -832,6 +830,7 @@ impl Line<'_> {
             }
         }
         words.iter_mut().for_each(|w| self.placed(w));
+        let words = self.moves.takes(words);
         let Some(first) = words.first() else { return Ok(()) };
         let args = &words[1..];
         match first.text.as_str() {
@@ -1780,5 +1779,65 @@ mod tests {
     #[test]
     fn a_cd_that_moves_nothing_is_never_read_more_kindly() {
         all_ask(&["cd ../ben & rm -rf x", "cd ../ben | rm -rf x", "cd /tmp & rm -rf build", "cd /tmp || rm -rf build"]);
+    }
+
+    #[test]
+    fn a_cd_behind_command_or_builtin_is_followed() {
+        for cd in ["command cd ..", "command -p cd ..", "command -- cd ..", "builtin cd ..", "builtin -- cd ..", "builtin command cd ..", "command builtin cd ..", "command pushd ..", "builtin pushd ..", "time builtin cd ..", "A=1 command cd ..", "! command cd .."] {
+            each_asks(&[&format!("cd src; {cd}; X"), &format!("cd src && {cd} && X"), &format!("cd src\n{cd}\nX")]);
+        }
+        each_asks(&[
+            "cd src; { command cd ..; }; X",
+            "cd src; if command cd ..; then X; fi",
+            "bash -c 'cd src; command cd ..; X'",
+            "cd src; echo $(command cd ..; X)",
+            "cd src; command cd ..; X\necho 'oops",
+            // It runs when what stands before the `||` fails
+            "cd src; test -f x || command cd ..; X",
+            "cd src; test -f x || builtin cd .. && X",
+            "cd src; if false || command cd ..; then X; fi",
+            "bash -c 'cd src; false || command cd ..; X'",
+            "C='builtin cd'; cd src; $C ..; X",
+            // zsh runs another program there, which moves nothing
+            "command cd src; X",
+            "cd src & command cd src; X",
+        ]);
+    }
+
+    /// Written out whole, the folder is inside, so only where it leads tells.
+    #[test]
+    fn a_cd_behind_command_is_followed_inside_other_shells() {
+        let (_tmp, ann) = space();
+        let to = ann.display().to_string();
+        for line in ["cd src; echo $(command cd @; X)", "cd src; (command cd @; X)", "cd src; { command cd @; }; X", "cd src; if builtin cd @; then X; fi", "cd src; bash -c 'command cd @; X'", "cd src\ncommand cd @\nX\necho 'oops", "cd src; command cd @; cd @/src & X", "cd src; builtin cd @; cd @/src | X"] {
+            for x in BESIDE {
+                let line = line.replace('X', x).replace('@', &to);
+                assert!(!verdict(&line, &ann).is_allowed(), "{line}");
+            }
+        }
+        assert!(verdict(&format!("cd src; (command cd {to}); git -C ../lib clean -fdx"), &ann).is_allowed());
+    }
+
+    /// A folder the line makes isn't there yet.
+    #[test]
+    fn a_cd_behind_command_goes_to_a_folder_the_line_makes() {
+        all_run(&["mkdir -p new/a && command cd new/a && ls", "mkdir -p new/a && builtin cd new/a && rm -rf a"]);
+    }
+
+    #[test]
+    fn everyday_lines_with_command_still_run() {
+        all_run(&[
+            "cd src && command cd .. && rm -rf build",
+            "command cd src && npm test",
+            "builtin cd src && ls",
+            "command -v node",
+            "command -v node >/dev/null && cd src && npm test",
+            "command git status",
+            "env X=1 npm test",
+            "nohup npm start &",
+            "time npm test",
+            "cd src; command -v cd ..; rm -rf ../lib",
+            "cd src; env cd ..; rm -rf ../lib",
+        ]);
     }
 }
