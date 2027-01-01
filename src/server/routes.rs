@@ -6527,7 +6527,7 @@ async fn send_chat_routed(
         _ => typed_answer,
     };
     if let Some((asker, qid)) = &asked {
-        let (answered, note) = super::questions::answer_typed(&state, qid, &payload.prompt, from_person).await;
+        let (answered, note) = super::questions::answer_sent(&state, qid, &payload.prompt, from_person, sent.as_ref()).await;
         // prepush-yes: the bot that asked hears what the person's yes let go
         if let Some(note) = note {
             payload.prompt.push_str(&note);
@@ -6564,7 +6564,9 @@ async fn send_chat_routed(
 
     // two-quick-messages-one-bot: the person's message right after their last one here goes to the
     // bot still answering that one, unless it names a bot or answers one's question. Waits while
-    // the last one is being routed itself
+    // the last one is being routed itself. Their answer on a bot's card since then counts as the
+    // last one (a-tap-counts-as-the-last-message)
+    let mut after_tap = false;
     let quick: Option<Kwant> = match sent.as_mut() {
         Some(sent)
             if kwant_mention.is_none()
@@ -6575,7 +6577,13 @@ async fn send_chat_routed(
                 && !crate::router::team::names_a_bot(&saved_user_msg.text, &chat_teammates) =>
         {
             let wait = crate::router::laya::routing_timeout() + std::time::Duration::from_secs(2);
-            state.turns.still_answering(sent, wait).await.and_then(|id| all_kwants.iter().find(|k| k.id == id).cloned())
+            let on_tap = state.turns.still_on_tap(sent);
+            after_tap = on_tap.is_some();
+            let bot = match on_tap {
+                Some(id) => Some(id),
+                None => state.turns.still_answering(sent, wait).await,
+            };
+            bot.and_then(|id| all_kwants.iter().find(|k| k.id == id).cloned())
         }
         _ => None,
     };
@@ -6599,7 +6607,7 @@ async fn send_chat_routed(
 
         let team_decision = match &quick {
             Some(bot) => {
-                let route = crate::router::team::follow_up(bot);
+                let route = crate::router::team::follow_up(bot, after_tap);
                 TeamDecision::Direct { kwant_id: route.kwant_id, reason: route.reason, basis: route.basis, matched_terms: route.matched_terms }
             }
             None => state.router.route_team_query(&payload.prompt, &team, &members).await,
@@ -6811,7 +6819,7 @@ async fn send_chat_routed(
                         candidates: routing_candidates(&members),
                     });
                     let route = match (quick.as_ref(), guide.as_ref(), pre_route.take()) {
-                        (Some(bot), _, _) => crate::router::team::follow_up(bot),
+                        (Some(bot), _, _) => crate::router::team::follow_up(bot, after_tap),
                         (None, Some(pip), _) => super::guide::route(pip),
                         (None, None, Some(route)) => route,
                         (None, None, None) => {
