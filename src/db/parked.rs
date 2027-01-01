@@ -27,8 +27,8 @@ pub struct ParkedTurn {
     /// sign-in with a status of their own (see [`super::kept_messages`]).
     #[sqlx(default)]
     pub reason: String,
-    /// What its retry must still know of the turn, as bits: [`RESULTS_TURN`]. 0: nothing, or a row
-    /// from an older kwnt.
+    /// What its retry must still know of the turn, as bits: [`RESULTS_TURN`], [`HANDS_NOTHING_ON`].
+    /// 0: nothing, or a row from an older kwnt.
     #[serde(skip)]
     #[sqlx(default)]
     pub marks: i64,
@@ -36,6 +36,13 @@ pub struct ParkedTurn {
 
 /// The turn is the lead hearing its hand-offs' results (`server::routes::TurnOpts::lead_resume`).
 pub const RESULTS_TURN: i64 = 1;
+
+/// The @mentions in the turn's reply start nobody: it only follows up a reply that was handed on
+/// already, or is one nobody hands on (`server::routes::TurnOpts::marks`). 2 is kept free.
+pub const HANDS_NOTHING_ON: i64 = 4;
+
+/// Stands between the messages one budget hold keeps.
+pub const ANOTHER: &str = "[another message arrived while the bot was paused]";
 
 /// A held prompt never grows past this; the oldest part goes first.
 const MAX_HELD_PROMPT: usize = 64 * 1024;
@@ -71,7 +78,7 @@ fn appended(held: &str, more: &str) -> String {
     if let Some(answer) = held.strip_prefix(LATE_ANSWER) {
         return format!("{LATE_ANSWER}{}", appended(answer, more));
     }
-    joined(held, "[another message arrived while the bot was paused]", more)
+    joined(held, ANOTHER, more)
 }
 
 /// `held`, the line `note` and `more`, kept under [`MAX_HELD_PROMPT`] by dropping the oldest part.
