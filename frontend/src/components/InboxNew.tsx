@@ -42,17 +42,23 @@ import { type HumanStep, toolsFixOf } from '../humanSteps';
 import { ApprovalDecision, AwayItem, awayApi, failureNotice, resolveFromList, awaySummary, itemLabel, questionJob, stoppedAction, windowLabel, handOffRetryTask, handOffRetryError, handOffRetryFinal, HAND_OFF_RETRY_HINT } from '../away';
 import { NOT_NOW } from '../checkFirst';
 import { useFocusAfterRender } from '../focusAfterRender';
-import { type FoldedHandoff, InboxItem, ReviewItem, isBeingChecked, isRechecking, isReview, pendingHeld, reviewWord, wallNext } from '../api/inbox';
+import { type FoldedHandoff, InboxItem, ReviewItem, isBeingChecked, isRechecking, isReview, opensInPane, pendingHeld, reviewWord, wallNext } from '../api/inbox';
 import { pocketApi, wallPhotoUrl } from '../pocketApi';
 import {
   BatchRow,
   Crumb,
+  Lookup,
   approveAll,
   approveOne,
+  arriveInbox,
+  askFor,
   batchItems,
   clearBatch,
+  inboxOnScreen,
   loadInbox,
   loadOlder,
+  lookAgain,
+  openedFromAddress,
   refreshInbox,
   retryBatch,
   showMoreOlder,
@@ -149,10 +155,6 @@ export function rowTitle(i: InboxItem): string {
   if (i.kind === 'approval' && typeof i.question === 'string' && i.question.trim()) return i.question;
   return isReview(i) ? i.title : awayTitle(i as AwayItem);
 }
-
-/** 0.9.5 F: a finished item that opens in the pane (what ran, the answer, the trail) instead of its chat. */
-export const opensInPane = (i: InboxItem | null | undefined): boolean =>
-  !!i && (isReview(i) || i.kind === 'team_job' || (i.group === 'finished' && (i.kind === 'routine_run' || i.kind === 'delegation')));
 
 /** The row's short line after a refused approve; the paths are named in the pane (part B 1 and 3). */
 export function staleLine(item: Pick<ReviewItem, 'stale'> & { rechecking?: unknown }): string {
@@ -1107,18 +1109,74 @@ export interface InboxNewProps {
   deskItems?: DeskItem[];
 }
 
+/** In the history entry, next to `?item=`: the page picked that item itself. A reload that can't find it says nothing. */
+const BY_RULE = 'kwInboxByRule';
+const addressByRule = (): boolean => (window.history.state as Record<string, unknown> | null)?.[BY_RULE] === true;
+
 /** Writes `?item=` for the open item; the Shell sets the path first, so this waits a tick. */
-function writeItemParam(id: string | null) {
+function writeItemParam(id: string | null, byRule: boolean) {
   setTimeout(() => {
     const q = new URLSearchParams(window.location.search);
     const had = q.get('item');
-    if ((had ?? null) === id) return;
+    if ((had ?? null) === id && (!id || addressByRule() === byRule)) return;
     if (id) q.set('item', id);
     else q.delete('item');
     const s = q.toString();
-    window.history.replaceState(window.history.state, '', `${window.location.pathname}${s ? `?${s}` : ''}`);
+    const { [BY_RULE]: _, ...kept } = (window.history.state ?? {}) as Record<string, unknown>;
+    window.history.replaceState(id && byRule ? { ...kept, [BY_RULE]: true } : Object.keys(kept).length ? kept : null, '', `${window.location.pathname}${s ? `?${s}` : ''}`);
   }, 0);
 }
+
+/** Shown when the search takes longer than a moment, so it doesn't flash. */
+const Looking: React.FC = () => {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const t = setTimeout(() => setSlow(true), 200);
+    return () => clearTimeout(t);
+  }, []);
+  if (!slow) return null;
+  return (
+    <p className="flex items-center gap-2 text-meta text-zinc-400">
+      <Loader2 size={12} className="shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+      Looking for this task…
+    </p>
+  );
+};
+
+const ASKED_TITLE: Record<Lookup, string> = {
+  looking: 'Looking for this task',
+  missing: 'This task isn’t in the Inbox',
+  row: 'This task has nothing to review',
+  failed: 'Couldn’t look for this task',
+};
+
+/** The pane while an item that was asked for isn't open: it never shows another one instead. */
+const AskedFor: React.FC<{ lookup: Lookup; listFailed: boolean; wide: boolean; onAgain: () => void }> = ({ lookup, listFailed, wide, onAgain }) => {
+  // Beside the list, its own error and Retry say it already, and that Retry goes on with the search.
+  const listSays = lookup === 'failed' && listFailed && wide;
+  const say = (line: string) => (
+    <div className="space-y-1">
+      <h2 className="text-body leading-snug font-[650] text-zinc-50">{ASKED_TITLE[lookup]}</h2>
+      <p className="text-meta text-zinc-400">{line}</p>
+    </div>
+  );
+  return (
+    <div data-asked-for={lookup}>
+      <div role="status">
+        {lookup === 'looking' && <Looking />}
+        {lookup === 'missing' && say('It may be done already, or have nothing for you to decide right now.')}
+        {lookup === 'row' && say('You’ll find it in the list.')}
+        {listSays && say('Retry the list to look again.')}
+      </div>
+      <div role="alert">{lookup === 'failed' && !listSays && say(listFailed ? 'The Inbox didn’t load.' : 'The older results didn’t load.')}</div>
+      {lookup === 'failed' && !listSays && (
+        <button type="button" onClick={onAgain} className={`mt-3 !min-h-[44px] lg:!min-h-[32px] ${rowBtn(wide)}`} data-look-again>
+          Try again
+        </button>
+      )}
+    </div>
+  );
+};
 
 export const InboxNew: React.FC<InboxNewProps> = ({
   titled,
@@ -1158,13 +1216,19 @@ export const InboxNew: React.FC<InboxNewProps> = ({
   const onCountsRef = useRef(onCounts);
   onCountsRef.current = onCounts;
 
+  useEffect(() => inboxOnScreen(), []);
+
   // First load, then mark the window seen (finished and failed clear; review items stay, ENG).
   useEffect(() => {
     const key = new URLSearchParams(window.location.search).get('item');
-    if (key && !inboxStore.get().pendingKey && inboxStore.get().selectedId !== key) inboxStore.patch({ pendingKey: key });
+    const at = inboxStore.get();
+    if (key && !at.pendingKey) {
+      if (at.selectedId !== key) askFor(key, addressByRule());
+      else if (!addressByRule()) openedFromAddress(key);
+    }
     if (noLoad) return;
     let cancelled = false;
-    loadInbox().then(async (first) => {
+    arriveInbox().then(async (first) => {
       if (cancelled || !first) return;
       try {
         await awayApi.seen();
@@ -1178,10 +1242,31 @@ export const InboxNew: React.FC<InboxNewProps> = ({
     };
   }, [noLoad]);
 
-  // A pending `?item=` or Review press resolves once the list has it.
+  // A pending `?item=` or Review press: looked for in the list, then in the older results.
   useEffect(() => {
-    if (st.pendingKey && data) resolvePending();
-  }, [st.pendingKey, data]);
+    if (st.pendingKey && inbox) resolvePending();
+  }, [st.pendingKey, inbox, loading, error, st.older]);
+  const asked = st.pendingKey && inbox && !st.byRule ? (st.lookup ?? 'looking') : null;
+  // Found among the older results, or only as a row of the list: that row comes into sight.
+  const searched = useRef(false);
+  useEffect(() => {
+    const key = st.pendingKey;
+    if (key && asked !== 'row') {
+      searched.current = true;
+      return;
+    }
+    if (!searched.current) return;
+    searched.current = false;
+    const id = key ? findItem(inbox, key)?.id : st.older.items?.some((i) => i.id === selectedId) ? selectedId : null;
+    if (id) [...(listRef.current?.querySelectorAll<HTMLElement>('[data-option]') ?? [])].find((e) => e.dataset.option === id)?.scrollIntoView?.({ block: 'nearest' });
+    // A phone shows the list at that row, so the search ends there.
+    if (key && !wide) {
+      select(null);
+      setCrumb(null);
+    }
+    // the inbox and older lists are read as they were when the search ended
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [st.pendingKey, asked, selectedId, wide]);
 
   const sections = data ? sectionItems(data) : null;
   const bItems = batchItems(data);
@@ -1195,26 +1280,28 @@ export const InboxNew: React.FC<InboxNewProps> = ({
   const selectable = data ? [...data.items.filter((i) => opensInPane(i) && !folded.has(i.id)).map((i) => i.id), ...(showBatch ? ['batch'] : [])] : [];
   const selItem =
     selectedId && selectedId !== 'batch'
-      ? (data?.items.find((i) => i.id === selectedId) ?? bItems.find((i) => i.id === selectedId) ?? st.older.items?.find((i) => i.id === selectedId) ?? null)
+      ? (data?.items.find((i) => i.id === selectedId) ?? bItems.find((i) => i.id === selectedId) ?? data?.batch_items?.find((i) => i.id === selectedId) ?? st.older.items?.find((i) => i.id === selectedId) ?? null)
       : null;
   const selValid = selectedId === 'batch' ? showBatch || !!st.batch : !!selItem && opensInPane(selItem);
 
-  // Desktop: something is always open. The first item (in queue order) on load, the next one after.
+  // Desktop: something is always open. The first item (in queue order) on load, the next one after. Never in place of
+  // an item that was asked for; the effects above can have asked or found one since this render.
   useEffect(() => {
-    if (!wide || !data || st.pendingKey) return;
-    if (selValid) return;
+    if (!wide || !data || selValid) return;
+    const at = inboxStore.get();
+    if (at.pendingKey || at.selectedId !== selectedId) return;
     // Needs you first, then Done: the first item that opens here, in the order the queue draws them.
     const order = sections ? [...sections.needs, ...sections.done] : data.items;
     const first = order.find((i) => opensInPane(i) && !folded.has(i.id))?.id ?? (showBatch ? 'batch' : null);
-    if (first !== selectedId) select(first);
+    if (first !== selectedId) select(first, true);
     // sections and folded come from data
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wide, data, selValid, selectedId, showBatch, st.pendingKey]);
 
-  // The address carries the open item, so a reload or a shared link opens it again.
+  // The address carries the open item, or the one asked for, so a reload or a shared link opens it again.
   useEffect(() => {
-    writeItemParam(selValid && selectedId !== 'batch' ? selectedId : null);
-  }, [selValid, selectedId]);
+    writeItemParam(st.pendingKey ?? (selValid && selectedId !== 'batch' ? selectedId : null), st.byRule);
+  }, [selValid, selectedId, st.pendingKey, st.byRule]);
 
   // desk-cap-row: "Answer in Bell's chat" opens the desk bot's chat the way a pocket row does (thread, else its 1:1).
   const openDeskChat = useCallback(
@@ -1369,7 +1456,10 @@ export const InboxNew: React.FC<InboxNewProps> = ({
     // The item the pane just settled: the selected one, else the one with this task (F1: an Older row
     // approved from its pane left the open Older list only on reload, which never re-reads that list).
     const gone = findItem(s.data, id)?.task_id === r.task_id ? id : (findItem(s.data, r.task_id)?.id ?? null);
-    if (id) select(id === gone ? nextAfter(s.data, id) : id);
+    if (id && id === gone) select(nextAfter(s.data, id), true);
+    // Nothing open: a reload missed it while the answer was on its way. The search for it ends here, but not the search
+    // for another task (a review's id is its task id).
+    else if (!id && s.pendingKey === r.task_id) select(null);
     if (gone) leaveInbox(gone);
     void loadInbox();
   };
@@ -1586,11 +1676,21 @@ export const InboxNew: React.FC<InboxNewProps> = ({
         now={now}
       />
     ) : // #1804: an empty page says so once, in the list ("You’re all caught up"); the pane stays quiet
-      null;
+      asked && (
+        <AskedFor
+          lookup={asked}
+          listFailed={!!error}
+          wide={wide}
+          onAgain={() => {
+            paneRef.current?.focus();
+            lookAgain();
+          }}
+        />
+      );
 
-  const paneLabel = selectedId === 'batch' ? 'Low risk, checks passed' : selItem ? selItem.title : 'Item';
+  const paneLabel = selectedId === 'batch' ? 'Low risk, checks passed' : selItem ? selItem.title : asked ? ASKED_TITLE[asked] : 'Item';
 
-  if (wide && empty) {
+  if (wide && empty && !asked) {
     // #1804: nothing to open, so no empty pane beside an empty list: the list takes the page and says it once
     return (
       <div className="flex-1 min-w-0 flex flex-col h-full bg-zinc-950 overflow-hidden" data-inbox-new="wide" data-inbox-empty>
@@ -1607,7 +1707,7 @@ export const InboxNew: React.FC<InboxNewProps> = ({
           {header}
           {queue}
         </div>
-        <div ref={paneRef} tabIndex={-1} role="region" aria-label={paneLabel} className={`flex-1 min-w-0 overflow-y-auto px-6 pt-4 outline-none ${error ? 'opacity-60' : ''}`} data-item-pane>
+        <div ref={paneRef} tabIndex={-1} role="region" aria-label={paneLabel} className={`flex-1 min-w-0 overflow-y-auto px-6 pt-4 outline-none ${error && !asked ? 'opacity-60' : ''}`} data-item-pane>
           <div className="max-w-[640px] min-h-full flex flex-col pb-4">
             {crumbBar}
             <div className="flex-1">{paneBody}</div>
@@ -1618,7 +1718,7 @@ export const InboxNew: React.FC<InboxNewProps> = ({
   }
 
   // Phone and narrow windows: the queue, or the open item as a full page.
-  const open = selValid && selectedId && (selectedId === 'batch' || selItem);
+  const open = (asked && asked !== 'row') || (selValid && selectedId && (selectedId === 'batch' || selItem));
   const position = (() => {
     if (!sections || !selItem || crumb) return null;
     for (const key of ['needs', 'done'] as const) {
@@ -1648,7 +1748,7 @@ export const InboxNew: React.FC<InboxNewProps> = ({
             </span>
           )}
         </div>
-        <div role="region" aria-label={paneLabel} className="flex-1 overflow-y-auto px-4 pt-4 flex flex-col" data-item-pane>
+        <div ref={paneRef} tabIndex={-1} role="region" aria-label={paneLabel} className="flex-1 overflow-y-auto px-4 pt-4 flex flex-col outline-none" data-item-pane>
           <div className="flex-1 flex flex-col pb-4">
             {status}
             <div className="flex-1 mt-2">{paneBody}</div>

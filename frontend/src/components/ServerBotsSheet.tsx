@@ -10,6 +10,8 @@ import { botsWithServer, giveServerTo, listNames } from '../appsAccounts';
 import { useEscapeLayer } from '../escape';
 import { usePhoneLayout } from '../usePhoneLayout';
 import { ModernAvatar } from './ModernAvatar';
+import { useSheetSlide } from '../useSheetSlide';
+import { SheetHandle } from './SheetHandle';
 
 /** A bot as the chips need it. */
 export interface ChipBot {
@@ -88,6 +90,7 @@ export const ServerBotsSheet: React.FC<ServerBotsSheetProps> = ({ serverId: rawI
   const [inBody, setInBody] = useState(false);
   useEffect(() => setInBody(true), []);
   useEscapeLayer(rootRef, inBody, onClose, { modal: true });
+  const slide = useSheetSlide(rootRef, isPhone, onClose);
 
   const ids = kwants.map((k) => k.id);
   const [picked, setPicked] = useState<string[]>([]);
@@ -144,8 +147,8 @@ export const ServerBotsSheet: React.FC<ServerBotsSheetProps> = ({ serverId: rawI
     <div className="fixed inset-0 z-[60]" data-server-bots-sheet={serverId}>
       <div className="absolute inset-0 bg-scrim" aria-hidden="true" onClick={onClose} data-sheet-scrim />
       <div ref={rootRef} role="dialog" aria-modal="true" aria-labelledby={`${id}-t`} tabIndex={-1} className={`${panel} flex flex-col focus:outline-none bg-zinc-900 border-zinc-800 shadow-2xl`}>
-        {isPhone && <span aria-hidden="true" className="mx-auto mt-2 h-1 w-10 rounded-full bg-zinc-700" />}
-        <div className="flex items-start gap-3 px-4 sm:px-5 pt-4 pb-3 border-b border-zinc-800">
+        {isPhone && <SheetHandle slide={slide} />}
+        <div {...slide} className="flex items-start gap-3 px-4 sm:px-5 pt-4 pb-3 border-b border-zinc-800">
           <span aria-hidden="true" className="shrink-0 inline-flex items-center justify-center w-9 h-9 rounded-lg bg-zinc-800 border border-sky-400/20 text-sky-300">
             <Plug size={16} />
           </span>

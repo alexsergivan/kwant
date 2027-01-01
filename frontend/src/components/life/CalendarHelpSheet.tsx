@@ -4,6 +4,8 @@
 
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { KeyRound, X } from 'lucide-react';
+import { useSheetSlide } from '../../useSheetSlide';
+import { SheetHandle } from '../SheetHandle';
 
 export type CalendarApp = 'google' | 'icloud' | 'outlook';
 
@@ -87,6 +89,8 @@ export function CalendarHelpSheet({ phone, onClose, start = 'google' }: { phone:
     };
   }, []);
 
+  const slide = useSheetSlide(panel, phone, onClose);
+
   // Roving tabs: arrows move between Google, iCloud and Outlook.
   const onTabKey = (e: React.KeyboardEvent, i: number) => {
     const next = e.key === 'ArrowRight' ? (i + 1) % 3 : e.key === 'ArrowLeft' ? (i + 2) % 3 : e.key === 'Home' ? 0 : e.key === 'End' ? 2 : -1;
@@ -111,8 +115,8 @@ export function CalendarHelpSheet({ phone, onClose, start = 'google' }: { phone:
             : 'my-2 ml-auto mr-2 h-[calc(100%-16px)] w-[440px] max-w-[calc(100%-16px)] rounded-[var(--kw-r-lg)] px-6 py-6 motion-safe:animate-[kw-sheet-in_140ms_ease-out]'
         }`}
       >
-        {phone && <span aria-hidden className="mx-auto mb-3 h-1 w-10 rounded-full bg-muted/40" data-grab />}
-        <div className="flex items-start gap-3">
+        {phone && <SheetHandle slide={slide} className="-mx-4 -mt-2 pb-3 pt-2" />}
+        <div {...slide} className="flex items-start gap-3">
           <h2 id={`${id}-title`} data-sheet-title tabIndex={-1} className="flex-1 text-title font-semibold [text-wrap:balance] focus:outline-none">
             Where do I find my calendar link?
           </h2>
