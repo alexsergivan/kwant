@@ -942,7 +942,7 @@ mod tests {
             payment: None,
             click: None,
         };
-        for free in ["memory_add", "task_update", "mission_plan", "tier_status", "ask_user", "search_history"] {
+        for free in ["memory_add", "team_rule_save", "task_update", "mission_plan", "tier_status", "ask_user", "search_history"] {
             assert_eq!(gate_effect(&req(free), None), "none", "{free}");
         }
         for ext in ["browser_act", "bot_update", "channel_update", "settings_update", "delegate"] {

@@ -1235,6 +1235,8 @@ mod tests {
         assert!(person_only(&post, "/api/teams/t1/changes/c1/gate"));
         assert!(person_only(&get, "/api/kwants/k1/always-allowed"));
         assert!(person_only(&del, "/api/kwants/k1/always-allowed/"));
+        assert!(person_only(&get, "/api/kwants/k1/team-rules"));
+        assert!(person_only(&del, "/api/team-rules/r1"));
         for (m, p) in [
             (&get, "/api/spaces/s1/dev_mode"),
             (&put, "/api/spaces/s1/dev_mode"),
