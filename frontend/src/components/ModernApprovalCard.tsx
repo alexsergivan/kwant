@@ -470,7 +470,7 @@ const SayWhy: React.FC<{ botName: string | null; disabled: boolean; stack?: bool
         aria-controls={id}
         onClick={() => setWhy((w) => (w === null ? '' : null))}
         data-approval-say-why=""
-        className={`self-start sm:self-auto sm:mr-auto -ml-2 sm:ml-0 inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-[32px] px-2 rounded-lg text-ui ${why === null ? 'text-muted' : 'text-zinc-100'} hover:text-zinc-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-ink disabled:opacity-50 disabled:cursor-not-allowed`}
+        className={`self-start sm:self-auto sm:mr-auto -ml-2 sm:ml-0 low-phone:-mt-2 inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-[32px] px-2 rounded-lg text-ui ${why === null ? 'text-muted' : 'text-zinc-100'} hover:text-zinc-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-ink disabled:opacity-50 disabled:cursor-not-allowed`}
       >
         <MessageSquare size={14} aria-hidden="true" />
         <span>Say why</span>
@@ -535,11 +535,14 @@ const Folder: React.FC<{ path: string; className?: string }> = ({ path, classNam
  * long command or name is cut, never how long it lasts. "In this chat" is never cut: in the Inbox on a laptop the card is only
  * 281 px wide, and there it takes a second row. The card pays for its 20 px with less room around the buttons
  * (LOW_WIDE_CARD, LOW_WIDE_ACTIONS), so the command stands exactly as high as without it.
+ * a-command-is-readable-at-460-too: on a phone with its keyboard open too, from 460 px of height, where there is a row to spare.
+ * What a permission is for must be readable there (Mira): "until you take it back." takes a second row when it doesn't fit beside
+ * it, and the command's box gives that row (kw-names-grant, modern.css). Only a name longer than a whole row is cut.
  */
 const AlwaysShort: React.FC<{ grant: CardGrant | null }> = ({ grant }) => (
   <p
     aria-hidden="true"
-    className={`hidden mt-1 text-meta leading-4 text-zinc-400 ${grant ? '[@media(min-width:640px)_and_(max-height:459.98px)]:flex whitespace-pre' : '[@media(min-width:640px)_and_(max-height:459.98px)]:block text-balance'}`}
+    className={`hidden mt-1 text-meta leading-4 text-zinc-400 ${grant ? 'low-wide:flex low-roomy:flex whitespace-pre low-roomy:whitespace-nowrap low-roomy:flex-wrap low-roomy:gap-x-1' : 'low-wide:block low-roomy:block text-balance'}`}
     data-approval-always-short=""
   >
     {grant ? (
@@ -551,8 +554,19 @@ const AlwaysShort: React.FC<{ grant: CardGrant | null }> = ({ grant }) => (
   </p>
 );
 
-const LOW_WIDE_CARD = ' [@media(min-width:640px)_and_(max-height:459.98px)]:mb-1 [@media(min-width:640px)_and_(max-height:459.98px)]:pb-2';
-const LOW_WIDE_ACTIONS = ' [@media(min-width:640px)_and_(max-height:459.98px)]:mt-2';
+const LOW_WIDE_CARD = ' low-wide:mb-1 low-wide:!pb-2';
+const LOW_WIDE_ACTIONS = ' low-wide:mt-2';
+
+/**
+ * a-command-is-readable-above-the-keyboard: a small phone with its keyboard open leaves about 180 px between the chat's header
+ * and its box, and the card's lower end is what shows there. So what stands around and under the command gets tighter, and
+ * nothing goes away: under the card (ChatView takes 12 px off the gap above its box as well), around the buttons, and "Say why" moves up into the empty part of its own 44 px.
+ * Under 344 px of width the card's sides give 8 px too, so that Deny and "Always allow any command" share their row.
+ */
+const LOW_PHONE_CARD = ' low-phone:mb-0 low-phone:pb-1 low-narrow:px-2';
+const LOW_PHONE_ACTIONS = ' low-phone:mt-1.5';
+/** A long command scrolls in its box. kw-more-below (modern.css) makes the box as high as the chat has room for, and marks its lower end for as long as there is more. */
+const LOW_PHONE_COMMAND = ' kw-more-below low-phone:py-1';
 
 const PRE = 'font-mono text-meta leading-[18px] whitespace-pre-wrap break-words [overflow-wrap:anywhere] max-h-[240px] overflow-y-auto rounded-md border border-zinc-800 bg-zinc-950/70 p-2';
 
@@ -823,7 +837,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
       tabIndex={-1}
       className={`kw-focus my-3 border rounded-xl p-3 sm:p-4 text-zinc-100 max-w-2xl shadow-lg backdrop-blur-sm ${
         waiting ? 'border-sky-500/30 bg-sky-950/20' : 'border-warn/30 bg-warn-soft/20'
-      }${shortLine ? LOW_WIDE_CARD : ''}`}
+      }${LOW_PHONE_CARD}${shortLine ? LOW_WIDE_CARD : ''}`}
     >
       <div className="flex items-center gap-2.5" data-approval-header="">
         <span
@@ -854,7 +868,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
       {(shell || builtin?.kind === 'shell') && (
         <>
           {builtin?.kind === 'shell' && builtin.description && <p className="mt-1 text-ui leading-5 text-zinc-400 break-words">{builtin.description}</p>}
-          <pre className={`${PRE} mt-2 text-zinc-100`} aria-label="Command">
+          <pre className={`${PRE}${LOW_PHONE_COMMAND}${shortLine && grant ? ' kw-names-grant' : ''} mt-2 text-zinc-100`} aria-label="Command">
             {(shell ? shell.command : builtin?.command) || '(empty command)'}
           </pre>
         </>
@@ -932,7 +946,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
       {/* Lighter approvals part 2: what Always allow covers, said out loud (a phone has no hover for the title). */}
       {offerAlways && grant && (
         <p
-          className={`mt-2 text-meta leading-[18px] text-zinc-400 break-words line-clamp-3 sm:line-clamp-2${shortLine ? ' [@media(max-height:459.98px)]:sr-only' : ''}`}
+          className={`mt-2 text-meta leading-[18px] text-zinc-400 break-words ${stackWhy ? 'line-clamp-6' : 'line-clamp-3 sm:line-clamp-2'}${shortLine ? ' low:sr-only' : ''}`}
           title={alwaysAllowTitle(botName, grant, grantTeam)}
           data-approval-always-line=""
         >
@@ -940,11 +954,11 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
         </p>
       )}
 
-      {/* The widest one there is. Never clamped: how long it lasts and what still asks come last. Under 460 px of height (a
-          phone on its side) either line would push the command out of view: only a screen reader and the button's title have it
-          there, and from 640 px wide AlwaysShort stands in for it. */}
+      {/* The widest one there is. Never clamped: how long it lasts and what still asks come last. In a low window
+          (`low`, tailwind.config.js) either line would push the command out of view: only a screen reader and the button's title
+          have it there, and AlwaysShort stands in for it where there is a row to spare. */}
       {inChat && (
-        <p className="mt-2 text-meta leading-[18px] text-zinc-400 break-words [overflow-wrap:anywhere] [@media(max-height:459.98px)]:sr-only" data-approval-always-line="">
+        <p className="mt-2 text-meta leading-[18px] text-zinc-400 break-words [overflow-wrap:anywhere] low:sr-only" data-approval-always-line="">
           {inChat.line}
         </p>
       )}
@@ -961,7 +975,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
           screen they sit in one row, right-aligned, with Allow last. Local shell approvals are never
           remembered, a late answer only lets that one call run, and a payment or a turn kwant
           started on its own always asks again, so none of them gets an "always". */}
-      <div data-approval-actions className={`mt-3 flex flex-col gap-2 sm:flex-row-reverse sm:flex-wrap sm:items-center sm:justify-start${shortLine ? LOW_WIDE_ACTIONS : ''}`}>
+      <div data-approval-actions className={`mt-3 flex flex-col gap-2 sm:flex-row-reverse sm:flex-wrap sm:items-center sm:justify-start${LOW_PHONE_ACTIONS}${shortLine ? LOW_WIDE_ACTIONS : ''}`}>
         <button
           type="button"
           disabled={disabled}
@@ -976,9 +990,9 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
             the second drops to its own full-width line when they don't (320 px, Away and the Inbox, "Always allow
             any command"); no measuring, the wrap does it. From sm up both keep their own width, as before, and a wrapped one fills its line.
             In a low window (a phone's keyboard is open) the lower of the two lines is the one in view: there that is Deny. */}
-        <div data-approval-deny-row="" className="flex flex-wrap gap-2 [@media(max-height:459.98px)]:flex-wrap-reverse">
-          <button type="button" disabled={disabled} onClick={() => handleDecision('deny')} className={`${SECONDARY} ${ROW_FIT} [@media(max-height:459.98px)]:max-sm:!px-2`}>
-            <X size={14} aria-hidden="true" className="[@media(max-height:459.98px)]:max-sm:hidden" />
+        <div data-approval-deny-row="" className="flex flex-wrap gap-2 low:flex-wrap-reverse">
+          <button type="button" disabled={disabled} onClick={() => handleDecision('deny')} className={`${SECONDARY} ${ROW_FIT} low-phone:!px-2 low-narrow:!px-1.5`}>
+            <X size={14} aria-hidden="true" className="low-phone:hidden" />
             <span className="whitespace-nowrap">Deny</span>
           </button>
           {offerAlways && (
@@ -999,10 +1013,11 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
               // automatic minimum is its label's width capped by its max width, so with max-w-full it still drops to its own
               // line beside Deny when it doesn't fit, then stops at the row and the label ends in an ellipsis (whole name in
               // aria-label and the title). In a low window on a phone it stops short of Deny (59 px and the gap), so the two
-              // share the row whatever the name, and Allow once above them stays in view.
-              className={`${SECONDARY} ${ROW_FIT} [@media(max-height:459.98px)]:max-sm:!px-2${grant ? ' max-w-full [@media(max-height:459.98px)]:max-sm:max-w-[calc(100%-4.5rem)]' : ''}`}
+              // share the row whatever the name, and Allow once above them stays in view. In a low window from 640 px wide
+              // it stops at the room its one row has beside the other three.
+              className={`${SECONDARY} ${ROW_FIT} low-phone:!px-2 low-narrow:!px-1.5${grant ? ' max-w-full low-phone:max-w-[calc(100%-4.5rem)] low-wide:max-w-[clamp(14rem,calc(100vw-26.5rem),19rem)]' : ''}`}
             >
-              <CheckCheck size={14} aria-hidden="true" className="shrink-0 [@media(max-height:459.98px)]:max-sm:hidden" />
+              <CheckCheck size={14} aria-hidden="true" className="shrink-0 low-phone:hidden" />
               {grant ? (
                 // Mira, Dec 16: a team name never fits beside "every bot in" at 320 px, and the line above already names
                 // the team, so the visible label says "the team"; aria-label (visible label first) and title keep the team's name.
