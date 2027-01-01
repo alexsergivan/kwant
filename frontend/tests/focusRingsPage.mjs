@@ -242,6 +242,15 @@ export async function openRings(browser, { js, css }, { view, width, height = 90
   return page;
 }
 
+/** Waits until the first `at` has the focus. The app often moves it a frame after what the test waited for, so one look can come too early. */
+export async function hasFocus(page, at, what = at, timeout = 5000) {
+  await page.waitForFunction((at) => { const e = document.querySelector(at); return !!e && document.activeElement === e; }, at, { timeout }).catch(async (error) => {
+    if (error.name !== 'TimeoutError') throw error;
+    const now = await page.evaluate(() => document.activeElement?.cloneNode(false).outerHTML.slice(0, 200));
+    throw new Error(`${what} has the focus: waited ${timeout / 1000} s, it is on ${now}`);
+  });
+}
+
 /** In the page: the control with focus, or `at` (the box around it), its ring, and what cuts the ring off. Null when nothing has focus. */
 export function readRing(at) {
   const e = at ? document.querySelector(at) : document.activeElement;

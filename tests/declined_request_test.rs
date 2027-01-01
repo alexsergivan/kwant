@@ -619,6 +619,19 @@ impl Env {
         self.asked.lock().unwrap().iter().filter(|p| p.contains(words)).count()
     }
 
+    /// The requests with `words` in them, as a failed count shows them: the bot that was asked, and how
+    /// its message starts. Before it stands only the date, the same in every request.
+    fn asked_with(&self, words: &str) -> Vec<String> {
+        let shown = |p: &String| {
+            let body: Value = serde_json::from_str(p).unwrap();
+            let last = body["messages"].as_array().and_then(|m| m.last()).and_then(|m| m["content"].as_str()).unwrap_or_default();
+            let message = last.split_once("### Current User Request:\n").map_or(last, |(_, message)| message);
+            let bot = BOTS.iter().find(|bot| p.contains(&format!("You are {bot}, "))).unwrap_or(&"?");
+            format!("{bot}: {}", message.chars().take(200).collect::<String>())
+        };
+        self.asked.lock().unwrap().iter().filter(|p| p.contains(words)).map(shown).collect()
+    }
+
     /// How many turns asked the model with `words`. A turn's first request asks for its token counts;
     /// when that one is refused, the driver sends it once more without them, in the same turn.
     fn turns_with(&self, words: &str) -> usize {
@@ -811,9 +824,13 @@ async fn a_hand_off_whose_stream_broke_fails_with_the_reason() {
 #[tokio::test]
 async fn an_answer_that_says_no_in_words_is_still_an_answer() {
     let env = setup_with(|_| says("I can't help with that.")).await;
+    // The Swarm Auditor (on by default) has the other bot check a new routine's first run, right after
+    // it ends and with the routine's words in its prompt: not a second ask of the routine's own model
+    call(&env.app, "POST", "/api/settings", Some(json!({"auditor": "off"}))).await;
     let (_, run) = env.routine_run("Write the digest").await;
     assert_eq!((run.status.as_str(), run.error.as_deref()), ("ok", None), "{run:?}");
-    assert_eq!(env.calls_with("Write the digest"), 1);
+    let asked = env.asked_with("Write the digest");
+    assert_eq!(asked.len(), 1, "{asked:#?}");
 }
 
 // framework-step-stops-after-a-refusal: the watchdog of a team's Framework

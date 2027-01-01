@@ -17,7 +17,7 @@ an install; switch it in Settings when you're ready. While the built-in password
 passwords, a new space starts on `ask` instead (see below). An unknown bot always asks.
 
 Whatever the mode, a call that looks like a payment shows a card, even when `smart` finds it
-safe or "Always this session" was given: see [payments.md](payments.md). That includes paid
+safe or an Always allow was given: see [payments.md](payments.md). That includes paid
 generations: a FLUX (Black Forest Labs) or Picsart tool that spends the person's credits asks
 every time, and its card says whose credits it uses, without a price. Their reads (a balance, a
 job's status) don't ask.
@@ -27,8 +27,8 @@ Whatever the mode, on a Home Assistant MCP server (it answers `initialize` with 
 card (since 0.9.21), approvals `off` included, the way payments do: a `domain` of `lock` or
 `alarm_control_panel`; `cover` with a `device_class` of garage, door or gate, or none; or any
 string argument (a name, an area, a `schedule_command` command) with the whole word lock, unlock,
-door, garage, gate, alarm or disarm, plurals too, in any case. "Always this session" on such a card,
-and an earlier one for the tool, cover that one call; the lights still run on their grant. Reads
+door, garage, gate, alarm or disarm, plurals too, in any case. Such a card has no Always allow, and
+an earlier one for the tool doesn't cover these calls; the lights still run on it. Reads
 (tools the server marks read-only, and `GetLiveContext`) never ask for this. The card carries
 `details.home_always_ask: true` and `details.home_reason` ("Locks, doors, garage doors, gates and alarms always ask. Always allow isn’t offered for them.").
 What the server is comes from what it said on kwnt's own connections, stored at its test
@@ -39,7 +39,7 @@ Whatever the mode, a bot's change to a file that sets what its tools may do in a
 card, by a file tool or by a shell command: `settings.json`, `settings.local.json`, `hooks/`,
 `skills/`, `commands/` and `agents/` in a `.claude` folder, `config.toml`, `hooks.json`, `hooks/`
 and `rules/` in a `.codex` folder, those folders themselves, and `.claude.json`. Allow and "Always
-this session" on such a card cover that one call, and the card carries `details.settings_reason`.
+allow" on such a card cover that one call, and the card carries `details.settings_reason`.
 Reading these files doesn't ask for this.
 
 Whatever the mode, a call that names kwnt's own secret files (the vault, its key, the API token)
@@ -106,6 +106,7 @@ Always allow, later packages can go in without a card.
   - `sudo`/`su`, containers and cloud CLIs, tools that stop processes (`kill`, `pkill`) or
     change the system (`systemctl`, `crontab`), credential tools, clipboard and screen tools, `xargs`/`parallel`, `eval`, `source`, `exec`, a pipe into a shell, and
     `env`/`printenv` on their own;
+  - less common local git commands, such as `git check-ignore` and `git lfs`;
   - `git push`, `archive`, `send-email`, a git address over ssh or with a login in it, `remote`
     other than `-v`/`get-url`/`rename`/`remove`, `submodule` other than `status`/`summary`/`init`,
     and git commands that change git's config or make it run a command (`-c`, `rebase -x`,
@@ -163,13 +164,41 @@ Other local dev servers (`localhost:3000`, `localhost:5173`) still run.
 Writes and edits outside the space's folders and unknown tools still ask. Under every mode, a Glob whose
 `pattern` is absolute, starts with `~` or contains `..` counts as a read outside the folder.
 
-## "Always this session"
+## What "Always allow" covers, and for how long
 
-Under `ask` and `smart`, "Always this session" on a claude tool's card allows that tool (e.g. all
-`Bash`) for that bot and conversation, also after kwnt restarts (table `always_allowed`), until the
-person takes it back (`DELETE /api/kwants/:id/always-allowed`, see [mcp-api.md](mcp-api.md)). It doesn't cover a
-payment or a Home Assistant lock, door or alarm: "Always this session" on such a card allows that one
-call.
+How far it goes depends on the card, and so does the button's name. Each answer is stored, holds after kwnt restarts and ends
+when the person takes it back:
+
+| Button | What runs without a card afterwards | Where | Table |
+|---|---|---|---|
+| **Always allow for \<bot\>** | what the card names: a program with its subcommand (`git push`, `npm install`), a website, or one tool of a connected app (`src/mcp/risk_key.rs`) | every chat and routine of that bot | `always_allowed_risks` |
+| **Always allow for the team**, on a card in a team's chat or a thread of it | the same | every chat and routine of every bot in that team, also bots added later; a bot that leaves the team asks again | `always_allowed_team_risks` |
+| **Always allow any command**, on a card of a command that names no such thing: several commands in one line, `python3 -c …` | every command, not only this one: the whole `Bash` tool | that bot in that conversation (a thread, else the channel or direct chat); not in a turn kwnt starts on its own | `always_allowed` |
+| **Always allow any file**, on a card of a file written or edited outside the bot's folder | writing and editing every file: `Write`, `Edit`, `MultiEdit` and `NotebookEdit` | the same as the row above | `always_allowed`, one row named `any file` |
+| **Always allow in this chat**, on a card of any other claude tool | every use of that tool | the same as the row above | `always_allowed` |
+| **Always allow**, on a card of kwnt's own tools, or of an app's tool that a [Flight School](mission-control.md) tier made ask | that tool | the same as the row above | `always_allowed` |
+| **Always allow** on a [production step](dev-mode.md) | that kind of step | that bot in that space, or every bot in the team | `always_allowed_risks`, `always_allowed_team_risks` |
+
+- **Taking it back:** in the app, the bot's **Edit › More options › Approvals › Allowed without
+  asking** lists every one that covers the bot, with **Take back** on each and **Take back all**
+  at two or more. Taking back a team's one ends it for the whole team. By API:
+  `DELETE /api/kwants/:id/always-allowed`, see [mcp-api.md](mcp-api.md). The next call asks again.
+- **Deleting** the bot, the team, or the thread or channel ends its answers too.
+- **If it can't be stored** (the database refused), a bot's answer holds until kwnt restarts, and
+  the server log says so.
+- **Cards without it:** payments, Home Assistant locks, doors and alarms, a turn kwnt started on its
+  own, a change to a file that sets what a bot's tools may do, a connected app's call with several
+  different actions or one that runs any code or doesn't show for certain what will run, a production
+  card about several kinds of step or a call that does more than its step, and a card answered after
+  its turn ended.
+  Payments, locks, doors and alarms also ask over an earlier answer for the tool, and so do production
+  steps in a space with Dev mode on.
+- **The widest are the three for one conversation.** Their line above the buttons says so: where, for
+  what and until when. Allow once covers only the step on the card.
+- **Up to 0.12.48** all three were called "Always this session", and writing and editing files were two
+  answers. One given then covers what it did then: an older `Write` never lets an `Edit` through. The
+  next "Always allow any file" in that conversation takes it in, so one row is left to take back. A card
+  that offers it has `details.always_covers: "any_file"`; one without it keeps only its own tool.
 
 ## "Always allow" on a connected app's tool
 
@@ -204,7 +233,7 @@ name in `HIDES_STEPS` needs its words there too. The small "Waiting for your OK"
 
 claude's `Workflow` starts several helpers at once, and each of them uses the person's plan or credit. Under
 `ask` and `smart` it asks for every call, also for the same one again in the same turn: its card offers no
-"Always this session", and an `always_allow` sent anyway allows that one call. `Task` and `Agent`, one helper
+"Always allow", and an `always_allow` sent anyway allows that one call. `Task` and `Agent`, one helper
 each, run without asking. The card has `details.asks_every_time: "several_helpers"` and, when it can be read for
 certain, `details.helpers_for`: the `description`, else the `name`, in the first statement of the script, else
 the name of the saved one it calls (`src/drivers/helpers_name.rs`). The script is the bot's and is only read as

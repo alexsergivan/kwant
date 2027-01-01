@@ -24,8 +24,20 @@ const m = await loadBundled(`
 `);
 const { React, createRoot, fx } = m;
 const h = React.createElement;
+// Kept before any test mocks the clock: settle() has to wait for real.
+const realSetTimeout = setTimeout;
 const settle = async (n = 12) => {
-  for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 0));
+  for (let i = 0; i < n; i++) await new Promise((r) => realSetTimeout(r, 0));
+};
+// A test that looks at the card inside its Undo time moves the clock itself, so a slow machine can't end the time early.
+// The card subtracts Date.now() from the hold's end, so Date moves with the timers. Returns "let ms go by".
+// Each then goes to 1 ms before the end: a card that sends early has sent by then, even one that waits 0 ms.
+const ownClock = (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  return async (ms) => {
+    t.mock.timers.tick(ms);
+    await settle();
+  };
 };
 const clone = (x) => JSON.parse(JSON.stringify(x));
 const text = (e) => e.textContent.replace(/\s+/g, ' ').trim();
@@ -198,7 +210,8 @@ test('Change: words go to /change, never anywhere else', async () => {
   assert.deepEqual(calls[0].body, { text: 'Also book a table for Friday night' });
 });
 
-test('Not now: the menu has Tomorrow, Next week and Never; the snooze folds with Undo, then posts until', async () => {
+test('Not now: the menu has Tomorrow, Next week and Never; the snooze folds with Undo, then posts until', async (t) => {
+  const pass = ownClock(t);
   const card = clone(fx.PREP_READY_TRIP);
   g.fetch = window.fetch = answer(200, { ...clone(card), state: 'snoozed' });
   let gone = 0;
@@ -211,23 +224,25 @@ test('Not now: the menu has Tomorrow, Next week and Never; the snooze folds with
   await click([...el.querySelectorAll('[role="menuitem"]')][0]);
   assert.ok(text(el).includes('comes back tomorrow'));
   assert.ok([...el.querySelectorAll('button')].some((b) => text(b).includes('Undo')));
+  await pass(59); // 1 ms before the Undo time is over
   assert.equal(calls.length, 0, 'nothing is sent inside the Undo time');
-  await new Promise((r) => setTimeout(r, 120));
-  await settle();
+  await pass(1);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].url, `/api/life/moments/${card.moment_id}/not-now`);
   assert.deepEqual(calls[0].body, { until: 'tomorrow' });
   assert.equal(gone, 1);
 });
 
-test('Not now, then Undo inside the time: nothing is sent', async () => {
+test('Not now, then Undo inside the time: nothing is sent', async (t) => {
+  const pass = ownClock(t);
   g.fetch = window.fetch = answer(200, {});
   const { el } = await mount(clone(fx.PREP_READY_TRIP), { undoMs: 80 });
   await click(button(el, 'Not now'));
   await click([...el.querySelectorAll('[role="menuitem"]')][2]);
   assert.ok(text(el).includes('I won’t prepare trips anymore'));
+  await pass(79); // Undo still holds 1 ms before the end
   await click([...el.querySelectorAll('button')].find((b) => text(b).includes('Undo')));
-  await new Promise((r) => setTimeout(r, 150));
+  await pass(150);
   assert.equal(calls.length, 0);
   assert.ok(button(el, 'Looks good'), 'the ready card is back');
 });
@@ -311,7 +326,8 @@ const slow = (ms, status, body) => async (url, init = {}) => {
   return { ok: status < 300, status, json: async () => body, clone() { return this; } };
 };
 
-test('Looks good folds at once with Undo, sends nothing inside the Undo time, then posts accept', async () => {
+test('Looks good folds at once with Undo, sends nothing inside the Undo time, then posts accept', async (t) => {
+  const pass = ownClock(t);
   const card = clone(fx.PREP_READY_TRIP);
   card.version = 3;
   g.fetch = window.fetch = answer(200, { ...clone(card), version: 4, state: 'accepted', title: 'Lisbon trip is set up' });
@@ -322,24 +338,25 @@ test('Looks good folds at once with Undo, sends nothing inside the Undo time, th
   const undo = [...el.querySelectorAll('button')].find((b) => text(b).includes('Undo'));
   assert.ok(undo, 'Undo is on the folded row');
   assert.equal(document.activeElement, undo, 'focus is on Undo, not the page');
+  await pass(399); // 1 ms before the Undo time is over
   assert.equal(calls.length, 0, 'nothing is sent inside the Undo time');
   assert.ok(!q('[aria-live]'), 'with onAnnounce the card draws no live region of its own');
   assert.match(said[0], /accepted\. Undo for/);
-  await later(500);
-  await settle();
+  await pass(1);
   assert.equal(calls.length, 1);
   assert.deepEqual(calls[0].body, { version: 3, left_out: [] });
   assert.ok(text(el).includes('Lisbon trip is set up'), 'the server card shows');
   assert.ok(!button(el, 'Looks good'));
 });
 
-test('Looks good, then Undo: nothing is sent and focus goes back to Looks good', async () => {
+test('Looks good, then Undo: nothing is sent and focus goes back to Looks good', async (t) => {
+  const pass = ownClock(t);
   g.fetch = window.fetch = answer(200, {});
   const { el } = await mount(clone(fx.PREP_READY_TRIP), { undoMs: 600 });
   await click(button(el, 'Looks good'));
+  await pass(599);
   await click([...el.querySelectorAll('button')].find((b) => text(b).includes('Undo')));
-  await later(700);
-  await settle();
+  await pass(700);
   assert.equal(calls.length, 0);
   assert.equal(document.activeElement, button(el, 'Looks good'));
 });
@@ -426,13 +443,15 @@ const pickNotNow = async (el, i = 0) => {
 };
 
 for (const how of ['pagehide', 'visibilitychange']) {
-  test(`Looks good, then ${how} inside the Undo: accept goes out at once with keepalive, once`, async () => {
+  test(`Looks good, then ${how} inside the Undo: accept goes out at once with keepalive, once`, async (t) => {
+    const pass = ownClock(t);
     visibility = 'visible';
     const card = clone(fx.PREP_READY_TRIP);
     card.version = 6;
     g.fetch = window.fetch = answer(200, { ...clone(card), version: 7, state: 'accepted', title: 'Lisbon trip is set up' });
     const { el, root } = await mount(card, { undoMs: 300 });
     await click(button(el, 'Looks good'));
+    await pass(299);
     assert.equal(calls.length, 0, 'nothing inside the Undo before the page hides');
     await hide(how);
     assert.equal(calls.length, 1, 'sent when the page hid');
@@ -442,8 +461,7 @@ for (const how of ['pagehide', 'visibilitychange']) {
     await hide(how);
     await show();
     await hide(how === 'pagehide' ? 'visibilitychange' : 'pagehide');
-    await later(400);
-    await settle();
+    await pass(400);
     assert.equal(calls.length, 1, 'no second request from a second hide, the return, the timer');
     assert.ok(text(el).includes('Lisbon trip is set up'), 'the server card shows the normal way');
     root.unmount();
@@ -452,13 +470,15 @@ for (const how of ['pagehide', 'visibilitychange']) {
     visibility = 'visible';
   });
 
-  test(`Not now, then ${how} inside the Undo: not-now goes out at once with keepalive, once`, async () => {
+  test(`Not now, then ${how} inside the Undo: not-now goes out at once with keepalive, once`, async (t) => {
+    const pass = ownClock(t);
     visibility = 'visible';
     const card = clone(fx.PREP_READY_TRIP);
     g.fetch = window.fetch = answer(200, { ...clone(card), state: 'snoozed' });
     let gone = 0;
     const { el, root } = await mount(card, { undoMs: 300, onGone: () => gone++ });
     await pickNotNow(el, 1);
+    await pass(299);
     assert.equal(calls.length, 0);
     await hide(how);
     assert.equal(calls.length, 1);
@@ -466,8 +486,7 @@ for (const how of ['pagehide', 'visibilitychange']) {
     assert.deepEqual(calls[0].body, { until: 'next_week' });
     assert.equal(calls[0].keepalive, true);
     await show();
-    await later(400);
-    await settle();
+    await pass(400);
     root.unmount();
     await settle();
     assert.equal(calls.length, 1, 'never twice');
@@ -476,7 +495,8 @@ for (const how of ['pagehide', 'visibilitychange']) {
   });
 }
 
-test('Looks good with lines left out: the page-hide send keeps the left-out lines', async () => {
+test('Looks good with lines left out: the page-hide send keeps the left-out lines', async (t) => {
+  const pass = ownClock(t);
   visibility = 'visible';
   const card = clone(fx.PREP_READY_TRIP);
   g.fetch = window.fetch = answer(200, { ...clone(card), state: 'accepted' });
@@ -486,6 +506,7 @@ test('Looks good with lines left out: the page-hide send keeps the left-out line
   await click(ooo);
   await click(button(el, 'Save changes'));
   await click(button(el, 'Looks good'));
+  await pass(299);
   assert.equal(calls.length, 0);
   await hide('pagehide');
   assert.equal(calls.length, 1);
@@ -505,15 +526,16 @@ test('a quick app switch with no hold sends nothing', async () => {
   visibility = 'visible';
 });
 
-test('becoming visible again sends nothing; Undo after a quick switch still sends nothing', async () => {
+test('becoming visible again sends nothing; Undo after a quick switch still sends nothing', async (t) => {
+  const pass = ownClock(t);
   visibility = 'visible';
   g.fetch = window.fetch = answer(200, {});
   const { el } = await mount(clone(fx.PREP_READY_TRIP), { undoMs: 400 });
   await click(button(el, 'Looks good'));
+  await pass(399);
   await show();
   await click([...el.querySelectorAll('button')].find((b) => text(b).includes('Undo')));
-  await later(500);
-  await settle();
+  await pass(500);
   assert.equal(calls.length, 0);
 });
 
@@ -549,7 +571,8 @@ test('the timer send is in flight: a page hide does not send it again', async ()
 });
 
 for (const kind of ['accept', 'not_now']) {
-  test(`the card leaves the page inside the Undo: ${kind} is sent once on unmount (N2)`, async () => {
+  test(`the card leaves the page inside the Undo: ${kind} is sent once on unmount (N2)`, async (t) => {
+    const pass = ownClock(t);
     visibility = 'visible';
     const card = clone(fx.PREP_READY_TRIP);
     card.version = 2;
@@ -557,20 +580,22 @@ for (const kind of ['accept', 'not_now']) {
     const { el, root } = await mount(card, { undoMs: 300 });
     if (kind === 'accept') await click(button(el, 'Looks good'));
     else await pickNotNow(el, 0);
+    await pass(299);
     assert.equal(calls.length, 0);
     root.unmount();
     await settle();
     assert.equal(calls.length, 1, 'sent on unmount');
     if (kind === 'accept') assert.deepEqual(calls[0].body, { version: 2, left_out: [] });
     else assert.deepEqual(calls[0].body, { until: 'tomorrow' });
-    await later(400);
+    await pass(400);
     await hide('pagehide');
     assert.equal(calls.length, 1, 'once');
     visibility = 'visible';
   });
 }
 
-test('the Undo ring fills from the hold\'s own window, not a fixed 10 s (N3)', async () => {
+test('the Undo ring fills from the hold\'s own window, not a fixed 10 s (N3)', async (t) => {
+  ownClock(t);
   visibility = 'visible';
   g.fetch = window.fetch = answer(200, {});
   const { el } = await mount(clone(fx.PREP_READY_TRIP), { undoMs: 2000 });
@@ -582,11 +607,13 @@ test('the Undo ring fills from the hold\'s own window, not a fixed 10 s (N3)', a
   await click([...el.querySelectorAll('button')].find((b) => text(b).includes('Undo')));
 });
 
-test('closing a tab fires visibilitychange and pagehide back to back: one request, not two', async () => {
+test('closing a tab fires visibilitychange and pagehide back to back: one request, not two', async (t) => {
+  const pass = ownClock(t);
   visibility = 'visible';
   g.fetch = window.fetch = answer(200, { ...clone(fx.PREP_READY_TRIP), state: 'accepted' });
   const { el } = await mount(clone(fx.PREP_READY_TRIP), { undoMs: 300 });
   await click(button(el, 'Looks good'));
+  await pass(299);
   visibility = 'hidden';
   document.dispatchEvent(new window.Event('visibilitychange'));
   window.dispatchEvent(new window.Event('pagehide'));
