@@ -59,7 +59,7 @@ test('the #1712 shape: details.grant {kind, target} gives the card its Always al
   assert.match(t, /Always allow: Mia won’t ask again before going online to api\.brightsky\.dev\./);
   assert.match(html, /data-approval-always-bot=""/);
   assert.match(html, /aria-label="Always allow for Mia"/);
-  assert.doesNotMatch(t, /Always this session/);
+  assert.doesNotMatch(t, /Always allow any|in this chat/);
   const said = 'Mia won’t ask again before going online to api.brightsky.dev, in any chat or routine. You can take it back in Mia’s settings.';
   assert.equal(m.lateAnswerText({ ok: true, grant_saved: g1712 }, 'Mia'), said);
   assert.equal(m.lateAnswerText({ ok: true, grant_saved: { kind: 'program', target: 'docker ps', label: 'running `docker ps`' } }, 'Mia'), 'Mia won’t ask again before running docker ps, in any chat or routine. You can take it back in Mia’s settings.');
@@ -99,7 +99,7 @@ test('a card with a grant offers "Always allow for <bot>" and says what it lets 
   const html = m.card(bashCard({ always_allow: host }));
   const t = text(html);
   assert.match(t, /Always allow for Mia/);
-  assert.doesNotMatch(t, /Always this session/);
+  assert.doesNotMatch(t, /Always allow any|in this chat/);
   assert.match(html, /data-approval-always-bot=""/);
   assert.match(html, /title="Mia won’t ask again before going online to api\.brightsky\.dev, in any chat or routine\."/);
   assert.match(html, /data-approval-always-line=""/);
@@ -128,8 +128,8 @@ test('team-always-allow: a card in a team’s chat offers "Always allow for the 
   assert.match(html, /<p[^>]*class="[^"]*\bline-clamp-3 sm:line-clamp-2\b[^"]*"[^>]*data-approval-always-line=""/);
   // A direct chat keeps the bot's name on the button
   assert.match(m.card(bashCard({ always_allow: host })), /">Always allow for Mia<\/span>/);
-  // No grant: a team never widens a per-chat Always this session
-  assert.match(text(m.card(bashCard({ grant_team: { id: 't1', name: 'Song Studio' } }))), /Always this session/);
+  // No grant: a team never widens the one for this chat
+  assert.match(text(m.card(bashCard({ grant_team: { id: 't1', name: 'Song Studio' } }))), /Always allow any command/);
   assert.equal(m.grantWho('Mia', null), 'Mia');
   assert.equal(m.grantWho(null, null, true), 'This bot');
   assert.equal(m.grantWho('Mia', 'Song Studio', true), 'Every bot in Song Studio');
@@ -173,7 +173,7 @@ test('team-always-allow: the list keeps team rows, says they are for every bot i
 });
 
 test('no grant keeps today’s buttons; a payment or an always-ask card never gets one', () => {
-  assert.match(text(m.card(bashCard())), /Always this session/);
+  assert.match(text(m.card(bashCard())), /Always allow any command/);
   assert.doesNotMatch(text(m.card(bashCard({ always_allow: host, payment_reason: 'pays $5 on stripe.com' }))), /Always allow/);
   assert.doesNotMatch(text(m.card(bashCard({ always_allow: host, always_ask: true }))), /Always allow/);
 });
@@ -316,8 +316,8 @@ test('a waiting card from an older server (no expires_at) keeps today’s "Still
 
 // ---- Mira's copy check (Dec 5) -------------------------------------------------------------------
 
-test('no grant, a payment or an always-ask card: no Always allow line', () => {
-  assert.doesNotMatch(m.card(bashCard()), /data-approval-always-line/);
+test('no grant: the line for this chat, never the grant’s; a payment or an always-ask card: no line', () => {
+  assert.match(text(m.card(bashCard())), /Always allow: in this chat, Mia won’t ask again before running any command, until you take it back\./);
   assert.doesNotMatch(m.card(bashCard({ always_allow: host, payment_reason: 'pays $5 on stripe.com' })), /data-approval-always-line/);
   assert.doesNotMatch(m.card(bashCard({ always_allow: host, always_ask: true })), /data-approval-always-line/);
 });
@@ -422,7 +422,7 @@ test('a card whose answer can’t be kept says why and has no Always allow', () 
   for (const [why, says] of [['any_code', /can run any code, so it asks every time/], ['several_actions', /it covers one action at a time, and this does several\./], ['unclear', /isn’t clear exactly what this will do.*Check the details/], ['later_reason', /isn’t clear exactly what this will do.*Check the details/]]) {
     const html = m.card(appCard({ asks_every_time: why }), { botName: 'Orders' });
     assert.match(text(html), says, why);
-    assert.doesNotMatch(html, /data-approval-always-bot|Always this session|>Always allow</, why);
+    assert.doesNotMatch(html, /data-approval-always-bot|data-approval-always-line|>Always allow(?: any \w+| in this chat)?</, why);
     assert.match(html, /data-approval-allow=""/, 'Allow once stays');
   }
   // Where no card offers it (a payment, a waiting card), the sentence isn't needed

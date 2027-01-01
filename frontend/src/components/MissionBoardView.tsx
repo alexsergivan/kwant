@@ -2259,7 +2259,7 @@ export const TaskDetailBody: React.FC<{
         {reviewHere && (
           <div className="flex flex-wrap items-center gap-2" data-drawer-review>
             <p className="text-meta text-zinc-300 min-w-0" data-drawer-verdict>
-              {reviewItem ? (verdictShort(reviewItem.verdict) ?? 'Not checked yet') : 'Waiting for the reviewer'}
+              {reviewItem ? (verdictShort(reviewItem.verdict) ?? 'Not checked yet') : cardStatus(t, names, now)}
               {reviewItem?.verdict.line && <span className="text-zinc-400"> · {reviewItem.verdict.line}</span>}
             </p>
             <button type="button" onClick={() => openReview(t.id, 'board')} className={reviewBtn} data-drawer-review-open>

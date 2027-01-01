@@ -3,7 +3,7 @@ import test from 'node:test';
 import { JSDOM } from 'jsdom';
 import { loadBundled } from './bundle.mjs';
 
-// 29r: on a 320 px phone "Always allow" (and the longer "Always this session") broke onto two or three lines,
+// 29r: on a 320 px phone "Always allow" (and the longer "Always allow any command") broke onto two or three lines,
 // so the Deny / Always row read as more than two buttons. The labels now never wrap; the row itself wraps
 // instead (Deny and Always share it in equal halves while both labels fit, and the second drops to its own
 // full-width line when they don't). Measured widths: autonomy/always-allow-fits-320/impl.md.
@@ -21,11 +21,8 @@ const mcp = {
   tool_name: 'mcp__github__create_pull_request',
   details: { source: 'mcp', server: 'github', tool: 'create_pull_request', kwant_name: 'TechLead', arguments: { repo: 'acme/site' } },
 };
-const builtin = {
-  id: 'ap2',
-  tool_name: 'Write',
-  details: { source: 'claude_builtin', tool: 'Write', kwant_name: 'TechLead', arguments: { file_path: '/home/me/notes.md', content: 'hi' } },
-};
+const builtin = (tool, args, extra = {}) => ({ id: 'ap2', tool_name: tool, details: { source: 'claude_builtin', tool, kwant_name: 'TechLead', arguments: args, ...extra } });
+const file = { file_path: '/home/me/notes.md', content: 'hi' };
 
 const row = (approval) => {
   const html = m.renderToStaticMarkup(m.createElement(m.ModernApprovalCard, { approval, onResolve: () => {} }));
@@ -34,7 +31,12 @@ const row = (approval) => {
 };
 const cls = (el) => (el.getAttribute('class') ?? '').split(/\s+/);
 
-for (const [what, approval, label] of [['MCP', mcp, 'Always allow'], ['built-in', builtin, 'Always this session']]) {
+for (const [what, approval, label] of [
+  ['MCP', mcp, 'Always allow'],
+  ['a command', builtin('Bash', { command: 'a && b' }), 'Always allow any command'],
+  ['a file', builtin('Write', file, { always_covers: 'any_file' }), 'Always allow any file'],
+  ['another tool', builtin('Read', file), 'Always allow in this chat'],
+]) {
   test(`29r (${what}): "${label}" and Deny never break their label; the row wraps instead`, () => {
     const r = row(approval);
     assert.ok(r, 'the Deny / Always row is marked');

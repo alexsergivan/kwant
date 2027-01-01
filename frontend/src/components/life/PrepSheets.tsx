@@ -9,6 +9,8 @@ import { useEscapeLayer } from '../../escape';
 import { resolveBlock } from '../results/registry';
 import { KIND_NEVER, lineBits, shownLines, shownQuotes } from '../../life/prepCard';
 import type { NotNowUntil, PrepCard, PrepQuote, PrepStepRow } from '../../life/prepTypes';
+import { useSheetSlide } from '../../useSheetSlide';
+import { SheetHandle } from '../SheetHandle';
 
 export const reduceMotion = () => typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
@@ -24,6 +26,7 @@ const Sheet: React.FC<{ phone: boolean; title: string; sub?: string; onClose: ()
   const root = useRef<HTMLDivElement>(null);
   const titleId = useId();
   useEscapeLayer(root, true, onClose, { modal: true });
+  const slide = useSheetSlide(root, phone, onClose);
   const still = reduceMotion();
   return createPortal(
     <div className="fixed inset-0 z-[80] bg-scrim" onClick={onClose} data-life-scrim>
@@ -39,8 +42,8 @@ const Sheet: React.FC<{ phone: boolean; title: string; sub?: string; onClose: ()
           phone ? 'absolute inset-x-0 bottom-0 max-h-[88%] rounded-t-[24px]' : 'absolute bottom-2 right-2 top-2 w-[440px] max-w-[calc(100vw-16px)] rounded-[var(--kw-r-lg)]'
         }`}
       >
-        {phone && <span aria-hidden="true" className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-[var(--kw-hairline-strong)]" />}
-        <div className="flex items-start gap-3 px-5 pb-2 pt-4">
+        {phone && <SheetHandle slide={slide} />}
+        <div {...slide} className="flex items-start gap-3 px-5 pb-2 pt-4">
           <div className="min-w-0 flex-1">
             <h2 id={titleId} className="text-body font-semibold text-ink">
               {title}
