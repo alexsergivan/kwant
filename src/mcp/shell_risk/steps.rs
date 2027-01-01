@@ -41,6 +41,9 @@ pub(super) struct Steps {
     kept: RefCell<Vec<String>>,
     /// A `cd` went where kwant can't follow, so [`Ctx::cwd`] isn't the folder anymore.
     lost: Cell<bool>,
+    /// The second reading of a line, from where the shell is ([`Moves::stays`]), and whether it needs one.
+    pub(super) stays: bool,
+    pub(super) parted: Cell<bool>,
 }
 
 /// A part that asks: noted when the parts are being listed (and the walk goes on, so that every
@@ -66,9 +69,12 @@ pub fn beyond_steps(command: &str, places: &Places, light: bool, floored: &dyn F
 /// [`beyond_steps`] with the host name lookup and the system supplied (tests).
 fn beyond_with(command: &str, places: &Places, light: bool, floored: &dyn Fn() -> Box<Floored>, resolve: &Resolver, windows: bool) -> Vec<String> {
     let read = |judge: &dyn Fn(&Steps) -> Verdict| {
-        let steps = Steps::new(floored());
-        let judged = judge(&steps);
-        let _ = noted(judged, Some(&steps));
+        let mut steps = Steps::new(floored());
+        let _ = noted(judge(&steps), Some(&steps));
+        if steps.parted.get() {
+            steps = Steps { stays: true, also: steps.also, ..Steps::new(floored()) };
+            let _ = noted(judge(&steps), Some(&steps));
+        }
         steps.also.into_inner()
     };
     let strict = read(&|s| match lex(command) {
@@ -112,7 +118,7 @@ const RUNS_MORE: &[&str] = &["ssh", "scp", "exec", "run", "shell", "console", "a
 
 impl Steps {
     fn new(floored: Box<Floored>) -> Self {
-        Steps { floored, also: RefCell::default(), set: RefCell::default(), kept: RefCell::default(), lost: Cell::new(false) }
+        Steps { floored, also: RefCell::default(), set: RefCell::default(), kept: RefCell::default(), lost: Cell::new(false), stays: false, parted: Cell::default() }
     }
 
     fn note(&self, why: String) {
@@ -894,5 +900,30 @@ mod tests {
                 assert!(!beyond_at(command, light, ALL, &[Some("next")]).is_empty(), "{command} (light: {light})");
             }
         }
+    }
+
+    /// What runs beside a covered step is judged from where the shell is.
+    #[test]
+    fn a_delete_after_a_cd_in_the_background_is_not_covered() {
+        for light in [true, false] {
+            for line in ["cd app & rm -rf ../x; git push origin main", "cd app | rm -rf ../x; git push origin main", "cd app || rm -rf ../x; git push origin main"] {
+                assert_eq!(beyond(line, light).len(), 1, "{line} (light: {light})");
+            }
+            // The second reading starts over: the switch after the push doesn't count for it
+            for line in ["cd app && rm -rf ../x; git push origin main", "cd app & git push origin main", "cd app & git push; git switch next"] {
+                assert_eq!(beyond_at(line, light, ALL, &[Some("main")]), Vec::<String>::new(), "{line} (light: {light})");
+            }
+        }
+    }
+    /// The second reading keeps the rows of the first: only from where the `cd` leads is this delete outside.
+    #[test]
+    fn a_row_of_the_first_reading_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ann, shared) = (dir.path().join("bot-workspaces/ann"), dir.path().join("workspace"));
+        [&ann, &shared].into_iter().for_each(|d| std::fs::create_dir_all(d).unwrap());
+        let places = Places::around(&ann.canonicalize().unwrap());
+        let rows = |line: &str| beyond_with(line, &places, true, &|| finder(ALL), &|_: &str, _: u16| None, false);
+        assert_eq!(rows("rm -rf build; git push origin main"), Vec::<String>::new());
+        assert_eq!(rows("cd ../../workspace & rm -rf build; git push origin main").len(), 1);
     }
 }
