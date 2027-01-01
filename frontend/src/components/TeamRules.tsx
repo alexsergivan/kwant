@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { ChevronDown, Loader2, Trash2, Undo2, Users } from 'lucide-react';
 import { onContinuity } from '../continuity';
 import { useAfterRender, useFocusAfterRender } from '../focusAfterRender';
-import { RuleState, TeamRule, TeamRuleMeta, TeamRules, onDay, sentence, teamRulesApi } from '../teamRules';
+import { RuleState, TeamRule, TeamRuleMeta, TeamRules, onDay, teamRulesApi } from '../teamRules';
 import { useUndoableDelete } from '../undoDelete';
 import { UndoNotice } from './UndoNotice';
 
@@ -53,10 +53,11 @@ export const TeamRuleLine: React.FC<{ meta: TeamRuleMeta; messageId?: string; fl
           <p ref={textRef} tabIndex={-1} className="min-w-0 break-words [overflow-wrap:anywhere] focus:outline-none">
             {state === 'undone' ? (
               `Undone. No longer a team rule: ${meta.rule}`
+            ) : state === 'removed' ? (
+              `Removed${endedAt ? ` ${onDay(endedAt, now)}` : ''}. No longer a team rule: ${meta.rule}`
             ) : (
               <>
-                Saved for the whole team: <span className={state === 'saved' ? 'text-zinc-200' : undefined}>{state === 'saved' ? meta.rule : sentence(meta.rule)}</span>
-                {state === 'removed' && ` Removed${endedAt ? ` ${onDay(endedAt, now)}` : ''}.`}
+                Saved for the whole team: <span className="text-zinc-200">{meta.rule}</span>
               </>
             )}
           </p>

@@ -27,6 +27,7 @@ const CREATE: &str = "CREATE TABLE IF NOT EXISTS team_rules (
     rule TEXT NOT NULL,
     rule_key TEXT NOT NULL,
     said TEXT NOT NULL,
+    message TEXT NOT NULL DEFAULT '',
     message_id TEXT NOT NULL,
     said_at TIMESTAMP NOT NULL,
     kwant_id TEXT NOT NULL,
@@ -66,6 +67,9 @@ pub struct TeamRule {
     pub rule: String,
     /// The same as it stands in their message, to find its place there.
     pub said: String,
+    /// Their whole message on one line, empty when the rule is all of it: what stands around a sentence can
+    /// turn it into the opposite, so the bots read both.
+    pub message: String,
     pub message_id: String,
     /// When the person wrote that message: the newest rule counts.
     pub said_at: DateTime<Utc>,
@@ -75,7 +79,7 @@ pub struct TeamRule {
     pub ended_how: Option<String>,
 }
 
-const COLUMNS: &str = "id, team_id, rule, said, message_id, said_at, kwant_id, ended_at, ended_how";
+const COLUMNS: &str = "id, team_id, rule, said, message, message_id, said_at, kwant_id, ended_at, ended_how";
 
 /// A rule to save, already checked.
 #[derive(Debug, Clone)]
@@ -85,6 +89,7 @@ pub struct NewRule<'a> {
     /// The rule as it is compared with others.
     pub key: &'a str,
     pub said: &'a str,
+    pub message: &'a str,
     pub message_id: &'a str,
     pub said_at: DateTime<Utc>,
     pub kwant_id: &'a str,
@@ -173,8 +178,9 @@ impl Database {
             .await?;
         let id = match holds {
             Some((id,)) => {
-                sqlx::query("UPDATE team_rules SET said = ?, message_id = ?, said_at = ?, kwant_id = ? WHERE id = ?")
+                sqlx::query("UPDATE team_rules SET said = ?, message = ?, message_id = ?, said_at = ?, kwant_id = ? WHERE id = ?")
                     .bind(new.said)
+                    .bind(new.message)
                     .bind(new.message_id)
                     .bind(new.said_at)
                     .bind(new.kwant_id)
@@ -191,14 +197,15 @@ impl Database {
                 }
                 let id = Uuid::new_v4().to_string();
                 let added = sqlx::query(
-                    "INSERT INTO team_rules (id, team_id, rule, rule_key, said, message_id, said_at, kwant_id, created_at) \
-                     SELECT ?1, t.id, ?3, ?4, ?5, ?6, ?7, ?8, ?9 FROM teams t WHERE t.id = ?2",
+                    "INSERT INTO team_rules (id, team_id, rule, rule_key, said, message, message_id, said_at, kwant_id, created_at) \
+                     SELECT ?1, t.id, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10 FROM teams t WHERE t.id = ?2",
                 )
                 .bind(&id)
                 .bind(new.team_id)
                 .bind(new.rule)
                 .bind(new.key)
                 .bind(new.said)
+                .bind(new.message)
                 .bind(new.message_id)
                 .bind(new.said_at)
                 .bind(new.kwant_id)
@@ -307,7 +314,7 @@ mod tests {
     }
 
     fn rule<'a>(words: &'a str, message: &'a str, minutes_ago: i64) -> NewRule<'a> {
-        NewRule { team_id: "tr-team", rule: words, key: words, said: words, message_id: message, said_at: Utc::now() - Duration::minutes(minutes_ago), kwant_id: "tr-finn" }
+        NewRule { team_id: "tr-team", rule: words, key: words, said: words, message: "", message_id: message, said_at: Utc::now() - Duration::minutes(minutes_ago), kwant_id: "tr-finn" }
     }
 
     async fn save(db: &Database, words: &str, message: &str, minutes_ago: i64) -> (TeamRule, Message) {

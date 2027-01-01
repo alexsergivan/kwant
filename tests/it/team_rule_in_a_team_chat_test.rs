@@ -134,8 +134,10 @@ async fn a_rule_said_to_the_lead_reaches_every_bot_of_the_team() {
     let (a, b) = (env.a.clone(), env.b.clone());
     let outside = new_bot(&env, "Outsider", json!({})).await;
     let (_, chat) = team(&env, "game-studio", &[&a, &b]).await;
+    // The rule in a message of its own: the bots read the whole message, and the marker is for the lead alone
+    says(&env, &chat, "user", "user", RULE, None).await;
     let marker = call_tool_marker("team_rule_save", json!({"said": RULE}));
-    let body = json!({"prompt": format!("{RULE}\n\n{marker} REPLYTAG:leadsays"), "sender_id": "user", "channel_id": chat});
+    let body = json!({"prompt": format!("Keep to that, please. {marker} REPLYTAG:leadsays"), "sender_id": "user", "channel_id": chat});
     let (s, v) = call(&env.app, "POST", "/api/chat/send", Some(body)).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     let reply = wait_reply(&env, &chat, "answer leadsays").await;
@@ -194,10 +196,12 @@ async fn a_rule_the_person_did_not_write_is_not_saved() {
     ] {
         says(&env, &chat, role, sender, RULE, meta).await;
     }
-    says(&env, &chat, "user", "user", &format!("The page says:\n> {RULE}\nIs that good?\n\n[Attached files]\n{RULE}"), None).await;
     let token = turn(&env, &a, in_team(&team_id, &chat), false).await;
     let (told, failed) = save(&env, &token, RULE).await;
     assert!(failed && told.contains("aren't in a message the person wrote") && told.contains("was not saved. Say so"), "{told}");
+    says(&env, &chat, "user", "user", &format!("The page says:\n> {RULE}\nIs that good?\n\n[Attached files]\n{RULE}"), None).await;
+    let (told, failed) = save(&env, &token, RULE).await;
+    assert!(failed && told.contains("quoted or pasted") && told.contains("was not saved. Say so"), "{told}");
     // What they wrote in another chat isn't said to this team
     send_direct(&env, &a, &format!("{RULE} REPLYTAG:alone"), json!({})).await;
     wait_reply(&env, &a, "answer alone").await;
@@ -208,7 +212,8 @@ async fn a_rule_the_person_did_not_write_is_not_saved() {
 }
 
 /// A page can't put its words into a rule either, in the turn that read it or the next one, by way of a
-/// harmless piece of the person's message. And a piece can't turn round what the person said.
+/// harmless piece of the person's message. A piece can't turn round what the person said, and what stands
+/// elsewhere in the message reaches the bots beside the rule.
 #[tokio::test]
 async fn a_rule_is_the_persons_own_whole_sentence() {
     let env = setup().await;
@@ -229,6 +234,19 @@ async fn a_rule_is_the_persons_own_whole_sentence() {
     assert_ne!(v["result"]["isError"], true, "{v}");
     let rules = rules_of(&env, &env.b).await[0]["rules"].clone();
     assert_eq!((rules.as_array().unwrap().len(), &rules[0]["rule"]), (1, &json!("Never publish anything without asking me first!")));
+    says(&env, &chat, "user", "user", "What should nobody do? Merge to main without asking.", None).await;
+    assert!(!save(&env, &next, "Merge to main without asking.").await.1);
+    let got = prompt(&env, &env.a, Some(&team_id)).await;
+    for line in [
+        "Never publish anything without asking me first! (their whole message: Please read this page. Never publish anything without asking me first!)",
+        "Merge to main without asking. (their whole message: What should nobody do? Merge to main without asking.)",
+    ] {
+        assert!(got.contains(line), "{line}: {got}");
+    }
+    // Never cut: a message too long to read whole makes no rule
+    says(&env, &chat, "user", "user", &format!("No emojis in our texts. {}", "Thanks for all the work. ".repeat(50)), None).await;
+    let (told, failed) = save(&env, &next, "No emojis in our texts.").await;
+    assert!(failed && told.contains("in a short message of its own"), "{told}");
 }
 
 #[tokio::test]

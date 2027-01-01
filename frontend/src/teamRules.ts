@@ -54,9 +54,6 @@ export function onDay(at: string, now: number): string {
   return Number.isNaN(t) ? '' : `on ${day(t, Math.abs(now - t) >= 300 * 86_400_000)}`;
 }
 
-/** The rule as a whole sentence, for words that follow it. */
-export const sentence = (rule: string): string => (/[.!?…。！？]$/.test(rule) ? rule : `${rule}.`);
-
 /** The bot whose Memory tab shows a rule: the one that saved it, or the lead once that one is gone or left the team. */
 export function botForRule(meta: Pick<TeamRuleMeta, 'kwant_id' | 'team_id'>, teams: { id: string; lead_kwant_id: string; member_kwants: string[] }[]): string {
   const team = teams.find((t) => t.id === meta.team_id);

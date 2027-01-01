@@ -235,7 +235,9 @@ When the person gives a team a lasting rule in its chat ("from now on finished u
 that answers saves it with `team_rule_save`, and every bot of the team has it in its prompt from its next turn. The bot
 only names the place: the rule is always the person's own whole sentence (or a short list with the line above it) from a
 message they wrote in that chat. So a page, a file, a tool, another bot, an outside person or a routine can't word one. A
-choice tapped on a card and lines the person quoted don't count either. The chat shows one line with Undo, and the Memory
+choice tapped on a card and lines the person quoted don't count either. Where the person wrote more than the rule, the bots
+read the whole message beside it, because what stands around a sentence can turn it into the opposite; a message over 1,000
+characters makes no rule, and the bot asks for a short one. The chat shows one line with Undo, and the Memory
 tab lists the team's rules with Remove; after either, the bots are told that it no longer counts, and nothing the person
 wrote before that makes a rule any more.
 
