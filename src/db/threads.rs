@@ -282,6 +282,11 @@ fn asked_for_it(asked_at: &str) -> String {
     )
 }
 
+/// Open, waiting for no other delegation and not for a usage limit to reset (see
+/// [`Database::left_open_delegations`]).
+const LEFT_OPEN: &str = "status IN ('queued', 'running') AND after_delegation_id IS NULL AND id NOT IN \
+     (SELECT delegation_id FROM parked_turns WHERE status = 'pending' AND delegation_id IS NOT NULL)";
+
 impl Database {
     /// Additive: thread and meta columns on messages, and the two tables. An old binary never
     /// shows thread messages (they have no channel or direct chat) and ignores the rest.
@@ -1248,34 +1253,35 @@ impl Database {
         Ok(due)
     }
 
+    /// The open delegations that wait for no other one. Read before kwnt starts any work: the ones a
+    /// kwnt that stopped left behind (see [`Self::restart_left_open`]).
+    /// One waiting out a usage limit (a parked turn) is left alone: its retry restarts it.
+    pub async fn left_open_delegations(&self) -> Result<Vec<Delegation>, DbError> {
+        Ok(sqlx::query_as::<_, Delegation>(&format!("SELECT * FROM delegations WHERE {LEFT_OPEN}")).fetch_all(&self.pool).await?)
+    }
+
+    /// [`Self::restart_left_open`] for all that are open now.
+    pub async fn restart_open_delegations(&self) -> Result<(Vec<Delegation>, Vec<Delegation>), DbError> {
+        self.restart_left_open(self.left_open_delegations().await?).await
+    }
+
     /// Delegations left open by a kwnt that stopped. Each is restarted once: the first time it's
     /// queued again (returned in `.0`); one cut short a second time becomes `interrupted` (`.1`).
-    /// One waiting out a usage limit (a parked turn) is left alone: its retry restarts it.
-    pub async fn restart_open_delegations(&self) -> Result<(Vec<Delegation>, Vec<Delegation>), DbError> {
-        let open = sqlx::query_as::<_, Delegation>(
-            "SELECT * FROM delegations WHERE status IN ('queued', 'running') AND after_delegation_id IS NULL AND id NOT IN \
-             (SELECT delegation_id FROM parked_turns WHERE status = 'pending' AND delegation_id IS NOT NULL)",
-        )
-        .fetch_all(&self.pool)
-        .await?;
+    /// One that isn't left open any more since it was read stays as it is, in neither: the person stopped
+    /// it, or it was sent back and waits out a usage limit.
+    pub async fn restart_left_open(&self, left: Vec<Delegation>) -> Result<(Vec<Delegation>, Vec<Delegation>), DbError> {
+        let queue = format!("UPDATE delegations SET status = 'queued', retries = retries + 1, started_at = NULL WHERE id = ? AND {LEFT_OPEN}");
+        let end = format!(
+            "UPDATE delegations SET status = 'interrupted', error = 'kwant stopped before the task finished', ended_at = ? WHERE id = ? AND {LEFT_OPEN}"
+        );
         let (mut again, mut cut) = (Vec::new(), Vec::new());
-        for d in open {
-            if d.retries < 1 {
-                sqlx::query("UPDATE delegations SET status = 'queued', retries = retries + 1, started_at = NULL WHERE id = ?")
-                    .bind(&d.id)
-                    .execute(&self.pool)
-                    .await?;
-                again.push(d);
-            } else {
-                sqlx::query(
-                    "UPDATE delegations SET status = 'interrupted', error = 'kwant stopped before the task finished', ended_at = ? WHERE id = ?",
-                )
-                .bind(Utc::now())
-                .bind(&d.id)
-                .execute(&self.pool)
-                .await?;
-                cut.push(d);
+        for d in left {
+            let first = d.retries < 1;
+            let update = if first { sqlx::query(&queue) } else { sqlx::query(&end).bind(Utc::now()) };
+            if update.bind(&d.id).execute(&self.pool).await?.rows_affected() == 0 {
+                continue;
             }
+            if first { again.push(d) } else { cut.push(d) }
         }
         Ok((again, cut))
     }

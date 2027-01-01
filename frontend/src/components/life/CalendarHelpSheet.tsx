@@ -141,7 +141,7 @@ export function CalendarHelpSheet({ phone, onClose, start = 'google' }: { phone:
               tabIndex={app === a ? 0 : -1}
               onClick={() => setApp(a)}
               onKeyDown={(e) => onTabKey(e, i)}
-              className={`min-h-[44px] rounded-[var(--kw-r-sm)] text-ui font-semibold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus ${
+              className={`min-h-[44px] rounded-[var(--kw-r-sm)] text-ui font-semibold transition-colors kw-focus ${
                 app === a ? 'bg-accent text-on-accent' : 'text-ink2 hover:text-ink'
               }`}
             >
