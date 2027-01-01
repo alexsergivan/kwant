@@ -4,6 +4,10 @@
 //! `<name>.next` for the turn kwnt starts for the next step after a `Done:`) and
 //! saves every argument of every call, the system prompt included, as
 //! `$KWNT_TEST_PROMPTS/<name>-<ns>`. Its own test binary: it changes PATH.
+//!
+//! A file whose first line is `WAIT:<path>` answers with the rest once `<path>` is there; with
+//! `LIMIT:<path>` the first call hits a usage limit (and makes `<path>`), later ones answer.
+//! `<name>.decide` is the second go of a held reply.
 
 #[path = "common/exe.rs"]
 mod exe;
@@ -42,6 +46,7 @@ me=$(printf '%s\n' "$@" | sed -n 's/.*You are \([A-Za-z0-9]*\), .*/\1/p' | head 
 printf '%s\n' "$@" > "$KWNT_TEST_PROMPTS/$me-$(date +%s%N)"
 file="$KWNT_TEST_BEHAVE/$me"
 case "$last" in
+  *"[Decide first]"*) [ -f "$file.decide" ] && file="$file.decide" ;;
   *"as one numbered list"*) [ -f "$file.list" ] && file="$file.list" ;;
   *"finished the task you delegated"*|*"tasks you delegated have ended"*) [ -f "$file.resume" ] && file="$file.resume" ;;
   *"step is next"*) [ -f "$file.next" ] && file="$file.next" ;;
@@ -57,6 +62,14 @@ case "$first" in
     release="${first#WAIT:}"
     i=0
     while [ ! -f "$release" ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done
+    out=$(tail -n +2 "$file" | sed -e ':a' -e 'N' -e '$!ba' -e 's/\n/\\n/g') ;;
+  LIMIT:*)
+    hit="${first#LIMIT:}"
+    if [ ! -f "$hit" ]; then
+      : > "$hit"
+      echo '{"type":"result","is_error":true,"num_turns":1,"result":"Claude AI usage limit reached|'$(($(date +%s) + 2))'"}'
+      exit 1
+    fi
     out=$(tail -n +2 "$file" | sed -e ':a' -e 'N' -e '$!ba' -e 's/\n/\\n/g') ;;
   *) out=$(sed -e ':a' -e 'N' -e '$!ba' -e 's/\n/\\n/g' "$file") ;;
 esac
@@ -139,21 +152,20 @@ async fn setup() -> Env {
     db.set_setting("mission_board", "false").await.unwrap();
     // These chains predate keep-going turns; a stalled lead isn't nudged here.
     db.set_setting("keep_going_turns", "0").await.unwrap();
+    let state = state_of(&data, db);
+    Env { app: create_router(state.clone()), state, data, _tmp: tmp }
+}
+
+fn state_of(data: &std::path::Path, db: Database) -> AppState {
     // Laya is unreachable: turns use the kwant's preferred model, the fake claude
     let config = Config {
-        data_dir: data.clone(),
+        data_dir: data.to_path_buf(),
         laya_url: "http://127.0.0.1:9".into(),
         browser_cdp_url: Some("http://127.0.0.1:9".into()),
         ..Config::default()
     };
-    let state = AppState::new(
-        config.clone(),
-        db,
-        ToolRunner::new(data.join("workspace")),
-        PermissionBroker::new(),
-        LayaRouter::new(config.laya_url.clone()),
-    );
-    Env { app: create_router(state.clone()), state, data, _tmp: tmp }
+    let laya = LayaRouter::new(config.laya_url.clone());
+    AppState::new(config, db, ToolRunner::new(data.join("workspace")), PermissionBroker::new(), laya)
 }
 
 async fn add_bot(env: &Env, name: &str, title: &str) -> String {
@@ -1432,6 +1444,402 @@ async fn the_leads_recap_after_a_handoff_finishes_no_step() {
     let c = &changes(&env, &team_id).await[0];
     assert_eq!(statuses(c), spec_kit(2, "now"), "Specify done by its bot, Clarify still now after the lead's recap: {c}");
     assert!(c["closed_at"].is_null(), "the recap doesn't end the change: {c}");
+}
+
+// ── held-results-turn-keeps-its-mark ───────────────────────────────────────────
+
+/// Spec Kit, before_build, Specify now: the lead `Hr<n>` hands the spec to the Product Manager
+/// (`HrPm<n>`), who reports `spec` without a `Done:`, so Specify stays now. The lead's turn with that
+/// result says `resume`. Returns the team, its channel and the lead's id.
+async fn spec_handed_on(env: &Env, n: &str, spec: &str, resume: &str) -> (String, String, String) {
+    let (lead, pm, be) = (format!("Hr{n}"), format!("HrPm{n}"), format!("HrBe{n}"));
+    let (team_id, channel, ids) = team(env, &format!("held-{n}"), &[(&lead, "Tech Lead"), (&pm, "Product Manager"), (&be, "Backend Engineer")]).await;
+    env.state.db.set_team_framework(&team_id, Some("spec-kit"), Some("before_build")).await.unwrap();
+    spec_kit_change_at(env, &team_id, &channel, &ids[0], "before_build", 1).await;
+    behave(&lead, &format!("@{pm} please write the spec for the boat page."));
+    behave(&pm, spec);
+    behave(&format!("{lead}.resume"), resume);
+    say_in(env, &channel, &format!("@{lead} go on with the spec")).await;
+    (team_id, channel, ids[0].clone())
+}
+
+/// How many turns `name` got with its hand-offs' results.
+fn results_turns(name: &str) -> usize {
+    prompts_of(name).iter().filter(|p| p.contains("finished the task you delegated")).count()
+}
+
+/// The one turn that waits in `env`.
+async fn waiting_turn(env: &Env, reason: &str) -> kwnt::db::parked::ParkedTurn {
+    let waits = || async { env.state.db.list_parked().await.unwrap().into_iter().filter(|p| p.status == "pending").collect::<Vec<_>>() };
+    wait_for("the turn to wait", || async { !waits().await.is_empty() }).await;
+    let rows = waits().await;
+    assert_eq!(rows.iter().map(|p| p.reason.as_str()).collect::<Vec<_>>(), [reason], "{rows:?}");
+    rows[0].clone()
+}
+
+/// The lead's results turn that waited runs now and says "Done: the spec is written.": that recaps the
+/// teammate's work, so Specify is still now and the change still open.
+async fn the_held_recap_finishes_no_step(env: &Env, n: &str, team_id: &str, channel: &str) {
+    let lead = format!("Hr{n}");
+    let before = prompts_of(&lead).len();
+    let soon = chrono::Utc::now() + chrono::Duration::minutes(10);
+    assert_eq!(kwnt::server::parked::run_due(&env.state, soon).await, 1, "the turn that waited runs");
+    wait_for("the lead's turn after the wait", || async { prompts_of(&lead).len() > before }).await;
+    settle(env, channel).await;
+    let said = messages(env, channel).await;
+    assert!(said.iter().rfind(|m| m.sender_role == "kwant").is_some_and(|m| m.text.contains("Done: the spec is written.")), "{said:?}");
+    let c = &changes(env, team_id).await[0];
+    assert_eq!(statuses(c), spec_kit(1, "now"), "the lead's recap finishes no step after a wait either: {c}");
+    assert!(c["closed_at"].is_null(), "nor does it end the change: {c}");
+}
+
+/// The id of the lead's turn with the results, which its fake keeps running.
+async fn running_results_turn(env: &Env, n: &str, lead_id: &str, channel: &str) -> String {
+    let lead = format!("Hr{n}");
+    wait_for("the lead's turn with the results", || async { results_turns(&lead) == 1 }).await;
+    let turns = env.state.turns.active_turns();
+    turns.into_iter().find(|t| t.kwant_id == lead_id && t.context_id == channel).expect("the lead's turn runs").turn_id
+}
+
+/// A usage limit stops the lead's results turn, and kwant itself restarts before the limit is over.
+#[tokio::test]
+async fn a_results_turn_a_limit_held_still_finishes_no_step() {
+    let env = setup().await;
+    let hit = env.data.join("limit-hit");
+    let (team_id, channel, _) =
+        spec_handed_on(&env, "1", "The spec is in the thread.", &format!("LIMIT:{}\nHrPm1 wrote it.\nDone: the spec is written.", hit.display())).await;
+    let row = waiting_turn(&env, "usage_limit").await;
+    settle(&env, &channel).await;
+    let over = (row.retry_at - chrono::Utc::now()).to_std().unwrap_or_default() + Duration::from_millis(1200);
+    tokio::time::sleep(over).await;
+
+    let state = state_of(&env.data, Database::init(&env.data).await.unwrap());
+    let restarted = Env { app: create_router(state.clone()), state, data: env.data.clone(), _tmp: tempfile::tempdir().unwrap() };
+    the_held_recap_finishes_no_step(&restarted, "1", &team_id, &channel).await;
+}
+
+/// The lead's monthly budget is used up while its teammate works.
+#[tokio::test]
+async fn a_results_turn_a_budget_held_still_finishes_no_step() {
+    let env = setup().await;
+    let release = env.data.join("spec-written");
+    let (team_id, channel, lead) =
+        spec_handed_on(&env, "2", &format!("WAIT:{}\nThe spec is in the thread.", release.display()), "HrPm2 wrote it.\nDone: the spec is written.").await;
+    wait_for("HrPm2's turn", || async { !prompts_of("HrPm2").is_empty() }).await;
+    set_budget(&env, &lead, 1000).await;
+    kwnt::server::bot_budget::book(&env.state, &lead, 1000, 0.0, true).await;
+    std::fs::write(&release, "").unwrap();
+    waiting_turn(&env, "bot_budget").await;
+    settle(&env, &channel).await;
+
+    set_budget(&env, &lead, 1_000_000).await;
+    the_held_recap_finishes_no_step(&env, "2", &team_id, &channel).await;
+}
+
+async fn set_budget(env: &Env, bot: &str, tokens: u64) {
+    let (s, v) = call(&env.app, "POST", &format!("/api/kwants/{bot}/budget"), Some(json!({"budget_tokens": tokens}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+}
+
+/// kwant restarts in the middle of the lead's results turn.
+#[tokio::test]
+async fn a_results_turn_a_restart_cut_off_still_finishes_no_step() {
+    let env = setup().await;
+    let release = env.data.join("go-on");
+    let resume = format!("WAIT:{}\nHrPm3 wrote it.\nDone: the spec is written.", release.display());
+    let (team_id, channel, lead) = spec_handed_on(&env, "3", "The spec is in the thread.", &resume).await;
+    let turn = running_results_turn(&env, "3", &lead, &channel).await;
+    let record = env.state.db.running_turn(&turn).await.unwrap().expect("what a restart finds of the turn");
+    std::fs::write(&release, "").unwrap();
+    settle(&env, &channel).await;
+
+    let _ = env.state.db.take_running_turns().await;
+    env.state.db.add_running_turn(&record).await.unwrap();
+    assert_eq!(kwnt::server::routes::interrupt_running_turns(&env.state).await, 1);
+    waiting_turn(&env, "restart").await;
+    the_held_recap_finishes_no_step(&env, "3", &team_id, &channel).await;
+}
+
+/// The lead's results turn ends on a browser step the busy browser refused.
+#[tokio::test]
+async fn a_results_turn_a_busy_browser_held_still_finishes_no_step() {
+    let env = setup().await;
+    let release = env.data.join("go-on");
+    let resume = format!("WAIT:{}\nHrPm4 wrote it.\nDone: the spec is written.", release.display());
+    let (team_id, channel, lead) = spec_handed_on(&env, "4", "The spec is in the thread.", &resume).await;
+    let turn = running_results_turn(&env, "4", &lead, &channel).await;
+    kwnt::server::busy_retry::note(&turn, "browser_act", &json!({"action": "scroll"}), true);
+    std::fs::write(&release, "").unwrap();
+    waiting_turn(&env, "browser_busy_1").await;
+    settle(&env, &channel).await;
+    the_held_recap_finishes_no_step(&env, "4", &team_id, &channel).await;
+}
+
+/// The lead's results turn ends by asking the person to pick, so it is decided first, and that second go
+/// hits a usage limit.
+#[tokio::test]
+async fn a_results_turns_second_go_a_limit_held_still_finishes_no_step() {
+    let env = setup().await;
+    let hit = env.data.join("limit-hit");
+    behave("Hr6.decide", &format!("LIMIT:{}\nI went with the short one.\nDone: the spec is written.", hit.display()));
+    let ask = "HrPm6 wrote three versions.\n\nTwo decisions for you:\n1. A, B or C?\n2. Short or long?";
+    let (team_id, channel, _) = spec_handed_on(&env, "6", "The spec is in the thread.", ask).await;
+    let row = waiting_turn(&env, "usage_limit").await;
+    assert!(row.prompt.contains("[Decide first]"), "it is the second go that waits: {}", row.prompt);
+    settle(&env, &channel).await;
+    let over = (row.retry_at - chrono::Utc::now()).to_std().unwrap_or_default() + Duration::from_millis(1200);
+    tokio::time::sleep(over).await;
+    the_held_recap_finishes_no_step(&env, "6", &team_id, &channel).await;
+}
+
+/// The person's own message waited: the lead's `Done:` to it finishes the step, as without the wait.
+#[tokio::test]
+async fn the_persons_own_message_a_limit_held_still_finishes_the_step() {
+    let env = setup().await;
+    let (team_id, channel, ids) = team(&env, "held-5", &[("Hr5", "Tech Lead"), ("HrBe5", "Backend Engineer"), ("HrQa5", "QA & Test Engineer")]).await;
+    env.state.db.set_team_framework(&team_id, Some("spec-kit"), Some("never")).await.unwrap();
+    spec_kit_change_at(&env, &team_id, &channel, &ids[0], "never", 4).await;
+    let hit = env.data.join("limit-hit");
+    // #1784: the turn kwnt starts for the next step by itself says no `Done:` and hands nothing on
+    for bot in ["Hr5", "HrBe5", "HrQa5"] {
+        behave(&format!("{bot}.next"), "On the next step now.");
+    }
+    behave("Hr5", &format!("LIMIT:{}\nChecklist written.\nDone: the checklist is written.", hit.display()));
+    say_in(&env, &channel, "@Hr5 where are we?").await;
+    let row = waiting_turn(&env, "usage_limit").await;
+    settle(&env, &channel).await;
+    assert_eq!(statuses(&changes(&env, &team_id).await[0]), spec_kit(4, "now"), "nothing moves while it waits");
+    let over = (row.retry_at - chrono::Utc::now()).to_std().unwrap_or_default() + Duration::from_millis(1200);
+    tokio::time::sleep(over).await;
+
+    assert_eq!(kwnt::server::parked::run_due(&env.state, chrono::Utc::now() + chrono::Duration::minutes(10)).await, 1);
+    wait_for("the lead's turn after the wait", || async { prompts_of("Hr5").len() >= 2 }).await;
+    settle(&env, &channel).await;
+    let c = &changes(&env, &team_id).await[0];
+    assert_eq!(statuses(c), spec_kit(5, "now"), "{c}");
+    assert!(c["closed_at"].is_null(), "{c}");
+}
+
+// ── a-lead-hands-on-after-a-wait ────────────────────────────────────────────────────────────
+
+/// The hand-offs the lead `lead_id` started, oldest first.
+async fn handed_on_by(env: &Env, lead_id: &str) -> Vec<kwnt::db::threads::Delegation> {
+    let mut all = env.state.db.list_delegations(Some(lead_id), None, 20).await.unwrap();
+    all.sort_by_key(|d| d.created_at);
+    all
+}
+
+/// A team without a Framework: the lead `Ho<n>` and `HoBen<n>`, who answers "Built.". Returns the
+/// channel and the lead's id.
+async fn lead_and_ben(env: &Env, n: &str) -> (String, String) {
+    let (lead, ben) = (format!("Ho{n}"), format!("HoBen{n}"));
+    let (_, channel, ids) = team(env, &format!("hands-on-{n}"), &[(&lead, "Team Lead"), (&ben, "Web Developer")]).await;
+    behave(&ben, "Built.");
+    behave(&format!("{lead}.resume"), "The page is up.");
+    (channel, ids[0].clone())
+}
+
+/// Runs what waits in `env` now.
+async fn run_what_waits(env: &Env) {
+    let soon = chrono::Utc::now() + chrono::Duration::minutes(10);
+    assert_eq!(kwnt::server::parked::run_due(&env.state, soon).await, 1, "the turn that waited runs");
+}
+
+/// The lead's turn that waited runs now and says "@HoBen<n> please build it.": Ben gets that once,
+/// with the person's own words and without what kwant wrote around them, and the lead hears of it.
+async fn ben_gets_it_once(env: &Env, n: &str, channel: &str, lead_id: &str) {
+    assert!(handed_on_by(env, lead_id).await.is_empty(), "nobody starts while it waits");
+    run_what_waits(env).await;
+    wait_for("the hand-off to Ben", || async { !handed_on_by(env, lead_id).await.is_empty() }).await;
+    wait_for("the lead's turn with Ben's result", || async { lead_resumed(&format!("Ho{n}")) }).await;
+    settle(env, channel).await;
+    let tasks: Vec<String> = handed_on_by(env, lead_id).await.into_iter().map(|d| d.task).collect();
+    assert_eq!(tasks.len(), 1, "Ben starts once: {tasks:?}");
+    assert!(tasks[0].starts_with("The user asked in the team channel:\n@Ho") && tasks[0].contains("we need a page for the boat"), "{}", tasks[0]);
+    assert!(tasks[0].contains("please build it") && !tasks[0].contains("[kwnt "), "{}", tasks[0]);
+    assert_eq!(prompts_of(&format!("HoBen{n}")).len(), 1);
+}
+
+/// Waits until the usage limit `row` waits for is over.
+async fn limit_over(row: &kwnt::db::parked::ParkedTurn) {
+    let over = (row.retry_at - chrono::Utc::now()).to_std().unwrap_or_default() + Duration::from_millis(1200);
+    tokio::time::sleep(over).await;
+}
+
+#[tokio::test]
+async fn a_lead_hands_on_after_a_usage_limit() {
+    let env = setup().await;
+    let (channel, lead) = lead_and_ben(&env, "1").await;
+    behave("Ho1", &format!("LIMIT:{}\n@HoBen1 please build it.", env.data.join("limit-hit").display()));
+    say_in(&env, &channel, "@Ho1 we need a page for the boat").await;
+    let row = waiting_turn(&env, "usage_limit").await;
+    settle(&env, &channel).await;
+    limit_over(&row).await;
+    ben_gets_it_once(&env, "1", &channel, &lead).await;
+}
+
+#[tokio::test]
+async fn a_lead_hands_on_after_its_budget() {
+    let env = setup().await;
+    let (channel, lead) = lead_and_ben(&env, "2").await;
+    behave("Ho2", "@HoBen2 please build it.");
+    set_budget(&env, &lead, 1000).await;
+    kwnt::server::bot_budget::book(&env.state, &lead, 1000, 0.0, true).await;
+    say_in(&env, &channel, "@Ho2 we need a page for the boat").await;
+    waiting_turn(&env, "bot_budget").await;
+    settle(&env, &channel).await;
+    set_budget(&env, &lead, 1_000_000).await;
+    ben_gets_it_once(&env, "2", &channel, &lead).await;
+}
+
+#[tokio::test]
+async fn a_lead_hands_on_after_a_restart() {
+    let env = setup().await;
+    let (channel, lead) = lead_and_ben(&env, "3").await;
+    let release = env.data.join("go-on");
+    behave("Ho3", &format!("WAIT:{}\n@HoBen3 please build it.", release.display()));
+    say_in(&env, &channel, "@Ho3 we need a page for the boat").await;
+    wait_for("the lead's turn", || async { !prompts_of("Ho3").is_empty() }).await;
+    let turn = env.state.turns.active_turns().into_iter().find(|t| t.kwant_id == lead).expect("the lead's turn runs").turn_id;
+    let record = env.state.db.running_turn(&turn).await.unwrap().expect("what a restart finds of the turn");
+    env.state.turns.cancel(Some(&channel));
+    settle(&env, &channel).await;
+    std::fs::write(&release, "").unwrap();
+
+    let _ = env.state.db.take_running_turns().await;
+    env.state.db.add_running_turn(&record).await.unwrap();
+    let state = state_of(&env.data, Database::init(&env.data).await.unwrap());
+    let restarted = Env { app: create_router(state.clone()), state, data: env.data.clone(), _tmp: tempfile::tempdir().unwrap() };
+    assert_eq!(kwnt::server::routes::interrupt_running_turns(&restarted.state).await, 1);
+    waiting_turn(&restarted, "restart").await;
+    ben_gets_it_once(&restarted, "3", &channel, &lead).await;
+}
+
+/// The reply that ended on the busy step already handed work to Ben, who is on it. The run after the
+/// wait says the same again: Ben still starts once.
+#[tokio::test]
+async fn a_busy_browsers_second_run_starts_nobody_twice() {
+    let env = setup().await;
+    let (channel, lead) = lead_and_ben(&env, "4").await;
+    let (go_on, built) = (env.data.join("go-on"), env.data.join("built"));
+    behave("Ho4", &format!("WAIT:{}\n@HoBen4 please build it.", go_on.display()));
+    behave("HoBen4", &format!("WAIT:{}\nBuilt.", built.display()));
+    say_in(&env, &channel, "@Ho4 we need a page for the boat").await;
+    wait_for("the lead's turn", || async { !prompts_of("Ho4").is_empty() }).await;
+    let turn = env.state.turns.active_turns().into_iter().find(|t| t.kwant_id == lead).expect("the lead's turn runs").turn_id;
+    kwnt::server::busy_retry::note(&turn, "browser_act", &json!({"action": "scroll"}), true);
+    std::fs::write(&go_on, "").unwrap();
+    waiting_turn(&env, "browser_busy_1").await;
+    wait_for("Ben's turn", || async { !prompts_of("HoBen4").is_empty() }).await;
+    wait_for("the first reply's work to end", || async { !env.state.turns.has_job(&channel) }).await;
+
+    run_what_waits(&env).await;
+    wait_for("the lead's second run", || async { prompts_of("Ho4").len() == 2 }).await;
+    wait_for("the second run to end", || async { !env.state.turns.has_job(&channel) }).await;
+    std::fs::write(&built, "").unwrap();
+    wait_for("the lead's turn with Ben's result", || async { lead_resumed("Ho4") }).await;
+    settle(&env, &channel).await;
+    assert_eq!(handed_on_by(&env, &lead).await.len(), 1);
+    assert_eq!(prompts_of("HoBen4").len(), 1);
+}
+
+/// The lead's reply hands work to Ben and ends by asking the person to pick, so it is decided first. That
+/// second go hits a usage limit: the reply goes out as it was, and Ben starts. When the second go runs
+/// after the wait and names Ben again in other words, he gets no second task.
+#[tokio::test]
+async fn a_second_go_after_a_limit_starts_nobody_twice() {
+    let env = setup().await;
+    let (channel, lead) = lead_and_ben(&env, "8").await;
+    behave("Ho8", "@HoBen8 please build it.\n\nTwo decisions for you:\n1. A, B or C?\n2. Short or long?");
+    behave("Ho8.decide", &format!("LIMIT:{}\n@HoBen8 please build the short one.", env.data.join("limit-hit").display()));
+    // Ben stays on it, so the lead's turn with his result doesn't drop what waits
+    let built = env.data.join("built");
+    behave("HoBen8", &format!("WAIT:{}\nBuilt.", built.display()));
+    say_in(&env, &channel, "@Ho8 we need a page for the boat").await;
+    let second_go = || async { env.state.db.list_parked().await.unwrap().into_iter().find(|p| p.prompt.contains("[Decide first]")) };
+    wait_for("the second go to wait", || async { second_go().await.is_some() }).await;
+    wait_for("the first reply's work to end", || async { !env.state.turns.has_job(&channel) }).await;
+    assert_eq!(handed_on_by(&env, &lead).await.len(), 1, "the reply as it was hands on");
+    limit_over(&second_go().await.unwrap()).await;
+
+    // Ben's own turn may have met the same limit: it runs with the second go, or a moment later
+    let soon = chrono::Utc::now() + chrono::Duration::minutes(10);
+    wait_for("Ben's turn and the second go", || async {
+        kwnt::server::parked::run_due(&env.state, soon).await;
+        prompts_of("Ho8").len() == 3 && !prompts_of("HoBen8").is_empty()
+    })
+    .await;
+    wait_for("the second go to end", || async { !env.state.turns.has_job(&channel) }).await;
+    assert!(messages(&env, &channel).await.iter().any(|m| m.text.contains("please build the short one")), "it ran");
+    std::fs::write(&built, "").unwrap();
+    wait_for("the lead's turn with Ben's result", || async { lead_resumed("Ho8") }).await;
+    settle(&env, &channel).await;
+    assert_eq!(handed_on_by(&env, &lead).await.len(), 1);
+    assert_eq!(prompts_of("HoBen8").len(), 1);
+}
+
+/// The person presses Stop while the lead's turn runs again: nobody starts.
+#[tokio::test]
+async fn a_lead_stopped_in_its_run_after_a_wait_starts_nobody() {
+    let env = setup().await;
+    let (channel, lead) = lead_and_ben(&env, "5").await;
+    behave("Ho5", &format!("LIMIT:{}\n@HoBen5 please build it.", env.data.join("limit-hit").display()));
+    say_in(&env, &channel, "@Ho5 we need a page for the boat").await;
+    let row = waiting_turn(&env, "usage_limit").await;
+    settle(&env, &channel).await;
+    limit_over(&row).await;
+    let release = env.data.join("go-on");
+    behave("Ho5", &format!("WAIT:{}\n@HoBen5 please build it.", release.display()));
+    run_what_waits(&env).await;
+    wait_for("the lead's second run", || async { prompts_of("Ho5").len() == 2 }).await;
+    assert!(env.state.turns.stop(&channel) > 0);
+    std::fs::write(&release, "").unwrap();
+    settle(&env, &channel).await;
+    assert!(handed_on_by(&env, &lead).await.is_empty());
+    assert!(prompts_of("HoBen5").is_empty());
+}
+
+/// The lead's turn with Ben's result waited, and its reply only says who did it: that starts nobody
+/// again, as without the wait.
+#[tokio::test]
+async fn a_held_summary_that_credits_a_teammate_starts_nobody() {
+    let env = setup().await;
+    let (channel, lead) = lead_and_ben(&env, "6").await;
+    behave("Ho6", "@HoBen6 please build it.");
+    behave("Ho6.resume", &format!("LIMIT:{}\n@HoBen6 delivered the page.", env.data.join("limit-hit").display()));
+    say_in(&env, &channel, "@Ho6 we need a page for the boat").await;
+    let row = waiting_turn(&env, "usage_limit").await;
+    settle(&env, &channel).await;
+    limit_over(&row).await;
+    run_what_waits(&env).await;
+    wait_for("the summary", || async { messages(&env, &channel).await.iter().any(|m| m.text.contains("@HoBen6 delivered the page.")) }).await;
+    settle(&env, &channel).await;
+    assert_eq!(handed_on_by(&env, &lead).await.len(), 1);
+    assert_eq!(prompts_of("HoBen6").len(), 1);
+}
+
+/// The lead's `Done:` after the wait finishes the step, and the next one starts by itself.
+#[tokio::test]
+async fn the_next_step_starts_after_a_wait() {
+    let env = setup().await;
+    let bots = ["Ho7", "HoBe7", "HoQa7"];
+    let (team_id, channel, ids) = team(&env, "hands-on-7", &[(bots[0], "Tech Lead"), (bots[1], "Backend Engineer"), (bots[2], "QA & Test Engineer")]).await;
+    env.state.db.set_team_framework(&team_id, Some("spec-kit"), Some("never")).await.unwrap();
+    spec_kit_change_at(&env, &team_id, &channel, &ids[0], "never", 4).await;
+    for bot in bots {
+        behave(&format!("{bot}.next"), "On the next step now.");
+    }
+    behave("Ho7", &format!("LIMIT:{}\nChecklist written.\nDone: the checklist is written.", env.data.join("limit-hit").display()));
+    say_in(&env, &channel, "@Ho7 where are we?").await;
+    let row = waiting_turn(&env, "usage_limit").await;
+    settle(&env, &channel).await;
+    limit_over(&row).await;
+    run_what_waits(&env).await;
+    let next = || bots.iter().flat_map(|b| prompts_of(b)).filter(|p| p.contains(kwnt::server::stage_engine::NEXT_STEP)).count();
+    wait_for("the next step's turn", || async { next() > 0 }).await;
+    settle(&env, &channel).await;
+    assert_eq!(next(), 1, "it starts once");
+    assert_eq!(statuses(&changes(&env, &team_id).await[0]), spec_kit(5, "now"));
 }
 
 // ── framework-runs-itself ───────────────────────────────────────────────────────────────────

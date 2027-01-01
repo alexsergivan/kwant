@@ -233,23 +233,6 @@ pub fn checks(f: &Facts, p: Platform) -> Vec<Check> {
         .optional_if(vm.0 == Status::Ok),
     );
 
-    out.push(match p {
-        Platform::Docker => Check::new(
-            "kwant shell",
-            Status::Skip,
-            "kwant's own execute_shell needs Docker on the host; inside the container bots use their CLI's shell tools",
-            None,
-        ),
-        _ if f.docker => Check::new("kwant shell", Status::Ok, "Docker runs kwant's execute_shell containers", None),
-        _ => Check::new(
-            "kwant shell",
-            Status::Warn,
-            "no Docker: kwant's execute_shell is off in VM mode (the CLIs' own shell tools still work)",
-            Some(vm_fix(p).into()),
-        )
-        .optional_if(true),
-    });
-
     out.extend(proxy_check(&f.proxy));
 
     let mut ready = 0;
@@ -700,7 +683,7 @@ mod tests {
             let counted: Vec<&str> =
                 cs.iter().filter(|c| c.status == Status::Warn && !c.optional).map(|c| c.name.as_str()).collect();
             assert_eq!(counted, vec!["claude", "AI account"], "{p:?}");
-            for name in ["Browser (VM)", "kwant shell", "codex", "grok"] {
+            for name in ["Browser (VM)", "codex", "grok"] {
                 assert!(by_name(&cs, name).optional, "{name}");
             }
             let out = render(&cs, p);
