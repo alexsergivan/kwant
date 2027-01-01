@@ -41,9 +41,9 @@ pub(super) struct Steps {
     kept: RefCell<Vec<String>>,
     /// A `cd` went where kwant can't follow, so [`Ctx::cwd`] isn't the folder anymore.
     lost: Cell<bool>,
-    /// The second reading of a line, from where the shell is ([`Moves::stays`]), and whether it needs one.
-    pub(super) stays: bool,
-    pub(super) parted: Cell<bool>,
+    /// Which reading of the line this is, and which others it needs.
+    pub(super) reading: Reading,
+    pub(super) needs: Cell<Needs>,
 }
 
 /// A part that asks: noted when the parts are being listed (and the walk goes on, so that every
@@ -71,8 +71,8 @@ fn beyond_with(command: &str, places: &Places, light: bool, floored: &dyn Fn() -
     let read = |judge: &dyn Fn(&Steps) -> Verdict| {
         let mut steps = Steps::new(floored());
         let _ = noted(judge(&steps), Some(&steps));
-        if steps.parted.get() {
-            steps = Steps { stays: true, also: steps.also, ..Steps::new(floored()) };
+        for reading in steps.needs.get().readings() {
+            steps = Steps { reading, also: steps.also, ..Steps::new(floored()) };
             let _ = noted(judge(&steps), Some(&steps));
         }
         steps.also.into_inner()
@@ -118,7 +118,7 @@ const RUNS_MORE: &[&str] = &["ssh", "scp", "exec", "run", "shell", "console", "a
 
 impl Steps {
     fn new(floored: Box<Floored>) -> Self {
-        Steps { floored, also: RefCell::default(), set: RefCell::default(), kept: RefCell::default(), lost: Cell::new(false), stays: false, parted: Cell::default() }
+        Steps { floored, also: RefCell::default(), set: RefCell::default(), kept: RefCell::default(), lost: Cell::new(false), reading: Reading::default(), needs: Cell::default() }
     }
 
     fn note(&self, why: String) {
@@ -925,5 +925,16 @@ mod tests {
         let rows = |line: &str| beyond_with(line, &places, true, &|| finder(ALL), &|_: &str, _: u16| None, false);
         assert_eq!(rows("rm -rf build; git push origin main"), Vec::<String>::new());
         assert_eq!(rows("cd ../../workspace & rm -rf build; git push origin main").len(), 1);
+    }
+
+    #[test]
+    fn a_delete_after_a_cd_behind_command_is_not_covered() {
+        for light in [true, false] {
+            for cd in ["command cd ..", "builtin cd ..", "command builtin -- cd .."] {
+                assert_eq!(beyond(&format!("cd app; {cd}; rm -rf ../x; git push origin main"), light).len(), 1, "{cd} (light: {light})");
+                assert_eq!(beyond(&format!("cd app; false || {cd}; rm -rf ../x; git push origin main"), light).len(), 1, "{cd} (light: {light})");
+                assert_eq!(beyond(&format!("cd app; {cd}; rm -rf x; git push origin main"), light), Vec::<String>::new(), "{cd} (light: {light})");
+            }
+        }
     }
 }
