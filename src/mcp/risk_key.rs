@@ -192,17 +192,24 @@ fn shell_key(command: &str, is_kwnt: &dyn Fn(&str) -> bool) -> Option<RiskKey> {
     if program.contains('=') || program.contains('/') || program.starts_with('-') {
         return None;
     }
-    if NEVER.contains(&program) || super::shell_risk::starts_another(&words) || (program == "go" && words.contains(&"run")) {
+    // Judged by its plain name, kept as written: an answer for `git push` doesn't cover `git.exe push`
+    let name = super::shell_risk::plain_name(program);
+    let named: Vec<&str> = [&[name.as_str()], &words[1..]].concat();
+    if NEVER.contains(&name.as_str()) || super::shell_risk::starts_another(&named) || (name == "go" && words.contains(&"run")) {
         return None;
     }
-    if matches!(program, "curl" | "wget") {
+    if matches!(name.as_str(), "curl" | "wget") {
+        // A site's answer has no room for how the program was written
+        if name != program {
+            return None;
+        }
         let urls: Vec<&str> = words[1..].iter().copied().filter(|w| w.contains("://")).collect();
         return match urls.as_slice() {
             [one] => host_of(one, is_kwnt),
             _ => None,
         };
     }
-    if WITH_SUBCOMMAND.contains(&program) {
+    if WITH_SUBCOMMAND.contains(&name.as_str()) {
         let sub = words[1..].iter().find(|w| !w.starts_with('-'))?;
         if !sub.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
             return None;
@@ -332,6 +339,18 @@ mod tests {
         for k in [host, program, app, gh, composio, action, older, odd, floor] {
             let label = k.label();
             assert!(!label.contains("every chat") && !label.contains("routine"), "{label}");
+        }
+    }
+
+    /// A card's answer is kept for the program as it was written, and only where its plain name has one.
+    #[test]
+    fn an_answer_is_kept_for_the_name_as_written() {
+        assert_eq!(bash("git.exe push origin main"), key("program", "git.exe push"));
+        assert_eq!(bash("GIT push origin main"), key("program", "GIT push"));
+        assert_eq!(bash("npm.cmd --silent publish"), key("program", "npm.cmd publish"));
+        assert_eq!(bash("ssh.exe host"), key("program", "ssh.exe"));
+        for command in ["rm.exe -rf x", "RM -rf x", "bash.exe x.sh", "SUDO ls", "npx.cmd something", "git.exe", "go.exe run x.go", "caffeinate.exe mariadb demo", "curl.exe https://example.com/x", "CURL https://example.com/x"] {
+            assert_eq!(bash(command), None, "{command}");
         }
     }
 }

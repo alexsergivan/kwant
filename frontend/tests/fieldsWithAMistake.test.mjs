@@ -4,7 +4,7 @@ import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
 import { findChrome } from './realApp.mjs';
-import { buildRings, countClear, openRings, readRing } from './focusRingsPage.mjs';
+import { buildRings, countClear, hasFocus, openRings, readRing } from './focusRingsPage.mjs';
 import { controlsInSource } from './focusSkeleton.mjs';
 import { PLACES, redBorder, setTheme } from './fieldMistakePlaces.mjs';
 import { FORM } from './repoErrorPlaces.mjs';
@@ -53,7 +53,7 @@ describe('fields with a mistake', { skip, concurrency: 3 }, () => {
         for (const { place, at, go } of places) {
           await go(page);
           await page.locator(`${at}[aria-invalid="true"]`).first().waitFor();
-          assert.ok(await page.evaluate((at) => document.activeElement === document.querySelector(at), at), `${place} has the focus`);
+          await hasFocus(page, at, place);
           for (const theme of ['dark', 'light']) {
             await setTheme(page, theme);
             const { style, offset, cut, color } = await page.evaluate(readRing), violet = await page.evaluate(focusColor);

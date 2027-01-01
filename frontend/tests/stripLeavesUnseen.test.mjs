@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
 import { chromium } from 'playwright-core';
 import { loadBundled } from './bundle.mjs';
+import { holdTimers } from './heldTimers.mjs';
 import { NOW, buildApp, findChrome, openApp, server } from './realApp.mjs';
 
 const ago = (sec) => new Date(NOW - sec * 1000).toISOString();
@@ -126,6 +127,18 @@ describe('in a real browser', { skip, concurrency: 3 }, () => {
       await page.getByRole('button', { name: 'Push anyway', exact: true }).click();
     },
   };
+  /** When the card has moved on, the strip waits a second (HOLD_SETTLE_MS) for the ask to close. From here on the test says
+   *  when that second is over: a slow computer needs longer than that for its next step. Every other timer is the real one. */
+  const ownSecond = async (page) => {
+    const { HOLD_SETTLE_MS } = await loadBundled(`export { HOLD_SETTLE_MS } from './src/askHere';`);
+    assert.equal(HOLD_SETTLE_MS, 1000, 'held here, so only this line notices when it gets too short for the ask to close');
+    await page.evaluate(`window.__second = (${holdTimers})((ms) => ms === ${HOLD_SETTLE_MS}); null`);
+    return {
+      /** The page has the card's news: the second runs, or the strip is there without it. */
+      begun: () => page.waitForFunction(() => window.__second.pending().length || document.querySelector('[data-needs-you-strip]')?.getClientRects().length),
+      over: async () => { await page.evaluate(() => window.__second.run()); await frames(page); },
+    };
+  };
   const answered = (outcome) => ['ApprovalWithdrawn', { id: 'w1', outcome }];
   const closed = ['waiting_updated', { item: { id: 'w1', status: 'closed' } }];
   const cardMoved = ['dev_prepush', { space_id: 'spc_default', id: 'pp_1', kwant_id: 'art', status: 'overridden' }];
@@ -164,12 +177,31 @@ describe('in a real browser', { skip, concurrency: 3 }, () => {
     test(`${size}, a held push: its card moves on before its ask closes, and the strip is never seen`, async (t) => {
       const { page, s, live, card, reply } = await open(t, HELD, { size, ...HOLD });
       await press.push(page);
+      const second = await ownSecond(page);
       Object.assign(s, { waiting: [], push: LET_GO });
       await live(...cardMoved);
       await card();
+      await second.begun();
       await live(...closed);
+      await second.over();
       await reply(json(LET_GO));
       await neverSeen(page);
+    });
+    test(`${size}, a held push: its ask is still open when the second is over, and only then the strip comes`, async (t) => {
+      const { page, s, live, card, reply } = await open(t, HELD, { size, ...HOLD });
+      await press.push(page);
+      const second = await ownSecond(page);
+      s.push = LET_GO;
+      await live(...cardMoved);
+      await card();
+      await second.begun();
+      assert.deepEqual((await recorded(page)).filter((f) => f.strip), [], 'the strip waits for the ask to close');
+      await second.over();
+      await page.locator('[data-needs-you-strip="w1"]').waitFor();
+      await reply(json(LET_GO));
+      await still(page);
+      assert.equal((await strip(page))?.id, 'w1', 'and it stays');
+      assert.deepEqual(page.errors, []);
     });
   }
 
@@ -218,8 +250,12 @@ describe('in a real browser', { skip, concurrency: 3 }, () => {
 
   test('an approval that ran out is no answer: the strip says what is still open', async (t) => {
     const { page, live } = await open(t, APPROVAL);
+    // The next list never comes: this one still has the ask, so the card would be back within a second and the strip gone.
+    await page.route('**/api/away', () => {});
     await live(...answered('expired'));
-    assert.equal((await strip(page))?.id, 'w1');
+    await page.locator('[data-needs-you-strip="w1"]').waitFor();
+    await still(page);
+    assert.equal((await strip(page))?.id, 'w1', 'and it stays');
   });
 
   test('another ask that is there when the answer lands shows at once', async (t) => {

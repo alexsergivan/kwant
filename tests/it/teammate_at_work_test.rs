@@ -176,7 +176,7 @@ async fn the_leads_turn_says_who_is_at_work_and_nothing_when_nobody_is() {
     assert_eq!(told.len(), 1, "only the lead's turn has it: {told:?}");
     let (_, note) = told[0].split_once(NOTE).unwrap();
     assert!(note.contains("- Ben, since ") && note.contains(", asked by Cleo: “@Ben please write the kiosk plan tawnote.”"), "{note}");
-    assert!(note.contains("Don't hand them the same job again"), "{note}");
+    assert!(note.contains("Don't hand them the same job again and don't start on it yourself"), "{note}");
 
     end_held(t.tag, false);
     wait_reply(&t.env, &t.chat, "answer tawnotefirst").await;
@@ -184,6 +184,30 @@ async fn the_leads_turn_says_who_is_at_work_and_nothing_when_nobody_is() {
     t.say("@Ann done? REPLYTAG:tawnoteafter").await;
     wait_reply(&t.env, &t.chat, "answer tawnoteafter").await;
     assert_eq!(t.runs(NOTE).len(), 1, "it is over, so nothing is said of it");
+}
+
+/// Another hand-off of the lead ends while a teammate works on what the person wrote: the turn that
+/// tells the lead of its result reads the chat too, so it says who is on that and to leave it to them.
+#[tokio::test]
+async fn the_leads_turn_after_a_hand_off_says_who_is_at_work_too() {
+    let t = Team::new("tawresult").await;
+    let ask = "@Dot please count the shelf for kiosk plan tawresult. HOLDTURN:tawresultshelf REPLYTAG:tawresultcounted";
+    t.say(&format!("@Ann pass the shelf on. {}", reply_once_marker(ask))).await;
+    let d = t.handed_off().await;
+    wait_for("Dot's hand-off to run", || async { t.runs(HANDED_OFF).len() == 1 }).await;
+    t.say("@Ben the door of kiosk plan tawresult makes no sound.\nHOLDTURN:tawresult REPLYTAG:tawresultfixed").await;
+    let ben_works = || t.env.state.turns.active_turns().iter().any(|x| x.kwant_id == t.bots[1] && x.state == "running");
+    wait_for("Ben to work on it", || async { ben_works() }).await;
+
+    end_held("tawresultshelf", false);
+    wait_for("the hand-off to complete", || async { t.status(&d).await == "completed" }).await;
+    wait_for("the lead's turn with its result", || async { t.runs("Check each result against what the user asked").len() == 1 }).await;
+    assert!(ben_works(), "he is still on it");
+    let told = t.runs("Check each result against what the user asked").remove(0);
+    let (_, note) = told.split_once(NOTE).expect("the note is in it");
+    assert!(note.contains("- Ben, since ") && note.contains(", asked by the person: “@Ben the door of kiosk plan tawresult makes no sound.”"), "{note}");
+    assert!(note.contains("don't start on it yourself") && note.contains("You can still answer questions about it."), "{note}");
+    end_held(t.tag, false);
 }
 
 #[tokio::test]
