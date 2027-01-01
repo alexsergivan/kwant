@@ -199,7 +199,7 @@ fn cli_call(env: &Env, server: &str, tool: &str) -> ToolApprovalRequest {
 }
 
 /// A renamed BFL server (`images` at mcp.bfl.ai): its generations ask with approvals off and a
-/// session grant, the card says whose credits, and "always this session" covers one call.
+/// session grant, the card says whose credits, and an "always allow" covers one call.
 #[tokio::test]
 async fn a_renamed_bfl_server_still_asks_and_the_card_names_the_credits() {
     let env = setup().await;

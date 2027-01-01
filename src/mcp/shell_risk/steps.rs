@@ -41,6 +41,9 @@ pub(super) struct Steps {
     kept: RefCell<Vec<String>>,
     /// A `cd` went where kwant can't follow, so [`Ctx::cwd`] isn't the folder anymore.
     lost: Cell<bool>,
+    /// Which reading of the line this is, and which others it needs.
+    pub(super) reading: Reading,
+    pub(super) needs: Cell<Needs>,
 }
 
 /// A part that asks: noted when the parts are being listed (and the walk goes on, so that every
@@ -66,9 +69,12 @@ pub fn beyond_steps(command: &str, places: &Places, light: bool, floored: &dyn F
 /// [`beyond_steps`] with the host name lookup and the system supplied (tests).
 fn beyond_with(command: &str, places: &Places, light: bool, floored: &dyn Fn() -> Box<Floored>, resolve: &Resolver, windows: bool) -> Vec<String> {
     let read = |judge: &dyn Fn(&Steps) -> Verdict| {
-        let steps = Steps::new(floored());
-        let judged = judge(&steps);
-        let _ = noted(judged, Some(&steps));
+        let mut steps = Steps::new(floored());
+        let _ = noted(judge(&steps), Some(&steps));
+        for reading in steps.needs.get().readings() {
+            steps = Steps { reading, also: steps.also, ..Steps::new(floored()) };
+            let _ = noted(judge(&steps), Some(&steps));
+        }
         steps.also.into_inner()
     };
     let strict = read(&|s| match lex(command) {
@@ -112,7 +118,7 @@ const RUNS_MORE: &[&str] = &["ssh", "scp", "exec", "run", "shell", "console", "a
 
 impl Steps {
     fn new(floored: Box<Floored>) -> Self {
-        Steps { floored, also: RefCell::default(), set: RefCell::default(), kept: RefCell::default(), lost: Cell::new(false) }
+        Steps { floored, also: RefCell::default(), set: RefCell::default(), kept: RefCell::default(), lost: Cell::new(false), reading: Reading::default(), needs: Cell::default() }
     }
 
     fn note(&self, why: String) {
@@ -884,5 +890,51 @@ mod tests {
         // Named by its program, never by a value in front of it; and by its kind
         assert_eq!(remote_beyond("TOKEN=abc123 ./x.sh; git push origin main", finder(ALL)), ["`./x.sh` runs on another computer"]);
         assert_eq!(remote_beyond("git push origin main; docker compose up -d", finder(&[FloorKind::PushMain])).len(), 1);
+    }
+
+    /// An answer for `git push` to a branch is for `git`: the same step under another name asks by itself.
+    #[test]
+    fn a_step_under_another_name_asks_by_itself() {
+        for command in ["git.exe push origin main", "GIT push origin main", "/usr/bin/git.exe push origin main", "rm.exe -rf /srv/app/data", "FLY deploy", "git.exe switch main && git push"] {
+            for light in [true, false] {
+                assert!(!beyond_at(command, light, ALL, &[Some("next")]).is_empty(), "{command} (light: {light})");
+            }
+        }
+    }
+
+    /// What runs beside a covered step is judged from where the shell is.
+    #[test]
+    fn a_delete_after_a_cd_in_the_background_is_not_covered() {
+        for light in [true, false] {
+            for line in ["cd app & rm -rf ../x; git push origin main", "cd app | rm -rf ../x; git push origin main", "cd app || rm -rf ../x; git push origin main"] {
+                assert_eq!(beyond(line, light).len(), 1, "{line} (light: {light})");
+            }
+            // The second reading starts over: the switch after the push doesn't count for it
+            for line in ["cd app && rm -rf ../x; git push origin main", "cd app & git push origin main", "cd app & git push; git switch next"] {
+                assert_eq!(beyond_at(line, light, ALL, &[Some("main")]), Vec::<String>::new(), "{line} (light: {light})");
+            }
+        }
+    }
+    /// The second reading keeps the rows of the first: only from where the `cd` leads is this delete outside.
+    #[test]
+    fn a_row_of_the_first_reading_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ann, shared) = (dir.path().join("bot-workspaces/ann"), dir.path().join("workspace"));
+        [&ann, &shared].into_iter().for_each(|d| std::fs::create_dir_all(d).unwrap());
+        let places = Places::around(&ann.canonicalize().unwrap());
+        let rows = |line: &str| beyond_with(line, &places, true, &|| finder(ALL), &|_: &str, _: u16| None, false);
+        assert_eq!(rows("rm -rf build; git push origin main"), Vec::<String>::new());
+        assert_eq!(rows("cd ../../workspace & rm -rf build; git push origin main").len(), 1);
+    }
+
+    #[test]
+    fn a_delete_after_a_cd_behind_command_is_not_covered() {
+        for light in [true, false] {
+            for cd in ["command cd ..", "builtin cd ..", "command builtin -- cd .."] {
+                assert_eq!(beyond(&format!("cd app; {cd}; rm -rf ../x; git push origin main"), light).len(), 1, "{cd} (light: {light})");
+                assert_eq!(beyond(&format!("cd app; false || {cd}; rm -rf ../x; git push origin main"), light).len(), 1, "{cd} (light: {light})");
+                assert_eq!(beyond(&format!("cd app; {cd}; rm -rf x; git push origin main"), light), Vec::<String>::new(), "{cd} (light: {light})");
+            }
+        }
     }
 }
