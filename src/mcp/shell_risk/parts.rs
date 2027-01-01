@@ -37,6 +37,11 @@ enum Piece {
     Shell(Vec<Piece>),
     /// `name()` or `function name`: what follows is its body.
     Function(String),
+    /// The command before it ended, with the sign [`Tok::Sep`] has for it.
+    End(char),
+    /// `{`, `if` or a loop starts, and ends.
+    Opens,
+    Closes,
 }
 
 /// The line can't be split.
@@ -78,6 +83,8 @@ struct Open {
     cases: Vec<bool>,
     /// Inside `[[ ]]`, where `&&`, `<` and `(` are its own.
     test: bool,
+    /// Nothing since a `|`, `&&` or `||`: a new line doesn't end the list.
+    goes_on: bool,
 }
 
 /// Words of the shell's own in front of a command.
@@ -117,13 +124,19 @@ impl Reader {
         let mut open = Open::default();
         while let Some(c) = self.at(0) {
             self.tick()?;
+            // A `\` at the end of a line is nothing by itself
+            let joins = c == '\\' && (self.at(1) == Some('\n') || (self.at(1) == Some('\r') && self.at(2) == Some('\n')));
+            open.goes_on &= c.is_whitespace() || (c == '#' && !open.started) || joins;
             match c {
                 ' ' | '\t' | '\r' => {
-                    self.end_word(&mut open);
+                    self.end_word(&mut open, &mut out);
                     self.i += 1;
                 }
                 '\n' => {
                     self.end_command(&mut open, &mut out);
+                    if !open.goes_on {
+                        out.push(Piece::End('\n'));
+                    }
                     self.i += 1;
                     for h in std::mem::take(&mut open.heredocs) {
                         self.heredoc(h, &mut out)?;
@@ -135,11 +148,12 @@ impl Reader {
                     }
                 }
                 ';' | '&' | '|' | '<' | '>' | '(' | ')' if open.test => {
-                    self.end_word(&mut open);
+                    self.end_word(&mut open, &mut out);
                     self.i += 1;
                 }
                 ';' => {
                     self.end_command(&mut open, &mut out);
+                    out.push(Piece::End(';'));
                     self.i += 1;
                     if matches!(self.at(0), Some(';' | '&')) {
                         while matches!(self.at(0), Some(';' | '&')) {
@@ -151,26 +165,32 @@ impl Reader {
                     }
                 }
                 '&' if self.at(1) == Some('>') => {
-                    self.end_word(&mut open);
+                    self.end_word(&mut open, &mut out);
                     self.i += if self.at(2) == Some('>') { 3 } else { 2 };
                     open.file = true;
                 }
                 '&' | '|' => {
-                    self.end_word(&mut open);
+                    self.end_word(&mut open, &mut out);
                     self.i += 1;
                     if open.cases.last() == Some(&true) {
                         open.now.words.clear();
                         continue;
                     }
-                    if matches!(self.at(0), Some('&' | '|')) {
-                        self.i += 1;
-                    }
+                    let next = self.at(0).filter(|n| matches!(n, '&' | '|'));
+                    self.i += next.is_some() as usize;
                     self.end_command(&mut open, &mut out);
+                    let sep = match (c, next) {
+                        ('&', Some('&')) => 'a',
+                        ('|', Some('|')) => 'o',
+                        _ => c,
+                    };
+                    out.push(Piece::End(sep));
+                    open.goes_on = sep != '&';
                 }
                 '<' | '>' => self.redirect(c, &mut open, &mut out)?,
                 '(' => self.paren(&mut open, &mut out)?,
                 ')' => {
-                    self.end_word(&mut open);
+                    self.end_word(&mut open, &mut out);
                     if let Some(pattern) = open.cases.last_mut().filter(|p| **p) {
                         *pattern = false;
                         open.now.words.clear();
@@ -447,7 +467,7 @@ impl Reader {
             open.word = Word::default();
             open.started = false;
         }
-        self.end_word(open);
+        self.end_word(open, out);
         if c == '<' && self.at(1) == Some('<') {
             if self.at(2) == Some('<') {
                 self.i += 3;
@@ -556,7 +576,7 @@ impl Reader {
             open.word.text.push(UNKNOWN);
             return Ok(());
         }
-        self.end_word(open);
+        self.end_word(open, out);
         let command = after_front(&open.now.words);
         let blank = self.chars[self.i + 1..].iter().take_while(|c| matches!(c, ' ' | '\t')).count();
         let named = command.last().filter(|_| command.len() == 1 || (command.len() == 2 && command[0].text == "function"));
@@ -589,7 +609,7 @@ impl Reader {
         Ok(())
     }
 
-    fn end_word(&mut self, open: &mut Open) {
+    fn end_word(&mut self, open: &mut Open, out: &mut Vec<Piece>) {
         if !std::mem::take(&mut open.started) {
             return;
         }
@@ -608,6 +628,7 @@ impl Reader {
         }
         if open.cases.last() == Some(&true) {
             if word.text == "esac" {
+                out.push(Piece::Closes);
                 open.cases.pop();
                 open.now.words.clear();
             }
@@ -628,18 +649,27 @@ impl Reader {
                 open.now.words.pop();
             }
             [c, _, i] if c.text == "case" && i.text == "in" => {
+                out.push(Piece::Opens);
                 open.cases.push(true);
                 open.now.words.clear();
             }
-            [] if open.now.words.last().is_some_and(|w| w.text == "esac") => {
-                open.cases.pop();
-            }
+            [f] if matches!(f.text.as_str(), "for" | "select") => out.push(Piece::Opens),
+            [f, _, body] if f.text == "function" && body.text == "{" => out.push(Piece::Opens),
+            [] => match open.now.words.last().map_or("", |w| w.text.as_str()) {
+                "{" | "if" | "while" | "until" => out.push(Piece::Opens),
+                "}" | "fi" | "done" => out.push(Piece::Closes),
+                "esac" => {
+                    out.push(Piece::Closes);
+                    open.cases.pop();
+                }
+                _ => {}
+            },
             _ => {}
         }
     }
 
     fn end_command(&mut self, open: &mut Open, out: &mut Vec<Piece>) {
-        self.end_word(open);
+        self.end_word(open, out);
         if open.test || open.cases.last() == Some(&true) {
             return;
         }
@@ -657,21 +687,52 @@ fn rough(text: &str) -> Vec<Piece> {
         let bare = w.trim_matches(['"', '\'']);
         Word { text: bare.find('$').map_or(bare.to_string(), |at| format!("{}{UNKNOWN}", &bare[..at])), ..Word::default() }
     };
-    text.split(['\n', ';', '|', '&', '(', ')', '`'])
-        .map(|part| Piece::Command(Simple { words: part.split_whitespace().map(word).collect(), ..Simple::default() }))
-        .collect()
+    let part = |part: &str| Piece::Command(Simple { words: part.split_whitespace().map(word).collect(), ..Simple::default() });
+    let (mut out, mut rest) = (Vec::new(), text);
+    // As [`Open::goes_on`]
+    let mut goes_on = false;
+    while let Some(at) = rest.find(['\n', ';', '|', '&', '(', ')', '`']) {
+        let (before, sign, after) = (&rest[..at], char::from(rest.as_bytes()[at]), &rest[at + 1..]);
+        out.push(part(before));
+        let said = before.trim_matches(|c: char| c.is_whitespace() || c == '\\');
+        goes_on &= said.is_empty() || said.starts_with('#');
+        // `&&`, `||` and `|&`
+        let next = after.chars().next().filter(|n| matches!((sign, n), ('&', '&') | ('|', '|' | '&')));
+        rest = &after[next.is_some() as usize..];
+        let sep = match (sign, next) {
+            // `2>&1`, `>|` and `&>` end nothing
+            ('&' | '|', None) if before.ends_with(['>', '<']) || (sign == '&' && after.starts_with('>')) => continue,
+            ('(' | ')' | '`', _) => continue,
+            ('\n', _) if goes_on => continue,
+            ('&', Some(_)) => 'a',
+            ('|', Some('|')) => 'o',
+            _ => sign,
+        };
+        out.push(Piece::End(sep));
+        goes_on = matches!(sep, 'a' | 'o' | '|');
+    }
+    out.push(part(rest));
+    out
 }
 
-/// Judges every part of `text`, run where `ctx` is.
+/// Judges every part of `text`, run where `ctx` is, and again from where the shell is when that is elsewhere ([`Moves`]).
 pub(super) fn judge(text: &str, ctx: &Ctx) -> Verdict {
     let pieces = Reader::new(text, 0).commands(false).unwrap_or_else(|Unsplit| rough(text));
-    let mut line = Line { ctx: Ctx { reading: false, split: true, fed: None, ..ctx.clone() }, functions: Vec::new(), values: Vec::new() };
-    line.pieces(&pieces)
+    let read = |stays: bool| {
+        let ctx = Ctx { reading: false, split: true, fed: None, ..ctx.clone() };
+        let mut line = Line { moves: Moves::new(&ctx.cwd, stays), ctx, functions: Vec::new(), values: Vec::new() };
+        line.pieces(&pieces).map(|()| line.moves.parted)
+    };
+    if read(false)? {
+        read(true)?;
+    }
+    Ok(())
 }
 
 struct Line<'a> {
     /// Where the next command runs.
     ctx: Ctx<'a>,
+    moves: Moves,
     /// The functions made so far: their bodies are judged where they stand.
     functions: Vec<String>,
     /// What the line sets, so that `F=bin/ffmpeg; $F -i x` is judged as `bin/ffmpeg -i x`: each value a name
@@ -686,10 +747,17 @@ impl Line<'_> {
                 Piece::Function(name) => self.functions.push(name.clone()),
                 Piece::Shell(inner) => {
                     let (cwd, functions) = (self.ctx.cwd.clone(), self.functions.len());
+                    let own = Moves::new(&cwd, self.moves.stays);
+                    let around = std::mem::replace(&mut self.moves, own);
                     self.pieces(inner)?;
+                    let own = std::mem::replace(&mut self.moves, around);
+                    self.moves.parted |= own.parted;
                     self.ctx.cwd = cwd;
                     self.functions.truncate(functions);
                 }
+                Piece::End(sep) => self.moves.ends(*sep, &mut self.ctx.cwd),
+                Piece::Opens => self.moves.opens(&self.ctx.cwd),
+                Piece::Closes => self.moves.closes(),
                 Piece::Command(cmd) => self.command(cmd)?,
             }
         }
@@ -1636,5 +1704,81 @@ mod tests {
         for (name, plain) in [("git", "git"), ("GIT", "git"), ("git.exe", "git"), ("Git.EXE", "git"), ("npm.cmd", "npm"), ("gradlew.bat", "gradlew"), ("more.com", "more"), ("python3.11.exe", "python3.11"), ("mkfs.ext4", "mkfs.ext4"), ("a.sh", "a.sh"), (".exe", ".exe"), ("exe", "exe"), ("", "")] {
             assert_eq!(plain_name(name), plain, "{name}");
         }
+    }
+
+    /// `../ben` is another bot's folder, and inside the bot's own only from `src`.
+    const BESIDE: &[&str] = &["rm -rf ../ben", "git -C ../ben clean -fdx"];
+
+    fn each_asks(lines: &[&str]) {
+        for x in BESIDE {
+            let lines: Vec<String> = lines.iter().map(|l| l.replace('X', x)).collect();
+            all_ask(&lines.iter().map(String::as_str).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn a_cd_in_the_background_moves_nothing_after_it() {
+        each_asks(&["cd src & X", "pushd src & X", "cd src && ls & X", "ls; cd src && ls | head & X", "cd src &\nX", "cd src &&\nls &\nX", "bash -c 'cd src & X'", "echo $(cd src & X)", "A=1; cd src & echo $A; X", "cd src && \\\n\nls & X", "cd src && \\\r\n# why\nls &\nX", "cd src & X\nls !(x)"]);
+    }
+
+    /// bash runs what stands before a mistake.
+    #[test]
+    fn a_line_that_cant_be_split_is_read_from_where_the_shell_is_too() {
+        each_asks(&["cd src & X\necho 'oops", "cd src | X\necho 'oops", "cd src |& X\necho 'oops", "cd src || X\necho 'oops", "cd src &&\n# why\nls &\nX\necho 'oops", "ls 2>&1 | cd src\nX\necho 'oops"]);
+        all_run(&["cd src && ls > a 2>&1\ngit -C ../build clean -fdx\nls !(x)", "cd src && ls &> a; git -C ../build clean -fdx\nls !(x)", "cd src; git -C ../build clean -fdx\nls !(x)"]);
+    }
+
+    #[test]
+    fn a_cd_in_a_pipe_moves_nothing_after_it() {
+        each_asks(&["cd src | X", "cd src |& X", "ls | cd src; X", "cd src | ls && X", "cd src |\nX", "cd src | # why\n\nX"]);
+    }
+
+    #[test]
+    fn after_or_comes_where_a_failed_cd_left_the_shell() {
+        each_asks(&["cd src || X", "cd src ||\nX", "rm -rf src; cd src || X", "ls || cd src; X", "ls || cd src && X", "cd src && ls || X"]);
+    }
+
+    #[test]
+    fn a_group_or_a_loop_in_the_background_or_a_pipe_moves_nothing() {
+        each_asks(&[
+            "{ cd src; } & X",
+            "{ cd src; ls; } | cat; X",
+            "if true; then cd src; fi & X",
+            "ls | while read f; do cd src; done; X",
+            "for i in 1 2; do cd src; done & X",
+            "until cd src; do ls; done & X",
+            "case x in x) cd src;; esac & X",
+            "case x in x) cd src; ls; esac & X",
+            "function f { cd src; } & X",
+            "{ { cd src; }; ls; } & X",
+        ]);
+    }
+
+    #[test]
+    fn everyday_lines_with_a_cd_still_run() {
+        all_run(&[
+            "cd src && npm test",
+            "cd src; ls",
+            "cd src",
+            "(cd src && make)",
+            "npm run dev & sleep 2 && curl localhost:3000",
+            "cd src && npm run dev & sleep 2; curl localhost:3000",
+            "cd src && (npm run dev &) && git -C ../build clean -fdx",
+            "cd src && npm run build | tail -5; rm -rf ../build",
+            "cd src && ls || echo none; rm -rf ../build",
+            "cd src || exit 1; rm -rf ../build",
+            "cd src || exit 1 && rm -rf ../build",
+            "cd src || exit 1\ngit -C ../build clean -fdx",
+            "cd src || { echo none; exit 1; }\ngit -C ../build clean -fdx",
+            "cd src &&\ngit -C ../build clean -fdx",
+            "cd src\nif [[ -f a.rs && -f b.rs ]]; then echo a; fi\ngit -C ../build clean -fdx",
+            "case $X in a|b) cd src;; esac\ngit -C ../build clean -fdx",
+        ]);
+    }
+
+    /// Where the shell stays, a line may be judged too strictly: that is as it was.
+    #[test]
+    fn a_cd_that_moves_nothing_is_never_read_more_kindly() {
+        all_ask(&["cd ../ben & rm -rf x", "cd ../ben | rm -rf x", "cd /tmp & rm -rf build", "cd /tmp || rm -rf build"]);
     }
 }
