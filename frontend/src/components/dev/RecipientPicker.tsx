@@ -30,6 +30,8 @@ import {
 } from '../../dev/recipients';
 import { useFocusAfterRender } from '../../focusAfterRender';
 import { leaveToIme } from '../../ime';
+import { useSheetSlide } from '../../useSheetSlide';
+import { SheetHandle } from '../SheetHandle';
 
 const RING = 'outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sky-400';
 
@@ -194,6 +196,7 @@ export const RecipientPicker: React.FC<RecipientPickerProps> = ({ r, pick, ancho
   const listRef = useRef<HTMLUListElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top?: number; bottom?: number } | null>(null);
+  const slide = useSheetSlide(panelRef, phone, onClose);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
@@ -299,7 +302,7 @@ export const RecipientPicker: React.FC<RecipientPickerProps> = ({ r, pick, ancho
 
   const body = (
     <>
-      <div className={phone ? 'flex items-start gap-2 px-4 pt-1' : 'px-3 pt-3'}>
+      <div {...slide} className={phone ? 'flex items-start gap-2 px-4 pt-1' : 'px-3 pt-3'}>
         <div className="min-w-0 flex-1">
           <h2 id={titleId} className="text-body font-semibold leading-[22px] text-zinc-50">
             {PICKER_TITLE}
@@ -408,7 +411,7 @@ export const RecipientPicker: React.FC<RecipientPickerProps> = ({ r, pick, ancho
         onKeyDown={(e) => e.key === 'Escape' && onKey(e)}
         className="kw-st-sheet absolute inset-x-0 bottom-0 flex max-h-[82vh] flex-col rounded-t-2xl border-t border-hairline-strong bg-surface-overlay pb-[env(safe-area-inset-bottom)] shadow-xl"
       >
-        <span aria-hidden="true" className="mx-auto mb-1 mt-2 block h-1 w-9 rounded-full bg-ink/20" />
+        <SheetHandle slide={slide} className="pb-1 pt-2" />
         {body}
       </div>
     </div>

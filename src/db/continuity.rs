@@ -125,6 +125,9 @@ pub struct RunningTurn {
     /// `None`: nothing known.
     #[sqlx(default)]
     pub browser_step: Option<String>,
+    /// What its continuation must still know of the turn (see [`super::parked::ParkedTurn::marks`]).
+    #[sqlx(default)]
+    pub marks: i64,
 }
 
 #[derive(Debug, PartialEq)]
@@ -406,8 +409,9 @@ impl Database {
         if has_asks == 0 {
             sqlx::query("ALTER TABLE running_turns ADD COLUMN asks INTEGER").execute(&self.pool).await?;
         }
-        // 0.9.5 (additive): what a restart needs to continue the turn by itself; 0.12.40: `browser_step`
-        for (col, ty) in [("prompt", "TEXT"), ("steps", "TEXT"), ("resumed", "INTEGER"), ("browser_step", "TEXT")] {
+        // 0.9.5 (additive): what a restart needs to continue the turn by itself; 0.12.40: `browser_step`;
+        // then `marks`
+        for (col, ty) in [("prompt", "TEXT"), ("steps", "TEXT"), ("resumed", "INTEGER"), ("browser_step", "TEXT"), ("marks", "INTEGER NOT NULL DEFAULT 0")] {
             let has: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pragma_table_info('running_turns') WHERE name = ?1")
                 .bind(col)
                 .fetch_one(&self.pool)
@@ -1532,7 +1536,7 @@ impl Database {
     pub async fn add_running_turn(&self, turn: &RunningTurn) -> Result<(), DbError> {
         sqlx::query(
             "INSERT OR REPLACE INTO running_turns (turn_id, kwant_id, kwant_name, channel_id, direct_kwant_id, thread_id, started_at, asks, \
-             prompt, steps, resumed, browser_step) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+             prompt, steps, resumed, browser_step, marks) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         )
         .bind(&turn.turn_id)
         .bind(&turn.kwant_id)
@@ -1546,6 +1550,7 @@ impl Database {
         .bind(&turn.steps)
         .bind(turn.resumed)
         .bind(&turn.browser_step)
+        .bind(turn.marks)
         .execute(&self.pool)
         .await?;
         Ok(())

@@ -7,7 +7,8 @@
 
 import { useSyncExternalStore } from 'react';
 import { AwayItem, AwayResponse, AwaySection, awayApi, sortAwaySection } from './away';
-import { HeldStatus, InboxError, InboxGroup, InboxItem, InboxResponse, ReviewItem, cmpSortKey, filesText, inboxApi, isBeingChecked, isRechecking, isReview } from './api/inbox';
+import { HeldStatus, InboxError, InboxGroup, InboxItem, InboxResponse, ReviewItem, cmpSortKey, filesText, inboxApi, isBeingChecked, isRechecking, isReview, opensInPane } from './api/inbox';
+import { olderCount } from './doneAway';
 
 export type Crumb = 'board' | 'dev' | null;
 
@@ -56,11 +57,22 @@ export interface InboxState {
   fromAway: boolean;
   /** Window start kept from the first load, so refreshes keep the same list. */
   since: string | null;
-  /** An item asked for (`?item=`, or Review on the Mission board) that the list may not have loaded yet. */
+  /**
+   * An item asked for (`?item=`, or Review in Inbox) that isn't open yet. Nothing else opens by itself while it is
+   * set: it goes when the item is found, when the person picks something, or when they leave the page.
+   */
   pendingKey: string | null;
+  /** Where the search for `pendingKey` stands, once there is a list to look in. */
+  lookup: Lookup | null;
+  /** The page chose what is open (the first item, or the next one after an approve), not the person. */
+  byRule: boolean;
   /** needs-you-one-count R3: the Older results row, expanded in place. */
   older: OlderState;
 }
+
+/** An item that was asked for: being looked for, not in the Inbox, only a row of the list that doesn't open in the
+ *  pane (a failed hand-off), or the lists couldn't be read. */
+export type Lookup = 'looking' | 'missing' | 'row' | 'failed';
 
 /** R3: review items over 14 days old, fetched once per page load by `?older=1` when the row first opens. */
 export interface OlderState {
@@ -88,6 +100,8 @@ const initial = (): InboxState => ({
   fromAway: false,
   since: null,
   pendingKey: null,
+  lookup: null,
+  byRule: false,
   older: olderInitial(),
 });
 
@@ -112,6 +126,7 @@ export const inboxStore = {
   },
   /** Tests and screenshots only. */
   reset(over: Partial<InboxState> = {}) {
+    opened = confirming = null;
     state = { ...initial(), ...over };
     listeners.forEach((l) => l());
   },
@@ -146,6 +161,9 @@ export function inboxFromAway(a: AwayResponse): InboxResponse {
 }
 
 let loadSeq = 0;
+/** The load the list on screen came from, and the last one that failed. */
+let dataSeq = 0;
+let failedSeq = 0;
 /** Overridable for screenshots and tests. */
 export const inboxSource: { get: (since?: string) => Promise<InboxResponse | { away: AwayResponse }> } = {
   async get(since) {
@@ -167,25 +185,39 @@ export async function loadInbox(): Promise<InboxResponse | null> {
     if (seq !== loadSeq) return state.data;
     const fromAway = 'away' in got;
     const data = fromAway ? inboxFromAway(got.away) : (got as InboxResponse);
-    set((s) => ({ data: withLocal(data, s, seq), loading: false, error: null, fromAway, since: s.since ?? data.since }));
+    dataSeq = seq;
+    set((s) => {
+      const next = withLocal(data, s, seq);
+      return { data: next, loading: false, error: null, fromAway, since: s.since ?? data.since, ...stillThere(next, seq) };
+    });
     return state.data;
   } catch (e) {
     if (seq !== loadSeq) return state.data;
+    failedSeq = seq;
     set({ loading: false, error: e instanceof Error ? e.message : 'Something went wrong.' });
     return null;
   }
 }
 
-/** Refresh: closes the Older row and re-reads the list (and its count); the Older list loads again on open. */
+/**
+ * Refresh: closes the Older row and re-reads the list (and its count); the Older list loads again on open. With one of
+ * its results open in the pane it is re-read now, so that result stays open. An item not found is looked for again.
+ */
 export function refreshInbox(): Promise<InboxResponse | null> {
   olderSeq++;
-  set({ older: olderInitial() });
+  if (state.older.items?.some((i) => i.id === state.selectedId)) {
+    set((s) => ({ older: { ...olderInitial(), items: s.older.items } }));
+    void loadOlder();
+  } else set({ older: olderInitial() });
+  askedNow();
   return loadInbox();
 }
 
 // ---- R3: Older results ----
 
 let olderSeq = 0;
+let olderDataSeq = 0;
+let olderFailedSeq = 0;
 /** Overridable for screenshots and tests. */
 export const olderSource: { get: () => Promise<InboxResponse> } = { get: () => inboxApi.older() };
 
@@ -203,9 +235,11 @@ export async function loadOlder(): Promise<void> {
     const listed = new Set((state.data?.items ?? []).map((i) => i.id));
     const items = all.filter((i) => (flagged ? i.older === true : !listed.has(i.id)));
     items.sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp));
+    olderDataSeq = seq;
     set((s) => ({ older: { ...s.older, items, loading: false, error: null } }));
   } catch (e) {
     if (seq !== olderSeq) return;
+    olderFailedSeq = seq;
     set((s) => ({ older: { ...s.older, loading: false, error: e instanceof Error ? e.message : 'Something went wrong.' } }));
   }
 }
@@ -269,8 +303,29 @@ function withLocal(data: InboxResponse, s: InboxState, seq = 0): InboxResponse {
 
 // ---- Selection and crumb ----
 
-export function select(id: string | null) {
-  set({ selectedId: id });
+/** Opens `id`. `byRule`: the page chose it (the first item, or the next one), not the person. Ends any search. */
+export function select(id: string | null, byRule = false) {
+  opened = confirming = null;
+  set({ selectedId: id, pendingKey: null, lookup: null, byRule });
+}
+
+/** The newest loads when the item was asked for: only an answer to a later one can say it isn't there. */
+let askedAt = 0;
+let olderAskedAt = 0;
+function askedNow() {
+  askedAt = loadSeq;
+  olderAskedAt = olderSeq;
+}
+
+/** An item opened from the list as it was: the page's own load may say it is gone. `confirming` waits for that load. */
+let opened: { id: string; key: string } | null = null;
+let confirming: { id: string; key: string; after: number } | null = null;
+
+/** Asks for an item the list doesn't have (yet). Nothing is open until it is found. */
+export function askFor(key: string, byRule = false) {
+  askedNow();
+  // The Older row stays closed until the item is found there: the pane says how the search goes, once.
+  set((s) => ({ pendingKey: key, lookup: null, selectedId: null, byRule, older: { ...s.older, open: false } }));
 }
 
 /**
@@ -278,16 +333,98 @@ export function select(id: string | null) {
  * list has it; `crumb` says which page the back crumb returns to.
  */
 export function openItem(key: string, crumb: Crumb = null) {
-  const found = findItem(state.data, key);
-  set({ pendingKey: found ? null : key, selectedId: found ? found.id : state.selectedId, crumb });
+  const found = itemToOpen(state.data, key);
+  if (found) {
+    select(found.id);
+    opened = { id: found.id, key };
+  } else askFor(key);
+  set({ crumb });
 }
 
-/** Resolves a pending `openItem` once the list has loaded. Returns true when it is now selected. */
+/**
+ * Looks for the item asked for: in the list, then once in the older results. Found, it opens, with its Older row in
+ * sight. Not found, `lookup` says so and nothing opens. Returns true when it is now selected.
+ */
 export function resolvePending(): boolean {
-  if (!state.pendingKey || !state.data) return false;
-  const found = findItem(state.data, state.pendingKey);
-  set({ pendingKey: null, selectedId: found ? found.id : state.selectedId });
-  return !!found;
+  const key = state.pendingKey;
+  if (!key || !state.data) return false;
+  const found = itemToOpen(state.data, key);
+  if (found) {
+    // Found in the list from before: the load on its way still says whether it is there, as for `openItem`.
+    if (dataSeq <= askedAt && !state.byRule) confirming = { id: found.id, key, after: askedAt };
+    const { older } = state;
+    const at = state.data.items.some((i) => i.id === found.id) ? -1 : (older.items ?? []).findIndex((i) => i.id === found.id);
+    set({
+      pendingKey: null,
+      lookup: null,
+      selectedId: found.id,
+      ...(at >= 0 ? { older: { ...older, open: true, shown: Math.max(older.shown, Math.ceil((at + 1) / OLDER_STEP) * OLDER_STEP) } } : {}),
+    });
+    return true;
+  }
+  const at = lookOn();
+  const lookup = at === 'missing' && findItem(state.data, key) ? 'row' : at;
+  // The address had the page's own pick, not something the person asked for: the page picks again.
+  if (state.byRule && lookup !== 'looking') set({ pendingKey: null, lookup: null });
+  else if (lookup !== state.lookup) set({ lookup });
+  return false;
+}
+
+/** The next step of the search, started when it isn't running yet. */
+function lookOn(): Lookup {
+  if (dataSeq <= askedAt) {
+    if (state.loading) return 'looking';
+    if (failedSeq > askedAt) return 'failed';
+    void loadInbox();
+    return 'looking';
+  }
+  if (state.byRule || state.fromAway || olderCount(state.data) === 0 || olderDataSeq > olderAskedAt) return 'missing';
+  if (state.older.loading) return 'looking';
+  if (olderFailedSeq > olderAskedAt) return 'failed';
+  void loadOlder();
+  return 'looking';
+}
+
+/** Try again, after the lists couldn't be read. */
+export function lookAgain() {
+  askedNow();
+  set({ lookup: 'looking' });
+  resolvePending();
+}
+
+/** The page opened: its first load also says whether an item opened from the old list is still there. */
+export function arriveInbox(): Promise<InboxResponse | null> {
+  if (opened) confirming = { ...opened, after: loadSeq };
+  opened = null;
+  return loadInbox();
+}
+
+/** The open item is what the address asks for. */
+export function openedFromAddress(key: string) {
+  opened = { id: key, key };
+}
+
+/** An item opened from the old list that the new one doesn't have is looked for, like any other that isn't there. */
+function stillThere(data: InboxResponse, seq: number): Partial<InboxState> {
+  const c = confirming;
+  if (!c || seq <= c.after) return {};
+  confirming = null;
+  if (state.selectedId !== c.id || itemToOpen(data, c.id)) return {};
+  askedAt = c.after;
+  olderAskedAt = olderSeq;
+  return { pendingKey: c.key, lookup: null, selectedId: null };
+}
+
+let leaving: ReturnType<typeof setTimeout> | undefined;
+/** The page is on screen: call what it returns when it goes. A search ends there, unless the page is back at once. */
+export function inboxOnScreen(): () => void {
+  clearTimeout(leaving);
+  return () => {
+    leaving = setTimeout(() => {
+      opened = confirming = null;
+      if (state.pendingKey) set({ pendingKey: null, lookup: null, crumb: null });
+    }, 0);
+  };
 }
 
 export function setCrumb(c: Crumb) {
@@ -302,7 +439,14 @@ export function setNotice(n: InboxNotice | null) {
 export function findItem(data: InboxResponse | null, key: string | null): InboxItem | null {
   if (!data || !key) return null;
   const all = [...data.items, ...(data.batch_items ?? []), ...(state.older.items ?? [])];
-  return all.find((i) => i.id === key) ?? all.find((i) => i.task_id === key) ?? null;
+  // A task can have a stopped or failed row of its own as well: its review comes first.
+  return all.find((i) => i.id === key) ?? all.find((i) => i.task_id === key && isReview(i)) ?? all.find((i) => i.task_id === key) ?? null;
+}
+
+/** The same, when the pane can show it. */
+function itemToOpen(data: InboxResponse | null, key: string): InboxItem | null {
+  const found = findItem(data, key);
+  return opensInPane(found) ? found : null;
 }
 
 /** The review item for a task, for the Mission board card and drawer. */
@@ -422,7 +566,7 @@ export async function approveOne(item: InboxItem): Promise<void> {
     await inboxApi.verify(item.task_id, item.verdict.id);
     const next = state.selectedId === item.id ? nextAfter(state.data, item.id) : state.selectedId;
     dropItem(item.id);
-    set({ busy: null, selectedId: next, notice: { text: `Approved: “${title}”.`, tone: 'ok' } });
+    set({ busy: null, ...(next === state.selectedId ? {} : { selectedId: next, byRule: true }), notice: { text: `Approved: “${title}”.`, tone: 'ok' } });
   } catch (e) {
     if (e instanceof InboxError && e.stale) {
       comeBack(item, e.paths, e.rechecking);
@@ -488,7 +632,7 @@ export async function retryBatch(): Promise<void> {
 async function startBatch(items: ReviewItem[]): Promise<void> {
   if (state.batch?.running) return;
   const rows: BatchRow[] = items.map((i) => ({ id: i.id, task_id: i.task_id, title: i.title, kwant_id: i.kwant_id, kwant_name: i.kwant_name, status: 'waiting' }));
-  set({ batch: { rows, current: 0, running: true, stopRequested: false, halted: null }, notice: null, selectedId: state.selectedId ?? 'batch' });
+  set({ batch: { rows, current: 0, running: true, stopRequested: false, halted: null }, notice: null, selectedId: state.selectedId ?? 'batch', pendingKey: null, lookup: null });
   await runBatch(items);
 }
 

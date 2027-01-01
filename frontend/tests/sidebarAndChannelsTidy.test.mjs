@@ -128,5 +128,5 @@ test('#1804: the inbox page is called "Needs you" everywhere on main, and an emp
   assert.match(app, /path: \['Needs you'\]/);
   assert.doesNotMatch(inbox, /Nothing to review/, 'the pane no longer repeats the list’s empty state');
   assert.doesNotMatch(inbox, /data-pane-empty/);
-  assert.match(inbox, /if \(wide && empty\) \{[\s\S]{0,400}data-inbox-empty>\s*\{header\}\s*\{queue\}/, 'an empty wide page is the list alone, no empty pane beside it');
+  assert.match(inbox, /if \(wide && empty && !asked\) \{[\s\S]{0,400}data-inbox-empty>\s*\{header\}\s*\{queue\}/, 'an empty wide page is the list alone, no empty pane beside it');
 });

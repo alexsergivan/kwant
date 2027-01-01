@@ -3,6 +3,8 @@ import { createPortal } from 'react-dom';
 import { ChevronLeft, ChevronRight, Hash, LayoutTemplate, Plus, UserPlus, Users, X } from 'lucide-react';
 import { useReadyTeams } from './ReadyTeams';
 import { ModernAvatar } from './ModernAvatar';
+import { useSheetSlide } from '../useSheetSlide';
+import { SheetHandle } from './SheetHandle';
 
 // new-look-shell B1 (audit.md §4): one "+ New" menu. Every sidebar section's "+" opens this same menu: Bot, Team,
 // Channel, and Team from a template (the ready-made teams that used to sit in a box under the bot list). Arrow
@@ -48,6 +50,7 @@ export const NewMenu: React.FC<NewMenuProps> = ({ section, phone = false, onBot,
     setOpen(false);
     if (refocus) btn.current?.focus();
   };
+  const slide = useSheetSlide(menu, open && sheet, close);
   useEffect(() => {
     if (!open) setStep('main');
   }, [open]);
@@ -170,8 +173,8 @@ export const NewMenu: React.FC<NewMenuProps> = ({ section, phone = false, onBot,
         >
           {sheet && (
             <>
-              <div aria-hidden="true" className="mx-auto mb-1 h-1 w-10 rounded-full bg-zinc-600" />
-              <div className="flex items-center justify-between pl-1">
+              <SheetHandle slide={slide} className="-mx-3 -mt-2 pb-1 pt-2" />
+              <div {...slide} className="flex items-center justify-between pl-1">
                 <h2 className="text-title font-semibold text-zinc-50">New</h2>
                 <button type="button" aria-label="Close" onClick={() => close()} className="h-11 w-11 inline-flex items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-50 hover:bg-ink/[0.06] kw-focus">
                   <X size={18} aria-hidden="true" />

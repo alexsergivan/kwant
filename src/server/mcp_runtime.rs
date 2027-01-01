@@ -594,6 +594,14 @@ impl BrokerApprover {
         }
     }
 
+    /// Whether an "Always allow" given in this conversation covers this call.
+    async fn answered_here(&self, req: &ToolApprovalRequest) -> bool {
+        match &req.builtin {
+            Some(_) => self.broker.is_builtin_allowed(&req.kwant_id, &self.conversation, &req.tool_name).await,
+            None => self.broker.is_allowed_for_session(&req.kwant_id, &self.conversation, &req.tool_name).await,
+        }
+    }
+
     /// [`ToolApprover::decide`], with the ledger's decision class and the card's id.
     async fn classified(&self, req: ToolApprovalRequest) -> (ApprovalOutcome, &'static str, Option<String>) {
         // Approvals the person switched off: run, and keep a record of what ran. A setting that
@@ -719,6 +727,12 @@ impl BrokerApprover {
         // What an "Always allow" here may stand for: an app's tool that runs other actions is
         // never kept by its name alone, and the card says when nothing may be kept
         let covers = covers_of(&req);
+        // One answer for every tool that writes files. The card says so, for its words and for
+        // what is kept: an app or a card from before this knows only the tool's own answer
+        let any_file = req.builtin.is_some() && mcp::builtin_tools::WRITE_TOOLS.contains(&req.tool.as_str()) && bot_wide.is_none() && settings.is_none();
+        if any_file {
+            details["always_covers"] = json!(ANY_FILE_CARD);
+        }
         if let Some(why) = covers.asks_every_time() {
             details["asks_every_time"] = json!(why);
         }
@@ -833,7 +847,7 @@ impl BrokerApprover {
                     return (ApprovalOutcome::Allowed, "allowed", None);
                 }
             }
-        } else if !off && !self.always_ask && self.broker.is_allowed_for_session(&req.kwant_id, &self.conversation, &req.tool_name).await {
+        } else if !off && !self.always_ask && self.answered_here(&req).await {
             return (ApprovalOutcome::Allowed, "allowed", None);
         } else if let Some(key) = bot_wide.as_ref() {
             // lighter-approvals: the person chose "Always allow" for this host, program or app
@@ -951,7 +965,9 @@ impl BrokerApprover {
                     }
                     None => {
                         // Nothing to keep: it allows this one call
-                        if let Some(name) = covers.kept_as(&req.tool_name) {
+                        if any_file {
+                            self.broker.allow_any_file(&req.kwant_id, &self.conversation).await;
+                        } else if let Some(name) = covers.kept_as(&req.tool_name) {
                             self.broker.allow_for_session(&req.kwant_id, &self.conversation, &name).await;
                         }
                     }
@@ -1279,7 +1295,10 @@ pub async fn resume_late_approval(state: &AppState, ticket_id: &str, decision: A
                 grant_saved = Some(save_card_grant(state, &kwant.id, &key, &approval.tool_name, &details).await);
             }
             None if details.get("prod_floor").is_none() => {
-                if let Some(name) = mcp::app_actions::covers_card(&approval.tool_name, &details).kept_as(&approval.tool_name) {
+                // Only what its card said: one from before "any file" keeps its own tool's answer
+                if details["always_covers"] == ANY_FILE_CARD {
+                    state.broker.allow_any_file(&kwant.id, &conversation).await;
+                } else if let Some(name) = mcp::app_actions::covers_card(&approval.tool_name, &details).kept_as(&approval.tool_name) {
                     state.broker.allow_for_session(&kwant.id, &conversation, &name).await;
                 }
             }
@@ -1339,6 +1358,10 @@ pub(crate) async fn save_card_grant(state: &AppState, kwant_id: &str, key: &crat
     }
     saved
 }
+
+/// `details.always_covers` of a card whose "Always allow" is one answer for every tool of claude's
+/// that writes files ([`mcp::builtin_tools::ANY_FILE`]).
+const ANY_FILE_CARD: &str = "any_file";
 
 /// Whether a card's "always allow" covers its one call whatever it offers: a payment, a lock or a
 /// door, and a change to a bot's tool settings.
