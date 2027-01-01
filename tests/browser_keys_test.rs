@@ -195,6 +195,75 @@ async fn a_bots_enter_submits_the_form_and_other_keys_still_type() {
     assert!(url_after(&ctrl, Duration::from_secs(10)).await.ends_with("/done?q=person&other="));
 }
 
+/// `key` sent with a `code` beside it, with the focus in the empty first field. Returns the act
+/// route's answer, and what the page got: each keydown's key and code, the field, the address.
+async fn press_with_code(key: &str, code: &str) -> Option<(Value, Value, String)> {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return None;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let ctrl = get_or_create_browser_controller(&e.state, &e.bot.id).await.expect("local Chrome session");
+    ctrl.navigate(&serve().await).await.unwrap();
+    eval(&ctrl, "document.getElementById('q').focus(); window.got=[]; addEventListener('keydown',e=>got.push([e.key,e.code]),true)").await;
+    let (status, v) = act(&e, json!({"action": "key", "key": key, "code": code})).await;
+    assert_eq!(status, StatusCode::OK, "{key:?} {code}: {v}");
+    let url = url_after(&ctrl, Duration::from_millis(1500)).await;
+    let page = if url.ends_with("/form") { eval(&ctrl, "[got, q.value]").await } else { Value::Null };
+    Some((v, page, url))
+}
+
+#[tokio::test]
+async fn a_bots_letter_stays_that_letter_beside_another_code() {
+    let Some((v, page, url)) = press_with_code("a", "Enter").await else { return };
+    assert_eq!(v["result"], "pressed a", "{v}");
+    assert!(url.ends_with("/form"), "{url}");
+    assert_eq!(page, json!([[["a", "KeyA"]], "a"]));
+}
+
+#[tokio::test]
+async fn a_bots_letter_stays_that_letter_beside_a_keypad_code() {
+    let Some((v, page, url)) = press_with_code("a", "NumpadEnter").await else { return };
+    assert_eq!(v["result"], "pressed a", "{v}");
+    assert!(url.ends_with("/form"), "{url}");
+    assert_eq!(page, json!([[["a", "KeyA"]], "a"]));
+}
+
+#[tokio::test]
+async fn a_bots_unknown_key_name_is_refused_beside_a_known_code() {
+    let Some((v, page, url)) = press_with_code("\r", "KeyA").await else { return };
+    assert!(v.get("result").is_none(), "{v}");
+    assert!(v["error"].as_str().unwrap_or_default().contains("To enter text, type it."), "{v}");
+    assert!(url.ends_with("/form"), "{url}");
+    assert_eq!(page, json!([[], ""]));
+}
+
+/// The named keys that move in a field, by name alone.
+#[tokio::test]
+async fn a_bots_arrow_keys_reach_the_page_and_move_in_the_field() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let ctrl = get_or_create_browser_controller(&e.state, &e.bot.id).await.expect("local Chrome session");
+    ctrl.navigate(&serve().await).await.unwrap();
+    eval(&ctrl, "document.getElementById('q').focus(); window.got=[]; addEventListener('keydown',e=>got.push(e.key+' '+e.code),true)").await;
+    for key in ["a", "b", "ArrowLeft", "c", "ArrowRight", "d", "ArrowUp", "ArrowDown"] {
+        press(&e, key).await;
+    }
+    assert_eq!(
+        eval(&ctrl, "got.join()").await,
+        "a KeyA,b KeyB,ArrowLeft ArrowLeft,c KeyC,ArrowRight ArrowRight,d KeyD,ArrowUp ArrowUp,ArrowDown ArrowDown"
+    );
+    // Where the cursor ends up isn't checked on a Mac: not tried there
+    if !cfg!(target_os = "macos") {
+        assert_eq!(eval(&ctrl, "q.value").await, "acbd");
+    }
+}
+
 /// What a page says about an Enter there: whether it only looks something up, and the names of the
 /// submit buttons it may press.
 #[tokio::test]
