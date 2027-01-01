@@ -33,18 +33,17 @@ const n = await loadBundled(`
 `).catch((e) => ({ missing: e }));
 const ready = () => assert.ok(!n.missing, 'the line’s own files are there');
 
-const RULE = 'Finished updates go out without asking you first.';
-const SAID = 'From now on, just put finished updates out. You don’t need my OK.';
+const RULE = 'From now on, just put finished updates out. You don’t need my OK.';
 const SAVED = `Saved for the whole team: ${RULE}`;
 const UNDONE = `Undone. No longer a team rule: ${RULE}`;
 const line = (over = {}) => ({ kind: 'team_rule', rule_id: 'r1', team_id: 'studio', team: 'Game Studio', rule: RULE, kwant_id: 'art', state: 'saved', ...over });
 const message = (meta, text = SAVED) => ({ id: 'm1', channel_id: 'studio', direct_kwant_id: null, thread_id: null, sender_role: 'system', sender_id: 'kwnt', text, created_at: '2026-12-26T11:58:00Z', meta: JSON.stringify(meta) });
-const rule = (id, text, said, said_at) => ({ id, rule: text, said, said_at, kwant_id: 'art' });
+const rule = (id, text, said_at) => ({ id, rule: text, said_at, kwant_id: 'art' });
 const FOUR = [
-  rule('r4', 'Nothing goes out on Fridays.', 'Please don’t put anything out on Fridays.', '2026-12-25T09:00:00Z'),
-  rule('r1', RULE, SAID, '2026-12-24T09:00:00Z'),
-  rule('r3', 'No emojis in texts that players read.', 'Please stop using emojis in texts that players read.', '2026-12-23T09:00:00Z'),
-  rule('r2', 'Prices are in euros.', 'Prices are always in euros.', '2025-12-22T09:00:00Z'),
+  rule('r4', 'Please don’t put anything out on Fridays.', '2026-12-25T09:00:00Z'),
+  rule('r1', RULE, '2026-12-24T09:00:00Z'),
+  rule('r3', 'Please stop using emojis in texts that players read.', '2026-12-23T09:00:00Z'),
+  rule('r2', 'Prices are always in euros.', '2025-12-22T09:00:00Z'),
 ];
 const studio = (rules = FOUR) => ({ team_id: 'studio', team: 'Game Studio', rules });
 
@@ -117,6 +116,7 @@ describe('the line in the chat', () => {
     await click(row(host).querySelector('[data-team-rule-undo]'));
     assert.equal(flat(row(host).querySelector('[role="alert"]')), 'Couldn’t undo that. Try again.');
     assert.equal(row(host).querySelectorAll('button').length, 2);
+    assert.equal(document.activeElement, row(host).querySelector('[data-team-rule-undo]'), 'the keyboard focus stays on Undo');
     answers['DELETE /api/team-rules/r1?how=undo'] = { state: 'undone', ended_at: null };
     await click(row(host).querySelector('[data-team-rule-undo]'));
     assert.equal(flat(row(host)), UNDONE);
@@ -160,13 +160,13 @@ describe('the Memory tab', () => {
     assert.equal(flat(group.querySelector('h3')), 'Team rules for Game Studio');
     assert.equal(flat(group.querySelector('p')), 'Every bot in Game Studio follows these. You said them in the team’s chat. If two don’t fit together, the newest counts. kwant’s approval cards stay as they are.');
     assert.deepEqual(rows(host), ['r4', 'r1', 'r3']);
-    assert.equal(flat(group.querySelector('[data-team-rule="r1"]')), `${RULE} You said on Dec 24: “${SAID}”`.replace(`${RULE} `, RULE));
+    assert.equal(flat(group.querySelector('[data-team-rule="r1"]')), `${RULE}You said this on Dec 24.`);
     assert.equal(flat(host.querySelector('[data-own-notes]')), 'Finn’s own notes');
     const all = group.querySelector('[data-team-rules-all]');
     assert.deepEqual([flat(all), all.getAttribute('aria-expanded')], ['Show all 4', 'false']);
     await click(all);
     assert.deepEqual(rows(host), ['r4', 'r1', 'r3', 'r2']);
-    assert.ok(flat(group).includes('You said on Dec 22, 2025: '), 'the year when it isn’t clear');
+    assert.ok(flat(group).includes('You said this on Dec 22, 2025.'), 'the year when it isn’t clear');
     assert.deepEqual([flat(all), all.getAttribute('aria-expanded')], ['Show fewer', 'true']);
   });
 
@@ -176,6 +176,7 @@ describe('the Memory tab', () => {
     assert.equal(flat(host.querySelector('[data-undo]')), 'Rule removed. Undo');
     await click(host.querySelector('[data-undo] button'));
     assert.deepEqual(rows(host), ['r4', 'r1']);
+    assert.equal(document.activeElement, host.querySelector('[data-team-rule="r1"] button'), 'the keyboard focus is back on its Remove');
     assert.ok(!calls.some((c) => c.startsWith('DELETE')), 'undone in time: nothing was sent');
 
     await click(host.querySelector(`[aria-label="Remove team rule: ${RULE}"]`));
@@ -195,10 +196,11 @@ describe('the Memory tab', () => {
     window.dispatchEvent(new window.Event('pagehide'));
     await settle();
     assert.equal(flat(host.querySelector('[data-team-rule="r1"] [role="alert"]')), 'Couldn’t remove it. Try again.');
+    assert.equal(document.activeElement, host.querySelector('[data-team-rule="r1"] button'), 'the keyboard focus is back on its Remove');
   });
 
   test('one block per team, also with the bot’s notes off', async () => {
-    const shop = { team_id: 'shop', team: 'Coin Shop', rules: [rule('s1', 'Prices are in euros.', 'Prices are in euros.', '2026-12-24T09:00:00Z')] };
+    const shop = { team_id: 'shop', team: 'Coin Shop', rules: [rule('s1', 'Prices are in euros.', '2026-12-24T09:00:00Z')] };
     const host = await tab([shop, studio()], { notesOff: true });
     assert.deepEqual([...host.querySelectorAll('[data-team-rules] h3')].map(flat), ['Team rules for Coin Shop', 'Team rules for Game Studio']);
     assert.ok(flat(host).includes('Notes are off for Finn'));
@@ -221,6 +223,16 @@ describe('the Memory tab', () => {
     assert.equal(rows(host).length, 3);
   });
 
+  test('Try again that works: the keyboard focus goes to the first team’s heading', async () => {
+    const host = await tab([500, { error: 'no' }]);
+    const button = [...host.querySelectorAll('[role="alert"] button')][0];
+    await click(button);
+    assert.equal(document.activeElement, button, 'still no luck: it stays');
+    answers['GET /api/kwants/art/team-rules'] = [studio()];
+    await click(button);
+    assert.equal(document.activeElement, host.querySelector('[data-team-rules] h3'));
+  });
+
   test('guard: without rules, or on an older server, the tab is the one from before', async () => {
     for (const none of [[], [404, { error: 'not found' }]]) {
       const host = await tab(none);
@@ -239,7 +251,7 @@ describe('in the real app', { skip: chrome || process.env.CI ? false : 'no Chrom
   });
   after(() => browser?.close());
 
-  const LONG = 'Every finished update of Sky Harbor and of its test copy goes out without asking you first, as long as nothing in it costs money and all of the tests have passed.';
+  const LONG = 'From now on every finished update of Sky Harbor and of its test copy can go out without asking me first, as long as nothing in it costs money, all of the tests have passed and it is not a Friday. For anything else, like a new place, a new price or a text that players read, please do ask me before it goes out.';
   const api = (rules = FOUR, over = {}) => {
     const s = server({ name: 'Game Studio', turns: [] });
     s['/api/channels/studio/messages'].splice(1, 0, message(line({ kwant_id: 'art', ...over })));

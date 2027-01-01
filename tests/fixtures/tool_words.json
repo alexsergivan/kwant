@@ -381,6 +381,12 @@
   "push": false
  },
  {
+  "tool": "mcp__kwnt_tools__team_rule_save",
+  "ing": "saving a rule for the whole team",
+  "base": "save a rule for the whole team",
+  "push": false
+ },
+ {
   "tool": "mcp__kwnt_tools__watch_video",
   "ing": "watching a video",
   "base": "watch a video",
