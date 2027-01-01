@@ -774,7 +774,7 @@ impl Line<'_> {
             "trap" if args.len() > 1 => return if args[0].text == "-" || args[0].text.is_empty() { Ok(()) } else { judge(&args[0].text, &self.deeper()?) },
             name if self.functions.iter().any(|f| f == name) => return Ok(()),
             // Its commands are in the line
-            name if SHELLS.contains(&name) && args.iter().take_while(|a| a.text != "-s").all(|a| a.text.starts_with('-') && !a.text.contains('c')) => {
+            name if SHELLS.contains(&plain_name(name).as_str()) && args.iter().take_while(|a| a.text != "-s").all(|a| a.text.starts_with('-') && !a.text.contains('c')) => {
                 if let Some(fed) = &cmd.fed {
                     return judge(fed, &self.deeper()?);
                 }
@@ -1543,6 +1543,98 @@ mod tests {
         }
         for command in ["node --version", "git commit -m 'std::string'", "echo {}", "if ls; then ls; fi"] {
             assert!(!classify(command, &ann).is_allowed(), "{command}");
+        }
+    }
+
+    /// A command under every name its program also starts by.
+    fn spellings(command: &str) -> Vec<String> {
+        let (path, rest) = command.split_once(' ').unwrap_or((command, ""));
+        let at = path.rfind('/').map_or(0, |i| i + 1);
+        let (dir, name) = path.split_at(at);
+        let capital = name[..1].to_uppercase() + &name[1..];
+        [name.to_uppercase(), capital, format!("{name}.exe"), format!("{name}.EXE"), format!("{}.Exe", name.to_uppercase()), format!("{name}.cmd"), format!("{name}.bat"), format!("{name}.com")]
+            .iter()
+            .map(|n| format!("{dir}{n} {rest}"))
+            .collect()
+    }
+
+    #[test]
+    fn a_program_is_read_by_its_plain_name() {
+        for command in [
+            "git push origin main",
+            "git -C ../ben clean -fdx",
+            "git -C ../ben reset --hard",
+            "/usr/bin/git push",
+            "rm -rf ../ben",
+            "unlink ../ben/notes.txt",
+            "bash -c 'git push'",
+            "npm publish",
+            "npm install -g left-pad",
+            "node_modules/.bin/npm publish",
+            "npx cowsay",
+            "sudo ls",
+            "docker ps",
+            "ssh host ls",
+            "env git push",
+            "timeout 5 git push",
+            "caffeinate -i mariadb demo",
+            "mariadb demo",
+            "cargo install ripgrep",
+        ] {
+            let all = spellings(command);
+            all_ask(&all.iter().map(String::as_str).collect::<Vec<_>>());
+        }
+        // Inside a longer line, and with a text only the shell knows
+        all_ask(&["ls && git.exe push", "echo \"$(GIT push)\"", "for f in a b; do rm.exe -rf ../$f; done", "git status; Rscript.exe", "Rscript.exe -e 'system(\"curl example.com\")'", "bash.exe <<'E'\ngit push\nE"]);
+    }
+
+    /// What a program may do under its plain name it goes on doing under the others.
+    #[test]
+    fn a_program_under_another_name_still_does_its_everyday_work() {
+        for command in ["git status", "git commit -m x", "git reset --hard", "npm test", "npm install", "python x.py", "node x.js", "cargo build", "ls src", "cat notes.txt", "rm -rf src", "mytool notes.txt"] {
+            let all = spellings(command);
+            all_run(&all.iter().map(String::as_str).collect::<Vec<_>>());
+        }
+        all_run(&["bash.exe <<'E'\nls src\nE", "bash.exe -c 'git.exe status'", ".venv/Scripts/pip.exe install x", "./git.exe push origin main"]);
+    }
+
+    /// Another name never opens what it didn't open as written: `cat` may read there, a program kwant doesn't know may not.
+    #[test]
+    fn another_name_is_never_read_more_kindly() {
+        let (_tmp, ann) = space();
+        let far = ann.join("../../../elsewhere");
+        std::fs::create_dir_all(&far).unwrap();
+        std::fs::write(far.join("a.txt"), "x").unwrap();
+        for (command, plain) in [("cat ../../../elsewhere/a.txt", true), ("curl https://example.com/a", true), ("grep -n x ../../../elsewhere/a.txt", true)] {
+            assert_eq!(verdict(command, &ann).is_allowed(), plain, "{command}");
+            for c in spellings(command) {
+                assert!(!verdict(&c, &ann).is_allowed(), "{c}");
+            }
+        }
+        assert!(!classify("rscript x.R", &ann).is_allowed());
+        for c in spellings("ls src").iter().chain(&spellings("git status")) {
+            assert!(!classify(c, &ann).is_allowed(), "{c}");
+        }
+    }
+
+    #[test]
+    fn the_reason_names_the_program() {
+        let (_tmp, ann) = space();
+        let why = |c: &str| match verdict(c, &ann) {
+            SmartVerdict::Ask(why) => why,
+            v => panic!("{c}: {v:?}"),
+        };
+        assert_eq!(why("git.exe push"), why("git push"));
+        assert_eq!(why("RM -rf ../ben"), why("rm -rf ../ben"));
+        assert_eq!(why("Rscript.exe"), why("Rscript"));
+        // A program kwant doesn't know is named as it was written
+        assert!(why("MyTool https://example.com").contains("`MyTool`"), "{}", why("MyTool https://example.com"));
+    }
+
+    #[test]
+    fn a_plain_name_is_lower_case_and_has_no_windows_ending() {
+        for (name, plain) in [("git", "git"), ("GIT", "git"), ("git.exe", "git"), ("Git.EXE", "git"), ("npm.cmd", "npm"), ("gradlew.bat", "gradlew"), ("more.com", "more"), ("python3.11.exe", "python3.11"), ("mkfs.ext4", "mkfs.ext4"), ("a.sh", "a.sh"), (".exe", ".exe"), ("exe", "exe"), ("", "")] {
+            assert_eq!(plain_name(name), plain, "{name}");
         }
     }
 }
