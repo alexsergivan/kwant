@@ -195,8 +195,8 @@ export const TeamRulesGroup: React.FC<{ team: TeamRules; focusRuleId?: string | 
         <span className="min-w-0 break-words [overflow-wrap:anywhere]">Team rules for {team.team}</span>
       </h3>
       <p className="text-meta text-zinc-400 leading-relaxed [text-wrap:pretty]">
-        Every bot in {team.team} follows these. You said them in the team’s chat. If two don’t fit together, the newest counts. kwant’s approval cards stay as
-        they are.
+        Every bot in {team.team} follows these. You said them in the team’s chat. If two don’t fit together, the newest counts. Approval cards stay as they
+        are.
       </p>
       <ul id={list} className="space-y-1.5" aria-labelledby={heading}>
         {(open ? team.rules : team.rules.slice(0, SHOWN)).map((r) => (

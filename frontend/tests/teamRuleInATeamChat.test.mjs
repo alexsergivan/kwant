@@ -160,7 +160,7 @@ describe('the Memory tab', () => {
     const group = host.querySelector('[data-team-rules]');
     assert.equal(group, host.firstElementChild.firstElementChild, 'at the top');
     assert.equal(flat(group.querySelector('h3')), 'Team rules for Game Studio');
-    assert.equal(flat(group.querySelector('p')), 'Every bot in Game Studio follows these. You said them in the team’s chat. If two don’t fit together, the newest counts. kwant’s approval cards stay as they are.');
+    assert.equal(flat(group.querySelector('p')), 'Every bot in Game Studio follows these. You said them in the team’s chat. If two don’t fit together, the newest counts. Approval cards stay as they are.');
     assert.deepEqual(rows(host), ['r4', 'r1', 'r3']);
     assert.equal(flat(group.querySelector('[data-team-rule="r1"]')), `${RULE}You said this on Dec 24.`);
     assert.equal(flat(host.querySelector('[data-own-notes]')), 'Finn’s own notes');
