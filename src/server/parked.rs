@@ -87,11 +87,15 @@ pub(super) async fn park(
 }
 
 /// Whether the routine whose run `run` is runs again by `until`: that run then does this one's work,
-/// so this one isn't kept for the reset. Never so for a one-time follow-up, a routine that only an
-/// event starts or one that is off, nor when it can't be read: those are kept.
+/// so this one isn't kept for the reset. Never so for a run a webhook call or a mail started, a
+/// one-time follow-up or a routine that is off, nor when it can't be read: those are kept.
 pub(super) async fn runs_again_by(state: &AppState, run: Option<String>, until: Option<DateTime<Utc>>) -> bool {
     let (Some(run), Some(until)) = (run, until) else { return false };
-    let Ok(Some((routine, _))) = state.db.routine_run_of(&run).await else { return false };
+    let Ok(Some((routine, trigger))) = state.db.routine_run_trigger(&run).await else { return false };
+    // What another app or a mail sent is in this run alone: the next one doesn't have it
+    if matches!(trigger.as_str(), super::scheduler::WEBHOOK | super::scheduler::MAIL) {
+        return false;
+    }
     let Ok(Some(routine)) = state.db.get_routine(&routine).await else { return false };
     let schedule = serde_json::from_str::<crate::routines::Schedule>(&routine.schedule);
     let repeats = matches!(schedule, Ok(s) if !matches!(s, crate::routines::Schedule::Once { .. }));

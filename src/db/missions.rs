@@ -1216,6 +1216,11 @@ impl Database {
         Ok(sqlx::query_as("SELECT routine_id, status FROM routine_runs WHERE id = ?").bind(run_id).fetch_optional(&self.pool).await?)
     }
 
+    /// A routine run's routine and what started the run ("schedule", "manual", "webhook", ...).
+    pub async fn routine_run_trigger(&self, run_id: &str) -> Result<Option<(String, String)>, DbError> {
+        Ok(sqlx::query_as("SELECT routine_id, trigger FROM routine_runs WHERE id = ?").bind(run_id).fetch_optional(&self.pool).await?)
+    }
+
     /// Open tasks kwant holds a system claim on (hand-offs, routine runs).
     pub async fn system_held(&self) -> Result<Vec<Task>, DbError> {
         Ok(sqlx::query_as::<_, Task>(

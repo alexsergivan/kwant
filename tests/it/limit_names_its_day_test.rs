@@ -125,6 +125,26 @@ async fn a_daily_routine_isnt_kept_past_its_next_run() {
     assert!(rows.len() == 1 && rows[0].prompt.contains("And the weather?"), "{rows:?}");
 }
 
+/// What the other app sent is in that run alone, so the routine's next run can't stand in for it.
+#[tokio::test]
+async fn a_webhook_call_to_a_daily_routine_is_kept_with_its_text() {
+    let env = in_tokyo().await;
+    let next = Utc::now() + Duration::hours(12);
+    let schedule = json!({"type": "daily", "time": next.format("%H:%M").to_string(), "tz": "UTC"});
+    let body = json!({"kwant_id": env.a, "name": "Orders", "instructions": limited(DAYS), "schedule": schedule});
+    let (s, r) = call(&env.app, "POST", "/api/routines", Some(body)).await;
+    assert!(s.is_success(), "{r}");
+    let id = r["id"].as_str().unwrap();
+    let (s, hook) = call(&env.app, "POST", &format!("/api/routines/{id}/webhook"), None).await;
+    assert!(s.is_success(), "{hook}");
+    let secret = [("x-kwant-secret", hook["secret"].as_str().unwrap())];
+    let (s, v) = call_with(&env.app, "POST", &format!("/api/hooks/routines/{id}"), Some(json!({"order": "4711 paid"})), &secret).await;
+    assert_eq!(s.as_u16(), 202, "{v}");
+    assert!(said(&env, &env.a, 1).await[0].contains("; I'll answer then."));
+    let rows = kept(&env).await;
+    assert!(rows.len() == 1 && rows[0].prompt.contains("4711 paid"), "{rows:?}");
+}
+
 #[tokio::test]
 async fn a_one_time_follow_up_is_kept() {
     let env = in_tokyo().await;
