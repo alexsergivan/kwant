@@ -1317,8 +1317,8 @@ button.dv-sha { cursor: copy; } button.dv-sha:hover { color: var(--accent); bord
     --rest: 457px;
     --cut: 18px;
     --room: calc(var(--kwnt-app-height, 100dvh) - var(--rest) - var(--cut));
-    max-height: clamp(50px, calc(var(--room) + var(--cut)), 240px);
-    max-height: clamp(50px, calc(round(down, var(--room), 18px) + var(--cut)), 240px);
+    max-height: clamp(var(--least, 50px), calc(var(--room) + var(--cut)), 240px);
+    max-height: clamp(var(--least, 50px), calc(round(down, var(--room), 18px) + var(--cut)), 240px);
   }
 }
 /* Deny and "Always allow any command" stand one above the other */
@@ -1329,6 +1329,9 @@ button.dv-sha { cursor: copy; } button.dv-sha:hover { color: var(--accent); bord
 .kw-chat-log pre.kw-more-below { @apply low-phone:[--rest:349px] low-phone:[--cut:14px] low-roomy:[--rest:369px]; }
 /* the short row names a permission and may take a second row of 16 px */
 .kw-chat-log pre.kw-names-grant { @apply low-roomy:[--rest:385px]; }
+/* a payment: its red reason, up to three rows, stands between the command and the buttons, and "Say why" beside Deny. One line and
+   a half is the least there: two would push the first one under the header */
+.kw-chat-log pre.kw-names-payment { @apply low-phone:[--rest:381px] low-phone:[--least:32px]; }
 /* (Mira) A soft edge and an arrow at its lower end say there is more below, also where a blank line stands at the cut. The cover
    has the box's own colour and scrolls with the text, so at the command's end it lies over both. It is 14 px high because a
    command that is too long is so by 14 px at least. The 1 px at the end keeps a stray line from under a command that fits.

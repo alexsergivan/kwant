@@ -520,6 +520,115 @@ describe('in a real browser', { skip, concurrency: 3 }, () => {
     assert.ok(await readable(page, HUGE), 'the command is in view from its first line');
   });
 
+  // a-payment-card-is-readable-too: the note about the payment and the buttons pushed what is paid under the header.
+  const STRIPE = 'stripe payment_intents create --amount 1200';
+  const CLI = 'a stripe CLI command that changes something', HOST = 'a request that writes to api.stripe.com, a payment service';
+  const run = (command, payment_reason) => ({ tool_name: 'Bash', details: { ...HERE.details, arguments: { command }, payment_reason } });
+  const app3 = (server, tool, args, more) => ({ tool_name: `mcp__${server}__${tool}`, details: { source: 'mcp', server, tool, kwant_name: 'GameArt', arguments: args, ...more } });
+  const PAID = {
+    'a command': run(STRIPE, CLI),
+    'a command with a long reason': run(STRIPE, HOST),
+    'an app': app3('stripe', 'create_payment_link', { price: 'price_123' }, { payment_reason: 'create_payment_link changes something in Stripe, a payment app' }),
+    'a page': app3('kwnt_tools', 'browser_act', { action: 'click', ref: 7 }, { payment_reason: 'a click on a checkout page (shop.example.com/cart)', click_label: 'Pay €60', page: 'shop.example.com/cart' }),
+    credits: app3('flux', 'generate_image', { prompt: 'a red fox in snow' }, { payment_reason: 'generate_image uses your Black Forest Labs credits', credits: 'Black Forest Labs' }),
+  };
+  const paying = (over) => app({ ...APPROVAL, mine: [{ ...HERE, ...over }] });
+  /** `hidden`: what of a payment a person can't see: the first line of what is paid, the red reason from its first row to its last, each button.
+   *  `looks`: how the note and the buttons are drawn. The note is found by its words, so a card without this change is measured too. */
+  const paid = (page) => page.locator('.kw-chat-log [data-approval-card]').evaluate((e) => {
+    const box = (x) => x.getBoundingClientRect(), on = (x, y) => x.contains(document.elementFromPoint(box(x).left + 20, y));
+    const pre = e.querySelector('pre'), what = pre ?? e.querySelector('[data-approval-summary]');
+    const note = [...e.querySelectorAll('[role="note"]')].find((x) => /This looks like a payment:|This uses your .* credits\./.test(x.textContent)), [red, grey] = note.querySelectorAll('p');
+    const first = box(what).top + (pre ? 1 + parseFloat(getComputedStyle(pre).paddingTop) : 0), [deny, why] = ['[data-approval-deny-row] button', '[data-approval-say-why]'].map((q) => box(e.querySelector(q)));
+    const pressed = (b) => { const r = box(b); return r.height >= 44 && [r.top + 2, r.bottom - 2].every((y) => b.contains(document.elementFromPoint(r.left + r.width / 2, y))); };
+    return {
+      hidden: [
+        ...([first + 2, first + 16].every((y) => on(what, y)) ? [] : ['what is paid']),
+        ...([box(red).top + 2, box(red).bottom - 2].every((y) => on(red, y)) && red.scrollWidth <= red.clientWidth ? [] : ['the red reason']),
+        ...[...e.querySelectorAll('[data-approval-actions] button')].filter((b) => !pressed(b)).map((b) => b.textContent.trim()),
+        ...(document.documentElement.scrollWidth > innerWidth ? ['what is beside the screen'] : []),
+      ],
+      looks: { grey: box(grey).height > 10, icon: note.querySelector('svg').checkVisibility(), beside: Math.round(deny.top) === Math.round(why.top) && why.left >= deny.right },
+    };
+  });
+  /** `of` what is drawn at each of these heights, by height. */
+  const atEach = async (page, width, heights, of) => {
+    const all = {};
+    for (const height of heights) {
+      await page.setViewportSize({ width, height });
+      await look(page);
+      all[height] = await of(page);
+    }
+    return all;
+  };
+  const same = (heights, x) => Object.fromEntries(heights.map((height) => [height, x]));
+  for (const [kind, width, heights, theme = 'dark'] of [
+    ['a command', 320, [400, 459, 460, 540, 599]], ['a command', 360, [400, 460, 599], 'light'], ['a command', 390, [400, 460, 599]],
+    ['a command with a long reason', 320, [410, 460, 599]], ['a command with a long reason', 360, [410, 460, 599]],
+    ['an app', 320, [500, 599]], ['an app', 390, [480, 599]], ['a page', 360, [460, 599]], ['credits', 320, [460, 599]], ['credits', 390, [460, 599], 'light'],
+  ])
+    test(`${width} px wide, ${theme}, ${heights.join(', ')} px high, the phone’s keyboard is open: a payment, ${kind}: what is paid, the whole reason and every button are in view`, async (t) => {
+      const page = await typing(t, width, heights[0], paying(PAID[kind]), theme);
+      assert.deepEqual(await atEach(page, width, heights, async (p) => (await paid(p)).hidden), same(heights, []), 'hidden, by height');
+    });
+
+  for (const [kind, width, heights, theme = 'dark'] of [['a command', 320, [400, 460, 599]], ['an app', 390, [480, 599]], ['credits', 360, [460, 599], 'light']])
+    test(`${width} px wide, ${theme}, ${heights.join(', ')} px high, the phone’s keyboard is open: a payment, ${kind}: its note has no icon and no grey line, and "Say why" stands beside Deny`, async (t) => {
+      const page = await typing(t, width, heights[0], paying(PAID[kind]), theme);
+      assert.deepEqual(await atEach(page, width, heights, async (p) => (await paid(p)).looks), same(heights, { grey: false, icon: false, beside: true }));
+    });
+
+  for (const [width, heights, why = CLI] of [[320, [420, 460, 599]], [344, [411, 440, 460], HOST], [360, [400, 440, 460, 599]]])
+    test(`${width} px wide, ${heights.join(', ')} px high, the phone’s keyboard is open: a payment with a very long command starts in view and says there is more`, async (t) => {
+      const page = await typing(t, width, heights[0], paying(run(HUGE, why)));
+      assert.deepEqual(await atEach(page, width, heights, async (p) => {
+        const { hidden } = await paid(p);
+        return hidden.length ? { hidden } : { hidden, ...(await marked(p)) }; // a box that is out of view has no mark to look at
+      }), same(heights, { hidden: [], edge: true, arrow: true }));
+    });
+
+  test('360x440, the phone’s keyboard is open: a payment’s command of two rows is whole, the amount too', async (t) => {
+    const page = await typing(t, 360, 440, paying(PAID['a command']));
+    await look(page);
+    assert.ok(await readable(page, STRIPE), 'both rows are in view');
+    assert.deepEqual(await marked(page), { edge: false, arrow: false });
+  });
+
+  test('360x460, the phone’s keyboard is open: a screen reader hears all of a payment once, and "Say why" opens its field under the buttons', async (t) => {
+    const page = await typing(t, 360, 460, paying(PAID['a command']));
+    await look(page);
+    const card = page.locator('.kw-chat-log [data-approval-card]'), said = (await card.ariaSnapshot()).replace(/^- group .*$/m, '');
+    for (const words of [STRIPE, 'This looks like a payment:', CLI, 'Payments always ask you, even with approvals off. Allowing covers this one payment.']) assert.equal(said.split(words).length, 2, `"${words}" once`);
+    await card.getByRole('button', { name: 'Say why' }).tap();
+    await look(page);
+    const at = await card.evaluate((e) => ['[data-approval-deny-row]', '[data-approval-why-text]', '[data-approval-deny-why]', '[data-approval-allow]'].map((q) => { const r = e.querySelector(q).getBoundingClientRect(); return [r.top, r.bottom, r.width]; }));
+    assert.ok(at[1][0] >= at[0][1] && at[2][0] >= at[1][1], 'the field under Deny, its button under the field');
+    assert.ok(Math.abs(at[1][2] - at[3][2]) < 1 && Math.abs(at[2][2] - at[3][2]) < 1, 'both as wide as Allow once');
+    assert.ok(await pressable(page, 'Deny and tell GameArt'));
+  });
+
+  test('360x500, the phone’s keyboard is open: "Show details" on a payment has its 44 px, and its details stand clear of the buttons', async (t) => {
+    const page = await typing(t, 360, 500, paying(PAID.credits));
+    await look(page);
+    const toggle = page.locator('.kw-chat-log [data-approval-details-toggle]'), gap = () => page.locator('.kw-chat-log [data-approval-card]').evaluate((e) => {
+      const top = (q) => e.querySelector(q).getBoundingClientRect();
+      return Math.round(top('[data-approval-allow]').top - (e.querySelector('[data-approval-details]') ?? e.querySelector('[data-approval-details-toggle]')).getBoundingClientRect().bottom);
+    });
+    assert.equal(Math.round((await toggle.boundingBox()).height), 44);
+    assert.equal(await gap(), 0, 'closed: right above Allow once, not over it');
+    await toggle.tap();
+    await look(page);
+    assert.equal(await gap(), 6);
+  });
+
+  for (const [width, height, beside] of [[360, 600, false], [667, 400, false], [1280, 800, false]])
+    test(`guard: ${width}x${height}: a payment’s note has its icon and its grey line`, async (t) => {
+      const page = await openApp(browser, built, { chat: 'art', width, height, api: paying(PAID['a command']) });
+      t.after(() => page.context().close());
+      await look(page);
+      assert.deepEqual((await paid(page)).looks, { grey: true, icon: true, beside });
+    });
+
   for (const [narrow, wide, height] of [[343, 344, 500], [389, 390, 600]])
     test(`${narrow} and ${wide} px wide, ${height} px high, the phone’s keyboard is open: a very long command starts in view`, async (t) => {
       const page = await typing(t, narrow, height, ask({ arguments: { command: HUGE } }));

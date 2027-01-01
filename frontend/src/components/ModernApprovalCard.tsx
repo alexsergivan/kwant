@@ -407,12 +407,13 @@ export function appActions(approval: PendingApproval): string[] {
 export const LOCK_NOTE = 'Locks, doors, garage doors, gates and alarms always ask. Always allow isn’t offered for them.';
 
 /** The pre/JSON style inside a card: wraps between words, and only splits a word too long for the line. */
-/** "Show details": closed on a phone, so Allow is on screen with the card's top; open on desktop. */
-const ApprovalDetails: React.FC<{ phone?: boolean; children: React.ReactNode }> = ({ phone, children }) => {
+/** "Show details": closed on a phone, so Allow is on screen with the card's top; open on desktop. `tight`: in a low phone window its
+ *  44 px reach into the free room above and below, and only its words take a row. */
+const ApprovalDetails: React.FC<{ phone?: boolean; tight?: boolean; children: React.ReactNode }> = ({ phone, tight = false, children }) => {
   const [open, setOpen] = useState(() => !(phone ?? isPhoneLayout()));
   const id = useId();
   return (
-    <div className="mt-1.5">
+    <div className={`mt-1.5${tight ? ` low-phone:-mt-1${open ? '' : ' low-phone:-mb-1.5'}` : ''}`}>
       <button
         type="button"
         aria-expanded={open}
@@ -445,7 +446,7 @@ const ROW_FIT = 'flex-1 basis-0 sm:flex-auto';
  * <bot>". Its own component so the card itself keeps no state. Fragment children of the action row: the form
  * takes a whole line of its own (basis-full) on a wide screen and comes last on a phone.
  */
-const SayWhy: React.FC<{ botName: string | null; disabled: boolean; stack?: boolean; onDeny: (reason: string) => void }> = ({ botName, disabled, stack = false, onDeny }) => {
+const SayWhy: React.FC<{ botName: string | null; disabled: boolean; stack?: boolean; beside?: boolean; onDeny: (reason: string) => void }> = ({ botName, disabled, stack = false, beside = false, onDeny }) => {
   // null while closed, else the reason typed so far.
   const [why, setWhy] = useState<string | null>(null);
   const id = useId();
@@ -470,7 +471,7 @@ const SayWhy: React.FC<{ botName: string | null; disabled: boolean; stack?: bool
         aria-controls={id}
         onClick={() => setWhy((w) => (w === null ? '' : null))}
         data-approval-say-why=""
-        className={`self-start sm:self-auto sm:mr-auto -ml-2 sm:ml-0 low-phone:-mt-2 inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-[32px] px-2 rounded-lg text-ui ${why === null ? 'text-muted' : 'text-zinc-100'} hover:text-zinc-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-ink disabled:opacity-50 disabled:cursor-not-allowed`}
+        className={`self-start sm:self-auto sm:mr-auto -ml-2 sm:ml-0 ${beside ? 'low-phone:ml-0' : 'low-phone:-mt-2'} inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-[32px] px-2 rounded-lg text-ui ${why === null ? 'text-muted' : 'text-zinc-100'} hover:text-zinc-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-ink disabled:opacity-50 disabled:cursor-not-allowed`}
       >
         <MessageSquare size={14} aria-hidden="true" />
         <span>Say why</span>
@@ -479,7 +480,7 @@ const SayWhy: React.FC<{ botName: string | null; disabled: boolean; stack?: bool
         <form
           id={id}
           data-approval-why=""
-          className={`sm:basis-full flex flex-col gap-2 ${stack ? '' : 'sm:flex-row sm:items-center'}`}
+          className={`${beside ? 'low-phone:basis-full ' : ''}sm:basis-full flex flex-col gap-2 ${stack ? '' : 'sm:flex-row sm:items-center'}`}
           onSubmit={(e) => {
             e.preventDefault();
             onDeny(why);
@@ -565,6 +566,12 @@ const LOW_WIDE_ACTIONS = ' low-wide:mt-2';
  */
 const LOW_PHONE_CARD = ' low-phone:mb-0 low-phone:pb-1 low-narrow:px-2';
 const LOW_PHONE_ACTIONS = ' low-phone:mt-1.5';
+/**
+ * a-payment-card-is-readable-too: a payment has no "Always allow", so on a phone with its keyboard open "Say why" stands beside
+ * Deny instead of under it, and "Show details" moves up into the empty part of its own 44 px. With the note's grey line left to a
+ * screen reader ("Allow once" says it too), what is paid and the whole red reason are in view above the buttons.
+ */
+const LOW_PHONE_PAY_ACTIONS = ' low-phone:flex-row low-phone:flex-wrap';
 /** A long command scrolls in its box. kw-more-below (modern.css) makes the box as high as the chat has room for, and marks its lower end for as long as there is more. */
 const LOW_PHONE_COMMAND = ' kw-more-below low-phone:py-1';
 
@@ -868,7 +875,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
       {(shell || builtin?.kind === 'shell') && (
         <>
           {builtin?.kind === 'shell' && builtin.description && <p className="mt-1 text-ui leading-5 text-zinc-400 break-words">{builtin.description}</p>}
-          <pre className={`${PRE}${LOW_PHONE_COMMAND}${shortLine && grant ? ' kw-names-grant' : ''} mt-2 text-zinc-100`} aria-label="Command">
+          <pre className={`${PRE}${LOW_PHONE_COMMAND}${shortLine && grant ? ' kw-names-grant' : ''}${payment ? ' kw-names-payment' : ''} mt-2 text-zinc-100`} aria-label="Command">
             {(shell ? shell.command : builtin?.command) || '(empty command)'}
           </pre>
         </>
@@ -906,22 +913,22 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
       )}
 
       {payment && (
-        <div role="note" className="flex items-start gap-2 mt-2.5 rounded-lg border border-bad/30 bg-bad-soft/30 px-3 py-2 text-ui leading-5">
-          <CreditCard size={14} className="mt-0.5 shrink-0 text-bad" aria-hidden="true" />
+        <div role="note" className="flex items-start gap-2 mt-2.5 rounded-lg border border-bad/30 bg-bad-soft/30 px-3 py-2 text-ui leading-5 low-phone:mt-1.5 low-phone:px-2 low-phone:py-1" data-approval-payment="">
+          <CreditCard size={14} className="mt-0.5 shrink-0 text-bad low-phone:hidden" aria-hidden="true" />
           <div className="min-w-0 space-y-0.5">
             {credits ? (
               <>
                 <p className="text-bad break-words" data-credits>
                   <span className="font-semibold">This uses your {credits} credits.</span>
                 </p>
-                <p className="text-meta leading-[18px] text-zinc-400">Anything that spends credits asks you first, even with approvals off. Allowing covers just this one.</p>
+                <p className="text-meta leading-[18px] text-zinc-400 low-phone:sr-only">Anything that spends credits asks you first, even with approvals off. Allowing covers just this one.</p>
               </>
             ) : (
               <>
                 <p className="text-bad break-words">
                   <span className="font-semibold">This looks like a payment:</span> {payment}.
                 </p>
-                <p className="text-meta leading-[18px] text-zinc-400">Payments always ask you, even with approvals off. Allowing covers this one payment.</p>
+                <p className="text-meta leading-[18px] text-zinc-400 low-phone:sr-only">Payments always ask you, even with approvals off. Allowing covers this one payment.</p>
               </>
             )}
           </div>
@@ -941,7 +948,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
       )}
 
       {/* A script is long and says little to most people: closed on a wide screen too (Mira) */}
-      {details && <ApprovalDetails phone={helpers || phone}>{details}</ApprovalDetails>}
+      {details && <ApprovalDetails phone={helpers || phone} tight={!!payment}>{details}</ApprovalDetails>}
 
       {/* Lighter approvals part 2: what Always allow covers, said out loud (a phone has no hover for the title). */}
       {offerAlways && grant && (
@@ -975,7 +982,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
           screen they sit in one row, right-aligned, with Allow last. Local shell approvals are never
           remembered, a late answer only lets that one call run, and a payment or a turn kwant
           started on its own always asks again, so none of them gets an "always". */}
-      <div data-approval-actions className={`mt-3 flex flex-col gap-2 sm:flex-row-reverse sm:flex-wrap sm:items-center sm:justify-start${LOW_PHONE_ACTIONS}${shortLine ? LOW_WIDE_ACTIONS : ''}`}>
+      <div data-approval-actions className={`mt-3 flex flex-col gap-2 sm:flex-row-reverse sm:flex-wrap sm:items-center sm:justify-start${LOW_PHONE_ACTIONS}${shortLine ? LOW_WIDE_ACTIONS : ''}${payment ? LOW_PHONE_PAY_ACTIONS : ''}`}>
         <button
           type="button"
           disabled={disabled}
@@ -990,7 +997,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
             the second drops to its own full-width line when they don't (320 px, Away and the Inbox, "Always allow
             any command"); no measuring, the wrap does it. From sm up both keep their own width, as before, and a wrapped one fills its line.
             In a low window (a phone's keyboard is open) the lower of the two lines is the one in view: there that is Deny. */}
-        <div data-approval-deny-row="" className="flex flex-wrap gap-2 low:flex-wrap-reverse">
+        <div data-approval-deny-row="" className={`flex flex-wrap gap-2 low:flex-wrap-reverse${payment ? ' low-phone:flex-1' : ''}`}>
           <button type="button" disabled={disabled} onClick={() => handleDecision('deny')} className={`${SECONDARY} ${ROW_FIT} low-phone:!px-2 low-narrow:!px-1.5`}>
             <X size={14} aria-hidden="true" className="low-phone:hidden" />
             <span className="whitespace-nowrap">Deny</span>
@@ -1029,7 +1036,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
           )}
         </div>
         {/* 29p: quiet, next to Deny (left of it on a wide screen, under the buttons on a phone). Deny itself stays one tap. */}
-        {offerWhy && <SayWhy botName={botName} disabled={disabled} stack={stackWhy} onDeny={denyWithReason} />}
+        {offerWhy && <SayWhy botName={botName} disabled={disabled} stack={stackWhy} beside={!!payment} onDeny={denyWithReason} />}
       </div>
     </div>
   );
