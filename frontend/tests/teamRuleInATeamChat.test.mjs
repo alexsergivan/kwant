@@ -128,8 +128,10 @@ describe('the line in the chat', () => {
     assert.equal(flat(row(host)), UNDONE);
     host = await chat(line({ state: 'removed', ended_at: new Date().toISOString(), rule: 'No emojis' }));
     const today = new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-    assert.equal(flat(row(host)), `Saved for the whole team: No emojis. Removed on ${today}.`);
+    assert.equal(flat(row(host)), `Removed on ${today}. No longer a team rule: No emojis`);
     assert.equal(row(host).querySelectorAll('button').length, 0);
+    host = await chat(line({ state: 'removed', ended_at: null }));
+    assert.equal(flat(row(host)), `Removed. No longer a team rule: ${RULE}`);
   });
 
   test('a line without its rule or id, or any other line, isn’t one', () => {
