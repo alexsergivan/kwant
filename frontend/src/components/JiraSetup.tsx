@@ -39,6 +39,8 @@ import {
   zeroMatchHelp,
 } from '../dev/jiraSetup';
 import { useFocusAfterRender } from '../focusAfterRender';
+import { useSheetSlide, type SheetSlide } from '../useSheetSlide';
+import { SheetHandle } from './SheetHandle';
 
 export const JIRA_SETUP_EVENT = 'kwnt:jira-setup';
 const WIDTH = 448;
@@ -107,6 +109,7 @@ const JiraSetupLayer: React.FC<{
     modal: true,
     fallback: () => (req.anchor?.isConnected ? req.anchor : null),
   });
+  const slide = useSheetSlide(ref, phone, close);
 
   useLayoutEffect(() => {
     if (phone) return undefined;
@@ -135,7 +138,7 @@ const JiraSetupLayer: React.FC<{
     return () => document.removeEventListener('mousedown', down);
   });
 
-  const body = <JiraSetupForm space={req.space} teams={req.teams ?? []} site={req.site ?? null} phone={phone} onCancel={close} onSaved={onSaved} />;
+  const body = <JiraSetupForm space={req.space} teams={req.teams ?? []} site={req.site ?? null} phone={phone} slide={slide} onCancel={close} onSaved={onSaved} />;
 
   if (phone)
     return createPortal(
@@ -149,9 +152,7 @@ const JiraSetupLayer: React.FC<{
           aria-label={JIRA_COPY.title}
           className="kw-sheet outline-none relative flex flex-col max-h-[88vh] rounded-t-2xl bg-zinc-900 border-t border-zinc-800 shadow-2xl"
         >
-          <div className="flex justify-center pt-2 pb-1" aria-hidden="true">
-            <span className="w-9 h-1 rounded-sm bg-zinc-700" />
-          </div>
+          <SheetHandle slide={slide} className="pb-1 pt-2" />
           {body}
         </div>
       </div>,
@@ -334,13 +335,15 @@ export const JiraSetupForm: React.FC<{
   teams: DevTeamRef[];
   site: JiraSite | null;
   phone: boolean;
+  /** In the phone sheet: the heading slides the sheet down (useSheetSlide). */
+  slide?: SheetSlide;
   onCancel: () => void;
   onSaved: () => void;
   /** Test hook: start past the store check. */
   initialGate?: SaveGate;
   /** Test and harness hook: the recount wait (400 ms). */
   recountMs?: number;
-}> = ({ space, teams, site, phone, onCancel, onSaved, initialGate, recountMs = 400 }) => {
+}> = ({ space, teams, site, phone, slide, onCancel, onSaved, initialGate, recountMs = 400 }) => {
   const id = useId();
   // ---- step 1
   const [address, setAddress] = useState(site ? jiraHost(site.jira_url) : '');
@@ -1149,6 +1152,7 @@ export const JiraSetupForm: React.FC<{
   return (
     <>
       <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 pt-4 pb-4" data-jira-setup data-stage={stage}>
+        <div {...slide} className={slide ? '-mx-4 -mt-4 px-4 pt-4' : undefined}>
         <h3 className="m-0 flex items-center gap-2 text-body leading-[22px] font-semibold text-zinc-100">
           <TicketIcon size={16} className="text-accent-ink" aria-hidden="true" />
           {JIRA_COPY.title}
@@ -1157,6 +1161,7 @@ export const JiraSetupForm: React.FC<{
           </button>
         </h3>
         <p className="mt-0.5 text-meta leading-[18px] text-zinc-400">{JIRA_COPY.sub}</p>
+        </div>
         {step1}
         {stage === 2 && (
           <>

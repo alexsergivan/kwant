@@ -349,7 +349,7 @@ pub(super) async fn gate(
     prompt: &str,
     quiet: bool,
     parkable: bool,
-    delegation_id: Option<String>,
+    kept: super::parked::Kept,
 ) -> Result<(), String> {
     let b = status(&scope.state, speaker).await;
     if b.state != "paused" {
@@ -359,7 +359,7 @@ pub(super) async fn gate(
     let context = scope.context_id(speaker);
     tracing::info!(context = %context, kwant = %speaker.id, month = %b.month, "bot budget: turn held");
     let held = if parkable && !quiet {
-        super::parked::park_for(scope, speaker, prompt, false, delegation_id, Some(b.resets_at), "bot_budget").await
+        super::parked::park_for(scope, speaker, prompt, false, kept, Some(b.resets_at), "bot_budget").await
     } else {
         None
     };

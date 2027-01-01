@@ -32,6 +32,9 @@ import { ModernAvatar } from './ModernAvatar';
 import { NewTag } from './NewTag';
 import { markNewSeen } from '../whatsNew';
 import { useEscapeLayer } from '../escape';
+import { useSheetSlide } from '../useSheetSlide';
+import { useMedia } from '../useMedia';
+import { SheetHandle } from './SheetHandle';
 
 export interface FrameworkTeam extends TeamFrameworkFields {
   id: string;
@@ -218,6 +221,9 @@ export const FrameworkSheet: React.FC<{
   const [error, setError] = useState<string | null>(null);
   const body = changedBody(current, { framework_id: fw, stop_mode: stop });
   useEscapeLayer(rootRef, true, () => !busy && onClose(), { modal: true, unsaved: !!body });
+  // Below 640 px it lies at the bottom (kw-dialog-bottom); above that it is a card in the middle.
+  const phone = useMedia('(max-width: 639px)');
+  const slide = useSheetSlide(rootRef, phone, onClose, () => !busy);
 
   const available = frameworks.filter((f) => f.available);
   const later = comingLater(frameworks);
@@ -257,8 +263,8 @@ export const FrameworkSheet: React.FC<{
         className="kw-dialog-panel kw-sheet !pb-0 outline-none w-full max-w-[680px] max-h-[90vh] overflow-y-auto rounded-2xl border border-zinc-800 bg-zinc-900 text-zinc-100 shadow-2xl"
       >
         <form onSubmit={submit}>
-          <div className="px-6 pt-5 max-md:px-4 max-md:pt-2">
-            <span aria-hidden="true" className="md:hidden mx-auto mb-3 block w-9 h-1 rounded-full bg-zinc-700" />
+          <div {...slide} className="px-6 pt-5 max-md:px-4 max-sm:-mt-4 max-sm:pt-6">
+            {phone && <SheetHandle slide={slide} className="pb-3" />}
             <div className="flex items-start gap-3">
               <div className="flex-1 min-w-0">
                 <h2 id={titleId} className="text-body font-semibold tracking-tight text-zinc-50">

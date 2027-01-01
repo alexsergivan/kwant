@@ -250,7 +250,10 @@ test('holo v2: a two-cycle 105deg linear foil at .8 slid by transform, a glint b
   assert.match(look, /--kw-holo-foil:linear-gradient\(105deg, #ff6ec7 0%/);
   assert.match(look, /\[data-theme="light"\]\{[^}]*--kw-holo-foil-opacity:0\.8;/);
   assert.match(before, /transform: translateX\(calc\(\(50% - var\(--mx\)\) \/ 4\)\)/);
-  assert.doesNotMatch(css, /conic-gradient/);
+  // only the sticker's own rules: the arrow on a long command (pre.kw-more-below) is a plain one-colour triangle
+  const holo = [...css.matchAll(/[^{}]*\.kw-sticker-holo[^{}]*\{[^{}]*\}/g)].map((x) => x[0]);
+  assert.ok(holo.length >= 3, `the sticker's rules: ${holo.length}`);
+  assert.doesNotMatch(holo.join('\n'), /conic-gradient/);
   assert.match(css.match(/\n\.kw-sticker-holo::after \{\s*inset[^}]*\}/)[0], /var\(--kw-holo-glint\) var\(--mx\)/);
   assert.match(look, /--kw-holo-glint:rgba\(255,255,255,0\.7\);/);
   assert.match(css, /\[data-shine="off"\] \.kw-sticker-holo::after \{ background: none; \}/, 'Shine off: no glint');
