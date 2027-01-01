@@ -147,15 +147,18 @@ rules in `payment_floor::page_reason`), so the bot's own words never decide:
   button or link presses it, so the click rules above apply to it, by the text it shows. A line
   break typed alone is judged as Enter here too, on what has focus or on the control its `ref` names.
 
+Adding a file to a form that has card details is looked at the same way as a click, because it
+can make the page send the form.
+
 The shell bots' browser API (`POST /api/sandbox/:id/bot/:kwant_id/chat/:chat_id/act`, the address
 in each bot's prompt; the older `/bot/:kwant_id/act` and the person's plain `/api/sandbox/:id/act`
 behave the same here) can't show a card, so it doesn't do an action that looks like a payment: the page comes back with `error` ("Not done: this looks like a
 payment …") and `payment` (why), and the bot is told to leave that step to the person in the live
 browser panel. Clicks by position (`/api/sandbox/:id/interact`) are the person's live view only.
 
-`WebFetch` never pays (it only reads). kwnt's own other tools don't pay, and
-`self_tools_have_no_money_words` fails if one is added with a money word in its name until it is
-classified here.
+`WebFetch` never pays (it only reads). Of kwnt's own tools only `browser_act` and `browser_upload`
+can pay, and `self_tools_have_no_money_words` fails if one is added with a money word in its name
+until it is classified here.
 
 ## What it doesn't catch
 
