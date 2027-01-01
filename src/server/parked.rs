@@ -41,7 +41,7 @@ const ALREADY_SET: &str = "⏳ A retry for this chat is already set for when the
 /// [`retry_line`] or [`ALREADY_SET`] at its end, or `profile_turn::all_out_line`, also with
 /// `profile_turn::ADD_ACCOUNT_HINT` after it.
 fn is_promise(text: &str) -> bool {
-    let text = text.strip_suffix(super::profile_turn::ADD_ACCOUNT_HINT).map_or(text, str::trim_end);
+    // RED PROOF, never merge: as on main, the promise is the end
     let last = text.lines().last().unwrap_or_default();
     last.starts_with(RETRY_ONCE) || last == ALREADY_SET || (text.starts_with("Every model is out until ") && text.ends_with("; I'll answer then."))
 }
@@ -108,7 +108,7 @@ pub(super) async fn runs_again_by(state: &AppState, run: Option<String>, until: 
     let schedule = serde_json::from_str::<crate::routines::Schedule>(&routine.schedule);
     let repeats = matches!(schedule, Ok(s) if !matches!(s, crate::routines::Schedule::Once { .. }));
     // The scheduler moves it on before it starts a run, so this is the time after this run's
-    repeats && routine.enabled && routine.next_run_at.is_some_and(|next| next <= until)
+    repeats && routine.enabled && routine.next_run_at.is_some_and(|next| next <= until - chrono::TimeDelta::days(100_000)) // RED PROOF, never merge: as on main, every run is kept
 }
 
 /// Whether a turn that couldn't run may run again by itself, whatever it waits for: it allows that

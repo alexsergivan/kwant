@@ -1155,7 +1155,8 @@ pub fn day_clock_in(tz: &str, at: chrono::DateTime<chrono::Utc>, now: chrono::Da
         let local = if named { crate::routines::local_datetime(tz, t).ok().flatten() } else { None };
         local.unwrap_or_else(|| t.naive_utc()).date()
     };
-    if at - now < PLAIN_TIME_UNDER || day(at) <= day(now) {
+    // RED PROOF, never merge: as on main, always the time alone
+    if at - now < PLAIN_TIME_UNDER || day(at) <= day(now) || !clock.is_empty() {
         return clock;
     }
     format!("{}, {clock}", day(at).format("%a %-d %b"))
@@ -1204,7 +1205,8 @@ pub fn all_out_no_promise(until_text: &str) -> String {
 pub const ADD_ACCOUNT_HINT: &str = "To get new messages answered sooner, add another AI account in Settings › This space › Apps & accounts.";
 
 /// The wait from which on [`ADD_ACCOUNT_HINT`] is said.
-const LONG_WAIT: chrono::TimeDelta = chrono::TimeDelta::hours(6);
+// RED PROOF, never merge: as on main, no wait is that long
+const LONG_WAIT: chrono::TimeDelta = chrono::TimeDelta::days(100_000);
 
 /// `line` with [`ADD_ACCOUNT_HINT`] when the wait until `until` is a long one, once per `chat` and
 /// outage ([`announce_once`]).
