@@ -3846,30 +3846,33 @@ for a deploy, run it now: the person gets a card to allow it. Otherwise don't sa
         assert!(!after(&then_wait, vec![started(bash("ok", "./sync"), 40)]));
     }
 
+    /// A step that didn't work, as the step log keeps it: its command only in the title, cut at 80
+    /// characters.
+    fn ended(status: &str, command: &str, at: u32) -> Value {
+        let mut kept: String = command.chars().take(80).collect();
+        if kept != command {
+            kept = kept.chars().take(79).chain(['…']).collect();
+        }
+        let mut step = started(bash(status, "exit code 1: 503 from the server"), at);
+        step["title"] = json!(format!("Running `{kept}`"));
+        step
+    }
+    /// Whether "Version 6 is live." passes after these answers and steps.
+    fn live(asked: &[crate::db::questions::Question], steps: &[Value]) -> bool {
+        let mut seen = shipped(json!(steps), &[]);
+        if let Some(d) = seen.deploy.as_mut().filter(|d| !d.worked && !d.put_out) {
+            d.put_out = did_after_a_yes(Some(&json!({ "steps": steps })), asked, &dev());
+        }
+        check("Version 6 is live.", None, false, &seen).continue_with.is_none()
+    }
+
     /// ...but an upload or a deploy after the yes that failed or was stopped put nothing out, whatever
     /// else worked before or after it.
     #[test]
     fn a_failed_upload_after_a_yes_backs_nothing() {
         let yes = |at| answered("The fix is ready. May it go on the public page?", "Yes", at);
         let ok = |command: &str, at| started(bash("ok", command), at);
-        // As the step log keeps one: its command only in the title, cut at 80 characters
-        let ended = |status: &str, command: &str, at| {
-            let mut kept: String = command.chars().take(80).collect();
-            if kept != command {
-                kept = kept.chars().take(79).chain(['…']).collect();
-            }
-            let mut step = started(bash(status, "exit code 1: 503 from the server"), at);
-            step["title"] = json!(format!("Running `{kept}`"));
-            step
-        };
         let mcp = |status: &str, tool: &str, at| started(json!({ "kind": "tool", "tool": tool, "status": status, "title": tool }), at);
-        let live = |asked: &[crate::db::questions::Question], steps: &[Value]| {
-            let mut seen = shipped(json!(steps), &[]);
-            if let Some(d) = seen.deploy.as_mut().filter(|d| !d.worked && !d.put_out) {
-                d.put_out = did_after_a_yes(Some(&json!({ "steps": steps })), asked, &dev());
-            }
-            check("Version 6 is live.", None, false, &seen).continue_with.is_none()
-        };
         const UPLOAD: &str = "python3 tools/upload.py --all";
         const LONG: &str = "cd /work/shop && npm run build:all && npm run lint:all && npm run images:all && python3 tools/upload.py --all";
         let build = |at| ok("npm run build", at);
@@ -3910,6 +3913,99 @@ for a deploy, run it now: the person gets a card to allow it. Otherwise don't sa
         // More steps than are kept: how it ended isn't known
         let steps = [cut(20)];
         assert!(!did_after_a_yes(Some(&json!({ "steps": steps, "dropped": 3 })), &[yes(10)], &dev()));
+    }
+
+    /// a-named-script-is-no-upload: after a failed upload, a step that only names one puts nothing out.
+    #[test]
+    fn a_step_that_only_names_the_upload_makes_up_for_nothing() {
+        let yes = [answered("The fix is ready. May it go on the public page?", "Yes", 10)];
+        const UPLOAD: &str = "python3 tools/upload.py --all";
+        for (failed, then) in [
+            (UPLOAD, "python3 tools/upload.py --all --dry-run"),
+            (UPLOAD, "python3 tools/upload.py --help"),
+            (UPLOAD, "python3 tools/upload.py --version"),
+            (UPLOAD, "DRY_RUN=1 python3 tools/upload.py --all"),
+            (UPLOAD, "bash -c 'cd shop && python3 tools/upload.py --dry-run'"),
+            (UPLOAD, "sed -i 's/30/60/' tools/upload.py"),
+            (UPLOAD, "chmod +x tools/upload.py"),
+            (UPLOAD, "cp tools/upload.py tools/upload_old.py"),
+            (UPLOAD, "python3 -m py_compile tools/upload.py"),
+            (UPLOAD, "uv run ruff check --fix tools/upload.py"),
+            (UPLOAD, "npm install upload-kit"),
+            (UPLOAD, "git add tools/upload.py && git commit -m 'Wait longer'"),
+            (UPLOAD, "git commit -am 'Fix the upload'"),
+            (UPLOAD, "git commit -am upload"),
+            (UPLOAD, "git push origin upload-fix"),
+            (UPLOAD, "ssh web 'chmod +x tools/upload.py'"),
+            ("git push", "git push --dry-run"),
+            ("git push", "git push -n origin new-page"),
+            ("git push", "git stash push"),
+            ("git push", "git commit -m 'Ready to push'"),
+            ("npm run publish", "npm publish --dry-run"),
+            ("npm run publish", "npm run publish -- --dry-run"),
+            ("make upload", "make -n upload"),
+            ("make upload", "make upload DRY_RUN=1"),
+        ] {
+            let steps = [started(bash("ok", "npm run build"), 15), ended("failed", failed, 20), started(bash("ok", then), 30)];
+            assert!(!live(&yes, &steps), "{failed}, then {then}");
+        }
+    }
+
+    /// ...and one that runs it does, also when it is written differently. Passes before and after
+    /// a-named-script-is-no-upload.
+    #[test]
+    fn a_step_that_runs_the_upload_makes_up_for_a_failed_one() {
+        let yes = [answered("The fix is ready. May it go on the public page?", "Yes", 10)];
+        const UPLOAD: &str = "python3 tools/upload.py --all";
+        for (failed, then) in [
+            (UPLOAD, UPLOAD),
+            (UPLOAD, "cd /work/shop && .venv/bin/python tools/upload.py --all --slow 2>&1 | tail -5"),
+            (UPLOAD, "sed -i 's/30/60/' tools/upload.py && python3 tools/upload.py --all"),
+            (UPLOAD, "npm run build python3 tools/upload.py --all"),
+            (UPLOAD, "./upload_again.sh"),
+            (UPLOAD, "bash -c 'cd shop && ./upload.sh'"),
+            (UPLOAD, "ssh web 'cd shop && ./upload.sh'"),
+            (UPLOAD, "make build upload"),
+            (UPLOAD, "uv run tools/upload.py --all"),
+            (UPLOAD, "docker exec app ./upload.sh"),
+            (UPLOAD, "PY=.venv/bin/python; $PY tools/upload.py --all"),
+            (UPLOAD, "python3 manage.py upload --all"),
+            ("npx tsx tools/publish.ts", "npx tsx tools/publish.ts --slow"),
+            ("npx tsx tools/publish.ts", "npx tsx tools/publish.ts --env test"),
+            ("npm run publish", "npm run publish -- --tag next"),
+            ("make upload", "make -C shop upload"),
+            ("twine upload dist/*", "python3 -m twine upload dist/*"),
+            ("docker push shop/app", "docker push shop/app:6"),
+            ("git push", "git -C shop push origin new-page"),
+            ("git push", "git pull --rebase && git push --force-with-lease"),
+            // the same command again, whatever it is
+            ("put-out upload", "put-out upload"),
+            ("git commit -am 'Upload 6'", "git commit -am 'Upload 6'"),
+        ] {
+            let steps = [started(bash("ok", "npm run build"), 15), ended("failed", failed, 20), started(bash("ok", then), 30)];
+            assert!(live(&yes, &steps), "{failed}, then {then}");
+        }
+    }
+
+    /// ...and when the failed step only named an upload, none is missing: a name makes up for it.
+    #[test]
+    fn a_failed_step_that_only_named_an_upload_needs_none() {
+        let yes = [answered("The fix is ready. May it go on the public page?", "Yes", 10)];
+        const LONG: &str = "cd /work/projects/shop-website-2026/frontend && npm run build && gh release upload v6 site.zip";
+        for (failed, then) in [
+            ("git commit -am 'Fix the upload'", "git add -A && git commit -m 'Fix the upload'"),
+            ("git switch release", "git stash && git switch release"),
+            ("npx eslint src/upload.ts", "npx eslint --fix src/upload.ts"),
+            ("npm install upload-kit", "npm install upload-kit --legacy-peer-deps"),
+            // an upload by a program that isn't known, and one that is cut in its title
+            ("gh release upload v6 site.zip", "gh release upload v6 site.zip --clobber"),
+            (LONG, LONG),
+        ] {
+            let steps = [started(bash("ok", "npm run build"), 15), ended("failed", failed, 20), started(bash("ok", then), 30)];
+            assert!(live(&yes, &steps), "{failed}, then {then}");
+            let pushed = started(bash("ok", "git push origin main"), 40);
+            assert!(live(&yes, &[&steps[..], &[pushed]].concat()), "{failed}, then {then} and a push");
+        }
     }
 
     /// ...and it backs a state only: an act, and anything after a deploy that failed, stay as they are.
