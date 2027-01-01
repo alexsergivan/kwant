@@ -34,8 +34,7 @@ pub async fn execute_shell_env(workspace: &Path, args: &Value, env: &[(String, S
 
     // Read before the spawn: a kill the system made while the command ran raises it
     let oom_before = oom_kills();
-    let mut child = cmd
-        .spawn()
+    let mut child = crate::goes_first::spawn(&mut cmd)
         .map_err(|e| ToolError::Execution(format!("Failed to execute shell: {}", e)))?;
     // Declared after the child, so on cancel it drops first and kills the group while bash is unreaped
     let mut group = ProcessGroup::of(&child);

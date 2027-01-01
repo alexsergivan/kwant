@@ -98,35 +98,14 @@ fn kill_group(pid: Option<u32>) {
 /// Starts the CLI as the leader of its own process group, for [`ProcessGroup`].
 /// On Windows the CLI gets no console window of its own (`CREATE_NO_WINDOW`); its tree is held
 /// by the Job Object [`ProcessGroup::of`] puts it in.
-/// On Linux it is also first in line when memory runs out ([`OOM_FIRST`]): a runaway build a
-/// bot started is stopped before kwnt is.
 pub(crate) fn own_process_group(cmd: &mut Command) {
     #[cfg(unix)]
     cmd.process_group(0);
-    #[cfg(target_os = "linux")]
-    // SAFETY: open(2), write(2) and close(2) are async-signal-safe; the path and value are
-    // static, so nothing is allocated or touched in this process's memory
-    unsafe {
-        cmd.pre_exec(|| {
-            // Raising one's own score needs no privilege; a missing /proc is fine too
-            let fd = libc::open(c"/proc/self/oom_score_adj".as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC);
-            if fd >= 0 {
-                libc::write(fd, OOM_FIRST.as_ptr().cast(), OOM_FIRST.len());
-                libc::close(fd);
-            }
-            Ok(())
-        });
-    }
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
     #[cfg(not(any(unix, windows)))]
     let _ = cmd;
 }
-
-/// Written to `/proc/self/oom_score_adj` of everything kwant starts on the host: the highest
-/// score, inherited by all it starts, so the kernel stops the bot's work before kwnt.
-#[cfg(target_os = "linux")]
-const OOM_FIRST: &[u8] = b"1000";
 
 /// What a turn says when its `cli` (claude, codex, grok…) ended on `signal`: the shell tool's
 /// choice ([`crate::tools::shell::killed_note`]: only a SIGKILL, out of memory when the system's
@@ -1218,7 +1197,7 @@ impl CliDriver {
         cmd.args(["mcp", "list", "--json"]);
         cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
         own_process_group(&mut cmd);
-        let output = match tokio::time::timeout(GROK_MCP_LIST_TIMEOUT, cmd.output()).await {
+        let output = match tokio::time::timeout(GROK_MCP_LIST_TIMEOUT, async { crate::goes_first::spawn(&mut cmd)?.wait_with_output().await }).await {
             Ok(Ok(o)) => o,
             Ok(Err(e)) => return Err(format!("could not run `grok mcp list`: {e}")),
             Err(_) => return Err("`grok mcp list` timed out".into()),
@@ -1290,7 +1269,7 @@ impl CliDriver {
 
         // Read before the spawn: a kill the system made while grok ran raises it
         let oom_before = crate::tools::shell::oom_kills();
-        let mut child = cmd.spawn()?;
+        let mut child = crate::goes_first::spawn(&mut cmd)?;
         let mut group = ProcessGroup::of(&child);
         // A no-tools run is stopped the moment grok offers or starts a tool
         let stop_on_tools = launch.input.no_tools.then(|| child.id()).flatten();
@@ -2646,7 +2625,7 @@ impl Driver for CliDriver {
 
         // Read before the spawn: a kill the system made while the CLI ran raises it
         let oom_before = crate::tools::shell::oom_kills();
-        match cmd.spawn() {
+        match crate::goes_first::spawn(&mut cmd) {
             Ok(mut child) => {
                 let feed = child.stdin.take().zip(stdin_prompt).map(|(stdin, prompt)| PromptFeed::start(stdin, prompt));
                 let mut group = ProcessGroup::of(&child);
@@ -5679,21 +5658,5 @@ mod killed_cli_tests {
         for signal in [None, Some(15), Some(6)] {
             assert_eq!(cli_killed_line("claude", signal, Some(3), Some(4)), None, "{signal:?}");
         }
-    }
-}
-
-#[cfg(all(test, target_os = "linux"))]
-mod oom_tests {
-    use super::*;
-
-    // Covers the CLI spawns (claude, codex, grok…): they go through own_process_group too
-    #[tokio::test]
-    async fn a_cli_started_in_its_own_group_is_first_when_memory_runs_out() {
-        let mut cmd = Command::new("cat");
-        cmd.arg("/proc/self/oom_score_adj").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        own_process_group(&mut cmd);
-        let out = cmd.output().await.unwrap();
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "1000");
     }
 }
