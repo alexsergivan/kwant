@@ -197,6 +197,7 @@ async fn a_press_doesnt_wait_for_the_line_of_a_turn_that_is_over() {
         steps: None,
         resumed: None,
         browser_step: None,
+        marks: 0,
     };
     env.state.db.add_running_turn(&line).await.unwrap();
     env.state.turns.set_turn(ActiveTurn {

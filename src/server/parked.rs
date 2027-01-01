@@ -5,7 +5,7 @@
 use super::routes::{scope_for, try_kwant_turn, TurnOpts, TurnScope};
 use super::AppState;
 use crate::db::models::Kwant;
-use crate::db::parked::{NewParkedTurn, ParkedTurn};
+use crate::db::parked::{NewParkedTurn, ParkedTurn, RESULTS_TURN};
 use chrono::{DateTime, Utc};
 
 /// The line added to the give-up notice when the turn was parked, with the time on the person's
@@ -69,6 +69,13 @@ fn retry_zone(tz: String) -> String {
     if utc.contains(&tz.trim()) { String::new() } else { tz }
 }
 
+/// What the row of a turn that waits keeps of its options (see `TurnOpts::kept`).
+pub(super) struct Kept {
+    pub(super) delegation_id: Option<String>,
+    /// See [`ParkedTurn::marks`].
+    pub(super) marks: i64,
+}
+
 /// Parks the turn that just hit a usage limit, if it can be retried: not already a retry, a
 /// discussion round, a no-tools turn or one with its own approval options (`no_park`, see
 /// `TurnOpts::no_park`), and in a chat the retry can find again that isn't an outside person's.
@@ -78,10 +85,10 @@ pub(super) async fn park(
     kwant: &Kwant,
     prompt: &str,
     no_park: bool,
-    delegation_id: Option<String>,
+    kept: Kept,
     retry_at: Option<DateTime<Utc>>,
 ) -> Option<String> {
-    park_for(scope, kwant, prompt, no_park, delegation_id, retry_at, USAGE_LIMIT).await
+    park_for(scope, kwant, prompt, no_park, kept, retry_at, USAGE_LIMIT).await
 }
 
 /// Whether a turn that couldn't run may run again by itself, whatever it waits for: it allows that
@@ -103,18 +110,19 @@ pub(super) async fn park_for(
     kwant: &Kwant,
     prompt: &str,
     no_park: bool,
-    delegation_id: Option<String>,
+    kept: Kept,
     retry_at: Option<DateTime<Utc>>,
     reason: &'static str,
 ) -> Option<String> {
     let at = retry_at?;
+    let Kept { delegation_id, marks } = kept;
     if !can_park(scope, kwant, no_park, delegation_id.as_deref()).await {
         return None;
     }
     let row = scope
         .state
         .db
-        .park_turn(&NewParkedTurn {
+        .park_marked(marks, &NewParkedTurn {
             kwant_id: kwant.id.clone(),
             channel_id: scope.channel_id.clone(),
             direct_kwant_id: scope.kwant_id.clone(),
@@ -314,6 +322,7 @@ async fn retry(state: &AppState, p: &ParkedTurn) -> bool {
     let restart = p.reason == RESTART;
     // 0.9.5: a busy-browser retry (see [`super::busy_retry`]); its count rides on the reason
     let busy = super::busy_retry::retries_of(&p.reason);
+    let results = p.marks & RESULTS_TURN != 0;
     // A restart's continuation and a busy-browser retry said so in the chat when they were parked
     if !restart && busy.is_none() {
         let text = if budget {
@@ -338,6 +347,8 @@ async fn retry(state: &AppState, p: &ParkedTurn) -> bool {
         opts.retried = true;
         opts.resumed_after_restart = restart;
         opts.busy_retries = busy.unwrap_or(0);
+        // The lead still hears its teammates' results: its `Done:` recaps them, as it would have then
+        opts.lead_resume = results;
         let _ = try_kwant_turn(&scope, &kwant, prompt, opts).await;
     });
     true
@@ -395,6 +406,7 @@ mod tests {
             status: "dropped".into(),
             created_at: at,
             reason: reason.into(),
+            marks: 0,
         }
     }
 

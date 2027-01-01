@@ -3087,10 +3087,11 @@ impl TurnOpts {
     /// The turn is never parked for a retry after a usage limit (see [`super::parked::park`]): a
     /// retry already, a discussion round, a no-tools turn, a work-ahead run (nobody asked for it,
     /// and only its caller posts it), or one with its own approval options
-    /// ([`TurnOpts::asks_its_own_way`]). The parked row keeps only the prompt and its retry runs
-    /// with default options, so a turn that needs its own is not run again by itself. Its caller
-    /// gets the "out until" failure and says so, or retries itself. A hand-off's turn does park:
-    /// its retry starts from the hand-off, which works its options out again.
+    /// ([`TurnOpts::asks_its_own_way`]). The parked row keeps only the prompt and
+    /// [`TurnOpts::marks`], and its retry runs with default options, so a turn that needs its own is
+    /// not run again by itself. Its caller gets the "out until" failure and says so, or retries
+    /// itself. A hand-off's turn does park: its retry starts from the hand-off, which works its
+    /// options out again.
     pub(super) fn no_park(&self) -> bool {
         self.retried
             || self.discussion.is_some()
@@ -3099,6 +3100,17 @@ impl TurnOpts {
             || (self.asks_its_own_way() && self.delegation_id.is_none())
             || self.purpose.as_deref() == Some(super::work_ahead::PURPOSE)
             || super::dev::reading_purpose(self.purpose.as_deref())
+    }
+
+    /// What kwnt still knows of the turn when it runs again after a wait or a restart (see
+    /// [`crate::db::parked::ParkedTurn::marks`]). Its other options are gone then.
+    pub(super) fn marks(&self) -> i64 {
+        if self.lead_resume { crate::db::parked::RESULTS_TURN } else { 0 }
+    }
+
+    /// What the turn's row keeps when it waits for a usage limit or a budget.
+    pub(super) fn kept(&self) -> super::parked::Kept {
+        super::parked::Kept { delegation_id: self.delegation_id.clone(), marks: self.marks() }
     }
 
     /// The turn was started by the person's own message or answer, also when the chat's newest line is
@@ -3544,7 +3556,7 @@ pub(super) async fn turn_once(
     // runner before it asks for a turn), bot budget; the first one hit holds the turn. A turn that
     // can wait is parked until the bot can start new work again
     let budget_parkable = !opts.unsaved && !opts.no_park() && opts.purpose.is_none();
-    super::bot_budget::gate(scope, target_kwant, &prompt, quiet_stop, budget_parkable, opts.delegation_id.clone()).await?;
+    super::bot_budget::gate(scope, target_kwant, &prompt, quiet_stop, budget_parkable, opts.kept()).await?;
     let turns = &scope.state.turns;
     turns.add_keys(&scope.job_id, std::slice::from_ref(&tag.turn_id));
     // Sends turn_ended even if this future is dropped, queued or mid-turn
@@ -3596,7 +3608,7 @@ pub(super) async fn turn_once(
     }
     channel_gate(scope).await?;
     super::spend_stop::gate(scope, target_kwant, quiet_stop, person_turn).await?;
-    super::bot_budget::gate(scope, target_kwant, &prompt, quiet_stop, budget_parkable, opts.delegation_id.clone()).await?;
+    super::bot_budget::gate(scope, target_kwant, &prompt, quiet_stop, budget_parkable, opts.kept()).await?;
     if let Some(goes_ahead) = opts.goes_ahead.take() {
         if !goes_ahead.await {
             return Err("the chat moved on before this turn started".into());
@@ -3629,6 +3641,7 @@ pub(super) async fn turn_once(
         steps: None,
         resumed: Some(opts.resumed_after_restart),
         browser_step: None,
+        marks: opts.marks(),
     };
     if scope.state.db.add_running_turn(&running).await.is_ok() {
         ended.running_row = Some(scope.state.db.clone());
@@ -3850,7 +3863,7 @@ async fn continue_after_restart(state: &AppState, t: &crate::db::continuity::Run
     }
     let parked = state
         .db
-        .park_turn(&crate::db::parked::NewParkedTurn {
+        .park_marked(t.marks, &crate::db::parked::NewParkedTurn {
             kwant_id: t.kwant_id.clone(),
             channel_id: t.channel_id.clone(),
             direct_kwant_id: t.direct_kwant_id.clone(),
@@ -4762,7 +4775,7 @@ async fn run_kwant_turn_inner(
         if let (Some(until), false) = (global.all_out_until, rehearse_blocked) {
             let at = super::profile_turn::clock_text(state, until).await;
             let mut text = super::profile_turn::all_out_line(&at);
-            let parked = super::parked::park(scope, target_kwant, &park_prompt, opts.no_park(), opts.delegation_id.clone(), Some(until)).await;
+            let parked = super::parked::park(scope, target_kwant, &park_prompt, opts.no_park(), opts.kept(), Some(until)).await;
             resumes_itself = parked.is_some();
             if parked.is_none() {
                 text = format!("Every model is out until {at}.");
@@ -5306,7 +5319,7 @@ async fn run_kwant_turn_inner(
                     let again = super::profile_turn::plan_global(state, engine, &target_kwant.id).await;
                     if let Some(until) = again.all_out_until {
                         let at = super::profile_turn::clock_text(state, until).await;
-                        let parked = super::parked::park(scope, target_kwant, &park_prompt, opts.no_park(), opts.delegation_id.clone(), Some(until)).await;
+                        let parked = super::parked::park(scope, target_kwant, &park_prompt, opts.no_park(), opts.kept(), Some(until)).await;
                         resumes_itself = parked.is_some();
                         let text = if parked.is_some() { super::profile_turn::all_out_line(&at) } else { format!("Every model is out until {at}.") };
                         opts.leave_why(&target_kwant.name, &text);
@@ -5341,7 +5354,7 @@ async fn run_kwant_turn_inner(
                 };
                 let mut text = text;
                 if failure.class == crate::profiles::classify::FailClass::Quota && !side_effects {
-                    if let Some(line) = super::parked::park(scope, target_kwant, &park_prompt, opts.no_park(), opts.delegation_id.clone(), failure.retry_at).await {
+                    if let Some(line) = super::parked::park(scope, target_kwant, &park_prompt, opts.no_park(), opts.kept(), failure.retry_at).await {
                         resumes_itself = true;
                         text = format!("{text}\n\n{line}");
                     }
@@ -5775,6 +5788,7 @@ async fn run_kwant_turn_inner(
                                 delivery_seen: opts.delivery_seen.clone(),
                                 failed_before,
                                 asked_by: opts.asked_by.clone(),
+                                lead_resume: opts.lead_resume,
                             });
                         }
                     }
@@ -5836,7 +5850,7 @@ async fn run_kwant_turn_inner(
                 slot.put(step.clone());
             } else if let (Some(step), false, false, true) = (&busy_step, continues, opts.no_tools, stop_asks(scope, &opts) || check_step) {
                 // boxed: inline, its state made this turn's future overflow a test thread's stack
-                Box::pin(super::busy_retry::after_turn(scope, target_kwant, &park_prompt, step, opts.busy_retries, !opts.asks_its_own_way())).await;
+                Box::pin(super::busy_retry::after_turn(scope, target_kwant, &park_prompt, step, opts.busy_retries, !opts.asks_its_own_way(), opts.marks())).await;
             } else if !continues && !opts.no_tools && stop_asks(scope, &opts) {
                 // Boxed: a covered wall tests MCP servers and may start a turn, and that state
                 // inline made this turn's future overflow a test thread's stack (#1262 round 6)
