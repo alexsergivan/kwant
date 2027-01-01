@@ -7,7 +7,7 @@ card: No tracking and no telemetry. Your kwant data stays on your machine. Secre
 <div class="wrap legal">
   <article class="prose">
 <h1>Privacy policy</h1>
-<p class="updated">Last updated 28 December 2026</p>
+<p class="updated">Last updated 1 January 2027</p>
 <p class="intro">kwant.si is a static website about kwant, free software you run yourself. The website sets no cookies and doesn't track you across sites; it counts page views with Cloudflare's cookie-free analytics. The software has no telemetry: it sends nothing to us, and we can't see what you do with it. We run one service ourselves, <a href="#santa">Secret Santa at santa.kwant.si</a>, and it does store what you type there.</p>
 
 <h2 id="controller">Who is responsible</h2>
@@ -29,7 +29,12 @@ card: No tracking and no telemetry. Your kwant data stays on your machine. Secre
 <p>Without any setup, kwant makes only these connections:</p>
 <ul>
   <li><strong>Routing model (Laya).</strong> On first start, kwant installs its local routing model: Python packages from <a href="https://pypi.org" rel="noopener">PyPI</a> and the PyTorch download server, a Python installer (uv, from Astral via GitHub) if your computer has no Python, and the model files (about 420 MB) from <a href="https://huggingface.co/privacy" rel="noopener">Hugging Face</a>. These servers see your IP address. After that the model runs on your machine. Start kwant with <code>--no-laya</code> or set <code>KWNT_LAYA_MANAGED=0</code> to skip it.</li>
-  <li><strong>Update check (desktop app only).</strong> The kwant desktop app asks GitHub whether a newer version is out: 15 seconds after it starts, then every 6 hours, and when you click Check for updates. It downloads one small file (<code>latest.json</code>) from kwant's GitHub releases. GitHub sees your IP address and the updater's name and version (<code>tauri-plugin-updater</code>), not your kwant version or anything in your kwant, under the <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement" rel="noopener">GitHub privacy statement</a>. An update is downloaded only when you choose to install it, and its signature is checked before it replaces the app. There is no setting to turn the check off. kwant started from the command line or in Docker doesn't check.</li>
+  <li><strong>Update check.</strong> kwant looks on GitHub for a newer version by downloading one small file (<code>latest.json</code>) from its GitHub releases, under the <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement" rel="noopener">GitHub privacy statement</a>. GitHub sees your IP address. We see only how often the file was downloaded in total.
+    <ul>
+      <li><strong>The Mac and Linux apps</strong> check 15 seconds after they start, then every hour. They send the updater's name and version (<code>tauri-plugin-updater</code>). There is no setting to turn this off. An update is downloaded only when you choose to install it, and its signature is checked before it replaces the app.</li>
+      <li><strong>A kwant server</strong> (<code>kwnt serve</code>, also in Docker) <strong>and the Windows app</strong> check when they start, then every 6 hours, or 30 minutes after a check that failed. They send your kwant version and never install an update by themselves. To turn this off, set <code>KWNT_UPDATE_CHECK=off</code> in kwant's environment. The <code>kwnt</code> you install with Homebrew doesn't check.</li>
+    </ul>
+    Opening kwant's settings or clicking Check again can also start a check.</li>
 </ul>
 <p>The web interface and the Mac app use fonts that ship with kwant and load nothing from other servers. There is no crash reporting or usage statistics.</p>
 <h3>What kwant connects to when you set it up</h3>
