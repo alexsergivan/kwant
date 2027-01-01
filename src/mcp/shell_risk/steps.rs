@@ -41,9 +41,6 @@ pub(super) struct Steps {
     kept: RefCell<Vec<String>>,
     /// A `cd` went where kwant can't follow, so [`Ctx::cwd`] isn't the folder anymore.
     lost: Cell<bool>,
-    /// The second reading of a line, from where the shell is ([`Moves::stays`]), and whether it needs one.
-    pub(super) stays: bool,
-    pub(super) parted: Cell<bool>,
 }
 
 /// A part that asks: noted when the parts are being listed (and the walk goes on, so that every
@@ -69,12 +66,9 @@ pub fn beyond_steps(command: &str, places: &Places, light: bool, floored: &dyn F
 /// [`beyond_steps`] with the host name lookup and the system supplied (tests).
 fn beyond_with(command: &str, places: &Places, light: bool, floored: &dyn Fn() -> Box<Floored>, resolve: &Resolver, windows: bool) -> Vec<String> {
     let read = |judge: &dyn Fn(&Steps) -> Verdict| {
-        let mut steps = Steps::new(floored());
-        let _ = noted(judge(&steps), Some(&steps));
-        if steps.parted.get() {
-            steps = Steps { stays: true, also: steps.also, ..Steps::new(floored()) };
-            let _ = noted(judge(&steps), Some(&steps));
-        }
+        let steps = Steps::new(floored());
+        let judged = judge(&steps);
+        let _ = noted(judged, Some(&steps));
         steps.also.into_inner()
     };
     let strict = read(&|s| match lex(command) {
@@ -118,7 +112,7 @@ const RUNS_MORE: &[&str] = &["ssh", "scp", "exec", "run", "shell", "console", "a
 
 impl Steps {
     fn new(floored: Box<Floored>) -> Self {
-        Steps { floored, also: RefCell::default(), set: RefCell::default(), kept: RefCell::default(), lost: Cell::new(false), stays: false, parted: Cell::default() }
+        Steps { floored, also: RefCell::default(), set: RefCell::default(), kept: RefCell::default(), lost: Cell::new(false) }
     }
 
     fn note(&self, why: String) {

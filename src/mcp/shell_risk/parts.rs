@@ -37,11 +37,6 @@ enum Piece {
     Shell(Vec<Piece>),
     /// `name()` or `function name`: what follows is its body.
     Function(String),
-    /// The command before it ended, with the sign [`Tok::Sep`] has for it.
-    End(char),
-    /// `{`, `if` or a loop starts, and ends.
-    Opens,
-    Closes,
 }
 
 /// The line can't be split.
@@ -83,8 +78,6 @@ struct Open {
     cases: Vec<bool>,
     /// Inside `[[ ]]`, where `&&`, `<` and `(` are its own.
     test: bool,
-    /// Nothing since a `|`, `&&` or `||`: a new line doesn't end the list.
-    goes_on: bool,
 }
 
 /// Words of the shell's own in front of a command.
@@ -124,19 +117,13 @@ impl Reader {
         let mut open = Open::default();
         while let Some(c) = self.at(0) {
             self.tick()?;
-            // A `\` at the end of a line is nothing by itself
-            let joins = c == '\\' && (self.at(1) == Some('\n') || (self.at(1) == Some('\r') && self.at(2) == Some('\n')));
-            open.goes_on &= c.is_whitespace() || (c == '#' && !open.started) || joins;
             match c {
                 ' ' | '\t' | '\r' => {
-                    self.end_word(&mut open, &mut out);
+                    self.end_word(&mut open);
                     self.i += 1;
                 }
                 '\n' => {
                     self.end_command(&mut open, &mut out);
-                    if !open.goes_on {
-                        out.push(Piece::End('\n'));
-                    }
                     self.i += 1;
                     for h in std::mem::take(&mut open.heredocs) {
                         self.heredoc(h, &mut out)?;
@@ -148,12 +135,11 @@ impl Reader {
                     }
                 }
                 ';' | '&' | '|' | '<' | '>' | '(' | ')' if open.test => {
-                    self.end_word(&mut open, &mut out);
+                    self.end_word(&mut open);
                     self.i += 1;
                 }
                 ';' => {
                     self.end_command(&mut open, &mut out);
-                    out.push(Piece::End(';'));
                     self.i += 1;
                     if matches!(self.at(0), Some(';' | '&')) {
                         while matches!(self.at(0), Some(';' | '&')) {
@@ -165,32 +151,26 @@ impl Reader {
                     }
                 }
                 '&' if self.at(1) == Some('>') => {
-                    self.end_word(&mut open, &mut out);
+                    self.end_word(&mut open);
                     self.i += if self.at(2) == Some('>') { 3 } else { 2 };
                     open.file = true;
                 }
                 '&' | '|' => {
-                    self.end_word(&mut open, &mut out);
+                    self.end_word(&mut open);
                     self.i += 1;
                     if open.cases.last() == Some(&true) {
                         open.now.words.clear();
                         continue;
                     }
-                    let next = self.at(0).filter(|n| matches!(n, '&' | '|'));
-                    self.i += next.is_some() as usize;
+                    if matches!(self.at(0), Some('&' | '|')) {
+                        self.i += 1;
+                    }
                     self.end_command(&mut open, &mut out);
-                    let sep = match (c, next) {
-                        ('&', Some('&')) => 'a',
-                        ('|', Some('|')) => 'o',
-                        _ => c,
-                    };
-                    out.push(Piece::End(sep));
-                    open.goes_on = sep != '&';
                 }
                 '<' | '>' => self.redirect(c, &mut open, &mut out)?,
                 '(' => self.paren(&mut open, &mut out)?,
                 ')' => {
-                    self.end_word(&mut open, &mut out);
+                    self.end_word(&mut open);
                     if let Some(pattern) = open.cases.last_mut().filter(|p| **p) {
                         *pattern = false;
                         open.now.words.clear();
@@ -467,7 +447,7 @@ impl Reader {
             open.word = Word::default();
             open.started = false;
         }
-        self.end_word(open, out);
+        self.end_word(open);
         if c == '<' && self.at(1) == Some('<') {
             if self.at(2) == Some('<') {
                 self.i += 3;
@@ -576,7 +556,7 @@ impl Reader {
             open.word.text.push(UNKNOWN);
             return Ok(());
         }
-        self.end_word(open, out);
+        self.end_word(open);
         let command = after_front(&open.now.words);
         let blank = self.chars[self.i + 1..].iter().take_while(|c| matches!(c, ' ' | '\t')).count();
         let named = command.last().filter(|_| command.len() == 1 || (command.len() == 2 && command[0].text == "function"));
@@ -609,7 +589,7 @@ impl Reader {
         Ok(())
     }
 
-    fn end_word(&mut self, open: &mut Open, out: &mut Vec<Piece>) {
+    fn end_word(&mut self, open: &mut Open) {
         if !std::mem::take(&mut open.started) {
             return;
         }
@@ -628,7 +608,6 @@ impl Reader {
         }
         if open.cases.last() == Some(&true) {
             if word.text == "esac" {
-                out.push(Piece::Closes);
                 open.cases.pop();
                 open.now.words.clear();
             }
@@ -649,27 +628,18 @@ impl Reader {
                 open.now.words.pop();
             }
             [c, _, i] if c.text == "case" && i.text == "in" => {
-                out.push(Piece::Opens);
                 open.cases.push(true);
                 open.now.words.clear();
             }
-            [f] if matches!(f.text.as_str(), "for" | "select") => out.push(Piece::Opens),
-            [f, _, body] if f.text == "function" && body.text == "{" => out.push(Piece::Opens),
-            [] => match open.now.words.last().map_or("", |w| w.text.as_str()) {
-                "{" | "if" | "while" | "until" => out.push(Piece::Opens),
-                "}" | "fi" | "done" => out.push(Piece::Closes),
-                "esac" => {
-                    out.push(Piece::Closes);
-                    open.cases.pop();
-                }
-                _ => {}
-            },
+            [] if open.now.words.last().is_some_and(|w| w.text == "esac") => {
+                open.cases.pop();
+            }
             _ => {}
         }
     }
 
     fn end_command(&mut self, open: &mut Open, out: &mut Vec<Piece>) {
-        self.end_word(open, out);
+        self.end_word(open);
         if open.test || open.cases.last() == Some(&true) {
             return;
         }
@@ -687,52 +657,21 @@ fn rough(text: &str) -> Vec<Piece> {
         let bare = w.trim_matches(['"', '\'']);
         Word { text: bare.find('$').map_or(bare.to_string(), |at| format!("{}{UNKNOWN}", &bare[..at])), ..Word::default() }
     };
-    let part = |part: &str| Piece::Command(Simple { words: part.split_whitespace().map(word).collect(), ..Simple::default() });
-    let (mut out, mut rest) = (Vec::new(), text);
-    // As [`Open::goes_on`]
-    let mut goes_on = false;
-    while let Some(at) = rest.find(['\n', ';', '|', '&', '(', ')', '`']) {
-        let (before, sign, after) = (&rest[..at], char::from(rest.as_bytes()[at]), &rest[at + 1..]);
-        out.push(part(before));
-        let said = before.trim_matches(|c: char| c.is_whitespace() || c == '\\');
-        goes_on &= said.is_empty() || said.starts_with('#');
-        // `&&`, `||` and `|&`
-        let next = after.chars().next().filter(|n| matches!((sign, n), ('&', '&') | ('|', '|' | '&')));
-        rest = &after[next.is_some() as usize..];
-        let sep = match (sign, next) {
-            // `2>&1`, `>|` and `&>` end nothing
-            ('&' | '|', None) if before.ends_with(['>', '<']) || (sign == '&' && after.starts_with('>')) => continue,
-            ('(' | ')' | '`', _) => continue,
-            ('\n', _) if goes_on => continue,
-            ('&', Some(_)) => 'a',
-            ('|', Some('|')) => 'o',
-            _ => sign,
-        };
-        out.push(Piece::End(sep));
-        goes_on = matches!(sep, 'a' | 'o' | '|');
-    }
-    out.push(part(rest));
-    out
+    text.split(['\n', ';', '|', '&', '(', ')', '`'])
+        .map(|part| Piece::Command(Simple { words: part.split_whitespace().map(word).collect(), ..Simple::default() }))
+        .collect()
 }
 
-/// Judges every part of `text`, run where `ctx` is, and again from where the shell is when that is elsewhere ([`Moves`]).
+/// Judges every part of `text`, run where `ctx` is.
 pub(super) fn judge(text: &str, ctx: &Ctx) -> Verdict {
     let pieces = Reader::new(text, 0).commands(false).unwrap_or_else(|Unsplit| rough(text));
-    let read = |stays: bool| {
-        let ctx = Ctx { reading: false, split: true, fed: None, ..ctx.clone() };
-        let mut line = Line { moves: Moves::new(&ctx.cwd, stays), ctx, functions: Vec::new(), values: Vec::new() };
-        line.pieces(&pieces).map(|()| line.moves.parted)
-    };
-    if read(false)? {
-        read(true)?;
-    }
-    Ok(())
+    let mut line = Line { ctx: Ctx { reading: false, split: true, fed: None, ..ctx.clone() }, functions: Vec::new(), values: Vec::new() };
+    line.pieces(&pieces)
 }
 
 struct Line<'a> {
     /// Where the next command runs.
     ctx: Ctx<'a>,
-    moves: Moves,
     /// The functions made so far: their bodies are judged where they stand.
     functions: Vec<String>,
     /// What the line sets, so that `F=bin/ffmpeg; $F -i x` is judged as `bin/ffmpeg -i x`: each value a name
@@ -747,17 +686,10 @@ impl Line<'_> {
                 Piece::Function(name) => self.functions.push(name.clone()),
                 Piece::Shell(inner) => {
                     let (cwd, functions) = (self.ctx.cwd.clone(), self.functions.len());
-                    let own = Moves::new(&cwd, self.moves.stays);
-                    let around = std::mem::replace(&mut self.moves, own);
                     self.pieces(inner)?;
-                    let own = std::mem::replace(&mut self.moves, around);
-                    self.moves.parted |= own.parted;
                     self.ctx.cwd = cwd;
                     self.functions.truncate(functions);
                 }
-                Piece::End(sep) => self.moves.ends(*sep, &mut self.ctx.cwd),
-                Piece::Opens => self.moves.opens(&self.ctx.cwd),
-                Piece::Closes => self.moves.closes(),
                 Piece::Command(cmd) => self.command(cmd)?,
             }
         }

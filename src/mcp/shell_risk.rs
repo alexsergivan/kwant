@@ -843,15 +843,6 @@ fn only_known(args: &[Word], known: &Known, ctx: &Ctx) -> bool {
 /// them again and again within one turn anyway. Nothing in front of them (`VAR=x`, `time`).
 pub fn works_only_inside(command: &str, folder: &Path) -> bool {
     let Ok(toks) = lex(command) else { return false };
-    match works_as(toks.clone(), folder, false) {
-        Some(parted) => !parted || works_as(toks, folder, true).is_some(),
-        None => false,
-    }
-}
-
-/// One reading of [`works_only_inside`], as [`walk_as`]; none when it does anything else, or nothing.
-fn works_as(toks: Vec<Tok>, folder: &Path, stays: bool) -> Option<bool> {
-    let mut moves = Moves::new(folder, stays);
     let no_lookup = |_: &str, _: u16| None;
     let mut ctx = Ctx { folder, cwd: folder.to_path_buf(), light: None, reading: false, resolve: &no_lookup, depth: 0, windows: cfg!(windows), steps: None, split: false, fed: None };
     let mut simple: Vec<Word> = Vec::new();
@@ -863,18 +854,17 @@ fn works_as(toks: Vec<Tok>, folder: &Path, stays: bool) -> Option<bool> {
             Some(Tok::Dup) => {}
             Some(Tok::Redirect) => match toks.next() {
                 Some(Tok::Word(file)) if path_inside(&file, &ctx).is_ok() => {}
-                _ => return None,
+                _ => return false,
             },
             end @ (Some(Tok::Sep(_)) | None) => {
                 let words = std::mem::take(&mut simple);
                 any |= !words.is_empty();
                 // The second also follows a `cd`
                 if !project_command(&words, &ctx) && !(simple_changes_files(&words) && simple_command(&words, &mut ctx).is_ok()) {
-                    return None;
+                    return false;
                 }
-                match end {
-                    Some(Tok::Sep(sep)) => moves.ends(sep, &mut ctx.cwd),
-                    _ => return any.then_some(moves.parted),
+                if end.is_none() {
+                    return any;
                 }
             }
         }
@@ -895,102 +885,11 @@ fn check_from(toks: Vec<Tok>, folder: &Path, cwd: &Path, windows: bool, steps: O
     walk(toks, ctx)
 }
 
-/// Where the shell is as a line goes on. A `cd` in the background (`cd src & x`) or in a pipe (`cd src | x`) runs in a
-/// shell of its own and moves nothing after it, and what follows `||` runs where a `cd` that failed left it.
-///
-/// The rules let every `cd` move [`Ctx::cwd`]. Where the shell is somewhere else, a line is judged a second time from
-/// there, so this only ever adds a question.
-struct Moves {
-    /// The list of commands being read, inside each group, `if` or loop it stands in.
-    open: Vec<List>,
-    /// The second time: `cwd` is where the shell is.
-    stays: bool,
-    /// The shell isn't where `cwd` says.
-    parted: bool,
-}
-
-/// Commands joined by `&&`, `||` and `|`, with the folders the shell was in.
-struct List {
-    start: PathBuf,
-    /// Where the pipe being read began.
-    pipe: PathBuf,
-    piped: bool,
-    /// At the first `||`: where the list goes on when what stands before it works.
-    or: Option<PathBuf>,
-}
-
-impl List {
-    fn new(cwd: &Path) -> Self {
-        List { start: cwd.to_path_buf(), pipe: cwd.to_path_buf(), piped: false, or: None }
-    }
-}
-
-impl Moves {
-    fn new(cwd: &Path, stays: bool) -> Self {
-        Moves { open: vec![List::new(cwd)], stays, parted: false }
-    }
-
-    /// A group, an `if` or a loop starts.
-    fn opens(&mut self, cwd: &Path) {
-        self.open.push(List::new(cwd));
-    }
-
-    fn closes(&mut self) {
-        if self.open.len() > 1 {
-            self.open.pop();
-        }
-    }
-
-    /// A command ended with `sep` (as in [`Tok::Sep`]).
-    fn ends(&mut self, sep: char, cwd: &mut PathBuf) {
-        let Some(list) = self.open.last_mut() else { return };
-        let mut now = if list.piped || sep == '|' { list.pipe.clone() } else { cwd.clone() };
-        list.piped = sep == '|';
-        match sep {
-            '|' => {}
-            'o' => {
-                list.or.get_or_insert(now);
-                now = list.start.clone();
-            }
-            '&' => now = list.start.clone(),
-            _ => now = list.or.take().unwrap_or(now),
-        }
-        match sep {
-            '|' => {}
-            'a' | 'o' => list.pipe = now.clone(),
-            _ => *list = List::new(&now),
-        }
-        self.parted |= now != *cwd;
-        if self.stays {
-            *cwd = now;
-        }
-    }
-}
-
-/// Judges each simple command of `toks` in turn, and every redirect target, where each `cd` leads and where the shell
-/// really is ([`Moves`]).
-fn walk(toks: Vec<Tok>, ctx: Ctx) -> Verdict {
-    match ctx.steps {
-        // Read again by [`steps::beyond_steps`]
-        Some(steps) => walk_as(toks, ctx, steps.stays).map(|parted| steps.parted.set(parted || steps.parted.get())),
-        None if walk_as(toks.clone(), ctx.clone(), false)? => walk_as(toks, ctx, true).map(|_| ()),
-        None => Ok(()),
-    }
-}
-
-/// One reading of [`walk`]; whether the shell is somewhere else than `cwd` says ([`Moves::parted`]).
-fn walk_as(toks: Vec<Tok>, mut ctx: Ctx, stays: bool) -> Result<bool, String> {
-    let mut moves = Moves::new(&ctx.cwd, stays);
-    // Nothing but new lines since a `|`, `&&` or `||`: the list goes on
-    let mut goes_on = false;
+/// Judges each simple command of `toks` in turn, and every redirect target.
+fn walk(toks: Vec<Tok>, mut ctx: Ctx) -> Verdict {
     let mut simple: Vec<Word> = Vec::new();
     let mut iter = toks.into_iter();
     while let Some(tok) = iter.next() {
-        goes_on = match tok {
-            Tok::Sep('\n') => goes_on,
-            Tok::Sep(sep) => matches!(sep, '|' | 'a' | 'o'),
-            _ => false,
-        };
         match tok {
             Tok::Word(w) => simple.push(w),
             Tok::Dup => {}
@@ -1006,18 +905,14 @@ fn walk_as(toks: Vec<Tok>, mut ctx: Ctx, stays: bool) -> Result<bool, String> {
                 }
                 _ => return Err("it has a redirect kwnt can't read".into()),
             },
-            Tok::Sep(sep) => {
+            Tok::Sep(_) => {
                 let judged = simple_command(&std::mem::take(&mut simple), &mut ctx);
                 steps::noted(judged, ctx.steps)?;
-                if sep != '\n' || !goes_on {
-                    moves.ends(sep, &mut ctx.cwd);
-                }
             }
         }
     }
     let judged = simple_command(&simple, &mut ctx);
-    steps::noted(judged, ctx.steps)?;
-    Ok(moves.parted)
+    steps::noted(judged, ctx.steps)
 }
 
 /// One command with its arguments (redirects already checked). A `cd` moves `ctx.cwd` for the
