@@ -408,19 +408,19 @@ export const LOCK_NOTE = 'Locks, doors, garage doors, gates and alarms always as
 
 /** The pre/JSON style inside a card: wraps between words, and only splits a word too long for the line. */
 /** "Show details": closed on a phone, so Allow is on screen with the card's top; open on desktop. `tight`: in a low phone window its
- *  44 px reach into the free room above and below, and only its words take a row. */
-const ApprovalDetails: React.FC<{ phone?: boolean; tight?: boolean; children: React.ReactNode }> = ({ phone, tight = false, children }) => {
+ *  44 px reach into the free room above and below, and only its words take a row. `shortRow`: AlwaysShort comes next, 4 px below, not the buttons. */
+const ApprovalDetails: React.FC<{ phone?: boolean; tight?: boolean; shortRow?: boolean; children: React.ReactNode }> = ({ phone, tight = false, shortRow = false, children }) => {
   const [open, setOpen] = useState(() => !(phone ?? isPhoneLayout()));
   const id = useId();
   return (
-    <div className={`mt-1.5${tight ? ` low-phone:-mt-1${open ? '' : ' low-phone:-mb-1.5'}` : ''}`}>
+    <div className={`mt-1.5${tight ? ` low-phone:-mt-1.5${open ? '' : ` low-phone:-mb-1.5${shortRow ? ' low-roomy:-mb-1' : ''}`}` : ''}`}>
       <button
         type="button"
         aria-expanded={open}
         aria-controls={id}
         onClick={() => setOpen((o) => !o)}
         data-approval-details-toggle=""
-        className="-ml-2 inline-flex items-center gap-1 min-h-[44px] sm:min-h-[32px] px-2 rounded-lg text-ui text-muted hover:text-zinc-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-ink"
+        className={`-ml-2 inline-flex items-center gap-1 min-h-[44px] sm:min-h-[32px] px-2 rounded-lg text-ui text-muted hover:text-zinc-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-ink${tight ? ' low-phone:focus-visible:[outline-offset:-6px]' : ''}`}
       >
         {open ? 'Hide details' : 'Show details'}
         <ChevronDown size={14} aria-hidden="true" className={`transition-transform motion-reduce:transition-none ${open ? 'rotate-180' : ''}`} />
@@ -433,6 +433,23 @@ const ApprovalDetails: React.FC<{ phone?: boolean; tight?: boolean; children: Re
     </div>
   );
 };
+
+/** A text with one row or more between the command and the buttons: the card knows how high it is (--rows), so that the box of a long
+ *  command gives way to just its rows (kw-above-details, modern.css). A card has one of them at most. */
+const useRows = () => {
+  const ref = useRef<HTMLParagraphElement>(null);
+  useLayoutEffect(() => {
+    const text = ref.current, card = text?.closest<HTMLElement>('[data-approval-card]');
+    if (!text || !card) return;
+    const fit = () => card.style.setProperty('--rows', `${text.offsetHeight}px`);
+    fit();
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(fit);
+    ro?.observe(text);
+    return () => ro?.disconnect();
+  }, []);
+  return ref;
+};
+const RedReason: React.FC<{ children: React.ReactNode }> = ({ children }) => <p ref={useRows()} className="text-bad break-words">{children}</p>;
 
 /** The card's secondary button (Deny, Always allow, Deny and tell). */
 const SECONDARY =
@@ -542,6 +559,7 @@ const Folder: React.FC<{ path: string; className?: string }> = ({ path, classNam
  */
 const AlwaysShort: React.FC<{ grant: CardGrant | null }> = ({ grant }) => (
   <p
+    ref={useRows()}
     aria-hidden="true"
     className={`hidden mt-1 text-meta leading-4 text-zinc-400 ${grant ? 'low-wide:flex low-roomy:flex whitespace-pre low-roomy:whitespace-nowrap low-roomy:flex-wrap low-roomy:gap-x-1' : 'low-wide:block low-roomy:block text-balance'}`}
     data-approval-always-short=""
@@ -686,6 +704,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
     </>
   ) : click ? action : on ? <>{action.slice(0, on.index)} on <strong className="font-semibold text-zinc-50">{on[1]}</strong></> : action;
 
+  const isCommand = !!shell || builtin?.kind === 'shell';
   // What the details disclosure holds: the raw call, for the person who wants to check it.
   const details: React.ReactNode = shell ? (
     shell.cwd ? (
@@ -872,10 +891,10 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
         </p>
       )}
 
-      {(shell || builtin?.kind === 'shell') && (
+      {isCommand && (
         <>
           {builtin?.kind === 'shell' && builtin.description && <p className="mt-1 text-ui leading-5 text-zinc-400 break-words">{builtin.description}</p>}
-          <pre className={`${PRE}${LOW_PHONE_COMMAND}${shortLine && grant ? ' kw-names-grant' : ''}${payment ? ' kw-names-payment' : ''} mt-2 text-zinc-100`} aria-label="Command">
+          <pre className={`${PRE}${LOW_PHONE_COMMAND}${shortLine && grant ? ' kw-names-grant' : ''}${payment ? ' kw-names-payment' : ''}${details ? ' kw-above-details' : ''} mt-2 text-zinc-100`} aria-label="Command">
             {(shell ? shell.command : builtin?.command) || '(empty command)'}
           </pre>
         </>
@@ -913,7 +932,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
       )}
 
       {payment && (
-        <div role="note" className="flex items-start gap-2 mt-2.5 rounded-lg border border-bad/30 bg-bad-soft/30 px-3 py-2 text-ui leading-5 low-phone:mt-1.5 low-phone:px-2 low-phone:py-1" data-approval-payment="">
+        <div role="note" className={`flex items-start gap-2 mt-2.5 rounded-lg border border-bad/30 bg-bad-soft/30 px-3 py-2 text-ui leading-5 ${details ? 'low-phone:mt-[3px]' : 'low-phone:mt-1.5'} low-phone:px-2 low-phone:py-1`} data-approval-payment="">
           <CreditCard size={14} className="mt-0.5 shrink-0 text-bad low-phone:hidden" aria-hidden="true" />
           <div className="min-w-0 space-y-0.5">
             {credits ? (
@@ -925,9 +944,9 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
               </>
             ) : (
               <>
-                <p className="text-bad break-words">
+                <RedReason>
                   <span className="font-semibold">This looks like a payment:</span> {payment}.
-                </p>
+                </RedReason>
                 <p className="text-meta leading-[18px] text-zinc-400 low-phone:sr-only">Payments always ask you, even with approvals off. Allowing covers this one payment.</p>
               </>
             )}
@@ -948,7 +967,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
       )}
 
       {/* A script is long and says little to most people: closed on a wide screen too (Mira) */}
-      {details && <ApprovalDetails phone={helpers || phone} tight={!!payment}>{details}</ApprovalDetails>}
+      {details && <ApprovalDetails phone={helpers || phone} tight={!!payment || isCommand} shortRow={shortLine}>{details}</ApprovalDetails>}
 
       {/* Lighter approvals part 2: what Always allow covers, said out loud (a phone has no hover for the title). */}
       {offerAlways && grant && (

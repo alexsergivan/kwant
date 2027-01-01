@@ -194,10 +194,11 @@ describe('in a real browser', { skip, concurrency: 3 }, () => {
     const r = b.getBoundingClientRect();
     return [r.top + 2, r.bottom - 2].every((y) => b.contains(document.elementFromPoint(r.left + r.width / 2, y)));
   });
-  /** What the ask is about can be read: nothing covers it, and it isn't scrolled under the header. */
+  /** What the ask is about can be read: nothing covers it, and it isn't scrolled under the header. "Show details" reaches over the
+   *  box's lower edge with the clear part of its 44 px: that hides nothing (its words have a test of their own). */
   const readable = (page, words) => page.locator('.kw-chat-log').getByText(words, { exact: true }).last().evaluate((e) => {
     const r = e.getBoundingClientRect();
-    return [r.top + 2, r.bottom - 2].every((y) => e.contains(document.elementFromPoint(r.left + 20, y)));
+    return [r.top + 2, r.bottom - 2].every((y) => { const at = document.elementFromPoint(r.left + 20, y); return e.contains(at) || !!at?.matches('[data-approval-details-toggle]'); });
   });
   /** A phone with a touch screen, its box tapped: the keyboard takes the lower part of the screen. */
   const typing = async (t, width, height, api = app(APPROVAL), theme = 'dark') => {
@@ -286,6 +287,9 @@ describe('in a real browser', { skip, concurrency: 3 }, () => {
 
   // a-short-line-in-low-wide-windows: with room beside, one row says it to the eye, and the command is still in view.
   const GRANT = { grant: { kind: 'program', target: 'git push', label: 'running `git push`' } };
+  /** The server sends the bot's folder with a command, so a real card has "Show details" under it. Each kind of card is here once without it too. */
+  const FOLDER = { cwd: '/home/sam/kwnt/spaces/home/bots/gameart' };
+  const withFolder = (details) => ('cwd' in details ? ' with its folder' : '');
   const ask = (details) => app({ ...APPROVAL, mine: [{ ...HERE, details: { ...HERE.details, ...details } }] });
   const KINDS = {
     'in this chat': [{}, 'in this chat', /won’t ask again before running any command/],
@@ -389,9 +393,9 @@ describe('in a real browser', { skip, concurrency: 3 }, () => {
     };
   });
   for (const width of [320, 360, 375])
-    for (const height of [400, 420])
-      test(`${width}x${height}, the phone’s keyboard is open: the command can be read and every button pressed`, async (t) => {
-        const page = await typing(t, width, height);
+    for (const [height, more] of [[400, {}], [410, FOLDER], [420, FOLDER]])
+      test(`${width}x${height}, the phone’s keyboard is open: the command${withFolder(more)} can be read and every button pressed`, async (t) => {
+        const page = await typing(t, width, height, ask(more));
         await look(page);
         assert.ok(await readable(page, 'ls art/signs'), 'the command can be read');
         for (const button of ALL) assert.ok(await pressable(page, button), `${button} can be pressed`);
@@ -402,9 +406,9 @@ describe('in a real browser', { skip, concurrency: 3 }, () => {
         for (const words of ['Approval needed', 'wants to run a command', 'ls art/signs', 'won’t ask again before running any command']) assert.equal(said.replace(/^- group .*$/m, '').split(words).length, 2, `a screen reader hears "${words}" once`);
       });
 
-  for (const [width, height] of [[320, 400], [360, 400], [320, 420], [360, 440]])
-    test(`${width}x${height}, the phone’s keyboard is open: a long command shows its start, ends in the middle of a line and scrolls`, async (t) => {
-      const page = await typing(t, width, height, ask({ arguments: { command: LONG } }));
+  for (const [width, height, more] of [[320, 400, {}], [360, 400, {}], [320, 440, FOLDER], [360, 440, FOLDER], [360, 459, FOLDER]])
+    test(`${width}x${height}, the phone’s keyboard is open: a long command${withFolder(more)} shows its start, ends in the middle of a line and scrolls`, async (t) => {
+      const page = await typing(t, width, height, ask({ arguments: { command: LONG }, ...more }));
       await look(page);
       assert.ok(await readable(page, LONG), 'the box is in view from its first line to its end');
       for (const button of ALL) assert.ok(await pressable(page, button), `${button} can be pressed`);
@@ -429,10 +433,10 @@ describe('in a real browser', { skip, concurrency: 3 }, () => {
     }, `data:image/png;base64,${shot.toString('base64')}`);
   };
   // A blank line at the cut leaves nothing to see there: the box looked whole, and what came after it was the part that mattered.
-  for (const [width, height, before, theme] of [[360, 400, 2, 'dark'], [320, 420, 3, 'light'], [360, 440, 4, 'dark']])
-    test(`${width}x${height}, ${theme}, the phone’s keyboard is open: a command with a blank line at the cut says there is more, until its end`, async (t) => {
+  for (const [width, height, before, theme, more] of [[360, 400, 2, 'dark', {}], [320, 440, 2, 'light', FOLDER], [320, 459, 3, 'light', FOLDER], [360, 500, 4, 'dark', FOLDER]])
+    test(`${width}x${height}, ${theme}, the phone’s keyboard is open: a command${withFolder(more)} with a blank line at the cut says there is more, until its end`, async (t) => {
       const command = [...['cd art/signs', 'git status', 'git diff', 'git log'].slice(0, before), '', 'rm -rf build/old', 'ls'].join('\n');
-      const page = await typing(t, width, height, ask({ arguments: { command } }), theme);
+      const page = await typing(t, width, height, ask({ arguments: { command }, ...more }), theme);
       await look(page);
       assert.deepEqual(await marked(page), { edge: true, arrow: true });
       await page.locator('.kw-chat-log [data-approval-card] pre').evaluate((e) => { e.scrollTop = 9999; return new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); });
@@ -458,7 +462,7 @@ describe('in a real browser', { skip, concurrency: 3 }, () => {
   };
   for (const width of [320, 360, 390])
     test(`${width} px wide, 460 to 540 px high, the phone’s keyboard is open: the command can be read, every button pressed, and one row says how long "Always allow" lasts`, async (t) => {
-      const page = await typing(t, width, 460);
+      const page = await typing(t, width, 460, ask(FOLDER));
       for (const height of [460, 480, 500, 520, 540]) {
         await page.setViewportSize({ width, height });
         const seen = await usable(page, 'ls art/signs', `${height} px high`);
@@ -481,15 +485,26 @@ describe('in a real browser', { skip, concurrency: 3 }, () => {
       }
     });
 
+  for (const width of [320, 360, 390])
+    test(`${width} px wide, 440 to 599 px high, the phone’s keyboard is open: a very long command with its folder starts in view, and says there is more`, async (t) => {
+      const page = await typing(t, width, 440, ask({ arguments: { command: HUGE }, ...FOLDER }));
+      for (const height of [440, 459, 460, 500, 540, 599]) {
+        await page.setViewportSize({ width, height });
+        const seen = await usable(page, HUGE, `${height} px high`);
+        assert.ok(seen.more && seen.lines > 2 && seen.half > 0.3 && seen.half < 0.7, `${height} px high: ${seen.lines} lines at once, the last one cut in its middle`);
+        assert.deepEqual(await marked(page), { edge: true, arrow: true }, `${height} px high`);
+      }
+    });
+
   // Mira: "Always allow" for a named permission lasts, so the row must say what it is for. It read "running `g…`" at 320 px.
   const named = (target) => ({ grant: { kind: 'program', target, label: `running \`${target}\`` } });
-  for (const [width, target, command, theme] of [
-    [320, 'git push', 'git push origin signs', 'dark'], [360, 'git push', 'git push origin signs', 'light'], [320, 'git push', HUGE, 'dark'],
-    [320, 'docker compose up', HUGE, 'light'], [412, 'docker compose up', 'docker compose up -d', 'dark'],
+  for (const [width, target, command, theme, more, low = 460] of [
+    [320, 'git push', 'git push origin signs', 'dark', FOLDER], [360, 'git push', 'git push origin signs', 'light', FOLDER], [320, 'git push', HUGE, 'dark', FOLDER, 470],
+    [320, 'docker compose up', HUGE, 'light', {}], [320, 'docker compose up', HUGE, 'dark', FOLDER, 470], [412, 'docker compose up', 'docker compose up -d', 'dark', FOLDER],
   ])
-    test(`${width} px wide, ${theme}, 460 and 599 px high, the phone’s keyboard is open: "${target}" and how long it lasts are whole in the short row, over a ${command === HUGE ? 'very long' : 'short'} command`, async (t) => {
-      const page = await typing(t, width, 460, ask({ arguments: { command }, ...named(target) }), theme);
-      for (const height of [460, 599]) {
+    test(`${width} px wide, ${theme}, ${low} and 599 px high, the phone’s keyboard is open: "${target}" and how long it lasts are whole in the short row, over a ${command === HUGE ? 'very long' : 'short'} command${withFolder(more)}`, async (t) => {
+      const page = await typing(t, width, low, ask({ arguments: { command }, ...named(target), ...more }), theme);
+      for (const height of [low, 599]) {
         await page.setViewportSize({ width, height });
         await look(page);
         const { drawn } = await always(page);
@@ -523,11 +538,13 @@ describe('in a real browser', { skip, concurrency: 3 }, () => {
   // a-payment-card-is-readable-too: the note about the payment and the buttons pushed what is paid under the header.
   const STRIPE = 'stripe payment_intents create --amount 1200';
   const CLI = 'a stripe CLI command that changes something', HOST = 'a request that writes to api.stripe.com, a payment service';
-  const run = (command, payment_reason) => ({ tool_name: 'Bash', details: { ...HERE.details, arguments: { command }, payment_reason } });
+  const run = (command, payment_reason, more = FOLDER) => ({ tool_name: 'Bash', details: { ...HERE.details, arguments: { command }, payment_reason, ...more } });
   const app3 = (server, tool, args, more) => ({ tool_name: `mcp__${server}__${tool}`, details: { source: 'mcp', server, tool, kwant_name: 'GameArt', arguments: args, ...more } });
   const PAID = {
     'a command': run(STRIPE, CLI),
+    'a command without a folder': run(STRIPE, CLI, {}),
     'a command with a long reason': run(STRIPE, HOST),
+    'a command with a long reason, without a folder': run(STRIPE, HOST, {}),
     'an app': app3('stripe', 'create_payment_link', { price: 'price_123' }, { payment_reason: 'create_payment_link changes something in Stripe, a payment app' }),
     'a page': app3('kwnt_tools', 'browser_act', { action: 'click', ref: 7 }, { payment_reason: 'a click on a checkout page (shop.example.com/cart)', click_label: 'Pay €60', page: 'shop.example.com/cart' }),
     credits: app3('flux', 'generate_image', { prompt: 'a red fox in snow' }, { payment_reason: 'generate_image uses your Black Forest Labs credits', credits: 'Black Forest Labs' }),
@@ -563,8 +580,9 @@ describe('in a real browser', { skip, concurrency: 3 }, () => {
   };
   const same = (heights, x) => Object.fromEntries(heights.map((height) => [height, x]));
   for (const [kind, width, heights, theme = 'dark'] of [
-    ['a command', 320, [400, 459, 460, 540, 599]], ['a command', 360, [400, 460, 599], 'light'], ['a command', 390, [400, 460, 599]],
-    ['a command with a long reason', 320, [410, 460, 599]], ['a command with a long reason', 360, [410, 460, 599]],
+    ['a command', 320, [420, 459, 460, 540, 599]], ['a command', 360, [420, 460, 599], 'light'], ['a command', 390, [420, 460, 599]],
+    ['a command with a long reason', 320, [440, 460, 599]], ['a command with a long reason', 360, [440, 460, 599]],
+    ['a command without a folder', 360, [400, 460, 599]], ['a command with a long reason, without a folder', 320, [410, 460, 599]],
     ['an app', 320, [500, 599]], ['an app', 390, [480, 599]], ['a page', 360, [460, 599]], ['credits', 320, [460, 599]], ['credits', 390, [460, 599], 'light'],
   ])
     test(`${width} px wide, ${theme}, ${heights.join(', ')} px high, the phone’s keyboard is open: a payment, ${kind}: what is paid, the whole reason and every button are in view`, async (t) => {
@@ -578,14 +596,54 @@ describe('in a real browser', { skip, concurrency: 3 }, () => {
       assert.deepEqual(await atEach(page, width, heights, async (p) => (await paid(p)).looks), same(heights, { grey: false, icon: false, beside: true }));
     });
 
-  for (const [width, heights, why = CLI] of [[320, [420, 460, 599]], [344, [411, 440, 460], HOST], [360, [400, 440, 460, 599]]])
-    test(`${width} px wide, ${heights.join(', ')} px high, the phone’s keyboard is open: a payment with a very long command starts in view and says there is more`, async (t) => {
-      const page = await typing(t, width, heights[0], paying(run(HUGE, why)));
+  for (const [width, heights, why = CLI, more = FOLDER] of [[320, [420, 460, 599]], [344, [440, 460, 480], HOST], [360, [420, 440, 460, 599]], [344, [411, 440, 460], HOST, {}]])
+    test(`${width} px wide, ${heights.join(', ')} px high, the phone’s keyboard is open: a payment with a very long command${withFolder(more)} starts in view and says there is more`, async (t) => {
+      const page = await typing(t, width, heights[0], paying(run(HUGE, why, more)));
       assert.deepEqual(await atEach(page, width, heights, async (p) => {
         const { hidden } = await paid(p);
         return hidden.length ? { hidden } : { hidden, ...(await marked(p)) }; // a box that is out of view has no mark to look at
       }), same(heights, { hidden: [], edge: true, arrow: true }));
     });
+
+  // How many rows stand between the box and the buttons depends on the width and the words: the box gives way to those, not to the most there can be.
+  for (const [what, width, over, rows] of [
+    ['a payment, its reason in two rows', 390, run(HUGE, CLI), 40], ['a payment, its reason in three rows', 320, run(HUGE, HOST), 60],
+    ['a permission in one row', 412, { details: { ...HERE.details, arguments: { command: HUGE }, ...GRANT, ...FOLDER } }, 16], ['a permission in two rows', 320, { details: { ...HERE.details, arguments: { command: HUGE }, ...GRANT, ...FOLDER } }, 32],
+  ])
+    test(`${width} px wide, 500 to 599 px high, the phone’s keyboard is open: a very long command over ${what}: its first line is in view, and less than a line and a half of room is left above it`, async (t) => {
+      const page = await typing(t, width, 500, paying(over));
+      for (const height of [500, 507, 514, 540, 599]) {
+        await page.setViewportSize({ width, height });
+        await look(page);
+        const seen = await page.locator('.kw-chat-log [data-approval-card]').evaluate((e) => {
+          const pre = e.querySelector('pre'), note = e.querySelector('[data-approval-always-short]') ?? [...e.querySelectorAll('[role="note"] p')].find((p) => /This looks like a payment:/.test(p.textContent));
+          return { rows: note.offsetHeight, above: pre.getBoundingClientRect().top + 1 + parseFloat(getComputedStyle(pre).paddingTop) - document.querySelector('.kw-chat-log').getBoundingClientRect().top };
+        });
+        assert.equal(seen.rows, rows, 'the rows this size is here for');
+        assert.ok(seen.above >= -2 && seen.above < 27, `${height} px high: ${seen.above} px above the first line`);
+      }
+    });
+
+  test('360 px wide, 440 and 500 px high, the phone’s keyboard is open: "Show details" under a command has its 44 px, and shows the folder', async (t) => {
+    const page = await typing(t, 360, 440, ask(FOLDER));
+    for (const height of [440, 500]) {
+      await page.setViewportSize({ width: 360, height });
+      await look(page);
+      assert.ok(await pressable(page, 'Show details'), `${height} px high`);
+      const toggle = await page.locator('.kw-chat-log [data-approval-details-toggle]').evaluate((e) => {
+        const words = document.createRange(), box = e.closest('[data-approval-card]').querySelector('pre').getBoundingClientRect();
+        words.selectNodeContents(e);
+        return { height: Math.round(e.getBoundingClientRect().height), clear: words.getBoundingClientRect().top - box.bottom, see: getComputedStyle(e).backgroundColor };
+      });
+      assert.equal(toggle.height, 44);
+      assert.ok(toggle.clear >= 4, `${height} px high: its words stand ${toggle.clear} px under the box`);
+      assert.equal(toggle.see, 'rgba(0, 0, 0, 0)', 'and what reaches over the box is clear');
+    }
+    await page.locator('.kw-chat-log [data-approval-details-toggle]').tap();
+    await look(page);
+    assert.match(await page.locator('.kw-chat-log [data-approval-details]').textContent(), /In folder: .*gameart/);
+    for (const button of ALL) assert.ok(await pressable(page, button), `${button} can be pressed`);
+  });
 
   test('360x440, the phone’s keyboard is open: a payment’s command of two rows is whole, the amount too', async (t) => {
     const page = await typing(t, 360, 440, paying(PAID['a command']));
@@ -629,9 +687,9 @@ describe('in a real browser', { skip, concurrency: 3 }, () => {
       assert.deepEqual((await paid(page)).looks, { grey: true, icon: true, beside });
     });
 
-  for (const [narrow, wide, height] of [[343, 344, 500], [389, 390, 600]])
-    test(`${narrow} and ${wide} px wide, ${height} px high, the phone’s keyboard is open: a very long command starts in view`, async (t) => {
-      const page = await typing(t, narrow, height, ask({ arguments: { command: HUGE } }));
+  for (const [narrow, wide, height, more] of [[343, 344, 500, FOLDER], [389, 390, 600, {}]])
+    test(`${narrow} and ${wide} px wide, ${height} px high, the phone’s keyboard is open: a very long command${withFolder(more)} starts in view`, async (t) => {
+      const page = await typing(t, narrow, height, ask({ arguments: { command: HUGE }, ...more }));
       for (const width of [narrow, wide]) {
         await page.setViewportSize({ width, height });
         await usable(page, HUGE, `${width} px wide`);

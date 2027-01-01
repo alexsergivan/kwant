@@ -1316,7 +1316,7 @@ button.dv-sha { cursor: copy; } button.dv-sha:hover { color: var(--accent); bord
   .kw-chat-log pre.kw-more-below {
     --rest: 457px;
     --cut: 18px;
-    --room: calc(var(--kwnt-app-height, 100dvh) - var(--rest) - var(--cut));
+    --room: calc(var(--kwnt-app-height, 100dvh) - var(--rest) - var(--details, 0px) - var(--cut));
     max-height: clamp(var(--least, 50px), calc(var(--room) + var(--cut)), 240px);
     max-height: clamp(var(--least, 50px), calc(round(down, var(--room), 18px) + var(--cut)), 240px);
   }
@@ -1332,6 +1332,12 @@ button.dv-sha { cursor: copy; } button.dv-sha:hover { color: var(--accent); bord
 /* a payment: its red reason, up to three rows, stands between the command and the buttons, and "Say why" beside Deny. One line and
    a half is the least there: two would push the first one under the header */
 .kw-chat-log pre.kw-names-payment { @apply low-phone:[--rest:381px] low-phone:[--least:32px]; }
+/* "Show details" stands under the box whenever the server sends the bot's folder, so on nearly every card. The text between the box and
+   the buttons has one row, more or none, so the card says how high it is (--rows, ModernApprovalCard). --rest counts on one row for how
+   long "Always allow" lasts (without it there is no gap of 4 px either), on two when it names a permission, and on three for a payment */
+.kw-chat-log pre.kw-above-details { @apply low-phone:[--details:32px] low-roomy:[--details:calc(var(--rows,-4px)+16px)]; }
+.kw-chat-log pre.kw-names-grant.kw-above-details { @apply low-roomy:[--details:var(--rows,32px)]; }
+.kw-chat-log pre.kw-names-payment.kw-above-details { @apply low-phone:[--details:calc(var(--rows,60px)-37px)]; }
 /* (Mira) A soft edge and an arrow at its lower end say there is more below, also where a blank line stands at the cut. The cover
    has the box's own colour and scrolls with the text, so at the command's end it lies over both. It is 14 px high because a
    command that is too long is so by 14 px at least. The 1 px at the end keeps a stray line from under a command that fits.
