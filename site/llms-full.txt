@@ -201,7 +201,7 @@ Inbox: 4 done, 1 waiting on you. Each done task lists the checks it passed. 4 ch
 
 [Ann's chat. Right under the request Tests are passing. Please open the pull request for the waitlist branch, an Approval needed card says Ann wants to open a pull request on GitHub, with the title Trip waitlist with timed seat holds and the repo trailhead/storefront, and Deny, Always allow for Ann and Allow once buttons.](https://kwant.si/assets/media/desktop-approval-2880.webp?v=c5cd34301c)
 
-An approval card: QA asks before it runs the exact command.
+An approval card: Ann asks before opening a pull request on GitHub.
 
 ## Added in 0.12.49
 [All changes in 0.12.49 →](https://kwant.si/changelog#new-01249)

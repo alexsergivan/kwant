@@ -685,7 +685,7 @@ permission prompt (an allowed in-folder write falls through to the approver inst
 | `external` (`Bash`, MCP tools, outside files, other self tools) | card | card | today's path |
 
 A forced card carries `details.tier_reason` ("Sandbox: commands that can change things ask", "Observe: every change
-asks", …). Approvals `off`, smart Allow and `always_ask` don't skip it; a session "always allow" for that
+asks", …). Approvals `off`, smart Allow and `always_ask` don't skip it; an "always allow" for that
 tool in that chat does (D9), except on a payment.
 
 **Known gap (waived): read-only commands in the bot's own folder.** The Claude CLI runs with

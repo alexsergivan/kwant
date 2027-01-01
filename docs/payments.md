@@ -6,7 +6,7 @@ sending, deleting, publishing and signing in run without asking, but payments st
 same will hold at every Flight School tier.
 
 - "Ask only when risky" saying a payment is safe doesn't skip the card.
-- An Always allow given before, for a program, an app's tool or all `Bash` in a chat, doesn't skip it.
+- An Always allow given before, for a program, an app's tool or any command in a chat, doesn't skip it.
 - A payment's own card has no Always allow. Allowing it covers that one call; nothing is
   remembered, and the next payment asks again.
 - No setting turns this off. It costs the occasional card for something that wasn't a payment.

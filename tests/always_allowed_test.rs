@@ -18,6 +18,8 @@ use std::{sync::Arc, time::Duration};
 
 const STRIPE_POST: &str = "curl -X POST https://api.stripe.com/v1/charges -u sk_test_x: -d amount=100 -d currency=usd";
 const TOOL: &str = "mcp__notes__write_note";
+/// What "Always allow any file" is kept under (`mcp::builtin_tools::ANY_FILE`).
+const ANY_FILE: &str = "any file";
 /// The words that finish "A won't ask again before …" for [`TOOL`] (contract item 2).
 const TOOL_LABEL: &str = "using Notes: write note";
 
@@ -65,8 +67,8 @@ fn bash(env: &Env, command: &str) -> ToolApprovalRequest {
     }
 }
 
-/// A write outside the bot's folder: a step with no bot-wide key, so its "Always allow" is still
-/// for that tool in that one conversation (lighter-approvals).
+/// A write outside the bot's folder: a step with no bot-wide key, so its "Always allow" is for that
+/// one conversation (lighter-approvals), and for every tool that writes files.
 fn write_call(env: &Env) -> ToolApprovalRequest {
     ToolApprovalRequest {
         tool_name: "Write".into(),
@@ -153,8 +155,7 @@ async fn a_grant_still_works_after_a_restart_and_another_conversation_still_asks
     assert!(!asks(&env, &db, &broker, &t1, write_call(&env)).await, "the grant came back");
     assert!(asks(&env, &db, &broker, &t2, write_call(&env)).await, "another thread still asks");
     assert!(asks(&env, &db, &broker, &env.a, write_call(&env)).await, "the direct chat still asks");
-    let edit = ToolApprovalRequest { tool_name: "Edit".into(), tool: "Edit".into(), ..write_call(&env) };
-    assert!(asks(&env, &db, &broker, &t1, edit).await, "another tool still asks");
+    assert!(asks(&env, &db, &broker, &t1, bash(&env, "touch x && touch y")).await, "another tool still asks");
     let mut other = write_call(&env);
     other.kwant_id = env.b.clone();
     env.state.db.set_kwant_approvals(&env.b, "ask").await.unwrap();
@@ -165,12 +166,136 @@ async fn a_grant_still_works_after_a_restart_and_another_conversation_still_asks
     assert_eq!(s.as_u16(), 200, "{v}");
     let rows = v.as_array().unwrap();
     assert_eq!(rows.len(), 1, "{v}");
-    assert_eq!(rows[0]["tool_name"], "Write");
+    assert_eq!(rows[0]["tool_name"], ANY_FILE);
     assert_eq!(rows[0]["scope"], "conversation");
     assert_eq!(rows[0]["conversation"], t1.as_str());
     assert_eq!(rows[0]["conversation_kind"], "thread");
     assert_eq!(rows[0]["conversation_label"], "Weekly notes");
     assert!(rows[0]["created_at"].is_string(), "{v}");
+}
+
+/// One of claude's four file tools, on a file outside the bot's folder.
+fn file_call(env: &Env, tool: &str) -> ToolApprovalRequest {
+    ToolApprovalRequest { tool_name: tool.into(), tool: tool.into(), ..write_call(env) }
+}
+
+const FILE_TOOLS: [&str; 4] = ["Write", "Edit", "MultiEdit", "NotebookEdit"];
+
+/// The bot's list, as (tool_name, label).
+async fn list(env: &Env) -> Vec<(String, String)> {
+    let (s, v) = call(&env.app, "GET", &uri(env), None).await;
+    assert_eq!(s.as_u16(), 200, "{v}");
+    v.as_array().unwrap().iter().map(|r| (r["tool_name"].as_str().unwrap().into(), r["label"].as_str().unwrap_or("").into())).collect()
+}
+
+/// "Always allow any file": pressed on a card of any of the four file tools it covers all four, in
+/// that chat, also after a restart. The list has one row, and taking that back ends all four.
+#[tokio::test]
+async fn any_file_is_one_answer_for_all_four_file_tools() {
+    let env = setup().await;
+    ask_mode(&env).await;
+    let (t1, t2) = (thread(&env, "Files").await, thread(&env, "Other").await);
+    let (db, b) = (&env.state.db, &env.state.broker);
+    for pressed in FILE_TOOLS {
+        assert_eq!(answer_card(&env, &t1, file_call(&env, pressed), ApprovalDecision::AlwaysAllowSession).await, ApprovalOutcome::Allowed);
+        for tool in FILE_TOOLS {
+            assert!(!asks(&env, db, b, &t1, file_call(&env, tool)).await, "pressed on {pressed}: {tool} asks");
+            assert!(asks(&env, db, b, &t2, file_call(&env, tool)).await, "pressed on {pressed}: {tool} in another chat");
+        }
+        assert!(asks(&env, db, b, &t1, bash(&env, "touch x && touch y")).await, "a command still asks");
+        // The files that set what a bot's tools may do ask whatever was allowed
+        let settings = ToolApprovalRequest { arguments: json!({"file_path": "/tmp/any-file/.claude/settings.json", "content": "{}"}), ..write_call(&env) };
+        assert!(asks(&env, db, b, &t1, settings).await, "a tool settings file still asks");
+
+        let fresh_db = Database::init(&env.state.config.data_dir).await.unwrap();
+        let fresh = PermissionBroker::new();
+        fresh.attach_store(fresh_db.clone());
+        assert!(!asks(&env, &fresh_db, &fresh, &t1, file_call(&env, "NotebookEdit")).await, "after a restart");
+
+        assert_eq!(list(&env).await, vec![(ANY_FILE.to_string(), "writing or editing any file".to_string())]);
+        let (s, v) = call(&env.app, "DELETE", &uri(&env), Some(json!({"conversation": t1, "tool_name": ANY_FILE}))).await;
+        assert_eq!(s.as_u16(), 200, "{v}");
+        assert_eq!((&v["revoked"], &v["always_allowed"]), (&json!(1), &json!([])), "{v}");
+        for tool in FILE_TOOLS {
+            assert!(asks(&env, db, b, &t1, file_call(&env, tool)).await, "taken back: {tool} asks");
+        }
+    }
+}
+
+/// An answer given before covers only the tool it was given for. The next "any file" in that chat
+/// takes it in, so that one row is left, and taking that back leaves nothing behind.
+#[tokio::test]
+async fn an_older_answer_for_one_file_tool_never_gets_wider() {
+    let env = setup().await;
+    ask_mode(&env).await;
+    let t = thread(&env, "Files").await;
+    let (db, b) = (&env.state.db, &env.state.broker);
+    b.allow_for_session(&env.a, &t, "Write").await;
+    b.allow_for_session(&env.a, &t, "Bash").await;
+    assert!(!asks(&env, db, b, &t, file_call(&env, "Write")).await);
+    for tool in ["Edit", "MultiEdit", "NotebookEdit"] {
+        assert!(asks(&env, db, b, &t, file_call(&env, tool)).await, "an older Write lets {tool} through");
+    }
+    assert_eq!(list(&env).await, vec![("Bash".to_string(), "running any command".to_string()), ("Write".to_string(), "writing any file".to_string())]);
+
+    assert_eq!(answer_card(&env, &t, file_call(&env, "Edit"), ApprovalDecision::AlwaysAllowSession).await, ApprovalOutcome::Allowed);
+    assert_eq!(list(&env).await.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), [ANY_FILE, "Bash"]);
+    let (_, v) = call(&env.app, "DELETE", &uri(&env), Some(json!({"conversation": t, "tool_name": ANY_FILE}))).await;
+    assert_eq!(v["revoked"], 1, "{v}");
+    for tool in FILE_TOOLS {
+        assert!(asks(&env, db, b, &t, file_call(&env, tool)).await, "taken back: {tool} asks");
+    }
+    let fresh_db = Database::init(&env.state.config.data_dir).await.unwrap();
+    let fresh = PermissionBroker::new();
+    fresh.attach_store(fresh_db.clone());
+    assert!(asks(&env, &fresh_db, &fresh, &t, file_call(&env, "Write")).await, "after a restart too");
+    assert!(!asks(&env, &fresh_db, &fresh, &t, bash(&env, "touch x && touch y")).await, "the other answer stays");
+}
+
+/// The database refuses "any file" while an older `Write` is stored: the list still shows that one,
+/// and taking it back leaves nothing that runs without a card.
+#[tokio::test]
+async fn taking_back_the_older_answer_ends_an_any_file_that_couldnt_be_stored() {
+    let env = setup().await;
+    ask_mode(&env).await;
+    let t = thread(&env, "Files").await;
+    let (db, b) = (&env.state.db, &env.state.broker);
+    b.allow_for_session(&env.a, &t, "Write").await;
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", env.state.config.data_dir.join("kwnt.db").display())).await.unwrap();
+    sqlx::query("CREATE TRIGGER refuse BEFORE INSERT ON always_allowed WHEN NEW.tool_name = 'any file' BEGIN SELECT RAISE(ABORT, 'refused'); END").execute(&pool).await.unwrap();
+    pool.close().await;
+    assert_eq!(answer_card(&env, &t, file_call(&env, "Edit"), ApprovalDecision::AlwaysAllowSession).await, ApprovalOutcome::Allowed);
+    assert_eq!(list(&env).await.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["Write"]);
+    assert!(!asks(&env, db, b, &t, file_call(&env, "MultiEdit")).await, "it holds until the restart");
+    let (_, v) = call(&env.app, "DELETE", &uri(&env), Some(json!({"conversation": t, "tool_name": "Write"}))).await;
+    assert_eq!((&v["revoked"], &v["always_allowed"]), (&json!(1), &json!([])), "{v}");
+    for tool in FILE_TOOLS {
+        assert!(asks(&env, db, b, &t, file_call(&env, tool)).await, "taken back: {tool} asks");
+    }
+}
+
+/// A card answered after its turn ended keeps what it said: "any file", or only its own tool when
+/// it is from before that.
+#[tokio::test]
+async fn a_late_answer_keeps_only_what_its_card_said() {
+    for (from_before, kept) in [(false, ANY_FILE), (true, "Edit")] {
+        let env = setup().await;
+        ask_mode(&env).await;
+        assert!(asks(&env, &env.state.db, &env.state.broker, &env.a, file_call(&env, "Edit")).await);
+        let card = env.state.db.list_approvals(&SpaceId::default_space(), Some("waiting"), Some(&env.a)).await.unwrap().remove(0);
+        let mut details: Value = serde_json::from_str(&card.parameters).unwrap();
+        assert_eq!(details["always_covers"], "any_file", "{details}");
+        if from_before {
+            details.as_object_mut().unwrap().remove("always_covers");
+            let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", env.state.config.data_dir.join("kwnt.db").display())).await.unwrap();
+            sqlx::query("UPDATE approvals SET parameters = ? WHERE id = ?").bind(details.to_string()).bind(&card.id).execute(&pool).await.unwrap();
+            pool.close().await;
+        }
+        let (s, v) = call(&env.app, "POST", &format!("/api/approvals/{}/resolve", card.id), Some(json!({"decision": "always_allow"}))).await;
+        assert_eq!(s.as_u16(), 200, "{v}");
+        assert_eq!(list(&env).await.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), [kept]);
+        assert_eq!(asks(&env, &env.state.db, &env.state.broker, &env.a, file_call(&env, "Write")).await, from_before);
+    }
 }
 
 #[tokio::test]

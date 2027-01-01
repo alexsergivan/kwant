@@ -183,7 +183,7 @@ test('an approval card says when the bot’s tier asked, and a payment card keep
   const t = text(html);
   assert.match(html, /data-tier-reason/);
   assert.match(t, /Flight School: Sandbox: commands that can change things ask\. This bot’s tier asks you here, even with approvals off\./);
-  assert.match(t, /Always this session/, 'a session “always allow” still counts below Act (D9)');
+  assert.match(t, /Always allow any command/, 'one for this chat still counts below Act (D9)');
   const pay = ui.approval(bash({ payment_reason: 'a request that writes to stripe.com, a payment service', tier_reason: 'Sandbox: commands that can change things ask' }));
   assert.doesNotMatch(pay, /data-tier-reason/);
   assert.match(text(pay), /This looks like a payment/);
