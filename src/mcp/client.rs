@@ -444,7 +444,7 @@ impl McpClient {
             cmd.current_dir(dir);
         }
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-        let mut child = cmd.spawn().map_err(|e| McpError::Spawn(format!("{program}: {e}")))?;
+        let mut child = crate::goes_first::spawn(&mut cmd).map_err(|e| McpError::Spawn(format!("{program}: {e}")))?;
 
         let stdin = Arc::new(Mutex::new(child.stdin.take()));
         let stdout = child.stdout.take().ok_or_else(|| McpError::Spawn("no stdout".into()))?;
