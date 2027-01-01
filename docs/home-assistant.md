@@ -90,9 +90,11 @@ Home Assistant's tools follow the bot's [approvals](approvals.md), with one rule
   `readOnlyHint`), like looking at the live state of the home, run without a card. Under
   **Ask before running commands**, they ask like every tool.
 - **Switching things** (lights, heating, blinds, media) asks or runs as your approvals mode says.
-  **Always allow** on such a card lets that bot run that tool without a card in that conversation
-  only, and it still holds after kwant restarts. **Bot settings › Approvals › Allowed without
-  asking** lists these, with **Take back** on each, and **Take back all** when there are two or more.
+  **Always allow** on such a card lets that bot run that tool without a card in every chat and
+  routine, and it still holds after kwant restarts. It covers other devices the bot switches with
+  that tool too, not only the one on the card. On a card in a team's chat, it covers every bot in
+  that team. **Edit › More options › Approvals › Allowed without asking** lists these, with
+  **Take back** on each, and **Take back all** when there are two or more.
 - **Locks, doors, garage doors, gates and alarms always ask**, in every mode, approvals off
   included. A call counts when its arguments name the `lock` or `alarm_control_panel` domain, a
   `cover` that is a garage, door or gate (or doesn't say), or contain the word lock, unlock, door,

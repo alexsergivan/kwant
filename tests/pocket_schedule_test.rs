@@ -13,7 +13,7 @@ use kwnt::{
     broker::PermissionBroker,
     config::Config,
     db::{
-        models::{Kwant, NewKwant},
+        models::{Kwant, NewKwant, NewMessage},
         spaces::SpaceId,
         Database,
     },
@@ -364,6 +364,57 @@ async fn the_results_message_carries_the_results_card() {
     assert!(!card.to_string().contains("Zyxqv") && !card.to_string().contains("Mia"), "{card}");
     assert_eq!(card["blocks"][0]["results"]["teams"].as_array().map(Vec::len), Some(2), "the teams and points stay");
     assert!(card["blocks"][0]["results"]["names_deleted_at"].is_string());
+}
+
+/// cleared-card-keeps-your-thumb: the page puts the copy it is sent in place of its own, so the results
+/// message that lost its guests' names still has the person's 👍 and the message it replies to.
+#[tokio::test]
+async fn a_results_message_that_loses_its_names_is_sent_with_its_thumb_and_reply() {
+    let t = setup().await;
+    let k = bot(&t, "Quizmaster").await;
+    let asked = NewMessage {
+        channel_id: None,
+        direct_kwant_id: Some(k.id.clone()),
+        sender_role: "user".into(),
+        sender_id: "user".into(),
+        text: "Make a pub quiz for Friday".into(),
+        reasoning_content: None,
+        tool_calls: None,
+        tokens_used: 0,
+    };
+    let asked = t.state.db.insert_message(&asked).await.unwrap();
+    let code = make(&t, json!({ "title": "Pub quiz" }), origin(&k), None).await;
+    join(&t, &code, CANARY).await;
+    join(&t, &code, "Mia").await;
+    pocket::end(&t.state, &code).await.unwrap();
+    assert_eq!(schedule::run_once(&t.state, Utc::now() + Duration::seconds(1)).await.results, vec![code.clone()]);
+    let post = served(&t.state, &k).await.remove(0);
+    let card = post.results.as_ref().expect("a results card").to_string();
+    assert!(card.contains("Zyxqv") && card.contains("Mia"), "names show while the data is kept: {card}");
+    t.state.db.set_reply_to(&post.id, &asked.id).await.unwrap();
+    t.state.db.set_reaction(&post.id, Some("up")).await.unwrap();
+
+    let expires = pocket::snapshot(&t.state, &code).await.unwrap().unwrap().row.expires_at.expect("kept for a while after it ends");
+    let mut rx = t.state.event_sender.subscribe();
+    assert_eq!(schedule::run_once(&t.state, expires + Duration::seconds(1)).await.names_deleted, 1);
+    let mut sent = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        if let RuntimeEvent::MessageAdded { message } = ev {
+            sent.push(message);
+        }
+    }
+    assert_eq!(sent.len(), 1, "the open chat hears of it once: {sent:?}");
+    let sent = &sent[0];
+    assert_eq!(sent["id"], json!(post.id));
+    for name in ["Zyxqv", "Mia"] {
+        assert!(!sent.to_string().contains(name), "{name} went out again: {sent}");
+    }
+    let mut shown = vec![t.state.db.get_message(&post.id).await.unwrap().unwrap()];
+    t.state.db.attach_chat_fields(&mut shown).await;
+    let shown = serde_json::to_value(&shown[0]).unwrap();
+    assert_eq!((&shown["reaction"], &shown["reply_to"]["id"]), (&json!("up"), &json!(asked.id)), "the chat has both: {shown}");
+    assert_eq!((&sent["reaction"], &sent["reply_to"]), (&shown["reaction"], &shown["reply_to"]), "the open page gets both with the cleared card");
+    assert_eq!(sent["results"], shown["results"], "and the card the chat has");
 }
 
 #[tokio::test]

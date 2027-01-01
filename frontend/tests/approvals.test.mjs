@@ -49,7 +49,7 @@ test('a Bash approval loaded after a reload renders as the built-in card inline 
   assert.match(html, /<pre[^>]*>touch x<\/pre>/);
   assert.match(html, /In folder:.*\/tmp\/bots\/dev/);
   assert.match(html, /Allow once/);
-  assert.match(html, /Always this session/);
+  assert.match(html, /Always allow any command</);
   assert.match(html, /Deny/);
   assert.doesNotMatch(html, /command: touch x/, 'not the old raw summary');
 });
@@ -73,12 +73,12 @@ test('While you were away shows the same card and labels, not raw text', () => {
   });
   assert.match(html, /<pre[^>]*>touch x<\/pre>/);
   assert.match(html, /In folder:.*\/tmp\/bots\/dev/);
-  assert.match(html, /Always this session/);
+  assert.match(html, /Always allow any command</);
   assert.doesNotMatch(html, /Always allow</, 'no old lowercase raw-button row');
   assert.doesNotMatch(html, /command: touch x/);
 });
 
-test('an older server without details still gets a card with the summary and session label', () => {
+test('an older server without details still gets a card with the summary and the button for any command', () => {
   const old = bashItem({ tool_name: undefined, details: undefined });
   const [card] = a.approvalsFromAway([old]);
   assert.equal(card.tool_name, 'Bash');
@@ -86,7 +86,7 @@ test('an older server without details still gets a card with the summary and ses
   const html = ui.chat(chatProps([card]));
   assert.match(html, /Dev<\/strong> wants to run a command/);
   assert.match(html, /command: touch x, description: Create x/);
-  assert.match(html, /Always this session/);
+  assert.match(html, /Always allow any command</);
 });
 
 test('live and loaded lists merge: answered ones drop, live details beat a summary, a fresh live one stays', () => {
@@ -116,7 +116,7 @@ test('a reloaded payment keeps its reason in every form the server sends, so no 
       onRefresh: () => {}, onOpen: () => {}, onAnswer: () => {}, onResolve: () => {},
     });
     assert.match(html, /This looks like a payment:<\/span> POST to a payment host \(api.stripe.com\)\./);
-    assert.doesNotMatch(html, /Always this session|Always allow/);
+    assert.doesNotMatch(html, /Always allow/);
   }
   // An old summary item without a reason is unchanged.
   const plain = a.approvalFromAway(bashItem({ tool_name: undefined, details: undefined }));

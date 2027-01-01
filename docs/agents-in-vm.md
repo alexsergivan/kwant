@@ -62,11 +62,9 @@ folder as before.
 
 - **Spending your credits.** The bot uses your real Claude account through the broker. The
   request cap bounds one reply, not a day of replies.
-- **Actions through kwnt's own tools.** kwnt's MCP tools (browser, shell, files, teammates,
+- **Actions through kwnt's own tools.** kwnt's MCP tools (browser, files, teammates,
   approvals) are reachable through the broker, as they are without isolation. They still follow
   each bot's approval settings, so a bot that may run commands without asking still can.
-- **kwnt's built-in shell.** `execute_shell` runs in kwnt's own executor container, which keeps
-  its network. Isolating Claude doesn't change it.
 - **Files you run later.** A bot can still write `.envrc`, package scripts or editor tasks in its
   folder. They run if **you** use them on your own computer.
 - **Other ways around the read-only hooks.** `.git/config` stays writable (a bot needs `git remote`

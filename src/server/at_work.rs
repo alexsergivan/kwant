@@ -129,7 +129,8 @@ pub(super) fn note(scope: &TurnScope, lead: &Kwant) -> String {
     }
     format!(
         "\n\n{NOTE}\n{}\nThey are still working, so a result that isn't there yet doesn't mean that nobody is on it. Don't hand them \
-         the same job again: the reply comes here. Other work you hand one of them starts once that run has ended.",
+         the same job again and don't start on it yourself: the reply comes here. You can still answer questions about it. \
+         Other work you hand one of them starts once that run has ended.",
         lines.join("\n")
     )
 }
