@@ -1320,3 +1320,46 @@ button.dv-sha { cursor: copy; } button.dv-sha:hover { color: var(--accent); bord
   margin-inline: calc(-1 * var(--kw-wide-spill));
   padding-inline: var(--kw-wide-spill);
 }
+
+/* a-command-is-readable-above-the-keyboard, a-command-is-readable-at-460-too: in a chat on a phone the box of a long command is
+   as high as there is room for between the header and the card's buttons, so the command starts in view at every height, and
+   scrolls. --rest is what stands above and below the box: less where the card is tight (the low windows, tailwind.config.js).
+   The box ends in the middle of a line: --cut is its border, its upper padding and 8 px of a line. */
+@media (max-width: 639.98px) {
+  .kw-chat-log pre.kw-more-below {
+    --rest: 457px;
+    --cut: 18px;
+    --room: calc(var(--kwnt-app-height, 100dvh) - var(--rest) - var(--cut));
+    max-height: clamp(50px, calc(var(--room) + var(--cut)), 240px);
+    max-height: clamp(50px, calc(round(down, var(--room), 18px) + var(--cut)), 240px);
+  }
+}
+/* Deny and "Always allow any command" stand one above the other */
+@media (max-width: 389.98px) {
+  .kw-chat-log pre.kw-more-below { --rest: 509px; }
+}
+/* The low windows are variants (tailwind.config.js), so that they also count while a keyboard covers the page */
+.kw-chat-log pre.kw-more-below { @apply low-phone:[--rest:349px] low-phone:[--cut:14px] low-roomy:[--rest:369px]; }
+/* the short row names a permission and may take a second row of 16 px */
+.kw-chat-log pre.kw-names-grant { @apply low-roomy:[--rest:385px]; }
+/* (Mira) A soft edge and an arrow at its lower end say there is more below, also where a blank line stands at the cut. The cover
+   has the box's own colour and scrolls with the text, so at the command's end it lies over both. It is 14 px high because a
+   command that is too long is so by 14 px at least. The 1 px at the end keeps a stray line from under a command that fits.
+   From 761 px of height the box has its full 240 px and looks as it always did. */
+@layer components {
+  .kw-cut-edge {
+    --box: rgb(var(--kw-zinc-950));
+    --more: rgb(var(--kw-accent-ink-rgb));
+    background-color: var(--box);
+    background-image: linear-gradient(var(--box), var(--box)), conic-gradient(from -45deg at 50% 100%, var(--more) 90deg, transparent 0),
+      linear-gradient(to top, rgb(var(--kw-accent-ink-rgb) / 0.45), transparent);
+    background-repeat: no-repeat;
+    background-attachment: local, scroll, scroll;
+    background-clip: padding-box;
+    background-size: 100% 14px, 12px 6px, 100% 12px;
+    background-position: 0 100%, calc(100% - 8px) calc(100% - 4px), 0 calc(100% - 1px);
+  }
+}
+@media (forced-colors: none) {
+  pre.kw-more-below { @apply cut-box:kw-cut-edge; }
+}

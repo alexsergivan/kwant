@@ -9695,7 +9695,8 @@ pub async fn act_sandbox_allowed(
         }
         ("key", _) => {
             let key = payload.key.clone().unwrap_or_else(|| "Enter".into());
-            ctrl.interact_key(&key, payload.code.as_deref())
+            // By its name, which gives the key's code
+            ctrl.interact_key(&key, None)
                 .await
                 .map(|_| format!("pressed {}", key))
                 .map_err(|e| end.failed(e))

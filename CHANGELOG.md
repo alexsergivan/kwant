@@ -8,6 +8,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.12.50] - 2027-01-01
+
+kwant 0.12.50: sheets you can pull down to close on a phone, reviews that open the right task and approval cards that say what "Always allow" covers and how long it lasts.
+
+### Changed
+- "Ask only when risky" asks before git throws away unsaved changes outside the bot's own folder (#3678)
+- "Ask only when risky" and the check for production steps read more closely which program a command runs (#3679)
+- "Ask only when risky" keeps better track of the folder a command works in (#3680)
+- "Ask only when risky" and the check for production steps know more ways a command can change the folder it works in (#3681)
+- On a phone, every sheet with a handle slides down to close (#3688)
+- The "Always this session" button on approval cards is now called "Always allow" and says what it covers in that chat: any command, any file or one tool. A line on the card says how long it lasts. Writing and editing files are one answer now; if you allowed only one of them before, that still covers only that one. On a phone with the keyboard open, more of the command stays in view above the buttons, also on an iPhone with iOS 27.2 or older (#3582, #3634, #3675, #3690)
+- A bot's key press in kwant's browser is sent by the key's name (#3695)
+
+### Fixed
+- In Docker, when memory runs out, the system now stops what a bot started and kwant keeps running. Before, kwant itself could be stopped (#3654)
+- kwant asks you about a command less often when the only reason is a search pattern in it (#3663)
+- Your 👍 on a party or results card stays in the open chat when the guests' names are deleted (#3665)
+- When you answer on a bot's question card and write again within a minute, your next message goes to that bot while it is still at work, unless you name another bot (#3667)
+- When you type an answer to a bot's question and write again within a minute, your next message goes to that bot while it is still at work, unless you name another bot (#3668)
+- A Framework step whose result you haven't seen stays open, also when the team's lead had to wait before its summary because of a usage limit, its budget, a restart or a busy browser (#3671)
+- When a team's lead had to wait because of a usage limit, its budget, a restart or a busy browser, the teammates it then @mentions start working (#3672)
+- "Review in Inbox" opens the task you pressed it on, also when it is among the older results, and says so if the Inbox doesn't have it. An opened card in Review says what the card on the Mission board says (#3686)
+
 ## [Mac 0.12.49] - 2026-12-31
 
 kwant 0.12.49: teams of bots that keep moving when one ends with a question, a card that says when a bot wants to start several helpers at once and less clutter from bots' working files.

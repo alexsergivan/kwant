@@ -24,7 +24,18 @@ const m = await loadBundled(`
   export * as t from './src/memoryTidy';
 `);
 const h = m.React.createElement;
-const settle = (ms = 15) => new Promise((r) => setTimeout(r, ms));
+/**
+ * Looks again every few ms until `check` gives something, so a busy machine only makes a test slower. Never a fixed
+ * wait instead: when it is too short, the test fails for a reason that has nothing to do with the card. Where
+ * something must NOT happen, wait for a sign that the step is over, then check.
+ */
+async function until(check, what, ms = 5000) {
+  for (const end = Date.now() + ms; ; await new Promise((r) => setTimeout(r, 5))) {
+    const got = check();
+    if (got) return got;
+    if (Date.now() > end) assert.fail(`waited ${ms / 1000} s and it never came: ${what}`);
+  }
+}
 const NOW = new Date('2026-12-09T09:00:00Z');
 
 const merged = (n) =>
@@ -77,7 +88,7 @@ function serve({ get = base(), run: r = () => json(202, { started: true, kwant_i
   return server;
 }
 
-async function mount(props = {}) {
+function put(props = {}) {
   const host = document.createElement('div');
   document.body.appendChild(host);
   const root = m.createRoot(host);
@@ -96,12 +107,18 @@ async function mount(props = {}) {
       }),
     ),
   );
-  await settle(30);
   return { host, seen, done: () => { root.unmount(); host.remove(); } };
 }
+async function mount(props) {
+  const r = put(props);
+  await until(() => q(r.host, '[data-memory-tidy]'), 'the card');
+  return r;
+}
+// Never give an element to assert.equal: when it fails, it prints React's whole tree and takes 10 GB. Use assert.ok.
 const q = (host, sel) => host.querySelector(sel);
 const text = (el) => (el ? el.textContent.replace(/\s+/g, ' ').trim() : null);
-const click = async (el, ms) => { el.dispatchEvent(new window.MouseEvent('click', { bubbles: true })); await settle(ms); };
+const press = (el) => el.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+const click = (el, check, what) => { press(el); return until(check, what); };
 const btn = (host, label) => [...host.querySelectorAll('button')].find((b) => text(b).startsWith(label));
 
 test('the words: last night / today / a day, server sentences, a failed run, the note a refusal names', () => {
@@ -138,7 +155,7 @@ test('closed: title, local time, summary with the warn chip; no holo, no sticker
   assert.equal(card.getAttribute('aria-labelledby'), q(host, 'h3').id);
   assert.equal(text(q(host, 'time')), '3:04 AM');
   assert.equal(text(q(host, '[data-tidy-summary]')), '5 merged, 4 removed 1 for you to decide');
-  assert.equal(q(host, '[data-tidy-body]'), null, 'closed by default');
+  assert.ok(!q(host, '[data-tidy-body]'), 'closed by default');
   assert.equal(host.querySelectorAll('[class*="holo"], [data-sticker]').length, 0);
   assert.ok(q(host, '[data-px-broom]'), 'the pixel broom mark');
   // Tab order: Show changes, Undo, Tidy now.
@@ -151,40 +168,40 @@ test('opened: disagree first with its ledger link, merged and removed show 3 the
   const { host, seen, done } = await mount();
   const toggle = q(host, '[data-tidy-toggle]');
   assert.equal(toggle.getAttribute('aria-expanded'), 'false');
-  await click(toggle);
+  await click(toggle, () => q(host, '[data-tidy-body]'), 'the opened card');
   assert.equal(toggle.getAttribute('aria-expanded'), 'true');
-  assert.equal(document.getElementById(toggle.getAttribute('aria-controls')), q(host, '[data-tidy-body]'));
+  assert.ok(document.getElementById(toggle.getAttribute('aria-controls')) === q(host, '[data-tidy-body]'));
   const heads = [...host.querySelectorAll('[data-tidy-body] > div > section h4')].map(text);
   assert.deepEqual(heads, ['These disagree, you decide 1', 'Merged 5', 'Removed 4']);
   const d = q(host, '[data-tidy-disagree] li');
   assert.deepEqual([...d.querySelectorAll('p')].map(text), ['You The shop opens at 7.', 'Bot The shop opens at 8.', 'They name different times. Both stay until you pick.']);
-  await click(q(host, '[data-tidy-dispute]'));
+  await click(q(host, '[data-tidy-dispute]'), () => seen.disputes.length, 'the call that opens the dispute');
   assert.deepEqual(seen.disputes, ['d9']);
   assert.equal(host.querySelectorAll('[data-tidy-merged] > ul > li').length, 3);
   assert.equal(q(host, '[data-tidy-merged] > ul > li ul').getAttribute('aria-label'), 'Before: 2 notes');
-  await click(btn(host, 'Show all 5 merges'));
+  await click(btn(host, 'Show all 5 merges'), () => !btn(host, 'Show all 5 merges'), 'all merges');
   assert.equal(host.querySelectorAll('[data-tidy-merged] > ul > li').length, 5);
   assert.equal(host.querySelectorAll('[data-tidy-removed] > ul > li').length, 3);
   assert.deepEqual([...q(host, '[data-tidy-removed] li').querySelectorAll('p')].map(text), ['Gone note 1', 'Why: Done: reason 1']);
-  await click(btn(host, 'Show all 4 removed'));
+  await click(btn(host, 'Show all 4 removed'), () => !btn(host, 'Show all 4 removed'), 'all removed notes');
   assert.equal(host.querySelectorAll('[data-tidy-removed] > ul > li').length, 4);
   // Earlier tidies
   const earlier = btn(host, 'Earlier tidies');
   assert.equal(text(earlier), 'Earlier tidies 2');
-  await click(earlier);
+  await click(earlier, () => q(host, '[data-tidy-run]'), 'the earlier tidies');
   const rows = [...host.querySelectorAll('[data-tidy-run]')].map(text);
   assert.deepEqual(rows, ['Dec 7, 3:02 AM Tidied 92 notes down to 70 Undone Show', 'Dec 6, 3:00 AM Didn’t run: the model timed out. Nothing changed.']);
-  await click(q(host, '[data-tidy-run="mt_0"] button'));
+  await click(q(host, '[data-tidy-run="mt_0"] button'), () => q(host, '[data-tidy-run="mt_0"] [data-tidy-merged]'), 'the older run’s lists');
   assert.ok(q(host, '[data-tidy-run="mt_0"] [data-tidy-merged]'), 'an older run opens its lists in place');
-  assert.equal(q(host, '[data-tidy-run] [data-tidy-undo]'), null, 'older runs never offer Undo');
+  assert.ok(!q(host, '[data-tidy-run] [data-tidy-undo]'), 'older runs never offer Undo');
   done();
 });
 
 test('without the Mission board the ledger link is not drawn', async () => {
   serve();
   const { host, done } = await mount({ onOpenDispute: undefined });
-  await click(q(host, '[data-tidy-toggle]'));
-  assert.equal(q(host, '[data-tidy-dispute]'), null);
+  await click(q(host, '[data-tidy-toggle]'), () => q(host, '[data-tidy-disagree]'), 'the disagreement');
+  assert.ok(!q(host, '[data-tidy-dispute]'));
   assert.match(text(q(host, '[data-tidy-disagree]')), /Both stay until you pick\./);
   done();
 });
@@ -192,28 +209,30 @@ test('without the Mission board the ledger link is not drawn', async () => {
 test('Undo: inline confirm with focus on Keep, Esc keeps it, then 200 gives the undone look', async () => {
   const s = serve();
   const { host, done } = await mount();
-  await click(q(host, '[data-tidy-undo]'));
+  const keepHasFocus = () => q(host, '[role="alertdialog"]')?.contains(document.activeElement);
+  await click(q(host, '[data-tidy-undo]'), keepHasFocus, 'the confirm, with the focus in it');
   const box = q(host, '[role="alertdialog"]');
   assert.ok(box);
   assert.equal(text(document.getElementById(box.getAttribute('aria-labelledby'))), 'Undo last night’s tidy?');
   assert.equal(text(document.getElementById(box.getAttribute('aria-describedby'))), 'All 100 notes come back as they were before 3:04 AM. Notes added since then stay. The open disagreement closes.');
   assert.equal(document.activeElement && text(document.activeElement), 'Keep the tidy');
-  assert.equal(q(host, '[data-tidy-footer]'), null, 'the confirm takes the footer’s place');
+  assert.ok(!q(host, '[data-tidy-footer]'), 'the confirm takes the footer’s place');
   box.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-  await settle(30);
-  assert.equal(q(host, '[role="alertdialog"]'), null);
-  assert.equal(document.activeElement, q(host, '[data-tidy-undo]'), 'focus back on Undo');
-  await click(q(host, '[data-tidy-undo]'));
+  await until(() => q(host, '[data-tidy-undo]') && document.activeElement === q(host, '[data-tidy-undo]'), 'the focus back on Undo');
+  assert.ok(!q(host, '[role="alertdialog"]'));
+  assert.ok(document.activeElement === q(host, '[data-tidy-undo]'), 'focus back on Undo');
+  await click(q(host, '[data-tidy-undo]'), keepHasFocus, 'the confirm again');
   s.set(base({ runs: [run({ status: 'undone', can_undo: false, undone_at: '2026-12-09T09:12:00Z' })] }));
-  await click(q(host, '[data-tidy-undo-confirm]'), 40);
+  await click(q(host, '[data-tidy-undo-confirm]'), () => q(host, '[data-memory-tidy="undone"]'), 'the undone look');
+  await until(() => document.activeElement === q(host, 'h3'), 'the focus on the title');
   assert.ok(calls.includes('POST /api/kwants/k1/memory-tidy/mt_1/undo'));
   assert.equal(q(host, '[data-memory-tidy]').getAttribute('data-memory-tidy'), 'undone');
   assert.equal(text(q(host, 'h3')), 'Tidy undone: all 100 notes are back');
   assert.equal(text(q(host, '[data-tidy-summary]')), 'Undone at 9:12 AM, by you');
-  assert.equal(q(host, '[data-tidy-undo]'), null);
+  assert.ok(!q(host, '[data-tidy-undo]'));
   assert.ok(q(host, '[data-tidy-now]'), 'Tidy now stays');
-  assert.equal(document.activeElement, q(host, 'h3'), 'focus on the title so the new state is read');
-  await click(q(host, '[data-tidy-toggle]'));
+  assert.ok(document.activeElement === q(host, 'h3'), 'focus on the title so the new state is read');
+  await click(q(host, '[data-tidy-toggle]'), () => q(host, '[data-tidy-body]'), 'the opened card');
   assert.equal(text(q(host, '[data-tidy-body] > p')), 'What it had changed:');
   done();
 });
@@ -221,15 +240,15 @@ test('Undo: inline confirm with focus on Keep, Esc keeps it, then 200 gives the 
 test('Undo refused (409): a calm warn line with the server sentence and Show that note; Undo gone for this visit', async () => {
   serve({ undo: () => json(409, { error: 'the note “The shop opens at 7.” (n1) changed after the tidy, so Undo would overwrite that change. Nothing was restored' }) });
   const { host, seen, done } = await mount();
-  await click(q(host, '[data-tidy-undo]'));
-  await click(q(host, '[data-tidy-undo-confirm]'), 40);
+  await click(q(host, '[data-tidy-undo]'), () => q(host, '[data-tidy-undo-confirm]'), 'the confirm');
+  await click(q(host, '[data-tidy-undo-confirm]'), () => q(host, '[data-tidy-calm]'), 'the refusal');
   const line = q(host, '[data-tidy-calm]');
   assert.equal(line.getAttribute('data-tidy-calm'), 'warn');
   assert.equal(line.getAttribute('role'), 'status');
   assert.equal(text(line), 'The note “The shop opens at 7.” (n1) changed after the tidy, so Undo would overwrite that change. Nothing was restored. Show that note');
-  assert.equal(q(host, '[data-tidy-undo]'), null);
+  assert.ok(!q(host, '[data-tidy-undo]'));
   assert.equal(q(host, '[data-memory-tidy]').getAttribute('data-memory-tidy'), 'applied', 'nothing else changes');
-  await click(btn(host, 'Show that note'));
+  await click(btn(host, 'Show that note'), () => seen.notes.length, 'the call that shows the note');
   assert.deepEqual(seen.notes, ['n1']);
   done();
 });
@@ -240,7 +259,7 @@ test('Tidy now: 202 shows the running look, polls, and the new run replaces it',
   assert.equal(q(host, '[data-memory-tidy]').getAttribute('data-memory-tidy'), 'quiet');
   assert.equal(text(q(host, '[data-memory-tidy] p')), 'Each night ShopHelper tidies its 87 notes: it merges repeats and drops finished one-offs. You can undo it.');
   s.set(base({ runs: [], running: true }));
-  await click(q(host, '[data-tidy-now]'), 30);
+  await click(q(host, '[data-tidy-now]'), () => text(q(host, '[data-tidy-now]')) === 'Tidying…', 'the running look');
   assert.ok(calls.includes('POST /api/kwants/k1/memory-tidy/run'));
   const now = q(host, '[data-tidy-now]');
   assert.equal(text(now), 'Tidying…');
@@ -252,9 +271,10 @@ test('Tidy now: 202 shows the running look, polls, and the new run replaces it',
   assert.ok(q(host, '[data-memory-tidy="quiet"] > div [data-tidy-running]'), 'the running sentence sits inside the dashed box');
   assert.equal(text(q(host, '[data-memory-tidy] p')), 'ShopHelper is tidying its 87 notes. This can take a minute.');
   s.set(base({ runs: [run({ trigger: 'now', finished_at: '2026-12-09T08:59:00Z' })] }));
-  await settle(3200);
+  assert.equal(m.t.POLL_MS, 3000, 'it asks again after 3 s');
+  await until(() => q(host, 'h3'), 'the new run, asked for by the card itself', 10_000);
   assert.equal(text(q(host, 'h3')), 'Tidied 100 notes down to 35 today');
-  assert.equal(q(host, '[data-tidy-running]'), null);
+  assert.ok(!q(host, '[data-tidy-running]'));
   assert.equal(text(q(host, '[data-tidy-now]')), 'Tidy now');
   done();
 });
@@ -263,10 +283,14 @@ test('Tidy now while a run is listed: Undo is disabled while it runs', async () 
   const s = serve();
   const { host, done } = await mount();
   s.set(base({ running: true }));
-  await click(q(host, '[data-tidy-now]'), 30);
+  await click(q(host, '[data-tidy-now]'), () => text(q(host, '[data-tidy-now]')) === 'Tidying…', 'the running look');
   assert.equal(q(host, '[data-tidy-undo]').getAttribute('aria-disabled'), 'true');
-  await click(q(host, '[data-tidy-undo]'));
-  assert.equal(q(host, '[role="alertdialog"]'), null, 'a disabled Undo opens nothing');
+  // Nothing to wait for after a click that does nothing: Show changes, pressed after it, answers after it.
+  const toggle = q(host, '[data-tidy-toggle]');
+  press(q(host, '[data-tidy-undo]'));
+  await click(toggle, () => q(host, '[data-tidy-body]'), 'the opened card');
+  await new Promise((r) => setTimeout(r, 30));
+  assert.ok(!q(host, '[role="alertdialog"]'), 'a disabled Undo opens nothing');
   done();
 });
 
@@ -279,7 +303,7 @@ for (const [skipped, error] of [
   test(`Tidy now refused (${skipped}): the server sentence as a calm info line, no error colour`, async () => {
     serve({ run: () => json(409, { error, skipped }) });
     const { host, done } = await mount();
-    await click(q(host, '[data-tidy-now]'), 30);
+    await click(q(host, '[data-tidy-now]'), () => q(host, '[data-tidy-calm]'), 'the calm line');
     const line = q(host, '[data-tidy-calm]');
     assert.equal(line.getAttribute('data-tidy-calm'), 'info');
     assert.equal(text(line), error.charAt(0).toUpperCase() + error.slice(1) + '.');
@@ -291,11 +315,11 @@ for (const [skipped, error] of [
 test('Tidy now refused (off): Tidy now hides and the off line links to Settings', async () => {
   serve({ run: () => json(409, { error: 'memory tidy is off in Settings', skipped: 'off' }) });
   const { host, seen, done } = await mount();
-  await click(q(host, '[data-tidy-now]'), 30);
-  assert.equal(q(host, '[data-tidy-now]'), null);
+  await click(q(host, '[data-tidy-now]'), () => q(host, '[data-tidy-calm]'), 'the off line');
+  assert.ok(!q(host, '[data-tidy-now]'));
   assert.equal(text(q(host, '[data-tidy-calm="off"]')), 'Nightly tidying is off for all bots. Turn it on in Settings');
   assert.ok(q(host, '[data-tidy-undo]'), 'Undo of an applied run still works when off');
-  await click(btn(host, 'Turn it on in Settings'));
+  await click(btn(host, 'Turn it on in Settings'), () => seen.settings, 'the call that opens Settings');
   assert.equal(seen.settings, 1);
   done();
 });
@@ -303,7 +327,7 @@ test('Tidy now refused (off): Tidy now hides and the off line links to Settings'
 test('a network failure on Tidy now is the calm “Couldn’t start” line', async () => {
   serve({ run: () => { throw new Error('offline'); } });
   const { host, done } = await mount();
-  await click(q(host, '[data-tidy-now]'), 30);
+  await click(q(host, '[data-tidy-now]'), () => q(host, '[data-tidy-calm]'), 'the calm line');
   assert.equal(text(q(host, '[data-tidy-calm]')), 'Couldn’t start the tidy. Try again in a moment.');
   done();
 });
@@ -313,24 +337,27 @@ test('a failed run: its own title and summary, no lists, Show earlier tidies onl
   const { host, done } = await mount();
   assert.equal(text(q(host, 'h3')), 'Last night’s tidy didn’t run');
   assert.equal(text(q(host, '[data-tidy-summary]')), "The model's reply wasn't a tidy plan, so nothing changed.");
-  assert.equal(q(host, '[data-tidy-toggle]'), null, 'nothing to open with no earlier tidies');
-  assert.equal(q(host, '[data-tidy-undo]'), null);
+  assert.ok(!q(host, '[data-tidy-toggle]'), 'nothing to open with no earlier tidies');
+  assert.ok(!q(host, '[data-tidy-undo]'));
   done();
 });
 
 test('draws nothing on 403, on an older server, or below min_memories with no run', async () => {
-  serve({ get: () => json(403, { error: 'person_only' }) });
-  let r = await mount();
-  assert.equal(r.host.innerHTML, '');
-  r.done();
-  serve({ get: () => new Response('<html>', { status: 200 }) });
-  r = await mount();
-  assert.equal(r.host.innerHTML, '');
-  r.done();
-  serve({ get: base({ runs: [], memories: 40 }) });
-  r = await mount();
-  assert.equal(r.host.innerHTML, '');
-  r.done();
+  // Nothing to wait for either: a second card, asked after the first and with a normal answer, is drawn after it.
+  const drawsNothing = async (get) => {
+    const s = serve({ get });
+    const first = put();
+    await until(() => calls.length, 'the first card’s question');
+    s.set(base());
+    const second = await mount();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(first.host.innerHTML, '');
+    first.done();
+    second.done();
+  };
+  await drawsNothing(() => json(403, { error: 'person_only' }));
+  await drawsNothing(() => new Response('<html>', { status: 200 }));
+  await drawsNothing(base({ runs: [], memories: 40 }));
 });
 
 test('Settings › Bots holds the one switch (global setting), saved as memory_tidy on/off; the card links there', async () => {
@@ -353,7 +380,7 @@ test('design check fixes: chevron before the toggle label; calm-line links inlin
   const toggle = q(host, '[data-tidy-toggle]');
   assert.equal(toggle.firstElementChild.tagName.toLowerCase(), 'svg', 'chevron comes first');
   assert.equal(text(toggle), 'Show changes');
-  await click(q(host, '[data-tidy-now]'), 30);
+  await click(q(host, '[data-tidy-now]'), () => btn(host, 'Turn it on in Settings'), 'the link to Settings');
   const link = btn(host, 'Turn it on in Settings');
   const cls = link.className.split(/\s+/);
   for (const c of ['inline', 'min-h-0', 'p-0', 'align-baseline', 'max-sm:flex', 'max-sm:w-fit', 'max-sm:min-h-[44px]', 'max-sm:items-center']) assert.ok(cls.includes(c), c);
@@ -365,7 +392,7 @@ test('a merged item without before does not crash the card (Rigel F4)', async ()
   const bare = { kept_id: 'k9', removed_ids: ['r9'], text: 'Kept bare' };
   serve({ get: base({ runs: [run({ changes: { merged: [bare], removed: [], disagreeing: [] } })] }) });
   const { host, done } = await mount();
-  await click(q(host, '[data-tidy-toggle]'));
+  await click(q(host, '[data-tidy-toggle]'), () => q(host, '[data-tidy-merged]'), 'the merged list');
   assert.equal(text(q(host, '[data-tidy-merged] li p')), 'Kept bare');
   assert.equal(q(host, '[data-tidy-merged] li ul').getAttribute('aria-label'), 'Before: 0 notes');
   done();
@@ -378,9 +405,9 @@ test('scrollToDispute lands focus on the dispute (Mira fix 4) and keeps the flas
   el.scrollIntoView = () => {};
   document.body.appendChild(el);
   m.t.scrollToDispute('d9');
-  await settle(10);
+  await until(() => document.activeElement === el, 'the focus on the dispute');
   assert.equal(el.getAttribute('tabindex'), '-1');
-  assert.equal(document.activeElement, el);
+  assert.ok(document.activeElement === el);
   assert.ok(el.classList.contains('kw-flash'));
   const own = document.createElement('button');
   own.setAttribute('data-dispute', 'd8');
@@ -388,9 +415,9 @@ test('scrollToDispute lands focus on the dispute (Mira fix 4) and keeps the flas
   own.scrollIntoView = () => {};
   document.body.appendChild(own);
   m.t.scrollToDispute('d8');
-  await settle(10);
+  await until(() => document.activeElement === own, 'the focus on the second dispute');
   assert.equal(own.getAttribute('tabindex'), '0', 'an existing tabindex is kept');
-  assert.equal(document.activeElement, own);
+  assert.ok(document.activeElement === own);
   el.remove();
   own.remove();
 });

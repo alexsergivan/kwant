@@ -21,6 +21,7 @@ const ENTRY = `
 import { createRoot } from 'react-dom/client';
 import { SpaceApp } from './src/App';
 import { applyAppearance } from './src/appearance';
+import { trackAppHeight } from './src/pwa';
 const noop = () => {}, q = new URLSearchParams(location.search);
 localStorage.setItem('kwant_theme', q.get('theme'));
 if (q.get('side')) localStorage.setItem('kw.sidebar.width.spc_default', q.get('side'));
@@ -28,6 +29,7 @@ applyAppearance(); document.documentElement.dataset.theme = q.get('theme');
 window.EventSource = class { constructor() { window.__sse = this; this.readyState = 0; setTimeout(() => { this.readyState = 1; this.onopen?.(new Event('open')); }, 0); } addEventListener() {} removeEventListener() {} close() {} };
 const space = { id: 'spc_default', name: 'Home', icon: '', color: '', sort: 0, is_default: true, archived_at: null, created_at: '', general_channel_id: 'ch1', counts: { bots: 5, ready_accounts: 1, unread: 0 } };
 const chat = q.get('chat'); space.approvals = 'smart';
+if (q.get('track')) trackAppHeight();
 createRoot(document.getElementById('root')).render(<div className="kw-canvas h-[var(--kwnt-app-height,100dvh)] w-screen flex flex-col text-zinc-100 overflow-hidden font-sans"><div className="kw-desk-row flex-1 min-h-0 flex"><SpaceApp space={space} spaces={[space]} initialView={null} initialTarget={chat === 'studio' || chat === 'ch1' ? { channelId: chat } : { botId: chat }} onSwitchSpace={noop} onCreateSpace={noop} onOpenArchived={noop} onSpacesChanged={noop} onSpaceArchived={noop} onChatChange={noop} /></div></div>);
 `;
 
@@ -75,8 +77,9 @@ export function server({ name = 'Roblox Studio', turns = [turn('economy', 13), t
   };
 }
 
-/** Opens the app at `width` on a chat. The page has reduced motion unless `motion` is set; `touch` makes it a phone's. */
-export async function openApp(browser, { js, css }, { width, height = 800, theme = 'dark', chat = 'studio', panel = false, side = 0, motion = false, touch = false, api = server(), scale = 1 }) {
+/** Opens the app at `width` on a chat. The page has reduced motion unless `motion` is set; `touch` makes it a phone's.
+ *  `track`: the app's height follows what is in view, as it does outside tests (trackAppHeight). */
+export async function openApp(browser, { js, css }, { width, height = 800, theme = 'dark', chat = 'studio', panel = false, side = 0, motion = false, touch = false, api = server(), scale = 1, track = false }) {
   const fonts = `${root}src/assets/fonts/`;
   const html = readFileSync(`${root}index.html`, 'utf8').replace(/<script type="module"[^>]*><\/script>/, '<link rel="stylesheet" href="/app.css"><script src="/app.js"></script>');
   const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: scale, colorScheme: theme, reducedMotion: motion ? 'no-preference' : 'reduce', isMobile: touch, hasTouch: touch, timezoneId: 'UTC', locale: 'en-US' });
@@ -98,7 +101,7 @@ export async function openApp(browser, { js, css }, { width, height = 800, theme
     if (file.endsWith('.woff2') && readdirSync(fonts).includes(file)) return route.fulfill({ contentType: 'font/woff2', body: readFileSync(fonts + file) });
     return route.fulfill({ status: 404, contentType: 'application/json', body: '{"error":"not found"}' });
   });
-  await page.goto(`http://localhost/?theme=${theme}&chat=${chat}${side ? `&side=${side}` : ''}`, { waitUntil: 'commit' });
+  await page.goto(`http://localhost/?theme=${theme}&chat=${chat}${side ? `&side=${side}` : ''}${track ? '&track=1' : ''}`, { waitUntil: 'commit' });
   await page.locator('[data-chat-header]').waitFor();
   if (Object.keys(api['/api/turns'].turns).length && width >= 768) await page.locator('[data-chat-header] [data-monitor-pill]').waitFor();
   if (panel) await showPanel(page, true);
