@@ -120,6 +120,9 @@ const RULED_UNANSWERED = /^kwant hasn’t answered (?:this sign-in link yet\. (?
 // A goal held by an earlier fix attempt (Mira's autonomy/held-goal-says-so/design-check.md, the two exact sentences):
 // kwant, the program that reads the attempt and starts fixes, is the one that can't read it and keeps trying.
 const RULED_HELD = /^No new fix for now: kwant can’t read an earlier fix attempt\b/g;
+// Working files in Needs you (Mira's autonomy/a-big-temp-folder-says-so/words.md, sections 3 to 5): kwant is the program
+// whose disk is full and that clears the files, so the person knows it isn't the bot that deletes them.
+const RULED_WORK_FILES = /\bso kwant (?:clears them right after|deleted nothing)\.|^kwant (?:still )?has no disk space left\.$|^kwant has only $/g;
 
 // A yes that holds for the next updates (Mira's yes-once-for-the-same-update/design-check-ui.md, must-fix 1): kwant is the
 // one that can't check, so the card can't sound as if it had.
@@ -136,7 +139,7 @@ export function findBareWording() {
       else if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) s = node.text;
       else if (ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) s = node.text;
       if (s !== null) {
-        const stripped = s.replace(MAESTRO, '').replace(RULED, '').replace(RULED_HA, '').replace(RULED_PW, '').replace(RULED_GUIDE, '').replace(RULED_RRE, '').replace(RULED_MAIL, '').replace(RULED_DEPLOY, '').replace(RULED_MOVE, '').replace(RULED_MSG, '').replace(RULED_OUTAGE, '').replace(RULED_LIFE, '').replace(RULED_CLOUD, '').replace(RULED_PLUGINS, '').replace(RULED_WORK, '').replace(RULED_START, '').replace(RULED_UNANSWERED, '').replace(RULED_HELD, '').replace(ALLOWED, '').replace(RULED_STANDING, '');
+        const stripped = s.replace(MAESTRO, '').replace(RULED, '').replace(RULED_HA, '').replace(RULED_PW, '').replace(RULED_GUIDE, '').replace(RULED_RRE, '').replace(RULED_MAIL, '').replace(RULED_DEPLOY, '').replace(RULED_MOVE, '').replace(RULED_MSG, '').replace(RULED_OUTAGE, '').replace(RULED_LIFE, '').replace(RULED_CLOUD, '').replace(RULED_PLUGINS, '').replace(RULED_WORK, '').replace(RULED_START, '').replace(RULED_UNANSWERED, '').replace(RULED_HELD, '').replace(RULED_WORK_FILES, '').replace(ALLOWED, '').replace(RULED_STANDING, '');
         // URLs, paths, event names and storage keys (kwnt:..., kwant.x) are not prose.
         // Example paths a person reads (~/dev/x) stay in.
         const prose = stripped.replace(/(?<!\S)(?!~)\S*(?:[:./_#=]\w)\S*/g, (w) => (/^[A-Za-z]+[.,;:!?)]?$/.test(w) ? w : ''));
