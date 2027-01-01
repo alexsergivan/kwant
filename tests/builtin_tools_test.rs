@@ -1,6 +1,6 @@
 //! claude's own tools through kwnt's permission prompt: lookups and writes inside the bot's
 //! working folder run without a card; writes outside it and shell commands show the person an
-//! approval card ("Always this session" is honoured, in that one conversation only); tools
+//! approval card ("Always allow any command" is honoured, in that one conversation only); tools
 //! from servers the bot doesn't have are refused.
 
 use axum::{
@@ -223,7 +223,7 @@ async fn always_this_session_lasts_for_one_conversation() {
     let mut events = state.event_sender.subscribe();
     let bash = |cmd: &str| json!({"command": cmd, "description": "Run it"});
 
-    // Chat A: "Always this session" for Bash. lighter-approvals: a compound command has no
+    // Chat A: "Always allow any command". lighter-approvals: a compound command has no
     // bot-wide key (one program, one site), so its "Always allow" stays in this chat.
     let a1 = turn_in_thread(&state, &bot, "turn-a1", "chat-a").await;
     let ask = tokio::spawn({
