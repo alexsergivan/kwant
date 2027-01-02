@@ -184,3 +184,6 @@ mod only_the_person_answers_test;
 
 // Groups 5 and 6: a finished hand-off that ends with a question, and what waits for its result
 mod repeated_question_stops_no_one_test;
+
+// Groups 5 and 6: kwant restarts while a bot's push still waits for its pre-push check
+mod held_push_after_a_restart_test;

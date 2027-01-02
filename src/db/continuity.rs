@@ -128,6 +128,11 @@ pub struct RunningTurn {
     /// What its continuation must still know of the turn (see [`super::parked::ParkedTurn::marks`]).
     #[sqlx(default)]
     pub marks: i64,
+    /// The turn's pushes kwant checks before they may run, as a JSON object: the call's tool-use id
+    /// to `true` while kwant holds it and `false` once it may go (0.12.52, see
+    /// [`Database::hold_running_call`]). `None`: nothing known.
+    #[sqlx(default)]
+    pub held: Option<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -410,8 +415,8 @@ impl Database {
             sqlx::query("ALTER TABLE running_turns ADD COLUMN asks INTEGER").execute(&self.pool).await?;
         }
         // 0.9.5 (additive): what a restart needs to continue the turn by itself; 0.12.40: `browser_step`;
-        // then `marks`
-        for (col, ty) in [("prompt", "TEXT"), ("steps", "TEXT"), ("resumed", "INTEGER"), ("browser_step", "TEXT"), ("marks", "INTEGER NOT NULL DEFAULT 0")] {
+        // then `marks`; 0.12.52: `held`
+        for (col, ty) in [("prompt", "TEXT"), ("steps", "TEXT"), ("resumed", "INTEGER"), ("browser_step", "TEXT"), ("marks", "INTEGER NOT NULL DEFAULT 0"), ("held", "TEXT")] {
             let has: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pragma_table_info('running_turns') WHERE name = ?1")
                 .bind(col)
                 .fetch_one(&self.pool)
@@ -1536,7 +1541,7 @@ impl Database {
     pub async fn add_running_turn(&self, turn: &RunningTurn) -> Result<(), DbError> {
         sqlx::query(
             "INSERT OR REPLACE INTO running_turns (turn_id, kwant_id, kwant_name, channel_id, direct_kwant_id, thread_id, started_at, asks, \
-             prompt, steps, resumed, browser_step, marks) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+             prompt, steps, resumed, browser_step, marks, held) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         )
         .bind(&turn.turn_id)
         .bind(&turn.kwant_id)
@@ -1551,6 +1556,7 @@ impl Database {
         .bind(turn.resumed)
         .bind(&turn.browser_step)
         .bind(turn.marks)
+        .bind(&turn.held)
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -1572,6 +1578,41 @@ impl Database {
     /// Forgets a running turn's browser step, if it is still `step` (a newer one stays).
     pub async fn clear_running_browser_step(&self, turn_id: &str, step: &str) -> Result<(), DbError> {
         sqlx::query("UPDATE running_turns SET browser_step = NULL WHERE turn_id = ?1 AND browser_step = ?2").bind(turn_id).bind(step).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// Notes that kwant holds this call of a running turn (see [`RunningTurn::held`]): it hasn't run.
+    /// A call that was let go once stays let go, also when the engine asks about it again. False when
+    /// the turn has no record: then nothing says it is held.
+    pub async fn hold_running_call(&self, turn_id: &str, call: &str) -> Result<bool, DbError> {
+        // What is noted already wins over the new mark
+        let saved = sqlx::query("UPDATE running_turns SET held = json_patch(json_object(?1, json('true')), COALESCE(held, '{}')) WHERE turn_id = ?2")
+            .bind(call)
+            .bind(turn_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(saved.rows_affected() > 0)
+    }
+
+    /// Notes that this call may run from now on. The caller lets it run only once this is `Ok`: a
+    /// restart takes a call that is still held for one that never ran. `RowNotFound` when the turn's
+    /// record is gone: whoever took it may have told the bot just that.
+    ///
+    /// On the disk before it returns (`synchronous = FULL` for this one write): with `NORMAL` a power
+    /// cut can take the last writes back, and the call would read as held again after it ran.
+    pub async fn let_go_running_call(&self, turn_id: &str, call: &str) -> Result<(), DbError> {
+        let mut conn = self.pool.acquire().await?;
+        sqlx::query("PRAGMA synchronous = FULL").execute(&mut *conn).await?;
+        let saved = sqlx::query("UPDATE running_turns SET held = json_patch(COALESCE(held, '{}'), json_object(?1, json('false'))) WHERE turn_id = ?2")
+            .bind(call)
+            .bind(turn_id)
+            .execute(&mut *conn)
+            .await;
+        // As every pooled connection has it. One that keeps FULL is only slower
+        let _ = sqlx::query("PRAGMA synchronous = NORMAL").execute(&mut *conn).await;
+        if saved?.rows_affected() == 0 {
+            return Err(sqlx::Error::RowNotFound.into());
+        }
         Ok(())
     }
 
