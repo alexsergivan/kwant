@@ -103,7 +103,7 @@ TechLead plans, Frontend and Backend build, and QA tests every change. Dev mode 
 
 ### Bots for your shop, inbox and bookings
 
-They draft answers to customer questions, sort enquiries and keep track of bookings. You send every reply yourself.
+They draft answers to customer questions, sort enquiries and keep track of bookings. Sending is left to you.
 [kwant for business](https://kwant.si/for/business)
 
 ### Everyday help, no code
