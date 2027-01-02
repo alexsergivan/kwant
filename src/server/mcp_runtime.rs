@@ -1588,6 +1588,9 @@ pub struct TurnApprovalOpts {
     /// The turn's purpose (`TurnOpts::purpose`), kept on its cards as `purpose`: a late answer to
     /// a card of a hidden audit turn is closed, never resumed (see [`resume_late_approval`]).
     pub purpose: Option<String>,
+    /// The outsider's message the turn answers (`TurnOpts::outsiders_message`), kept on its cards
+    /// and its record: a late Allow's reply is held back when the person has replied since.
+    pub outsiders_message: Option<Box<str>>,
     /// Every tool call asks the person, approvals off, "Ask only when risky", "always allow" and
     /// the bot's own free tools included: a business customer's turn (see [`every_call`]).
     pub every_call: bool,
@@ -1758,7 +1761,7 @@ pub async fn prepare_turn_with_opts(
     let mut chat = turn_chat(state, &turn_id).await;
     // What comes back to this turn later goes on as the same one
     let in_thread = chat.as_ref().and_then(|c| c["thread_id"].as_str().map(str::to_string));
-    super::outsider_turns::note_turn(state, &turn_id, in_thread.as_deref(), opts.purpose.as_deref(), opts.every_call).await;
+    super::outsider_turns::note_turn(state, &turn_id, in_thread.as_deref(), opts.purpose.as_deref(), opts.outsiders_message.as_deref(), opts.every_call).await;
     if let Some((agent, effort)) = &opts.routed {
         let chat = chat.get_or_insert_with(|| json!({"direct_kwant_id": kwant.id}));
         chat["agent"] = json!(agent);
@@ -1766,6 +1769,9 @@ pub async fn prepare_turn_with_opts(
     }
     if let Some(purpose) = &opts.purpose {
         chat.get_or_insert_with(|| json!({"direct_kwant_id": kwant.id}))["purpose"] = json!(purpose);
+        if let (Some(chat), Some(id)) = (chat.as_mut(), &opts.outsiders_message) {
+            chat["outsiders_message"] = json!(id);
+        }
     } else if opts.every_call {
         // A late Allow's turn asks about every call too (`outsider_turns::resume_as_outsider`)
         let chat = chat.get_or_insert_with(|| json!({"direct_kwant_id": kwant.id}));
