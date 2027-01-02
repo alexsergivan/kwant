@@ -9,6 +9,10 @@ use rust_embed::Embed;
 #[folder = "frontend/dist/"]
 pub struct Assets;
 
+/// The one rule on kwant's own page: its frames load from kwant only. A link pressed in a page a bot
+/// shared would otherwise take that frame, and a request, to another website.
+const OWN_PAGE_RULE: &str = "frame-src 'self'";
+
 pub async fn static_handler(uri: Uri) -> impl IntoResponse {
     let mut path = uri.path().trim_start_matches('/').to_string();
 
@@ -21,6 +25,7 @@ pub async fn static_handler(uri: Uri) -> impl IntoResponse {
             let mime = mime_guess::from_path(&path).first_or_octet_stream();
             Response::builder()
                 .header(header::CONTENT_TYPE, mime.as_ref())
+                .header(header::CONTENT_SECURITY_POLICY, OWN_PAGE_RULE)
                 .body(Body::from(content.data))
                 .unwrap()
         }
@@ -29,6 +34,7 @@ pub async fn static_handler(uri: Uri) -> impl IntoResponse {
             if let Some(index) = Assets::get("index.html") {
                 Response::builder()
                     .header(header::CONTENT_TYPE, "text/html")
+                    .header(header::CONTENT_SECURITY_POLICY, OWN_PAGE_RULE)
                     .body(Body::from(index.data))
                     .unwrap()
             } else {
