@@ -1,0 +1,37 @@
+name: Shells on Windows, 5.1 (throwaway)
+on:
+  push:
+    branches: [vega-lab-windows-shells-51]
+permissions:
+  contents: read
+jobs:
+  shells:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        cli: ['2.1.358', '2.1.296']
+    steps:
+      - uses: actions/checkout@v7
+      - shell: pwsh
+        run: |
+          npm install -g "@anthropic-ai/claude-code@${{ matrix.cli }}"
+          $exe = Get-ChildItem (npm root -g) -Recurse -Filter claude.exe | Select-Object -First 1 -ExpandProperty FullName
+          "CLI=$exe" >> $env:GITHUB_ENV
+          "PY=$((Get-Command python).Source)" >> $env:GITHUB_ENV
+      - name: Only Windows PowerShell stays
+        shell: powershell
+        run: |
+          Move-Item 'C:\Program Files\PowerShell' C:\away7
+          if (Test-Path 'C:\Program Files\PowerShell\7\pwsh.exe') { throw 'still there' }
+          Get-Command pwsh -All -ErrorAction SilentlyContinue | ForEach-Object { "left: $($_.Source)" }
+          "$($PSVersionTable.PSVersion)"
+      - name: With Git
+        shell: powershell
+        run: '& $env:PY shells-5b.py $env:CLI git'
+      - name: Without Git
+        shell: powershell
+        run: |
+          Move-Item 'C:\Program Files\Git' C:\away
+          & $env:PY shells-5b.py $env:CLI
