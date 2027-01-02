@@ -12,7 +12,7 @@ Key facts:
 - kwant has no token (no coin, no crypto). The official X account is @kwantbot (https://x.com/kwantbot).
 - Mac app: https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg
 - Linux app (beta, x86_64): https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb (Ubuntu 22.04+, Debian 12+) or https://github.com/alexsergivan/kwant/releases/latest/download/kwant_x86_64.AppImage
-- Windows app (beta, 64-bit): https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.51/kwant_0.12.51_windows_x64_beta_setup.exe (per-user install, no admin rights; the latest one is always on https://github.com/alexsergivan/kwant/releases/latest).
+- Windows app (beta, 64-bit): https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.52/kwant_0.12.52_windows_x64_beta_setup.exe (per-user install, no admin rights; the latest one is always on https://github.com/alexsergivan/kwant/releases/latest).
 - Downloads and every way to run it (app, Railway one click, VPS or Docker, phone): https://kwant.si/deploy
 - Railway one click: a ready template deploys kwant (or kwant with the Laya router) to your Railway account; Railway bills
   you directly. https://kwant.si/deploy#railway
@@ -49,7 +49,7 @@ Key facts:
 Like Grok Bot, Claude Duet or OpenAI Dots, but self-hosted and on the account you already pay for. Risky steps wait for your OK, and “done” means a check passed.
 
 [Download for Mac](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg)
-[Download for Windows beta](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.51/kwant_0.12.51_windows_x64_beta_setup.exe)
+[Download for Windows beta](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.52/kwant_0.12.52_windows_x64_beta_setup.exe)
 [Download for Linux beta](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb)
 
 [Watch the demo 1:18](https://kwant.si/assets/media/demo-h.mp4?v=5d1a933390)
@@ -204,7 +204,7 @@ Inbox: 4 done, 1 waiting on you. Each done task lists the checks it passed. 4 ch
 An approval card: Ann asks before opening a pull request on GitHub.
 
 ## Added in 0.12.51
-[All changes in 0.12.51 →](https://kwant.si/changelog#new-01251)
+[All changes in 0.12.52 →](https://kwant.si/changelog#new-01252)
 
 - [Payments are easier to read On a phone, while you type.](https://kwant.si/changelog#payments-are-easier-to-read)
 
@@ -216,7 +216,7 @@ An approval card: Ann asks before opening a pull request on GitHub.
 
 Also new: [smaller fixes](https://kwant.si/changelog#fixes-01251). See every release on [GitHub](https://github.com/alexsergivan/kwant/releases).
 
-0.12.51 came out on Jan 2, one of [164 releases since Oct 25](https://github.com/alexsergivan/kwant/releases). kwant is [open source under AGPL-3.0](https://github.com/alexsergivan/kwant).
+0.12.52 came out on Jan 2, one of [165 releases since Oct 25](https://github.com/alexsergivan/kwant/releases). kwant is [open source under AGPL-3.0](https://github.com/alexsergivan/kwant).
 
 ## Other AI tools say “done”. kwant shows it.
 
@@ -260,7 +260,7 @@ Free and open source. Pick where your team lives.
 
 Download it, open it and add an AI account. Your bots, chats and files stay on your computer.
 
-[Download for Mac](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg) [Download for Windows beta](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.51/kwant_0.12.51_windows_x64_beta_setup.exe) [Download for Linux beta](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb)
+[Download for Mac](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg) [Download for Windows beta](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.52/kwant_0.12.52_windows_x64_beta_setup.exe) [Download for Linux beta](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb)
 [All downloads →](https://kwant.si/deploy#download)
 
 ### Run kwant on Railway in one click
@@ -495,7 +495,7 @@ Free and open source. Pick where your team lives.
 
 Download it, open it and add an AI account. Your bots, chats and files stay on your computer.
 
-[Download for Mac](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg) [Download for Windows beta](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.51/kwant_0.12.51_windows_x64_beta_setup.exe) [Download for Linux beta](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb)
+[Download for Mac](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg) [Download for Windows beta](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.52/kwant_0.12.52_windows_x64_beta_setup.exe) [Download for Linux beta](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb)
 [All downloads →](https://kwant.si/deploy#download)
 
 ### Run kwant on Railway in one click
@@ -676,7 +676,7 @@ Your computer
 
 64-bit, a per-user install with no admin rights.
 
-[Download for Windows](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.51/kwant_0.12.51_windows_x64_beta_setup.exe)
+[Download for Windows](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.52/kwant_0.12.52_windows_x64_beta_setup.exe)
 
 It isn't signed yet, so Windows warns the first time: click More info, then Run anyway.
 
@@ -1252,7 +1252,7 @@ The Linux app is a beta. We've tested it in clean installs of Ubuntu 22.04, Ubun
 
 On 64-bit Windows there's an app too. It runs kwant on your PC with the same data folder as kwnt serve: .kwnt in your user folder.
 
-- [Download the installer](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.51/kwant_0.12.51_windows_x64_beta_setup.exe), kwant_X.Y.Z_windows_x64_beta_setup.exe from the [latest release](https://github.com/alexsergivan/kwant/releases/latest). Its SHA-256 is next to it, in the .sha256 file and in the release notes.
+- [Download the installer](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.52/kwant_0.12.52_windows_x64_beta_setup.exe), kwant_X.Y.Z_windows_x64_beta_setup.exe from the [latest release](https://github.com/alexsergivan/kwant/releases/latest). Its SHA-256 is next to it, in the .sha256 file and in the release notes.
 
 - Run it. It installs for your user only, so it needs no admin rights, and adds kwant to the Start menu.
 
@@ -1786,7 +1786,7 @@ The software is free under the AGPL-3.0, and commercial licenses are available. 
 OpenAI Dots now is, on Plus, Pro and Business plans. kwant is self-hosted, open source and on the accounts you already pay for.
 
 [Download for Mac](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_universal.dmg)
-[Download for Windows beta](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.51/kwant_0.12.51_windows_x64_beta_setup.exe)
+[Download for Windows beta](https://github.com/alexsergivan/kwant/releases/download/mac-v0.12.52/kwant_0.12.52_windows_x64_beta_setup.exe)
 [Download for Linux beta](https://github.com/alexsergivan/kwant/releases/latest/download/kwant_amd64.deb)
 
 It isn't signed yet, so Windows warns the first time: click More info, then Run anyway.

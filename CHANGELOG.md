@@ -8,6 +8,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.12.52] - 2027-01-02
+
+kwant 0.12.52: a button that opens a bot's web page inside kwant and a chat line that says, on Linux, when kwant probably restarted because the computer ran out of memory.
+
+### Added
+- A web page a bot shares can be looked at inside kwant: press View page on its card. The page runs no scripts and loads nothing from outside (#3749)
+- On Linux, when the computer runs out of memory, kwant now says so. If that is probably why kwant restarted, the chat tells you. If a program was stopped while a Claude bot's command ran, the bot is told and asked to start fewer programs at once (#3763)
+
+### Changed
+- kwant answers its own page. Another website, or a page on another port of this computer, is refused, except where a sign-in comes back. A link to a file in kwant on another website may no longer open: paste its address into the address bar (#3752)
+- Codex bots use the apps you connect in kwant, under Plugins & MCPs. Apps connected only in ChatGPT, and Codex's own plugins, are off in kwant. Codex bots answer again when a plugin in your Codex brings its own server; before, each turn stopped at the start (#3769)
+
+### Fixed
+- In Chrome and Edge, a quick click or tap on a button in a chat could get lost, a click could land on the button next to it, and the chat could jump as the pointer crossed it. That no longer happens (#3736)
+- When kwant asks you something itself, such as whether to go ahead with a plan, only you can dismiss the question (#3739)
+- Before a bot clicks or presses Enter, kwant reads the widgets on a page more carefully, and asks you first when it may be a payment (#3743)
+- When you have just answered a teammate's question, the team's lead no longer asks you for the same thing while the teammate goes on with your answer (#3765)
+- A message that waits for you to sign in again still gets its answer when a routine runs in the same chat first (#3756)
+- When a step waits for your OK, a routine that runs in the same chat doesn't count as your answer (#3758)
+
 ## [Mac 0.12.51] - 2027-01-02
 
 kwant 0.12.51: payment cards that show much more of what is being paid, on a phone with the keyboard open, a lasting rule from a team's chat that counts for every bot in that team, with Undo, a chat that says which day your bots can answer again when every AI account is out for days and tools that finish installing by themselves, also when you close the window.
