@@ -668,44 +668,12 @@ fn no_page() -> Response {
     error(StatusCode::NOT_FOUND, "There is no page for this file")
 }
 
-/// The page as a frame gets it: without `<link>`, `<iframe>` and `<frame>`, which make a browser
-/// reach out whatever `PAGE_RULE` says (`rel="prerender"` even calls kwant as a tab would). The two
-/// that never close become `<meta>`, which never closes either, so the rest of the page stays where
-/// it was; a page could write any `<meta>` itself. `<iframe>` becomes `<x-iframe>`, closing tag too.
-///
-/// The bytes are replaced wherever they stand, in comments and in a `srcdoc` too, so nothing rests
-/// on reading the HTML the way a browser does. A tag's name ends only at a space, `/` or `>`.
-fn without_loading_tags(page: &[u8]) -> Vec<u8> {
-    // A tag, and what stands instead of its `<` or `</`: the name is kept as it was written
-    const SWAPS: [(&[u8], &[u8]); 4] = [(b"<link", b"<meta x-"), (b"<frame", b"<meta x-"), (b"<iframe", b"<x-"), (b"</iframe", b"</x-")];
-    let mut out = Vec::with_capacity(page.len());
-    let mut rest = page;
-    while let Some(&byte) = rest.first() {
-        let found = SWAPS.iter().find(|(tag, _)| {
-            rest.get(..tag.len()).is_some_and(|start| start.eq_ignore_ascii_case(tag))
-                && rest.get(tag.len()).is_some_and(|next| matches!(next, b'\t' | b'\n' | b'\x0c' | b'\r' | b' ' | b'/' | b'>'))
-        });
-        match found {
-            Some((tag, instead)) => {
-                out.extend_from_slice(instead);
-                rest = &rest[if tag[1] == b'/' { 2 } else { 1 }..];
-            }
-            None => {
-                out.push(byte);
-                rest = &rest[1..];
-            }
-        }
-    }
-    out
-}
-
 /// `GET`/`HEAD /api/attachments/:id/page`: a web page a bot shared, for the app to show in a frame
 /// (`content` only ever downloads it). Inline for a frame's request and a download for any other,
 /// with the rule on both, so the app can ask first. Only a frame is told it is `text/html`: any
 /// other gets `application/octet-stream`, so the download doesn't rest on the browser obeying
 /// `attachment`. `no-store`, because the one address answers two ways and neither may come out of
-/// the cache as the other. A frame gets the page `without_loading_tags`; a download is the bot's
-/// bytes. A file that starts with a UTF-16 mark has no page.
+/// the cache as the other.
 ///
 /// Browsers send `Sec-Fetch-Dest` only over `https` and to their own computer. Without it a frame
 /// can't be told from a tab, so the answer is 409 `no_frame`: the app's `HEAD` then says so, where a
@@ -725,20 +693,22 @@ pub async fn page(State(state): State<AppState>, Path(id): Path<String>, req: Re
     let Some(path) = blob_path(&root(&state), &a.sha256).filter(|p| p.is_file()) else {
         return no_page();
     };
-    // Read whole: a page is never given in part or as "not modified"
-    let Ok(bytes) = tokio::fs::read(&path).await else {
-        return no_page();
-    };
-    // With either mark a browser reads UTF-16, whatever the header says, and no tag would be found
-    if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
-        return no_page();
-    }
     let Some(dest) = req.headers().get("sec-fetch-dest") else {
         let told = json!({ "error": "This page can only be shown over https or on kwant's own computer", "code": "no_frame" });
         return (StatusCode::CONFLICT, Json(told)).into_response();
     };
     let framed = dest.as_bytes() == b"iframe";
-    let mut resp = if framed { without_loading_tags(&bytes) } else { bytes }.into_response();
+    // A request of our own, not the caller's: a page is always whole, with no part and no "not modified"
+    let mut whole = Request::new(Body::empty());
+    *whole.method_mut() = req.method().clone();
+    let served = match tower_http::services::ServeFile::new(&path).oneshot(whole).await {
+        Ok(r) => r.map(Body::new),
+        Err(never) => match never {},
+    };
+    let mut resp = served.into_response();
+    if !resp.status().is_success() {
+        return resp;
+    }
     let h = resp.headers_mut();
     if let Ok(v) = HeaderValue::from_str(&disposition(if framed { "inline" } else { "attachment" }, &a.name)) {
         h.insert(header::CONTENT_DISPOSITION, v);

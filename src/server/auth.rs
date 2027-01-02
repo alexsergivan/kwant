@@ -659,8 +659,8 @@ fn person_token_required() -> Response {
 /// A frame (or `<embed>`, `<object>`) that something other than kwant's own page pointed at this
 /// request: a link pressed inside a sandboxed page (its origin is nobody's, so the browser calls it
 /// `cross-site`) or another website's frame. A frame is answered only when the browser says
-/// `same-origin`; one that says nothing about where it came from gets nothing either. Tabs and
-/// fetches aren't frames, and a caller that sends no `Sec-Fetch-Dest` isn't judged here.
+/// `same-origin`; one that says nothing about where it came from is refused. Tabs and fetches aren't
+/// frames, and a caller that sends no `Sec-Fetch-Dest` isn't judged here.
 fn framed_from_elsewhere(headers: &HeaderMap) -> bool {
     matches!(header_str(headers, "sec-fetch-dest"), Some("iframe" | "frame" | "embed" | "object"))
         && header_str(headers, "sec-fetch-site") != Some("same-origin")
@@ -692,10 +692,8 @@ pub async fn guard(State(state): State<AppState>, req: Request, next: Next) -> R
     let mut resp = if preflight {
         StatusCode::NO_CONTENT.into_response()
     } else if framed_from_elsewhere(&headers) {
-        // Before the handler, so a link in a shared page can neither show anything nor write anything.
-        // 204 and no words: the frame stays on the page it had, where a refusal's text would stay in
-        // it until the window is closed (a link to the page's own address)
-        StatusCode::NO_CONTENT.into_response()
+        // Before the handler, so a link in a shared page can neither show anything nor write anything
+        deny(StatusCode::FORBIDDEN, "kwant doesn't open this in a frame")
     } else if path != super::agents_connect::ENDPOINT && super::agents_connect::is_agent_token(&headers) {
         // A connected agent's token only ever works on its own endpoint, from loopback too, and
         // never counts as the person (whatever `KWNT_REQUIRE_TOKEN` says)
