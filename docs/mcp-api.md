@@ -211,7 +211,9 @@ Newest first. Each item is the suggestion record plus `card` (same shape as the 
 Person only: a bearer that is an agent turn/gateway token or isn't the API token gets 403. Keys must be the plan's
 `inputs`; required ones must be present (400 otherwise). For an input with a `template` such as `Bearer {api_key}`
 the person types just the value. Creates the server (named after the entry, `-2`… if taken), enables it only for the
-suggesting agent, then tests it.
+suggesting agent, then tests it. The install finishes on its own when the caller goes away; how it ended arrives as
+`mcp_suggestion_updated`. While it runs the suggestion is `installing`, without a `server_id`. An install that a stop of
+kwnt cut off is undone at the next `kwnt serve`: its server is removed and the suggestion is `pending` again.
 - 200 `{suggestion, server, test, oauth_required}`; `server` is the masked server object with `disabled_for_kwants`.
   When `oauth_required` is true the server is kept; continue with `POST /api/mcp/servers/:id/oauth/start`.
 - 422 `{error, suggestion, test}`: the test failed; the server is removed, the suggestion stays `pending` with `last_error`.

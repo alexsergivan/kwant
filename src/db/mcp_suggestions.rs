@@ -16,7 +16,8 @@ pub const MAX_PER_TURN: i64 = 3;
 pub const MAX_PENDING_PER_KWANT: i64 = 10;
 pub const MAX_REASON_CHARS: usize = 300;
 
-/// `installing` only while the person's install request runs; a restart puts it back to pending.
+/// `installing` only while the person's install runs; the server's next start ends one that kwant's stop cut off
+/// ([`Database::clear_unfinished_mcp_installs`]).
 pub const SUGGESTION_STATUSES: [&str; 4] = ["pending", "installing", "installed", "dismissed"];
 
 #[derive(Debug, Clone, Serialize, FromRow, PartialEq)]
@@ -38,7 +39,7 @@ pub struct McpSuggestion {
     #[serde(serialize_with = "as_json")]
     pub plan: String,
     pub status: String,
-    /// The server the install created.
+    /// The server the install created, already while it is being tested.
     pub server_id: Option<String>,
     /// Why the last install attempt failed (never contains secret values).
     pub last_error: Option<String>,
@@ -137,8 +138,6 @@ impl Database {
             )",
             "CREATE INDEX IF NOT EXISTS mcp_suggestions_by_space ON mcp_suggestions (space_id, status)",
             "CREATE INDEX IF NOT EXISTS mcp_suggestions_by_turn ON mcp_suggestions (turn_id)",
-            // An install interrupted by a restart never finished
-            "UPDATE mcp_suggestions SET status = 'pending' WHERE status = 'installing'",
         ] {
             sqlx::query(stmt).execute(&self.pool).await?;
         }
@@ -277,22 +276,46 @@ impl Database {
         Ok(done.rows_affected() == 1)
     }
 
-    /// Puts a suggestion whose install failed back to pending, with why.
+    /// Puts a suggestion whose install failed back to pending, with why. The server it created goes too.
     pub async fn release_mcp_suggestion(&self, id: &str, error: &str) -> Result<(), DbError> {
-        sqlx::query("UPDATE mcp_suggestions SET status = 'pending', last_error = ? WHERE id = ? AND status = 'installing'")
-            .bind(error)
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
+        self.undo_mcp_installs(Some(id), Some(error)).await?;
         Ok(())
     }
 
+    /// Installs that kwant's last stop cut off: each one's server goes, and the suggestion is pending again. Returns how
+    /// many. Only for the server's own start: commands such as `kwnt agents` open the same database (and migrate it)
+    /// while the server runs, and must not end an install that is under way.
+    pub async fn clear_unfinished_mcp_installs(&self) -> Result<u64, DbError> {
+        self.undo_mcp_installs(None, None).await
+    }
+
+    /// Ends the install of suggestion `id`, or of every one, without a server: what
+    /// [`delete_mcp_server`](Database::delete_mcp_server) does to the server, and the suggestion's change, all or nothing.
+    async fn undo_mcp_installs(&self, id: Option<&str>, error: Option<&str>) -> Result<u64, DbError> {
+        const SERVERS: &str = "(SELECT server_id FROM mcp_suggestions WHERE status = 'installing' AND (?1 IS NULL OR id = ?1))";
+        let mut tx = self.pool.begin().await?;
+        for table in super::MCP_SERVER_TABLES {
+            sqlx::query(&format!("DELETE FROM {table} WHERE server_id IN {SERVERS}")).bind(id).execute(&mut *tx).await?;
+        }
+        sqlx::query(&format!("DELETE FROM mcp_servers WHERE id IN {SERVERS}")).bind(id).execute(&mut *tx).await?;
+        let done = sqlx::query(
+            "UPDATE mcp_suggestions SET status = 'pending', server_id = NULL, last_error = COALESCE(?2, last_error)
+             WHERE status = 'installing' AND (?1 IS NULL OR id = ?1)",
+        )
+        .bind(id)
+        .bind(error)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(done.rows_affected())
+    }
+
     /// Ends an install attempt with the server it created; `false` when the suggestion isn't being installed any more
-    /// (its bot, and so the suggestion, was deleted meanwhile).
+    /// (its bot, and so the suggestion, was deleted meanwhile), or is with another server.
     pub async fn mark_mcp_suggestion_installed(&self, id: &str, server_id: &str) -> Result<bool, DbError> {
         let done = sqlx::query(
-            "UPDATE mcp_suggestions SET status = 'installed', server_id = ?, last_error = NULL, resolved_at = ?
-             WHERE id = ? AND status = 'installing'",
+            "UPDATE mcp_suggestions SET status = 'installed', server_id = ?1, last_error = NULL, resolved_at = ?2
+             WHERE id = ?3 AND status = 'installing' AND (server_id IS NULL OR server_id = ?1)",
         )
         .bind(server_id)
         .bind(Utc::now())
@@ -316,19 +339,23 @@ impl Database {
 
     /// Adds `server` to `space` switched on only for `kwant_id`: every other kwant in the space
     /// gets an opt-out, in the same transaction, so no other agent sees it even for a moment.
+    /// The suggestion being installed gets the server's id (`server.id`) in it too, so a server
+    /// never stands without the install it belongs to; when it isn't being installed any more,
+    /// nothing is saved (`RowNotFound`).
     pub async fn create_mcp_server_for_kwant(
         &self,
         space: &SpaceId,
         server: &McpServer,
         kwant_id: &str,
+        suggestion_id: &str,
     ) -> Result<McpServer, DbError> {
-        let id = Uuid::new_v4().to_string();
+        let id = &server.id;
         let mut tx = self.pool.begin().await?;
         sqlx::query(
             "INSERT INTO mcp_servers (id, name, transport, command, args, url, env, headers, enabled, timeout_secs, space_id) \
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
-        .bind(&id)
+        .bind(id)
         .bind(&server.name)
         .bind(&server.transport)
         .bind(&server.command)
@@ -344,13 +371,21 @@ impl Database {
         sqlx::query(
             "INSERT OR IGNORE INTO kwant_mcp_disabled (kwant_id, server_id) SELECT id, ? FROM kwants WHERE space_id = ? AND id != ?",
         )
-        .bind(&id)
+        .bind(id)
         .bind(space.as_str())
         .bind(kwant_id)
         .execute(&mut *tx)
         .await?;
+        let linked = sqlx::query("UPDATE mcp_suggestions SET server_id = ? WHERE id = ? AND status = 'installing'")
+            .bind(id)
+            .bind(suggestion_id)
+            .execute(&mut *tx)
+            .await?;
+        if linked.rows_affected() == 0 {
+            return Err(DbError::Sqlx(sqlx::Error::RowNotFound));
+        }
         tx.commit().await?;
-        self.get_mcp_server(&id).await?.ok_or(DbError::Sqlx(sqlx::Error::RowNotFound))
+        self.get_mcp_server(id).await?.ok_or(DbError::Sqlx(sqlx::Error::RowNotFound))
     }
 }
 

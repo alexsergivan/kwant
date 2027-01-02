@@ -163,6 +163,9 @@ async fn end_lost_transaction(conn: &mut SqliteConnection) -> Result<bool, sqlx:
     Ok(repaired)
 }
 
+/// What is kept about an MCP server besides its row: it goes with the server.
+const MCP_SERVER_TABLES: [&str; 5] = ["kwant_mcp_disabled", "kwant_mcp_servers", "mcp_oauth_tokens", "mcp_oauth_clients", "mcp_server_facts"];
+
 #[derive(Error, Debug)]
 pub enum DbError {
     #[error("Database error: {0}")]
@@ -1452,7 +1455,7 @@ impl Database {
     /// connection, so the cascade is done here rather than trusted to SQLite.
     pub async fn delete_mcp_server(&self, id: &str) -> Result<bool, DbError> {
         let mut tx = self.pool.begin().await?;
-        for table in ["kwant_mcp_disabled", "kwant_mcp_servers", "mcp_oauth_tokens", "mcp_oauth_clients", "mcp_server_facts"] {
+        for table in MCP_SERVER_TABLES {
             sqlx::query(&format!("DELETE FROM {table} WHERE server_id = ?"))
                 .bind(id)
                 .execute(&mut *tx)
