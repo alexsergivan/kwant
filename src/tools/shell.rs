@@ -64,10 +64,12 @@ pub async fn execute_shell_env(workspace: &Path, args: &Value, env: &[(String, S
             // Kill the whole group (background jobs too) before bash can be reaped and its id reused
             drop(group);
             let _ = child.kill().await;
-            return Err(ToolError::Execution(format!(
-                "Command timed out after {}s and was stopped, with everything it started",
-                timeout_secs
-            )));
+            let mut why = format!("Command timed out after {timeout_secs}s and was stopped, with everything it started");
+            if memory_ran_out(oom_before, oom_kills()) {
+                why.push_str(". ");
+                why.push_str(MEMORY_RAN_OUT);
+            }
+            return Err(ToolError::Execution(why));
         }
     };
     // Finished normally: anything it deliberately left running in the background is kept
@@ -82,8 +84,10 @@ pub async fn execute_shell_env(workspace: &Path, args: &Value, env: &[(String, S
     #[cfg(not(unix))]
     let signal: Option<i32> = None;
     // kwant's own timeout returned above, so a kill seen here came from outside the command
-    let oom_after = if signal == Some(KILLED) { oom_kills() } else { None };
-    if let Some(note) = killed_note(signal, oom_before, oom_after) {
+    let oom_after = oom_kills();
+    let note = killed_note(signal, oom_before, oom_after);
+    // bash lived on, but something was stopped meanwhile: whatever the exit code, it says so
+    if let Some(note) = note.or_else(|| memory_ran_out(oom_before, oom_after).then_some(MEMORY_RAN_OUT)) {
         if !stderr.is_empty() && !stderr.ends_with('\n') {
             stderr.push('\n');
         }
@@ -113,32 +117,78 @@ pub const OOM_KILLED: &str = "kwant: the computer ran out of memory, so the syst
 /// Told to the bot when something else killed its command.
 pub const KILLED_FROM_OUTSIDE: &str = "kwant: this command was killed (signal 9) by something outside it.";
 
+/// Told to the bot when the system stopped some program for lack of memory while its command ran,
+/// and the command itself went on. Every command running at that moment gets it, so it says "may".
+pub const MEMORY_RAN_OUT: &str = "kwant: the computer ran out of memory while this command ran, so the system stopped a program. It may be one this command started, so this result may be incomplete or wrong. Check it before you rely on it. If you need to run the command again, start fewer programs at once.";
+
+/// Whether the count [`oom_kills`] rose between two readings.
+pub(crate) fn memory_ran_out(before: Option<u64>, after: Option<u64>) -> bool {
+    matches!((before, after), (Some(before), Some(after)) if after > before)
+}
+
 /// The line added to stderr for a command that ended on `signal`: only a SIGKILL gets one, and
-/// it says out of memory when the system's OOM-kill count went up while the command ran. The
-/// count is system-wide, so another process's kill at the same moment would read the same;
-/// that is rare enough here. With no count (not Linux, /proc unreadable) it is the outside line.
+/// it says out of memory when the count of [`oom_kills`] went up while the command ran. Another
+/// program's kill at the same moment would read the same; that is rare enough here. With no count
+/// (not Linux, unreadable) it is the outside line.
 pub fn killed_note(signal: Option<i32>, oom_before: Option<u64>, oom_after: Option<u64>) -> Option<&'static str> {
     if signal != Some(KILLED) {
         return None;
     }
-    match (oom_before, oom_after) {
-        (Some(before), Some(after)) if after > before => Some(OOM_KILLED),
-        _ => Some(KILLED_FROM_OUTSIDE),
+    Some(if memory_ran_out(oom_before, oom_after) { OOM_KILLED } else { KILLED_FROM_OUTSIDE })
+}
+
+/// How many programs the system has stopped for lack of memory among those that run with kwnt: its
+/// container, or its service or login on a server without one (`oom_kill` in the cgroup's
+/// memory.events). Where there is no such count (an older system) it is the whole server's.
+/// Starts at 0 with the container, so only two readings of one kwnt can be compared.
+pub(crate) fn oom_kills() -> Option<u64> {
+    match COUNTED_IN.get_or_init(own_events) {
+        Some(events) => oom_kill_line(&std::fs::read_to_string(events).ok()?),
+        None => server_oom_kills(),
     }
 }
 
-/// How many processes the kernel's out-of-memory killer has stopped since boot (`oom_kill` in
-/// /proc/vmstat); None outside Linux or when it can't be read.
-pub(crate) fn oom_kills() -> Option<u64> {
+/// The file [`oom_kills`] reads, found once: two readings always come from the same one.
+static COUNTED_IN: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+
+/// A test's own file in place of the system's, for its whole program: nothing else can make the
+/// count rise without using up a computer's memory. False when a count was already read.
+pub fn count_kills_in_for_test(file: std::path::PathBuf) -> bool {
+    COUNTED_IN.set(Some(file)).is_ok()
+}
+
+fn own_events() -> Option<std::path::PathBuf> {
     #[cfg(target_os = "linux")]
-    return vmstat_oom_kills(&std::fs::read_to_string("/proc/vmstat").ok()?);
+    return events_of(Path::new("/sys/fs/cgroup"), &std::fs::read_to_string("/proc/self/cgroup").ok()?);
     #[cfg(not(target_os = "linux"))]
     None
 }
 
+/// The memory.events of the group named in `cgroup` (/proc/self/cgroup), or of the nearest one
+/// above it that counts memory.
 #[cfg(any(target_os = "linux", test))]
-fn vmstat_oom_kills(vmstat: &str) -> Option<u64> {
-    vmstat.lines().find_map(|l| l.strip_prefix("oom_kill ")).and_then(|n| n.trim().parse().ok())
+fn events_of(root: &Path, cgroup: &str) -> Option<std::path::PathBuf> {
+    let own = cgroup.lines().find_map(|l| l.strip_prefix("0::/"))?;
+    // Outside what kwnt can see of the tree
+    if own.split('/').any(|part| part == "..") {
+        return None;
+    }
+    let counts = |file: &std::path::PathBuf| std::fs::read_to_string(file).is_ok_and(|t| oom_kill_line(&t).is_some());
+    Path::new(own).ancestors().map(|group| root.join(group).join("memory.events")).find(counts)
+}
+
+/// How many processes the kernel's out-of-memory killer has stopped since boot, on the whole server
+/// (`oom_kill` in /proc/vmstat); None outside Linux or when it can't be read.
+pub(crate) fn server_oom_kills() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    return oom_kill_line(&std::fs::read_to_string("/proc/vmstat").ok()?);
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
+/// The `oom_kill` line of /proc/vmstat or of a memory.events.
+fn oom_kill_line(text: &str) -> Option<u64> {
+    text.lines().find_map(|l| l.strip_prefix("oom_kill ")).and_then(|n| n.trim().parse().ok())
 }
 
 /// The bash that runs bot commands. On Windows this is Git for Windows' `bash.exe`, never
@@ -276,10 +326,33 @@ mod killed_tests {
 
     #[test]
     fn the_oom_kill_count_is_read_from_vmstat() {
-        assert_eq!(vmstat_oom_kills("pgfault 12\noom_kill 7\nnr_free_pages 1\n"), Some(7));
+        assert_eq!(oom_kill_line("pgfault 12\noom_kill 7\nnr_free_pages 1\n"), Some(7));
         // oom_kill_x is another counter; a missing line or a non-number is no count
-        assert_eq!(vmstat_oom_kills("oom_kill_x 7\n"), None);
-        assert_eq!(vmstat_oom_kills("oom_kill x\n"), None);
-        assert_eq!(vmstat_oom_kills(""), None);
+        assert_eq!(oom_kill_line("oom_kill_x 7\n"), None);
+        assert_eq!(oom_kill_line("oom_kill x\n"), None);
+        assert_eq!(oom_kill_line(""), None);
+        // memory.events, where `oom` counts the times memory ran out and not what was stopped
+        assert_eq!(oom_kill_line("low 0\nhigh 0\nmax 67936\noom 9\noom_kill 6\noom_group_kill 0\n"), Some(6));
+    }
+
+    #[test]
+    fn the_count_is_that_of_kwnts_own_group_or_the_nearest_above_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        assert_eq!(events_of(root, "0::/\n"), None, "an older system, or no container");
+        std::fs::create_dir_all(root.join("system.slice/kwant.service/inner")).unwrap();
+        let events = |group: &str| root.join(group).join("memory.events");
+        std::fs::write(events("system.slice"), "oom_kill 3\n").unwrap();
+        assert_eq!(events_of(root, "0::/system.slice/kwant.service\n"), Some(events("system.slice")));
+        std::fs::write(events("system.slice/kwant.service"), "oom 1\noom_kill 1\n").unwrap();
+        for own in ["0::/system.slice/kwant.service\n", "0::/system.slice/kwant.service/inner\n", "4:memory:/x\n0::/system.slice/kwant.service\n"] {
+            assert_eq!(events_of(root, own), Some(events("system.slice/kwant.service")), "{own}");
+        }
+        // In a container the group is the root of what it sees
+        std::fs::write(events(""), "oom_kill 0\n").unwrap();
+        assert_eq!(events_of(root, "0::/\n"), Some(events("")));
+        for none in ["0::/../system.slice\n", "4:memory:/system.slice\n", ""] {
+            assert_eq!(events_of(root, none), None, "{none}");
+        }
     }
 }
