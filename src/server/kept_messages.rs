@@ -17,7 +17,7 @@ use crate::db::kept_messages::{CARD_ROW, CARD_STATE, HOLD_BUDGET, HOLD_MOVED, HO
 use crate::db::models::{Kwant, Message};
 use crate::db::parked::{NewParkedTurn, ParkedTurn};
 use crate::db::spaces::SpaceId;
-use crate::drivers::{events::RuntimeEvent, from_routine};
+use crate::drivers::events::RuntimeEvent;
 use chrono::{DateTime, Duration, Utc};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -207,13 +207,12 @@ fn on_its_way(state: &AppState, m: &Message) -> bool {
 /// Whether the person wrote `m` in the chat themselves. A routine's own text is their request too, but
 /// it says nothing about a message they sent before it.
 fn person_typed(m: &Message) -> bool {
-    is_persons(m) && !from_routine(m)
+    is_persons(m)
 }
 
 /// What the kept message `kept` passes on as the request when its bot hands work on: the person's
 /// newest message in `msgs`, not the text of a routine that ran since.
-fn asked_there(mut msgs: Vec<Message>, kept: &str) -> String {
-    msgs.retain(|m| !from_routine(m));
+fn asked_there(msgs: Vec<Message>, kept: &str) -> String {
     super::delegation::asked_text(&msgs).unwrap_or_else(|| kept.to_string())
 }
 

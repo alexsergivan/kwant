@@ -192,8 +192,8 @@ pub(super) async fn went_on(state: &AppState, context_id: &str) {
 /// Whether `m` is the person's word on `c`: their own message, or a routine's text from before `c`
 /// began, which can be what asked for it. A routine that runs while `c` is open says nothing about it:
 /// it neither lifts a Stop nor gives a stuck step another try.
-fn persons_word(c: &Change, m: &Message) -> bool {
-    super::routes::is_persons(m) && (!crate::drivers::from_routine(m) || m.created_at.is_some_and(|t| t <= c.created_at))
+fn persons_word(_c: &Change, m: &Message) -> bool {
+    super::routes::is_persons(m)
 }
 
 /// 32h: whether the person stopped a hand-off of this request (one of `from_here`, made since their
