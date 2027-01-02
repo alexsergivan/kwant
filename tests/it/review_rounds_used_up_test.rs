@@ -599,6 +599,35 @@ async fn wait_to_the_builder_keeps_the_card() {
     t.a_note_starts_the_build().await;
 }
 
+/// a-routine-approves-nothing: a routine of the builder is no answer to the open findings, also when its
+/// text reads like one. The person's message to the same bot is.
+#[tokio::test]
+async fn a_routine_of_the_builder_answers_no_open_findings() {
+    let plan = [ONE_IMPORTANT, "The routine ran.", "The routine ran.", "The routine ran.", "Looking at it now."];
+    let t = on_the_last_review("rruroutine", "superpowers", "before_build", "review", &plan).await;
+    t.review("The retry isn't covered").await;
+    let (card, ..) = t.card().await;
+    let ann = t.env.state.db.get_question(&card).await.unwrap().unwrap().kwant_id;
+    for text in ["Approve the invoices of this week.", "Go ahead with the weekly report.", "Skip it"] {
+        // A message's time has whole seconds only, and the routine's text has to be later than the card
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+        let body = json!({"kwant_id": ann, "channel_id": t.chat, "name": "Weekly", "instructions": text, "schedule": {"type": "daily", "time": "09:00", "tz": "UTC"}});
+        let id = post(&t.env, "/api/routines", body).await["id"].as_str().unwrap().to_string();
+        post(&t.env, &format!("/api/routines/{id}/run"), json!({})).await;
+        wait_for("the routine's run to end", || async { t.env.state.db.list_routine_runs(&id, 10).await.unwrap().iter().any(|r| r.status != "running") }).await;
+        t.over().await;
+        assert_eq!((t.card().await.0, t.turns_on(&STEPS)), (card.clone(), vec![0, 1, 0]), "{text}: no step moved");
+        let said = messages(&t.env, &t.chat).await;
+        let its = said.iter().find(|m| m.sender_role == "user" && m.text == text).expect("the routine's text");
+        assert!(!its.meta.as_deref().unwrap_or_default().contains("kept_card"), "{text}: noted as an answer to the card");
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    t.say("@Ann cover the retry").await;
+    t.until("Looking at it now.").await;
+    assert_eq!(t.turns_on(&STEPS), [1, 1, 0]);
+    assert_eq!(t.prompts("The person asked you to fix them, and said: “cover the retry”").len(), 1);
+}
+
 /// The Building tab's API: a question can come as the note of "ask_changes".
 #[tokio::test]
 async fn a_question_as_the_changes_apis_note_keeps_the_card() {
