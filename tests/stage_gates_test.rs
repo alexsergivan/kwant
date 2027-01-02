@@ -24,6 +24,7 @@ use kwnt::{
     },
     router::LayaRouter,
     server::{
+        auth::{ApiToken, Require},
         continuity::{SelfScope, TurnOrigin},
         create_router, AppState,
     },
@@ -32,7 +33,7 @@ use kwnt::{
 };
 use serde_json::{json, Value};
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tower::ServiceExt;
 
@@ -538,6 +539,219 @@ async fn a_bot_cannot_answer_a_gate() {
     assert!(c["gate_note"].is_null());
 }
 
+/// `bot` (its id and name) posts `text` in the team's chat with its own turn token, and the chat is quiet
+/// again. A message's time has whole seconds only, and the post has to be later than the card.
+async fn bot_posts(env: &Env, channel: &str, bot: (&str, &str), text: &str) {
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let token = format!("turn-token-of-{}", bot.1);
+    env.state.self_tools.lock().await.insert(token.clone(), SelfScope { kwant_id: bot.0.into(), kwant_name: bot.1.into(), ..Default::default() });
+    let body = json!({"channel_id": channel, "prompt": text, "sender_id": "user"});
+    let (s, v) = call_as(&env.app, "POST", "/api/chat/send", Some(body), Some(&token)).await;
+    assert_eq!((s, &v["status"]), (StatusCode::OK, &json!("dispatched")), "{text}: {v}");
+    settle(env, channel).await;
+}
+
+/// The Plan of `c` still waits on the same open card, and the Build hasn't begun.
+async fn the_plan_isnt_decided(env: &Env, team_id: &str, c: &Value, after: &str) {
+    let now = the_change(env, team_id).await;
+    assert_eq!(statuses(&now), [pair("plan", "waiting"), pair("build", "upcoming")], "{after}");
+    assert!(now["gate_note"].is_null(), "{after}: sent back: {now}");
+    let gate_id = c["gate"]["gate_id"].as_str().unwrap();
+    assert_eq!(now["gate"]["gate_id"], gate_id, "{after}");
+    let q = env.state.db.get_question(gate_id).await.unwrap().unwrap();
+    assert_eq!((q.status.as_str(), &q.answer), ("open", &None), "{after}");
+}
+
+/// [`the_plan_isnt_decided`], and its card keeps its entry among what waits for the person.
+async fn the_plan_waits(env: &Env, team_id: &str, c: &Value, after: &str) {
+    the_plan_isnt_decided(env, team_id, c, after).await;
+    let gate_id = c["gate"]["gate_id"].as_str().unwrap();
+    let waiting = env.state.db.list_waiting(None).await.unwrap();
+    assert!(waiting.iter().any(|w| w.question_id.as_deref() == Some(gate_id)), "{after}: its entry is gone: {waiting:?}");
+}
+
+/// What a bot posts in the team's chat is no answer to the Plan's card: "Approve" approves nothing and
+/// an ordinary post doesn't send the Plan back. The card's button still approves.
+#[tokio::test]
+async fn a_bots_post_does_not_approve_the_plan() {
+    let env = setup().await;
+    let (team_id, channel, ids) = coding_team(&env, "sg-post", "TLpo", "Bepo", "").await;
+    let c = plan_and_hold(&env, &team_id, &channel, "TLpo", "Bepo", "fix the search box").await;
+    behave("TLpo", "Noted.");
+    for text in ["Approve", "Lunch is at noon today."] {
+        bot_posts(&env, &channel, (&ids[1], "Bepo"), text).await;
+        the_plan_waits(&env, &team_id, &c, text).await;
+    }
+    the_button_approves(&env, &team_id, &c).await;
+}
+
+/// The person presses Approve on the card of `c`'s Plan: the Build is next.
+async fn the_button_approves(env: &Env, team_id: &str, c: &Value) {
+    let gate_id = c["gate"]["gate_id"].as_str().unwrap();
+    let (s, v) = call(&env.app, "POST", &format!("/api/questions/{gate_id}/answer"), Some(json!({"choice": 0}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    wait_for("the Plan's approval", || async { statuses(&the_change(env, team_id).await)[0] == pair("plan", "done") }).await;
+}
+
+/// After a bot's post the person's words may be for that bot: whoever posted it, they neither approve
+/// the Plan nor send it back. The card's button does.
+#[tokio::test]
+async fn what_the_person_types_after_a_bots_question_decides_no_plan() {
+    let env = setup().await;
+    let (team_id, channel, ids) = coding_team(&env, "sg-yes", "TLye", "Beye", "").await;
+    let c = plan_and_hold(&env, &team_id, &channel, "TLye", "Beye", "fix the search box").await;
+    behave("TLye", "Noted.");
+    behave("Beye", "Noted.");
+    for (bot, name, typed) in [(&ids[1], "Beye", "Yes"), (&ids[0], "TLye", "Yes"), (&ids[1], "Beye", "No, keep it")] {
+        bot_posts(&env, &channel, (bot, name), "The tests are green. Can I delete the old branch?").await;
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        say_in(&env, &channel, typed).await;
+        settle(&env, &channel).await;
+        the_plan_isnt_decided(&env, &team_id, &c, &format!("{name} asked, “{typed}”")).await;
+    }
+    the_button_approves(&env, &team_id, &c).await;
+}
+
+/// Messages are saved with whole seconds: a post in the very second of the card counts as after it.
+#[tokio::test]
+async fn a_yes_after_a_bots_post_in_the_second_of_the_card_decides_no_plan() {
+    let env = setup().await;
+    let (team_id, channel, ids) = coding_team(&env, "sg-yes-s", "TLys", "Beys", "").await;
+    let c = plan_and_hold(&env, &team_id, &channel, "TLys", "Beys", "fix the search box").await;
+    behave("TLys", "Noted.");
+    let post = "The tests are green. Can I delete the old branch?";
+    bot_posts(&env, &channel, (&ids[1], "Beys"), post).await;
+    let gate_id = c["gate"]["gate_id"].as_str().unwrap();
+    let sql = format!("UPDATE messages SET created_at = (SELECT datetime(created_at) FROM questions WHERE id = '{gate_id}') WHERE text = '{post}'");
+    env.state.db.exec_raw_for_test(&sql).await.unwrap();
+    say_in(&env, &channel, "Yes").await;
+    settle(&env, &channel).await;
+    the_plan_isnt_decided(&env, &team_id, &c, "a post in the same second").await;
+    the_button_approves(&env, &team_id, &c).await;
+}
+
+/// Bot `name` says `lines` more things in the chat, put straight into the database.
+async fn talks_on(env: &Env, channel: &str, name: &str, lines: usize) {
+    for i in 0..lines {
+        let line = NewMessage {
+            channel_id: Some(channel.into()),
+            direct_kwant_id: None,
+            sender_role: "kwant".into(),
+            sender_id: name.into(),
+            text: format!("Checked file {i}."),
+            reasoning_content: None,
+            tool_calls: None,
+            tokens_used: 0,
+        };
+        env.state.db.insert_message(&line).await.unwrap();
+    }
+}
+
+/// The bots talk on after the post while the person is away: it still counts once it is further back than
+/// the 30 messages routing reads, and than the 200 this rule reads. However the app names the chat.
+#[tokio::test]
+async fn a_bots_post_far_back_still_leaves_the_plan_to_its_card() {
+    let env = setup().await;
+    for (n, lines, names_team, to_builder) in [(1, 30, false, false), (2, 30, true, false), (3, 200, false, false), (4, 200, false, true)] {
+        let (lead, dev) = (format!("TLfar{n}"), format!("Befar{n}"));
+        let (team_id, channel, ids) = coding_team(&env, &format!("sg-far-{n}"), &lead, &dev, "").await;
+        let c = plan_and_hold(&env, &team_id, &channel, &lead, &dev, "fix the search box").await;
+        behave(&lead, "Noted.");
+        behave(&dev, "Noted.");
+        bot_posts(&env, &channel, (&ids[1], &dev), "The tests are green. Can I delete the old branch?").await;
+        talks_on(&env, &channel, &dev, lines).await;
+        let typed = if to_builder { format!("@{dev} Yes") } else { "Yes".into() };
+        let mut body = json!({"channel_id": channel, "prompt": typed, "sender_id": "user"});
+        if names_team {
+            body["team_id"] = json!(team_id);
+        }
+        let (s, v) = call(&env.app, "POST", "/api/chat/send", Some(body)).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        settle(&env, &channel).await;
+        let after = format!("“{typed}” {lines} lines after the post, naming the team: {names_team}");
+        the_plan_isnt_decided(&env, &team_id, &c, &after).await;
+        the_button_approves(&env, &team_id, &c).await;
+    }
+}
+
+/// Without a bot's post, a typed "Approve" still approves after the bots talked on.
+#[tokio::test]
+async fn approve_typed_after_many_replies_still_approves() {
+    let env = setup().await;
+    let (team_id, channel, _) = coding_team(&env, "sg-many", "TLmany", "Bemany", "").await;
+    plan_and_hold(&env, &team_id, &channel, "TLmany", "Bemany", "fix the search box").await;
+    behave("TLmany", "Noted.");
+    talks_on(&env, &channel, "Bemany", 30).await;
+    say_in(&env, &channel, "Approve").await;
+    settle(&env, &channel).await;
+    assert_eq!(statuses(&the_change(&env, &team_id).await)[0], pair("plan", "done"));
+}
+
+/// The same when their words go to the builder, who posted the question and asked it again in its reply:
+/// a message to the bot of a later step approves the Plan only while no bot has posted since the card.
+#[tokio::test]
+async fn words_to_the_builder_after_its_post_decide_no_plan() {
+    let env = setup().await;
+    let (team_id, channel, ids) = coding_team(&env, "sg-yes-b", "TLyb", "Beyb", "").await;
+    let c = plan_and_hold(&env, &team_id, &channel, "TLyb", "Beyb", "fix the search box").await;
+    behave("TLyb", "Noted.");
+    behave("Beyb", "Noted.");
+    let ask = "The tests are green. Can I delete the old branch?";
+    for typed in ["Yes", "No, keep it", "@Beyb Yes"] {
+        bot_posts(&env, &channel, (&ids[1], "Beyb"), ask).await;
+        let reply = NewMessage {
+            channel_id: Some(channel.clone()),
+            direct_kwant_id: None,
+            sender_role: "kwant".into(),
+            sender_id: "Beyb".into(),
+            text: ask.into(),
+            reasoning_content: None,
+            tool_calls: None,
+            tokens_used: 0,
+        };
+        env.state.db.insert_message(&reply).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        let before = prompts_of("Beyb").len();
+        say_in(&env, &channel, typed).await;
+        settle(&env, &channel).await;
+        the_plan_isnt_decided(&env, &team_id, &c, &format!("“{typed}” to the builder")).await;
+        let told = prompts_of("Beyb");
+        assert!(told.len() > before && told.last().unwrap().contains("waits for the person's approval on its card"), "{typed}: {told:?}");
+    }
+    the_button_approves(&env, &team_id, &c).await;
+}
+
+/// Another bot answered the post before the person typed "Approve". kwant doesn't take that for the
+/// answer to the card: the Plan isn't sent back, it waits on, and the bot that answers the person is
+/// told so. The card's button approves it.
+#[tokio::test]
+async fn approve_typed_after_another_bot_answered_a_bots_post_sends_nothing_back() {
+    let env = setup().await;
+    let (team_id, channel, ids) = coding_team(&env, "sg-reply", "TLre", "Bere", "").await;
+    let c = plan_and_hold(&env, &team_id, &channel, "TLre", "Bere", "fix the search box").await;
+    behave("TLre", "The plan waits on its card.");
+    behave("Bere", "Noted, three are open.");
+    bot_posts(&env, &channel, (&ids[0], "TLre"), "@Bere three pull requests are open.").await;
+    assert_eq!(prompts_of("Bere").len(), 1, "the other bot answered the post");
+    the_plan_waits(&env, &team_id, &c, "the other bot's answer").await;
+
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let before = prompts_of("TLre").len();
+    say_in(&env, &channel, "Approve").await;
+    settle(&env, &channel).await;
+    let now = the_change(&env, &team_id).await;
+    assert_eq!(statuses(&now), [pair("plan", "waiting"), pair("build", "upcoming")]);
+    assert!(now["gate_note"].is_null(), "{now}");
+    assert_eq!(env.state.db.get_question(c["gate"]["gate_id"].as_str().unwrap()).await.unwrap().unwrap().status, "open");
+    let told = prompts_of("TLre");
+    assert!(told.len() > before && told.last().unwrap().contains("waits for the person's approval on its card"), "{told:?}");
+
+    let (s, v) = gate(&env, &team_id, c["change_id"].as_str().unwrap(), json!({"action": "approve"})).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(statuses(&v), [pair("plan", "done"), pair("build", "now")]);
+    settle(&env, &channel).await;
+}
+
 /// Two approvals at once take the same lock as the turns: one moves the step, the other is a 409.
 #[tokio::test]
 async fn two_approvals_at_once_move_the_step_once() {
@@ -641,6 +855,30 @@ async fn a_message_from_before_the_plan_does_not_approve_it() {
 async fn dismiss(env: &Env, gate_id: &str) {
     let (s, v) = call(&env.app, "POST", &format!("/api/questions/{gate_id}/cancel"), None).await;
     assert_eq!(s, StatusCode::OK, "{v}");
+}
+
+/// kwant asks the Plan's card in the lead's name; dismissing it is the person's, whether kwant's own
+/// sign-in is on or off (`never`).
+#[tokio::test]
+async fn only_the_person_dismisses_the_plans_card() {
+    let env = setup().await;
+    let (team_id, channel, ids) = coding_team(&env, "sg-lead-dis", "TLld", "Beld", "").await;
+    let c = plan_and_hold(&env, &team_id, &channel, "TLld", "Beld", "fix the search box").await;
+    let gate_id = c["gate"]["gate_id"].as_str().unwrap();
+    let scope = SelfScope { kwant_id: ids[0].clone(), kwant_name: "TLld".into(), turn_id: Some("t-sg-lead-dis".into()), ..Default::default() };
+    env.state.self_tools.lock().await.insert("turn-token-sg-lead-dis".into(), scope);
+    let mut open = env.state.clone();
+    open.api_token = Arc::new(ApiToken::for_tests("stage-gates-test-token-0123456789", Require::Never, open.config.port));
+    for (app, what) in [(env.app.clone(), "the default"), (create_router(open), "never")] {
+        let (s, v) = call_as(&app, "POST", &format!("/api/questions/{gate_id}/cancel"), None, Some("turn-token-sg-lead-dis")).await;
+        assert_eq!((s, v["code"].as_str()), (StatusCode::FORBIDDEN, Some("not_the_asker")), "{what}: {v}");
+        settle(&env, &channel).await;
+        the_plan_waits(&env, &team_id, &c, what).await;
+        assert!(prompts_of("Beld").is_empty(), "{what}: the builder still waits");
+    }
+
+    dismiss(&env, gate_id).await;
+    assert_eq!(env.state.db.get_question(gate_id).await.unwrap().unwrap().status, "cancelled");
 }
 
 /// Ada's decision 1: the person dismissed the chat card, then approves in the app. Dismissing isn't

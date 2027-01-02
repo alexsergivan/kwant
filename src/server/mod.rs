@@ -114,6 +114,7 @@ pub mod inbox_pockets;
 pub mod isolated_folders_routes;
 pub mod always_allowed;
 pub mod standing_yes;
+pub mod team_rules;
 pub mod approval_modes;
 pub mod passwords;
 pub mod loose_ends_owner;
@@ -262,6 +263,9 @@ pub struct AppState {
     pub work_files: Arc<crate::drivers::work_files::rows::Rows>,
     /// kwant Cloud O2: `/api/ready`'s reused database and vault results
     pub ready: Arc<ready::ReadyCache>,
+    /// The last run was probably ended because memory ran out ([`crate::last_run`]): what the
+    /// chats say about the replies it cut off
+    pub memory_ran_out: bool,
 }
 
 impl AppState {
@@ -349,6 +353,7 @@ impl AppState {
             pocket,
             moves: Arc::default(),
             ready: Arc::default(),
+            memory_ran_out: false,
         }
     }
 
@@ -509,6 +514,8 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/dev/notes/:note_id/restore", post(dev::line_notes::restore))
         .route("/api/kwants/:id/approvals", get(approval_modes::get_kwant).put(approval_modes::put_kwant))
         .route("/api/kwants/:id/always-allowed", get(always_allowed::list).delete(always_allowed::revoke))
+        .route("/api/kwants/:id/team-rules", get(team_rules::list))
+        .route("/api/team-rules/:id", delete(team_rules::end))
         .route("/api/settings", get(routes::get_settings).post(routes::save_settings))
         .route("/api/settings/computer", get(computer::get_computer).put(computer::put_computer))
         .route("/api/isolated-folders", get(isolated_folders_routes::list))
@@ -707,6 +714,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/attachments", get(attachments::list).post(attachments::upload))
         .route("/api/attachments/:id", get(attachments::get))
         .route("/api/attachments/:id/content", get(attachments::content))
+        .route("/api/attachments/:id/page", get(attachments::page))
         .route("/api/waiting", get(waiting::list))
         .route("/api/waiting/:id/dismiss", post(waiting::dismiss))
         .route("/api/questions", get(questions::list))

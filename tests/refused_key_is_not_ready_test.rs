@@ -310,12 +310,13 @@ impl Env {
     }
 
     /// One whole scheduler pass that started after this call, and every turn it started in Ann's chat to its end.
+    /// Its end must be later than its start: in the same millisecond, that end can be the pass before's.
     async fn pass(&self) {
         let asked = Utc::now();
         let time = |t: Option<String>| t.and_then(|t| DateTime::parse_from_rfc3339(&t).ok());
         let done = || {
             let s = self.state.scheduler_heartbeat.status_at(Utc::now().timestamp_millis());
-            matches!((time(s.pass_started_at), time(s.last_tick_at)), (Some(from), Some(to)) if from > asked && to >= from)
+            matches!((time(s.pass_started_at), time(s.last_tick_at)), (Some(from), Some(to)) if from > asked && to > from)
         };
         tokio::time::timeout(Duration::from_secs(60), async {
             while !done() {

@@ -1,0 +1,88 @@
+{
+  "version": "0.12.51",
+  "date": "2027-01-02",
+  "highlights": [
+    {
+      "id": "payments-are-easier-to-read",
+      "title": "Payments are easier to read",
+      "icon": "phone",
+      "text": "On a phone with the keyboard open, a payment card shows much more of what is being paid above its buttons. The card for a long command now usually shows where the command starts.",
+      "image": "payments-are-easier-to-read.webp",
+      "open": null
+    },
+    {
+      "id": "one-rule-for-the-whole-team",
+      "title": "One rule for the whole team",
+      "icon": "bot",
+      "text": "Give a team a lasting rule in its chat, like \"Keep updates short from now on.\" Once the chat says it's saved, it counts for every bot in that team. Undo is one tap. Approval cards stay as they are.",
+      "image": "one-rule-for-the-whole-team.webp",
+      "open": null
+    },
+    {
+      "id": "know-when-your-ai-is-back",
+      "title": "Know when your AI is back",
+      "icon": "waiting",
+      "text": "When all your AI accounts are out of usage for days, the chat says which day your bots can answer again, such as Mon 4 Jan, 15:00. It also tells you how to get new messages answered sooner.",
+      "image": "know-when-your-ai-is-back.webp",
+      "open": null
+    },
+    {
+      "id": "tools-finish-installing-on-their-own",
+      "title": "Tools finish installing on their own",
+      "icon": "bot",
+      "text": "Press Install on a tool your bot suggests, then close the window if you like. The install finishes by itself, and the card says how it went. Tools you pick in Find a tool finish too.",
+      "image": "tools-finish-installing-on-their-own.webp",
+      "open": null
+    }
+  ],
+  "fixes": [
+    {
+      "text": "When you tap a quote and then send a message, the chat stays with your new message.",
+      "area": "chat"
+    },
+    {
+      "text": "On a small phone with the keyboard open, you see more of the card while a bot waits for your OK.",
+      "area": "chat"
+    },
+    {
+      "text": "In a chat, only your own message answers a question that waits for you, not one a bot posts.",
+      "area": "chat"
+    },
+    {
+      "text": "While all AI accounts are out of usage, a chat keeps every message it says it'll answer, not only the first.",
+      "area": "models"
+    },
+    {
+      "text": "A field like your Telegram token or Composio key turns red only when it's wrong, not when sending it fails.",
+      "area": "bots"
+    },
+    {
+      "text": "A suggested tool's card stays up to date when you install the tool in another window or delete it.",
+      "area": "bots"
+    },
+    {
+      "text": "If trying again can't help, a suggested tool's card says why it can't be installed and leaves out \"Try again\".",
+      "area": "bots"
+    },
+    {
+      "text": "A message that waits for you to sign in again isn't given up after a day while your next one is on its way.",
+      "area": "models"
+    },
+    {
+      "text": "On a web page with a long form, bots still find buttons like Save when the fields have no names.",
+      "area": "bots"
+    },
+    {
+      "text": "Before a bot adds a file to a web page, kwant looks at the page, and some uploads ask for your OK first.",
+      "area": "bots"
+    },
+    {
+      "text": "On Linux, kwant keeps running when memory runs out and a bot's program is stopped. Run the installer once more to get this.",
+      "area": "bots"
+    },
+    {
+      "text": "After a failed upload, a bot says your work is live only once a real upload has run, not after a test run.",
+      "area": "bots"
+    }
+  ]
+}

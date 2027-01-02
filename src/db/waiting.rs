@@ -275,15 +275,15 @@ impl Database {
         self.close_in_chat(channel_id, direct_kwant_id, thread_id, "").await
     }
 
-    /// [`Self::close_waiting_in_chat`] for a message a bot sent there: what asks the person to
-    /// check a step first stays.
+    /// [`Self::close_waiting_in_chat`] for a message a bot sent there: a question card stays, as only
+    /// the person answers it, and so does what asks them to check a step first.
     pub async fn close_waiting_after_bot_message(
         &self,
         channel_id: Option<&str>,
         direct_kwant_id: Option<&str>,
         thread_id: Option<&str>,
     ) -> Result<Vec<WaitingItem>, DbError> {
-        self.close_in_chat(channel_id, direct_kwant_id, thread_id, &format!("AND NOT {CHECK_FIRST}")).await
+        self.close_in_chat(channel_id, direct_kwant_id, thread_id, &format!("AND question_id IS NULL AND NOT {CHECK_FIRST}")).await
     }
 
     /// The newest open question in one chat that asks the person to check a step first
@@ -691,6 +691,20 @@ mod tests {
         assert!(db.list_waiting(None).await.unwrap().is_empty());
         // A closed question is never recorded again
         assert!(db.add_waiting(&item("k", None, Some("k"), None, Some("q1"))).await.unwrap().is_none());
+    }
+
+    /// A bot's message answers no card, so the card's entry and its one reminder stay.
+    #[tokio::test]
+    async fn a_bots_message_keeps_the_entry_of_a_card() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        db.add_waiting(&item("k", Some("c1"), None, None, Some("q1"))).await.unwrap().unwrap();
+        db.add_waiting(&item("k", Some("c1"), None, None, None)).await.unwrap().unwrap();
+        let closed = db.close_waiting_after_bot_message(Some("c1"), None, None).await.unwrap();
+        assert_eq!(closed.iter().map(|w| w.question_id.as_deref()).collect::<Vec<_>>(), [None], "the plain ask ends, as before");
+        let left = db.take_due_waiting(Utc::now()).await.unwrap();
+        assert_eq!(left.iter().map(|w| w.question_id.as_deref()).collect::<Vec<_>>(), [Some("q1")]);
+        assert_eq!(db.close_waiting_in_chat(Some("c1"), None, None).await.unwrap().len(), 1, "the person's message ends it");
     }
 
     #[test]

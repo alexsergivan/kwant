@@ -87,10 +87,17 @@ impl CodexStream {
         self.had_effects || self.unknown_items || !self.running.is_empty() || !self.finished.is_empty()
     }
 
+    /// What codex 0.162.1 tells in every turn because kwnt switches `connectors` off, the older name
+    /// of `apps` ([`super::cli::CODEX_DISABLED_FEATURES`]). Nothing went wrong.
+    const OLD_NAME_NOTICE: &'static str = "`[features].connectors` is deprecated";
+
     fn keep_error(&mut self, message: &str) {
         let message = message.trim();
         // "Reconnecting... 2/5 (…)" is a retry; the error that ends the turn follows it
-        if message.is_empty() || message.starts_with("Reconnecting") || self.errors.len() >= ERRORS_MAX {
+        if message.is_empty() || message.starts_with("Reconnecting") || message.starts_with(Self::OLD_NAME_NOTICE) {
+            return;
+        }
+        if self.errors.len() >= ERRORS_MAX {
             return;
         }
         if !self.errors.lines().any(|l| l == message) {
@@ -295,6 +302,19 @@ mod tests {
         assert!(!s.errors.contains("Reconnecting"), "{}", s.errors);
         assert!(s.errors.contains("unexpected status 401 Unauthorized"), "{}", s.errors);
         assert_eq!(s.errors.lines().count(), 2, "the fallback notice and the final error, once each: {}", s.errors);
+    }
+
+    /// codex's line about the older name kwnt switches off isn't why a turn failed; the line is as
+    /// codex 0.162.1 writes it. Other notices are kept as before.
+    #[test]
+    fn codexs_notice_about_an_older_name_is_no_reason_for_a_failed_turn() {
+        let notice = "`[features].connectors` is deprecated. Use `[features].apps` instead. (Enable it with `--enable apps` or `[features].apps` in config.toml. See https://developers.openai.com/codex/config-basic#feature-flags for details.)";
+        let item = |message: &str| json!({"type": "item.completed", "item": {"id": "item_0", "type": "error", "message": message}}).to_string();
+        let mut s = CodexStream::default();
+        for l in [item(notice), item("another notice"), json!({"type": "turn.failed", "error": {"message": "You've hit your usage limit."}}).to_string()] {
+            assert!(s.line(&l).is_empty(), "{l}");
+        }
+        assert_eq!(s.errors, "another notice\nYou've hit your usage limit.\n");
     }
 
     /// Work transparency slice 1: codex's `todo_list` keeps its items (it used to send `{}`), and

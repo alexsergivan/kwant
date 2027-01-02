@@ -126,6 +126,10 @@ Always allow, later packages can go in without a card.
   engines have no shell. kwnt's own `execute_shell` keeps the stricter rules from before 0.12.8
   (`classify`: every new package, unknown program, inline code and network call asks), but no engine
   offers that tool to a bot today. An MCP server's shell tool is judged as an MCP tool.
+  Codex bots use the apps and servers connected in kwnt (Plugins & MCPs) and follow the rules on
+  this page there. Apps connected only in ChatGPT, and Codex's own plugins with their skills, are
+  off in kwnt: a bot has no such tool until the app is connected in kwnt. On a managed computer
+  whose admin sets Codex's features (`requirements.toml`), the admin's choice applies instead.
 - **Reads** (Read, Glob, Grep, LS, NotebookRead) outside the folder, unless they touch:
   - live system data: `/proc`, `/sys`, `/dev`, `/run` (`/proc/self/environ` holds the gateway
     token);
@@ -257,6 +261,23 @@ or can't be undone, the bot (or a check of kwant's own) says a test failed or di
 5 times in 24 hours, or the turn is a customer's, a guest's or one kwant started by itself. Where the
 person's yes on a bot's card finishes a step of a project, kwant's answer doesn't. The rules are in
 `src/server/standing_yes.rs`.
+
+## A rule for the whole team
+
+When the person gives a team a lasting rule in its chat ("from now on finished updates go out without asking me"), the bot
+that answers saves it with `team_rule_save`, and every bot of the team has it in its prompt from its next turn. The bot
+only names the place: the rule is always the person's own whole sentence (or a short list with the line above it) from a
+message they wrote in that chat. So a page, a file, a tool, another bot, an outside person or a routine can't word one. A
+choice tapped on a card doesn't count either. Where the person wrote more than the rule, the bots
+read the whole message beside it, because what stands around a sentence can turn it into the opposite; a message over 1,000
+characters, or one with something quoted, indented or in a code block, makes no rule, and the bot asks for the rule in a
+message of its own. The chat shows one line with Undo, and the Memory
+tab lists the team's rules with Remove; after either, the bots are told that it no longer counts, and nothing the person
+wrote before that makes a rule any more.
+
+A rule spares a question a bot would ask in its own words. It is text in the prompt and nothing else: no card, floor,
+"Always allow" or standing yes reads it, so every card on this page comes as before. The rules are in
+`src/server/team_rules.rs`.
 
 ## A no stays a no
 

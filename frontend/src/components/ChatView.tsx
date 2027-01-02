@@ -33,9 +33,9 @@ import { moodNoticed } from '../kwantMood';
 import { perkBot } from '../avatarLife';
 import { newestReplyIds } from '../avatarFaces';
 import { ComposerPlusMenu } from './ComposerPlusMenu';
-import { LOW_QUERY, PHONE_QUERY, SM_QUERY, TOUCH_QUERY } from '../layout';
-import { useMedia } from '../useMedia';
-import { accountNeededPlaceholder, answersChip, composerStacked, fitPlaceholder, hintLearned, hintLineShows, keyboardMode, markHintLearned, measureText16, phonePlaceholder, suggestedShows } from '../composer';
+import { PHONE_QUERY, SM_QUERY, TOUCH_QUERY } from '../layout';
+import { useLowView, useMedia } from '../useMedia';
+import { accountNeededPlaceholder, answersChip, composerNeedsRows, composerStacked, fitPlaceholder, hintLearned, hintLineShows, keyboardMode, markHintLearned, measureText16, phonePlaceholder, suggestedShows } from '../composer';
 import { ModernApprovalCard, PendingApproval, approvalAction } from './ModernApprovalCard';
 import { placeSettled } from '../settledPlace';
 import { deskGuestOf, deskHandoff, deskSentTo } from '../deskThread';
@@ -51,6 +51,7 @@ import { useMoreDetail } from '../moreDetail';
 import { localClock } from '../clock';
 import { VirtualMachinePane, TerminalLogEntry, chosenPaneTab, useNarrow as usePaneNarrow } from './VirtualMachinePane';
 import { Panel } from './Panel';
+import { PageViewer, type ViewedPage } from './PageViewer';
 import { PanelFiles, PanelSideTasks, type PanelSideTasksProps } from './PanelTabs';
 import { PanelTools, type PanelToolsProps } from './PanelTools';
 import { PanelTab, PanelView, chatFiles, chosenPanelView, rememberPanelView, saveChatHidden, savedChatHidden, shownTab, toolLog } from '../panel';
@@ -106,10 +107,12 @@ import { KeepTarget, saysCantSeeFile } from '../keepFile';
 import { arrangeSharedFiles, botDisplayName, botOf, madeWithCaption, shareInfo } from '../sharedFiles';
 import { parseToolNoteMeta } from '../toolNotes';
 import { parseStandingYesUsed } from '../standingYes';
+import { TeamRuleMeta, parseTeamRule } from '../teamRules';
 import { ToolFailureLine } from './ToolFailureLine';
 import { parseToolFailureMeta } from '../toolFailures';
 import { ToolNoteLine } from './ToolNoteLine';
 import { StandingYesLine } from './StandingYesNote';
+import { TeamRuleLine } from './TeamRules';
 import { ranOnLabel } from '../engines';
 import { replyCostWords, replyTokens } from '../modelUsage';
 import { parseRoutingMeta, ranOnAccount } from '../spaces';
@@ -146,7 +149,7 @@ import { IDEA_MAX, isIdeaCommand } from '../ideas';
 import { ideaBlockedLine, ideaLength } from '../ideaShell';
 import { JarIcon } from './JarIcon';
 import { consultedNames, hideStreamingDecisions, messageDecisions, parseWorkAhead } from '../decideFirst';
-import { approvalScrollAction, fullyVisible, streamView, holdPlaceBy, inputStopsFollowing, isAtBottom, isNearBottom, lazyRowsHold, movedByShrinking, nextFollowing, roomForCards, scrollIntent } from '../approvalVisibility';
+import { approvalScrollAction, boxSettling, fullyVisible, streamView, holdPlaceBy, inputStopsFollowing, isAtBottom, isNearBottom, lazyRowsHold, movedByShrinking, nextFollowing, roomForCards, scrollIntent } from '../approvalVisibility';
 import { HOLD_SETTLE_MS, approvalPillShows, isBlockedOnPerson, isolationCardAsks, replyPlaceholder, stripOnlyGaveUpNotice, stripStepsAside } from '../askHere';
 import { DecidingLine, DecisionChips, WorkAheadBody } from './Proactive';
 import { RouteChoiceMeta, parseRouteChoiceMeta, questionsOfReplies } from '../routeChoice';
@@ -559,6 +562,8 @@ export interface ChatViewProps {
   renderBotPlan?: (msg: ChatMessage, meta: BotPlanMeta, flash: boolean) => React.ReactNode;
   /** 0.9.0 P5: a bot's tool-note line (meta kind "tool_note"); "See the note" opens it on Connections. */
   onOpenToolNote?: (noteId: string) => void;
+  /** A team rule's line (meta kind "team_rule"); "See team rules" opens the list on the Memory tab. */
+  onOpenTeamRules?: (meta: TeamRuleMeta) => void;
   /** 0.9.5: a connection-failure line's fix button (meta kind "tool_failure") opens Connections; 34h: on that row. */
   onOpenConnections?: (connectionId?: string) => void;
   /** A mission watcher's check report (message meta kind "watch"). */
@@ -917,6 +922,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   renderBotAction,
   renderBotPlan,
   onOpenToolNote,
+  onOpenTeamRules,
   onOpenConnections,
   renderWatchReport,
   renderHire,
@@ -1079,7 +1085,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // rows while in use. Desktop never changes.
   const phone = useMedia(PHONE_QUERY);
   const touch = useMedia(TOUCH_QUERY);
-  const low = useMedia(LOW_QUERY);
+  const low = useLowView();
   // 33q: a row draws only the avatar this width shows (gutter from `sm` up, name line below), not both behind CSS.
   const wideRows = useMedia(SM_QUERY);
 
@@ -1127,7 +1133,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [fieldWidth, setFieldWidth] = useState(0);
   // composer-diet b: the hint line under the field is learned once; the first sent message puts it away for good.
   const [hintDone, setHintDone] = useState(hintLearned);
-  const stacked = composerStacked({ phone, focused: composerFocused, hasContent: inputVal.length > 0 || uploads.length > 0 });
   const [uploadNote, setUploadNote] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   // 0.8.0 drag and drop (Mira's design): the window knows a file drag is in it; this chat knows the
@@ -1226,6 +1231,27 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setValue: setInputVal,
     onToast: onToast ? (t) => onToast(t) : undefined,
   });
+  // the-message-box-is-one-row-while-a-card-waits: under 400 px in view an approval's card gets the room of the second
+  // row while the box is empty or holds one line. Words from the mic take the rows at once: its button keeps the focus.
+  const hasContent = inputVal.length > 0 || uploads.length > 0;
+  // `crampedIn`: where even "Write" had no room beside the buttons (Large text at 320 px). There the two rows stay.
+  const [crampedIn, setCrampedIn] = useState('');
+  const waits = phone && low && pendingApprovals.length > 0;
+  const besideField = waits ? `${window.innerWidth} ${isStreaming} ${dict.view} ${document.documentElement.dataset.textSize}` : '';
+  const tight = waits && crampedIn !== besideField;
+  const [rows, setRows] = useState(hasContent);
+  const needsRows = composerNeedsRows({
+    had: rows,
+    hasContent,
+    tight,
+    more: uploads.length > 0 || isIdeaCommand(inputVal) || dict.phase !== 'idle' || dict.line?.kind === 'added',
+  });
+  if (needsRows !== rows) setRows(needsRows);
+  const oneRow = tight && !needsRows;
+  // In one row with words in it, Send takes the mic's place and the two buttons left of it make room for the words.
+  // Only where Send is drawn: not for a space, nor in a discussion, or Stop would slide under the finger on the mic.
+  const oneRowWords = oneRow && inputVal.trim() !== '' && !(isStreaming && discussionState?.inProgress);
+  const stacked = composerStacked({ phone, focused: composerFocused, hasContent, oneRow });
 
   // Fallback to fetch kwants and teams if not provided as props
   const [internalKwants, setInternalKwants] = useState<Array<{ id: string; name: string; title: string; avatar_sprite: string; preferred_model?: string; profile_id?: string | null }>>([]);
@@ -1266,6 +1292,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
   }, [activeKwants, teamMembers, home]);
   // B2b Panel › Files: the files FileTiles show in this chat, newest first
   const panelFiles = useMemo(() => chatFiles(messages, (m) => botDisplayName(m.sender_id ?? undefined, knownBots)), [messages, knownBots]);
+  // a-bots-website-can-be-looked-at: the page that is open. Held here, not on its card: a card moves under its bot's
+  // reply when that lands, and the window would close while somebody reads the page.
+  const [viewedPage, setViewedPage] = useState<ViewedPage | null>(null);
+  useEffect(() => setViewedPage(null), [contextKey]);
+  const viewPage = (file: ViewedPage['file'], senderId: string | undefined) => {
+    const bot = botOf(senderId, knownBots);
+    setViewedPage({ file, by: { name: botDisplayName(senderId, knownBots), role: bot ? knownBots.find((b) => b.id === bot.id)?.avatar_sprite || bot.name : title, kwantId: bot?.id } });
+  };
   const panelToolLog = useMemo(() => (panelTools ? toolLog(messages) : []), [messages, !!panelTools]);
 
   // ---------- 0.9.8 browser panel (design browser-panel/design.md A, B) ----------
@@ -1498,11 +1532,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // while the text is only a marker or a held decision, instead of an empty bubble.
   const writing = useStreamWriting(stream, shownWords) || (!streamProp && !!shownWords(streamingTextProp).trim());
   const thinking = useStreamThinking(stream) || (!streamProp && !!streamingThinkingProp);
+  const replyStreamsRef = useRef(false);
+  replyStreamsRef.current = writing || thinking;
   const lastScrollTopRef = useRef(0);
-  // The chat's box (width x height) when it last scrolled or changed size. A scroll that comes with another box is the
-  // resize's, unless a jump runs: a search hit's jump stops following by its own scroll.
-  const lastBoxRef = useRef('');
+  // The chat's box (width x height), looked at when it scrolls or changes size. A scroll that comes with another box, or
+  // while its rows still settle, is the resize's, unless a jump runs: a search hit's jump stops following by its own scroll.
   const boxOf = (el: HTMLElement) => `${el.clientWidth}x${el.clientHeight}`;
+  const boxRef = useRef(boxSettling());
   // The empty chat's home and Get started open at their top: on a phone both are taller than the screen, and their heads come first (13d, 29u).
   const homeShowingRef = useRef(false);
   const pinToBottom = (el: HTMLDivElement) => {
@@ -1510,11 +1546,23 @@ export const ChatView: React.FC<ChatViewProps> = ({
     lastScrollTopRef.current = el.scrollTop;
     lastHeightRef.current = el.scrollHeight;
   };
+  /** Follows the newest message, unless the person reads further up. A jump on its way goes first: pinning would stop
+   *  its scroll. One whose message was on screen anyway gives way to something new (a card, a message, a taller field);
+   *  a row settling or a streamed word (`small`) waits for it, and so does all else while a reply streams in: the
+   *  reader tapped to leave it. */
+  const keepFollowing = (small = false) => {
+    if (!scrollRef.current || !stickRef.current) return;
+    if (jumpingRef.current) {
+      if (small || jumpTravelsRef.current || replyStreamsRef.current) return;
+      jumpEndRef.current?.();
+    }
+    pinToBottom(scrollRef.current);
+  };
   // The chat's height when it last scrolled: a view that moves up as the chat gets shorter wasn't scrolled by anyone.
   const lastHeightRef = useRef(0);
   // C1: the composer grew or shrank (its room is the stream's bottom padding): keep following the bottom.
   useLayoutEffect(() => {
-    if (scrollRef.current && stickRef.current) pinToBottom(scrollRef.current);
+    keepFollowing();
     checkApprovalVisible();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [composerRoom]);
@@ -1525,6 +1573,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const scrollbarDragRef = useRef(false);
   const placeRef = useRef<{ row: Element; top: number; atScrollTop: number } | null>(null);
   const userScrolling = () => scrollbarDragRef.current || performance.now() - userScrollAtRef.current < 400;
+  // When Tab was pressed, until the next key (Tab, then Enter, may open a panel). Focus it took into the chat moves the
+  // view: the person's own move, never the resize's (see `boxRef`). Not in `userScrolling`: Tab never starts following.
+  const tabAtRef = useRef(-Infinity);
+  const tabbedInto = (el: HTMLElement) => performance.now() - tabAtRef.current < 400 && el.contains(document.activeElement);
   /** Takes the reader's place: the message row at the middle of the chat (a few points tried, rows have gaps). */
   const takePlace = () => {
     const el = scrollRef.current;
@@ -1571,8 +1623,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // from their kw-row-lazy estimate, and the row re-pin below must not pull the view back. When it ends, one instant
   // scroll lands it on the real heights (the smooth scroll set off from the estimates). Reduced motion is instant already.
   const jumpingRef = useRef(false);
-  const jumpLeftRef = useRef(false);
-  const jumpUpRef = useRef(false);
+  /** Its message was off screen when it set off. */
+  const jumpTravelsRef = useRef(false);
   const jumpEndRef = useRef<(() => void) | null>(null);
   const onScreen = (target: HTMLElement, box: HTMLElement) => {
     const r = target.getBoundingClientRect();
@@ -1599,31 +1651,61 @@ export const ChatView: React.FC<ChatViewProps> = ({
       return;
     }
     jumpingRef.current = true;
-    jumpLeftRef.current = false;
-    jumpUpRef.current = target.getBoundingClientRect().top < box.getBoundingClientRect().top;
+    jumpTravelsRef.current = !onScreen(target, box);
     let t = 0;
-    const end = (settle: boolean) => {
+    let landings = 0;
+    // A reader who scrolled away mid-jump is not pulled back: their own input ends the jump first.
+    const stop = () => {
       box.removeEventListener('scrollend', onEnd);
+      box.removeEventListener('scroll', wait);
       window.clearTimeout(t);
       if (jumpEndRef.current === stop) jumpEndRef.current = null;
-      // A reader who scrolled away mid-jump is not pulled back: their own input ends the jump first (`stop`).
-      if (settle && target.isConnected) target.scrollIntoView({ block, behavior: 'auto' });
       jumpingRef.current = false;
+    };
+    // Over once a landing moves nothing. One that moved the chat drew rows at their estimate, and those settle after it
+    // and push the target away again (on a slow phone, by whole screens). Eight at most, should the rows never rest.
+    const land = () => {
+      const was = box.scrollTop;
+      if (target.isConnected) target.scrollIntoView({ block, behavior: 'auto' });
+      landings += 1;
+      if (Math.abs(box.scrollTop - was) <= 1 || landings === 8) {
+        stop();
+        // No scroll event follows, so the reader's place is taken here: what grows above later must not push it away.
+        return takePlace();
+      }
+      // This landing's own scrollend can come before its rows settle, so it ends nothing. Its scroll event, sent when
+      // the page gets to draw, starts the wait; the second here is only for a page that never sends it. Only the first
+      // event: others (a reply streaming in) would keep the jump waiting, and pull the reader back once they stop.
+      box.removeEventListener('scrollend', onEnd);
+      box.removeEventListener('scroll', wait);
+      box.addEventListener('scroll', wait, { passive: true, once: true });
+      window.clearTimeout(t);
+      t = window.setTimeout(land, 1000);
     };
     // A scrollend with the target still off screen: rows that settled on the way moved it past where the scroll was
     // heading. A moment for the reader to take over, then it lands on the real heights.
     const onEnd = () => {
       if (!target.isConnected) return;
-      if (onScreen(target, box)) return end(true);
+      if (onScreen(target, box)) return land();
       window.clearTimeout(t);
-      t = window.setTimeout(() => end(true), 100);
+      t = window.setTimeout(land, 100);
     };
-    const stop = () => end(false);
     jumpEndRef.current = stop;
     box.addEventListener('scrollend', onEnd);
-    // The timer covers a browser without scrollend, or a target already in place.
-    t = window.setTimeout(() => end(true), 3000);
+    // A target already in place scrolls nothing, so no scrollend comes (nor in a browser without it): 400 ms without a
+    // scroll lands it too. Any longer, and the jump would take back what moves the chat next.
+    const wait = () => {
+      window.clearTimeout(t);
+      t = window.setTimeout(land, 400);
+    };
+    box.addEventListener('scroll', wait, { passive: true });
+    wait();
     target.scrollIntoView({ block, behavior: 'smooth' });
+  };
+  /** The person sent something, or opened another chat: to the newest message, also when a jump hasn't landed yet. */
+  const followNewest = () => {
+    jumpEndRef.current?.();
+    stickRef.current = true;
   };
   // A waiting card whose buttons are off screen while the person reads further up.
   const [approvalOffscreen, setApprovalOffscreen] = useState(false);
@@ -1735,12 +1817,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const onScroll = () => {
     const el = scrollRef.current;
     if (el) {
-      // 33q: during a jump up, a move down at the bottom is the reader taking over (the jump itself only goes up).
-      const backDown = jumpingRef.current && jumpUpRef.current && isNearBottom(el) && el.scrollTop > lastScrollTopRef.current + 1;
       // The chat got shorter under a reader who follows it, and that moved the view: back to the newest message.
       const was = { scrollTop: lastScrollTopRef.current, scrollHeight: lastHeightRef.current };
       if (stickRef.current && !jumpingRef.current && el.scrollTop < was.scrollTop - 1 && movedByShrinking(was, el, rowsGrown(el))) pinToBottom(el);
       lastHeightRef.current = el.scrollHeight;
+      boxRef.current.saw(boxOf(el));
       stickRef.current = nextFollowing(stickRef.current, {
         // The strip leaves once the chat follows its card, and takes its room along: that much is no distance to scroll.
         nearBottom: isNearBottom(el, (stripOnlyApproval && el.querySelector('[data-approval-actions]')) || holdActions() ? stripHeight() : 0),
@@ -1748,19 +1829,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
         scrollTop: el.scrollTop,
         lastScrollTop: lastScrollTopRef.current,
         user: userScrolling(),
-        resized: !!lastBoxRef.current && boxOf(el) !== lastBoxRef.current && !jumpEndRef.current,
+        resized: boxRef.current.settling() && !jumpEndRef.current && !tabbedInto(el),
       });
       lastScrollTopRef.current = el.scrollTop;
-      lastBoxRef.current = boxOf(el);
       // A scroll event at the very position the place was taken at is one the chat made itself (33k's restore, a
       // hold) arriving late: rows that settled since must still be held against that place, not baked into a new one.
       const p = placeRef.current;
       if (!p || userScrolling() || Math.abs(el.scrollTop - p.atScrollTop) > 0.5) takePlace();
-      // 33q: a jump that left the bottom, then the reader came back to it: the jump is over and the re-pin is theirs again.
-      if (jumpingRef.current) {
-        if (!stickRef.current) jumpLeftRef.current = true;
-        else if (jumpLeftRef.current || backDown) jumpEndRef.current?.();
-      }
     }
     checkApprovalVisible('scroll');
   };
@@ -1812,6 +1887,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const card = cards?.[cards.length - 1];
     if (!card) return;
     const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    jumpEndRef.current?.();
     card.scrollIntoView({ block: 'nearest', behavior: reduce ? 'auto' : 'smooth' });
     // Keyboard users land on the card: its first choice, else its answer field (the amber ring shows where).
     const target = card.querySelector<HTMLElement>('button[aria-pressed]') ?? card.querySelector<HTMLElement>('textarea');
@@ -1838,6 +1914,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const from = document.activeElement;
     const keyboard = from instanceof HTMLButtonElement && from.matches(':focus-visible');
     const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    jumpEndRef.current?.();
     card.scrollIntoView({ block: 'end', behavior: reduce ? 'auto' : 'smooth' });
     setApprovalOffscreen(false);
     if (keyboard) card.focus({ preventScroll: true });
@@ -1936,8 +2013,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const el = scrollRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(() => {
-      lastBoxRef.current = boxOf(el);
-      if (stickRef.current) pinToBottom(el);
+      boxRef.current.saw(boxOf(el));
+      if (stickRef.current) keepFollowing();
       else holdPlace();
       checkApprovalVisible();
     });
@@ -1964,7 +2041,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         heights.set(e.target, h);
         if (was !== undefined && Math.abs(was - h) > 0.5) grew = true;
       }
-      if (grew && stickRef.current && !jumpingRef.current) pinToBottom(el);
+      if (grew && stickRef.current) keepFollowing(true);
       // Reading: every callback, also a row's first one. Rows come under watch after they're drawn (this effect),
       // so a new row that settled in between is no "change" here, yet it moved the messages below it.
       else if (!stickRef.current) holdPlace();
@@ -2008,6 +2085,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       const tabbed = e.key === 'Tab' && !e.ctrlKey && !e.altKey && !e.metaKey;
       const fromButton = !!t && t.tagName === 'BUTTON' && el.contains(t) && e.key !== ' ' && !!scrollIntent({ kind: 'key', key: e.key });
       if (tabbed || fromButton) jumpEndRef.current?.();
+      tabAtRef.current = tabbed ? performance.now() : -Infinity;
       // Only keys that scroll this chat: focus in it, or nowhere (the page). A focused button or field keeps its keys.
       if (t && t !== document.body && !el.contains(t)) return;
       const editable = !!t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(t.tagName));
@@ -2046,7 +2124,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   useEffect(() => {
-    stickRef.current = true;
+    followNewest();
     placeRef.current = null;
     // 33k: an earlier page for the chat left behind never lands here.
     earlierAnchorRef.current = null;
@@ -2071,8 +2149,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
       el.style.height = 'auto';
       el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
     }
-    if (scrollRef.current && stickRef.current) pinToBottom(scrollRef.current);
+    keepFollowing();
   }, [kbd, stacked]);
+  // Asked of the drawn field, before the paint: a text that no longer fits on the one line gets the two rows. An emptied
+  // field lets its height go: the line of the other layout is 4 px lower or higher.
+  useLayoutEffect(() => {
+    const el = textareaRef.current;
+    if (!el || !phone || (el.value && !oneRow)) return;
+    el.style.height = el.value ? 'auto' : '';
+    if (el.value && el.scrollHeight > el.clientHeight + 1) setRows(true);
+    if (!el.value && oneRow) {
+      const css = getComputedStyle(el);
+      if (measureText16('Write', css.fontFamily) > el.clientWidth - 2 * parseFloat(css.paddingLeft)) setCrampedIn(besideField);
+    }
+  }, [phone, stacked, oneRow, oneRowWords, inputVal, fieldWidth, besideField]);
   // 33k: "Earlier messages". The page comes in above what the person reads; the first message shown before it stays
   // where it was on screen (the browser's own scroll anchoring is off meanwhile, so it doesn't move it twice).
   const earlierBtnRef = useRef<HTMLButtonElement>(null);
@@ -2157,36 +2247,34 @@ export const ChatView: React.FC<ChatViewProps> = ({
   }, [earlier, firstId, viewingHistory]);
   // Back from an older window: land on the newest message
   useEffect(() => {
-    if (!viewingHistory) stickRef.current = true;
+    if (!viewingHistory) followNewest();
   }, [viewingHistory]);
   useEffect(() => {
-    if (scrollRef.current && stickRef.current) pinToBottom(scrollRef.current);
+    keepFollowing();
     checkApprovalVisible();
   }, [messages, writing, thinking, approvalKey, routingState, queued, contextKey, desk.lines, stripHoldCard, stripHoldKey]);
   // Each streamed update (at most one a frame) keeps the bottom pinned while the person follows the chat.
   const onStreamGrowRef = useRef(() => {});
   onStreamGrowRef.current = () => {
-    if (scrollRef.current && stickRef.current) pinToBottom(scrollRef.current);
+    keepFollowing(true);
     checkApprovalVisible();
   };
   const [onStreamGrow] = useState(() => () => onStreamGrowRef.current());
 
   // Jump to a search hit: open its folded discussion if needed, then centre and flash it.
   // Runs after the auto-scroll above, so it wins.
-  const [flashId, setFlashId] = useState<string | null>(null);
+  // One value holds the ring that is asked for or drawn, and each request makes a new one: a request that lands in the same
+  // update as the end of another is never lost, also when it is for the same message.
+  const [flash, setFlash] = useState<{ id: string; kind: 'search' | 'quote' | 'ask'; on: boolean } | null>(null);
+  const flashId = flash?.on ? flash.id : null;
   // A search hit glows amber for 2.4 s; the original of a reply quote gets a violet ring for 1.6 s.
   // 22i: a Needs-attention landing ('ask') is the same amber flash as search, tagged so tests tell them apart.
-  const [flashKind, setFlashKind] = useState<'search' | 'quote' | 'ask'>('search');
+  const flashKind = flash?.on ? flash.kind : 'search';
   // 30n: a second "Go to the approval" (or search hit) on what is already flashing restarts the ring and its 2.4 s;
   // 30q: so does a second quote jump (1.6 s). Clear the flash, then set it again. Setting the same id again would
   // change nothing. The second step waits for the cleared flash to commit, then two frames, so the browser draws a frame without
   // kw-flash and the CSS animation starts over (rAFs queued at once can both run before React commits the null).
-  const [flashNext, setFlashNext] = useState<string | null>(null);
-  const restartFlash = (id: string, kind: 'search' | 'quote' | 'ask') => {
-    setFlashId(null);
-    setFlashKind(kind);
-    setFlashNext(id);
-  };
+  const restartFlash = (id: string, kind: 'search' | 'quote' | 'ask') => setFlash({ id, kind, on: false });
   // B2c: a Tools log row shows the reply that made the call, the way a search hit does
   const jumpToToolReply = (id: string) => {
     const el = scrollRef.current?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(id)}"]`);
@@ -2195,15 +2283,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
     restartFlash(id, 'search');
   };
   useEffect(() => {
-    if (!flashNext) return;
+    if (!flash || flash.on) return;
     let f = requestAnimationFrame(() => {
-      f = requestAnimationFrame(() => {
-        setFlashId(flashNext);
-        setFlashNext(null);
-      });
+      f = requestAnimationFrame(() => setFlash((now) => (now === flash ? { ...flash, on: true } : now)));
     });
     return () => cancelAnimationFrame(f);
-  }, [flashNext]);
+  }, [flash]);
   // An answer given on a question card has no row of its own (14c), so a jump to it lands on that card.
   const landingId = (id: string) => (renderQuestion ? answerCardId(messages, id) : id);
   useEffect(() => {
@@ -2237,10 +2322,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
     onHighlightDone?.();
   }, [highlightMessageId, highlightRing, messages, openThoughts, onHighlightDone, pendingApprovals]);
   useEffect(() => {
-    if (!flashId) return;
-    const t = setTimeout(() => setFlashId(null), flashKind === 'quote' ? 1600 : 2400);
+    if (!flash?.on) return;
+    const t = setTimeout(() => setFlash((now) => (now === flash ? null : now)), flash.kind === 'quote' ? 1600 : 2400);
     return () => clearTimeout(t);
-  }, [flashId, flashKind]);
+  }, [flash]);
 
   // Reply: the bot message the next send answers. Cleared on send and when the chat changes.
   const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
@@ -2414,7 +2499,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (approving) return;
     setApproving(msg.id);
     playSfx('click');
-    stickRef.current = true;
+    followNewest();
     // 18e: remember the row so focus can come back to the composer instead of the page top.
     const row = (document.activeElement as HTMLElement | null)?.closest?.('[data-approve-row]') ?? null;
     try {
@@ -2602,7 +2687,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     // While the only open thing is a question, a typed message answers it (the server closes the question).
     if (!canSend || (isStreaming && discussionState?.inProgress && !askOnly)) return;
     playSfx('click');
-    stickRef.current = true;
+    followNewest();
     const replying = replyTo;
     // PX-01: a send that fails gives the text and files back (never lost), unless the person typed something new.
     const draftText = inputVal;
@@ -2748,7 +2833,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // 33j: memoized, so the message rows (MessageRows' deps) don't see a new map on every render
   const retries = useMemo(() => (archived ? new Map<string, never>() : retryTargets(messages)), [messages, archived]);
   const retrySend = async (target: { text: string; attachments: AttachmentRef[] }) => {
-    stickRef.current = true;
+    followNewest();
     if ((await onSendMessage(target.text, target.attachments, { retry: true })) === false) throw new Error('not sent');
   };
   // failed-handoff-retry: a hand-off's thread retries the hand-off itself (or offers no Retry), never a resend.
@@ -2952,7 +3037,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           meta={requestLimit}
           canContinue={canRun !== false && retries.has(msg.id)}
           onSend={async (text) => {
-            stickRef.current = true;
+            followNewest();
             if ((await onSendMessage(text, [])) === false) throw new Error('not sent');
           }}
           flash={flashId === msg.id}
@@ -3003,6 +3088,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
       );
     const yesUsed = msg.meta ? parseStandingYesUsed(msg.meta) : null;
     if (yesUsed) return <StandingYesLine key={msg.id} meta={yesUsed} text={msg.text} messageId={msg.id} flash={flashId === msg.id} />;
+    const teamRule = msg.meta ? parseTeamRule(msg.meta) : null;
+    if (teamRule) return <TeamRuleLine key={msg.id} meta={teamRule} messageId={msg.id} flash={flashId === msg.id} onOpenRules={onOpenTeamRules} />;
     const hire = msg.meta && renderHire ? parseHireMeta(msg.meta) : null;
     if (hire && renderHire) return <React.Fragment key={msg.id}>{renderHire(msg, hire, flashId === msg.id)}</React.Fragment>;
     const routeChoice = msg.meta && renderRouteChoice ? parseRouteChoiceMeta(msg.meta) : null;
@@ -3403,7 +3490,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             // keep-file-for-bot: the reply says it can't see a file in this chat; Space docs is where every chat can.
             <KeepFilesChip bot={displayName || keepTarget.bot} />
           )}
-          {files.length > 0 && <FileTiles files={files} align={onYourSide ? 'end' : 'start'} sharedBy={filesOnly && !isUser ? displayName : undefined} at={msg.created_at ?? null} keep={keepTarget} />}
+          {files.length > 0 && <FileTiles files={files} align={onYourSide ? 'end' : 'start'} sharedBy={filesOnly && !isUser ? displayName : undefined} at={msg.created_at ?? null} keep={keepTarget} onViewPage={(f) => viewPage(f, msg.sender_id)} />}
           {isUser && heldNotes?.[msg.id]}
           {filesOnly && !isUser && files.length > 0 && shareInfo(msg.meta).auto && (
             // P4: kwnt posted the turn's last screenshot because the reply claimed a picture and none was shared.
@@ -3417,6 +3504,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               idBase={`earlier-${msg.id}`}
               sharedBy={displayName}
               copies={olderCopies.map((m) => ({ id: m.id, at: m.created_at ?? null, files: parseAttachments(m.meta) }))}
+              onViewPage={(f) => viewPage(f, msg.sender_id)}
             />
           )}
           {/* A shared-file card has no bubble, so the files block (the table or text preview) is mounted here, after the tiles. */}
@@ -3571,7 +3659,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     messages, canRun, title, spaceName, home, threadKind, isStreaming, budgetBotId, ollamaReady, recheckingEngines,
     rerouteTargets, settledApprovals, heldNotes, renderDelegation, renderQuestion, renderHumanStep, renderMcpSuggestion,
     renderConnectionSuggestion, renderWatchReport, renderBotAction, renderBotPlan, renderHire, renderRouteChoice, onSendMessage,
-    onOpenComputerSettings, onOpenAccounts, onChangeTeamFolder, onEditBot, onOpenConnections, onOpenToolNote,
+    onOpenComputerSettings, onOpenAccounts, onChangeTeamFolder, onEditBot, onOpenConnections, onOpenToolNote, onOpenTeamRules,
     onRecheckEngines, onRaiseBudget, onOpenUsage, onSendToOtherBot, onChangeDecision, onReact, onOpenSkills,
     onContinueFrom, onVmOpenByPerson, onToggleVmPane, handOffTaskId, stripRetry,
     // ChatView's own
@@ -3837,7 +3925,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     ? accountNeededPlaceholder(fieldWidth, measure16)
     : // composer-diet d: "Message {title}" when it fits the field, else "Message", on desktop as on the phone. No
       // " in {space}": the sidebar and the header already say where you are.
-      phonePlaceholder(title, fieldWidth, measure16);
+      phonePlaceholder(title, fieldWidth, measure16, oneRow);
   const insertAt = () => {
     playSfx('click');
     const el = textareaRef.current;
@@ -4534,9 +4622,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             bot={deskBot}
             desk={desk}
             phone={phone}
-            onSend={() => {
-              stickRef.current = true;
-            }}
+            onSend={followNewest}
           />
         ) : (
         <>
@@ -4733,7 +4819,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           {/* Phone, in use: the tools get their own 44 px row under the text. Elsewhere this wrapper is
               display: contents, so the buttons sit beside the field as before. */}
           <div data-composer-tools className={stacked ? 'basis-full flex items-center h-11' : 'contents'}>
-          {onNewPocketApp && !removed ? (
+          {oneRowWords ? null : onNewPocketApp && !removed ? (
             <ComposerPlusMenu
               phone={phone}
               toolClass={phone ? toolPhone : toolDesk}
@@ -4755,7 +4841,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             <Paperclip size={phone ? 18 : 17} aria-hidden="true" />
           </button>
           )}
-          <button
+          {!oneRowWords && <button
             type="button"
             onClick={() => insertAt()}
             title="Mention a bot: it answers instead of the default"
@@ -4764,7 +4850,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             className={`relative ${phone ? toolPhone : 'w-11 h-11 sm:w-9 sm:h-9 text-zinc-300 hover:text-zinc-50 hover:bg-ink/[0.08] focus-visible:outline-sky-400'} rounded-xl flex items-center justify-center flex-shrink-0 disabled:opacity-40 disabled:cursor-not-allowed transition-colors focus-visible:outline focus-visible:outline-2`}
           >
             <AtSign size={phone ? 18 : 17} aria-hidden="true" />
-          </button>
+          </button>}
           {stacked && <span className="flex-1" aria-hidden="true" />}
 
           {grouped && !askOnly && !inputVal.trim() ? (
@@ -4805,7 +4891,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               {ideaLength(inputVal).toLocaleString('en-US')} / {IDEA_MAX.toLocaleString('en-US')}
             </span>
           )}
-          {!removed && <MicButton d={dict} phone={phone} />}
+          {!removed && !oneRowWords && <MicButton d={dict} phone={phone} />}
           {ideaMode ? (
             <button
               type="submit"
@@ -4822,7 +4908,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             >
               <JarIcon size={phone ? 18 : 17} />
             </button>
-          ) : !(phone && !stacked && dict.view !== 'hidden') && (askOnly || !(isStreaming && (discussionState?.inProgress || (!canSend && !dict.busy && !offline)))) && (
+          ) : !(phone && !stacked && !oneRowWords && dict.view !== 'hidden') && (askOnly || !(isStreaming && (discussionState?.inProgress || (!canSend && !dict.busy && !offline)))) && (
             <button
               type="submit"
               aria-label={offline ? 'Send (waiting for the connection)' : dict.busy ? 'Send (waiting for dictation)' : stillUploading ? 'Send (waiting for uploads)' : askOnly ? 'Send (answers the question)' : isStreaming ? 'Send (waits for the current reply)' : 'Send'}
@@ -5076,7 +5162,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         {panelTab === 'work' && (
           <WorkTab view={work} botName={liveSpeaker} botId={headBotId} onShowMessage={jumpToToolReply} onBackToChat={focusComposer} />
         )}
-        {panelTab === 'files' && <PanelFiles files={panelFiles} bot={keepBot} canKeep={!!keepTarget} />}
+        {panelTab === 'files' && <PanelFiles files={panelFiles} bot={keepBot} canKeep={!!keepTarget} onViewPage={(f) => viewPage(f.file, f.sharedById)} />}
         {panelTab === 'sidetasks' && sideTasks && <PanelSideTasks {...sideTasks} />}
         {panelTab === 'tools' && panelTools && <PanelTools {...panelTools} log={panelToolLog} onJump={jumpToToolReply} />}
       </Panel>
@@ -5099,6 +5185,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           />
         </WorkSheet>
       )}
+      {viewedPage && <PageViewer key={viewedPage.file.id} {...viewedPage} onClose={() => setViewedPage(null)} />}
       {layerPhase && (
         <DropLayer
           phase={layerPhase}

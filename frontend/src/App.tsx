@@ -210,6 +210,7 @@ import {
   turnsAwaitingAnswer,
   questionView,
 } from './questions';
+import { TeamRuleMeta, botForRule } from './teamRules';
 import { AwayError, AwayItem, affectsAway, awayApi, clearAnswered, handOffRetryTask, resolveBody } from './away';
 import { scrollToDispute } from './memoryTidy';
 import { askAction, asksHere, closedId, markHolds, needsYouListedIds, onlyHeldPush, stripOwnsRetry, onlyLiveApproval, stripHasLiveApproval, isHandOff, dismissKind, dropClosed, loadAskWindow, openTarget as askOpenTarget, resendTarget, retryRoute, RetryStopped, switchFor, type AskAction, type Here } from './askHere';
@@ -3081,6 +3082,12 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     setEditingKwant(kwant);
     playSfx('click');
   };
+  const openTeamRules = (meta: TeamRuleMeta) => {
+    const id = botForRule(meta, teams);
+    const k = kwants.find((x) => x.id === id);
+    if (k) openAgentSettings(k, 'memory', meta.rule_id);
+    else pushToast('That bot no longer exists.');
+  };
   raiseBudgetRef.current = (kwantId: string) => {
     const k = kwants.find((x) => x.id === kwantId);
     if (!k) return;
@@ -3265,9 +3272,9 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   /**
    * 22i: scrolls to an ask's card or message in the chat on screen and rings it (design.md §1). Loads the
    * messages around it when it is older than the latest page. False when it can't be found, or (quiet,
-   * when stepping) isn't already rendered.
+   * when stepping) isn't already rendered. `done`: looked at once those messages are in, true when they aren't needed any more.
    */
-  const findAsk = async (item: AwayItem, quiet = false): Promise<boolean> => {
+  const findAsk = async (item: AwayItem, quiet = false, done?: () => boolean): Promise<boolean> => {
     const t = awayLanding(item);
     const focus = t.focus;
     if (!focus) return false;
@@ -3281,6 +3288,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     if (quiet) return false;
     // 22x: a thread too (its route takes `around`); the window shows only while that chat is open.
     const w = await loadAskWindow<ChatMessage>(t, focus);
+    if (done?.()) return true;
     if (!w || openCtxRef.current !== w.ctx) return false;
     setHistoryWindow(w);
     return ring();
@@ -3314,9 +3322,12 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     // found at all: no toast and no scroll, the strip is the landing (design.md §1).
     const focus = t.focus;
     if (!focus || t.focusKind === 'approval') return;
+    // The chat's own messages can come while those load: then the message is ringed already, and showing the older window
+    // would swap the chat, ring it again and pull a reader back.
+    const landed = () => highlightRef.current !== focus || shownMessagesRef.current.some((m) => m.id === focus);
     window.setTimeout(() => {
-      if (highlightRef.current !== focus || shownMessagesRef.current.some((m) => m.id === focus)) return;
-      void findAsk(item).then((found) => {
+      if (landed()) return;
+      void findAsk(item, false, landed).then((found) => {
         if (found) return;
         setHighlightMessageId((h) => (h === focus ? null : h));
         setRingId((r) => (r === focus ? null : r));
@@ -6345,6 +6356,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           renderBotAction={renderBotAction}
           renderBotPlan={renderBotPlan}
           onOpenToolNote={openToolNote}
+          onOpenTeamRules={openTeamRules}
           onOpenConnections={openConnections}
           renderWatchReport={renderWatchReport}
           renderHire={renderHire}

@@ -878,6 +878,122 @@ const APPEARED_JS: &str = r#"function () {
   return out;
 }"#;
 
+fn host_of(url: &Value) -> Option<String> {
+    url::Url::parse(url.as_str()?).ok()?.host_str().map(str::to_string)
+}
+
+/// Whether a frame on `host` is enough for the payment floor to ask.
+fn asks_on(host: &str) -> bool {
+    use crate::mcp::payment_floor::{page_reason, FrameSignal, PageSignals};
+    let frame = FrameSignal { host: host.to_string(), ..Default::default() };
+    page_reason("key", Some("Enter"), &PageSignals { frames: vec![frame], ..Default::default() }).is_some()
+}
+
+/// The frames Chrome names, by id. See [`BrowserController::frame_places`].
+#[derive(Default)]
+struct FramePlaces {
+    /// The page itself.
+    main: String,
+    host: HashMap<String, String>,
+    /// The frame that a frame is in.
+    parent: HashMap<String, String>,
+    /// The same for a frame with a process of its own, as far as the next one that has one: the frame
+    /// it is in may share that one's process, and then only that process names it.
+    parent_target: HashMap<String, String>,
+    /// Who can look into a frame's document: a session, or `None` for the page's own.
+    session: HashMap<String, Option<String>>,
+    /// The sessions opened for this look.
+    attached: Vec<String>,
+}
+
+impl FramePlaces {
+    fn new(targets: &Value, tree: &Value) -> Self {
+        let mut places = Self { main: tree["frameTree"]["frame"]["id"].as_str().unwrap_or_default().to_string(), ..Self::default() };
+        for target in targets["targetInfos"].as_array().into_iter().flatten().filter(|t| t["type"] == "iframe") {
+            let Some(id) = target["targetId"].as_str() else { continue };
+            places.host.extend(host_of(&target["url"]).map(|host| (id.to_string(), host)));
+            places.parent.extend(target["parentFrameId"].as_str().map(|p| (id.to_string(), p.to_string())));
+            places.parent_target.extend(target["parentId"].as_str().map(|p| (id.to_string(), p.to_string())));
+        }
+        places.add_tree(&tree["frameTree"], None);
+        places
+    }
+
+    /// The frames that share one process, which `session` can look into.
+    fn add_tree(&mut self, tree: &Value, session: Option<&str>) {
+        let mut trees = vec![tree];
+        while let Some(tree) = trees.pop() {
+            let Some(id) = tree["frame"]["id"].as_str() else { continue };
+            self.session.insert(id.to_string(), session.map(str::to_string));
+            for child in tree["childFrames"].as_array().into_iter().flatten() {
+                if let Some(inner) = child["frame"]["id"].as_str() {
+                    self.host.extend(host_of(&child["frame"]["url"]).map(|host| (inner.to_string(), host)));
+                    self.parent.insert(inner.to_string(), id.to_string());
+                }
+                trees.push(child);
+            }
+        }
+    }
+
+    /// The frames of this page to look at, with their hosts.
+    fn payment_frames(&self) -> Vec<(String, String)> {
+        let inside = |id: &String| self.parent.get(id).is_some_and(|around| *around != self.main) && self.in_page(id);
+        let mut found: Vec<_> = self.host.iter().filter(|(id, host)| asks_on(host) && inside(id)).map(|(id, host)| (id.clone(), host.clone())).collect();
+        found.sort();
+        found
+    }
+
+    /// Whether `frame` is in this page and not in another tab.
+    fn in_page(&self, frame: &str) -> bool {
+        let mut at = frame;
+        for _ in 0..1000 {
+            if self.session.contains_key(at) {
+                return true;
+            }
+            let around = self.parent.get(at).filter(|p| self.session.contains_key(*p) || self.parent.contains_key(*p));
+            let Some(next) = around.or_else(|| self.parent_target.get(at)) else { return false };
+            at = next;
+        }
+        true
+    }
+}
+
+/// `shown(el)` and `holdsAField(el)` for the page scripts that look at frames; they need
+/// [`page_reads`].
+macro_rules! frame_reads {
+    () => {
+        r#"
+  function shown(el) {
+    var r = run(el, 'getBoundingClientRect');
+    if (r.width < 2 || r.height < 2) return false;
+    var cs = getComputedStyle(el);
+    return cs.visibility !== 'hidden' && cs.display !== 'none';
+  }
+  // Whether a field fits in a frame that is on the page: many shops and ads have helper frames of a
+  // pixel or beside the page. One that was scrolled past, in the page or in a box of its own, is on it
+  function holdsAField(el) {
+    if (el.clientWidth < 20 || el.clientHeight < 8) return false;
+    var r = run(el, 'getBoundingClientRect'), doc = get(el, 'ownerDocument'), w = get(doc, 'defaultView');
+    // The window says how far it is scrolled; without a doctype its root element may say 0
+    var x = r.right + Math.abs(w.scrollX), y = r.bottom + Math.abs(w.scrollY);
+    for (var p = el, d = 0; p && (x <= 0 || y <= 0); d++) {
+      if (d >= 2000) return true;
+      if (p !== get(doc, 'documentElement') && p !== get(doc, 'scrollingElement')) {
+        x += Math.abs(get(p, 'scrollLeft'));
+        y += Math.abs(get(p, 'scrollTop'));
+      }
+      p = get(p, 'assignedSlot') || get(p, 'parentElement') || get(run(p, 'getRootNode'), 'host');
+    }
+    return x > 0 && y > 0;
+  }
+"#
+    };
+}
+
+/// Whether the frame it is called on can be seen in its own document and has room for a field. One
+/// that can't be read counts.
+const FRAME_FITS_JS: &str = concat!("function () {", page_reads!(), frame_reads!(), "try { return shown(this) && holdsAField(this); } catch (e) { return true; } }");
+
 /// What the payment floor needs from the page before a `browser_act` (see
 /// `payment_floor::PageSignals`): the element a click on `needle` would hit (the same match as
 /// `click_text`) or, with no needle, the focused element; visible card fields; and frames by host.
@@ -915,25 +1031,7 @@ const PAYMENT_SIGNALS_JS: &str = concat!(r#"function (needle) {"#, page_reads!()
     if (/\bcc-(number|csc|exp)/.test(ac)) return true;
     return CARD.test([get(el, 'name'), get(el, 'id'), get(el, 'placeholder'), run(el, 'getAttribute', 'aria-label'), run(el, 'getAttribute', 'data-stripe')].join(' '));
   }
-  function shown(el) {
-    var r = run(el, 'getBoundingClientRect');
-    if (r.width < 2 || r.height < 2) return false;
-    var cs = getComputedStyle(el);
-    return cs.visibility !== 'hidden' && cs.display !== 'none';
-  }
-  // Whether a field fits in a frame that is on the page: many shops and ads have helper frames of a
-  // pixel or beside the page. One that was scrolled past, in the page or in a box of its own, is on it
-  function holdsAField(el) {
-    if (el.clientWidth < 20 || el.clientHeight < 8) return false;
-    var r = run(el, 'getBoundingClientRect'), x = r.right, y = r.bottom;
-    for (var p = el, d = 0; p && (x <= 0 || y <= 0); d++) {
-      if (d >= 2000) return true;
-      x += Math.abs(get(p, 'scrollLeft'));
-      y += Math.abs(get(p, 'scrollTop'));
-      p = get(p, 'assignedSlot') || get(p, 'parentElement') || get(run(p, 'getRootNode'), 'host');
-    }
-    return x > 0 && y > 0;
-  }
+"#, frame_reads!(), r#"
   function frameSignal(el) {
     var host = '';
     try { host = new URL(tagOf(el) === 'OBJECT' ? el.data : el.src, location.href).hostname; } catch (e) {}
@@ -2657,6 +2755,12 @@ impl BrowserController {
         method: &str,
         params: Value,
     ) -> Result<Value, BrowserError> {
+        self.send_in(None, method, params).await
+    }
+
+    /// [`Self::send_cdp_command`] to the frame whose `session` this connection is attached to, or to
+    /// the page.
+    async fn send_in(&self, session: Option<&str>, method: &str, params: Value) -> Result<Value, BrowserError> {
         let mut guard = self.ws_conn.lock().await;
         self.ensure_connected(&mut guard).await?;
         if !self.browser_level && self.needs_wake.load(Ordering::SeqCst) {
@@ -2671,11 +2775,14 @@ impl BrowserController {
         }
 
         let id = self.msg_id.fetch_add(1, Ordering::SeqCst);
-        let request = json!({
+        let mut request = json!({
             "id": id,
             "method": method,
             "params": params
         });
+        if let Some(session) = session {
+            request["sessionId"] = json!(session);
+        }
 
         let ws = guard.as_mut().unwrap();
         if ws.send(Message::Text(request.to_string())).await.is_err() {
@@ -3369,10 +3476,14 @@ impl BrowserController {
     async fn controls_world(&self) -> Result<i64, BrowserError> {
         let missing = || BrowserError::Protocol("the page has no world for kwnt's scripts".into());
         let tree = self.send_cdp_command("Page.getFrameTree", json!({})).await?;
-        let frame = tree["frameTree"]["frame"]["id"].as_str().ok_or_else(missing)?;
+        self.controls_world_of(None, tree["frameTree"]["frame"]["id"].as_str().ok_or_else(missing)?).await
+    }
+
+    /// [`CONTROLS_WORLD`] in the document of `frame`, which `session` can look into.
+    async fn controls_world_of(&self, session: Option<&str>, frame: &str) -> Result<i64, BrowserError> {
         let world = json!({ "frameId": frame, "worldName": CONTROLS_WORLD });
-        let world = self.send_cdp_command("Page.createIsolatedWorld", world).await?;
-        world["executionContextId"].as_i64().ok_or_else(missing)
+        let world = self.send_in(session, "Page.createIsolatedWorld", world).await?;
+        world["executionContextId"].as_i64().ok_or_else(|| BrowserError::Protocol("the page has no world for kwnt's scripts".into()))
     }
 
     /// Runs one of kwnt's scripts about the page's controls, in [`CONTROLS_WORLD`]. Chrome gives the
@@ -3492,24 +3603,11 @@ impl BrowserController {
         if closed.is_empty() {
             return Ok(());
         }
-        let host = |url: &Value| url::Url::parse(url.as_str()?).ok()?.host_str().map(str::to_string);
-        // Those in a process of their own, then those that share the page's
-        let targets = self.send_cdp_command("Target.getTargets", json!({ "filter": [{ "type": "iframe" }] })).await?;
-        let tree = self.send_cdp_command("Page.getFrameTree", json!({})).await?;
-        let own = targets["targetInfos"].as_array().into_iter().flatten().filter(|t| t["type"] == "iframe");
-        let mut at: HashMap<String, String> = own.filter_map(|t| Some((t["targetId"].as_str()?.to_string(), host(&t["url"])?))).collect();
-        let mut trees = vec![&tree["frameTree"]];
-        while let Some(tree) = trees.pop() {
-            for child in tree["childFrames"].as_array().into_iter().flatten() {
-                if let (Some(id), Some(host)) = (child["frame"]["id"].as_str(), host(&child["frame"]["url"])) {
-                    at.insert(id.to_string(), host);
-                }
-                trees.push(child);
-            }
-        }
+        let front = self.popups.generation();
+        let places = self.frame_places().await?;
         let mut known: HashSet<String> = page["frames"].as_array().into_iter().flatten().filter_map(|f| f["host"].as_str().map(str::to_string)).collect();
-        known.extend(host(&page["url"]));
-        if at.values().all(|host| known.contains(host)) {
+        known.extend(host_of(&page["url"]));
+        if places.host.values().all(|host| known.contains(host)) {
             return Ok(());
         }
         let context = self.controls_world().await?;
@@ -3517,7 +3615,7 @@ impl BrowserController {
             let frame = json!({ "expression": format!("window[Symbol.for('kwnt.closed')][{i}]"), "contextId": context, "objectGroup": GROUP });
             let frame = self.send_cdp_command("Runtime.evaluate", frame).await?;
             let node = self.send_cdp_command("DOM.describeNode", json!({ "objectId": frame["result"]["objectId"] })).await?;
-            let Some(host) = node["node"]["frameId"].as_str().and_then(|id| at.get(id)) else { continue };
+            let Some(host) = node["node"]["frameId"].as_str().and_then(|id| places.host.get(id)) else { continue };
             let mut frame = page["frames"][place.as_u64().unwrap_or(0) as usize].clone();
             if let Some(frames) = page["frames"].as_array_mut().filter(|_| frame["host"] != json!(host)) {
                 frame["host"] = json!(host);
@@ -3525,7 +3623,107 @@ impl BrowserController {
             }
         }
         let _ = self.send_cdp_command("Runtime.releaseObjectGroup", json!({ "objectGroup": GROUP })).await;
+        self.payment_frames_inside(page, places, front).await
+    }
+
+    /// Chrome's own list of the page's frames. Those in a process of their own are named for every
+    /// open tab, those that share the page's for this one.
+    async fn frame_places(&self) -> Result<FramePlaces, BrowserError> {
+        let targets = self.send_cdp_command("Target.getTargets", json!({ "filter": [{ "type": "iframe" }] })).await?;
+        let tree = self.send_cdp_command("Page.getFrameTree", json!({})).await?;
+        Ok(FramePlaces::new(&targets, &tree))
+    }
+
+    /// Adds to `page["frames"]` what a person sees in the page's widgets. A frame counts when a field
+    /// fits in it and in every frame around it: many widgets have helper frames that nobody sees.
+    /// Asks nothing more of Chrome when `page` or Chrome's list settles it.
+    async fn payment_frames_inside(&self, page: &mut Value, mut places: FramePlaces, front: u64) -> Result<(), BrowserError> {
+        if page["frames"].as_array().into_iter().flatten().any(|f| f["host"].as_str().is_some_and(asks_on)) {
+            return Ok(());
+        }
+        let mut again = 2;
+        let found = loop {
+            let result = self.seen_payment_frame(&mut places).await;
+            // After any other error the connection is a new one, or none
+            if matches!(result, Ok(_) | Err(BrowserError::Protocol(_))) {
+                for session in &places.attached {
+                    let _ = self.send_cdp_command("Target.detachFromTarget", json!({ "sessionId": session })).await;
+                }
+            }
+            match result {
+                // A frame that went away meanwhile is no longer named; any other error comes again
+                Err(BrowserError::Protocol(_)) if again > 0 && front == self.popups.generation() => again -= 1,
+                other => break other?,
+            }
+            places = self.frame_places().await?;
+        };
+        if let (Some(host), Some(frames)) = (found, page["frames"].as_array_mut()) {
+            frames.push(json!({ "host": host, "title": "" }));
+        }
         Ok(())
+    }
+
+    /// The host of the first of [`FramePlaces::payment_frames`] that can be seen.
+    async fn seen_payment_frame(&self, places: &mut FramePlaces) -> Result<Option<String>, BrowserError> {
+        let mut fits = HashMap::new();
+        for (n, (frame, host)) in places.payment_frames().into_iter().enumerate() {
+            // Far more than a real page has: the rest counts
+            if n >= 40 || self.fits_all_the_way(places, frame, &mut fits).await? {
+                return Ok(Some(host));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Whether `frame` and each frame around it can be seen and has room for a field, each judged in
+    /// the document it stands in. `fits`: what was found out on the way.
+    async fn fits_all_the_way(&self, places: &mut FramePlaces, mut frame: String, fits: &mut HashMap<String, bool>) -> Result<bool, BrowserError> {
+        const GROUP: &str = "kwnt_frames";
+        // One nested deeper than a real page goes counts
+        for _ in 0..20 {
+            if frame == places.main {
+                return Ok(true);
+            }
+            let (around, session) = self.frame_around(places, &frame).await?;
+            let fit = match fits.get(&frame) {
+                Some(fit) => *fit,
+                None => {
+                    let session = session.as_deref();
+                    let context = self.controls_world_of(session, &around).await?;
+                    let owner = self.send_in(session, "DOM.getFrameOwner", json!({ "frameId": frame })).await?;
+                    let element = json!({ "backendNodeId": owner["backendNodeId"], "executionContextId": context, "objectGroup": GROUP });
+                    let element = self.send_in(session, "DOM.resolveNode", element).await?;
+                    let look = json!({ "objectId": element["object"]["objectId"], "functionDeclaration": FRAME_FITS_JS, "returnByValue": true });
+                    let fit = self.send_in(session, "Runtime.callFunctionOn", look).await?["result"]["value"] != false;
+                    let _ = self.send_in(session, "Runtime.releaseObjectGroup", json!({ "objectGroup": GROUP })).await;
+                    fits.insert(frame, fit);
+                    fit
+                }
+            };
+            if !fit {
+                return Ok(false);
+            }
+            frame = around;
+        }
+        Ok(true)
+    }
+
+    /// The frame that `frame` is in, and the session that can look into that one's document.
+    async fn frame_around(&self, places: &mut FramePlaces, frame: &str) -> Result<(String, Option<String>), BrowserError> {
+        let moved = || BrowserError::Protocol("a frame moved".into());
+        let around = places.parent.get(frame).cloned().ok_or_else(moved)?;
+        if !places.session.contains_key(&around) {
+            // It has a process of its own, or shares the one of the frame that Chrome names as the parent
+            let target = if places.parent.contains_key(&around) { Some(&around) } else { places.parent_target.get(frame) };
+            let attach = json!({ "targetId": target.ok_or_else(moved)?, "flatten": true });
+            let attached = self.send_cdp_command("Target.attachToTarget", attach).await?;
+            let session = attached["sessionId"].as_str().ok_or_else(moved)?.to_string();
+            places.attached.push(session.clone());
+            let tree = self.send_in(Some(&session), "Page.getFrameTree", json!({})).await?;
+            places.add_tree(&tree["frameTree"], Some(&session));
+        }
+        let session = places.session.get(&around).cloned().ok_or_else(moved)?;
+        Ok((around, session))
     }
 
     /// Takes the form that the page's script keeps on the control just looked at (`control.form`)

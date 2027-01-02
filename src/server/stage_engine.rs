@@ -189,6 +189,21 @@ pub(super) async fn went_on(state: &AppState, context_id: &str) {
     }
 }
 
+/// Whether `m` is the person's word on `c`: their own message, or a routine's text from before `c`
+/// began, which can be what asked for it. A routine that runs while `c` is open says nothing about it:
+/// it neither lifts a Stop nor gives a stuck step another try.
+fn persons_word(c: &Change, m: &Message) -> bool {
+    super::routes::is_persons(m) && (!crate::drivers::from_routine(m) || m.created_at.is_some_and(|t| t <= c.created_at))
+}
+
+/// 32h: whether the person stopped a hand-off of this request (one of `from_here`, made since their
+/// last word on `c`), so the team stops with it. When that word is further back than `msgs` reach, as
+/// in a chat where a routine writes a lot, the request began with `c`.
+fn hand_off_stopped(c: &Change, msgs: &[Message], from_here: &[crate::db::threads::Delegation]) -> bool {
+    let since = msgs.iter().rev().find(|m| persons_word(c, m)).and_then(|m| m.created_at).unwrap_or(c.created_at);
+    from_here.iter().any(|d| d.status == "cancelled" && d.created_at >= since)
+}
+
 /// Whether the person pressed Stop on a reply in the chat of `c` and hasn't written there, or let it
 /// go on ([`went_on`]), since. A turn that an archive, a move, a bot or the silent-turn sweep ended
 /// is no such Stop: its line doesn't say it was the person's.
@@ -196,7 +211,7 @@ fn stop_holds(c: &Change, msgs: &[Message]) -> bool {
     let went_on = with_starts(&c.change_id, |s| s.went_on);
     msgs.iter()
         .rev()
-        .take_while(|m| !super::routes::is_persons(m))
+        .take_while(|m| !persons_word(c, m))
         .filter(|m| super::routes::persons_stop(m))
         .any(|m| went_on.is_none_or(|w| m.created_at.is_none_or(|t| t > w)))
 }
@@ -2122,6 +2137,14 @@ pub(super) async fn before_turn(scope: &TurnScope, kwant: &Kwant, person: Option
         (Some(m), Some(g)) if !written_since(state, &tt.context_id, m, g.asked_at).await => None,
         _ => person,
     };
+    // A bot posted in the chat since the step asked: the person's "Yes" may be for that bot's post
+    let only_the_card = match (person, c.gate.as_ref()) {
+        (Some(m), Some(g)) => {
+            let page = state.db.list_messages_before(&tt.context_id, &m.id, crate::db::history::MAX_HISTORY_PAGE).await;
+            page.ok().flatten().is_none_or(|page| super::routes::bot_posted_since(&page, g.asked_at))
+        }
+        _ => false,
+    };
     let mut moved = settle(state, &mut c, method).await;
     // #1784: a card answered elsewhere let the next step start; a turn the person's own message
     // started needs no other (it's theirs to carry on)
@@ -2130,7 +2153,9 @@ pub(super) async fn before_turn(scope: &TurnScope, kwant: &Kwant, person: Option
     if let (Some(_), Some(g)) = (person, pending(&c)) {
         let later = (g + 1..c.steps.len()).any(|i| wears(method, &hats, &kwant.id, &c.steps[i].id));
         let theirs = wears(method, &hats, &kwant.id, &c.steps[g].id);
-        if review_gate(&c, method).is_some() {
+        if only_the_card {
+            // What they wrote decides nothing here: the step waits on, and its card's buttons answer it
+        } else if review_gate(&c, method).is_some() {
             // Findings are open: what they wrote to the builder (who may wear the review too) or a
             // later step's bot decides, unless it is a question or a wait: that bot answers it (and
             // so does the lead), and the card stays open
@@ -2563,9 +2588,7 @@ async fn next_turn(scope: &TurnScope, tt: &TeamTurn, ender: &Kwant) -> Option<(K
         .into_iter()
         .filter(|d| d.origin_context() == Some(tt.context_id.as_str()))
         .collect();
-    // 32h: the person stopped a hand-off of this request, so the team stops with it
-    let last_person = msgs.iter().rev().find(|m| super::routes::is_persons(m)).and_then(|m| m.created_at);
-    let stopped = from_here.iter().any(|d| d.status == "cancelled" && last_person.is_none_or(|t| d.created_at >= t));
+    let stopped = hand_off_stopped(&c, &msgs, &from_here);
     if wrote || asked || stopped {
         // An answer to the check alone leaves the step to that reply, then to the watchdog
         forget(!asked && !stopped);
@@ -2757,9 +2780,7 @@ async fn chat_busy(state: &AppState, c: &Change, runner: &Kwant, msgs: &[Message
     if from_here.iter().any(|d| d.is_open() || state.turns.has_job(&d.id)) {
         return true;
     }
-    // 32h: the person stopped a hand-off of this request, so the team stops with it
-    let last_person = msgs.iter().rev().find(|m| super::routes::is_persons(m)).and_then(|m| m.created_at);
-    if from_here.iter().any(|d| d.status == "cancelled" && last_person.is_none_or(|t| d.created_at >= t)) {
+    if hand_off_stopped(c, msgs, &from_here) {
         return true;
     }
     if super::bot_budget::held(state, &runner.id).await.is_some() || super::spend_stop::held(state, &runner.space_id).await.is_some() {
@@ -2770,7 +2791,7 @@ async fn chat_busy(state: &AppState, c: &Change, runner: &Kwant, msgs: &[Message
     // Nor does a busy browser's note or a restart's check, once they dealt with it (its item, above,
     // is closed), or a step that waited for that check only, unless they pressed Stop since they
     // wrote. A restart's note that asks no check, or that nobody was asked about, still does
-    let stopped = msgs.iter().rev().take_while(|m| !super::routes::is_persons(m)).any(|m| has_kind(m, "stopped_by_person"));
+    let stopped = msgs.iter().rev().take_while(|m| !persons_word(c, m)).any(|m| has_kind(m, "stopped_by_person"));
     let checked = !stopped && c.now_index().is_some_and(|i| with_starts(&c.change_id, |s| s.checking.as_deref() == Some(c.steps[i].id.as_str())));
     if never || checked {
         return false;
@@ -2814,7 +2835,7 @@ async fn step_declined(state: &AppState, c: &Change, i: usize, runner: &Kwant, l
     let last = msgs
         .iter()
         .rev()
-        .take_while(|m| !super::routes::is_persons(m))
+        .take_while(|m| !persons_word(c, m))
         .find(|m| m.sender_role == "kwant" && !super::attachments::is_file_share(m) && (runner.id == lead.id || m.sender_id != lead.name));
     // A message's time has whole seconds only
     let Some(m) = last.filter(|m| super::routes::is_reply_by(m, &runner.name) && m.created_at.is_some_and(|t| t.timestamp() >= since.timestamp())) else {
@@ -2901,7 +2922,7 @@ pub async fn drive(state: &AppState, now: chrono::DateTime<chrono::Utc>) -> Vec<
             (None, false) => lead.clone(),
         };
         // The person wrote after the last nudge or after it got stuck: the count starts again
-        let last_person = msgs.iter().rev().find(|m| super::routes::is_persons(m)).and_then(|m| m.created_at);
+        let last_person = msgs.iter().rev().find(|m| persons_word(&c, m)).and_then(|m| m.created_at);
         let drive_at = c.drive.stuck_at.max(c.drive.last_nudge_at);
         if c.drive.step_id.as_deref() == Some(step_id.as_str()) && last_person.zip(drive_at).is_some_and(|(p, d)| p > d) {
             c.drive = c.drive.for_next_step();
@@ -3562,6 +3583,26 @@ mod tests {
             gate_note: None,
             drive: Default::default(),
         }
+    }
+
+    /// A routine that began the change counts as the person asking for it, so an older Stop in the chat
+    /// doesn't hold that change. One that runs later doesn't count.
+    #[test]
+    fn a_routine_says_nothing_about_a_change_that_was_already_open() {
+        let c = change(&["now"]);
+        let said = |by: &str, seconds: i64, meta: Option<&str>| -> Message {
+            let mut m: Message = serde_json::from_value(json!({
+                "id": "m", "channel_id": "ch", "direct_kwant_id": null, "sender_role": "user", "sender_id": by, "text": "Look again.",
+                "reasoning_content": null, "tool_calls": null, "tokens_used": 1, "created_at": null, "meta": meta,
+            }))
+            .unwrap();
+            m.created_at = Some(c.created_at + chrono::Duration::seconds(seconds));
+            m
+        };
+        assert!(persons_word(&c, &said("user", -5, None)) && persons_word(&c, &said("user", 5, None)));
+        assert!(persons_word(&c, &said("Routine: Check", -5, None)), "it can have asked for the change");
+        assert!(!persons_word(&c, &said("Routine: Check", 5, None)), "it ran while the change was open");
+        assert!(!persons_word(&c, &said("Scout", 5, Some(r#"{"sent_by_bot":true}"#))));
     }
 
     fn statuses(c: &Change) -> Vec<&str> {

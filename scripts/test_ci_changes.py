@@ -1,5 +1,7 @@
 """Tests for scripts/ci_changes.py and the job conditions that read it (ci-queue-relief, backend-prs-skip-screen-tests)."""
 import io
+import itertools
+import json
 import os
 import pathlib
 import re
@@ -34,10 +36,34 @@ def jobs(name):
     return out
 
 
-def frontend_steps():
-    """{step name: its text} for the named steps of ci.yml's frontend job."""
-    job = (WF / "ci.yml").read_text().split("\n  frontend:\n", 1)[1].split("\n  ui-perf:\n", 1)[0]
-    return {part.split("\n", 1)[0]: part for part in re.split(r"^      - (?:name: )?", job, flags=re.M)[1:]}
+# The page checks' parts (page-tests-in-two-jobs): `frontend` is green only when these are
+SCREEN_JOBS = ("frontend-tests", "guest-page")
+PARTS = ("frontend-build",) + SCREEN_JOBS
+
+
+def job_text(name):
+    """One job of ci.yml, from the line under its key to the next job."""
+    text = re.sub(r"^  #.*\n", "", (WF / "ci.yml").read_text().split("\njobs:\n", 1)[1], flags=re.M)
+    return re.search(rf"^  {name}:\n(.*?)(?=^  [\w-]+:\n|\Z)", text, re.S | re.M)[1]
+
+
+def job_steps(name):
+    """{step name, or its `run:`/`uses:` line: its text} for one job of ci.yml."""
+    return {part.split("\n", 1)[0]: part for part in re.split(r"^      - (?:name: )?", job_text(name), flags=re.M)[1:]}
+
+
+def run_block(step):
+    """The script of a step's `run: |`."""
+    lines = []
+    for line in step.split("        run: |\n", 1)[1].split("\n"):
+        if line.strip() and not line.startswith(" " * 10):
+            break
+        lines.append(line[10:])
+    return "\n".join(lines)
+
+
+def needs(job):
+    return [n.strip() for n in job.get("needs", "").strip("[]").split(",") if n.strip()]
 
 
 class RedProof(unittest.TestCase):
@@ -332,7 +358,9 @@ import { TodayPage } from '../../src/life';
 
     def test_the_skipped_script_is_not_run_in_ci(self):
         self.assertTrue(NOT_IN_CI.exists())
-        self.assertNotIn(NOT_IN_CI.name, "".join(frontend_steps().values()))
+        checks = "".join(job_text(name) for name in PARTS + ("frontend",))
+        self.assertIn("guest/e2e/csp.mjs", checks)
+        self.assertNotIn(NOT_IN_CI.name, checks)
 
 
 class Workflows(unittest.TestCase):
@@ -340,22 +368,68 @@ class Workflows(unittest.TestCase):
 
     def test_ci_rust_and_frontend_still_run_for_red_proofs(self):
         ci = jobs("ci.yml")
-        # frontend waits for `changes` but runs even when it fails
-        self.assertEqual(ci["frontend"], {"needs": "changes", "if": "${{ !cancelled() }}"})
+        # The build needs nothing; the rest of the page checks wait for `changes` but run even when it fails
+        self.assertEqual(ci["frontend-build"], {})
+        screen = {"needs": "changes", "if": "${{ !cancelled() && needs.changes.outputs.screen_tests != 'false' }}"}
+        for name in SCREEN_JOBS:
+            self.assertEqual(ci[name], screen, name)
+        self.assertEqual(ci["frontend"], {"needs": f"[changes, {', '.join(PARTS)}]", "if": "${{ !cancelled() }}"})
         self.assertIn("needs.changes.outputs.docs_only != 'true'", ci["rust"]["if"])
         self.assertNotIn("red_proof", ci["rust"]["if"])
 
-    def test_frontend_always_builds_and_skips_only_the_screen_steps(self):
-        steps = frontend_steps()
-        for name in ("Tests", "Guest page under the pocket CSP"):
-            self.assertIn("\n        if: needs.changes.outputs.screen_tests != 'false'\n", steps[name], name)
-        self.assertIn("\n        if: always() && needs.changes.outputs.screen_tests != 'false'\n", steps["Guest page shots"])
-        self.assertIn("npm run build", steps["Type-check and build"])
-        self.assertNotIn(" if:", steps["Type-check and build"])
-        job = (WF / "ci.yml").read_text().split("\n  frontend:\n", 1)[1].split("\n  ui-perf:\n", 1)[0]
-        upload = job.rsplit("      - uses: ", 1)[1]
-        self.assertIn("name: frontend-dist", upload)
-        self.assertNotIn(" if:", upload)
+    def test_frontend_always_builds_and_skips_only_the_screen_jobs(self):
+        build = job_steps("frontend-build")
+        self.assertIn("npm run build", build["Type-check and build"])
+        upload = build["uses: actions/upload-artifact@v7"]
+        self.assertIn("name: frontend-dist\n", upload)
+        self.assertNotIn(" if:", job_text("frontend-build"))
+        # Only one job uploads it; the jobs behind `frontend` download that one
+        ci = (WF / "ci.yml").read_text()
+        self.assertEqual(len(re.findall(r"upload-artifact@v\d+\n        with:\n          name: frontend-dist\n", ci)), 1)
+
+    def test_every_screen_job_builds_before_it_checks(self):
+        # The tests read dist/, and one skips without a word when it is missing (pwa.test.mjs)
+        for name, check in (("frontend-tests", "Tests"), ("guest-page", "Guest page under the pocket CSP")):
+            steps = job_steps(name)
+            order = list(steps)
+            self.assertIn("npm run build", steps["Type-check and build"], name)
+            self.assertLess(order.index("Type-check and build"), order.index(check), name)
+            for step in ("Type-check and build", check):
+                self.assertNotIn(" if:", steps[step], f"{name}: {step}")
+        self.assertIn("\n        if: always()\n", job_steps("guest-page")["Guest page shots"])
+
+    def test_the_two_halves_add_up_to_npm_test(self):
+        scripts = json.loads((FRONTEND / "package.json").read_text())["scripts"]
+        self.assertEqual(scripts["test"], scripts["test:shard"] + " tests/*.test.mjs")
+        job = job_text("frontend-tests")
+        self.assertIn("\n      fail-fast: false\n      matrix:\n        part: [1, 2]\n", job)
+        # Node reads --test-shard only before the file names; after them it is ignored
+        self.assertIn("\n        run: npm run test:shard -- --test-shard=${{ matrix.part }}/2 tests/*.test.mjs\n",
+                      job_steps("frontend-tests")["Tests"])
+
+    def test_no_part_of_frontend_can_fail_and_read_as_passed(self):
+        # continue-on-error turns a failed job's result into success, and a skipped step leaves its job green
+        for name in PARTS + ("frontend",):
+            self.assertNotIn("continue-on-error", job_text(name), name)
+        gate = job_text("frontend")
+        self.assertEqual(list(job_steps("frontend")), ["The build, both test halves and the guest page passed"])
+        self.assertEqual(re.findall(r"^ +if:.*$", gate, re.M), ["    if: ${{ !cancelled() }}"])
+
+    def test_every_job_behind_the_skipped_parts_has_its_own_condition(self):
+        # Without a status function GitHub skips a job when anything before it, however far back, was skipped
+        ci = jobs("ci.yml")
+        behind = set(SCREEN_JOBS)
+        while True:
+            more = {name for name, job in ci.items() if behind & set(needs(job))} - behind
+            if not more:
+                break
+            behind |= more
+        behind -= set(SCREEN_JOBS)
+        self.assertLessEqual({"frontend", "rust", "rust-build", "rust-tests", "ui-perf", "docker-tests"}, behind)
+        for name in behind:
+            self.assertIn("!cancelled()", ci[name].get("if", ""), name)
+            if name != "frontend":
+                self.assertIn("needs.frontend.result == 'success'", ci[name]["if"], name)
 
     def test_kwnt_linux_starts_on_every_site_page_the_binary_holds(self):
         # build_manual.rs lists site-src/ in one place, docs(), and reads changelog.html by name
@@ -410,13 +484,7 @@ class CiGateStep(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         job = (WF / "ci.yml").read_text().split("\n  changes:\n", 1)[1]
-        block = job.split("      - id: c\n", 1)[1].split("        run: |\n", 1)[1]
-        lines = []
-        for line in block.split("\n"):
-            if line.strip() and not line.startswith(" " * 10):
-                break
-            lines.append(line[10:])
-        cls.script = "\n".join(lines)
+        cls.script = run_block(job.split("      - id: c\n", 1)[1])
 
     def gate(self, change, event="pull_request"):
         """The step's outputs after `change(repo)` is committed on top of BASE."""
@@ -461,6 +529,53 @@ class CiGateStep(unittest.TestCase):
     def test_a_screen_file_moved_away_runs_the_screen_tests(self):
         out = self.gate(lambda repo: (repo / "frontend/src/a.ts").rename(repo / "src/a.ts"))
         self.assertEqual(out["screen_tests"], "true")
+
+
+class FrontendGate(unittest.TestCase):
+    """Runs ci.yml's own `frontend` step with each way its parts can end."""
+
+    RESULTS = ("success", "failure", "cancelled", "skipped")
+
+    @classmethod
+    def setUpClass(cls):
+        step = job_steps("frontend")["The build, both test halves and the guest page passed"]
+        cls.script = run_block(step)
+        cls.env = dict(re.findall(r"^          ([A-Z_]+): (.*)$", step.split("        run: |\n", 1)[0], re.M))
+
+    def gate(self, build, tests, guest, screen_tests="true", webkit=""):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {"PATH": os.environ["PATH"], "BUILD": build, "TESTS": tests, "GUEST": guest,
+                   "SCREEN_TESTS": screen_tests, "WEBKIT": webkit, "GITHUB_STEP_SUMMARY": f"{tmp}/summary"}
+            return subprocess.run(("bash", "-e", "-c", self.script), env=env, capture_output=True, text=True)
+
+    def test_it_reads_each_part(self):
+        self.assertEqual(self.env, {
+            "SCREEN_TESTS": "${{ needs.changes.outputs.screen_tests }}",
+            "BUILD": "${{ needs.frontend-build.result }}",
+            "TESTS": "${{ needs.frontend-tests.result }}",
+            "GUEST": "${{ needs.guest-page.result }}",
+            "WEBKIT": "${{ needs.guest-page.outputs.webkit }}"})
+
+    def test_only_these_are_green(self):
+        # screen_tests is "" when `changes` failed: then the screen jobs run and have to pass
+        green = {("true", "success", "success", "success"), ("", "success", "success", "success"),
+                 ("false", "success", "skipped", "skipped")}
+        for case in itertools.product(("true", "false", ""), self.RESULTS, self.RESULTS, self.RESULTS):
+            screen_tests, build, tests, guest = case
+            done = self.gate(build, tests, guest, screen_tests)
+            self.assertEqual(done.returncode == 0, case in green, f"{case}: {done.returncode} {done.stdout}{done.stderr}")
+
+    def test_it_repeats_the_webkit_warning(self):
+        # The release kit looks for it on the `frontend` check
+        done = self.gate("success", "success", "success", webkit="left-out")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("::warning::WebKit left out", done.stdout)
+        self.assertNotIn("WebKit", self.gate("success", "success", "success").stdout)
+        guest = job_text("guest-page")
+        self.assertIn("\n      webkit: ${{ steps.guest.outputs.webkit }}\n", guest)
+        step = job_steps("guest-page")["Guest page under the pocket CSP"]
+        self.assertIn("\n        id: guest\n", step)
+        self.assertIn('echo "webkit=left-out" >> "$GITHUB_OUTPUT"', step)
 
 
 if __name__ == "__main__":

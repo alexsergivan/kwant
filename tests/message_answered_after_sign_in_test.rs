@@ -21,10 +21,10 @@ use kwnt::{
         events::RuntimeEvent,
     },
     router::LayaRouter,
-    server::{bot_budget, continuity, create_router, delegation::pause_release, engine_routes, scheduler, spend_stop, AppState},
+    server::{bot_budget, continuity, create_router, delegation::pause_release, engine_routes, scheduler, sign_in_hold, spend_stop, AppState},
     tools::ToolRunner,
 };
-use kwnt::server::{continuity::SelfScope, turns::Slot};
+use kwnt::server::{continuity::SelfScope, scheduler_heartbeat::Heartbeat, turns::Slot};
 use serde_json::{json, Value};
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -173,20 +173,24 @@ async fn wait_for<F: Future<Output = bool>>(what: &str, mut done: impl FnMut() -
     }
 }
 
+/// Whether a scheduler pass that started after `asked` is over. Its end must be later than its start:
+/// with both in the same millisecond, that end can be the pass before's, while this one has only begun.
+fn a_pass_is_over(heartbeat: &Heartbeat, asked: DateTime<Utc>) -> bool {
+    let time = |t: Option<String>| t.and_then(|t| DateTime::parse_from_rfc3339(&t).ok());
+    let s = heartbeat.status_at(Utc::now().timestamp_millis());
+    matches!((time(s.pass_started_at), time(s.last_tick_at)), (Some(started), Some(ended)) if started > asked && ended > started)
+}
+
 impl Env {
     /// One whole scheduler pass that started after this call.
     async fn pass(&self) {
         let asked = Utc::now();
-        let time = |t: Option<String>| t.and_then(|t| DateTime::parse_from_rfc3339(&t).ok());
         wait_for("a scheduler pass", || async {
-            let s = self.state.scheduler_heartbeat.status_at(Utc::now().timestamp_millis());
-            match (time(s.pass_started_at), time(s.last_tick_at)) {
-                (Some(started), Some(ended)) if started > asked && ended >= started => true,
-                _ => {
-                    self.state.scheduler_wake.notify_one();
-                    false
-                }
+            let over = a_pass_is_over(&self.state.scheduler_heartbeat, asked);
+            if !over {
+                self.state.scheduler_wake.notify_one();
             }
+            over
         })
         .await;
     }
@@ -318,9 +322,14 @@ impl Env {
         assert_eq!(self.on_cards(&self.ann, "parked_for").await, [Value::Null]);
     }
 
+    /// The kept messages are 24 hours old.
+    async fn a_day_passes(&self) {
+        self.set_time("UPDATE parked_turns SET retry_at = ?", Utc::now() - Span::minutes(1)).await;
+    }
+
     /// The kept messages are 24 hours old, and kwant looks at them.
     async fn a_day_later(&self) {
-        self.set_time("UPDATE parked_turns SET retry_at = ?", Utc::now() - Span::minutes(1)).await;
+        self.a_day_passes().await;
         self.pass().await;
         assert_eq!(self.cards().await, [Value::Null], "the card offers Send again");
     }
@@ -989,4 +998,167 @@ async fn a_message_too_old_in_a_moved_space_asks_nothing() {
     env.state.db.set_space_moved(&SpaceId::default_space(), "http://127.0.0.1:9", "spc_there").await.unwrap();
     env.a_day_later().await;
     assert!(env.needs_you().await.is_empty());
+}
+
+/// The pass can't tell yet whether the next message gets an answer. It is refused too, so the first
+/// one waits on with it, and nothing is lost.
+#[tokio::test]
+async fn a_day_old_message_waits_while_the_next_ones_turn_runs() {
+    let mut env = setup("out", true).await;
+    env.write("The BLUE list.").await;
+    env.stop_scheduler().await;
+    env.a_day_passes().await;
+    env.sign_in_as("expired").await;
+    env.hold_turns();
+    let body = json!({"kwant_id": env.ann, "prompt": "The GREEN list.", "sender_id": "user"});
+    ok(&env.app, "POST", "/api/chat/send", Some(body)).await;
+    env.a_turn_is_held().await;
+    env.start_scheduler();
+    env.pass().await;
+    assert_eq!(env.cards().await, ["waiting"], "not given up without a word");
+    env.let_go();
+    env.idle(&env.ann).await;
+    env.assert_both_wait_for_one_answer(&env.ann, "The BLUE list.", "The GREEN list.").await;
+    assert!(env.needs_you().await.is_empty());
+}
+
+/// A database that can't be read for one pass decides nothing: the next pass asks, once.
+#[tokio::test]
+async fn a_day_old_message_asks_once_the_database_can_be_read_again() {
+    let env = setup("out", true).await;
+    env.write("The BLUE list.").await;
+    env.state.db.exec_raw_for_test("ALTER TABLE spaces RENAME COLUMN moved_to TO moved_to_gone").await.unwrap();
+    env.a_day_passes().await;
+    env.pass().await;
+    assert_eq!(env.cards().await, ["waiting"], "not given up without a word");
+    assert!(env.needs_you().await.is_empty());
+    env.state.db.exec_raw_for_test("ALTER TABLE spaces RENAME COLUMN moved_to_gone TO moved_to").await.unwrap();
+    env.pass().await;
+    assert_eq!(env.cards().await, [Value::Null], "the card offers Send again");
+    env.pass().await;
+    assert_eq!(env.needs_you().await.len(), 1, "it asks once");
+}
+
+// a-routine-isnt-the-person-writing: a routine saves its text as the person's message. That says nothing
+// about a message they sent before it, which still gets its answer.
+
+/// How the prompt of the turn that answers a kept message begins.
+const KEPT: &str = "[kwnt kept this while";
+const REPORT: &str = "Write the report.";
+
+impl Env {
+    /// A daily routine of Ann's in her own chat, twelve hours from its time.
+    async fn routine(&self) -> String {
+        let time = (Utc::now() + Span::hours(12)).format("%H:%M").to_string();
+        let body = json!({"kwant_id": self.ann, "name": "Report", "instructions": REPORT, "schedule": {"type": "daily", "time": time, "tz": "UTC"}});
+        id(&ok(&self.app, "POST", "/api/routines", Some(body)).await)
+    }
+
+    /// Waits until `routine` has `runs` runs in its History and none is running, and its text is in the chat.
+    async fn routine_ran(&self, routine: &str, runs: usize) {
+        wait_for("the routine's run to end", || async {
+            let all = self.state.db.list_routine_runs(routine, 10).await.unwrap();
+            all.len() == runs && all.iter().all(|r| r.status != "running")
+        })
+        .await;
+        self.idle(&self.ann).await;
+        let all = self.state.db.list_messages(&self.ann, 100).await.unwrap();
+        assert!(all.iter().any(|m| m.sender_role == "user" && m.text == REPORT), "the routine wrote in the chat");
+    }
+
+    /// The turns that answered a kept message.
+    fn answers(&self) -> Vec<String> {
+        self.asked().into_iter().filter(|a| a.contains(KEPT)).collect()
+    }
+}
+
+/// The routine came due while signed out too, and runs first after the sign-in. Its run is over before
+/// kwant looks at the kept message, as the scheduler is stopped until then.
+#[tokio::test]
+async fn a_routine_that_waited_for_the_same_sign_in_leaves_the_message_its_answer() {
+    let mut env = setup("out", true).await;
+    env.write("The BLUE list.").await;
+    let routine = env.routine().await;
+    env.state.db.set_routine_schedule_state(&routine, Some(Utc::now() - Span::seconds(5)), true, None).await.unwrap();
+    env.pass().await;
+    assert_eq!(env.state.db.sign_in_held_routines().await.unwrap().len(), 1, "the routine waits for the sign-in");
+    env.stop_scheduler().await;
+    env.sign_in().await;
+    sign_in_hold::release_due(&env.state).await;
+    env.routine_ran(&routine, 2).await;
+    assert_eq!((env.asked().len(), env.answers().len()), (1, 0), "only the routine ran: {:?}", env.asked());
+    env.start_scheduler();
+    env.settled(&env.ann).await;
+    env.settled(&env.ann).await;
+    let answers = env.answers();
+    assert!(answers.len() == 1 && answers[0].contains("The BLUE list."), "{answers:?}");
+    assert_eq!(env.asked().len(), 2, "the routine ran once, and the message was answered once");
+    assert_eq!(env.cards().await, ["ran"]);
+}
+
+/// A run that doesn't wait for the sign-in (Run now, a web call, new mail) fails, and its text stands in
+/// the chat all the same.
+#[tokio::test]
+async fn a_routine_that_failed_while_signed_out_leaves_the_message_waiting() {
+    let env = setup("out", true).await;
+    env.write("The BLUE list.").await;
+    let routine = env.routine().await;
+    ok(&env.app, "POST", &format!("/api/routines/{routine}/run"), None).await;
+    env.routine_ran(&routine, 1).await;
+    env.assert_nothing_runs(&env.ann).await;
+    assert_eq!(env.cards().await[0], "waiting");
+    env.sign_in().await;
+    env.settled(&env.ann).await;
+    env.settled(&env.ann).await;
+    let answers = env.answers();
+    assert!(answers.len() == 1 && answers[0].contains("The BLUE list."), "{answers:?}");
+}
+
+/// Nor does a routine's text keep a day-old message from asking.
+#[tokio::test]
+async fn a_day_old_message_still_asks_after_a_routine_ran() {
+    let mut env = setup("out", true).await;
+    env.write("The BLUE list.").await;
+    let routine = env.routine().await;
+    env.stop_scheduler().await;
+    ok(&env.app, "POST", &format!("/api/routines/{routine}/run"), None).await;
+    env.routine_ran(&routine, 1).await;
+    env.a_day_passes().await;
+    env.start_scheduler();
+    env.pass().await;
+    env.pass().await;
+    assert!(env.state.db.kept_messages().await.unwrap().is_empty());
+    let asks = env.needs_you().await;
+    assert_eq!(asks.iter().filter(|a| a.question.starts_with("Your message waited 24 hours")).count(), 1, "{asks:?}");
+}
+
+/// A guard, green before the change too: the person's own next message still ends the first.
+#[tokio::test]
+async fn the_persons_next_message_still_ends_the_first_when_a_routine_ran_in_between() {
+    let mut env = setup("out", true).await;
+    env.write("The BLUE list.").await;
+    let routine = env.routine().await;
+    env.stop_scheduler().await;
+    env.sign_in().await;
+    ok(&env.app, "POST", &format!("/api/routines/{routine}/run"), None).await;
+    env.routine_ran(&routine, 1).await;
+    env.write("The BLUE list, again.").await;
+    env.start_scheduler();
+    env.assert_nothing_runs(&env.ann).await;
+    assert!(env.answers().is_empty(), "{:?}", env.asked());
+    assert_eq!(env.asked().len(), 2, "the routine and the newer message");
+    assert_eq!(env.cards().await, [Value::Null]);
+}
+
+/// These tests read what a pass did once it is over. One that began in the millisecond in which the
+/// pass before ended isn't over: a card can have changed while Needs you doesn't ask yet.
+#[test]
+fn a_pass_that_began_as_the_one_before_ended_is_not_over() {
+    let asked = DateTime::from_timestamp_millis(1_700_000_000_000).unwrap();
+    let ms = asked.timestamp_millis();
+    let heartbeat = Heartbeat::default();
+    heartbeat.set_for_tests(ms - 9, ms + 5, ms + 5);
+    assert!(!a_pass_is_over(&heartbeat, asked), "that end is the pass before's");
+    heartbeat.set_for_tests(ms - 9, ms + 5, ms + 6);
+    assert!(a_pass_is_over(&heartbeat, asked));
 }

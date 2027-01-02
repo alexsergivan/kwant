@@ -9,8 +9,10 @@ use axum::{
     http::{HeaderMap, Request, StatusCode},
 };
 use common::*;
+use kwnt::server::auth::{ApiToken, Require};
 use kwnt::server::continuity::{SelfScope, TurnOrigin};
 use serde_json::{json, Value};
+use std::sync::Arc;
 use tower::ServiceExt;
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR-not-a-real-image-but-png-magic";
@@ -379,12 +381,325 @@ async fn every_attachment_route_needs_auth() {
         ("POST", "/api/attachments?name=x.txt".to_string()),
         ("GET", format!("/api/attachments/{id}")),
         ("GET", format!("/api/attachments/{id}/content")),
+        ("GET", format!("/api/attachments/{id}/page")),
     ] {
         assert_eq!(call_remote(&env.app, m, &u).await, StatusCode::UNAUTHORIZED, "{m} {u}");
     }
     let (s, _, body) = fetch(&env, &format!("/api/attachments/{id}/content"), &[("host", "kwnt.example.com")]).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
     assert!(!String::from_utf8_lossy(&body).contains("private"));
+}
+
+/// The rule a shared page must be answered with, written out so a change to it is seen here.
+const PAGE_RULE: &str = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
+const OWN_FRAME: [(&str, &str); 2] = [("sec-fetch-dest", "iframe"), ("sec-fetch-site", "same-origin")];
+
+/// `bot` (whose turn `token` is) shares `content` as `name` with `share_file`; the new file's id.
+async fn bot_shares(env: &Env, bot: &str, token: &str, name: &str, content: &str) -> String {
+    let r = self_call(env, token, "share_file", json!({"content": content, "name": name})).await;
+    assert_eq!(r["isError"], false, "{r}");
+    let cards = messages(env, bot).await;
+    let card = cards.iter().find(|m| m.text == format!("Shared a file: {name}")).expect("a card");
+    serde_json::from_str::<Value>(card.meta.as_deref().unwrap()).unwrap()["attachments"][0]["id"].as_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn a_bots_page_is_inline_in_a_frame_and_a_download_anywhere_else() {
+    let env = setup().await;
+    direct_turn(&env, "tok-page", &env.a, None).await;
+    // A page that hides a `<head>` in a comment still gets the rule: it is a header, not part of the page
+    let html = "<!-- <head> --><h1>Spring menu</h1><script>document.title = 'ran'</script>";
+    for name in ["menu.html", "OLD-MENU.HTM"] {
+        let id = bot_shares(&env, &env.a, "tok-page", name, &format!("{html}<p>{name}</p>")).await;
+        let uri = format!("/api/attachments/{id}/page");
+        let whole = format!("{html}<p>{name}</p>").into_bytes();
+        let cases: [(&[(&str, &str)], &str); 6] = [
+            (&OWN_FRAME, "inline;"),
+            (&[("sec-fetch-dest", "object"), ("sec-fetch-site", "same-origin")], "attachment;"),
+            (&[("sec-fetch-dest", "document"), ("sec-fetch-site", "none")], "attachment;"),
+            (&[("sec-fetch-dest", "empty"), ("sec-fetch-site", "same-origin")], "attachment;"),
+            (&[("sec-fetch-dest", "frame"), ("sec-fetch-site", "same-origin")], "attachment;"),
+            (&[("sec-fetch-dest", "IFRAME"), ("sec-fetch-site", "same-origin")], "attachment;"),
+        ];
+        for (sent, disposition) in cases {
+            for method in ["GET", "HEAD"] {
+                let mut req = Request::builder().method(method).uri(&uri);
+                for (k, v) in sent {
+                    req = req.header(*k, *v);
+                }
+                let resp = env.app.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+                let (parts, body) = resp.into_parts();
+                let (s, h) = (parts.status, parts.headers);
+                let body = to_bytes(body, usize::MAX).await.unwrap();
+                let what = format!("{method} {name} {sent:?}");
+                assert_eq!(s, StatusCode::OK, "{what}");
+                // Only the frame is told it is a web page; anything else can't show it
+                let kind = if disposition == "inline;" { "text/html; charset=utf-8" } else { "application/octet-stream" };
+                assert_eq!(h["content-type"], kind, "{what}");
+                assert_eq!(h["content-security-policy"], PAGE_RULE, "{what}");
+                assert_eq!(h.get_all("content-security-policy").iter().count(), 1, "{what}");
+                assert_eq!(h["x-content-type-options"], "nosniff", "{what}");
+                assert_eq!(h["referrer-policy"], "no-referrer", "{what}");
+                assert_eq!(h["cache-control"], "no-store", "{what}");
+                assert!(h["content-disposition"].to_str().unwrap().starts_with(disposition), "{what}: {h:?}");
+                assert_eq!(body.as_ref(), if method == "HEAD" { &[][..] } else { &whole[..] }, "{what}");
+            }
+        }
+        // A browser that says nothing of frames (plain `http` from another machine) is told so, and
+        // gets neither the page nor a download
+        for sent in [&[][..], &[("sec-fetch-site", "same-origin")]] {
+            for method in ["GET", "HEAD"] {
+                let mut req = Request::builder().method(method).uri(&uri);
+                for (k, v) in sent {
+                    req = req.header(*k, *v);
+                }
+                let resp = env.app.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+                let (parts, body) = resp.into_parts();
+                let body = to_bytes(body, usize::MAX).await.unwrap();
+                let what = format!("{method} {name} {sent:?}");
+                assert_eq!(parts.status, StatusCode::CONFLICT, "{what}");
+                assert!(parts.headers.get("content-disposition").is_none(), "{what}");
+                if method == "GET" {
+                    let told: Value = serde_json::from_slice(&body).unwrap();
+                    assert_eq!(told["code"], "no_frame", "{what}: {told}");
+                    assert!(told["error"].is_string(), "{what}: {told}");
+                }
+            }
+        }
+        // Always the whole page: a part of it is not asked for
+        let (s, _, body) = fetch(&env, &uri, &[OWN_FRAME[0], OWN_FRAME[1], ("range", "bytes=0-3")]).await;
+        assert_eq!((s, body), (StatusCode::OK, whole.clone()));
+        // The file's own address still only downloads it, as plain text
+        let (_, h, _) = fetch(&env, &format!("/api/attachments/{id}/content"), &OWN_FRAME).await;
+        assert_eq!(h["content-type"], "text/plain");
+        assert!(h["content-disposition"].to_str().unwrap().starts_with("attachment;"));
+    }
+}
+
+/// `<link>`, `<iframe>` and `<frame>` make a browser reach out whatever the rule says (`prerender` calls
+/// kwant itself, as a tab would), so the page a frame gets has none of them.
+#[tokio::test]
+async fn a_frame_gets_a_page_without_the_tags_that_reach_out() {
+    let env = setup().await;
+    direct_turn(&env, "tok-page", &env.a, None).await;
+    let made = concat!(
+        "<head><LiNk rel=\"prerender\" href=\"/api/spaces/spc_default/move/archive\">",
+        "<link rel=preconnect href=//a.example><link/rel=dns-prefetch href=//b.example><link\n rel=preconnect></head>",
+        "<IFRAME srcdoc=\"<link rel=prerender href=/api/settings>\">words</IFrame >",
+        "<frameset><FRAME\tsrc=//c.example></frameset><!-- <iframe> -->",
+        "<link-card>kept</link-card><frames></frames><linearGradient/><p>&lt;link&gt; and a link</p>",
+    );
+    let shown = concat!(
+        "<head><meta x-LiNk rel=\"prerender\" href=\"/api/spaces/spc_default/move/archive\">",
+        "<meta x-link rel=preconnect href=//a.example><meta x-link/rel=dns-prefetch href=//b.example><meta x-link\n rel=preconnect></head>",
+        "<x-IFRAME srcdoc=\"<meta x-link rel=prerender href=/api/settings>\">words</x-IFrame >",
+        "<frameset><meta x-FRAME\tsrc=//c.example></frameset><!-- <x-iframe> -->",
+        "<link-card>kept</link-card><frames></frames><linearGradient/><p>&lt;link&gt; and a link</p>",
+    );
+    let id = bot_shares(&env, &env.a, "tok-page", "fonts.html", made).await;
+    let uri = format!("/api/attachments/{id}/page");
+    let tab: &[(&str, &str)] = &[("sec-fetch-dest", "document"), ("sec-fetch-site", "none")];
+    // A download is the file as the bot made it, and `HEAD` names the length of what its `GET` sends
+    for (sent, expected) in [(&OWN_FRAME[..], shown), (tab, made)] {
+        let (s, h, body) = fetch(&env, &uri, sent).await;
+        assert_eq!(s, StatusCode::OK, "{sent:?}");
+        assert_eq!(String::from_utf8_lossy(&body), expected, "{sent:?}");
+        assert_eq!(h["content-length"], expected.len().to_string(), "{sent:?}");
+        let mut head = Request::builder().method("HEAD").uri(&uri);
+        for (k, v) in sent {
+            head = head.header(*k, *v);
+        }
+        let resp = env.app.clone().oneshot(head.body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(resp.headers()["content-length"], expected.len().to_string(), "HEAD {sent:?}");
+    }
+    let (_, _, file) = fetch(&env, &format!("/api/attachments/{id}/content"), &[]).await;
+    assert_eq!(String::from_utf8_lossy(&file), made);
+}
+
+/// A file that starts with a UTF-16 mark is read as UTF-16 whatever the header says, and its tags
+/// would go through unseen.
+#[tokio::test]
+async fn a_utf16_file_has_no_page() {
+    let env = setup().await;
+    for mark in [[0xFF_u8, 0xFE], [0xFE, 0xFF]] {
+        let mut bytes = mark.to_vec();
+        bytes.extend("<link rel=preconnect href=//a.example>".encode_utf16().flat_map(|u| if mark[0] == 0xFF { u.to_le_bytes() } else { u.to_be_bytes() }));
+        // Storing a file refuses UTF-16, so a text file is stored first and its bytes are changed on disk
+        let (s, own) = upload(&env, "wide.html", b"<p>words</p>".to_vec()).await;
+        assert_eq!(s, StatusCode::CREATED, "{own}");
+        let stored = env.state.db.get_attachment(own["id"].as_str().unwrap()).await.unwrap().unwrap();
+        let blob = kwnt::server::attachments::blob_path(&env.tmp.path().join("data/attachments"), &stored.sha256).unwrap();
+        std::fs::write(blob, &bytes).unwrap();
+        let wide = env
+            .state
+            .db
+            .insert_attachment(&kwnt::db::attachments::NewAttachment {
+                sha256: stored.sha256.clone(),
+                name: "wide.html".into(),
+                mime: "text/plain".into(),
+                size: stored.size,
+                source: "agent".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let uri = format!("/api/attachments/{}/page", wide.id);
+        for sent in [&OWN_FRAME[..], &[("sec-fetch-dest", "empty")], &[]] {
+            let (s, _, body) = fetch(&env, &uri, sent).await;
+            assert_eq!(s, StatusCode::NOT_FOUND, "{mark:?} {sent:?}");
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            assert!(body["error"].is_string(), "{mark:?} {sent:?}: {body}");
+            let mut head = Request::builder().method("HEAD").uri(&uri);
+            for (k, v) in sent {
+                head = head.header(*k, *v);
+            }
+            let resp = env.app.clone().oneshot(head.body(Body::empty()).unwrap()).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::NOT_FOUND, "HEAD {mark:?} {sent:?}");
+        }
+        let (s, _, file) = fetch(&env, &format!("/api/attachments/{}/content", wide.id), &[]).await;
+        assert_eq!((s, file), (StatusCode::OK, bytes), "{mark:?}");
+    }
+}
+
+#[tokio::test]
+async fn no_other_file_has_a_page() {
+    let env = setup().await;
+    direct_turn(&env, "tok-page", &env.a, None).await;
+    let (_, own) = upload(&env, "mine.html", b"<h1>mine</h1>".to_vec()).await;
+    let page = bot_shares(&env, &env.a, "tok-page", "page.html", "<h1>a page</h1>").await;
+    // A letter's page (the person's only) with a bot's name on it, on the same bytes
+    let shared = env.state.db.get_attachment(&page).await.unwrap().unwrap();
+    let letter = env
+        .state
+        .db
+        .insert_attachment(&kwnt::db::attachments::NewAttachment {
+            context_id: Some("document:case-1".into()),
+            sha256: shared.sha256.clone(),
+            name: "letter.html".into(),
+            mime: "text/plain".into(),
+            size: shared.size,
+            source: "agent".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    for (what, id) in [
+        ("the person's own page", own["id"].as_str().unwrap().to_string()),
+        ("a picture that is text", bot_shares(&env, &env.a, "tok-page", "logo.svg", "<svg xmlns='http://www.w3.org/2000/svg'/>").await),
+        ("notes", bot_shares(&env, &env.a, "tok-page", "notes.md", "# Notes").await),
+        ("a name that only ends like one", bot_shares(&env, &env.a, "tok-page", "page.xhtml", "<h1>x</h1>").await),
+        ("a letter", letter.id.clone()),
+        ("no such file", "nope".to_string()),
+    ] {
+        let uri = format!("/api/attachments/{id}/page");
+        let (s, h, body) = fetch(&env, &uri, &OWN_FRAME).await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "{what}");
+        assert!(h.get("content-disposition").is_none(), "{what}");
+        let body: Value = serde_json::from_slice(&body).unwrap_or_else(|_| panic!("{what}: no JSON error"));
+        assert!(body["error"].is_string(), "{what}: {body}");
+        let head = Request::builder().method("HEAD").uri(&uri).body(Body::empty()).unwrap();
+        assert_eq!(env.app.clone().oneshot(head).await.unwrap().status(), StatusCode::NOT_FOUND, "{what}");
+    }
+}
+
+#[tokio::test]
+async fn a_bots_turn_token_gets_no_more_from_a_page_than_from_its_file() {
+    let env = setup().await;
+    direct_turn(&env, "tok-page", &env.a, None).await;
+    let page = bot_shares(&env, &env.a, "tok-page", "page.html", "<h1>private</h1>").await;
+    let shared = env.state.db.get_attachment(&page).await.unwrap().unwrap();
+    let letter = env
+        .state
+        .db
+        .insert_attachment(&kwnt::db::attachments::NewAttachment {
+            context_id: Some("document:case-1".into()),
+            sha256: shared.sha256.clone(),
+            name: "letter.html".into(),
+            mime: "text/plain".into(),
+            size: shared.size,
+            source: "agent".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let bearer = [("authorization", "Bearer tok-page"), OWN_FRAME[0], OWN_FRAME[1]];
+    let away = [("authorization", "Bearer tok-page"), OWN_FRAME[0], OWN_FRAME[1], ("host", "kwnt.example.com")];
+    for (id, headers) in [(&page, &bearer[..]), (&page, &away[..]), (&letter.id, &bearer[..]), (&letter.id, &away[..])] {
+        let (file, _, _) = fetch(&env, &format!("/api/attachments/{id}/content"), headers).await;
+        let (looked, _, _) = fetch(&env, &format!("/api/attachments/{id}/page"), headers).await;
+        assert_eq!(looked, file, "{id} {headers:?}");
+    }
+    let (s, _, _) = fetch(&env, &format!("/api/attachments/{}/page", letter.id), &bearer).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+}
+
+/// A link pressed in a shared page is a frame's request from nowhere (`cross-site`). It must reach no
+/// handler, so it can neither show anything nor write anything. The answer is 204 with no words: the
+/// frame then stays on the page it had.
+#[tokio::test]
+async fn a_frame_that_is_not_kwants_own_gets_nothing() {
+    for require in [Require::Auto, Require::Never] {
+        let env = setup_with(move |state| {
+            state.api_token = Arc::new(ApiToken::for_tests("test-api-token-0123456789", require, state.config.port));
+        })
+        .await;
+        direct_turn(&env, "tok-a", &env.a, None).await;
+        direct_turn(&env, "tok-b", &env.b, None).await;
+        let page = bot_shares(&env, &env.a, "tok-a", "page.html", "<h1>a page</h1>").await;
+        let other = bot_shares(&env, &env.b, "tok-b", "theirs.html", "<h1>another bot's</h1>").await;
+        let space = kwnt::db::spaces::SpaceId::default_space();
+        let archive = format!("/api/spaces/{}/move/archive", space.as_str());
+        let addresses = [
+            "/api/settings".to_string(),
+            "/api/health".to_string(),
+            archive.clone(),
+            // The page itself (`<a href="">`), a neighbour of it, and another bot's page, which would stand under this bot's name
+            format!("/api/attachments/{page}/page"),
+            format!("/api/attachments/{page}/about.html"),
+            format!("/api/attachments/{other}/page"),
+        ];
+        for (dest, site) in [
+            ("iframe", Some("cross-site")),
+            ("iframe", Some("same-site")),
+            ("iframe", Some("none")),
+            ("iframe", None),
+            ("frame", Some("cross-site")),
+            ("embed", Some("cross-site")),
+            ("object", Some("cross-site")),
+        ] {
+            let mut sent = vec![("sec-fetch-dest", dest)];
+            sent.extend(site.map(|s| ("sec-fetch-site", s)));
+            for uri in &addresses {
+                // From this computer, and from another one with no token: refused before the sign-in is asked
+                for host in [None, Some(("host", "kwnt.example.com"))] {
+                    let mut sent = sent.clone();
+                    sent.extend(host);
+                    let (s, _, body) = fetch(&env, uri, &sent).await;
+                    assert_eq!(s, StatusCode::NO_CONTENT, "{require:?} {uri} {sent:?}");
+                    assert!(body.is_empty(), "{require:?} {uri} {sent:?}");
+                }
+            }
+        }
+        assert!(env.state.db.last_move_out(&space).await.unwrap().is_none(), "{require:?}: no handler was reached, so nothing was written");
+        // kwant's own frame, a typed address, a fetch, and a caller that is no browser go on as before
+        for sent in [&OWN_FRAME[..], &[("sec-fetch-dest", "document"), ("sec-fetch-site", "none")], &[("sec-fetch-dest", "empty")], &[]] {
+            let (s, _, _) = fetch(&env, "/api/settings", sent).await;
+            assert_eq!(s, StatusCode::OK, "{require:?} {sent:?}");
+        }
+        let (s, _, _) = fetch(&env, &archive, &[]).await;
+        assert_eq!(s, StatusCode::OK, "{require:?}");
+        assert!(env.state.db.last_move_out(&space).await.unwrap().is_some(), "{require:?}: and this is the write the frame was refused");
+    }
+}
+
+#[tokio::test]
+async fn kwants_own_page_frames_only_kwant() {
+    let env = setup().await;
+    for uri in ["/", "/index.html", "/settings/a-deep-address"] {
+        let (s, h, _) = fetch(&env, uri, &[]).await;
+        assert_eq!(s, StatusCode::OK, "{uri}");
+        assert_eq!(h["content-security-policy"], "frame-src 'self'", "{uri}");
+    }
 }
 
 #[tokio::test]

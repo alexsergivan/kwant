@@ -253,9 +253,16 @@ pub fn replace_output(text: &str) -> Value {
 /// 0.11: the PostToolUse answer that adds `text` for the model after a call's own output (the
 /// pre-push design note after a push that went).
 pub fn add_context(text: &str) -> Value {
+    add_context_after("PostToolUse", text)
+}
+
+/// [`add_context`] for a call that worked (`PostToolUse`) or one that failed (`PostToolUseFailure`).
+/// Either way claude gives the model `text` beside the call's own output, which stays as it is
+/// (tried with claude 2.1.358).
+pub fn add_context_after(event: &str, text: &str) -> Value {
     json!({
         "hookSpecificOutput": {
-            "hookEventName": "PostToolUse",
+            "hookEventName": event,
             "additionalContext": text,
         }
     })

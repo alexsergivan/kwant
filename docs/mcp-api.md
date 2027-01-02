@@ -362,7 +362,8 @@ bad app name; 409 when Composio isn't added, has no key, the key is refused, or 
   `-c mcp_servers={kwnt={url=…,bearer_token_env_var="KWNT_MCP_GATEWAY_TOKEN",default_tools_approval_mode="approve",…}}`.
   A `-c` table is merged into codex's config rather than replacing it, so kwnt first asks codex
   which servers it would load for the turn (`codex mcp list --json`, run in the turn's working
-  directory: user config, profile, trusted-project `.codex/config.toml`, system config) and adds
+  directory and with the turn's `-c features.…=false` switches, which leave out codex's own apps and
+  plugins: user config, profile, trusted-project `.codex/config.toml`, system config) and adds
   `"<name>"={enabled=false}` for each one into the same table, so they are neither offered nor
   started. If that listing fails, kwnt doesn't run codex for the turn. `kwnt` is reserved here
   too: a user codex server named `kwnt` is switched off like the others on turns without the
@@ -442,6 +443,11 @@ bot's approvals are `off`, or `smart` and the server marks the tool `readOnlyHin
    - A row of kind `update` is no tool's: it is the person's standing yes to updates of one public
      address, with `name`, `address` and `until`, when it ends by itself (see
      [approvals.md](approvals.md)). `{"id"}` takes it back.
+   - A lasting rule the person gives a team in its chat is no "always allow" and changes no card (see
+     [approvals.md](approvals.md)). `GET /api/kwants/:id/team-rules` →
+     `[{"team_id","team","rules":[{"id","rule","said_at","kwant_id"}]}]`, one entry per team of the bot that has
+     rules, the newest first. `DELETE /api/team-rules/:id` ends one, with `?how=undo` from its line in the chat →
+     `{"state": "undone"|"removed","ended_at"}`, the same again for one that had ended. Both are person-only.
    On a Home Assistant server (its test or kwnt's last connection got `serverInfo.name`
    `home-assistant`; kept per server in `mcp_server_facts`, forgotten when its address changes),
    a call that acts on a lock, a door, a garage door, a gate or an alarm (see

@@ -258,7 +258,7 @@ async function errorText(r: Response): Promise<string> {
 }
 
 /** A 404 or 405 from a route the server doesn't have yet (no JSON error of its own). */
-async function routeMissing(r: Response): Promise<boolean> {
+export async function routeMissing(r: Response): Promise<boolean> {
   if (r.status === 405) return true;
   if (r.status !== 404) return false;
   return !(await errorText(r));

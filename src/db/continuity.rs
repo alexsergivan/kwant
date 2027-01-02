@@ -128,6 +128,10 @@ pub struct RunningTurn {
     /// What its continuation must still know of the turn (see [`super::parked::ParkedTurn::marks`]).
     #[sqlx(default)]
     pub marks: i64,
+    /// The kwnt that ran it was probably ended because memory ran out ([`crate::last_run`]). Known
+    /// at the next start and never stored.
+    #[sqlx(skip)]
+    pub memory_ran_out: bool,
 }
 
 #[derive(Debug, PartialEq)]

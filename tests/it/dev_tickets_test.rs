@@ -12,6 +12,9 @@ use common::*;
 use kwnt::db::dev_jira::{self, TicketFacts};
 use kwnt::db::models::{NewKwant, NewTeam};
 use kwnt::db::spaces::{NewSpace, SpaceId};
+use kwnt::server::auth::{ApiToken, Require};
+use kwnt::server::continuity::SelfScope;
+use kwnt::server::create_router;
 use kwnt::server::dev::tickets::hooks::{self, TicketRef};
 use kwnt::server::dev::tickets::seam::{self, Site};
 use kwnt::server::dev::tickets::source::*;
@@ -488,6 +491,71 @@ async fn the_person_answers_on_the_card_and_edits_the_brief() {
     hooks::reviewed(st, sp, "TRAIL-102", "not_met").await;
     assert_eq!(hooks::work_seam(st, sp, "TRAIL-102").await.matches.as_deref(), Some("not_met"));
     assert_eq!(hooks::work_seam(st, sp, "TRAIL-999").await, hooks::WorkSeam::default(), "no brief, no work");
+}
+
+/// A bot's message in the brief's chat answers none of its questions: the brief waits on. The person's does.
+#[tokio::test]
+async fn a_bots_message_in_the_briefs_chat_answers_nothing() {
+    let q = json!({"text": "Should the export be CSV or XLSX?", "choices": ["CSV", "XLSX"], "default": "CSV",
+                   "default_reason": "the ticket says CSV", "why_blocks": "the file format changes the code and its tests",
+                   "conflict_sources": ["ticket", "comment:20001"]});
+    let args = brief_args("Export all orders", &["Orders download as a file"], json!({"questions": [q]}));
+    let w = world("Posts", fixture("", &call_tool_marker("submit_brief", args), ""), false).await;
+    w.start("TRAIL-102").await;
+    let b = w.state_is("TRAIL-102", &["needs_answer", "failed", "working"]).await;
+    assert_eq!(b["state"], "needs_answer", "{b}");
+    let card = b["brief"]["questions"][0]["card_id"].as_str().unwrap().to_string();
+    let chat = b["thread_id"].as_str().expect("the brief's chat").to_string();
+    let scope = SelfScope { kwant_id: w.env.b.clone(), kwant_name: "B".into(), ..Default::default() };
+    w.env.state.self_tools.lock().await.insert("brief-token".into(), scope);
+    let body = json!({"thread_id": chat, "prompt": "XLSX", "sender_id": "user"});
+
+    let (s, v) = call_with(&w.env.app, "POST", "/api/chat/send", Some(body.clone()), &[("authorization", "Bearer brief-token")]).await;
+    assert_eq!(s.as_u16(), 200, "{v}");
+    assert_ne!(v["status"], "answered", "{v}");
+    assert_eq!(w.brief("TRAIL-102").await["state"], "needs_answer");
+    assert_eq!(w.env.state.db.get_question(&card).await.unwrap().unwrap().status, "open");
+
+    let (s, v) = call(&w.env.app, "POST", "/api/chat/send", Some(body)).await;
+    assert_eq!((s.as_u16(), v["status"].as_str()), (200, Some("answered")), "{v}");
+    let b = w.state_is("TRAIL-102", &["working", "failed"]).await;
+    assert_eq!((b["state"].as_str(), b["brief"]["questions"][0]["answer"]["value"].as_str()), (Some("working"), Some("XLSX")), "{b}");
+}
+
+/// kwant asks a brief's question in the lead's name; dismissing it is the person's, whether kwant's own
+/// sign-in is on or off (`never`), and takes the default as before.
+#[tokio::test]
+async fn only_the_person_dismisses_a_briefs_question() {
+    let q = json!({"text": "Should the export be CSV or XLSX?", "choices": ["CSV", "XLSX"], "default": "CSV",
+                   "default_reason": "the ticket says CSV", "why_blocks": "the file format changes the code and its tests",
+                   "conflict_sources": ["ticket", "comment:20001"]});
+    let args = brief_args("Export all orders", &["Orders download as a file"], json!({"questions": [q]}));
+    let w = world("Dismiss", fixture("", &call_tool_marker("submit_brief", args), ""), false).await;
+    w.start("TRAIL-102").await;
+    let b = w.state_is("TRAIL-102", &["needs_answer", "failed", "working"]).await;
+    assert_eq!(b["state"], "needs_answer", "{b}");
+    let card = b["brief"]["questions"][0]["card_id"].as_str().unwrap().to_string();
+    let uri = format!("/api/questions/{card}/cancel");
+    let state = &w.env.state;
+    let lead = state.db.get_team(&w.team).await.unwrap().unwrap().lead_kwant_id;
+    assert_eq!(state.db.get_question(&card).await.unwrap().unwrap().kwant_id, lead, "asked in the lead's name");
+    let scope = SelfScope { kwant_id: lead, kwant_name: "Dismiss lead".into(), turn_id: Some("t-lead".into()), ..Default::default() };
+    state.self_tools.lock().await.insert("lead-token".into(), scope);
+    let mut open = state.clone();
+    open.api_token = Arc::new(ApiToken::for_tests("dev-tickets-test-token-0123456789", Require::Never, open.config.port));
+    for (app, what) in [(w.env.app.clone(), "the default"), (create_router(open), "never")] {
+        let (s, v) = call_with(&app, "POST", &uri, None, &[("authorization", "Bearer lead-token")]).await;
+        assert_eq!((s.as_u16(), v["code"].as_str()), (403, Some("not_the_asker")), "{what}: {v}");
+        let b = w.brief("TRAIL-102").await;
+        assert_eq!(b["state"], "needs_answer", "{what}: {b}");
+        assert!(b["brief"]["questions"][0]["answer"].is_null() && b["mission_id"].is_null(), "{what}: {b}");
+        assert_eq!(state.db.get_question(&card).await.unwrap().unwrap().status, "open", "{what}");
+    }
+
+    let (s, v) = call(&w.env.app, "POST", &uri, None).await;
+    assert_eq!((s.as_u16(), v["status"].as_str()), (200, Some("cancelled")), "{v}");
+    let b = w.state_is("TRAIL-102", &["working", "failed"]).await;
+    assert_eq!((b["state"].as_str(), b["brief"]["questions"][0]["answer"]["value"].as_str()), (Some("working"), Some("CSV")), "{b}");
 }
 
 /// J13 (0.9.5): Dev mode has no daily model call cap unless KWANT_DEV_CALL_CAP sets one, so a
