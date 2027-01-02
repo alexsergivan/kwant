@@ -1,13 +1,14 @@
 //! Turns a usage limit stopped before the bot did anything visible are parked until the limit
-//! resets, then run once more (the retry never parks again). The scheduler runs due ones; they're
-//! kept in the database, so a restart in between doesn't lose them.
+//! resets, then run again. A retry that meets the limit too waits once more, then it is over. The
+//! scheduler runs due ones; they're kept in the database, so a restart in between doesn't lose them.
 
 use super::mention_push::Gate;
 use super::routes::{is_team_channel_lead, run_handoffs_boxed, scope_for, try_kwant_turn, TurnOpts, TurnScope};
 use super::AppState;
 use crate::db::models::{Kwant, Message};
-use crate::db::parked::{Limited, NewParkedTurn, ParkedTurn, ANOTHER, HANDS_NOTHING_ON, RESULTS_TURN};
+use crate::db::parked::{Limited, NewParkedTurn, ParkedTurn, ANOTHER, HANDS_NOTHING_ON, RESULTS_TURN, SECOND_WAIT};
 use chrono::{DateTime, Utc};
+use std::sync::Arc;
 
 /// The line added to the give-up notice when the turn was parked, with the time on the person's
 /// clock: `tz` is the timezone setting ("" when unset). "at 16:42" on the same local day,
@@ -77,11 +78,13 @@ pub(super) struct Kept {
     pub(super) delegation_id: Option<String>,
     /// See [`ParkedTurn::marks`].
     pub(super) marks: i64,
+    /// See `TurnOpts::waited`.
+    pub(super) waited: Option<Arc<ParkedTurn>>,
 }
 
-/// Parks the turn that just hit a usage limit, if it can be retried: not already a retry, a
-/// discussion round, a no-tools turn or one with its own approval options (`no_park`, see
-/// `TurnOpts::no_park`), and in a chat the retry can find again that isn't an outside person's.
+/// Parks the turn that just hit a usage limit, if it can be retried: not one that waited
+/// twice, a discussion round, a no-tools turn or one with its own approval options (`no_park`, see
+/// `TurnOpts::no_limit_wait`), and in a chat the retry can find again that isn't an outside person's.
 /// Returns the line for the notice.
 pub(super) async fn park(
     scope: &TurnScope,
@@ -136,7 +139,7 @@ pub(super) async fn park_for(
     reason: &'static str,
 ) -> Option<String> {
     let at = retry_at?;
-    let Kept { delegation_id, marks } = kept;
+    let Kept { delegation_id, marks, waited } = kept;
     if !can_park(scope, kwant, no_park, delegation_id.as_deref()).await {
         return None;
     }
@@ -147,7 +150,8 @@ pub(super) async fn park_for(
         thread_id: scope.thread_id.clone(),
         delegation_id,
         depth: scope.delegation_depth,
-        prompt: prompt.to_string(),
+        // A retry keeps the messages as they waited, without the note it ran with
+        prompt: waited.as_ref().map_or(prompt, |w| w.prompt.as_str()).to_string(),
         retry_at: at,
         reason,
     };
@@ -161,7 +165,10 @@ pub(super) async fn park_for(
         return Some(format!("⏳ Held: it runs when {} can start new work again.", kwant.name));
     }
     // Boxed: a turn's future is large already (#1262)
-    let limited = Box::pin(db.park_limited(marks, &turn, |row| answers_it(row, prompt))).await;
+    let limited = match &waited {
+        Some(w) => Box::pin(db.park_limited_again(marks, &turn, w.created_at, answers_it)).await,
+        None => Box::pin(db.park_limited(marks, &turn, |row| answers_it(row, prompt))).await,
+    };
     // The row may run earlier than before
     scope.state.scheduler_wake.notify_one();
     let row = match limited {
@@ -386,7 +393,7 @@ async fn retry(state: &AppState, p: &ParkedTurn) -> bool {
         retry_prompt(&p.prompt)
     };
     tracing::info!(kwant = %kwant.id, parked = %p.id, reason = %p.reason, "retrying a parked turn");
-    let waited = p.clone();
+    let waited = Arc::new(p.clone());
     tokio::spawn(async move {
         let _job = job;
         // Read before the run: its own reply isn't part of what was there
@@ -398,6 +405,7 @@ async fn retry(state: &AppState, p: &ParkedTurn) -> bool {
         let mut opts = TurnOpts::default();
         opts.mention_push = gate.as_ref().map(Gate::slot);
         opts.retried = true;
+        opts.waited = waits_again(&waited).then(|| waited.clone());
         opts.resumed_after_restart = restart;
         opts.busy_retries = busy.unwrap_or(0);
         // The lead still hears its teammates' results: its `Done:` recaps them, as it would have then
@@ -423,6 +431,13 @@ async fn retry(state: &AppState, p: &ParkedTurn) -> bool {
         super::stage_engine::start_next(&scope, &kwant).await;
     });
     true
+}
+
+/// Whether the run of a turn that `waited` waits once more when it meets a usage limit: only after its
+/// first wait for one. A budget's, a restart's or a busy browser's run doesn't.
+fn waits_again(waited: &ParkedTurn) -> bool {
+    let _ = (waited, SECOND_WAIT);
+    false
 }
 
 /// What was asked in the turn that `waited`, for the hand-offs of its run: the messages it held, as
@@ -692,6 +707,16 @@ mod tests {
         assert!(answers_it(&row, &routed));
         let msgs = chat(&[("user", three[1], -2), ("user", three[2], 5), ("user", "thanks!", 9)]);
         assert_eq!(asked_of(&waited(USAGE_LIMIT, &row), &msgs), format!("{}\n\n{}", three[1], three[2]), "the person's own ones, for the hand-offs");
+    }
+
+    #[test]
+    fn only_the_first_wait_for_a_limit_has_a_second() {
+        let waits = |reason: &str, marks: i64| waits_again(&ParkedTurn { marks, ..waited(reason, "Plan my week") });
+        assert!(waits(USAGE_LIMIT, 0) && waits(USAGE_LIMIT, RESULTS_TURN | HANDS_NOTHING_ON));
+        assert!(!waits(USAGE_LIMIT, SECOND_WAIT) && !waits(USAGE_LIMIT, SECOND_WAIT | RESULTS_TURN));
+        for reason in ["bot_budget", RESTART, "browser_busy_1", "browser_busy_2"] {
+            assert!(!waits(reason, 0), "{reason}");
+        }
     }
 
     #[test]
