@@ -148,7 +148,7 @@ import { IDEA_MAX, isIdeaCommand } from '../ideas';
 import { ideaBlockedLine, ideaLength } from '../ideaShell';
 import { JarIcon } from './JarIcon';
 import { consultedNames, hideStreamingDecisions, messageDecisions, parseWorkAhead } from '../decideFirst';
-import { approvalScrollAction, fullyVisible, streamView, holdPlaceBy, inputStopsFollowing, isAtBottom, isNearBottom, lazyRowsHold, movedByShrinking, nextFollowing, roomForCards, scrollIntent } from '../approvalVisibility';
+import { approvalScrollAction, boxSettling, fullyVisible, streamView, holdPlaceBy, inputStopsFollowing, isAtBottom, isNearBottom, lazyRowsHold, movedByShrinking, nextFollowing, roomForCards, scrollIntent } from '../approvalVisibility';
 import { HOLD_SETTLE_MS, approvalPillShows, isBlockedOnPerson, isolationCardAsks, replyPlaceholder, stripOnlyGaveUpNotice, stripStepsAside } from '../askHere';
 import { DecidingLine, DecisionChips, WorkAheadBody } from './Proactive';
 import { RouteChoiceMeta, parseRouteChoiceMeta, questionsOfReplies } from '../routeChoice';
@@ -1526,10 +1526,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const replyStreamsRef = useRef(false);
   replyStreamsRef.current = writing || thinking;
   const lastScrollTopRef = useRef(0);
-  // The chat's box (width x height) when it last scrolled or changed size. A scroll that comes with another box is the
-  // resize's, unless a jump runs: a search hit's jump stops following by its own scroll.
-  const lastBoxRef = useRef('');
+  // The chat's box (width x height), looked at when it scrolls or changes size. A scroll that comes with another box, or
+  // while its rows still settle, is the resize's, unless a jump runs: a search hit's jump stops following by its own scroll.
   const boxOf = (el: HTMLElement) => `${el.clientWidth}x${el.clientHeight}`;
+  const boxRef = useRef(boxSettling());
   // The empty chat's home and Get started open at their top: on a phone both are taller than the screen, and their heads come first (13d, 29u).
   const homeShowingRef = useRef(false);
   const pinToBottom = (el: HTMLDivElement) => {
@@ -1808,6 +1808,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       const was = { scrollTop: lastScrollTopRef.current, scrollHeight: lastHeightRef.current };
       if (stickRef.current && !jumpingRef.current && el.scrollTop < was.scrollTop - 1 && movedByShrinking(was, el, rowsGrown(el))) pinToBottom(el);
       lastHeightRef.current = el.scrollHeight;
+      boxRef.current.saw(boxOf(el));
       stickRef.current = nextFollowing(stickRef.current, {
         // The strip leaves once the chat follows its card, and takes its room along: that much is no distance to scroll.
         nearBottom: isNearBottom(el, (stripOnlyApproval && el.querySelector('[data-approval-actions]')) || holdActions() ? stripHeight() : 0),
@@ -1815,10 +1816,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
         scrollTop: el.scrollTop,
         lastScrollTop: lastScrollTopRef.current,
         user: userScrolling(),
-        resized: !!lastBoxRef.current && boxOf(el) !== lastBoxRef.current && !jumpEndRef.current,
+        resized: boxRef.current.settling() && !jumpEndRef.current,
       });
       lastScrollTopRef.current = el.scrollTop;
-      lastBoxRef.current = boxOf(el);
       // A scroll event at the very position the place was taken at is one the chat made itself (33k's restore, a
       // hold) arriving late: rows that settled since must still be held against that place, not baked into a new one.
       const p = placeRef.current;
@@ -2000,7 +2000,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const el = scrollRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(() => {
-      lastBoxRef.current = boxOf(el);
+      boxRef.current.saw(boxOf(el));
       if (stickRef.current) keepFollowing();
       else holdPlace();
       checkApprovalVisible();
