@@ -778,6 +778,9 @@ async fn a_push_kwant_sent_before_a_restart_is_asked_about() {
     let answer = w.ask_in("sent", PUSH, Arc::new(FixedApprover(true))).await;
     assert_eq!(answer["behavior"], "allow", "{answer}");
     assert_eq!(w.on_github("main").as_deref(), Some(w.sha.as_str()), "it went");
+    // The review was a turn of its own, whose record goes a moment after its answer
+    let raw = sqlx::SqlitePool::connect(&format!("sqlite://{}", w.env.tmp.path().join("data").join("kwnt.db").display())).await.unwrap();
+    wait_for("the review's record to go", || async { sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM running_turns").fetch_one(&raw).await.unwrap() == 1 }).await;
     assert_eq!(kwnt::server::routes::interrupt_running_turns(&w.env.state).await, 1);
     assert!(w.env.state.db.list_parked().await.unwrap().is_empty(), "not continued");
     let note = messages(&w.env, &w.env.a).await.into_iter().rfind(|m| m.sender_role == "system").expect("a note");
