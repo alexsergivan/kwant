@@ -174,59 +174,6 @@ fn awaiting_since<'a>(
     (card || asks(last_bot, members)).then_some((Awaiting { kwant: k, question_id: None, card, from }, last_bot.created_at))
 }
 
-/// What bots other than the asker said in a chat after a card ([`others_since`]).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Others {
-    /// One of them asked the person something: a bare "Yes" may be the answer to that.
-    pub asked: bool,
-    /// Words of the person left the card open (`server::stage_engine::KEPT_KEY`) and one of them spoke
-    /// after that: what comes next may be about what it said, however much was written in between.
-    pub went_on: bool,
-}
-
-/// What bots other than the one that asked `card` said after it. `page`: the chat's messages before the
-/// person's new one, oldest first. Only the order of the messages says what came after the card, as
-/// their times are whole seconds; its time counts when it isn't on the page.
-pub fn others_since(page: &[Message], card: &Question, members: &[Kwant]) -> Others {
-    let at = match page.iter().position(|m| card.message_id.as_deref() == Some(m.id.as_str())) {
-        Some(i) => i + 1,
-        None => page.iter().position(|m| m.created_at.is_none_or(|t| t.timestamp() >= card.created_at.timestamp())).unwrap_or(page.len()),
-    };
-    let tail = &page[at..];
-    let other = |m: &Message| m.sender_role == "kwant" && speaker(members, &m.sender_id).is_none_or(|k| k.id != card.kwant_id);
-    let kept = |m: &Message| crate::drivers::from_person(m) && meta_of(m)[crate::server::stage_engine::KEPT_KEY] == card.id.as_str();
-    Others {
-        asked: tail.iter().any(|m| other(m) && waits_for_a_word(m, members)),
-        went_on: tail.iter().skip_while(|m| !kept(m)).any(other),
-    }
-}
-
-/// Whether `m` ends with something a bare "Yes" can answer: any question in its last two paragraphs, as
-/// the choices or a reason may stand under it, or a last line that offers something ("say yes and I'll
-/// ...", "let me know if ..."). A `Done:` line doesn't count as the end. Not a card that is answered
-/// already, and not a question to a teammate.
-fn waits_for_a_word(m: &Message, members: &[Kwant]) -> bool {
-    const OFFERS: [&str; 8] =
-        ["let me know if", "let me know whether", "if you want", "if you'd like", "if you’d like", "if you like", "say the word", "please confirm"];
-    let meta = meta_of(m);
-    if meta["kind"] == "ask_user" && meta["status"] != "open" {
-        return false;
-    }
-    let done = |l: &str| l.trim_start_matches('*').to_lowercase().starts_with("done:");
-    let to_a_teammate = |l: &str| members.iter().any(|k| crate::router::handoff_targets(l, &[k.name.as_str()]).contains(&0));
-    let (mut paragraphs, mut between) = (0, true);
-    let mut end = m.text.lines().rev().map(str::trim).filter(|l| !done(l)).take_while(|l| {
-        paragraphs += usize::from(between && !l.is_empty());
-        between = l.is_empty();
-        paragraphs <= 2
-    });
-    let Some(last) = end.find(|l| !l.is_empty()) else { return false };
-    // "Yes, the tests are green." answers, "Say yes and I'll ..." asks
-    let says_yes = last.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).skip(1).any(|w| w.eq_ignore_ascii_case("yes"));
-    let offers = (says_yes || has_phrase(last, &OFFERS)) && !to_a_teammate(last);
-    offers || std::iter::once(last).chain(end).any(|l| !questions(l).is_empty() && !to_a_teammate(l))
-}
-
 /// Whether a plain-text ask should give way to the router's pick: the router named another bot
 /// on a clear match (a role's words, a bot's name, Laya's confident pick, or a message like one
 /// the person already sent to that bot). A greeting, a
@@ -448,38 +395,6 @@ mod tests {
         assert_eq!(awaiting_answer(&chat(asked.clone()), &newer, &m).map(|a| a.kwant.id.as_str()), Some("Analyst"));
         let closed = [question(5, "Architect", "answered")];
         assert_eq!(awaiting_answer(&chat(asked), &closed, &m), None);
-    }
-
-    /// a-plans-ok-is-only-an-ok: what another bot said after a card, by the order of the messages.
-    #[test]
-    fn another_bots_question_after_a_card_counts_until_it_is_no_question() {
-        let m = members();
-        let mut q = question(10, "Architect", "open");
-        q.message_id = Some("m10".into());
-        let card = msg(10, "kwant", "Architect", "The plan is ready.");
-        let asked = |who: &str, text: &str| others_since(&[card.clone(), msg(10, "kwant", who, text)], &q, &m).asked;
-        for text in ["Shall I delete the old branch?", "On 8080. Anything else?", "Delete it?\nDone: checked.", "Say yes and I'll delete it.",
-            "Let me know if you want me to delete it.", "If you’d like, I can delete it too.", "Shall I delete it?\n\nIt has 3 commits.\n\nDone: checked.",
-            "Shall I delete it?\n- Delete it\n- Keep it",
-        ] {
-            assert!(asked("Community", text), "{text}");
-            assert!(!asked("Architect", text), "the bot that asked: {text}");
-        }
-        for text in ["Noted.", "Yes, the tests are green.", "Why did it fail?\n\nThe port was taken.\n\nIt works now.", "@Analyst can you check the docs?"] {
-            assert!(!asked("Community", text), "{text}");
-        }
-        let before = [msg(10, "kwant", "Community", "Shall I delete it?"), card.clone()];
-        assert_eq!(others_since(&before, &q, &m), Others::default(), "the same second, but before the card");
-        let mut answered = msg(11, "kwant", "Community", "Which week?");
-        answered.meta = Some(r#"{"kind":"ask_user","status":"answered"}"#.into());
-        assert!(!others_since(&[card.clone(), answered], &q, &m).asked, "a card that is answered already");
-        let mut kept = msg(12, "user", "user", "what does step 3 mean?");
-        kept.meta = Some(r#"{"kept_card":"q10"}"#.into());
-        let on = |who: &str| others_since(&[card.clone(), kept.clone(), msg(13, "kwant", who, "The export.")], &q, &m);
-        assert_eq!(on("Community"), Others { asked: false, went_on: true });
-        assert_eq!(on("Architect"), Others::default());
-        let more = [card.clone(), kept.clone(), msg(13, "kwant", "Community", "The export."), msg(14, "user", "user", "thanks")];
-        assert!(others_since(&more, &q, &m).went_on, "also once the person wrote again");
     }
 
     /// Two bots asked, the lead gathered both into one list: the answer goes to the lead,
