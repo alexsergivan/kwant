@@ -681,9 +681,8 @@ async fn a_frame_that_is_not_kwants_own_gets_nothing() {
             }
         }
         assert!(env.state.db.last_move_out(&space).await.unwrap().is_none(), "{require:?}: no handler was reached, so nothing was written");
-        // kwant's own frame, a tab from another website (a sign-in coming back), a fetch, and a caller
-        // that is no browser go on as before
-        for sent in [&OWN_FRAME[..], &[("sec-fetch-dest", "document"), ("sec-fetch-site", "cross-site")], &[("sec-fetch-dest", "empty")], &[]] {
+        // kwant's own frame, a typed address, a fetch, and a caller that is no browser go on as before
+        for sent in [&OWN_FRAME[..], &[("sec-fetch-dest", "document"), ("sec-fetch-site", "none")], &[("sec-fetch-dest", "empty")], &[]] {
             let (s, _, _) = fetch(&env, "/api/settings", sent).await;
             assert_eq!(s, StatusCode::OK, "{require:?} {sent:?}");
         }
