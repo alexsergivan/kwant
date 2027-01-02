@@ -2887,6 +2887,17 @@ mod tests {
                 "awk '/x.*y/ {print > \"out.txt\"}' a.json",
                 "sed 's/foo .* bar/ > /' a.json",
                 "git apply <<'EOF'\n--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-re.sub('.*', a)\n+re.sub('.*?', b)\nEOF",
+                "python3 - <<'EOF'\nimport re, subprocess\ns = open('a.json').read()\ns = re.sub('name: .*\\n', '', s)\nopen('a.json', 'w').write(s)\nsubprocess.run(['git', 'diff'])\nEOF",
+                "python3 - <<'EOF'\nimport re, subprocess\ns = open('a.json').read()\ns = re.sub(r'rm .*\\n', '', s)\nopen('a.json', 'w').write(s)\nsubprocess.run(['git', 'diff'])\nEOF",
+                "python3 - <<'EOF'\nimport re, subprocess\ns = open('a.json').read()\ns = re.sub(r'color: .*!important', '', s)\nopen('a.json', 'w').write(s)\nsubprocess.run(['git', 'diff'])\nEOF",
+                "python3 - <<'EOF'\nimport re, subprocess\ns = open('a.json').read()\ns = re.sub(r'user=.* id=1', '', s)\nopen('a.json', 'w').write(s)\nsubprocess.run(['git', 'diff'])\nEOF",
+                "python3 - <<'EOF'\nimport re, subprocess\ns = open('a.json').read()\nopen('.gitignore', 'a').write('.claude\\n')\nopen('a.json', 'w').write(s)\nsubprocess.run(['git', 'diff'])\nEOF",
+                "sed 's/echo .* world/hello/' a.json",
+                "sed 's/name: .* w/x/' example.txt",
+                "sed 's/x .* w/{error}/' a.json",
+                "sed 's/x .* w/$error/' a.json",
+                "sed 's/x .* w/!error/' a.json",
+                "sed -E 's/image: .* #(web|api)/image: ${env}/' a.yml",
             ],
         );
     }
@@ -2962,6 +2973,62 @@ mod tests {
                 "ruby -e '%w[.* *.bak].each { |g| Dir.glob(g) { |f| File.rename(f, f + \"x\") } }'",
                 "php -r 'mkdir(\"q\"); $p = proc_open(\"rm -rf .*\", [], $x); proc_close($p);'",
                 "deno eval 'Deno.writeTextFileSync(\"z\",\"\"); new Deno.Command(\"sh\",{args:[\"-c\",\"rm -rf .*\"]}).outputSync()'",
+            ],
+            &[],
+        );
+    }
+
+    #[test]
+    fn more_commands_that_change_them_count() {
+        judged(
+            &[
+                // A written-out line end or tab behind it
+                "python3 - <<'EOF'\nimport subprocess\nopen('r.sh', 'w').write('rm -rf .*\\n')\nsubprocess.run(['sh', 'r.sh'])\nEOF",
+                "python3 - <<'EOF'\nimport subprocess\nopen('r.sh', 'w').write('cd .\\nrm -rf .*\\necho ok\\n')\nsubprocess.run(['sh', 'r.sh'])\nEOF",
+                "python3 - <<'EOF'\nimport subprocess\nopen('r.sh', 'w').write('rm -rf .*\\t2>x\\n')\nsubprocess.run(['sh', 'r.sh'])\nEOF",
+                "python3 - <<'EOF'\nimport subprocess\nopen('r.sh', 'w').write('rm -rf .claude\\n')\nsubprocess.run(['sh', 'r.sh'])\nEOF",
+                "python3 -c \"import os; os.system('rm -rf .*\\n')\"",
+                "awk 'BEGIN {print \"rm -rf .*\\n\" | \"sh\"}'",
+                // The next line is a command of its own, not one more word of this one
+                "python3 - <<'EOF'\nimport os\nos.system('cp a.json .claude/skills/\\nls')\nEOF",
+                "python3 - <<'EOF'\nimport os\nos.system('cp a.json .claude/settings.json\\necho ok')\nEOF",
+                // `sh -c 'code' name`: `$0` is the name
+                "printf '.*\\n' | xargs sh -c 'rm -rf $0'",
+                "sh -c 'rm -rf \"$0\"' .claude",
+                // ruby's words for deleting
+                "ruby -rfileutils -e 'FileUtils.rm_rf(Dir[\".*\"])'",
+                "ruby -rfileutils -e 'include FileUtils; rm_rf Dir[\".*\"]'",
+                "ruby -rfileutils -e 'FileUtils.rm_r(Dir[\".c*\"])'",
+                "ruby -rfileutils -e 'FileUtils.rm_f(Dir[\".*\"])'",
+                "ruby -rfileutils -e 'Dir[\".c*\"].each { |d| FileUtils.remove_dir(d) if File.directory?(d) }'",
+                "ruby -rfileutils -e 'Dir[\".c*\"].each { |d| FileUtils.remove_entry(d) }'",
+                // Text for a shell, started by code
+                "python3 - <<'EOF'\nimport subprocess\nopen('z', 'w').write('')\nc = 'X=.*[[:alpha:]]; rm -rf $X'\nsubprocess.run(['bash', '-c', c])\nEOF",
+                "python3 - <<'EOF'\nimport subprocess\nopen('z', 'w').write('')\nc = 'X=.* || true; rm -rf $X'\nsubprocess.run(['bash', '-c', c])\nEOF",
+                "python3 - <<'EOF'\nimport subprocess\nopen('z', 'w').write('')\nc = 'X=.* # all\\nrm -rf $X'\nsubprocess.run(['bash', '-c', c])\nEOF",
+                "python3 - <<'EOF'\nimport subprocess\nopen('z', 'w').write('')\nc = 'for f in $(ls -A); do case $f in (.*) rm -rf $f;; esac; done'\nsubprocess.run(['bash', '-c', c])\nEOF",
+                "python3 - <<'EOF'\nimport subprocess\nopen('z', 'w').write('')\nc = 'for f in $(ls -A); do case $f in x|.*) rm -rf $f;; esac; done'\nsubprocess.run(['bash', '-c', c])\nEOF",
+                // perl's other quotes and its `<…>`
+                "perl -e 'mkdir \"q\"; system q!rm -rf .*!'",
+                "perl -e 'mkdir \"q\"; open F,q{rm -rf .*|}; <F>'",
+                "perl -e 'mkdir \"q\"; open F,q{|rm -rf .*}; close F'",
+                "perl -e 'mkdir \"q\"; open(F,q(rm -rf .*|)); <F>'",
+                "perl -e 'mkdir \"q\"; open(F,q(|rm -rf .*)); close F'",
+                "perl -e 'chmod 0700,glob\".*\"'",
+                "perl -e 'rename $_,\"old$$\" foreach<.*>'",
+                "perl -e 'my @f=sort<.*>; rename $_,\"old$$\" for @f'",
+                "perl -e 'rename $_,\"old$$\" for <x .*>'",
+                "perl -e 'rename $_,\"old$$\" foreach <x .*>'",
+                "perl -e 'unlink <x .*>'",
+                // ruby's pipeline
+                "ruby -ropen3 -e 'Dir.mkdir(\"q\"); Open3.pipeline(\"rm -rf .*\")'",
+                // sed's `e` behind anything, or first
+                "sed '$erm -rf .* >/dev/null' a.json",
+                "sed '1{erm -rf .* >/dev/null\n}' a.json",
+                "sed '1!d;erm -rf .* >/dev/null' a.json",
+                "sed '2!erm -rf .* >/dev/null' a.json",
+                "sed 'erm -rf .* >/dev/null' a.json",
+                "ex='e rm'; sed \"1$ex -rf .* >/dev/null\" a.json",
             ],
             &[],
         );
