@@ -1,0 +1,56 @@
+{
+  "version": "0.12.52",
+  "date": "2027-01-02",
+  "highlights": [
+    {
+      "id": "look-at-a-bots-web-page",
+      "title": "Look at a bot's web page",
+      "icon": "browser",
+      "text": "When a bot shares a web page as a file, press View page on its card and the page opens inside kwant. Buttons, outside links and online pictures are off, and a border says who shared it.",
+      "image": "look-at-a-bots-web-page.webp",
+      "open": null
+    },
+    {
+      "id": "know-when-memory-ran-out",
+      "title": "Know when memory ran out",
+      "icon": "answer",
+      "text": "On Linux, if kwant probably restarted because the computer ran out of memory, the chat tells you. If it runs out while a Claude bot's command runs, the bot is asked to start fewer programs at once.",
+      "image": "know-when-memory-ran-out.webp",
+      "open": null
+    }
+  ],
+  "fixes": [
+    {
+      "text": "In Chrome and Edge, a quick click on a button in a chat no longer gets lost or hits the one next to it.",
+      "area": "chat"
+    },
+    {
+      "text": "When kwant itself asks you something, like whether to go ahead with a plan, only you can dismiss it.",
+      "area": "chat"
+    },
+    {
+      "text": "Codex bots use the apps you connect in kwant. Apps connected only in ChatGPT, and Codex's plugins, are off.",
+      "area": "bots"
+    },
+    {
+      "text": "While a teammate works with the answer you gave, the team's lead doesn't ask you for the same thing again.",
+      "area": "bots"
+    },
+    {
+      "text": "When a step waits for your OK, a routine that runs in the same chat doesn't count as your answer.",
+      "area": "bots"
+    },
+    {
+      "text": "Before a bot clicks on a page, kwant looks more carefully and asks you first when the click may be a payment.",
+      "area": "bots"
+    },
+    {
+      "text": "A message that waits for you to sign in again still gets its answer when a routine runs in that chat first.",
+      "area": "models"
+    },
+    {
+      "text": "If a link to a file in kwant doesn't open from another website, paste its address into the address bar.",
+      "area": "results"
+    }
+  ]
+}
