@@ -2212,20 +2212,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   // Jump to a search hit: open its folded discussion if needed, then centre and flash it.
   // Runs after the auto-scroll above, so it wins.
-  const [flashId, setFlashId] = useState<string | null>(null);
+  // One value holds the ring that is asked for or drawn, and each request makes a new one: a request that lands in the same
+  // update as the end of another is never lost, also when it is for the same message.
+  const [flash, setFlash] = useState<{ id: string; kind: 'search' | 'quote' | 'ask'; on: boolean } | null>(null);
+  const flashId = flash?.on ? flash.id : null;
   // A search hit glows amber for 2.4 s; the original of a reply quote gets a violet ring for 1.6 s.
   // 22i: a Needs-attention landing ('ask') is the same amber flash as search, tagged so tests tell them apart.
-  const [flashKind, setFlashKind] = useState<'search' | 'quote' | 'ask'>('search');
+  const flashKind = flash?.on ? flash.kind : 'search';
   // 30n: a second "Go to the approval" (or search hit) on what is already flashing restarts the ring and its 2.4 s;
   // 30q: so does a second quote jump (1.6 s). Clear the flash, then set it again. Setting the same id again would
   // change nothing. The second step waits for the cleared flash to commit, then two frames, so the browser draws a frame without
   // kw-flash and the CSS animation starts over (rAFs queued at once can both run before React commits the null).
-  const [flashNext, setFlashNext] = useState<string | null>(null);
-  const restartFlash = (id: string, kind: 'search' | 'quote' | 'ask') => {
-    setFlashId(null);
-    setFlashKind(kind);
-    setFlashNext(id);
-  };
+  const restartFlash = (id: string, kind: 'search' | 'quote' | 'ask') => setFlash({ id, kind, on: false });
   // B2c: a Tools log row shows the reply that made the call, the way a search hit does
   const jumpToToolReply = (id: string) => {
     const el = scrollRef.current?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(id)}"]`);
@@ -2234,15 +2232,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
     restartFlash(id, 'search');
   };
   useEffect(() => {
-    if (!flashNext) return;
+    if (!flash || flash.on) return;
     let f = requestAnimationFrame(() => {
-      f = requestAnimationFrame(() => {
-        setFlashId(flashNext);
-        setFlashNext(null);
-      });
+      f = requestAnimationFrame(() => setFlash((now) => (now === flash ? { ...flash, on: true } : now)));
     });
     return () => cancelAnimationFrame(f);
-  }, [flashNext]);
+  }, [flash]);
   // An answer given on a question card has no row of its own (14c), so a jump to it lands on that card.
   const landingId = (id: string) => (renderQuestion ? answerCardId(messages, id) : id);
   useEffect(() => {
@@ -2276,10 +2271,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
     onHighlightDone?.();
   }, [highlightMessageId, highlightRing, messages, openThoughts, onHighlightDone, pendingApprovals]);
   useEffect(() => {
-    if (!flashId) return;
-    const t = setTimeout(() => setFlashId(null), flashKind === 'quote' ? 1600 : 2400);
+    if (!flash?.on) return;
+    const t = setTimeout(() => setFlash((now) => (now === flash ? null : now)), flash.kind === 'quote' ? 1600 : 2400);
     return () => clearTimeout(t);
-  }, [flashId, flashKind]);
+  }, [flash]);
 
   // Reply: the bot message the next send answers. Cleared on send and when the chat changes.
   const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
