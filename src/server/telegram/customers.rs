@@ -334,13 +334,21 @@ fn from_a_customer(msg: &Value) -> Option<i64> {
     (private && !from_bot && !forwarded && !other_sender && chat_id == from_id).then_some(chat_id)
 }
 
+/// What a customer without a first name is saved as.
+const NO_NAME: &str = "Customer";
+
+/// The customer in a sentence: their first name, or "this customer" when Telegram gave none.
+fn called(first_name: &str) -> &str {
+    if first_name == NO_NAME { "this customer" } else { first_name }
+}
+
 /// The customer's first name, safe to show and to name a thread with.
 fn first_name(msg: &Value) -> String {
     let raw = msg["from"]["first_name"].as_str().unwrap_or_default();
     let clean: String = raw.chars().filter(|c| !c.is_control()).take(MAX_NAME_CHARS).collect();
     let clean = clean.trim();
     if clean.is_empty() {
-        "Customer".into()
+        NO_NAME.into()
     } else {
         clean.to_string()
     }
@@ -490,14 +498,20 @@ async fn run_turn(state: &AppState, runner: &Arc<CustomerRunner>, chat_id: i64, 
         sender_id: format!("{SOURCE}:{chat_id}"),
         meta: json!({"source": SOURCE, "from_customer": chat.first_name, "customer_chat_id": chat_id}),
         texts: &batch,
+        // The person first sees them when the turn saves them
+        replied_already: false,
         note: customer_note(&chat.first_name, &never),
         opts: customer_opts,
         extra_meta: json!({"customer_chat_id": chat_id, "customer_reply": true}),
     };
-    let Some((_job, result)) = crate::server::outsider_turns::run_outsider_turn(state, turn).await else { return };
+    let Some((_job, answers, result)) = crate::server::outsider_turns::run_outsider_turn(state, turn).await else { return };
     // The customer may have sent /stop while the bot worked
     let Ok(Some(chat)) = state.db.customer_chat(space, chat_id).await else { return };
     if chat.stopped_at.is_some() {
+        return;
+    }
+    // The person may have replied meanwhile
+    if crate::server::outsider_turns::held_back(state, &kwant, &chat.thread_id, called(&chat.first_name), Some(&answers), &result).await {
         return;
     }
     deliver(state, runner, &chat, &kwant, result).await;
@@ -555,15 +569,15 @@ pub(in crate::server) async fn no_answer(state: &AppState, kwant: &Kwant, thread
 /// late-approval-reaches-outsider: a customer turn resumed after a late Allow or a Retry
 /// ([`crate::server::outsider_turns::deliver_resumed`]) reaches the customer the way
 /// [`run_turn`]'s does. Nothing when customer chats aren't running, or the chat is gone or
-/// stopped.
-pub(in crate::server) async fn deliver_resumed(state: &AppState, kwant: &Kwant, thread_id: &str, result: Result<String, String>) {
+/// stopped, or the person has replied since `answers`, the message it answers.
+pub(in crate::server) async fn deliver_resumed(state: &AppState, kwant: &Kwant, thread_id: &str, answers: Option<&str>, result: Result<String, String>) {
     let Some(runner) = runner(state, &kwant.space_id) else {
         tracing::info!(kwant = %kwant.id, "a resumed customer turn's reply: customer chats aren't running, so it stays in the thread");
         return;
     };
     let chats = state.db.customer_chats(&runner.space).await.unwrap_or_default();
     let Some(chat) = chats.into_iter().find(|c| c.thread_id == thread_id && c.kwant_id == kwant.id) else { return };
-    if chat.stopped_at.is_some() {
+    if chat.stopped_at.is_some() || crate::server::outsider_turns::held_back(state, kwant, thread_id, called(&chat.first_name), answers, &result).await {
         return;
     }
     deliver(state, &runner, &chat, kwant, result).await;
@@ -574,6 +588,14 @@ pub(in crate::server) async fn deliver_resumed(state: &AppState, kwant: &Kwant, 
 pub(in crate::server) async fn handed_over_since(state: &AppState, kwant: &Kwant, thread_id: &str, since: chrono::DateTime<chrono::Utc>) -> bool {
     let chats = state.db.customer_chats(&kwant.space_id).await.unwrap_or_default();
     chats.iter().any(|c| c.thread_id == thread_id && c.handoff_at.is_some_and(|at| at >= since))
+}
+
+/// Whether the customer of this thread wrote again after `message`, one of theirs, also when no
+/// turn has taken it yet. In whole seconds, as messages are saved: `message` itself never counts.
+pub(in crate::server) async fn wrote_since(state: &AppState, thread_id: &str, message: &str) -> bool {
+    let Ok(Some(saved)) = state.db.get_message(message).await else { return false };
+    let last = state.db.customers_last_message_at(thread_id).await.ok().flatten();
+    last.zip(saved.created_at).is_some_and(|(last, saved)| last.timestamp() > saved.timestamp())
 }
 
 /// late-approval-reaches-outsider: the note a resumed customer turn's prompt ends with, the one
@@ -1031,5 +1053,6 @@ mod tests {
     fn names_are_cleaned() {
         assert_eq!(first_name(&json!({"from": {"first_name": " An\u{0007}n "}})), "Ann");
         assert_eq!(first_name(&json!({"from": {}})), "Customer");
+        assert_eq!((called(&first_name(&json!({"from": {}}))), called("Ann")), ("this customer", "Ann"));
     }
 }
