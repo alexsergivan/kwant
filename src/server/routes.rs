@@ -3720,7 +3720,6 @@ pub(super) async fn turn_once(
         resumed: Some(opts.resumed_after_restart),
         browser_step: None,
         marks: opts.marks(),
-        held: None,
     };
     if scope.state.db.add_running_turn(&running).await.is_ok() {
         ended.running_row = Some(scope.state.db.clone());

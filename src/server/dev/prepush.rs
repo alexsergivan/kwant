@@ -1099,12 +1099,6 @@ pub fn call_has_push(server: &str, tool: &str, args: &Value, folder: Option<&Pat
     shell || !mcp_writes(tool, args).is_empty()
 }
 
-/// Whether the pre-push gate looks at this call at all: it has a push in it ([`call_has_push`]) and
-/// the bot's space has Dev mode on. Such a call can wait minutes for its card.
-pub async fn looks_at(state: &AppState, kwant_id: &str, server: &str, tool: &str, args: &Value, folder: Option<&Path>) -> bool {
-    state.db.any_dev_mode_on() && call_has_push(server, tool, args, folder) && super::floor::ctx_for_kwant(&state.db, kwant_id, None).await.is_some()
-}
-
 impl From<String> for Held {
     fn from(text: String) -> Self {
         Held { text, checking: None }
@@ -1250,13 +1244,6 @@ pub const HOLD_LIMIT: Duration = Duration::from_secs(4 * 60);
 const HOLD_TICK: Duration = Duration::from_secs(2);
 /// What a held push call gets when its turn ends while it waits for the card.
 pub const TURN_ENDED_TEXT: &str = "The turn ended before kwant finished checking this push. Nothing was pushed.";
-/// What a checked push gets when kwant can't note that it goes now
-/// ([`crate::db::Database::let_go_running_call`]).
-pub const NOT_NOTED_TEXT: &str =
-    "kwant checked this push, but couldn't save a note that it goes now, so it didn't let it go. Nothing was pushed. Run the same push again in a minute.";
-/// The same when the reply's record is gone: another start of kwant took it and goes on with the reply.
-pub const RECORD_GONE_TEXT: &str =
-    "kwant checked this push, but didn't let it go: kwant was started again meanwhile, or this chat was deleted. Nothing was pushed. Don't push it again in this reply.";
 
 /// prepush-friction c (Dec 16 live watch: ~30 of 52 "Blocked before push" steps were bots polling
 /// a card still `checking`): runs `check` (a [`check_command_held`] or [`check_mcp_held`]) and,

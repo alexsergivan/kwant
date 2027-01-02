@@ -8,9 +8,7 @@
 //! see [`outward`]) isn't continued at all: kwant asks the person instead ([`outward_line`]), with
 //! no Retry, since Retry would resend the whole request and could do it twice. The same goes for a
 //! browser step that may reach outside and that the browser hadn't answered, or answered "busy"
-//! ([`crate::db::continuity::RunningTurn::browser_step`]). A push that kwant itself was still holding
-//! for its pre-push check ([`crate::db::continuity::RunningTurn::held`]) never ran, so it is neither:
-//! the reply continues, and the bot is told to run it again when it is ready.
+//! ([`crate::db::continuity::RunningTurn::browser_step`]).
 //!
 //! Bounded: the continuation is itself marked ([`crate::db::continuity::RunningTurn::resumed`]),
 //! so a second restart asks the person instead (the notice with Retry and a Needs-you item). A
@@ -23,7 +21,6 @@ use crate::drivers::RuntimeEvent;
 use crate::server::tool_words;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
 
 /// Steps kept per turn (the newest).
 pub const MAX_STEPS: usize = 12;
@@ -184,7 +181,7 @@ fn checks_out(rest: &[&str]) -> bool {
 /// ([`RunningTurn::browser_step`]) counts too, also when the engine never reported it or
 /// reported it finished: the browser was busy, so nobody knows whether it went out.
 pub fn cut_off_outward(t: &RunningTurn) -> Option<Step> {
-    let reported = open_steps(t).0.into_iter().rev().find(|s| outward(&s.name, &s.args));
+    let reported = steps_of(t).into_iter().rev().find(|s| !s.done && outward(&s.name, &s.args));
     reported.or_else(|| browser_step(t))
 }
 
@@ -206,13 +203,6 @@ pub fn outward_line(t: &RunningTurn, step: &Step) -> String {
 
 fn steps_of(t: &RunningTurn) -> Vec<Step> {
     t.steps.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default()
-}
-
-/// The steps a restart cut off: those that may have run, and those that never did, because kwant was
-/// still holding them ([`RunningTurn::held`]).
-fn open_steps(t: &RunningTurn) -> (Vec<Step>, Vec<Step>) {
-    let held: HashMap<String, bool> = t.held.as_deref().and_then(|h| serde_json::from_str(h).ok()).unwrap_or_default();
-    steps_of(t).into_iter().filter(|s| !s.done).partition(|s| held.get(&s.id) != Some(&true))
 }
 
 fn step_line(s: &Step) -> String {
@@ -251,14 +241,7 @@ pub fn prompt(t: &RunningTurn) -> Option<String> {
             done_acting.join("; ")
         ));
     }
-    let (cut_off, never_ran) = open_steps(t);
-    for s in &never_ran {
-        note.push_str(&format!(
-            "\n- The step {} never ran: kwnt was still checking that push when it restarted, so nothing was pushed. Run it again when you are ready to push.",
-            step_line(s)
-        ));
-    }
-    for s in &cut_off {
+    for s in steps.iter().filter(|s| !s.done) {
         if s.read_only {
             note.push_str(&format!(
                 "\n- The step {} was cut off mid-call. It only reads, so run it again if you still need it.",
@@ -278,10 +261,10 @@ pub fn prompt(t: &RunningTurn) -> Option<String> {
 }
 
 fn cut_off(t: &RunningTurn) -> Option<Step> {
-    open_steps(t).0.pop()
+    steps_of(t).into_iter().rev().find(|s| !s.done)
 }
 
-/// The step that was cut off mid-call (its raw name, for the note's meta); never one that didn't run.
+/// The step that was cut off mid-call (its raw name, for the note's meta).
 pub fn cut_off_step(t: &RunningTurn) -> Option<String> {
     cut_off(t).map(|s| s.name)
 }
@@ -570,55 +553,5 @@ mod tests {
         let p = prompt(&turn(&[step("Bash", true), step("WebFetch", false)], None)).unwrap();
         assert!(p.contains("These steps finished before the restart and may have changed something: `Bash` with {\"x\":1}"), "{p}");
         assert!(p.contains("The step `WebFetch` with {\"x\":1} was cut off mid-call."), "{p}");
-    }
-
-    fn push(id: &str) -> Step {
-        Step { id: id.into(), args: r#"{"command":"git push origin widgets"}"#.into(), ..step("Bash", false) }
-    }
-
-    fn held(marks: &str, steps: &[Step]) -> RunningTurn {
-        RunningTurn { held: Some(marks.into()), ..turn(steps, None) }
-    }
-
-    /// A push kwant was still checking never ran: the reply goes on, and the bot hears that first.
-    #[test]
-    fn a_push_kwant_still_held_never_ran() {
-        let looks = [step("mcp__browser__agent_browser_open", false), step("mcp__browser__agent_browser_screenshot", false)];
-        let t = held(r#"{"p1":true}"#, &[push("p1")]);
-        let p = prompt(&t).unwrap();
-        assert!(p.contains("The step `Bash` with {\"command\":\"git push origin widgets\"} never ran:"), "{p}");
-        assert!(!p.contains("may or may not have taken effect"), "{p}");
-        assert_eq!(note_text(&t), "kwant restarted while Ben was replying, so Ben is continuing it now.");
-        assert_eq!(note_meta(&t)["cut_off_step"], Value::Null);
-
-        // The steps beside it read as they do without it
-        let beside = held(r#"{"p1":true}"#, &[push("p1"), looks[0].clone(), looks[1].clone()]);
-        let alone = turn(&looks, None);
-        assert_eq!(note_text(&beside), note_text(&alone));
-        assert_eq!(note_meta(&beside)["cut_off_step"], note_meta(&alone)["cut_off_step"]);
-        let with = prompt(&beside).unwrap();
-        assert_eq!(with.lines().filter(|l| !l.contains("never ran")).collect::<Vec<_>>(), prompt(&alone).unwrap().lines().collect::<Vec<_>>());
-
-        // A second restart: the ordinary notice, since nothing went out
-        let again = RunningTurn { resumed: Some(true), ..t };
-        assert!(prompt(&again).is_none() && cut_off_outward(&again).is_none());
-    }
-
-    /// Only a mark that says so counts, and only for its own call.
-    #[test]
-    fn a_push_that_may_have_gone_still_asks_the_person() {
-        for marks in [r#"{"p1":false}"#, r#"{"p2":true}"#, "{}", "", "not json", r#"["p1"]"#, r#"{"p1":"true"}"#] {
-            let t = held(marks, &[push("p1")]);
-            assert!(prompt(&t).is_none() && cut_off_outward(&t).is_some(), "{marks}");
-        }
-        // Beside a held one: another push, a send, the browser step saved with the reply
-        let t = held(r#"{"p1":false,"p2":true}"#, &[push("p1"), push("p2")]);
-        assert_eq!(cut_off_outward(&t).unwrap().id, "p1");
-        let t = held(r#"{"p1":true}"#, &[push("p1"), step("mcp__slack__send_message", false)]);
-        assert_eq!(cut_off_outward(&t).unwrap().name, "mcp__slack__send_message");
-        let click = json!({"id": "", "name": "browser_act", "args": r#"{"action":"click","text":"Send"}"#, "read_only": false, "done": false});
-        let t = RunningTurn { browser_step: Some(click.to_string()), ..held(r#"{"p1":true}"#, &[push("p1")]) };
-        assert_eq!(cut_off_outward(&t).unwrap().name, "browser_act");
-        assert!(prompt(&t).is_none());
     }
 }
