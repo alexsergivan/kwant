@@ -590,6 +590,11 @@ impl TurnRegistry {
         self.lock().jobs.values().any(|j| j.keys.iter().any(|k| k == key))
     }
 
+    /// Whether one job holds both keys.
+    pub fn has_job_with(&self, key: &str, other: &str) -> bool {
+        self.lock().jobs.values().any(|j| [key, other].iter().all(|wanted| j.keys.iter().any(|k| k == wanted)))
+    }
+
     /// Notes that the person's message (or answer) `key` is about to be saved. Hold it until the job
     /// of its turn has started: in between nothing else says that a turn is coming. Not a job, so
     /// Stop and everything that asks for a chat's jobs see what they saw before.
@@ -1904,6 +1909,18 @@ mod tests {
         assert!(pocket_awake.wanted(), "the hand-off still works");
         drop(hand_off);
         assert!(!pocket_awake.wanted(), "let go once the last job ended");
+    }
+
+    #[test]
+    fn two_keys_count_only_when_one_job_holds_both() {
+        let r = TurnRegistry::default();
+        let _message = r.start_job(["message", "thread"]);
+        let _lead = r.start_job(["chat", "hand-off"]);
+        assert!(!r.has_job_with("thread", "hand-off"), "two jobs, one each");
+        let answer = r.start_job(["hand-off", "thread", "question"]);
+        assert!(r.has_job_with("thread", "hand-off"));
+        drop(answer);
+        assert!(!r.has_job_with("thread", "hand-off"));
     }
 
     #[test]
