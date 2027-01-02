@@ -162,11 +162,12 @@ so git over ssh keeps working. Only the VM keeps sign-ins off the machine the bo
 **The Keychain is only half covered.** kwnt always stops Claude's file tools from reading the
 `~/Library/Keychains` files, and with `KWNT_MAC_SEATBELT=1` it stops shell commands reading them
 too. Claude keeps its sign-in in the Keychain itself ("Claude Code-credentials"), and a shell
-command reaches items through macOS's security service, not the files. That isn't proven safe:
-- On CI's Mac runner, a sandboxed `security find-generic-password` couldn't read the probe item
-  ("does not exist").
-- But that runner's keychain isn't a person's login or iCloud keychain, so this is untested on a
-  real Mac.
+command normally gets items with `security find-generic-password`:
+- On CI's Mac runner (macOS 15), that command can't read a test item in the login keychain from
+  inside the sandbox ("The specified item could not be found in the keychain"). kwnt's rule for the
+  `~/Library/Keychains` files is what stops it: in the same sandbox without kwnt's read rules, the
+  command gets the item.
+- Not tested: items in the iCloud keychain, other programs than `security`, and a person's own Mac.
 - Without Seatbelt (the default), a shell command you approve can still read Claude's
   "Claude Code-credentials" item.
 
@@ -174,8 +175,10 @@ command reaches items through macOS's security service, not the files. That isn'
 tests run on macOS; the real Claude Code reads kwnt's settings (its debug log reports the deny
 rules); sandbox-runtime, which Claude's Bash sandbox is built on, gets the same sections and has
 to block reads and writes of the denied places, still allow an ordinary home file, and block an
-unlisted domain; and the job reports whether a sandboxed `security find-generic-password` reads a
-test Keychain item. No Claude sign-in exists on CI, so no real turn runs there.
+unlisted domain, both through the sandbox's proxy and straight at the site's address; and the job
+reports whether a sandboxed `security find-generic-password` reads a test Keychain item. A command
+that never started in the sandbox doesn't count as blocked. In Claude an unlisted domain asks you
+instead; that needs a real turn, and no Claude sign-in exists on CI, so no real turn runs there.
 
 ## Who refreshes a sign-in
 
