@@ -139,7 +139,6 @@ rules in `payment_floor::page_reason`), so the bot's own words never decide:
   (`js.stripe.com`, Braintree, Adyen, Square, PayPal, … or a frame titled like "Secure card payment
   input frame"). A frame goes by the address it was given and, when a field fits in it, by the one
   it shows now.
-  A widget from another site counts by the frames in it too, as long as a person can see them.
   "Continue", "Next", "Finish" and "Submit" ask there; buttons starting "Cancel", "Back", "Edit",
   "Apply", "Add", … and clicks into the fields don't.
 - A submit button whose form posts to a checkout address (`action` or `formaction`).
