@@ -84,18 +84,22 @@ for (const w of [1440, 390]) {
 
 test('33q: kw-row-lazy skips far rows with content-visibility, only with scroll anchoring, and not while hovered, focused or flashing', () => {
   const css = fs.readFileSync(new URL('../src/styles/modern.css', import.meta.url), 'utf8');
-  const rule = /\.kw-row-lazy([^{]*)\{([^}]*)\}/.exec(css);
-  assert.ok(rule, 'modern.css has a .kw-row-lazy rule');
+  // The rule that skips rows, and the estimate every lazy row keeps, also while it isn't skipped (a-press-in-the-chat-is-never-lost)
+  const rule = /\.kw-row-lazy(:not[^{]*)\{([^}]*)\}/.exec(css);
+  const always = /:not\(\.kw-no-lazy\) > \.kw-row-lazy \{([^}]*)\}/.exec(css);
+  assert.ok(rule && always, 'modern.css has both .kw-row-lazy rules');
   // Without scroll anchoring (WebKit) rows drawn above the screen grow from the estimate and move what is on screen.
   const before = css.slice(0, rule.index);
   const open = before.lastIndexOf('@supports (overflow-anchor: auto) {');
-  assert.ok(open >= 0 && !before.slice(open).includes('}'), 'the rule sits inside @supports (overflow-anchor: auto)');
+  const inside = before.slice(open).replace(/\/\*[\s\S]*?\*\//g, '').replace(/[^{}]+\{[^{}]*\}/g, '');
+  assert.ok(open >= 0 && !inside.includes('}') && always.index > open && always.index < rule.index, 'both rules sit inside @supports (overflow-anchor: auto)');
   const [, sel, body] = rule;
   for (const not of [':not(:hover)', ':not(:focus-within)', ':not(.kw-flash)', ':not(.kw-flash-quote)']) {
     assert.ok(sel.includes(not), `the rule leaves out ${not}: containment would clip the row's menus and its flash ring`);
   }
   assert.match(body, /content-visibility:\s*auto/);
-  assert.match(body, /contain-intrinsic-size:\s*auto\s+\d+px/, 'rows remember their last real height (auto) after the first draw');
+  assert.match(always[1], /contain-intrinsic-size:\s*auto\s+\d+px/, 'rows remember their last real height (auto) after the first draw');
+  assert.doesNotMatch(body, /contain-intrinsic-size/, 'not switched off with the rest: the browser would forget the height');
 });
 
 test('33q: a smooth jump is not pulled back to the bottom by a row settling, and lands again on real heights when it ends', () => {
