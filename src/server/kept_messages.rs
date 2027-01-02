@@ -145,17 +145,18 @@ async fn give_up(state: &AppState, id: &str, from: &str, why: &str) -> Vec<Messa
 }
 
 /// Kept turn `p` waited too long: it is given up, and the person is asked to send it again when
-/// they still can and haven't moved on. While that can't be told, `p` stays kept and the next pass
-/// looks again: giving it up now would lose it without a word.
+/// they still can and haven't moved on.
 async fn too_late(state: &AppState, p: &ParkedTurn) {
     // Read before the card changes: `moved_on` finds what came since by what the card says
-    let Ok(ask) = still_theirs_to_send(state, p).await else { return };
-    // A message that joined `p` since it was listed started its time again, so both wait on
-    if !state.db.drop_late_message(p).await.unwrap_or(false) {
-        return;
-    }
-    tracing::info!(parked = %p.id, "a kept message waited too long");
-    let cards = mark(state, &p.id, None).await;
+    let ask = match state.db.get_kwant(&p.kwant_id).await {
+        Ok(Some(kwant)) => {
+            matches!(place_gone(state, p, Some(&kwant)).await, Ok(false))
+                && matches!(moved_on(state, p).await, Ok(None))
+                && matches!(state.db.space_moved_to(&SpaceId::new(&kwant.space_id)).await, Ok(None))
+        }
+        _ => false,
+    };
+    let cards = give_up(state, &p.id, SIGNED_OUT, "it waited too long").await;
     let Some(card) = cards.iter().max_by_key(|m| m.created_at).filter(|_| ask) else { return };
     let place = stopped::Place {
         kwant_id: p.kwant_id.clone(),
@@ -166,18 +167,6 @@ async fn too_late(state: &AppState, p: &ParkedTurn) {
     // Names no button, unlike `stopped::reply_line`: the card may say Send again, Retry or Sign in again
     let line = format!("Your message waited {KEEP_HOURS} hours without an answer. Send it again in the chat.");
     stopped::ask(state, &place, Some(&card.id), &line, Resume::ResendMessage).await;
-}
-
-/// Whether the person can still send the message of `p` in its chat and hasn't moved on. `Err` when
-/// that can't be told now, which ends by itself: the database is read again, the card is saved or is
-/// two minutes late, the person's next message has its answer or was refused too and joined `p`.
-async fn still_theirs_to_send(state: &AppState, p: &ParkedTurn) -> Result<bool, ()> {
-    let kwant = state.db.get_kwant(&p.kwant_id).await.map_err(|_| ())?;
-    if place_gone(state, p, kwant.as_ref()).await? || moved_on(state, p).await?.is_some() {
-        return Ok(false);
-    }
-    let Some(kwant) = kwant else { return Ok(false) };
-    Ok(state.db.space_moved_to(&SpaceId::new(&kwant.space_id)).await.map_err(|_| ())?.is_none())
 }
 
 /// What would refuse a turn of `kwant` now, whatever its accounts do. `Err` when the database can't

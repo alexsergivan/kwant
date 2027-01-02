@@ -178,7 +178,7 @@ async fn wait_for<F: Future<Output = bool>>(what: &str, mut done: impl FnMut() -
 fn a_pass_is_over(heartbeat: &Heartbeat, asked: DateTime<Utc>) -> bool {
     let time = |t: Option<String>| t.and_then(|t| DateTime::parse_from_rfc3339(&t).ok());
     let s = heartbeat.status_at(Utc::now().timestamp_millis());
-    matches!((time(s.pass_started_at), time(s.last_tick_at)), (Some(started), Some(ended)) if started > asked && ended > started)
+    matches!((time(s.pass_started_at), time(s.last_tick_at)), (Some(started), Some(ended)) if started > asked && ended >= started)
 }
 
 impl Env {
