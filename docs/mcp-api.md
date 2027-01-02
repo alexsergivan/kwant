@@ -298,7 +298,9 @@ Fetches the entry's latest version from the registry again and plans it from the
 only (never from the request). `env` and `headers` fill its `inputs` by name (a `Bearer {token}`
 template gets the bare value). The server is added like one the person typed in: for every bot,
 named after the entry (`com.stripe/mcp` → `stripe`, `-2` if taken). It's tested; it's kept when the
-test passes or the server only needs sign-in.
+test passes or the server only needs sign-in. Once everything sent is checked, the install finishes on its own: when the
+request ends first (a closed window), a server that doesn't start is still removed. If kwnt itself stops during the
+test, the server stays, untested.
 
 - `200` → `{registry_name, version, server: Server, test, oauth_required}`. With
   `oauth_required: true`, start the sign-in (`POST /api/mcp/servers/:id/oauth/start`).

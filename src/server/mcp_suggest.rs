@@ -566,8 +566,6 @@ pub(super) struct Installed {
 pub(super) struct ForSuggestion<'a> {
     pub id: &'a str,
     pub kwant_id: &'a str,
-    /// The id the server gets, so the install knows what to remove however it ends.
-    pub server_id: &'a str,
 }
 
 /// Why setting one up failed; `test` when it was created but didn't start (and was removed).
@@ -596,6 +594,7 @@ fn planned_server(plan: &InstallPlan, name: String, env: BTreeMap<String, String
 /// The shared core of installing a registry entry (a suggestion, or the person's pick from the
 /// directory): create the server from `plan` and the resolved values under a free name, test
 /// it, and keep it if it starts or only needs sign-in. A server that doesn't start is removed.
+/// The server gets the id `server_id`, so the caller knows what to remove when this breaks off.
 /// `suggestion` switches it on for the suggesting bot only; `None` adds it like any server the person adds.
 /// `preferred_name` is the Name the person saw on the form (see `install_name`).
 /// Values are never logged.
@@ -608,6 +607,7 @@ pub(super) async fn create_and_test(
     plan: &InstallPlan,
     env: BTreeMap<String, String>,
     headers: BTreeMap<String, String>,
+    server_id: &str,
     suggestion: Option<ForSuggestion<'_>>,
 ) -> Result<Installed, InstallFailed> {
     let failed = |status, error: String, test| InstallFailed { status, error, test };
@@ -616,10 +616,10 @@ pub(super) async fn create_and_test(
     let mut server = planned_server(plan, name, env, headers).map_err(|e| failed(StatusCode::BAD_REQUEST, e, None))?;
     let created = match suggestion {
         Some(s) => {
-            server.id = s.server_id.to_string();
+            server.id = server_id.to_string();
             state.db.create_mcp_server_for_kwant(space, &server, s.kwant_id, s.id).await
         }
-        None => state.db.create_mcp_server(space, &server).await,
+        None => state.db.create_mcp_server_as(server_id, space, &server).await,
     };
     let created = created.map_err(|e| {
         let (status, _) = db_err(e);
@@ -735,8 +735,8 @@ impl InstallTask {
 
     async fn run(&self, space: &SpaceId, plan: &InstallPlan, env: BTreeMap<String, String>, headers: BTreeMap<String, String>) -> Response {
         let (state, s) = (&self.state, &self.suggestion);
-        let suggestion = ForSuggestion { id: &s.id, kwant_id: &s.kwant_id, server_id: &self.server_id };
-        let done = match create_and_test(state, space, &s.registry_name, None, plan, env, headers, Some(suggestion)).await {
+        let suggestion = ForSuggestion { id: &s.id, kwant_id: &s.kwant_id };
+        let done = match create_and_test(state, space, &s.registry_name, None, plan, env, headers, &self.server_id, Some(suggestion)).await {
             Ok(done) => done,
             Err(InstallFailed { status, error, test }) => {
                 if test.is_some() {
@@ -782,20 +782,22 @@ impl InstallTask {
         }
         match state.db.get_mcp_suggestion(id).await {
             Ok(None) => bot_gone(StatusCode::NOT_FOUND),
-            // A second kwant on the same folder started, and its install has the suggestion now
-            Ok(Some(now)) if now.server_id.as_ref().is_some_and(|other| other != server_id) => not_pending(&now),
             _ => self.failed(StatusCode::INTERNAL_SERVER_ERROR, "The tool couldn't be saved.".into(), None).await,
         }
     }
 
-    /// The suggestion is pending again, with why, and every window hears it.
+    /// The suggestion is pending again, with why, and every window hears it. Not when a second kwant on the same folder
+    /// started and its install has the suggestion now: that one goes on, and the answer says how it is.
     async fn failed(&self, status: StatusCode, msg: String, test: Option<Value>) -> Response {
         let (state, id) = (&self.state, &self.suggestion.id);
-        if let Err(e) = state.db.release_mcp_suggestion(id, &msg).await {
+        if let Err(e) = state.db.release_mcp_suggestion(id, &self.server_id, &msg).await {
             tracing::warn!(suggestion_id = %id, error = %e, "suggested MCP server not installed; its suggestion stays on installing until kwant restarts");
         }
         let now = state.db.get_mcp_suggestion(id).await.ok().flatten();
         if let Some(now) = &now {
+            if now.server_id.as_ref().is_some_and(|other| *other != self.server_id) {
+                return not_pending(now);
+            }
             changed(state, now).await;
         }
         let mut body = json!({ "error": msg, "suggestion": now.as_ref().map(suggestion_json) });
