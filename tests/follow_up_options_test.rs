@@ -1091,7 +1091,9 @@ async fn handed_over_then_allowed(kind: Kind, n: u32) {
     let tag = format!("refund{n}");
     let card = a_waiting_card(&chat, &tag).await;
     let before = chat.heard().await.len();
-    chat.writes(&format!("Is a person there? {}", result_is("[[person]] Wants a person"))).await;
+    // Once: the turn after Allow reads this message again in the history
+    let wants = common::reply_once_marker("[[person]] Wants a person");
+    chat.writes(&format!("Is a person there? {wants}")).await;
     chat.hears(before + 1).await;
     all_turns_over(&chat.env).await;
     chat.allows(&card, &tag).await;
