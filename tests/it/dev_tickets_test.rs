@@ -493,7 +493,8 @@ async fn the_person_answers_on_the_card_and_edits_the_brief() {
     assert_eq!(hooks::work_seam(st, sp, "TRAIL-999").await, hooks::WorkSeam::default(), "no brief, no work");
 }
 
-/// A bot's message in the brief's chat answers none of its questions: the brief waits on. The person's does.
+/// A bot's message in the brief's chat answers none of its questions, nor does what the person types after
+/// it, which may be for that bot: the brief waits on. The card's button answers.
 #[tokio::test]
 async fn a_bots_message_in_the_briefs_chat_answers_nothing() {
     let q = json!({"text": "Should the export be CSV or XLSX?", "choices": ["CSV", "XLSX"], "default": "CSV",
@@ -517,6 +518,30 @@ async fn a_bots_message_in_the_briefs_chat_answers_nothing() {
     assert_eq!(w.env.state.db.get_question(&card).await.unwrap().unwrap().status, "open");
 
     let (s, v) = call(&w.env.app, "POST", "/api/chat/send", Some(body)).await;
+    assert_eq!(s.as_u16(), 200, "{v}");
+    assert_ne!(v["status"], "answered", "{v}");
+    assert_eq!(w.brief("TRAIL-102").await["state"], "needs_answer");
+    assert_eq!(w.env.state.db.get_question(&card).await.unwrap().unwrap().status, "open");
+
+    let (s, v) = call(&w.env.app, "POST", &format!("/api/questions/{card}/answer"), Some(json!({"choice": 1}))).await;
+    assert_eq!(s.as_u16(), 200, "{v}");
+    let b = w.state_is("TRAIL-102", &["working", "failed"]).await;
+    assert_eq!((b["state"].as_str(), b["brief"]["questions"][0]["answer"]["value"].as_str()), (Some("working"), Some("XLSX")), "{b}");
+}
+
+/// While no bot has posted there, what the person types in the brief's chat answers its question.
+#[tokio::test]
+async fn the_persons_words_in_the_briefs_chat_answer_its_question() {
+    let q = json!({"text": "Should the export be CSV or XLSX?", "choices": ["CSV", "XLSX"], "default": "CSV",
+                   "default_reason": "the ticket says CSV", "why_blocks": "the file format changes the code and its tests",
+                   "conflict_sources": ["ticket", "comment:20001"]});
+    let args = brief_args("Export all orders", &["Orders download as a file"], json!({"questions": [q]}));
+    let w = world("Typed", fixture("", &call_tool_marker("submit_brief", args), ""), false).await;
+    w.start("TRAIL-102").await;
+    let b = w.state_is("TRAIL-102", &["needs_answer", "failed", "working"]).await;
+    assert_eq!(b["state"], "needs_answer", "{b}");
+    let chat = b["thread_id"].as_str().expect("the brief's chat").to_string();
+    let (s, v) = call(&w.env.app, "POST", "/api/chat/send", Some(json!({"thread_id": chat, "prompt": "XLSX", "sender_id": "user"}))).await;
     assert_eq!((s.as_u16(), v["status"].as_str()), (200, Some("answered")), "{v}");
     let b = w.state_is("TRAIL-102", &["working", "failed"]).await;
     assert_eq!((b["state"].as_str(), b["brief"]["questions"][0]["answer"]["value"].as_str()), (Some("working"), Some("XLSX")), "{b}");

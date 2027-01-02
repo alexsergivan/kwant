@@ -739,10 +739,19 @@ async fn answer_from_text(state: &AppState, r: &BriefRow, text: &str) -> bool {
 }
 
 /// The person wrote in the brief's chat while it waits for answers: when the message reads as
-/// answers (see [`read_answers`]) the brief takes them and no turn runs. Whether it did.
+/// answers (see [`read_answers`]) the brief takes them and no turn runs. Whether it did. Once a bot
+/// posted there only the cards' buttons answer, as in every chat.
 pub async fn answer_in_chat(state: &AppState, thread_id: &str, text: &str) -> bool {
     let Ok(Some(r)) = state.db.ticket_brief_by_thread(thread_id).await else { return false };
     if r.state != "needs_answer" || seam::confluence(state, &r.space_id, &r.site_id).await.is_none() {
+        return false;
+    }
+    let mut cards = Vec::new();
+    for tq in open_questions(state, &r.space_id, &r.key).await {
+        cards.extend(state.db.get_question(&tq.question_id).await.ok().flatten());
+    }
+    let waiting = cards.len();
+    if crate::server::routes::typed_can_answer(state, thread_id, cards, &[], text).await.len() < waiting {
         return false;
     }
     answer_from_text(state, &r, text).await

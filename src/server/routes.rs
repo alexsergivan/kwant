@@ -3306,12 +3306,15 @@ pub(super) fn bot_posted_since(page: &[Message], asked_at: chrono::DateTime<chro
         || (page.len() as i64 >= crate::db::history::MAX_HISTORY_PAGE && page.first().is_some_and(since))
 }
 
-/// Those of `open`, the questions open in `chat`, that a typed message can still answer
-/// ([`bot_posted_since`]). None when the chat can't be read: the cards' buttons always work.
-async fn typed_can_answer(
+/// Those of `open`, the questions open in `chat`, that the person's typed `text` can answer: no bot posted
+/// since ([`bot_posted_since`]), and it isn't for what another of the `members` said
+/// ([`super::stage_engine::for_another_bot`]). None when the chat can't be read: the cards' buttons always work.
+pub(super) async fn typed_can_answer(
     state: &AppState,
     chat: &str,
     open: Vec<crate::db::questions::Question>,
+    members: &[Kwant],
+    text: &str,
 ) -> Vec<crate::db::questions::Question> {
     if open.is_empty() {
         return open;
@@ -3319,7 +3322,10 @@ async fn typed_can_answer(
     let Ok(page) = state.db.list_messages(chat, crate::db::history::MAX_HISTORY_PAGE).await else {
         return Vec::new();
     };
-    open.into_iter().filter(|q| !bot_posted_since(&page, q.created_at)).collect()
+    let for_another = |q: &crate::db::questions::Question| {
+        members.len() > 1 && super::stage_engine::for_another_bot(q, crate::router::sticky::others_since(&page, q, members), text)
+    };
+    open.into_iter().filter(|q| !bot_posted_since(&page, q.created_at) && !for_another(q)).collect()
 }
 
 /// What [`turn_start_boxed`] hands the turn: the stage step's text, the permission session, and
@@ -6343,7 +6349,7 @@ async fn send_chat_routed(
         let recent = state.db.list_messages(cid, 30).await.unwrap_or_default();
         let open = state.db.list_questions(Some("open"), Some(cid), None).await.unwrap_or_default();
         let open: Vec<_> = open.into_iter().filter(|q| q.channel_id.as_deref() == Some(cid.as_str())).collect();
-        let open = typed_can_answer(&state, cid, open).await;
+        let open = typed_can_answer(&state, cid, open, &all_kwants, &payload.prompt).await;
         let channel = state.db.get_channel(cid).await.ok().flatten();
         let general = channel.as_ref().is_some_and(|c| c.name == "general" && c.routing_mode == "auto");
         // #general has every bot in the space, so a new question there isn't about a routine's post;
@@ -6423,7 +6429,7 @@ async fn send_chat_routed(
                 .filter(|q| q.thread_id.is_none())
                 .filter(|q| if direct { q.channel_id.is_none() && q.direct_kwant_id.as_deref() == Some(ctx) } else { q.channel_id.as_deref() == Some(ctx) })
                 .collect();
-            let open = typed_can_answer(&state, ctx, open).await;
+            let open = typed_can_answer(&state, ctx, open, &members, &payload.prompt).await;
             if let Some(a) = crate::router::sticky::awaiting_answer(&recent, &open, &members) {
                 if let (true, Some(qid)) = (a.card, a.question_id) {
                     typed_answer = Some((a.kwant.name.clone(), qid));
