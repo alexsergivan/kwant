@@ -1564,6 +1564,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const scrollbarDragRef = useRef(false);
   const placeRef = useRef<{ row: Element; top: number; atScrollTop: number } | null>(null);
   const userScrolling = () => scrollbarDragRef.current || performance.now() - userScrollAtRef.current < 400;
+  // When Tab was pressed, until the next key (Tab, then Enter, may open a panel). Focus it took into the chat moves the
+  // view: the person's own move, never the resize's (see `boxRef`). Not in `userScrolling`: Tab never starts following.
+  const tabAtRef = useRef(-Infinity);
+  const tabbedInto = (el: HTMLElement) => performance.now() - tabAtRef.current < 400 && el.contains(document.activeElement);
   /** Takes the reader's place: the message row at the middle of the chat (a few points tried, rows have gaps). */
   const takePlace = () => {
     const el = scrollRef.current;
@@ -1816,7 +1820,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         scrollTop: el.scrollTop,
         lastScrollTop: lastScrollTopRef.current,
         user: userScrolling(),
-        resized: boxRef.current.settling() && !jumpEndRef.current,
+        resized: boxRef.current.settling() && !jumpEndRef.current && !tabbedInto(el),
       });
       lastScrollTopRef.current = el.scrollTop;
       // A scroll event at the very position the place was taken at is one the chat made itself (33k's restore, a
@@ -2072,6 +2076,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       const tabbed = e.key === 'Tab' && !e.ctrlKey && !e.altKey && !e.metaKey;
       const fromButton = !!t && t.tagName === 'BUTTON' && el.contains(t) && e.key !== ' ' && !!scrollIntent({ kind: 'key', key: e.key });
       if (tabbed || fromButton) jumpEndRef.current?.();
+      tabAtRef.current = tabbed ? performance.now() : -Infinity;
       // Only keys that scroll this chat: focus in it, or nowhere (the page). A focused button or field keeps its keys.
       if (t && t !== document.body && !el.contains(t)) return;
       const editable = !!t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(t.tagName));
