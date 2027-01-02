@@ -184,3 +184,6 @@ mod only_the_person_answers_test;
 
 // Groups 5 and 6: a finished hand-off that ends with a question, and what waits for its result
 mod repeated_question_stops_no_one_test;
+
+// Which `/api` requests a browser page may make
+mod fetch_site_test;
