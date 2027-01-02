@@ -546,6 +546,38 @@ async fn a_question_typed_in_the_teams_chat_keeps_the_card() {
     t.a_note_starts_the_build().await;
 }
 
+/// A bot's post in the chat decides nothing about the open findings, also when it reads like a choice.
+/// Nor does the person's "yes" after it, which goes to the builder that asked something else. What they
+/// write on the card does.
+#[tokio::test]
+async fn a_bots_post_answers_no_open_findings() {
+    let t = on_the_last_review("rrubot", "superpowers", "before_build", "review", &[ONE_IMPORTANT, "Noted, it waits for them.", "The card is still open.", "Looking at it now."]).await;
+    t.review("The retry isn't covered").await;
+    let (card, ..) = t.card().await;
+    let scope = kwnt::server::continuity::SelfScope { kwant_id: t.env.b.clone(), kwant_name: "Cid".into(), ..Default::default() };
+    t.env.state.self_tools.lock().await.insert("rrubot-token".into(), scope);
+    let body = json!({"channel_id": t.chat, "sender_id": "user", "prompt": "Skip it"});
+    let (s, v) = call_with(&t.env.app, "POST", "/api/chat/send", Some(body), &[("authorization", "Bearer rrubot-token")]).await;
+    assert_eq!((s, &v["status"]), (StatusCode::OK, &json!("dispatched")), "{v}");
+    t.still_waits(&card, "Skip it", "Noted, it waits for them.").await;
+    let asks = kwnt::db::models::NewMessage {
+        channel_id: Some(t.chat.clone()),
+        direct_kwant_id: None,
+        sender_role: "kwant".into(),
+        sender_id: "Ann".into(),
+        text: "Can I delete the old branch?".into(),
+        reasoning_content: None,
+        tool_calls: None,
+        tokens_used: 0,
+    };
+    t.env.state.db.insert_message(&asks).await.unwrap();
+    t.say("yes").await;
+    t.still_waits(&card, "yes", "The card is still open.").await;
+    t.answer(&card, json!({"text": "cover the retry"})).await;
+    t.until("Looking at it now.").await;
+    assert_eq!(t.turns_on(&STEPS), [1, 1, 0]);
+}
+
 #[tokio::test]
 async fn a_question_on_the_card_keeps_it() {
     let t = on_the_last_review("rruqcard", "superpowers", "never", "review", &[ONE_CRITICAL, "It is the one in b.rs.", "Looking at it now."]).await;

@@ -3265,6 +3265,34 @@ pub(crate) fn is_persons(m: &Message) -> bool {
     crate::drivers::from_person(m)
 }
 
+/// Whether a bot posted in a chat (through the chat API) once a question was asked there (`asked_at`):
+/// what the person types next may be for that bot, so only the card's buttons answer the question.
+/// `page`: the newest messages before the person's, oldest first, up to
+/// [`crate::db::history::MAX_HISTORY_PAGE`]. When all of a full page are newer than the question, a
+/// post may stand before them, so that counts too.
+/// Messages are saved with whole seconds: one in the second of the question counts as after it.
+pub(super) fn bot_posted_since(page: &[Message], asked_at: chrono::DateTime<chrono::Utc>) -> bool {
+    let since = |m: &Message| m.created_at.is_none_or(|t| t.timestamp() >= asked_at.timestamp());
+    page.iter().any(|m| crate::drivers::from_bot(m).is_some() && since(m))
+        || (page.len() as i64 >= crate::db::history::MAX_HISTORY_PAGE && page.first().is_some_and(since))
+}
+
+/// Those of `open`, the questions open in `chat`, that a typed message can still answer
+/// ([`bot_posted_since`]). None when the chat can't be read: the cards' buttons always work.
+async fn typed_can_answer(
+    state: &AppState,
+    chat: &str,
+    open: Vec<crate::db::questions::Question>,
+) -> Vec<crate::db::questions::Question> {
+    if open.is_empty() {
+        return open;
+    }
+    let Ok(page) = state.db.list_messages(chat, crate::db::history::MAX_HISTORY_PAGE).await else {
+        return Vec::new();
+    };
+    open.into_iter().filter(|q| !bot_posted_since(&page, q.created_at)).collect()
+}
+
 /// What [`turn_start_boxed`] hands the turn: the stage step's text, the permission session, and
 /// the turn's plan lock, read before a turn with no session drops it (#1880 F1).
 struct TurnStarted {
@@ -6273,7 +6301,9 @@ async fn send_chat_routed(
     };
     let kwant_mention = kwant_mention.or(reply_bot.as_deref());
 
-    // A reply with no @mention to a bot that just asked the person something goes back to that bot
+    // The person's reply with no @mention to a bot that just asked them something goes back to that
+    // bot. A bot's message answers no question: it goes where it would go if none were open. It ends
+    // the wait for a typed answer all the same, as the person may be answering that message next
     let mut awaiting: Option<(Kwant, Option<String>)> = None;
     // Set when that is the lead of a gathered list of questions (see `super::asks`)
     let mut gathered: Option<serde_json::Value> = None;
@@ -6288,6 +6318,7 @@ async fn send_chat_routed(
         let recent = state.db.list_messages(cid, 30).await.unwrap_or_default();
         let open = state.db.list_questions(Some("open"), Some(cid), None).await.unwrap_or_default();
         let open: Vec<_> = open.into_iter().filter(|q| q.channel_id.as_deref() == Some(cid.as_str())).collect();
+        let open = typed_can_answer(&state, cid, open).await;
         let channel = state.db.get_channel(cid).await.ok().flatten();
         let general = channel.as_ref().is_some_and(|c| c.name == "general" && c.routing_mode == "auto");
         // #general has every bot in the space, so a new question there isn't about a routine's post;
@@ -6300,7 +6331,7 @@ async fn send_chat_routed(
             recent.iter().rev().find(|m| m.sender_role == "kwant")
         }
         .map(|m| m.sender_id.clone());
-        if let Some(a) = crate::router::sticky::awaiting_answer(&recent, &open, &all_kwants) {
+        if let Some(a) = crate::router::sticky::awaiting_answer(&recent, &open, &all_kwants).filter(|_| from_person) {
             let mut sticks = true;
             // A plain "…?" reply gives way when the message clearly belongs to another bot
             if let Some(channel) = channel.as_ref().filter(|_| !a.card) {
@@ -6346,9 +6377,10 @@ async fn send_chat_routed(
     }
     // A direct chat (`kwant_id`) or a team chat (`team_id` and its channel) with no @mention: an
     // open question card of that bot, or of one of the team's members, takes the typed message as
-    // its answer, as the card promises. Only the answer step below uses this; routing is unchanged.
+    // its answer, as the card promises (the person's, never a bot's). Only the answer step below uses
+    // this; routing is unchanged.
     let mut typed_answer: Option<(String, String)> = None;
-    if let (None, None) = (kwant_mention, team_mention) {
+    if let (None, None, true) = (kwant_mention, team_mention, from_person) {
         let chat: Option<(&str, Vec<Kwant>)> = match (payload.kwant_id.as_deref(), payload.team_id.as_deref(), payload.channel_id.as_deref()) {
             (Some(kid), None, None) => all_kwants.iter().find(|k| k.id == kid).map(|k| (kid, vec![k.clone()])),
             (None, Some(tid), Some(cid)) => team_by_id_or_name(&all_teams, tid).map(|t| {
@@ -6366,6 +6398,7 @@ async fn send_chat_routed(
                 .filter(|q| q.thread_id.is_none())
                 .filter(|q| if direct { q.channel_id.is_none() && q.direct_kwant_id.as_deref() == Some(ctx) } else { q.channel_id.as_deref() == Some(ctx) })
                 .collect();
+            let open = typed_can_answer(&state, ctx, open).await;
             if let Some(a) = crate::router::sticky::awaiting_answer(&recent, &open, &members) {
                 if let (true, Some(qid)) = (a.card, a.question_id) {
                     typed_answer = Some((a.kwant.name.clone(), qid));
@@ -7049,8 +7082,8 @@ async fn send_to_thread(
     let note = super::attachments::attach_to_message(&state, &uploads, &saved.id, None, None, Some(&thread.id)).await;
     // Before the J8 return below, so an answer typed in a brief's chat shows everywhere too
     show_sent(&state, &saved).await;
-    // In a Dev mode brief's chat with open questions, the message answers them (J8): no turn
-    if super::dev::tickets::hooks::answer_in_chat(&state, &thread.id, &payload.prompt).await {
+    // In a Dev mode brief's chat with open questions, the person's message answers them (J8): no turn
+    if from_person && super::dev::tickets::hooks::answer_in_chat(&state, &thread.id, &payload.prompt).await {
         return Ok(Json(json!({
             "status": "answered",
             "user_message_id": saved.id,
