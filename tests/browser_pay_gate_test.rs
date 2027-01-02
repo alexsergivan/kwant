@@ -899,6 +899,8 @@ const QUIET_WIDGETS: &[&str] = &["hidden", "pixel", "beside", "out-of-sight", "s
 async fn answer_for_the_card_page(e: &Env) -> tokio::task::JoinHandle<()> {
     use futures::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::Message;
+    // The browser starts with the bot's first page
+    get_or_create_browser_controller(&e.state, &e.bot.id).await.expect("local Chrome session");
     let at = std::fs::read_to_string(e.tmp.path().join("local-chrome/DevToolsActivePort")).unwrap();
     let (port, path) = at.trim().split_once('\n').unwrap();
     let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}{path}")).await.unwrap();
