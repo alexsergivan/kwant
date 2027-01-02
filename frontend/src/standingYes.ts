@@ -93,7 +93,8 @@ export function offerText(o: StandingOffer): { before: string; after: string; li
 
 export const offerButton = (o: Pick<StandingOffer, 'name'>): string => `Yes, and don’t ask again before updating ${o.name}`;
 
-const day = (at: number, year = false) => new Date(at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', ...(year ? { year: 'numeric' } : {}) });
+/** "Dec 31", or "Dec 31, 2026" with `year`. */
+export const day = (at: number, year = false) => new Date(at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', ...(year ? { year: 'numeric' } : {}) });
 
 /** "until Jan 27": when a standing yes ends by itself. */
 export const untilText = (until: string): string => `until ${day(Date.parse(until))}`;

@@ -41,7 +41,7 @@ pub const RESULTS_TURN: i64 = 1;
 /// already, or is one nobody hands on (`server::routes::TurnOpts::marks`). 2 is kept free.
 pub const HANDS_NOTHING_ON: i64 = 4;
 
-/// Stands between the messages one budget hold keeps.
+/// Stands between the messages one waiting row keeps (a budget's or a usage limit's).
 pub const ANOTHER: &str = "[another message arrived while the bot was paused]";
 
 /// A held prompt never grows past this; the oldest part goes first.
@@ -58,6 +58,17 @@ pub struct NewParkedTurn {
     pub retry_at: DateTime<Utc>,
     /// "usage_limit" or "bot_budget" (see [`ParkedTurn::reason`]).
     pub reason: &'static str,
+}
+
+/// What became of a turn a usage limit stopped, see [`Database::park_limited`].
+#[derive(Debug, PartialEq)]
+pub enum Limited {
+    /// It waits in a row of its own.
+    Parked(Box<ParkedTurn>),
+    /// It waits in the row that was there already: one retry runs for all its messages.
+    Joined,
+    /// It doesn't wait, so nobody may be told that it will be answered.
+    Not,
 }
 
 /// Starts the prompt of a parked row whose turn carried the person's late answer to a hand-off
@@ -97,6 +108,27 @@ pub(super) fn joined(held: &str, note: &str, more: &str) -> String {
 /// The chat a turn ran in, matched the way it was parked.
 pub(super) const SAME_CHAT: &str = "kwant_id = ? AND COALESCE(channel_id, '') = ? AND COALESCE(direct_kwant_id, '') = ? \
      AND COALESCE(thread_id, '') = ?";
+
+async fn insert_parked(tx: &mut sqlx::SqliteConnection, marks: i64, t: &NewParkedTurn) -> Result<ParkedTurn, DbError> {
+    Ok(sqlx::query_as::<_, ParkedTurn>(
+        "INSERT INTO parked_turns (id, kwant_id, channel_id, direct_kwant_id, thread_id, delegation_id, depth, prompt, retry_at, status, created_at, reason, marks) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?) RETURNING *",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(&t.kwant_id)
+    .bind(&t.channel_id)
+    .bind(&t.direct_kwant_id)
+    .bind(&t.thread_id)
+    .bind(&t.delegation_id)
+    .bind(t.depth)
+    .bind(&t.prompt)
+    .bind(t.retry_at)
+    .bind(Utc::now())
+    .bind(t.reason)
+    .bind(marks)
+    .fetch_one(&mut *tx)
+    .await?)
+}
 
 impl Database {
     pub(super) async fn migrate_parked(&self) -> Result<(), DbError> {
@@ -147,7 +179,8 @@ impl Database {
     }
 
     /// Parks a turn; `None` when one is already waiting for that bot in that chat (it keeps its
-    /// time, so a chat gets at most one retry however many messages hit the limit). `marks`: see
+    /// time, so a chat gets at most one retry). A turn a usage limit stopped goes through
+    /// [`Database::park_limited`], which keeps every message. `marks`: see
     /// [`ParkedTurn::marks`]. A turn that answers several messages keeps only the marks all of them
     /// had: a `Done:` to the person's own message counts, whatever is held with it.
     pub async fn park_marked(&self, marks: i64, t: &NewParkedTurn) -> Result<Option<ParkedTurn>, DbError> {
@@ -182,29 +215,54 @@ impl Database {
             }
             return Ok(None);
         }
-        let row = sqlx::query_as::<_, ParkedTurn>(
-            "INSERT INTO parked_turns (id, kwant_id, channel_id, direct_kwant_id, thread_id, delegation_id, depth, prompt, retry_at, status, created_at, reason, marks) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?) RETURNING *",
-        )
-        .bind(Uuid::new_v4().to_string())
-        .bind(&t.kwant_id)
-        .bind(&t.channel_id)
-        .bind(&t.direct_kwant_id)
-        .bind(&t.thread_id)
-        .bind(&t.delegation_id)
-        .bind(t.depth)
-        .bind(&t.prompt)
-        .bind(t.retry_at)
-        .bind(Utc::now())
-        .bind(t.reason)
-        .bind(marks)
-        .fetch_one(&mut *tx)
-        .await?;
+        let row = insert_parked(&mut tx, marks, t).await?;
         tx.commit().await?;
         Ok(Some(row))
     }
 
-    /// The parked turns due by `now`, each claimed (`running`) so it runs once.
+    /// Parks a turn a usage limit stopped, so that the promise "I'll answer then" holds for every
+    /// message: the chat's waiting row takes it in, oldest first, as a budget hold does. `has` says
+    /// whether the row's prompt has that message already (sent again: kept once). The row then runs at
+    /// `t.retry_at`, the newest word on when an account is back and the time this message is told.
+    ///
+    /// Not kept beside a row that runs something else than its messages: a hand-off's (it runs the
+    /// task), a restart's or a busy browser's (its prompt is about one cut-off reply). Nor is a
+    /// hand-off's own turn put among a chat's messages: the hand-off wouldn't know that it waits.
+    pub async fn park_limited(&self, marks: i64, t: &NewParkedTurn, has: impl Fn(&str) -> bool) -> Result<Limited, DbError> {
+        let mut tx = self.begin_write().await?;
+        let waiting: Option<ParkedTurn> = sqlx::query_as(&format!("SELECT * FROM parked_turns WHERE status = 'pending' AND {SAME_CHAT}"))
+            .bind(&t.kwant_id)
+            .bind(t.channel_id.as_deref().unwrap_or(""))
+            .bind(t.direct_kwant_id.as_deref().unwrap_or(""))
+            .bind(t.thread_id.as_deref().unwrap_or(""))
+            .fetch_optional(&mut *tx)
+            .await?;
+        let Some(row) = waiting else {
+            let row = insert_parked(&mut tx, marks, t).await?;
+            tx.commit().await?;
+            return Ok(Limited::Parked(Box::new(row)));
+        };
+        let (prompt, retry_at) = if row.late_answer().is_some() {
+            // The person answered another question meanwhile: the one retry gets both answers
+            (appended(&row.prompt, &t.prompt), row.retry_at)
+        } else if row.reason == t.reason && row.delegation_id.is_none() && t.delegation_id.is_none() {
+            (if has(&row.prompt) { row.prompt } else { appended(&row.prompt, &t.prompt) }, t.retry_at)
+        } else {
+            return Ok(Limited::Not);
+        };
+        sqlx::query("UPDATE parked_turns SET prompt = ?, retry_at = ?, marks = marks & ? WHERE id = ?")
+            .bind(prompt)
+            .bind(retry_at)
+            .bind(marks)
+            .bind(&row.id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(Limited::Joined)
+    }
+
+    /// The parked turns due by `now`, each claimed (`running`) so it runs once, with every message it
+    /// has by then.
     pub async fn take_due_parked(&self, now: DateTime<Utc>) -> Result<Vec<ParkedTurn>, DbError> {
         let due = sqlx::query_as::<_, ParkedTurn>("SELECT * FROM parked_turns WHERE status = 'pending' AND retry_at <= ? ORDER BY retry_at, created_at")
             .bind(now)
@@ -212,13 +270,15 @@ impl Database {
             .await?;
         let mut claimed = Vec::new();
         for p in due {
-            let res = sqlx::query("UPDATE parked_turns SET status = 'running' WHERE id = ? AND status = 'pending'")
-                .bind(&p.id)
-                .execute(&self.pool)
-                .await?;
-            if res.rows_affected() > 0 {
-                claimed.push(ParkedTurn { status: "running".into(), ..p });
-            }
+            // As it is now: a message may have joined since it was read, which can also move its time
+            let now_running = sqlx::query_as::<_, ParkedTurn>(
+                "UPDATE parked_turns SET status = 'running' WHERE id = ? AND status = 'pending' AND retry_at <= ? RETURNING *",
+            )
+            .bind(&p.id)
+            .bind(now)
+            .fetch_optional(&self.pool)
+            .await?;
+            claimed.extend(now_running);
         }
         Ok(claimed)
     }
@@ -491,6 +551,99 @@ mod tests {
         assert!(db.pending_usage_limit_parked().await.unwrap().is_empty());
     }
 
+    fn says(t: NewParkedTurn, prompt: &str) -> NewParkedTurn {
+        NewParkedTurn { prompt: prompt.into(), ..t }
+    }
+
+    /// Whether a row has exactly this message.
+    fn exactly(prompt: &str) -> impl Fn(&str) -> bool + '_ {
+        move |row| row.split(&format!("\n\n{ANOTHER}\n\n")).any(|m| m == prompt)
+    }
+
+    #[tokio::test]
+    async fn a_usage_limits_row_takes_in_every_message_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let back = Utc::now() + chrono::Duration::hours(1);
+        let later = back + chrono::Duration::hours(2);
+        let limited = |thread: &str, at, prompt: &str| says(turn("res", thread, at, "usage_limit"), prompt);
+        let marks = RESULTS_TURN | HANDS_NOTHING_ON;
+        assert!(matches!(db.park_limited(marks, &limited("th1", back, "one"), exactly("one")).await.unwrap(), Limited::Parked(_)));
+        for (at, prompt, marks) in [(back, "two", HANDS_NOTHING_ON), (back, "one", HANDS_NOTHING_ON), (later, "three", HANDS_NOTHING_ON), (later, "two", HANDS_NOTHING_ON)] {
+            assert_eq!(db.park_limited(marks, &limited("th1", at, prompt), exactly(prompt)).await.unwrap(), Limited::Joined, "{prompt}");
+        }
+        let rows = db.list_parked().await.unwrap();
+        assert_eq!(rows.len(), 1, "one retry for all: {rows:?}");
+        assert_eq!(rows[0].prompt, ["one", "two", "three"].join(&format!("\n\n{ANOTHER}\n\n")), "oldest first");
+        assert_eq!(rows[0].marks, HANDS_NOTHING_ON, "only what all of them had");
+        assert_eq!(rows[0].retry_at, later, "when the newest line says an account is back");
+
+        // Another thread and another bot have a row of their own
+        for t in [limited("th2", back, "two"), NewParkedTurn { kwant_id: "wri".into(), ..limited("th1", back, "two") }] {
+            assert!(matches!(db.park_limited(0, &t, exactly("two")).await.unwrap(), Limited::Parked(_)));
+        }
+        // Once the retry has begun, the next message waits anew
+        db.set_parked_status(&rows[0].id, "running").await.unwrap();
+        assert!(matches!(db.park_limited(0, &limited("th1", back, "one"), exactly("one")).await.unwrap(), Limited::Parked(_)));
+    }
+
+    #[tokio::test]
+    async fn a_usage_limits_row_drops_the_oldest_part_when_it_grows_too_long() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let back = Utc::now() + chrono::Duration::hours(1);
+        for prompt in [format!("oldest {}", "é".repeat(MAX_HELD_PROMPT / 2)), "newest".to_string()] {
+            let kept = db.park_limited(0, &says(turn("res", "th1", back, "usage_limit"), &prompt), |_| false).await.unwrap();
+            assert_ne!(kept, Limited::Not);
+        }
+        let row = db.list_parked().await.unwrap().remove(0);
+        assert!(row.prompt.len() <= MAX_HELD_PROMPT && !row.prompt.contains("oldest") && row.prompt.ends_with("newest"), "{}", row.prompt.len());
+    }
+
+    /// A message can join a row after the due ones were read: it was promised an answer too.
+    #[tokio::test]
+    async fn a_message_that_joins_as_the_retries_start_is_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let now = Utc::now();
+        for (thread, secs) in [("th1", 3), ("th2", 2), ("th3", 1)] {
+            let t = says(turn("res", thread, now - chrono::Duration::seconds(secs), "usage_limit"), "one");
+            assert_ne!(db.park_limited(0, &t, |_| false).await.unwrap(), Limited::Not);
+        }
+        // While the first is claimed, a message joins the second, and one joins the third and moves its time
+        let joins = "CREATE TRIGGER joins AFTER UPDATE OF status ON parked_turns WHEN NEW.thread_id = 'th1' BEGIN \
+            UPDATE parked_turns SET prompt = prompt || ' and two' WHERE thread_id <> 'th1'; \
+            UPDATE parked_turns SET retry_at = '2999-01-01T00:00:00+00:00' WHERE thread_id = 'th3'; END";
+        sqlx::query(joins).execute(&db.pool).await.unwrap();
+        let run = db.take_due_parked(now).await.unwrap();
+        let run: Vec<_> = run.iter().map(|p| (p.thread_id.as_deref().unwrap(), p.prompt.as_str(), p.status.as_str())).collect();
+        assert_eq!(run, [("th1", "one", "running"), ("th2", "one and two", "running")], "the third waits for its new time");
+        let waits: Vec<_> = db.list_parked().await.unwrap().into_iter().filter(|p| p.status == "pending").map(|p| p.prompt).collect();
+        assert_eq!(waits, ["one and two"]);
+    }
+
+    /// Their retry runs something else than the messages in the row, so a message put there is lost.
+    #[tokio::test]
+    async fn a_message_isnt_put_where_it_wouldnt_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let back = Utc::now() + chrono::Duration::hours(1);
+        let handed = |thread: &str| NewParkedTurn { delegation_id: Some("d1".into()), ..says(turn("res", thread, back, "usage_limit"), "the task") };
+        let message = |thread: &str| says(turn("res", thread, back, "usage_limit"), "a message");
+        let cases = [
+            ("a hand-off waits", handed("th1"), message("th1")),
+            ("a restart's", says(turn("res", "th2", back, "restart"), "cut off"), message("th2")),
+            ("a busy browser's", says(turn("res", "th3", back, "browser_busy_1"), "a step"), message("th3")),
+            ("a hand-off comes to a message", message("th4"), handed("th4")),
+        ];
+        for (what, waits, comes) in cases {
+            let row = db.park_turn(&waits).await.unwrap().unwrap();
+            assert_eq!(db.park_limited(0, &comes, |_| false).await.unwrap(), Limited::Not, "{what}");
+            let now = db.list_parked().await.unwrap().into_iter().filter(|p| p.thread_id == row.thread_id).collect::<Vec<_>>();
+            assert_eq!(now, [row], "{what}: nothing changed");
+        }
+    }
+
     /// A completed hand-off with an old follow-up time, and its thread's parked late answer.
     async fn late(db: &Database) -> (crate::db::threads::Delegation, ParkedTurn, NewParkedTurn) {
         let kwants = db.list_kwants(&crate::db::spaces::SpaceId::default_space()).await.unwrap();
@@ -533,7 +686,7 @@ mod tests {
         assert!(db.take_due_follow_ups(Utc::now()).await.unwrap().is_empty(), "no note for the old follow-up time");
         // The answer to a second question at the same limit joins the one retry, however long it is
         let more = "x".repeat(MAX_HELD_PROMPT);
-        assert!(db.park_turn(&NewParkedTurn { prompt: "us".into(), ..next }).await.unwrap().is_none());
+        assert_eq!(db.park_limited(0, &NewParkedTurn { prompt: "us".into(), ..next }, |_| false).await.unwrap(), Limited::Joined);
         let p = db.parked_for_delegation(&d.id).await.unwrap().unwrap();
         let both = p.late_answer().expect("still a late answer");
         assert!(both.starts_with("eu") && both.ends_with("us"), "{both}");

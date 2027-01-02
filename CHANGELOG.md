@@ -8,6 +8,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.12.51] - 2027-01-02
+
+kwant 0.12.51: payment cards that show much more of what is being paid, on a phone with the keyboard open, a lasting rule from a team's chat that counts for every bot in that team, with Undo, a chat that says which day your bots can answer again when every AI account is out for days and tools that finish installing by themselves, also when you close the window.
+
+### Added
+- A lasting rule you give a team in its chat counts for every bot in that team, once the bot that answers has saved it. One line in the chat shows the rule, with Undo, and the Memory tab lists the team's rules. Approval cards stay as they are (#3718)
+
+### Changed
+- Before a bot adds a file to a page, kwant looks at the page, and some uploads ask for your OK first (#3697)
+- On a small phone with the keyboard open, the message box takes one row instead of two while a bot waits for your OK, so you see more of what it asks. The card stays where it is when you start typing, and a longer message gets its second row back. With the Large text size on a very narrow phone, the box keeps its two rows (#3727)
+
+### Fixed
+- On Linux, kwant installed with the one-line installer keeps running when memory runs out and the system ends a program a bot started. Before, the whole kwant service was stopped and started again. Run the one-line installer once more to get this. If you wrote the service file yourself, add `OOMPolicy=continue` to its `[Service]` part (#3703)
+- After an upload or a push that failed, a bot says your work is live only once a real one has run, not after a step that only names it, such as one with `--dry-run` (#3704)
+- A bot still finds a page's buttons, such as "Save", when the page has many fields with nothing to name them, and a dropdown with nothing picked yet goes by its label (#3706)
+- On a phone with the keyboard open, a payment card shows much more of what is being paid above its buttons, and the card for a long command now usually shows the start of the command (#3708)
+- When you tap a quote and then send a message, the chat stays with your new message. On a slow phone, opening a card from Needs you takes you to its message in the other chat. Tapping a quote while a reply is being written takes you to the quoted message. On a slow computer, the message you tapped in Needs you gets its ring, and the chat no longer jumps back to it after you scroll away (#3710, #3720)
+- More fields turn red when their value is wrong: the link of your server in "Move", your calendar link, an amount in a letter's list and the branch a new worktree starts from. When a value is fine and only sending it failed, the field stays plain and the words say what went wrong, as with Composio's key, "Repo to watch", Claude's sign-in code and Telegram's bot token. When a suggested tool couldn't be installed, its card says what went wrong (#3639)
+- When all your AI accounts are out of usage until another day, the chat names that day, such as "Mon 4 Jan, 15:00 CET", not only the time. When the wait is six hours or longer, it also says how to get new messages answered sooner. If a routine is due again before then, the run that met the limit is skipped, not kept for later, unless a webhook or an email started it (#3715)
+- When a suggested tool can't be installed and another try can't help, its card says why and leaves out "Try again". If the bot that suggested it was deleted, the card closes and says so. If you installed it or said no to it in another window, the card shows that at once. When "Not now" or giving Composio to your bots didn't work, you are back on the button you pressed. If you add Composio on its tile and it was already added, the tile says so and lets you change it there (#3641)
+- A tool you just installed in another window shows as ready at once, or says that you need to sign in, also in a chat that already shows an installed tool. If you delete a bot while its suggested tool is being installed, the tool and the key you typed are removed too (#3643)
+- If you close or reload the window while a suggested tool is being installed, the install finishes by itself, and its card in the chat says how it went. If kwant stops during such an install, the half-installed tool and the key you typed are removed at the next start, and you can press Install again. A tool from "Find a tool" finishes its test by itself too: if it doesn't start, it is removed again with the key you typed (#3645, #3647)
+- When you delete a tool in the tools window, its card in the open chat says "Removed in Settings" as soon as you close the window (#3713)
+- Only your own message answers a question that waits for you, not one a bot posts in the chat. After a bot's post, the card's buttons answer it. Behind a proxy with its own password prompt, kwant's buttons work and your messages count as yours (#3722)
+- While all your AI accounts are out of usage, a chat keeps every message and one-time routine it says it will answer later, not only the first. Once an account is back, the bot is asked to answer each of them. A message you send twice is kept once. If a message can't be kept, for example because something else already waits in that chat, the chat doesn't say that it will answer later (#3725)
+- A message that waits for you to sign in again isn't given up after a day while your next one is still on its way. If that one has to wait too, both are kept for another day (#3728)
+
 ## [Mac 0.12.50] - 2027-01-01
 
 kwant 0.12.50: sheets you can pull down to close on a phone, reviews that open the right task and approval cards that say what "Always allow" covers and how long it lasts.

@@ -6,7 +6,7 @@ use super::mention_push::Gate;
 use super::routes::{is_team_channel_lead, run_handoffs_boxed, scope_for, try_kwant_turn, TurnOpts, TurnScope};
 use super::AppState;
 use crate::db::models::{Kwant, Message};
-use crate::db::parked::{NewParkedTurn, ParkedTurn, ANOTHER, HANDS_NOTHING_ON, RESULTS_TURN};
+use crate::db::parked::{Limited, NewParkedTurn, ParkedTurn, ANOTHER, HANDS_NOTHING_ON, RESULTS_TURN};
 use chrono::{DateTime, Utc};
 
 /// The line added to the give-up notice when the turn was parked, with the time on the person's
@@ -124,7 +124,8 @@ pub(super) async fn can_park(scope: &TurnScope, kwant: &Kwant, no_park: bool, de
 }
 
 /// [`park`], with why it waits: "usage_limit" or "bot_budget" (G2, see
-/// [`super::bot_budget`]). Budget holds keep every message in the chat (appended, oldest first).
+/// [`super::bot_budget`]). Both keep every message in the chat (appended, oldest first), so a line that
+/// promises an answer always has its message in a row; `None`: it has none.
 pub(super) async fn park_for(
     scope: &TurnScope,
     kwant: &Kwant,
@@ -139,37 +140,46 @@ pub(super) async fn park_for(
     if !can_park(scope, kwant, no_park, delegation_id.as_deref()).await {
         return None;
     }
-    let row = scope
-        .state
-        .db
-        .park_marked(marks, &NewParkedTurn {
-            kwant_id: kwant.id.clone(),
-            channel_id: scope.channel_id.clone(),
-            direct_kwant_id: scope.kwant_id.clone(),
-            thread_id: scope.thread_id.clone(),
-            delegation_id,
-            depth: scope.delegation_depth,
-            prompt: prompt.to_string(),
-            retry_at: at,
-            reason,
-        })
-        .await
-        .ok()?;
-    let budget = reason == "bot_budget";
-    let Some(row) = row else {
-        return Some(if budget {
-            "⏳ Held with the earlier message: it runs when the bot can start new work again.".into()
-        } else {
-            ALREADY_SET.into()
-        });
+    let turn = NewParkedTurn {
+        kwant_id: kwant.id.clone(),
+        channel_id: scope.channel_id.clone(),
+        direct_kwant_id: scope.kwant_id.clone(),
+        thread_id: scope.thread_id.clone(),
+        delegation_id,
+        depth: scope.delegation_depth,
+        prompt: prompt.to_string(),
+        retry_at: at,
+        reason,
     };
-    if budget {
+    let db = &scope.state.db;
+    if reason == "bot_budget" {
+        let Some(row) = db.park_marked(marks, &turn).await.ok()? else {
+            return Some("⏳ Held with the earlier message: it runs when the bot can start new work again.".into());
+        };
         tracing::info!(kwant = %kwant.id, parked = %row.id, "turn held: the bot is paused at its monthly budget");
         scope.state.scheduler_wake.notify_one();
         return Some(format!("⏳ Held: it runs when {} can start new work again.", kwant.name));
     }
-    tracing::info!(kwant = %kwant.id, parked = %row.id, retry_at = %at, "turn parked until the usage limit resets");
+    // Boxed: a turn's future is large already (#1262)
+    let limited = Box::pin(db.park_limited(marks, &turn, |row| answers_it(row, prompt))).await;
+    // The row may run earlier than before
     scope.state.scheduler_wake.notify_one();
+    let row = match limited {
+        Ok(Limited::Parked(row)) => row,
+        Ok(Limited::Joined) => {
+            tracing::info!(kwant = %kwant.id, retry_at = %at, "turn kept with the chat's earlier message until the usage limit resets");
+            return Some(ALREADY_SET.into());
+        }
+        Ok(Limited::Not) => {
+            tracing::info!(kwant = %kwant.id, "turn not kept for the usage limit's reset: something else waits in its chat");
+            return None;
+        }
+        Err(e) => {
+            tracing::warn!(kwant = %kwant.id, error = %e, "couldn't keep a turn until the usage limit resets");
+            return None;
+        }
+    };
+    tracing::info!(kwant = %kwant.id, parked = %row.id, retry_at = %at, "turn parked until the usage limit resets");
     if let Some(d) = &row.delegation_id {
         emit_delegation(&scope.state, d).await;
     }
@@ -201,11 +211,22 @@ pub fn budget_retry_prompt(original: &str) -> String {
     )
 }
 
-/// The prompt a retried turn gets: the original request, marked as a retry.
+/// The prompt a retried turn gets: the original request, marked as a retry. When several messages
+/// waited, it asks for an answer to each.
 pub fn retry_prompt(original: &str) -> String {
+    let each = if original.contains(&between()) { EACH } else { "" };
     format!(
-        "[kwnt is retrying your last turn: a usage limit stopped it before you could reply, and the limit has reset]\n\n{original}"
+        "[kwnt is retrying your last turn: a usage limit stopped it before you could reply, and the limit has reset]\n\n{each}{original}"
     )
+}
+
+/// Before the messages of a retry that has several. [`without_notes`] takes it out, as all of kwant's
+/// notes that begin like this.
+const EACH: &str = "(kwant: several messages waited here. They follow, oldest first. Answer every one of them.)\n\n";
+
+/// What stands between two messages in a row's prompt.
+fn between() -> String {
+    format!("\n\n{ANOTHER}\n\n")
 }
 
 /// The chat line when a newer turn dropped the retry the chat was promised for after a usage limit.
@@ -242,13 +263,16 @@ fn without_notes(prompt: &str) -> String {
     own.join("\n\n").trim().to_string()
 }
 
-/// Whether a turn with prompt `run` answers the very message `waited` held: the person sent it
-/// again, or it was among those kept for a sign-in ([`super::kept_messages::answer_prompt`]) or held
-/// at a budget ([`budget_retry_prompt`]).
+/// Whether a turn with prompt `run` answers the very message `waited` held, all of them when it held
+/// several: the person sent it again, or it was among those kept for a sign-in
+/// ([`super::kept_messages::answer_prompt`]), held at a budget ([`budget_retry_prompt`]) or held at a
+/// usage limit.
 pub(super) fn answers_it(run: &str, waited: &str) -> bool {
-    let (run, old) = (without_notes(run), without_notes(waited));
-    let held = run.strip_prefix(&super::kept_messages::answer_prompt("")).or_else(|| run.strip_prefix(&budget_retry_prompt("")));
-    run == old || held.is_some_and(|held| format!("\n\n{held}\n\n").contains(&format!("\n\n{old}\n\n")))
+    let (own, kept) = (without_notes(run), held_messages(run));
+    let held = own.strip_prefix(&super::kept_messages::answer_prompt("")).or_else(|| own.strip_prefix(&budget_retry_prompt("")));
+    let one = |old: &String| own == *old || kept.contains(old) || held.is_some_and(|held| format!("\n\n{held}\n\n").contains(&format!("\n\n{old}\n\n")));
+    let old = held_messages(waited);
+    if old.is_empty() { one(&without_notes(waited)) } else { old.iter().all(one) }
 }
 
 /// The usage-limit retry among `dropped` that a turn with prompt `run` left behind. `None` when
@@ -420,14 +444,14 @@ fn asked_of(waited: &ParkedTurn, msgs: &[Message]) -> String {
 }
 
 /// The messages in the prompt of a turn that waited, each without kwant's notes: one, or all that a
-/// budget held.
+/// budget or a usage limit held.
 fn held_messages(prompt: &str) -> Vec<String> {
     let (budget, sign_in) = (budget_retry_prompt(""), super::kept_messages::answer_prompt(""));
     let mut held = request(prompt);
     while let Some(rest) = held.strip_prefix(&budget).or_else(|| held.strip_prefix(&sign_in)) {
         held = request(rest);
     }
-    held.split(&format!("\n\n{ANOTHER}\n\n")).map(without_notes).filter(|part| !part.is_empty()).collect()
+    held.split(&between()).map(without_notes).filter(|part| !part.is_empty()).collect()
 }
 
 /// Who took part in the request of the turn that `waited` before it ran again, `kwant` first: who
@@ -642,6 +666,32 @@ mod tests {
         assert_eq!(spoken(&[("user", "Plan my week", -2), ("user", "@Ben what's the weather?", 60), ("Ben", "Sunny.", 61)]), ["ann"]);
         // A busy browser's first reply went on at once: who answered it has spoken
         assert_eq!(spoken(&[("user", "Plan my week", -2), ("Ann", "@Ben please build it", -1), ("Cat", "Drawn.", 1)]), ["ann", "ben", "cat"]);
+    }
+
+    /// every-promised-answer-is-kept: a usage limit's row holds several messages too.
+    #[test]
+    fn a_retry_of_several_messages_asks_for_an_answer_to_each() {
+        let three = ["Check the first game", "Plan my week\n\nWith the gym", "And the weather?"];
+        let row = three.join(&between());
+        let run = retry_prompt(&row);
+        assert!(run.starts_with("[kwnt is retrying your last turn") && run.contains("Answer every one of them") && run.ends_with(&row), "{run}");
+        assert!(!retry_prompt(three[1]).contains("Answer every one"), "one message: as before");
+        assert_eq!(held_messages(&run), three);
+        // The run answers each of them, also when it holds them for another reason in between
+        for held in three.iter().map(|m| m.to_string()).chain([row.clone(), three[1..].join(&between())]) {
+            assert!(answers_it(&run, &held) && answers_it(&row, &held) && answers_it(&budget_retry_prompt(&row), &held), "{held}");
+        }
+        for other in ["With the gym", "Something else"] {
+            assert!(!answers_it(&run, other), "{other}");
+        }
+        // One of them sent again isn't an answer to the others: the chat says what is left
+        let left = |run: &str| left_behind(&[waited(USAGE_LIMIT, &row)], run).is_some();
+        assert!(left(three[0]) && left("Something else") && !left(&run));
+        // The same message with a note of kwant's around it is the same message
+        let routed = format!("And the weather?\n\n{} kwnt picked you for this message.)", crate::drivers::ROUTING_NOTE);
+        assert!(answers_it(&row, &routed));
+        let msgs = chat(&[("user", three[1], -2), ("user", three[2], 5), ("user", "thanks!", 9)]);
+        assert_eq!(asked_of(&waited(USAGE_LIMIT, &row), &msgs), format!("{}\n\n{}", three[1], three[2]), "the person's own ones, for the hand-offs");
     }
 
     #[test]
