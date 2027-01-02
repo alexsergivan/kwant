@@ -275,15 +275,15 @@ impl Database {
         self.close_in_chat(channel_id, direct_kwant_id, thread_id, "").await
     }
 
-    /// [`Self::close_waiting_in_chat`] for a message a bot sent there: a question card stays, as only
-    /// the person answers it, and so does what asks them to check a step first.
+    /// [`Self::close_waiting_in_chat`] for a message a bot sent there: what asks the person to
+    /// check a step first stays.
     pub async fn close_waiting_after_bot_message(
         &self,
         channel_id: Option<&str>,
         direct_kwant_id: Option<&str>,
         thread_id: Option<&str>,
     ) -> Result<Vec<WaitingItem>, DbError> {
-        self.close_in_chat(channel_id, direct_kwant_id, thread_id, &format!("AND question_id IS NULL AND NOT {CHECK_FIRST}")).await
+        self.close_in_chat(channel_id, direct_kwant_id, thread_id, &format!("AND NOT {CHECK_FIRST}")).await
     }
 
     /// The newest open question in one chat that asks the person to check a step first

@@ -16,7 +16,7 @@ use crate::drivers::events::RuntimeEvent;
 use crate::router::delivery::says_no;
 use axum::{
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
@@ -985,7 +985,13 @@ async fn turn_token_bot(state: &AppState, token: &str) -> Option<String> {
 /// one), so a bot can't dismiss a question it didn't ask (#653, Rigel). The app and the desktop
 /// app send no bearer; Telegram cancels in-process, not through this route.
 async fn cancel_refusal(state: &AppState, headers: &HeaderMap, q: &Question) -> Option<Response> {
-    for token in super::mcp_suggest::presented_tokens(headers) {
+    let presented: Vec<&str> = headers
+        .get_all(header::AUTHORIZATION)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .map(|v| v.strip_prefix("Bearer ").unwrap_or(v).trim())
+        .collect();
+    for token in presented {
         let allowed = match turn_token_bot(state, token).await {
             Some(bot) => bot == q.kwant_id,
             None => state.api_token.matches(token),

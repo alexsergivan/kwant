@@ -2122,14 +2122,6 @@ pub(super) async fn before_turn(scope: &TurnScope, kwant: &Kwant, person: Option
         (Some(m), Some(g)) if !written_since(state, &tt.context_id, m, g.asked_at).await => None,
         _ => person,
     };
-    // A bot posted in the chat since the step asked: the person's "Yes" may be for that bot's post
-    let only_the_card = match (person, c.gate.as_ref()) {
-        (Some(m), Some(g)) => {
-            let page = state.db.list_messages_before(&tt.context_id, &m.id, crate::db::history::MAX_HISTORY_PAGE).await;
-            page.ok().flatten().is_none_or(|page| super::routes::bot_posted_since(&page, g.asked_at))
-        }
-        _ => false,
-    };
     let mut moved = settle(state, &mut c, method).await;
     // #1784: a card answered elsewhere let the next step start; a turn the person's own message
     // started needs no other (it's theirs to carry on)
@@ -2138,9 +2130,7 @@ pub(super) async fn before_turn(scope: &TurnScope, kwant: &Kwant, person: Option
     if let (Some(_), Some(g)) = (person, pending(&c)) {
         let later = (g + 1..c.steps.len()).any(|i| wears(method, &hats, &kwant.id, &c.steps[i].id));
         let theirs = wears(method, &hats, &kwant.id, &c.steps[g].id);
-        if only_the_card {
-            // What they wrote decides nothing here: the step waits on, and its card's buttons answer it
-        } else if review_gate(&c, method).is_some() {
+        if review_gate(&c, method).is_some() {
             // Findings are open: what they wrote to the builder (who may wear the review too) or a
             // later step's bot decides, unless it is a question or a wait: that bot answers it (and
             // so does the lead), and the card stays open

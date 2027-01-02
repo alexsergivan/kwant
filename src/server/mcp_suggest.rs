@@ -439,33 +439,17 @@ pub(super) async fn calling_bot(state: &AppState, headers: &HeaderMap) -> Option
     None
 }
 
-/// What the request's `Authorization` headers present, for the checks that tell a bot's token from the
-/// person. A `Basic` login isn't there: it is the password of a proxy in front of kwant, which the
-/// person's browser sends along with every request, and never a bot's token.
-pub(super) fn presented_tokens(headers: &HeaderMap) -> Vec<&str> {
-    headers
-        .get_all(header::AUTHORIZATION)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .filter(|v| !is_basic_login(v))
-        .map(|v| v.strip_prefix("Bearer ").unwrap_or(v).trim())
-        .collect()
-}
-
-/// `Basic <login>` and nothing after it: a proxy may join several headers into one with commas, and
-/// then the rest still counts.
-fn is_basic_login(value: &str) -> bool {
-    let mut words = value.split_whitespace();
-    words.next().is_some_and(|scheme| scheme.eq_ignore_ascii_case("basic"))
-        && words.next().is_none_or(|login| login.chars().all(|c| c.is_ascii_alphanumeric() || "-._~+/=".contains(c)))
-        && words.next().is_none()
-}
-
 /// 403 `refusal` when the request carries an agent's turn token or any bearer that isn't the API
 /// token. A request with no token at all passes, as everywhere else (auth decides that).
 #[allow(clippy::result_large_err)]
 pub(super) async fn refuse_agent_tokens(state: &AppState, headers: &HeaderMap, refusal: &str) -> Result<(), Response> {
-    for token in presented_tokens(headers) {
+    let presented: Vec<&str> = headers
+        .get_all(header::AUTHORIZATION)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .map(|v| v.strip_prefix("Bearer ").unwrap_or(v).trim())
+        .collect();
+    for token in presented {
         let turn_token = state.self_tools.lock().await.contains_key(token) || state.mcp_sessions.lock().await.contains_key(token);
         if turn_token || !state.api_token.matches(token) {
             return Err(error(StatusCode::FORBIDDEN, refusal));
