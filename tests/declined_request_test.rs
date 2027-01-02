@@ -1015,6 +1015,73 @@ async fn a_step_goes_on_when_only_its_leads_turn_was_declined() {
     s.goes_on().await;
 }
 
+// a-routine-isnt-the-person-writing: a routine in the team's chat is not the person's word on a step
+
+impl Stepping {
+    /// A routine of Quill's runs in the team's chat, and the chat rests. A message's time has whole
+    /// seconds only, and its text has to be later than all that came before.
+    async fn a_routine_runs(&self) {
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        let body = json!({"kwant_id": self.env.bots[0], "channel_id": self.chat, "name": "Check", "instructions": format!("How far is it? {GO_AHEAD}"),
+            "schedule": {"type": "daily", "time": "09:00", "tz": "Europe/Kyiv"}});
+        let made = call(&self.env.app, "POST", &format!("/api/routines?space={}", self.env.space), Some(body)).await;
+        let id = made["id"].as_str().unwrap();
+        call(&self.env.app, "POST", &format!("/api/routines/{id}/run"), None).await;
+        let run = until("the routine's run to end", || async {
+            self.env.state.db.list_routine_runs(id, 10).await.unwrap().pop().filter(|r| r.status != "running")
+        })
+        .await;
+        assert_eq!(run.status, "ok", "{run:?}");
+        self.env.rests(&self.chat, SO_FAR).await;
+    }
+
+    /// The step gets no turn, also not after a routine ran in the chat. Once the person writes, it goes on.
+    async fn only_the_person_moves_it(&self) {
+        assert!(!self.looks_in(11).await, "it doesn't rest");
+        self.a_routine_runs().await;
+        assert!(!self.looks_in(11).await && !self.looks_in(60).await, "the routine gave the step another turn");
+        assert_eq!(self.env.calls_with(CARRY_ON), 0);
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        self.person_asks(&format!("go on with the step {GO_AHEAD}"), SO_FAR).await;
+        self.goes_on().await;
+    }
+}
+
+#[tokio::test]
+async fn a_stuck_step_gets_no_turn_because_a_routine_ran() {
+    let s = stepping(unless_told, "never", "plan").await;
+    s.person_asks(&format!("write the plan {DECLINE_THIS}"), DECLINED).await;
+    s.is_stuck("Plan", "Quill").await;
+    s.only_the_person_moves_it().await;
+}
+
+#[tokio::test]
+async fn a_step_whose_hand_off_the_person_stopped_waits_for_them_also_after_a_routine() {
+    let s = stepping(|_| says(SO_FAR), "never", "build").await;
+    s.hand_off("Build the export", SO_FAR).await;
+    s.env.state.db.exec_raw_for_test("UPDATE delegations SET status = 'cancelled'").await.unwrap();
+    s.only_the_person_moves_it().await;
+}
+
+#[tokio::test]
+async fn a_step_whose_reply_the_person_stopped_waits_for_them_also_after_a_routine() {
+    let s = stepping(|_| says(SO_FAR), "never", "plan").await;
+    s.person_asks("write the plan", SO_FAR).await;
+    let line = NewMessage {
+        channel_id: Some(s.chat.clone()),
+        direct_kwant_id: None,
+        sender_role: "kwant".into(),
+        sender_id: BOTS[0].into(),
+        text: "You stopped this reply.".into(),
+        reasoning_content: None,
+        tool_calls: None,
+        tokens_used: 0,
+    };
+    let meta = json!({"kind": "stopped_by_person", "pressed": true});
+    s.env.state.db.insert_message_with(&line, &MessageExtra { thread_id: None, meta: Some(meta) }).await.unwrap();
+    s.only_the_person_moves_it().await;
+}
+
 // declined-task-isnt-sent-round-again: what a lead hears, and its reminder to review
 
 /// In the prompt of the lead's turn that reviews a hand-off's card.
