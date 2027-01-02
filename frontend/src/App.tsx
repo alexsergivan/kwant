@@ -683,7 +683,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     onSpacesChanged();
   };
   const [isMcpOpen, setIsMcpOpen] = useState(false);
-  // B2c: goes up when Edit bot or the servers screen closes, so Panel › Tools loads this bot's switches again
+  // B2c: goes up when Edit bot or the servers screen closes, so Panel › Tools loads this bot's switches again, and a chat's
+  // tool cards their list
   const [toolsRefresh, setToolsRefresh] = useState(0);
   // Connections' "+ Add connection" opens Tools straight on adding a server.
   const [mcpStartAdding, setMcpStartAdding] = useState(false);
@@ -3636,8 +3637,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   const installedHere = useMemo(() => chatInstalledServers(cardsHere, suggestions), [cardsHere, suggestions]);
   // Noted during render, before the read below, so that read is the newer one.
   useMemo(() => noteInstalledServers(heardInstalledRef.current, installedHere, suggestions, () => ++serverSeqRef.current), [installedHere, suggestions]);
-  // Once per opened chat, again when Settings closes, when a tool is installed here or in another window, and after a card
-  // sign-in. No polling.
+  // Once per opened chat, again when Settings or the tools window closes, when a tool is installed here or in another window,
+  // and after a card sign-in. No polling.
   // A failed list keeps what the card had: an error never shows "Removed".
   useEffect(() => {
     if (!installedHere) return;
@@ -3645,7 +3646,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     fetchServerStates(seq)
       .then((r) => setServerStates((prev) => (prev && prev.seq > r.seq ? prev : r)))
       .catch(() => {});
-  }, [installedHere, openCtx, settingsClosedCount, needsSignIn]);
+  }, [installedHere, openCtx, settingsClosedCount, toolsRefresh, needsSignIn]);
   const renderMcpSuggestion = (msg: ChatMessage, meta: SuggestionMeta, flash: boolean) => {
     if (readOnlyChat && ['pending', 'installing'].includes(suggestionView(meta, suggestions[meta.suggestion_id]).status)) return closedAsk(msg, flash, msg.text);
     const live = suggestions[meta.suggestion_id];
@@ -6879,6 +6880,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
             setIsMcpOpen(false);
             setMcpStartAdding(false);
             setMcpStartWith(null);
+            setToolsRefresh((n) => n + 1);
             openConnections();
           }}
         />
