@@ -24,6 +24,7 @@ use kwnt::{
     },
     router::LayaRouter,
     server::{
+        auth::{ApiToken, Require},
         continuity::{SelfScope, TurnOrigin},
         create_router, AppState,
     },
@@ -32,7 +33,7 @@ use kwnt::{
 };
 use serde_json::{json, Value};
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tower::ServiceExt;
 
@@ -854,6 +855,30 @@ async fn a_message_from_before_the_plan_does_not_approve_it() {
 async fn dismiss(env: &Env, gate_id: &str) {
     let (s, v) = call(&env.app, "POST", &format!("/api/questions/{gate_id}/cancel"), None).await;
     assert_eq!(s, StatusCode::OK, "{v}");
+}
+
+/// kwant asks the Plan's card in the lead's name; dismissing it is the person's, whether kwant's own
+/// sign-in is on or off (`never`).
+#[tokio::test]
+async fn only_the_person_dismisses_the_plans_card() {
+    let env = setup().await;
+    let (team_id, channel, ids) = coding_team(&env, "sg-lead-dis", "TLld", "Beld", "").await;
+    let c = plan_and_hold(&env, &team_id, &channel, "TLld", "Beld", "fix the search box").await;
+    let gate_id = c["gate"]["gate_id"].as_str().unwrap();
+    let scope = SelfScope { kwant_id: ids[0].clone(), kwant_name: "TLld".into(), turn_id: Some("t-sg-lead-dis".into()), ..Default::default() };
+    env.state.self_tools.lock().await.insert("turn-token-sg-lead-dis".into(), scope);
+    let mut open = env.state.clone();
+    open.api_token = Arc::new(ApiToken::for_tests("stage-gates-test-token-0123456789", Require::Never, open.config.port));
+    for (app, what) in [(env.app.clone(), "the default"), (create_router(open), "never")] {
+        let (s, v) = call_as(&app, "POST", &format!("/api/questions/{gate_id}/cancel"), None, Some("turn-token-sg-lead-dis")).await;
+        assert_eq!((s, v["code"].as_str()), (StatusCode::FORBIDDEN, Some("not_the_asker")), "{what}: {v}");
+        settle(&env, &channel).await;
+        the_plan_waits(&env, &team_id, &c, what).await;
+        assert!(prompts_of("Beld").is_empty(), "{what}: the builder still waits");
+    }
+
+    dismiss(&env, gate_id).await;
+    assert_eq!(env.state.db.get_question(gate_id).await.unwrap().unwrap().status, "cancelled");
 }
 
 /// Ada's decision 1: the person dismissed the chat card, then approves in the app. Dismissing isn't
