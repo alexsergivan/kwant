@@ -17,9 +17,13 @@ export interface McpSuggestionCardProps {
   kwantId?: string;
   /** Live record from `mcp_suggestion_updated` or the list, when known; wins over `meta`. */
   live?: Suggestion | null;
-  /** Resolves to an error message on failure; `signIn` true when the server still needs a sign-in. */
-  onInstall: (suggestionId: string, body: { env?: Record<string, string>; headers?: Record<string, string> }) => Promise<{ error?: string; signIn?: boolean }>;
-  onDismiss: (suggestionId: string) => Promise<string | void>;
+  /**
+   * Resolves to an error message on failure, with `retry` false when another try can't help, or to `gone` when the bot
+   * was deleted; `signIn` true when the server still needs a sign-in.
+   */
+  onInstall: (suggestionId: string, body: { env?: Record<string, string>; headers?: Record<string, string> }) => Promise<{ error?: string; retry?: boolean; gone?: boolean; signIn?: boolean }>;
+  /** Resolves to what the card says on failure, to `gone` when the bot was deleted, or to nothing. */
+  onDismiss: (suggestionId: string) => Promise<string | { gone: true } | void>;
   /**
    * Opens the server's sign-in; resolves to an error message, a dead-end `code` (the button goes and
    * a next step shows), or nothing once signed in.
@@ -50,16 +54,22 @@ export const McpSuggestionCard: React.FC<McpSuggestionCardProps> = ({
   serverState = 'ready',
   flash,
 }) => {
-  const view = suggestionView(meta, live);
+  /** The bot was deleted, and its suggestion with it: nothing is left to decide, so the card closes. */
+  const [gone, setGone] = useState(false);
+  const known = suggestionView(meta, live);
+  const view = gone ? { ...known, status: 'dismissed' as const } : known;
   const [values, setValues] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<'install' | 'dismiss' | 'signin' | null>(null);
   const [error, setError] = useState<string | null>(null);
   /** Install was pressed with a required field still empty. */
   const [blank, setBlank] = useState(false);
+  /** The server said another try can't help: only "Not now" is left. */
+  const [final, setFinal] = useState(false);
   const [dismissError, setDismissError] = useState<string | null>(null);
   const [signInError, setSignInError] = useState<string | SignInDeadEnd | null>(null);
 
   const formRef = useRef<HTMLFormElement>(null);
+  const notNowRef = useRef<HTMLButtonElement>(null);
   const sending = useFocusAfterFailure();
 
   const headingId = `mcp-s-${messageId}`;
@@ -73,7 +83,7 @@ export const McpSuggestionCard: React.FC<McpSuggestionCardProps> = ({
   const removed = installed && serverState === 'removed';
 
   const install = async () => {
-    if (!pending || busy) return;
+    if (!pending || busy || final) return;
     const { body, missing } = installPayload(view.inputs, values);
     setBlank(missing.length > 0);
     if (missing.length) {
@@ -85,19 +95,26 @@ export const McpSuggestionCard: React.FC<McpSuggestionCardProps> = ({
     setError(null);
     const res = await onInstall(view.suggestion_id, body);
     setBusy(null);
-    if (res.error) {
+    if (res.gone) setGone(true);
+    else if (res.error) {
       setError(res.error);
-      refocus(() => formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]') ?? formRef.current?.querySelector<HTMLElement>('[type="submit"]'));
+      setFinal(res.retry === false);
+      refocus(() => formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]') ?? formRef.current?.querySelector<HTMLElement>('[type="submit"]') ?? notNowRef.current);
     } else setValues({});
   };
 
   const dismiss = async () => {
     if (!pending || busy) return;
+    const refocus = sending(formRef.current);
     setBusy('dismiss');
     setDismissError(null);
-    const err = await onDismiss(view.suggestion_id);
+    const res = await onDismiss(view.suggestion_id);
     setBusy(null);
-    if (err) setDismissError(err);
+    if (res && typeof res !== 'string') setGone(true);
+    else if (res) {
+      setDismissError(res);
+      refocus(() => notNowRef.current);
+    }
   };
 
   const signIn = async () => {
@@ -217,19 +234,22 @@ export const McpSuggestionCard: React.FC<McpSuggestionCardProps> = ({
             {failure && (
               <p role="alert" className="flex items-start gap-1.5 rounded-lg border border-bad/30 bg-bad/10 px-2.5 py-1.5 text-meta text-bad break-words">
                 <AlertTriangle size={13} className="mt-px shrink-0" aria-hidden="true" />
-                <span>It didn’t install. {blank ? failure : failureText(failure, view.inputs)}</span>
+                <span>It didn’t install. {blank ? failure : failureText(failure, view.inputs, !final)}</span>
               </p>
             )}
             <div className="flex flex-wrap items-center gap-2 pt-0.5">
+              {!final && (
+                <button
+                  type="submit"
+                  disabled={busy !== null || installing}
+                  className="inline-flex items-center justify-center gap-1.5 min-h-[40px] sm:min-h-[34px] px-3.5 rounded-xl text-ui font-medium bg-sky-500 text-zinc-950 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400"
+                >
+                  {installing && <Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />}
+                  {installing ? 'Installing and testing…' : failure ? 'Try again' : 'Install'}
+                </button>
+              )}
               <button
-                type="submit"
-                disabled={busy !== null || installing}
-                className="inline-flex items-center justify-center gap-1.5 min-h-[40px] sm:min-h-[34px] px-3.5 rounded-xl text-ui font-medium bg-sky-500 text-zinc-950 hover:bg-sky-400 disabled:bg-zinc-800 disabled:text-zinc-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400"
-              >
-                {installing && <Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />}
-                {installing ? 'Installing and testing…' : failure ? 'Try again' : 'Install'}
-              </button>
-              <button
+                ref={notNowRef}
                 type="button"
                 onClick={dismiss}
                 disabled={busy !== null || installing}
@@ -259,7 +279,7 @@ export const McpSuggestionCard: React.FC<McpSuggestionCardProps> = ({
               )
             ) : view.status === 'dismissed' ? (
               <span className="inline-flex items-center gap-1.5 text-zinc-400">
-                <MinusCircle size={13} aria-hidden="true" /> Not installed. {kwantName} carries on without it.
+                <MinusCircle size={13} aria-hidden="true" /> Not installed. {gone ? 'The bot that suggested this tool no longer exists.' : `${kwantName} carries on without it.`}
               </span>
             ) : installing ? (
               <span className="sr-only">Installing and testing…</span>

@@ -6,7 +6,7 @@ import { chromium } from 'playwright-core';
 import { findChrome } from './realApp.mjs';
 import { buildRings, hasFocus, openRings, readRing } from './focusRingsPage.mjs';
 import { redBorder, setTheme } from './fieldMistakePlaces.mjs';
-import { answer, BACK, SENT, TOOL_SAYS, WAYS, WRONG } from './wrongValuePlaces.mjs';
+import { answer, BACK, NOTNOW, SENT, TOOL_FINAL, TOOL_SAYS, WAYS, WRONG } from './wrongValuePlaces.mjs';
 
 const chrome = findChrome();
 const skip = !chrome && !process.env.CI && 'needs Chrome or Chromium: set CHROMIUM to its path';
@@ -117,6 +117,56 @@ describe('a wrong value has a red border', { skip, concurrency: 3 }, () => {
       });
     });
   }
+
+  // suggested-tool-reasons-in-kwants-words
+  for (const { what, status, error } of TOOL_FINAL) {
+    test(`a suggested tool, ${what}: only the reason, no "Try again", and the focus is on "Not now"`, async () => {
+      await on('tool', 390, async (page) => {
+        await answer(page, tool.path, { status, body: { error, retry: false } });
+        await tool.go(page);
+        await page.locator('form [role="alert"]').waitFor();
+        assert.equal(await toolSays(page), `It didn’t install. ${error}`);
+        assert.deepEqual(await page.locator('form button').allInnerTexts(), ['Not now']);
+        assert.ok(await page.waitForFunction((at) => document.activeElement === document.querySelector(at), NOTNOW));
+      });
+    });
+  }
+
+  test('a suggested tool whose bot was deleted: Install and "Not now" both close the card and say so', async () => {
+    for (const status of [404, 409]) for (const press of ['Install', 'Not now']) await on('tool', 390, async (page) => {
+      await answer(page, '**/api/mcp/suggestions/s1/*', { status, body: { error: 'Other words, only for older pages.', retry: false, gone: true } });
+      if (press === 'Install') await tool.go(page);
+      else await page.locator(NOTNOW).press('Enter');
+      await page.locator('form').waitFor({ state: 'detached' });
+      assert.deepEqual([await page.locator('[role="status"]').innerText(), await page.locator('[role="alert"], button').count()], ['Not installed. The bot that suggested this tool no longer exists.', 0], `${status}, ${press}`);
+    });
+  });
+
+  test('when "Not now" fails the card says what happened, not "dismiss" and not the browser\'s words', async () => {
+    const ways = [[null, 'Couldn’t reach the server. Check your connection and try again.'], [{ status: 502, contentType: 'text/html', body: '<html>bad gateway</html>' }, '“Not now” wasn’t saved. Request failed (HTTP 502). You can try again.'], [{ status: 500, body: { error: 'It broke' } }, '“Not now” wasn’t saved. It broke. You can try again.']];
+    await on('tool', 390, async (page) => {
+      for (const [how, says] of ways) {
+        await answer(page, '**/api/mcp/suggestions/s1/dismiss', how);
+        await page.locator(NOTNOW).press('Enter');
+        await page.locator('[role="alert"]', { hasText: says }).waitFor();
+        assert.equal(await page.locator('[role="alert"]').innerText(), says);
+      }
+    });
+  });
+
+  test('a suggested tool installed or put away in another window: the card says so at once, without an error or another request', async () => {
+    const settled = (over) => ({ status: 409, body: { error: 'This tool is settled.', retry: false, suggestion: { id: 's1', kwant_id: 'k1', server_id: null, last_error: null, message_id: 'm1', created_at: 'x', ...over } } });
+    const cases = [[{ status: 'installed', server_id: 'srv' }, 'Ready. Ann can use it from its next reply.'], [{ status: 'dismissed' }, 'Not installed. Ann carries on without it.']];
+    for (const [over, says] of cases) for (const press of ['Install', 'Not now']) await on('tool', 390, async (page) => {
+      await answer(page, '**/api/mcp/suggestions/s1/*', settled(over));
+      const sent = [];
+      page.on('request', (r) => r.url().includes('/api/mcp/') && sent.push(r.url()));
+      if (press === 'Install') await tool.go(page);
+      else await page.locator(NOTNOW).press('Enter');
+      await page.locator('form').waitFor({ state: 'detached' });
+      assert.deepEqual([await page.locator('[role="status"]').innerText(), await page.locator('[role="alert"]').count(), sent.length], [says, 0, 1], press);
+    });
+  });
 
   test('a suggested tool with a field left blank only says which one to fill in', async () => {
     await on('tool', 390, async (page) => {

@@ -416,6 +416,18 @@ fn error(status: StatusCode, message: impl Into<String>) -> Response {
     (status, Json(json!({ "error": message.into() }))).into_response()
 }
 
+/// An answer the person reads on the card when pressing the button again can't help: the card then
+/// doesn't offer another try.
+fn final_error(status: StatusCode, message: &str) -> Response {
+    (status, Json(json!({ "error": message, "retry": false }))).into_response()
+}
+
+/// The suggesting bot was deleted. That deletes its suggestions too, and nothing else does, so a card whose suggestion
+/// is gone gets this as well. Nothing is left to decide, not even "Not now": with `gone` the card closes.
+fn bot_gone(status: StatusCode) -> Response {
+    (status, Json(json!({ "error": "The bot that suggested this tool no longer exists.", "retry": false, "gone": true }))).into_response()
+}
+
 /// Agents' turn tokens (self tools, gateway, permission prompt) are bearer tokens that are not
 /// the API token: a request carrying one is an agent's, and agents may not install or dismiss.
 #[allow(clippy::result_large_err)]
@@ -481,13 +493,25 @@ pub async fn list(State(state): State<AppState>, Scope(space): Scope, Query(q): 
 async fn load(state: &AppState, id: &str) -> Result<McpSuggestion, Response> {
     match state.db.get_mcp_suggestion(id).await {
         Ok(Some(s)) => Ok(s),
-        Ok(None) => Err(error(StatusCode::NOT_FOUND, "suggestion not found")),
+        Ok(None) => Err(bot_gone(StatusCode::NOT_FOUND)),
         Err(_) => Err(StatusCode::INTERNAL_SERVER_ERROR.into_response()),
     }
 }
 
+/// `s` was installed or put away meanwhile, say in another window. It comes with the answer, so the
+/// card can show how it is now instead of an error.
 fn not_pending(s: &McpSuggestion) -> Response {
-    error(StatusCode::CONFLICT, format!("this suggestion is {}", s.status))
+    let mut body = json!({ "suggestion": suggestion_json(s) });
+    let message = match s.status.as_str() {
+        "installed" => "This tool is already installed.",
+        "dismissed" => "You already said no to this tool.",
+        _ => "This tool is being installed right now.",
+    };
+    body["error"] = json!(message);
+    if matches!(s.status.as_str(), "installed" | "dismissed") {
+        body["retry"] = json!(false);
+    }
+    (StatusCode::CONFLICT, Json(body)).into_response()
 }
 
 #[derive(Deserialize, Default)]
@@ -538,6 +562,22 @@ pub(super) struct InstallFailed {
     pub test: Option<Value>,
 }
 
+/// The server `plan` describes, or what is wrong with the plan: never something the person typed.
+fn planned_server(plan: &InstallPlan, name: String, env: BTreeMap<String, String>, headers: BTreeMap<String, String>) -> Result<McpServer, String> {
+    let input = McpServerInput {
+        name,
+        transport: plan.transport.clone(),
+        command: plan.command.clone(),
+        args: Some(plan.args.clone()),
+        url: plan.url.clone(),
+        env: Some(env),
+        headers: Some(headers),
+        enabled: Some(true),
+        timeout_secs: None,
+    };
+    mcp::build_server(input, None).map_err(|e| format!("This tool can't be set up: {e}."))
+}
+
 /// The shared core of installing a registry entry (a suggestion, or the person's pick from the
 /// directory): create the server from `plan` and the resolved values under a free name, test
 /// it, and keep it if it starts or only needs sign-in. A server that doesn't start is removed.
@@ -557,25 +597,16 @@ pub(super) async fn create_and_test(
 ) -> Result<Installed, InstallFailed> {
     let failed = |status, error: String, test| InstallFailed { status, error, test };
     let taken: Vec<String> = state.db.list_mcp_servers(space).await.unwrap_or_default().into_iter().map(|s| s.name).collect();
-    let input = McpServerInput {
-        name: install_name(preferred_name, registry_name, &taken),
-        transport: plan.transport.clone(),
-        command: plan.command.clone(),
-        args: Some(plan.args.clone()),
-        url: plan.url.clone(),
-        env: Some(env),
-        headers: Some(headers),
-        enabled: Some(true),
-        timeout_secs: None,
-    };
-    let server = mcp::build_server(input, None).map_err(|e| failed(StatusCode::BAD_REQUEST, e, None))?;
+    let name = install_name(preferred_name, registry_name, &taken);
+    let server = planned_server(plan, name, env, headers).map_err(|e| failed(StatusCode::BAD_REQUEST, e, None))?;
     let created = match for_kwant {
         Some(kwant) => state.db.create_mcp_server_for_kwant(space, &server, kwant).await,
         None => state.db.create_mcp_server(space, &server).await,
     };
     let created = created.map_err(|e| {
-        let (status, Json(body)) = db_err(e);
-        failed(status, body["error"].as_str().unwrap_or("database error").to_string(), None)
+        let (status, _) = db_err(e);
+        let msg = if status == StatusCode::CONFLICT { "Another tool with the same name was added just now." } else { "The tool couldn't be saved." };
+        failed(status, msg.into(), None)
     })?;
     let test = run_test(state, &created).await;
     let oauth_required = test["auth_required"] == json!(true);
@@ -613,7 +644,10 @@ pub async fn install(
         return r;
     }
     let Some(plan) = s.install_plan() else {
-        return error(StatusCode::INTERNAL_SERVER_ERROR, "the suggestion's install plan is unreadable");
+        return final_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "The saved steps for installing this tool can't be read. Press \"Not now\", then ask the bot to suggest it again.",
+        );
     };
     let (env, header_values) = match plan.resolve(&p.env, &p.headers) {
         Ok(v) => v,
@@ -621,8 +655,12 @@ pub async fn install(
     };
     match state.db.get_kwant(&s.kwant_id).await {
         Ok(Some(_)) => {}
-        Ok(None) => return error(StatusCode::CONFLICT, "the agent that suggested this server no longer exists"),
+        Ok(None) => return bot_gone(StatusCode::CONFLICT),
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+    // Before the install starts, so it isn't kept as a failed try that a reload would offer again
+    if let Err(e) = planned_server(&plan, server_name_for(&s.registry_name), env.clone(), header_values.clone()) {
+        return final_error(StatusCode::BAD_REQUEST, &e);
     }
     match state.db.claim_mcp_suggestion(&id).await {
         Ok(true) => {}
@@ -691,13 +729,18 @@ pub async fn dismiss(State(state): State<AppState>, headers: HeaderMap, Path(id)
     if let Err(r) = refuse_agents(&state, &headers).await {
         return r;
     }
-    let s = match load(&state, &id).await {
-        Ok(s) => s,
-        Err(r) => return r,
-    };
+    if let Err(r) = load(&state, &id).await {
+        return r;
+    }
     match state.db.dismiss_mcp_suggestion(&id).await {
         Ok(true) => {}
-        Ok(false) => return not_pending(&s),
+        Ok(false) => {
+            // Read again: `s` can be from before the other window's answer
+            return match load(&state, &id).await {
+                Ok(now) => not_pending(&now),
+                Err(r) => r,
+            };
+        }
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
     let now = match load(&state, &id).await {

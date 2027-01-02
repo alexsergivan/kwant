@@ -56,6 +56,7 @@ import { GetStarted } from './src/components/GetStarted';
 import { loginApi, storeChoice } from './src/gettingStarted';
 import { DeskReplyComposer, useDeskThread } from './src/components/DeskReplyComposer';
 import { McpSuggestionCard } from './src/components/McpSuggestionCard';
+import * as suggesting from './src/mcpSuggestions';
 import { parseSuggestionMeta, suggestionsApi } from './src/mcpSuggestions';
 import { IdeaQuickAdd } from './src/components/ideas/IdeaQuickAdd';
 import { ComposioTile } from './src/components/ComposioTile';
@@ -170,7 +171,7 @@ const PAGES = {
   'claude-code': () => { useState(() => storeChoice('spc', 'claude')); return <div className="p-4 max-w-2xl"><GetStarted space="spc" bots={[]} engines={[{ id: 'claude', name: 'Claude Code', installed: true, ready: false, status: 'signed_out', auth: 'none', detail: null, models: [] }]} reloadEngines={noop} loginApiOverride={{ ...loginApi, start: async () => CLAUDE, get: async () => CLAUDE }} hostOverride={null} /></div>; },
   'own-bot': () => <div className="p-4 max-w-xl"><TelegramSetting value="on" bot="off" publicUrl={null} /></div>,
   'desk-reply': () => <GuestReply />,
-  tool: () => <div className="p-4"><McpSuggestionCard messageId="m1" kwantName="Ann" kwantId="k1" meta={parseSuggestionMeta(TOOL)} onDismiss={async () => {}} onSignIn={async () => {}} onInstall={(id, body) => suggestionsApi.install(id, body).then(() => ({}), (e) => ({ error: e.message }))} /></div>,
+  tool: () => <Suggested />,
   // The shared button (a ring of its own) and a dialog's own panel, which takes focus and shows none.
   kit: () => <div className="p-6 space-y-6"><Button id="own">Save</Button><button id="own-near" type="button" className="block rounded-lg px-3 py-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500">Near</button>
     <input id="own-field" aria-label="Name" className="block border border-zinc-700 focus:border-sky-500 focus:outline-none" /><div id="panel" tabIndex={-1} data-escape-focus="">Panel</div></div>,
@@ -180,6 +181,14 @@ const TG_OFF = { state: 'off', bot: null, paired: null, kinds: {}, allow_approva
 const CLAUDE = { session_id: 'L1', engine: 'claude', kind: 'paste_code', state: 'waiting_for_code', detail: null, url: 'https://claude.ai/oauth/authorize?code=true', user_code: null, expires_at: null };
 const TOOL = { kind: 'mcp_suggestion', suggestion_id: 's1', registry_name: 'com.example/shop', title: 'Shop', description: 'Reads orders.', version: '1.0.0', reason: null, transport: 'http', url: 'https://mcp.example.com', runs_on_your_computer: false, repository_url: null, fixed_env: [], fixed_headers: [], status: 'pending', last_error: null, server_id: null,
   inputs: [{ name: 'X-Shop', kind: 'header', description: '', required: true, secret: false, template: null, placeholder: null }, { name: 'X-Key', kind: 'header', description: '', required: true, secret: true, template: null, placeholder: null }] };
+// As App does it: what the server answers goes to the card.
+const Suggested = () => {
+  const [live, setLive] = useState(null);
+  const send = suggesting.sendSuggestion ?? ((sent) => sent.then((res) => ({ res }), (e) => ({ error: e.message })));
+  return <div className="p-4"><McpSuggestionCard messageId="m1" kwantName="Ann" kwantId="k1" meta={parseSuggestionMeta(TOOL)} live={live} onSignIn={async () => {}}
+    onDismiss={(id) => suggesting.sayNotNow ? suggesting.sayNotNow(id, setLive) : suggestionsApi.dismiss(id).then(setLive, (e) => "Couldn't dismiss it: " + e.message)}
+    onInstall={async (id, body) => { const { res, ...failed } = await send(suggestionsApi.install(id, body), setLive); return res ? {} : failed; }} /></div>;
+};
 const GuestReply = () => { const guest = { code: 'seaview', guestId: 'pl_tom', guestName: 'Tom' }, desk = useDeskThread(guest, 1); return <div className="p-4"><DeskReplyComposer guest={guest} bot="Ann" desk={desk} phone={innerWidth < 640} /></div>; };
 const Trees = () => <div className="p-4"><WorktreesPanel space="sp1" data={{ list: parseList(trees.LIST), loading: false, error: null, missing: false }} bots={trees.BOTS} now={trees.NOW} home="/home/ann" phone={innerWidth < 640} /></div>;
 const View = PAGES[q.get('view')];

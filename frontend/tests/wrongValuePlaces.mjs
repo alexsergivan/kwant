@@ -58,18 +58,28 @@ export const TOOL_SAYS = [
   { what: "the tool's server turned the key down", how: started('HTTP 401 Unauthorized'), says: 'The server turned down the key. Check it and try again.' },
   { what: "the tool didn't start", how: started('timed out'), says: "The server didn't start: timed out. Check what you typed and try again." },
   { what: 'kwant names a field', how: { status: 400, body: { error: 'X-Shop must be one line of at most 8192 characters' } }, says: 'X-Shop must be one line of at most 8192 characters. Check what you typed and try again.' },
-  { what: 'anything else', how: { status: 409, body: { error: 'the agent that suggested this server no longer exists' } }, says: 'the agent that suggested this server no longer exists. You can try again.' },
+  { what: 'anything else', how: { status: 500, body: { error: "The tool couldn't be saved." } }, says: "The tool couldn't be saved. You can try again." },
 ];
+/** suggested-tool-reasons-in-kwants-words: the server says another try can't help. */
+export const TOOL_FINAL = [
+  { what: 'its saved steps have a fault', status: 400, error: "This tool can't be set up: invalid header name 'x y'." },
+  { what: "its saved steps can't be read", status: 500, error: 'The saved steps for installing this tool can\'t be read. Press "Not now", then ask the bot to suggest it again.' },
+];
+export const NOTNOW = 'form button[type="button"]';
 const TGERR = (code) => ({ status: 400, body: { error: { code, message: 'no' } } });
 const readyTool = async (page) => { await fill(page, 'form input[type="text"]', 'ann'); await fill(page, TOOLKEY, 'key'); };
 const readyToken = (page) => fill(page, TGTOKEN, '123456:FAKE-token-for-tests-only');
 const CLOSE = 'button[aria-label="Close"]', TRY = 'form [type="submit"]';
+/** Composio is added, then the bots' own tools can't be read. */
+const readyGive = async (page) => { await answer(page, to.key, { status: 200, body: { connection_id: 'mcp:cmp1' } }); await fill(page, SHEETKEY, 'ck_abc'); };
 /** Where the focus belongs after a failed send. `ready`: fills it in. `press`: what sends it. `away`: somewhere else to go meanwhile. */
 export const BACK = [
   { place: "Composio's key, from \"Add key\"", view: 'connect-key', path: to.key, how: null, ready: (page) => fill(page, SHEETKEY, 'ck_abc'), press: '[data-sheet-add-key]', to: SHEETKEY, away: CLOSE },
   { place: "Composio's key, from the button at the bottom", view: 'connect-key', path: to.key, how: { status: 409, body: { error: "Composio didn't accept this key.", action: 'replace_key' } }, ready: (page) => fill(page, SHEETKEY, 'ck_abc'), press: '[data-sheet-submit]', to: SHEETKEY, away: CLOSE },
   { place: "Telegram's token", view: 'telegram-check', path: to.tg, how: TGERR('token_rejected'), ready: readyToken, press: '[data-tg-sheet] [type="submit"]', field: TGTOKEN, to: TGTOKEN, away: CLOSE },
   { place: "Telegram's web address without https", view: 'telegram-check', path: to.tg, how: TGERR('app_url_not_https'), ready: async (page) => { await fill(page, TGURL, 'http://kwant.example.com'); await readyToken(page); }, press: '[data-tg-sheet] [type="submit"]', field: TGTOKEN, to: TGURL, away: CLOSE },
+  { place: 'giving Composio to the bots: the button at the bottom', view: 'connect-key', path: '**/api/kwants/k1/mcp-servers', how: { status: 500, body: { error: 'boom' } }, ready: readyGive, press: '[data-sheet-submit]', to: '[data-sheet-submit]', away: CLOSE },
+  { place: '"Not now" for a suggested tool', view: 'tool', path: '**/api/mcp/suggestions/s1/dismiss', how: { status: 500, body: { error: 'boom' } }, ready: async () => {}, press: NOTNOW, to: NOTNOW },
   { place: 'a suggested tool with a refused key: the key', view: 'tool', path: to.tool, how: started('HTTP 401 Unauthorized'), ready: readyTool, press: TRY, field: 'form input[type="text"]', to: TOOLKEY },
   { place: 'a suggested tool without a connection: "Try again"', view: 'tool', path: to.tool, how: null, ready: readyTool, press: TRY, field: TOOLKEY, to: TRY },
 ];

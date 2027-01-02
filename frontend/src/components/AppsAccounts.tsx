@@ -277,6 +277,7 @@ export const ConnectSheet: React.FC<ConnectSheetProps> = ({ app, composio, kwant
     let sid = serverId;
     if (!sid && !key.trim()) return setError({ step: 1, text: 'Paste your Composio API key first.', wrongKey: true });
     if (picked.length === 0 && !ready) return setChoosing(true), setError({ step: 3, text: 'Tick at least one bot. Only the bots you tick can use it.' });
+    const refocus = sending(rootRef.current);
     setSaving(true);
     try {
       if (!sid) {
@@ -288,6 +289,7 @@ export const ConnectSheet: React.FC<ConnectSheetProps> = ({ app, composio, kwant
       } catch (err) {
         const why = errText(err).replace(/\.$/, '');
         setError({ step: 3, text: ready ? `Giving it to your bots didn’t work: ${why}. Try again.` : `Composio is added, but giving it to your bots didn’t work: ${why}. Try again.` });
+        refocus(() => rootRef.current?.querySelector<HTMLElement>('[data-sheet-submit]'));
         return;
       }
       onDone({ app, who: chosenBots.map((k) => k.name) });
