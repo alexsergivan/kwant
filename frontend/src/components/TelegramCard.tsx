@@ -25,8 +25,9 @@ import {
   statusLine,
   telegramApi,
   tokenErrorText,
+  tokenRefused,
 } from '../telegram';
-import { useFocusAfterRender } from '../focusAfterRender';
+import { useFocusAfterFailure, useFocusAfterRender } from '../focusAfterRender';
 import { copyText } from '../copyText';
 import { useFocusOnCard, useSaveGate } from '../useSaveGate';
 import { NeedsBitwarden, SaveFirst } from './LooseEndsView';
@@ -123,7 +124,7 @@ const Toast: React.FC<{ text: string; action?: { label: string; run: () => void 
 // ---------------------------------------------------------------------------------------------
 // Setup sheet
 
-type SetupStep = { kind: 'token'; error: { text: string; net: boolean } | null; checking: boolean } | { kind: 'pair' } | { kind: 'paired' };
+type SetupStep = { kind: 'token'; error: { text: string; net: boolean; wrong?: 'token' | 'url' } | null; checking: boolean } | { kind: 'pair' } | { kind: 'paired' };
 
 export interface SetupSheetProps {
   status: TelegramStatus;
@@ -143,6 +144,7 @@ export const SetupSheet: React.FC<SetupSheetProps> = ({ status, api, start, onSt
   const id = useId();
   const rootRef = useRef<HTMLDivElement>(null);
   const tokenRef = useRef<HTMLInputElement>(null);
+  const urlRef = useRef<HTMLInputElement>(null);
   const pairedHeadRef = useRef<HTMLHeadingElement>(null);
   const [step, setStep] = useState<SetupStep>(initialStep ?? (start === 'pair' && status.bot ? (status.state === 'paired' ? { kind: 'paired' } : { kind: 'pair' }) : { kind: 'token', error: null, checking: false }));
   const [token, setToken] = useState(initialToken);
@@ -240,10 +242,13 @@ export const SetupSheet: React.FC<SetupSheetProps> = ({ status, api, start, onSt
   }, [toast]);
 
   const focusAfterRender = useFocusAfterRender();
+  const sending = useFocusAfterFailure();
   const check = async (e?: React.FormEvent) => {
     e?.preventDefault();
     const t = token.trim();
     if (!t || checking || gate !== 'open') return;
+    // Tried again from the password store's card, the focus goes with that card.
+    const refocus = e ? sending(rootRef.current) : (target: () => HTMLElement | null) => focusAfterRender(() => (document.activeElement === document.body ? target() : null));
     setVault(null);
     setStep({ kind: 'token', error: null, checking: true });
     try {
@@ -262,11 +267,12 @@ export const SetupSheet: React.FC<SetupSheetProps> = ({ status, api, start, onSt
         return;
       }
       if (err instanceof TelegramError && err.code === 'app_url_not_https') {
-        setStep({ kind: 'token', error: { text: err.message, net: false }, checking: false });
+        setStep({ kind: 'token', error: { text: err.message, net: false, wrong: 'url' }, checking: false });
+        refocus(() => urlRef.current);
         return;
       }
-      setStep({ kind: 'token', error: tokenErrorText(err), checking: false });
-      tokenRef.current?.focus();
+      setStep({ kind: 'token', error: { ...tokenErrorText(err), wrong: tokenRefused(err) ? 'token' : undefined }, checking: false });
+      refocus(() => tokenRef.current);
     }
   };
 
@@ -297,7 +303,9 @@ export const SetupSheet: React.FC<SetupSheetProps> = ({ status, api, start, onSt
   };
 
   const errId = `${id}-err`;
-  const tokenError = step.kind === 'token' ? step.error : null;
+  const stepError = step.kind === 'token' ? step.error : null;
+  const urlError = stepError?.wrong === 'url' ? stepError : null;
+  const tokenError = urlError ? null : stepError;
   const open = link ? safeLink(link.link) : null;
   const qr = link ? qrSource(link.qr_svg) : null;
   const bot = status.bot;
@@ -396,9 +404,9 @@ export const SetupSheet: React.FC<SetupSheetProps> = ({ status, api, start, onSt
                         }}
                         placeholder="Paste the token from BotFather"
                         disabled={checking}
-                        aria-invalid={!!tokenError && !tokenError.net}
+                        aria-invalid={tokenError?.wrong === 'token'}
                         aria-describedby={tokenError ? errId : `${id}-help`}
-                        className={`tg-field ${tokenError && !tokenError.net ? 'bad' : ''}`}
+                        className={`tg-field ${tokenError?.wrong === 'token' ? 'bad' : ''}`}
                         data-tg-token
                       />
                       {tokenError ? (
@@ -433,18 +441,29 @@ export const SetupSheet: React.FC<SetupSheetProps> = ({ status, api, start, onSt
                         This app's web address <span className="font-normal text-zinc-500">(optional)</span>
                       </label>
                       <input
+                        ref={urlRef}
                         id={`${id}-url`}
                         type="url"
                         inputMode="url"
                         autoComplete="off"
                         spellCheck={false}
                         value={appUrl}
-                        onChange={(e) => setAppUrl(e.target.value)}
+                        onChange={(e) => {
+                          setAppUrl(e.target.value);
+                          if (urlError) setStep({ kind: 'token', error: null, checking: false });
+                        }}
                         placeholder="https://kwant.example.com"
                         disabled={checking}
-                        aria-describedby={`${id}-url-h`}
-                        className="tg-field"
+                        aria-invalid={!!urlError}
+                        aria-describedby={urlError ? `${errId} ${id}-url-h` : `${id}-url-h`}
+                        className={`tg-field ${urlError ? 'bad' : ''}`}
                       />
+                      {urlError && (
+                        <p id={errId} role="alert" className="tg-err" data-tg-error="bad">
+                          <X size={13} aria-hidden="true" />
+                          <span>{urlError.text}</span>
+                        </p>
+                      )}
                       <p id={`${id}-url-h`} className="text-meta text-zinc-400">
                         With an https address, Telegram messages get an Open button that comes back here.
                       </p>

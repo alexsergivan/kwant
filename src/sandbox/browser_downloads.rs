@@ -141,8 +141,19 @@ struct DownloadEntry {
     copying: bool,
 }
 
+/// The file picker that is open on the page, as the payment check reads it before an upload.
+#[derive(Debug, Clone)]
+pub struct Picker {
+    /// Counts the pickers of this session from 1, so a later one is never taken for this one.
+    pub serial: u64,
+    /// The picker's field.
+    pub backend_node_id: i64,
+    pub frame_id: String,
+}
+
 #[derive(Clone)]
 struct ChooserInfo {
+    serial: u64,
     backend_node_id: i64,
     frame_id: String,
     accept: String,
@@ -153,6 +164,8 @@ struct ChooserInfo {
 struct Shared {
     download: Option<DownloadEntry>,
     chooser: Option<ChooserInfo>,
+    /// How many pickers have opened: the last one's [`Picker::serial`].
+    pickers: u64,
     /// Frame ids belonging to this page, seeded from `Page.getFrameTree` at setup and kept
     /// current from `Page.frameAttached`/`Page.frameNavigated`: the set a `downloadWillBegin`
     /// event's `frameId` is checked against before this center claims the download as its own.
@@ -310,6 +323,13 @@ impl DownloadCenter {
         }))
     }
 
+    /// The currently open file picker, if any: which one it is and where its field is.
+    pub fn picker(&self) -> Option<Picker> {
+        let shared = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        let c = shared.chooser.as_ref()?;
+        Some(Picker { serial: c.serial, backend_node_id: c.backend_node_id, frame_id: c.frame_id.clone() })
+    }
+
     async fn call(&self, method: &str, params: Value) -> Result<Value, BrowserError> {
         let (tx, rx) = oneshot::channel();
         self.jobs
@@ -322,8 +342,9 @@ impl DownloadCenter {
 
     /// Answers the currently open chooser with `files`, exactly as the person's own chooser
     /// answer does in `browser_stream.rs`: `DOM.setFileInputFiles` when Chrome shares kwnt's
-    /// filesystem, a chunked in-page injection otherwise. Refuses if no chooser is open.
-    pub async fn answer_chooser(&self, local: bool, files: Vec<UploadFile>) -> Result<Vec<String>, UploadFailed> {
+    /// filesystem, a chunked in-page injection otherwise. Refuses if no chooser is open, or if the
+    /// open one isn't `picker` ([`Picker::serial`]), the one the payment check was about.
+    pub async fn answer_chooser(&self, local: bool, files: Vec<UploadFile>, picker: u64) -> Result<Vec<String>, UploadFailed> {
         if files.is_empty() {
             return Err("No file was given to answer the picker with.".into());
         }
@@ -331,6 +352,9 @@ impl DownloadCenter {
         let Some(chooser) = chooser else {
             return Err("No file picker is open on the page right now.".into());
         };
+        if chooser.serial != picker {
+            return Err("Another file picker opened, so nothing was handed to it. Look at the page and upload again.".into());
+        }
         let files: Vec<UploadFile> = if chooser.multiple { files } else { files.into_iter().take(1).collect() };
         if !local {
             let total: u64 = files.iter().map(UploadFile::len).sum();
@@ -866,7 +890,8 @@ async fn handle_event(
             let multiple = params["mode"].as_str() == Some("selectMultiple");
             let accept = describe_accept(ws, msg_id, backend_node_id).await;
             let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
-            s.chooser = Some(ChooserInfo { backend_node_id, frame_id, accept, multiple });
+            s.pickers += 1;
+            s.chooser = Some(ChooserInfo { serial: s.pickers, backend_node_id, frame_id, accept, multiple });
         }
         "Page.frameAttached" => {
             if let Some(id) = params["frameId"].as_str() {
@@ -1172,7 +1197,7 @@ mod tests {
     /// The bot reads the same words whatever went wrong; the browser's own error is kept beside them.
     #[tokio::test]
     async fn a_picker_whose_answer_got_lost_says_so_beside_the_same_words() {
-        let chooser = ChooserInfo { backend_node_id: 1, frame_id: "f".into(), accept: String::new(), multiple: false };
+        let chooser = ChooserInfo { serial: 1, backend_node_id: 1, frame_id: "f".into(), accept: String::new(), multiple: false };
         let file = || UploadFile { name: "a.txt".into(), mime: "text/plain".into(), last_modified_ms: 0, source: UploadSource::Path("a.txt".into()) };
         let (tx, mut rx) = mpsc::channel::<Job>(1);
         let shared = Shared { chooser: Some(chooser), ..Default::default() };
@@ -1182,17 +1207,17 @@ mod tests {
             drop(rx.recv().await.expect("a request").reply);
             rx
         });
-        let lost = center.answer_chooser(true, vec![file()]).await.unwrap_err();
+        let lost = center.answer_chooser(true, vec![file()], 1).await.unwrap_err();
         assert!(matches!(lost.cause.as_deref(), Some(BrowserError::Closed)), "{lost:?}");
         assert_eq!(lost.said, "The page moved on before the file could be set.");
         // The connection isn't there at all: nothing was sent
         drop(taken.await.unwrap());
-        let refused = center.answer_chooser(true, vec![file()]).await.unwrap_err();
+        let refused = center.answer_chooser(true, vec![file()], 1).await.unwrap_err();
         assert!(matches!(refused.cause.as_deref(), Some(BrowserError::Protocol(_))), "{refused:?}");
         assert_eq!(refused.said, lost.said);
         // No picker open: the browser wasn't asked
         center.shared.lock().unwrap().chooser = None;
-        assert!(center.answer_chooser(true, vec![file()]).await.unwrap_err().cause.is_none());
+        assert!(center.answer_chooser(true, vec![file()], 1).await.unwrap_err().cause.is_none());
     }
 
     // Fix #4: local sessions (a filesystem in common with this server) get downloads kept at the

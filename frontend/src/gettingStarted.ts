@@ -310,6 +310,9 @@ export function minutesLeft(expiresAt: string | null | undefined, now: number): 
   return Math.max(0, Math.ceil((t - now) / 60000));
 }
 
+/** The server looked at the pasted code and it isn't one (src/profiles/login.rs). Its other 400s are about the sign-in. */
+export const codeRefused = (e: unknown): boolean => e instanceof LoginError && e.status === 400 && /look like a sign-in code/.test(e.message);
+
 /** A pasted Claude code with spaces or a newline, trimmed to one token (design §5.3). */
 export const cleanPastedCode = (raw: string) => raw.replace(/\s+/g, '');
 

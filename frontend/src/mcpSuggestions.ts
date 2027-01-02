@@ -200,19 +200,74 @@ export function installPayload(
   return { body, missing };
 }
 
-/** A failed install in plain words: a refused key says so instead of the server's transport error. */
-export function failureText(raw: string, asksForKeys: boolean): string {
-  if (asksForKeys && /\b(401|403)\b|unauthori[sz]ed|forbidden/i.test(raw)) return 'The server turned down the key. Check it and try again.';
-  return `${raw.trim().replace(/\.?$/, '.')}${asksForKeys ? ' Check what you typed and try again.' : ' You can try again.'}`;
+/** What a failed install says when there was no answer at all; `suggestionsApi` gives it, never the server. */
+export const UNREACHABLE = 'Couldn’t reach the server. Check your connection and try again.';
+
+const didntStart = (raw: string) => /^The server didn.t start:/.test(raw);
+/** The tool's own server turned the key down. A 403 from kwant itself says nothing about the key. */
+const keyRefused = (raw: string) => didntStart(raw) && /\b(401|403)\b|unauthori[sz]ed|forbidden/i.test(raw);
+
+/** kwant's own words about one field start with its name ("API_KEY must be one line of …"). */
+const names = (raw: string, input: SuggestionInput) => raw.startsWith(`${input.name} `);
+
+/** Whether a failed install is about what this field holds: a key the tool's server turned down, or a value kwant names. */
+export const valueRefused = (raw: string, input: SuggestionInput, all: SuggestionInput[]): boolean =>
+  names(raw, input) || (keyRefused(raw) && (input.secret || !all.some((i) => i.secret)));
+
+/**
+ * A failed install in plain words: a refused key says so instead of the server's transport error. What was typed is
+ * only worth a check when it can be the reason: the tool didn't start with it, or kwant names the field. `retry` false:
+ * another try can't help, so nothing offers one.
+ */
+export function failureText(raw: string, inputs: SuggestionInput[], retry = true): string {
+  if (raw === UNREACHABLE) return raw;
+  if (inputs.length && keyRefused(raw)) return 'The server turned down the key. Check it and try again.';
+  const reason = raw.trim().replace(/\.?$/, '.');
+  if (!retry) return reason;
+  const typed = inputs.some((i) => didntStart(raw) || names(raw, i));
+  return `${reason} ${typed ? 'Check what you typed and try again.' : 'You can try again.'}`;
+}
+
+/**
+ * Sends Install or "Not now". A suggestion that was installed or put away meanwhile, say in another window, comes with
+ * the server's refusal: it goes to `show` and the card says how it is now, so there is no error. `retry` false: the
+ * server says another try can't help. `gone`: its bot was deleted, so nothing is left to decide.
+ */
+export async function sendSuggestion<T>(sent: Promise<T>, show: (now: Suggestion) => void): Promise<{ res?: T; error?: string; retry?: false; gone?: true }> {
+  try {
+    return { res: await sent };
+  } catch (e) {
+    const answer = (e as { answer?: { suggestion?: Suggestion | null; retry?: unknown; gone?: unknown } | null } | null)?.answer;
+    if (answer?.gone === true) return { gone: true };
+    const now = answer?.suggestion;
+    if (now?.id && now.status !== 'pending') {
+      show(now);
+      return {};
+    }
+    return { error: e instanceof Error ? e.message : 'Something went wrong.', ...(answer?.retry === false && { retry: false }) };
+  }
+}
+
+/** "Not now": nothing once it's saved, else what the card says, or `gone`. */
+export async function sayNotNow(id: string, show: (now: Suggestion) => void): Promise<string | { gone: true } | void> {
+  const { res, error, gone } = await sendSuggestion(suggestionsApi.dismiss(id), show);
+  if (res) show(res);
+  if (gone) return { gone };
+  if (error) return error === UNREACHABLE ? error : `“Not now” wasn’t saved. ${failureText(error, [])}`;
 }
 
 const enc = encodeURIComponent;
 
+/** fetch rejects with a TypeError when nothing answered; each browser words it differently. */
+const unreachable = (e: unknown): never => {
+  throw e instanceof TypeError ? new Error(UNREACHABLE) : e;
+};
+
 export const suggestionsApi = {
   list: (status?: SuggestionStatus) => request<Suggestion[]>('GET', `/api/mcp/suggestions${status ? `?status=${status}` : ''}`),
   install: (id: string, body: { env?: Record<string, string>; headers?: Record<string, string> }) =>
-    request<InstallResult>('POST', `/api/mcp/suggestions/${enc(id)}/install`, body),
-  dismiss: (id: string) => request<Suggestion>('POST', `/api/mcp/suggestions/${enc(id)}/dismiss`),
+    request<InstallResult>('POST', `/api/mcp/suggestions/${enc(id)}/install`, body).catch(unreachable),
+  dismiss: (id: string) => request<Suggestion>('POST', `/api/mcp/suggestions/${enc(id)}/dismiss`).catch(unreachable),
   /** Re-checks an installed server, e.g. after its sign-in window closes. */
   testServer: (serverId: string) => request<McpTestResult>('POST', `/api/mcp/servers/${enc(serverId)}/test`),
 };

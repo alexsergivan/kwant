@@ -9,7 +9,7 @@ import { createPortal } from 'react-dom';
 import { AlertTriangle, Check, ChevronRight, ExternalLink, Eye, EyeOff, Loader2, RefreshCw, X } from 'lucide-react';
 import { scrollInScroller } from '../scrollInScroller';
 import { PERSON_SIGNED_IN_EVENT, requestPersonToken } from '../auth';
-import { CatalogEntry, Connection, ConnectionsError, ConnectionsList, composioErrorText, connectionsApi } from '../connections';
+import { CatalogEntry, Connection, ConnectionsError, ConnectionsList, composioErrorText, composioKeyRefused, connectionsApi } from '../connections';
 import {
   AppTile,
   AppsSection,
@@ -33,7 +33,7 @@ import { Profile, cardOf, runsOnOwnKey } from '../profiles';
 import type { Kwant } from './Sidebar';
 import { usePhoneLayout } from '../usePhoneLayout';
 import { ModernAvatar } from './ModernAvatar';
-import { useAfterRender } from '../focusAfterRender';
+import { useAfterRender, useFocusAfterFailure } from '../focusAfterRender';
 import type { SignInAgain } from '../signInEnds';
 import { useSignInEnds } from '../useSignInEnds';
 import { BotChips } from './ServerBotsSheet';
@@ -159,6 +159,8 @@ export const ConnectSheet: React.FC<ConnectSheetProps> = ({ app, composio, kwant
   const ready = composio.added;
   const [key, setKey] = useState(initial.key ?? '');
   const [addingKey, setAddingKey] = useState(false);
+  const keyRef = useRef<HTMLInputElement>(null);
+  const sending = useFocusAfterFailure();
   const [showKey, setShowKey] = useState(false);
   // 36f: a first connect starts with every bot in the space ticked, unless a chat card passed its own bot.
   // Once Composio is set up the sheet starts from the bots that have it now (the effect below).
@@ -175,7 +177,7 @@ export const ConnectSheet: React.FC<ConnectSheetProps> = ({ app, composio, kwant
   const notLoaded = !!kwantsFailed && kwants.length === 0;
   const [choosing, setChoosing] = useState(!!initial.choosing);
   const [pickedLoaded, setPickedLoaded] = useState(!ready || !!initial.picked);
-  const [error, setError] = useState<{ step: 1 | 2 | 3; text: string } | null>(initial.error ? { step: 1, text: initial.error } : null);
+  const [error, setError] = useState<{ step: 1 | 2 | 3; text: string; wrongKey?: boolean } | null>(initial.error ? { step: 1, text: initial.error, wrongKey: true } : null);
   const keyUrl = keyUrlOf(composio);
   const [saving, setSaving] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
@@ -244,9 +246,10 @@ export const ConnectSheet: React.FC<ConnectSheetProps> = ({ app, composio, kwant
   const addKey = async (): Promise<string | null> => {
     if (serverId) return serverId;
     if (!key.trim()) {
-      setError({ step: 1, text: 'Paste your Composio API key first.' });
+      setError({ step: 1, text: 'Paste your Composio API key first.', wrongKey: true });
       return null;
     }
+    const refocus = sending(rootRef.current);
     setAddingKey(true);
     setError(null);
     try {
@@ -254,12 +257,14 @@ export const ConnectSheet: React.FC<ConnectSheetProps> = ({ app, composio, kwant
       const sid = serverIdOf(r.connection_id);
       if (!sid) {
         setError({ step: 1, text: 'Composio was added, but kwant didn’t say which server it is. Find it in the Connected list.' });
+        refocus(() => keyRef.current);
         return null;
       }
       setServerId(sid);
       return sid;
     } catch (err) {
-      setError({ step: 1, text: composioErrorText(err) });
+      setError({ step: 1, text: composioErrorText(err), wrongKey: composioKeyRefused(err) });
+      refocus(() => keyRef.current);
       return null;
     } finally {
       setAddingKey(false);
@@ -270,8 +275,9 @@ export const ConnectSheet: React.FC<ConnectSheetProps> = ({ app, composio, kwant
     e.preventDefault();
     setError(null);
     let sid = serverId;
-    if (!sid && !key.trim()) return setError({ step: 1, text: 'Paste your Composio API key first.' });
+    if (!sid && !key.trim()) return setError({ step: 1, text: 'Paste your Composio API key first.', wrongKey: true });
     if (picked.length === 0 && !ready) return setChoosing(true), setError({ step: 3, text: 'Tick at least one bot. Only the bots you tick can use it.' });
+    const refocus = sending(rootRef.current);
     setSaving(true);
     try {
       if (!sid) {
@@ -283,6 +289,7 @@ export const ConnectSheet: React.FC<ConnectSheetProps> = ({ app, composio, kwant
       } catch (err) {
         const why = errText(err).replace(/\.$/, '');
         setError({ step: 3, text: ready ? `Giving it to your bots didn’t work: ${why}. Try again.` : `Composio is added, but giving it to your bots didn’t work: ${why}. Try again.` });
+        refocus(() => rootRef.current?.querySelector<HTMLElement>('[data-sheet-submit]'));
         return;
       }
       onDone({ app, who: chosenBots.map((k) => k.name) });
@@ -357,6 +364,7 @@ export const ConnectSheet: React.FC<ConnectSheetProps> = ({ app, composio, kwant
                   <div className="flex flex-wrap gap-2">
                     <div className="relative flex-1 min-w-[12rem]">
                       <input
+                        ref={keyRef}
                         id={`${id}-key`}
                         className={`${field} pr-11`}
                         type={showKey ? 'text' : 'password'}
@@ -367,7 +375,7 @@ export const ConnectSheet: React.FC<ConnectSheetProps> = ({ app, composio, kwant
                         readOnly={!!serverId || addingKey}
                         onChange={(e) => (setKey(e.target.value), setError((x) => (x?.step === 1 ? null : x)))}
                         aria-describedby={error?.step === 1 ? `${id}-key-e ${id}-key-h` : `${id}-key-h`}
-                        aria-invalid={error?.step === 1 ? true : undefined}
+                        aria-invalid={error?.wrongKey || undefined}
                       />
                       <button
                         type="button"

@@ -26,7 +26,9 @@ const noop = () => {}, q = new URLSearchParams(location.search);
 localStorage.setItem('kwant_theme', q.get('theme'));
 if (q.get('side')) localStorage.setItem('kw.sidebar.width.spc_default', q.get('side'));
 applyAppearance(); document.documentElement.dataset.theme = q.get('theme');
-window.EventSource = class { constructor() { window.__sse = this; this.readyState = 0; setTimeout(() => { this.readyState = 1; this.onopen?.(new Event('open')); }, 0); } addEventListener() {} removeEventListener() {} close() {} };
+// What a test sends live events through: every stream, and the newest one
+window.liveStreams = [];
+window.EventSource = class { constructor() { window.liveStreams.push(this); window.__sse = this; this.readyState = 0; setTimeout(() => { this.readyState = 1; this.onopen?.(new Event('open')); }, 0); } addEventListener() {} removeEventListener() {} close() {} };
 const space = { id: 'spc_default', name: 'Home', icon: '', color: '', sort: 0, is_default: true, archived_at: null, created_at: '', general_channel_id: 'ch1', counts: { bots: 5, ready_accounts: 1, unread: 0 } };
 const chat = q.get('chat'); space.approvals = 'smart';
 if (q.get('track')) trackAppHeight();

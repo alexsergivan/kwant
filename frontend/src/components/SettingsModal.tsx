@@ -239,12 +239,13 @@ export interface TelegramSettingProps {
   publicUrl: string | null | undefined;
 }
 
-const post = async (body: Record<string, string>): Promise<{ ok: boolean; error: string | null }> => {
+/** `refused`: the server doesn't take this value (400). Anything else that isn't ok is a failure. */
+const post = async (body: Record<string, string>): Promise<{ ok: boolean; error: string | null; refused?: boolean }> => {
   try {
     const res = await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     if (res.ok) return { ok: true, error: null };
     const j = await res.json().catch(() => null);
-    return { ok: false, error: j && typeof j.error === 'string' ? j.error : null };
+    return { ok: false, error: j && typeof j.error === 'string' ? j.error : null, refused: res.status === 400 };
   } catch {
     return { ok: false, error: null };
   }
@@ -303,7 +304,7 @@ export const TelegramSetting: React.FC<TelegramSettingProps> = ({ value, bot, pu
 const OwnBotFold: React.FC<{ bot: string | null | undefined; publicUrl: string | null | undefined }> = ({ bot, publicUrl }) => {
   const [saved, setSaved] = useState<string | null>(() => savedOwnBot(bot));
   const [text, setText] = useState(() => savedOwnBot(bot) ?? '');
-  const [bad, setBad] = useState<string | null>(null);
+  const [bad, setBad] = useState<{ text: string; wrong: boolean } | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState<'ok' | 'failed' | null>(null);
@@ -323,7 +324,7 @@ const OwnBotFold: React.FC<{ bot: string | null | undefined; publicUrl: string |
     const r = await post({ pocket_telegram_bot: value });
     setBusy(false);
     if (!r.ok) {
-      setBad(r.error ?? 'Couldn’t save. Try again.');
+      setBad({ text: r.error ?? 'Couldn’t save. Try again.', wrong: !!r.refused });
       return;
     }
     setSaved(value || null);
@@ -337,7 +338,7 @@ const OwnBotFold: React.FC<{ bot: string | null | undefined; publicUrl: string |
     if (!trimmed) return void save('');
     if (!clean) {
       setDone(null);
-      setBad(OWN_BOT_BAD);
+      setBad({ text: OWN_BOT_BAD, wrong: true });
       return;
     }
     void save(clean);
@@ -358,7 +359,7 @@ const OwnBotFold: React.FC<{ bot: string | null | undefined; publicUrl: string |
         <div className="flex flex-wrap items-stretch gap-2">
           <div
             className={`flex min-w-0 flex-1 basis-32 items-center rounded-lg border bg-surface-rail px-2.5 focus-within:outline focus-within:outline-2 focus-within:outline-focus ${h} ${
-              bad ? 'border-bad' : 'border-control-edge'
+              bad?.wrong ? 'border-bad' : 'border-control-edge'
             }`}
           >
             <span className="text-body text-zinc-400 sm:text-ui" aria-hidden="true">
@@ -380,7 +381,7 @@ const OwnBotFold: React.FC<{ bot: string | null | undefined; publicUrl: string |
                 setBad(null);
                 setDone(null);
               }}
-              aria-invalid={bad ? true : undefined}
+              aria-invalid={bad?.wrong || undefined}
               aria-describedby={`pocket-telegram-bot-help${bad ? ' pocket-telegram-bot-error' : ''}`}
               onKeyDown={(e) => {
                 if (e.key !== 'Enter') return;
@@ -402,7 +403,7 @@ const OwnBotFold: React.FC<{ bot: string | null | undefined; publicUrl: string |
         </div>
         {bad && (
           <p id="pocket-telegram-bot-error" role="alert" className="text-ui text-bad sm:text-meta">
-            {bad}
+            {bad.text}
           </p>
         )}
         {done && (

@@ -27,6 +27,7 @@ pub mod team_templates;
 pub mod approval_modes;
 pub mod always_allowed;
 pub mod standing_yes;
+pub mod team_rules;
 pub mod mcp_server_facts;
 pub mod parked;
 pub mod waiting;
@@ -162,6 +163,9 @@ async fn end_lost_transaction(conn: &mut SqliteConnection) -> Result<bool, sqlx:
     tracing::warn!(repaired, "a save was cut off, as on a full disk; its database connection was put right or closed");
     Ok(repaired)
 }
+
+/// What is kept about an MCP server besides its row: it goes with the server.
+const MCP_SERVER_TABLES: [&str; 5] = ["kwant_mcp_disabled", "kwant_mcp_servers", "mcp_oauth_tokens", "mcp_oauth_clients", "mcp_server_facts"];
 
 #[derive(Error, Debug)]
 pub enum DbError {
@@ -456,6 +460,9 @@ impl Database {
         // step that can rebuild `kwants`, `threads` or `channels`, which would drop its triggers
         db.migrate_always_allowed().await?;
         db.migrate_standing_yes().await?;
+        // The lasting rules the person gave a whole team in its chat (add-only, outside exports). After
+        // every step that can rebuild `teams`, which would drop its trigger
+        db.migrate_team_rules().await?;
         // 0.9.21 26f: what each MCP server says it is (add-only). After every step that can
         // rebuild `mcp_servers`, which would drop its trigger
         db.migrate_mcp_server_facts().await?;
@@ -1390,12 +1397,16 @@ impl Database {
 
     /// Inserts `server` with a fresh id (any id passed in is ignored).
     pub async fn create_mcp_server(&self, space: &SpaceId, server: &McpServer) -> Result<McpServer, DbError> {
-        let id = Uuid::new_v4().to_string();
+        self.create_mcp_server_as(&Uuid::new_v4().to_string(), space, server).await
+    }
+
+    /// The same under an id the caller picked, so an install knows what to remove however it ends.
+    pub async fn create_mcp_server_as(&self, id: &str, space: &SpaceId, server: &McpServer) -> Result<McpServer, DbError> {
         sqlx::query(
             "INSERT INTO mcp_servers (id, name, transport, command, args, url, env, headers, enabled, timeout_secs, space_id) \
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
-        .bind(&id)
+        .bind(id)
         .bind(&server.name)
         .bind(&server.transport)
         .bind(&server.command)
@@ -1408,7 +1419,7 @@ impl Database {
         .bind(space.as_str())
         .execute(&self.pool)
         .await?;
-        self.get_mcp_server(&id)
+        self.get_mcp_server(id)
             .await?
             .ok_or_else(|| DbError::Sqlx(sqlx::Error::RowNotFound))
     }
@@ -1452,7 +1463,7 @@ impl Database {
     /// connection, so the cascade is done here rather than trusted to SQLite.
     pub async fn delete_mcp_server(&self, id: &str) -> Result<bool, DbError> {
         let mut tx = self.pool.begin().await?;
-        for table in ["kwant_mcp_disabled", "kwant_mcp_servers", "mcp_oauth_tokens", "mcp_oauth_clients", "mcp_server_facts"] {
+        for table in MCP_SERVER_TABLES {
             sqlx::query(&format!("DELETE FROM {table} WHERE server_id = ?"))
                 .bind(id)
                 .execute(&mut *tx)

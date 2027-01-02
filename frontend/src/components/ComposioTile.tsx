@@ -5,10 +5,10 @@
 
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { ChevronDown, Info, KeyRound, Loader2, Lock, Plus } from 'lucide-react';
-import { CatalogEntry, ConnectionsError, connectionsApi, isComposioUrl } from '../connections';
+import { CatalogEntry, COMPOSIO_ADDED_HERE, ConnectionsError, composioAlreadyAdded, connectionsApi, isComposioUrl } from '../connections';
 import { listNames, removeServer, serverIdOf, setServerEnabled } from '../appsAccounts';
 import { editorProps } from '../escape';
-import { KeyField, KeyPhase } from './FindTool';
+import { KeyField, KeyPhase, keyPhaseOf } from './FindTool';
 import { useFocusAfterRender } from '../focusAfterRender';
 
 export interface ComposioTileApi {
@@ -127,9 +127,10 @@ export const ComposioTile: React.FC<ComposioTileProps> = (p) => {
       else if (open === 'switchKey') await api.switchTo(key);
       else await api.replaceKey(key);
     } catch (e) {
-      const text = e instanceof Error ? e.message : 'Something went wrong.';
-      const isRefused = e instanceof ConnectionsError && (e.status === 409 || e.status === 400);
-      setPhase(isRefused ? { s: 'refused', text } : { s: 'down', text });
+      if (composioAlreadyAdded(e)) {
+        setPhase({ s: 'added', text: COMPOSIO_ADDED_HERE });
+        p.onChanged?.(); // Added elsewhere: load it, so the tile has the buttons to change it.
+      } else setPhase(keyPhaseOf(e));
       focusAfterRender(() => keyRef.current);
       return;
     }
@@ -198,9 +199,19 @@ export const ComposioTile: React.FC<ComposioTileProps> = (p) => {
     setLinkError(null);
     const problem = await p.onAddLink(url.trim(), linkKey.trim(), false);
     setLinkSaving(false);
-    if (problem) setLinkError({ text: problem, wrong: !isComposioUrl(url) });
-    else (setLinkOpen(false), setUrl(''), setLinkKey(''), close());
+    if (problem) {
+      setLinkError({ text: problem, wrong: !isComposioUrl(url) });
+      if (problem === COMPOSIO_ADDED_HERE) p.onChanged?.();
+    } else (setLinkOpen(false), setUrl(''), setLinkKey(''), close());
   };
+
+  // Adding found it added already, and now the tile shows it: the words stay, their form is gone.
+  const foundAdded = entry.added && open === 'add' && (phase.s === 'added' || linkError?.text === COMPOSIO_ADDED_HERE);
+  useEffect(() => {
+    if (foundAdded && document.activeElement === document.body) cardRef.current?.querySelector<HTMLElement>('button')?.focus();
+  }, [foundAdded]);
+  // Green says "that worked"; here nothing was saved.
+  const said = notice ? { text: notice, tone: 'border-ok/30 bg-ok/10 text-ok' } : foundAdded ? { text: COMPOSIO_ADDED_HERE, tone: 'border-zinc-700 bg-zinc-900/60 text-zinc-200' } : null;
 
   // ── Pieces ──
   const chip = refused ? (
@@ -460,9 +471,9 @@ export const ComposioTile: React.FC<ComposioTileProps> = (p) => {
         </dl>
       )}
 
-      {notice && (
-        <p role="status" className="px-3 py-2 rounded-lg border border-ok/30 bg-ok/10 text-meta text-ok" data-composio-notice>
-          {notice}
+      {said && (
+        <p role="status" className={`px-3 py-2 rounded-lg border text-meta ${said.tone}`} data-composio-notice>
+          {said.text}
         </p>
       )}
 

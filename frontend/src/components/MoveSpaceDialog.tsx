@@ -37,6 +37,7 @@ import { PixelServer, openOutside } from './SpaceMoveBits';
 import {
   MoveError,
   addServerErrorCopy,
+  isLinkMistake,
   checkedLine,
   checklist,
   earnedChecked,
@@ -104,7 +105,7 @@ export const MoveSpaceDialog: React.FC<Props> = ({ space, kwants, onClose, onMov
   const [servers, setServers] = useState<MoveServer[] | null>(null);
   const [pick, setPick] = useState<string | null>(null);
   const [link, setLink] = useState('');
-  const [linkError, setLinkError] = useState<string | null>(null);
+  const [linkError, setLinkError] = useState<{ text: string; wrong: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState<MovePreview | null>(null);
   const [stepError, setStepError] = useState<string | null>(null);
@@ -253,7 +254,7 @@ export const MoveSpaceDialog: React.FC<Props> = ({ space, kwants, onClose, onMov
           setLink('');
           id = added.id;
         } catch (e) {
-          setLinkError(addServerErrorCopy(e instanceof MoveError ? { code: e.code, error: e.message } : { message: String(e) }));
+          setLinkError({ text: addServerErrorCopy(e instanceof MoveError ? { code: e.code, error: e.message } : { message: String(e) }), wrong: isLinkMistake(e) });
           return;
         }
       }
@@ -497,7 +498,7 @@ const StepServer: React.FC<{
   setPick: (id: string) => void;
   link: string;
   setLink: (v: string) => void;
-  linkError: string | null;
+  linkError: { text: string; wrong: boolean } | null;
   busy: boolean;
   problems: MovePreview['problems'];
   words: { space: string; server: string };
@@ -591,13 +592,13 @@ const StepServer: React.FC<{
                 value={link}
                 onChange={(e) => setLink(e.target.value)}
                 placeholder="https://your-server/#kwnt_token=…"
-                aria-invalid={!!linkError || undefined}
+                aria-invalid={linkError?.wrong || undefined}
                 aria-describedby={linkError ? 'move-link-error' : 'move-link-hint'}
-                className={`h-10 w-full rounded-lg bg-panel px-3 text-ui text-ink placeholder:text-muted ring-1 ring-inset focus:outline-none focus:ring-2 focus:ring-sky-400 ${linkError ? 'ring-bad' : 'ring-control-edge'}`}
+                className={`h-10 w-full rounded-lg bg-panel text-ui text-ink placeholder:text-muted ${linkError?.wrong ? 'border border-bad px-[11px]' : 'px-3 ring-1 ring-inset ring-control-edge focus:outline-none focus:ring-2 focus:ring-sky-400'}`}
               />
               {linkError && (
                 <p id="move-link-error" role="alert" className="text-meta text-bad" data-move-link-error>
-                  <WithCode text={linkError} />
+                  <WithCode text={linkError.text} />
                 </p>
               )}
               {!linkError && (

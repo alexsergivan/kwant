@@ -38,8 +38,10 @@ const RETRY_ONCE: &str = "⏳ kwnt will retry this once ";
 const ALREADY_SET: &str = "⏳ A retry for this chat is already set for when the limit resets.";
 
 /// Whether a bot's message `text` promised that a turn a usage limit stopped runs again by itself:
-/// [`retry_line`] or [`ALREADY_SET`] at its end, or `profile_turn::all_out_line`.
+/// [`retry_line`] or [`ALREADY_SET`] at its end, or `profile_turn::all_out_line`, also with
+/// `profile_turn::ADD_ACCOUNT_HINT` after it.
 fn is_promise(text: &str) -> bool {
+    let text = text.strip_suffix(super::profile_turn::ADD_ACCOUNT_HINT).map_or(text, str::trim_end);
     let last = text.lines().last().unwrap_or_default();
     last.starts_with(RETRY_ONCE) || last == ALREADY_SET || (text.starts_with("Every model is out until ") && text.ends_with("; I'll answer then."))
 }
@@ -90,6 +92,23 @@ pub(super) async fn park(
     retry_at: Option<DateTime<Utc>>,
 ) -> Option<String> {
     park_for(scope, kwant, prompt, no_park, kept, retry_at, USAGE_LIMIT).await
+}
+
+/// Whether the routine whose run `run` is runs again by `until`: that run then does this one's work,
+/// so this one isn't kept for the reset. Never so for a run a webhook call or a mail started, a
+/// one-time follow-up or a routine that is off, nor when it can't be read: those are kept.
+pub(super) async fn runs_again_by(state: &AppState, run: Option<String>, until: Option<DateTime<Utc>>) -> bool {
+    let (Some(run), Some(until)) = (run, until) else { return false };
+    let Ok(Some((routine, trigger))) = state.db.routine_run_trigger(&run).await else { return false };
+    // What another app or a mail sent is in this run alone: the next one doesn't have it
+    if matches!(trigger.as_str(), super::scheduler::WEBHOOK | super::scheduler::MAIL) {
+        return false;
+    }
+    let Ok(Some(routine)) = state.db.get_routine(&routine).await else { return false };
+    let schedule = serde_json::from_str::<crate::routines::Schedule>(&routine.schedule);
+    let repeats = matches!(schedule, Ok(s) if !matches!(s, crate::routines::Schedule::Once { .. }));
+    // The scheduler moves it on before it starts a run, so this is the time after this run's
+    repeats && routine.enabled && routine.next_run_at.is_some_and(|next| next <= until)
 }
 
 /// Whether a turn that couldn't run may run again by itself, whatever it waits for: it allows that
@@ -468,6 +487,15 @@ mod tests {
         let line = retry_line(now + chrono::Duration::hours(1), now, "Europe/Ljubljana");
         for text in [format!("⚠️ Ann's account is out of usage.\n\n{line}"), format!("Out.\n\n{ALREADY_SET}"), crate::server::profile_turn::all_out_line("09:00 CET")] {
             assert!(is_promise(&text), "{text}");
+        }
+        // a-limit-names-its-day: with the day, and with what one can do after it
+        use crate::server::profile_turn::{all_out_line, all_out_no_promise, ADD_ACCOUNT_HINT};
+        let (kept, not) = (all_out_line("Mon 4 Jan, 15:00 CET"), all_out_no_promise("Mon 4 Jan, 15:00 CET"));
+        for text in [&kept, &format!("{kept} {ADD_ACCOUNT_HINT}")] {
+            assert!(is_promise(text), "{text}");
+        }
+        for text in [&not, &format!("{not} {ADD_ACCOUNT_HINT}"), &format!("{kept} Something else."), ADD_ACCOUNT_HINT] {
+            assert!(!is_promise(text), "{text}");
         }
         for text in ["Every model is out until 09:00 CET.", "⚠️ Ann's account is out of usage.", "Done.", "", &format!("It said: {line}\n\nWhat now?")] {
             assert!(!is_promise(text), "{text}");

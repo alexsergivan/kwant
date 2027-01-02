@@ -52,15 +52,17 @@ jobs:
           fi
 
   # backend-prs-skip-screen-tests (Dec 22 2026): every Rust and heavy job waits for this one. The build always runs (they
-  # embed frontend-dist); the screen tests and the guest page checks (about 13 minutes) skip when the PR changes nothing
+  # embed frontend-dist); the screen tests and the guest page checks (about 22 minutes) skip when the PR changes nothing
   # they read (screen_tests in scripts/ci_changes.py). Pushes, release and batch PRs always run them.
   frontend:
     name: frontend
     runs-on: ubuntu-latest
     needs: changes
     if: ${{ !cancelled() }}
-    # 12 to 16 min in 169 full runs (Dec 24 to 27 2026), 22 once with a 9 min checkout; the WebKit limit below keeps it there
-    timeout-minutes: 30
+    # 20 to 29 min in 21 full runs (Jan 1 2027), and one stopped at 30 with every test green. It was 12 to 16 on Dec 24 to 27: "Tests" went
+    # from 6 to 15 min (21 at most) with the 41 test files that open a real browser, all new since then; the guest page step is as fast as before.
+    # 45 holds the slowest of each: 21 for "Tests", 13 for the guest page when WebKit below uses up its 5, 1 for the rest, and 10 to spare
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: frontend

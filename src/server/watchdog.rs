@@ -111,10 +111,10 @@ const OWN_SERVERS: [&str; 2] = [crate::mcp::RESERVED_SERVER_NAME, crate::mcp::SE
 /// tasks, settings), never a page, a file, an email or a teammate's answer. The memory writes
 /// return no outside text either. Inside only on [`OWN_SERVERS`]: a connection's tool of the same
 /// name is still outside.
-const OWN_DATA_TOOLS: [&str; 16] = [
+const OWN_DATA_TOOLS: [&str; 17] = [
     "memory_search", "memory_add", "memory_update", "memory_remove", "fact_get", "fact_search", "task_list",
     "routine_list", "settings_get", "space_get", "space_list", "channel_list", "bot_list", "tier_status",
-    "hire_status", "skill_get",
+    "hire_status", "skill_get", super::team_rules::TOOL,
 ];
 
 /// The tool's own name: `send_message` for `mcp__kwnt__send_message`.

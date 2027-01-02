@@ -686,7 +686,7 @@ const CreateDialog: React.FC<{
   onClose: () => void;
   onCreated: (w: Worktree) => void;
 }> = ({ space, repo, bots, defaultBotId, home, phone, existing, onClose, onCreated }) => {
-  const ids = { title: useId(), sub: useId(), branch: useId(), hint: useId(), err: useId(), base: useId(), pick: useId() };
+  const ids = { title: useId(), sub: useId(), branch: useId(), hint: useId(), err: useId(), base: useId(), baseErr: useId(), pick: useId() };
   const forRef = useRef<HTMLSelectElement>(null);
   const [bot, setBot] = useState<string>(() => (defaultBotId && bots.some((b) => b.id === defaultBotId) ? defaultBotId : bots[0]?.id ?? ''));
   const botName = bots.find((b) => b.id === bot)?.name ?? null;
@@ -697,7 +697,7 @@ const CreateDialog: React.FC<{
   const [pick, setPick] = useState('');
   const [branches, setBranches] = useState<BranchInfo[] | null>(null);
   const [saving, setSaving] = useState(false);
-  const [serverErr, setServerErr] = useState<{ field: boolean; text: string } | null>(null);
+  const [serverErr, setServerErr] = useState<{ field: boolean; base?: boolean; text: string } | null>(null);
 
   useEffect(() => forRef.current?.focus(), []);
   useEffect(() => {
@@ -741,8 +741,13 @@ const CreateDialog: React.FC<{
             : exists
               ? `${name} already exists. Pick Existing branch to use it, or choose another name.`
               : null;
-  const fieldErr = localErr ?? (serverErr?.field ? serverErr.text : null);
-  const ok = !!name && !fieldErr && !saving && (mode === 'new' ? !!base.trim() : true);
+  // An existing branch has no base field: there the branch picked is the base.
+  const baseErr = mode === 'new' && serverErr?.base ? serverErr.text : null;
+  const fieldErr = localErr ?? (serverErr?.field && !baseErr ? serverErr.text : null);
+  const localBranches = branches?.filter((b) => !b.remote) ?? [];
+  // The default branch may not be on this computer. Then the list starts on "Pick a branch", so what it shows is what is sent.
+  const from = localBranches.length && !localBranches.some((b) => b.name === base) ? '' : base.trim();
+  const ok = !!name && !fieldErr && !baseErr && !saving && (mode === 'new' ? !!from : true);
 
   const submit = () => {
     if (!ok || !repo.team_id) return;
@@ -757,13 +762,12 @@ const CreateDialog: React.FC<{
     };
     const team = repo.team_id;
     (bot ? threadsApi.create(bot, name).then((t) => t.id) : Promise.resolve(null))
-      .then((thread) => worktreeApi.create(space, createBodyFor({ team, mode, name, base: base.trim(), pickedRemote, bot, thread })))
+      .then((thread) => worktreeApi.create(space, createBodyFor({ team, mode, name, base: from, pickedRemote, bot, thread })))
       .then(onCreated, fail);
   };
 
   const field = 'w-full h-10 rounded-lg border bg-sunken px-3 text-ui text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-300';
   const seg = (on: boolean) => `text-left rounded-xl border px-3 py-2 ${on ? 'border-sky-400/70 bg-sky-500/15' : 'border-hairline-strong hover:bg-ink/[0.04]'} ${ring}`;
-  const localBranches = branches?.filter((b) => !b.remote) ?? [];
 
   return (
     <Dialog role="dialog" labelledBy={ids.title} describedBy={ids.sub} phone={phone} onClose={onClose} busy={saving} data="create">
@@ -816,7 +820,7 @@ const CreateDialog: React.FC<{
               <input
                 id={ids.branch}
                 value={branch}
-                onChange={(e) => (setBranch(e.target.value), setTouched(true), setServerErr(null))}
+                onChange={(e) => (setBranch(e.target.value), setTouched(true), setServerErr((was) => (was?.base ? was : null)))}
                 spellCheck={false}
                 autoCapitalize="off"
                 autoComplete="off"
@@ -839,7 +843,8 @@ const CreateDialog: React.FC<{
                 From
               </label>
               {localBranches.length ? (
-                <select id={ids.base} value={base} onChange={(e) => setBase(e.target.value)} className={`${field} font-mono border-hairline-strong`} data-wt-base>
+                <select id={ids.base} value={from} onChange={(e) => (setBase(e.target.value), setServerErr(null))} aria-invalid={!!baseErr || undefined} aria-describedby={baseErr ? ids.baseErr : undefined} className={`${field} ${from ? 'font-mono' : ''} ${baseErr ? 'border-bad' : 'border-hairline-strong'}`} data-wt-base>
+                  {!from && <option value="">Pick a branch</option>}
                   {localBranches.map((b) => (
                     <option key={b.name} value={b.name}>
                       {b.name}
@@ -847,7 +852,12 @@ const CreateDialog: React.FC<{
                   ))}
                 </select>
               ) : (
-                <input id={ids.base} value={base} onChange={(e) => setBase(e.target.value)} spellCheck={false} autoCapitalize="off" className={`${field} font-mono border-hairline-strong`} data-wt-base />
+                <input id={ids.base} value={base} onChange={(e) => (setBase(e.target.value), setServerErr(null))} spellCheck={false} autoCapitalize="off" aria-invalid={!!baseErr || undefined} aria-describedby={baseErr ? ids.baseErr : undefined} className={`${field} font-mono ${baseErr ? 'border-bad' : 'border-hairline-strong'}`} data-wt-base />
+              )}
+              {baseErr && (
+                <p id={ids.baseErr} className="mt-1.5 text-meta text-bad break-words" data-wt-base-error>
+                  {baseErr}
+                </p>
               )}
             </div>
           </div>
@@ -883,7 +893,7 @@ const CreateDialog: React.FC<{
               <span className="text-zinc-500">folder</span> {folderPath}
             </div>
             <div>
-              <span className="text-zinc-500">branch</span> {name} {mode === 'new' ? `(new, from ${base.trim() || '…'})` : pickedRemote ? `(new, from ${pickedRemote})` : '(existing)'}
+              <span className="text-zinc-500">branch</span> {name} {mode === 'new' ? `(new, from ${from || '…'})` : pickedRemote ? `(new, from ${pickedRemote})` : '(existing)'}
             </div>
           </div>
         )}

@@ -89,8 +89,8 @@ const KIND_HINT: Partial<Record<LifeKind, string>> = {
 
 const group = 'overflow-hidden rounded-[var(--kw-r-lg)] bg-surface-raised ring-1 ring-hairline-strong';
 const rowCls = 'flex items-center gap-3 border-b border-hairline px-4 py-3 last:border-b-0';
-const fieldCls =
-  'w-full min-w-0 rounded-[var(--kw-r-md)] bg-surface-main px-3 py-2 text-ui text-ink ring-1 placeholder:text-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-focus';
+const fieldBase = 'w-full min-w-0 rounded-[var(--kw-r-md)] bg-surface-main text-ui text-ink placeholder:text-muted';
+const fieldCls = `${fieldBase} px-3 py-2 ring-1 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus`;
 
 // ---------------------------------------------------------------------------
 
@@ -386,7 +386,7 @@ const saveAsk = (err: unknown): SaveAsk | null =>
 function CalendarRow({ spaceId, sources, setSources, phone, readOnly, onError }: SourceRowProps & { phone: boolean }) {
   const cal = sources.find((x) => x.kind === 'ics');
   const [link, setLink] = useState('');
-  const [why, setWhy] = useState<string | null>(null);
+  const [why, setWhy] = useState<{ text: string; wrong: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const [help, setHelp] = useState(false);
   const [ask, setAsk] = useState<SaveAsk | null>(null);
@@ -400,7 +400,7 @@ function CalendarRow({ spaceId, sources, setSources, phone, readOnly, onError }:
     setAsk(null);
     const c = checkCalendarLink(link);
     if (!c.ok) {
-      setWhy(CALENDAR_WHY[c.why]);
+      setWhy({ text: CALENDAR_WHY[c.why], wrong: true });
       return;
     }
     setBusy(true);
@@ -410,10 +410,11 @@ function CalendarRow({ spaceId, sources, setSources, phone, readOnly, onError }:
       setSources((xs) => [...xs.filter((x) => x.id !== src.id), src]);
       setLink('');
     } catch (err) {
-      // The server's refusal (public_only, not a calendar) is shown under the field, in its words.
+      // The server's refusal (public_only, not a calendar) is shown under the field, in its words. A link that's there
+      // already or a failure isn't a wrong link.
       const wants = saveAsk(err);
       if (wants) setAsk(wants);
-      else if (err instanceof LifeApiError && err.status !== 403) setWhy(err.message);
+      else if (err instanceof LifeApiError && err.status !== 403) setWhy({ text: err.message, wrong: err.status === 400 || err.status === 422 });
       else onError(err);
     } finally {
       setBusy(false);
@@ -471,17 +472,17 @@ function CalendarRow({ spaceId, sources, setSources, phone, readOnly, onError }:
             autoComplete="off"
             spellCheck={false}
             placeholder="https://… or webcal://…"
-            aria-invalid={!!why}
+            aria-invalid={!!why?.wrong}
             aria-describedby={`${id}-hint`}
             disabled={readOnly}
-            className={`${fieldCls} ${phone ? 'min-h-[44px]' : ''} ${why ? 'ring-bad' : 'ring-hairline-strong'}`}
+            className={`${why?.wrong ? `${fieldBase} border border-bad px-[11px] py-[7px]` : `${fieldCls} ring-hairline-strong`} ${phone ? 'min-h-[44px]' : ''}`}
           />
           <button type="submit" disabled={readOnly || busy} className={`kw-button kw-button-primary shrink-0 ${phone ? 'min-h-[44px] w-full' : 'lg:w-full'}`}>
             {busy ? <Loader2 size={14} className="animate-spin motion-reduce:animate-none" aria-hidden /> : null} Add calendar
           </button>
         </div>
         <p id={`${id}-hint`} className={`mt-1 text-meta ${why ? 'text-bad' : 'text-muted'}`} role={why ? 'alert' : undefined}>
-          {why ?? (ask ? 'kwant only reads it, every 30 minutes. Remove it any time.' : 'kwant only reads it, every 30 minutes, and keeps it locked away. Remove it any time.')}
+          {why?.text ?? (ask ? 'kwant only reads it, every 30 minutes. Remove it any time.' : 'kwant only reads it, every 30 minutes, and keeps it locked away. Remove it any time.')}
         </p>
         {ask && (
           <div className="mt-2">

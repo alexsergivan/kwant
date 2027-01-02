@@ -211,15 +211,22 @@ Newest first. Each item is the suggestion record plus `card` (same shape as the 
 Person only: a bearer that is an agent turn/gateway token or isn't the API token gets 403. Keys must be the plan's
 `inputs`; required ones must be present (400 otherwise). For an input with a `template` such as `Bearer {api_key}`
 the person types just the value. Creates the server (named after the entry, `-2`… if taken), enables it only for the
-suggesting agent, then tests it.
+suggesting agent, then tests it. The install finishes on its own when the caller goes away; how it ended arrives as
+`mcp_suggestion_updated`. While it runs the suggestion is `installing`, without a `server_id`. An install that a stop of
+kwnt cut off is undone at the next `kwnt serve`: its server is removed and the suggestion is `pending` again.
 - 200 `{suggestion, server, test, oauth_required}`; `server` is the masked server object with `disabled_for_kwants`.
   When `oauth_required` is true the server is kept; continue with `POST /api/mcp/servers/:id/oauth/start`.
 - 422 `{error, suggestion, test}`: the test failed; the server is removed, the suggestion stays `pending` with `last_error`.
-- 404 unknown, 409 not pending (or the agent was deleted).
+- 404 unknown (or the agent was deleted, also while the test ran: the server is removed), 409 not pending (or the agent
+  was deleted), 500 the stored plan can't be read, or the install couldn't be saved (the server is removed).
+- An error the person can't fix by trying again has `retry: false` (installed or dismissed already, the agent was
+  deleted, an unreadable or faulty plan); without the field another try can help. When the agent was deleted, which
+  deletes its suggestions too (404), it also has `gone: true`: dismissing can't work either, so the card closes. A 409
+  because it isn't pending also has `suggestion`, as it is now.
 The agent's next turn has the tools; no restart.
 
 ### `POST /api/mcp/suggestions/:id/dismiss`
-Person only (as above). 200 with the suggestion, 409 if not pending.
+Person only (as above). 200 with the suggestion; 404 and 409 as for install.
 
 ### Card
 A message from the agent with `meta.kind = "mcp_suggestion"`: `suggestion_id, kwant_id, registry_name, version, title,
@@ -291,7 +298,9 @@ Fetches the entry's latest version from the registry again and plans it from the
 only (never from the request). `env` and `headers` fill its `inputs` by name (a `Bearer {token}`
 template gets the bare value). The server is added like one the person typed in: for every bot,
 named after the entry (`com.stripe/mcp` → `stripe`, `-2` if taken). It's tested; it's kept when the
-test passes or the server only needs sign-in.
+test passes or the server only needs sign-in. Once everything sent is checked, the install finishes on its own: when the
+request ends first (a closed window), a server that doesn't start is still removed. If kwnt itself stops during the
+test, the server stays, untested.
 
 - `200` → `{registry_name, version, server: Server, test, oauth_required}`. With
   `oauth_required: true`, start the sign-in (`POST /api/mcp/servers/:id/oauth/start`).
@@ -433,6 +442,11 @@ bot's approvals are `off`, or `smart` and the server marks the tool `readOnlyHin
    - A row of kind `update` is no tool's: it is the person's standing yes to updates of one public
      address, with `name`, `address` and `until`, when it ends by itself (see
      [approvals.md](approvals.md)). `{"id"}` takes it back.
+   - A lasting rule the person gives a team in its chat is no "always allow" and changes no card (see
+     [approvals.md](approvals.md)). `GET /api/kwants/:id/team-rules` →
+     `[{"team_id","team","rules":[{"id","rule","said_at","kwant_id"}]}]`, one entry per team of the bot that has
+     rules, the newest first. `DELETE /api/team-rules/:id` ends one, with `?how=undo` from its line in the chat →
+     `{"state": "undone"|"removed","ended_at"}`, the same again for one that had ended. Both are person-only.
    On a Home Assistant server (its test or kwnt's last connection got `serverInfo.name`
    `home-assistant`; kept per server in `mcp_server_facts`, forgotten when its address changes),
    a call that acts on a lock, a door, a garage door, a gate or an alarm (see

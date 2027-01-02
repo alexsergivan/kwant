@@ -535,6 +535,9 @@ pub fn person_only(method: &Method, path: &str) -> bool {
         ["", "api", "kwants", _] => *method == Method::DELETE,
         // 25e: what a bot may do without asking, and taking it back, are the person's
         ["", "api", "kwants", _, "always-allowed"] => true,
+        // The lasting rules the person gave a team: a bot has them in its prompt, and ending one is the person's
+        ["", "api", "kwants", _, "team-rules"] => true,
+        ["", "api", "team-rules", ..] => true,
         // A bot's lessons (its failures and the person's send-backs): the person reads them; bots
         // never read their own record, any method
         ["", "api", "kwants", _, "lessons", ..] => true,
@@ -1235,6 +1238,8 @@ mod tests {
         assert!(person_only(&post, "/api/teams/t1/changes/c1/gate"));
         assert!(person_only(&get, "/api/kwants/k1/always-allowed"));
         assert!(person_only(&del, "/api/kwants/k1/always-allowed/"));
+        assert!(person_only(&get, "/api/kwants/k1/team-rules"));
+        assert!(person_only(&del, "/api/team-rules/r1"));
         for (m, p) in [
             (&get, "/api/spaces/s1/dev_mode"),
             (&put, "/api/spaces/s1/dev_mode"),

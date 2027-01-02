@@ -152,6 +152,9 @@ pub async fn prompt_block_memories(
             text.trim()
         ));
     }
+    // The person's own rules for the whole team, like the two blocks above: also for a bot with notes
+    // off, a lean one and a fresh-eyes review
+    out.push_str(&Box::pin(super::team_rules::prompt_block(state, kwant, team_id)).await);
     // memory-off-per-bot (#2055): a bot with notes off sees none of them (they stay saved), only
     // what the person accepted for its team and space
     if memories && kwant.memory_mode.is_off() {
@@ -172,6 +175,9 @@ pub async fn prompt_block_memories(
         if with_tools {
             out.push_str(crate::drivers::APP_TOOLS_MARKER);
             out.push_str(&lean_tools_line());
+            if team_id.is_some() {
+                out.push_str(super::team_rules::LEAN_RULE);
+            }
         }
         return out;
     }
@@ -200,11 +206,12 @@ pub async fn prompt_block_memories(
         } else {
             ""
         };
+        let team_rule = if team_id.is_some() { super::team_rules::PROMPT_RULE } else { "" };
         out.push_str(&format!(
             "\n\
             If you have the `{SELF_SERVER_NAME}` tools:\n\
             - `search_history` finds earlier messages in chats you can see; use it when the user refers to something said before that isn't in this conversation.\n\
-            {notes}\
+            {notes}{team_rule}\
             - When a request needs a capability you don't have (a service, an app, live data), `mcp_search` looks for an MCP server \
             that adds it and `mcp_suggest` offers one to the user as a one-click install card. You can't install anything yourself: \
             suggest at most one or two good matches, then carry on with your reply as best you can without them. \
@@ -682,6 +689,7 @@ pub(crate) const KWANT_RECORD_TOOLS: &[&str] = &[
     "skill_propose",
     "memory_add",
     "memory_update",
+    super::team_rules::TOOL,
     "task_cite_fact",
     "mcp_suggest",
     "propose_hire",
@@ -713,6 +721,19 @@ impl SelfToolsApprover {
                 (ActCheck::Unread, Some((state, _))) => return step_not_done(state, &req, None).await,
                 (ActCheck::NotOpened(refusal), Some((state, _))) => return step_not_done(state, &req, Some(refusal)).await,
                 _ => {}
+            }
+        }
+        // The same floor for an upload
+        if req.server == SELF_SERVER_NAME && req.tool == BROWSER_UPLOAD {
+            if let Some((state, target)) = &self.browser {
+                match browser_act_check(state, target, &upload_step(), false).await.0 {
+                    ActCheck::Pays(why) => {
+                        req.payment = Some(why);
+                        return self.inner.decide(req).await;
+                    }
+                    ActCheck::Unread => return step_not_done(state, &req, None).await,
+                    _ => {}
+                }
             }
         }
         // Skill Foundry: a draft only stores a pending skill for the person to review, and is
@@ -765,7 +786,14 @@ impl ToolApprover for SelfToolsApprover {
     }
 
     async fn decide(&self, req: ToolApprovalRequest) -> crate::mcp::ApprovalOutcome {
-        let step = (req.server == SELF_SERVER_NAME && req.tool == BROWSER_ACT).then(|| (req.turn_id.clone(), req.arguments.clone()));
+        let step = match (&self.browser, req.tool.as_str()) {
+            _ if req.server != SELF_SERVER_NAME => None,
+            (_, BROWSER_ACT) => Some((req.turn_id.clone(), req.arguments.clone())),
+            // An upload's pass is for the picker that is open now, before the look: a later one is
+            // looked at again, however long the card waited
+            (Some((state, target)), BROWSER_UPLOAD) => Some((req.turn_id.clone(), upload_pass(&req.arguments, open_picker(state, target).await))),
+            _ => None,
+        };
         let outcome = self.judge(req).await;
         // Its page was read for this answer, so the step itself doesn't read it again
         if let (Some((turn, args)), true) = (step, outcome.allowed()) {
@@ -871,6 +899,41 @@ pub async fn browser_act_payment(state: &AppState, target: &str, args: &Value) -
     }
 }
 
+/// An upload as the step [`browser_act_check`] looks at.
+fn upload_step() -> Value {
+    serde_json::json!({ "action": "upload" })
+}
+
+/// What a `browser_upload`'s pass ([`super::step_pass`]) is for: those files, to that picker.
+fn upload_pass(args: &Value, picker: u64) -> Value {
+    serde_json::json!({ "upload": args, "picker": picker })
+}
+
+/// Which file picker is open on `target`'s browser ([`Picker::serial`](crate::sandbox::browser_downloads::Picker)),
+/// 0 with none.
+async fn open_picker(state: &AppState, target: &str) -> u64 {
+    state.browser_controllers.lock().await.get(target).and_then(|ctrl| ctrl.open_picker()).map_or(0, |p| p.serial)
+}
+
+/// [`browser_act_check`] for an upload: [`upload_reason`](crate::mcp::payment_floor::upload_reason)
+/// at the open picker's field. With no picker, the page gone, or the field in another site's frame
+/// it goes on. A page that doesn't answer is [`ActCheck::Unread`].
+async fn upload_check(ctrl: &crate::sandbox::BrowserController) -> ActCheck {
+    use crate::mcp::payment_floor::{upload_reason, PageSignals};
+    let Some(picker) = ctrl.open_picker() else { return ActCheck::Clear };
+    match ctrl.upload_signals(&picker).await {
+        Ok(Some(page)) => match PageSignals::read(page) {
+            Some(field) => upload_reason(&field).map_or(ActCheck::Clear, ActCheck::Pays),
+            None => ActCheck::Unread,
+        },
+        Ok(None) | Err(crate::sandbox::BrowserError::PageGone) => ActCheck::Clear,
+        Err(error) => {
+            tracing::warn!(%error, "couldn't read the field an upload would go to");
+            ActCheck::Unread
+        }
+    }
+}
+
 /// Whether a `browser_act` presses something on the page: a click, Enter or Space, a typed line break,
 /// or typing by number, which clicks first.
 fn presses(args: &Value) -> bool {
@@ -973,6 +1036,10 @@ pub async fn browser_act_check(state: &AppState, target: &str, args: &Value, wan
     let Some(ctrl) = ctrl else {
         return (ActCheck::Clear, seen(None, None));
     };
+    // An upload is judged at the picker's field, whatever else the page shows
+    if action == "upload" {
+        return (upload_check(&ctrl).await, None);
+    }
     let needle = match action {
         "click_text" | "click" => match ClickTarget::from_args(args) {
             Some(needle) => Some(needle),
@@ -1335,6 +1402,9 @@ fn tool_list(scope: &SelfScope, board: bool, notes: bool) -> Value {
             list.push(super::watch_video::tool());
             list.push(super::space_docs::tool());
             list.extend(super::connection_suggest::tools());
+            if super::team_rules::offered(scope) {
+                list.push(super::team_rules::tool());
+            }
             if scope.cancel.is_some() {
                 list.extend(super::questions::tools());
             }
@@ -1557,17 +1627,24 @@ fn note_browser_down<T>(state: &AppState, turn: Option<&str>, opened: &Result<T,
 /// browser API, so control (409), CAPTCHA notices and panel updates behave the same.
 async fn call_browser_tool(state: &AppState, scope: &SelfScope, target: &str, name: &str, args: &Value) -> (String, bool) {
     // Taken before anything can end the call: a pass is for this one, whatever becomes of it
-    let checked = name != BROWSER_ACT || super::step_pass::take(scope.turn_id.as_deref().unwrap_or_default(), args);
+    let turn = scope.turn_id.as_deref().unwrap_or_default();
+    // Read before the pass and before any look: the files go to this picker and no later one
+    let picker = if name == BROWSER_UPLOAD { open_picker(state, target).await } else { 0 };
+    let checked = match name {
+        BROWSER_ACT => super::step_pass::take(turn, args),
+        BROWSER_UPLOAD => super::step_pass::take(turn, &upload_pass(args, picker)),
+        _ => true,
+    };
     match super::human_steps::make_way(state, target, &scope.kwant_id, Some(scope)).await {
         Err(held) => {
             let turn = scope.turn_id.as_deref().unwrap_or_default();
             super::busy_retry::step_ended(&state.db, turn, &super::busy_retry::Step::of(name, args), Ended::NeverRan).await;
             (held, true)
         }
-        Ok(None) => use_browser(state, scope, target, name, args, checked).await,
+        Ok(None) => use_browser(state, scope, target, name, args, checked, picker).await,
         // its old sign-in ask was closed for this call: it hears so with the result, once
         Ok(Some(note)) => {
-            let (text, is_error) = use_browser(state, scope, target, name, args, checked).await;
+            let (text, is_error) = use_browser(state, scope, target, name, args, checked, picker).await;
             (format!("{text}\n\n{note}"), is_error)
         }
     }
@@ -1588,7 +1665,8 @@ async fn lands_where(
     serde_json::from_value(page).ok()
 }
 
-/// The page check for a `browser_act` that comes without a pass ([`super::step_pass`]): what the bot
+/// The page check for a `browser_act` or an upload that comes without a pass
+/// ([`super::step_pass`]): what the bot
 /// is told when the step isn't done, as the browser API does it (`routes::act_sandbox`), and how it
 /// ended. `None`: it goes on.
 async fn unchecked_step(state: &AppState, target: &str, args: &Value, ctrl: Option<&crate::sandbox::BrowserController>) -> Option<(String, Ended)> {
@@ -1601,8 +1679,9 @@ async fn unchecked_step(state: &AppState, target: &str, args: &Value, ctrl: Opti
 }
 
 /// [`call_browser_tool`] once no step holds the page. `checked`: the page was read for this step when
-/// kwnt was asked about it, or it isn't a step that needs that.
-async fn use_browser(state: &AppState, scope: &SelfScope, target: &str, name: &str, args: &Value, checked: bool) -> (String, bool) {
+/// kwnt was asked about it, or it isn't a step that needs that. `picker`: the file picker an upload
+/// goes to ([`open_picker`]), 0 for another tool.
+async fn use_browser(state: &AppState, scope: &SelfScope, target: &str, name: &str, args: &Value, checked: bool, picker: u64) -> (String, bool) {
     // Each turn is its own reader: a new turn gets the whole page on its first read. A turn
     // without an id always gets the whole page
     let reader = scope.turn_id.clone().unwrap_or_default();
@@ -1655,7 +1734,8 @@ async fn use_browser(state: &AppState, scope: &SelfScope, target: &str, name: &s
         step.hits(args["action"] == "type", lands_where(&opened, Some(&on)).await.as_ref());
     }
     if !checked {
-        if let Some((why, ended)) = Box::pin(unchecked_step(state, target, args, opened.as_ref().ok())).await {
+        let looked = if name == BROWSER_UPLOAD { upload_step() } else { args.clone() };
+        if let Some((why, ended)) = Box::pin(unchecked_step(state, target, &looked, opened.as_ref().ok())).await {
             // Refused before it began, as above
             if ended == Ended::Busy {
                 super::busy_retry::note_not_taken(&reader, &step);
@@ -1666,7 +1746,7 @@ async fn use_browser(state: &AppState, scope: &SelfScope, target: &str, name: &s
     }
     drop(opened);
     super::busy_retry::step_starts(&state.db, &reader, &step).await;
-    let (text, is_error, ended) = run_browser_tool_coded(state, target, &reader, name, args, Some(scope)).await;
+    let (text, is_error, ended) = run_browser_tool_coded(state, target, &reader, name, args, Some(scope), picker).await;
     super::busy_retry::step_ended(&state.db, &reader, &step, ended).await;
     // A CAPTCHA wall: ask the person to solve it, then show the agent the page they left. Also
     // when the call itself failed: a click that stalled, was covered or timed out because a
@@ -1727,7 +1807,7 @@ fn page_refusal_text(state: &AppState, refusal: super::routes::PageRefusal) -> S
 /// `reader` names who reads (empty: nobody known), for `browser_page` to answer "unchanged" when
 /// that reader's last page (from any browser tool) still reads the same.
 async fn run_browser_tool(state: &AppState, target: &str, reader: &str, name: &str, args: &Value) -> (String, bool) {
-    let (text, is_error, _) = run_browser_tool_coded(state, target, reader, name, args, None).await;
+    let (text, is_error, _) = run_browser_tool_coded(state, target, reader, name, args, None, 0).await;
     (text, is_error)
 }
 
@@ -1742,6 +1822,7 @@ async fn run_browser_tool_coded(
     name: &str,
     args: &Value,
     scope: Option<&SelfScope>,
+    picker: u64,
 ) -> (String, bool, Ended) {
     use super::routes::{
         act_sandbox_allowed, cite_page, open_address, read_page, unchanged_read, CitePayload, InteractPayload, NavigatePayload,
@@ -1791,6 +1872,7 @@ async fn run_browser_tool_coded(
                 ref_: None,
                 replace: None,
                 files: Some(files),
+                picker,
             };
             act_sandbox_allowed(state, target, Json(payload), caller, &end).await
         }
@@ -1811,6 +1893,7 @@ async fn run_browser_tool_coded(
                 // "true" as text too: replace must never turn into adding
                 replace: Some(args["replace"] == true || args["replace"] == "true"),
                 files: None,
+                picker: 0,
             };
             // Checked already: SelfToolsApprover gave a payment its card, or `unchecked_step` read the page
             act_sandbox_allowed(state, target, Json(payload), caller, &end).await
@@ -2349,6 +2432,7 @@ async fn call_tool(
         super::kwant_help::TOOL => super::kwant_help::tool_call(state, scope, args).await,
         super::idea_drop::TOOL => super::idea_drop::call(state, scope, args).await,
         super::tool_notes::TOOL => super::tool_notes::call(state, scope, args).await,
+        super::team_rules::TOOL => Box::pin(super::team_rules::call(state, scope, args)).await,
         n if super::missions::truth_ledger::handles(n) => super::missions::truth_ledger::call(state, scope, n, args).await,
         super::connection_suggest::TOOL if scope.origin.is_some() => super::connection_suggest::tool_call(state, scope, args).await,
         n if super::bot_email::handles(n) => super::bot_email::call(state, scope, n, args).await,
