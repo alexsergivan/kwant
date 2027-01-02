@@ -1927,6 +1927,25 @@ mod tests {
         assert!(Desk.validate_spec(&json!({ "title": "x", "mode": 1, "guide": "g" })).is_err());
     }
 
+    /// The host can answer a message before the bot gets to it: the turn that takes it says so.
+    #[test]
+    fn a_turn_knows_that_the_host_replied_to_its_messages() {
+        let now = Utc::now();
+        let (spec, ps) = (spec(), players(now));
+        let mut st = Desk.init(&spec);
+        let mut ctx = KitCtx::new(&spec, &ps, now);
+        let reply = |st: &mut Value, ctx: &mut KitCtx| Desk.act(ctx, st, &Viewer::Host, "reply", &json!({ "guest": "pl_ann", "text": "Sure." })).unwrap();
+        let replied = |st: &mut Value, ctx: &mut KitCtx| Desk.server_event(ctx, st, "take", &json!({ "guest": "pl_ann" })).unwrap()["host_replied"].clone();
+        say(&mut st, &mut ctx, "pl_ann", "Late check-out?").unwrap();
+        assert_eq!(replied(&mut st, &mut ctx), json!(false));
+        say(&mut st, &mut ctx, "pl_ann", "And the deposit?").unwrap();
+        reply(&mut st, &mut ctx);
+        assert_eq!(replied(&mut st, &mut ctx), json!(true));
+        reply(&mut st, &mut ctx);
+        say(&mut st, &mut ctx, "pl_ann", "Thanks. And parking?").unwrap();
+        assert_eq!(replied(&mut st, &mut ctx), json!(false), "they wrote again after the reply");
+    }
+
     /// desk-html-in-title: a title, place or host name the chat card (`check_desk`) would refuse is
     /// refused when the desk is made; `<3`, `<5 min`, `&` and anything in `what` stay fine.
     #[test]

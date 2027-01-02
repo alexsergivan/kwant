@@ -1016,3 +1016,223 @@ async fn the_owners_keep_going_card_in_a_customers_chat_stays_theirs() {
     ran_at_once(env, &chat.thread, "again34").await;
     chat.hears(before).await;
 }
+
+// ---- the owner answers Ann themselves -----------------------------------------------------------
+
+const NO_REFUND: &str = "We can't refund this one, but here is a voucher.";
+
+impl Chat {
+    /// The owner answers Ann themselves; returns how many messages she has heard by then.
+    async fn owner_replies(&self) -> usize {
+        let before = self.heard().await.len();
+        match &self.who {
+            Who::Customer(_) => ok(&self.env, "POST", &format!("{CUSTOMERS}/chats/{}/reply", ANN.id), json!({"text": NO_REFUND})).await,
+            Who::Guest { code, .. } => {
+                let messages = common::messages(&self.env, &self.thread).await;
+                let meta = |m: &kwnt::db::models::Message| serde_json::from_str::<Value>(m.meta.as_deref()?).ok()?["guest_id"].as_str().map(str::to_string);
+                let guest = messages.iter().find_map(meta).expect("Ann's message");
+                let body = json!({"name": "reply", "body": {"guest": guest, "text": NO_REFUND}});
+                ok(&self.env, "POST", &format!("/api/pockets/{code}/action"), body).await
+            }
+        };
+        assert_eq!(self.hears(before + 1).await[before], NO_REFUND);
+        before + 1
+    }
+
+    /// The thread's lines that say a reply wasn't sent.
+    async fn not_sent(&self) -> Vec<String> {
+        let messages = common::messages(&self.env, &self.thread).await;
+        messages.into_iter().filter(|m| m.sender_role == "system" && m.meta.as_deref().is_some_and(|m| m.contains("reply_not_sent"))).map(|m| m.text).collect()
+    }
+
+    /// The bot's reply stays in the thread, with one line under it, and Ann hears nothing after
+    /// the `before` messages she has.
+    async fn keeps_the_reply(&self, before: usize) {
+        wait_for("the line under the reply", || async { !self.not_sent().await.is_empty() }).await;
+        self.hears(before).await;
+        let last = common::messages(&self.env, &self.thread).await.into_iter().rev().find(|m| m.sender_role == "kwant").unwrap();
+        // A saved reply carries the bot's name
+        let bot = &last.sender_id;
+        assert_eq!(self.not_sent().await, [format!("This reply from {bot} wasn't sent to Ann, because you had already answered.")]);
+        assert!(last.text.contains("answer "), "the reply is in the thread: {}", last.text);
+    }
+
+    /// The owner allows `card` after its turn ended, and the bot goes on.
+    async fn allows(&self, card: &Approval, tag: &str) {
+        let v = resolve(&self.env, card, "allow_once").await;
+        assert_eq!(v["resumed"], "new_turn", "{v}");
+        let quoted = format!("\"{tag}\"");
+        wait_for("the turn after Allow", || async { invocations_with(ALLOWED).iter().any(|p| p.contains(&quoted)) }).await;
+    }
+}
+
+async fn replied_then_allowed(kind: Kind, n: u32) {
+    let chat = start(kind, n).await;
+    let tag = format!("refund{n}");
+    let card = a_waiting_card(&chat, &tag).await;
+    let before = chat.owner_replies().await;
+    chat.allows(&card, &tag).await;
+    chat.keeps_the_reply(before).await;
+}
+
+#[tokio::test]
+async fn a_late_allow_after_the_owners_reply_doesnt_reach_the_customer() {
+    replied_then_allowed(Kind::Customer, 41).await;
+}
+
+#[tokio::test]
+async fn a_late_allow_after_the_owners_reply_doesnt_reach_the_guest() {
+    replied_then_allowed(Kind::Guest, 42).await;
+}
+
+/// The bot only said that a person will reply: Allow is the owner's answer, so Ann hears it.
+async fn handed_over_then_allowed(kind: Kind, n: u32) {
+    let chat = start(kind, n).await;
+    let tag = format!("refund{n}");
+    let card = a_waiting_card(&chat, &tag).await;
+    let before = chat.heard().await.len();
+    // Once: the turn after Allow reads this message again in the history
+    let wants = common::reply_once_marker("[[person]] Wants a person");
+    chat.writes(&format!("Is a person there? {wants}")).await;
+    chat.hears(before + 1).await;
+    all_turns_over(&chat.env).await;
+    chat.allows(&card, &tag).await;
+    let heard = chat.hears(before + 2).await;
+    assert!(heard[before + 1].contains("answer "), "{heard:?}");
+    assert!(chat.not_sent().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_late_allow_in_a_chat_handed_over_reaches_the_customer() {
+    handed_over_then_allowed(Kind::Customer, 43).await;
+}
+
+#[tokio::test]
+async fn a_late_allow_in_a_chat_handed_over_reaches_the_guest() {
+    handed_over_then_allowed(Kind::Guest, 44).await;
+}
+
+/// Ann writes again after the owner's reply: the card of that message is answered to her.
+async fn a_new_message_then_allowed(kind: Kind, n: u32) {
+    let chat = start(kind, n).await;
+    a_waiting_card(&chat, &format!("refund{n}")).await;
+    chat.owner_replies().await;
+    let tag = format!("bill{n}");
+    let card = a_waiting_card(&chat, &tag).await;
+    let before = chat.heard().await.len();
+    chat.allows(&card, &tag).await;
+    let heard = chat.hears(before + 1).await;
+    assert!(heard[before].contains("answer "), "{heard:?}");
+    assert!(chat.not_sent().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_late_allow_for_a_newer_message_reaches_the_customer() {
+    a_new_message_then_allowed(Kind::Customer, 45).await;
+}
+
+#[tokio::test]
+async fn a_late_allow_for_a_newer_message_reaches_the_guest() {
+    a_new_message_then_allowed(Kind::Guest, 46).await;
+}
+
+/// The owner answers while the bot still works on Ann's message.
+async fn replied_meanwhile(kind: Kind, n: u32) {
+    let chat = start(kind, n).await;
+    chat.writes(&format!("Refund? SLEEPONCE:busy{n}:4000 REPLYTAG:busy{n}")).await;
+    turn_now(&chat.env).await;
+    let before = chat.owner_replies().await;
+    common::wait_reply(&chat.env, &chat.thread, &format!("answer busy{n}")).await;
+    chat.keeps_the_reply(before).await;
+}
+
+#[tokio::test]
+async fn the_owners_reply_while_the_bot_works_is_all_the_customer_hears() {
+    replied_meanwhile(Kind::Customer, 47).await;
+}
+
+#[tokio::test]
+async fn the_owners_reply_while_the_bot_works_is_all_the_guest_hears() {
+    replied_meanwhile(Kind::Guest, 48).await;
+}
+
+/// A late turn fails: Ann isn't told that a person will reply after one has, nor a second time.
+async fn fails_late(kind: Kind, n: u32, replied: bool) {
+    let chat = start(kind, n).await;
+    let before = if replied {
+        chat.owner_replies().await
+    } else {
+        let before = chat.heard().await.len();
+        chat.writes(&format!("Is a person there? {}", result_is("[[person]] Wants a person"))).await;
+        chat.hears(before + 1).await.len()
+    };
+    all_turns_over(&chat.env).await;
+    let q = chat.question(&chat.turn).await;
+    ok(&chat.env, "POST", &format!("/api/questions/{q}/answer"), json!({"text": format!("Friday FAILTURN REPLYTAG:failed{n}")})).await;
+    wait_for("the follow-up turn", || async { !prompts(ANSWERED, &format!("failed{n}")).is_empty() }).await;
+    all_turns_over(&chat.env).await;
+    chat.hears(before).await;
+    assert!(chat.not_sent().await.is_empty(), "nothing was written that could be sent");
+}
+
+#[tokio::test]
+async fn a_late_failure_after_the_owners_reply_says_nothing_to_the_customer() {
+    fails_late(Kind::Customer, 49, true).await;
+}
+
+#[tokio::test]
+async fn a_late_failure_after_the_owners_reply_says_nothing_to_the_guest() {
+    fails_late(Kind::Guest, 50, true).await;
+}
+
+#[tokio::test]
+async fn a_late_failure_in_a_chat_handed_over_doesnt_tell_the_customer_again() {
+    fails_late(Kind::Customer, 51, false).await;
+}
+
+#[tokio::test]
+async fn a_late_failure_in_a_chat_handed_over_doesnt_tell_the_guest_again() {
+    fails_late(Kind::Guest, 52, false).await;
+}
+
+/// kwant restarts while the bot works on Ann's message, after the owner answered her. `again`: she
+/// wrote once more, and the restart lost it. Returns the chat and how many messages she had by then.
+async fn replied_then_restarted(kind: Kind, n: u32, again: bool) -> (Chat, usize) {
+    let chat = start(kind, n).await;
+    let env = &chat.env;
+    chat.writes(&format!("Refund? SLEEPONCE:cut{n}:4000 REPLYTAG:cut{n}")).await;
+    let (turn, _) = turn_now(env).await;
+    wait_for("the turn's record", || async { env.state.db.running_turn(&turn).await.unwrap().is_some() }).await;
+    let record = env.state.db.running_turn(&turn).await.unwrap().unwrap();
+    chat.owner_replies().await;
+    all_turns_over(env).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    if again {
+        // All that is left of a message that waited for the bot
+        env.state.db.customer_note_inbound(SpaceId::default_space().as_str(), ANN.id).await.unwrap();
+    }
+    let before = chat.heard().await.len();
+    let _ = env.state.db.take_running_turns().await;
+    env.state.db.add_running_turn(&record).await.unwrap();
+    assert_eq!(kwnt::server::routes::interrupt_running_turns(&env.state).await, 1);
+    (chat, before)
+}
+
+#[tokio::test]
+async fn a_restart_after_the_owners_reply_says_nothing_to_the_customer() {
+    let (chat, before) = replied_then_restarted(Kind::Customer, 53, false).await;
+    chat.hears(before).await;
+}
+
+#[tokio::test]
+async fn a_restart_after_the_owners_reply_says_nothing_to_the_guest() {
+    let (chat, before) = replied_then_restarted(Kind::Guest, 54, false).await;
+    chat.hears(before).await;
+}
+
+/// Nobody has read what Ann wrote after the owner's reply: she hears that a person will.
+#[tokio::test]
+async fn a_restart_that_lost_the_customers_next_message_still_tells_them() {
+    let (chat, before) = replied_then_restarted(Kind::Customer, 55, true).await;
+    assert_eq!(chat.hears(before + 1).await[before], copy::HANDED_OFF);
+}
