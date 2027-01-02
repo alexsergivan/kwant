@@ -126,6 +126,10 @@ Always allow, later packages can go in without a card.
   engines have no shell. kwnt's own `execute_shell` keeps the stricter rules from before 0.12.8
   (`classify`: every new package, unknown program, inline code and network call asks), but no engine
   offers that tool to a bot today. An MCP server's shell tool is judged as an MCP tool.
+  Codex bots use the apps and servers connected in kwnt (Plugins & MCPs) and follow the rules on
+  this page there. Apps connected only in ChatGPT, and Codex's own plugins with their skills, are
+  off in kwnt: a bot has no such tool until the app is connected in kwnt. On a managed computer
+  whose admin sets Codex's features (`requirements.toml`), the admin's choice applies instead.
 - **Reads** (Read, Glob, Grep, LS, NotebookRead) outside the folder, unless they touch:
   - live system data: `/proc`, `/sys`, `/dev`, `/run` (`/proc/self/environ` holds the gateway
     token);
