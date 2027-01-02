@@ -922,7 +922,7 @@ async fn laya_model(config: &crate::config::Config, log: &(dyn Fn(String) + Send
     let dir = laya_dir(data_dir);
     let log_path = dir.join("laya.log");
     let offset = std::fs::metadata(&log_path).map(|m| m.len()).unwrap_or(0);
-    let mut child = crate::router::sidecar::start(&bin, &dir, port, &config.laya_models, false)?;
+    let mut child = crate::router::sidecar::start(&bin, &dir, port, &config.laya_models)?;
     let router = crate::router::LayaRouter::new(format!("http://127.0.0.1:{port}"));
     let started = std::time::Instant::now();
     let limit = Duration::from_secs(30 * 60);

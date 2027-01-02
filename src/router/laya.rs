@@ -4,7 +4,6 @@ use serde_json::json;
 use super::sidecar::{LayaState, LayaStatus};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
-use tokio::sync::watch;
 
 /// How long a routing question to Laya may take before kwant routes by keywords instead. 1.5 s was
 /// too short on a busy 2-vCPU server: 5 of 14 channel messages on the live kwant (2026-10-25) fell
@@ -26,8 +25,6 @@ pub struct LayaRouter {
     pub base_url: String,
     pub(crate) client: Client,
     status: Arc<RwLock<LayaStatus>>,
-    /// Marked each time Laya answers a question with a 500, see [`Self::ask`].
-    refused: Arc<watch::Sender<()>>,
 }
 
 impl LayaRouter {
@@ -39,7 +36,7 @@ impl LayaRouter {
 
         let base_url = normalize_base_url(&base_url);
         let status = Arc::new(RwLock::new(LayaStatus::new(&base_url)));
-        Self { base_url, client, status, refused: Arc::new(watch::channel(()).0) }
+        Self { base_url, client, status }
     }
 
     pub fn status(&self) -> LayaStatus {
@@ -89,22 +86,6 @@ impl LayaRouter {
         }
     }
 
-    /// Puts a question to Laya. Every routing question goes through here, so kwant's own Laya can be
-    /// started again when its files aren't enough for an answer ([`Self::refusals`]). That is a 500; a 503
-    /// only says that Laya is busy.
-    pub(super) async fn ask(&self, payload: &serde_json::Value) -> reqwest::Result<reqwest::Response> {
-        let resp = self.client.post(format!("{}/v1/systemone", self.base_url)).json(payload).send().await?;
-        if resp.status() == reqwest::StatusCode::INTERNAL_SERVER_ERROR {
-            self.refused.send_replace(());
-        }
-        Ok(resp)
-    }
-
-    /// Changes each time Laya answers a question with a 500 from now on.
-    pub(super) fn refusals(&self) -> watch::Receiver<()> {
-        self.refused.subscribe()
-    }
-
     /// Routes a prompt to the optimal model using Laya (/v1/systemone),
     /// falling back gracefully to local heuristics if Laya is unreachable.
     pub async fn route_prompt(&self, prompt: &str, context: &str) -> Result<RouteDecision, RouterError> {
@@ -146,6 +127,7 @@ impl LayaRouter {
         }
 
         let payload = model_payload(prompt, context, criteria);
+        let endpoint = format!("{}/v1/systemone", self.base_url.trim_end_matches('/'));
 
         let started = std::time::Instant::now();
         // Keywords pick from the same candidates, so a fallback never names a model this space lacks
@@ -156,7 +138,7 @@ impl LayaRouter {
             crate::router::fallback::heuristic_fallback_with_models(prompt, context, &candidate_models)
         };
 
-        match self.ask(&payload).await {
+        match self.client.post(&endpoint).json(&payload).send().await {
             Ok(resp) if resp.status().is_success() => {
                 match resp.json::<serde_json::Value>().await {
                     Ok(data) => {

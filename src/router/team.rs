@@ -77,7 +77,14 @@ impl LayaRouter {
             }
         });
 
-        let resp = self.ask(&payload).await.map_err(|e| e.to_string())?;
+        let endpoint = format!("{}/v1/systemone", self.base_url.trim_end_matches('/'));
+        let resp = self
+            .client
+            .post(&endpoint)
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
 
         if !resp.status().is_success() {
             return Err(format!("Laya HTTP status {}", resp.status()));
@@ -226,7 +233,14 @@ impl LayaRouter {
             }
         });
 
-        let resp = self.ask(&payload).await.map_err(|e| (error_kind(&e), e.to_string()))?;
+        let endpoint = format!("{}/v1/systemone", self.base_url.trim_end_matches('/'));
+        let resp = self
+            .client
+            .post(&endpoint)
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|e| (error_kind(&e), e.to_string()))?;
 
         if !resp.status().is_success() {
             return Err(("error", format!("Laya HTTP status {}", resp.status())));
