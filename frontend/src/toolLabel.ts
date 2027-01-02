@@ -49,6 +49,7 @@ const VERBS: Record<string, Verb> = {
   browser_screenshot: ['looking at the browser page', 'look at the browser page'],
   ask_user: ['asking you a question', 'ask you a question'],
   idea_drop: ['leaving a note in the Idea jar', 'leave a note in the Idea jar'],
+  team_rule_save: ['saving a rule for the whole team', 'save a rule for the whole team'],
   request_human_step: ['asking you to do a step in the browser', 'ask you to do a step in the browser'],
   web_search: ['searching the web', 'search the web'],
   websearch: ['searching the web', 'search the web'],

@@ -152,6 +152,9 @@ pub async fn prompt_block_memories(
             text.trim()
         ));
     }
+    // The person's own rules for the whole team, like the two blocks above: also for a bot with notes
+    // off, a lean one and a fresh-eyes review
+    out.push_str(&Box::pin(super::team_rules::prompt_block(state, kwant, team_id)).await);
     // memory-off-per-bot (#2055): a bot with notes off sees none of them (they stay saved), only
     // what the person accepted for its team and space
     if memories && kwant.memory_mode.is_off() {
@@ -172,6 +175,9 @@ pub async fn prompt_block_memories(
         if with_tools {
             out.push_str(crate::drivers::APP_TOOLS_MARKER);
             out.push_str(&lean_tools_line());
+            if team_id.is_some() {
+                out.push_str(super::team_rules::LEAN_RULE);
+            }
         }
         return out;
     }
@@ -200,11 +206,12 @@ pub async fn prompt_block_memories(
         } else {
             ""
         };
+        let team_rule = if team_id.is_some() { super::team_rules::PROMPT_RULE } else { "" };
         out.push_str(&format!(
             "\n\
             If you have the `{SELF_SERVER_NAME}` tools:\n\
             - `search_history` finds earlier messages in chats you can see; use it when the user refers to something said before that isn't in this conversation.\n\
-            {notes}\
+            {notes}{team_rule}\
             - When a request needs a capability you don't have (a service, an app, live data), `mcp_search` looks for an MCP server \
             that adds it and `mcp_suggest` offers one to the user as a one-click install card. You can't install anything yourself: \
             suggest at most one or two good matches, then carry on with your reply as best you can without them. \
@@ -682,6 +689,7 @@ pub(crate) const KWANT_RECORD_TOOLS: &[&str] = &[
     "skill_propose",
     "memory_add",
     "memory_update",
+    super::team_rules::TOOL,
     "task_cite_fact",
     "mcp_suggest",
     "propose_hire",
@@ -1394,6 +1402,9 @@ fn tool_list(scope: &SelfScope, board: bool, notes: bool) -> Value {
             list.push(super::watch_video::tool());
             list.push(super::space_docs::tool());
             list.extend(super::connection_suggest::tools());
+            if super::team_rules::offered(scope) {
+                list.push(super::team_rules::tool());
+            }
             if scope.cancel.is_some() {
                 list.extend(super::questions::tools());
             }
@@ -2421,6 +2432,7 @@ async fn call_tool(
         super::kwant_help::TOOL => super::kwant_help::tool_call(state, scope, args).await,
         super::idea_drop::TOOL => super::idea_drop::call(state, scope, args).await,
         super::tool_notes::TOOL => super::tool_notes::call(state, scope, args).await,
+        super::team_rules::TOOL => Box::pin(super::team_rules::call(state, scope, args)).await,
         n if super::missions::truth_ledger::handles(n) => super::missions::truth_ledger::call(state, scope, n, args).await,
         super::connection_suggest::TOOL if scope.origin.is_some() => super::connection_suggest::tool_call(state, scope, args).await,
         n if super::bot_email::handles(n) => super::bot_email::call(state, scope, n, args).await,

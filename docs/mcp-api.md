@@ -442,6 +442,11 @@ bot's approvals are `off`, or `smart` and the server marks the tool `readOnlyHin
    - A row of kind `update` is no tool's: it is the person's standing yes to updates of one public
      address, with `name`, `address` and `until`, when it ends by itself (see
      [approvals.md](approvals.md)). `{"id"}` takes it back.
+   - A lasting rule the person gives a team in its chat is no "always allow" and changes no card (see
+     [approvals.md](approvals.md)). `GET /api/kwants/:id/team-rules` →
+     `[{"team_id","team","rules":[{"id","rule","said_at","kwant_id"}]}]`, one entry per team of the bot that has
+     rules, the newest first. `DELETE /api/team-rules/:id` ends one, with `?how=undo` from its line in the chat →
+     `{"state": "undone"|"removed","ended_at"}`, the same again for one that had ended. Both are person-only.
    On a Home Assistant server (its test or kwnt's last connection got `serverInfo.name`
    `home-assistant`; kept per server in `mcp_server_facts`, forgotten when its address changes),
    a call that acts on a lock, a door, a garage door, a gate or an alarm (see

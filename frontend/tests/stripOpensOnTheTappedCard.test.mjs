@@ -44,7 +44,8 @@ describe('the Needs you strip opens on the tapped card', { skip }, () => {
     const put = (items) => { api['/api/away'] = { ...api['/api/away'], waiting: items, unseen: { waiting: items.length, finished: 0, failed: 0, total: items.length } }; };
     put(waiting);
     // The page's made-up event stream stays silent, so keep hold of it to send news through. And note every question the
-    // strip shows and the one it holds whenever it takes the focus, so a flash of another one is caught.
+    // strip shows and the one it holds whenever it takes the focus, so a flash of another one is caught. And note every
+    // message that gets the ring: it goes after 2.4 seconds, and on a busy computer a look from here can come later.
     const holding = { newContext: async (options) => {
       const context = await browser.newContext(options);
       await context.addInitScript((strip) => {
@@ -54,6 +55,10 @@ describe('the Needs you strip opens on the tapped card', { skip }, () => {
         Object.defineProperty(window, 'EventSource', { get: () => Kept, set: (C) => { Kept = class extends C { constructor(...a) { super(...a); window.streams.push(this); } }; } });
         window.shown = [];
         window.focused = [];
+        window.ringed = [];
+        new MutationObserver(() => {
+          for (const m of document.querySelectorAll('[data-message-id][data-flash-kind="ask"]')) if (!window.ringed.includes(m.dataset.messageId)) window.ringed.push(m.dataset.messageId);
+        }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-flash-kind'] });
         new MutationObserver(() => {
           const id = document.querySelector(strip)?.dataset.needsYouStrip;
           if (id && window.shown.at(-1) !== id) window.shown.push(id);
@@ -84,13 +89,14 @@ describe('the Needs you strip opens on the tapped card', { skip }, () => {
     if (phone && (await page.locator('[data-tab="needs"]').count()) === 0) await page.locator('[data-chat-header] button').first().tap();
     await (phone ? page.locator('[data-tab="needs"]') : page.getByRole('button', { name: /^Needs you/ }).first()).click();
     await page.locator('[data-option]').first().waitFor();
-    await page.evaluate(() => { window.shown = []; window.focused = []; });
+    await page.evaluate(() => { window.shown = []; window.focused = []; window.ringed = []; });
   };
   const tap = async (id) => { await toThePage(); await page.locator(`[data-option="${id}"]`).click(); };
   /** The strip, its place and the ringed message all name the tapped card, and the strip never showed another one. */
   const landedOn = async (id, where) => {
     await on(id, where);
-    await page.locator(`[data-message-id="m-${id}"][data-flash-kind="ask"]`).waitFor();
+    await page.waitForFunction((m) => window.ringed.includes(m), `m-${id}`);
+    await page.locator(`[data-message-id="m-${id}"]`).waitFor();
     assert.deepEqual(await page.evaluate(() => window.shown), [id]);
   };
   const row = (bot) => page.locator(`[data-bot-row="${bot}"]`).locator('button').first();
@@ -215,11 +221,69 @@ describe('the Needs you strip opens on the tapped card', { skip }, () => {
     await page.locator('[data-isolation-action="retry"]').waitFor();
     await page.locator('[data-strip-count]', { hasText: 'of 2' }).waitFor();
     await on('check', '1 of 2');
-    // Scrolled away from its card, the question is in the strip again: the one on screen stays.
-    await page.locator('[data-message-id="m-old12"]').scrollIntoViewIfNeeded();
-    await page.locator('[data-message-id="m-old0"]').scrollIntoViewIfNeeded();
+    // Scrolled away from its card, the question is in the strip again: the one on screen stays. With the wheel: the chat
+    // goes to the card once more 200 ms after the tap, unless the person scrolls.
+    await page.locator('[data-message-id="m-newer"]').hover();
+    await page.mouse.wheel(0, -1500);
     await page.locator('[data-strip-count]', { hasText: 'of 3' }).waitFor();
     await on('check', '1 of 3');
+  });
+
+  /**
+   * Taps the only card, from another chat, on a slow line: the app has asked for the messages around the tapped one too.
+   * `own` and `around` let those two answers through.
+   */
+  const slowTap = async (own, around) => {
+    const chatter = (id, from) => Array.from({ length: 30 }, (_, i) => ({ ...message(stop(`${id}${i}`, from - i)), text: `Note ${i + 1} about the coin shop, the map and the prices we picked for it.` }));
+    const asked = message(stop('oldest', 60)), before = chatter('old', 200), later = chatter('new', 50);
+    await open([stop('oldest', 60)], { chat: 'economy' });
+    const go = {}, wait = { own: new Promise((r) => { go.own = r; }), around: new Promise((r) => { go.around = r; }) };
+    await page.route('**/api/channels/art/messages*', async (route) => {
+      const which = new URL(route.request().url()).searchParams.has('around') ? 'around' : 'own';
+      await wait[which];
+      await route.fulfill({ contentType: 'application/json', body: JSON.stringify((which === 'own' ? own : around)({ asked, before, later })) });
+    });
+    const second = page.waitForRequest(/art\/messages\?around=/);
+    await tap('oldest');
+    await second;
+    return { own: () => go.own(), around: async () => {
+      const read = page.waitForResponse(/art\/messages\?around=/);
+      go.around();
+      await (await read).finished();
+    } };
+  };
+  const all = ({ asked, before, later }) => [...before, asked, ...later];
+  const OLDER = 'Showing older messages around the search result.';
+
+  test('the chat’s own messages come before the ones around the tapped message: one ring, and a reader stays where they scrolled', async () => {
+    const answer = await slowTap(all, ({ asked, before }) => [...before.slice(20), asked]);
+    answer.own();
+    await landedOn('oldest');
+    const place = () => page.evaluate(() => document.querySelector('.kw-chat-log').scrollTop);
+    await page.evaluate(() => {
+      window.ringed = [];
+      const log = document.querySelector('.kw-chat-log');
+      log.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, bubbles: true }));
+      log.scrollTop = 200;
+    });
+    await page.waitForTimeout(400);
+    const [from, rows] = [await place(), await page.locator('[data-message-id]').count()];
+    await page.evaluate(() => { window.ringed = []; });
+    await answer.around();
+    await page.waitForTimeout(600);
+    assert.equal(await page.getByText(OLDER).count(), 0, 'the chat is not swapped for its older messages');
+    assert.equal(await page.locator('[data-message-id]').count(), rows);
+    assert.equal(await place(), from, 'the reader is not pulled back');
+    assert.deepEqual(await page.evaluate(() => window.ringed), [], 'no second ring');
+  });
+
+  test('guard: a tapped message older than the chat’s latest page is still loaded and ringed', async () => {
+    const answer = await slowTap(({ later }) => later, ({ asked, before }) => [...before.slice(20), asked]);
+    answer.own();
+    await page.locator('[data-message-id="m-new29"]').waitFor();
+    await answer.around();
+    await landedOn('oldest');
+    await page.getByText(OLDER).waitFor();
   });
 
   for (const [where, size] of [['a desktop', {}], ['a phone', PHONE]]) test(`guard: one question only is as before on ${where}`, async () => {

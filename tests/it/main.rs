@@ -56,10 +56,14 @@ mod claude_session_files_test;
 // Group 2: usage limits
 mod limit_5_hour_wording_test;
 mod limit_names_its_day_test;
+mod every_promised_answer_test;
 mod short_claude_limit_test;
 
 // Group 7: a hand-off to a teammate that is at work in the team's chat
 mod teammate_at_work_test;
+
+// Group 7: a lasting rule the person gives a whole team
+mod team_rule_in_a_team_chat_test;
 
 // Group 3: Settings
 mod settings_save_failure_test;
@@ -174,6 +178,9 @@ mod always_allow_app_action_test;
 
 // Groups 5 and 6: a hand-off whose teammate asked in the team chat, not in the hand-off's thread
 mod question_in_the_chat_holds_the_review_test;
+
+// only the person answers a question that waits for them
+mod only_the_person_answers_test;
 
 // Groups 5 and 6: a finished hand-off that ends with a question, and what waits for its result
 mod repeated_question_stops_no_one_test;

@@ -65,7 +65,7 @@ const FETCH_TOOLS: &[&str] = &["webfetch", "web_fetch", "fetch"];
 /// Tools that touch only the chat, the bot's own notes and its plan.
 const CHAT_TOOLS: &[&str] = &[
     "share_file", "ask_user", "update_plan", "todo_list", "exitplanmode", "toolsearch", "skill", "use_skill", "skill_get", "memory_add",
-    "memory_update", "memory_remove", "idea_drop", "note_tool", "watch_video", "connection_suggest", "mcp_suggest",
+    "memory_update", "memory_remove", "idea_drop", "note_tool", super::team_rules::TOOL, "watch_video", "connection_suggest", "mcp_suggest",
 ];
 
 /// The sites a turn's saved activity (`{"steps": [...]}`) looked at after its last change. A step

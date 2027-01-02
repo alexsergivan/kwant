@@ -214,3 +214,35 @@ describe('the first frame after a resize', { skip, timeout: 180000, concurrency:
     await page.context().close();
   });
 });
+
+// Which row keeps which height for a moment after the turn depends on where the pointer and the focus are (modern.css, .kw-row-lazy)
+describe('a turned phone keeps the newest message, wherever the pointer is', { skip, timeout: 300000, concurrency: 2 }, () => {
+  let browser, built;
+  before(async () => {
+    assert.ok(chrome, 'no Chrome or Chromium on this computer: set CHROMIUM to its path');
+    browser = await chromium.launch({ executablePath: chrome, args: ['--no-sandbox'] });
+    built = await buildPage(ENTRY);
+  });
+  after(() => browser?.close());
+
+  const row = (page) => page.locator('.kw-chat-log [data-message-id="m38"]');
+  const WHERE = {
+    'the pointer just moved off a row': ['click', (page) => page.mouse.move(2, 2)], // opening the chat left it on one
+    'the pointer on a row': ['click', (page) => row(page).hover()],
+    'the focus in a row': ['tap', (page) => row(page).evaluate((r) => r.focus({ preventScroll: true }))],
+    'neither, a finger opened the chat': ['tap', () => {}],
+  };
+  for (const [where, [press, put]] of Object.entries(WHERE))
+    for (const motion of ['reduce', 'no-preference'])
+      test(`${where}, Reduce motion ${motion === 'reduce' ? 'on' : 'off'}`, async () => {
+        for (const [w, h] of [[375, 667], [360, 740]]) {
+          const page = await openPhone(browser, built, motion, [w, h]);
+          await page.getByText('general').first()[press]();
+          await fromTheEnd(page);
+          await put(page);
+          assert.deepEqual([await fromTheEnd(page), await fromTheEnd(page, [h, w]), await fromTheEnd(page, [w, h])], [0, 0, 0], `${w} x ${h}, px from the end: before, turned, turned back`);
+          assert.deepEqual(page.errors, []);
+          await page.context().close();
+        }
+      });
+});

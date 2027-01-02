@@ -35,6 +35,8 @@ describe('a press in the chat, in a real browser', { skip, concurrency: 3 }, () 
 
   const frames = (page, n) => page.evaluate(async (n) => { while (n--) await new Promise((r) => requestAnimationFrame(r)); }, n);
   const middle = async (page, q) => { const b = await page.locator(q).first().boundingBox(); return [b.x + b.width / 2, b.y + b.height / 2]; };
+  /** How far Deny stands below Allow once. */
+  const apart = async (page) => Math.round((await middle(page, DENY))[1] - (await middle(page, ALLOW))[1]);
   /** Until every row and the card have stood still for 10 frames. */
   const still = (page) => page.evaluate(async () => {
     let last = '', same = 0;
@@ -47,12 +49,13 @@ describe('a press in the chat, in a real browser', { skip, concurrency: 3 }, () 
     }
     throw new Error('the chat never stood still');
   });
-  /** The chat at its end. `row`: how high the reply above the card is. No press reaches the app; `__hit` is the button it landed on. */
-  const open = async (t, { touch = false, row } = {}) => {
+  /** The chat at its end. `side`: the reply above the card is that many button distances higher than 160 px. No press reaches the app; `__hit` is the button it landed on. */
+  const open = async (t, { touch = false, side } = {}) => {
     const page = await openApp(browser, built, { chat: 'art', width: 390, height: 932, touch, api: world() });
     t.after(() => page.context().close());
     await page.locator('.kw-chat-log [data-approval-card]').waitFor();
-    if (row) await page.addStyleTag({ content: `${ROW} > *:last-child { min-height: ${row}px }` });
+    // The card's letters, and so its buttons, are not as high on every computer: the distance is measured here
+    if (side) await page.addStyleTag({ content: `${ROW} > *:last-child { box-sizing: border-box; height: ${160 + side * (await apart(page))}px; overflow: hidden }` });
     await page.evaluate(() => {
       addEventListener('click', (e) => { window.__hit = e.target.closest?.('button')?.textContent.trim() ?? 'no button'; e.preventDefault(); e.stopImmediatePropagation(); }, true);
       const log = document.querySelector('.kw-chat-log');
@@ -61,18 +64,23 @@ describe('a press in the chat, in a real browser', { skip, concurrency: 3 }, () 
     await still(page);
     return page;
   };
-  /** How far Deny stands below Allow once. */
-  const apart = async (page) => Math.round((await middle(page, DENY))[1] - (await middle(page, ALLOW))[1]);
   const TIMES = 6;
+  /** Nothing focused or selected, as before the first press: a browser never skips a row that holds the selection, so it couldn't jump. */
+  const fresh = async (page) => {
+    await page.evaluate(() => { getSelection().removeAllRanges(); document.activeElement?.blur(); });
+    await frames(page, 2);
+  };
 
   // The reply above is as much lower or higher than 160 px as the buttons are apart, so its jump puts one in the other's place
-  for (const [aim, q, row, other] of [['Deny', DENY, 106, 'Allow once'], ['Allow once', ALLOW, 214, 'Always allow']])
+  for (const [aim, q, side, other] of [['Deny', DENY, -1, 'Allow once'], ['Allow once', ALLOW, 1, 'Always allow']])
     test(`the pointer comes from the reply above and presses ${aim} at once: it is ${aim}, never ${other}`, async (t) => {
-      const page = await open(t, { row });
-      assert.equal(await apart(page), 54, 'the heights here are made for buttons 54 px apart');
+      const page = await open(t, { side });
+      const row = Math.round((await page.locator(ROW).boundingBox()).height), far = await apart(page);
+      assert.equal(row, 160 + side * far, 'the jump to 160 px is as far as the buttons are apart');
       const hits = [];
       for (let i = 0; i < TIMES; i++) {
         await page.mouse.move(195, 8);
+        await fresh(page);
         const b = await page.locator(ROW).boundingBox();
         await page.mouse.move(b.x + b.width / 2, b.y + b.height - 50);
         await frames(page, 4);
@@ -90,6 +98,7 @@ describe('a press in the chat, in a real browser', { skip, concurrency: 3 }, () 
       const page = await open(t, { touch: true });
       const hits = [];
       for (let i = 0; i < TIMES; i++) {
+        await fresh(page);
         await page.evaluate((q) => document.querySelector(`${q} [data-copy-reply]`).focus({ preventScroll: true }), ROW);
         await frames(page, 4);
         await page.evaluate(() => { window.__hit = 'no click'; });

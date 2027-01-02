@@ -114,6 +114,7 @@ pub mod inbox_pockets;
 pub mod isolated_folders_routes;
 pub mod always_allowed;
 pub mod standing_yes;
+pub mod team_rules;
 pub mod approval_modes;
 pub mod passwords;
 pub mod loose_ends_owner;
@@ -509,6 +510,8 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/dev/notes/:note_id/restore", post(dev::line_notes::restore))
         .route("/api/kwants/:id/approvals", get(approval_modes::get_kwant).put(approval_modes::put_kwant))
         .route("/api/kwants/:id/always-allowed", get(always_allowed::list).delete(always_allowed::revoke))
+        .route("/api/kwants/:id/team-rules", get(team_rules::list))
+        .route("/api/team-rules/:id", delete(team_rules::end))
         .route("/api/settings", get(routes::get_settings).post(routes::save_settings))
         .route("/api/settings/computer", get(computer::get_computer).put(computer::put_computer))
         .route("/api/isolated-folders", get(isolated_folders_routes::list))
