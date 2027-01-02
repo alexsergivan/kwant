@@ -3842,12 +3842,9 @@ async fn keep_refused(scope: &TurnScope, kwant: &Kwant, pin: &str, prompt: &str)
 /// `{"kind":"turn_interrupted","interrupted":true,"kwant_id","kwant_name","turn_id","started_at"}`,
 /// plus `outward_step` (the tool name) when the cut-off step reached outside: no Retry then.
 pub async fn interrupt_running_turns(state: &AppState) -> usize {
-    let Ok(mut turns) = state.db.take_running_turns().await else {
+    let Ok(turns) = state.db.take_running_turns().await else {
         return 0;
     };
-    for t in &mut turns {
-        t.memory_ran_out = state.memory_ran_out;
-    }
     for t in &turns {
         // A reply in a person's own chat continues by itself, once (0.9.5)
         if continue_after_restart(state, t).await {

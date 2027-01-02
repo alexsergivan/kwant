@@ -200,27 +200,11 @@ async fn start(mut config: Config, cancel: CancellationToken) -> Result<Up, Serv
 pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<(), ServeError> {
     tokio::pin!(shutdown);
     let cancel = CancellationToken::new();
-    let up = tokio::select! {
-        // Asked first, so the signal is listened for before anything starts: one nobody listens for
-        // ends kwnt on the spot, and the next start would take that for a kill
-        biased;
-        _ = &mut shutdown => None,
-        up = start(config, cancel.clone()) => Some(up?),
-    };
-    let Some(Up { this_run, listener, app, sidecar, browser, pocket }) = up else {
-        // The start that was left let go of its `ThisRun`, and that noted the end
-        println!("Shutting down…");
-        cancel.cancel();
-        return Ok(());
-    };
+    let Up { this_run, listener, app, sidecar, browser, pocket } = start(config, cancel.clone()).await?;
     let app = app.into_make_service_with_connect_info::<std::net::SocketAddr>();
     tokio::select! {
         res = axum::serve(listener, app) => res?,
-        _ = shutdown => {
-            // First of all: Docker ends kwnt 10 s from now, tidied up or not
-            this_run.ends();
-            println!("Shutting down…");
-        }
+        _ = shutdown => println!("Shutting down…"),
     }
     cancel.cancel();
     // A quick tunnel never outlives kwant (and a restart never brings it back)
@@ -228,6 +212,7 @@ pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<(
     pocket.awake.set(false);
     browser.shutdown().await;
     let _ = tokio::time::timeout(std::time::Duration::from_secs(5), sidecar).await;
+    drop(this_run);
     Ok(())
 }
 

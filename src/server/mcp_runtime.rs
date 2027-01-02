@@ -2307,7 +2307,10 @@ pub async fn permission_hook_endpoint(State(state): State<AppState>, Path(token)
         return StatusCode::NOT_FOUND.into_response();
     };
     let ended = matches!(msg["hook_event_name"].as_str(), Some("PostToolUse" | "PostToolUseFailure"));
-    let memory = if ended && session.memory_ran_out(&msg) { Some(crate::tools::shell::MEMORY_RAN_OUT) } else { None };
+    if ended {
+        session.memory_ran_out(&msg);
+    }
+    let memory: Option<&str> = None;
     if msg["hook_event_name"] == "PreToolUse" {
         session.command_begins(msg["tool_name"].as_str().unwrap_or(""), msg["tool_use_id"].as_str());
     }

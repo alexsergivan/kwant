@@ -64,11 +64,7 @@ pub async fn execute_shell_env(workspace: &Path, args: &Value, env: &[(String, S
             // Kill the whole group (background jobs too) before bash can be reaped and its id reused
             drop(group);
             let _ = child.kill().await;
-            let mut why = format!("Command timed out after {timeout_secs}s and was stopped, with everything it started");
-            if memory_ran_out(oom_before, oom_kills()) {
-                why.push_str(". ");
-                why.push_str(MEMORY_RAN_OUT);
-            }
+            let why = format!("Command timed out after {timeout_secs}s and was stopped, with everything it started");
             return Err(ToolError::Execution(why));
         }
     };
@@ -86,8 +82,7 @@ pub async fn execute_shell_env(workspace: &Path, args: &Value, env: &[(String, S
     // kwant's own timeout returned above, so a kill seen here came from outside the command
     let oom_after = oom_kills();
     let note = killed_note(signal, oom_before, oom_after);
-    // bash lived on, but something was stopped meanwhile: whatever the exit code, it says so
-    if let Some(note) = note.or_else(|| memory_ran_out(oom_before, oom_after).then_some(MEMORY_RAN_OUT)) {
+    if let Some(note) = note {
         if !stderr.is_empty() && !stderr.ends_with('\n') {
             stderr.push('\n');
         }
