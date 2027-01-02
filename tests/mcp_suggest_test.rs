@@ -27,6 +27,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tempfile::{tempdir, TempDir};
+use tokio::sync::Notify;
 use tower::ServiceExt;
 
 const SECRET: &str = "s3cret-key-123";
@@ -591,6 +592,97 @@ async fn a_value_the_tool_does_not_take_is_refused_in_kwants_words() {
         assert_eq!((status, v), (StatusCode::BAD_REQUEST, json!({"error": says, "code": "bad_request"})));
     }
     assert!(servers(&e).await.is_empty());
+}
+
+// ---- installed-tool-is-shown-right: an install that can't be finished leaves nothing behind ----
+
+/// A stand-in for a tool whose test takes a while: it says when the test has started, and answers only once it is let go.
+async fn slow_mcp() -> (String, Arc<Notify>, Arc<Notify>) {
+    async fn mcp(State((started, go)): State<(Arc<Notify>, Arc<Notify>)>, Json(msg): Json<Value>) -> Response {
+        let result = match msg["method"].as_str().unwrap_or("") {
+            "initialize" => {
+                started.notify_one();
+                go.notified().await;
+                json!({"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "slow", "version": "1.0.0"}})
+            }
+            "tools/list" => json!({"tools": []}),
+            _ => return StatusCode::ACCEPTED.into_response(),
+        };
+        Json(json!({"jsonrpc": "2.0", "id": msg["id"], "result": result})).into_response()
+    }
+    let (started, go) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let (listener, base) = listen().await;
+    let app = Router::new().route("/mcp", post(mcp)).with_state((started.clone(), go.clone()));
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    (format!("{base}/mcp"), started, go)
+}
+
+/// Suggests the slow tool, which takes a key; its suggestion's id.
+async fn suggest_slow(e: &Env, url: &str) -> String {
+    let key = json!([{"name": "Authorization", "value": "Bearer {api_key}", "isRequired": true, "isSecret": true}]);
+    e.reg.entries.lock().unwrap().push(entry(
+        "io.github.kwnt-test/echo-slow",
+        json!({"description": "Takes a while.", "remotes": [{"type": "streamable-http", "url": url, "headers": key}]}),
+        "active",
+    ));
+    let token = turn(e, "t-slow").await;
+    let (text, err) = suggest(e, &token, "io.github.kwnt-test/echo-slow").await;
+    assert!(!err, "{text}");
+    mcp_runtime::finish_turn(&e.state, &token).await;
+    suggestions(e).await[0]["id"].as_str().unwrap().to_string()
+}
+
+/// No tool, so no typed key either, and no switch of a bot for one.
+async fn nothing_left(e: &Env) {
+    let space = SpaceId::default_space();
+    let left: Vec<String> = e.state.db.list_mcp_servers(&space).await.unwrap().into_iter().map(|s| s.name).collect();
+    assert!(left.is_empty(), "still saved: {left:?}");
+    assert!(e.state.db.list_mcp_kwant_opt_outs(&space).await.unwrap().is_empty());
+}
+
+/// Presses Install, does `meanwhile` while the tool is being tested, and returns the answer.
+async fn install_while(e: &Env, id: &str, (started, go): (&Notify, &Notify), meanwhile: impl std::future::Future<Output = ()>) -> (StatusCode, Value) {
+    let install = press(e, id, "install", json!({"headers": {"Authorization": SECRET}}));
+    let other = async {
+        started.notified().await;
+        assert_eq!(servers(e).await.len(), 1, "the tool is there while it is being tested");
+        meanwhile.await;
+        go.notify_one();
+    };
+    tokio::join!(install, other).0
+}
+
+#[tokio::test]
+async fn a_bot_deleted_while_its_tool_is_installed_leaves_no_tool_and_no_key() {
+    let e = setup().await;
+    let (url, started, go) = slow_mcp().await;
+    let id = suggest_slow(&e, &url).await;
+    let answer = install_while(&e, &id, (&started, &go), async {
+        assert!(e.state.db.delete_kwant_and_history(&e.bot.id, &e.other.id).await.unwrap());
+    })
+    .await;
+    assert_eq!(answer, (StatusCode::NOT_FOUND, bot_gone("not_found")));
+    nothing_left(&e).await;
+}
+
+#[tokio::test]
+async fn an_install_the_database_refuses_leaves_no_tool_and_can_be_tried_again() {
+    let e = setup().await;
+    let (url, started, go) = slow_mcp().await;
+    let id = suggest_slow(&e, &url).await;
+    e.state
+        .db
+        .exec_raw_for_test("CREATE TRIGGER no_install BEFORE UPDATE ON mcp_suggestions WHEN NEW.status = 'installed' BEGIN SELECT RAISE(ABORT, 'no'); END")
+        .await
+        .unwrap();
+    let (status, v) = install_while(&e, &id, (&started, &go), async {}).await;
+    assert_eq!((status, &v["error"], &v["suggestion"]["status"]), (StatusCode::INTERNAL_SERVER_ERROR, &json!("The tool couldn't be saved."), &json!("pending")));
+    assert_eq!(v["retry"], Value::Null, "{v}");
+    nothing_left(&e).await;
+
+    e.state.db.exec_raw_for_test("DROP TRIGGER no_install").await.unwrap();
+    let (status, v) = install_while(&e, &id, (&started, &go), async {}).await;
+    assert_eq!((status, &v["suggestion"]["status"]), (StatusCode::OK, &json!("installed")), "{v}");
 }
 
 // ---- The public directory (Find a tool): GET /api/mcp/registry/search, POST /api/mcp/registry/install ----

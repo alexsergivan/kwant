@@ -64,7 +64,7 @@ import { McpSuggestionCard, type SuggestionSignInResult } from './components/Mcp
 import { ConnectionSuggestionCard } from './components/ConnectionSuggestionCard';
 import { connectSheetFor, type ConnectionSuggestionMeta } from './connectionSuggestions';
 import { Suggestion, SuggestionMeta, applySuggestion, sayNotNow, sendSuggestion, suggestionView, suggestionsApi } from './mcpSuggestions';
-import { type ServerStates, chatHasInstalledServer, fetchServerStates, suggestionServerState } from './suggestionServerState';
+import { type ServerStates, chatInstalledServers, fetchServerStates, noteInstalledServers, suggestionServerState } from './suggestionServerState';
 import { removedBotOf, sendFoundBotGone, type RemovedBot } from './botRemoved';
 import { ApiError, BotActionMeta, HireMeta, applyBotAction, applyHire, botActionView, botActionsApi, changesBots, decisionError, hireView, hiresApi, parseBotActionMeta } from './botActions';
 import { Reloader, debouncedReload, reloadListsFor } from './liveLists';
@@ -1517,6 +1517,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   // sign-in) is only the optimistic value until a list fetched after it answers.
   const [serverStates, setServerStates] = useState<ServerStates | null>(null);
   const serverSeqRef = useRef(0);
+  // When this window first heard that a server is installed (its sequence number).
+  const heardInstalledRef = useRef(new Map<string, number>());
   // Taken during render so the card never compares a new local value with an older sequence number.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const needsSignInSeq = useMemo(() => ++serverSeqRef.current, [needsSignIn]);
@@ -3628,17 +3630,22 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     if (result === undefined) setNeedsSignIn((prev) => ({ ...prev, [serverId]: false }));
     return result;
   };
-  // 34i: the open chat shows an installed tool suggestion, so its card needs the server's real state.
-  const hasInstalledMcpCard = useMemo(() => chatHasInstalledServer(messages, suggestions), [messages, suggestions]);
-  // Once per opened chat, again when Settings closes, and after Install or a card sign-in. No polling.
+  // 34i: the open chat shows installed tool suggestions, so their cards need the servers' real state; also around an older
+  // message opened from search.
+  const cardsHere = historyWindow?.ctx === openCtx ? historyWindow.messages : messages;
+  const installedHere = useMemo(() => chatInstalledServers(cardsHere, suggestions), [cardsHere, suggestions]);
+  // Noted during render, before the read below, so that read is the newer one.
+  useMemo(() => noteInstalledServers(heardInstalledRef.current, installedHere, suggestions, () => ++serverSeqRef.current), [installedHere, suggestions]);
+  // Once per opened chat, again when Settings closes, when a tool is installed here or in another window, and after a card
+  // sign-in. No polling.
   // A failed list keeps what the card had: an error never shows "Removed".
   useEffect(() => {
-    if (!hasInstalledMcpCard) return;
+    if (!installedHere) return;
     const seq = ++serverSeqRef.current;
     fetchServerStates(seq)
       .then((r) => setServerStates((prev) => (prev && prev.seq > r.seq ? prev : r)))
       .catch(() => {});
-  }, [hasInstalledMcpCard, openCtx, settingsClosedCount, needsSignIn]);
+  }, [installedHere, openCtx, settingsClosedCount, needsSignIn]);
   const renderMcpSuggestion = (msg: ChatMessage, meta: SuggestionMeta, flash: boolean) => {
     if (readOnlyChat && ['pending', 'installing'].includes(suggestionView(meta, suggestions[meta.suggestion_id]).status)) return closedAsk(msg, flash, msg.text);
     const live = suggestions[meta.suggestion_id];
@@ -3652,7 +3659,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         kwantName={name ?? (msg.sender_id && msg.sender_id.length <= 20 ? msg.sender_id : chatTitle)}
         kwantId={owner}
         live={live}
-        serverState={serverId ? suggestionServerState(serverId, serverStates, needsSignIn[serverId], needsSignInSeq) : undefined}
+        serverState={serverId ? suggestionServerState(serverId, serverStates, needsSignIn[serverId], needsSignInSeq, heardInstalledRef.current.get(serverId)) : undefined}
         onInstall={handleInstallSuggestion}
         onDismiss={handleDismissSuggestion}
         onSignIn={handleSuggestionSignIn}

@@ -31,18 +31,20 @@ export function mcpServerStates(connections: unknown): Record<string, 'ready' | 
  * The card's state for one server. `listed` is the last list answer (null before one arrived or when
  * the list call failed); `local` is what Install or a card sign-in said this session (undefined when
  * nothing did) and `localSeq` when it was said. Without a usable list answer the card keeps today's
- * behaviour, so an error never shows "Removed".
+ * behaviour, so an error never shows "Removed". `heardSeq` is when this window heard of the install: a
+ * list asked for before that can't have the server yet, so only a newer one says "Removed".
  */
 export function suggestionServerState(
   serverId: string,
   listed: ServerStates | null,
   local: boolean | undefined,
   localSeq: number,
+  heardSeq = 0,
 ): SuggestionServerState {
   const optimistic: SuggestionServerState = local ? 'needs_sign_in' : 'ready';
   if (!listed) return optimistic;
   if (local !== undefined && localSeq > listed.seq) return optimistic;
-  return listed.states[serverId] ?? 'removed';
+  return listed.states[serverId] ?? (heardSeq > listed.seq ? optimistic : 'removed');
 }
 
 /**
@@ -59,17 +61,31 @@ export async function fetchServerStates(seq: number, send: typeof fetch = (...a)
 }
 
 /**
- * Whether a chat's messages hold an installed tool suggestion (with its server id), so the card needs
- * the list. Message meta arrives as an object or as JSON text; other messages are skipped cheaply.
+ * The servers of the installed tool suggestions in a chat's messages, whose cards need the list, in one
+ * string that changes only when they do. Message meta arrives as an object or as JSON text; other
+ * messages are skipped cheaply.
  */
-export function chatHasInstalledServer(messages: ReadonlyArray<{ meta?: unknown }>, live: Record<string, Suggestion>): boolean {
-  return messages.some((m) => {
-    const raw = m.meta;
-    if (!raw) return false;
-    if (typeof raw === 'string' ? !raw.includes('mcp_suggestion') : (raw as { kind?: unknown }).kind !== 'mcp_suggestion') return false;
+export function chatInstalledServers(messages: ReadonlyArray<{ meta?: unknown }>, live: Record<string, Suggestion>): string {
+  const ids = new Set<string>();
+  for (const { meta: raw } of messages) {
+    if (!raw) continue;
+    if (typeof raw === 'string' ? !raw.includes('mcp_suggestion') : (raw as { kind?: unknown }).kind !== 'mcp_suggestion') continue;
     const meta = parseSuggestionMeta(raw);
-    if (!meta) return false;
+    if (!meta) continue;
     const v = suggestionView(meta, live[meta.suggestion_id]);
-    return v.status === 'installed' && !!v.server_id;
-  });
+    if (v.status === 'installed' && v.server_id) ids.add(v.server_id);
+  }
+  return [...ids].sort().join(' ');
+}
+
+/**
+ * Notes in `heard` when this window first heard that a server is installed, from the open chat (`inChat`)
+ * or from any suggestion of the space: a tool installed long ago is known before its chat opens.
+ */
+export function noteInstalledServers(heard: Map<string, number>, inChat: string, live: Record<string, Suggestion>, nextSeq: () => number): void {
+  const note = (id: string | null) => {
+    if (id && !heard.has(id)) heard.set(id, nextSeq());
+  };
+  inChat.split(' ').forEach(note);
+  for (const s of Object.values(live)) if (s.status === 'installed') note(s.server_id);
 }
