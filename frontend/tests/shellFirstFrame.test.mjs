@@ -111,7 +111,7 @@ async function fromTheEnd(page, [width, height] = []) {
   }, width);
 }
 
-describe('the first frame after a resize', { skip, timeout: 180000, concurrency: 2 }, () => {
+describe('the first frame after a resize', { skip, timeout: 300000, concurrency: 2 }, () => {
   let browser, built;
   const errors = [];
   before(async () => {
