@@ -73,10 +73,14 @@ test('no height query is written by hand: the low windows are variants (tailwind
 
 const at = (sec) => new Date(NOW - sec * 1000).toISOString();
 const LONG = 'cp art/signs/open.png build/signs/open.png && cp art/signs/shut.png build/signs/shut.png && ls -la build/signs && rm -r art/old && cp art/map/north.png build/map/north.png && cp art/map/south.png build/map/south.png';
+// The server sends the bot's folder with a command, so a real card has "Show details" under it.
+const FOLDER = { cwd: '/home/sam/kwnt/spaces/home/bots/gameart' };
 const COMMANDS = {
-  'a plain command': ['ls art/signs'],
-  'a git push grant': ['git push origin signs', { grant: { kind: 'program', target: 'git push', label: 'running `git push`' } }],
-  'a long command': [LONG],
+  'a plain command': ['ls art/signs', FOLDER],
+  'a plain command without a folder': ['ls art/signs'],
+  'a git push grant': ['git push origin signs', { ...FOLDER, grant: { kind: 'program', target: 'git push', label: 'running `git push`' } }],
+  'a long command': [LONG, FOLDER],
+  'a payment with a long command': [LONG, { ...FOLDER, payment_reason: 'a request that writes to api.stripe.com, a payment service' }],
 };
 const world = (kind) => {
   const [command, more = {}] = COMMANDS[kind];
@@ -142,6 +146,8 @@ describe('in a real browser', { skip, concurrency: 3 }, () => {
     [375, 667, 360, 'a long command', '460 600 761'],
     [375, 667, 420, 'a git push grant', '460 600 761'],
     [393, 852, 460, 'a plain command', '600 761'],
+    [375, 667, 420, 'a plain command without a folder', '460 600 761'],
+    [393, 852, 540, 'a payment with a long command', '600 761'],
     [393, 852, 540, 'a git push grant', '600 761'],
     // An 852 px window is over 760: only the mark can bring the edge of a cut command.
     [393, 852, 700, 'a long command', '761'],

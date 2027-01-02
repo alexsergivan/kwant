@@ -2,6 +2,7 @@
 //! "Continue" on a card form, a label that matches a "Place order" button, a submit into a
 //! checkout form, and Enter in a card form all ask, with approvals off, through a real Chrome.
 //! The shell bots' `/act` API can't show a card, so it refuses those and does nothing.
+//! An upload into a form with card details asks the same way.
 //! Skipped when no Chrome is installed. `saucedemo_checkout_asks_before_finish` (ignored, needs
 //! the network) walks a real demo shop to its last step.
 
@@ -20,13 +21,13 @@ use kwnt::{
     broker::{ApprovalDecision, PermissionBroker},
     config::Config,
     db::{models::Kwant, spaces::SpaceId, Database},
-    mcp::{ApprovalOutcome, ToolApprovalRequest, ToolApprover, SELF_SERVER_NAME},
+    mcp::{payment_floor::UPLOAD_PAYS, ApprovalOutcome, ToolApprovalRequest, ToolApprover, SELF_SERVER_NAME},
     router::LayaRouter,
-    sandbox::computer,
+    sandbox::{computer, ClickTarget},
     server::{
-        continuity::{browser_act_check, browser_act_payment, ActCheck, SelfToolsApprover},
+        continuity::{browser_act_check, browser_act_payment, ActCheck, SelfScope, SelfToolsApprover},
         create_router, mcp_runtime,
-        routes::get_or_create_browser_controller,
+        routes::{get_or_create_browser_controller, resolve_sandbox_target_info},
         AppState,
     },
     tools::ToolRunner,
@@ -94,7 +95,7 @@ async fn serve() -> String {
                     let _ = stream.write_all(rest.as_bytes()).await;
                     return;
                 }
-                let read = read_page(&path).or_else(|| placed_page(&path, port));
+                let read = read_page(&path).or_else(|| placed_page(&path, port)).or_else(|| file_page(&path, port));
                 let page = match path.as_str() {
                     "/card" => CARD_PAGE,
                     "/frame" => FRAME_PAGE,
@@ -1635,3 +1636,224 @@ async fn a_line_break_asks_nothing_new_where_enter_does_not_or_with_other_text()
         assert_eq!(pay(&e, typing).await.is_some(), path.starts_with("checkout"), "/{path}");
     }
 }
+
+/// Pages with a file field. "Attach receipt" opens its picker.
+fn file_page(path: &str, port: u16) -> Option<String> {
+    const CARD: &str = "<input autocomplete=cc-number aria-label='Card number'>";
+    const PICK: &str = "<input type=file id=f name=receipt style='display:none'>";
+    // The title shows what the page did
+    const ON_CHANGE: &str = "<script>f.onchange = () => f.form.requestSubmit()</script>";
+    let form = |inside: &str| format!("<form onsubmit=\"document.title='sent';return false\">{inside}{PICK}<button>Send</button></form>");
+    let other = format!("<iframe title='Secure card payment input frame' src='http://localhost:{port}/plain' style='width:300px;height:40px'></iframe>");
+    let body = match path {
+        "/receipt-card" => format!("{}{ON_CHANGE}", form(CARD)),
+        "/receipt-listener" => format!("{}<script>document.addEventListener('change', () => document.title = 'sent')</script>", form(CARD)),
+        "/receipt-still" => format!("{}<script>f.onchange = () => document.title = 'picked'</script>", form(CARD)),
+        "/receipt-frame" => format!("{}{ON_CHANGE}", form(&other)),
+        "/receipt-plain" => format!("{}{ON_CHANGE}", form("<input name=title value=holiday>")),
+        "/receipt-named" => format!("{}{ON_CHANGE}", form("").replace("name=receipt", "name=credit_card_statement")),
+        "/receipt-elsewhere" => format!("<form>{CARD}</form>{}{ON_CHANGE}", form("")),
+        // nested deeper than kwnt's own script can go, so the page can't be read
+        "/receipt-unread" => format!(
+            "{}<div id=deep style='display:none'></div><script>let at = deep; for (let i = 0; i < 20000; i++) {{\
+             const root = at.attachShadow({{mode: 'open'}}); at = document.createElement('div'); root.append(at) }}</script>",
+            form("")
+        ),
+        _ => return None,
+    };
+    Some(format!("<!doctype html><title>receipt</title>{body}<p><button type=button onclick=f.click()>Attach receipt</button></p>"))
+}
+
+/// Clicks "Attach receipt" on the open page, past the check a bot's click would get, and waits for
+/// the picker.
+async fn pick(ctrl: &kwnt::sandbox::BrowserController) {
+    let before = ctrl.open_picker().map_or(0, |p| p.serial);
+    ctrl.click_target(&ClickTarget::Text("Attach receipt".into())).await.unwrap();
+    for _ in 0..50 {
+        if ctrl.open_picker().is_some_and(|p| p.serial > before) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("no file picker opened");
+}
+
+async fn upload_check(e: &Env) -> ActCheck {
+    browser_act_check(&e.state, &e.bot.id, &json!({"action": "upload"}), false).await.0
+}
+
+/// A receipt in the bot's folder, as `browser_upload` names it.
+async fn receipt(e: &Env) -> &'static str {
+    let (_, folder) = resolve_sandbox_target_info(&e.state, &e.bot.id).await.expect("the bot's folder");
+    std::fs::create_dir_all(folder.join("downloads")).unwrap();
+    std::fs::write(folder.join("downloads/receipt.txt"), b"a receipt").unwrap();
+    "downloads/receipt.txt"
+}
+
+#[tokio::test]
+async fn an_upload_into_a_form_with_card_details_asks() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    for path in ["/receipt-card", "/receipt-listener", "/receipt-still", "/receipt-frame"] {
+        let ctrl = open(&e, &format!("{base}{path}")).await;
+        pick(&ctrl).await;
+        assert_eq!(upload_check(&e).await, ActCheck::Pays(UPLOAD_PAYS.into()), "{path}");
+    }
+}
+
+#[tokio::test]
+async fn an_upload_into_any_other_form_goes_on() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    let file = receipt(&e).await;
+    for path in ["/receipt-plain", "/receipt-elsewhere", "/receipt-named"] {
+        let ctrl = open(&e, &format!("{base}{path}")).await;
+        pick(&ctrl).await;
+        assert_eq!(upload_check(&e).await, ActCheck::Clear, "{path}");
+        let (_, page) = post_act(&e.app, &e.bot.id, json!({"action": "upload", "files": [file]})).await;
+        assert!(page.get("error").is_none(), "{path}: {page}");
+        assert_eq!(title(&ctrl).await, "sent", "{path}");
+    }
+}
+
+#[tokio::test]
+async fn the_shell_api_looks_at_an_upload_too() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    let file = receipt(&e).await;
+    let ctrl = open(&e, &format!("{base}/receipt-card")).await;
+    pick(&ctrl).await;
+    let (status, page) = post_act(&e.app, &e.bot.id, json!({"action": "upload", "files": [file]})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page["error"].as_str().unwrap_or("").starts_with("Not done: this looks like a payment"), "{page}");
+    assert_eq!(page["payment"], UPLOAD_PAYS, "{page}");
+    assert_eq!(title(&ctrl).await, "receipt", "no file was handed over");
+    assert!(ctrl.open_picker().is_some(), "the picker is still open");
+}
+
+#[tokio::test]
+async fn an_upload_on_a_page_that_cannot_be_read_is_not_done() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    let file = receipt(&e).await;
+    let ctrl = open(&e, &format!("{base}/receipt-unread")).await;
+    pick(&ctrl).await;
+    assert_eq!(upload_check(&e).await, ActCheck::Unread);
+    let (_, page) = post_act(&e.app, &e.bot.id, json!({"action": "upload", "files": [file]})).await;
+    assert_eq!(page["error"], kwnt::mcp::UNREAD_TEXT, "{page}");
+    assert_eq!(title(&ctrl).await, "receipt", "no file was handed over");
+    assert!(ctrl.open_picker().is_some(), "the picker is still open");
+}
+
+/// `browser_upload` as an engine runs it: through kwnt's own tools.
+async fn upload_tool(e: &Env, token: &str, file: &str) -> (String, bool) {
+    let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "browser_upload", "arguments": {"files": [file]}}});
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/mcp/self")
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {token}"))
+        .body(Body::from(call.to_string()))
+        .unwrap();
+    let resp = e.app.clone().oneshot(req).await.unwrap();
+    let v: Value = serde_json::from_slice(&to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();
+    let text = v["result"]["content"][0]["text"].as_str().unwrap_or("").to_string();
+    (text, v["result"]["isError"].as_bool().unwrap_or(false))
+}
+
+#[tokio::test]
+async fn a_yes_to_an_upload_is_for_that_picker() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    let file = receipt(&e).await;
+    let scope = SelfScope { kwant_id: e.bot.id.clone(), kwant_name: e.bot.name.clone(), sandbox_target: Some(e.bot.id.clone()), ..Default::default() };
+    let (_ctx, token) = mcp_runtime::prepare_turn_with_self(&e.state, &e.bot, Some("t-pay".into()), None, Some(scope)).await.unwrap();
+    let inner = mcp_runtime::BrokerApprover {
+        db: e.state.db.clone(),
+        data_dir: e.state.config.data_dir.clone(),
+        broker: e.state.broker.clone(),
+        events: e.state.event_sender.clone(),
+        timeout: Duration::from_secs(20),
+        conversation: "c-pay".into(),
+        chat: None,
+        always_ask: false,
+        strict_ask: false,
+        started_by: None,
+        steps: Default::default(),
+    };
+    let approver = Arc::new(SelfToolsApprover {
+        inner: Arc::new(inner),
+        always_ask: false,
+        browser: Some((e.state.clone(), e.bot.id.clone())),
+    });
+    let ask = |answer: ApprovalDecision| {
+        let (approver, broker) = (approver.clone(), e.state.broker.clone());
+        let mut request = act_request(&e, json!({"files": [file]}));
+        request.tool = "browser_upload".into();
+        request.tool_name = format!("mcp__{SELF_SERVER_NAME}__browser_upload");
+        async move {
+            let decision = tokio::spawn(async move { approver.decide(request).await });
+            let card = tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    if let Some(id) = broker.pending_ids().await.pop() {
+                        break id;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await
+            .expect("a card");
+            assert!(broker.resolve(&card, answer).await);
+            decision.await.unwrap()
+        }
+    };
+    let ctrl = open(&e, &format!("{base}/receipt-card")).await;
+    pick(&ctrl).await;
+
+    // A step that comes without a card's yes is looked at where it runs, and not done
+    let (said, is_error) = upload_tool(&e, &token, file).await;
+    assert!(is_error && said.contains("Not done: this looks like a payment"), "{said}");
+
+    assert_ne!(ask(ApprovalDecision::Deny).await, ApprovalOutcome::Allowed);
+    assert_eq!(title(&ctrl).await, "receipt", "a no hands over nothing");
+    e.state.broker.declined.clear(&e.bot.id, "c-pay"); // the person writes again
+
+    // Another picker opened after the yes: looked at again
+    assert_eq!(ask(ApprovalDecision::AllowOnce).await, ApprovalOutcome::Allowed);
+    pick(&ctrl).await;
+    let (said, is_error) = upload_tool(&e, &token, file).await;
+    assert!(is_error && said.contains("Not done: this looks like a payment"), "{said}");
+    assert_eq!(title(&ctrl).await, "receipt");
+
+    assert_eq!(ask(ApprovalDecision::AllowOnce).await, ApprovalOutcome::Allowed);
+    let (said, is_error) = upload_tool(&e, &token, file).await;
+    assert!(!is_error, "{said}");
+    assert_eq!(title(&ctrl).await, "sent");
+    mcp_runtime::finish_turn(&e.state, &token).await;
+}
+

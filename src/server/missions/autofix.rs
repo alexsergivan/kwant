@@ -1817,6 +1817,7 @@ mod tests {
             // a usage limit"), with and without the parked retry
             crate::server::profile_turn::all_out_line("02:09 CET"),
             "Every model is out until 02:09 CET.".to_string(),
+            format!("{} {}", crate::server::profile_turn::all_out_no_promise("Mon 4 Jan, 15:00 CET"), crate::server::profile_turn::ADD_ACCOUNT_HINT),
             // and the Claude CLI's own usage-limit lines
             "Claude AI usage limit reached|1792162800".to_string(),
             "You've hit your limit · resets 5pm".to_string(),
