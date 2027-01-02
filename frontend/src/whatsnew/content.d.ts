@@ -2,6 +2,7 @@
 declare module 'virtual:kwant-whatsnew' {
   /** Each src/whatsnew/<version>.json as written. */
   export const entries: unknown[];
-  /** Each of those versions' "## [Mac X.Y.Z]" CHANGELOG section, without its heading (null when missing). */
-  export const changelog: Record<string, string | null>;
+  /** Each of those versions' "## [Mac X.Y.Z]" CHANGELOG section, without its heading (null when missing).
+   * A build gives the URL of a JSON file holding them instead. */
+  export const changelog: Record<string, string | null> | string;
 }

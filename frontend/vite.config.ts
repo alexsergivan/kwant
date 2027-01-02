@@ -92,8 +92,12 @@ const WHATS_NEW = 'virtual:kwant-whatsnew';
 function whatsNewContent(): Plugin {
   const dir = new URL('./src/whatsnew/', import.meta.url);
   const changelog = new URL('../CHANGELOG.md', import.meta.url);
+  let command = 'serve';
   return {
     name: 'kwnt-whats-new',
+    configResolved(config) {
+      command = config.command;
+    },
     resolveId: (id) => (id === WHATS_NEW ? `\0${WHATS_NEW}` : null),
     load(id) {
       if (id !== `\0${WHATS_NEW}`) return null;
@@ -105,8 +109,14 @@ function whatsNewContent(): Plugin {
       });
       this.addWatchFile(changelog.pathname);
       const log = readFileSync(changelog, 'utf8');
-      const sections = Object.fromEntries(names.map((n) => n.slice(0, -5)).map((v) => [v, changelogSection(log, v)]));
-      return `export const entries = ${JSON.stringify(entries)};\nexport const changelog = ${JSON.stringify(sections)};\n`;
+      const sections = JSON.stringify(Object.fromEntries(names.map((n) => n.slice(0, -5)).map((v) => [v, changelogSection(log, v)])));
+      // The build ships the CHANGELOG sections (about 100 KB gz) as their own file, fetched when a sheet opens,
+      // so the app's code doesn't carry them. The dev server keeps them inline.
+      const notes =
+        command === 'build'
+          ? `import.meta.ROLLUP_FILE_URL_${this.emitFile({ type: 'asset', name: 'whatsnew-notes.json', source: sections })}`
+          : sections;
+      return `export const entries = ${JSON.stringify(entries)};\nexport const changelog = ${notes};\n`;
     },
   };
 }

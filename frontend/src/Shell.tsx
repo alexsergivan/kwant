@@ -31,10 +31,17 @@ import { openGoalOnBoard } from './goals';
 import { keepStreamOpen } from './connection';
 import { READ_LIMIT_MS, readWithin } from './readWithin';
 import { requestSpendStopFocus } from './spendStop';
+import { isBusinessSpace, preloadBusiness } from './business/space';
 
 const INBOX_NEW: SpaceView = { kind: 'inbox', tab: 'new' };
 
 const POLL_MS = 15000;
+
+// Opening straight into a Business space: fetch the desk while the spaces load, not after.
+{
+  const last = lastSpace();
+  if (last && isBusinessSpace(last)) void preloadBusiness();
+}
 
 /** What the start screen says when the spaces didn't come and the server gave no reason. POLL_MS is its "15 seconds". */
 const NO_ANSWER = 'kwant isn’t answering. It tries again by itself every 15 seconds.';

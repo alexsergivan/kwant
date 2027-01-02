@@ -86,6 +86,7 @@ export type SpaceView =
   | { kind: 'pocket' }
   | { kind: 'routines' }
   | { kind: 'plugins' }
+  | { kind: 'business' }
   | { kind: 'settings'; scope: 'space'; tab: SpaceSettingsTab; section?: AppsSection }
   | { kind: 'settings'; scope: 'app'; page?: AppSettingsPage };
 
@@ -108,6 +109,8 @@ export function viewSegment(v: SpaceView): string {
       return 'routines';
     case 'plugins':
       return 'plugins';
+    case 'business':
+      return 'business';
     case 'settings':
       if (v.scope === 'space') return `settings/${v.tab}`;
       return v.page && v.page !== 'general' ? `settings/app/${v.page}` : 'settings/app';
@@ -159,6 +162,7 @@ export function parseView(segment: string): { view: SpaceView; legacy: boolean }
   if (head === 'routines' && !sub) return { view: { kind: 'routines' }, legacy: false };
   if (head === 'plugins' && !sub) return { view: { kind: 'plugins' }, legacy: false };
   if (head === 'settings' && sub === 'routines') return { view: { kind: 'routines' }, legacy: true };
+  if (head === 'business' && !sub) return { view: { kind: 'business' }, legacy: false };
   if (head === 'settings') {
     if (!sub) return { view: { kind: 'settings', scope: 'space', tab: 'general' }, legacy: true };
     if (sub === 'app' || sub === 'all') return { view: { kind: 'settings', scope: 'app', page: 'general' }, legacy: sub !== 'app' };
