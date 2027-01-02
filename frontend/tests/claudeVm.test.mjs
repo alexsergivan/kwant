@@ -218,9 +218,9 @@ test('the live region speaks at the start, the end and a failure only', () => {
 
 test('VM card copy: setting on names Claude and warns about Codex and Grok', () => {
   const on = m.vmCopy(['browser', 'kwnt_shell'], true);
-  assert.equal(on.label, 'VM (browser, shell and Claude isolated)');
+  assert.equal(on.label, 'VM (browser and Claude isolated)');
   assert.match(on.note, /They won’t run in a folder Claude used in its sealed box\./);
-  assert.equal(m.vmCopy(['browser', 'kwnt_shell'], false).label, 'VM (browser and built-in shell isolated)');
+  assert.equal(m.vmCopy(['browser', 'kwnt_shell'], false).label, 'VM (browser isolated)');
 });
 
 test('queued for a VM spot: Lin’s wording, with or without slots', () => {

@@ -29,10 +29,20 @@ const m = await loadBundled(`
 `);
 const { React, createRoot } = m;
 const h = React.createElement;
+// Kept before any test mocks the clock: settle() has to wait for real.
+const realSetTimeout = setTimeout;
 const settle = async () => {
-  for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
+  for (let i = 0; i < 20; i++) await new Promise((r) => realSetTimeout(r, 0));
 };
-const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+// A test that looks at an answer inside its Undo time moves the clock itself, so a slow machine can't end the time early.
+// Returns "let ms go by". Each test also goes to 1 ms before the end: an answer sent too early has gone out by then.
+const ownClock = (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  return async (ms) => {
+    t.mock.timers.tick(ms);
+    await settle();
+  };
+};
 const mounted = new Set();
 const realFetch = g.fetch;
 afterEach(() => {
@@ -277,7 +287,8 @@ test('a guest’s chat opens from the list and goes back', async () => {
 
 // --------------------------------------------------------------------------------------------- answers
 
-test('Yes is held 5 s with Undo, then sent, and the list stops showing Emma as waiting', async () => {
+test('Yes is held 5 s with Undo, then sent, and the list stops showing Emma as waiting', async (t) => {
+  const pass = ownClock(t);
   stub();
   m.deskAnswers.reset(700);
   const v = await deskCard('waiting');
@@ -291,9 +302,9 @@ test('Yes is held 5 s with Undo, then sent, and the list stops showing Emma as w
   // Mira F1: no ✓ until it is really sent; a clock while held.
   assert.ok(v.host.querySelector('[data-allow="holding"] [data-icon="waiting"]'));
   assert.ok(!v.host.querySelector('[data-allow="holding"] [data-icon="sent"]'));
+  await pass(699); // 1 ms before the Undo time is over
   assert.equal(calls.filter(([meth]) => meth === 'POST').length, 0, 'nothing sent while held');
-  await wait(1000);
-  await settle();
+  await pass(1);
   const post = calls.find(([meth]) => meth === 'POST');
   assert.deepEqual(post[2], { name: 'reply', body: { guest: 'g-emma', text: m.DESK_YES } });
   assert.match(v.host.textContent, /Sent to Emma/);
@@ -303,26 +314,27 @@ test('Yes is held 5 s with Undo, then sent, and the list stops showing Emma as w
   assert.ok(!v.host.querySelector('[data-guest="g-emma"][data-waiting]'));
 });
 
-test('Undo within 5 s sends nothing and brings the Allow card back', async () => {
+test('Undo within 5 s sends nothing and brings the Allow card back', async (t) => {
+  const pass = ownClock(t);
   stub();
   m.deskAnswers.reset(800);
   const v = await deskCard('waiting');
   await click(act(v, 'sorry'));
+  await pass(799); // Undo is still there 1 ms before the end
   await click(act(v, 'undo'));
-  await wait(1000);
-  await settle();
+  await pass(1000);
   assert.equal(calls.filter(([meth]) => meth === 'POST').length, 0);
   assert.ok(v.host.querySelector('[data-allow="open"]'));
 });
 
-test('the Undo timer is 5 s by default', async () => {
+test('the Undo timer is 5 s by default', async (t) => {
+  const pass = ownClock(t);
   stub();
   m.deskAnswers.reset();
   const v = await deskCard('waiting');
   await click(act(v, 'yes'));
-  await wait(200);
-  await settle();
-  assert.equal(calls.filter(([meth]) => meth === 'POST').length, 0, 'still held after 200 ms');
+  await pass(4999);
+  assert.equal(calls.filter(([meth]) => meth === 'POST').length, 0, 'still held 1 ms before the 5 s are over');
   assert.equal(m.deskAnswers.get(m.deskKey('seaview', 'g-emma')).phase, 'holding');
 });
 
@@ -404,7 +416,8 @@ test('Inbox: a pocket_desk item in /api/inbox draws once, as the desk row, and /
   assert.ok(!calls.some(([, u]) => u.startsWith('/api/waiting')));
 });
 
-test('answering in the Inbox closes the card’s waiting row, and the other way round', async () => {
+test('answering in the Inbox closes the card’s waiting row, and the other way round', async (t) => {
+  const pass = ownClock(t);
   stub();
   m.deskAnswers.reset(1500);
   const box = await inbox();
@@ -413,8 +426,9 @@ test('answering in the Inbox closes the card’s waiting row, and the other way 
   await click(box.host.querySelector('[data-action="yes"]'));
   assert.ok(!c.host.querySelector('[data-guest="g-emma"][data-waiting]'), 'card row closes at once');
   assert.ok(box.host.querySelector('[data-action="undo"]'), 'the Inbox keeps Undo in reach');
-  await wait(1700);
-  await settle();
+  await pass(1499);
+  assert.equal(calls.filter(([meth]) => meth === 'POST').length, 0, 'nothing sent while held');
+  await pass(1);
   assert.equal(box.host.querySelectorAll('[data-desk-item]').length, 0, 'sent: the Inbox row goes');
   m.deskAnswers.reset(30);
   box.done();
@@ -481,7 +495,8 @@ test('desk-needs-you-buttons: Yes says only “Yes, that’s fine.”, nothing a
   assert.equal(m.DESK_YES, 'Yes, that’s fine.');
 });
 
-test('desk-needs-you-buttons: Emma’s late check-out (ask “request”) has Yes, and it sends “Yes, that’s fine.”', async () => {
+test('desk-needs-you-buttons: Emma’s late check-out (ask “request”) has Yes, and it sends “Yes, that’s fine.”', async (t) => {
+  const pass = ownClock(t);
   stub();
   m.deskAnswers.reset(300);
   const items = guideItem({ ask: 'request' });
@@ -490,8 +505,9 @@ test('desk-needs-you-buttons: Emma’s late check-out (ask “request”) has Ye
   const v = await inbox(items);
   await click(act(v, 'yes'));
   assert.match(v.host.textContent, /Sending to Emma in 5 s/);
-  await wait(500);
-  await settle();
+  await pass(299);
+  assert.equal(calls.filter(([meth]) => meth === 'POST').length, 0, 'nothing sent while held');
+  await pass(1);
   const post = calls.find(([meth]) => meth === 'POST');
   assert.deepEqual(post[2], { name: 'reply', body: { guest: 'g-emma', text: 'Yes, that’s fine.' } });
 });

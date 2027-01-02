@@ -290,7 +290,7 @@ pub async fn approve_local_shell_granted(state: &AppState, target_id: &str, comm
 
 /// Asks the person before a shell command runs on their own computer. Approvals `off` run it;
 /// "Ask only when risky" runs it when [`crate::mcp::shell_risk`] finds it safe in `cwd`, and
-/// remembers "Always this session" for `execute_shell` in `conversation`. Under `ask` every
+/// remembers "Always allow" for `execute_shell` in `conversation`. Under `ask` every
 /// command asks and "always allow" counts for this one command only.
 pub async fn approve_local_shell_in(state: &AppState, target_id: &str, command: &str, cwd: &Path, conversation: Option<&str>) -> bool {
     approve_local_shell_with(state, target_id, command, cwd, conversation, None).await
@@ -369,7 +369,7 @@ async fn approve_local_shell_with(
     if let Some((id, name)) = &grant_team {
         details["grant_team"] = json!({"id": id, "name": name});
     }
-    // "Always this session" under smart: per bot and conversation, like claude's tools
+    // "Always allow" under smart: per bot and conversation, like claude's tools
     let remembered = conversation.filter(|_| mode == SMART && payment.is_none() && floor.is_none() && settings.is_none());
     if crate::sandbox::credentials::call_touches_kwnt_secrets(&details["arguments"], Some(cwd)) {
         tracing::warn!(target = %target_id, "refused a shell command that names kwnt's secret files");

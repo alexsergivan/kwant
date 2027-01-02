@@ -8,6 +8,61 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+## [Mac 0.12.50] - 2027-01-01
+
+kwant 0.12.50: sheets you can pull down to close on a phone, reviews that open the right task and approval cards that say what "Always allow" covers and how long it lasts.
+
+### Changed
+- "Ask only when risky" asks before git throws away unsaved changes outside the bot's own folder (#3678)
+- "Ask only when risky" and the check for production steps read more closely which program a command runs (#3679)
+- "Ask only when risky" keeps better track of the folder a command works in (#3680)
+- "Ask only when risky" and the check for production steps know more ways a command can change the folder it works in (#3681)
+- On a phone, every sheet with a handle slides down to close (#3688)
+- The "Always this session" button on approval cards is now called "Always allow" and says what it covers in that chat: any command, any file or one tool. A line on the card says how long it lasts. Writing and editing files are one answer now; if you allowed only one of them before, that still covers only that one. On a phone with the keyboard open, more of the command stays in view above the buttons, also on an iPhone with iOS 27.2 or older (#3582, #3634, #3675, #3690)
+- A bot's key press in kwant's browser is sent by the key's name (#3695)
+
+### Fixed
+- In Docker, when memory runs out, the system now stops what a bot started and kwant keeps running. Before, kwant itself could be stopped (#3654)
+- kwant asks you about a command less often when the only reason is a search pattern in it (#3663)
+- Your 👍 on a party or results card stays in the open chat when the guests' names are deleted (#3665)
+- When you answer on a bot's question card and write again within a minute, your next message goes to that bot while it is still at work, unless you name another bot (#3667)
+- When you type an answer to a bot's question and write again within a minute, your next message goes to that bot while it is still at work, unless you name another bot (#3668)
+- A Framework step whose result you haven't seen stays open, also when the team's lead had to wait before its summary because of a usage limit, its budget, a restart or a busy browser (#3671)
+- When a team's lead had to wait because of a usage limit, its budget, a restart or a busy browser, the teammates it then @mentions start working (#3672)
+- "Review in Inbox" opens the task you pressed it on, also when it is among the older results, and says so if the Inbox doesn't have it. An opened card in Review says what the card on the Mission board says (#3686)
+
+## [Mac 0.12.49] - 2026-12-31
+
+kwant 0.12.49: teams of bots that keep moving when one ends with a question, a card that says when a bot wants to start several helpers at once and less clutter from bots' working files.
+
+### Added
+- When the bots' working files from one chat take up more than 5 GB, or the disk is almost full and clearing them would help, Needs you says so. One button clears them, right away or once the bot has finished. Your own files stay (#3608)
+
+### Changed
+- "Ask only when risky" reads more kinds of commands (#3583)
+- An "Always allow" for a production step covers that step alone (#3601)
+- A warning about a spending jump or a burst of messages leaves Needs you a day after it happened. Warnings about a key, or about a message a bot sent right after it read text with orders in it, stay until you dismiss them. A sentence like "The checks pass: the page opens" doesn't raise a warning (#3610)
+- When a Claude bot wants to start several helpers at once, the card tells you that, and that each helper uses your Claude plan or credit. Unless approvals are off, it asks every time (#3604)
+- Each chat's bots get a temp folder of their own for downloads, renders and other working files. kwant clears it about six hours after the chat's last turn, once no work there is open (#3606)
+- With Claude, a bot that only reads (a ticket's brief, a project map or a dry run) is told no for a few more commands, such as `docker ps` (#3617)
+- A bot's click by number and the look before it use one list of the page's controls (#3624)
+- Before a bot's step in the browser, kwant looks through the page part by part (#3626)
+- "Run Claude inside the VM" now uses Claude Code 2.1.358. After the update kwant sets that VM up once more: the first message to a Claude bot there starts it, which can take a few minutes. Press Retry when it's done (#3430)
+
+### Fixed
+- When a bot says a site is live but hasn't looked at it since its last change, kwant adds a note. Asking for a text and a pull request, or for text that the product itself shows, counts as asking for a change to the project (#3354)
+- When a bot finishes its part and ends with a question to you, the next bot's task starts instead of ending as failed (#3600)
+- A question you answer the moment it appears no longer stays open on its card (#3597)
+- In Needs you, the reason in a stuck row has room for three lines, so a longer bot name no longer cuts it off (#3560)
+- In a long chat, a bot that runs on an API key gets your newest message once in each request (#3377)
+- Work you hand to a bot while kwant is still starting runs once (#3613)
+- A bot also gets an answer from web pages with unusual scripts (#3619)
+- A Grok bot can edit files in a folder with a comma or square brackets in its name (#3628)
+- A bot that puts something out with the project's own upload or publish script, or after your yes on its card, tells you once that it's live (#3630)
+- When a message didn't go through and you send it again, a bot answers it, also when another bot wrote in the chat in the meantime (#3632)
+- A bot can keep using a browser tab after a page there took too long to read (#3622)
+- When you move through kwant with the Tab key, you now also see when a switch that is on, a ticked box or the chosen tab has the focus: in Appearance, Skills, Routines, the Jira setup and the calendar link help, and on New worktree and Create worktree (#3636)
+
 ## [Mac 0.12.48] - 2026-12-31
 
 kwant 0.12.48: one yes that holds for updates to the same public page, buttons that fit small phones when a bot needs you, code structure checks for six more languages, red buttons that are easy to read in the light look, a clear ring in more places when you use the Tab key and quiz results that add up on every screen.

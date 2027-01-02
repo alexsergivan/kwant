@@ -11,7 +11,10 @@
 //! The lists err on the side of asking: an extra card costs a tap, a missed deploy can cost a
 //! site. What the floor can't see is written down in docs/dev-mode.md.
 
-use super::ToolApprovalRequest;
+use super::{
+    shell_risk::{before_command, folder_change, plain_name},
+    ToolApprovalRequest,
+};
 use serde::Serialize;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -353,7 +356,7 @@ pub const PROTECTED: &[&str] = &["main", "master", "production", "prod", "live",
 const DEPLOY_REMOTES: &[&str] = &["heroku", "dokku", "production", "prod", "live", "deploy", "fly"];
 
 /// Words in a script, make target, npm script or workflow name that mean shipping.
-const SHIP_WORDS: &[&str] = &["deploy", "redeploy", "ship", "rollout", "release", "promote"];
+pub(crate) const SHIP_WORDS: &[&str] = &["deploy", "redeploy", "ship", "rollout", "release", "promote"];
 
 /// Infrastructure apps (MCP server names, Composio toolkits) whose tools change real systems.
 const INFRA_APPS: &[&str] = &[
@@ -889,7 +892,7 @@ pub(crate) fn step_reason(words: &[&str], ctx: &DevCtx, remote: bool, whole: boo
     let set = words.iter().take_while(|w| crate::mcp::shell_risk::assignment(w).is_some()).count();
     let env_prod = words[..set].iter().any(|w| prod_env(w));
     let (program, a) = words[set..].split_first()?;
-    let program = program.rsplit('/').next().unwrap_or(program).to_lowercase();
+    let program = plain_name(program.rsplit('/').next().unwrap_or(program));
     if matches!(program.as_str(), "rm" | "shred" | "unlink") {
         return rm_reason(&program, a, ctx.work.as_ref().filter(|_| !remote).map(|w| (w, whole)));
     }
@@ -911,18 +914,33 @@ pub(crate) fn step_reason(words: &[&str], ctx: &DevCtx, remote: bool, whole: boo
 }
 
 /// [`step_reason`] as `shell_risk::beyond_steps` asks for it: for each program of a command in
-/// turn, with a push that names no branch judged by every branch in `heads` (where it may run), or
-/// by the one a `git switch` in its folder went to. `named`: the kinds of step the card names; one of
-/// another kind isn't covered, whatever made the card miss it.
-pub(crate) fn step_finder(ctx: DevCtx, heads: Vec<Option<String>>, whole: bool, named: Vec<FloorKind>) -> Box<crate::mcp::shell_risk::Floored> {
+/// turn. `named`: the kinds of step the card names; one of another kind isn't covered, whatever made
+/// the card miss it.
+///
+/// A push that names no branch is judged by the branch of the folder it runs in (`branch_at`), or by
+/// the one a `git switch` there went to, and by every branch in `heads` (those of its card). Unless
+/// each step of the line runs only when the one before worked (`chained`), it may also run in any
+/// folder the line has been in. Where the branch can't be told, it isn't covered.
+pub(crate) fn step_finder(ctx: DevCtx, heads: Vec<Option<String>>, whole: bool, named: Vec<FloorKind>, chained: bool, branch_at: impl Fn(&Path) -> Option<String> + 'static) -> Box<crate::mcp::shell_risk::Floored> {
+    use crate::mcp::shell_risk::{Runs, UNREADABLE};
     // The branches a push may go from, and the one of the folder the line is in, once a switch told it
     let heads = std::cell::RefCell::new(heads);
-    let here = std::cell::RefCell::new(None::<Option<String>>);
-    let lost = std::cell::Cell::new(false);
-    Box::new(move |words, remote| {
+    let here = std::cell::RefCell::new(None::<(PathBuf, Option<String>)>);
+    let seen = std::cell::RefCell::new(Vec::<PathBuf>::new());
+    let (lost, unsure) = (std::cell::Cell::new(false), std::cell::Cell::new(false));
+    Box::new(move |words, runs| {
+        let (remote, folder) = match runs {
+            Runs::Here(folder) => (false, folder),
+            Runs::Elsewhere => (true, None),
+        };
+        if let Some(folder) = folder.filter(|f| !seen.borrow().iter().any(|s| s == f)) {
+            seen.borrow_mut().push(folder.to_path_buf());
+        }
         // Whatever is set in front of it, and by its path too, a switch moves the next push
         let set = words.iter().take_while(|w| crate::mcp::shell_risk::assignment(w).is_some()).count();
-        let (program, a) = words[set..].split_first().filter(|_| !remote).map_or(("", &[][..]), |(p, a)| (git_word_of(p), a));
+        let (written, a) = words[set..].split_first().filter(|_| !remote).map_or(("", &[][..]), |(p, a)| (word_name(p), a));
+        let name = plain_name(written);
+        let program = name.as_str();
         // From another folder any of the branches may be the one there
         let elsewhere = program == "git" && a.iter().take_while(|x| x.starts_with('-')).any(|x| *x == "-C" || x.starts_with("--git-dir") || x.starts_with("--work-tree"));
         if matches!(program, "cd" | "pushd" | "popd") {
@@ -932,25 +950,119 @@ pub(crate) fn step_finder(ctx: DevCtx, heads: Vec<Option<String>>, whole: bool, 
             if git_restores(a) {
                 return None;
             }
-            if let Some(head) = git_switches_to(a, &ctx) {
+            let spelled = switch_spelled_out(a);
+            if let Some(head) = git_switches_to(&spelled.iter().map(String::as_str).collect::<Vec<_>>(), &ctx) {
+                let head = head.filter(|_| !may_not_switch(&spelled));
                 if !heads.borrow().contains(&head) {
                     heads.borrow_mut().push(head.clone());
                 }
-                // The other folder can be this one (`-C .`)
-                *here.borrow_mut() = (!elsewhere).then_some(head);
+                // `git switch -`, also for a push from a folder below
+                unsure.set(unsure.get() || head.is_none());
+                // The other folder can be this one (`-C .`), and only `git` as the shell knows it surely switched
+                *here.borrow_mut() = folder.filter(|_| !elsewhere && written == "git").map(|f| (f.to_path_buf(), head));
                 return None;
             }
             if git_moves_push(a) {
                 lost.set(true);
             } else if lost.get() && pushes_head(a) {
-                return Some(Err(crate::mcp::shell_risk::UNREADABLE.into()));
+                return Some(Err(UNREADABLE.into()));
             }
         }
-        let heads = here.borrow().clone().filter(|_| !elsewhere).map_or_else(|| heads.borrow().clone(), |head| vec![head]);
+        let switched = here.borrow().clone().filter(|(at, _)| !elsewhere && folder == Some(at)).map(|(_, head)| head);
+        let mut heads = switched.clone().map_or_else(|| heads.borrow().clone(), |head| vec![head]);
+        let pushed = &words[(set + 1).min(words.len())..];
+        if plain_name(word_name(words[set..].first().unwrap_or(&""))) == "git" && pushes_head(pushed) && !pushes_only_tags(pushed) {
+            let Some(folder) = folder.map(|f| git_folder(f, a)) else { return Some(Err(UNREADABLE.into())) };
+            let told: Vec<Option<String>> = match switched {
+                Some(head) if chained => vec![head],
+                _ if unsure.get() => vec![None],
+                _ => {
+                    let been = seen.borrow().iter().filter(|_| !chained).cloned().collect::<Vec<_>>();
+                    been.iter().chain([&folder]).map(|f| branch_at(f)).collect()
+                }
+            };
+            if told.contains(&None) {
+                return Some(Err(UNREADABLE.into()));
+            }
+            heads.extend(told);
+        }
         let found: Vec<Floor> = heads.iter().map(|h| step_reason(words, &DevCtx { head_branch: h.clone(), ..ctx.clone() }, remote, whole)).collect::<Option<_>>()?;
         let unnamed = found.iter().find_map(|f| f.unnamed(&named)).map(String::from);
         (!found.is_empty()).then(|| unnamed.map_or(Ok(()), Err))
     })
+}
+
+/// Whether all of `command` is joined by `&&`, so that each step runs in the shell the one before
+/// left, and only when that worked. Up to its last push: what follows (`2>&1 | tail -5; echo "done"`)
+/// moves none. Where a later word could still turn out to be a push, all of it counts.
+pub(crate) fn chained(command: &str) -> bool {
+    // As the shell joins it: `pu"sh"` is a push
+    let plain = command.replace("\\\n", "").replace(['\'', '"', '\\'], "");
+    let last = plain.match_indices("push").map(|(at, _)| at).filter(|at| !plain[at + 4..].starts_with(char::is_alphanumeric)).last();
+    let end = last.filter(|at| !plain[*at..].contains(['$', '`', '{', '*', '?', '['])).unwrap_or(plain.len());
+    plain[..end].split("&&").all(|step| !step.contains([';', '&', '|', '\n']))
+}
+
+/// The folder a git command run in `folder` works in, after its `-C`s.
+fn git_folder(folder: &Path, a: &[&str]) -> PathBuf {
+    let options = &a[..a.len() - git_sub(a).len()];
+    options.windows(2).filter(|w| w[0] == "-C").fold(folder.to_path_buf(), |at, w| at.join(w[1]))
+}
+
+/// A `git switch` or `git checkout` with each option spelled out, as [`git_switches_to`] reads them:
+/// `-bnext`, `-qcnext`, `--create=next` and `--cre next` are `-b next`, `-q -c next`, `--create next`.
+fn switch_spelled_out(a: &[&str]) -> Vec<String> {
+    let sub = git_sub(a);
+    let mut out: Vec<String> = a[..a.len() - sub.len()].iter().map(|x| x.to_string()).collect();
+    let Some((name, args)) = sub.split_first().filter(|(s, _)| matches!(**s, "checkout" | "switch")) else { return a.iter().map(|x| x.to_string()).collect() };
+    let creates = if *name == "checkout" { ['b', 'B'] } else { ['c', 'C'] };
+    out.push(name.to_string());
+    let mut args = args.iter();
+    while let Some(x) = args.next() {
+        if *x == "--" {
+            out.push(x.to_string());
+            out.extend(args.map(|x| x.to_string()));
+            break;
+        }
+        if let Some(long) = x.strip_prefix("--") {
+            let (key, value) = long.split_once('=').map_or((long, None), |(k, v)| (k, Some(v)));
+            // git takes the start of an option's name; the ones that start alike ask as well
+            let full = ["create", "force-create", "orphan", "detach"].iter().find(|o| key.len() > 1 && o.starts_with(key) && !"force".starts_with(key));
+            out.push(format!("--{}", full.unwrap_or(&key)));
+            out.extend(value.map(String::from));
+            continue;
+        }
+        let Some(short) = x.strip_prefix('-').filter(|s| !s.is_empty()) else {
+            out.push(x.to_string());
+            continue;
+        };
+        for (i, c) in short.char_indices() {
+            out.push(if c == 'd' { "--detach".into() } else { format!("-{c}") });
+            if creates.contains(&c) {
+                out.extend(Some(&short[i + 1..]).filter(|v| !v.is_empty()).map(|v| v.to_string()));
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Whether a switch, spelled out, may leave the branch as it is (`-p`, `--help`, `git --version
+/// switch main`), or goes to one [`git_switches_to`] doesn't name (`git checkout next --`).
+fn may_not_switch(spelled: &[String]) -> bool {
+    let a: Vec<&str> = spelled.iter().map(String::as_str).collect();
+    let args = git_sub(&a);
+    let mut before = a[..a.len() - args.len()].iter();
+    while let Some(x) = before.next() {
+        match *x {
+            "-C" | "-c" | "--git-dir" | "--work-tree" => drop(before.next()),
+            "--no-pager" | "-P" | "--paginate" | "-p" | "--no-optional-locks" => {}
+            _ => return true,
+        }
+    }
+    // git takes the start of an option's name
+    let odd = |x: &str| matches!(x, "-p" | "-h") || x.strip_prefix("--").is_some_and(|k| k.len() > 1 && ["patch", "help", "pathspec-from-file"].iter().any(|o| o.starts_with(k)));
+    args.last() == Some(&"--") || args.iter().take_while(|x| **x != "--").any(|x| odd(x))
 }
 
 /// The words of a git command from its subcommand on.
@@ -976,7 +1088,9 @@ fn git_moves_push(a: &[&str]) -> bool {
     let short = |letters: &str| args.iter().any(|x| x.starts_with('-') && !x.starts_with("--") && x.contains(|c| letters.contains(c)));
     match *sub {
         "symbolic-ref" | "update-ref" | "bisect" => true,
-        "branch" => short("mMcCu") || args.iter().any(|x| ["--move", "--copy", "--set-upstream", "--unset-upstream"].iter().any(|k| x.starts_with(k))),
+        "branch" => short("mMcCu") || args.iter().any(|x| ["--move", "--copy", "--set-upstream-to", "--unset-upstream"].iter().any(|k| x.len() > 2 && k.starts_with(x.split('=').next().unwrap_or(x)))),
+        // It can put another branch in a folder that was there already
+        "worktree" => matches!(args.first(), Some(&"add" | &"move")),
         "stash" => args.first() == Some(&"branch"),
         // `git rebase main next` goes to `next` first
         "rebase" => args.iter().filter(|x| !x.starts_with('-')).count() > 1,
@@ -988,7 +1102,14 @@ fn git_moves_push(a: &[&str]) -> bool {
 fn pushes_head(a: &[&str]) -> bool {
     let Some(("push", args)) = git_sub(a).split_first().map(|(s, r)| (*s, r)) else { return false };
     let names: Vec<&&str> = args.iter().filter(|x| !x.starts_with('-')).collect();
-    names.len() < 2 || names[1..].iter().any(|n| matches!(**n, "HEAD" | "@"))
+    // `HEAD:` and `+HEAD` too
+    names.len() < 2 || names[1..].iter().any(|n| matches!(n.trim_start_matches('+').trim_end_matches(':'), "HEAD" | "@"))
+}
+
+/// Whether a git command is a `git push --tags` that names no branch: it pushes tags and nothing else.
+fn pushes_only_tags(a: &[&str]) -> bool {
+    let args = git_sub(a);
+    args.contains(&"--tags") && !args.iter().any(|x| matches!(*x, "--all" | "--branches" | "--mirror")) && args.iter().skip(1).filter(|x| !x.starts_with('-')).count() < 2
 }
 
 /// `over_ssh`: the command runs on another machine (`ssh host '…'`), where a compose `up` is a
@@ -1020,6 +1141,9 @@ fn shell_reason_at(command: &str, ctx: &DevCtx, depth: usize, over_ssh: bool) ->
     let mut vars: Vec<(String, Option<String>)> = Vec::new();
     // A `git checkout`/`git switch` earlier in the chain changes what a bare `git push` pushes
     let mut cur = ctx.clone();
+    // The same with the switches of a `git.exe` followed too, for what is written so itself: whether
+    // it ran can't be told here, so a push by `git` is judged as if it hadn't
+    let mut also = ctx.clone();
     // `ssh host 'cd /srv && docker compose up -d'`: the quoted remote command spans segments;
     // the quote still open after `ssh`, until it closes
     let mut ssh_quote: Option<char> = None;
@@ -1037,7 +1161,7 @@ fn shell_reason_at(command: &str, ctx: &DevCtx, depth: usize, over_ssh: bool) ->
         }
         let over_ssh = over_ssh || remote;
         // A push goes on after a copied stream (`git push 2>&1 origin main`)
-        let whole = segment.split_whitespace().any(|w| git_word_of(w) == "git").then(|| rest_of_step(&command[at..])).filter(|t| says_push(t));
+        let whole = segment.split_whitespace().any(|w| plain_name(word_name(w)) == "git").then(|| rest_of_step(&command[at..])).filter(|t| says_push(t));
         let words: Vec<String> = whole
             .as_deref()
             .unwrap_or(segment)
@@ -1047,12 +1171,14 @@ fn shell_reason_at(command: &str, ctx: &DevCtx, depth: usize, over_ssh: bool) ->
             .collect();
         // A `git` with a quoted text in its options or before it, or after a `{`, is read as the
         // shell reads it too
-        if let Some(f) = quoted_git_reason(command, segment, &cur, &vars) {
+        if let Some(f) = quoted_git_reason(command, segment, (&cur, &also), &vars) {
             add(n, f);
         }
         // Env assignments, and wrappers that run the rest of the line (with their own flags)
         let mut i = 0;
         let mut env_prod = false;
+        // A wrapper written another way (`env.exe`)
+        let mut renamed = false;
         let mut assigned: Vec<&str> = Vec::new();
         while i < words.len() {
             let w = words[i].as_str();
@@ -1061,6 +1187,7 @@ fn shell_reason_at(command: &str, ctx: &DevCtx, depth: usize, over_ssh: bool) ->
                 assigned.push(w);
                 i += 1;
             } else if let Some(n) = wrapper_len(w.trim_start_matches('\\'), &words[i + 1..]) {
+                renamed |= !is_plain(w.trim_start_matches('\\'));
                 i = (i + n).min(words.len());
             } else {
                 break;
@@ -1069,7 +1196,7 @@ fn shell_reason_at(command: &str, ctx: &DevCtx, depth: usize, over_ssh: bool) ->
         // A bare `R=…` (or `export R=…`) sets R for the rest of this command; `R=… cmd` only for
         // cmd. Assignments in the remote half of `ssh host '…'` are the server's, not ours.
         let export = words.get(i).is_some_and(|w| w == "export" || w == "declare" || w == "local" || w == "readonly");
-        if !remote && (i == words.len() || export) {
+        if !remote && !renamed && (i == words.len() || export) {
             let more = if export { &words[i + 1..] } else { &[][..] };
             for w in assigned.iter().copied().chain(more.iter().map(String::as_str).filter(|w| !w.starts_with('-'))) {
                 set_var(&mut vars, w);
@@ -1078,7 +1205,10 @@ fn shell_reason_at(command: &str, ctx: &DevCtx, depth: usize, over_ssh: bool) ->
         let Some((program, args)) = words[i..].split_first() else { continue };
         // `\git` skips aliases and still runs git
         let program = program.trim_start_matches('\\');
-        let program = program.rsplit('/').next().unwrap_or(program).to_lowercase();
+        let written = program.rsplit('/').next().unwrap_or(program).to_lowercase();
+        let program = plain_name(&written);
+        renamed |= program != written;
+        let now = if renamed { &also } else { &cur };
         // A delete's paths are read as the shell reads them, a quoted one with a space included
         let deletes = matches!(program.as_str(), "rm" | "shred" | "unlink");
         let read = if deletes && depth == 0 && !over_ssh && !dir.in_quote { delete_words(command, at, &program) } else { None };
@@ -1089,7 +1219,8 @@ fn shell_reason_at(command: &str, ctx: &DevCtx, depth: usize, over_ssh: bool) ->
         let args: Vec<String> = read.map_or_else(|| args.to_vec(), |(words, _)| words);
         let a: Vec<&str> = args.iter().map(String::as_str).collect();
         // A `cd` or a plain `mkdir` here, on this machine, moves or makes the working folder
-        if !over_ssh && dir.follow(&program, &a, segment) {
+        let bare: Vec<&str> = words.iter().map(|w| w.trim_start_matches('\\')).collect();
+        if !over_ssh && !renamed && dir.follow(&program, &a, segment, folder_change(&bare).is_some()) {
             continue;
         }
         // `rm -rf *` in a scratch folder this command made or moved to under /tmp clears only
@@ -1122,19 +1253,22 @@ fn shell_reason_at(command: &str, ctx: &DevCtx, depth: usize, over_ssh: bool) ->
             }
             "bash" | "sh" | "zsh" | "dash" => {
                 if let Some(p) = a.iter().position(|x| *x == "-c" || *x == "-lc") {
-                    if let Some(f) = shell_reason_at(&a[p + 1..].join(" "), &cur, depth + 1, over_ssh) {
+                    if let Some(f) = shell_reason_at(&a[p + 1..].join(" "), now, depth + 1, over_ssh) {
                         add(n, f);
                     }
                 } else if let Some(script) = first_operand(&a, &["-o", "+o", "-O", "+O"]) {
-                    if let Some(f) = script_reason(script, &cur) {
+                    if let Some(f) = script_reason(script, now) {
                         add(n, f);
                     }
                 }
                 continue;
             }
             "git" => {
-                if let Some(head) = git_switches_to(&a, &cur) {
-                    cur.head_branch = head;
+                if let Some(head) = git_switches_to(&a, now) {
+                    if !renamed {
+                        cur.head_branch = head.clone();
+                    }
+                    also.head_branch = head;
                     continue;
                 }
             }
@@ -1142,14 +1276,14 @@ fn shell_reason_at(command: &str, ctx: &DevCtx, depth: usize, over_ssh: bool) ->
             // newlines of its own, so it's read from the command text, not this segment's words
             "lftp" => {
                 let at = segment.as_ptr() as usize - command.as_ptr() as usize;
-                if let Some(f) = lftp_reason(&command[at..], &cur, &vars) {
+                if let Some(f) = lftp_reason(&command[at..], now, &vars) {
                     add(n, f);
                 }
                 continue;
             }
             _ => {}
         }
-        if let Some(f) = program_reason(&program, &a, &cur, env_prod, over_ssh, &vars) {
+        if let Some(f) = program_reason(&program, &a, now, env_prod, over_ssh, &vars) {
             add(n, f);
         }
     }
@@ -1206,19 +1340,20 @@ impl Workdir {
         // including this segment that moves the folder some other way
         self.links = command[..at]
             .split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')' | '`' | '\'' | '"'))
-            .any(|w| matches!(w.rsplit('/').next().unwrap_or(w), "ln" | "mount" | "bindfs"))
+            .any(|w| matches!(plain_name(w.rsplit('/').next().unwrap_or(w)).as_str(), "ln" | "mount" | "bindfs"))
             || moves_elsewhere(&command[..at + segment.len()]);
     }
 
     /// Follows `cd`/`pushd` and a plain `mkdir`; true when the segment was a `cd` (nothing else
-    /// to classify in it).
-    fn follow(&mut self, program: &str, a: &[&str], segment: &str) -> bool {
+    /// to classify in it). `moves`: it moves this shell; behind `env` or `command -v` it doesn't, and the
+    /// folder is unknown.
+    fn follow(&mut self, program: &str, a: &[&str], segment: &str, moves: bool) -> bool {
         let quoted = self.in_quote || segment.contains(['\'', '"', '\\']);
         match program {
             "cd" | "pushd" => {
                 let ops: Vec<&str> = a.iter().copied().skip_while(|x| matches!(*x, "-P" | "-L" | "-e" | "-@" | "--")).collect();
                 self.cwd = match (ops.as_slice(), quoted) {
-                    ([to], false) if !self.cond => self.resolve(to),
+                    ([to], false) if moves && !self.cond => self.resolve(to),
                     _ => None,
                 };
                 true
@@ -1288,9 +1423,18 @@ fn moves_elsewhere(text: &str) -> bool {
         if first.contains(['"', '\'', '\\', '$']) {
             return true;
         }
-        let first = first.rsplit('/').next().unwrap_or(first);
+        let first = plain_name(first.rsplit('/').next().unwrap_or(first));
+        let first = first.as_str();
         let chdir_flag = |w: &&str| matches!(*w, "-C" | "-D" | "--chdir") || w.starts_with("--chdir=") || w.starts_with("-C") || w.starts_with("-D");
-        matches!(first, "builtin" | "popd" | "source" | "." | "chroot")
+        // What [`Workdir::follow`] doesn't see as a `cd`: one behind `builtin` or a `!`, and one behind
+        // `command` that is spelled so it can't be read
+        let bare: Vec<&str> = words.iter().map(|w| w.trim_matches(['"', '\'', '\\'])).collect();
+        let behind = before_command(&bare).filter(|at| *at > 0).is_some_and(|at| {
+            let front = bare[..at].iter().any(|w| !matches!(*w, "command" | "time") && !w.starts_with('-') && !is_assignment(w));
+            words.get(at).is_some_and(|w| w.trim_start_matches('\\').contains(['"', '\'', '\\', '$'])) || (folder_change(&bare).is_some() && (front || bare[at] == "popd"))
+        });
+        behind
+            || matches!(first, "builtin" | "popd" | "source" | "." | "chroot")
             || (matches!(first, "env" | "sudo" | "doas") && words.iter().skip(1).any(chdir_flag))
     })
 }
@@ -1321,10 +1465,17 @@ fn open_quote(text: &str) -> bool {
     quote.is_some()
 }
 
+/// Whether a program is written under its [`plain_name`].
+fn is_plain(name: &str) -> bool {
+    plain_name(name) == name
+}
+
 /// How many words a wrapper that runs the rest of the line takes (itself, its flags and their
 /// values, and `timeout`'s duration), or `None` when `w` isn't one: `timeout 60 git push`,
 /// `nice -n 10 …`, `sudo -u deploy …`, `watch -n1 '…'`, `eval '…'`.
 fn wrapper_len(w: &str, rest: &[String]) -> Option<usize> {
+    let name = plain_name(w);
+    let w = name.as_str();
     // Flags that take the next word as their value
     let takes: &[&str] = match w {
         "sudo" => &["-u", "-g", "-h", "-p", "-C", "-U", "-r", "-t", "-D", "--user", "--group", "--host", "--prompt", "--chdir"],
@@ -1360,7 +1511,7 @@ fn wrapper_len(w: &str, rest: &[String]) -> Option<usize> {
 }
 
 /// The first word that isn't a flag or a flag's value.
-fn first_operand<'a>(a: &[&'a str], takes: &[&str]) -> Option<&'a str> {
+pub(crate) fn first_operand<'a>(a: &[&'a str], takes: &[&str]) -> Option<&'a str> {
     let mut i = 0;
     while let Some(x) = a.get(i) {
         if takes.contains(x) {
@@ -1685,7 +1836,7 @@ fn program_reason(program: &str, a: &[&str], ctx: &DevCtx, env_prod: bool, over_
 
 /// The script `python|node|ruby [flags] script.py …` runs (`python -m pkg` runs `pkg`); `None`
 /// for `-c`/`-e` code or another program.
-fn interpreter_script<'a>(program: &str, a: &[&'a str]) -> Option<&'a str> {
+pub(crate) fn interpreter_script<'a>(program: &str, a: &[&'a str]) -> Option<&'a str> {
     let (takes, code): (&[&str], &[&str]) = if program.starts_with("python") && !program.contains('-') {
         (&["-W", "-X", "-Q"], &["-c"])
     } else if matches!(program, "node" | "nodejs") {
@@ -1882,7 +2033,7 @@ fn delete_words(command: &str, at: usize, program: &str) -> Option<(Vec<String>,
     let end = command_end(text)?;
     let words = command_words(&text[..end]);
     let i = command_word(&words)?;
-    let name = words[i].rsplit('/').next().unwrap_or("").to_lowercase();
+    let name = plain_name(words[i].rsplit('/').next().unwrap_or(""));
     (name == program).then(|| (words[i + 1..].to_vec(), !text[end..].starts_with(['(', '`'])))
 }
 
@@ -2063,8 +2214,8 @@ pub(crate) fn copied_stream(text: &str) -> Option<usize> {
     (len > 0 && ends).then_some(len)
 }
 
-/// The program a word names, as [`shell_reason_at`] reads it (`"git`, `\git`, `/usr/bin/git`).
-fn git_word_of(word: &str) -> &str {
+/// The program a word names, as it is written (`"git`, `\git`, `/usr/bin/git`); [`plain_name`] says what it is judged by.
+fn word_name(word: &str) -> &str {
     word.trim_matches(['\'', '"']).trim_start_matches('\\').rsplit('/').next().unwrap_or_default()
 }
 
@@ -2205,9 +2356,23 @@ fn runs_git_after(before: &str) -> bool {
 /// space stands in its options or before it, or a shell word before it ([`runs_git_after`]). `None`
 /// for any other `git`. Options that can't be read count as a push of an unknown branch when the
 /// command goes on to say `push`.
-fn quoted_git_reason(command: &str, segment: &str, ctx: &DevCtx, vars: &[(String, Option<String>)]) -> Option<Floor> {
+/// `(git, other)`: the context for `git` itself, and for one written another way (`git.exe`).
+fn quoted_git_reason(command: &str, segment: &str, (ctx, other): (&DevCtx, &DevCtx), vars: &[(String, Option<String>)]) -> Option<Floor> {
+    let first = segment.split_whitespace().find(|w| plain_name(word_name(w)) == "git")?;
+    if word_name(first) == "git" {
+        return quoted_git_at(command, segment, first, ctx, vars);
+    }
+    // A text before `git` can hold its name too (`NAME="Ann Git" git push`): both are read
+    let git = segment.split_whitespace().find(|w| word_name(w) == "git").and_then(|w| quoted_git_at(command, segment, w, ctx, vars));
+    match (git, quoted_git_at(command, segment, first, other, vars)) {
+        (Some(a), Some(b)) => Some(a.merge(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// [`quoted_git_reason`] for the one word `git` of `segment`.
+fn quoted_git_at(command: &str, segment: &str, git: &str, ctx: &DevCtx, vars: &[(String, Option<String>)]) -> Option<Floor> {
     let word = |w: &str| w.trim_matches(['\'', '"']).trim_start_matches('\\').to_string();
-    let git = segment.split_whitespace().find(|w| word(w).rsplit('/').next().is_some_and(|name| name == "git"))?;
     let start = git.as_ptr() as usize - segment.as_ptr() as usize;
     let text = &command[segment.as_ptr() as usize - command.as_ptr() as usize + start + git.len()..];
     let o = git_options(text);
@@ -2496,7 +2661,7 @@ fn lftp_write(ws: &[String]) -> Option<(&'static str, &'static str)> {
 /// write, with the user from `-u user,pass` (never the password).
 fn lftp_reason(raw: &str, ctx: &DevCtx, vars: &[(String, Option<String>)]) -> Option<Floor> {
     let (words, end) = shell_words(raw);
-    let at = words.iter().position(|w| w.trim_start_matches('\\').rsplit('/').next() == Some("lftp"))?;
+    let at = words.iter().position(|w| plain_name(word_name(w)) == "lftp")?;
     let tail = &raw[end..];
     let body = tail.find('\n').map_or("", |n| &tail[n + 1..]);
     let login = |u: &str| u.split(',').next().unwrap_or("").to_string();
@@ -3026,6 +3191,17 @@ mod tests {
             "cd /tmp/x && cd$IFS/srv/app/data && rm -rf *",
             "cd /tmp/x && cd${IFS}/srv/app/data && rm -rf *",
             "cd /tmp/x && 'cd' /srv/app/data && rm -rf *",
+            // Behind other words, and where it only looks like a move to /tmp
+            "cd /tmp/x && command cd /srv/app/data && rm -rf *",
+            "cd /tmp/x && command builtin cd /srv/app/data && rm -rf *",
+            "cd /tmp/x && time builtin -- cd /srv/app/data && rm -rf *",
+            "cd /tmp/x && ! cd /srv/app/data && rm -rf *",
+            "cd /tmp/x && { cd /srv/app/data && rm -rf *; }",
+            "cd /srv/app/data && pushd /tmp/x && command popd && rm -rf *",
+            "cd /tmp/x && command c\"d\" /srv/app/data && rm -rf *",
+            "command -v cd /tmp/x && rm -rf *",
+            "env cd /tmp/x && rm -rf *",
+            "nohup cd /tmp/x && rm -rf *",
         ] {
             assert_eq!(kind(cmd, &c), Some(FloorKind::Destructive), "{cmd}");
         }
@@ -4022,6 +4198,37 @@ mod tests {
         DevCtx { work: Some(work), ..ctx() }
     }
 
+    /// A chat's temp folder ([`crate::drivers::work_files`]) is judged as any other place in
+    /// `/tmp`: no louder and no quieter.
+    #[cfg(unix)]
+    #[test]
+    fn a_chats_temp_folder_is_judged_like_tmp() {
+        let c = at_work("acme");
+        let mine = "/tmp/kwnt-work-1a2b3c4d/0123456789abcdef";
+        let (mut asks, mut runs) = (0, 0);
+        for cmd in [
+            "rm -rf {}/data", "rm -f {}/shadow.db", "rm -f {}/*.db", "cd {}/x && rm -rf *", "cd {}/x && rm -rf ..", "rm -rf {}/../srv/data",
+            "mv app.db {}/x.db && rm -f {}/x.db", "echo x > {}/out", "ssh host rm -f {}/shadow.db", "cp -r {}/uploads /srv/app/data",
+        ] {
+            let (a, b) = (kind(&cmd.replace("{}", "/tmp/wgr"), &c), kind(&cmd.replace("{}", mine), &c));
+            assert_eq!(a, b, "{cmd}");
+            if a.is_some() { asks += 1 } else { runs += 1 }
+        }
+        assert!(asks > 0 && runs > 0, "both kinds are compared");
+        let ws = tempfile::tempdir().unwrap();
+        for (tool, input) in [
+            ("Write", json!({"file_path": "{}/a.txt"})), ("Edit", json!({"file_path": "{}/a.txt"})), ("Read", json!({"file_path": "{}/a.txt"})),
+            ("Bash", json!({"command": "echo x > {}/a.txt"})), ("Bash", json!({"command": "cat {}/a.txt"})), ("Bash", json!({"command": "rm -rf {}/a"})),
+        ] {
+            let at = |place: &str| {
+                let input = serde_json::from_str(&input.to_string().replace("{}", place)).unwrap();
+                let folder = Some(ws.path());
+                (crate::mcp::builtin_tools::decide(tool, &input, folder), crate::mcp::builtin_tools::smart_verdict(tool, &input, folder).is_allowed())
+            };
+            assert_eq!(at("/tmp/wgr"), at(mine), "{tool} {input}");
+        }
+    }
+
     /// The step that asked in each of these was a bot clearing its own test files.
     #[cfg(unix)]
     #[test]
@@ -4264,6 +4471,61 @@ mod tests {
             ("COMPOSIO_MULTI_EXECUTE_TOOL", json!({"tools": [{"tool_slug": "SUPABASE_RUN_SQL_QUERY", "slug": "GITHUB_PUSH_FILES", "arguments": {"owner": "a", "repo": "b", "query": "TRUNCATE users"}}]})),
         ] {
             assert_eq!(reason(&req("tools", tool, args), &c).map(|f| f.kind), Some(FloorKind::Destructive), "{tool}");
+        }
+    }
+
+    #[test]
+    fn a_step_is_read_by_its_programs_plain_name() {
+        use FloorKind::*;
+        let c = ctx();
+        let table: &[(&str, Option<FloorKind>)] = &[
+            ("git.exe push origin main", Some(PushMain)),
+            ("Git.EXE push --force origin main", Some(ForcePush)),
+            ("/c/Git/bin/git.exe push origin main", Some(PushMain)),
+            ("git.exe -C \"my app\" push origin main", Some(PushMain)),
+            ("GIT -C \"my app\" push origin main", Some(PushMain)),
+            ("git.exe push 2>&1 origin main", Some(PushMain)),
+            ("ENV git push origin main", Some(PushMain)),
+            ("timeout.exe 60 git push origin main", Some(PushMain)),
+            ("NAME=\"My Bot\" env.exe git push origin main", Some(PushMain)),
+            ("NAME=\"Ann Git\" git push origin main", Some(PushMain)),
+            ("NAME=\"use git.exe\" git push --force origin main", Some(ForcePush)),
+            ("NAME=\"Ann Git\" git push origin lin-dev-core", None),
+            ("bash.exe -c 'git push origin main'", Some(PushMain)),
+            ("ssh.exe deploy@app.example.com 'rm -rf /srv/app/data'", Some(Destructive)),
+            ("rm.exe -rf /srv/app/data", Some(Destructive)),
+            ("rm.exe -rf \"/srv/app/data\"", Some(Destructive)),
+            ("npm.cmd run deploy", Some(DeployMigration)),
+            ("git.exe push origin lin-dev-core", None),
+            ("git.exe push", None),
+            ("GIT status", None),
+            ("rm.exe -rf target", None),
+            ("npm.cmd test", None),
+        ];
+        for (cmd, want) in table {
+            assert_eq!(kind(cmd, &c), *want, "{cmd}");
+        }
+    }
+
+    /// Whether `git.exe` ran can't be told here: its switch counts for what is written so itself, never for a push by `git`.
+    #[test]
+    fn a_switch_under_another_name_moves_only_its_own_pushes() {
+        use FloorKind::*;
+        let main = DevCtx { head_branch: Some("main".into()), ..ctx() };
+        let table: &[(&str, &DevCtx, Option<FloorKind>)] = &[
+            ("git switch next && git push", &main, None),
+            ("git.exe switch next && git.exe push", &main, None),
+            ("git.exe switch -c next && git.exe push -u origin HEAD", &main, None),
+            ("git switch next && git.exe push", &main, None),
+            ("git.exe switch next; git push", &main, Some(PushMain)),
+            ("env.exe git switch next; git push", &main, Some(PushMain)),
+            ("git.exe switch main && git.exe push", &ctx(), Some(PushMain)),
+            ("cd.exe /tmp/x && rm -rf *", &main, kind("true && rm -rf *", &main)),
+            ("mkdir -p /tmp/x && cd /tmp/x && rm -rf *", &main, None),
+            ("ln.exe -s /srv /tmp/x && cd /tmp/x && rm -rf *", &main, kind("ln -s /srv /tmp/x && cd /tmp/x && rm -rf *", &main)),
+        ];
+        for (cmd, c, want) in table {
+            assert_eq!(kind(cmd, c), *want, "{cmd}");
         }
     }
 }

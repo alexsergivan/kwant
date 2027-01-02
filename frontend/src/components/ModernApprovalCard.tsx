@@ -149,6 +149,19 @@ const BUILTIN_SHELL = ['Bash'];
 const BUILTIN_FILE = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'];
 const s = (v: unknown) => (typeof v === 'string' && v ? v : null);
 
+/** claude's tool that starts several helpers at once (app_actions.rs `HELPERS`). It asks every time: no Always on its card. */
+const HELPERS = 'Workflow';
+/** kwant's own words under what the bot asks (Mira, Dec 29): "can", as kwant doesn't know how many helpers start. */
+export const HELPERS_NOTE = 'Each helper uses your Claude plan or credit, so this can use more of it than a normal reply.';
+/**
+ * The bot's script and what goes with it in the call. Null without a script, so the card shows the call as it came. A
+ * file path or a saved name beside the script stays in view: one of them may be what runs.
+ */
+function helpersScript(args: Record<string, unknown>): { script: string; rest: string } | null {
+  const { script, ...rest } = args;
+  return typeof script === 'string' && script.trim() ? { script, rest: Object.keys(rest).length ? formatArgs(rest) : '' } : null;
+}
+
 /**
  * An approval known only by its tool and a one-line summary (a reload against a server that
  * doesn't send the details yet), or null.
@@ -189,8 +202,40 @@ export const builtinView = (approval: PendingApproval) => {
             : 'Replace text';
     return { ...base, kind: 'file' as const, command: null, description: null, path, change };
   }
+  if (tool === HELPERS) {
+    // What they are for: the server reads it from the script and masks it (helpers_name.rs)
+    return { ...base, kind: 'helpers' as const, command: null, description: null, path: null, change: null, purpose: s(d.helpers_for), script: helpersScript(args), args: formatArgs(args) };
+  }
   return { ...base, kind: 'other' as const, command: null, description: null, path: null, change: null, args: formatArgs(args) };
 };
+
+/** An "Always allow" for one chat: its button, and the line above the buttons that says where, for what and until when. */
+export interface ChatAlways {
+  button: string;
+  line: string;
+}
+
+/**
+ * That "Always allow" on a card of one of Claude's own tools without a grant, or null for any other card. It covers far
+ * more than the step on the card, so both say it: every command, every file, else every use of the tool. "Any file" only
+ * when the server keeps one answer for all file tools and says so (`details.always_covers`): an older one keeps just the
+ * tool on the card.
+ */
+export function chatAlways(approval: PendingApproval): ChatAlways | null {
+  const summary = summaryView(approval);
+  const view = localShellView(approval) || mcpView(approval) ? null : builtinView(approval);
+  const tool = view?.tool ?? (summary?.builtin ? summary.tool : null);
+  if (!tool) return null;
+  const who = view?.kwant ?? summary?.kwant ?? 'this bot';
+  const line = (before: string) => `Always allow: in this chat, ${who} won’t ask again before ${before}, until you take it back.`;
+  if (BUILTIN_SHELL.includes(tool)) {
+    return { button: 'Always allow any command', line: `${line('running any command')} Payments still ask.` };
+  }
+  if (BUILTIN_FILE.includes(tool) && approval.details?.always_covers === 'any_file') {
+    return { button: 'Always allow any file', line: line('writing or editing any file') };
+  }
+  return { button: 'Always allow in this chat', line: line('using this tool') };
+}
 
 /**
  * Why the server's payment floor (src/mcp/payment_floor.rs) asked, or null for a card that isn't
@@ -333,7 +378,10 @@ function homeFacts(raw: unknown): Array<[string, string]> {
   return out;
 }
 
-/** Why a card for an app tool that runs other actions offers no "Always allow" (the server's `details.asks_every_time`, app_actions.rs). */
+/**
+ * Why a card for an app tool that runs other actions offers no "Always allow" (the server's `details.asks_every_time`,
+ * app_actions.rs). `several_helpers` isn't here: that card says what each start uses instead (HELPERS_NOTE).
+ */
 const ASKS_EVERY_TIME: Record<string, string> = {
   any_code: 'This tool can run any code, so it asks every time. Always allow isn’t offered for it.',
   several_actions: 'Always allow isn’t offered here: it covers one action at a time, and this does several.',
@@ -422,7 +470,7 @@ const SayWhy: React.FC<{ botName: string | null; disabled: boolean; stack?: bool
         aria-controls={id}
         onClick={() => setWhy((w) => (w === null ? '' : null))}
         data-approval-say-why=""
-        className={`self-start sm:self-auto sm:mr-auto -ml-2 sm:ml-0 inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-[32px] px-2 rounded-lg text-ui ${why === null ? 'text-muted' : 'text-zinc-100'} hover:text-zinc-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-ink disabled:opacity-50 disabled:cursor-not-allowed`}
+        className={`self-start sm:self-auto sm:mr-auto -ml-2 sm:ml-0 low-phone:-mt-2 inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-[32px] px-2 rounded-lg text-ui ${why === null ? 'text-muted' : 'text-zinc-100'} hover:text-zinc-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-ink disabled:opacity-50 disabled:cursor-not-allowed`}
       >
         <MessageSquare size={14} aria-hidden="true" />
         <span>Say why</span>
@@ -481,6 +529,45 @@ const Folder: React.FC<{ path: string; className?: string }> = ({ path, classNam
   <span className={`font-mono text-zinc-200 ${className}`.trim()} title={path}>{plainPath(path)}</span>
 );
 
+/**
+ * a-short-line-in-low-wide-windows: one row instead of the two or three that say what "Always allow" covers, only in a low
+ * window with room beside (a phone on its side, a laptop at 200%). For the eye alone: a screen reader has the long line. A
+ * long command or name is cut, never how long it lasts. "In this chat" is never cut: in the Inbox on a laptop the card is only
+ * 281 px wide, and there it takes a second row. The card pays for its 20 px with less room around the buttons
+ * (LOW_WIDE_CARD, LOW_WIDE_ACTIONS), so the command stands exactly as high as without it.
+ * a-command-is-readable-at-460-too: on a phone with its keyboard open too, from 460 px of height, where there is a row to spare.
+ * What a permission is for must be readable there (Mira): "until you take it back." takes a second row when it doesn't fit beside
+ * it, and the command's box gives that row (kw-names-grant, modern.css). Only a name longer than a whole row is cut.
+ */
+const AlwaysShort: React.FC<{ grant: CardGrant | null }> = ({ grant }) => (
+  <p
+    aria-hidden="true"
+    className={`hidden mt-1 text-meta leading-4 text-zinc-400 ${grant ? 'low-wide:flex low-roomy:flex whitespace-pre low-roomy:whitespace-nowrap low-roomy:flex-wrap low-roomy:gap-x-1' : 'low-wide:block low-roomy:block text-balance'}`}
+    data-approval-always-short=""
+  >
+    {grant ? (
+      <>
+        <span className="min-w-0 truncate">Always allow: <GrantWords parts={shortGrantParts(grant)} end="," /></span>
+        <span className="shrink-0"> until you take it back.</span>
+      </>
+    ) : 'Always allow: in this chat, until you take it back.'}
+  </p>
+);
+
+const LOW_WIDE_CARD = ' low-wide:mb-1 low-wide:!pb-2';
+const LOW_WIDE_ACTIONS = ' low-wide:mt-2';
+
+/**
+ * a-command-is-readable-above-the-keyboard: a small phone with its keyboard open leaves about 180 px between the chat's header
+ * and its box, and the card's lower end is what shows there. So what stands around and under the command gets tighter, and
+ * nothing goes away: under the card (ChatView takes 12 px off the gap above its box as well), around the buttons, and "Say why" moves up into the empty part of its own 44 px.
+ * Under 344 px of width the card's sides give 8 px too, so that Deny and "Always allow any command" share their row.
+ */
+const LOW_PHONE_CARD = ' low-phone:mb-0 low-phone:pb-1 low-narrow:px-2';
+const LOW_PHONE_ACTIONS = ' low-phone:mt-1.5';
+/** A long command scrolls in its box. kw-more-below (modern.css) makes the box as high as the chat has room for, and marks its lower end for as long as there is more. */
+const LOW_PHONE_COMMAND = ' kw-more-below low-phone:py-1';
+
 const PRE = 'font-mono text-meta leading-[18px] whitespace-pre-wrap break-words [overflow-wrap:anywhere] max-h-[240px] overflow-y-auto rounded-md border border-zinc-800 bg-zinc-950/70 p-2';
 
 export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
@@ -537,7 +624,6 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
   const builtin = shell || mcp ? null : builtinView(approval);
   const summary = summaryView(approval);
   const name = builtin?.kwant ?? summary?.kwant;
-  const perSession = !!builtin || !!summary?.builtin;
   const waiting = approval.waiting === true;
   const botName = name ?? mcp?.kwant ?? s(approval.details?.kwant_name);
   const payment = paymentReason(approval);
@@ -558,8 +644,12 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
   const grant = grantOf(approval);
   const grantTeam = grant ? grantTeamOf(approval) : null;
   const everyTimeNote = asksEveryTimeNote(approval);
-  const mayAlways = !waiting && !payment && !alwaysAsk && !homeAlwaysAsk && !settings;
+  const helpers = builtin?.kind === 'helpers' || summary?.tool === HELPERS;
+  const mayAlways = !waiting && !payment && !alwaysAsk && !homeAlwaysAsk && !settings && !helpers;
   const offerAlways = (!shell || !!grant) && mayAlways && !everyTimeNote;
+  const inChat = offerAlways && !grant ? chatAlways(approval) : null;
+  // The Inbox column (stackWhy) is too narrow for a grant's short row ("git p…"): there its own line stays, as in any window.
+  const shortLine = offerAlways && !!(grant ? !stackWhy : inChat);
   // 29p: a `waiting` card's turn has stopped, so nobody would hear the reason; plain Deny only there.
   const offerWhy = !waiting;
 
@@ -614,6 +704,11 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
         </>
       )}
     </p>
+  ) : builtin?.kind === 'helpers' && builtin.script ? (
+    <>
+      <pre className={`${PRE} text-zinc-300`}>{builtin.script.script}</pre>
+      {builtin.script.rest && <pre className={`${PRE} text-zinc-300`}>{builtin.script.rest}</pre>}
+    </>
   ) : builtin ? (
     'args' in builtin && builtin.args ? <pre className={`${PRE} text-zinc-300`}>{builtin.args}</pre> : <p className="text-meta text-zinc-500">No arguments.</p>
   ) : mcp ? (
@@ -675,6 +770,18 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
               {bot} wants to {what}
             </p>
             {address}
+            {/* Allow starts them at once, and this card may be the only one somebody sees: the cost and what they are for (Mira) */}
+            {helpers && <p className="mt-1 text-meta leading-[18px] text-zinc-400 break-words" data-approval-helpers="">{HELPERS_NOTE}</p>}
+            {builtin?.kind === 'helpers' && builtin.purpose && (
+              <dl className="mt-1" data-approval-facts="">
+                <div className="flex gap-2 text-meta leading-[18px] min-w-0">
+                  <dt className="shrink-0 text-muted">For</dt>
+                  <dd className="min-w-0 text-ink break-words [overflow-wrap:anywhere] line-clamp-2" title={builtin.purpose}>
+                    {builtin.purpose}
+                  </dd>
+                </div>
+              </dl>
+            )}
             {command && (
               <p className="mt-1.5 rounded-md bg-ink/[.04] px-2 py-1 font-mono text-meta leading-[18px] text-zinc-300 truncate" title={command} data-approval-waiting-command="">
                 {command}
@@ -713,6 +820,8 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
     ? keyFacts(mcp.raw).filter(([k]) => !(k === 'name' && step?.name))
     : builtin?.kind === 'file' && builtin.path
       ? [['path', builtin.path]]
+      : builtin?.kind === 'helpers'
+      ? builtin.purpose ? [['For', builtin.purpose]] : []
       : builtin && 'args' in builtin
         ? keyFacts((approval.details?.arguments ?? approval.details?.input) as unknown)
         : [];
@@ -728,7 +837,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
       tabIndex={-1}
       className={`kw-focus my-3 border rounded-xl p-3 sm:p-4 text-zinc-100 max-w-2xl shadow-lg backdrop-blur-sm ${
         waiting ? 'border-sky-500/30 bg-sky-950/20' : 'border-warn/30 bg-warn-soft/20'
-      }`}
+      }${LOW_PHONE_CARD}${shortLine ? LOW_WIDE_CARD : ''}`}
     >
       <div className="flex items-center gap-2.5" data-approval-header="">
         <span
@@ -749,6 +858,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
       <p id={`apc-${approval.id}-s`} className="mt-2.5 text-body leading-6 text-zinc-200 break-words" data-approval-summary="">
         {bot} wants to {what}
       </p>
+      {helpers && <p className="mt-1 text-ui leading-5 text-zinc-400 break-words" data-approval-helpers="">{HELPERS_NOTE}</p>}
       {startedBy && (
         <p role="note" data-started-by className="mt-1 text-meta leading-[18px] text-zinc-400 break-words">
           {startedBy}
@@ -758,7 +868,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
       {(shell || builtin?.kind === 'shell') && (
         <>
           {builtin?.kind === 'shell' && builtin.description && <p className="mt-1 text-ui leading-5 text-zinc-400 break-words">{builtin.description}</p>}
-          <pre className={`${PRE} mt-2 text-zinc-100`} aria-label="Command">
+          <pre className={`${PRE}${LOW_PHONE_COMMAND}${shortLine && grant ? ' kw-names-grant' : ''} mt-2 text-zinc-100`} aria-label="Command">
             {(shell ? shell.command : builtin?.command) || '(empty command)'}
           </pre>
         </>
@@ -830,18 +940,30 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
         </div>
       )}
 
-      {details && <ApprovalDetails phone={phone}>{details}</ApprovalDetails>}
+      {/* A script is long and says little to most people: closed on a wide screen too (Mira) */}
+      {details && <ApprovalDetails phone={helpers || phone}>{details}</ApprovalDetails>}
 
       {/* Lighter approvals part 2: what Always allow covers, said out loud (a phone has no hover for the title). */}
       {offerAlways && grant && (
         <p
-          className="mt-2 text-meta leading-[18px] text-zinc-400 break-words line-clamp-3 sm:line-clamp-2"
+          className={`mt-2 text-meta leading-[18px] text-zinc-400 break-words ${stackWhy ? 'line-clamp-6' : 'line-clamp-3 sm:line-clamp-2'}${shortLine ? ' low:sr-only' : ''}`}
           title={alwaysAllowTitle(botName, grant, grantTeam)}
           data-approval-always-line=""
         >
           Always allow: {grantWho(botName, grantTeam, !grantTeam)} won’t ask again before <GrantWords parts={shortGrantParts(grant)} end="." />
         </p>
       )}
+
+      {/* The widest one there is. Never clamped: how long it lasts and what still asks come last. In a low window
+          (`low`, tailwind.config.js) either line would push the command out of view: only a screen reader and the button's title
+          have it there, and AlwaysShort stands in for it where there is a row to spare. */}
+      {inChat && (
+        <p className="mt-2 text-meta leading-[18px] text-zinc-400 break-words [overflow-wrap:anywhere] low:sr-only" data-approval-always-line="">
+          {inChat.line}
+        </p>
+      )}
+
+      {shortLine && <AlwaysShort grant={grant} />}
 
       {mayAlways && everyTimeNote && (
         <p className="mt-2 text-meta leading-[18px] text-zinc-400 break-words" data-approval-asks-every-time="">
@@ -853,7 +975,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
           screen they sit in one row, right-aligned, with Allow last. Local shell approvals are never
           remembered, a late answer only lets that one call run, and a payment or a turn kwant
           started on its own always asks again, so none of them gets an "always". */}
-      <div data-approval-actions className="mt-3 flex flex-col gap-2 sm:flex-row-reverse sm:flex-wrap sm:items-center sm:justify-start">
+      <div data-approval-actions className={`mt-3 flex flex-col gap-2 sm:flex-row-reverse sm:flex-wrap sm:items-center sm:justify-start${LOW_PHONE_ACTIONS}${shortLine ? LOW_WIDE_ACTIONS : ''}`}>
         <button
           type="button"
           disabled={disabled}
@@ -865,11 +987,12 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
           <span>{waiting ? 'Allow and continue' : 'Allow once'}</span>
         </button>
         {/* 29r: labels never break. On a phone the two share the row in equal halves while both labels fit and
-            the second drops to its own full-width line when they don't (320 px, Away and the Inbox, "Always this
-            session"); no measuring, the wrap does it. From sm up both keep their own width, as before, and a wrapped one fills its line. */}
-        <div data-approval-deny-row="" className="flex flex-wrap gap-2">
-          <button type="button" disabled={disabled} onClick={() => handleDecision('deny')} className={`${SECONDARY} ${ROW_FIT}`}>
-            <X size={14} aria-hidden="true" />
+            the second drops to its own full-width line when they don't (320 px, Away and the Inbox, "Always allow
+            any command"); no measuring, the wrap does it. From sm up both keep their own width, as before, and a wrapped one fills its line.
+            In a low window (a phone's keyboard is open) the lower of the two lines is the one in view: there that is Deny. */}
+        <div data-approval-deny-row="" className="flex flex-wrap gap-2 low:flex-wrap-reverse">
+          <button type="button" disabled={disabled} onClick={() => handleDecision('deny')} className={`${SECONDARY} ${ROW_FIT} low-phone:!px-2 low-narrow:!px-1.5`}>
+            <X size={14} aria-hidden="true" className="low-phone:hidden" />
             <span className="whitespace-nowrap">Deny</span>
           </button>
           {offerAlways && (
@@ -880,7 +1003,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
               title={
                 grant
                   ? alwaysAllowTitle(botName, grant, grantTeam)
-                  : perSession ? 'Allow this tool for this bot in this conversation' : mcp ? `Allow ${appActions(approval)[0] ?? 'this tool'} for this bot in this conversation, also after kwant restarts` : undefined
+                  : inChat ? inChat.line : mcp ? `Allow ${appActions(approval)[0] ?? 'this tool'} for this bot in this conversation, also after kwant restarts` : undefined
               }
               data-approval-always-bot={grant ? '' : undefined}
               // WCAG 2.5.3 (Rigel, Dec 16): the accessible name starts with the visible label, so a voice user saying
@@ -889,16 +1012,18 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
               // B1: a long bot name ("Find SEO Growth Opportunities") must not push the button past the card. A flex item's
               // automatic minimum is its label's width capped by its max width, so with max-w-full it still drops to its own
               // line beside Deny when it doesn't fit, then stops at the row and the label ends in an ellipsis (whole name in
-              // aria-label and the title).
-              className={`${SECONDARY} ${ROW_FIT}${grant ? ' max-w-full' : ''}`}
+              // aria-label and the title). In a low window on a phone it stops short of Deny (59 px and the gap), so the two
+              // share the row whatever the name, and Allow once above them stays in view. In a low window from 640 px wide
+              // it stops at the room its one row has beside the other three.
+              className={`${SECONDARY} ${ROW_FIT} low-phone:!px-2 low-narrow:!px-1.5${grant ? ' max-w-full low-phone:max-w-[calc(100%-4.5rem)] low-wide:max-w-[clamp(14rem,calc(100vw-26.5rem),19rem)]' : ''}`}
             >
-              <CheckCheck size={14} aria-hidden="true" className="shrink-0" />
+              <CheckCheck size={14} aria-hidden="true" className="shrink-0 low-phone:hidden" />
               {grant ? (
                 // Mira, Dec 16: a team name never fits beside "every bot in" at 320 px, and the line above already names
                 // the team, so the visible label says "the team"; aria-label (visible label first) and title keep the team's name.
                 <span className="truncate min-w-0">{grantTeam ? 'Always allow for the team' : `Always allow for ${grantWho(botName, grantTeam)}`}</span>
               ) : (
-                <span className="whitespace-nowrap">{perSession ? 'Always this session' : 'Always allow'}</span>
+                <span className="whitespace-nowrap">{inChat?.button ?? 'Always allow'}</span>
               )}
             </button>
           )}

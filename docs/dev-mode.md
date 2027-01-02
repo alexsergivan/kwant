@@ -475,10 +475,16 @@ kinds, never required:
   approver or a customer's turn, and only the person can answer (`auth::person_only`). A floor kind
   includes `prod_key`, so a production connection follows the same rule.
   - **It covers the step its card names, and only that.** A call runs on it when every other part is
-    one that "Ask only when risky" runs without a card, whatever the bot's setting is: `git add -A &&
-    git commit -m x && git push origin main` runs, the same line with a `curl` that posts something
-    asks (`shell_risk::beyond_steps`). In an app call that runs several actions, each is a
-    production step with an answer, or has an Always allow of its own.
+    one that "Ask only when risky" runs without a card when it stands alone, whatever the bot's setting
+    is: `cd app && git push origin main` runs, the same line with a `curl` that posts something asks
+    (`shell_risk::beyond_steps`). Add, commit and push in one line never gets that far: kwant sends it
+    back, and the bot runs the push as its own command (see the pre-push card below). In an app call
+    that runs several actions, each is a production step with an answer, or has an Always allow of its
+    own.
+  - An answer for pushes to main covers main. A push that names no branch goes by the branch of the
+    folder it runs in, after any `cd`, `-C` or `git switch`; where kwant can't tell that branch (a
+    detached head, `git switch -`, a folder it can't follow, another machine), it asks. So does a push
+    with `--follow-tags`, `--all`, `--branches`, `--mirror` or `--prune`.
   - A step counts as covered only when its kind is one the card names (`kind` or `also`); one the card
     missed asks like any other part. In a database command, or an app's SQL, every statement must be
     the step, and the client may only sign in and run it: no file of statements, no output file.
@@ -488,7 +494,9 @@ kinds, never required:
     lines, `if`, `while`, `!`) asks. So does a step written so that it can run something else, such as `git push
     --receive-pack=…`, a push to an address instead of a remote's name, or `docker compose exec`.
     Over `ssh`, and in an app's own shell, only production steps and words like `cd` and `echo` are
-    fine, because nothing is known about the files there.
+    fine, because nothing is known about the files there. On a connection marked **production** that holds
+    for every command in `command`, `cmd` or `script`, and one in another field named for it (`commands`,
+    `exec`, `argv`, in a shell's tool also `run`, `args` or `input`) asks each time.
   - The card of a call that does more names each other part in an **Also** row of its own, after the
     rows of its production steps: three of them, then how many more. Its last row, **Always
     allow**, says why the button is missing, as it does on a card with several kinds of step. All
@@ -520,11 +528,9 @@ kinds, never required:
   (`composio:<slug>`) can be marked. `GET /api/connections` shows `production` on each one.
 
 Like the payment floor, the classifier (`src/mcp/prod_floor.rs`) is a pure function. It reads only
-the call and the space's Dev mode settings, never anything the bot says about the call. It runs:
-
-- in `BrokerApprover`, which covers claude's own tools (Bash and the rest, through claude's
-  permission prompt) and every MCP tool;
-- in `approve_local_shell_in`, which covers the API drivers' `execute_shell`.
+the call and the space's Dev mode settings, never anything the bot says about the call. It runs
+in `BrokerApprover`, which covers claude's own tools (Bash and the rest, through claude's
+permission prompt) and every MCP tool.
 
 It asks for some things that never reach production, such as `npm run release` in a test repo.
 Compose is only read as a deploy where the space's deploy hint is Docker, or when it runs on
@@ -604,8 +610,8 @@ asks about (a protected branch, a force-push, a deploy remote) gets the floor ca
 card about another step leaves the push to this check. A push with another command before it goes
 back to the bot to be run on its own, before any card.
 
-- **Where it runs:** claude's `Bash` (through kwant's permission prompt), kwant's own
-  `execute_shell` in Local mode, and kwant's own GitHub tools that write files to a branch (above).
+- **Where it runs:** claude's `Bash` (through kwant's permission prompt), and kwant's own GitHub
+  tools that write files to a branch (above).
   A GitHub write must name its branch, and one call makes one write; its card checks the files the
   tool sends as added lines, so semgrep doesn't run on it.
 - **One override, one push.** An override lets exactly one push of that commit go. The next push of
@@ -677,7 +683,7 @@ Rust, Go, C#, C/C++, PHP and Ruby are read with tree-sitter's parsers as Microso
 
 The card sees only what kwant runs or is asked about, so these pushes skip it:
 
-- Shells kwant doesn't see: Codex's own shell, and VM mode.
+- Codex's own shell, which kwant doesn't see.
 - Git aliases (`git -c alias.p=push p`, aliases in a git config), `gh`, `git.exe`,
   `"$(which git)"` and scripts that push.
 - A person's own Claude settings that already allow `git push`: claude doesn't ask kwant then.

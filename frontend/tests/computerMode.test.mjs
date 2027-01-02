@@ -36,7 +36,7 @@ test('parseComputerSettings accepts the contract and rejects anything else', () 
 
 test('unavailableReason uses the server reason, with a fallback', () => {
   assert.equal(m.unavailableReason(settings('local', true, false, { vm: 'Docker is not installed' }), 'vm'), 'Docker is not installed');
-  assert.match(m.unavailableReason(settings('local', true, false), 'vm'), /VM \(browser and built-in shell isolated\) isn't available/);
+  assert.match(m.unavailableReason(settings('local', true, false), 'vm'), /VM \(browser isolated\) isn't available/);
   assert.equal(m.unavailableReason(settings('local'), 'vm'), null);
 });
 
@@ -86,8 +86,8 @@ test('control: both available', () => {
   assert.match(html, /aria-checked="true"[^>]*>.*Local computer/);
   assert.match(html, /Uses your Chrome and your files\.</);
   assert.doesNotMatch(html, /Commands ask/);
-  assert.match(html, /VM \(browser and built-in shell isolated\)/);
-  assert.match(html, /The browser and built-in shell run in Docker containers, away from your files\./);
+  assert.match(html, /VM \(browser isolated\)/);
+  assert.match(html, /The browser runs in a Docker container, away from your files\./);
   assert.match(html, /Claude, Codex and Grok still run on this computer, with their own file and shell tools\./);
   assert.doesNotMatch(html, /VM \(isolated\)/);
   assert.doesNotMatch(html, /disabled=""/);
@@ -103,29 +103,29 @@ test('isolates: parsed from the server, honest default for older servers', () =>
 
 test('VM copy follows what the server says it isolates', () => {
   const now = m.vmCopy(['browser', 'kwnt_shell']);
-  assert.equal(now.label, 'VM (browser and built-in shell isolated)');
+  assert.equal(now.label, 'VM (browser isolated)');
   assert.match(now.note, /Claude, Codex and Grok still run on this computer/);
-  // compose stack: only the browser is isolated, and the card says the built-in shell isn't there
+  // compose stack: only the browser is isolated, and kwant's own shell, which no bot has, is never named
   const browserOnly = m.vmCopy(['browser']);
   assert.equal(browserOnly.label, 'VM (browser isolated)');
   assert.equal(browserOnly.hint, 'The browser runs in a Docker container, away from your files.');
-  assert.match(browserOnly.note, /built-in shell isn't available in this setup/);
-  assert.doesNotMatch(`${browserOnly.label} ${browserOnly.hint}`, /built-in shell/);
+  assert.equal(browserOnly.note, 'Claude, Codex and Grok run where kwant runs, with their own file and shell tools.');
+  for (const c of [now, browserOnly, m.vmCopy(['browser', 'kwnt_shell'], true)]) assert.doesNotMatch(`${c.label} ${c.hint} ${c.note}`, /built-in shell|browser, shell/);
   const bo = render(m.ComputerModeControl, ready(settings('vm', false, true, {}, {}, ['browser'])));
   assert.match(bo, /VM \(browser isolated\)/);
-  assert.doesNotMatch(bo, /browser and built-in shell/);
+  assert.doesNotMatch(bo, /built-in shell/);
   const full = m.vmCopy(['browser', 'kwnt_shell', 'cli_agents']);
   assert.equal(full.label, 'VM (isolated)');
   assert.equal(full.note, null);
   const html = render(m.ComputerModeControl, ready(settings('vm', true, true, {}, {}, ['browser', 'kwnt_shell', 'cli_agents'])));
   assert.match(html, /VM \(isolated\)/);
   assert.doesNotMatch(html, /still run on this computer/);
-  assert.equal(m.modeLabel('vm'), 'VM (browser and built-in shell isolated)');
+  assert.equal(m.modeLabel('vm'), 'VM (browser isolated)');
 });
 
 test('control: one unavailable is disabled and says why', () => {
   const html = render(m.ComputerModeControl, ready(settings('local', true, false, { vm: 'Docker is not installed' })));
-  assert.match(html, /aria-disabled="true"[^>]*disabled=""[^>]*>.*VM \(browser and built-in shell isolated\)/);
+  assert.match(html, /aria-disabled="true"[^>]*disabled=""[^>]*>.*VM \(browser isolated\)/);
   assert.match(html, /Unavailable: Docker is not installed/);
 });
 
@@ -194,19 +194,19 @@ test('chip names the current mode and offers the other one', () => {
   assert.match(vm, /Click to switch to Local computer/);
   const blocked = render(m.ComputerModeChip, ready(settings('local', true, false, { vm: 'Docker is not installed' })));
   assert.match(blocked, /disabled=""/);
-  assert.match(blocked, /VM \(browser and built-in shell isolated\) is unavailable: Docker is not installed/);
+  assert.match(blocked, /VM \(browser isolated\) is unavailable: Docker is not installed/);
 });
 
 test('chipLook: honest tone and words for every state (#1799 in the chip)', () => {
   const vm = m.chipLook(settings('vm'), ready(settings('vm')), 'vm');
-  assert.deepEqual(vm, { tone: 'vm', title: 'Using VM (browser and built-in shell isolated). Click to switch to Local computer.' });
+  assert.deepEqual(vm, { tone: 'vm', title: 'Using VM (browser isolated). Click to switch to Local computer.' });
 
   const local = m.chipLook(settings('local'), ready(settings('local')), 'local');
-  assert.deepEqual(local, { tone: 'local', title: 'Using Local computer. Click to switch to VM (browser and built-in shell isolated).' });
+  assert.deepEqual(local, { tone: 'local', title: 'Using Local computer. Click to switch to VM (browser isolated).' });
 
   const pendingState = m.switchReducer(ready(settings('local')), { type: 'start', mode: 'vm' });
   const pending = m.chipLook(settings('local'), pendingState, 'vm');
-  assert.deepEqual(pending, { tone: 'vm', title: 'Switching to VM (browser and built-in shell isolated)…' });
+  assert.deepEqual(pending, { tone: 'vm', title: 'Switching to VM (browser isolated)…' });
 
   const vmDown = settings('vm', true, false, { vm: LINUX_DOCKER_REASON });
   const unavailable = m.chipLook(vmDown, ready(vmDown), 'vm');
@@ -216,7 +216,7 @@ test('chipLook: honest tone and words for every state (#1799 in the chip)', () =
   const otherDown = settings('vm', true, false, { vm: 'No browser service is set for this container.' });
   const otherReason = m.chipLook(otherDown, ready(otherDown), 'vm');
   assert.equal(otherReason.tone, 'unavailable');
-  assert.equal(otherReason.title, "VM (browser and built-in shell isolated) can't run here: No browser service is set for this container. Click to use Local computer.");
+  assert.equal(otherReason.title, "VM (browser isolated) can't run here: No browser service is set for this container. Click to use Local computer.");
 });
 
 test('chip: the saved default mode that cannot run is drawn neutral, not sky, with the Docker line', () => {

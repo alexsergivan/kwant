@@ -2,10 +2,11 @@
 //! resets, then run once more (the retry never parks again). The scheduler runs due ones; they're
 //! kept in the database, so a restart in between doesn't lose them.
 
-use super::routes::{scope_for, try_kwant_turn, TurnOpts, TurnScope};
+use super::mention_push::Gate;
+use super::routes::{is_team_channel_lead, run_handoffs_boxed, scope_for, try_kwant_turn, TurnOpts, TurnScope};
 use super::AppState;
-use crate::db::models::Kwant;
-use crate::db::parked::{NewParkedTurn, ParkedTurn};
+use crate::db::models::{Kwant, Message};
+use crate::db::parked::{NewParkedTurn, ParkedTurn, ANOTHER, HANDS_NOTHING_ON, RESULTS_TURN};
 use chrono::{DateTime, Utc};
 
 /// The line added to the give-up notice when the turn was parked, with the time on the person's
@@ -69,6 +70,13 @@ fn retry_zone(tz: String) -> String {
     if utc.contains(&tz.trim()) { String::new() } else { tz }
 }
 
+/// What the row of a turn that waits keeps of its options (see `TurnOpts::kept`).
+pub(super) struct Kept {
+    pub(super) delegation_id: Option<String>,
+    /// See [`ParkedTurn::marks`].
+    pub(super) marks: i64,
+}
+
 /// Parks the turn that just hit a usage limit, if it can be retried: not already a retry, a
 /// discussion round, a no-tools turn or one with its own approval options (`no_park`, see
 /// `TurnOpts::no_park`), and in a chat the retry can find again that isn't an outside person's.
@@ -78,10 +86,10 @@ pub(super) async fn park(
     kwant: &Kwant,
     prompt: &str,
     no_park: bool,
-    delegation_id: Option<String>,
+    kept: Kept,
     retry_at: Option<DateTime<Utc>>,
 ) -> Option<String> {
-    park_for(scope, kwant, prompt, no_park, delegation_id, retry_at, USAGE_LIMIT).await
+    park_for(scope, kwant, prompt, no_park, kept, retry_at, USAGE_LIMIT).await
 }
 
 /// Whether a turn that couldn't run may run again by itself, whatever it waits for: it allows that
@@ -103,18 +111,19 @@ pub(super) async fn park_for(
     kwant: &Kwant,
     prompt: &str,
     no_park: bool,
-    delegation_id: Option<String>,
+    kept: Kept,
     retry_at: Option<DateTime<Utc>>,
     reason: &'static str,
 ) -> Option<String> {
     let at = retry_at?;
+    let Kept { delegation_id, marks } = kept;
     if !can_park(scope, kwant, no_park, delegation_id.as_deref()).await {
         return None;
     }
     let row = scope
         .state
         .db
-        .park_turn(&NewParkedTurn {
+        .park_marked(marks, &NewParkedTurn {
             kwant_id: kwant.id.clone(),
             channel_id: scope.channel_id.clone(),
             direct_kwant_id: scope.kwant_id.clone(),
@@ -314,6 +323,8 @@ async fn retry(state: &AppState, p: &ParkedTurn) -> bool {
     let restart = p.reason == RESTART;
     // 0.9.5: a busy-browser retry (see [`super::busy_retry`]); its count rides on the reason
     let busy = super::busy_retry::retries_of(&p.reason);
+    let results = p.marks & RESULTS_TURN != 0;
+    let nothing_on = p.marks & HANDS_NOTHING_ON != 0;
     // A restart's continuation and a busy-browser retry said so in the chat when they were parked
     if !restart && busy.is_none() {
         let text = if budget {
@@ -332,15 +343,98 @@ async fn retry(state: &AppState, p: &ParkedTurn) -> bool {
         retry_prompt(&p.prompt)
     };
     tracing::info!(kwant = %kwant.id, parked = %p.id, reason = %p.reason, "retrying a parked turn");
+    let waited = p.clone();
     tokio::spawn(async move {
         let _job = job;
+        // Read before the run: its own reply isn't part of what was there
+        let msgs = scope.state.db.list_messages(&scope.context_id(&kwant), 100).await.unwrap_or_default();
+        let asked = asked_of(&waited, &msgs);
+        let spoken = spoken_before(&waited, &kwant, &scope.teammates, &msgs);
+        // As after the person's own message: a team lead's push waits for the hand-offs it starts
+        let gate = (!nothing_on && is_team_channel_lead(&scope, &kwant).await).then(Gate::new);
         let mut opts = TurnOpts::default();
+        opts.mention_push = gate.as_ref().map(Gate::slot);
         opts.retried = true;
         opts.resumed_after_restart = restart;
         opts.busy_retries = busy.unwrap_or(0);
-        let _ = try_kwant_turn(&scope, &kwant, prompt, opts).await;
+        // The lead still hears its teammates' results: its `Done:` recaps them, as it would have then
+        opts.lead_resume = results;
+        opts.hands_nothing_on = nothing_on;
+        // One that failed, was stopped or waits again without a reply hands nothing on
+        let Ok(reply) = try_kwant_turn(&scope, &kwant, prompt, opts).await else {
+            return;
+        };
+        // A thread is one bot's own conversation: nobody to hand it on to
+        if scope.thread_id.is_some() || scope.cancel_token.is_cancelled() {
+            return;
+        }
+        // Like any reply in a chat: its @mentions hand work on (a lead's "@Writer, please draft it"
+        // after a wait used to end here, and nobody started)
+        if !nothing_on {
+            let handed = run_handoffs_boxed(&scope, &spoken, &[(kwant.clone(), reply)], &asked).await;
+            if let Some(gate) = gate {
+                gate.handed(handed);
+            }
+            super::asks::consolidate(&scope).await;
+        }
+        super::stage_engine::start_next(&scope, &kwant).await;
     });
     true
+}
+
+/// What was asked in the turn that `waited`, for the hand-offs of its run: the messages it held, as
+/// they were sent, without a turn of kwant's that a budget held with them. Else (only kwant's own) what
+/// the person had asked in the chat by then. A "thanks!" they sent during the wait is neither, so it
+/// doesn't keep the hand-offs from starting.
+fn asked_of(waited: &ParkedTurn, msgs: &[Message]) -> String {
+    let held = held_messages(&waited.prompt);
+    let is_all_of = |text: &str, part: &str| !text.is_empty() && part.strip_prefix(text).is_some_and(|rest| rest.is_empty() || rest.starts_with("\n\n"));
+    let sent = |part: &String| {
+        let m = msgs.iter().rev().find(|m| m.sender_role == "user" && is_all_of(m.text.trim(), part))?;
+        Some(super::delegation::as_asked(m, part.clone()))
+    };
+    let asked: Vec<String> = held.iter().filter_map(sent).collect();
+    if !asked.is_empty() {
+        return asked.join("\n\n");
+    }
+    super::human_steps::asked_besides_steps(until(waited, msgs)).unwrap_or_else(|| held.join("\n\n"))
+}
+
+/// The messages in the prompt of a turn that waited, each without kwant's notes: one, or all that a
+/// budget held.
+fn held_messages(prompt: &str) -> Vec<String> {
+    let (budget, sign_in) = (budget_retry_prompt(""), super::kept_messages::answer_prompt(""));
+    let mut held = request(prompt);
+    while let Some(rest) = held.strip_prefix(&budget).or_else(|| held.strip_prefix(&sign_in)) {
+        held = request(rest);
+    }
+    held.split(&format!("\n\n{ANOTHER}\n\n")).map(without_notes).filter(|part| !part.is_empty()).collect()
+}
+
+/// Who took part in the request of the turn that `waited` before it ran again, `kwant` first: who
+/// wrote in it, and whom `kwant` itself had handed work to. A reply that only credits one of them
+/// ("@Writer wrote it") starts nobody, as when the turn didn't wait. What came after the person's next
+/// message is another request.
+fn spoken_before(waited: &ParkedTurn, kwant: &Kwant, teammates: &[Kwant], msgs: &[Message]) -> Vec<String> {
+    let names: Vec<&str> = teammates.iter().map(|k| k.name.as_str()).collect();
+    let from = until(waited, msgs).iter().rposition(|m| m.sender_role == "user").map_or(0, |i| i + 1);
+    let mut spoken = vec![kwant.id.clone()];
+    for m in msgs[from..].iter().take_while(|m| m.sender_role != "user").filter(|m| m.sender_role == "kwant") {
+        if m.sender_id == kwant.name {
+            spoken.extend(crate::router::handoff_mentions(&m.text, &names).targets.into_iter().map(|i| teammates[i].id.clone()));
+        } else {
+            spoken.extend(teammates.iter().filter(|k| k.name == m.sender_id).map(|k| k.id.clone()));
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    spoken.retain(|id| seen.insert(id.clone()));
+    spoken
+}
+
+/// The messages (oldest first) that were in the chat when the turn began to wait.
+fn until<'a>(waited: &ParkedTurn, msgs: &'a [Message]) -> &'a [Message] {
+    let end = msgs.iter().rposition(|m| m.created_at.is_some_and(|at| at <= waited.created_at)).map_or(0, |i| i + 1);
+    &msgs[..end]
 }
 
 #[cfg(test)]
@@ -395,6 +489,7 @@ mod tests {
             status: "dropped".into(),
             created_at: at,
             reason: reason.into(),
+            marks: 0,
         }
     }
 
@@ -448,6 +543,77 @@ mod tests {
         // A budget hold can carry several messages
         let held = budget_retry_prompt(&format!("Book it\n\n[another message arrived while the bot was paused]\n\n{two}"));
         assert!(answers_it(&held, two) && answers_it(&held, "Book it") && !answers_it(&held, "Something else"));
+    }
+
+    fn bot(name: &str) -> Kwant {
+        serde_json::from_value(serde_json::json!({
+            "id": name.to_lowercase(), "name": name, "title": "Bot", "persona_prompt": "", "avatar_sprite": "architect", "driver_type": "api",
+            "preferred_model": "auto", "temperature": 0.7, "max_tokens": 0, "level": 1, "turns_completed": 0
+        }))
+        .unwrap()
+    }
+
+    /// `(who, text, minutes)`: a message that long after the turn began to wait (before it: negative).
+    fn chat(lines: &[(&str, &str, i64)]) -> Vec<Message> {
+        let line = |(who, text, mins): &(&str, &str, i64)| {
+            let role = match *who {
+                "user" => "user",
+                "kwnt" => "system",
+                _ => "kwant",
+            };
+            let at = waited(USAGE_LIMIT, "").created_at + chrono::Duration::minutes(*mins);
+            serde_json::from_value(serde_json::json!({"id": "m", "sender_role": role, "sender_id": who, "text": text, "tokens_used": 0, "created_at": at})).unwrap()
+        };
+        lines.iter().map(line).collect()
+    }
+
+    #[test]
+    fn a_hand_off_after_a_wait_gets_the_persons_own_words() {
+        let msgs = chat(&[("user", "Plan my week", -2), ("Ann", "⏳ I'll answer then", 0), ("user", "thanks!", 5)]);
+        let asked = |prompt: &str| asked_of(&waited(USAGE_LIMIT, prompt), &msgs);
+        assert_eq!(asked("Plan my week"), "Plan my week", "not the thanks sent since");
+        let routed = format!("Plan my week\n\n{} kwnt picked you for this message.)", crate::drivers::ROUTING_NOTE);
+        assert_eq!(asked(&routed), "Plan my week");
+        let file = "Plan my week\n\n[Attached files]\n- a.pdf (application/pdf, 3 KB) id a1";
+        assert_eq!(asked(file), file, "with the files they sent");
+        let both = "Plan my week\n\n[another message arrived while the bot was paused]\n\nthanks!";
+        assert_eq!(asked(both), "Plan my week\n\nthanks!", "every message a budget held");
+        // A turn kwant started: what the person had asked by then, never kwant's own prompt
+        assert_eq!(asked("Ben finished the task you delegated (“Book it”)."), "Plan my week");
+        assert_eq!(asked("Plan my weekend"), "Plan my week", "only a whole message is theirs");
+        // A budget held a turn of kwant's with their message: only theirs, whichever came first
+        let results = "Ben finished the task you delegated (“Book it”).\n\nCheck each result against what the user asked.";
+        for held in [format!("Plan my week\n\n{ANOTHER}\n\n{results}"), format!("{results}\n\n{ANOTHER}\n\nPlan my week")] {
+            assert_eq!(asked(&budget_retry_prompt(&held)), "Plan my week", "{held}");
+        }
+    }
+
+    #[test]
+    fn an_older_thanks_doesnt_stand_in_for_what_was_asked() {
+        let mut msgs = chat(&[("user", "Build the page", -9), ("user", "thanks!", -5)]);
+        // Held at the budget, and its run was cut off or met a busy browser
+        let step = super::super::busy_retry::Step { tool: "browser_open".into(), args: "{}".into(), sends: false, ..Default::default() };
+        let again = super::super::busy_retry::prompt(&step, &budget_retry_prompt("Build the page"));
+        assert_eq!(asked_of(&waited("browser_busy_1", &again), &msgs), "Build the page");
+        // A bot sent it through the chat API: its words count, framed as that bot's
+        msgs[0].meta = Some(r#"{"sent_by_bot":true,"sent_by_bot_name":"Zoe"}"#.into());
+        let asked = asked_of(&waited(USAGE_LIMIT, "Build the page"), &msgs);
+        assert!(asked.contains("Build the page") && asked != "Build the page", "{asked}");
+    }
+
+    #[test]
+    fn who_took_part_before_the_wait_is_known() {
+        let (ann, all) = (bot("Ann"), [bot("Ann"), bot("Ben"), bot("Cat"), bot("Dan")]);
+        let spoken = |lines: &[(&str, &str, i64)]| spoken_before(&waited(USAGE_LIMIT, "x"), &ann, &all, &chat(lines));
+        assert_eq!(spoken(&[("Ben", "Old news", -9), ("user", "Plan my week", -2), ("kwnt", "@Cat", 0)]), ["ann"]);
+        // Ben reported; Ann's first reply had asked Cat; the person's next message starts nothing over
+        let lines = [("user", "Plan my week", -5), ("Ann", "@Cat please draft it", -4), ("Ben", "Built.", -3), ("user", "thanks!", 5), ("Ben", "Welcome.", 6)];
+        assert_eq!(spoken(&lines), ["ann", "cat", "ben"]);
+        assert_eq!(spoken(&[]), ["ann"]);
+        // Ben answered something else during the wait: he can still be asked for this
+        assert_eq!(spoken(&[("user", "Plan my week", -2), ("user", "@Ben what's the weather?", 60), ("Ben", "Sunny.", 61)]), ["ann"]);
+        // A busy browser's first reply went on at once: who answered it has spoken
+        assert_eq!(spoken(&[("user", "Plan my week", -2), ("Ann", "@Ben please build it", -1), ("Cat", "Drawn.", 1)]), ["ann", "ben", "cat"]);
     }
 
     #[test]

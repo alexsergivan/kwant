@@ -62,7 +62,7 @@ systemctl enable --now kwnt
 The steps are in the README: [VPS in 5 minutes](../README.md#vps-in-5-minutes-docker-compose).
 
 - **Image sizes**, as `docker image ls` counts them: kwnt alone about 0.6 GB; with `KWNT_CLIS=claude,codex,grok` 2.2 GB (the CLIs add about 1.6 GB, so they are off by default). Laya 3.2 GB, the browser 1.2 GB. Idle RAM: Laya about 1.7–2.3 GB, the browser about 0.5 GB, kwnt about 77 MB.
-- **kwant's own `execute_shell` tool** runs in per-team Docker containers, so it isn't available inside this stack: that would need the host's Docker socket, which is root on the host. The CLIs' own shell tools work inside the kwnt container.
+- **Shell commands:** the CLIs' own shell tools work inside the kwnt container.
 - **Upgrading from an older image:** kwnt now runs as uid 10001, not root. If it says `/data isn't writable`, run once: `docker compose run --rm -u root kwnt chown -R 10001:10001 /data`.
 
 ## Render, Railway, CasaOS, Umbrel and Coolify

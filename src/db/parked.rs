@@ -27,7 +27,22 @@ pub struct ParkedTurn {
     /// sign-in with a status of their own (see [`super::kept_messages`]).
     #[sqlx(default)]
     pub reason: String,
+    /// What its retry must still know of the turn, as bits: [`RESULTS_TURN`], [`HANDS_NOTHING_ON`].
+    /// 0: nothing, or a row from an older kwnt.
+    #[serde(skip)]
+    #[sqlx(default)]
+    pub marks: i64,
 }
+
+/// The turn is the lead hearing its hand-offs' results (`server::routes::TurnOpts::lead_resume`).
+pub const RESULTS_TURN: i64 = 1;
+
+/// The @mentions in the turn's reply start nobody: it only follows up a reply that was handed on
+/// already, or is one nobody hands on (`server::routes::TurnOpts::marks`). 2 is kept free.
+pub const HANDS_NOTHING_ON: i64 = 4;
+
+/// Stands between the messages one budget hold keeps.
+pub const ANOTHER: &str = "[another message arrived while the bot was paused]";
 
 /// A held prompt never grows past this; the oldest part goes first.
 const MAX_HELD_PROMPT: usize = 64 * 1024;
@@ -63,7 +78,7 @@ fn appended(held: &str, more: &str) -> String {
     if let Some(answer) = held.strip_prefix(LATE_ANSWER) {
         return format!("{LATE_ANSWER}{}", appended(answer, more));
     }
-    joined(held, "[another message arrived while the bot was paused]", more)
+    joined(held, ANOTHER, more)
 }
 
 /// `held`, the line `note` and `more`, kept under [`MAX_HELD_PROMPT`] by dropping the oldest part.
@@ -102,6 +117,8 @@ impl Database {
             "CREATE INDEX IF NOT EXISTS parked_turns_due ON parked_turns (status, retry_at)",
             // A delegation restarted after a kwnt restart is restarted only once
             "ALTER TABLE delegations ADD COLUMN retries INTEGER NOT NULL DEFAULT 0",
+            // held-results-turn-keeps-its-mark: see `ParkedTurn::marks`
+            "ALTER TABLE parked_turns ADD COLUMN marks INTEGER NOT NULL DEFAULT 0",
         ] {
             let _ = sqlx::query(stmt).execute(&self.pool).await;
         }
@@ -124,9 +141,16 @@ impl Database {
         Ok(n > 0)
     }
 
-    /// Parks a turn; `None` when one is already waiting for that bot in that chat (it keeps its
-    /// time, so a chat gets at most one retry however many messages hit the limit).
+    /// [`Database::park_marked`] for a turn without marks.
     pub async fn park_turn(&self, t: &NewParkedTurn) -> Result<Option<ParkedTurn>, DbError> {
+        self.park_marked(0, t).await
+    }
+
+    /// Parks a turn; `None` when one is already waiting for that bot in that chat (it keeps its
+    /// time, so a chat gets at most one retry however many messages hit the limit). `marks`: see
+    /// [`ParkedTurn::marks`]. A turn that answers several messages keeps only the marks all of them
+    /// had: a `Done:` to the person's own message counts, whatever is held with it.
+    pub async fn park_marked(&self, marks: i64, t: &NewParkedTurn) -> Result<Option<ParkedTurn>, DbError> {
         let mut tx = self.begin_write().await?;
         let waiting: Option<(String, String, String, DateTime<Utc>)> = sqlx::query_as(&format!(
             "SELECT id, prompt, reason, retry_at FROM parked_turns WHERE status = 'pending' AND {SAME_CHAT}"
@@ -145,9 +169,10 @@ impl Database {
                 sqlx::query("UPDATE parked_turns SET prompt = ? WHERE id = ?").bind(appended(&prompt, &t.prompt)).bind(&id).execute(&mut *tx).await?;
                 tx.commit().await?;
             } else if t.reason == "bot_budget" {
-                sqlx::query("UPDATE parked_turns SET prompt = ?, reason = 'bot_budget', retry_at = ? WHERE id = ?")
+                sqlx::query("UPDATE parked_turns SET prompt = ?, reason = 'bot_budget', retry_at = ?, marks = marks & ? WHERE id = ?")
                     .bind(appended(&prompt, &t.prompt))
                     .bind(if reason == "bot_budget" { retry_at } else { retry_at.max(t.retry_at) })
+                    .bind(marks)
                     .bind(&id)
                     .execute(&mut *tx)
                     .await?;
@@ -158,8 +183,8 @@ impl Database {
             return Ok(None);
         }
         let row = sqlx::query_as::<_, ParkedTurn>(
-            "INSERT INTO parked_turns (id, kwant_id, channel_id, direct_kwant_id, thread_id, delegation_id, depth, prompt, retry_at, status, created_at, reason) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?) RETURNING *",
+            "INSERT INTO parked_turns (id, kwant_id, channel_id, direct_kwant_id, thread_id, delegation_id, depth, prompt, retry_at, status, created_at, reason, marks) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?) RETURNING *",
         )
         .bind(Uuid::new_v4().to_string())
         .bind(&t.kwant_id)
@@ -172,6 +197,7 @@ impl Database {
         .bind(t.retry_at)
         .bind(Utc::now())
         .bind(t.reason)
+        .bind(marks)
         .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -314,6 +340,65 @@ impl Database {
         .await?)
     }
 
+    /// The chats (channel, thread or bot ids) with work that is under way or goes on by itself or
+    /// when the person answers: a running, parked or kept turn, a hand-off and the chat that waits
+    /// for it, an open question, step, reminder, approval card or app suggestion, a mission's task
+    /// that is due and a task that waits for its check or its next try. A try that has begun is a
+    /// turn or a due task itself; it stays 'running' while its task lies in review, so it doesn't
+    /// count. A chat that such a chat handed work to counts too when that ended after
+    /// `handed_in_since`: its files are read next.
+    pub async fn chats_with_open_work(&self, handed_in_since: DateTime<Utc>) -> Result<std::collections::HashSet<String>, DbError> {
+        let ids: Vec<String> = sqlx::query_scalar(
+            "WITH RECURSIVE open(a, b, c) AS (
+                SELECT COALESCE(channel_id, thread_id, direct_kwant_id, kwant_id), thread_id, direct_kwant_id FROM running_turns
+                UNION ALL SELECT channel_id, thread_id, direct_kwant_id FROM parked_turns WHERE status NOT IN ('done', 'dropped')
+                UNION ALL SELECT channel_id, thread_id, direct_kwant_id FROM questions WHERE status = 'open'
+                UNION ALL SELECT channel_id, thread_id, direct_kwant_id FROM human_steps WHERE status = 'open'
+                UNION ALL SELECT channel_id, thread_id, direct_kwant_id FROM waiting_on_person WHERE status <> 'closed'
+                UNION ALL SELECT channel_id, thread_id, direct_kwant_id FROM mcp_suggestions WHERE status IN ('pending', 'installing')
+                UNION ALL SELECT json_extract(resume, '$.channel_id'), json_extract(resume, '$.thread_id'), json_extract(resume, '$.direct_kwant_id')
+                    FROM approvals WHERE status IN ('pending', 'waiting') AND json_valid(resume)
+                UNION ALL SELECT origin_channel_id, origin_thread_id, origin_kwant_id FROM delegations WHERE status IN ('queued', 'running')
+                UNION ALL SELECT thread_id, NULL, NULL FROM delegations WHERE status IN ('queued', 'running')
+                UNION ALL SELECT COALESCE(m.channel_id, t.channel_id), COALESCE(m.thread_id, t.thread_id),
+                    COALESCE(t.owner_kwant_id, t.suggested_kwant_id, m.lead_kwant_id, t.direct_kwant_id)
+                    FROM tasks t LEFT JOIN missions m ON m.id = t.mission_id
+                    WHERE (m.status = 'active' AND t.state IN ('ready', 'working'))
+                       OR (t.state = 'review' AND t.id IN (SELECT task_id FROM outcome_checks WHERE status IN ('running', 'waiting')))
+                       OR t.id IN (SELECT task_id FROM autofix_attempts WHERE status = 'scheduled')
+             ),
+             chats(id) AS (
+                SELECT a FROM open WHERE a IS NOT NULL UNION SELECT b FROM open WHERE b IS NOT NULL UNION SELECT c FROM open WHERE c IS NOT NULL
+                UNION SELECT d.thread_id FROM chats JOIN delegations d ON chats.id IN (d.origin_channel_id, d.origin_thread_id, d.origin_kwant_id)
+                    WHERE d.ended_at > ?
+             )
+             SELECT id FROM chats",
+        )
+        .bind(handed_in_since)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(ids.into_iter().collect())
+    }
+
+    /// Whether a turn of `chat` (a channel, thread or bot id) that a restart cut off is about to go
+    /// on: a reply that waits to, or was claimed ([`Self::take_due_parked`]) and has no job yet, or a
+    /// hand-off that [`Self::restart_open_delegations`] starts again. A turn that waits for a limit
+    /// isn't one: that can take days. Only right after a start: a line nobody could update, on a full
+    /// disk, says so for good.
+    pub async fn chat_goes_on(&self, chat: &str) -> Result<bool, DbError> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS (
+                SELECT 1 FROM parked_turns
+                    WHERE COALESCE(channel_id, thread_id, direct_kwant_id, kwant_id) = ?1 AND status IN ('pending', 'running') AND reason = 'restart'
+                UNION ALL SELECT 1 FROM delegations d
+                    WHERE d.thread_id = ?1 AND d.status IN ('queued', 'running') AND d.after_delegation_id IS NULL
+                    AND NOT EXISTS (SELECT 1 FROM parked_turns p WHERE p.delegation_id = d.id AND p.status = 'pending'))",
+        )
+        .bind(chat)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
     pub async fn list_parked(&self) -> Result<Vec<ParkedTurn>, DbError> {
         Ok(sqlx::query_as::<_, ParkedTurn>("SELECT * FROM parked_turns ORDER BY created_at").fetch_all(&self.pool).await?)
     }
@@ -335,6 +420,43 @@ mod tests {
             retry_at,
             reason,
         }
+    }
+
+    /// A held turn that answers the person's own message too isn't a results turn any more; a row an
+    /// older kwnt wrote isn't one either. What waits keeps its mark over a restart.
+    #[tokio::test]
+    async fn a_held_turn_is_a_results_turn_only_when_all_it_answers_was() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::init(tmp.path()).await.unwrap();
+        let back = Utc::now() + chrono::Duration::hours(1);
+        let (results, own) = (RESULTS_TURN, 0);
+        for (chat, held, marks) in [
+            ("one", vec![("usage_limit", results)], results),
+            ("own", vec![("usage_limit", own)], own),
+            ("both", vec![("bot_budget", results), ("bot_budget", results)], results),
+            ("person-second", vec![("bot_budget", results), ("bot_budget", own)], own),
+            ("person-first", vec![("bot_budget", own), ("bot_budget", results)], own),
+            ("limit-then-budget", vec![("usage_limit", results), ("bot_budget", own)], own),
+            // The second one isn't kept: the retry runs the first
+            ("limit-twice", vec![("usage_limit", results), ("usage_limit", own)], results),
+        ] {
+            for (reason, marks) in held {
+                db.park_marked(marks, &turn("lead", chat, back, reason)).await.unwrap();
+            }
+            let rows = db.list_parked().await.unwrap();
+            let row: Vec<i64> = rows.iter().filter(|p| p.thread_id.as_deref() == Some(chat)).map(|p| p.marks).collect();
+            assert_eq!(row, [marks], "{chat}");
+        }
+        sqlx::query("INSERT INTO parked_turns (id, kwant_id, thread_id, prompt, retry_at, created_at) VALUES ('old', 'lead', 'old', 'hi', ?1, ?1)")
+            .bind(back)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        drop(db);
+        let db = Database::init(tmp.path()).await.unwrap();
+        let due = db.take_due_parked(back).await.unwrap();
+        let marked: Vec<&str> = due.iter().filter(|p| p.marks == RESULTS_TURN).filter_map(|p| p.thread_id.as_deref()).collect();
+        assert_eq!((due.len(), marked), (8, vec!["one", "both", "limit-twice"]));
     }
 
     #[tokio::test]

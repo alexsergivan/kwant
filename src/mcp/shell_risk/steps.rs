@@ -10,13 +10,21 @@
 
 use super::*;
 use crate::mcp::prod_floor::only_destroys;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 /// Whether one program with its arguments (quotes removed) is a production step by itself: `None`
-/// when it isn't, `Ok` when its kind is one the card names, else its own card's sentence. The
-/// second argument says it runs on another machine. Called for each program in order, so it can
-/// follow a `git switch`.
-pub type Floored = dyn Fn(&[&str], bool) -> Option<Result<(), String>>;
+/// when it isn't, `Ok` when its kind is one the card names, else its own card's sentence. Called for
+/// each program in order, so it can follow a `git switch`.
+pub type Floored = dyn Fn(&[&str], Runs) -> Option<Result<(), String>>;
+
+/// Where a program runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Runs<'a> {
+    /// On this computer, in this folder; `None` after a `cd` kwant can't follow.
+    Here(Option<&'a Path>),
+    /// On another machine.
+    Elsewhere,
+}
 
 /// Why a command whose parts can't be told apart isn't covered.
 pub const UNREADABLE: &str = "kwant can't read every part of this command, so it may do more than this card says";
@@ -31,6 +39,11 @@ pub(super) struct Steps {
     /// The ones that stand for longer: set by a command before it (`export NODE_ENV=production`) or
     /// for the shell around it (`NODE_ENV=production bash -c '…'`).
     kept: RefCell<Vec<String>>,
+    /// A `cd` went where kwant can't follow, so [`Ctx::cwd`] isn't the folder anymore.
+    lost: Cell<bool>,
+    /// Which reading of the line this is, and which others it needs.
+    pub(super) reading: Reading,
+    pub(super) needs: Cell<Needs>,
 }
 
 /// A part that asks: noted when the parts are being listed (and the walk goes on, so that every
@@ -56,9 +69,12 @@ pub fn beyond_steps(command: &str, places: &Places, light: bool, floored: &dyn F
 /// [`beyond_steps`] with the host name lookup and the system supplied (tests).
 fn beyond_with(command: &str, places: &Places, light: bool, floored: &dyn Fn() -> Box<Floored>, resolve: &Resolver, windows: bool) -> Vec<String> {
     let read = |judge: &dyn Fn(&Steps) -> Verdict| {
-        let steps = Steps::new(floored());
-        let judged = judge(&steps);
-        let _ = noted(judged, Some(&steps));
+        let mut steps = Steps::new(floored());
+        let _ = noted(judge(&steps), Some(&steps));
+        for reading in steps.needs.get().readings() {
+            steps = Steps { reading, also: steps.also, ..Steps::new(floored()) };
+            let _ = noted(judge(&steps), Some(&steps));
+        }
         steps.also.into_inner()
     };
     let strict = read(&|s| match lex(command) {
@@ -83,6 +99,9 @@ pub fn remote_beyond(command: &str, floored: Box<Floored>) -> Vec<String> {
 /// Words of the shell's own that a command follows: read as a program's name, they would hide it.
 const KEYWORDS: &[&str] = &["!", "if", "then", "elif", "else", "fi", "while", "until", "do", "done", "for", "case", "esac", "select", "function", "coproc"];
 
+/// Words whose `NAME=value` stands for the commands after it too.
+const KEEPS: &[&str] = &["export", "declare", "typeset", "readonly", "local"];
+
 /// What a remote command may do around its step.
 const REMOTE_QUIET: &[&str] = &["cd", "echo", "true", ":", "pwd", "sleep", "set"];
 
@@ -99,7 +118,7 @@ const RUNS_MORE: &[&str] = &["ssh", "scp", "exec", "run", "shell", "console", "a
 
 impl Steps {
     fn new(floored: Box<Floored>) -> Self {
-        Steps { floored, also: RefCell::default(), set: RefCell::default(), kept: RefCell::default() }
+        Steps { floored, also: RefCell::default(), set: RefCell::default(), kept: RefCell::default(), lost: Cell::new(false), reading: Reading::default(), needs: Cell::default() }
     }
 
     fn note(&self, why: String) {
@@ -113,11 +132,25 @@ impl Steps {
     pub(super) fn sets(&self, words: &[Word]) {
         let set: Vec<String> = words.iter().map(|w| w.text.clone()).take_while(|t| assignment(t).is_some()).collect();
         // Alone, or after one of these words, they stand for the commands after it too
-        let keeps = set.len() == words.len() || words.first().is_some_and(|w| matches!(w.text.as_str(), "export" | "declare" | "typeset" | "readonly" | "local"));
-        if keeps {
-            self.kept.borrow_mut().extend(words.iter().filter(|w| assignment(&w.text).is_some()).map(|w| w.text.clone()));
+        if set.len() == words.len() || words.first().is_some_and(|w| KEEPS.contains(&w.text.as_str())) {
+            self.keep(words);
         }
         *self.set.borrow_mut() = set;
+    }
+
+    fn keep(&self, words: &[Word]) {
+        self.kept.borrow_mut().extend(words.iter().filter(|w| assignment(&w.text).is_some()).map(|w| w.text.clone()));
+    }
+
+    /// A plain `cd` was followed to its folder. Not when the shell may look for it elsewhere, or when
+    /// the folder it starts from wasn't known (`before`).
+    pub(super) fn followed(&self, before: bool) {
+        let elsewhere = self.kept.borrow().iter().chain(self.set.borrow().iter()).any(|s| s.starts_with("CDPATH="));
+        self.lost.set(before || elsewhere);
+    }
+
+    pub(super) fn lost(&self) -> bool {
+        self.lost.get()
     }
 
     /// Reads the text of a `bash -c`: what is set for that shell stands for all of it, and what is
@@ -136,16 +169,27 @@ impl Steps {
         self.step(words, Some(ctx))
     }
 
+    fn runs<'c>(&self, ctx: Option<&'c Ctx>) -> Runs<'c> {
+        ctx.map_or(Runs::Elsewhere, |c| Runs::Here((!self.lost.get()).then_some(c.cwd.as_path())))
+    }
+
     /// `ctx`: where it runs on this computer; none on another machine.
     fn step(&self, words: &[Word], ctx: Option<&Ctx>) -> Result<bool, String> {
         let text: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
         let remote = ctx.is_none();
-        // Always asked, also for what turns out harmless: `git switch main` moves the next push
-        if text.first() == Some(&"env") {
-            self.set.borrow_mut().extend(text.iter().filter(|t| assignment(t).is_some()).map(|t| t.to_string()));
+        // A `cd` too starts where the line is, which may be where it stays
+        let runs = self.runs(ctx);
+        // By its path too, and behind another program (`command export NAME=value`)
+        match text.first().map(|t| t.rsplit('/').next().unwrap_or(t)) {
+            Some("env") => self.set.borrow_mut().extend(text.iter().filter(|t| assignment(t).is_some()).map(|t| t.to_string())),
+            Some(name) if KEEPS.contains(&name) => self.keep(words),
+            // Until `simple_command` has followed it
+            Some("cd" | "pushd" | "popd") => self.lost.set(true),
+            _ => {}
         }
         let set = [self.kept.borrow().clone(), self.set.borrow().clone()].concat();
-        let floored = (self.floored)(&[&set.iter().map(String::as_str).collect::<Vec<_>>()[..], &text[..]].concat(), remote).transpose()?.is_some();
+        // Always asked, also for what turns out harmless: `git switch main` moves the next push
+        let floored = (self.floored)(&[&set.iter().map(String::as_str).collect::<Vec<_>>()[..], &text[..]].concat(), runs).transpose()?.is_some();
         let Some((cmd, args)) = words.split_first() else { return Ok(false) };
         if KEYWORDS.contains(&cmd.text.as_str()) {
             return Err(UNREADABLE.into());
@@ -199,7 +243,9 @@ impl Steps {
         if args.get(i).is_none_or(|a| a.text != "push") {
             return Ok(false);
         }
-        let (mut flags, mut names): (Vec<&str>, Vec<&str>) = (vec!["git", "push"], Vec::new());
+        // With its `-C`s: each branch is asked about in the folder the push runs in
+        let mut flags: Vec<&str> = ["git"].into_iter().chain(args[..=i].iter().map(|a| a.text.as_str())).collect();
+        let mut names: Vec<&str> = Vec::new();
         for a in &args[i + 1..] {
             let t = a.text.as_str();
             if a.glob || a.tilde {
@@ -220,12 +266,19 @@ impl Steps {
             }
             flags.push(t);
         }
+        // More than the branch on the card: every branch, or its tags (a step the card has to name)
+        if flags.iter().any(|f| matches!(*f, "--all" | "--branches" | "--mirror" | "--prune")) {
+            return Err(UNREADABLE.into());
+        }
+        if flags.contains(&"--follow-tags") {
+            (self.floored)(&["git", "push", "--tags"], self.runs(ctx)).transpose()?;
+        }
         let Some((remote, refs)) = names.split_first() else { return Ok(true) };
         let plain = !remote.starts_with('.') && remote.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
         // `--tags` beside a branch is a second step, as a tag's name is
         flags.retain(|f| *f != "--tags");
         for r in refs {
-            if (self.floored)(&[&flags[..], &[*remote, *r]].concat(), ctx.is_none()).transpose()?.is_none() {
+            if (self.floored)(&[&flags[..], &[*remote, *r]].concat(), self.runs(ctx)).transpose()?.is_none() {
                 return Ok(false);
             }
         }
@@ -238,7 +291,7 @@ impl Steps {
         let mut any = false;
         for target in args.iter().filter(|a| !a.text.starts_with('-')) {
             let words: Vec<&str> = [name].into_iter().chain(flags.iter().map(|f| f.text.as_str())).chain([target.text.as_str()]).collect();
-            if matches!((self.floored)(&words, ctx.is_none()), Some(Ok(()))) {
+            if matches!((self.floored)(&words, self.runs(ctx)), Some(Ok(()))) {
                 any = true;
                 continue;
             }
@@ -481,14 +534,17 @@ mod tests {
 
     /// As for a card that names these kinds of step.
     fn finder(named: &[FloorKind]) -> Box<Floored> {
-        finder_at(named, &[None])
+        finder_at("", named, &[None])
     }
 
-    /// The same with the branches of the folders a push may run in, the bot's own first.
-    fn finder_at(named: &[FloorKind], heads: &[Option<&str>]) -> Box<Floored> {
+    /// The same for `command`, with the branches of the folders a push may run in: the bot's own first,
+    /// then the one of `app` in it (the same repository when there is none).
+    fn finder_at(command: &str, named: &[FloorKind], heads: &[Option<&str>]) -> Box<Floored> {
         let heads: Vec<Option<String>> = heads.iter().map(|h| h.map(String::from)).collect();
         let ctx = DevCtx { branch: "main".into(), head_branch: heads[0].clone(), ..DevCtx::default() };
-        prod_floor::step_finder(ctx, heads, true, named.to_vec())
+        let (own, app) = (heads[0].clone(), heads[heads.len() - 1].clone());
+        let branch_at = move |dir: &Path| if dir.components().any(|c| c.as_os_str() == "app") { app.clone() } else { own.clone() };
+        prod_floor::step_finder(ctx, heads, true, named.to_vec(), prod_floor::chained(command), branch_at)
     }
 
     fn beyond(command: &str, light: bool) -> Vec<String> {
@@ -504,7 +560,7 @@ mod tests {
         let folder = dir.path().canonicalize().unwrap();
         std::fs::create_dir_all(folder.join("app/data")).unwrap();
         let no_lookup = |_: &str, _: u16| None;
-        beyond_with(command, &Places::around(&folder), light, &|| finder_at(named, heads), &no_lookup, false)
+        beyond_with(command, &Places::around(&folder), light, &|| finder_at(command, named, heads), &no_lookup, false)
     }
 
     /// The line bots write all day stays one step, in both shells.
@@ -615,6 +671,83 @@ mod tests {
         }
     }
 
+    /// What stands beside the step is judged as if it stood alone, by all the rules of "Ask only when
+    /// risky".
+    #[test]
+    fn what_stands_beside_a_step_asks_as_it_does_alone() {
+        let push = "git push origin main";
+        for other in [
+            "gem update",
+            "gem update --system",
+            "env gem update",
+            "caffeinate gem update",
+            "npm install --location=global typescript",
+            "cargo binstall ripgrep",
+            "go run example.com/x@latest",
+            "easy_install flask",
+            "mariadb -e 'select 1'",
+            "curl -H 'Token: abc' https://example.com",
+            "unlink /etc/lab-note",
+            "bash -c 'gem update'",
+        ] {
+            for command in [format!("{push} && {other}"), format!("{other} && {push}"), format!("cd app && {push}; {other}"), format!("bash -c '{push}' && {other}")] {
+                for light in [true, false] {
+                    assert!(!beyond(&command, light).is_empty(), "{command} (light: {light})");
+                }
+            }
+        }
+        for other in ["npm test", "gem list", "git add -A && git commit -m 'a; b'", "cd app && npm run build && cd ..", "NODE_ENV=test npm run build"] {
+            assert_eq!(beyond(&format!("{other} && {push}"), true), Vec::<String>::new(), "{other}");
+        }
+    }
+
+    /// git takes a switch in many spellings, and each moves the push after it.
+    #[test]
+    fn every_spelling_of_a_switch_moves_the_next_push() {
+        for switch in [
+            "git checkout -bnext", "git checkout -Bnext", "git checkout -qbnext", "git checkout -tb next", "git checkout --orphan=next", "git checkout --orph next",
+            "git switch -cnext", "git switch -Cnext", "git switch -qcnext", "git switch --create=next", "git switch --cre next", "git switch --force-create=next",
+            "git switch --force-c next", "git switch --orphan=next",
+            // Where these go isn't in the line
+            "git switch -", "git switch --detach", "git switch --det", "git switch -d", "git checkout --detach", "git checkout -d", "git checkout -", "git checkout HEAD~1",
+            "git checkout -t origin/next", "git checkout next --",
+            // These may switch nothing
+            "git checkout -p main", "git checkout --pat main", "git switch --help main", "git --version switch main",
+            // Not a switch, and the branch in front is another one after it
+            "git branch --mov next", "git branch --set-upstream-to=origin/next", "git worktree add app next",
+        ] {
+            for command in [format!("{switch} && git push"), format!("git push && {switch} && git push -u origin HEAD"), format!("{switch} && cd app && git push")] {
+                for light in [true, false] {
+                    assert!(!beyond_at(&command, light, ALL, &[Some("main")]).is_empty(), "{command} (light: {light})");
+                }
+            }
+        }
+        for command in ["git switch -q main && git push", "git checkout -qB main && git push", "git switch --create=main && git push", "git switch - && git switch main && git push", "git switch -cnext && git push origin main"] {
+            assert_eq!(beyond_at(command, true, ALL, &[Some("next")]), Vec::<String>::new(), "{command}");
+        }
+        // What follows the last push moves none, so the bot's own folder needs no branch
+        for after in [" 2>&1", " 2>&1 | tail -5", "; echo done", "; echo \"pushed\"", " || echo 'not pushed'", " & cd app"] {
+            assert_eq!(beyond_at(&format!("cd app && git push{after}"), true, ALL, &[None, Some("main")]), Vec::<String>::new(), "{after}");
+        }
+        for after in ["; cd ..; git push", "; cd ..; git pu\"sh\"", "; cd ..; git pu\\\nsh", "; P=push; cd ..; git $P", "; cd ..; git pu{sh,}"] {
+            assert!(!beyond_at(&format!("cd app && git push{after}"), true, ALL, &[None, Some("main")]).is_empty(), "{after}");
+        }
+        // Only when the switch worked
+        assert!(!beyond_at("git switch main; git push", true, ALL, &[Some("next")]).is_empty());
+        // A shell of its own that went to another folder
+        assert!(!beyond_at("bash -c 'cd app && git switch main' && git push", true, ALL, &[Some("next"), Some("next")]).is_empty());
+        assert!(!beyond_at("cd app && bash -c 'git push'", true, ALL, &[Some("main"), Some("next")]).is_empty());
+    }
+
+    /// The answer for main covers main: no tags, and not every branch.
+    #[test]
+    fn a_push_of_more_than_its_branch_is_not_covered() {
+        for command in ["git push --follow-tags origin main", "git push --follow-tags", "git push --all", "git push --branches origin", "git push --mirror", "git push origin main; git push --all"] {
+            assert!(!beyond_at(command, true, &[FloorKind::PushMain, FloorKind::ForcePush], &[Some("main")]).is_empty(), "{command}");
+        }
+        assert_eq!(beyond_named("git push --follow-tags origin main", true, &[FloorKind::PushMain]), ["git push --tags pushes tags, which can start a release"]);
+    }
+
     /// A step that can carry another command, or goes to an address, isn't covered.
     #[test]
     fn a_step_that_can_run_something_else_is_not_covered() {
@@ -655,6 +788,9 @@ mod tests {
             ("env RAILS_ENV=production sh -c 'cd app && rails db:migrate'", "migrat"),
             ("export DJANGO_ENV=production && python manage.py migrate", "migrat"),
             ("bash -c 'export DJANGO_ENV=production; python manage.py migrate'", "migrat"),
+            ("/usr/bin/env DJANGO_ENV=production python manage.py migrate", "migrat"),
+            ("command export DJANGO_ENV=production && python manage.py migrate", "migrat"),
+            ("CI=1 export DJANGO_ENV=production && python manage.py migrate", "migrat"),
             ("lftp 2>&1 -e 'mirror -R dist /www; quit' ftp.example.com", "lftp sends files"),
             ("r'm' -rf app/data", "app/data"),
             ("kubectl 2>/dev/null delete ns prod", "kubectl delete"),
@@ -748,11 +884,57 @@ mod tests {
         for command in ["git push origin main", "cd /srv/app && git push origin main 2>/dev/null; echo done"] {
             assert_eq!(remote_beyond(command, finder(ALL)), Vec::<String>::new(), "{command}");
         }
-        for command in ["git push origin main && curl https://example.com", "cat notes.txt; git push origin main", "git push origin main && $X", "gh release create v1 /etc/notes"] {
+        for command in ["git push origin main && curl https://example.com", "cat notes.txt; git push origin main", "git push origin main && $X", "gh release create v1 /etc/notes", "cd /srv/app && git push"] {
             assert!(!remote_beyond(command, finder(ALL)).is_empty(), "{command}");
         }
         // Named by its program, never by a value in front of it; and by its kind
         assert_eq!(remote_beyond("TOKEN=abc123 ./x.sh; git push origin main", finder(ALL)), ["`./x.sh` runs on another computer"]);
         assert_eq!(remote_beyond("git push origin main; docker compose up -d", finder(&[FloorKind::PushMain])).len(), 1);
+    }
+
+    /// An answer for `git push` to a branch is for `git`: the same step under another name asks by itself.
+    #[test]
+    fn a_step_under_another_name_asks_by_itself() {
+        for command in ["git.exe push origin main", "GIT push origin main", "/usr/bin/git.exe push origin main", "rm.exe -rf /srv/app/data", "FLY deploy", "git.exe switch main && git push"] {
+            for light in [true, false] {
+                assert!(!beyond_at(command, light, ALL, &[Some("next")]).is_empty(), "{command} (light: {light})");
+            }
+        }
+    }
+
+    /// What runs beside a covered step is judged from where the shell is.
+    #[test]
+    fn a_delete_after_a_cd_in_the_background_is_not_covered() {
+        for light in [true, false] {
+            for line in ["cd app & rm -rf ../x; git push origin main", "cd app | rm -rf ../x; git push origin main", "cd app || rm -rf ../x; git push origin main"] {
+                assert_eq!(beyond(line, light).len(), 1, "{line} (light: {light})");
+            }
+            // The second reading starts over: the switch after the push doesn't count for it
+            for line in ["cd app && rm -rf ../x; git push origin main", "cd app & git push origin main", "cd app & git push; git switch next"] {
+                assert_eq!(beyond_at(line, light, ALL, &[Some("main")]), Vec::<String>::new(), "{line} (light: {light})");
+            }
+        }
+    }
+    /// The second reading keeps the rows of the first: only from where the `cd` leads is this delete outside.
+    #[test]
+    fn a_row_of_the_first_reading_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ann, shared) = (dir.path().join("bot-workspaces/ann"), dir.path().join("workspace"));
+        [&ann, &shared].into_iter().for_each(|d| std::fs::create_dir_all(d).unwrap());
+        let places = Places::around(&ann.canonicalize().unwrap());
+        let rows = |line: &str| beyond_with(line, &places, true, &|| finder(ALL), &|_: &str, _: u16| None, false);
+        assert_eq!(rows("rm -rf build; git push origin main"), Vec::<String>::new());
+        assert_eq!(rows("cd ../../workspace & rm -rf build; git push origin main").len(), 1);
+    }
+
+    #[test]
+    fn a_delete_after_a_cd_behind_command_is_not_covered() {
+        for light in [true, false] {
+            for cd in ["command cd ..", "builtin cd ..", "command builtin -- cd .."] {
+                assert_eq!(beyond(&format!("cd app; {cd}; rm -rf ../x; git push origin main"), light).len(), 1, "{cd} (light: {light})");
+                assert_eq!(beyond(&format!("cd app; false || {cd}; rm -rf ../x; git push origin main"), light).len(), 1, "{cd} (light: {light})");
+                assert_eq!(beyond(&format!("cd app; {cd}; rm -rf x; git push origin main"), light), Vec::<String>::new(), "{cd} (light: {light})");
+            }
+        }
     }
 }

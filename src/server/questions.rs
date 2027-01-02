@@ -187,6 +187,18 @@ async fn changed(state: &AppState, q: &Question) {
     let _ = state.event_sender.send(RuntimeEvent::QuestionUpdated { question: serde_json::to_value(q).unwrap_or(Value::Null) });
 }
 
+/// Tells everyone of a question that was just saved with its card. The card isn't written again: the
+/// question can be answered or closed as soon as it is saved, and this copy would put "open" over
+/// that. Closed already: whoever closed it said so, and nothing here calls it open.
+async fn announce(state: &AppState, q: &Question) {
+    #[cfg(feature = "test-seams")]
+    super::delegation::pause_point(&format!("asked:{}", q.context_id())).await;
+    if matches!(state.db.get_question(&q.id).await, Ok(Some(now)) if now.status != "open") {
+        return;
+    }
+    let _ = state.event_sender.send(RuntimeEvent::QuestionUpdated { question: serde_json::to_value(q).unwrap_or(Value::Null) });
+}
+
 /// Closes an open question and announces it; `None` if it wasn't open any more.
 async fn close(state: &AppState, id: &str, status: &str, answer: Option<&str>) -> Option<Question> {
     let before = state.db.get_question(id).await.ok().flatten();
@@ -395,7 +407,7 @@ pub async fn tool_ask(state: &AppState, scope: &SelfScope, args: &Value) -> (Str
         }
         let _ = state.event_sender.send(RuntimeEvent::MessageAdded { message: serde_json::to_value(&card).unwrap_or(Value::Null) });
     }
-    changed(state, &q).await;
+    announce(state, &q).await;
     let (title, body) = question_push(&scope.kwant_name, &q.question, &q.choice_list());
     notify(
         state,
@@ -599,8 +611,23 @@ pub async fn answer_from(state: &AppState, id: &str, text: &str, via: Option<&st
     answer_tapped(state, id, text, via, person, None).await
 }
 
+/// Whose name kwant's app sends with each message the person writes (`sender_id` in `App.tsx`). A tap on
+/// a card comes without one, so this is how kwant knows that both are the same person's.
+const APP_SENDER: &str = "PlayerHero";
+
+/// The person's own answer on `q`'s card at `at` counts as their last message in its chat, and the bot
+/// that asked goes on with it in the job that holds `key` ([`super::turns::TurnRegistry::note_tap`]).
+/// Not in a thread: only its own bot answers there.
+fn note_tap(state: &AppState, q: &Question, via: Option<&str>, at: std::time::Instant, key: &str) {
+    let Some(chat) = q.channel_id.as_deref().filter(|_| q.thread_id.is_none()) else { return };
+    // The paired Telegram writes as "user" (telegram/bridge.rs)
+    let sender = if via.is_some() { "user" } else { APP_SENDER };
+    state.turns.note_tap(chat, sender, via, at, key, &q.kwant_id);
+}
+
 /// [`answer_from`], with what the person's tap on the card is saved as ([`super::standing_yes::tap`]).
 async fn answer_tapped(state: &AppState, id: &str, text: &str, via: Option<&str>, person: bool, tap: Option<&Tap>) -> Result<Option<(Question, bool)>, NotSaved> {
+    let tapped_at = std::time::Instant::now();
     let whole = text.trim();
     let text: String = text.trim().chars().take(MAX_ANSWER_CHARS).collect();
     let not_saved = |e: DbError| {
@@ -617,6 +644,10 @@ async fn answer_tapped(state: &AppState, id: &str, text: &str, via: Option<&str>
     // The same for the hand-offs that wait for it in the chat they came from
     let held = hold_in_chat(state, &asked).await;
     let Some(q) = close_via(state, id, Some(asked), "answered", Some(&text), via, None, tap).await.map_err(not_saved)? else { return Ok(None) };
+    // Before the waiting turn has the answer: it can be over right after
+    if let Some(turn) = q.turn_id.as_deref().filter(|_| person && state.questions.is_waiting(&q.id)) {
+        note_tap(state, &q, via, tapped_at, turn);
+    }
     // The same for a message kept in this chat: the answer decides nothing about it yet
     let _arriving = state.turns.arriving(&q.id);
     let mut meta = json!({"kind": "question_answer", "question_id": q.id});
@@ -641,6 +672,10 @@ async fn answer_tapped(state: &AppState, id: &str, text: &str, via: Option<&str>
         && !super::dev::tickets::hooks::on_question(state, &q, Some(&text), "card").await
     {
         resume(state, &q, &told).await;
+    }
+    // The turn that starts with the answer has a job under the question's id
+    if !live && person {
+        note_tap(state, &q, via, tapped_at, &q.id);
     }
     super::delegation::follow_in_chat(state, held, &q.id, q.turn_id.as_deref());
     Ok(Some((q, live)))
@@ -696,6 +731,12 @@ pub async fn answer_by_message(state: &AppState, id: &str, text: &str) -> bool {
 /// [`answer_from`]): also the note on a held push their yes let go, for the caller to add to
 /// what the asking bot hears when no turn was waiting.
 pub async fn answer_typed(state: &AppState, id: &str, text: &str, person: bool) -> (bool, Option<String>) {
+    answer_sent(state, id, text, person, None).await
+}
+
+/// [`answer_typed`] for the message `sent`: the turn that waits for the answer has it from here on, so
+/// the person's next message can follow it ([`super::turns::TurnRegistry::note_answer`]).
+pub(super) async fn answer_sent(state: &AppState, id: &str, text: &str, person: bool, sent: Option<&super::turns::Sent>) -> (bool, Option<String>) {
     let whole = text.trim();
     let text: String = text.trim().chars().take(MAX_ANSWER_CHARS).collect();
     if typed_keeps_open(state, id, &text).await {
@@ -708,6 +749,10 @@ pub async fn answer_typed(state: &AppState, id: &str, text: &str, person: bool) 
     let Some(q) = close(state, id, "answered", Some(&text)).await else {
         return (false, None);
     };
+    // Before the waiting turn has the answer: it can be over right after. Not in a thread, as for a tap
+    if let (Some(sent), Some(turn)) = (sent, q.turn_id.as_deref().filter(|_| q.thread_id.is_none() && state.questions.is_waiting(&q.id))) {
+        state.turns.note_answer(sent, turn, &q.kwant_id);
+    }
     let told = with_release(state, &q, &text, whole, person).await;
     let note = (told != whole).then(|| told[whole.len()..].to_string());
     let live = match state.questions.take(id) {
@@ -865,6 +910,7 @@ async fn resume_with(state: &AppState, q: &Question, prompt: String, answer: &st
         opts.asked_by = asked_by.filter(|_| follow.is_own());
         follow.apply(&mut opts);
         opts.persons_answer = follow.is_own();
+        opts.answers_question = Some(question.as_str().into());
         let prompt = follow.prompt(&scope.state, &kwant, prompt).await;
         opts.goes_ahead = Some(begins(&scope.state, &question));
         let result = try_kwant_turn(&scope, &kwant, prompt, opts).await;
@@ -1013,7 +1059,7 @@ pub async fn ask_without_waiter(state: &AppState, place: &QuestionPlace, kwant_n
         }
         let _ = state.event_sender.send(RuntimeEvent::MessageAdded { message: serde_json::to_value(&card).unwrap_or(Value::Null) });
     }
-    changed(state, &q).await;
+    announce(state, &q).await;
     let (title, body) = question_push(kwant_name, &q.question, &q.choice_list());
     notify(
         state,
@@ -1168,7 +1214,7 @@ pub async fn record_native(state: &AppState, place: &QuestionPlace, kwant_name: 
             }
             let _ = state.event_sender.send(RuntimeEvent::MessageAdded { message: serde_json::to_value(&card).unwrap_or(Value::Null) });
         }
-        changed(state, &q).await;
+        announce(state, &q).await;
         let (title, body) = question_push(kwant_name, &q.question, &q.choice_list());
         notify(
             state,
@@ -1299,6 +1345,13 @@ pub fn clip_at_word(text: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_app_sends_each_message_under_the_name_a_tap_counts_for() {
+        let app = include_str!("../../frontend/src/App.tsx");
+        let names: Vec<&str> = app.split("sender_id: '").skip(1).filter_map(|rest| rest.split('\'').next()).collect();
+        assert!(!names.is_empty() && names.iter().all(|n| *n == APP_SENDER), "{names:?}");
+    }
 
     #[test]
     fn a_thread_is_being_answered_until_its_last_answer_is_through() {

@@ -1,3 +1,4 @@
+use crate::mcp::builtin_tools::{ANY_FILE, WRITE_TOOLS};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -246,6 +247,10 @@ impl PermissionBroker {
     /// same bot asks again. If it can't be stored it still holds until kwnt restarts.
     pub async fn allow_for_session(&self, kwant_id: &str, conversation: &str, tool_name: &str) {
         self.load_saved().await;
+        // One file tool's answer has nothing to add to "any file"
+        if WRITE_TOOLS.contains(&tool_name) && self.is_allowed_for_session(kwant_id, conversation, ANY_FILE).await {
+            return;
+        }
         if let Some(db) = self.store.get() {
             if let Err(e) = db.save_always_allowed(kwant_id, conversation, tool_name).await {
                 tracing::warn!(kwant = %kwant_id, tool = %tool_name, error = %e, "could not store an \"always allow\": it lasts until kwnt restarts");
@@ -258,21 +263,52 @@ impl PermissionBroker {
         ));
     }
 
+    /// Remembers "Always allow any file" for this kwant in one conversation: one answer for every
+    /// tool that writes files ([`ANY_FILE`]). The ones given for single file tools there go into it.
+    pub async fn allow_any_file(&self, kwant_id: &str, conversation: &str) {
+        self.load_saved().await;
+        if let Some(db) = self.store.get() {
+            if let Err(e) = db.save_always_allowed_for(kwant_id, conversation, ANY_FILE, WRITE_TOOLS).await {
+                tracing::warn!(kwant = %kwant_id, error = %e, "could not store an \"always allow\" for files: it lasts until kwnt restarts");
+            }
+        }
+        let mut set = self.always_allowed.lock().await;
+        set.insert((kwant_id.to_string(), conversation.to_string(), ANY_FILE.to_string()));
+        set.retain(|(k, c, t)| !(k == kwant_id && c == conversation && WRITE_TOOLS.contains(&t.as_str())));
+    }
+
+    /// Whether an earlier answer in this conversation covers one of claude's own tools: the tool's
+    /// own, or "any file" for a tool that writes files.
+    pub async fn is_builtin_allowed(&self, kwant_id: &str, conversation: &str, tool: &str) -> bool {
+        self.is_allowed_for_session(kwant_id, conversation, tool).await
+            || (WRITE_TOOLS.contains(&tool) && self.is_allowed_for_session(kwant_id, conversation, ANY_FILE).await)
+    }
+
     /// The person takes back one "always allow": the next call asks again. True when it was
-    /// there, in memory or stored.
+    /// there, in memory or stored. "Any file" goes with an answer for a single file tool, and the
+    /// other way round: whichever is taken back, that tool asks again.
     pub async fn revoke(&self, kwant_id: &str, conversation: &str, tool_name: &str) -> Result<bool, crate::db::DbError> {
         self.load_saved().await;
+        let mut names = vec![tool_name];
+        if tool_name == ANY_FILE {
+            names.extend(WRITE_TOOLS);
+        } else if WRITE_TOOLS.contains(&tool_name) {
+            names.push(ANY_FILE);
+        }
         // Memory first: it stops working at once, even if the stored row can't be removed
-        let in_memory = self.always_allowed.lock().await.remove(&(
-            kwant_id.to_string(),
-            conversation.to_string(),
-            tool_name.to_string(),
-        ));
-        let stored = match self.store.get() {
-            Some(db) => db.delete_always_allowed(kwant_id, conversation, tool_name).await?,
-            None => false,
-        };
-        Ok(in_memory || stored)
+        let mut found = false;
+        {
+            let mut set = self.always_allowed.lock().await;
+            for name in &names {
+                found |= set.remove(&(kwant_id.to_string(), conversation.to_string(), name.to_string()));
+            }
+        }
+        if let Some(db) = self.store.get() {
+            for name in &names {
+                found |= db.delete_always_allowed(kwant_id, conversation, name).await?;
+            }
+        }
+        Ok(found)
     }
 
     /// lighter-approvals: remembers a bot-wide "Always allow" for what a card said was risky:
@@ -497,6 +533,48 @@ mod tests {
         assert!(b.revoke("k1", "th1", "Bash").await.unwrap());
         assert!(!b.is_allowed_for_session("k1", "th1", "Bash").await);
         assert!(!b.revoke("k1", "th1", "Bash").await.unwrap());
+    }
+
+    /// "Always allow any file" is one answer for the four file tools of one bot in one chat; one
+    /// given for a single tool before stays that narrow, and goes into it.
+    #[tokio::test]
+    async fn any_file_covers_every_file_tool_and_an_older_answer_only_its_own() {
+        let b = PermissionBroker::new();
+        b.allow_for_session("k1", "th1", "Write").await;
+        assert!(b.is_builtin_allowed("k1", "th1", "Write").await);
+        for tool in ["Edit", "MultiEdit", "NotebookEdit", "Bash"] {
+            assert!(!b.is_builtin_allowed("k1", "th1", tool).await, "an older Write lets {tool} through");
+        }
+        b.allow_any_file("k1", "th1").await;
+        for tool in WRITE_TOOLS {
+            assert!(b.is_builtin_allowed("k1", "th1", tool).await, "{tool}");
+            assert!(!b.is_builtin_allowed("k1", "th2", tool).await, "another chat: {tool}");
+            assert!(!b.is_builtin_allowed("k2", "th1", tool).await, "another bot: {tool}");
+        }
+        for tool in ["Bash", "Read", "mcp__files__Write"] {
+            assert!(!b.is_builtin_allowed("k1", "th1", tool).await, "{tool}");
+        }
+        // One take back ends all four, also the older one and one that came in late
+        b.allow_for_session("k1", "th1", "Edit").await;
+        assert!(b.revoke("k1", "th1", ANY_FILE).await.unwrap());
+        for tool in WRITE_TOOLS {
+            assert!(!b.is_builtin_allowed("k1", "th1", tool).await, "{tool}");
+        }
+    }
+
+    /// Taking back an answer for one file tool ends "any file" too: that one may be in memory only.
+    #[tokio::test]
+    async fn taking_back_one_file_tool_ends_any_file_too() {
+        for tool in WRITE_TOOLS {
+            let b = PermissionBroker::new();
+            b.allow_any_file("k1", "th1").await;
+            b.allow_any_file("k1", "th2").await;
+            assert!(b.revoke("k1", "th1", tool).await.unwrap());
+            for t in WRITE_TOOLS {
+                assert!(!b.is_builtin_allowed("k1", "th1", t).await, "{tool} taken back, {t} still runs");
+                assert!(b.is_builtin_allowed("k1", "th2", t).await, "the other chat's answer stays");
+            }
+        }
     }
 
     /// An "Always allow" on an app's tool that runs other actions covers the one it was given for;
