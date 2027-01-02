@@ -4,13 +4,13 @@
 The Actions queue reached 62 runs, and two kinds of PR made up much of it:
 
 - A red-proof PR (branch ending in -red, -red-proof or -redproof) exists only to show a test going red. Only the
-  `rust` and `frontend` jobs can show that, so it skips the Windows, mac-local and kwnt-linux builds and the heavy
+  `rust` job and the frontend jobs can show that, so it skips the Windows, mac-local and kwnt-linux builds and the heavy
   ci.yml jobs (docker-tests, fresh-machine, perf-release, ui-perf, web-stage).
 - A docs-only PR (the website, the blog, Markdown, media) can't break the Rust build, so it skips rust,
   docker-tests, fresh-machine, perf-release, ui-perf, Windows and mac-local. site and frontend still run.
 - A PR that can't change what the screen tests or the guest page checks see (backend-prs-skip-screen-tests, Dec 22
-  2026) still builds the frontend, but skips those two steps of the `frontend` job (about 13 minutes). Release and
-  batch branches always run them.
+  2026) still builds the frontend, but skips the `frontend-tests` and `guest-page` jobs (about 22 machine minutes).
+  Release and batch branches always run them.
 
 Reads the changed paths (`git diff --no-renames --name-only`, so a moved file's old path counts too) on stdin and
 writes GitHub step outputs:
