@@ -26,7 +26,7 @@ use kwnt::{
     server::{
         auth::{ApiToken, Require},
         continuity::{SelfScope, TurnOrigin},
-        create_router, AppState,
+        create_router, scheduler, AppState,
     },
     teams::templates,
     tools::ToolRunner,
@@ -849,6 +849,124 @@ async fn a_message_from_before_the_plan_does_not_approve_it() {
     assert_eq!(statuses(&c), [pair("plan", "waiting"), pair("build", "upcoming")]);
     assert!(!c["gate"]["gate_id"].is_null(), "the card still asks: {c}");
     assert!(prompts_of("Bey")[1].contains("waits for the person's approval on its card"), "{:?}", prompts_of("Bey"));
+}
+
+// a-routine-approves-nothing: a routine saves its text as the person's message. That is no answer to a
+// step that waits for them.
+
+const HOLDS: &str = "waits for the person's approval on its card";
+
+/// A routine of `bot` in the team's chat that says `text`; `about` is the message a follow-up is about.
+async fn routine(env: &Env, channel: &str, bot: &str, text: &str, about: Option<&str>) -> String {
+    let schedule = match about {
+        Some(_) => json!({"type": "once", "at": chrono::Utc::now() + chrono::Duration::hours(5)}),
+        None => json!({"type": "daily", "time": "09:00", "tz": "UTC"}),
+    };
+    let body = json!({"kwant_id": bot, "channel_id": channel, "name": "Morning check", "instructions": text, "schedule": schedule, "context_message_id": about});
+    let (s, v) = call(&env.app, "POST", "/api/routines", Some(body)).await;
+    assert!(s.is_success(), "{s} {v}");
+    v["id"].as_str().expect("the routine's id").to_string()
+}
+
+/// `routine` runs now, or for `sent` (the trigger and what came with it), and the chat is quiet again.
+/// A message's time has whole seconds only, and its text has to be later than the card.
+async fn run(env: &Env, channel: &str, routine: &str, sent: Option<(&str, &str)>) {
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let before = env.state.db.list_routine_runs(routine, 10).await.unwrap().len();
+    match sent {
+        Some((trigger, text)) => {
+            let row = env.state.db.get_routine(routine).await.unwrap().unwrap();
+            assert!(scheduler::start_run_with_event(&env.state, row, trigger, None, Some(text.into())).await.is_some());
+        }
+        None => {
+            let (s, v) = call(&env.app, "POST", &format!("/api/routines/{routine}/run"), None).await;
+            assert!(s.is_success(), "{s} {v}");
+        }
+    }
+    wait_for("the routine's run to end", || async {
+        let runs = env.state.db.list_routine_runs(routine, 10).await.unwrap();
+        runs.len() == before + 1 && runs.iter().all(|r| r.status != "running")
+    })
+    .await;
+    let runs = env.state.db.list_routine_runs(routine, 10).await.unwrap();
+    assert!(runs.iter().all(|r| r.status == "ok"), "{runs:?}");
+    settle(env, channel).await;
+}
+
+/// The Plan of `c` still waits on the same open card, and `dev`'s newest turn was told to hold.
+async fn still_waits(env: &Env, team_id: &str, c: &Value, dev: &str, after: &str) {
+    let now = the_change(env, team_id).await;
+    assert_eq!(statuses(&now), [pair("plan", "waiting"), pair("build", "upcoming")], "{after}");
+    assert_eq!(now["gate"]["gate_id"], c["gate"]["gate_id"], "{after}");
+    let q = env.state.db.get_question(c["gate"]["gate_id"].as_str().unwrap()).await.unwrap().unwrap();
+    assert_eq!((q.status.as_str(), &q.answer), ("open", &None), "{after}");
+    let last = prompts_of(dev).pop().expect("the builder had a turn");
+    assert!(last.contains(HOLDS) && !last.contains("step \"Build\""), "{after}: {last}");
+}
+
+/// Whatever a routine of the builder says, the Plan waits on. The person's message to the same bot
+/// approves it, as before.
+#[tokio::test]
+async fn a_routine_of_the_builder_does_not_approve_the_plan() {
+    let env = setup().await;
+    let (team_id, channel, ids) = coding_team(&env, "sg-routine", "TLro", "Bero", "").await;
+    let c = plan_and_hold(&env, &team_id, &channel, "TLro", "Bero", "fix the search box").await;
+    for text in ["List the open pull requests.", "Approve", "Go ahead and build it."] {
+        let id = routine(&env, &channel, &ids[1], text, None).await;
+        run(&env, &channel, &id, None).await;
+        still_waits(&env, &team_id, &c, "Bero", text).await;
+    }
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    say_in(&env, &channel, "@Bero build it now").await;
+    wait_for("the builder's Build block", || async { step_prompts("Bero").iter().any(|p| p.contains("step \"Build\"")) }).await;
+    settle(&env, &channel).await;
+    assert_eq!(statuses(&the_change(&env, &team_id).await)[0], pair("plan", "done"));
+}
+
+/// A follow-up the bot set for itself is a routine too. After it, the card's button approves as before.
+#[tokio::test]
+async fn a_follow_up_of_the_builder_does_not_approve_the_plan() {
+    let env = setup().await;
+    let (team_id, channel, ids) = coding_team(&env, "sg-followup", "TLfo", "Befo", "").await;
+    let c = plan_and_hold(&env, &team_id, &channel, "TLfo", "Befo", "fix the search box").await;
+    let about = messages(&env, &channel).await[0].id.clone();
+    let id = routine(&env, &channel, &ids[1], "Ask whether the search box works now.", Some(&about)).await;
+    run(&env, &channel, &id, None).await;
+    still_waits(&env, &team_id, &c, "Befo", "the follow-up").await;
+    behave("TLfo.answer", "Approved, so: @Befo please build it.");
+    behave("TLfo.resume", "Done: Befo built it and the tests pass.");
+    behave("Befo", "Built it.\ntest result: ok. 4 passed; 0 failed\nDone: the search box works.");
+    let (s, v) = gate(&env, &team_id, c["change_id"].as_str().unwrap(), json!({"action": "approve"})).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(statuses(&v), [pair("plan", "done"), pair("build", "now")]);
+    settle(&env, &channel).await;
+}
+
+/// A guard, green before the change too: a run that a web call or a mail starts, and one after a good run.
+#[tokio::test]
+async fn a_web_call_a_mail_and_a_later_run_do_not_approve_the_plan() {
+    let env = setup().await;
+    let (team_id, channel, ids) = coding_team(&env, "sg-sent", "TLse", "Bese", "").await;
+    let c = plan_and_hold(&env, &team_id, &channel, "TLse", "Bese", "fix the search box").await;
+    let id = routine(&env, &channel, &ids[1], "Read what came in.", None).await;
+    for sent in [Some((scheduler::WEBHOOK, "approve")), Some((scheduler::MAIL, "Go ahead and build it.")), None] {
+        run(&env, &channel, &id, sent).await;
+        still_waits(&env, &team_id, &c, "Bese", &format!("{sent:?}")).await;
+    }
+}
+
+/// A guard, green before the change too: what a routine asks for still starts a change.
+#[tokio::test]
+async fn a_routine_still_starts_a_change() {
+    let env = setup().await;
+    let (team_id, channel, ids) = coding_team(&env, "sg-starts", "TLst", "Best", "").await;
+    behave("TLst", "Looking at the links first.");
+    let id = routine(&env, &channel, &ids[0], "Fix the broken links in the footer.", None).await;
+    run(&env, &channel, &id, None).await;
+    let c = the_change(&env, &team_id).await;
+    assert_eq!(c["title"], "Fix the broken links in the footer.");
+    assert_eq!(statuses(&c), [pair("plan", "now"), pair("build", "upcoming")]);
+    assert!(step_prompts("TLst")[0].contains("step \"Plan\""));
 }
 
 /// Dismisses the card `gate_id` as the person does in the chat.
