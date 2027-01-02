@@ -2100,6 +2100,29 @@ async fn decide(session: &PermissionSession, args: &Value, smart: bool, grant: O
     }
 }
 
+/// Notes with the running reply that kwant holds this call while its push is checked. Returns the
+/// call's id, which has to be let go before the call may run ([`crate::db::Database::let_go_running_call`]);
+/// `None` when the pre-push gate doesn't look at the call, or claude sent no id for it.
+async fn hold_push<'a>(state: &AppState, session: &PermissionSession, tool_name: &str, call: Option<&'a str>, input: &Value) -> Option<&'a str> {
+    let call = call.filter(|id| !id.is_empty())?;
+    let folder = mcp::builtin_tools::canonical_folder(session.cwd.as_deref());
+    let (server, tool, folder) = match folder.as_deref() {
+        Some(folder) if tool_name == "Bash" => ("", tool_name, Some(folder)),
+        _ => mcp::split_tool_name(tool_name).filter(|(server, _)| session.ctx.servers.iter().any(|s| s.name == *server)).map(|(server, tool)| (server, tool, None))?,
+    };
+    if !super::dev::prepush::looks_at(state, &session.kwant_id, server, tool, input, folder).await {
+        return None;
+    }
+    // Without the note a restart asks the person, as for a push that went
+    match state.db.hold_running_call(&session.turn_id, call).await {
+        Ok(noted) => noted.then_some(call),
+        Err(e) => {
+            tracing::warn!(kwant = %session.kwant_id, turn = %session.turn_id, error = %e, "couldn't note that kwant holds a push");
+            Some(call)
+        }
+    }
+}
+
 /// `POST /api/mcp/permission/:token`: a minimal streamable-HTTP MCP server (JSON responses).
 pub async fn permission_endpoint(
     State(state): State<AppState>,
@@ -2170,14 +2193,28 @@ pub async fn permission_endpoint(
                     },
                 }
             };
-            let prepush = tokio::select! {
+            // Noted with the running reply before the check starts, so a restart meanwhile knows that this
+            // push never ran (see `restart_resume`)
+            let call = args["tool_use_id"].as_str();
+            let held_call = Box::pin(hold_push(&state, &session, tool_name, call, input)).await;
+            let mut prepush = tokio::select! {
                 r = check => r,
                 _ = session.ended.cancelled() => Err(super::dev::prepush::TURN_ENDED_TEXT.to_string()),
             };
+            // The push may go from here on, so the note goes first. If it can't, neither does the push:
+            // a restart would run it a second time
+            if let Some(call) = held_call.filter(|_| prepush.is_ok()) {
+                if let Err(e) = state.db.let_go_running_call(&session.turn_id, call).await {
+                    tracing::warn!(kwant = %session.kwant_id, turn = %session.turn_id, error = %e, "couldn't note that a checked push goes now, so it was refused");
+                    // Another start of kwant took the reply's record and told the bot that this push
+                    // never ran, so this one isn't to be tried again
+                    let taken = matches!(e, crate::db::DbError::Sqlx(sqlx::Error::RowNotFound));
+                    prepush = Err(if taken { super::dev::prepush::RECORD_GONE_TEXT } else { super::dev::prepush::NOT_NOTED_TEXT }.to_string());
+                }
+            }
             // 28k: the gate's refusal is its own text to the bot, and "Blocked before push" on the step.
             // 28q: keyed to this call's own tool-use id (the id claude puts on the step), so a
             // neighbouring call of the same tool that failed on its own keeps its own reason
-            let call = args["tool_use_id"].as_str();
             let held = || super::activity::refused(&session.turn_id, tool_name, call, &args["input"], mcp::PREPUSH_BLOCKED_STEP_DETAIL);
             let decision = match prepush {
                 Err(why) => {

@@ -230,6 +230,11 @@ impl World {
 
     /// What claude's permission tool answers about `command` (claude's `Bash` asks it).
     async fn ask(&self, command: &str, approver: Arc<dyn ToolApprover>) -> Value {
+        self.ask_in(&uuid::Uuid::new_v4().simple().to_string(), command, approver).await
+    }
+
+    /// [`Self::ask`] in the turn `turn-<key>`, for its call `tu_<key>`.
+    async fn ask_in(&self, key: &str, command: &str, approver: Arc<dyn ToolApprover>) -> Value {
         let env = &self.env;
         let ctx = McpTurnContext {
             servers: vec![],
@@ -244,9 +249,8 @@ impl World {
             media: None,
             sign_ins: None,
         };
-        let key = uuid::Uuid::new_v4().simple().to_string();
         let session = PermissionSession::new(env.a.clone(), "Juno".into(), format!("turn-{key}"), ctx, Some(self.folder.clone()));
-        env.state.mcp_sessions.lock().await.insert(key.clone(), session);
+        env.state.mcp_sessions.lock().await.insert(key.to_string(), session);
         let ask = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "approve", "arguments": {
             "tool_name": "Bash", "input": {"command": command}, "tool_use_id": format!("tu_{key}")}}});
         let (s, v) = call(&env.app, "POST", &format!("/api/mcp/permission/{key}"), Some(ask)).await;
@@ -728,4 +732,57 @@ async fn kwants_own_shell_tool_sends_an_approved_push_to_main_with_the_connectio
     }
     std::env::remove_var("KWNT_COMPUTER_MODE");
     std::env::remove_var("KWNT_CHROME_PATH");
+}
+
+/// The record of the running reply that [`World::ask_in`] asks in, with its push as the open step.
+async fn running(w: &World, key: &str) {
+    let push = json!([{"id": format!("tu_{key}"), "name": "Bash", "args": json!({"command": PUSH}).to_string(), "read_only": false, "done": false}]);
+    let turn = kwnt::db::continuity::RunningTurn {
+        turn_id: format!("turn-{key}"),
+        kwant_id: w.env.a.clone(),
+        kwant_name: "Ben".into(),
+        direct_kwant_id: Some(w.env.a.clone()),
+        started_at: chrono::Utc::now(),
+        asks: Some(true),
+        prompt: Some("publish the widget page".into()),
+        steps: Some(push.to_string()),
+        ..Default::default()
+    };
+    w.env.state.db.add_running_turn(&turn).await.unwrap();
+}
+
+/// kwant sends this push itself, so the reply's record says first that it goes. When that can't be
+/// saved, GitHub gets nothing.
+#[tokio::test]
+async fn a_push_that_cant_be_noted_as_going_never_reaches_github() {
+    let _turn = TURN.lock().await;
+    let w = world(true, "").await;
+    let before = w.on_github("main");
+    running(&w, "unnoted").await;
+    let raw = sqlx::SqlitePool::connect(&format!("sqlite://{}", w.env.tmp.path().join("data").join("kwnt.db").display())).await.unwrap();
+    let full = "CREATE TRIGGER full_disk BEFORE UPDATE ON running_turns BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END";
+    sqlx::query(full).execute(&raw).await.unwrap();
+    let answer = w.ask_in("unnoted", PUSH, Arc::new(FixedApprover(true))).await;
+    assert_eq!(answer["behavior"], "deny", "{answer}");
+    assert!(answer["message"].as_str().unwrap().contains("Nothing was pushed"), "{answer}");
+    assert_eq!(w.on_github("main"), before);
+    assert!(w.hub.seen.lock().unwrap().is_empty(), "GitHub was never asked");
+}
+
+/// kwant sent it and stopped before claude heard: the person is asked, and nothing sends it again.
+#[tokio::test]
+async fn a_push_kwant_sent_before_a_restart_is_asked_about() {
+    let _turn = TURN.lock().await;
+    let w = world(true, "").await;
+    running(&w, "sent").await;
+    let answer = w.ask_in("sent", PUSH, Arc::new(FixedApprover(true))).await;
+    assert_eq!(answer["behavior"], "allow", "{answer}");
+    assert_eq!(w.on_github("main").as_deref(), Some(w.sha.as_str()), "it went");
+    // The review was a turn of its own, whose record goes a moment after its answer
+    let raw = sqlx::SqlitePool::connect(&format!("sqlite://{}", w.env.tmp.path().join("data").join("kwnt.db").display())).await.unwrap();
+    wait_for("the review's record to go", || async { sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM running_turns").fetch_one(&raw).await.unwrap() == 1 }).await;
+    assert_eq!(kwnt::server::routes::interrupt_running_turns(&w.env.state).await, 1);
+    assert!(w.env.state.db.list_parked().await.unwrap().is_empty(), "not continued");
+    let note = messages(&w.env, &w.env.a).await.into_iter().rfind(|m| m.sender_role == "system").expect("a note");
+    assert!(note.text.contains("which may already have gone out"), "{}", note.text);
 }
