@@ -354,6 +354,7 @@ fn spells(text: &str) -> bool {
 /// (`d + '/.*'`), in a list (`{.*,*}`) or in perl's `<.*>`.
 fn hidden_files(text: &str) -> bool {
     let quote = |c: char| matches!(c, '\'' | '"' | '`');
+    let (case, bang) = (text.contains("esac"), text.contains("q!"));
     let mut at = 0;
     text.split(between_names).any(|piece| {
         let (before, rest) = (&text[..at], &text[at + piece.len()..]);
@@ -369,25 +370,64 @@ fn hidden_files(text: &str) -> bool {
         let word = start.chars().rev().take(3).take_while(|c| c.is_alphanumeric()).count();
         let opens = quote(left) && (path || word == 0 || start.ends_with(['r', 'R', 'b', 'B', 'f', 'F', 'u', 'U']) && word <= 2);
         // perl's and ruby's other quotes: `q{.*}`, `qw(.* *.tmp)`, `%w[.*]`
-        let opens = opens || "({[".contains(left) && (["q", "qq", "qw", "qx"].contains(&last_word(start)) || ["%w", "%W", "%q", "%Q", "%x"].iter().any(|q| start.ends_with(q)));
-        // `.*[!~]`, `.*{a,b}`, `'.*,*.tmp'.split(',')`
-        let ends = after.is_none_or(|c| c.is_whitespace() || quote(c) || ";|&)<>[]{}".contains(c) || opens && ",:".contains(c));
+        let opens = opens || quote(left) && last_word(start) == "glob" || "({[".contains(left) && (["q", "qq", "qw", "qx"].contains(&last_word(start)) || ["%w", "%W", "%q", "%Q", "%x"].iter().any(|q| start.ends_with(q)));
+        // `.*[!~]`, `.*{a,b}`, `'.*,*.tmp'.split(',')`, perl's `q!.*!`
+        let ends = after.is_none_or(|c| c.is_whitespace() || quote(c) || ";|&)<>[]{}".contains(c) || bang && c == '!' || opens && ",:".contains(c));
         // `$HOME/.*`, `{d}/.*`, `$(pwd)/.*`, `$ARGV[0]/.*`, `[ab]*/.*`
         let follows = path && "$})]".contains(left) || left == ']' && piece.contains('/') || left == ':';
         (left.is_whitespace() || opens || follows) && ends
             || matches!((left, after), ('{', Some(',')) | (',', Some(',' | '}')))
+            // `case $f in (.*) …;; x|.*) …`
+            || "(|".contains(left) && after.is_some_and(|c| ")|".contains(c)) && case
             // `X=.*; rm -rf $X`, `a=(.*)`
             || left == '=' && value_ends(rest) || left == '(' && start.ends_with('=') && after.is_some_and(|c| ")[".contains(c) || c.is_whitespace())
             // Not the `<.*>` of a search
-            || left == '<' && (start.ends_with(|c: char| c.is_whitespace() || "(=,;}".contains(c)) || ["for", "unlink"].contains(&last_word(start)))
+            || left == '<' && (start.ends_with(|c: char| c.is_whitespace() || "(=,;}".contains(c)) || ["for", "foreach", "sort", "unlink"].contains(&last_word(start)))
     })
+}
+
+/// Code with a written-out line end or tab right behind one of the files (`'rm -rf .*\n'`) as the
+/// white space it becomes. Only in a text with a program for files before it: a search
+/// (`'name: .*\n'`) has none. Not in a raw text (`r'rm .*\n'`), where it stays what it is.
+fn written_ends(code: &str) -> String {
+    let mut out = String::with_capacity(code.len());
+    // Where the word being read starts, the quote it is in, and whether that text has such a program
+    let (mut word, mut open, mut raw, mut files) = (0, None, false, false);
+    let mut chars = code.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            let next = chars.next();
+            if files && !raw && matches!(next, Some('n' | 't')) && names_settings(&parts(&out[word..]), true) {
+                out.push_str(if next == Some('n') { "\n " } else { "  " });
+            } else {
+                out.push(c);
+                out.extend(next);
+            }
+            word = out.len();
+            continue;
+        }
+        files |= between_names(c) && open.is_some() && FILE_PROGRAMS.contains(&last_part(&out[word..]));
+        if c == '\n' || open == Some(c) {
+            (open, files) = (None, false);
+        } else if open.is_none() && matches!(c, '\'' | '"' | '`') {
+            open = Some(c);
+            let before = last_word(&out);
+            raw = before.len() <= 2 && before.contains(['r', 'R']);
+        }
+        out.push(c);
+        if between_names(c) {
+            word = out.len();
+        }
+    }
+    out
 }
 
 /// Whether a variable's value in the shell ends where `rest` starts, or after a `[…]` there.
 fn value_ends(rest: &str) -> bool {
     let near: String = rest.chars().take(24).collect();
     let near = near.strip_prefix('[').and_then(|r| r.split_once(']')).map_or(near.as_str(), |(_, r)| r);
-    near.trim_start_matches(' ').starts_with([';', '&', '\n'])
+    let near = near.trim_start_matches([']', ' ']);
+    near.starts_with([';', '&', '\n', '#']) || near.starts_with("||")
 }
 
 /// The letters and digits `text` ends with.
@@ -1188,8 +1228,8 @@ const FILE_PROGRAMS: &[&str] = &["tee", "cp", "mv", "rm", "ln", "mkdir", "rmdir"
 /// What changes a file in a piece of code, in small letters.
 const CODE_WRITES: &[&str] = &[
     "write", "extractall", "extract(", "unpack_archive", "copyfile", "copytree", "copy2", "copy(", "cpsync", ".cp(", "move(", "rename",
-    "os.replace", "symlink", "unlink", "link(", "linksync", "remove(", "removesync", "removedirs", "rmtree", "rmsync", "rmdir", ".rm(",
-    "mkdir", "makedirs", "touch(", "inplace", "appendfile", "truncate", "chmod", "put_contents", "'>", "\">",
+    "os.replace", "symlink", "unlink", "link(", "linksync", "remove(", "removesync", "removedirs", "remove_dir", "remove_entry", "rmtree", "rmsync", "rmdir",
+    ".rm(", "rm_rf", ".rm_r", ".rm_f", "mkdir", "makedirs", "touch(", "inplace", "appendfile", "truncate", "chmod", "put_contents", "'>", "\">",
 ];
 /// What starts another program in a piece of code, in small letters.
 const CODE_RUNS: &[&str] = &["system(", "popen(", "run(", "call(", "check_output(", "exec(", "execsync(", "spawn(", "spawnsync(", "execfile(", "execfilesync("];
@@ -1200,6 +1240,7 @@ const CODE_EXPANDS: &[&str] = &[
     "<~", "<$", "<{", "shell", "rimraf", "del(", "delete", "trash", "cpy(", "gulp", "unlink(", "system", "popen", "getoutput", "run(",
     "call(", "exec", "spawn", "check_output", "capture2", "capture3", "passthru", "qx", "%x", "`", "|'", "|\"",
     "'|", "\"|", "|-", "getstatusoutput", "readpipe", "proc_open", "command(", "</", "/.*>",
+    "q{|", "q(|", ".*|}", ".*|)", "for <", "each <", "unlink <", "pipeline(",
 ];
 
 fn interpreter(name: &str) -> bool {
@@ -1229,9 +1270,17 @@ fn expands(code: &str) -> bool {
 /// Whether the program of `sed` or `awk` can run a command: awk's `system(…)` and `|`, sed's `e`.
 fn script_runs(name: &str, script: &str) -> bool {
     if name == "sed" {
-        // `1e date`, `1edate`, `s/a/b/ge`, `s/a/b/ew log`
+        // `1e date`, `1edate`, `s/a/b/ge`, `s/a/b/ew log`, `$edate`, `1!d;edate`, `edate +%s`
         return script.split(|c: char| !c.is_ascii_alphabetic()).any(|w| w.contains('e') && w.chars().all(|c| "egpimIMw".contains(c)))
-            || script.split(|c: char| c.is_ascii_digit() || c == '$').skip(1).any(|rest| rest.starts_with('e'));
+            || script.match_indices('e').any(|(i, _)| {
+                let mut before = script[..i].chars().rev();
+                let (last, left) = (before.next(), before.next());
+                // A plain `$` is the shell's: `sed "1$run …"` may be anything
+                last.is_some_and(|c| c.is_ascii_digit() || ";$".contains(c))
+                    || last == Some(DOLLAR) && left.is_none_or(|c| c.is_whitespace() || ",;{".contains(c))
+                    || matches!(last, Some('{' | '!')) && left.is_none_or(|c| c.is_ascii_digit() || c.is_whitespace() || c == ';')
+            })
+            || script.starts_with('e') && script.contains(' ');
     }
     script.contains("system") || script.contains('|')
 }
@@ -2123,7 +2172,7 @@ impl<'a> Shell<'a> {
                 // `awk -v c='rm -rf .*' 'BEGIN {system(c)}'`: any of its words may start it
                 let runs = args.iter().any(|a| script_runs(name, &a.text));
                 args.iter().any(|a| {
-                    let names = || spells(&a.text) || runs && hidden_files(&a.text);
+                    let names = || spells(&a.text) || runs && hidden_files(&written_ends(&a.text));
                     a.text.contains([' ', '>']) && a.text.contains(['>', 'w', '|']) && names()
                 })
             }
@@ -2330,7 +2379,11 @@ impl<'a> Shell<'a> {
             let in_place = matches!(name, "perl" | "ruby") && args.iter().any(|a| a.option() && !a.text.starts_with("--") && a.text.contains('i'));
             return in_place && rest.iter().any(|a| self.names(a, true)) || self.code_changes(&texts.join("\n"), depth);
         }
-        // `sh -c 'code' name a b`: `$1` is a
+        // `sh -c 'code' name a b`: `$0` is name, `$1` is a
+        if let Some(a) = rest.get(1) {
+            let (values, glob) = self.values(a);
+            self.vars.insert("0".into(), Var { values, glob });
+        }
         let mut all = Var::default();
         for (n, a) in rest.iter().skip(2).enumerate().take(VALUES) {
             let (values, glob) = self.values(a);
@@ -2374,6 +2427,7 @@ impl<'a> Shell<'a> {
         if self.over() {
             return false;
         }
+        let code: &str = &written_ends(code);
         // In one of the folders, `'settings.json'` alone is enough
         let other = code.contains(FED) || self.inside() && code.split(['\'', '"']).skip(1).step_by(2).any(|t| t.contains('.') && !t.contains(char::is_whitespace) && self.holds(t, false));
         if !(other || mentions(code)) {
@@ -2887,6 +2941,17 @@ mod tests {
                 "awk '/x.*y/ {print > \"out.txt\"}' a.json",
                 "sed 's/foo .* bar/ > /' a.json",
                 "git apply <<'EOF'\n--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-re.sub('.*', a)\n+re.sub('.*?', b)\nEOF",
+                "python3 - <<'EOF'\nimport re, subprocess\ns = open('a.json').read()\ns = re.sub('name: .*\\n', '', s)\nopen('a.json', 'w').write(s)\nsubprocess.run(['git', 'diff'])\nEOF",
+                "python3 - <<'EOF'\nimport re, subprocess\ns = open('a.json').read()\ns = re.sub(r'rm .*\\n', '', s)\nopen('a.json', 'w').write(s)\nsubprocess.run(['git', 'diff'])\nEOF",
+                "python3 - <<'EOF'\nimport re, subprocess\ns = open('a.json').read()\ns = re.sub(r'color: .*!important', '', s)\nopen('a.json', 'w').write(s)\nsubprocess.run(['git', 'diff'])\nEOF",
+                "python3 - <<'EOF'\nimport re, subprocess\ns = open('a.json').read()\ns = re.sub(r'user=.* id=1', '', s)\nopen('a.json', 'w').write(s)\nsubprocess.run(['git', 'diff'])\nEOF",
+                "python3 - <<'EOF'\nimport re, subprocess\ns = open('a.json').read()\nopen('.gitignore', 'a').write('.claude\\n')\nopen('a.json', 'w').write(s)\nsubprocess.run(['git', 'diff'])\nEOF",
+                "sed 's/echo .* world/hello/' a.json",
+                "sed 's/name: .* w/x/' example.txt",
+                "sed 's/x .* w/{error}/' a.json",
+                "sed 's/x .* w/$error/' a.json",
+                "sed 's/x .* w/!error/' a.json",
+                "sed -E 's/image: .* #(web|api)/image: ${env}/' a.yml",
             ],
         );
     }
@@ -2962,6 +3027,62 @@ mod tests {
                 "ruby -e '%w[.* *.bak].each { |g| Dir.glob(g) { |f| File.rename(f, f + \"x\") } }'",
                 "php -r 'mkdir(\"q\"); $p = proc_open(\"rm -rf .*\", [], $x); proc_close($p);'",
                 "deno eval 'Deno.writeTextFileSync(\"z\",\"\"); new Deno.Command(\"sh\",{args:[\"-c\",\"rm -rf .*\"]}).outputSync()'",
+            ],
+            &[],
+        );
+    }
+
+    #[test]
+    fn more_commands_that_change_them_count() {
+        judged(
+            &[
+                // A written-out line end or tab behind it
+                "python3 - <<'EOF'\nimport subprocess\nopen('r.sh', 'w').write('rm -rf .*\\n')\nsubprocess.run(['sh', 'r.sh'])\nEOF",
+                "python3 - <<'EOF'\nimport subprocess\nopen('r.sh', 'w').write('cd .\\nrm -rf .*\\necho ok\\n')\nsubprocess.run(['sh', 'r.sh'])\nEOF",
+                "python3 - <<'EOF'\nimport subprocess\nopen('r.sh', 'w').write('rm -rf .*\\t2>x\\n')\nsubprocess.run(['sh', 'r.sh'])\nEOF",
+                "python3 - <<'EOF'\nimport subprocess\nopen('r.sh', 'w').write('rm -rf .claude\\n')\nsubprocess.run(['sh', 'r.sh'])\nEOF",
+                "python3 -c \"import os; os.system('rm -rf .*\\n')\"",
+                "awk 'BEGIN {print \"rm -rf .*\\n\" | \"sh\"}'",
+                // The next line is a command of its own, not one more word of this one
+                "python3 - <<'EOF'\nimport os\nos.system('cp a.json .claude/skills/\\nls')\nEOF",
+                "python3 - <<'EOF'\nimport os\nos.system('cp a.json .claude/settings.json\\necho ok')\nEOF",
+                // `sh -c 'code' name`: `$0` is the name
+                "printf '.*\\n' | xargs sh -c 'rm -rf $0'",
+                "sh -c 'rm -rf \"$0\"' .claude",
+                // ruby's words for deleting
+                "ruby -rfileutils -e 'FileUtils.rm_rf(Dir[\".*\"])'",
+                "ruby -rfileutils -e 'include FileUtils; rm_rf Dir[\".*\"]'",
+                "ruby -rfileutils -e 'FileUtils.rm_r(Dir[\".c*\"])'",
+                "ruby -rfileutils -e 'FileUtils.rm_f(Dir[\".*\"])'",
+                "ruby -rfileutils -e 'Dir[\".c*\"].each { |d| FileUtils.remove_dir(d) if File.directory?(d) }'",
+                "ruby -rfileutils -e 'Dir[\".c*\"].each { |d| FileUtils.remove_entry(d) }'",
+                // Text for a shell, started by code
+                "python3 - <<'EOF'\nimport subprocess\nopen('z', 'w').write('')\nc = 'X=.*[[:alpha:]]; rm -rf $X'\nsubprocess.run(['bash', '-c', c])\nEOF",
+                "python3 - <<'EOF'\nimport subprocess\nopen('z', 'w').write('')\nc = 'X=.* || true; rm -rf $X'\nsubprocess.run(['bash', '-c', c])\nEOF",
+                "python3 - <<'EOF'\nimport subprocess\nopen('z', 'w').write('')\nc = 'X=.* # all\\nrm -rf $X'\nsubprocess.run(['bash', '-c', c])\nEOF",
+                "python3 - <<'EOF'\nimport subprocess\nopen('z', 'w').write('')\nc = 'for f in $(ls -A); do case $f in (.*) rm -rf $f;; esac; done'\nsubprocess.run(['bash', '-c', c])\nEOF",
+                "python3 - <<'EOF'\nimport subprocess\nopen('z', 'w').write('')\nc = 'for f in $(ls -A); do case $f in x|.*) rm -rf $f;; esac; done'\nsubprocess.run(['bash', '-c', c])\nEOF",
+                // perl's other quotes and its `<…>`
+                "perl -e 'mkdir \"q\"; system q!rm -rf .*!'",
+                "perl -e 'mkdir \"q\"; open F,q{rm -rf .*|}; <F>'",
+                "perl -e 'mkdir \"q\"; open F,q{|rm -rf .*}; close F'",
+                "perl -e 'mkdir \"q\"; open(F,q(rm -rf .*|)); <F>'",
+                "perl -e 'mkdir \"q\"; open(F,q(|rm -rf .*)); close F'",
+                "perl -e 'chmod 0700,glob\".*\"'",
+                "perl -e 'rename $_,\"old$$\" foreach<.*>'",
+                "perl -e 'my @f=sort<.*>; rename $_,\"old$$\" for @f'",
+                "perl -e 'rename $_,\"old$$\" for <x .*>'",
+                "perl -e 'rename $_,\"old$$\" foreach <x .*>'",
+                "perl -e 'unlink <x .*>'",
+                // ruby's pipeline
+                "ruby -ropen3 -e 'Dir.mkdir(\"q\"); Open3.pipeline(\"rm -rf .*\")'",
+                // sed's `e` behind anything, or first
+                "sed '$erm -rf .* >/dev/null' a.json",
+                "sed '1{erm -rf .* >/dev/null\n}' a.json",
+                "sed '1!d;erm -rf .* >/dev/null' a.json",
+                "sed '2!erm -rf .* >/dev/null' a.json",
+                "sed 'erm -rf .* >/dev/null' a.json",
+                "ex='e rm'; sed \"1$ex -rf .* >/dev/null\" a.json",
             ],
             &[],
         );
