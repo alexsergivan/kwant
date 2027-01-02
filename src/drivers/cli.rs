@@ -444,10 +444,13 @@ pub const CLAUDE_DISALLOWED_TOOLS: &[&str] = &[
 /// By tool id: that is what grok removes tools by. Checked on grok 1.0.62.
 pub const GROK_DISALLOWED_TOOLS: &[&str] = &["scheduler_create", "scheduler_delete", "scheduler_list", "web_fetch"];
 
-/// codex features kept off for the same reason: its local automations and its cross-session
-/// memories. `-c features.<name>=false` rather than `--disable`, which refuses names a later codex
-/// drops and would stop every turn.
-pub const CODEX_DISABLED_FEATURES: &[&str] = &["in_app_local_automation", "memories"];
+/// codex features kept off for the same reason: its local automations, its cross-session memories,
+/// and the apps and plugins of the person's ChatGPT account and codex (a bot uses the apps and
+/// servers connected in kwnt). `connectors` is codex's older name for `apps`: codex reads both, the
+/// older one last, and tells about it in every turn (see `codex_json`). `-c features.<name>=false`
+/// rather than `--disable`, which refuses names a later codex drops and would stop every turn.
+/// Checked on codex 0.162.1.
+pub const CODEX_DISABLED_FEATURES: &[&str] = &["in_app_local_automation", "memories", "apps", "connectors", "plugins"];
 
 /// claude's second shell on Windows. kwant's bots run their commands in Git's bash, so it is off
 /// there, with Git installed or not. Goes with the hooks' form on Windows (`cli_hooks::settings`):
@@ -759,6 +762,7 @@ pub(crate) fn ends_with_start_failure(error: &str) -> bool {
     start_failures().any(|s| t.ends_with(&s.to_lowercase()))
 }
 
+/// [`CODEX_DISABLED_FEATURES`] as `-c` arguments, for a turn and for [`codex_user_mcp_servers`].
 pub fn codex_feature_args() -> Vec<String> {
     CODEX_DISABLED_FEATURES.iter().flat_map(|f| ["-c".to_string(), format!("features.{f}=false")]).collect()
 }
@@ -780,7 +784,9 @@ pub const CODEX_SHELL_POLICY: [&str; 4] = [
 
 /// Names of the MCP servers codex would load for this turn, as codex itself resolves them:
 /// `$CODEX_HOME`/`~/.codex` config, its active profile, a trusted project's `.codex/config.toml`
-/// for `cwd`, and system config. The listing holds server env values, so it is never logged.
+/// for `cwd`, and system config. Listed with the turn's own switches: a server named here that the
+/// turn doesn't have, like a plugin's, can't be switched off by name and codex wouldn't start.
+/// The listing holds server env values, so it is never logged.
 /// The outer error: codex itself couldn't be started.
 pub async fn codex_user_mcp_servers(
     bin: &str,
@@ -788,7 +794,7 @@ pub async fn codex_user_mcp_servers(
     profile_env: Option<&crate::profiles::CliEnv>,
 ) -> std::io::Result<Result<Vec<String>, String>> {
     let mut cmd = cli_command(bin);
-    cmd.args(["mcp", "list", "--json"]);
+    cmd.args(["mcp", "list", "--json"]).args(codex_feature_args());
     if let Some(env) = profile_env {
         env.apply(&mut cmd);
     }
@@ -2313,7 +2319,7 @@ impl Driver for CliDriver {
                     .arg(codex_mcp_servers(input.mcp.as_ref(), &user_servers))
                     // The model's shell sees only codex's core env, never kwnt's keys or rc exports
                     .args(CODEX_SHELL_POLICY)
-                    // kwnt's routines and memory, never codex's own
+                    // kwnt's routines, memory and connected apps, never codex's own
                     .args(codex_feature_args());
                 if input.no_tools {
                     // No shell, files, web, images, agents or plans (see CODEX_NO_TOOLS_CONFIG)
@@ -3661,7 +3667,13 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
         assert_eq!(grok_disallowed_args(), ["--disallowed-tools", "scheduler_create,scheduler_delete,scheduler_list,web_fetch"]);
 
         let codex = codex_feature_args();
-        assert_eq!(codex, ["-c", "features.in_app_local_automation=false", "-c", "features.memories=false"]);
+        assert_eq!(
+            codex,
+            [
+                "-c", "features.in_app_local_automation=false", "-c", "features.memories=false",
+                "-c", "features.apps=false", "-c", "features.connectors=false", "-c", "features.plugins=false",
+            ]
+        );
         for pair in codex.iter().skip(1).step_by(2) {
             let table: toml::Table = pair.parse().unwrap();
             assert_eq!(table["features"].as_table().unwrap().values().next(), Some(&toml::Value::Boolean(false)), "{pair}");
@@ -5082,6 +5094,39 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\n
                 let seen = std::fs::read_to_string(fake.path("seen")).unwrap();
                 assert_eq!(seen.lines().any(|l| l == ".claude"), profiles, "{seen}");
                 assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0, "nothing stays behind");
+            }
+        }
+
+        /// A bot's apps are those connected in kwnt. This codex lists a plugin's server unless its
+        /// plugins are off, as codex 0.162.1 does.
+        #[tokio::test]
+        async fn a_codex_turn_uses_kwnts_apps_and_not_codexs_own() {
+            for (case, plan_waits, has_folder) in [("a bot's folder", false, true), ("a waiting plan", true, true), ("no folder", false, false)] {
+                let fake = Fake::new(
+                    "codex",
+                    &format!(
+                        "if [ \"$1\" = mcp ]; then\n\
+                         case \"$*\" in *features.plugins=false*) echo '[{{\"name\":\"usersrv\"}}]' ;; *) echo '[{{\"name\":\"usersrv\"}},{{\"name\":\"plug\"}}]' ;; esac\n\
+                         exit 0\nfi\n{RECORD}\n{READ_PROMPT}"
+                    ),
+                );
+                let (folder, tmp) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+                let mut input = if plan_waits { locked(&["_bmad-output/"]) } else { turn(false) };
+                input.workspace_dir = has_folder.then(|| folder.path().to_path_buf());
+                let mut ctx = mcp_context(tmp.path());
+                ctx.gateway = Some(crate::mcp::GatewayAccess { url: "http://127.0.0.1:1/api/mcp/gateway".into(), token: "tok".into() });
+                input.mcp = Some(ctx);
+                fake.run(input).await.expect("the turn runs");
+                let argv = fake.argv();
+                for setting in ["features.apps=false", "features.connectors=false", "features.plugins=false"] {
+                    assert!(has_pair(&argv, "-c", setting), "{case}: {setting} not in {argv:?}");
+                }
+                // kwnt's own gateway stays, and the user's server is off as before
+                let servers = argv.iter().find(|a| a.starts_with("mcp_servers=")).expect("the servers are named");
+                assert!(servers.contains("bearer_token_env_var"), "{case}: {servers}");
+                assert!(servers.contains(r#""usersrv"={enabled=false}"#), "{case}: {servers}");
+                // codex doesn't start when a server it no longer has is switched off by name
+                assert!(!servers.contains("plug"), "{case}: {servers}");
             }
         }
 
