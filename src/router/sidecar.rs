@@ -359,4 +359,215 @@ mod tests {
         assert!(!taken_by_another(&url, port).await);
         assert_eq!(free_url(&url).await, None, "an address the person chose stays");
     }
+
+    // ---- kwant starting Laya, with a stand-in for laya-serve ----
+    #[cfg(unix)]
+    struct Stand {
+        tmp: tempfile::TempDir,
+        router: LayaRouter,
+    }
+
+    #[cfg(unix)]
+    impl Stand {
+        /// `plan`: what each start of the stand-in does, in order: `up` or `fail`. Its `/health` is served
+        /// from here and answers only while a start is up. So are questions: "Привіт" needs a file that only a
+        /// start with the network can fetch, "broken" is always an error, "busy" is Laya with too many questions.
+        async fn new(plan: &[&str]) -> Self {
+            let tmp = tempfile::tempdir().unwrap();
+            let bin = tmp.path().join("laya/venv/bin/laya-serve");
+            std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+            let d = tmp.path().display();
+            std::fs::write(tmp.path().join("plan"), plan.join("\n") + "\n").unwrap();
+            let script = tmp.path().join("script");
+            std::fs::write(
+                &script,
+                format!(
+                    "#!/bin/sh\ncd '{d}'; mkdir -p \"$HF_HOME\"; echo \"${{HF_HUB_OFFLINE-asks}}\" >> starts\n\
+                     n=$(wc -l < starts); [ \"$(sed -n ${{n}}p plan)\" = up ] || {{ echo 'Error: a file is missing' >&2; exit 1; }}\n\
+                     : > up; while [ -e up ]; do sleep 0.1; done\n"
+                ),
+            )
+            .unwrap();
+            // `install`, not a write of our own: see tests/common/exe.rs on "Text file busy"
+            assert!(std::process::Command::new("install").args(["-m", "755"]).args([&script, &bin]).status().unwrap().success());
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let (up, starts) = (tmp.path().join("up"), tmp.path().join("starts"));
+            let health = move || async move { Json(if up.exists() { json!({"loaded": ["english"]}) } else { json!({}) }) };
+            use axum::{http::StatusCode, routing::post};
+            let answer = move |Json(asked): Json<serde_json::Value>| async move {
+                let offline = std::fs::read_to_string(starts).unwrap_or_default().lines().last() == Some("1");
+                let prompt = &asked["state"]["prompt"];
+                if prompt == "busy" { StatusCode::SERVICE_UNAVAILABLE } else if prompt == "broken" || (prompt == "Привіт" && offline) { StatusCode::INTERNAL_SERVER_ERROR } else { StatusCode::OK }
+            };
+            let app = Router::new().route("/health", get(health)).route("/v1/systemone", post(answer));
+            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            Self { tmp, router: LayaRouter::new(format!("http://127.0.0.1:{port}")) }
+        }
+
+        fn note(&self) -> PathBuf {
+            self.tmp.path().join("laya/files-ready.json")
+        }
+
+        /// `HF_HUB_OFFLINE` of each start so far; `asks` when it wasn't set.
+        fn starts(&self) -> Vec<String> {
+            let all = std::fs::read_to_string(self.tmp.path().join("starts")).unwrap_or_default();
+            all.lines().map(String::from).collect()
+        }
+
+        /// kwant starts, and runs until `done` or `secs` are over; then it is stopped. Every status it showed.
+        async fn kwant(&self, models: &str, secs: u64, done: impl Fn(&Self) -> bool) -> Vec<(LayaState, String)> {
+            self.router.set_status(LayaState::Unknown, "", false);
+            let stop = CancellationToken::new();
+            let opts = SidecarOptions { data_dir: self.tmp.path().into(), managed: true, models: models.into() };
+            let run = spawn(self.router.clone(), opts, stop.clone());
+            let (mut seen, from) = (Vec::new(), std::time::Instant::now());
+            while from.elapsed() < Duration::from_secs(secs) && !done(self) {
+                let now = self.router.status();
+                if seen.last() != Some(&(now.state, now.detail.clone())) {
+                    seen.push((now.state, now.detail));
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            stop.cancel();
+            run.await.unwrap();
+            let _ = std::fs::remove_file(self.tmp.path().join("up"));
+            seen
+        }
+
+        /// A message that kwant asks Laya about; nobody waits for the answer.
+        fn message(&self, prompt: &'static str) {
+            let router = self.router.clone();
+            tokio::spawn(async move { router.route_prompt(prompt, "").await.map(|_| ()) });
+        }
+
+        /// One start of kwant until Laya is online.
+        async fn online(&self, models: &str) -> Vec<(LayaState, String)> {
+            let seen = self.kwant(models, 20, |s| s.router.status().state == LayaState::Online).await;
+            assert_eq!(self.router.status().state, LayaState::Online, "{seen:?}");
+            seen
+        }
+    }
+
+    #[cfg(unix)]
+    fn says_download(seen: &[(LayaState, String)]) -> bool {
+        seen.iter().any(|(_, detail)| detail.contains("420 MB"))
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn once_laya_was_online_the_next_start_asks_nobody() {
+        let laya = Stand::new(&["up"; 2]).await;
+        assert!(says_download(&laya.online("english").await));
+        assert!(!says_download(&laya.online("english").await));
+        assert_eq!(laya.starts(), ["asks", "1"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_start_from_the_disk_that_fails_goes_on_with_the_network_at_once() {
+        let laya = Stand::new(&["up", "fail", "up", "up"]).await;
+        laya.online("english").await;
+        let from = std::time::Instant::now();
+        let seen = laya.online("english").await;
+        assert_eq!(laya.starts(), ["asks", "1", "asks"]);
+        assert!(!seen.iter().any(|(state, _)| *state == LayaState::Failed), "{seen:?}");
+        assert!(says_download(&seen));
+        assert!(from.elapsed() < Duration::from_secs(5), "it waited");
+        // Laya was online again, so the files are there again
+        laya.online("english").await;
+        assert_eq!(laya.starts()[3], "1");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_message_its_files_are_not_enough_for_starts_it_once_with_the_network() {
+        let laya = Stand::new(&["up"; 4]).await;
+        laya.online("english").await;
+        let (step, last) = (std::cell::Cell::new(0), std::cell::Cell::new(std::time::Instant::now()));
+        let seen = laya
+            .kwant("english", 10, |s| {
+                let online = s.router.status().state == LayaState::Online;
+                match step.get() {
+                    // Busy says nothing about the files: no start after it
+                    0 if online => s.message("busy"),
+                    1 if last.get().elapsed() > Duration::from_secs(1) => {
+                        assert_eq!(s.starts(), ["asks", "1"]);
+                        s.message("Привіт");
+                    }
+                    // With the network an error is only an error: no start after it either
+                    2 if online && s.starts().len() == 3 => s.message("broken"),
+                    3 => return last.get().elapsed() > Duration::from_secs(1),
+                    _ => return false,
+                }
+                last.set(std::time::Instant::now());
+                step.set(step.get() + 1);
+                false
+            })
+            .await;
+        assert_eq!(laya.starts(), ["asks", "1", "asks"]);
+        assert_eq!(step.get(), 3, "{seen:?}");
+        assert!(!seen.iter().any(|(state, _)| *state == LayaState::Failed), "{seen:?}");
+        laya.online("english").await;
+        assert_eq!(laya.starts()[3], "1");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn when_both_starts_fail_it_says_so_and_waits() {
+        let laya = Stand::new(&["up", "fail", "fail", "up"]).await;
+        laya.online("english").await;
+        let seen = laya.kwant("english", 3, |_| false).await;
+        assert_eq!(laya.starts(), ["asks", "1", "asks"], "one start with the network, then the usual wait");
+        assert_eq!(seen.last().unwrap(), &(LayaState::Failed, "Error: a file is missing".into()));
+        assert!(!laya.note().exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_laya_that_dies_later_starts_again_from_the_disk() {
+        let laya = Stand::new(&["up"; 2]).await;
+        let died = std::cell::Cell::new(false);
+        laya.kwant("english", 20, |s| {
+            if s.router.status().state == LayaState::Online && !died.replace(true) {
+                std::fs::remove_file(s.tmp.path().join("up")).unwrap();
+            }
+            s.starts().len() == 2
+        })
+        .await;
+        assert_eq!(laya.starts(), ["asks", "1"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn other_models_another_version_or_a_deleted_folder_start_as_the_first_time() {
+        let laya = Stand::new(&["up"; 7]).await;
+        laya.online("english").await;
+        assert!(says_download(&laya.online("english,multilingual").await));
+        laya.online("english,multilingual").await;
+        assert_eq!(laya.starts(), ["asks", "asks", "1"], "other models");
+
+        let note = std::fs::read_to_string(laya.note()).unwrap();
+        assert!(note.contains(LAYA_PACKAGE), "{note}");
+        std::fs::write(laya.note(), note.replace(LAYA_PACKAGE, "laya[serve]==0.4.7")).unwrap();
+        assert!(says_download(&laya.online("english,multilingual").await));
+        laya.online("english,multilingual").await;
+        assert_eq!(laya.starts()[3..], ["asks", "1"], "another version");
+
+        std::fs::remove_dir_all(laya.tmp.path().join("laya/hf")).unwrap();
+        assert!(says_download(&laya.online("english,multilingual").await));
+        laya.online("english,multilingual").await;
+        assert_eq!(laya.starts()[5..], ["asks", "1"], "a deleted folder");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_download_that_broke_off_leaves_no_note() {
+        let laya = Stand::new(&["fail", "up"]).await;
+        laya.kwant("english", 20, |s| s.router.status().state == LayaState::Failed).await;
+        assert!(!laya.note().exists());
+        laya.online("english").await;
+        assert_eq!(laya.starts(), ["asks", "asks"]);
+    }
 }
