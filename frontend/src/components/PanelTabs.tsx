@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Archive, ArchiveRestore, ArrowRightLeft, BookmarkPlus, ChevronRight, Download, FileText, Image as ImageIcon, Loader2, MessageSquare, Plus, RotateCw, Square } from 'lucide-react';
+import { AppWindow, Archive, ArchiveRestore, ArrowRightLeft, BookmarkPlus, ChevronRight, Download, FileText, Image as ImageIcon, Loader2, MessageSquare, Plus, RotateCw, Square } from 'lucide-react';
 import { attachmentUrl, formatBytes, isInlineImage } from '../attachments';
 import { timeText } from '../clock';
 import { keepChipLabel, openSpaceDocs } from '../keepFile';
+import { isWebPage } from '../pageLook';
 import { ChatFile } from '../panel';
 import { Thread, sortThreads, threadBadge, writingBadge } from '../threads';
 import { StatusBadge, type ThreadBarProps } from './ThreadBar';
@@ -38,10 +39,12 @@ export interface PanelFilesProps {
   bot: string | null;
   /** Whether Space docs can take files here (the person's own space). */
   canKeep: boolean;
+  /** Opens a web page a bot shared in a window of its own. */
+  onViewPage?: (file: ChatFile) => void;
 }
 
 /** Panel › Files: every file in this chat, newest first, with open and download; Keep files at the top. */
-export const PanelFiles: React.FC<PanelFilesProps> = ({ files, bot, canKeep }) => (
+export const PanelFiles: React.FC<PanelFilesProps> = ({ files, bot, canKeep, onViewPage }) => (
   <div className="flex-1 min-h-0 overflow-y-auto" data-panel-files="">
     {canKeep && (
       <div className="px-4 pt-4">
@@ -59,27 +62,39 @@ export const PanelFiles: React.FC<PanelFilesProps> = ({ files, bot, canKeep }) =
       <Empty glyph={<Glyph rows={FOLDER} name="folder" />} title="No files here yet" line="Drop a file on the chat, or ask a bot to share one, and it shows up here." />
     ) : (
       <ul className="px-2 pb-4" aria-label={`${files.length} ${files.length === 1 ? 'file' : 'files'} in this chat`}>
-        {files.map(({ file, from, at }) => {
+        {files.map((entry) => {
+          const { file, from, at } = entry;
           const when = timeText(at);
+          const page = !!onViewPage && !!entry.sharedById && isWebPage(file);
+          const row = 'min-w-0 flex-1 flex items-center gap-3 px-2 py-2 rounded-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400';
+          const inside = (
+            <>
+              <span className="w-8 h-8 shrink-0 rounded-lg bg-ink/[0.05] border border-hairline flex items-center justify-center text-zinc-400" aria-hidden="true">
+                {isInlineImage(file.mime) ? <ImageIcon size={15} /> : page ? <AppWindow size={15} /> : <FileText size={15} />}
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-ui font-medium text-zinc-100">
+                  {page && <span className="sr-only">View page </span>}
+                  {file.name}
+                </span>
+                <span className="block truncate text-meta text-zinc-400">
+                  {[page && 'Web page', formatBytes(file.size), from === 'you' ? 'from you' : `${from} made it`, when].filter(Boolean).join(' · ')}
+                </span>
+              </span>
+            </>
+          );
           return (
             <li key={file.id} className="flex items-center gap-1 rounded-lg hover:bg-ink/[0.04]" data-panel-file={file.id}>
-              <a
-                href={attachmentUrl(file.id)}
-                target="_blank"
-                rel="noopener noreferrer"
-                title={`Open ${file.name}`}
-                className="min-w-0 flex-1 flex items-center gap-3 px-2 py-2 rounded-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
-              >
-                <span className="w-8 h-8 shrink-0 rounded-lg bg-ink/[0.05] border border-hairline flex items-center justify-center text-zinc-400" aria-hidden="true">
-                  {isInlineImage(file.mime) ? <ImageIcon size={15} /> : <FileText size={15} />}
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-ui font-medium text-zinc-100">{file.name}</span>
-                  <span className="block truncate text-meta text-zinc-400">
-                    {[formatBytes(file.size), from === 'you' ? 'from you' : `${from} made it`, when].filter(Boolean).join(' · ')}
-                  </span>
-                </span>
-              </a>
+              {page ? (
+                // A web page a bot shared opens in its own window; as a link it would only download.
+                <button type="button" aria-haspopup="dialog" title={`View page ${file.name}`} onClick={() => onViewPage(entry)} data-view-page={file.id} className={`${row} text-left`}>
+                  {inside}
+                </button>
+              ) : (
+                <a href={attachmentUrl(file.id)} target="_blank" rel="noopener noreferrer" title={`Open ${file.name}`} className={row}>
+                  {inside}
+                </a>
+              )}
               <a href={attachmentUrl(file.id, true)} download={file.name} aria-label={`Download ${file.name}`} title="Download" className={`${iconAction} mr-1`} data-download="">
                 <Download size={15} aria-hidden="true" />
               </a>
