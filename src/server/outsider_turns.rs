@@ -5,7 +5,7 @@
 //!
 //! The Telegram wording is unchanged byte for byte (see the test that pins it).
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use super::routes::TurnOpts;
 use super::AppState;
@@ -113,7 +113,6 @@ pub(in crate::server) fn outsider_opts(opts: &mut TurnOpts, started_by: &str, pu
 /// A resumed turn (a late Allow, an expired card's retry) whose chat says it answered an
 /// outsider goes on as one: the person allowed that call, not the ones after it.
 pub(in crate::server) fn resume_as_outsider(chat: &Value, opts: &mut TurnOpts) {
-    opts.outsiders_message = answers(chat).map(Into::into);
     match chat["purpose"].as_str() {
         Some(super::telegram::customers::PURPOSE) => super::telegram::customers::customer_opts(opts),
         Some(super::desk_turns::PURPOSE) => super::desk_turns::guest_opts(opts),
@@ -141,8 +140,8 @@ fn ask_only(opts: &mut TurnOpts, started_by: Option<&str>) {
 pub(in crate::server) enum Follow {
     /// The person's own: default options, as always.
     Own,
-    /// A customer's or a guest's: `{"thread_id", "purpose", "outsiders_message"}`, as on their
-    /// cards. The new turn has their turn's options and note, and its reply goes to them.
+    /// A customer's or a guest's: `{"thread_id", "purpose"}`, as on their cards. The new turn has
+    /// their turn's options and note, and its reply goes to them.
     Theirs(Value),
     /// Work for a customer's or a guest's chat in a teammate's thread, or a turn in their thread
     /// nobody can say the start of: every call asks the person, and its text goes to nobody
@@ -215,9 +214,9 @@ pub(in crate::server) async fn follow_up_of_any(state: &AppState, thread_id: Opt
     let mut out = Follow::Own;
     for turn in turn_ids {
         match follow_up_of(state, thread_id, Some(turn)).await {
-            theirs @ Follow::Theirs(_) => out = later(state, out, theirs).await,
-            ask @ Follow::Ask(_) if !out.is_theirs() => out = ask,
-            _ => {}
+            theirs @ Follow::Theirs(_) => return theirs,
+            ask @ Follow::Ask(_) => out = ask,
+            Follow::Own => {}
         }
     }
     out
@@ -239,7 +238,7 @@ pub(in crate::server) async fn follow_batch(state: &AppState, batch: &[crate::db
         out = Some(match (out, f) {
             (None, f) => f,
             (Some(Follow::Own), Follow::Own) => Follow::Own,
-            (Some(a @ Follow::Theirs(_)), b @ Follow::Theirs(_)) => later(state, a, b).await,
+            (Some(theirs @ Follow::Theirs(_)), Follow::Theirs(_)) => theirs,
             (Some(Follow::Ask(by)), _) | (_, Follow::Ask(by)) => Follow::Ask(by),
             (Some(Follow::Theirs(chat)), Follow::Own) | (Some(Follow::Own), Follow::Theirs(chat)) => {
                 Follow::Ask(chat["purpose"].as_str().and_then(started_by).map(str::to_string))
@@ -247,23 +246,6 @@ pub(in crate::server) async fn follow_batch(state: &AppState, batch: &[crate::db
         });
     }
     out.unwrap_or(Follow::Own)
-}
-
-/// The outsider's message the turn of this chat (a card's, or [`Follow::Theirs`]) answers.
-fn answers(chat: &Value) -> Option<&str> {
-    chat["outsiders_message"].as_str()
-}
-
-/// Of two follow-ups of one outsider's chat, the one that answers their newer message: a turn for
-/// both is held back only when the person replied after that one. An unknown message counts as newer.
-async fn later(state: &AppState, a: Follow, b: Follow) -> Follow {
-    let (Follow::Theirs(x), Follow::Theirs(y)) = (&a, &b) else { return b };
-    let keep_a = match (answers(x), answers(y)) {
-        (None, _) => true,
-        (_, None) => false,
-        (Some(x), Some(y)) => state.db.message_is_newer(x, y).await.unwrap_or(false),
-    };
-    if keep_a { a } else { b }
 }
 
 /// `batch` as the lead hears it: the hand-offs of an outsider's turns apart from the others in
@@ -297,10 +279,10 @@ async fn climb(state: &AppState, mut thread: Option<String>, mut turn: Option<St
         let Some(id) = thread else { return Follow::Own };
         if let Some(t) = &turn {
             match state.db.outsider_thread_turn(t).await {
-                Ok(Some((at, purpose, message))) if at == id => {
+                Ok(Some((at, purpose))) if at == id => {
                     return match started_by(&purpose) {
                         None if purpose.is_empty() => Follow::Own,
-                        Some(_) if !above => Follow::Theirs(json!({ "thread_id": id, "purpose": purpose, "outsiders_message": message })),
+                        Some(_) if !above => Follow::Theirs(serde_json::json!({ "thread_id": id, "purpose": purpose })),
                         by => Follow::Ask(by.map(str::to_string)),
                     };
                 }
@@ -326,9 +308,9 @@ async fn climb(state: &AppState, mut thread: Option<String>, mut turn: Option<St
 }
 
 /// Records whose message a turn in an outsider's thread answers, for [`climb`]: `purpose` for
-/// theirs (with `message`, the one it answers), the person's own otherwise. A turn that only asks
-/// ([`Follow::Ask`]) is recorded as neither, so work after it asks too.
-pub(in crate::server) async fn note_turn(state: &AppState, turn_id: &str, thread_id: Option<&str>, purpose: Option<&str>, message: Option<&str>, asks_only: bool) {
+/// theirs, the person's own otherwise. A turn that only asks ([`Follow::Ask`]) is recorded as
+/// neither, so work after it asks too.
+pub(in crate::server) async fn note_turn(state: &AppState, turn_id: &str, thread_id: Option<&str>, purpose: Option<&str>, asks_only: bool) {
     let Some(thread_id) = thread_id else { return };
     let theirs = purpose.filter(|p| started_by(p).is_some());
     if theirs.is_none() {
@@ -342,12 +324,7 @@ pub(in crate::server) async fn note_turn(state: &AppState, turn_id: &str, thread
         }
     }
     if let Err(e) = state.db.note_outsider_thread_turn(turn_id, thread_id, theirs.unwrap_or("")).await {
-        return tracing::warn!(turn_id, error = %e, "couldn't record whose turn this is: work after it asks about every call");
-    }
-    if let (Some(_), Some(message)) = (theirs, message) {
-        if let Err(e) = state.db.set_outsider_turn_message(turn_id, message).await {
-            tracing::warn!(turn_id, error = %e, "couldn't record which message this turn answers: work after it goes by the newest one");
-        }
+        tracing::warn!(turn_id, error = %e, "couldn't record whose turn this is: work after it asks about every call");
     }
 }
 
@@ -370,7 +347,7 @@ pub(in crate::server) async fn card_closed(
         return;
     }
     if let Some(since) = approval.created_at {
-        if person_has_it(state, &kwant, thread_id, chat, since).await {
+        if person_has_it(state, &kwant, thread_id, since).await {
             return;
         }
     }
@@ -414,7 +391,7 @@ pub(in crate::server) async fn hand_offs_stopped(state: &AppState, part: Vec<cra
         }
         let Ok(Some(kwant)) = state.db.get_kwant(&first.lead_kwant_id).await else { return };
         if super::spaces::ensure_active(&state, &crate::db::spaces::SpaceId::new(&kwant.space_id)).await.is_err()
-            || person_has_it(&state, &kwant, &thread_id, &chat, first.created_at).await
+            || person_has_it(&state, &kwant, &thread_id, first.created_at).await
         {
             return;
         }
@@ -423,15 +400,9 @@ pub(in crate::server) async fn hand_offs_stopped(state: &AppState, part: Vec<cra
     });
 }
 
-/// Whether the outsider's chat was handed to the person since `since` and still waits for them.
-async fn handed_over_since(state: &AppState, kwant: &Kwant, thread_id: &str, since: chrono::DateTime<chrono::Utc>) -> bool {
-    super::telegram::customers::handed_over_since(state, kwant, thread_id, since).await || super::desk_turns::handed_over_since(state, thread_id, since).await
-}
-
-/// Whether the outsider's chat was handed to the person, or they replied in it, since `since`, or
-/// they replied after the message the turn of `chat` answers.
-async fn person_has_it(state: &AppState, kwant: &Kwant, thread_id: &str, chat: &Value, since: chrono::DateTime<chrono::Utc>) -> bool {
-    if handed_over_since(state, kwant, thread_id, since).await || replied_after(state, thread_id, answers(chat)).await {
+/// Whether the outsider's chat was handed to the person, or they replied in it, since `since`.
+async fn person_has_it(state: &AppState, kwant: &Kwant, thread_id: &str, since: chrono::DateTime<chrono::Utc>) -> bool {
+    if super::telegram::customers::handed_over_since(state, kwant, thread_id, since).await || super::desk_turns::handed_over_since(state, thread_id, since).await {
         return true;
     }
     state.db.list_messages(thread_id, 100).await.unwrap_or_default().iter().any(|m| {
@@ -441,74 +412,15 @@ async fn person_has_it(state: &AppState, kwant: &Kwant, thread_id: &str, chat: &
     })
 }
 
-/// Whether the person themselves replied to the outsider after `message` (`false` when unknown).
-async fn replied_after(state: &AppState, thread_id: &str, message: Option<&str>) -> bool {
-    let Some(message) = message else { return false };
-    state.db.person_replied_after(thread_id, message).await.unwrap_or(false)
-}
-
-/// no-late-reply-over-the-persons-own: whether a turn's `result` stays in the thread instead of
-/// going to the outsider, `to`, because the person has replied to them since `answers`, the
-/// outsider's message it answers. Read right before sending: the person can reply while the bot
-/// works. Only their own reply counts, not the bot's "a person will reply": Allow after that is
-/// the person's answer. A reply that is held back gets one line under it, for the person and the bot.
-pub(in crate::server) async fn held_back(state: &AppState, kwant: &Kwant, thread_id: &str, to: &str, answers: Option<&str>, result: &Result<String, String>) -> bool {
-    if !replied_after(state, thread_id, answers).await {
-        return false;
-    }
-    tracing::info!(thread_id, failed = result.is_err(), "nothing sent to an outsider: the person has replied themselves");
-    // A turn that failed has said so in the thread, and wrote nothing that could be sent
-    if result.is_ok() {
-        let msg = NewMessage {
-            channel_id: None,
-            direct_kwant_id: None,
-            sender_role: "system".into(),
-            sender_id: "kwnt".into(),
-            text: not_sent_text(&kwant.name, to),
-            reasoning_content: None,
-            tool_calls: None,
-            tokens_used: 0,
-        };
-        let extra = MessageExtra { thread_id: Some(thread_id.to_string()), meta: Some(json!({ "kind": "reply_not_sent" })) };
-        match state.db.insert_message_with(&msg, &extra).await {
-            Ok(saved) => {
-                let _ = state.event_sender.send(RuntimeEvent::MessageAdded { message: serde_json::to_value(&saved).unwrap_or(Value::Null) });
-            }
-            Err(e) => tracing::warn!(thread_id, error = %e, "couldn't say that a reply was held back"),
-        }
-    }
-    true
-}
-
-/// The line under a reply of `bot`'s that [`held_back`] kept from the outsider. It names the bot, which
-/// reads the line too and would take a bare "you" for itself. Product copy is Mira's.
-pub fn not_sent_text(bot: &str, to: &str) -> String {
-    format!("This reply from {bot} wasn't sent to {to}, because you had already answered.")
-}
-
 /// late-approval-reaches-outsider: the reply of a turn resumed as an outsider's
 /// ([`resume_as_outsider`]) goes where its first turn's would: a guest's page, a customer's
-/// Telegram chat. Any other chat (a person's own, a Santa maker's) already shows it. Not once the
-/// person has replied themselves ([`held_back`]), and a turn that failed says nothing in a chat
-/// that is already handed to the person: the outsider has heard that a person will reply.
+/// Telegram chat. Any other chat (a person's own, a Santa maker's) already shows it.
 pub(in crate::server) async fn deliver_resumed(state: &AppState, chat: &Value, kwant: &Kwant, result: Result<String, String>) {
     let Some(thread_id) = chat["thread_id"].as_str() else { return };
-    let purpose = chat["purpose"].as_str();
-    if !matches!(purpose, Some(super::telegram::customers::PURPOSE | super::desk_turns::PURPOSE)) {
-        return;
-    }
-    // A card or a turn from before kwant kept this: their newest message stands in for it
-    let message = match answers(chat) {
-        Some(m) => Some(m.to_string()),
-        None => state.db.outsiders_last_message(thread_id).await.ok().flatten(),
-    };
-    if result.is_err() && handed_over_since(state, kwant, thread_id, chrono::DateTime::<chrono::Utc>::MIN_UTC).await {
-        return;
-    }
-    if purpose == Some(super::desk_turns::PURPOSE) {
-        super::desk_turns::deliver_resumed(state, kwant, thread_id, message.as_deref(), result).await;
-    } else {
-        super::telegram::customers::deliver_resumed(state, kwant, thread_id, message.as_deref(), result).await;
+    match chat["purpose"].as_str() {
+        Some(super::telegram::customers::PURPOSE) => super::telegram::customers::deliver_resumed(state, kwant, thread_id, result).await,
+        Some(super::desk_turns::PURPOSE) => super::desk_turns::deliver_resumed(state, kwant, thread_id, result).await,
+        _ => {}
     }
 }
 
@@ -544,9 +456,7 @@ pub(in crate::server) async fn is_outsiders_thread(state: &AppState, thread_id: 
 /// A restart cut this turn off and it isn't continued: an outsider who waited for it hears what
 /// they hear when the bot can't answer ([`no_answer`]). Not while a card or a browser step of it
 /// still waits on the person: answering either goes on as the outsider's turn ([`Follow::Theirs`])
-/// and its reply reaches them. Nor when the person has replied to them since the message it
-/// answers, unless a customer wrote again: what they sent while the bot worked is lost with the
-/// restart, so the person should look (a desk keeps a guest's waiting messages and answers them).
+/// and its reply reaches them.
 pub(in crate::server) async fn cut_off(state: &AppState, t: &crate::db::continuity::RunningTurn) {
     if !is_outsiders_thread(state, t.thread_id.as_deref()).await {
         return;
@@ -555,11 +465,6 @@ pub(in crate::server) async fn cut_off(state: &AppState, t: &crate::db::continui
         || state.db.open_human_steps_for_turn(&t.turn_id).await.is_ok_and(|s| !s.is_empty())
     {
         return;
-    }
-    if let Ok(Some((thread_id, _, Some(message)))) = state.db.outsider_thread_turn(&t.turn_id).await {
-        if replied_after(state, &thread_id, Some(&message)).await && !super::telegram::customers::wrote_since(state, &thread_id, &message).await {
-            return;
-        }
     }
     no_answer(state, &t.kwant_id, t.thread_id.as_deref(), t.prompt.as_deref()).await;
 }
@@ -575,7 +480,7 @@ pub(in crate::server) async fn no_answer(state: &AppState, kwant_id: &str, threa
     let (Ok(Some(thread)), Ok(Some(kwant))) = (state.db.get_thread(thread_id).await, state.db.get_kwant(kwant_id).await) else { return };
     match thread.created_by.as_str() {
         super::telegram::customers::SOURCE => super::telegram::customers::no_answer(state, &kwant, thread_id).await,
-        super::desk_turns::SOURCE => super::desk_turns::deliver_resumed(state, &kwant, thread_id, None, Err("not answered".into())).await,
+        super::desk_turns::SOURCE => super::desk_turns::deliver_resumed(state, &kwant, thread_id, Err("not answered".into())).await,
         _ => {}
     }
 }
@@ -591,9 +496,6 @@ pub(in crate::server) struct OutsiderTurn<'a> {
     pub meta: Value,
     /// Everything the outsider sent while the last turn ran, in order: one turn for all of it.
     pub texts: &'a [String],
-    /// The person replied after the last of them, before this turn saves it: at a desk they read
-    /// each message at once, also while the last turn still runs.
-    pub replied_already: bool,
     /// From [`outsider_note`].
     pub note: String,
     /// Makes the turn's options an outsider turn's ([`outsider_opts`] with the caller's names).
@@ -605,10 +507,8 @@ pub(in crate::server) struct OutsiderTurn<'a> {
 /// every bot reads them framed as an outside person's and they never close what a bot waits on
 /// the person for), then runs the bot's turn on them with the note after them. `None` when
 /// nothing could be saved (no turn ran). The job comes with the result: the caller keeps it until
-/// the result is delivered, so the chat counts as busy until then ([`hand_offs_stopped`]). With
-/// them, the message it answers, for [`held_back`].
-pub(in crate::server) async fn run_outsider_turn(state: &AppState, t: OutsiderTurn<'_>) -> Option<(super::turns::JobGuard, String, Result<String, String>)> {
-    let before = if t.replied_already { state.db.outsiders_last_message(t.thread_id).await.ok().flatten() } else { None };
+/// the result is delivered, so the chat counts as busy until then ([`hand_offs_stopped`]).
+pub(in crate::server) async fn run_outsider_turn(state: &AppState, t: OutsiderTurn<'_>) -> Option<(super::turns::JobGuard, Result<String, String>)> {
     let mut last: Option<String> = None;
     let mut texts: Vec<String> = Vec::with_capacity(t.texts.len());
     for text in t.texts {
@@ -632,8 +532,6 @@ pub(in crate::server) async fn run_outsider_turn(state: &AppState, t: OutsiderTu
     }
     let _ = state.db.touch_thread(t.thread_id).await;
     let message_id = last?;
-    // A reply that came before this message was saved is counted from the one before it
-    let answers = before.unwrap_or_else(|| message_id.clone());
     let prompt = format!("{}\n\n{}", texts.join("\n\n"), t.note);
     let job = state.turns.start_job([message_id, t.thread_id.to_string()]);
     let result = match super::routes::scope_for(state, t.kwant, None, Some(t.thread_id.to_string()), &job, 0).await {
@@ -641,12 +539,11 @@ pub(in crate::server) async fn run_outsider_turn(state: &AppState, t: OutsiderTu
             let mut opts = TurnOpts::default();
             (t.opts)(&mut opts);
             opts.extra_meta = Some(t.extra_meta);
-            opts.outsiders_message = Some(answers.as_str().into());
             super::routes::try_kwant_turn(&scope, t.kwant, prompt, opts).await
         }
         Err(e) => Err(e),
     };
-    Some((job, answers, result))
+    Some((job, result))
 }
 
 /// Saves the person's own reply to an outsider into the outsider's thread (it reaches the

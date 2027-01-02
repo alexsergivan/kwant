@@ -344,15 +344,6 @@ impl Database {
         Ok(n)
     }
 
-    /// When the customer of this thread last wrote (`None` for any other thread).
-    pub async fn customers_last_message_at(&self, thread_id: &str) -> Result<Option<DateTime<Utc>>, DbError> {
-        let at: Option<Option<DateTime<Utc>>> = sqlx::query_scalar("SELECT last_message_at FROM telegram_customer_chats WHERE thread_id = ?")
-            .bind(thread_id)
-            .fetch_optional(&self.pool)
-            .await?;
-        Ok(at.flatten())
-    }
-
     pub async fn customer_note_inbound(&self, space: &str, chat_id: i64) -> Result<(), DbError> {
         let now = crate::clock::now();
         sqlx::query("INSERT INTO telegram_customer_inbound (space_id, chat_id, at) VALUES (?, ?, ?)")

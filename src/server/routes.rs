@@ -2794,9 +2794,6 @@ pub(super) struct TurnOpts {
     pub(super) mention_push: Option<super::mention_push::Slot>,
     /// Shown as the turn's `purpose` in `GET /api/turns` (`turns[]`).
     pub(super) purpose: Option<String>,
-    /// The id of the customer's or guest's message this turn answers; what comes back to the turn
-    /// later keeps it (see [`super::outsider_turns::held_back`]). `None` for every other turn.
-    pub(super) outsiders_message: Option<Box<str>>,
     /// An audit turn's who and why, shown with the turn (`audit` in `GET /api/turns` and its
     /// `turn_started` event).
     /// Boxed: turn futures are large and a debug-build test thread overflowed its stack with it inline.
@@ -3256,7 +3253,6 @@ pub(super) async fn try_kwant_turn(
     opts.delivery_seen = Some(DeliverySeen::default());
     let carried = Carried::of(&opts);
     let for_run = opts.routine_run().map(str::to_string);
-    let outsiders_message = opts.outsiders_message.clone();
     let first = try_kwant_turn_once(scope, target_kwant, prompt, opts).await;
     let Some(NextTurn { prompt, plan, label, first_id }) = next.and_then(|n| n.lock().ok().and_then(|mut n| n.take())) else {
         if let Some(w) = &working {
@@ -3265,9 +3261,9 @@ pub(super) async fn try_kwant_turn(
         return first;
     };
     tracing::info!(kwant = %target_kwant.id, label, "reply missed what the person expected: one automatic continuation");
-    // The continuation's steps count for the same routine run, and it answers the same outsider's message
+    // The continuation's steps count for the same routine run
     let again = |prompt: String| {
-        let opts = TurnOpts { for_run, outsiders_message, ..carried.continuation(plan, label, handover, first_id) };
+        let opts = TurnOpts { for_run, ..carried.continuation(plan, label, handover, first_id) };
         try_kwant_turn_once(scope, target_kwant, prompt, opts)
     };
     let last = super::delivery_check::after_turn(first, Some(prompt), scope.cancel_token.is_cancelled(), again).await;
@@ -4623,7 +4619,6 @@ async fn run_kwant_turn_inner(
             started_by: opts.started_by.clone(),
             rehearse: opts.rehearse.clone(),
             purpose: opts.purpose.clone(),
-            outsiders_message: opts.outsiders_message.clone(),
             every_call: opts.every_call,
         };
         // project-map-linked (B2a): a team turn in its own folder also reads the folders the person

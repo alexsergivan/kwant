@@ -704,7 +704,7 @@ async fn ask_card(scope: &TurnScope, lead: &Kwant, question: &str, choices: &[St
     }
     // Only the person's own chains get here ([`super::outsider_turns::Follow`]). No turn asked this
     // card, so in a customer's or a guest's thread its own id says whose it is
-    super::outsider_turns::note_turn(state, &q.id, q.thread_id.as_deref(), None, None, false).await;
+    super::outsider_turns::note_turn(state, &q.id, q.thread_id.as_deref(), None, false).await;
     let rows = state.db.close_plain_waiting(&lead.id, scope.channel_id.as_deref(), direct.as_deref(), scope.thread_id.as_deref()).await.unwrap_or_default();
     super::waiting::closed(state, &rows, super::waiting::REASON_REPLACED);
     let hours = super::waiting::follow_up_hours(state).await;

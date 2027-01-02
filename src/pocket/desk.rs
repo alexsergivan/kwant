@@ -1515,10 +1515,8 @@ impl Kit for Desk {
                 } else {
                     let texts = std::mem::take(&mut g.pending);
                     let thread = g.thread_id.clone();
-                    // The host wrote after the last of them, before the bot got to it
-                    let host_replied = g.msgs.iter().rev().take_while(|m| m.from != GUEST).any(|m| m.from == HOST);
                     s.replies_today += 1;
-                    json!({ "texts": texts, "thread_id": thread, "host_replied": host_replied })
+                    json!({ "texts": texts, "thread_id": thread })
                 }
             }
             "thread" => {

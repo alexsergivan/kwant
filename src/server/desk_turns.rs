@@ -152,7 +152,7 @@ async fn worker(state: &AppState, code: &str, guest: &str) -> bool {
         if texts.is_empty() {
             return true;
         }
-        if !run_one(state, code, guest, texts, taken["host_replied"] == json!(true), taken["thread_id"].as_str()).await {
+        if !run_one(state, code, guest, texts, taken["thread_id"].as_str()).await {
             return false;
         }
     }
@@ -160,7 +160,7 @@ async fn worker(state: &AppState, code: &str, guest: &str) -> bool {
 
 /// One turn for one guest's messages. `false` when the worker must stop (the pocket, the guest
 /// or the bot is gone).
-async fn run_one(state: &AppState, code: &str, guest: &str, texts: Vec<String>, replied_already: bool, thread: Option<&str>) -> bool {
+async fn run_one(state: &AppState, code: &str, guest: &str, texts: Vec<String>, thread: Option<&str>) -> bool {
     let Ok(Some(s)) = pocket::snapshot(state, code).await else { return false };
     let Some(player) = s.players.iter().find(|p| p.id == guest).cloned() else { return false };
     let bot = s.spec["answer_bot"].as_str().unwrap_or("");
@@ -190,20 +190,15 @@ async fn run_one(state: &AppState, code: &str, guest: &str, texts: Vec<String>, 
         sender_id: format!("{SOURCE}:{code}:{guest}"),
         meta: json!({ "source": SOURCE, "from_customer": player.name, "pocket_code": code, "guest_id": guest }),
         texts: &texts,
-        replied_already,
         note: guest_note(&s, guest, &player.name, maker, &never),
         opts: if maker { santa_desk::maker_opts } else { guest_opts },
         extra_meta: json!({ "pocket_code": code, "guest_reply": true }),
     };
     let mark = state.db.thread_mark(&thread_id).await.ok();
-    let Some((_job, answers, result)) = outsider::run_outsider_turn(state, turn).await else {
+    let Some((_job, result)) = outsider::run_outsider_turn(state, turn).await else {
         let _ = pocket::server_event(state, code, "idle", &json!({ "guest": guest })).await;
         return false;
     };
-    // The host may have replied meanwhile. Nobody but the bot answers on a make desk
-    if !maker && outsider::held_back(state, &kwant, &thread_id, &player.name, Some(&answers), &result).await {
-        return true;
-    }
     // What the turn cost, from the bot's saved reply (engines that report it): the card's
     // cost-per-reply line averages these
     let cost = match &result {
@@ -250,14 +245,10 @@ async fn deliver(state: &AppState, code: &str, guest: &str, maker: bool, label: 
 
 /// late-approval-reaches-outsider: a guest turn resumed after a late Allow or a Retry
 /// ([`outsider::deliver_resumed`]) reaches the guest the way [`run_one`]'s does. Nothing when
-/// the guest, their thread or the desk is gone, or the host has replied since `answers`, the
-/// message it answers.
-pub(in crate::server) async fn deliver_resumed(state: &AppState, kwant: &Kwant, thread_id: &str, answers: Option<&str>, result: Result<String, String>) {
-    let Some((code, s, guest, name)) = guest_of_thread(state, thread_id).await else { return };
+/// the guest, their thread or the desk is gone.
+pub(in crate::server) async fn deliver_resumed(state: &AppState, kwant: &Kwant, thread_id: &str, result: Result<String, String>) {
+    let Some((code, s, guest, _)) = guest_of_thread(state, thread_id).await else { return };
     let (maker, label) = (desk::makes_santa(&s.spec), desk::bot_label(&s.spec));
-    if !maker && outsider::held_back(state, kwant, thread_id, &name, answers, &result).await {
-        return;
-    }
     if deliver(state, &code, &guest, maker, &label, kwant, result, None).await.is_err() {
         tracing::info!(code = %code, "a resumed guest turn's reply found no guest to reach");
     }
