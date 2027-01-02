@@ -3262,8 +3262,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   // so it counts once, the same card works again, and nothing waits for a later chat.
   const [stripOpensOn, setStripOpensOn] = useState<string | null>(null);
   useEffect(() => {
-    if (stripOpensOn !== null) setStripOpensOn(null);
-  }, [stripOpensOn]);
+    if (stripOpensOn !== null && awayItems.some((i) => i.id === stripOpensOn)) setStripOpensOn(null);
+  }, [stripOpensOn, awayItems]);
   // The messages the chat shows now (the latest page, or a history window), and the pending landing.
   const shownMessagesRef = useRef<ChatMessage[]>([]);
   const highlightRef = useRef<string | null>(null);
