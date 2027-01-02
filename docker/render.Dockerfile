@@ -1,7 +1,7 @@
 # kwant on Render (render.yaml). Render mounts its persistent disk on /data, and a fresh disk
 # may belong to root, while kwnt runs as uid 10001. So this starts as root only long enough to
 # hand /data to kwnt, then runs kwnt as uid 10001. Nothing is compiled: it is the released image.
-FROM ghcr.io/alexsergivan/kwnt:0.12.50@sha256:87bc93d6eca304627ab8a0ca12c92344b59e0cd50dd3e3b1bcadcb74a6ab33f8
+FROM ghcr.io/alexsergivan/kwnt:0.12.51@sha256:dc9795ec12878620ae0dc493d9b28f01f4524b1c50c5497754b06e0c7baa1816
 USER root
 COPY render-entrypoint.sh /usr/local/bin/kwnt-render-entrypoint
 RUN chmod 755 /usr/local/bin/kwnt-render-entrypoint

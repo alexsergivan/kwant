@@ -203,16 +203,18 @@ Inbox: 4 done, 1 waiting on you. Each done task lists the checks it passed. 4 ch
 
 An approval card: Ann asks before opening a pull request on GitHub.
 
-## Added in 0.12.50
+## Added in 0.12.51
 [All changes in 0.12.51 →](https://kwant.si/changelog#new-01251)
 
-- [Pull down to close Every sheet with a handle, on a phone.](https://kwant.si/changelog#pull-down-to-close)
+- [Payments are easier to read On a phone, while you type.](https://kwant.si/changelog#payments-are-easier-to-read)
 
-- [Review opens the right task Older results included.](https://kwant.si/changelog#review-opens-the-right-task)
+- [One rule for the whole team Say it once in the team's chat.](https://kwant.si/changelog#one-rule-for-the-whole-team)
 
-- [Know what Always allow covers And how long it lasts.](https://kwant.si/changelog#know-what-always-allow-covers)
+- [Know when your AI is back When every account is out.](https://kwant.si/changelog#know-when-your-ai-is-back)
 
-Also new: [smaller fixes](https://kwant.si/changelog#fixes-01250). See every release on [GitHub](https://github.com/alexsergivan/kwant/releases).
+- [Tools finish installing on their own Close the window if you like.](https://kwant.si/changelog#tools-finish-installing-on-their-own)
+
+Also new: [smaller fixes](https://kwant.si/changelog#fixes-01251). See every release on [GitHub](https://github.com/alexsergivan/kwant/releases).
 
 0.12.51 came out on Jan 2, one of [164 releases since Oct 25](https://github.com/alexsergivan/kwant/releases). kwant is [open source under AGPL-3.0](https://github.com/alexsergivan/kwant).
 
