@@ -1289,8 +1289,7 @@ fn clause(words: &[&str], opens: bool, asks: bool) -> Option<Says> {
 /// so a question mark alone makes no question ("can you fix only the first one?") and a note may
 /// open with a yes or a no. What doesn't say which of the two it wants is [`Meant::NotYet`].
 fn meant(answer: &str, older: bool) -> Meant {
-    // What kwnt adds to the bot's prompt about files sent along isn't the person's
-    let said = ["\n\n[Attached files]\n", "\n\n[Pointed at]\n"].iter().fold(answer, |a, note| a.split(note).next().unwrap_or(a)).trim();
+    let said = own_text(answer);
     let text = without_mentions(said).trim().to_lowercase().replace('\u{2019}', "'");
     let asks = text.ends_with('?');
     if !asks && leaves_open(said, older) {
@@ -1344,7 +1343,7 @@ fn fix_request(answer: &str) -> Option<String> {
 /// or the answer picks neither ([`Meant::NotYet`]).
 fn answer_gate(c: &mut Change, method: &Method, answer: &str, older: bool) -> bool {
     if review_gate(c, method).is_none() {
-        return if approves(answer) { approve(c) } else { ask_changes(c, Some(answer)) };
+        return if approves(answer) || names_the_step(answer) { approve(c) } else { ask_changes(c, Some(answer)) };
     }
     match meant(answer, older) {
         Meant::GoOn => go_on_open(c),
@@ -1484,6 +1483,109 @@ fn approves(answer: &str) -> bool {
     rest.split([',', '.', '!']).map(str::trim).all(|part| part.is_empty() || APPROVE_FILLER.contains(&part))
 }
 
+/// Words that agree, or say nothing, before an order to start ([`orders_start`]).
+const AGREE: [&str; 32] = [
+    "ok", "okay", "yes", "yeah", "yep", "yup", "sure", "great", "perfect", "good", "fine", "nice", "cool", "alright", "lgtm", "looks", "sounds",
+    "all", "thanks", "thank", "you", "please", "approve", "approved", "the", "this", "it", "plan", "now", "then", "let's", "lets",
+];
+/// What an order to start begins with.
+const START: [&str; 9] = ["build", "implement", "start", "begin", "go", "proceed", "continue", "carry", "do"];
+/// The ones that say what starts: after these, "this" and "the plan" are what gets built.
+const BUILD: [&str; 6] = ["build", "building", "implement", "implementing", "start", "begin"];
+/// What may follow it. Anything else is a condition, a change, or work of another kind.
+const START_REST: [&str; 31] = [
+    "it", "this", "that", "the", "all", "plan", "build", "building", "implement", "implementing", "implementation", "work", "working", "coding",
+    "now", "right", "away", "ahead", "on", "with", "for", "to", "and", "start", "begin", "next", "step", "as", "planned", "please", "then",
+];
+
+/// The person's own words in `text`: not what kwnt adds to the bot's prompt about files sent along.
+fn own_text(text: &str) -> &str {
+    ["\n\n[Attached files]\n", "\n\n[Pointed at]\n"].iter().fold(text, |t, note| t.split(note).next().unwrap_or(t)).trim()
+}
+
+/// Whether the person's words to a later step's bot are a plain order to start ("Go on, build it",
+/// "looks good, please start"). Every word has to be a known one, so a question, a wait, a no, a
+/// condition or a change to the plan is none: when in doubt the card stays open.
+fn orders_start(text: &str) -> bool {
+    let text = without_mentions(own_text(text)).to_lowercase().replace('\u{2019}', "'");
+    let plain = |c: char| c.is_alphanumeric() || c.is_whitespace() || ",.!;:'\"*()-…✓✔✅👍👌🙏🚀\u{fe0f}".contains(c);
+    if !text.chars().all(plain) || text.split(|c: char| !c.is_alphanumeric()).any(|w| w == "but") {
+        return false;
+    }
+    let mut ordered = false;
+    for (words, ..) in clauses(&text) {
+        let is = |i: usize, any: &[&str]| words.get(i).is_some_and(|w| any.contains(w));
+        // "the plan looks good" and "good plan" agree; "let's plan it" asks for more planning
+        let agrees = |i: usize| match words[i] {
+            "plan" => is(i + 1, &["looks", "sounds"]) || (i > 0 && is(i - 1, &["good", "great", "nice"])) || words[..i].iter().any(|w| w.starts_with("approve")),
+            "can" | "may" => i > 0 && words[i - 1] == "you",
+            w => AGREE.contains(&w),
+        };
+        let Some(at) = (0..words.len()).find(|&i| !agrees(i)) else { continue };
+        let fits = |i: usize| {
+            START_REST.contains(&words[i])
+                && match words[i] {
+                    // "build the plan", "go on with this plan"; not "go plan it" or "start working on the plan"
+                    "plan" => is(i - 1, &["the", "this", "that"]) && (is(i - 2, &BUILD) || is(i - 2, &["with"])),
+                    // "do that" and "go with this" may be what a bot just proposed
+                    "that" => is(i + 1, &["plan"]),
+                    "this" => is(i + 1, &["plan"]) || is(i - 1, &BUILD),
+                    "work" | "working" => !["continue", "carry"].contains(&words[at]) && !is(i - 1, &["on"]), // of any kind, also on the plan
+                    "away" => is(i - 1, &["right"]),                                   // not "go away"
+                    "with" => is(i - 1, &["go", "on", "ahead", "proceed", "continue"]), // not "start with the plan"
+                    _ => true,
+                }
+        };
+        if !START.contains(&words[at]) || !(at + 1..words.len()).all(fits) {
+            return false;
+        }
+        // "go on" and "continue" alone may only ask to hear more
+        let order: Vec<&str> = words[at..].iter().copied().filter(|w| !["please", "now", "then"].contains(w)).collect();
+        ordered |= !["go on", "continue", "continue on", "carry", "carry on", "do"].contains(&order.join(" ").as_str());
+    }
+    ordered
+}
+
+/// Whether `text` approves and says what: "Approve", or an order to start that names "the plan". "Good
+/// plan" and "that plan" may be about what a bot just proposed, so they don't name it.
+fn names_the_step(text: &str) -> bool {
+    let own = without_mentions(own_text(text));
+    let low = own.to_lowercase();
+    let words: Vec<&str> = low.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let approve = words.iter().any(|w| ["approve", "approved"].contains(w));
+    (approve && approves(own)) || ((approve || words.windows(2).any(|w| w == ["the", "plan"])) && orders_start(own))
+}
+
+/// Whether `text` is an answer that doesn't say to what: it opens with a yes or a no, or is nothing but a
+/// go-ahead, thanks, or words that point at what was just said ("do that", "go with this").
+fn bare_answer(text: &str) -> bool {
+    const YES_NO: [&str; 13] = ["yes", "yeah", "yep", "yup", "ya", "y", "sure", "ok", "okay", "k", "no", "nope", "nah"];
+    let own = without_mentions(own_text(text));
+    let low = own.to_lowercase().replace('\u{2019}', "'");
+    let words: Vec<&str> = low.split(|c: char| !c.is_alphanumeric() && c != '\'').filter(|w| !w.is_empty()).collect();
+    let points = words.iter().any(|w| ["this", "that"].contains(w)) && words.iter().all(|w| AGREE.contains(w) || START.contains(w) || START_REST.contains(w));
+    !names_the_step(own)
+        && (words.first().is_none_or(|w| YES_NO.contains(w)) || points || approves(own) || orders_start(own) || crate::router::team::is_go_ahead(own))
+}
+
+/// Whether what the person typed in the chat, naming nobody, may be for another bot than the one that
+/// asked `card`, by what the `others` said since: a bare answer once one of them asked something. Once the
+/// person left a step's card open to talk to one of them, only words that name the step answer it.
+pub(super) fn for_another_bot(card: &crate::db::questions::Question, others: crate::router::sticky::Others, text: &str) -> bool {
+    (others.asked && bare_answer(text)) || (others.went_on && older_card(card) && !names_the_step(text))
+}
+
+/// Whether the person's words to a later step's bot approve the step that waits: they agree or tell it to
+/// start, and can't be for something else another bot said since the card (`others`).
+fn goes_on(others: crate::router::sticky::Others, text: &str) -> bool {
+    let order = orders_start(text);
+    // After other talk "ok", "do it", "go ahead" and "build this" may be for that; "build it" and "start" aren't
+    let low = without_mentions(own_text(text)).to_lowercase();
+    let has = |any: &[&str]| low.split(|c: char| !c.is_alphanumeric()).any(|w| any.contains(&w));
+    let builds = || order && (has(&BUILD) || has(&["implementation", "coding", "step", "planned"])) && !has(&["this", "that"]);
+    names_the_step(text) || (!others.asked && (order || approves(own_text(text))) && (!others.went_on || builds()))
+}
+
 /// The gate's card was answered somewhere other than [`gate`] (on the card, or typed in the chat):
 /// its answer approves or asks for changes. Whether anything moved.
 async fn settle(state: &AppState, c: &mut Change, method: &Method) -> bool {
@@ -1511,7 +1613,7 @@ async fn settle(state: &AppState, c: &mut Change, method: &Method) -> bool {
     answer_gate(c, method, &answer, older)
 }
 
-/// Whether the card is one an older kwnt asked for any gate: "Approve" is among its choices.
+/// Whether "Approve" is among the card's choices: a step's own card, or one an older kwnt asked for any gate.
 fn older_card(q: &crate::db::questions::Question) -> bool {
     q.choice_list().iter().any(|c| c == APPROVE)
 }
@@ -2122,22 +2224,30 @@ pub(super) async fn before_turn(scope: &TurnScope, kwant: &Kwant, person: Option
         (Some(m), Some(g)) if !written_since(state, &tt.context_id, m, g.asked_at).await => None,
         _ => person,
     };
-    // A bot posted in the chat since the step asked: the person's "Yes" may be for that bot's post
-    let only_the_card = match (person, c.gate.as_ref()) {
-        (Some(m), Some(g)) => {
-            let page = state.db.list_messages_before(&tt.context_id, &m.id, crate::db::history::MAX_HISTORY_PAGE).await;
-            page.ok().flatten().is_none_or(|page| super::routes::bot_posted_since(&page, g.asked_at))
-        }
-        _ => false,
+    // What was said before the person's message, once a step asked. A bot posted in the chat since then:
+    // their "Yes" may be for that bot's post
+    let page = match (person, c.gate.as_ref()) {
+        (Some(m), Some(_)) => state.db.list_messages_before(&tt.context_id, &m.id, crate::db::history::MAX_HISTORY_PAGE).await.ok().flatten(),
+        _ => Some(Vec::new()),
     };
+    let only_the_card = c.gate.as_ref().is_some_and(|g| page.as_ref().is_none_or(|page| super::routes::bot_posted_since(page, g.asked_at)));
     let mut moved = settle(state, &mut c, method).await;
     // #1784: a card answered elsewhere let the next step start; a turn the person's own message
     // started needs no other (it's theirs to carry on)
     let settled = moved && person.is_none();
-    // The person asks a bot of a step after the waiting one to go on: that is their approval
-    if let (Some(_), Some(g)) = (person, pending(&c)) {
+    // The person tells a bot of a step after the waiting one to go on: that is their approval
+    if let (Some(msg), Some(g)) = (person, pending(&c)) {
         let later = (g + 1..c.steps.len()).any(|i| wears(method, &hats, &kwant.id, &c.steps[i].id));
         let theirs = wears(method, &hats, &kwant.id, &c.steps[g].id);
+        let qid = c.gate.as_ref().and_then(|g| g.question_id.clone());
+        let card = match qid.as_deref() {
+            Some(id) => state.db.get_question(id).await.ok().flatten(),
+            None => None,
+        };
+        let others = match card.as_ref() {
+            Some(card) => crate::router::sticky::others_since(page.as_deref().unwrap_or_default(), card, &bots_of(state, &tt).await),
+            None => Default::default(),
+        };
         if only_the_card {
             // What they wrote decides nothing here: the step waits on, and its card's buttons answer it
         } else if review_gate(&c, method).is_some() {
@@ -2146,14 +2256,9 @@ pub(super) async fn before_turn(scope: &TurnScope, kwant: &Kwant, person: Option
             // so does the lead), and the card stays open
             let builds = wears(method, &hats, &kwant.id, &c.steps[build_index(method, &c.steps)].id);
             let decides = builds || (later && !theirs);
-            if let Some(msg) = person.filter(|_| decides || kwant.id == c.lead_bot_id) {
-                let qid = c.gate.as_ref().and_then(|g| g.question_id.clone());
-                let card = match qid.as_deref() {
-                    Some(id) => state.db.get_question(id).await.ok().flatten(),
-                    None => None,
-                };
+            if decides || kwant.id == c.lead_bot_id {
                 let older = card.as_ref().is_some_and(older_card);
-                if meant(&msg.text, older) == Meant::NotYet {
+                if meant(&msg.text, older) == Meant::NotYet || (others.asked && bare_answer(&msg.text)) {
                     if let Some(q) = card.filter(|q| q.status == "open") {
                         mark_kept(state, msg, &q.id).await;
                     }
@@ -2165,10 +2270,15 @@ pub(super) async fn before_turn(scope: &TurnScope, kwant: &Kwant, person: Option
                 }
             }
         } else if later && !theirs {
-            if let Some(qid) = c.gate.as_ref().and_then(|g| g.question_id.clone()) {
-                super::questions::close_answered(state, &qid, APPROVE).await;
+            if goes_on(others, &msg.text) {
+                if let Some(qid) = qid {
+                    super::questions::close_answered(state, &qid, APPROVE).await;
+                }
+                moved |= approve(&mut c);
+            } else if let Some(q) = card.filter(|q| q.status == "open") {
+                // A question, a wait or a change: this bot answers it, and the step waits on
+                mark_kept(state, msg, &q.id).await;
             }
-            moved |= approve(&mut c);
         }
     }
     moved |= refresh(&mut c, method, folder).await;
@@ -2249,6 +2359,15 @@ pub(super) async fn before_turn(scope: &TurnScope, kwant: &Kwant, person: Option
     block
 }
 
+/// The team's bots, by whose names their messages are saved.
+async fn bots_of(state: &AppState, tt: &TeamTurn) -> Vec<Kwant> {
+    let mut bots = Vec::new();
+    for (id, _) in &tt.members {
+        bots.extend(state.db.get_kwant(id).await.ok().flatten());
+    }
+    bots
+}
+
 /// The block a turn gets while step `g` waits for the person.
 fn hold_block(method: &Method, c: &Change, g: usize) -> String {
     let label = |i: usize| c.steps.get(i).map_or_else(String::new, |s| stage(method, &s.id).map_or_else(|| s.id.clone(), |st| st.label.clone()));
@@ -2263,7 +2382,8 @@ fn hold_block(method: &Method, c: &Change, g: usize) -> String {
     }
     format!(
         "\n\n[Framework step]\nThe {} of this change waits for the person's approval on its card. Don't start the {} or hand it on \
-         until they approve; if they ask for changes, their note comes back to the {}'s bot.",
+         until they approve; if they ask for changes, their note comes back to the {}'s bot. If they ask something or want to wait, \
+         answer that here in a few lines, say the card is still open, and end without a question of your own.",
         label(g),
         label(g + 1),
         label(g)
@@ -3763,6 +3883,56 @@ mod tests {
             "approve\nand add tests",
         ] {
             assert!(!approves(no), "{no}");
+        }
+    }
+
+    /// a-plans-ok-is-only-an-ok: to a later step's bot only an agreement or a plain order approves.
+    #[test]
+    fn only_an_order_to_start_goes_on() {
+        let quiet = crate::router::sticky::Others::default();
+        for go in [
+            "@Bea yes", "ok", "looks good", "Approved, go ahead.", "build it", "Build it now, please", "Go on, build it", "go on with it", "start",
+            "looks good, please start building", "ok great, you can start", "yes, go for it! 🚀", "Approved, build it", "let’s go", "do it",
+            "the plan looks good, go ahead and build it", "go ahead as planned", "start right away", "build it\n\n[Attached files]\na.png?",
+            "plan looks good, go ahead", "good plan, start", "build the plan", "implement this plan", "please proceed with the plan", "go on with this plan",
+            "build this", "go on to the next step", "start working on it", "you may start building", "approve the plan, go ahead and build",
+        ] {
+            assert!(goes_on(quiet, go), "{go}");
+        }
+        for no in [
+            "@Bea what does step 3 mean?", "what does step 3 mean", "can you build it", "could you start?", "yes?", "wait", "wait, don't build it yet",
+            "stop", "no", "no, not yet", "Don’t build it", "looks good but add a test first", "build it but without the login page", "go ahead if Cid agrees",
+            "start tomorrow", "build it once the tests pass", "build it with Postgres", "start with the plan", "go plan it", "go away", "start over",
+            "go on", "continue", "approve only if you add tests", "thanks!", "add dark mode to step 2", "delete the old branch", "> build it",
+            "looks good\nShould we start?", "go ahead, Cid can review it later",
+            "go with that", "do that", "yes, do that", "go ahead with that", "do this", "go with this", "continue on", "continue working",
+            "do the plan", "go to the plan", "continue working on the plan", "start working on the plan", "please continue to work on the plan",
+            "go to work on the plan", "let's plan it, then start", "plan this, then build it", "please plan this now, then start",
+        ] {
+            assert!(!goes_on(quiet, no), "{no}");
+        }
+    }
+
+    /// Once another bot asked something, or the person talked to one with the card open, only words that
+    /// name the step are for it.
+    #[test]
+    fn after_another_bots_words_only_a_named_ok_counts() {
+        use crate::router::sticky::Others;
+        let (asked, went_on) = (Others { asked: true, went_on: false }, Others { asked: false, went_on: true });
+        for bare in ["Yes", "ok", "No, keep it", "go ahead", "build it", "yes please", "👍", "thanks", "do that", "go with that",
+            "Good plan, go ahead", "go with that plan", "@Plan go ahead",
+        ] {
+            assert!(bare_answer(bare) && !goes_on(asked, bare), "{bare}");
+        }
+        for named in ["Approve", "@Bea approved!", "Approve the plan", "go on with the plan", "the plan looks good, go ahead"] {
+            assert!(!bare_answer(named) && goes_on(asked, named) && goes_on(went_on, named), "{named}");
+        }
+        assert!(!bare_answer("Use Postgres in step 2"), "a change to the plan");
+        for named in ["ok, build it", "start", "go on to the next step"] {
+            assert!(goes_on(went_on, named), "{named}");
+        }
+        for it_said in ["ok", "do it", "go ahead", "go with it", "let's go", "go with that", "good plan, go ahead", "go with this plan", "implement that plan", "build this"] {
+            assert!(!goes_on(went_on, it_said), "may be for what it said: {it_said}");
         }
     }
 
