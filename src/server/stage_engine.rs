@@ -2149,11 +2149,8 @@ pub(super) async fn before_turn(scope: &TurnScope, kwant: &Kwant, person: Option
     // #1784: a card answered elsewhere let the next step start; a turn the person's own message
     // started needs no other (it's theirs to carry on)
     let settled = moved && person.is_none();
-    // A routine's text is their request, but never their answer: what waits for them goes on waiting,
-    // whichever step the routine's bot wears
-    let answer = person.filter(|m| !crate::drivers::from_routine(m));
     // The person asks a bot of a step after the waiting one to go on: that is their approval
-    if let (Some(msg), Some(g)) = (answer, pending(&c)) {
+    if let (Some(_), Some(g)) = (person, pending(&c)) {
         let later = (g + 1..c.steps.len()).any(|i| wears(method, &hats, &kwant.id, &c.steps[i].id));
         let theirs = wears(method, &hats, &kwant.id, &c.steps[g].id);
         if only_the_card {
@@ -2164,7 +2161,7 @@ pub(super) async fn before_turn(scope: &TurnScope, kwant: &Kwant, person: Option
             // so does the lead), and the card stays open
             let builds = wears(method, &hats, &kwant.id, &c.steps[build_index(method, &c.steps)].id);
             let decides = builds || (later && !theirs);
-            if decides || kwant.id == c.lead_bot_id {
+            if let Some(msg) = person.filter(|_| decides || kwant.id == c.lead_bot_id) {
                 let qid = c.gate.as_ref().and_then(|g| g.question_id.clone());
                 let card = match qid.as_deref() {
                     Some(id) => state.db.get_question(id).await.ok().flatten(),
