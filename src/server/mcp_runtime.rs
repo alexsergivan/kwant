@@ -525,6 +525,8 @@ struct Floors {
     home: bool,
     /// Why it changes a file that sets what a bot's tools may do.
     settings: Option<&'static str>,
+    /// Why it asks because of the shell it runs in.
+    powershell: Option<&'static str>,
 }
 
 impl Floors {
@@ -535,8 +537,8 @@ impl Floors {
     /// Whether the call itself asks. The bot's tier is about the task, not about this call. Every
     /// field is named, so a new floor doesn't compile until it is counted here.
     fn of_the_call(&self) -> bool {
-        let Floors { payment, tier: _, production, home, settings } = self;
-        payment.is_some() || production.is_some() || *home || settings.is_some()
+        let Floors { payment, tier: _, production, home, settings, powershell } = self;
+        payment.is_some() || production.is_some() || *home || settings.is_some() || powershell.is_some()
     }
 }
 
@@ -566,7 +568,9 @@ impl BrokerApprover {
         // A write to a file that sets what a bot's tools may do in its folder always asks, in every
         // mode, and "always allow" covers just that call
         let settings = settings_floor(req);
-        Floors { payment, tier, production, home, settings }
+        // A PowerShell command always asks, in every mode, and "always allow" covers just that call
+        let powershell = req.builtin.as_ref().and_then(|_| mcp::builtin_tools::powershell_reason(&req.tool));
+        Floors { payment, tier, production, home, settings, powershell }
     }
 
     /// The turn's server a call goes to. `None` for claude's built-in tools and for an approver
@@ -630,7 +634,7 @@ impl BrokerApprover {
         let server = server.as_ref();
         let floors = self.floors(&req, server).await;
         let forced = floors.any();
-        let Floors { payment, tier, production: floor, home, settings } = floors;
+        let Floors { payment, tier, production: floor, home, settings, powershell } = floors;
         // The two audit calls only record the audit in kwnt (risks the person closes), so they
         // follow approvals off even in an always-asking audit turn; its other tools still ask
         let audit_call = req.server == mcp::SELF_SERVER_NAME
@@ -712,6 +716,9 @@ impl BrokerApprover {
         if let Some(why) = settings {
             details["settings_reason"] = json!(why);
         }
+        if let Some(why) = powershell {
+            details["powershell_reason"] = json!(why);
+        }
         // Telegram keeps these cards link-only (Q-G6), each with its own line: a turn that read
         // outside text (an injected request is likeliest there), and a turn kwant started on its
         // own rather than from the person's message.
@@ -769,7 +776,7 @@ impl BrokerApprover {
         // Never with a payment, a tier, a lock, or in a strict or customer turn: those stay once
         // It covers the step the card names, so a call that also does something else asks, and its
         // card names that and offers no Always allow
-        let grantable = floor.is_some() && payment.is_none() && tier.is_none() && settings.is_none() && !home && !strict && !every_call(&req.turn_id);
+        let grantable = floor.is_some() && payment.is_none() && tier.is_none() && settings.is_none() && powershell.is_none() && !home && !strict && !every_call(&req.turn_id);
         if let Some((f, _)) = floor.as_ref().filter(|_| grantable) {
             let here = (!self.always_ask).then_some(self.conversation.as_str());
             let own = |action: String| {
@@ -855,6 +862,8 @@ impl BrokerApprover {
             tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, "a lock, a door or an alarm: asking whatever the approvals say");
         } else if settings.is_some() {
             tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, "changes a bot's tool settings: asking whatever the approvals say");
+        } else if powershell.is_some() {
+            tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, "a PowerShell command: asking whatever the approvals say");
         } else if covers != Covers::Tool {
             // An app's tool that runs other actions: every one it names must be covered. Several
             // helpers are never covered
@@ -975,8 +984,8 @@ impl BrokerApprover {
             }
             // And a lock's, a door's or an alarm's (26f)
             Ok(Ok(ApprovalDecision::AlwaysAllowSession)) if home => ApprovalOutcome::Allowed,
-            // And a change to a bot's tool settings
-            Ok(Ok(ApprovalDecision::AlwaysAllowSession)) if settings.is_some() => ApprovalOutcome::Allowed,
+            // And a change to a bot's tool settings, and a PowerShell command
+            Ok(Ok(ApprovalDecision::AlwaysAllowSession)) if settings.is_some() || powershell.is_some() => ApprovalOutcome::Allowed,
             Ok(Ok(ApprovalDecision::AlwaysAllowSession)) => {
                 match bot_wide.as_ref() {
                     Some(key) => {
@@ -1383,9 +1392,9 @@ pub(crate) async fn save_card_grant(state: &AppState, kwant_id: &str, key: &crat
 const ANY_FILE_CARD: &str = "any_file";
 
 /// Whether a card's "always allow" covers its one call whatever it offers: a payment, a lock or a
-/// door, and a change to a bot's tool settings.
+/// door, a change to a bot's tool settings, and a PowerShell command.
 fn covers_one_call(details: &Value) -> bool {
-    ["payment_reason", "home_always_ask", "settings_reason"].iter().any(|k| details.get(*k).is_some())
+    ["payment_reason", "home_always_ask", "settings_reason", "powershell_reason"].iter().any(|k| details.get(*k).is_some())
 }
 
 /// lighter-approvals: the bot-wide grant a card offered (`details.grant`), never at the payment,
@@ -2337,12 +2346,12 @@ pub async fn permission_hook_endpoint(State(state): State<AppState>, Path(token)
         };
     }
     // A command that would start outside the bot's own folder doesn't run, whatever its rules say
-    if msg["hook_event_name"] == "PreToolUse" && msg["tool_name"] == "Bash" {
+    if msg["hook_event_name"] == "PreToolUse" && mcp::own_folder::runs_a_command(&msg["tool_name"]) {
         let (folder, asked) = (session.cwd.clone(), msg.clone());
         let why = tokio::task::spawn_blocking(move || mcp::own_folder::refusal(folder.as_deref(), &asked)).await.unwrap_or_default();
         if let Some(why) = why {
             tracing::info!(kwant = %session.kwant_id, turn = %session.turn_id, cwd = %msg["cwd"], "refused a claude command outside the bot's folder");
-            super::activity::refused(&session.turn_id, "Bash", msg["tool_use_id"].as_str(), &msg["tool_input"], mcp::BLOCKED_STEP_DETAIL);
+            super::activity::refused(&session.turn_id, msg["tool_name"].as_str().unwrap_or("Bash"), msg["tool_use_id"].as_str(), &msg["tool_input"], mcp::BLOCKED_STEP_DETAIL);
             return Json(json!({
                 "hookSpecificOutput": {
                     "hookEventName": "PreToolUse",

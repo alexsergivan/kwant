@@ -481,6 +481,14 @@ mod tests {
     }
 
     #[test]
+    fn a_powershell_command_is_only_itself() {
+        let run = |c: &str| families(&call("PowerShell", "", "PowerShell", json!({"command": c, "description": "Work"}), true));
+        assert_eq!(run("Remove-Item a.txt"), vec!["powershell:Remove-Item a.txt".to_string()]);
+        assert!(!same(&run("Remove-Item a.txt"), &run("Remove-Item b.txt")), "another one gets its own card");
+        assert!(!same(&run("git push"), &fam("git push")), "nor is it a bash command");
+    }
+
+    #[test]
     fn a_page_is_its_host() {
         let fetch = |url: &str| families(&call("WebFetch", "", "WebFetch", json!({"url": url, "prompt": "x"}), true));
         assert_eq!(fetch("https://news.example.com/a?b=1"), vec!["web:news.example.com".to_string()]);

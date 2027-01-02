@@ -21,7 +21,7 @@
 //! model reads "Image saved in this chat as …" instead of the base64. That hook waits longer
 //! ([`MEDIA_HOOK_SECS`]): a delivery download may take up to a minute.
 //!
-//! Before Bash, a file write and the bot's own MCP servers' tools the hook also answers `ask` ([`asks`])
+//! Before a command (Bash, PowerShell), a file write and the bot's own MCP servers' tools the hook also answers `ask` ([`asks`])
 //! for a call kwnt has a question about (a payment, a production step, a lock, a bot's tool settings),
 //! and when kwnt gives no answer in time it says `ask` by itself ([`asking_command`], on Windows
 //! [`answered_hook`]). It never says `allow`. For a call kwnt refuses without asking anyone (a linked
@@ -48,10 +48,10 @@ pub const HOOK_EVENTS: [&str; 3] = ["PreToolUse", "PostToolUse", "PostToolUseFai
 /// have 18a's). claude's matcher is a JavaScript regular expression.
 pub const BUILTIN_MATCHER: &str = "^(?!mcp__)";
 
-/// What the hooks for every other tool match before a call: claude's own tools but Bash and [`WRITE_TOOLS`].
+/// What the hooks for every other tool match before a call: claude's own tools but its shells and [`WRITE_TOOLS`].
 pub const OTHERS_MATCHER: &str = "^(?!mcp__|(?:Bash|Write|Edit|MultiEdit|NotebookEdit)$)";
 
-/// Bash and [`WRITE_TOOLS`], and with `servers` the bot's MCP servers' tools too (not kwnt's own,
+/// Bash, PowerShell and [`WRITE_TOOLS`], and with `servers` the bot's MCP servers' tools too (not kwnt's own,
 /// [`MCP_MATCHER`]): the calls the asking hook is for.
 fn asking_matcher(servers: bool) -> &'static str {
     if servers {
@@ -59,6 +59,12 @@ fn asking_matcher(servers: bool) -> &'static str {
     } else {
         "^(?:Bash|Write|Edit|MultiEdit|NotebookEdit)$"
     }
+}
+
+/// claude's own rule for a turn whose shell is PowerShell, for its `--settings`: every command asks,
+/// also one claude would run without a question. Beside the asking hook, not instead of it.
+pub fn powershell_asks() -> Value {
+    json!({})
 }
 
 /// Seconds the asking hook waits for kwnt. Longer than the others: past it claude asks about a call
@@ -118,7 +124,7 @@ pub fn asking_command(curl_config: &Path) -> String {
 /// words (claude 2.1.139 and later), which claude starts without a shell, so it works with Git's
 /// bash and without. curl then ends with its own error when kwant doesn't answer, and claude runs
 /// the call as usual. Windows' own curl by its full path: a bare name could be a file in the bot's
-/// folder. Goes with `CLAUDE_POWERSHELL` in `drivers::cli`: change both or neither.
+/// folder. Goes with `ClaudeShell` in `drivers::cli`: change both or neither.
 fn hook_entry(curl_config: &Path, secs: u64, timeout: u64, windows: bool) -> Value {
     if !windows {
         return json!({"type": "command", "command": hook_command_for(curl_config, secs), "timeout": timeout});
@@ -178,7 +184,7 @@ fn answer_or_ask(curl_config: PathBuf, mut payload: impl std::io::Read + Send + 
 }
 
 /// The `hooks` object merged into the turn's one `--settings`: the repeat guard's hooks for
-/// claude's own tools (`builtins`), the asking hook for Bash, file writes and, with `servers`, the bot's MCP tools,
+/// claude's own tools (`builtins`), the asking hook for commands, file writes and, with `servers`, the bot's MCP tools,
 /// and 26h's media hook for those (`media`). With any of them the settings also say hooks are on.
 pub fn settings(curl_config: &Path, builtins: bool, servers: bool, media: bool) -> Value {
     settings_on(curl_config, builtins, servers, media, cfg!(windows))
@@ -782,9 +788,9 @@ mod tests {
     }
 
     #[test]
-    fn the_asking_hook_takes_bash_file_writes_and_the_bots_servers() {
+    fn the_asking_hook_takes_commands_file_writes_and_the_bots_servers() {
         let path = Path::new("/d/it's/claude-hook-1.curl");
-        let own = "(?:Bash|Write|Edit|MultiEdit|NotebookEdit)$";
+        let own = "(?:Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit)$";
         for (servers, matcher) in [(false, format!("^{own}")), (true, format!("^(?:{own}|mcp__(?!kwnt(?:_tools)?__))"))] {
             for windows in [false, true] {
                 let v = settings_on(path, true, servers, false, windows);
@@ -805,6 +811,18 @@ mod tests {
             "if out=$(curl -sf -m 10 -H 'Content-Type: application/json' --data-binary @- -K '/d/it'\\''s/claude-hook-1.curl'); then printf '%s' \"$out\"; else echo \
 '{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"ask\"}}'; fi"
         );
+    }
+
+    /// claude's own rule for the shell kwnt's rules don't read: the whole tool, not one command.
+    #[test]
+    fn with_powershell_claude_gets_a_rule_that_every_command_asks() {
+        assert_eq!(powershell_asks(), json!({"permissions": {"ask": ["PowerShell"]}}));
+        // Beside the hooks in the same `--settings`
+        let mut args = vec!["--settings".to_string(), settings_on(Path::new("C:\\d\\hook.curl"), true, false, false, true).to_string()];
+        crate::drivers::mac_local::merge_settings_arg(&mut args, powershell_asks());
+        let v: Value = serde_json::from_str(&args[1]).unwrap();
+        assert_eq!((args.len(), &v["permissions"]["ask"][0]), (2, &json!("PowerShell")));
+        assert_eq!(v["hooks"]["PreToolUse"].as_array().unwrap().len(), 2, "{v}");
     }
 
     /// What the asking hook prints on Windows, tried on every system.

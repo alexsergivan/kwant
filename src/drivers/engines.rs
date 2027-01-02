@@ -517,6 +517,10 @@ async fn version_of(bin: &str) -> Option<String> {
 /// instead (2.1.248).
 const CLAUDE_HEADER_HELPER: [u64; 3] = [2, 1, 248];
 
+/// The first Claude Code known to ask before every PowerShell command with kwnt's hooks and rule on
+/// Windows. An older one gets no PowerShell.
+const CLAUDE_ASKS_IN_POWERSHELL: [u64; 3] = [0, 0, 0];
+
 /// Whether `version` ("2.1.358") is at least `least`. A version that can't be read isn't.
 fn at_least(version: &str, least: [u64; 3]) -> bool {
     let parts: Option<Vec<u64>> = version.split(['-', '+']).next().unwrap_or("").split('.').map(|p| p.parse().ok()).collect();
@@ -531,6 +535,11 @@ const CODEX_PROFILES: [u64; 3] = [0, 138, 0];
 /// answer is a no.
 pub async fn claude_takes_header_helper(bin: &str) -> bool {
     installed_version(bin).await.is_some_and(|v| at_least(&v, CLAUDE_HEADER_HELPER))
+}
+
+/// Whether the Claude Code at `bin` asks before every PowerShell command. One that doesn't answer is a no.
+pub async fn claude_asks_in_powershell(bin: &str) -> bool {
+    installed_version(bin).await.is_some_and(|v| at_least(&v, CLAUDE_ASKS_IN_POWERSHELL))
 }
 
 /// Whether the codex at `bin` takes a permission profile. Only one that says it is older doesn't.
@@ -1569,6 +1578,30 @@ mod tests {
         assert!(claude_takes_header_helper(path).await);
         assert!(claude_takes_header_helper(path).await);
         assert_eq!(std::fs::read_to_string(&asked).unwrap().lines().count(), 2, "asked once per installed version");
+    }
+
+    /// Only a Claude Code seen to ask before every PowerShell command counts as one that does.
+    #[test]
+    fn an_older_claude_doesnt_count_as_asking_in_powershell() {
+        for (version, yes) in [("2.1.296", true), ("2.1.358", true), ("2.1.295", false), ("2.1.138", false), ("", false)] {
+            assert_eq!(at_least(version, CLAUDE_ASKS_IN_POWERSHELL), yes, "{version}");
+        }
+    }
+
+    /// One look at the version answers both questions, each by its own least version.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn one_look_at_the_version_answers_for_the_header_and_for_powershell() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (bin, asked) = (dir.path().join("claude"), dir.path().join("asked"));
+        std::fs::write(&bin, format!("#!/bin/sh\necho x >> {}\necho '2.1.250 (Claude Code)'\n", asked.display())).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = bin.to_str().unwrap();
+        assert!(claude_takes_header_helper(path).await);
+        assert!(!claude_asks_in_powershell(path).await);
+        assert_eq!(std::fs::read_to_string(&asked).unwrap().lines().count(), 1);
+        assert!(!claude_asks_in_powershell(dir.path().join("none").to_str().unwrap()).await, "not installed");
     }
 
     #[test]
