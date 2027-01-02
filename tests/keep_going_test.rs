@@ -15,12 +15,16 @@ use kwnt::{
     config::Config,
     db::{models::Message, Database},
     router::LayaRouter,
-    server::{create_router, delegation, keep_going, AppState},
+    server::{
+        auth::{ApiToken, Require},
+        continuity::SelfScope,
+        create_router, delegation, keep_going, AppState,
+    },
     tools::ToolRunner,
 };
 use serde_json::{json, Value};
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tower::ServiceExt;
 
@@ -851,6 +855,39 @@ async fn two_silent_keep_going_turns_end_in_one_card_and_keep_going_starts_anoth
     assert_eq!(meta_of(last)[keep_going::DONE_KEY]["text"], "checked the whole draft.");
     let cards = env.state.db.list_questions(None, Some(&env.channel), None).await.unwrap();
     assert_eq!(cards.len(), 1, "never a second card: {cards:?}");
+}
+
+/// kwant asks "Keep going?" in the lead's name; dismissing it is the person's, whether kwant's own sign-in
+/// is on or off (`never`), and starts nothing.
+#[tokio::test]
+async fn only_the_person_dismisses_keep_going() {
+    let env = setup().await;
+    env.queue("res", &["Passed Checker's draft."]);
+    env.queue("kg", &["Still looking.", "Still looking.", "SHOULD NOT RUN"]);
+    person_asks(&env, "Write the chapter.").await;
+    hand_off(&env, "Draft chapter 1", true).await;
+    wait_for("the card", || async { !open_questions(&env).await.is_empty() }).await;
+    settled(&env).await;
+    let q = open_questions(&env).await.remove(0);
+    assert_eq!(card_meta(&env, &q).await[keep_going::CARD_KEY], true);
+    let scope = SelfScope { kwant_id: env.lead.clone(), kwant_name: env.lead_name.clone(), turn_id: Some("t-lead".into()), ..Default::default() };
+    env.state.self_tools.lock().await.insert("lead-token".into(), scope);
+    let uri = format!("/api/questions/{}/cancel", q.id);
+    let mut open = env.state.clone();
+    open.api_token = Arc::new(ApiToken::for_tests("keep-going-test-token-0123456789", Require::Never, open.config.port));
+    for (app, what) in [(env.app.clone(), "the default"), (create_router(open), "never")] {
+        let req = Request::builder().method("POST").uri(&uri).header("authorization", "Bearer lead-token");
+        let resp = app.oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{what}");
+        let still: Vec<String> = open_questions(&env).await.into_iter().map(|q| q.id).collect();
+        assert_eq!(still, std::slice::from_ref(&q.id), "{what}");
+    }
+
+    let (s, v) = call(&env.app, "POST", &uri, None).await;
+    assert_eq!((s, v["status"].as_str()), (StatusCode::OK, Some("cancelled")), "{v}");
+    settled(&env).await;
+    assert!(open_questions(&env).await.is_empty());
+    assert_eq!(env.prompts("kg").len(), 2, "no keep-going turn");
 }
 
 /// "That's enough for now" ends the chain: no keep-going turn.
