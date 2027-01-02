@@ -395,7 +395,7 @@ mod tests {
         assert_eq!(merged, os(&["-p", "--disallowedTools", "CronCreate,WebFetch,WebSearch", "--model", "x"]));
         let added = with_disallowed_tools(os(&["-p"]));
         assert_eq!(added, os(&["-p", "--disallowedTools", "WebSearch,WebFetch"]));
-        let [flag, list] = crate::drivers::cli::claude_disallowed_args();
+        let [flag, list] = crate::drivers::cli::claude_disallowed_args(crate::drivers::cli::ClaudeShell::Bash);
         let real = with_disallowed_tools(os(&[&flag, &list]));
         assert_eq!(real.iter().filter(|a| *a == "--disallowedTools").count(), 1);
         let v = real[1].to_string_lossy();

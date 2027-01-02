@@ -60,8 +60,8 @@ pub enum ApprovalKind {
 pub const TELEGRAM_APPROVABLE: &[ApprovalKind] = &[ApprovalKind::McpTool, ApprovalKind::BuiltinTool];
 
 /// Keys on a card's details that make it link-only whatever its kind: the payment floor, a
-/// tier-forced ask, the production floor and a change to a bot's tool settings.
-pub const FORCING_KEYS: &[&str] = &["payment_reason", "tier_reason", "prod_floor", "settings_reason"];
+/// tier-forced ask, the production floor, a change to a bot's tool settings and a PowerShell command.
+pub const FORCING_KEYS: &[&str] = &["payment_reason", "tier_reason", "prod_floor", "settings_reason", "powershell_reason"];
 
 impl ApprovalKind {
     pub fn of(details: &Value) -> Self {
@@ -105,6 +105,9 @@ pub fn link_only_reason(details: &Value) -> Option<&'static str> {
     }
     if set("settings_reason") {
         return Some("This changes what a bot's tools may do.");
+    }
+    if set("powershell_reason") {
+        return Some("This is a command on your computer.");
     }
     // A turn that read outside text: an injected request is likeliest there
     if details["tainted"] == true {
@@ -671,6 +674,7 @@ mod tests {
     fn bash_outside_writes_kwants_own_tools_and_tainted_turns_are_link_only() {
         let cases = [
             (json!({"source": "claude_builtin", "tool": "Bash", "outside_folder": false}), "This is a command on your computer."),
+            (json!({"source": "claude_builtin", "tool": "PowerShell", "outside_folder": false, "powershell_reason": "asks"}), "This is a command on your computer."),
             (json!({"source": "claude_builtin", "tool": "Write", "outside_folder": true}), "This changes files outside the bot's folder."),
             (json!({"source": "claude_builtin", "tool": "Edit"}), "This changes files outside the bot's folder."),
             (json!({"source": "claude_builtin", "tool": "WebFetch", "outside_folder": false}), "This kind of step can't be approved from Telegram."),

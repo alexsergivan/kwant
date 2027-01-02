@@ -226,6 +226,24 @@ test('approval card: a change to a tool settings file says why, once, and offers
   assert.match(plain, /Always allow in this chat</);
 });
 
+test('approval card: a PowerShell command is shown as a command, says why it asks, once, and offers no Always', () => {
+  const why = 'Each of these asks.';
+  const shell = (extra) => card({ id: 'p1', tool_name: 'PowerShell', details: { source: 'claude_builtin', tool: 'PowerShell', kwant_name: 'Wren', cwd: 'C:\\work', outside_folder: false, arguments: { command: 'Get-ChildItem | Select-Object Name', description: 'List the files' }, ...extra } });
+  const html = shell({ powershell_reason: why });
+  assert.match(html, /wants to run a command/);
+  assert.match(html, /<pre[^>]*aria-label="Command"[^>]*>Get-ChildItem \| Select-Object Name<\/pre>/);
+  assert.match(html, /List the files/);
+  assert.match(html, /data-powershell-note[^>]*>.*Each of these asks\./s);
+  assert.doesNotMatch(html, /data-powershell-note[^>]*text-warn/, 'a plain line: nothing is wrong with the command');
+  assert.doesNotMatch(html, /Always this session|Always allow/);
+  assert.match(html, /Allow once/);
+  const tier = shell({ powershell_reason: why, tier_reason: 'Trainee asks before it writes' });
+  assert.doesNotMatch(tier, /data-tier-reason/, 'one note, not two');
+  const both = shell({ powershell_reason: why, settings_reason: 'Files like this one always ask.' });
+  assert.match(both, /data-settings-note[^>]*>.*Files like this one always ask\./s);
+  assert.doesNotMatch(both, /data-powershell-note|Each of these asks/, 'the reason about this very call');
+});
+
 // ---- The sheet
 
 /** A fake kwant server: records calls, answers the test with `testResult`. Never holds a real token. */

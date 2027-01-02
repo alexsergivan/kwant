@@ -71,7 +71,10 @@ pub fn families(req: &ToolApprovalRequest) -> Vec<String> {
     let name = if req.builtin.is_some() || req.server.is_empty() { req.tool_name.as_str() } else { req.tool.as_str() };
     let lower = name.rsplit("__").next().unwrap_or(name).to_ascii_lowercase();
     let mut out = Vec::new();
-    if crate::drivers::activity::is_shell_tool(&req.tool_name) || crate::drivers::activity::is_shell_tool(&req.tool) {
+    if req.builtin.is_some() && req.tool == super::builtin_tools::POWERSHELL {
+        // Its commands aren't read here: a no covers the very same one
+        out.extend(arg(&req.arguments, &["command"]).map(|c| format!("powershell:{c}")));
+    } else if crate::drivers::activity::is_shell_tool(&req.tool_name) || crate::drivers::activity::is_shell_tool(&req.tool) {
         if let Some(line) = shell_line(&req.arguments) {
             shell_families(&line, 0, &mut out);
         }
@@ -478,6 +481,14 @@ mod tests {
         assert!(!same(&write("Write", "/etc/hosts"), &write("Write", "/etc/passwd")), "another file still asks");
         let read = families(&call("Read", "", "Read", json!({"file_path": "/etc/hosts"}), true));
         assert!(!same(&read, &write("Write", "/etc/hosts")), "a read isn't a write");
+    }
+
+    #[test]
+    fn a_powershell_command_is_only_itself() {
+        let run = |c: &str| families(&call("PowerShell", "", "PowerShell", json!({"command": c, "description": "Work"}), true));
+        assert_eq!(run("Remove-Item a.txt"), vec!["powershell:Remove-Item a.txt".to_string()]);
+        assert!(!same(&run("Remove-Item a.txt"), &run("Remove-Item b.txt")), "another one gets its own card");
+        assert!(!same(&run("git push"), &fam("git push")), "nor is it a bash command");
     }
 
     #[test]

@@ -161,6 +161,7 @@ pub async fn check_mcp(turn_id: &str, server: &str, tool: &str, read_only: bool,
 /// - `Write`, `Edit`, `MultiEdit`, `NotebookEdit`: only a file inside the folder and under the
 ///   planning paths;
 /// - `Bash`: a command that only reads, or one whose every simple command is allowed ([`simple_allowed`]);
+/// - `PowerShell`: never, as the Bash rules can't read it;
 /// - an app tool `mcp__<server>__<tool>`: as [`mcp_refusal`] says;
 /// - every other tool (Read, Grep, Task…) as usual.
 ///
@@ -173,6 +174,7 @@ pub fn refusal(lock: &PlanLock, tool: &str, input: &Value, folder: Option<&Path>
         "Write" | "Edit" | "MultiEdit" => input["file_path"].as_str().is_some_and(|p| planning(lock, folder, p)),
         "NotebookEdit" => input["notebook_path"].as_str().is_some_and(|p| planning(lock, folder, p)),
         "Bash" => input["command"].as_str().is_some_and(|c| bash_allowed(lock, folder, c)),
+        builtin_tools::POWERSHELL => false,
         _ => return None,
     };
     (!allowed).then(|| message(lock))
@@ -504,6 +506,15 @@ mod tests {
         std::fs::create_dir_all(f.join("src")).unwrap();
         std::os::unix::fs::symlink(f.join("src"), f.join("specs")).unwrap();
         assert!(write(&spec_kit(), &f, "specs/main.py").is_some(), "specs/ points at src/");
+    }
+
+    #[test]
+    fn no_powershell_command_runs_while_locked() {
+        let (_tmp, f) = folder();
+        for command in ["Get-ChildItem", "ls", "git status", "Set-Content src/app.py x"] {
+            assert!(refusal(&kwant(), "PowerShell", &json!({"command": command}), Some(&f)).is_some(), "{command}");
+        }
+        assert_eq!(refusal(&kwant(), "Bash", &json!({"command": "ls"}), Some(&f)), None, "bash is read, so a look runs");
     }
 
     #[test]
