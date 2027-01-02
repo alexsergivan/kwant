@@ -149,20 +149,54 @@ impl Reply {
         self.asks(id, "Bash", json!({"command": push(branch)}))
     }
 
-    /// Waits until kwant checks a push: the call has no answer yet.
+    /// Waits until kwant checks a push: the call has no answer yet, and another bot reviews the diff.
     async fn is_checking(&self, call: &tokio::task::JoinHandle<Value>) {
         wait_for("the push to be checked", || async { self.env.state.db.prepush_cards(&self.space, 50).await.unwrap().iter().any(|c| c.status == CHECKING) }).await;
+        self.reviews(1).await;
         assert!(!call.is_finished(), "kwant still holds the push");
     }
 
-    /// kwant stops and starts again: what the chat, the parked replies and Needs you hold then.
+    /// Waits until the records of running turns are this reply's and those of `n` reviewers. A review is a
+    /// turn of its own: its record comes a moment after the card, and goes a moment after the answer.
+    async fn reviews(&self, n: usize) {
+        let raw = self.raw().await;
+        wait_for(&format!("{n} reviews beside the reply"), || async {
+            let mut turns: Vec<(String, String)> = sqlx::query_as("SELECT turn_id, kwant_id FROM running_turns").fetch_all(&raw).await.unwrap();
+            let all = turns.len();
+            turns.retain(|(turn, _)| turn != TURN);
+            all == n + 1 && turns.len() == n && turns.iter().all(|(_, bot)| *bot != self.env.a)
+        })
+        .await;
+        raw.close().await;
+    }
+
+    /// kwant's database, past kwant.
+    async fn raw(&self) -> sqlx::SqlitePool {
+        sqlx::SqlitePool::connect(&format!("sqlite://{}", self.env.tmp.path().join("data").join("kwnt.db").display())).await.unwrap()
+    }
+
+    /// kwant stops and starts again while it checks a push: see [`Reply::restart_with`].
+    async fn restart_held(&self) -> After {
+        self.restart_with(1).await
+    }
+
+    /// kwant stops and starts again with no push being checked: see [`Reply::restart_with`].
     async fn restart(&self) -> After {
-        assert_eq!(routes::interrupt_running_turns(&self.env.state).await, 1);
-        let note = messages(&self.env, &self.env.a).await.into_iter().rfind(|m| m.sender_role == "system").expect("a note");
+        self.restart_with(0).await
+    }
+
+    /// kwant stops and starts again with `reviews` under way: what the chat, the parked replies and Needs
+    /// you hold then. The parked replies and Needs you are everybody's, so a reviewer's would show there.
+    async fn restart_with(&self, reviews: usize) -> After {
+        self.reviews(reviews).await;
+        assert_eq!(routes::interrupt_running_turns(&self.env.state).await, reviews + 1, "the reply and its reviewers");
+        let mut notes: Vec<_> = messages(&self.env, &self.env.a).await.into_iter().filter(|m| m.sender_role == "system").collect();
+        assert_eq!(notes.len(), 1, "one note in the reply's chat: {:?}", notes.iter().map(|m| &m.text).collect::<Vec<_>>());
+        let note = notes.remove(0);
         let items = self.env.state.db.list_waiting(None).await.unwrap();
         After {
             text: note.text,
-            meta: serde_json::from_str(note.meta.as_deref().unwrap()).unwrap(),
+            meta: note.meta.as_deref().map(|m| serde_json::from_str::<Value>(m).unwrap()).filter(|m| m["turn_id"] == TURN).expect("the reply's own note"),
             parked: self.env.state.db.list_parked().await.unwrap().into_iter().map(|p| p.prompt).collect(),
             asks: items.into_iter().filter(|i| i.kind.as_deref() == Some(STOPPED)).map(|i| i.question).collect(),
         }
@@ -208,7 +242,7 @@ async fn a_reply_goes_on_after_a_restart_when_kwant_still_held_its_push() {
     let call = reply.pushes("tu-push", "widgets");
     reply.is_checking(&call).await;
 
-    let after = reply.restart().await;
+    let after = reply.restart_held().await;
     let told = after.goes_on();
     let line = told.lines().find(|l| l.contains("git push origin widgets")).expect("a line about the push");
     assert!(line.contains("never ran") && !line.contains("may or may not"), "{line}");
@@ -224,7 +258,7 @@ async fn a_push_said_never_to_have_run_is_refused_when_its_check_ends() {
     let reply = Reply::new(&under_review("takenwhileheld"), json!([push_step("tu-push", "widgets")])).await;
     let call = reply.pushes("tu-push", "widgets");
     reply.is_checking(&call).await;
-    let after = reply.restart().await;
+    let after = reply.restart_held().await;
     assert!(after.goes_on().contains("never ran"), "{}", after.goes_on());
     end_held("takenwhileheld", false);
     let answer = call.await.unwrap();
@@ -248,10 +282,11 @@ async fn a_push_kwant_had_let_go_is_asked_about_after_a_restart() {
 async fn a_push_let_go_once_stays_let_go() {
     let reply = Reply::new(&clean("asktwice"), json!([push_step("tu-push", "widgets")])).await;
     assert_eq!(reply.pushes("tu-push", "widgets").await.unwrap()["behavior"], "allow");
+    reply.reviews(0).await;
     commit(&reply.folder, "more.rs", &under_review("asktwiceheld"));
     let call = reply.pushes("tu-push", "widgets");
     reply.is_checking(&call).await;
-    reply.restart().await.asks_about("Bash");
+    reply.restart_held().await.asks_about("Bash");
     end_held("asktwiceheld", false);
     call.abort();
 }
@@ -260,7 +295,7 @@ async fn a_push_let_go_once_stays_let_go() {
 #[tokio::test]
 async fn a_push_that_cant_be_noted_as_going_is_refused() {
     let reply = Reply::new(&clean("cantnote"), json!([push_step("tu-push", "widgets")])).await;
-    let raw = sqlx::SqlitePool::connect(&format!("sqlite://{}", reply.env.tmp.path().join("data").join("kwnt.db").display())).await.unwrap();
+    let raw = reply.raw().await;
     let full = "CREATE TRIGGER full_disk BEFORE UPDATE ON running_turns BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END";
     sqlx::query(full).execute(&raw).await.unwrap();
     let answer = reply.pushes("tu-push", "widgets").await.unwrap();
@@ -282,7 +317,7 @@ async fn a_browser_send_beside_a_held_push_is_what_the_person_is_asked_about() {
     reply.env.state.db.set_running_browser_step(TURN, &click.to_string()).await.unwrap();
     let call = reply.pushes("tu-push", "widgets");
     reply.is_checking(&call).await;
-    reply.restart().await.asks_about("browser_act");
+    reply.restart_held().await.asks_about("browser_act");
     end_held("besidesend", false);
     call.abort();
 }
@@ -293,11 +328,12 @@ async fn a_push_that_went_beside_a_held_one_is_asked_about() {
     let steps = json!([push_step("tu-first", "widgets"), push_step("tu-second", "gadgets")]);
     let reply = Reply::new(&clean("firstgoes"), steps).await;
     assert_eq!(reply.pushes("tu-first", "widgets").await.unwrap()["behavior"], "allow");
+    reply.reviews(0).await;
     git(&reply.folder, &["checkout", "-q", "-b", "gadgets"]);
     commit(&reply.folder, "gadgets.rs", &under_review("secondheld"));
     let call = reply.pushes("tu-second", "gadgets");
     reply.is_checking(&call).await;
-    reply.restart().await.asks_about("Bash");
+    reply.restart_held().await.asks_about("Bash");
     end_held("secondheld", false);
     call.abort();
 }
@@ -314,7 +350,7 @@ async fn a_github_write_kwant_still_held_lets_the_reply_go_on() {
     let reply = Reply::new("pub fn count() {}\n", json!([open("tu-write", PUSH_FILES, args.clone())])).await;
     let call = reply.asks("tu-write", PUSH_FILES, args);
     reply.is_checking(&call).await;
-    let after = reply.restart().await;
+    let after = reply.restart_held().await;
     assert!(after.goes_on().contains("never ran"), "{}", after.goes_on());
     end_held("writeheld", false);
     call.abort();
@@ -338,7 +374,7 @@ async fn a_second_restart_during_a_held_push_is_the_ordinary_notice() {
     reply.runs(steps, true).await;
     let call = reply.pushes("tu-push", "widgets");
     reply.is_checking(&call).await;
-    let after = reply.restart().await;
+    let after = reply.restart_held().await;
     assert!(after.parked.is_empty(), "{:?}", after.parked);
     assert_eq!((after.meta["kind"].as_str(), &after.meta["outward_step"]), (Some("turn_interrupted"), &Value::Null), "{}", after.text);
     assert_eq!(after.text, "This reply from Ben was interrupted by a restart. Send your message again to retry.");
