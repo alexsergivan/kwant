@@ -3160,6 +3160,35 @@ impl TurnOpts {
     }
 }
 
+/// Every account is out until `until`: keeps the turn for that time when it may be kept, and says so.
+/// Returns kwant's line and whether the turn was kept. `run`: the routine run it works for, which
+/// isn't kept when its routine runs again before that.
+async fn all_out(
+    scope: &TurnScope,
+    kwant: &Kwant,
+    prompt: &str,
+    no_park: bool,
+    kept: super::parked::Kept,
+    run: Option<String>,
+    until: chrono::DateTime<chrono::Utc>,
+) -> (String, bool) {
+    let at = super::profile_turn::clock_text(&scope.state, until).await;
+    let no_park = no_park || super::parked::runs_again_by(&scope.state, run, Some(until)).await;
+    let parked = super::parked::park(scope, kwant, prompt, no_park, kept, Some(until)).await.is_some();
+    let line = if parked { super::profile_turn::all_out_line(&at) } else { super::profile_turn::all_out_no_promise(&at) };
+    (line, parked)
+}
+
+/// [`all_out`]'s line as the chat shows it: after a long wait also what one can do, once per chat and
+/// outage. Not for a turn whose text no chat shows (`unseen`), nor in an outside person's thread: the
+/// accounts aren't theirs.
+async fn all_out_in_chat(scope: &TurnScope, kwant: &Kwant, line: String, until: chrono::DateTime<chrono::Utc>, unseen: bool) -> String {
+    if unseen || super::outsider_turns::is_outsiders_thread(&scope.state, scope.thread_id.as_deref()).await {
+        return line;
+    }
+    super::profile_turn::with_hint(&line, &scope.context_id(kwant), until)
+}
+
 /// Runs one kwant turn: picks model/effort, syncs the bot browser, streams the reply and saves it.
 /// Returns the raw reply text, or `None` if the turn was cancelled or failed.
 async fn run_kwant_turn(
@@ -4794,14 +4823,10 @@ async fn run_kwant_turn_inner(
         let mut no_tools_moved = no_tools_ladder.own_skipped;
         // Every account is known to be out: nothing is tried, the turn waits for the earliest reset
         if let (Some(until), false) = (global.all_out_until, rehearse_blocked) {
-            let at = super::profile_turn::clock_text(state, until).await;
-            let mut text = super::profile_turn::all_out_line(&at);
-            let parked = super::parked::park(scope, target_kwant, &park_prompt, opts.no_park(), opts.kept(), Some(until)).await;
-            resumes_itself = parked.is_some();
-            if parked.is_none() {
-                text = format!("Every model is out until {at}.");
-            }
-            opts.leave_why(&target_kwant.name, &text);
+            let (why, parked) = Box::pin(all_out(scope, target_kwant, &park_prompt, opts.no_park(), opts.kept(), opts.routine_run().map(str::to_string), until)).await;
+            resumes_itself = parked;
+            opts.leave_why(&target_kwant.name, &why);
+            let text = Box::pin(all_out_in_chat(scope, target_kwant, why, until, opts.no_tools || opts.unsaved || opts.quiet_failure)).await;
             event_broadcast.send(RuntimeEvent::TextDelta(text.clone()));
             event_broadcast.send(RuntimeEvent::TurnComplete {
                 tokens: 0,
@@ -5339,11 +5364,10 @@ async fn run_kwant_turn_inner(
                 if failure.class == crate::profiles::classify::FailClass::Quota && !side_effects && !rehearse_blocked && opts.rehearse.is_none() {
                     let again = super::profile_turn::plan_global(state, engine, &target_kwant.id).await;
                     if let Some(until) = again.all_out_until {
-                        let at = super::profile_turn::clock_text(state, until).await;
-                        let parked = super::parked::park(scope, target_kwant, &park_prompt, opts.no_park(), opts.kept(), Some(until)).await;
-                        resumes_itself = parked.is_some();
-                        let text = if parked.is_some() { super::profile_turn::all_out_line(&at) } else { format!("Every model is out until {at}.") };
-                        opts.leave_why(&target_kwant.name, &text);
+                        let (why, parked) = Box::pin(all_out(scope, target_kwant, &park_prompt, opts.no_park(), opts.kept(), opts.routine_run().map(str::to_string), until)).await;
+                        resumes_itself = parked;
+                        opts.leave_why(&target_kwant.name, &why);
+                        let text = Box::pin(all_out_in_chat(scope, target_kwant, why, until, opts.no_tools || opts.unsaved || opts.quiet_failure)).await;
                         event_broadcast.send(RuntimeEvent::TextDelta(text.clone()));
                         event_broadcast.send(RuntimeEvent::TurnComplete {
                             tokens: 0,
@@ -5375,7 +5399,8 @@ async fn run_kwant_turn_inner(
                 };
                 let mut text = text;
                 if failure.class == crate::profiles::classify::FailClass::Quota && !side_effects {
-                    if let Some(line) = super::parked::park(scope, target_kwant, &park_prompt, opts.no_park(), opts.kept(), failure.retry_at).await {
+                    let again = Box::pin(super::parked::runs_again_by(state, opts.routine_run().map(str::to_string), failure.retry_at)).await;
+                    if let Some(line) = super::parked::park(scope, target_kwant, &park_prompt, opts.no_park() || again, opts.kept(), failure.retry_at).await {
                         resumes_itself = true;
                         text = format!("{text}\n\n{line}");
                     }

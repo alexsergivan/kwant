@@ -734,7 +734,7 @@ pub async fn record_failure(state: &AppState, profile: &LlmProfile, failure: &Pr
 /// [`clock_text`] uses, so one screen shows one zone.
 fn reason(failure: &ProviderFailure, tz: &str) -> String {
     match (failure.class, failure.retry_at) {
-        (FailClass::Quota, Some(at)) => format!("is out of usage until {}", clock_text_in(tz, at)),
+        (FailClass::Quota, Some(at)) => format!("is out of usage until {}", day_clock_in(tz, at, chrono::Utc::now())),
         (FailClass::Quota, None) => "is out of usage".into(),
         _ => "is signed out or its key was rejected".into(),
     }
@@ -1134,13 +1134,34 @@ pub fn engine_label(p: &LlmProfile) -> String {
     }
 }
 
-/// `at` as a clock time in the person's zone that names it: "09:00 CET". The zone is the saved one,
-/// else this computer's, else UTC (`zombie::settings::local_tz`).
+/// `at` as a clock time in the person's zone that names it, with the day when that isn't today:
+/// "09:00 CET", "Mon 4 Jan, 15:00 CET" (see [`day_clock_in`]). The zone is the saved one, else this
+/// computer's, else UTC (`zombie::settings::local_tz`).
 pub async fn clock_text(state: &AppState, at: chrono::DateTime<chrono::Utc>) -> String {
-    clock_text_in(&crate::zombie::settings::local_tz(&state.db).await, at)
+    day_clock_in(&crate::zombie::settings::local_tz(&state.db).await, at, chrono::Utc::now())
 }
 
-/// [`clock_text`] in `tz`. A zone that cannot be read, or has no abbreviation, gives the time
+/// A wait shorter than this is said as a plain time, also across midnight: "00:03 CET" at 23:58.
+const PLAIN_TIME_UNDER: chrono::TimeDelta = chrono::TimeDelta::hours(1);
+
+/// [`clock_text_in`] as read at `now`: with the day in front when `at` is on a later day in `tz`. The
+/// date, never "tomorrow": the line stays in the chat and is read on other days too. A zone that
+/// cannot be read compares UTC days, as the time is then in UTC.
+pub fn day_clock_in(tz: &str, at: chrono::DateTime<chrono::Utc>, now: chrono::DateTime<chrono::Utc>) -> String {
+    let clock = clock_text_in(tz, at);
+    // The same fallback as the clock's, so the day and the time are always in one zone
+    let named = crate::routines::clock_with_zone(tz, at).is_ok();
+    let day = |t: chrono::DateTime<chrono::Utc>| {
+        let local = if named { crate::routines::local_datetime(tz, t).ok().flatten() } else { None };
+        local.unwrap_or_else(|| t.naive_utc()).date()
+    };
+    if at - now < PLAIN_TIME_UNDER || day(at) <= day(now) {
+        return clock;
+    }
+    format!("{}, {clock}", day(at).format("%a %-d %b"))
+}
+
+/// [`clock_text`]'s time alone, in `tz`. A zone that cannot be read, or has no abbreviation, gives the time
 /// converted to UTC and labelled "UTC", never a local time under the wrong label.
 pub fn clock_text_in(tz: &str, at: chrono::DateTime<chrono::Utc>) -> String {
     crate::routines::clock_with_zone(tz, at).unwrap_or_else(|_| format!("{} UTC", at.format("%H:%M")))
@@ -1171,6 +1192,31 @@ pub fn cross_engine_notice(
 /// The one line when no account of the space can answer: the turn waits for the earliest reset.
 pub fn all_out_line(until_text: &str) -> String {
     format!("Every model is out until {until_text}; I'll answer then.")
+}
+
+/// [`all_out_line`] without its promise, for a turn that isn't kept for the reset.
+pub fn all_out_no_promise(until_text: &str) -> String {
+    format!("Every model is out until {until_text}.")
+}
+
+/// What one can do about a long wait, after [`all_out_line`] or [`all_out_no_promise`]. A message
+/// that waits already isn't started by a new account, so this doesn't say so.
+pub const ADD_ACCOUNT_HINT: &str = "To get new messages answered sooner, add another AI account in Settings › This space › Apps & accounts.";
+
+/// The wait from which on [`ADD_ACCOUNT_HINT`] is said.
+const LONG_WAIT: chrono::TimeDelta = chrono::TimeDelta::hours(6);
+
+/// `line` with [`ADD_ACCOUNT_HINT`] when the wait until `until` is a long one, once per `chat` and
+/// outage ([`announce_once`]).
+pub fn with_hint(line: &str, chat: &str, until: chrono::DateTime<chrono::Utc>) -> String {
+    // Nothing is tried while every account is out, so one outage keeps one end. A later one has
+    // another, also when an account added meanwhile ran out before the first one's end
+    let outage = || format!("every account until {}", until.timestamp());
+    if until - chrono::Utc::now() >= LONG_WAIT && announce_once(chat, &outage(), Some(until)) {
+        format!("{line} {ADD_ACCOUNT_HINT}")
+    } else {
+        line.to_string()
+    }
 }
 
 /// Outages already announced in a chat: (chat, account that ran out) to when that outage ends.
@@ -1347,6 +1393,62 @@ mod tests {
         assert!(line.contains("is out until 09:00 CET · Ann is answering on"), "{line}");
         let line = cross_engine_notice(&claude, None, "Ann", &codex, None);
         assert!(line.contains("is unavailable") && !line.contains("until"), "{line}");
+    }
+
+    /// a-limit-names-its-day: "out until 15:00" was read as today, and it was Monday.
+    #[test]
+    fn a_time_on_another_day_names_the_day() {
+        let at = |s: &str| DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc);
+        for (tz, until, now, said) in [
+            // Today, tomorrow, 3.5 days ahead and over a week ahead
+            ("Europe/Ljubljana", "2027-01-01T14:00:00Z", "2027-01-01T06:30:00Z", "15:00 CET"),
+            ("Europe/Ljubljana", "2027-01-02T08:10:00Z", "2027-01-01T06:30:00Z", "Sat 2 Jan, 09:10 CET"),
+            ("Europe/Ljubljana", "2027-01-04T14:00:00Z", "2027-01-01T06:30:00Z", "Mon 4 Jan, 15:00 CET"),
+            ("Europe/Ljubljana", "2027-01-12T14:00:00Z", "2027-01-01T06:30:00Z", "Tue 12 Jan, 15:00 CET"),
+            // The day is the person's: one UTC day, two days in Tokyo; two UTC days, one in New York
+            ("Asia/Tokyo", "2027-01-01T18:00:00Z", "2027-01-01T12:00:00Z", "Sat 2 Jan, 03:00 JST"),
+            ("America/New_York", "2027-01-02T02:00:00Z", "2027-01-01T20:00:00Z", "21:00 EST"),
+            // Summer time starts in between
+            ("Europe/Ljubljana", "2027-03-28T10:00:00Z", "2027-03-27T10:00:00Z", "Sun 28 Mar, 12:00 CEST"),
+            // Minutes across midnight stay a plain time, an hour doesn't
+            ("Europe/Ljubljana", "2027-01-01T23:03:00Z", "2027-01-01T22:58:00Z", "00:03 CET"),
+            ("Europe/Ljubljana", "2027-01-01T23:58:00Z", "2027-01-01T22:58:00Z", "Sat 2 Jan, 00:58 CET"),
+            // A server on UTC, and zones nobody can read: UTC days beside UTC times
+            ("UTC", "2027-01-04T14:00:00Z", "2027-01-01T06:30:00Z", "Mon 4 Jan, 14:00 UTC"),
+            ("UTC", "2027-01-01T14:00:00Z", "2027-01-01T06:30:00Z", "14:00 UTC"),
+            ("Not/AZone", "2027-01-04T14:00:00Z", "2027-01-01T06:30:00Z", "Mon 4 Jan, 14:00 UTC"),
+            ("", "2027-01-01T14:00:00Z", "2027-01-01T06:30:00Z", "14:00 UTC"),
+            // Over already
+            ("Europe/Ljubljana", "2026-12-30T14:00:00Z", "2027-01-01T06:30:00Z", "15:00 CET"),
+        ] {
+            assert_eq!(day_clock_in(tz, at(until), at(now)), said, "{tz} {until} at {now}");
+        }
+        // The other lines about a limit say it the same way
+        let until = Utc::now() + Duration::days(3);
+        let quota = ProviderFailure { class: FailClass::Quota, retry_at: Some(until), detail: String::new() };
+        let (work, personal) = (profile("p1", "Work", "subscription", 0, true), profile("p2", "Personal", "subscription", 1, false));
+        let day = until.format("%a %-d %b, %H:%M UTC");
+        assert!(give_up_notice("Ann", &work, &quota, 1, "UTC").contains(&format!("is out of usage until {day}. Add")));
+        assert!(switch_notice(&work, &personal, &quota, "UTC").contains(&format!("is out of usage until {day}; switching")));
+    }
+
+    #[test]
+    fn a_long_wait_says_what_to_do_once_per_chat_and_outage() {
+        let line = "Every model is out until Mon 4 Jan, 15:00 CET.";
+        let hinted = format!("{line} {ADD_ACCOUNT_HINT}");
+        let chat = || uuid::Uuid::new_v4().to_string();
+        let (ann, ben) = (chat(), chat());
+        let monday = Utc::now() + Duration::hours(80);
+        assert_eq!(with_hint(line, &ann, monday), hinted);
+        assert_eq!(with_hint(line, &ann, monday), line, "once");
+        assert_eq!(with_hint(line, &ben, monday), hinted, "each chat");
+        // An account added meanwhile ran out too, before Monday: another outage
+        let sunday = monday - Duration::hours(30);
+        assert_eq!(with_hint(line, &ann, sunday), hinted);
+        assert_eq!(with_hint(line, &ann, sunday), line);
+        // From 6 hours on
+        assert_eq!(with_hint(line, &chat(), Utc::now() + Duration::minutes(359)), line);
+        assert_eq!(with_hint(line, &chat(), Utc::now() + Duration::minutes(361)), hinted);
     }
 
     #[test]

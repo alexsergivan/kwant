@@ -127,7 +127,8 @@ async fn last_reply(state: &AppState, kwant_id: &str) -> (String, Value) {
     (m.text.clone(), m.meta.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or(Value::Null))
 }
 
-/// "03:00 CET" / "04:00 CEST": `at` on a Europe/Ljubljana wall clock, with the zone's abbreviation.
+/// "03:00 CET" / "04:00 CEST": `at` on a Europe/Ljubljana wall clock, with the zone's abbreviation,
+/// and with the day in front when that isn't today ("Mon 4 Jan, 03:00 CET").
 /// Written from the EU rule (summer time runs 01:00 UTC on the last Sunday of March to the same
 /// moment in October), not from the code under test.
 fn ljubljana(at: chrono::DateTime<Utc>) -> String {
@@ -141,7 +142,9 @@ fn ljubljana(at: chrono::DateTime<Utc>) -> String {
     };
     let summer = at >= last_sunday(3) && at < last_sunday(10);
     let (hours, name) = if summer { (2, "CEST") } else { (1, "CET") };
-    format!("{} {name}", (at + Span::hours(hours)).format("%H:%M"))
+    let (local, today) = (at + Span::hours(hours), Utc::now() + Span::hours(hours));
+    let day = if local.date_naive() > today.date_naive() { local.format("%a %-d %b, ").to_string() } else { String::new() };
+    format!("{day}{} {name}", local.format("%H:%M"))
 }
 
 #[tokio::test]
