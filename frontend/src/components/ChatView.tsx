@@ -33,9 +33,9 @@ import { moodNoticed } from '../kwantMood';
 import { perkBot } from '../avatarLife';
 import { newestReplyIds } from '../avatarFaces';
 import { ComposerPlusMenu } from './ComposerPlusMenu';
-import { LOW_QUERY, PHONE_QUERY, SM_QUERY, TOUCH_QUERY } from '../layout';
-import { useMedia } from '../useMedia';
-import { accountNeededPlaceholder, answersChip, composerStacked, fitPlaceholder, hintLearned, hintLineShows, keyboardMode, markHintLearned, measureText16, phonePlaceholder, suggestedShows } from '../composer';
+import { PHONE_QUERY, SM_QUERY, TOUCH_QUERY } from '../layout';
+import { useLowView, useMedia } from '../useMedia';
+import { accountNeededPlaceholder, answersChip, composerNeedsRows, composerStacked, fitPlaceholder, hintLearned, hintLineShows, keyboardMode, markHintLearned, measureText16, phonePlaceholder, suggestedShows } from '../composer';
 import { ModernApprovalCard, PendingApproval, approvalAction } from './ModernApprovalCard';
 import { placeSettled } from '../settledPlace';
 import { deskGuestOf, deskHandoff, deskSentTo } from '../deskThread';
@@ -1084,7 +1084,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // rows while in use. Desktop never changes.
   const phone = useMedia(PHONE_QUERY);
   const touch = useMedia(TOUCH_QUERY);
-  const low = useMedia(LOW_QUERY);
+  const low = useLowView();
   // 33q: a row draws only the avatar this width shows (gutter from `sm` up, name line below), not both behind CSS.
   const wideRows = useMedia(SM_QUERY);
 
@@ -1132,7 +1132,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [fieldWidth, setFieldWidth] = useState(0);
   // composer-diet b: the hint line under the field is learned once; the first sent message puts it away for good.
   const [hintDone, setHintDone] = useState(hintLearned);
-  const stacked = composerStacked({ phone, focused: composerFocused, hasContent: inputVal.length > 0 || uploads.length > 0 });
   const [uploadNote, setUploadNote] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   // 0.8.0 drag and drop (Mira's design): the window knows a file drag is in it; this chat knows the
@@ -1231,6 +1230,27 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setValue: setInputVal,
     onToast: onToast ? (t) => onToast(t) : undefined,
   });
+  // the-message-box-is-one-row-while-a-card-waits: under 400 px in view an approval's card gets the room of the second
+  // row while the box is empty or holds one line. Words from the mic take the rows at once: its button keeps the focus.
+  const hasContent = inputVal.length > 0 || uploads.length > 0;
+  // `crampedIn`: where even "Write" had no room beside the buttons (Large text at 320 px). There the two rows stay.
+  const [crampedIn, setCrampedIn] = useState('');
+  const waits = phone && low && pendingApprovals.length > 0;
+  const besideField = waits ? `${window.innerWidth} ${isStreaming} ${dict.view} ${document.documentElement.dataset.textSize}` : '';
+  const tight = waits && crampedIn !== besideField;
+  const [rows, setRows] = useState(hasContent);
+  const needsRows = composerNeedsRows({
+    had: rows,
+    hasContent,
+    tight,
+    more: uploads.length > 0 || isIdeaCommand(inputVal) || dict.phase !== 'idle' || dict.line?.kind === 'added',
+  });
+  if (needsRows !== rows) setRows(needsRows);
+  const oneRow = tight && !needsRows;
+  // In one row with words in it, Send takes the mic's place and the two buttons left of it make room for the words.
+  // Only where Send is drawn: not for a space, nor in a discussion, or Stop would slide under the finger on the mic.
+  const oneRowWords = oneRow && inputVal.trim() !== '' && !(isStreaming && discussionState?.inProgress);
+  const stacked = composerStacked({ phone, focused: composerFocused, hasContent, oneRow });
 
   // Fallback to fetch kwants and teams if not provided as props
   const [internalKwants, setInternalKwants] = useState<Array<{ id: string; name: string; title: string; avatar_sprite: string; preferred_model?: string; profile_id?: string | null }>>([]);
@@ -2117,6 +2137,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
     keepFollowing();
   }, [kbd, stacked]);
+  // Asked of the drawn field, before the paint: a text that no longer fits on the one line gets the two rows. An emptied
+  // field lets its height go: the line of the other layout is 4 px lower or higher.
+  useLayoutEffect(() => {
+    const el = textareaRef.current;
+    if (!el || !phone || (el.value && !oneRow)) return;
+    el.style.height = el.value ? 'auto' : '';
+    if (el.value && el.scrollHeight > el.clientHeight + 1) setRows(true);
+    if (!el.value && oneRow) {
+      const css = getComputedStyle(el);
+      if (measureText16('Write', css.fontFamily) > el.clientWidth - 2 * parseFloat(css.paddingLeft)) setCrampedIn(besideField);
+    }
+  }, [phone, stacked, oneRow, oneRowWords, inputVal, fieldWidth, besideField]);
   // 33k: "Earlier messages". The page comes in above what the person reads; the first message shown before it stays
   // where it was on screen (the browser's own scroll anchoring is off meanwhile, so it doesn't move it twice).
   const earlierBtnRef = useRef<HTMLButtonElement>(null);
@@ -3878,7 +3910,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     ? accountNeededPlaceholder(fieldWidth, measure16)
     : // composer-diet d: "Message {title}" when it fits the field, else "Message", on desktop as on the phone. No
       // " in {space}": the sidebar and the header already say where you are.
-      phonePlaceholder(title, fieldWidth, measure16);
+      phonePlaceholder(title, fieldWidth, measure16, oneRow);
   const insertAt = () => {
     playSfx('click');
     const el = textareaRef.current;
@@ -4772,7 +4804,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           {/* Phone, in use: the tools get their own 44 px row under the text. Elsewhere this wrapper is
               display: contents, so the buttons sit beside the field as before. */}
           <div data-composer-tools className={stacked ? 'basis-full flex items-center h-11' : 'contents'}>
-          {onNewPocketApp && !removed ? (
+          {oneRowWords ? null : onNewPocketApp && !removed ? (
             <ComposerPlusMenu
               phone={phone}
               toolClass={phone ? toolPhone : toolDesk}
@@ -4794,7 +4826,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             <Paperclip size={phone ? 18 : 17} aria-hidden="true" />
           </button>
           )}
-          <button
+          {!oneRowWords && <button
             type="button"
             onClick={() => insertAt()}
             title="Mention a bot: it answers instead of the default"
@@ -4803,7 +4835,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             className={`relative ${phone ? toolPhone : 'w-11 h-11 sm:w-9 sm:h-9 text-zinc-300 hover:text-zinc-50 hover:bg-ink/[0.08] focus-visible:outline-sky-400'} rounded-xl flex items-center justify-center flex-shrink-0 disabled:opacity-40 disabled:cursor-not-allowed transition-colors focus-visible:outline focus-visible:outline-2`}
           >
             <AtSign size={phone ? 18 : 17} aria-hidden="true" />
-          </button>
+          </button>}
           {stacked && <span className="flex-1" aria-hidden="true" />}
 
           {grouped && !askOnly && !inputVal.trim() ? (
@@ -4844,7 +4876,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               {ideaLength(inputVal).toLocaleString('en-US')} / {IDEA_MAX.toLocaleString('en-US')}
             </span>
           )}
-          {!removed && <MicButton d={dict} phone={phone} />}
+          {!removed && !oneRowWords && <MicButton d={dict} phone={phone} />}
           {ideaMode ? (
             <button
               type="submit"
@@ -4861,7 +4893,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             >
               <JarIcon size={phone ? 18 : 17} />
             </button>
-          ) : !(phone && !stacked && dict.view !== 'hidden') && (askOnly || !(isStreaming && (discussionState?.inProgress || (!canSend && !dict.busy && !offline)))) && (
+          ) : !(phone && !stacked && !oneRowWords && dict.view !== 'hidden') && (askOnly || !(isStreaming && (discussionState?.inProgress || (!canSend && !dict.busy && !offline)))) && (
             <button
               type="submit"
               aria-label={offline ? 'Send (waiting for the connection)' : dict.busy ? 'Send (waiting for dictation)' : stillUploading ? 'Send (waiting for uploads)' : askOnly ? 'Send (answers the question)' : isStreaming ? 'Send (waits for the current reply)' : 'Send'}
