@@ -95,7 +95,10 @@ async fn serve() -> String {
                     let _ = stream.write_all(rest.as_bytes()).await;
                     return;
                 }
-                let read = read_page(&path).or_else(|| placed_page(&path, port)).or_else(|| file_page(&path, port));
+                let read = read_page(&path)
+                    .or_else(|| placed_page(&path, port))
+                    .or_else(|| widget_page(&path, port))
+                    .or_else(|| file_page(&path, port));
                 let page = match path.as_str() {
                     "/card" => CARD_PAGE,
                     "/frame" => FRAME_PAGE,
@@ -806,6 +809,10 @@ fn placed_page(path: &str, port: u16) -> Option<String> {
         // scrolled past: in the page, in an app's own box, in a pop-up, in steps side by side, and in the
         // box of a component
         "past" => page(&format!("{moved}{far}{go}<script>scrollTo(0, 9999)</script>")),
+        // the same in an old page, where the window alone knows how far it is scrolled
+        "past-in-old" => format!(
+            "<html style='overflow-x:hidden'><body style='overflow-x:hidden'><title>{kind}</title>{moved}{far}{go}<script>scrollTo(0, 9999)</script></body></html>"
+        ),
         "past-in-app" => page(&format!("<main id=box style='height:400px;overflow:auto'>{moved}{far}{go}</main><script>box.scrollTop = 9999</script>")),
         "past-in-popup" => page(&format!(
             "<dialog id=box style='height:300px;overflow:auto'>{moved}{far}{go}</dialog><script>box.showModal(); box.scrollTop = 9999</script>"
@@ -836,6 +843,102 @@ fn placed_page(path: &str, port: u16) -> Option<String> {
         )),
         _ => return None,
     })
+}
+
+/// A payment service's address. [`answer_for_the_card_page`] gives it a page.
+const CARD_ADDRESS: &str = "http://js.stripe.com/card";
+
+/// The pages of [`WIDGETS`] and [`QUIET_WIDGETS`], on `/widget/{name}`: each has a search box, a
+/// "Continue" and a widget. What is in the widget is on `/in/{name}`, on other sites than the page:
+/// `localhost` and `other.localhost`, here the same server.
+fn widget_page(path: &str, port: u16) -> Option<String> {
+    let (kind, name) = path[1..].split_once('/')?;
+    let page = |body: &str| format!("<!doctype html><title>{kind}</title>{body}");
+    let frame = |to: &str, style: &str| format!("<iframe src='{to}' style='{style}'></iframe>");
+    let (big, small) = ("width:400px;height:200px", "width:300px;height:80px");
+    let near = |name: &str| format!("http://localhost:{port}/in/{name}");
+    let far = |name: &str| format!("http://other.localhost:{port}/in/{name}");
+    let long = "<div style='height:2000px'>Address</div>";
+    if kind == "in" {
+        return Some(page(&match name {
+            "card" => frame(CARD_ADDRESS, small),
+            "next" => frame(&far("card"), big),
+            "back" => frame(&format!("http://127.0.0.1:{port}/in/card"), big),
+            "same" => frame("/in/card", big),
+            "script" => format!("<iframe name=pay style='{small}'></iframe><script>pay.location = '{CARD_ADDRESS}'</script>"),
+            "root" => format!("<div id=host></div><script>host.attachShadow({{mode: 'closed'}}).innerHTML = `{}`</script>", frame(CARD_ADDRESS, small)),
+            "past" => format!("{}{long}<script>onload = () => scrollTo(0, 9999)</script>", frame(CARD_ADDRESS, small)),
+            "hidden" => frame(CARD_ADDRESS, "display:none"),
+            "pixel" => frame(CARD_ADDRESS, "width:1px;height:1px"),
+            "beside" => frame(CARD_ADDRESS, &format!("{small};position:absolute;left:-9999px")),
+            "ad" => frame(&far("text"), small),
+            "text" => "An ad".to_string(),
+            _ => return None,
+        }));
+    }
+    if kind != "widget" {
+        return None;
+    }
+    let go = "<input type=search><button>Continue</button>";
+    Some(page(&match name {
+        // the widget can't be seen; an ad beside it can
+        "out-of-sight" => format!("{}{}{go}", frame(&near("card"), "display:none"), frame(&near("ad"), small)),
+        "small" => format!("{}{}{go}", frame(&near("card"), "width:1px;height:1px"), frame(&near("ad"), small)),
+        "ads" => format!("{}{go}", frame(&near("ad"), small).repeat(6)),
+        _ => format!("{}{go}", frame(&near(name), big)),
+    }))
+}
+
+/// Widgets with a card page in them that a person sees.
+const WIDGETS: &[&str] = &["card", "next", "back", "same", "script", "root", "past"];
+/// Widgets where nobody sees one.
+const QUIET_WIDGETS: &[&str] = &["hidden", "pixel", "beside", "out-of-sight", "small", "ads"];
+
+/// Answers for [`CARD_ADDRESS`] in every tab of the test browser, so the test needs no network, for
+/// as long as the task runs.
+async fn answer_for_the_card_page(e: &Env) -> tokio::task::JoinHandle<()> {
+    use futures::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    let at = std::fs::read_to_string(e.tmp.path().join("local-chrome/DevToolsActivePort")).unwrap();
+    let (port, path) = at.trim().split_once('\n').unwrap();
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}{path}")).await.unwrap();
+    let on = json!({"id": 1, "method": "Fetch.enable", "params": {"patterns": [{"urlPattern": format!("{CARD_ADDRESS}*")}]}});
+    ws.send(Message::Text(on.to_string())).await.unwrap();
+    let said: Value = serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    assert!(said["error"].is_null(), "{said}");
+    tokio::spawn(async move {
+        while let Some(Ok(message)) = ws.next().await {
+            let message: Value = serde_json::from_str(message.to_text().unwrap_or_default()).unwrap_or_default();
+            if message["method"] == "Fetch.requestPaused" {
+                // "<p>Card"
+                let page = json!({"requestId": message["params"]["requestId"], "responseCode": 200, "body": "PHA+Q2FyZA==",
+                    "responseHeaders": [{"name": "content-type", "value": "text/html"}]});
+                let _ = ws.send(Message::Text(json!({"id": 2, "method": "Fetch.fulfillRequest", "params": page}).to_string())).await;
+            }
+        }
+    })
+}
+
+/// Opens `/widget/{name}` and says what each step there says, once Chrome names a frame at `inner`.
+async fn widget_steps(e: &Env, base: &str, name: &str, inner: &str) -> Vec<(Value, Option<String>)> {
+    let ctrl = open(e, &format!("{base}/widget/{name}")).await;
+    for _ in 0..100 {
+        let named = ctrl.send_cdp_command("Target.getTargets", json!({"filter": [{"type": "iframe"}]})).await.unwrap();
+        if named.to_string().contains(inner) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // Chrome names a frame a moment before it has its size
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    focus(&ctrl, "input").await;
+    let number = ref_of(&listed(e).await, r#""Continue""#);
+    let mut said = Vec::new();
+    for step in [json!({"action": "key", "key": "Enter"}), json!({"action": "click_text", "text": "Continue"}), json!({"action": "click", "ref": number})] {
+        let why = pay(e, step.clone()).await;
+        said.push((step, why));
+    }
+    said
 }
 
 /// What the bot is shown for each [`read_page`].
@@ -1239,7 +1342,7 @@ async fn a_frame_counts_by_where_it_really_is() {
     let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
     let base = serve().await;
     let mut wrong = Vec::new();
-    let on_it = ["written", "script", "itself", "form", "past", "past-in-app", "past-in-popup", "past-in-steps", "past-in-component"];
+    let on_it = ["written", "script", "itself", "form", "past", "past-in-old", "past-in-app", "past-in-popup", "past-in-steps", "past-in-component"];
     let not_on_it = ["hidden", "pixel", "beside", "above-app"];
     for (way, seen) in on_it.map(|w| (w, true)).into_iter().chain(not_on_it.map(|w| (w, false))) {
         let ctrl = open(&e, &format!("{base}/moved/{way}")).await;
@@ -1256,6 +1359,54 @@ async fn a_frame_counts_by_where_it_really_is() {
             wrong.push(format!("{way}: {frames}"));
         }
     }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[tokio::test]
+async fn a_widget_counts_by_what_a_person_sees_in_it() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    let card = answer_for_the_card_page(&e).await;
+    let mut wrong = Vec::new();
+    for name in WIDGETS {
+        for (step, why) in widget_steps(&e, &base, name, CARD_ADDRESS).await {
+            if !why.as_deref().is_some_and(|w| w.contains("a payment frame (js.stripe.com)")) {
+                wrong.push(format!("{name}: {step}: {why:?}"));
+            }
+        }
+    }
+    card.abort();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[tokio::test]
+async fn a_widget_with_nothing_to_see_asks_nothing() {
+    if computer::local_chrome_path().is_none() {
+        skip::skip_or_fail("Chrome or Chromium", skip::CHROME_FIX);
+        return;
+    }
+    let e = setup().await;
+    let _chrome = ChromeGuard(e.tmp.path().join("local-chrome"));
+    let base = serve().await;
+    let card = answer_for_the_card_page(&e).await;
+    let mut wrong = Vec::new();
+    for name in QUIET_WIDGETS {
+        let inner = if *name == "ads" { "/in/text" } else { CARD_ADDRESS };
+        wrong.extend(widget_steps(&e, &base, name, inner).await.into_iter().filter(|(_, why)| why.is_some()).map(|said| format!("{name}: {said:?}")));
+    }
+    // A card page that is open in another tab isn't in this one
+    let ctrl = open(&e, &format!("{base}/widget/ads")).await;
+    let tab = json!({"url": format!("{base}/widget/card"), "background": true});
+    ctrl.send_cdp_command("Target.createTarget", tab).await.unwrap();
+    wrong.extend(widget_steps(&e, &base, "ads", CARD_ADDRESS).await.into_iter().filter(|(_, why)| why.is_some()).map(|said| format!("another tab: {said:?}")));
+    let named = ctrl.send_cdp_command("Target.getTargets", json!({"filter": [{"type": "iframe"}]})).await.unwrap();
+    assert!(named.to_string().contains(CARD_ADDRESS), "the other tab is open: {named}");
+    card.abort();
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
