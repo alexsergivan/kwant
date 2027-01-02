@@ -46,7 +46,7 @@ g.fetch = g.window.fetch = async (url, init = {}) => {
   if (path === '/api/spaces') return json([{ id: 'spc_default', name: 'Work', approvals: 'smart' }]);
   if (path === '/api/spaces/spc_default/approvals') return (server.store.approvals_off = false), json({ approvals: body.approvals });
   if (path === '/api/connections/telegram/token')
-    return refusal(body, { error: { code: 'vault_locked', message: 'Unlock your saved passwords first, then try again.' } }) ?? json({ state: 'token_saved', bot: BOT, status: 'listening' });
+    return refusal(body, { error: { code: 'vault_locked', message: 'Unlock your saved passwords first, then try again.' } }) ?? server.after ?? json({ state: 'token_saved', bot: BOT, status: 'listening' });
   if (path === '/api/connections/telegram/pair') return json({ link: 'https://t.me/shop_helper_bot?start=FAKE', expires_at: new Date(Date.now() + 600_000).toISOString(), qr_svg: '' });
   if (/^\/api\/spaces\/[^/]+\/life$/.test(path)) return json(LIFE);
   if (path === '/api/life/sources' && method === 'GET') return json({ sources: [] });
@@ -238,6 +238,29 @@ test('Telegram: Not now closes the choice and keeps the token', async (t) => {
   assert.equal(field().value, TOKEN);
   assert.equal(document.activeElement, field());
   assert.equal(tokens().length, 1);
+});
+
+test('Telegram: when Telegram refuses the token after the yes or the unlock, the token field gets the focus back', async (t) => {
+  const refused = () => json({ error: { code: 'token_rejected', message: 'Telegram didn’t accept this token.' } }, 400);
+  const back = () => {
+    assert.equal(tokens().length, 2, 'sent again');
+    assert.equal($('[data-needs-bitwarden]'), null, 'the card is gone');
+    assert.ok($('[data-tg-error]'), 'the reason');
+    assert.ok(document.activeElement === field(), 'the token field has the focus');
+  };
+  await sheet(t, { firstRead: { ...LOCAL, approvals_off: false }, after: refused() });
+  await paste();
+  $('[data-needs-bitwarden-save]').focus();
+  await click($('[data-needs-bitwarden-save]'));
+  back();
+
+  await sheet(t, { store: structuredClone(LOCKED_VAULT), firstRead: OPEN_VAULT, after: refused() });
+  await paste();
+  await click(button('Unlock Bitwarden', $('[data-needs-bitwarden]')));
+  const unlock = $('[data-bitwarden-form="unlock"]');
+  unlock.querySelector('input[type="password"]').focus();
+  await signIn(unlock);
+  back();
 });
 
 test('Telegram: Bitwarden locked at the save offers Unlock, keeps the token and saves it after', async (t) => {

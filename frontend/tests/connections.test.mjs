@@ -1,5 +1,6 @@
 // Connections (docs/connections.md): the helpers and calls behind Plugins & MCPs. The page itself is in
 // pluginsPage.test.mjs; Composio's own card is in composioTile.test.mjs.
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { loadBundled } from './bundle.mjs';
@@ -33,6 +34,16 @@ test('only https composio.dev addresses are accepted, and the key is optional', 
   assert.deepEqual(m.composioBody(' https://backend.composio.dev/m ', '', false), { url: 'https://backend.composio.dev/m', enabled: false });
   assert.deepEqual(m.composioBody('https://backend.composio.dev/m', ' key ', true), { url: 'https://backend.composio.dev/m', api_key: 'key', enabled: true });
   assert.match(m.composioErrorText(new m.ConnectionsError('x', 409)), /already added/);
+});
+
+test('a key Composio turned down keeps the server\'s words; "already added" has the same code, but isn\'t the key\'s fault', () => {
+  const rust = readFileSync(new URL('../../src/server/connections.rs', import.meta.url), 'utf8');
+  const added = rust.match(/"(Composio is already added\.[^"]*)", "replace_key"/)[1];
+  const no = (text, action = 'replace_key', status = 409) => new m.ConnectionsError(text, status, action);
+  assert.deepEqual([m.composioKeyRefused(no('No to this key.')), m.composioErrorText(no('No to this key.'))], [true, 'No to this key.']);
+  assert.equal(m.composioKeyRefused(no(added)), false);
+  assert.match(m.composioErrorText(no(added)), /already added\. Change it under Other things/);
+  assert.equal(m.composioKeyRefused(no('Try again in a minute.', 'try_again', 502)), false);
 });
 
 const apps = [

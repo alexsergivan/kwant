@@ -430,7 +430,8 @@ export const ListField: React.FC<{ fkey: ListKey; label: string; hint: string; e
 }) => {
   const id = useId();
   const [editing, setEditing] = useState(initialEditing);
-  const [rows, setRows] = useState<Array<{ value: string; done?: boolean | null }>>(items.map((i) => ({ value: i.value, done: i.done })));
+  // `wrong`: the entry the error names. It stays marked until the next Save.
+  const [rows, setRows] = useState<Array<{ value: string; done?: boolean | null; wrong?: boolean }>>(items.map((i) => ({ value: i.value, done: i.done })));
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const checklist = fkey === 'checklist';
@@ -451,8 +452,12 @@ export const ListField: React.FC<{ fkey: ListKey; label: string; hint: string; e
     const kept = rows.filter((r) => r.value.trim());
     for (const r of kept) {
       const why = fieldValueError(fkey, r.value);
-      if (why) return setError(`“${r.value.trim().slice(0, 40)}”: ${why}`);
+      if (why) {
+        setRows(rows.map((x) => ({ ...x, wrong: x === r })));
+        return setError(`“${r.value.trim().slice(0, 40)}”: ${why}`);
+      }
     }
+    setRows(rows.map((x) => ({ ...x, wrong: false })));
     if (kept.length > 20) return setError('At most 20 entries.');
     save(kept, true);
   };
@@ -522,6 +527,7 @@ export const ListField: React.FC<{ fkey: ListKey; label: string; hint: string; e
             <div key={i} className="flex items-center gap-2 min-w-0">
               <input
                 aria-label={`${label} ${i + 1}`}
+                aria-invalid={r.wrong || undefined}
                 className={`${input} ${fkey === 'checklist' ? '' : 'font-mono'}`}
                 value={r.value}
                 placeholder={hint}

@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, ExternalLink, Globe, KeyRound, Loader2, MinusCircle, Monitor, Plug } from 'lucide-react';
 import { ModernAvatar } from './ModernAvatar';
-import { Suggestion, SuggestionMeta, failureText, inputKey, inputLabel, installPayload, runsLine, suggestionView } from '../mcpSuggestions';
+import { Suggestion, SuggestionMeta, failureText, inputKey, inputLabel, installPayload, runsLine, suggestionView, valueRefused } from '../mcpSuggestions';
 import { inDesktopApp } from '../externalLinks';
+import { useFocusAfterFailure } from '../focusAfterRender';
 import { type SignInDeadEnd, type SignInDeadEndCode, signInDeadEnd } from '../mcpSignInDeadEnd';
 import type { SuggestionServerState } from '../suggestionServerState';
 
@@ -53,8 +54,13 @@ export const McpSuggestionCard: React.FC<McpSuggestionCardProps> = ({
   const [values, setValues] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<'install' | 'dismiss' | 'signin' | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** Install was pressed with a required field still empty. */
+  const [blank, setBlank] = useState(false);
   const [dismissError, setDismissError] = useState<string | null>(null);
   const [signInError, setSignInError] = useState<string | SignInDeadEnd | null>(null);
+
+  const formRef = useRef<HTMLFormElement>(null);
+  const sending = useFocusAfterFailure();
 
   const headingId = `mcp-s-${messageId}`;
   const pending = view.status === 'pending' && busy !== 'install';
@@ -69,16 +75,20 @@ export const McpSuggestionCard: React.FC<McpSuggestionCardProps> = ({
   const install = async () => {
     if (!pending || busy) return;
     const { body, missing } = installPayload(view.inputs, values);
+    setBlank(missing.length > 0);
     if (missing.length) {
       setError(`Fill in ${missing.join(', ')} first.`);
       return;
     }
+    const refocus = sending(formRef.current);
     setBusy('install');
     setError(null);
     const res = await onInstall(view.suggestion_id, body);
     setBusy(null);
-    if (res.error) setError(res.error);
-    else setValues({});
+    if (res.error) {
+      setError(res.error);
+      refocus(() => formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]') ?? formRef.current?.querySelector<HTMLElement>('[type="submit"]'));
+    } else setValues({});
   };
 
   const dismiss = async () => {
@@ -161,6 +171,7 @@ export const McpSuggestionCard: React.FC<McpSuggestionCardProps> = ({
 
         {view.status === 'pending' || installing ? (
           <form
+            ref={formRef}
             className="px-4 pb-2 space-y-2.5"
             autoComplete="off"
             onSubmit={(e) => {
@@ -193,12 +204,12 @@ export const McpSuggestionCard: React.FC<McpSuggestionCardProps> = ({
                     data-lpignore="true"
                     required={i.required}
                     aria-describedby={i.description || note ? `${id}-hint` : undefined}
-                    aria-invalid={!!failure || undefined}
+                    aria-invalid={(blank ? i.required && !values[key]?.trim() : !!failure && valueRefused(failure, i, view.inputs)) || undefined}
                     disabled={installing || busy !== null}
                     value={values[key] ?? ''}
                     placeholder={i.placeholder && !i.secret ? i.placeholder : i.secret ? 'Paste it here' : ''}
                     onChange={(e) => setValues((v) => ({ ...v, [key]: e.target.value }))}
-                    className="w-full min-h-[40px] sm:min-h-[34px] rounded-lg bg-zinc-950 border border-zinc-800 px-2.5 py-1.5 text-ui text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-sky-500/60 disabled:opacity-60"
+                    className="w-full min-h-[40px] sm:min-h-[34px] rounded-lg bg-zinc-950 border border-zinc-800 px-2.5 py-1.5 text-ui text-zinc-100 placeholder-zinc-600 focus:border-sky-500 [&:not([aria-invalid=true])]:outline-none aria-[invalid=true]:border-bad disabled:opacity-60"
                   />
                 </div>
               );
@@ -206,7 +217,7 @@ export const McpSuggestionCard: React.FC<McpSuggestionCardProps> = ({
             {failure && (
               <p role="alert" className="flex items-start gap-1.5 rounded-lg border border-bad/30 bg-bad/10 px-2.5 py-1.5 text-meta text-bad break-words">
                 <AlertTriangle size={13} className="mt-px shrink-0" aria-hidden="true" />
-                <span>It didn’t install. {failureText(failure, view.inputs.length > 0)}</span>
+                <span>It didn’t install. {blank ? failure : failureText(failure, view.inputs)}</span>
               </p>
             )}
             <div className="flex flex-wrap items-center gap-2 pt-0.5">

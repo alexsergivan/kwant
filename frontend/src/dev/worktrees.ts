@@ -484,8 +484,8 @@ export function suggestBranch(bot: string | null, task: string | null): string {
   return [who, words].filter(Boolean).join('/');
 }
 
-/** The create dialog's inline error for a server refusal; `dialog` errors go above the buttons. */
-export function createErrorCopy(e: { code: string | null; message: string }, ctx: { branch: string; path: string; checkedOutAt?: string | null }): { field: boolean; text: string } {
+/** The create dialog's inline error for a server refusal. `field`: it's about the branch, or with `base` about the branch it starts from; the others go above the buttons. */
+export function createErrorCopy(e: { code: string | null; message: string }, ctx: { branch: string; path: string; checkedOutAt?: string | null }): { field: boolean; base?: boolean; text: string } {
   switch (e.code) {
     case 'bad_branch':
       return { field: true, text: 'That isn’t a valid branch name.' };
@@ -499,7 +499,7 @@ export function createErrorCopy(e: { code: string | null; message: string }, ctx
       return { field: true, text: `There’s no branch called ${ctx.branch}.` };
     case 'bad_base':
     case 'unknown_base':
-      return { field: true, text: 'That base branch doesn’t exist here.' };
+      return { field: true, base: true, text: 'That base branch doesn’t exist here.' };
     case 'thread_has_worktree':
       return { field: false, text: 'Couldn’t create it: that chat already has a worktree. Nothing was changed.' };
     case 'git_failed':

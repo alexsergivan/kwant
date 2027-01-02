@@ -18,6 +18,8 @@ export interface DeskThreadState {
   send: (text: string) => Promise<boolean>;
   sending: boolean;
   error: string | null;
+  /** The reply itself is refused: empty or too long. Anything else means it couldn't be sent. */
+  refused?: boolean;
 }
 
 /** Reads whether the guest can still be reached when the thread opens and whenever its messages change; `send` replies. */
@@ -28,6 +30,7 @@ export function useDeskThread(guest: DeskGuest | null, messageCount: number): De
   const [gone, setGone] = useState<DeskGone>(null);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [refused, setRefused] = useState(false);
   const live = useRef(0);
 
   const goneFrom = (e: unknown): DeskGone => (e instanceof PocketApiError && e.code === 'no_such_player' ? 'left' : 'ended');
@@ -86,7 +89,10 @@ export function useDeskThread(guest: DeskGuest | null, messageCount: number): De
       } catch (e) {
         setEcho(null);
         if (goneError(e)) setGone(goneFrom(e));
-        else setError(e instanceof Error && e.message ? e.message : 'That didn’t send. Try again.');
+        else {
+          setRefused(e instanceof PocketApiError && (e.code === 'empty' || e.code === 'too_long'));
+          setError(e instanceof Error && e.message ? e.message : 'That didn’t send. Try again.');
+        }
         return false;
       } finally {
         setSending(false);
@@ -97,7 +103,7 @@ export function useDeskThread(guest: DeskGuest | null, messageCount: number): De
 
   // One array per echo, never a new one per render: ChatView's rows and its bottom pin key off it.
   const lines = useMemo(() => (echo ? [echo] : NO_LINES), [echo]);
-  return { lines, gone, send, sending, error };
+  return { lines, gone, send, sending, error, refused };
 }
 
 /** One line the host sent the guest, on the host's side of the thread. */
@@ -192,7 +198,7 @@ export const DeskReplyComposer: React.FC<{ guest: DeskGuest; bot: string; desk: 
           placeholder={`Reply to ${name}`}
           aria-label={`Reply to ${name}`}
           aria-describedby={desk.error ? 'kw-desk-reply-note kw-desk-reply-error' : 'kw-desk-reply-note'}
-          aria-invalid={desk.error ? true : undefined}
+          aria-invalid={(desk.error && desk.refused) || undefined}
           className={`flex-1 min-w-0 resize-none bg-transparent px-2.5 py-2 ${phone ? 'text-body' : 'text-ui'} leading-6 text-zinc-100 placeholder:text-zinc-400 focus:outline-none disabled:cursor-not-allowed`}
         />
         <button

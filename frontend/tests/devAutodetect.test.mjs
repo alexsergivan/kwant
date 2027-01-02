@@ -29,7 +29,7 @@ g.fetch = g.window.fetch = async (url, init = {}) => {
   const body = init.body ? JSON.parse(init.body) : undefined;
   server.calls.push([method, u.split('?')[0], body]);
   const json = (b, status = 200) => new Response(JSON.stringify(b), { status, headers: { 'Content-Type': 'application/json' } });
-  if (server.fail && method === 'PUT') return json({ error: server.fail }, 422);
+  if (server.fail && method === 'PUT') return json({ error: server.fail, code: server.code }, server.code ? 400 : 422);
   if (server.unreadable && method === 'PUT' && body?.repo) {
     server.state = { ...server.state, on: true, repo: null, status: 'no_repo' };
     return json({ ...server.state, check: { state: server.unreadable, repo: body.repo, branch: null, deploy_hint: null } });
@@ -330,7 +330,7 @@ test('DOM: Link a repo opens a field; Esc closes it; a typed git URL is linked w
 
 test('DOM: a failed link keeps the field open with the reason', async () => {
   const { root } = await desk({ status: 'no_repo', sources: [] });
-  server.fail = 'Bots can’t read that repo.';
+  Object.assign(server, { fail: 'that isn’t a repo URL or owner/name', code: 'bad_repo' });
   await click(document.querySelector('[data-dv-status-action="link"]'));
   const input = document.querySelector('[data-dv-link-form] input');
   await typeInto(input, 'demo-org/demo-api');
@@ -351,6 +351,7 @@ test('DOM: a typed repo the server can’t read (200, repo null, check) keeps th
     assert.deepEqual(server.calls.filter(([x]) => x === 'PUT').at(-1)[2], { on: true, repo: 'demo-org/nope' });
     assert.ok(document.querySelector('[data-dv-link-form]'), why);
     assert.match(document.querySelector('[data-dv-link-form]').textContent, re);
+    assert.equal(document.querySelector('[data-dv-link-form] input').getAttribute('aria-invalid'), why === 'not_found' ? 'true' : null, `${why}: without GitHub nobody looked at the name`);
     assert.equal(m.devStore.get('spc_demo').on, true);
     root.unmount();
   }
