@@ -189,7 +189,8 @@ impl Open {
     }
 }
 
-#[cfg(test)]
+// Linux only, as the note itself: on Windows its lock also keeps these tests from reading it
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 
@@ -292,14 +293,12 @@ mod tests {
         assert_eq!(ThisRun::begin(dir.path(), seen(6, "a")).before, Some(End::MemoryRanOut));
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_linux_server_shows_both() {
         let now = Seen::now();
         assert!(now.kills.is_some() && now.boot_id.is_some_and(|id| id.len() == 36), "{:?}", Seen::now());
     }
 
-    #[cfg(unix)]
     #[test]
     fn the_note_is_the_owners_and_never_goes_through_a_link() {
         use std::os::unix::fs::PermissionsExt;
