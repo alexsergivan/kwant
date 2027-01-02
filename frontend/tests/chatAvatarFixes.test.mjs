@@ -96,7 +96,7 @@ const RING_REACH = 4.5;
 test("a lazy row's paint clip leaves room for the avatar ring, and the row still skips off-screen work", () => {
   const rule = css.match(/\.kw-row-lazy:not\(:hover\)[^{]*\{([^}]*)\}/)?.[1] ?? '';
   assert.match(rule, /content-visibility:\s*auto/, 'off-screen rows still skip style, layout and paint');
-  assert.match(rule, /contain-intrinsic-size:\s*auto 160px/);
+  assert.match(css, /\.kw-row-lazy \{\s*contain-intrinsic-size:\s*auto 160px;\s*\}/);
   const margin = rule.match(/overflow-clip-margin:\s*([\d.]+)px/);
   assert.ok(margin, 'the clip edge moves out past the ring');
   assert.ok(Number(margin[1]) >= RING_REACH, `clip margin ${margin?.[1]} px covers the ${RING_REACH} px ring`);
