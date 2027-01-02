@@ -123,11 +123,11 @@ async fn out_of_usage_profile_fails_over_once_and_pinned_turns_give_up() {
     // The person is in Ljubljana: every time the turn names is on that clock, none in UTC
     // (limit-stop-says-so: one screen, one zone)
     state.db.set_setting("timezone", "Europe/Ljubljana").await.unwrap();
-    let local = kwnt::routines::clock_with_zone(
-        "Europe/Ljubljana",
-        chrono::DateTime::<chrono::Utc>::from_timestamp(reset, 0).unwrap(),
-    )
-    .unwrap();
+    let reset_at = chrono::DateTime::<chrono::Utc>::from_timestamp(reset, 0).unwrap();
+    let clock = kwnt::routines::clock_with_zone("Europe/Ljubljana", reset_at).unwrap();
+    // With the day in front when this runs in the last two hours of one
+    let local = kwnt::server::profile_turn::day_clock_in("Europe/Ljubljana", reset_at, chrono::Utc::now());
+    assert!(local.ends_with(&clock), "{local}");
     assert!(!local.contains("UTC"), "{local}");
 
     let (_, a) = call(&app, "POST", "/api/profiles", Some(json!({"engine": "claude", "name": "Work", "kind": "cli_home", "is_default": true, "priority": 1}))).await;
@@ -303,7 +303,7 @@ async fn out_of_usage_profile_fails_over_once_and_pinned_turns_give_up() {
     if text.contains("kwnt will retry this once") {
         // The retry line names the day when it isn't today ("tomorrow at 09:10"), and its time is
         // on the same clock as "out of usage until 09:10 CET"
-        let hhmm = &local[..5];
+        let hhmm = &clock[..5];
         assert!(text.contains(&format!("at {hhmm} (in")), "{text}");
     }
     assert!(!text.contains("UTC"), "{text}");
