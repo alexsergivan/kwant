@@ -450,7 +450,7 @@ pub const GROK_DISALLOWED_TOOLS: &[&str] = &["scheduler_create", "scheduler_dele
 /// older one last, and tells about it in every turn (see `codex_json`). `-c features.<name>=false`
 /// rather than `--disable`, which refuses names a later codex drops and would stop every turn.
 /// Checked on codex 0.162.1.
-pub const CODEX_DISABLED_FEATURES: &[&str] = &["in_app_local_automation", "memories", "apps", "connectors", "plugins"];
+pub const CODEX_DISABLED_FEATURES: &[&str] = &["in_app_local_automation", "memories"];
 
 /// claude's second shell on Windows. kwant's bots run their commands in Git's bash, so it is off
 /// there, with Git installed or not. Goes with the hooks' form on Windows (`cli_hooks::settings`):
@@ -794,7 +794,7 @@ pub async fn codex_user_mcp_servers(
     profile_env: Option<&crate::profiles::CliEnv>,
 ) -> std::io::Result<Result<Vec<String>, String>> {
     let mut cmd = cli_command(bin);
-    cmd.args(["mcp", "list", "--json"]).args(codex_feature_args());
+    cmd.args(["mcp", "list", "--json"]);
     if let Some(env) = profile_env {
         env.apply(&mut cmd);
     }

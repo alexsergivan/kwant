@@ -87,14 +87,10 @@ impl CodexStream {
         self.had_effects || self.unknown_items || !self.running.is_empty() || !self.finished.is_empty()
     }
 
-    /// What codex 0.162.1 tells in every turn because kwnt switches `connectors` off, the older name
-    /// of `apps` ([`super::cli::CODEX_DISABLED_FEATURES`]). Nothing went wrong.
-    const OLD_NAME_NOTICE: &'static str = "`[features].connectors` is deprecated";
-
     fn keep_error(&mut self, message: &str) {
         let message = message.trim();
         // "Reconnecting... 2/5 (…)" is a retry; the error that ends the turn follows it
-        if message.is_empty() || message.starts_with("Reconnecting") || message.starts_with(Self::OLD_NAME_NOTICE) {
+        if message.is_empty() || message.starts_with("Reconnecting") {
             return;
         }
         if self.errors.len() >= ERRORS_MAX {
