@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertCircle, BookmarkPlus, Check, Download, ExternalLink, FileText, Film, Image as ImageIcon, Loader2, RotateCw, X } from 'lucide-react';
+import { AlertCircle, AppWindow, BookmarkPlus, Check, Download, ExternalLink, Eye, FileText, Film, Image as ImageIcon, Loader2, RotateCw, X } from 'lucide-react';
 import { POINT_COPY, chipLine, pickName, pickTitle, removeText, rowLine } from '../point';
 import { AttachmentRef, PendingUpload, attachKind, attachmentUrl, fileKind, formatBytes, isInlineImage, isVideo, uploadProgressText } from '../attachments';
 import { timeText } from '../clock';
+import { isWebPage } from '../pageLook';
 import { KeepOutcome, KeepTarget, canKeep, keepChipLabel, keepFile, keepLabel, keepSubline, openSpaceDocs } from '../keepFile';
 
 /**
@@ -19,7 +20,9 @@ export const FileTile: React.FC<{
   at?: string | null;
   /** keep-file-for-bot: the person's own chat, so a doc-kind file gets "Keep for <bot>" under it. */
   keep?: KeepTarget;
-}> = ({ file, small = false, sharedBy, at = null, keep }) => {
+  /** Opens a web page a bot shared in a window of its own. */
+  onViewPage?: (file: AttachmentRef) => void;
+}> = ({ file, small = false, sharedBy, at = null, keep, onViewPage }) => {
   const [broken, setBroken] = useState(false);
   const [viewing, setViewing] = useState(false);
   const thumbRef = useRef<HTMLAnchorElement>(null);
@@ -29,6 +32,8 @@ export const FileTile: React.FC<{
   }, []);
   const image = isInlineImage(file.mime) && !broken;
   const video = isVideo(file.mime) && !broken;
+  // Only a page a bot shared: the server shows no other, and the person has their own files already.
+  const page = !!sharedBy && !!onViewPage && isWebPage(file);
   // Shared tiles and small copies get an icon-only 32 px chip, so the name has room; a transparent
   // ring around it makes the hit area 44 px. Other tiles are 44 px on phones from min size.
   const iconOnly = small || !!sharedBy;
@@ -53,7 +58,7 @@ export const FileTile: React.FC<{
         {file.name}
       </span>
       <span className={`block text-meta text-zinc-500${small ? ' whitespace-nowrap' : ''}`}>
-        {fileKind(file.mime, file.name)} · {formatBytes(file.size)}
+        {page ? 'Web page' : fileKind(file.mime, file.name)} · {formatBytes(file.size)}
       </span>
     </span>
   );
@@ -120,6 +125,29 @@ export const FileTile: React.FC<{
           {download}
         </figcaption>
       </figure>
+    );
+  }
+  if (page) {
+    return (
+      <div className="w-full sm:w-72 max-w-full overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/80" data-page-tile="">
+        <div className="flex items-center gap-2.5 px-2.5 py-2">
+          <span className="w-8 h-8 shrink-0 rounded-lg bg-zinc-800 border border-zinc-700/60 flex items-center justify-center text-zinc-400" aria-hidden="true">
+            <AppWindow size={15} />
+          </span>
+          {label}
+          {download}
+        </div>
+        <button
+          type="button"
+          aria-haspopup="dialog"
+          aria-label={`View page ${file.name}`}
+          onClick={() => onViewPage(file)}
+          data-view-page={file.id}
+          className="flex w-full items-center justify-center gap-1.5 h-11 sm:h-9 border-t border-zinc-800 text-meta font-medium text-sky-300 hover:bg-sky-500/10 active:bg-sky-500/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-sky-400"
+        >
+          <Eye size={14} aria-hidden="true" /> View page
+        </button>
+      </div>
     );
   }
   const tile = (
@@ -366,7 +394,8 @@ export const EarlierCopies: React.FC<{
   idBase: string;
   sharedBy?: string;
   copies: Array<{ id: string; at: string | null; files: AttachmentRef[] }>;
-}> = ({ idBase, sharedBy, copies }) => {
+  onViewPage?: (file: AttachmentRef) => void;
+}> = ({ idBase, sharedBy, copies, onViewPage }) => {
   const [open, setOpen] = useState(false);
   const hidden = copies.length;
   const listId = `${idBase}-list`;
@@ -394,7 +423,7 @@ export const EarlierCopies: React.FC<{
                 <ul className="flex flex-wrap gap-2">
                   {c.files.map((f) => (
                     <li key={f.id} className="max-w-full">
-                      <FileTile file={f} small sharedBy={sharedBy} at={c.at} />
+                      <FileTile file={f} small sharedBy={sharedBy} at={c.at} onViewPage={onViewPage} />
                     </li>
                   ))}
                 </ul>
@@ -407,12 +436,13 @@ export const EarlierCopies: React.FC<{
   );
 };
 
-export const FileTiles: React.FC<{ files: AttachmentRef[]; align?: 'start' | 'end'; sharedBy?: string; at?: string | null; keep?: KeepTarget }> = ({
+export const FileTiles: React.FC<{ files: AttachmentRef[]; align?: 'start' | 'end'; sharedBy?: string; at?: string | null; keep?: KeepTarget; onViewPage?: (file: AttachmentRef) => void }> = ({
   files,
   align = 'start',
   sharedBy,
   at = null,
   keep,
+  onViewPage,
 }) => (
   // S5: picks stack one row each (flex-col), other attachments keep wrapping as before.
   <ul
@@ -428,7 +458,7 @@ export const FileTiles: React.FC<{ files: AttachmentRef[]; align?: 'start' | 'en
         </li>
       ) : (
         <li key={f.id} className={`max-w-full${sharedBy ? ' w-full sm:w-auto' : ''}`}>
-          <FileTile file={f} sharedBy={sharedBy} at={at} keep={keep} />
+          <FileTile file={f} sharedBy={sharedBy} at={at} keep={keep} onViewPage={onViewPage} />
         </li>
       ),
     )}

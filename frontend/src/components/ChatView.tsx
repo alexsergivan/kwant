@@ -51,6 +51,7 @@ import { useMoreDetail } from '../moreDetail';
 import { localClock } from '../clock';
 import { VirtualMachinePane, TerminalLogEntry, chosenPaneTab, useNarrow as usePaneNarrow } from './VirtualMachinePane';
 import { Panel } from './Panel';
+import { PageViewer, type ViewedPage } from './PageViewer';
 import { PanelFiles, PanelSideTasks, type PanelSideTasksProps } from './PanelTabs';
 import { PanelTools, type PanelToolsProps } from './PanelTools';
 import { PanelTab, PanelView, chatFiles, chosenPanelView, rememberPanelView, saveChatHidden, savedChatHidden, shownTab, toolLog } from '../panel';
@@ -1291,6 +1292,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
   }, [activeKwants, teamMembers, home]);
   // B2b Panel › Files: the files FileTiles show in this chat, newest first
   const panelFiles = useMemo(() => chatFiles(messages, (m) => botDisplayName(m.sender_id ?? undefined, knownBots)), [messages, knownBots]);
+  // a-bots-website-can-be-looked-at: the page that is open. Held here, not on its card: a card moves under its bot's
+  // reply when that lands, and the window would close while somebody reads the page.
+  const [viewedPage, setViewedPage] = useState<ViewedPage | null>(null);
+  useEffect(() => setViewedPage(null), [contextKey]);
+  const viewPage = (file: ViewedPage['file'], senderId: string | undefined) => {
+    const bot = botOf(senderId, knownBots);
+    setViewedPage({ file, by: { name: botDisplayName(senderId, knownBots), role: bot ? knownBots.find((b) => b.id === bot.id)?.avatar_sprite || bot.name : title, kwantId: bot?.id } });
+  };
   const panelToolLog = useMemo(() => (panelTools ? toolLog(messages) : []), [messages, !!panelTools]);
 
   // ---------- 0.9.8 browser panel (design browser-panel/design.md A, B) ----------
@@ -3476,7 +3485,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             // keep-file-for-bot: the reply says it can't see a file in this chat; Space docs is where every chat can.
             <KeepFilesChip bot={displayName || keepTarget.bot} />
           )}
-          {files.length > 0 && <FileTiles files={files} align={onYourSide ? 'end' : 'start'} sharedBy={filesOnly && !isUser ? displayName : undefined} at={msg.created_at ?? null} keep={keepTarget} />}
+          {files.length > 0 && <FileTiles files={files} align={onYourSide ? 'end' : 'start'} sharedBy={filesOnly && !isUser ? displayName : undefined} at={msg.created_at ?? null} keep={keepTarget} onViewPage={(f) => viewPage(f, msg.sender_id)} />}
           {isUser && heldNotes?.[msg.id]}
           {filesOnly && !isUser && files.length > 0 && shareInfo(msg.meta).auto && (
             // P4: kwnt posted the turn's last screenshot because the reply claimed a picture and none was shared.
@@ -3490,6 +3499,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               idBase={`earlier-${msg.id}`}
               sharedBy={displayName}
               copies={olderCopies.map((m) => ({ id: m.id, at: m.created_at ?? null, files: parseAttachments(m.meta) }))}
+              onViewPage={(f) => viewPage(f, msg.sender_id)}
             />
           )}
           {/* A shared-file card has no bubble, so the files block (the table or text preview) is mounted here, after the tiles. */}
@@ -5147,7 +5157,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         {panelTab === 'work' && (
           <WorkTab view={work} botName={liveSpeaker} botId={headBotId} onShowMessage={jumpToToolReply} onBackToChat={focusComposer} />
         )}
-        {panelTab === 'files' && <PanelFiles files={panelFiles} bot={keepBot} canKeep={!!keepTarget} />}
+        {panelTab === 'files' && <PanelFiles files={panelFiles} bot={keepBot} canKeep={!!keepTarget} onViewPage={(f) => viewPage(f.file, f.sharedById)} />}
         {panelTab === 'sidetasks' && sideTasks && <PanelSideTasks {...sideTasks} />}
         {panelTab === 'tools' && panelTools && <PanelTools {...panelTools} log={panelToolLog} onJump={jumpToToolReply} />}
       </Panel>
@@ -5170,6 +5180,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           />
         </WorkSheet>
       )}
+      {viewedPage && <PageViewer key={viewedPage.file.id} {...viewedPage} onClose={() => setViewedPage(null)} />}
       {layerPhase && (
         <DropLayer
           phase={layerPhase}

@@ -44,6 +44,7 @@ const KEPT = [
   { file: 'components/LooseEndsView.tsx', has: "box.current?.querySelector<HTMLElement>('input:not([disabled])", why: 'an effect after the commit that renders the form' },
   { file: 'components/dev/LineNotes.tsx', has: "'[data-ln-text]'", why: 'the text box is already on screen and the confirm that calls it unmounts' },
   { file: 'components/dev/ProdFloorCard.tsx', has: 'cardRef.current?.contains(a)', why: 'takeBackup: the main button is always rendered (#897 keeps it)' },
+  { file: 'components/PageViewer.tsx', has: 'document.activeElement === frameRef.current', why: 'waits for the browser, which moves focus into the frame only after blur; the window is already on screen' },
 ];
 
 /**
