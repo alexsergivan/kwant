@@ -1,7 +1,8 @@
 //! `POST /api/questions/:id/answer` is the person's only (Rigel, #646 advisory 1). The answer is
 //! saved as the person's own message and resumes the bot with it, so a bot's turn token gets a 403
 //! and the question stays open, whether the bot asked it or another bot did. The person still
-//! answers from this machine, or from another one with their token.
+//! answers from this machine, or from another one with their token. Dismissing is the person's too,
+//! except that a bot takes back what it asked in a turn of its own.
 
 use axum::{
     body::{to_bytes, Body},
@@ -91,8 +92,14 @@ async fn turn_token(state: &AppState, bot: &kwnt::db::models::Kwant) -> String {
     mcp_runtime::prepare_turn_with_self(state, bot, Some(turn), None, Some(scope)).await.unwrap().1
 }
 
+/// A question `bot` asked in an earlier turn of its own.
 async fn ask(state: &AppState, bot: &kwnt::db::models::Kwant, text: &str) -> String {
-    let place = QuestionPlace { kwant_id: bot.id.clone(), direct_kwant_id: Some(bot.id.clone()), ..Default::default() };
+    ask_in(state, bot, text, Some("an-earlier-turn".into())).await
+}
+
+/// A question in `bot`'s name, asked in `turn_id`; without one, kwant asked it.
+async fn ask_in(state: &AppState, bot: &kwnt::db::models::Kwant, text: &str, turn_id: Option<String>) -> String {
+    let place = QuestionPlace { kwant_id: bot.id.clone(), direct_kwant_id: Some(bot.id.clone()), turn_id, ..Default::default() };
     state.db.create_question(&place, text, &["Yes".into(), "No".into()]).await.unwrap().id
 }
 
@@ -202,6 +209,40 @@ async fn the_asking_bot_can_dismiss_its_own_question() {
     let (s, v) = post(&app, &format!("/api/questions/{theirs}/cancel"), json!({}), Some(&token), false).await;
     assert_eq!((s, v["code"].as_str()), (StatusCode::FORBIDDEN, Some("not_the_asker")), "{v}");
     assert_eq!(status(&state, &theirs).await, "open");
+}
+
+/// A question kwant asks in a bot's name has no turn behind it: no bot dismisses it, whether kwant's own
+/// sign-in is on or off (`never`). The bot still takes back what it asked itself, and the person
+/// dismisses both.
+#[tokio::test]
+async fn only_the_person_dismisses_what_kwant_asked() {
+    for require in [Require::Auto, Require::Never] {
+        let (app, state, _tmp) = setup_with(require).await;
+        let named = state.db.list_kwants(&SpaceId::default_space()).await.unwrap()[0].clone();
+        let other = other_bot(&state).await;
+        let kwants = ask_in(&state, &named, "Keep going?", None).await;
+        let uri = format!("/api/questions/{kwants}/cancel");
+        let (token, others) = (turn_token(&state, &named).await, turn_token(&state, &other).await);
+        for (bearer, what) in [(token.as_str(), "the bot it names"), (others.as_str(), "another bot"), ("not-a-live-turn-token", "a made-up bearer")] {
+            let (s, v) = post(&app, &uri, json!({}), Some(bearer), false).await;
+            assert_eq!((s, v["code"].as_str()), (StatusCode::FORBIDDEN, Some("not_the_asker")), "{what}: {v}");
+            assert_eq!(v["error"], "only the person can dismiss this question", "{what}");
+            assert_eq!(status(&state, &kwants).await, "open", "{what}");
+        }
+
+        // With the same token: its own question from an earlier turn, not the other bot's
+        let (mine, theirs) = (ask(&state, &named, "Ship it tonight?").await, ask(&state, &other, "Use the blue one?").await);
+        let (s, v) = post(&app, &format!("/api/questions/{mine}/cancel"), json!({}), Some(&token), false).await;
+        assert_eq!((s, status(&state, &mine).await.as_str()), (StatusCode::OK, "cancelled"), "{v}");
+        let (s, v) = post(&app, &format!("/api/questions/{theirs}/cancel"), json!({}), Some(&token), false).await;
+        assert_eq!((s, status(&state, &theirs).await.as_str()), (StatusCode::FORBIDDEN, "open"), "{v}");
+
+        let (s, v) = post(&app, &uri, json!({}), None, false).await;
+        assert_eq!((s, status(&state, &kwants).await.as_str()), (StatusCode::OK, "cancelled"), "{v}");
+        let again = ask_in(&state, &named, "Keep going now?", None).await;
+        let (s, v) = post(&app, &format!("/api/questions/{again}/cancel"), json!({}), Some(TOKEN), true).await;
+        assert_eq!((s, status(&state, &again).await.as_str()), (StatusCode::OK, "cancelled"), "{v}");
+    }
 }
 
 // Behind a proxy with its own password prompt, the browser sends that password with every request.
