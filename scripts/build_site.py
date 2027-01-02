@@ -532,8 +532,8 @@ HOME_PERSONAS = [
      "TechLead plans, Frontend and Backend build, and QA tests every change. Dev mode watches one repo; you merge.",
      "thumb-v074-coding-agents-640.webp", "d", "kwant for developers"),
     ("business", "architect", "Bots for your shop, inbox and bookings",
-     "They draft answers to customer questions, sort enquiries and keep track of bookings. You send every reply "
-     "yourself.", "thumb-v0102-online-shop-640.webp", "b", "kwant for business"),
+     "They draft answers to customer questions, sort enquiries and keep track of bookings. Sending is left "
+     "to you.", "thumb-v0102-online-shop-640.webp", "b", "kwant for business"),
     ("everyone", "user", "Everyday help, no code",
      "It plans, looks things up and writes. Routines check things while you sleep, and payments always ask you.",
      "thumb-v0960-inbox-job-640.webp", "e", "kwant for everyone"),
