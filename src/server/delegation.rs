@@ -1950,9 +1950,17 @@ fn late_result_job(id: &str) -> String {
 /// to its specialist, or the turn with it runs or saves its result. In that order, as one takes over
 /// from the other, so there is always one to see.
 pub(super) async fn goes_on(state: &AppState, d: &Delegation) -> bool {
-    waits_for_the_person(state, d).await
-        || state.questions.is_being_answered(&d.thread_id)
-        || state.turns.has_job(&d.thread_id)
+    waits_for_the_person(state, d).await || answer_at_work(state, d) || state.turns.has_job(&d.thread_id)
+}
+
+/// Whether the person has answered what ended hand-off `d` waited for, and its specialist is going on
+/// with that answer: the part of [`goes_on`] whose end brings the lead a turn by itself. Not for a
+/// message the person only wrote in the thread: no turn of the lead follows its reply
+/// ([`super::thread_words`]), so nothing may be left out for that one.
+pub(super) fn answer_at_work(state: &AppState, d: &Delegation) -> bool {
+    state.questions.is_being_answered(&d.thread_id)
+        // The turn with a late answer: its job alone holds the thread and the hand-off ([`resume_after_answer`])
+        || state.turns.has_job_with(&d.thread_id, &d.id)
         || state.turns.has_job(&late_result_job(&d.id))
         || state.turns.has_job(&chat_answer_job(&d.id))
 }
@@ -2196,18 +2204,22 @@ struct Said {
 /// hand-off).
 async fn said_so_far(state: &AppState, d: &Delegation) -> Vec<Said> {
     let lead = name_of(state, &d.lead_kwant_id).await;
-    let messages = state.db.list_messages(&d.thread_id, 100).await.unwrap_or_default();
+    said_in(&state.db.list_messages(&d.thread_id, 100).await.unwrap_or_default(), &lead)
+}
+
+/// [`said_so_far`] in the thread's `messages`, for the lead named `lead`.
+fn said_in(messages: &[Message], lead: &str) -> Vec<Said> {
     let mut said = Vec::new();
     let mut own = false;
-    for m in messages.into_iter().rev().filter(|m| m.sender_role == "kwant" && m.sender_id != lead) {
-        let meta = meta_of(&m);
+    for m in messages.iter().rev().filter(|m| m.sender_role == "kwant" && m.sender_id != lead) {
+        let meta = meta_of(m);
         if meta["kind"] == CHAT_REPLY {
-            said.push(Said { text: m.text, from_chat: Some(meta["message_id"].as_str().unwrap_or_default().to_string()) });
+            said.push(Said { text: m.text.clone(), from_chat: Some(meta["message_id"].as_str().unwrap_or_default().to_string()) });
         } else if meta["kind"].is_null() {
             if std::mem::replace(&mut own, true) {
                 break;
             }
-            said.push(Said { text: m.text, from_chat: None });
+            said.push(Said { text: m.text.clone(), from_chat: None });
         }
     }
     said
@@ -2223,7 +2235,11 @@ async fn from_the_chat(state: &AppState, d: &Delegation) -> Option<String> {
 /// The whole result of a hand-off that went on in the chat: the newest reply first, then what was said
 /// before it. The newest alone may only say that the last step is done. `None` for any other hand-off.
 pub(super) async fn result_with_chat(state: &AppState, d: &Delegation) -> Option<String> {
-    let said = said_so_far(state, d).await;
+    with_chat(said_so_far(state, d).await)
+}
+
+/// [`result_with_chat`] of what its specialist `said`.
+fn with_chat(said: Vec<Said>) -> Option<String> {
     if said.iter().all(|s| s.from_chat.is_none()) {
         return None;
     }
@@ -2722,11 +2738,14 @@ const NO_REPLY: &str = "(The result is in the chat above.)";
 /// The specialist's last reply in a delegation thread. One that can't be read counts as none;
 /// [`left_behind`] tells the two apart.
 async fn result_of(state: &AppState, d: &Delegation) -> String {
-    if let Some(result) = result_with_chat(state, d).await {
-        return result;
-    }
     let lead = name_of(state, &d.lead_kwant_id).await;
-    last_reply(state, d, &lead).await.ok().flatten().map_or_else(|| NO_REPLY.into(), |(reply, _)| reply.text)
+    result_in(&state.db.list_messages(&d.thread_id, 100).await.unwrap_or_default(), &lead)
+}
+
+/// [`result_of`] in the thread's `messages`, for the lead named `lead`.
+fn result_in(messages: &[Message], lead: &str) -> String {
+    let newest = || messages.iter().rfind(|m| m.sender_role == "kwant" && m.sender_id != lead).map(|m| m.text.clone());
+    with_chat(said_in(messages, lead)).or_else(newest).unwrap_or_else(|| NO_REPLY.into())
 }
 
 /// The last message in `d`'s thread that a bot other than `lead` wrote, and the messages after it.
@@ -2830,18 +2849,17 @@ async fn continue_lead(
         let who = name_of(state, &b.specialist_kwant_id).await;
         let body = match b.status.as_str() {
             "completed" => {
+                // Read once: a reply that comes in after this is told in a turn of its own, not in both
+                let thread = state.db.list_messages(&b.thread_id, 100).await.unwrap_or_default();
                 // A reply from the chat that is in the result below is told with it, not once more
-                let from_chat = said_so_far(state, b).await.into_iter().next().and_then(|s| s.from_chat);
+                let from_chat = said_in(&thread, &lead.name).into_iter().next().and_then(|s| s.from_chat);
                 if let Some(reply) = from_chat.filter(|m| Some(m) != b.result_message_id.as_ref()) {
                     let _ = state.db.set_delegation_result_message(&b.id, &reply).await;
                 }
                 // Such an answer isn't its result where the note quotes it. A turn without the note
                 // reads the newest reply, or nothing would tell it of a correction
-                let own = if has_note { super::thread_words::reported(state, &b.thread_id, &who).await } else { None };
-                let result = match own {
-                    Some(r) => r,
-                    None => result_of(state, b).await,
-                };
+                let own = if has_note { super::thread_words::reported(&thread, &who) } else { None };
+                let result = own.unwrap_or_else(|| result_in(&thread, &lead.name));
                 clip_noted(&result, budget, "The whole result is in the delegation's thread.")
             }
             _ => format!("({}: {})", b.status, b.error.as_deref().unwrap_or("no result")),
