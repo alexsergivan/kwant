@@ -145,18 +145,17 @@ async fn give_up(state: &AppState, id: &str, from: &str, why: &str) -> Vec<Messa
 }
 
 /// Kept turn `p` waited too long: it is given up, and the person is asked to send it again when
-/// they still can and haven't moved on.
+/// they still can and haven't moved on. While that can't be told, `p` stays kept and the next pass
+/// looks again: giving it up now would lose it without a word.
 async fn too_late(state: &AppState, p: &ParkedTurn) {
     // Read before the card changes: `moved_on` finds what came since by what the card says
-    let ask = match state.db.get_kwant(&p.kwant_id).await {
-        Ok(Some(kwant)) => {
-            matches!(place_gone(state, p, Some(&kwant)).await, Ok(false))
-                && matches!(moved_on(state, p).await, Ok(None))
-                && matches!(state.db.space_moved_to(&SpaceId::new(&kwant.space_id)).await, Ok(None))
-        }
-        _ => false,
-    };
-    let cards = give_up(state, &p.id, SIGNED_OUT, "it waited too long").await;
+    let Ok(ask) = still_theirs_to_send(state, p).await else { return };
+    // A message that joined `p` since it was listed started its time again, so both wait on
+    if !state.db.drop_late_message(p).await.unwrap_or(false) {
+        return;
+    }
+    tracing::info!(parked = %p.id, "a kept message waited too long");
+    let cards = mark(state, &p.id, None).await;
     let Some(card) = cards.iter().max_by_key(|m| m.created_at).filter(|_| ask) else { return };
     let place = stopped::Place {
         kwant_id: p.kwant_id.clone(),
@@ -167,6 +166,18 @@ async fn too_late(state: &AppState, p: &ParkedTurn) {
     // Names no button, unlike `stopped::reply_line`: the card may say Send again, Retry or Sign in again
     let line = format!("Your message waited {KEEP_HOURS} hours without an answer. Send it again in the chat.");
     stopped::ask(state, &place, Some(&card.id), &line, Resume::ResendMessage).await;
+}
+
+/// Whether the person can still send the message of `p` in its chat and hasn't moved on. `Err` when
+/// that can't be told now, which ends by itself: the database is read again, the card is saved or is
+/// two minutes late, the person's next message has its answer or was refused too and joined `p`.
+async fn still_theirs_to_send(state: &AppState, p: &ParkedTurn) -> Result<bool, ()> {
+    let kwant = state.db.get_kwant(&p.kwant_id).await.map_err(|_| ())?;
+    if place_gone(state, p, kwant.as_ref()).await? || moved_on(state, p).await?.is_some() {
+        return Ok(false);
+    }
+    let Some(kwant) = kwant else { return Ok(false) };
+    Ok(state.db.space_moved_to(&SpaceId::new(&kwant.space_id)).await.map_err(|_| ())?.is_none())
 }
 
 /// What would refuse a turn of `kwant` now, whatever its accounts do. `Err` when the database can't
@@ -365,4 +376,74 @@ async fn goes_ahead(state: AppState, p: ParkedTurn, cancel: CancellationToken) -
     }
     mark(&state, &p.id, Some(RAN)).await;
     true
+}
+
+/// What `tests/message_answered_after_sign_in_test.rs` can't time: a message that joins a kept one
+/// between a pass's list and its look at that one.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::broker::PermissionBroker;
+    use crate::config::Config;
+    use crate::db::{models::{MessageExtra, NewMessage}, Database};
+    use crate::router::LayaRouter;
+    use crate::tools::ToolRunner;
+
+    /// The person's message `text` to `bot` is refused: it is kept until `until`, and its card says so.
+    async fn refused(state: &AppState, bot: &str, text: &str, until: DateTime<Utc>) {
+        let turn = NewParkedTurn {
+            kwant_id: bot.into(),
+            channel_id: None,
+            direct_kwant_id: Some(bot.into()),
+            thread_id: None,
+            delegation_id: None,
+            depth: 0,
+            prompt: text.into(),
+            retry_at: until,
+            reason: SIGNED_OUT,
+        };
+        let row = state.db.keep_message(&turn).await.unwrap();
+        let card = on_card(json!({"kind": "setup_needed", "reason": "signed_out"}), &row.id);
+        for (role, text, meta) in [("user", text, None), ("kwant", "signed out", Some(card))] {
+            let msg = NewMessage {
+                channel_id: None,
+                direct_kwant_id: Some(bot.into()),
+                sender_role: role.into(),
+                sender_id: role.into(),
+                text: text.into(),
+                reasoning_content: None,
+                tool_calls: None,
+                tokens_used: 0,
+            };
+            state.db.insert_message_with(&msg, &MessageExtra { thread_id: None, meta }).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_message_that_joined_a_day_old_one_is_not_given_up_with_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = Config { data_dir: tmp.path().to_path_buf(), ..Config::default() };
+        let state = AppState::new(
+            config.clone(),
+            Database::init(tmp.path()).await.unwrap(),
+            ToolRunner::new(tmp.path().join("workspace")),
+            PermissionBroker::new(),
+            LayaRouter::new(config.laya_url.clone()),
+        );
+        let bot = state.db.list_kwants(&SpaceId::default_space()).await.unwrap()[0].id.clone();
+        refused(&state, &bot, "The BLUE list.", Utc::now() - Duration::minutes(1)).await;
+        let listed = state.db.kept_messages().await.unwrap().remove(0);
+        refused(&state, &bot, "The GREEN list.", Utc::now() + Duration::hours(KEEP_HOURS)).await;
+        too_late(&state, &listed).await;
+        let kept = state.db.kept_messages().await.unwrap();
+        assert_eq!(kept.len(), 1, "both wait on in one row");
+        assert!(kept[0].prompt.starts_with("The BLUE list.") && kept[0].prompt.ends_with("The GREEN list."), "{}", kept[0].prompt);
+        assert!(state.db.list_waiting(None).await.unwrap().is_empty(), "nothing waited 24 hours");
+
+        // Guard: once the new time is over too, it is given up and asks
+        let late = ParkedTurn { retry_at: kept[0].retry_at + Duration::minutes(1), ..listed };
+        too_late(&state, &late).await;
+        assert!(state.db.kept_messages().await.unwrap().is_empty());
+        assert_eq!(state.db.list_waiting(None).await.unwrap().len(), 1);
+    }
 }
