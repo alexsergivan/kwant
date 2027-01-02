@@ -1,6 +1,6 @@
 // new-look B2b: the right Panel (desktop). Its tabs, the width it keeps per space, and the files list.
 // The phone keeps the bot computer sheet as today until B3.
-import { AttachmentRef, parseAttachments } from './attachments';
+import { AttachmentRef, isSharedFileMessage, parseAttachments } from './attachments';
 import { RecordedToolCall, oneLineJson, parseToolCalls } from './mcp';
 
 // work-transparency slice 1: Work (the bot's plan, steps and handoffs) is the first tab.
@@ -104,6 +104,8 @@ export interface ChatFile {
   from: string;
   at: string | null;
   messageId: string;
+  /** The sender of a bot's own share (its id or name, as stored). Left out for the person's files. */
+  sharedById?: string;
 }
 
 interface FileMessage {
@@ -127,7 +129,8 @@ export function chatFiles(messages: readonly FileMessage[], nameOf: (m: FileMess
     for (const file of parseAttachments(m.meta)) {
       if (file.point || seen.has(file.id)) continue;
       seen.add(file.id);
-      out.push({ file, from: m.sender_role === 'user' ? 'you' : nameOf(m), at: m.created_at ?? null, messageId: m.id });
+      const shared = m.sender_role === 'kwant' && !!m.sender_id && isSharedFileMessage(m.meta);
+      out.push({ file, from: m.sender_role === 'user' ? 'you' : nameOf(m), at: m.created_at ?? null, messageId: m.id, ...(shared ? { sharedById: m.sender_id! } : {}) });
     }
   }
   return out;

@@ -129,6 +129,10 @@ const RULED_WORK_FILES = /\bso kwant (?:clears them right after|deleted nothing)
 // Under the bot's question (Mira's update-line-shows-the-question/design-check.md, must-fix 1): kwant is the one that answered.
 const RULED_STANDING = /\bkwant can’t check that, or the address\b|^\s*kwant answered:\s*$/g;
 
+// A web page a bot shared, looked at in a window (Mira's a-bots-website-can-be-looked-at/design.md, sections 2 and 4): the
+// page can look like an approval card, so the border and the frame's name say that it isn't the program the person trusts.
+const RULED_PAGE = /^It isn’t part of kwant, even if it looks like it\.$|^, not part of kwant$|^That needs an https address, or the computer kwant runs on\. You can still download the page and open it in a browser\.$/g;
+
 export function findBareWording() {
   const hits = [];
   for (const file of files(src)) {
@@ -139,7 +143,7 @@ export function findBareWording() {
       else if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) s = node.text;
       else if (ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) s = node.text;
       if (s !== null) {
-        const stripped = s.replace(MAESTRO, '').replace(RULED, '').replace(RULED_HA, '').replace(RULED_PW, '').replace(RULED_GUIDE, '').replace(RULED_RRE, '').replace(RULED_MAIL, '').replace(RULED_DEPLOY, '').replace(RULED_MOVE, '').replace(RULED_MSG, '').replace(RULED_OUTAGE, '').replace(RULED_LIFE, '').replace(RULED_CLOUD, '').replace(RULED_PLUGINS, '').replace(RULED_WORK, '').replace(RULED_START, '').replace(RULED_UNANSWERED, '').replace(RULED_HELD, '').replace(RULED_WORK_FILES, '').replace(ALLOWED, '').replace(RULED_STANDING, '');
+        const stripped = s.replace(MAESTRO, '').replace(RULED, '').replace(RULED_HA, '').replace(RULED_PW, '').replace(RULED_GUIDE, '').replace(RULED_RRE, '').replace(RULED_MAIL, '').replace(RULED_DEPLOY, '').replace(RULED_MOVE, '').replace(RULED_MSG, '').replace(RULED_OUTAGE, '').replace(RULED_LIFE, '').replace(RULED_CLOUD, '').replace(RULED_PLUGINS, '').replace(RULED_WORK, '').replace(RULED_START, '').replace(RULED_UNANSWERED, '').replace(RULED_HELD, '').replace(RULED_WORK_FILES, '').replace(ALLOWED, '').replace(RULED_STANDING, '').replace(RULED_PAGE, '');
         // URLs, paths, event names and storage keys (kwnt:..., kwant.x) are not prose.
         // Example paths a person reads (~/dev/x) stay in.
         const prose = stripped.replace(/(?<!\S)(?!~)\S*(?:[:./_#=]\w)\S*/g, (w) => (/^[A-Za-z]+[.,;:!?)]?$/.test(w) ? w : ''));

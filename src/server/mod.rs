@@ -710,6 +710,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/attachments", get(attachments::list).post(attachments::upload))
         .route("/api/attachments/:id", get(attachments::get))
         .route("/api/attachments/:id/content", get(attachments::content))
+        .route("/api/attachments/:id/page", get(attachments::page))
         .route("/api/waiting", get(waiting::list))
         .route("/api/waiting/:id/dismiss", post(waiting::dismiss))
         .route("/api/questions", get(questions::list))
