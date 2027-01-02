@@ -3,6 +3,7 @@
 
 use super::LayaRouter;
 use serde::Serialize;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -52,6 +53,50 @@ pub struct SidecarOptions {
     pub models: String,
 }
 
+/// The note kwant keeps in `<data>/laya` once its own Laya was online.
+const FILES_NOTE: &str = "files-ready.json";
+
+/// Laya asks Hugging Face at every start whether its files have changed, also when they are on the disk.
+/// Once it was online the files of `models` are complete, so the next start of the same Laya can do without
+/// asking. It fetches another model only when a message needs it (`multilingual`, for one that isn't English):
+/// a start without asking can't, answers with an error, and is then started once more with the network.
+struct Files {
+    note: PathBuf,
+    /// Where the files are.
+    folder: PathBuf,
+    /// What the note says when it was written for this very start: package, models and folder.
+    fits: String,
+}
+
+impl Files {
+    /// `None`: kwant leaves it alone. It isn't the Laya kwant installed, or the person decides with a setting
+    /// of their own (`HF_HUB_OFFLINE=0` counts too).
+    fn of(bin: &Path, dir: &Path, models: &str, env: impl Fn(&str) -> Option<OsString>) -> Option<Self> {
+        let theirs = ["HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE"].iter().any(|k| env(k).is_some());
+        if theirs || bin != venv_bin(&dir.join("venv"), "laya-serve") {
+            return None;
+        }
+        let folder = ["HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "HF_HOME"].iter().find_map(|k| env(k));
+        let folder = folder.map_or_else(|| dir.join("hf"), PathBuf::from);
+        let fits = serde_json::json!({ "package": LAYA_PACKAGE, "models": models, "folder": folder.to_string_lossy() }).to_string();
+        Some(Self { note: dir.join(FILES_NOTE), folder, fits })
+    }
+
+    fn ready(&self) -> bool {
+        self.folder.is_dir() && std::fs::read_to_string(&self.note).is_ok_and(|n| n == self.fits)
+    }
+
+    fn keep(&self) {
+        if let Err(e) = std::fs::write(&self.note, &self.fits) {
+            tracing::warn!("Could not note that Laya's files are there, so its next start asks for them again: {e}");
+        }
+    }
+
+    fn forget(&self) {
+        let _ = std::fs::remove_file(&self.note);
+    }
+}
+
 /// Starts the supervisor in the background. Cancel the token to stop the sidecar.
 pub fn spawn(router: LayaRouter, opts: SidecarOptions, shutdown: CancellationToken) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move { supervise(router, opts, shutdown).await })
@@ -85,6 +130,8 @@ async fn supervise(router: LayaRouter, opts: SidecarOptions, shutdown: Cancellat
     let dir = opts.data_dir.join("laya");
     let _ = std::fs::create_dir_all(&dir);
     let mut backoff = Duration::from_secs(5);
+    // The start without asking just failed: this one asks, whatever the note says
+    let mut ask = false;
 
     while !shutdown.is_cancelled() {
         let bin = match ensure_installed(&router, &dir).await {
@@ -99,14 +146,17 @@ async fn supervise(router: LayaRouter, opts: SidecarOptions, shutdown: Cancellat
             }
         };
 
-        router.set_status(
-            LayaState::Starting,
-            "Loading the routing model (the first start downloads it, ~420 MB)",
-            true,
-        );
+        let files = Files::of(&bin, &dir, &opts.models, |k| std::env::var_os(k));
+        let offline = !std::mem::take(&mut ask) && files.as_ref().is_some_and(Files::ready);
+        let loading = if offline {
+            "Loading the routing model"
+        } else {
+            "Loading the routing model (the first start downloads it, ~420 MB)"
+        };
+        router.set_status(LayaState::Starting, loading, true);
         let log_path = dir.join("laya.log");
         let log_offset = std::fs::metadata(&log_path).map(|m| m.len()).unwrap_or(0);
-        let mut child = match start(&bin, &dir, port, &opts.models) {
+        let mut child = match start(&bin, &dir, port, &opts.models, offline) {
             Ok(child) => child,
             Err(e) => {
                 router.set_status(LayaState::Failed, &format!("Could not start laya-serve: {e}"), true);
@@ -118,7 +168,7 @@ async fn supervise(router: LayaRouter, opts: SidecarOptions, shutdown: Cancellat
         };
 
         let started = std::time::Instant::now();
-        let exit = run_until_exit(&router, &mut child, &shutdown).await;
+        let (exit, enough) = run_until_exit(&router, &mut child, &shutdown, files.as_ref(), offline).await;
         if shutdown.is_cancelled() {
             let _ = child.kill().await;
             return;
@@ -126,6 +176,12 @@ async fn supervise(router: LayaRouter, opts: SidecarOptions, shutdown: Cancellat
 
         let reason = last_error_line_from(&log_path, log_offset)
             .unwrap_or_else(|| format!("laya-serve exited ({})", exit.map(|s| s.to_string()).unwrap_or_default()));
+        if let Some(files) = files.filter(|_| offline && !enough) {
+            tracing::info!(%reason, "The files on the disk are not enough for Laya; starting it once more with the network");
+            files.forget();
+            ask = true;
+            continue;
+        }
         tracing::warn!(%reason, "Laya sidecar stopped; restarting in {:?}", backoff);
         router.set_status(LayaState::Failed, &reason, true);
 
@@ -139,22 +195,35 @@ async fn supervise(router: LayaRouter, opts: SidecarOptions, shutdown: Cancellat
     }
 }
 
-/// Waits for the child to exit, flipping the status to online once `/health` answers.
+/// Waits for the child to exit, flipping the status to online once `/health` answers; `files` notes that.
+/// Also says whether its files were enough: it was online, and if it is `offline` it answered no question
+/// with an error. The first such answer stops it.
 async fn run_until_exit(
     router: &LayaRouter,
     child: &mut Child,
     shutdown: &CancellationToken,
-) -> Option<std::process::ExitStatus> {
+    files: Option<&Files>,
+    offline: bool,
+) -> (Option<std::process::ExitStatus>, bool) {
     let mut tick = tokio::time::interval(Duration::from_secs(2));
     let mut online = false;
+    let mut was_online = false;
+    let mut refusals = router.refusals();
     loop {
         tokio::select! {
-            _ = shutdown.cancelled() => return None,
-            status = child.wait() => return status.ok(),
+            _ = shutdown.cancelled() => return (None, was_online),
+            status = child.wait() => return (status.ok(), was_online),
+            Ok(()) = refusals.changed(), if offline => {
+                let _ = child.kill().await;
+                return (None, false);
+            }
             _ = tick.tick() => {
                 let up = router.is_reachable().await;
                 if up && !online {
                     online = true;
+                    if !std::mem::replace(&mut was_online, true) {
+                        files.inspect(|f| f.keep());
+                    }
                     tick = tokio::time::interval(Duration::from_secs(15));
                     tracing::info!(url = %router.base_url, "Laya sidecar online");
                     router.warm_up().await;
@@ -241,7 +310,8 @@ async fn ensure_installed(router: &LayaRouter, dir: &Path) -> Result<PathBuf, St
     }
 }
 
-pub(crate) fn start(bin: &Path, dir: &Path, port: u16, models: &str) -> Result<Child, String> {
+/// `offline`: with the files on the disk, without asking Hugging Face about them.
+pub(crate) fn start(bin: &Path, dir: &Path, port: u16, models: &str, offline: bool) -> Result<Child, String> {
     let log = log_file(&dir.join("laya.log"))?;
     let err = log.try_clone().map_err(|e| e.to_string())?;
     let default_model = models.split(',').map(str::trim).find(|m| !m.is_empty()).unwrap_or("english");
@@ -258,6 +328,9 @@ pub(crate) fn start(bin: &Path, dir: &Path, port: u16, models: &str) -> Result<C
         .kill_on_drop(true);
     if std::env::var_os("HF_HOME").is_none() {
         cmd.env("HF_HOME", dir.join("hf"));
+    }
+    if offline {
+        cmd.env("HF_HUB_OFFLINE", "1");
     }
     cmd.spawn().map_err(|e| e.to_string())
 }
@@ -358,5 +431,246 @@ mod tests {
         assert!(LayaRouter::new(url.clone()).is_reachable().await);
         assert!(!taken_by_another(&url, port).await);
         assert_eq!(free_url(&url).await, None, "an address the person chose stays");
+    }
+
+    #[test]
+    fn the_note_fits_only_the_same_laya_with_the_same_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("laya");
+        std::fs::create_dir_all(dir.join("hf")).unwrap();
+        let own = venv_bin(&dir.join("venv"), "laya-serve");
+        let with = |bin: &Path, set: &[(&str, &Path)]| {
+            let set: Vec<(String, OsString)> = set.iter().map(|(k, v)| (k.to_string(), v.as_os_str().to_owned())).collect();
+            Files::of(bin, &dir, "english", move |k| set.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()))
+        };
+        let plain = with(&own, &[]).unwrap();
+        assert!(!plain.ready(), "nothing noted yet");
+        plain.keep();
+        assert!(with(&own, &[]).unwrap().ready());
+
+        // Theirs wins, whatever it says
+        for (k, v) in [("HF_HUB_OFFLINE", "0"), ("HF_HUB_OFFLINE", "1"), ("HF_HUB_OFFLINE", ""), ("TRANSFORMERS_OFFLINE", "0")] {
+            assert!(with(&own, &[(k, Path::new(v))]).is_none(), "{k}={v}");
+        }
+        // Their own laya-serve may be another version
+        assert!(with(&tmp.path().join("laya-serve"), &[]).is_none());
+        // Another folder, also one that is there
+        for k in ["HF_HOME", "HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE"] {
+            assert!(!with(&own, &[(k, tmp.path())]).unwrap().ready(), "{k}");
+        }
+        assert!(with(&own, &[]).unwrap().ready(), "looking changes nothing");
+        with(&own, &[]).unwrap().forget();
+        assert!(!with(&own, &[]).unwrap().ready());
+    }
+
+    // ---- kwant starting Laya, with a stand-in for laya-serve ----
+    #[cfg(unix)]
+    struct Stand {
+        tmp: tempfile::TempDir,
+        router: LayaRouter,
+    }
+
+    #[cfg(unix)]
+    impl Stand {
+        /// `plan`: what each start of the stand-in does, in order: `up` or `fail`. Its `/health` is served
+        /// from here and answers only while a start is up. So are questions: "Привіт" needs a file that only a
+        /// start with the network can fetch, "broken" is always an error, "busy" is Laya with too many questions.
+        async fn new(plan: &[&str]) -> Self {
+            let tmp = tempfile::tempdir().unwrap();
+            let bin = tmp.path().join("laya/venv/bin/laya-serve");
+            std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+            let d = tmp.path().display();
+            std::fs::write(tmp.path().join("plan"), plan.join("\n") + "\n").unwrap();
+            let script = tmp.path().join("script");
+            std::fs::write(
+                &script,
+                format!(
+                    "#!/bin/sh\ncd '{d}'; mkdir -p \"$HF_HOME\"; echo \"${{HF_HUB_OFFLINE-asks}}\" >> starts\n\
+                     n=$(wc -l < starts); [ \"$(sed -n ${{n}}p plan)\" = up ] || {{ echo 'Error: a file is missing' >&2; exit 1; }}\n\
+                     : > up; while [ -e up ]; do sleep 0.1; done\n"
+                ),
+            )
+            .unwrap();
+            // `install`, not a write of our own: see tests/common/exe.rs on "Text file busy"
+            assert!(std::process::Command::new("install").args(["-m", "755"]).args([&script, &bin]).status().unwrap().success());
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let (up, starts) = (tmp.path().join("up"), tmp.path().join("starts"));
+            let health = move || async move { Json(if up.exists() { json!({"loaded": ["english"]}) } else { json!({}) }) };
+            use axum::{http::StatusCode, routing::post};
+            let answer = move |Json(asked): Json<serde_json::Value>| async move {
+                let offline = std::fs::read_to_string(starts).unwrap_or_default().lines().last() == Some("1");
+                let prompt = &asked["state"]["prompt"];
+                if prompt == "busy" { StatusCode::SERVICE_UNAVAILABLE } else if prompt == "broken" || (prompt == "Привіт" && offline) { StatusCode::INTERNAL_SERVER_ERROR } else { StatusCode::OK }
+            };
+            let app = Router::new().route("/health", get(health)).route("/v1/systemone", post(answer));
+            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            Self { tmp, router: LayaRouter::new(format!("http://127.0.0.1:{port}")) }
+        }
+
+        fn note(&self) -> PathBuf {
+            self.tmp.path().join("laya/files-ready.json")
+        }
+
+        /// `HF_HUB_OFFLINE` of each start so far; `asks` when it wasn't set.
+        fn starts(&self) -> Vec<String> {
+            let all = std::fs::read_to_string(self.tmp.path().join("starts")).unwrap_or_default();
+            all.lines().map(String::from).collect()
+        }
+
+        /// kwant starts, and runs until `done` or `secs` are over; then it is stopped. Every status it showed.
+        async fn kwant(&self, models: &str, secs: u64, done: impl Fn(&Self) -> bool) -> Vec<(LayaState, String)> {
+            self.router.set_status(LayaState::Unknown, "", false);
+            let stop = CancellationToken::new();
+            let opts = SidecarOptions { data_dir: self.tmp.path().into(), managed: true, models: models.into() };
+            let run = spawn(self.router.clone(), opts, stop.clone());
+            let (mut seen, from) = (Vec::new(), std::time::Instant::now());
+            while from.elapsed() < Duration::from_secs(secs) && !done(self) {
+                let now = self.router.status();
+                if seen.last() != Some(&(now.state, now.detail.clone())) {
+                    seen.push((now.state, now.detail));
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            stop.cancel();
+            run.await.unwrap();
+            let _ = std::fs::remove_file(self.tmp.path().join("up"));
+            seen
+        }
+
+        /// A message that kwant asks Laya about; nobody waits for the answer.
+        fn message(&self, prompt: &'static str) {
+            let router = self.router.clone();
+            tokio::spawn(async move { router.route_prompt(prompt, "").await.map(|_| ()) });
+        }
+
+        /// One start of kwant until Laya is online.
+        async fn online(&self, models: &str) -> Vec<(LayaState, String)> {
+            let seen = self.kwant(models, 20, |s| s.router.status().state == LayaState::Online).await;
+            assert_eq!(self.router.status().state, LayaState::Online, "{seen:?}");
+            seen
+        }
+    }
+
+    #[cfg(unix)]
+    fn says_download(seen: &[(LayaState, String)]) -> bool {
+        seen.iter().any(|(_, detail)| detail.contains("420 MB"))
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn once_laya_was_online_the_next_start_asks_nobody() {
+        let laya = Stand::new(&["up"; 2]).await;
+        assert!(says_download(&laya.online("english").await));
+        assert!(!says_download(&laya.online("english").await));
+        assert_eq!(laya.starts(), ["asks", "1"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_start_from_the_disk_that_fails_goes_on_with_the_network_at_once() {
+        let laya = Stand::new(&["up", "fail", "up", "up"]).await;
+        laya.online("english").await;
+        let from = std::time::Instant::now();
+        let seen = laya.online("english").await;
+        assert_eq!(laya.starts(), ["asks", "1", "asks"]);
+        assert!(!seen.iter().any(|(state, _)| *state == LayaState::Failed), "{seen:?}");
+        assert!(says_download(&seen));
+        assert!(from.elapsed() < Duration::from_secs(5), "it waited");
+        // Laya was online again, so the files are there again
+        laya.online("english").await;
+        assert_eq!(laya.starts()[3], "1");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_message_its_files_are_not_enough_for_starts_it_once_with_the_network() {
+        let laya = Stand::new(&["up"; 4]).await;
+        laya.online("english").await;
+        let (step, last) = (std::cell::Cell::new(0), std::cell::Cell::new(std::time::Instant::now()));
+        let seen = laya
+            .kwant("english", 10, |s| {
+                let online = s.router.status().state == LayaState::Online;
+                match step.get() {
+                    // Busy says nothing about the files: no start after it
+                    0 if online => s.message("busy"),
+                    1 if last.get().elapsed() > Duration::from_secs(1) => {
+                        assert_eq!(s.starts(), ["asks", "1"]);
+                        s.message("Привіт");
+                    }
+                    // With the network an error is only an error: no start after it either
+                    2 if online && s.starts().len() == 3 => s.message("broken"),
+                    3 => return last.get().elapsed() > Duration::from_secs(1),
+                    _ => return false,
+                }
+                last.set(std::time::Instant::now());
+                step.set(step.get() + 1);
+                false
+            })
+            .await;
+        assert_eq!(laya.starts(), ["asks", "1", "asks"]);
+        assert_eq!(step.get(), 3, "{seen:?}");
+        assert!(!seen.iter().any(|(state, _)| *state == LayaState::Failed), "{seen:?}");
+        laya.online("english").await;
+        assert_eq!(laya.starts()[3], "1");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn when_both_starts_fail_it_says_so_and_waits() {
+        let laya = Stand::new(&["up", "fail", "fail", "up"]).await;
+        laya.online("english").await;
+        let seen = laya.kwant("english", 3, |_| false).await;
+        assert_eq!(laya.starts(), ["asks", "1", "asks"], "one start with the network, then the usual wait");
+        assert_eq!(seen.last().unwrap(), &(LayaState::Failed, "Error: a file is missing".into()));
+        assert!(!laya.note().exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_laya_that_dies_later_starts_again_from_the_disk() {
+        let laya = Stand::new(&["up"; 2]).await;
+        let died = std::cell::Cell::new(false);
+        laya.kwant("english", 20, |s| {
+            if s.router.status().state == LayaState::Online && !died.replace(true) {
+                std::fs::remove_file(s.tmp.path().join("up")).unwrap();
+            }
+            s.starts().len() == 2
+        })
+        .await;
+        assert_eq!(laya.starts(), ["asks", "1"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn other_models_another_version_or_a_deleted_folder_start_as_the_first_time() {
+        let laya = Stand::new(&["up"; 7]).await;
+        laya.online("english").await;
+        assert!(says_download(&laya.online("english,multilingual").await));
+        laya.online("english,multilingual").await;
+        assert_eq!(laya.starts(), ["asks", "asks", "1"], "other models");
+
+        let note = std::fs::read_to_string(laya.note()).unwrap();
+        assert!(note.contains(LAYA_PACKAGE), "{note}");
+        std::fs::write(laya.note(), note.replace(LAYA_PACKAGE, "laya[serve]==0.4.7")).unwrap();
+        assert!(says_download(&laya.online("english,multilingual").await));
+        laya.online("english,multilingual").await;
+        assert_eq!(laya.starts()[3..], ["asks", "1"], "another version");
+
+        std::fs::remove_dir_all(laya.tmp.path().join("laya/hf")).unwrap();
+        assert!(says_download(&laya.online("english,multilingual").await));
+        laya.online("english,multilingual").await;
+        assert_eq!(laya.starts()[5..], ["asks", "1"], "a deleted folder");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_download_that_broke_off_leaves_no_note() {
+        let laya = Stand::new(&["fail", "up"]).await;
+        laya.kwant("english", 20, |s| s.router.status().state == LayaState::Failed).await;
+        assert!(!laya.note().exists());
+        laya.online("english").await;
+        assert_eq!(laya.starts(), ["asks", "asks"]);
     }
 }
