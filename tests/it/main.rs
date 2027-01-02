@@ -57,6 +57,7 @@ mod claude_session_files_test;
 mod limit_5_hour_wording_test;
 mod limit_names_its_day_test;
 mod every_promised_answer_test;
+mod a_retry_at_the_limit_waits_once_more_test;
 mod short_claude_limit_test;
 
 // Group 7: a hand-off to a teammate that is at work in the team's chat
