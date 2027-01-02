@@ -61,6 +61,9 @@ mod short_claude_limit_test;
 // Group 7: a hand-off to a teammate that is at work in the team's chat
 mod teammate_at_work_test;
 
+// Group 7: a lasting rule the person gives a whole team
+mod team_rule_in_a_team_chat_test;
+
 // Group 3: Settings
 mod settings_save_failure_test;
 mod team_repo_link_test;

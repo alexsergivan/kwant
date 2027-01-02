@@ -106,10 +106,12 @@ import { KeepTarget, saysCantSeeFile } from '../keepFile';
 import { arrangeSharedFiles, botDisplayName, botOf, madeWithCaption, shareInfo } from '../sharedFiles';
 import { parseToolNoteMeta } from '../toolNotes';
 import { parseStandingYesUsed } from '../standingYes';
+import { TeamRuleMeta, parseTeamRule } from '../teamRules';
 import { ToolFailureLine } from './ToolFailureLine';
 import { parseToolFailureMeta } from '../toolFailures';
 import { ToolNoteLine } from './ToolNoteLine';
 import { StandingYesLine } from './StandingYesNote';
+import { TeamRuleLine } from './TeamRules';
 import { ranOnLabel } from '../engines';
 import { replyCostWords, replyTokens } from '../modelUsage';
 import { parseRoutingMeta, ranOnAccount } from '../spaces';
@@ -559,6 +561,8 @@ export interface ChatViewProps {
   renderBotPlan?: (msg: ChatMessage, meta: BotPlanMeta, flash: boolean) => React.ReactNode;
   /** 0.9.0 P5: a bot's tool-note line (meta kind "tool_note"); "See the note" opens it on Connections. */
   onOpenToolNote?: (noteId: string) => void;
+  /** A team rule's line (meta kind "team_rule"); "See team rules" opens the list on the Memory tab. */
+  onOpenTeamRules?: (meta: TeamRuleMeta) => void;
   /** 0.9.5: a connection-failure line's fix button (meta kind "tool_failure") opens Connections; 34h: on that row. */
   onOpenConnections?: (connectionId?: string) => void;
   /** A mission watcher's check report (message meta kind "watch"). */
@@ -917,6 +921,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   renderBotAction,
   renderBotPlan,
   onOpenToolNote,
+  onOpenTeamRules,
   onOpenConnections,
   renderWatchReport,
   renderHire,
@@ -3037,6 +3042,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
       );
     const yesUsed = msg.meta ? parseStandingYesUsed(msg.meta) : null;
     if (yesUsed) return <StandingYesLine key={msg.id} meta={yesUsed} text={msg.text} messageId={msg.id} flash={flashId === msg.id} />;
+    const teamRule = msg.meta ? parseTeamRule(msg.meta) : null;
+    if (teamRule) return <TeamRuleLine key={msg.id} meta={teamRule} messageId={msg.id} flash={flashId === msg.id} onOpenRules={onOpenTeamRules} />;
     const hire = msg.meta && renderHire ? parseHireMeta(msg.meta) : null;
     if (hire && renderHire) return <React.Fragment key={msg.id}>{renderHire(msg, hire, flashId === msg.id)}</React.Fragment>;
     const routeChoice = msg.meta && renderRouteChoice ? parseRouteChoiceMeta(msg.meta) : null;
@@ -3605,7 +3612,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     messages, canRun, title, spaceName, home, threadKind, isStreaming, budgetBotId, ollamaReady, recheckingEngines,
     rerouteTargets, settledApprovals, heldNotes, renderDelegation, renderQuestion, renderHumanStep, renderMcpSuggestion,
     renderConnectionSuggestion, renderWatchReport, renderBotAction, renderBotPlan, renderHire, renderRouteChoice, onSendMessage,
-    onOpenComputerSettings, onOpenAccounts, onChangeTeamFolder, onEditBot, onOpenConnections, onOpenToolNote,
+    onOpenComputerSettings, onOpenAccounts, onChangeTeamFolder, onEditBot, onOpenConnections, onOpenToolNote, onOpenTeamRules,
     onRecheckEngines, onRaiseBudget, onOpenUsage, onSendToOtherBot, onChangeDecision, onReact, onOpenSkills,
     onContinueFrom, onVmOpenByPerson, onToggleVmPane, handOffTaskId, stripRetry,
     // ChatView's own
