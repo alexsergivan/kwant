@@ -80,7 +80,7 @@ One ~50 MB download for a server. No telemetry, no kwant account, and it's open 
 
 You ask Ann, the lead. She hands it to Ben, his risky step waits for your OK, and a second bot checks the result.
 
-kwant · Team: Shop 3 working [Full size](https://kwant.si/assets/media/reel-team.mp4?v=c3a2560bd1)
+kwant · Team: Shop 3 working [Full size](https://kwant.si/assets/media/reel-team.mp4?v=116f8b640d)
 
 You ask Ann, the lead. She hands it to Ben, his risky step waits for your OK, and a second bot checks the result.
 
@@ -199,20 +199,20 @@ QA wants to run gh pr create --base main and asks first. Allow once
 - 18:05
 Inbox: 4 done, 1 waiting on you. Each done task lists the checks it passed. 4 checked
 
-[Ann's chat. Right under the request Tests are passing. Please open the pull request for the waitlist branch, an Approval needed card says Ann wants to open a pull request on GitHub, with the title Trip waitlist with timed seat holds and the repo trailhead/storefront, and Deny, Always allow for Ann and Allow once buttons.](https://kwant.si/assets/media/desktop-approval-2880.webp?v=c5cd34301c)
+[Ann's chat. Right under the request Tests are passing. Please open the pull request for the waitlist branch, an Approval needed card says Ann wants to open a pull request on GitHub, with the title Trip waitlist with timed seat holds and the repo trailhead/storefront, and Deny, Always allow for Ann and Allow once buttons.](https://kwant.si/assets/media/desktop-approval-2880.webp?v=7b8a9b4bea)
 
 An approval card: Ann asks before opening a pull request on GitHub.
 
-## Added in 0.12.49
+## Added in 0.12.50
 [All changes in 0.12.50 →](https://kwant.si/changelog#new-01250)
 
-- [Teams keep moving Also when a bot ends with a question.](https://kwant.si/changelog#teams-keep-moving)
+- [Pull down to close Every sheet with a handle, on a phone.](https://kwant.si/changelog#pull-down-to-close)
 
-- [Know before several helpers start Each uses your Claude plan or credit.](https://kwant.si/changelog#know-before-several-helpers-start)
+- [Review opens the right task Older results included.](https://kwant.si/changelog#review-opens-the-right-task)
 
-- [Less clutter on your disk One button. Your own files stay.](https://kwant.si/changelog#less-clutter-on-your-disk)
+- [Know what Always allow covers And how long it lasts.](https://kwant.si/changelog#know-what-always-allow-covers)
 
-Also new: [smaller fixes](https://kwant.si/changelog#fixes-01249). See every release on [GitHub](https://github.com/alexsergivan/kwant/releases).
+Also new: [smaller fixes](https://kwant.si/changelog#fixes-01250). See every release on [GitHub](https://github.com/alexsergivan/kwant/releases).
 
 0.12.50 came out on Jan 1, one of [163 releases since Oct 25](https://github.com/alexsergivan/kwant/releases). kwant is [open source under AGPL-3.0](https://github.com/alexsergivan/kwant).
 
@@ -756,7 +756,7 @@ Open your kwant server's https address in Safari or Chrome and add it to the Hom
 
 [The Product team summary on a phone screen.](https://kwant.si/assets/media/phone-team-chat-780.webp?v=d30ac57c80)
 
-[The approval card for a GitHub pull request on a phone screen.](https://kwant.si/assets/media/phone-approval-780.webp?v=4304bd6a32)
+[The approval card for a GitHub pull request on a phone screen.](https://kwant.si/assets/media/phone-approval-780.webp?v=50f3bb6d7e)
 
 ## Questions about running it
 
