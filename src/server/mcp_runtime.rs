@@ -66,6 +66,9 @@ pub struct PermissionSession {
     /// every-fetch-uses-the-connection: the repo copies lent to commands claude is running, by
     /// tool-use id, until the command's hook says it ended (or the turn ends).
     lent: Arc<std::sync::Mutex<std::collections::HashMap<String, LentTo>>>,
+    /// How many programs the system had stopped for lack of memory when each command claude is
+    /// running began, by tool-use id ([`Self::command_begins`]).
+    kills_before: Arc<std::sync::Mutex<std::collections::HashMap<String, u64>>>,
 }
 
 /// A repo copy lent to one command ([`super::dev::connected_fetch::lend`]), and that command as
@@ -93,7 +96,23 @@ impl PermissionSession {
             linked: Vec::new(),
             pass_notes: Default::default(),
             lent: Default::default(),
+            kills_before: Default::default(),
         }
+    }
+
+    /// claude is about to run a command. Told twice for one that had a question: the second time
+    /// it is allowed, so what happened while the person decided isn't the command's.
+    fn command_begins(&self, tool: &str, tool_use_id: Option<&str>) {
+        if let (true, Some(id), Some(kills)) = (tool == "Bash", tool_use_id, crate::tools::shell::oom_kills()) {
+            self.kills_before.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string(), kills);
+        }
+    }
+
+    /// The hook event `msg` is the end of a command, and the system stopped a program for lack of
+    /// memory while it ran.
+    fn memory_ran_out(&self, msg: &Value) -> bool {
+        let before = msg["tool_use_id"].as_str().and_then(|id| self.kills_before.lock().unwrap_or_else(|e| e.into_inner()).remove(id));
+        before.is_some() && crate::tools::shell::memory_ran_out(before, crate::tools::shell::oom_kills())
     }
 
     /// `command` for `tool_use_id`, ready to run with a copy of its repo in place of GitHub when
@@ -2187,6 +2206,7 @@ pub async fn permission_endpoint(
                 Ok(pass) => {
                     let mut decision = decide(&session, args, smart, pass.grant.as_ref()).await;
                     if decision["behavior"] == "allow" {
+                        session.command_begins(tool_name, call);
                         // The override goes with the push that runs, never one the person declined
                         if let Some(why) = super::dev::prepush::use_up(&state, &pass).await {
                             held();
@@ -2280,11 +2300,17 @@ pub const HOOK_BODY_LIMIT: usize = 64 * 1024 * 1024;
 /// 26h D3: a PostToolUse for one of the bot's MCP tools saves the files in its result in the
 /// turn's chat ([`mcp::media::finish_claude`]) and answers the text the model reads instead.
 /// A command that would start outside the bot's own folder is denied too ([`mcp::own_folder`]).
+/// A command during which memory ran out gets one line more ([`crate::tools::shell::MEMORY_RAN_OUT`]).
 pub async fn permission_hook_endpoint(State(state): State<AppState>, Path(token): Path<String>, Json(msg): Json<Value>) -> Response {
     let session = state.mcp_sessions.lock().await.get(&token).cloned();
     let Some(session) = session else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    let ended = matches!(msg["hook_event_name"].as_str(), Some("PostToolUse" | "PostToolUseFailure"));
+    let memory = if ended && session.memory_ran_out(&msg) { Some(crate::tools::shell::MEMORY_RAN_OUT) } else { None };
+    if msg["hook_event_name"] == "PreToolUse" {
+        session.command_begins(msg["tool_name"].as_str().unwrap_or(""), msg["tool_use_id"].as_str());
+    }
     // every-fetch-uses-the-connection: the command has ended, so its copy of the repo goes
     let mut msg = msg;
     if let Some(lent) = session.ended_call(&mut msg) {
@@ -2356,9 +2382,13 @@ pub async fn permission_hook_endpoint(State(state): State<AppState>, Path(token)
     }) {
         if msg["hook_event_name"] == "PostToolUse" && out.is_none() {
             if let Some(text) = super::dev::prepush::deliver_note(&note) {
+                let text = memory.map_or(text.clone(), |line| format!("{line}\n\n{text}"));
                 return Json(mcp::cli_hooks::add_context(&text)).into_response();
             }
         }
+    }
+    if let (Some(line), Some(event), None) = (memory, msg["hook_event_name"].as_str(), &out) {
+        return Json(mcp::cli_hooks::add_context_after(event, line)).into_response();
     }
     match out {
         Some(out) => {

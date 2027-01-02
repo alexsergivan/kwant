@@ -30,6 +30,29 @@ test('a move up that comes with a new size of the chat is the resize, not readin
   assert.equal(m.nextFollowing(false, { ...s, user: false, resized: true }), false, 'a reader is not pulled down');
 });
 
+test('a second move up after the turn, when its rows settle a frame later, is the turn’s too; then the same move is reading', () => {
+  const todo = [], frame = () => todo.splice(0).forEach((f) => f());
+  const box = m.boxSettling((then) => todo.push(then));
+  const moved = (user = false) => m.nextFollowing(true, { nearBottom: false, atBottom: false, scrollTop: 6637, lastScrollTop: 6653, user, resized: box.settling() });
+  box.saw('360x600');
+  assert.equal(moved(), false, 'the first size is no change');
+  box.saw('740x304');
+  assert.equal(moved(), true, 'the move of the turn itself');
+  box.saw('740x304');
+  frame();
+  assert.equal(moved(), true, 'the second one, a frame later and at the same size');
+  assert.equal(moved(true), false, 'the person scrolls up during the turn: not pulled back');
+  frame();
+  assert.equal(moved(), false, 'two frames later it is over');
+  box.saw('741x304');
+  frame();
+  box.saw('742x304');
+  frame();
+  assert.equal(moved(), true, 'a window dragged wider: each new size counts from its own frame');
+  frame();
+  assert.equal(moved(), false);
+});
+
 test('reading, only the person scrolling down near the bottom, or the very bottom, starts following again', () => {
   assert.equal(m.nextFollowing(false, { nearBottom: true, atBottom: false, scrollTop: 1000, lastScrollTop: 900, user: true }), true, 'their scroll down');
   assert.equal(m.nextFollowing(false, { nearBottom: true, atBottom: false, scrollTop: 1000, lastScrollTop: 900, user: false }), false, 'the page holding their place');

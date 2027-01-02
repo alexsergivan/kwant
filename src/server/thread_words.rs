@@ -47,16 +47,15 @@ pub(super) async fn answered(state: &AppState, id: &str, thread_id: &str, bot: &
     }
 }
 
-/// What `bot` reported in hand-off thread `thread_id`, for its lead's results turn: its newest reply
+/// What `bot` reported in the `messages` of a hand-off's thread, for its lead's results turn: its newest reply
 /// that isn't an answer [`note`] quotes. `None` when there is no such answer (its newest reply is the
 /// result, also one after an "ok") or nothing beside them.
-pub(super) async fn reported(state: &AppState, thread_id: &str, bot: &str) -> Option<String> {
-    let messages = state.db.list_messages(thread_id, 100).await.ok()?;
+pub(super) fn reported(messages: &[Message], bot: &str) -> Option<String> {
     let answers: Vec<String> = messages.iter().filter_map(|m| noted(m)["answer"].as_str().map(str::to_string)).collect();
     if answers.is_empty() {
         return None;
     }
-    messages.into_iter().rev().find(|m| is_reply_by(m, bot) && !answers.contains(&m.id)).map(|m| m.text)
+    messages.iter().rev().find(|m| is_reply_by(m, bot) && !answers.contains(&m.id)).map(|m| m.text.clone())
 }
 
 /// What is noted on message `m` for the lead; null when nothing is.

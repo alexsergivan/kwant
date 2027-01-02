@@ -3731,6 +3731,7 @@ pub(super) async fn turn_once(
         resumed: Some(opts.resumed_after_restart),
         browser_step: None,
         marks: opts.marks(),
+        memory_ran_out: false,
     };
     if scope.state.db.add_running_turn(&running).await.is_ok() {
         ended.running_row = Some(scope.state.db.clone());
@@ -3852,9 +3853,12 @@ async fn keep_refused(scope: &TurnScope, kwant: &Kwant, pin: &str, prompt: &str)
 /// `{"kind":"turn_interrupted","interrupted":true,"kwant_id","kwant_name","turn_id","started_at"}`,
 /// plus `outward_step` (the tool name) when the cut-off step reached outside: no Retry then.
 pub async fn interrupt_running_turns(state: &AppState) -> usize {
-    let Ok(turns) = state.db.take_running_turns().await else {
+    let Ok(mut turns) = state.db.take_running_turns().await else {
         return 0;
     };
+    for t in &mut turns {
+        t.memory_ran_out = state.memory_ran_out;
+    }
     for t in &turns {
         // A reply in a person's own chat continues by itself, once (0.9.5)
         if continue_after_restart(state, t).await {
@@ -3866,7 +3870,7 @@ pub async fn interrupt_running_turns(state: &AppState) -> usize {
         let outward = super::restart_resume::cut_off_outward(t);
         let text = match &outward {
             Some(step) => super::restart_resume::outward_line(t, step),
-            None => format!("This reply from {} was interrupted by a restart. Send your message again to retry.", t.kwant_name),
+            None => super::restart_resume::interrupted_line(t),
         };
         let msg = NewMessage {
             channel_id: t.channel_id.clone(),
@@ -3903,7 +3907,7 @@ pub async fn interrupt_running_turns(state: &AppState) -> usize {
             };
             let line = match &outward {
                 Some(_) => text.clone(),
-                None => format!("{}'s reply was cut off when kwant restarted. Retry in the chat sends your message again.", t.kwant_name),
+                None => super::restart_resume::interrupted_ask(t),
             };
             super::stopped::ask(state, &place, saved.as_ref().map(|m| m.id.as_str()), &line, super::stopped::Resume::ResendMessage).await;
         }

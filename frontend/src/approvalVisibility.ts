@@ -32,6 +32,28 @@ export const nextFollowing = (
   return user && s.nearBottom && s.scrollTop > s.lastScrollTop + 1;
 };
 
+/**
+ * a-press-in-the-chat-is-never-lost: whether a change of the chat's box (`saw`: its size, each time it is looked at) is
+ * still settling. A turned phone also changes between the narrow and the wide rows. Those are drawn a frame after the
+ * new box, and the browser then moves the view up once more to hold a row in place: that is the turn's too, not someone
+ * scrolling up. So a change counts for two more frames (a frame's scroll events come before its callbacks). Frames, not
+ * milliseconds: a slow phone needs as many.
+ */
+export const boxSettling = (nextFrame: (then: () => void) => unknown = (then) => requestAnimationFrame(then)) => {
+  let last = '';
+  let open = 0;
+  return {
+    saw(box: string) {
+      if (last && box !== last) {
+        open += 1;
+        nextFrame(() => nextFrame(() => (open -= 1)));
+      }
+      last = box;
+    },
+    settling: () => open > 0,
+  };
+};
+
 /** Distance (px) from the bottom that still counts as being at it (sub-pixel scroll positions, rounding). */
 export const AT_BOTTOM = 2;
 

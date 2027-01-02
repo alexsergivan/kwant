@@ -362,7 +362,8 @@ bad app name; 409 when Composio isn't added, has no key, the key is refused, or 
   `-c mcp_servers={kwnt={url=…,bearer_token_env_var="KWNT_MCP_GATEWAY_TOKEN",default_tools_approval_mode="approve",…}}`.
   A `-c` table is merged into codex's config rather than replacing it, so kwnt first asks codex
   which servers it would load for the turn (`codex mcp list --json`, run in the turn's working
-  directory: user config, profile, trusted-project `.codex/config.toml`, system config) and adds
+  directory and with the turn's `-c features.…=false` switches, which leave out codex's own apps and
+  plugins: user config, profile, trusted-project `.codex/config.toml`, system config) and adds
   `"<name>"={enabled=false}` for each one into the same table, so they are neither offered nor
   started. If that listing fails, kwnt doesn't run codex for the turn. `kwnt` is reserved here
   too: a user codex server named `kwnt` is switched off like the others on turns without the
