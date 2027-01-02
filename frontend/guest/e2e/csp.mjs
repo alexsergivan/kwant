@@ -1214,6 +1214,8 @@ for (const [label, throttle] of Object.entries(presets)) {
 await browser.close();
 await fake.close();
 await boot.close();
+// RED PROOF, never merge (page-tests-in-two-jobs)
+problems.push('red proof: the guest page fails on purpose');
 results.problems = problems;
 fs.writeFileSync(path.join(out, 'results.json'), JSON.stringify(results, null, 2));
 console.log(JSON.stringify({ states: Object.fromEntries(Object.entries(results.states).map(([k, v]) => [k, v.screen])), timing: Object.fromEntries(Object.entries(results.timing).map(([k, v]) => [k, `${v.fcp_ms} ms first paint, ${v.join_screen_ms} ms join screen`])) }, null, 2));
