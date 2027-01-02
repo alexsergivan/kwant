@@ -19,3 +19,6 @@ test('the row starts at the question, whatever the control is called', () => {
     }
   }
 });
+
+// RED PROOF, never merge (page-tests-in-two-jobs)
+test('red proof: half 2 fails on purpose', () => assert.fail('red proof'));
