@@ -108,7 +108,7 @@ async fn run_here(state: &AppState, space: &SpaceId, kwant_id: Option<&str>) -> 
     let (ok, path, bytes, error) = match out {
         None => (false, None, None, refused),
         Some(Ok(v)) => judge(&v, &cwd, started),
-        Some(Err(e)) => (false, None, None, Some(e.to_string())),
+        Some(Err(e)) => (false, None, None, Some(as_the_command_said(&e.to_string()).to_string())),
     };
     let row = DevBackupRow {
         id: format!("dvb_{}", uuid::Uuid::new_v4().simple()),
@@ -131,7 +131,7 @@ async fn run_here(state: &AppState, space: &SpaceId, kwant_id: Option<&str>) -> 
 /// nothing named is not a backup: `echo done` proves nothing.
 pub fn judge(v: &Value, cwd: &Path, started: SystemTime) -> (bool, Option<String>, Option<i64>, Option<String>) {
     let stdout = v["stdout"].as_str().unwrap_or("");
-    let stderr = v["stderr"].as_str().unwrap_or("");
+    let stderr = as_the_command_said(v["stderr"].as_str().unwrap_or(""));
     if v["success"] != true {
         let code = v["exit_code"].as_i64().unwrap_or(-1);
         let tail = tail_of(if stderr.trim().is_empty() { stdout } else { stderr });
@@ -147,6 +147,13 @@ pub fn judge(v: &Value, cwd: &Path, started: SystemTime) -> (bool, Option<String
         Some(Found::Remote(p)) => (true, Some(p), printed_bytes(stdout), None),
         None => (false, None, None, Some(NOTHING_NAMED.into())),
     }
+}
+
+/// `text` without the shell's line for a bot ([`crate::tools::shell::MEMORY_RAN_OUT`]): the person
+/// reads this, and of a long text only the end, where the line would take the error's place.
+fn as_the_command_said(text: &str) -> &str {
+    let text = text.trim_end();
+    text.strip_suffix(crate::tools::shell::MEMORY_RAN_OUT).unwrap_or(text)
 }
 
 fn tail_of(s: &str) -> String {
@@ -360,6 +367,17 @@ mod tests {
         assert_eq!(v["age_s"], 30);
         assert_eq!(v["bytes"], 1024);
         assert_eq!(v["path"], "/srv/backups/app.sql.gz");
+    }
+
+    /// The shell's line for a bot is longer than half of what the person sees of an error.
+    #[test]
+    fn a_failed_backup_shows_its_own_error_also_when_memory_ran_out_meanwhile() {
+        let note = crate::tools::shell::MEMORY_RAN_OUT;
+        let error = format!("pg_dump: error: {}", "connection to server failed ".repeat(12));
+        let of = |stderr: String| judge(&json!({"success": false, "exit_code": 1, "stdout": "", "stderr": stderr}), Path::new("."), SystemTime::now()).3.unwrap();
+        assert_eq!(of(format!("{error}\n{note}\n")), of(error.clone()));
+        assert!(of(error).contains("pg_dump: error"));
+        assert_eq!(as_the_command_said(&format!("Command timed out after 9s. {note}")), "Command timed out after 9s. ");
     }
 
     #[test]

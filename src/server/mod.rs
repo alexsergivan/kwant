@@ -263,6 +263,9 @@ pub struct AppState {
     pub work_files: Arc<crate::drivers::work_files::rows::Rows>,
     /// kwant Cloud O2: `/api/ready`'s reused database and vault results
     pub ready: Arc<ready::ReadyCache>,
+    /// The last run was probably ended because memory ran out ([`crate::last_run`]): what the
+    /// chats say about the replies it cut off
+    pub memory_ran_out: bool,
 }
 
 impl AppState {
@@ -350,6 +353,7 @@ impl AppState {
             pocket,
             moves: Arc::default(),
             ready: Arc::default(),
+            memory_ran_out: false,
         }
     }
 

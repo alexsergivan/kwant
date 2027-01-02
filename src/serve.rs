@@ -27,9 +27,18 @@ pub fn set_public_bind(host: Option<String>) {
     let _ = PUBLIC_BIND.set(host);
 }
 
-/// Runs the server on `config.host:config.port` until `shutdown` resolves, then stops the
-/// background jobs, stops kwant's browser container and gives the Laya sidecar up to 5 s to exit.
-pub async fn run(mut config: Config, shutdown: impl Future<Output = ()>) -> Result<(), ServeError> {
+/// A kwnt that has started: what [`run`] serves, and what it tidies up at the end.
+struct Up {
+    this_run: crate::last_run::ThisRun,
+    listener: tokio::net::TcpListener,
+    app: axum::Router,
+    sidecar: tokio::task::JoinHandle<()>,
+    browser: std::sync::Arc<crate::sandbox::service::BrowserService>,
+    pocket: std::sync::Arc<crate::pocket::Hub>,
+}
+
+/// Everything before the first page is answered. Its background jobs end with `cancel`.
+async fn start(mut config: Config, cancel: CancellationToken) -> Result<Up, ServeError> {
     #[cfg(windows)]
     {
         // Keys, tokens and logins live here: this user and SYSTEM only, before anything is in it
@@ -52,6 +61,7 @@ pub async fn run(mut config: Config, shutdown: impl Future<Output = ()>) -> Resu
     };
     let db = Database::init(&config.data_dir).await?;
     restrict_data_dir(&config.data_dir);
+    let this_run = crate::last_run::ThisRun::begin(&config.data_dir, crate::last_run::Seen::now());
     let tools = ToolRunner::new(config.data_dir.join("workspace"));
     let broker = PermissionBroker::new();
     if config.laya_managed {
@@ -61,7 +71,6 @@ pub async fn run(mut config: Config, shutdown: impl Future<Output = ()>) -> Resu
         }
     }
     let router = LayaRouter::new(config.laya_url.clone());
-    let cancel = CancellationToken::new();
     let sidecar = sidecar::spawn(
         router.clone(),
         SidecarOptions {
@@ -81,7 +90,9 @@ pub async fn run(mut config: Config, shutdown: impl Future<Output = ()>) -> Resu
         println!("🔮 Laya router at {} (external)", router.base_url);
     }
 
-    let state = AppState::new(config.clone(), db, tools, broker, router);
+    let mut state = AppState::new(config.clone(), db, tools, broker, router);
+    state.memory_ran_out = this_run.before == Some(crate::last_run::End::MemoryRanOut);
+    this_run.keep_up(cancel.clone());
     // kwant Cloud AI4: a hosted kwant's every space has its "kwant AI" account before any turn
     crate::server::hosted_ai::seed(&state).await;
     // And a kwant that left Cloud keeps none of them
@@ -102,6 +113,11 @@ pub async fn run(mut config: Config, shutdown: impl Future<Output = ()>) -> Resu
     let acts = !crate::server::scheduler::off();
     let mut left = None;
     if acts {
+        match this_run.before {
+            Some(crate::last_run::End::MemoryRanOut) => tracing::warn!("the last run was cut off, probably because the computer ran out of memory"),
+            Some(crate::last_run::End::CutOff) => tracing::warn!("the last run was cut off: it was killed, it crashed or the computer went down"),
+            _ => {}
+        }
         // Before anything can hand out work: the scheduler starts these again while the page is already
         // open, and would take a hand-off this run started for one the last run left
         left = state.db.left_open_delegations().await.ok();
@@ -175,10 +191,36 @@ pub async fn run(mut config: Config, shutdown: impl Future<Output = ()>) -> Resu
         }
     }
 
+    Ok(Up { this_run, listener, app, sidecar, browser, pocket })
+}
+
+/// Runs the server on `config.host:config.port` until `shutdown` resolves, then stops the
+/// background jobs, stops kwant's browser container and gives the Laya sidecar up to 5 s to exit.
+/// Told to stop while it still starts, it leaves the rest of the start undone.
+pub async fn run(config: Config, shutdown: impl Future<Output = ()>) -> Result<(), ServeError> {
+    tokio::pin!(shutdown);
+    let cancel = CancellationToken::new();
+    let up = tokio::select! {
+        // Asked first, so the signal is listened for before anything starts: one nobody listens for
+        // ends kwnt on the spot, and the next start would take that for a kill
+        biased;
+        _ = &mut shutdown => None,
+        up = start(config, cancel.clone()) => Some(up?),
+    };
+    let Some(Up { this_run, listener, app, sidecar, browser, pocket }) = up else {
+        // The start that was left let go of its `ThisRun`, and that noted the end
+        println!("Shutting down…");
+        cancel.cancel();
+        return Ok(());
+    };
     let app = app.into_make_service_with_connect_info::<std::net::SocketAddr>();
     tokio::select! {
         res = axum::serve(listener, app) => res?,
-        _ = shutdown => println!("Shutting down…"),
+        _ = shutdown => {
+            // First of all: Docker ends kwnt 10 s from now, tidied up or not
+            this_run.ends();
+            println!("Shutting down…");
+        }
     }
     cancel.cancel();
     // A quick tunnel never outlives kwant (and a restart never brings it back)
