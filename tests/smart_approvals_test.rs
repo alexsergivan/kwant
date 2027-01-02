@@ -365,7 +365,7 @@ async fn local_shell_under_smart_and_always_this_session() {
     assert_eq!(rows[0]["tool_name"], "execute_shell");
     assert_eq!(rows[0]["details"]["smart_reason"], "runs inside the bot's folder and does nothing risky");
 
-    // A risky one waits; "Always this session" then covers this conversation only
+    // A risky one waits; "Always allow" then covers this conversation only
     let mut events = e.state.event_sender.subscribe();
     let (state, b, f) = (e.state.clone(), bot.clone(), folder.path().to_path_buf());
     let waiting = tokio::spawn(async move { approve_local_shell_in(&state, &b, "curl https://example.com", &f, Some("conv-1")).await });

@@ -32,6 +32,10 @@
 //! one for a tool that runs any code, or whose call doesn't show what will run, covers nothing now,
 //! so it isn't listed.
 //!
+//! "Always allow any file" is one conversation row for claude's four file tools: `tool_name`
+//! `any file`, `label` "writing or editing any file". An older answer for one of them keeps its own
+//! row and covers only that tool. A row for `Bash` has a `label` too ("running any command").
+//!
 //! yes-once-for-the-same-update: kind `"update"` is no tool's. It is the person's standing yes to
 //! updates of one public address ([`super::standing_yes`]), as a team or a bot row with `name`,
 //! `address` and `until` (when it ends by itself) too: `{id: "team:<team_id>:update:<address>",
@@ -39,6 +43,7 @@
 //! "ask_user", …}`. It is taken back like the others, and then the lines in the chat about it say so.
 
 use super::AppState;
+use crate::mcp::builtin_tools::ANY_FILE;
 use crate::db::standing_yes::{ends, Who, KIND as UPDATE};
 use axum::{
     body::Bytes,
@@ -152,15 +157,29 @@ async fn space_name(state: &AppState, target: &str) -> String {
 }
 
 /// Whether a kept answer still lets anything run: one for a tool that runs any code, or steps its
-/// call doesn't show, doesn't.
+/// call doesn't show, doesn't. Nor does one for claude's tool that starts several helpers.
 fn still_covers(tool_name: &str) -> bool {
-    use crate::mcp::app_actions::{runs_named_actions, runs_other_actions, split_target};
-    let Some((server, tool)) = crate::mcp::split_tool_name(split_target(tool_name).0) else { return true };
+    use crate::mcp::app_actions::{runs_named_actions, runs_other_actions, split_target, HELPERS};
+    let Some((server, tool)) = crate::mcp::split_tool_name(split_target(tool_name).0) else { return tool_name != HELPERS };
     server == crate::mcp::SELF_SERVER_NAME || !runs_other_actions(tool) || runs_named_actions(tool)
 }
 
-/// What a conversation row for an app's tool that runs other actions allows, in words; none for
-/// every other tool, which the app names itself.
+/// What a conversation row allows, in words, where the tool's own name says too little: any
+/// command, any file, the action of an app's tool. None for every other tool, which the app names
+/// itself.
+fn chat_label(tool_name: &str) -> Option<String> {
+    match tool_name {
+        "Bash" => Some("running any command".into()),
+        ANY_FILE => Some("writing or editing any file".into()),
+        // From before one answer covered them all
+        "Write" => Some("writing any file".into()),
+        "Edit" | "MultiEdit" => Some("editing any file".into()),
+        "NotebookEdit" => Some("editing any notebook".into()),
+        _ => action_label(tool_name),
+    }
+}
+
+/// [`chat_label`] for an app's tool that runs other actions.
 fn action_label(tool_name: &str) -> Option<String> {
     use crate::mcp::app_actions::{runs_named_actions, split_target};
     let (server, tool) = crate::mcp::split_tool_name(split_target(tool_name).0)?;
@@ -249,7 +268,7 @@ async fn listed(state: &AppState, id: &str) -> Result<Value, Response> {
             }
             let mut v = json!(row);
             v["scope"] = json!("conversation");
-            if let Some(label) = action_label(&row.tool_name) {
+            if let Some(label) = chat_label(&row.tool_name) {
                 v["label"] = json!(label);
             }
             out.push(v);

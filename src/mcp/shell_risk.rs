@@ -15,8 +15,10 @@ use super::{
 use crate::server::dev::web_guidance::{PACKAGE, VERSION};
 use std::path::{Path, PathBuf};
 
+mod parts;
 mod steps;
-pub use steps::{beyond_steps, remote_beyond, Floored, UNREADABLE};
+pub(crate) use parts::starts_another;
+pub use steps::{beyond_steps, remote_beyond, Floored, Runs, UNREADABLE};
 
 /// One word as the shell will pass it on, quotes removed.
 #[derive(Debug, Clone, Default)]
@@ -383,6 +385,10 @@ struct Ctx<'a> {
     /// Set by [`beyond_steps`]: a production step the person's answer covers doesn't ask, and
     /// everything else that would is noted there.
     steps: Option<&'a steps::Steps>,
+    /// Set by [`parts::judge`], and always with `steps`: each program gets the rules there too.
+    split: bool,
+    /// What the command reads as its input, when the line holds it (`<<EOF`); with `split` only.
+    fed: Option<String>,
 }
 
 /// A host name lookup, as [`super::fetch_risk::fetch_risk_with`] takes it.
@@ -393,7 +399,8 @@ pub type Resolver = dyn Fn(&str, u16) -> Option<Vec<std::net::IpAddr>>;
 /// (anywhere but a secret place), writes only inside the space's folders, installs only into the
 /// project, fetches only with a public GET, and names no email address, outside web address or
 /// path outside the space. One kwnt can't fully read (`$VAR`, subshells, heredocs) gets a
-/// looser word-by-word look ([`loose_scan`]). Never weaker than kwnt's other checks: a push,
+/// looser word-by-word look ([`loose_scan`]). What passes is then judged part by part
+/// ([`parts::judge`]), so a step that asks alone asks in a longer line too. Never weaker than kwnt's other checks: a push,
 /// a publish, a global install, kwnt's own address and the local network still ask.
 pub fn classify_in(command: &str, places: &Places) -> SmartVerdict {
     classify_in_with(command, places, &super::fetch_risk::system_resolve)
@@ -406,13 +413,20 @@ pub fn classify_in_with(command: &str, places: &Places, resolve: &Resolver) -> S
 
 /// [`classify_in_with`], judged as on Windows or not (tests).
 fn classify_in_on(command: &str, places: &Places, resolve: &Resolver, windows: bool) -> SmartVerdict {
-    let strict = classify_on(command, &places.folder, windows);
-    if matches!(strict, SmartVerdict::Allow(_)) {
-        return strict;
+    let verdict = match classify_on(command, &places.folder, windows) {
+        SmartVerdict::Ask(_) => match check_light(command, places, resolve, 0, windows, None) {
+            Ok(()) => SmartVerdict::Allow("works in the space's folders and does nothing risky".into()),
+            Err(why) => SmartVerdict::Ask(why),
+        },
+        allowed => allowed,
+    };
+    if !verdict.is_allowed() || is_web_guidance_lookup(command) {
+        return verdict;
     }
-    match check_light(command, places, resolve, 0, windows, None) {
-        Ok(()) => SmartVerdict::Allow("works in the space's folders and does nothing risky".into()),
-        Err(why) => SmartVerdict::Ask(why),
+    let ctx = Ctx { folder: &places.folder, cwd: places.folder.clone(), light: Some(places), reading: false, resolve, depth: 0, windows, steps: None, split: true, fed: None };
+    match parts::judge(command, &ctx) {
+        Ok(()) => verdict,
+        Err(why) => SmartVerdict::Ask(why.replace(parts::UNKNOWN, "$…")),
     }
 }
 
@@ -428,7 +442,7 @@ fn check_light(command: &str, places: &Places, resolve: &Resolver, depth: u8, wi
     }
     match lex(command) {
         Ok(toks) => {
-            let ctx = Ctx { folder: &places.folder, cwd: places.folder.clone(), light: Some(places), reading: false, resolve, depth, windows, steps };
+            let ctx = Ctx { folder: &places.folder, cwd: places.folder.clone(), light: Some(places), reading: false, resolve, depth, windows, steps, split: steps.is_some(), fed: None };
             walk(toks, ctx)
         }
         // Which part is the production step can't be told
@@ -829,8 +843,18 @@ fn only_known(args: &[Word], known: &Known, ctx: &Ctx) -> bool {
 /// them again and again within one turn anyway. Nothing in front of them (`VAR=x`, `time`).
 pub fn works_only_inside(command: &str, folder: &Path) -> bool {
     let Ok(toks) = lex(command) else { return false };
+    match works_as(toks.clone(), folder, Reading::Written) {
+        // Nothing behind another word passes here, so it needs no reading that follows a `cd` there
+        Some(needs) => !needs.parted || works_as(toks, folder, Reading::Stays).is_some(),
+        None => false,
+    }
+}
+
+/// One reading of [`works_only_inside`], as [`walk_as`]; none when it does anything else, or nothing.
+fn works_as(toks: Vec<Tok>, folder: &Path, reading: Reading) -> Option<Needs> {
+    let mut moves = Moves::new(folder, reading);
     let no_lookup = |_: &str, _: u16| None;
-    let mut ctx = Ctx { folder, cwd: folder.to_path_buf(), light: None, reading: false, resolve: &no_lookup, depth: 0, windows: cfg!(windows), steps: None };
+    let mut ctx = Ctx { folder, cwd: folder.to_path_buf(), light: None, reading: false, resolve: &no_lookup, depth: 0, windows: cfg!(windows), steps: None, split: false, fed: None };
     let mut simple: Vec<Word> = Vec::new();
     let mut toks = toks.into_iter();
     let mut any = false;
@@ -840,17 +864,18 @@ pub fn works_only_inside(command: &str, folder: &Path) -> bool {
             Some(Tok::Dup) => {}
             Some(Tok::Redirect) => match toks.next() {
                 Some(Tok::Word(file)) if path_inside(&file, &ctx).is_ok() => {}
-                _ => return false,
+                _ => return None,
             },
             end @ (Some(Tok::Sep(_)) | None) => {
                 let words = std::mem::take(&mut simple);
                 any |= !words.is_empty();
                 // The second also follows a `cd`
                 if !project_command(&words, &ctx) && !(simple_changes_files(&words) && simple_command(&words, &mut ctx).is_ok()) {
-                    return false;
+                    return None;
                 }
-                if end.is_none() {
-                    return any;
+                match end {
+                    Some(Tok::Sep(sep)) => moves.ends(sep, &mut ctx.cwd),
+                    _ => return any.then_some(moves.needs),
                 }
             }
         }
@@ -867,15 +892,182 @@ fn check(command: &str, folder: &Path, windows: bool, steps: Option<&steps::Step
 /// [`check`] of a command, read as `toks`, that starts in `cwd`.
 fn check_from(toks: Vec<Tok>, folder: &Path, cwd: &Path, windows: bool, steps: Option<&steps::Steps>) -> Verdict {
     let no_lookup = |_: &str, _: u16| None;
-    let ctx = Ctx { folder, cwd: cwd.to_path_buf(), light: None, reading: false, resolve: &no_lookup, depth: 0, windows, steps };
+    let ctx = Ctx { folder, cwd: cwd.to_path_buf(), light: None, reading: false, resolve: &no_lookup, depth: 0, windows, steps, split: steps.is_some(), fed: None };
     walk(toks, ctx)
 }
 
-/// Judges each simple command of `toks` in turn, and every redirect target.
-fn walk(toks: Vec<Tok>, mut ctx: Ctx) -> Verdict {
+/// Where the shell is as a line goes on. A `cd` in the background (`cd src & x`) or in a pipe (`cd src | x`) runs in a
+/// shell of its own and moves nothing after it, and what follows `||` runs where a `cd` that failed left it.
+///
+/// The rules let every `cd` move [`Ctx::cwd`], and none behind another word (`command cd ..`). Where the shell may be
+/// somewhere else, a line is judged again from there, so this only ever adds a question.
+struct Moves {
+    /// The list of commands being read, inside each group, `if` or loop it stands in.
+    open: Vec<List>,
+    reading: Reading,
+    needs: Needs,
+}
+
+/// How a line is read. Each reading can ask.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Reading {
+    /// Every `cd` moves on, and none behind another word.
+    #[default]
+    Written,
+    /// `cwd` is where the shell is.
+    Stays,
+    /// Every `cd` moves on, those behind another word too, as in bash. Not in zsh, where `command cd` is another program.
+    Followed,
+    /// The same, and `cwd` is where the shell is.
+    Behind,
+}
+
+/// The readings a line needs after the first.
+#[derive(Clone, Copy, Debug, Default)]
+struct Needs {
+    /// The shell isn't where `cwd` says.
+    parted: bool,
+    /// A `cd` stands behind another word.
+    behind: bool,
+}
+
+impl Needs {
+    fn and(self, other: Needs) -> Needs {
+        Needs { parted: self.parted || other.parted, behind: self.behind || other.behind }
+    }
+
+    fn readings(self) -> impl Iterator<Item = Reading> {
+        [(self.parted, Reading::Stays), (self.behind, Reading::Followed), (self.behind, Reading::Behind)].into_iter().filter(|(needed, _)| *needed).map(|(_, reading)| reading)
+    }
+}
+
+/// How many of `words` stand before the command itself: the shell's own words, `NAME=value`, and `command` and `builtin`,
+/// which run what follows in this shell. None where they run nothing (`command -v`, an option they don't know).
+pub(crate) fn before_command(words: &[&str]) -> Option<usize> {
+    let mut at = 0;
+    while words.get(at).is_some_and(|w| parts::FRONT.contains(w)) {
+        at += 1;
+        if words[at - 1] == "time" {
+            at += usize::from(words.get(at) == Some(&"-p"));
+            at += usize::from(words.get(at) == Some(&"--"));
+        }
+    }
+    at += words[at..].iter().take_while(|w| assignment(w).is_some()).count();
+    while let Some(word @ (&"command" | &"builtin")) = words.get(at) {
+        at += 1;
+        while let Some(option) = words.get(at).filter(|w| w.starts_with('-')) {
+            at += 1;
+            match *option {
+                "--" => break,
+                o if *word == "command" && o.len() > 1 && o[1..].chars().all(|c| c == 'p') => {}
+                _ => return None,
+            }
+        }
+    }
+    Some(at)
+}
+
+/// Where in `words` the `cd`, `pushd` or `popd` stands that they really are, whatever is in front of it.
+pub(crate) fn folder_change(words: &[&str]) -> Option<usize> {
+    before_command(words).filter(|at| matches!(words.get(*at), Some(&"cd" | &"pushd" | &"popd")))
+}
+
+/// Commands joined by `&&`, `||` and `|`, with the folders the shell was in.
+struct List {
+    start: PathBuf,
+    /// Where the pipe being read began.
+    pipe: PathBuf,
+    piped: bool,
+    /// At the first `||`: where the list goes on when what stands before it works.
+    or: Option<PathBuf>,
+}
+
+impl List {
+    fn new(cwd: &Path) -> Self {
+        List { start: cwd.to_path_buf(), pipe: cwd.to_path_buf(), piped: false, or: None }
+    }
+}
+
+impl Moves {
+    fn new(cwd: &Path, reading: Reading) -> Self {
+        Moves { open: vec![List::new(cwd)], reading, needs: Needs::default() }
+    }
+
+    /// The command `words` as this reading takes it: a `cd` behind another word stands alone in [`Reading::Followed`] and [`Reading::Behind`].
+    fn takes(&mut self, words: Vec<Word>) -> Vec<Word> {
+        let text: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
+        let Some(at) = folder_change(&text) else { return words };
+        let set = |w: &Word| assignment(&w.text).is_some();
+        if words[..at].iter().all(set) {
+            return words;
+        }
+        self.needs.behind = true;
+        if !matches!(self.reading, Reading::Followed | Reading::Behind) {
+            return words;
+        }
+        words[..at].iter().filter(|w| set(w)).chain(&words[at..]).cloned().collect()
+    }
+
+    /// A group, an `if` or a loop starts.
+    fn opens(&mut self, cwd: &Path) {
+        self.open.push(List::new(cwd));
+    }
+
+    fn closes(&mut self) {
+        if self.open.len() > 1 {
+            self.open.pop();
+        }
+    }
+
+    /// A command ended with `sep` (as in [`Tok::Sep`]).
+    fn ends(&mut self, sep: char, cwd: &mut PathBuf) {
+        let Some(list) = self.open.last_mut() else { return };
+        let mut now = if list.piped || sep == '|' { list.pipe.clone() } else { cwd.clone() };
+        list.piped = sep == '|';
+        match sep {
+            '|' => {}
+            'o' => {
+                list.or.get_or_insert(now);
+                now = list.start.clone();
+            }
+            '&' => now = list.start.clone(),
+            _ => now = list.or.take().unwrap_or(now),
+        }
+        match sep {
+            '|' => {}
+            'a' | 'o' => list.pipe = now.clone(),
+            _ => *list = List::new(&now),
+        }
+        self.needs.parted |= now != *cwd;
+        if matches!(self.reading, Reading::Stays | Reading::Behind) {
+            *cwd = now;
+        }
+    }
+}
+
+/// Judges each simple command of `toks` in turn, and every redirect target, where each `cd` leads and where the shell
+/// really is ([`Moves`]).
+fn walk(toks: Vec<Tok>, ctx: Ctx) -> Verdict {
+    match ctx.steps {
+        // Read again by [`steps::beyond_steps`]
+        Some(steps) => walk_as(toks, ctx, steps.reading).map(|needs| steps.needs.set(steps.needs.get().and(needs))),
+        None => walk_as(toks.clone(), ctx.clone(), Reading::Written)?.readings().try_for_each(|reading| walk_as(toks.clone(), ctx.clone(), reading).map(|_| ())),
+    }
+}
+
+/// One reading of [`walk`]; which others it needs.
+fn walk_as(toks: Vec<Tok>, mut ctx: Ctx, reading: Reading) -> Result<Needs, String> {
+    let mut moves = Moves::new(&ctx.cwd, reading);
+    // Nothing but new lines since a `|`, `&&` or `||`: the list goes on
+    let mut goes_on = false;
     let mut simple: Vec<Word> = Vec::new();
     let mut iter = toks.into_iter();
     while let Some(tok) = iter.next() {
+        goes_on = match tok {
+            Tok::Sep('\n') => goes_on,
+            Tok::Sep(sep) => matches!(sep, '|' | 'a' | 'o'),
+            _ => false,
+        };
         match tok {
             Tok::Word(w) => simple.push(w),
             Tok::Dup => {}
@@ -891,14 +1083,18 @@ fn walk(toks: Vec<Tok>, mut ctx: Ctx) -> Verdict {
                 }
                 _ => return Err("it has a redirect kwnt can't read".into()),
             },
-            Tok::Sep(_) => {
-                let judged = simple_command(&std::mem::take(&mut simple), &mut ctx);
+            Tok::Sep(sep) => {
+                let judged = simple_command(&moves.takes(std::mem::take(&mut simple)), &mut ctx);
                 steps::noted(judged, ctx.steps)?;
+                if sep != '\n' || !goes_on {
+                    moves.ends(sep, &mut ctx.cwd);
+                }
             }
         }
     }
-    let judged = simple_command(&simple, &mut ctx);
-    steps::noted(judged, ctx.steps)
+    let judged = simple_command(&moves.takes(simple), &mut ctx);
+    steps::noted(judged, ctx.steps)?;
+    Ok(moves.needs)
 }
 
 /// One command with its arguments (redirects already checked). A `cd` moves `ctx.cwd` for the
@@ -922,6 +1118,7 @@ fn simple_command(words: &[Word], ctx: &mut Ctx) -> Verdict {
         return Ok(());
     }
     ctx.reading = ctx.light.is_some() && light_reads(rest);
+    let lost = ctx.steps.is_some_and(|s| s.lost());
     program(rest, ctx)?;
     if matches!(rest[0].text.as_str(), "cd" | "pushd") {
         if let Some(dir) = rest[1..].iter().find(|a| !a.text.starts_with('-')) {
@@ -930,7 +1127,12 @@ fn simple_command(words: &[Word], ctx: &mut Ctx) -> Verdict {
                 _ => Some(ctx.cwd.join(&dir.text)),
             };
             match target.and_then(|t| t.canonicalize().ok()) {
-                Some(real) => ctx.cwd = real,
+                Some(real) => {
+                    ctx.cwd = real;
+                    if let Some(steps) = ctx.steps {
+                        steps.followed(lost);
+                    }
+                }
                 // Later commands would be judged in the wrong folder
                 None if ctx.light.is_some() => return Err("kwnt can't tell which folder it moves to".into()),
                 None => {}
@@ -985,6 +1187,31 @@ pub(crate) fn assignment(text: &str) -> Option<(&str, ())> {
     ((first.is_ascii_alphabetic() || first == '_') && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')).then_some((name, ()))
 }
 
+/// The name a program is judged by: lower case, without the ending Windows starts it by (`GIT`, `git.exe` and
+/// `npm.cmd` are `git` and `npm`). The same on every system.
+pub(crate) fn plain_name(name: &str) -> String {
+    let name = name.to_lowercase();
+    let bare = [".exe", ".cmd", ".bat", ".com"].iter().find_map(|e| name.strip_suffix(e)).filter(|n| !n.is_empty());
+    bare.map(String::from).unwrap_or(name)
+}
+
+/// The program's own word, without its folder.
+fn program_word(words: &[Word]) -> &str {
+    words[0].text.rsplit('/').next().unwrap_or_default()
+}
+
+/// `words` with the program under its [`plain_name`], in the folder it was written with; none when it is written so already.
+fn plainly(words: &[Word]) -> Option<Vec<Word>> {
+    let (cmd, args) = words.split_first()?;
+    let (dir, written) = cmd.text.split_at(cmd.text.rfind('/').map_or(0, |i| i + 1));
+    let name = match plain_name(written) {
+        // The one program the lists here know by a capital
+        name if name == "rscript" => "Rscript".to_string(),
+        name => name,
+    };
+    (name != written).then(|| [&[Word { text: format!("{dir}{name}"), ..cmd.clone() }], args].concat())
+}
+
 /// Judges `words[0]` run with `words[1..]`. With [`Ctx::steps`], a production step the answer
 /// covers is fine too.
 fn program(words: &[Word], ctx: &Ctx) -> Verdict {
@@ -992,7 +1219,20 @@ fn program(words: &[Word], ctx: &Ctx) -> Verdict {
         // A step the card doesn't name asks, also where the rules below would let it go
         Some(Err(why)) => Err(why),
         Some(Ok(true)) => Ok(()),
-        _ => program_alone(words, ctx),
+        _ => {
+            let judge = |words: &[Word]| {
+                program_alone(words, ctx)?;
+                if ctx.split { parts::more(words, ctx) } else { Ok(()) }
+            };
+            // As written and under its plain name: either can ask, so another spelling never runs what the plain one doesn't
+            let Some(plain) = plainly(words) else { return judge(words) };
+            match (judge(&plain), judge(words)) {
+                // The plain name's reason says more, unless it says the same about both
+                (Err(why), Err(written)) if written.replace(program_word(words), program_word(&plain)) == why => Err(written),
+                (Err(why), _) => Err(why),
+                (_, written) => written,
+            }
+        }
     }
 }
 
@@ -1129,8 +1369,8 @@ fn program_alone(words: &[Word], ctx: &Ctx) -> Verdict {
             all_paths_inside(args, ctx)
         }
         "grep" | "egrep" | "fgrep" | "rg" | "ag" | "ack" => search(name, args, ctx),
-        "sed" => sed(args, ctx),
-        "awk" | "gawk" | "mawk" | "nawk" => awk(args, ctx),
+        "sed" => sed(&parts::filled_in(args), ctx),
+        "awk" | "gawk" | "mawk" | "nawk" => awk(&parts::filled_in(args), ctx),
         "tar" | "gtar" | "bsdtar" => tar(args, ctx),
         "rm" => rm(args, ctx),
         "cd" | "pushd" => match args.iter().find(|a| !a.text.starts_with('-') || a.text == "-") {
@@ -1246,6 +1486,11 @@ fn wrapped(name: &str, args: &[Word], flags: &[&str], valued: &[&str], positiona
 
 /// `python x.py` runs a file kwnt can place; `python -c …` or code on stdin it can't judge.
 fn interpreter(name: &str, args: &[Word], ctx: &Ctx) -> Verdict {
+    // Only says its version. Not `python -v`, which reads code
+    let version = |t: &str| t == "--version" || t == if name.starts_with("python") { "-V" } else { "-v" };
+    if ctx.light.is_some() && matches!(args, [a] if version(&a.text)) {
+        return Ok(());
+    }
     let inline = args.iter().any(|a| {
         let t = a.text.as_str();
         match name {
@@ -1271,7 +1516,8 @@ fn interpreter(name: &str, args: &[Word], ctx: &Ctx) -> Verdict {
             return script_args(name, args, ctx);
         }
     }
-    if !args.iter().any(|a| !a.text.starts_with('-')) {
+    // Code the line itself holds was looked at with it
+    if ctx.fed.is_none() && !args.iter().any(|a| !a.text.starts_with('-')) {
         return Err(format!("`{name}` reads code kwnt can't see"));
     }
     script_args(name, args, ctx)
@@ -1448,7 +1694,8 @@ fn git(args: &[Word], ctx: &Ctx) -> Verdict {
             || long("--extcmd")
             || long("--config")
             || long("--template")
-            || t.contains("::")
+            // An address (`ext::sh …`); elsewhere `std::string` in a message
+            || (t.contains("::") && (ctx.light.is_none() || matches!(sub, "clone" | "fetch" | "pull" | "ls-remote" | "remote" | "submodule" | "config")))
             || match sub {
                 "rebase" => short('x'),
                 "clone" | "fetch" | "pull" => short('u') || short('c'),
@@ -2442,6 +2689,10 @@ fn shell_inline(name: &str, args: &[Word], ctx: &Ctx) -> Verdict {
     let script = args.get(i).ok_or_else(|| format!("`{name} -c` has no command"))?;
     let read = || check_light(&script.text, places, ctx.resolve, ctx.depth + 1, ctx.windows, ctx.steps);
     ctx.steps.map_or_else(read, |s| s.inside(read))?;
+    // With `steps`, `read` had these rules already, but from the bot's own folder
+    if ctx.split && (ctx.steps.is_none() || ctx.cwd != places.folder) {
+        parts::judge(&script.text, &Ctx { depth: ctx.depth + 1, ..ctx.clone() })?;
+    }
     script_args(name, &args[i + 1..], ctx)
 }
 
@@ -2649,7 +2900,8 @@ fn light_path(word: &Word, ctx: &Ctx, places: &Places) -> Verdict {
     // path's text can hold a `?` of its own before the wildcard (Windows' `\\?\C:\` prefix,
     // or a folder named `a?b`), and a folder of "." would be judged from kwnt's own folder
     let dir_text = glob_dir(candidate);
-    let after = &candidate[dir_text.len().min(candidate.len())..];
+    // The folder can be a `.` the word doesn't have, and its first letter longer than that
+    let after = candidate.get(dir_text.len()..).unwrap_or(candidate);
     if after.starts_with('.') || after.split('/').any(|p| p == ".." || p.starts_with('.')) {
         return Err("its wildcard could match hidden files, which can hold passwords or keys".into());
     }
@@ -3904,6 +4156,72 @@ mod tests {
         assert_eq!(plain_commands("ls 'specs/*'"), Some(vec![vec!["ls".to_string(), "specs/*".into()]]), "quoted, so no glob");
         for no in ["git add specs/*", "cat ~/x", "echo x > a", "echo x >> /dev/null2", "sort < a", "echo $HOME", "ls\nrm x", "echo `id`"] {
             assert_eq!(plain_commands(no), None, "{no}");
+        }
+    }
+
+    /// A `cd` in the background or in a pipe moves nothing after it, for each judge that follows one.
+    #[test]
+    fn the_strict_rules_know_which_cd_moves_the_shell() {
+        let (_tmp, ws) = folder();
+        std::fs::create_dir_all(ws.join("src")).unwrap();
+        for sign in ["&", "|", "|&", "||", "&& ls &", "| ls;"] {
+            for step in ["rm -rf ../ben", "echo x > ../ben/a", "cp src/a ../ben"] {
+                let line = format!("cd src {sign} {step}");
+                assert!(!classify_on(&line, &ws, false).is_allowed(), "{line}");
+                assert!(!changes_only_inside(&line, &ws), "{line}");
+                assert!(!works_only_inside(&line, &ws), "{line}");
+            }
+            assert!(!reads_only(&format!("cd src {sign} cat ../ben/a"), &ws), "{sign}");
+            assert!(!reads_only(&format!("cd src {sign}\n\ncat ../ben/a"), &ws), "{sign}, next line");
+        }
+        for line in ["cd src && rm -rf ../ben", "cd src; rm -rf ../ben", "cd src && ls | head; rm -rf ../ben", "cd src || true; rm -rf ../ben", "cd src & rm -rf ben"] {
+            assert!(classify_on(line, &ws, false).is_allowed(), "{line}");
+            assert!(works_only_inside(line, &ws), "{line}");
+        }
+        assert!(reads_only("cd src &&\ncat ../a\ncat ../b", &ws));
+    }
+
+    #[test]
+    fn a_folder_change_is_found_behind_other_words() {
+        let at = |line: &str| folder_change(&line.split(' ').collect::<Vec<_>>());
+        for (line, found) in [
+            ("cd ..", 0), ("command cd ..", 1), ("command -p cd ..", 2), ("command -pp -- cd ..", 3), ("builtin -- pushd ..", 2),
+            ("builtin command -p builtin cd ..", 4), ("command popd", 1), ("time cd ..", 1), ("time -p -- command cd ..", 4),
+            ("! time X=1 command cd ..", 4), ("{ command cd ..", 2), ("X=1 cd ..", 1),
+        ] {
+            assert_eq!(at(line), Some(found), "{line}");
+        }
+        // Looked up, refused, or run by another program: the shell stays
+        for line in ["command -v cd ..", "command -V cd ..", "command -pv cd ..", "command -- -p cd ..", "builtin -p cd ..", "command time cd ..", "X=1 time cd ..", "time -v cd ..", "env cd ..", "nohup cd ..", "/usr/bin/command cd ..", "command", "command -p", "ls cd", ""] {
+            assert_eq!(at(line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn the_strict_rules_follow_a_cd_behind_other_words() {
+        let (_tmp, ws) = folder();
+        std::fs::create_dir_all(ws.join("src")).unwrap();
+        for step in ["rm -rf ../ben", "git -C ../ben clean -fdx", "echo x > ../ben/a"] {
+            for cd in ["command cd ..", "command -p -- cd ..", "builtin cd ..", "builtin command pushd ..", "time cd ..", "time builtin cd .."] {
+                for line in [format!("cd src; {cd}; {step}"), format!("cd src && {cd} && {step}"), format!("cd src\n{cd}\n{step}")] {
+                    assert!(!classify_on(&line, &ws, false).is_allowed(), "{line}");
+                }
+            }
+            for cd in ["command -v cd ..", "env cd ..", "nohup cd .."] {
+                assert!(classify_on(&format!("cd src; {cd}; {step}"), &ws, false).is_allowed(), "{cd}; {step}");
+            }
+            // It runs when what stands before the `||` fails
+            for cd in ["command cd ..", "builtin cd ..", "time cd .."] {
+                for line in [format!("cd src; test -f x || {cd}; {step}"), format!("cd src; cd nope || {cd} && {step}")] {
+                    assert!(!classify_on(&line, &ws, false).is_allowed(), "{line}");
+                }
+            }
+            // In zsh `command cd` moves nothing
+            assert!(!classify_on(&format!("command cd src; {step}"), &ws, false).is_allowed(), "{step}");
+            assert!(!classify_on(&format!("cd src & command cd src; {step}"), &ws, false).is_allowed(), "{step}");
+        }
+        for line in ["cd src && command cd .. && rm -rf build", "command cd src && ls", "command -v node", "command git status", "time npm test"] {
+            assert!(classify_on(line, &ws, false).is_allowed(), "{line}");
         }
     }
 }

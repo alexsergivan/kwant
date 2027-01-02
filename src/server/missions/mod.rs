@@ -949,11 +949,15 @@ pub fn blocked_line(title: &str, reason: Option<&str>) -> String {
 /// The chat line for a task that ended failed. One a usage limit stopped (`why`, the reason it
 /// failed, classed `quota` like AutoFix classes it) didn't fail a check: it says who hit the limit
 /// and that Retry sends it again, back to `lead` (Mira's phone-day pass, fix #2). One whose last
-/// browser step, or one before it, may have reached outside says to check that first, as the board does. `bot`: the
+/// browser step, or one before it, may have reached outside says to check that first, as the board does.
+/// One that never started ran no check either: it says so and why, as its hand-off's own line does. `bot`: the
 /// task owner's name; `lead`: who gets the result, left out when it's the owner itself.
 pub fn failed_line(title: &str, attempts: i64, why: Option<&str>, bot: Option<&str>, lead: Option<&str>) -> String {
     if let Some(check) = why.filter(|w| [autofix::BUSY_OUTWARD_FIX, crate::server::run_again::CHECK_FIRST].contains(w)) {
         return format!("Failed: \"{title}\". {check}");
+    }
+    if let Some(why) = why.and_then(|w| w.strip_prefix(crate::server::delegation::NOT_STARTED)) {
+        return crate::server::delegation::never_began_line(bot.unwrap_or("A bot"), title, why);
     }
     if !why.is_some_and(|w| autofix::classify("handoff", "error", w) == "quota") {
         return format!("Failed: \"{title}\" didn't pass its checks after {attempts} attempts. Retry it on the board.");
@@ -1442,6 +1446,29 @@ mod tests {
         for why in [None, Some("the CLI exited"), Some("kwant restarted twice while the hand-off ran"), Some("kwnt restarted twice while the hand-off ran"), Some("stream error: rate-limiting (HTTP 429)"), Some("Not logged in · Please run /login")] {
             assert_eq!(failed_line("Compare three venues", 2, why, Some("Researcher"), Some("Assistant")), today, "{why:?}");
         }
+    }
+
+    #[test]
+    fn a_task_that_never_started_says_so_and_why() {
+        // The reasons a hand-off ends with before its bot began. A bot's name in one doesn't make it a usage limit
+        let whys = [
+            "it waited for An's result, and An's task was failed",
+            "it waits for An's result, and An asked you something first. Answer An, then ask for it again",
+            "the task it waited for no longer exists. If you still need it, ask for it again",
+            "a bot it needed no longer exists",
+            "it waited for Usage limit reached's result, and Usage limit reached's task was failed",
+        ];
+        for why in whys {
+            let reason = format!("not started: {why}");
+            for lead in [Some("Assistant"), Some("Researcher"), None] {
+                let line = failed_line("Compare three venues", 0, Some(&reason), Some("Researcher"), lead);
+                assert_eq!(line, format!("Researcher didn't start “Compare three venues”: {why}."));
+            }
+            assert_eq!(failed_line("Compare three venues", 0, Some(&reason), None, None), format!("A bot didn't start “Compare three venues”: {why}."));
+        }
+        // Only at the start of the reason
+        let other = failed_line("Compare three venues", 1, Some("the server was not started: no port"), Some("Researcher"), None);
+        assert_eq!(other, "Failed: \"Compare three venues\" didn't pass its checks after 1 attempts. Retry it on the board.");
     }
 
     #[test]

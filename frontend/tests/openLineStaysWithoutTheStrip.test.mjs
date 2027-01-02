@@ -200,8 +200,8 @@ describe('in a real browser', { skip, concurrency: 3 }, () => {
     return [r.top + 2, r.bottom - 2].every((y) => e.contains(document.elementFromPoint(r.left + 20, y)));
   });
   /** A phone with a touch screen, its box tapped: the keyboard takes the lower part of the screen. */
-  const typing = async (t, width, height) => {
-    const page = await openApp({ newContext: (o) => browser.newContext({ ...o, hasTouch: true, isMobile: true }) }, built, { chat: 'art', width, height: 667, api: app(APPROVAL) });
+  const typing = async (t, width, height, api = app(APPROVAL), theme = 'dark') => {
+    const page = await openApp({ newContext: (o) => browser.newContext({ ...o, hasTouch: true, isMobile: true }) }, built, { chat: 'art', width, height: 667, api, theme });
     t.after(() => page.context().close());
     await page.locator('[data-needs-you-strip]').waitFor({ state: 'attached' });
     await look(page);
@@ -211,8 +211,7 @@ describe('in a real browser', { skip, concurrency: 3 }, () => {
     return page;
   };
 
-  // At 360x370 the card is taller than the room, with or without the line: Allow once is partly under the header.
-  for (const [width, height, button] of [[375, 400, 'Allow once'], [360, 370, 'Deny']])
+  for (const [width, height, button] of [[375, 400, 'Allow once'], [360, 400, 'Allow once'], [360, 370, 'Allow once']])
     test(`${width}x${height}, the phone’s keyboard is open: the line leaves its room to the card, and is back when it closes`, async (t) => {
       const page = await typing(t, width, height);
       const seen = await look(page);
@@ -269,6 +268,312 @@ describe('in a real browser', { skip, concurrency: 3 }, () => {
       for (const button of ['Allow once', 'Deny']) assert.ok(await pressable(page, button), `${button} can be pressed`);
       assert.ok(await readable(page, 'ls art/signs'), 'the command can be read');
     });
+
+  // always-this-session-says-what-it-is: what "Always allow" covers takes room in the card too.
+  for (const width of [667, 1440])
+    test(`${width} px wide: what "Always allow" covers is there from 460 px of height, and below that for a screen reader only`, async (t) => {
+      const page = await open(t, { width, height: 460, api: app(APPROVAL) });
+      const says = page.locator('[data-approval-card] [data-approval-always-line]');
+      for (const [height, drawn] of [[460, true], [459, false]]) {
+        await page.setViewportSize({ width, height });
+        await look(page);
+        assert.equal((await says.boundingBox()).height > 10, drawn, `${height} px high`);
+        assert.match(await page.locator('[data-approval-card]').ariaSnapshot(), /won’t ask again before running any command/);
+        for (const button of ['Allow once', 'Deny']) assert.ok(await pressable(page, button), `${button} can be pressed`);
+        assert.ok(await readable(page, 'ls art/signs'), 'the command can be read');
+      }
+    });
+
+  // a-short-line-in-low-wide-windows: with room beside, one row says it to the eye, and the command is still in view.
+  const GRANT = { grant: { kind: 'program', target: 'git push', label: 'running `git push`' } };
+  const ask = (details) => app({ ...APPROVAL, mine: [{ ...HERE, details: { ...HERE.details, ...details } }] });
+  const KINDS = {
+    'in this chat': [{}, 'in this chat', /won’t ask again before running any command/],
+    'for a bot': [GRANT, 'running git push', /GameArt won’t ask again before running git push/],
+    'for a team': [{ ...GRANT, grant_team: { id: 'studio', name: 'Roblox Studio' } }, 'running git push', /every bot in Roblox Studio won’t ask again before running git push/],
+  };
+  /** What the card says about "Always allow" to the eye, each with its number of rows, and all it says to a screen reader. */
+  const always = async (page) => {
+    const drawn = await page.locator('[data-approval-card] :is([data-approval-always-line], [data-approval-always-short])').evaluateAll((all) =>
+      all.filter((e) => e.checkVisibility() && e.getBoundingClientRect().height > 10).map((e) => [e.textContent, Math.floor(e.getBoundingClientRect().height / 16)]));
+    // The snapshot gives a command in mono a line of its own: as one text, as it is heard.
+    return { drawn, read: (await page.locator('[data-approval-card]').ariaSnapshot()).replace(/\"?\s*\n\s*- (?:code|text): \"?/g, ' ') };
+  };
+  for (const [kind, [details, what, long]] of Object.entries(KINDS)) {
+    for (const [width, height] of [[667, 345], [740, 360], [1280, 440]])
+      test(`${width}x${height}, "Always allow" ${kind}: one row says how long, and the buttons and the command are in view`, async (t) => {
+        // A phone's buttons are 44 px high: 8 px less for the command
+        const page = await open(t, { width, height, touch: width < 1000, api: ask(details) });
+        await look(page);
+        const { drawn, read } = await always(page);
+        assert.deepEqual(drawn, [[`Always allow: ${what}, until you take it back.`, 1]]);
+        assert.match(read, long);
+        assert.equal(read.split('Always allow: ').length, 2, 'a screen reader hears the long line only');
+        for (const button of ['Allow once', 'Deny', /^Always allow /]) assert.ok(await pressable(page, button), `${button} can be pressed`);
+        assert.ok(await readable(page, 'ls art/signs'), 'the command can be read');
+      });
+
+    test(`639x440, "Always allow" ${kind}: no line, a screen reader has it`, async (t) => {
+      const page = await open(t, { width: 639, height: 440, api: ask(details) });
+      await look(page);
+      const { drawn, read } = await always(page);
+      assert.deepEqual(drawn, []);
+      assert.match(read, long);
+    });
+
+    test(`guard: 667x460, "Always allow" ${kind}: the long line and only that`, async (t) => {
+      const page = await open(t, { width: 667, height: 460, api: ask(details) });
+      await look(page);
+      const { drawn } = await always(page);
+      assert.equal(drawn.length, 1);
+      assert.match(drawn[0][0], long);
+    });
+  }
+
+  // The Inbox's column makes the card 281 px wide on a laptop, narrower than any chat (Rigel's M1: "Always allow: in thi…").
+  for (const width of [1024, 1280])
+    for (const [kind, details, selector, says] of [
+      ['in this chat', {}, 'short', /^Always allow: in this chat, until you take it back\.$/],
+      ['for a bot', GRANT, 'line', /GameArt won’t ask again before running git push/],
+    ])
+      test(`${width}x440, the Inbox, "Always allow" ${kind}: its line is whole in the narrow card`, async (t) => {
+        const page = await open(t, { width, height: 440, api: ask(details) });
+        await page.locator('[data-needs-you-row]').click();
+        const card = page.locator('[data-section="needs"] [data-approval-card="a1"]');
+        await card.waitFor();
+        const seen = await card.evaluate((e) => {
+          const drawn = [...e.querySelectorAll('[data-approval-always-line], [data-approval-always-short]')].filter((l) => l.checkVisibility() && l.getBoundingClientRect().height > 10);
+          const cut = (l) => l.scrollWidth > l.clientWidth || l.scrollHeight > l.clientHeight + 1;
+          return { narrow: e.getBoundingClientRect().width < 300, lines: drawn.map((l) => ({ which: l.hasAttribute('data-approval-always-short') ? 'short' : 'line', text: l.textContent, cut: [l, ...l.children].filter((x) => getComputedStyle(x).display !== 'inline').some(cut) })) };
+        });
+        assert.ok(seen.narrow, 'as narrow as it is for people');
+        assert.deepEqual(seen.lines.map(({ which, cut }) => [which, cut]), [[selector, false]]);
+        assert.match(seen.lines[0].text, says);
+      });
+
+  test('667x345: a long command is cut in the short row, never how long it lasts', async (t) => {
+    const page = await open(t, { width: 667, height: 345, api: ask({ grant: { kind: 'prod_floor', target: 'spc_1:destructive', label: `deleting data in ${'the-shop-of-all-shops-'.repeat(6)}` } }) });
+    await look(page);
+    const seen = await page.locator('[data-approval-always-short]').evaluate((e) => {
+      const [what, until] = e.children, card = e.closest('[data-approval-card]').getBoundingClientRect(), end = until.getBoundingClientRect();
+      return { cut: what.scrollWidth > what.clientWidth, whole: until.scrollWidth <= until.clientWidth + 1 && end.right <= card.right && end.height < 20, until: until.textContent };
+    });
+    assert.deepEqual(seen, { cut: true, whole: true, until: ' until you take it back.' });
+  });
+
+  for (const width of [320, 360])
+    test(`${width}x400, the phone’s keyboard is open: a very long bot name shortens beside Deny, and Allow once can be pressed`, async (t) => {
+      const page = await typing(t, width, 400, ask({ ...GRANT, kwant_name: 'Find SEO Growth Opportunities' }));
+      await look(page);
+      for (const button of ['Allow once', 'Deny', 'Always allow for Find SEO Growth Opportunities']) assert.ok(await pressable(page, button), `${button} can be pressed`);
+      const row = await page.locator('[data-approval-deny-row] button').evaluateAll((all) => all.map((b) => ({ top: Math.round(b.getBoundingClientRect().top), whole: b.scrollWidth <= b.clientWidth + 1 })));
+      assert.equal(row[0].top, row[1].top, 'one row');
+      assert.ok(row[0].whole, 'Deny is whole');
+    });
+
+  // a-command-is-readable-above-the-keyboard: what "Allow once" would allow can be read beside it on a small phone too.
+  const ALL = ['Allow once', 'Deny', 'Always allow any command'];
+  const LONG = 'cp art/signs/open.png build/signs/open.png && cp art/signs/shut.png build/signs/shut.png && ls -la build/signs && rm -r art/old && cp art/map/north.png build/map/north.png && cp art/map/south.png build/map/south.png';
+  /** The command's box and the buttons under it. `half`: how far into a line the box ends, 0 to 1, when there is more to scroll to. */
+  const card = (page) => page.locator('.kw-chat-log [data-approval-card]').evaluate((e) => {
+    const px = (x, k) => Math.round(parseFloat(getComputedStyle(x)[k])), pre = e.querySelector('pre'), acts = e.querySelector('[data-approval-actions]');
+    const row = [...e.querySelectorAll('[data-approval-deny-row] button')].map((b) => b.getBoundingClientRect());
+    // What Deny has beyond its word and padding: Always allow is as wide as its label, so this is what the row has to spare.
+    const deny = e.querySelector('[data-approval-deny-row] button'), spare = deny.clientWidth - 2 * px(deny, 'paddingLeft') - deny.querySelector('span').getBoundingClientRect().width;
+    const more = pre.scrollHeight > pre.clientHeight + 1;
+    return {
+      spare, more, lines: (pre.clientHeight - px(pre, 'paddingTop')) / px(pre, 'lineHeight'), half: more ? (((pre.clientHeight - px(pre, 'paddingTop')) / px(pre, 'lineHeight')) % 1) : null, oneRow: Math.round(row[0].top) === Math.round(row[1].top),
+      low: Math.min(...[...acts.querySelectorAll('button')].map((b) => Math.round(b.getBoundingClientRect().height))), whole: [...acts.querySelectorAll('button')].every((b) => b.scrollWidth <= b.clientWidth + 1),
+      room: [px(e, 'marginBottom'), px(e, 'paddingBottom'), px(e, 'paddingLeft'), px(acts, 'marginTop'), px(pre, 'paddingTop'), px(e.querySelector('[data-approval-say-why]'), 'marginTop'), px(document.querySelector('[data-composer-float]'), 'paddingTop')],
+      sideways: document.documentElement.scrollWidth > innerWidth,
+    };
+  });
+  for (const width of [320, 360, 375])
+    for (const height of [400, 420])
+      test(`${width}x${height}, the phone’s keyboard is open: the command can be read and every button pressed`, async (t) => {
+        const page = await typing(t, width, height);
+        await look(page);
+        assert.ok(await readable(page, 'ls art/signs'), 'the command can be read');
+        for (const button of ALL) assert.ok(await pressable(page, button), `${button} can be pressed`);
+        const seen = await card(page);
+        assert.deepEqual([seen.oneRow, seen.low, seen.whole, seen.sideways], [true, 44, true, false]);
+        assert.ok(seen.spare >= 8, `the row has ${seen.spare} px to spare`);
+        const said = await page.locator('.kw-chat-log [data-approval-card]').ariaSnapshot();
+        for (const words of ['Approval needed', 'wants to run a command', 'ls art/signs', 'won’t ask again before running any command']) assert.equal(said.replace(/^- group .*$/m, '').split(words).length, 2, `a screen reader hears "${words}" once`);
+      });
+
+  for (const [width, height] of [[320, 400], [360, 400], [320, 420], [360, 440]])
+    test(`${width}x${height}, the phone’s keyboard is open: a long command shows its start, ends in the middle of a line and scrolls`, async (t) => {
+      const page = await typing(t, width, height, ask({ arguments: { command: LONG } }));
+      await look(page);
+      assert.ok(await readable(page, LONG), 'the box is in view from its first line to its end');
+      for (const button of ALL) assert.ok(await pressable(page, button), `${button} can be pressed`);
+      const seen = await card(page);
+      assert.ok(seen.more && seen.half > 0.3 && seen.half < 0.7, `a cut line says there is more: ${seen.half}`);
+      const end = await page.locator('.kw-chat-log [data-approval-card] pre').evaluate((e) => { e.scrollTop = 9999; return e.scrollTop + e.clientHeight >= e.scrollHeight - 1; });
+      assert.ok(end, 'its end can be reached');
+    });
+
+  /** Whether the lower end of the command's box is marked, read from a picture: its edge (beside the text, where no letter stands) and its arrow. */
+  const marked = async (page) => {
+    const pre = page.locator('.kw-chat-log [data-approval-card] pre'), box = await pre.boundingBox();
+    const shot = await page.screenshot({ clip: box });
+    return page.evaluate(async (src) => {
+      const img = new Image(); img.src = src; await img.decode();
+      const c = Object.assign(document.createElement('canvas'), { width: img.width, height: img.height }), g = c.getContext('2d');
+      g.drawImage(img, 0, 0);
+      const at = (x, y) => [...g.getImageData(x, y, 1, 1).data], plain = at(4, 8);
+      const other = (x, y) => Math.max(...at(x, y).map((v, i) => Math.abs(v - plain[i]))) > 40;
+      const up = [3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((d) => img.height - d);
+      return { edge: up.some((y) => other(4, y)), arrow: up.some((y) => other(img.width - 15, y) && !other(img.width - 4, y)) };
+    }, `data:image/png;base64,${shot.toString('base64')}`);
+  };
+  // A blank line at the cut leaves nothing to see there: the box looked whole, and what came after it was the part that mattered.
+  for (const [width, height, before, theme] of [[360, 400, 2, 'dark'], [320, 420, 3, 'light'], [360, 440, 4, 'dark']])
+    test(`${width}x${height}, ${theme}, the phone’s keyboard is open: a command with a blank line at the cut says there is more, until its end`, async (t) => {
+      const command = [...['cd art/signs', 'git status', 'git diff', 'git log'].slice(0, before), '', 'rm -rf build/old', 'ls'].join('\n');
+      const page = await typing(t, width, height, ask({ arguments: { command } }), theme);
+      await look(page);
+      assert.deepEqual(await marked(page), { edge: true, arrow: true });
+      await page.locator('.kw-chat-log [data-approval-card] pre').evaluate((e) => { e.scrollTop = 9999; return new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); });
+      assert.deepEqual(await marked(page), { edge: false, arrow: false }, 'at its end there is no more');
+    });
+
+  test('guard: 360x400, the phone’s keyboard is open: a command that fits has no mark', async (t) => {
+    const page = await typing(t, 360, 400);
+    await look(page);
+    assert.deepEqual(await marked(page), { edge: false, arrow: false });
+  });
+
+  // a-command-is-readable-at-460-too: taller windows were worse off than low ones, the command stood up to 77 px under the header.
+  const HUGE = [LONG, LONG, LONG].join(' && ');
+  /** What the person can read and press now, and how much of the command's box is in view. */
+  const usable = async (page, command, where) => {
+    await look(page);
+    assert.ok(await readable(page, command), `${where}: the command is in view from its first line`);
+    for (const button of ALL) assert.ok(await pressable(page, button), `${where}: ${button} can be pressed`);
+    const seen = await card(page);
+    assert.deepEqual([seen.low, seen.whole, seen.sideways], [44, true, false], where);
+    return seen;
+  };
+  for (const width of [320, 360, 390])
+    test(`${width} px wide, 460 to 540 px high, the phone’s keyboard is open: the command can be read, every button pressed, and one row says how long "Always allow" lasts`, async (t) => {
+      const page = await typing(t, width, 460);
+      for (const height of [460, 480, 500, 520, 540]) {
+        await page.setViewportSize({ width, height });
+        const seen = await usable(page, 'ls art/signs', `${height} px high`);
+        assert.ok(seen.oneRow && seen.spare >= 8, `${height} px high: Deny and Always allow share their row`);
+        const { drawn, read } = await always(page);
+        assert.deepEqual(drawn, [['Always allow: in this chat, until you take it back.', 1]]);
+        for (const words of ['ls art/signs', 'won’t ask again before running any command']) assert.equal(read.replace(/^- group .*$/m, '').split(words).length, 2, `a screen reader hears "${words}" once`);
+      }
+    });
+
+  for (const width of [320, 360, 390])
+    test(`${width} px wide, the phone’s keyboard is open: a very long command starts in view on both sides of every limit, and says there is more`, async (t) => {
+      const page = await typing(t, width, 459, ask({ arguments: { command: HUGE } }));
+      for (const height of [459, 460, 500, 540, 599, 600, 640, 760]) {
+        await page.setViewportSize({ width, height });
+        const seen = await usable(page, HUGE, `${height} px high`);
+        assert.ok(seen.more && seen.lines > 4, `${height} px high: ${seen.lines} lines at once`);
+        assert.deepEqual(await marked(page), { edge: true, arrow: true }, `${height} px high`);
+        assert.ok(height > 700 || (seen.half > 0.3 && seen.half < 0.7), `${height} px high: ends in the middle of a line, ${seen.half}`);
+      }
+    });
+
+  // Mira: "Always allow" for a named permission lasts, so the row must say what it is for. It read "running `g…`" at 320 px.
+  const named = (target) => ({ grant: { kind: 'program', target, label: `running \`${target}\`` } });
+  for (const [width, target, command, theme] of [
+    [320, 'git push', 'git push origin signs', 'dark'], [360, 'git push', 'git push origin signs', 'light'], [320, 'git push', HUGE, 'dark'],
+    [320, 'docker compose up', HUGE, 'light'], [412, 'docker compose up', 'docker compose up -d', 'dark'],
+  ])
+    test(`${width} px wide, ${theme}, 460 and 599 px high, the phone’s keyboard is open: "${target}" and how long it lasts are whole in the short row, over a ${command === HUGE ? 'very long' : 'short'} command`, async (t) => {
+      const page = await typing(t, width, 460, ask({ arguments: { command }, ...named(target) }), theme);
+      for (const height of [460, 599]) {
+        await page.setViewportSize({ width, height });
+        await look(page);
+        const { drawn } = await always(page);
+        assert.equal(drawn.length, 1, 'only the short row is drawn');
+        assert.equal(drawn[0][0], `Always allow: running ${target}, until you take it back.`);
+        const seen = await page.locator('[data-approval-always-short]').evaluate((e) => {
+          const row = e.getBoundingClientRect(), [what, until] = e.children, word = document.createRange();
+          word.setStart(until.firstChild, 1); word.setEnd(until.firstChild, until.textContent.length); // from its "u": no space before it on row two
+          const end = word.getBoundingClientRect();
+          return { cut: [what, until].some((x) => x.scrollWidth > x.clientWidth), inside: end.right <= row.right + 0.5 && end.height < 20, second: end.top > row.top + 8, left: Math.round(end.left - row.left), rows: Math.round(row.height / 16) };
+        });
+        assert.deepEqual([seen.cut, seen.inside], [false, true], `${height} px high: nothing is cut`);
+        assert.ok(seen.second ? seen.rows === 2 && seen.left === 0 : seen.rows === 1, `${height} px high: ${JSON.stringify(seen)}`);
+        assert.ok(await readable(page, command), `${height} px high: the command is in view from its first line`);
+        for (const button of ['Allow once', 'Deny', 'Always allow for GameArt']) assert.ok(await pressable(page, button), `${height} px high: ${button} can be pressed`);
+        if (command === HUGE) assert.deepEqual(await marked(page), { edge: true, arrow: true }, `${height} px high`);
+      }
+    });
+
+  test('320x460, the phone’s keyboard is open: a permission longer than a whole row is cut, never how long it lasts', async (t) => {
+    const page = await typing(t, 320, 460, ask({ arguments: { command: HUGE }, grant: { kind: 'prod_floor', target: 'spc_1:destructive', label: `deleting data in ${'the-shop-of-all-shops-'.repeat(6)}` } }));
+    await look(page);
+    const seen = await page.locator('[data-approval-always-short]').evaluate((e) => {
+      const [what, until] = e.children, row = e.getBoundingClientRect();
+      return { cut: what.scrollWidth > what.clientWidth, inside: what.getBoundingClientRect().right <= row.right + 0.5, whole: until.scrollWidth <= until.clientWidth, height: row.height };
+    });
+    assert.deepEqual(seen, { cut: true, inside: true, whole: true, height: 32 });
+    assert.ok(await readable(page, HUGE), 'the command is in view from its first line');
+  });
+
+  for (const [narrow, wide, height] of [[343, 344, 500], [389, 390, 600]])
+    test(`${narrow} and ${wide} px wide, ${height} px high, the phone’s keyboard is open: a very long command starts in view`, async (t) => {
+      const page = await typing(t, narrow, height, ask({ arguments: { command: HUGE } }));
+      for (const width of [narrow, wide]) {
+        await page.setViewportSize({ width, height });
+        await usable(page, HUGE, `${width} px wide`);
+      }
+    });
+
+  for (const width of [320, 360, 390])
+    test(`guard: ${width}x600, the phone’s keyboard is open: the card has the room it had, and the long line`, async (t) => {
+      const page = await typing(t, width, 600);
+      await usable(page, 'ls art/signs', '600 px high');
+      assert.deepEqual((await card(page)).room, [12, 12, 12, 12, 8, 0, 24]);
+      assert.match((await always(page)).drawn[0][0], /won’t ask again before running any command/);
+    });
+
+  test('guard: a tall phone, and a window 640 px wide: a long command has the box it had', async (t) => {
+    const page = await open(t, { width: 390, height: 844, touch: true, api: ask({ arguments: { command: [HUGE, HUGE].join(' && ') } }) });
+    for (const [width, height] of [[360, 761], [390, 844], [640, 500], [640, 700]]) {
+      await page.setViewportSize({ width, height });
+      await look(page);
+      const box = await page.locator('.kw-chat-log [data-approval-card] pre').evaluate((e) => { const s = getComputedStyle(e); return [e.offsetHeight, s.paddingTop, s.backgroundImage]; });
+      assert.deepEqual(box, [240, '8px', 'none'], `${width}x${height}`);
+    }
+  });
+
+  for (const [width, height] of [[667, 345], [740, 440]])
+    test(`${width}x${height}, a very long bot name: its button is cut, not the command`, async (t) => {
+      const name = 'Find SEO Growth Opportunities for the Whole Shop';
+      const page = await open(t, { width, height, touch: true, api: ask({ ...GRANT, kwant_name: name }) });
+      await look(page);
+      assert.ok(await readable(page, 'ls art/signs'), 'the command can be read');
+      for (const button of ['Allow once', 'Deny', `Always allow for ${name}`]) assert.ok(await pressable(page, button), `${button} can be pressed`);
+      assert.ok((await card(page)).oneRow, 'one row');
+    });
+
+  for (const [width, height] of [[667, 345], [1280, 440]])
+    test(`guard: ${width}x${height}, an ordinary bot name is whole on its button, in the one row`, async (t) => {
+      const page = await open(t, { width, height, touch: width < 1000, api: ask({ ...GRANT, kwant_name: 'GameLead' }) });
+      await look(page);
+      const label = await page.locator('.kw-chat-log [data-approval-always-bot] span').evaluate((e) => [e.textContent, e.scrollWidth <= e.clientWidth + 1]);
+      assert.deepEqual(label, ['Always allow for GameLead', true]);
+      assert.ok((await card(page)).oneRow, 'one row');
+      assert.ok(await readable(page, 'ls art/signs'), 'the command can be read');
+    });
+
+  test('1280x800, the Inbox: a team’s long line keeps the command at its end', async (t) => {
+    const page = await open(t, { width: 1280, height: 800, api: ask({ grant: { kind: 'program', target: 'kubectl rollout restart deploy', label: 'running `kubectl rollout restart deploy`' }, grant_team: { id: 'studio', name: 'Find SEO Growth Opportunities' } }) });
+    await page.locator('[data-needs-you-row]').click();
+    const line = page.locator('[data-section="needs"] [data-approval-card="a1"] [data-approval-always-line]');
+    await line.waitFor();
+    assert.deepEqual(await line.evaluate((e) => [e.textContent.endsWith('kubectl rollout restart deploy.'), e.scrollHeight > e.clientHeight + 1]), [true, false]);
+  });
 
   test('focus on the line’s Open goes to the box when the window gets low and the line goes', async (t) => {
     const page = await open(t, { width: 740, height: 400, api: app(APPROVAL) });

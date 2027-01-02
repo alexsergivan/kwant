@@ -338,7 +338,7 @@ const RepoGroup: React.FC<{ space: string; repo: WorktreeRepo; home: string | nu
           line="Bots then work side by side without touching each other’s files. kwant cleans build output an hour after a task finishes."
           data="empty"
         >
-          <button type="button" onClick={(e) => onNew(e.currentTarget)} className={`kw-btn-primary mt-3 ${ring}`} data-wt-empty-new>
+          <button type="button" onClick={(e) => onNew(e.currentTarget)} className="kw-btn-primary mt-3" data-wt-empty-new>
             <Plus size={14} aria-hidden="true" /> New worktree
           </button>
         </EmptyTerm>
@@ -634,8 +634,9 @@ const EmptyTerm: React.FC<{ out: string; title: string; line: string; data: stri
 // ---------------------------------------------------------------------------
 // Dialogs: a centred 520 px box on desktop, a bottom sheet on the phone. Focus is trapped; Esc closes.
 
-export const Dialog: React.FC<{ role: 'dialog' | 'alertdialog'; labelledBy: string; describedBy?: string; phone: boolean; onClose: () => void; busy?: boolean; children: React.ReactNode; data: string }> = ({ role, labelledBy, describedBy, phone, onClose, busy, children, data }) => {
-  const box = useRef<HTMLDivElement>(null);
+export const Dialog: React.FC<{ role: 'dialog' | 'alertdialog'; labelledBy: string; describedBy?: string; phone: boolean; onClose: () => void; busy?: boolean; children: React.ReactNode; data: string; /** For a sheet that slides down (useSheetSlide). */ boxRef?: React.RefObject<HTMLDivElement | null> }> = ({ role, labelledBy, describedBy, phone, onClose, busy, children, data, boxRef }) => {
+  const own = useRef<HTMLDivElement>(null);
+  const box = boxRef ?? own;
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Escape') {
       e.stopPropagation();
@@ -895,7 +896,7 @@ const CreateDialog: React.FC<{
           <button type="button" onClick={onClose} disabled={saving} className={`kw-btn-ghost ${ring}`}>
             Cancel
           </button>
-          <button type="submit" disabled={!ok} className={`kw-btn-primary ${ring}`} data-wt-create>
+          <button type="submit" disabled={!ok} className="kw-btn-primary" data-wt-create>
             {saving ? (
               <>
                 <Loader2 size={14} className="motion-safe:animate-spin" aria-hidden="true" /> Creating…

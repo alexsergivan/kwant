@@ -127,7 +127,7 @@ async fn an_always_allow_doesnt_cover_it() {
     env.state.db.set_kwant_approvals(&env.a, "ask").await.unwrap();
     let calls = [("Write", json!({"file_path": ".claude/settings.json", "content": "{}"})), ("Bash", json!({"command": "mkdir .claude"}))];
     for (tool, input) in calls {
-        // Answered with "Always this session": that call runs, and the next one asks again
+        // Answered with "Always allow": that call runs, and the next one asks again
         for _ in 0..2 {
             let (ran, card) = asked(&env, &folder, tool, input.clone(), ApprovalDecision::AlwaysAllowSession).await;
             assert!(ran && card.is_some(), "{tool}");

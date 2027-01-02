@@ -4396,7 +4396,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         data-composer-float={chatHidden ? 'over-panel' : 'stream'}
         className={`kw-composer-float absolute inset-x-0 bottom-0 z-40 pointer-events-none [&>*]:pointer-events-auto px-3 ${phone ? 'pt-6 pb-[max(0.5rem,env(safe-area-inset-bottom))]' : 'pt-6 pb-[max(0.75rem,env(safe-area-inset-bottom))]'} sm:px-6 sm:pb-4${
           chatHidden ? ' kw-composer-over' : ''
-        }`}
+        }${kbd && pendingApprovals.length ? ' low-phone:!pt-3' : ''}`}
       >
         {/* Suggested prompts for who is in this chat: one swipeable row on phones */}
         {/* O2 §6: hidden while nothing can run, instead of shown disabled. composer-diet c: and while a reply streams */}

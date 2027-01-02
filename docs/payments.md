@@ -6,9 +6,9 @@ sending, deleting, publishing and signing in run without asking, but payments st
 same will hold at every Flight School tier.
 
 - "Ask only when risky" saying a payment is safe doesn't skip the card.
-- "Always this session" for the tool (e.g. all `Bash`) doesn't skip it.
-- "Always this session" on a payment's own card allows that one call; nothing is remembered,
-  and the next payment asks again.
+- An Always allow given before, for a program, an app's tool or any command in a chat, doesn't skip it.
+- A payment's own card has no Always allow. Allowing it covers that one call; nothing is
+  remembered, and the next payment asks again.
 - No setting turns this off. It costs the occasional card for something that wasn't a payment.
 - A card the person allowed after its turn ended (late Allow) runs that exact call once, as for
   any card.
@@ -17,8 +17,8 @@ The check is `src/mcp/payment_floor.rs`, a pure function of the tool's name, its
 for kwnt's own browser, the address the browser itself reports. Nothing the bot writes, no
 "Ask only when risky" verdict and no task field can mark a call as "not a payment". The card's
 `details.payment_reason` says why it asked. It runs in `BrokerApprover` (claude's tools and
-every MCP tool, through claude's permission prompt and the MCP gateway), in
-`SelfToolsApprover` (kwnt's own `browser_act`), and for API drivers' `execute_shell`.
+every MCP tool, through claude's permission prompt and the MCP gateway) and in
+`SelfToolsApprover` (kwnt's own `browser_act`).
 
 The same `browser_act` check keeps what a click hits, payment or not, for the card and the push
 (approval-click-details): `details.click_label` is the label of the element the click really
@@ -100,7 +100,7 @@ vila-zlatica.example/booking`. Telegram never shows either.
   pay-type label, or one that types (`type`, `fill`, `input`, …) a card number.
 - A remote shell tool (`bash`, `shell`, `exec`, `command`…) whose `command` is a payment below.
 
-**Shell commands** (claude's `Bash`, API drivers' `execute_shell`, MCP shell tools):
+**Shell commands** (claude's `Bash`, MCP shell tools):
 
 - A request that writes (`-X POST/PUT/PATCH/DELETE`, `-d`, `--data*`, `--json`, `-F`, `--form`,
   wget `--post-*`, httpie's method word, or code calling `.post(`) to a payment host:
@@ -135,8 +135,10 @@ rules in `payment_floor::page_reason`), so the bot's own words never decide:
   label: the bot wrote "order", the button is "Place order".
 - A button on a page with card fields: a card number or CVC field (`autocomplete="cc-number"`,
   `cc-csc`, `cc-exp`, or a name/id/placeholder like `cardnumber`, `cvc`, `cvv`), in open shadow
-  roots and same-origin frames too, or a payment provider's card frame (`js.stripe.com`,
-  Braintree, Adyen, Square, PayPal, … or a frame titled like "Secure card payment input frame").
+  roots and same-origin frames, objects and embeds too, or a payment provider's card frame
+  (`js.stripe.com`, Braintree, Adyen, Square, PayPal, … or a frame titled like "Secure card payment
+  input frame"). A frame goes by the address it was given and, when a field fits in it, by the one
+  it shows now.
   "Continue", "Next", "Finish" and "Submit" ask there; buttons starting "Cancel", "Back", "Edit",
   "Apply", "Add", … and clicks into the fields don't.
 - A submit button whose form posts to a checkout address (`action` or `formaction`).

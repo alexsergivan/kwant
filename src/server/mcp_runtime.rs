@@ -283,10 +283,10 @@ impl TurnSteps {
 const TURN_STEPS_CAP: usize = 200;
 
 /// The step a call is: the bot, its tool and its target (the command, the file, the address),
-/// else all of its arguments. Always all of them for an app's tool that runs other actions: a
-/// `path` beside them says nothing about what runs.
+/// else all of its arguments. Always all of them for a tool that runs other actions or starts
+/// helpers: a `path` beside them says nothing about what runs.
 fn step_key(req: &ToolApprovalRequest) -> String {
-    let runs_others = mcp::app_actions::covers(&req.server, &req.tool, &req.arguments) != Covers::Tool;
+    let runs_others = covers_of(req) != Covers::Tool;
     let target = ["command", "file_path", "notebook_path", "path", "url"]
         .iter()
         .filter(|_| !runs_others)
@@ -294,6 +294,14 @@ fn step_key(req: &ToolApprovalRequest) -> String {
         .map(str::to_string)
         .unwrap_or_else(|| req.arguments.to_string());
     format!("{}\u{1f}{}\u{1f}{}", req.kwant_id, req.tool_name, target)
+}
+
+/// What an "Always allow" on this call may stand for.
+fn covers_of(req: &ToolApprovalRequest) -> Covers {
+    match &req.builtin {
+        Some(_) => mcp::app_actions::covers_builtin(&req.tool),
+        None => mcp::app_actions::covers(&req.server, &req.tool, &req.arguments),
+    }
 }
 
 fn held_cards() -> &'static std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Notify>>> {
@@ -398,6 +406,11 @@ impl ToolApprover for BrokerApprover {
         // A push in a Dev mode space waits for its pre-push card, which only the question makes
         super::dev::prepush::call_has_push(&req.server, &req.tool, &req.arguments, cwd)
             && super::dev::floor::ctx_for_kwant(&self.db, &req.kwant_id, None).await.is_some()
+    }
+
+    /// The person already said no to a call like this in this chat (27b).
+    async fn refuses(&self, req: &ToolApprovalRequest) -> bool {
+        self.broker.declined.check(&req.kwant_id, &self.conversation, &mcp::declined::families(req)).is_some()
     }
 
     async fn decide_granted(&self, req: ToolApprovalRequest, grant: &mcp::PrepushGrant) -> ApprovalOutcome {
@@ -581,6 +594,14 @@ impl BrokerApprover {
         }
     }
 
+    /// Whether an "Always allow" given in this conversation covers this call.
+    async fn answered_here(&self, req: &ToolApprovalRequest) -> bool {
+        match &req.builtin {
+            Some(_) => self.broker.is_builtin_allowed(&req.kwant_id, &self.conversation, &req.tool_name).await,
+            None => self.broker.is_allowed_for_session(&req.kwant_id, &self.conversation, &req.tool_name).await,
+        }
+    }
+
     /// [`ToolApprover::decide`], with the ledger's decision class and the card's id.
     async fn classified(&self, req: ToolApprovalRequest) -> (ApprovalOutcome, &'static str, Option<String>) {
         // Approvals the person switched off: run, and keep a record of what ran. A setting that
@@ -705,16 +726,25 @@ impl BrokerApprover {
         }
         // What an "Always allow" here may stand for: an app's tool that runs other actions is
         // never kept by its name alone, and the card says when nothing may be kept
-        let covers = match &req.builtin {
-            Some(_) => Covers::Tool,
-            None => mcp::app_actions::covers(&req.server, &req.tool, &req.arguments),
-        };
+        let covers = covers_of(&req);
+        // One answer for every tool that writes files. The card says so, for its words and for
+        // what is kept: an app or a card from before this knows only the tool's own answer
+        let any_file = req.builtin.is_some() && mcp::builtin_tools::WRITE_TOOLS.contains(&req.tool.as_str()) && bot_wide.is_none() && settings.is_none();
+        if any_file {
+            details["always_covers"] = json!(ANY_FILE_CARD);
+        }
         if let Some(why) = covers.asks_every_time() {
             details["asks_every_time"] = json!(why);
         }
         // The card names the app actions, not the tool that runs them
         if let Covers::Actions(actions) = &covers {
             details["app_actions"] = json!(actions.iter().map(|a| mcp::app_actions::action_words(a)).collect::<Vec<_>>());
+        }
+        // What the helpers are for, masked like the step that starts them
+        if covers == Covers::Helpers {
+            if let Some(words) = crate::drivers::activity::helpers_for(&req.arguments) {
+                details["helpers_for"] = json!(super::activity::masked(&req.turn_id, words));
+            }
         }
         // 0.12.14: a production step's own Always allow (this bot, this space, this floor kind).
         // Never with a payment, a tier, a lock, or in a strict or customer turn: those stay once
@@ -807,7 +837,8 @@ impl BrokerApprover {
         } else if settings.is_some() {
             tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, "changes a bot's tool settings: asking whatever the approvals say");
         } else if covers != Covers::Tool {
-            // An app's tool that runs other actions: every one it names must be covered
+            // An app's tool that runs other actions: every one it names must be covered. Several
+            // helpers are never covered
             if let Covers::Actions(actions) = &covers {
                 let here = (!self.always_ask).then_some(self.conversation.as_str());
                 let wide = !forced && !strict && !every_call(&req.turn_id);
@@ -816,7 +847,7 @@ impl BrokerApprover {
                     return (ApprovalOutcome::Allowed, "allowed", None);
                 }
             }
-        } else if !off && !self.always_ask && self.broker.is_allowed_for_session(&req.kwant_id, &self.conversation, &req.tool_name).await {
+        } else if !off && !self.always_ask && self.answered_here(&req).await {
             return (ApprovalOutcome::Allowed, "allowed", None);
         } else if let Some(key) = bot_wide.as_ref() {
             // lighter-approvals: the person chose "Always allow" for this host, program or app
@@ -832,9 +863,10 @@ impl BrokerApprover {
             }
             return (ApprovalOutcome::Allowed, "auto_allowed", None);
         }
-        // lighter-approvals: the person already allowed this step on a card in this turn
+        // lighter-approvals: the person already allowed this step on a card in this turn. Starting
+        // several helpers again uses more of the plan again, so that asks again
         let step = (!forced).then(|| step_key(&req));
-        if let Some(step) = &step {
+        if let Some(step) = step.as_ref().filter(|_| covers != Covers::Helpers) {
             if self.steps.lock().unwrap_or_else(|e| e.into_inner()).allowed.contains(step) {
                 tracing::info!(kwant = %req.kwant_id, tool = %req.tool_name, "ran without a card: allowed earlier in this turn");
                 return (ApprovalOutcome::Allowed, "approved", None);
@@ -933,7 +965,9 @@ impl BrokerApprover {
                     }
                     None => {
                         // Nothing to keep: it allows this one call
-                        if let Some(name) = covers.kept_as(&req.tool_name) {
+                        if any_file {
+                            self.broker.allow_any_file(&req.kwant_id, &self.conversation).await;
+                        } else if let Some(name) = covers.kept_as(&req.tool_name) {
                             self.broker.allow_for_session(&req.kwant_id, &self.conversation, &name).await;
                         }
                     }
@@ -1261,7 +1295,10 @@ pub async fn resume_late_approval(state: &AppState, ticket_id: &str, decision: A
                 grant_saved = Some(save_card_grant(state, &kwant.id, &key, &approval.tool_name, &details).await);
             }
             None if details.get("prod_floor").is_none() => {
-                if let Some(name) = mcp::app_actions::covers_card(&approval.tool_name, &details).kept_as(&approval.tool_name) {
+                // Only what its card said: one from before "any file" keeps its own tool's answer
+                if details["always_covers"] == ANY_FILE_CARD {
+                    state.broker.allow_any_file(&kwant.id, &conversation).await;
+                } else if let Some(name) = mcp::app_actions::covers_card(&approval.tool_name, &details).kept_as(&approval.tool_name) {
                     state.broker.allow_for_session(&kwant.id, &conversation, &name).await;
                 }
             }
@@ -1321,6 +1358,10 @@ pub(crate) async fn save_card_grant(state: &AppState, kwant_id: &str, key: &crat
     }
     saved
 }
+
+/// `details.always_covers` of a card whose "Always allow" is one answer for every tool of claude's
+/// that writes files ([`mcp::builtin_tools::ANY_FILE`]).
+const ANY_FILE_CARD: &str = "any_file";
 
 /// Whether a card's "always allow" covers its one call whatever it offers: a payment, a lock or a
 /// door, and a change to a bot's tool settings.
@@ -1594,6 +1635,11 @@ impl ToolApprover for RehearseApprover {
     async fn tier_gate(&self, req: &ToolApprovalRequest) -> Option<String> {
         mcp::builtin_tools::SUBAGENT_TOOLS.contains(&req.tool_name.as_str()).then(|| "a replay starts no subagents".into())
     }
+
+    /// Everything but a read in the scratch folder. A write there goes to the question too, which allows it.
+    async fn refuses(&self, req: &ToolApprovalRequest) -> bool {
+        !(plain_read(req) && req.builtin.as_ref().is_some_and(|b| !b.outside_folder))
+    }
 }
 
 /// Puts the pre-push card (B2) in front of `inner` for MCP calls that write to a GitHub branch
@@ -1627,6 +1673,10 @@ impl ToolApprover for PrepushApprover {
 
     async fn always_asks(&self, req: &ToolApprovalRequest) -> bool {
         self.inner.always_asks(req).await
+    }
+
+    async fn refuses(&self, req: &ToolApprovalRequest) -> bool {
+        self.inner.refuses(req).await
     }
 
     async fn prepush_gate(&self, req: &ToolApprovalRequest) -> Result<mcp::PrepushPass, String> {
@@ -2184,9 +2234,10 @@ pub async fn permission_endpoint(
 }
 
 /// Whether kwnt has a question about the call in this PreToolUse payload
-/// ([`ToolApprover::always_asks`]). kwnt's own tools check theirs themselves. A server that isn't the
-/// turn's asks too: the question refuses it. A call that only looks ([`mcp::builtin_tools::only_looks`])
-/// has no question, except in an [`every_call`] turn.
+/// ([`ToolApprover::always_asks`]), or would refuse it without asking anyone ([`ToolApprover::refuses`]
+/// and linked folders). kwnt's own tools check theirs themselves. A server that isn't the turn's asks
+/// too: the question refuses it. A call that only looks ([`mcp::builtin_tools::only_looks`]) has no
+/// question, except in an [`every_call`] turn.
 async fn kwnt_asks_about(session: &PermissionSession, msg: &Value, data_dir: &FsPath) -> bool {
     let name = msg["tool_name"].as_str().unwrap_or("");
     let (server, tool, builtin) = match mcp::split_tool_name(name) {
@@ -2195,20 +2246,25 @@ async fn kwnt_asks_about(session: &PermissionSession, msg: &Value, data_dir: &Fs
         _ if name.starts_with("mcp__") => return true,
         _ => {
             let folder = mcp::builtin_tools::canonical_folder(session.cwd.as_deref());
-            let looks = {
+            let look = {
                 let (tool, input, folder, linked, data_dir) =
                     (name.to_string(), msg["tool_input"].clone(), folder.clone(), session.linked.clone(), data_dir.to_path_buf());
-                tokio::task::spawn_blocking(move || mcp::builtin_tools::only_looks(&tool, &input, folder.as_deref(), &linked, &data_dir)).await
+                tokio::task::spawn_blocking(move || mcp::builtin_tools::hook_look(&tool, &input, folder.as_deref(), &linked, &data_dir)).await
             };
-            if looks.unwrap_or(false) && !every_call(&session.turn_id) {
+            let Ok(look) = look else { return true };
+            if look.linked_refused {
+                return true;
+            }
+            if look.unasked && !every_call(&session.turn_id) {
                 return false;
             }
             let cwd = folder.or_else(|| session.cwd.clone()).map(|f| f.display().to_string());
-            ("", name, Some(mcp::BuiltinCall { cwd, outside_folder: false }))
+            ("", name, Some(mcp::BuiltinCall { cwd, outside_folder: look.outside_folder }))
         }
     };
     let req = noted_request(session, name, server, tool, &msg["tool_input"], builtin);
-    session.ctx.approver.always_asks(&req).await
+    let approver = &session.ctx.approver;
+    approver.always_asks(&req).await || approver.refuses(&req).await
 }
 
 /// 26h D3: the largest hook payload kwnt reads. A claude PostToolUse for an MCP tool carries the
@@ -2219,8 +2275,8 @@ pub const HOOK_BODY_LIMIT: usize = 64 * 1024 * 1024;
 /// `POST /api/mcp/permission/:token/hook`: claude's PreToolUse, PostToolUse and
 /// PostToolUseFailure hooks for this turn's built-in tools ([`mcp::cli_hooks`]). Answers a
 /// PreToolUse deny when the same call already failed 3 times the same way, and nothing otherwise
-/// (204). A PreToolUse for a call kwnt always asks about is answered `ask` ([`kwnt_asks_about`]), never
-/// `allow`. An unknown token is a 404, which the hook takes for no answer ([`mcp::cli_hooks`]).
+/// (204). A PreToolUse for a call kwnt always asks about or refuses is answered `ask`
+/// ([`kwnt_asks_about`]), never `allow`. An unknown token is a 404, which the hook takes for no answer ([`mcp::cli_hooks`]).
 /// 26h D3: a PostToolUse for one of the bot's MCP tools saves the files in its result in the
 /// turn's chat ([`mcp::media::finish_claude`]) and answers the text the model reads instead.
 /// A command that would start outside the bot's own folder is denied too ([`mcp::own_folder`]).

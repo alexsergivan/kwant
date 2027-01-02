@@ -523,29 +523,38 @@ fn at_least(version: &str, least: [u64; 3]) -> bool {
     parts.is_some_and(|p| p.len() == 3 && p[..] >= least[..])
 }
 
-/// Whether the Claude Code at `bin` renews a server's header through a helper. The version is asked
-/// once per installed file, as this runs when a turn starts; one that doesn't answer is a no.
+/// The first codex kwnt gives a permission profile ([`super::codex_folder`]). 0.130 can't build one
+/// on `:workspace` and would run with no folder to write in.
+const CODEX_PROFILES: [u64; 3] = [0, 138, 0];
+
+/// Whether the Claude Code at `bin` renews a server's header through a helper. One that doesn't
+/// answer is a no.
 pub async fn claude_takes_header_helper(bin: &str) -> bool {
-    type Seen = std::collections::HashMap<std::path::PathBuf, (Option<std::time::SystemTime>, u64, bool)>;
+    installed_version(bin).await.is_some_and(|v| at_least(&v, CLAUDE_HEADER_HELPER))
+}
+
+/// Whether the codex at `bin` takes a permission profile. Only one that says it is older doesn't.
+pub async fn codex_takes_profiles(bin: &str) -> bool {
+    installed_version(bin).await.is_none_or(|v| at_least(&v, CODEX_PROFILES))
+}
+
+/// The version of the CLI at `bin`, asked once per installed file, as this runs when a turn starts.
+async fn installed_version(bin: &str) -> Option<String> {
+    type Seen = std::collections::HashMap<std::path::PathBuf, (Option<std::time::SystemTime>, u64, String)>;
     static SEEN: std::sync::OnceLock<std::sync::Mutex<Seen>> = std::sync::OnceLock::new();
     let seen = || SEEN.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
     // The link's target: an update puts a new file there
     let file = std::fs::canonicalize(bin).unwrap_or_else(|_| bin.into());
-    let Ok(meta) = std::fs::metadata(&file) else {
-        return false;
-    };
+    let meta = std::fs::metadata(&file).ok()?;
     let (changed, len) = (meta.modified().ok(), meta.len());
-    if let Some((c, l, takes)) = seen().get(&file).copied() {
+    if let Some((c, l, version)) = seen().get(&file).cloned() {
         if (c, l) == (changed, len) {
-            return takes;
+            return Some(version);
         }
     }
-    let Ok(Some(version)) = tokio::time::timeout(PROBE_TIMEOUT, version_of(bin)).await else {
-        return false;
-    };
-    let takes = at_least(&version, CLAUDE_HEADER_HELPER);
-    seen().insert(file, (changed, len, takes));
-    takes
+    let version = tokio::time::timeout(PROBE_TIMEOUT, version_of(bin)).await.ok()??;
+    seen().insert(file, (changed, len, version.clone()));
+    Some(version)
 }
 
 /// First non-empty line of a failed command, redacted, for the reason shown.
@@ -1523,6 +1532,19 @@ mod tests {
             ("", false),
         ] {
             assert_eq!(at_least(version, CLAUDE_HEADER_HELPER), yes, "{version}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn only_a_codex_that_says_it_is_older_gets_no_profile() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        for (i, (says, yes)) in [("codex-cli 0.162.1", true), ("codex-cli 0.138.0", true), ("codex-cli 0.130.0", false), ("", true)].iter().enumerate() {
+            let bin = dir.path().join(format!("codex{i}"));
+            std::fs::write(&bin, format!("#!/bin/sh\necho '{says}'\n")).unwrap();
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(codex_takes_profiles(bin.to_str().unwrap()).await, *yes, "{says}");
         }
     }
 
