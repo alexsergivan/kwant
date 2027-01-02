@@ -105,9 +105,6 @@ const CHECK_FIRST: &str = "EXISTS (SELECT 1 FROM messages m WHERE m.id = waiting
      (json_extract(m.meta, '$.kind') = 'browser_busy_stopped' AND json_extract(m.meta, '$.outward') = 1) \
      OR (json_extract(m.meta, '$.kind') = 'turn_interrupted' AND json_extract(m.meta, '$.outward_step') IS NOT NULL) ELSE 0 END)";
 
-/// The item is a question card's and the question is still open.
-const OPEN_CARD: &str = "EXISTS (SELECT 1 FROM questions q WHERE q.id = waiting_on_person.question_id AND q.status = 'open')";
-
 /// Which items wait in one chat, as SQL with the id it binds: a thread, else a channel's main chat,
 /// else the direct chat with a bot.
 fn in_chat<'a>(channel_id: Option<&'a str>, direct_kwant_id: Option<&'a str>, thread_id: Option<&'a str>) -> Option<(&'static str, &'a str)> {
@@ -299,11 +296,8 @@ impl Database {
         thread_id: Option<&str>,
         due_at: Option<DateTime<Utc>>,
     ) -> Result<Vec<WaitingItem>, DbError> {
-        if let (Some(due_at), Some((chat, id))) = (due_at, in_chat(channel_id, direct_kwant_id, thread_id)) {
-            let sql = format!("UPDATE waiting_on_person SET due_at = ? WHERE status = 'open' AND due_at IS NOT NULL AND {chat} AND {OPEN_CARD}");
-            sqlx::query(&sql).bind(due_at).bind(id).execute(&self.pool).await?;
-        }
-        self.close_in_chat(channel_id, direct_kwant_id, thread_id, &format!("AND NOT {OPEN_CARD}")).await
+        let _ = due_at;
+        self.close_in_chat(channel_id, direct_kwant_id, thread_id, "").await
     }
 
     /// [`Self::close_waiting_in_chat`] for a message a bot sent there: a question card stays, as only
