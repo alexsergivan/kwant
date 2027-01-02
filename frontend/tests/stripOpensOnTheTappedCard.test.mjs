@@ -131,15 +131,20 @@ describe('the Needs you strip opens on the tapped card', { skip }, () => {
   });
 
   test('guard: a card handled just before the tap opens the first question, and nothing jumps when it turns up again', async () => {
-    const s = await open(THREE);
+    const s = await open([...THREE, stop('prices', 50, { kwant_id: 'economy' })]);
+    const waits = page.locator('[data-bot-row="economy"][data-rank="1"]');
+    await waits.waitFor();
     await toThePage();
+    // The app drops a closed question at once, the page's own list with its next answer: that one comes after the press.
+    let letGo;
+    const pressed = new Promise((r) => { letGo = r; });
+    await page.route(/\/api\/away(\?|$)/, async (route) => { await pressed; await route.fallback(); });
     s.put(THREE.filter((i) => i.id !== 'newer'));
-    // The app drops a closed question at once, the page's own list a moment later: press its card in between.
-    await page.evaluate(async () => {
-      window.news({ item: { id: 'newer', status: 'closed' } });
-      await new Promise((r) => setTimeout(r, 50));
-      document.querySelector('[data-option="newer"]').click();
-    });
+    // Nothing on the page shows that "newer" is dropped. "prices" closes right after it, and GameEconomy's row shows that.
+    await page.evaluate(() => ['newer', 'prices'].forEach((id) => window.news({ item: { id, status: 'closed' } })));
+    await waits.waitFor({ state: 'detached' });
+    await page.locator('[data-option="newer"]').click();
+    letGo();
     await on('check', '1 of 2');
     await s.arrive(THREE);
     await on('check', '1 of 3');
