@@ -87,7 +87,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.screen_tests != 'false' }}
     # All the tests took 21 min at most in one job (Jan 1 2027); a half has a slow checkout's 9 min on top
-    timeout-minutes: 30
+    timeout-minutes: ${{ matrix.part == 1 && 2 || 30 }}
     strategy:
       fail-fast: false
       matrix:
