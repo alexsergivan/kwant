@@ -1,5 +1,3 @@
-import { LOW_HEIGHTS } from './lowHeights';
-
 /** Below 768 px the app is one column (a list or a chat, with a tab bar) and the sidebar is not shown. */
 export const PHONE_QUERY = '(max-width: 767px)';
 
@@ -15,6 +13,5 @@ export const isPhoneLayout = (): boolean => typeof window !== 'undefined' && !!w
 /** A touch screen: the finger is the pointer. With PHONE_QUERY, the phone layout on a phone. */
 export const TOUCH_QUERY = '(pointer: coarse)';
 
-/** A low window (a phone on its side): under 400 px an approval's buttons and its command fill the chat's room.
- *  Ask useLowView, which also knows a keyboard that only covers the page. */
-export const LOW_QUERY = `(max-height: ${LOW_HEIGHTS.chat - 0.02}px)`;
+/** A low window (a phone on its side): under 400 px an approval's buttons and its command fill the chat's room. */
+export const LOW_QUERY = '(max-height: 399.98px)';

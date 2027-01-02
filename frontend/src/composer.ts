@@ -14,19 +14,9 @@ export function keyboardMode(s: { phone: boolean; touch: boolean; focused: boole
 /**
  * The composer is two rows on a phone (the text full width, the tools under it) while it's in use:
  * focused, or holding text or files. Empty and at rest it's one row, so the chat keeps the room.
- * `oneRow`: an approval waits in a low view (composerNeedsRows), so it is one row in use too.
  */
-export function composerStacked(s: { phone: boolean; focused: boolean; hasContent: boolean; oneRow?: boolean }): boolean {
-  return s.phone && !s.oneRow && (s.focused || s.hasContent);
-}
-
-/**
- * While an approval waits in a low view the box starts as one row, and its first letters leave it so: nothing moves.
- * It takes its two rows when what it holds needs them, and keeps them until it is empty again (`had`), so the card
- * never moves back and forth under the typing. A text that is there already when the card comes keeps its rows too.
- */
-export function composerNeedsRows(s: { had: boolean; hasContent: boolean; tight: boolean; more: boolean }): boolean {
-  return s.hasContent && (s.had || !s.tight || s.more);
+export function composerStacked(s: { phone: boolean; focused: boolean; hasContent: boolean }): boolean {
+  return s.phone && (s.focused || s.hasContent);
 }
 
 /** px-3 on each side of the field. */
@@ -36,12 +26,9 @@ export const PLACEHOLDER_PAD = 24;
  * The phone placeholder: "Message {name}" when it fits on one line, else "Message" (the header names
  * the chat). A placeholder never wraps: WebKit ignores text-overflow on a textarea placeholder, so a
  * long one would wrap and be cut mid-glyph. Unknown width (before layout): the short one.
- * `oneRow`: beside Stop and the mic on the narrowest phones "Message" is cut too, so there it says "Write"
- * (not "Reply": right under an approval card that would read as an answer to the card, which only its buttons give).
  */
-export function phonePlaceholder(name: string, fieldWidth: number, measure: (text: string) => number, oneRow = false): string {
-  const short = oneRow && fieldWidth > 0 ? fitPlaceholder('Message', 'Write', fieldWidth, measure) : 'Message';
-  return fitPlaceholder(`Message ${name}`, short, fieldWidth, measure);
+export function phonePlaceholder(name: string, fieldWidth: number, measure: (text: string) => number): string {
+  return fitPlaceholder(`Message ${name}`, 'Message', fieldWidth, measure);
 }
 
 /** first-run-tells-the-truth: no engine can run, so the composer says why instead of inviting a message

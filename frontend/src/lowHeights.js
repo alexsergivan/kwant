@@ -4,8 +4,6 @@
  * Plain JavaScript, so the Tailwind config can read it too.
  */
 export const LOW_HEIGHTS = {
-  /** an approval's buttons and its command fill the chat's room: the chat itself asks this one (useLowView) */
-  chat: 400,
   /** a phone on its side; a phone with its keyboard open and no row to spare */
   short: 460,
   /** a phone with its keyboard open */
