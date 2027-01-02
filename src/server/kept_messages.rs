@@ -17,7 +17,7 @@ use crate::db::kept_messages::{CARD_ROW, CARD_STATE, HOLD_BUDGET, HOLD_MOVED, HO
 use crate::db::models::{Kwant, Message};
 use crate::db::parked::{NewParkedTurn, ParkedTurn};
 use crate::db::spaces::SpaceId;
-use crate::drivers::events::RuntimeEvent;
+use crate::drivers::{events::RuntimeEvent, from_routine};
 use chrono::{DateTime, Duration, Utc};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -204,6 +204,19 @@ fn on_its_way(state: &AppState, m: &Message) -> bool {
     state.turns.on_its_way(&m.id) || meta["question_id"].as_str().is_some_and(|q| state.turns.on_its_way(q))
 }
 
+/// Whether the person wrote `m` in the chat themselves. A routine's own text is their request too, but
+/// it says nothing about a message they sent before it.
+fn person_typed(m: &Message) -> bool {
+    is_persons(m) && !from_routine(m)
+}
+
+/// What the kept message `kept` passes on as the request when its bot hands work on: the person's
+/// newest message in `msgs`, not the text of a routine that ran since.
+fn asked_there(mut msgs: Vec<Message>, kept: &str) -> String {
+    msgs.retain(|m| !from_routine(m));
+    super::delegation::asked_text(&msgs).unwrap_or_else(|| kept.to_string())
+}
+
 /// Why nothing should answer `p` any more; `None` when it still waits for its answer. `Err` when
 /// that can't be told now: the database can't be read, its card isn't saved yet, or the person's
 /// next message is still on its way. That one may be answered, and then `p` is over, or meet the
@@ -213,7 +226,7 @@ async fn moved_on(state: &AppState, p: &ParkedTurn) -> Result<Option<&'static st
     let Some(first) = since().await? else {
         return if Utc::now() - p.created_at < Duration::minutes(2) { Err(()) } else { Ok(Some("its card is gone from the chat")) };
     };
-    let theirs: Vec<&Message> = first.iter().filter(|m| m.sender_role == "user" && is_persons(m)).collect();
+    let theirs: Vec<&Message> = first.iter().filter(|m| person_typed(m)).collect();
     let over: Vec<&str> = theirs.iter().filter(|m| !on_its_way(state, m)).map(|m| m.id.as_str()).collect();
     if !over.is_empty() {
         // Read again: its card may have been saved, and its turn ended, since the first read
@@ -344,7 +357,7 @@ async fn start(state: &AppState, kwant: Kwant, p: ParkedTurn) {
             return;
         }
         let msgs = scope.state.db.list_messages(&scope.context_id(&kwant), 100).await.unwrap_or_default();
-        let asked = super::delegation::asked_text(&msgs).unwrap_or_else(|| p.prompt.clone());
+        let asked = asked_there(msgs, &p.prompt);
         let handed = run_handoffs_boxed(&scope, std::slice::from_ref(&kwant.id), &[(kwant.clone(), reply)], &asked).await;
         if let Some(gate) = gate {
             gate.handed(handed);
@@ -388,6 +401,21 @@ mod tests {
     use crate::db::{models::{MessageExtra, NewMessage}, Database};
     use crate::router::LayaRouter;
     use crate::tools::ToolRunner;
+
+    /// A hand-off from a kept message's answer carries the message, not a routine's text that came after.
+    #[test]
+    fn a_kept_message_hands_on_what_the_person_asked_not_a_routines_text() {
+        let said = |by: &str, text: &str| -> Message {
+            serde_json::from_value(json!({
+                "id": text, "channel_id": "ch", "direct_kwant_id": null, "sender_role": "user", "sender_id": by, "text": text,
+                "reasoning_content": null, "tool_calls": null, "tokens_used": 1, "created_at": null, "meta": null,
+            }))
+            .unwrap()
+        };
+        let chat = vec![said("user", "The BLUE list."), said("Routine: Report", "Write the report.")];
+        assert_eq!(asked_there(chat.clone(), "kept"), "The BLUE list.");
+        assert_eq!(asked_there(chat[1..].to_vec(), "kept"), "kept", "the message is too far up in the chat");
+    }
 
     /// The person's message `text` to `bot` is refused: it is kept until `until`, and its card says so.
     async fn refused(state: &AppState, bot: &str, text: &str, until: DateTime<Utc>) {

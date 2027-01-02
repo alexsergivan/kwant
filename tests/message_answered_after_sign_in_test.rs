@@ -21,7 +21,7 @@ use kwnt::{
         events::RuntimeEvent,
     },
     router::LayaRouter,
-    server::{bot_budget, continuity, create_router, delegation::pause_release, engine_routes, scheduler, spend_stop, AppState},
+    server::{bot_budget, continuity, create_router, delegation::pause_release, engine_routes, scheduler, sign_in_hold, spend_stop, AppState},
     tools::ToolRunner,
 };
 use kwnt::server::{continuity::SelfScope, scheduler_heartbeat::Heartbeat, turns::Slot};
@@ -1037,6 +1037,117 @@ async fn a_day_old_message_asks_once_the_database_can_be_read_again() {
     assert_eq!(env.cards().await, [Value::Null], "the card offers Send again");
     env.pass().await;
     assert_eq!(env.needs_you().await.len(), 1, "it asks once");
+}
+
+// a-routine-isnt-the-person-writing: a routine saves its text as the person's message. That says nothing
+// about a message they sent before it, which still gets its answer.
+
+/// How the prompt of the turn that answers a kept message begins.
+const KEPT: &str = "[kwnt kept this while";
+const REPORT: &str = "Write the report.";
+
+impl Env {
+    /// A daily routine of Ann's in her own chat, twelve hours from its time.
+    async fn routine(&self) -> String {
+        let time = (Utc::now() + Span::hours(12)).format("%H:%M").to_string();
+        let body = json!({"kwant_id": self.ann, "name": "Report", "instructions": REPORT, "schedule": {"type": "daily", "time": time, "tz": "UTC"}});
+        id(&ok(&self.app, "POST", "/api/routines", Some(body)).await)
+    }
+
+    /// Waits until `routine` has `runs` runs in its History and none is running, and its text is in the chat.
+    async fn routine_ran(&self, routine: &str, runs: usize) {
+        wait_for("the routine's run to end", || async {
+            let all = self.state.db.list_routine_runs(routine, 10).await.unwrap();
+            all.len() == runs && all.iter().all(|r| r.status != "running")
+        })
+        .await;
+        self.idle(&self.ann).await;
+        let all = self.state.db.list_messages(&self.ann, 100).await.unwrap();
+        assert!(all.iter().any(|m| m.sender_role == "user" && m.text == REPORT), "the routine wrote in the chat");
+    }
+
+    /// The turns that answered a kept message.
+    fn answers(&self) -> Vec<String> {
+        self.asked().into_iter().filter(|a| a.contains(KEPT)).collect()
+    }
+}
+
+/// The routine came due while signed out too, and runs first after the sign-in. Its run is over before
+/// kwant looks at the kept message, as the scheduler is stopped until then.
+#[tokio::test]
+async fn a_routine_that_waited_for_the_same_sign_in_leaves_the_message_its_answer() {
+    let mut env = setup("out", true).await;
+    env.write("The BLUE list.").await;
+    let routine = env.routine().await;
+    env.state.db.set_routine_schedule_state(&routine, Some(Utc::now() - Span::seconds(5)), true, None).await.unwrap();
+    env.pass().await;
+    assert_eq!(env.state.db.sign_in_held_routines().await.unwrap().len(), 1, "the routine waits for the sign-in");
+    env.stop_scheduler().await;
+    env.sign_in().await;
+    sign_in_hold::release_due(&env.state).await;
+    env.routine_ran(&routine, 2).await;
+    assert_eq!((env.asked().len(), env.answers().len()), (1, 0), "only the routine ran: {:?}", env.asked());
+    env.start_scheduler();
+    env.settled(&env.ann).await;
+    env.settled(&env.ann).await;
+    let answers = env.answers();
+    assert!(answers.len() == 1 && answers[0].contains("The BLUE list."), "{answers:?}");
+    assert_eq!(env.asked().len(), 2, "the routine ran once, and the message was answered once");
+    assert_eq!(env.cards().await, ["ran"]);
+}
+
+/// A run that doesn't wait for the sign-in (Run now, a web call, new mail) fails, and its text stands in
+/// the chat all the same.
+#[tokio::test]
+async fn a_routine_that_failed_while_signed_out_leaves_the_message_waiting() {
+    let env = setup("out", true).await;
+    env.write("The BLUE list.").await;
+    let routine = env.routine().await;
+    ok(&env.app, "POST", &format!("/api/routines/{routine}/run"), None).await;
+    env.routine_ran(&routine, 1).await;
+    env.assert_nothing_runs(&env.ann).await;
+    assert_eq!(env.cards().await[0], "waiting");
+    env.sign_in().await;
+    env.settled(&env.ann).await;
+    env.settled(&env.ann).await;
+    let answers = env.answers();
+    assert!(answers.len() == 1 && answers[0].contains("The BLUE list."), "{answers:?}");
+}
+
+/// Nor does a routine's text keep a day-old message from asking.
+#[tokio::test]
+async fn a_day_old_message_still_asks_after_a_routine_ran() {
+    let mut env = setup("out", true).await;
+    env.write("The BLUE list.").await;
+    let routine = env.routine().await;
+    env.stop_scheduler().await;
+    ok(&env.app, "POST", &format!("/api/routines/{routine}/run"), None).await;
+    env.routine_ran(&routine, 1).await;
+    env.a_day_passes().await;
+    env.start_scheduler();
+    env.pass().await;
+    env.pass().await;
+    assert!(env.state.db.kept_messages().await.unwrap().is_empty());
+    let asks = env.needs_you().await;
+    assert_eq!(asks.iter().filter(|a| a.question.starts_with("Your message waited 24 hours")).count(), 1, "{asks:?}");
+}
+
+/// A guard, green before the change too: the person's own next message still ends the first.
+#[tokio::test]
+async fn the_persons_next_message_still_ends_the_first_when_a_routine_ran_in_between() {
+    let mut env = setup("out", true).await;
+    env.write("The BLUE list.").await;
+    let routine = env.routine().await;
+    env.stop_scheduler().await;
+    env.sign_in().await;
+    ok(&env.app, "POST", &format!("/api/routines/{routine}/run"), None).await;
+    env.routine_ran(&routine, 1).await;
+    env.write("The BLUE list, again.").await;
+    env.start_scheduler();
+    env.assert_nothing_runs(&env.ann).await;
+    assert!(env.answers().is_empty(), "{:?}", env.asked());
+    assert_eq!(env.asked().len(), 2, "the routine and the newer message");
+    assert_eq!(env.cards().await, [Value::Null]);
 }
 
 /// These tests read what a pass did once it is over. One that began in the millisecond in which the
