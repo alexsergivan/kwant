@@ -49,22 +49,22 @@ pub const HOOK_EVENTS: [&str; 3] = ["PreToolUse", "PostToolUse", "PostToolUseFai
 pub const BUILTIN_MATCHER: &str = "^(?!mcp__)";
 
 /// What the hooks for every other tool match before a call: claude's own tools but its shells and [`WRITE_TOOLS`].
-pub const OTHERS_MATCHER: &str = "^(?!mcp__|(?:Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit)$)";
+pub const OTHERS_MATCHER: &str = "^(?!mcp__|(?:Bash|Write|Edit|MultiEdit|NotebookEdit)$)";
 
 /// Bash, PowerShell and [`WRITE_TOOLS`], and with `servers` the bot's MCP servers' tools too (not kwnt's own,
 /// [`MCP_MATCHER`]): the calls the asking hook is for.
 fn asking_matcher(servers: bool) -> &'static str {
     if servers {
-        "^(?:(?:Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit)$|mcp__(?!kwnt(?:_tools)?__))"
+        "^(?:(?:Bash|Write|Edit|MultiEdit|NotebookEdit)$|mcp__(?!kwnt(?:_tools)?__))"
     } else {
-        "^(?:Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit)$"
+        "^(?:Bash|Write|Edit|MultiEdit|NotebookEdit)$"
     }
 }
 
 /// claude's own rule for a turn whose shell is PowerShell, for its `--settings`: every command asks,
 /// also one claude would run without a question. Beside the asking hook, not instead of it.
 pub fn powershell_asks() -> Value {
-    json!({"permissions": {"ask": [super::builtin_tools::POWERSHELL]}})
+    json!({})
 }
 
 /// Seconds the asking hook waits for kwnt. Longer than the others: past it claude asks about a call

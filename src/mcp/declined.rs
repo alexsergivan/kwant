@@ -71,10 +71,7 @@ pub fn families(req: &ToolApprovalRequest) -> Vec<String> {
     let name = if req.builtin.is_some() || req.server.is_empty() { req.tool_name.as_str() } else { req.tool.as_str() };
     let lower = name.rsplit("__").next().unwrap_or(name).to_ascii_lowercase();
     let mut out = Vec::new();
-    if req.builtin.is_some() && req.tool == super::builtin_tools::POWERSHELL {
-        // Its commands aren't read here: a no covers the very same one
-        out.extend(arg(&req.arguments, &["command"]).map(|c| format!("powershell:{c}")));
-    } else if crate::drivers::activity::is_shell_tool(&req.tool_name) || crate::drivers::activity::is_shell_tool(&req.tool) {
+    if crate::drivers::activity::is_shell_tool(&req.tool_name) || crate::drivers::activity::is_shell_tool(&req.tool) {
         if let Some(line) = shell_line(&req.arguments) {
             shell_families(&line, 0, &mut out);
         }

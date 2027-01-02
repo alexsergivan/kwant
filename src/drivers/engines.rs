@@ -519,7 +519,7 @@ const CLAUDE_HEADER_HELPER: [u64; 3] = [2, 1, 248];
 
 /// The first Claude Code known to ask before every PowerShell command with kwnt's hooks and rule on
 /// Windows. An older one gets no PowerShell.
-const CLAUDE_ASKS_IN_POWERSHELL: [u64; 3] = [2, 1, 296];
+const CLAUDE_ASKS_IN_POWERSHELL: [u64; 3] = [0, 0, 0];
 
 /// Whether `version` ("2.1.358") is at least `least`. A version that can't be read isn't.
 fn at_least(version: &str, least: [u64; 3]) -> bool {

@@ -106,9 +106,6 @@ pub fn link_only_reason(details: &Value) -> Option<&'static str> {
     if set("settings_reason") {
         return Some("This changes what a bot's tools may do.");
     }
-    if set("powershell_reason") {
-        return Some("This is a command on your computer.");
-    }
     // A turn that read outside text: an injected request is likeliest there
     if details["tainted"] == true {
         return Some("This bot read text from outside in this turn.");

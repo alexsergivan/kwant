@@ -145,7 +145,7 @@ export const localShellView = (approval: PendingApproval) => {
   };
 };
 
-const BUILTIN_SHELL = ['Bash', 'PowerShell'];
+const BUILTIN_SHELL = ['Bash'];
 const BUILTIN_FILE = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'];
 const s = (v: unknown) => (typeof v === 'string' && v ? v : null);
 
@@ -353,12 +353,6 @@ function hiddenStep(approval: PendingApproval): AppStep | null {
 /** Why a change to a bot's tool settings asks, in the server's words (src/mcp/tool_settings.rs), or null for any other card. */
 export const settingsReason = (approval: PendingApproval) => {
   const why = approval.details?.settings_reason;
-  return typeof why === 'string' && why.trim() ? why.trim() : null;
-};
-
-/** Why a PowerShell command asks each time, in the server's words (src/mcp/builtin_tools.rs), or null for any other card. */
-export const powershellReason = (approval: PendingApproval) => {
-  const why = approval.details?.powershell_reason;
   return typeof why === 'string' && why.trim() ? why.trim() : null;
 };
 
@@ -663,10 +657,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
   // A change to a bot's tool settings: allowing covers this one call. Its note says "even with approvals off" too, so
   // it stands alone where the Flight School one would show as well (Mira, Dec 29).
   const settings = settingsReason(approval);
-  // So does a PowerShell command. One that also changes tool settings shows that reason, the one about this call.
-  const powershell = powershellReason(approval);
-  const everyCall = settings ?? powershell;
-  const tier = payment || everyCall ? null : tierReason(approval.details);
+  const tier = payment || settings ? null : tierReason(approval.details);
   const startedBy = payment || tier ? null : startedByNote(approval);
   const time = localClock(approval.asked_at);
   // A session allow doesn't count in a turn kwant started on its own (the server asks again),
@@ -680,7 +671,7 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
   const grantTeam = grant ? grantTeamOf(approval) : null;
   const everyTimeNote = asksEveryTimeNote(approval);
   const helpers = builtin?.kind === 'helpers' || summary?.tool === HELPERS;
-  const mayAlways = !waiting && !payment && !alwaysAsk && !homeAlwaysAsk && !everyCall && !helpers;
+  const mayAlways = !waiting && !payment && !alwaysAsk && !homeAlwaysAsk && !settings && !helpers;
   const offerAlways = (!shell || !!grant) && mayAlways && !everyTimeNote;
   const inChat = offerAlways && !grant ? chatAlways(approval) : null;
   // The Inbox column (stackWhy) is too narrow for a grant's short row ("git p…"): there its own line stays, as in any window.
@@ -934,10 +925,10 @@ export const ModernApprovalCard: React.FC<ModernApprovalCardProps> = ({
         </p>
       )}
 
-      {everyCall && (
-        <p role="note" data-settings-note={settings ? true : undefined} data-powershell-note={settings ? undefined : true} className={`flex items-start gap-1.5 mt-2 text-meta leading-[18px] break-words ${settings ? 'text-warn' : 'text-muted'}`}>
+      {settings && (
+        <p role="note" data-settings-note className="flex items-start gap-1.5 mt-2 text-meta leading-[18px] text-warn break-words">
           <Lock size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
-          <span className="min-w-0">{everyCall}</span>
+          <span className="min-w-0">{settings}</span>
         </p>
       )}
 

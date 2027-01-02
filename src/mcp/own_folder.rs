@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 /// Whether claude's tool `tool` runs a command, in bash or in PowerShell.
 pub fn runs_a_command(tool: &Value) -> bool {
-    tool == "Bash" || tool == super::builtin_tools::POWERSHELL
+    tool == "Bash"
 }
 
 /// Why the command in PreToolUse payload `msg` may not run in a turn whose bot works in `folder`;

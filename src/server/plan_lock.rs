@@ -174,7 +174,6 @@ pub fn refusal(lock: &PlanLock, tool: &str, input: &Value, folder: Option<&Path>
         "Write" | "Edit" | "MultiEdit" => input["file_path"].as_str().is_some_and(|p| planning(lock, folder, p)),
         "NotebookEdit" => input["notebook_path"].as_str().is_some_and(|p| planning(lock, folder, p)),
         "Bash" => input["command"].as_str().is_some_and(|c| bash_allowed(lock, folder, c)),
-        builtin_tools::POWERSHELL => false,
         _ => return None,
     };
     (!allowed).then(|| message(lock))

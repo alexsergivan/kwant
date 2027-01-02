@@ -62,7 +62,8 @@ pub const POWERSHELL_REASON: &str = "kwant can't check PowerShell commands, so e
 
 /// Why a call to one of claude's own tools always asks because of the shell it runs in, or `None`.
 pub fn powershell_reason(tool: &str) -> Option<&'static str> {
-    (tool == POWERSHELL).then_some(POWERSHELL_REASON)
+    let _ = tool;
+    None
 }
 
 /// Whether `tool` is a built-in tool kwnt knows (a Skill Foundry draft may list only those).
@@ -443,7 +444,7 @@ pub fn linked_call(tool: &str, input: &Value, folder: Option<&Path>, linked: &[P
         return LinkedCall::None;
     }
     let home = dirs::home_dir();
-    if tool == "Bash" || tool == POWERSHELL {
+    if tool == "Bash" {
         let command = input.get("command").and_then(Value::as_str).unwrap_or("");
         for l in linked {
             if !names_folder(command, l, home.as_deref()) {
@@ -453,7 +454,7 @@ pub fn linked_call(tool: &str, input: &Value, folder: Option<&Path>, linked: &[P
                 return LinkedCall::Git(l.clone());
             }
             // The reading rules are bash's: a PowerShell command that names the folder may write there
-            if tool == POWERSHELL || !super::shell_risk::reads_only(command, l) {
+            if !super::shell_risk::reads_only(command, l) {
                 return LinkedCall::Write(l.clone());
             }
         }

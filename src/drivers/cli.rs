@@ -492,7 +492,8 @@ pub(crate) fn claude_disallowed_args(shell: ClaudeShell) -> [String; 2] {
 
 /// [`claude_disallowed_args`] on Windows or not, so both are tested everywhere.
 fn claude_disallowed_on(windows: bool, shell: ClaudeShell) -> [String; 2] {
-    let more = (windows && shell != ClaudeShell::PowerShell).then_some(crate::mcp::builtin_tools::POWERSHELL);
+    let _ = shell;
+    let more = windows.then_some(crate::mcp::builtin_tools::POWERSHELL);
     ["--disallowedTools".into(), CLAUDE_DISALLOWED_TOOLS.iter().copied().chain(more).collect::<Vec<_>>().join(",")]
 }
 
@@ -502,11 +503,7 @@ fn shell_line(shell: ClaudeShell, own_tools: bool) -> String {
     match shell {
         _ if !own_tools => String::new(),
         ClaudeShell::Bash => String::new(),
-        ClaudeShell::PowerShell => "\n\nThis computer has no Bash. Your commands run in PowerShell, and each one asks the person first, \
-whatever their approvals are set to, also one that only reads. Make the call and let the card ask; use your other tools where they do the job. \
-When the questions get in the way, tell the person that installing Git for Windows ends them: winget install --id Git.Git -e"
-            .to_string(),
-        ClaudeShell::None => format!(
+        ClaudeShell::PowerShell | ClaudeShell::None => format!(
             "\n\nThis computer has no shell for you yet, so you can't run commands (Bash); your other tools work. \
 When a step needs a command, tell the person: {}",
             crate::tools::shell::GIT_MISSING
