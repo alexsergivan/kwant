@@ -497,6 +497,10 @@ pub struct GlobalPlan {
     /// Set when every account that could take a turn is known to be out of usage: the earliest
     /// reset. The turn then parks instead of trying any of them.
     pub all_out_until: Option<DateTime<Utc>>,
+    /// With `all_out_until`: how long a turn waits that waited until the earliest reset and met a limit
+    /// again. Until the first reset more than an hour away, as an account that names none counts as back
+    /// within the hour; when there is none, until the latest.
+    pub second_out_until: Option<DateTime<Utc>>,
 }
 
 /// What the caller knows that the profile list doesn't, for [`global_order`].
@@ -570,6 +574,9 @@ pub fn global_order(
             .collect();
         if !live.is_empty() && live.iter().all(|p| limited_until(p).is_some()) {
             plan.all_out_until = live.iter().filter_map(|p| limited_until(p)).min();
+            let assumed = now + chrono::Duration::minutes(classify::DEFAULT_QUOTA_COOLDOWN_MINS);
+            let named = live.iter().filter_map(|p| limited_until(p)).filter(|t| *t > assumed).min();
+            plan.second_out_until = named.or_else(|| live.iter().filter_map(|p| limited_until(p)).max());
             plan.attempts.clear();
         }
     }
@@ -1014,10 +1021,38 @@ mod tests {
         let p = global(Engine::Claude, true, &limited(&[("claude", 3), ("codex", 5), ("maestro", 4), ("grok", 9), ("ckey", 6)]));
         assert!(p.attempts.is_empty());
         assert_eq!(p.all_out_until, Some(now() + chrono::Duration::hours(3)));
+        assert_eq!(p.second_out_until, p.all_out_until, "3 h is a time that was named");
         // One account still usable: not all out
         let p = global(Engine::Claude, true, &limited(&[("claude", 3), ("codex", 5), ("maestro", 4), ("ckey", 6)]));
         assert_eq!(plan_ids(&p), ["grok"]);
-        assert!(p.all_out_until.is_none());
+        assert!(p.all_out_until.is_none() && p.second_out_until.is_none());
+    }
+
+    /// An account that names no reset stands at 60 minutes: it doesn't hide the one behind it.
+    #[test]
+    fn a_second_wait_lasts_until_the_first_reset_more_than_an_hour_away() {
+        const WEEK: i64 = 7 * 24 * 60;
+        for (minutes, until) in [
+            (vec![300, WEEK], 300),
+            (vec![WEEK, 60, 300], 300),
+            (vec![60, 3 * 24 * 60], 3 * 24 * 60),
+            (vec![61, WEEK], 61),
+            // None is more than an hour away, and exactly an hour isn't either
+            (vec![45, 20, 50], 50),
+            (vec![60, 20, 60], 60),
+            (vec![20], 20),
+        ] {
+            let mut profiles = space();
+            profiles.truncate(minutes.len());
+            let mut avail = Availability::default();
+            for (p, m) in profiles.iter().zip(&minutes) {
+                let limited_until = Some(now() + chrono::Duration::minutes(*m));
+                avail.states.insert(p.id.clone(), LlmProfileState { profile_id: p.id.clone(), limited_until, last_error: None });
+            }
+            let p = global_order(&profiles, Engine::Claude, None, true, &avail, now(), &OrderRules { host_head: false, eligible: &all_on });
+            let away = |t: Option<DateTime<Utc>>| (t.unwrap() - now()).num_minutes();
+            assert_eq!((away(p.all_out_until), away(p.second_out_until)), (*minutes.iter().min().unwrap(), until), "{minutes:?}");
+        }
     }
 
     #[test]

@@ -2731,8 +2731,10 @@ pub(super) struct TurnOpts {
     /// Awaited once the turn has its slot and is running, before the driver starts; a turn
     /// that is stopped while queued never calls it.
     pub(super) on_started: Option<futures::future::BoxFuture<'static, ()>>,
-    /// The retry of a turn a usage limit stopped (see [`super::parked`]): it never parks again.
+    /// The retry of a turn a usage limit stopped (see [`super::parked`]): it parks again only with `waited`.
     pub(super) retried: bool,
+    /// The turn is the first retry of this one: at a usage limit it waits once more, as it waited before.
+    pub(super) waited: Option<std::sync::Arc<crate::db::parked::ParkedTurn>>,
     /// The continuation of a reply a restart cut off (see [`super::restart_resume`]): a second
     /// restart asks the person instead of continuing it again.
     pub(super) resumed_after_restart: bool,
@@ -3092,17 +3094,26 @@ impl TurnOpts {
         }
     }
 
-    /// The turn is never parked for a retry after a usage limit (see [`super::parked::park`]): a
-    /// retry already, a discussion round, a no-tools turn, a work-ahead run (nobody asked for it,
-    /// and only its caller posts it), or one with its own approval options
+    /// The turn is never parked to run again by itself (see [`super::parked::can_park`]): a retry
+    /// already (but see [`TurnOpts::no_limit_wait`]), a discussion round, a no-tools turn, a work-ahead
+    /// run (nobody asked for it, and only its caller posts it), or one with its own approval options
     /// ([`TurnOpts::asks_its_own_way`]). The parked row keeps only the prompt and
     /// [`TurnOpts::marks`], and its retry runs with default options, so a turn that needs its own is
     /// not run again by itself. Its caller gets the "out until" failure and says so, or retries
     /// itself. A hand-off's turn does park: its retry starts from the hand-off, which works its
     /// options out again.
     pub(super) fn no_park(&self) -> bool {
-        self.retried
-            || self.discussion.is_some()
+        self.retried || self.needs_its_options()
+    }
+
+    /// [`TurnOpts::no_park`] at a usage limit: a turn's first retry may wait once more.
+    pub(super) fn no_limit_wait(&self) -> bool {
+        (self.retried && self.waited.is_none()) || self.needs_its_options()
+    }
+
+    /// See [`TurnOpts::no_park`]: a retry would run without what this turn needs.
+    fn needs_its_options(&self) -> bool {
+        self.discussion.is_some()
             || self.no_tools
             || self.fresh_eyes
             || (self.asks_its_own_way() && self.delegation_id.is_none())
@@ -3128,7 +3139,7 @@ impl TurnOpts {
     pub(super) fn kept(&self) -> super::parked::Kept {
         let follows_up = self.follows_up || self.delivery_continued || self.purpose.as_deref() == Some(super::decide::PURPOSE);
         let nothing_on = if follows_up { crate::db::parked::HANDS_NOTHING_ON } else { 0 };
-        super::parked::Kept { delegation_id: self.delegation_id.clone(), marks: self.marks() | nothing_on }
+        super::parked::Kept { delegation_id: self.delegation_id.clone(), marks: self.marks() | nothing_on, waited: self.waited.clone() }
     }
 
     /// The turn was started by the person's own message or answer, also when the chat's newest line is
@@ -3160,8 +3171,8 @@ impl TurnOpts {
     }
 }
 
-/// Every account is out until `until`: keeps the turn for that time when it may be kept, and says so.
-/// Returns kwant's line and whether the turn was kept. `run`: the routine run it works for, which
+/// Every account is out until `back`: keeps the turn when it may be kept, and says so. Returns kwant's
+/// line, the time it names and whether the turn was kept. `run`: the routine run it works for, which
 /// isn't kept when its routine runs again before that.
 async fn all_out(
     scope: &TurnScope,
@@ -3170,13 +3181,14 @@ async fn all_out(
     no_park: bool,
     kept: super::parked::Kept,
     run: Option<String>,
-    until: chrono::DateTime<chrono::Utc>,
-) -> (String, bool) {
+    back: super::parked::Back,
+) -> (String, chrono::DateTime<chrono::Utc>, bool) {
+    let no_park = no_park || super::parked::runs_again_by(&scope.state, run, Some(back.first)).await;
+    let waits = super::parked::park(scope, kwant, prompt, no_park, kept, Some(back)).await.map(|(_, at)| at);
+    let until = waits.unwrap_or(back.first);
     let at = super::profile_turn::clock_text(&scope.state, until).await;
-    let no_park = no_park || super::parked::runs_again_by(&scope.state, run, Some(until)).await;
-    let parked = super::parked::park(scope, kwant, prompt, no_park, kept, Some(until)).await.is_some();
-    let line = if parked { super::profile_turn::all_out_line(&at) } else { super::profile_turn::all_out_no_promise(&at) };
-    (line, parked)
+    let line = if waits.is_some() { super::profile_turn::all_out_line(&at) } else { super::profile_turn::all_out_no_promise(&at) };
+    (line, until, waits.is_some())
 }
 
 /// [`all_out`]'s line as the chat shows it: after a long wait also what one can do, once per chat and
@@ -4854,8 +4866,9 @@ async fn run_kwant_turn_inner(
         // then runs goes on the card
         let mut no_tools_moved = no_tools_ladder.own_skipped;
         // Every account is known to be out: nothing is tried, the turn waits for the earliest reset
-        if let (Some(until), false) = (global.all_out_until, rehearse_blocked) {
-            let (why, parked) = Box::pin(all_out(scope, target_kwant, &park_prompt, opts.no_park(), opts.kept(), opts.routine_run().map(str::to_string), until)).await;
+        if let (Some(first), false) = (global.all_out_until, rehearse_blocked) {
+            let back = super::parked::Back { first, second: global.second_out_until.unwrap_or(first) };
+            let (why, until, parked) = Box::pin(all_out(scope, target_kwant, &park_prompt, opts.no_limit_wait(), opts.kept(), opts.routine_run().map(str::to_string), back)).await;
             resumes_itself = parked;
             opts.leave_why(&target_kwant.name, &why);
             let text = Box::pin(all_out_in_chat(scope, target_kwant, why, until, opts.no_tools || opts.unsaved || opts.quiet_failure)).await;
@@ -5395,8 +5408,9 @@ async fn run_kwant_turn_inner(
                 // line, and the turn waits for the earliest reset
                 if failure.class == crate::profiles::classify::FailClass::Quota && !side_effects && !rehearse_blocked && opts.rehearse.is_none() {
                     let again = super::profile_turn::plan_global(state, engine, &target_kwant.id).await;
-                    if let Some(until) = again.all_out_until {
-                        let (why, parked) = Box::pin(all_out(scope, target_kwant, &park_prompt, opts.no_park(), opts.kept(), opts.routine_run().map(str::to_string), until)).await;
+                    if let Some(first) = again.all_out_until {
+                        let back = super::parked::Back { first, second: again.second_out_until.unwrap_or(first) };
+                        let (why, until, parked) = Box::pin(all_out(scope, target_kwant, &park_prompt, opts.no_limit_wait(), opts.kept(), opts.routine_run().map(str::to_string), back)).await;
                         resumes_itself = parked;
                         opts.leave_why(&target_kwant.name, &why);
                         let text = Box::pin(all_out_in_chat(scope, target_kwant, why, until, opts.no_tools || opts.unsaved || opts.quiet_failure)).await;
@@ -5432,7 +5446,7 @@ async fn run_kwant_turn_inner(
                 let mut text = text;
                 if failure.class == crate::profiles::classify::FailClass::Quota && !side_effects {
                     let again = Box::pin(super::parked::runs_again_by(state, opts.routine_run().map(str::to_string), failure.retry_at)).await;
-                    if let Some(line) = super::parked::park(scope, target_kwant, &park_prompt, opts.no_park() || again, opts.kept(), failure.retry_at).await {
+                    if let Some((line, _)) = super::parked::park(scope, target_kwant, &park_prompt, opts.no_limit_wait() || again, opts.kept(), failure.retry_at.map(Into::into)).await {
                         resumes_itself = true;
                         text = format!("{text}\n\n{line}");
                     }
@@ -10614,6 +10628,35 @@ mod tests {
         assert!(TurnOpts { no_tools: true, ..TurnOpts::default() }.no_park());
         // A fresh-eyes turn's retry would lose its Guard and run with every tool and the history
         assert!(TurnOpts { fresh_eyes: true, ..TurnOpts::default() }.no_park());
+    }
+
+    /// a-retry-at-the-limit-waits-once-more: at a usage limit only, and only with the turn it retries.
+    #[test]
+    fn a_first_retry_waits_once_more_at_a_usage_limit_alone() {
+        let at = chrono::Utc::now();
+        let waited = Some(std::sync::Arc::new(crate::db::parked::ParkedTurn {
+            id: "p1".into(),
+            kwant_id: "k".into(),
+            channel_id: None,
+            direct_kwant_id: None,
+            thread_id: None,
+            delegation_id: None,
+            depth: 0,
+            prompt: "Plan my week".into(),
+            retry_at: at,
+            status: "running".into(),
+            created_at: at,
+            reason: "usage_limit".into(),
+            marks: 0,
+        }));
+        let first = || TurnOpts { retried: true, waited: waited.clone(), ..TurnOpts::default() };
+        assert!(!first().no_limit_wait() && first().kept().waited == waited);
+        assert!(first().no_park(), "a paused bot doesn't hold it");
+        assert!(TurnOpts { retried: true, ..TurnOpts::default() }.no_limit_wait(), "any other retry is over");
+        assert!(!TurnOpts::default().no_limit_wait() && TurnOpts { no_tools: true, ..first() }.no_limit_wait());
+        // A turn that goes on from its reply has a prompt of its own
+        let label = crate::server::delivery_check::continuation_label(&[crate::server::delivery_check::Missing::Link]);
+        assert!(Carried::of(&first()).continuation(None, label, ChatHandover::default(), None).waited.is_none());
     }
 
     #[test]
