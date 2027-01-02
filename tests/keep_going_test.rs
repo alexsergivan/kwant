@@ -34,7 +34,8 @@ use tower::ServiceExt;
 /// "FAILED:<reply>" runs a Bash step that fails first, then replies; "TFAILED:<reply>" runs a
 /// `run_terminal_command` step that fails ("Error: no terminal session is open"), then replies
 /// (22j, Quant's step); "TOK:<reply>" runs that step and it works, then replies. A follow-through continuation ("…failed or was refused, and your reply
-/// ends with a plan…") reads queue `<dir>/ft`. Every prompt is saved as `<dir>/prompts/<kind>-…`.
+/// ends with a plan…") reads queue `<dir>/ft`, a lead's turn with what came of a late answer `<dir>/late`,
+/// and a turn on an answer `<dir>/ans` where a test wrote one. Every prompt is saved as `<dir>/prompts/<kind>-…`.
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
 case "$1" in
   auth) echo '{"loggedIn":true}'; exit 0 ;;
@@ -45,6 +46,8 @@ kind=other
 case "$last" in
   *"failed or was refused, and your reply ends with a plan"*) kind=ft ;;
   *"isn't marked done"*) kind=kg ;;
+  *"got the person's reply and continued the task you delegated"*) kind=late ;;
+  *"answered the question you asked earlier"*) if [ -e "$dir/ans" ]; then kind=ans; fi ;;
   *"finished the task you delegated"*|*"tasks you delegated have ended"*) kind=res ;;
 esac
 if [ -n "$dir" ]; then
@@ -982,6 +985,149 @@ async fn another_open_hand_off_means_no_keep_going_turn() {
     assert!(open_questions(&env).await.is_empty());
     std::fs::write(&release, "go").unwrap();
     settled(&env).await;
+}
+
+// --- push-on-asks-goes-on: a teammate goes on with the person's answer, and the lead doesn't know yet ---
+
+const BLOCKED: &str = "The cup is ready.\nBlocked: the upload needs your yes. Answer Checker in its thread.";
+
+/// The person answers Checker's question `q`. Its turn with the answer waits for the file `uploaded`
+/// and replies "It is up."; the lead's turn after that is done.
+async fn answered(env: &Env, q: &str) {
+    env.queue("ans", &[&format!("HOLD:{} It is up.", env.file("uploaded").display())]);
+    env.queue("late", &["Checked the shop.\\nDone: the cup is uploaded."]);
+    answer(env, q, &format!("yes, upload it {}please", env.marker())).await;
+    wait_for("the turn with the answer", || async { !env.prompts("ans").is_empty() }).await;
+}
+
+/// Checker's hand-off has ended with its question open in its thread (returned with the hand-off's id),
+/// and the lead's results turn runs. It says `reply` once the file `said` is there.
+async fn ended_with_a_question(env: &Env, reply: &str) -> (String, String) {
+    env.queue("res", &[&format!("HOLD:{} {}", env.file("said").display(), reply.replace('\n', "\\n"))]);
+    person_asks(env, "Make the cup and upload it.").await;
+    let id = hand_off_titled(env, "Make the cup", &format!("Cup {}now", env.marker()), true).await;
+    let thread = env.state.db.get_delegation(&id).await.unwrap().unwrap().thread_id;
+    let place = kwnt::db::questions::QuestionPlace { kwant_id: env.checker.clone(), thread_id: Some(thread), ..Default::default() };
+    let q = env.state.db.create_question(&place, "May I upload the cup?", &["yes".into(), "no".into()]).await.unwrap();
+    wait_for("the results turn", || async { !env.prompts("res").is_empty() }).await;
+    (id, q.id)
+}
+
+/// The lead's turn that held the chat is over, with what kwnt did after it. Not [`chain_rests_after`]:
+/// Checker's own turn in the chat may hold that too.
+async fn lead_is_through(env: &Env, id: &str, reply: &str) {
+    wait_for("the lead's reply", || async { messages(env).await.iter().any(|m| m.text == reply) }).await;
+    wait_for("the lead's chain to rest", || async {
+        !env.state.turns.active_turns().iter().any(|t| t.kwant_id == env.lead) && !env.state.turns.has_job_with(&env.channel, id)
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+}
+
+/// Nobody asked the person anything or pushed the lead on, and it heard of the new result once.
+async fn told_once_and_done(env: &Env) {
+    wait_for("the lead's turn with the new result", || async { !env.prompts("late").is_empty() }).await;
+    settled(env).await;
+    assert_eq!(env.prompts("late").len(), 1, "one turn with the new result");
+    assert!(env.prompts("kg").is_empty(), "no keep-going turn");
+    assert!(env.state.db.list_questions(None, Some(&env.channel), None).await.unwrap().iter().all(|q| q.kwant_id != env.lead), "no card of the lead's");
+    let msgs = messages(env).await;
+    assert!(lead_replies(env, &msgs).iter().any(|m| meta_of(m)[keep_going::DONE_KEY]["text"] == "the cup is uploaded."));
+}
+
+/// The case (Dec 29): the person answers in the thread while the lead writes its results reply.
+async fn answered_while_the_lead_writes(reply: &str) {
+    let env = setup().await;
+    let (id, q) = ended_with_a_question(&env, reply).await;
+    answered(&env, &q).await;
+    std::fs::write(env.file("said"), "go").unwrap();
+    lead_is_through(&env, &id, reply).await;
+    assert!(open_questions(&env).await.is_empty(), "no card while Checker goes on with the answer");
+    assert_eq!((env.prompts("kg").len(), env.prompts("late").len()), (0, 0), "and no turn of the lead");
+
+    std::fs::write(env.file("uploaded"), "go").unwrap();
+    told_once_and_done(&env).await;
+}
+
+#[tokio::test]
+async fn a_blocked_line_isnt_asked_while_a_teammate_goes_on_with_the_answer() {
+    answered_while_the_lead_writes(BLOCKED).await;
+}
+
+#[tokio::test]
+async fn a_lead_isnt_pushed_on_while_a_teammate_goes_on_with_the_answer() {
+    answered_while_the_lead_writes("Checker's cup looks right.").await;
+}
+
+/// The answer's turn is over before the lead's reply is there: its result is in the chat by then.
+#[tokio::test]
+async fn a_blocked_line_from_before_the_new_result_isnt_asked() {
+    let env = setup().await;
+    let (id, q) = ended_with_a_question(&env, BLOCKED).await;
+    std::fs::write(env.file("uploaded"), "go").unwrap();
+    answered(&env, &q).await;
+    wait_for("the new result", || async { messages(&env).await.iter().any(|m| m.text == "It is up.") }).await;
+    std::fs::write(env.file("said"), "go").unwrap();
+    lead_is_through(&env, &id, BLOCKED).await;
+    told_once_and_done(&env).await;
+}
+
+/// Asked and answered in the team chat while the hand-off ran; the turn with the answer outlasts it.
+#[tokio::test]
+async fn a_blocked_line_isnt_asked_while_an_answer_from_the_chat_is_at_work() {
+    let env = setup().await;
+    env.queue("res", &[&BLOCKED.replace('\n', "\\n")]);
+    person_asks(&env, "Make the cup and upload it.").await;
+    let ready = env.file("ready");
+    let task = format!("Make the cup SPECHOLD:{}", ready.display());
+    let id = hand_off_titled(&env, &task, &format!("Cup {}now", env.marker()), true).await;
+    wait_for("the hand-off to run", || async { env.state.db.get_delegation(&id).await.unwrap().is_some_and(|d| d.status == "running") }).await;
+    let place = kwnt::db::questions::QuestionPlace { kwant_id: env.checker.clone(), channel_id: Some(env.channel.clone()), ..Default::default() };
+    let q = env.state.db.create_question(&place, "May I upload the cup?", &["yes".into(), "no".into()]).await.unwrap();
+    answered(&env, &q.id).await;
+    std::fs::write(&ready, "go").unwrap();
+    lead_is_through(&env, &id, BLOCKED).await;
+    assert!(open_questions(&env).await.is_empty(), "no card while Checker goes on with the answer");
+    assert_eq!((env.prompts("kg").len(), env.prompts("late").len()), (0, 0), "and no turn of the lead");
+
+    std::fs::write(env.file("uploaded"), "go").unwrap();
+    told_once_and_done(&env).await;
+}
+
+/// The person only wrote something in the thread. Checker replies there, and no turn of the lead
+/// follows that: its Blocked line is asked at once, or nobody would ever see to it.
+#[tokio::test]
+async fn a_message_in_the_thread_doesnt_hold_back_a_blocked_line() {
+    let env = setup().await;
+    env.queue("res", &[&format!("HOLD:{} {}", env.file("said").display(), BLOCKED.replace('\n', "\\n"))]);
+    person_asks(&env, "Make the cup and upload it.").await;
+    let id = hand_off_titled(&env, "Make the cup", &format!("Cup {}now", env.marker()), true).await;
+    wait_for("the results turn", || async { !env.prompts("res").is_empty() }).await;
+    let thread = env.state.db.get_delegation(&id).await.unwrap().unwrap().thread_id;
+    let noted = env.file("noted");
+    let prompt = format!("The next cup should be blue {}SPECHOLD:{} please", env.marker(), noted.display());
+    let (s, v) = call(&env.app, "POST", "/api/chat/send", Some(json!({"thread_id": thread, "prompt": prompt, "sender_id": "user"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    wait_for("Checker's turn", || async { env.prompts("other").iter().any(|p| p.contains("should be blue")) }).await;
+    std::fs::write(env.file("said"), "go").unwrap();
+    wait_for("the card", || async { !open_questions(&env).await.is_empty() }).await;
+    assert!(env.state.turns.has_job(&thread), "Checker still writes its reply");
+    assert!(open_questions(&env).await[0].question.starts_with("Blocked: the upload needs your yes."));
+    std::fs::write(&noted, "go").unwrap();
+    settled(&env).await;
+    assert_eq!((open_questions(&env).await.len(), env.prompts("kg").len()), (1, 0));
+}
+
+/// Nobody has answered yet: the teammate's own card is enough.
+#[tokio::test]
+async fn a_question_still_open_in_the_thread_holds_back_a_blocked_line() {
+    let env = setup().await;
+    let (id, _) = ended_with_a_question(&env, BLOCKED).await;
+    std::fs::write(env.file("said"), "go").unwrap();
+    lead_is_through(&env, &id, BLOCKED).await;
+    settled(&env).await;
+    assert!(open_questions(&env).await.is_empty(), "no second card");
+    assert!(env.prompts("kg").is_empty());
 }
 
 // --- unread-list-isnt-an-empty-one: a list that can't be read isn't an empty one ---

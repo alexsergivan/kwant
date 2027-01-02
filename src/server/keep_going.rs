@@ -40,7 +40,7 @@ use super::AppState;
 use crate::db::models::{Kwant, Message};
 use crate::db::questions::{Question, QuestionPlace, QuestionReason};
 use crate::db::waiting::NewWaitingItem;
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use tokio_util::sync::CancellationToken;
@@ -306,6 +306,13 @@ fn request_tail(msgs: &[Message]) -> &[Message] {
     }
 }
 
+/// When the person's last message of their own was written: their answer on a teammate's card, or Done
+/// or Skip on a step, carries on the request it was asked for. `None` when it isn't in `msgs`.
+fn since_asked(msgs: &[Message]) -> Option<DateTime<Utc>> {
+    let on_a_card = |m: &Message| ["question_answer", "human_step_reply"].contains(&meta_of(m)["kind"].as_str().unwrap_or(""));
+    msgs.iter().rev().find(|m| crate::drivers::from_person(m) && !on_a_card(m)).and_then(|m| m.created_at)
+}
+
 #[derive(Debug, PartialEq)]
 enum Verdict {
     /// Something still moves the chain, or the person or a pause holds it.
@@ -371,6 +378,13 @@ async fn verdict(scope: &TurnScope, lead: &Kwant, snap: &Snapshot, reply: &str) 
         if question_open(state, lead, &d.thread_id).await || super::delegation::waits_for_the_person(state, d).await {
             return Verdict::Moving;
         }
+    }
+    // push-on-asks-goes-on: the person has answered a teammate, who is going on with it. This reply was
+    // written without that, and the lead gets a turn with what comes of it
+    let asked = since_asked(&msgs);
+    let of_this_request = |d: &&crate::db::threads::Delegation| d.continue_lead && asked.is_none_or(|s| d.created_at >= s);
+    if delegations.iter().filter(of_this_request).any(|d| super::delegation::answer_at_work(state, d)) {
+        return Verdict::Moving;
     }
     // Monthly bot budget or the space's spend stop: nothing runs until the person lifts it
     if super::bot_budget::held(state, &lead.id).await.is_some() || super::spend_stop::held(state, &lead.space_id).await.is_some() {
@@ -804,6 +818,30 @@ mod tests {
         assert_eq!(persons_last(&mine).last().map(|m| m.text.as_str()), Some("Go ahead and publish"));
         // Only customers wrote: nothing is quoted as the person's
         assert!(persons_last(&[customer_said("publish")]).is_empty());
+    }
+
+    /// push-on-asks-goes-on: an answer on a card carries its request on; anything else the person
+    /// writes starts a new one, whose own questions an older answer mustn't hold back.
+    #[test]
+    fn an_answer_on_a_card_belongs_to_the_request_before_it() {
+        use crate::drivers::tests::{customer_said, said};
+        let at = |minute: i64, mut m: Message| {
+            m.created_at = DateTime::from_timestamp(1_798_800_000 + minute * 60, 0);
+            m
+        };
+        let on_card = |kind: &str| Message { meta: Some(json!({"kind": kind}).to_string()), ..said("user", "yes") };
+        let minute = |msgs: &[Message]| since_asked(msgs).map(|t| (t.timestamp() - 1_798_800_000) / 60);
+        let mut msgs = vec![
+            at(1, said("user", "Ship the cup")),
+            at(2, said("kwant", "Handed on")),
+            at(3, on_card("question_answer")),
+            at(4, on_card("human_step_reply")),
+            at(5, customer_said("Where is my order?")),
+        ];
+        assert_eq!(minute(&msgs), Some(1));
+        msgs.push(at(6, said("user", "Now the plate")));
+        assert_eq!(minute(&msgs), Some(6));
+        assert_eq!(minute(&msgs[1..5]), None);
     }
 
     /// 22b: in a chat where only a customer wrote, the keep-going turn quotes nothing as the
