@@ -666,38 +666,8 @@ fn framed_from_elsewhere(headers: &HeaderMap) -> bool {
         && header_str(headers, "sec-fetch-site") != Some("same-origin")
 }
 
-/// The addresses under `/api` that another site is meant to open, each as a page of its own.
-const OPENED_FROM_ELSEWHERE: [&str; 2] = [
-    // Where an MCP server's sign-in sends the browser back
-    "/api/mcp/oauth/callback",
-    // "Open my kwant" on a kwant Cloud account page
-    "/api/auth/cloud",
-];
-
-/// A request another website's page made, or a page on another port of this computer: the browser
-/// says it comes from somewhere that is neither kwant's own page (`same-origin`) nor the person
-/// (`none`: a typed address or a bookmark). A page load of an address in `OPENED_FROM_ELSEWHERE`
-/// is meant to come that way. A request with an `Origin` is judged by `origin_allowed` instead, so
-/// the caller asks this only for one without. A caller that sends no `Sec-Fetch-Site` (every
-/// program that isn't a browser, and a browser on plain http from another machine) isn't judged.
-fn from_another_website(path: &str, headers: &HeaderMap) -> bool {
-    let elsewhere = header_str(headers, "sec-fetch-site").is_some_and(|s| s != "same-origin" && s != "none");
-    let opened = header_str(headers, "sec-fetch-dest") == Some("document") && OPENED_FROM_ELSEWHERE.contains(&path);
-    elsewhere && !opened
-}
-
-/// A page load the browser makes before anyone asked for it (`Sec-Purpose: prefetch`, also with
-/// `;prerender`). Another website can cause one with speculation rules, and the browser still calls
-/// it `none`, as it does a typed address. So a fetch ahead that says where it comes from must say
-/// `same-origin`. One that says nothing isn't judged: over plain http from another machine, that is
-/// how the calls of kwant's own page arrive when the browser loaded the page ahead.
-fn fetched_ahead(headers: &HeaderMap) -> bool {
-    header_str(headers, "sec-purpose").is_some_and(|p| p.contains("prefetch"))
-        && header_str(headers, "sec-fetch-site").is_some_and(|s| s != "same-origin")
-}
-
-/// Origin check, CORS for allowed origins, the frame check, the other-website check and the token
-/// check, for every `/api` request.
+/// Origin check, CORS for allowed origins, the frame check and the token check, for every `/api`
+/// request.
 pub async fn guard(State(state): State<AppState>, req: Request, next: Next) -> Response {
     let path = req.uri().path().to_string();
     if !path.starts_with("/api/") && path != "/api" {
@@ -726,10 +696,6 @@ pub async fn guard(State(state): State<AppState>, req: Request, next: Next) -> R
         // 204 and no words: the frame stays on the page it had, where a refusal's text would stay in
         // it until the window is closed (a link to the page's own address)
         StatusCode::NO_CONTENT.into_response()
-    } else if fetched_ahead(&headers) || (origin.is_none() && from_another_website(&path, &headers)) {
-        // Before the handler too: a picture, a `no-cors` fetch or a page fetched ahead can't read the
-        // answer, but some addresses write when they are asked
-        deny(StatusCode::FORBIDDEN, "kwant doesn't open this from another website")
     } else if path != super::agents_connect::ENDPOINT && super::agents_connect::is_agent_token(&headers) {
         // A connected agent's token only ever works on its own endpoint, from loopback too, and
         // never counts as the person (whatever `KWNT_REQUIRE_TOKEN` says)
