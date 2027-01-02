@@ -104,6 +104,17 @@ impl Database {
         Ok(res.rows_affected() > 0)
     }
 
+    /// Gives up a kept turn that waited too long, as it was listed; `false` when it no longer waits, or
+    /// when a message joined it since: then its time started again.
+    pub async fn drop_late_message(&self, p: &ParkedTurn) -> Result<bool, DbError> {
+        let res = sqlx::query(&format!("UPDATE parked_turns SET status = 'dropped' WHERE id = ? AND status = '{SIGNED_OUT}' AND retry_at <= ?"))
+            .bind(&p.id)
+            .bind(p.retry_at)
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
     pub async fn kept_message_status(&self, id: &str) -> Result<Option<String>, DbError> {
         Ok(sqlx::query_scalar("SELECT status FROM parked_turns WHERE id = ?").bind(id).fetch_optional(&self.pool).await?)
     }

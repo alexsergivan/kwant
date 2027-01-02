@@ -48,6 +48,27 @@ test('the install answer is optimistic until a list fetched after it answers', (
   assert.equal(m.suggestionServerState('tasks', { states: { tasks: 'needs_sign_in' }, seq: 2 }, false, 3), 'ready');
 });
 
+test('a list asked for before this window heard of the install never says removed; a newer one does', () => {
+  const listed = { states: { echo: 'ready' }, seq: 5 };
+  assert.equal(m.suggestionServerState('fresh', listed, undefined, 1, 6), 'ready');
+  assert.equal(m.suggestionServerState('fresh', listed, true, 1, 6), 'needs_sign_in');
+  assert.equal(m.suggestionServerState('fresh', { ...listed, seq: 7 }, undefined, 1, 6), 'removed');
+  assert.equal(m.suggestionServerState('echo', { states: { echo: 'needs_sign_in' }, seq: 5 }, undefined, 1, 6), 'needs_sign_in', 'what a list does say counts');
+});
+
+test('when this window heard of an install is noted once, from the chat or from any suggestion of the space', () => {
+  const heard = new Map();
+  let seq = 0;
+  const live = (id, status, server_id) => ({ [id]: { id, status, server_id, last_error: null, card: null } });
+  const note = (inChat, suggestions) => m.noteInstalledServers(heard, inChat, suggestions, () => ++seq);
+  note('', live('s1', 'pending', null));
+  assert.deepEqual([...heard], []);
+  note('tasks', live('s2', 'installed', 'elsewhere'));
+  assert.deepEqual([...heard], [['tasks', 1], ['elsewhere', 2]]);
+  note('new tasks', live('s2', 'installed', 'elsewhere'));
+  assert.deepEqual([...heard], [['tasks', 1], ['elsewhere', 2], ['new', 3]]);
+});
+
 test('no list answer, or a failed one, keeps the optimistic value and never says removed', () => {
   assert.equal(m.suggestionServerState('tasks', null, true, 1), 'needs_sign_in');
   assert.equal(m.suggestionServerState('tasks', null, undefined, 1), 'ready');
@@ -104,17 +125,21 @@ test('the card says each state in words, with the Sign in button only when it ne
   assert.doesNotMatch(card('needs_sign_in', { status: 'dismissed' }), />Sign in</);
 });
 
-test('a chat needs the list only for an installed suggestion with a server, meta as object or JSON text', () => {
+test('a chat needs the list only for installed suggestions with a server, meta as object or JSON text', () => {
   const installed = { ...meta };
   const pending = { ...meta, status: 'pending', server_id: null };
+  const second = { ...meta, suggestion_id: 's2', server_id: 'echo' };
   const msgs = (x) => [{ meta: null }, { meta: { kind: 'question' } }, { meta: '{"kind":"note"}' }, ...x];
-  assert.equal(m.chatHasInstalledServer(msgs([]), {}), false);
-  assert.equal(m.chatHasInstalledServer(msgs([{ meta: installed }]), {}), true);
-  assert.equal(m.chatHasInstalledServer(msgs([{ meta: JSON.stringify(installed) }]), {}), true);
-  assert.equal(m.chatHasInstalledServer(msgs([{ meta: JSON.stringify(pending) }]), {}), false);
+  assert.equal(m.chatInstalledServers(msgs([]), {}), '');
+  assert.equal(m.chatInstalledServers(msgs([{ meta: installed }]), {}), 'tasks');
+  assert.equal(m.chatInstalledServers(msgs([{ meta: JSON.stringify(installed) }]), {}), 'tasks');
+  assert.equal(m.chatInstalledServers(msgs([{ meta: JSON.stringify(pending) }]), {}), '');
   // The live record wins over the message's own meta (installed after the card was posted).
   const live = { s1: { id: 's1', status: 'installed', server_id: 'tasks', last_error: null, card: null } };
-  assert.equal(m.chatHasInstalledServer(msgs([{ meta: JSON.stringify(pending) }]), live), true);
+  assert.equal(m.chatInstalledServers(msgs([{ meta: JSON.stringify(pending) }]), live), 'tasks');
+  // A second one changes it; the same tools in another order, or once more, don't.
+  assert.equal(m.chatInstalledServers(msgs([{ meta: installed }, { meta: second }]), {}), 'echo tasks');
+  assert.equal(m.chatInstalledServers(msgs([{ meta: second }, { meta: installed }, { meta: installed }]), {}), 'echo tasks');
 });
 
 test('fetchServerStates through the app 401 wrapper never opens "Confirm it\'s you" (person-only 401)', async () => {

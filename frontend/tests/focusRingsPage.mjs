@@ -41,7 +41,7 @@ import { rec, STEPS } from './tests/fixtures/showOnce.mjs';
 import { DevStatusLine } from './src/components/DevStatusLine';
 import { parseDevMode } from './src/devMode';
 import { SpaceSettings } from './src/components/SpaceSettings';
-import { SettingsModal } from './src/components/SettingsModal';
+import { SettingsModal, TelegramSetting } from './src/components/SettingsModal';
 import { GoalDescribe, GoalForm, GoalPanel } from './src/components/GoalsStrip';
 import { ParallelPage } from './src/components/ParallelUniverseView';
 import { APP_TILES } from './src/appsAccounts';
@@ -51,6 +51,13 @@ import { ChannelInstructionsModal } from './src/components/ChannelInstructionsMo
 import { ImportDialog } from './src/components/ImportDialog';
 import { NewChannelModal } from './src/components/NewChannelModal';
 import { SetupSheet } from './src/components/TelegramCard';
+import { telegramApi } from './src/telegram';
+import { GetStarted } from './src/components/GetStarted';
+import { loginApi, storeChoice } from './src/gettingStarted';
+import { DeskReplyComposer, useDeskThread } from './src/components/DeskReplyComposer';
+import { McpSuggestionCard } from './src/components/McpSuggestionCard';
+import * as suggesting from './src/mcpSuggestions';
+import { parseSuggestionMeta, suggestionsApi } from './src/mcpSuggestions';
 import { IdeaQuickAdd } from './src/components/ideas/IdeaQuickAdd';
 import { ComposioTile } from './src/components/ComposioTile';
 import { DevModeSettings } from './src/components/DevModeSettings';
@@ -64,7 +71,10 @@ import { parseList } from './src/dev/worktrees';
 import * as trees from './src/dev/worktreeFixtures';
 import { TokenForm } from './src/components/AuthGate';
 import { IdeaJarRow } from './src/components/IdeaJarRow';
-import { FieldRow } from './src/components/LetterView';
+import { FieldRow, ListField } from './src/components/LetterView';
+import MoveSpaceDialog from './src/components/MoveSpaceDialog';
+import { LifeSettings } from './src/components/life/LifeSettings';
+import { LifeApiError, lifeSettingsSource } from './src/life/settings';
 import { NoteEditor } from './src/components/ToolNotesSection';
 import { ProdFloorCard } from './src/components/dev/ProdFloorCard';
 import { FLOOR_NO_COMMAND } from './src/dev/fixtures';
@@ -91,6 +101,7 @@ const HOME = { id: 'spc', name: 'Home', icon: '', color: null, is_default: true,
 const Settings = ({ scope }) => <div className="flex h-full"><SpaceSettings space={HOME} spaces={[HOME]} scope={scope} onScope={noop} tab="general" onTab={noop} onClose={noop} onOpenPlugins={noop} pluginCounts={null} kwants={[]} channels={[]} teams={[]} isPhone={innerWidth < 640}
   appSettings={() => <SettingsModal embedded isOpen onClose={noop} page={null} />} onOpenArchived={noop} onSpaceSaved={noop} onArchived={noop} onNewBot={noop} onEditBot={noop} onOpenSkills={noop} onNewTeam={noop} onManageTeam={noop} onOpenTools={noop} /></div>;
 const BOTS = [{ id: 'k1', name: 'Ann' }];
+const LIFE = { on: true, quiet_max: 3, quiet_from: '22:00', quiet_to: '07:00', geo_on: true, prep_bot: null, kinds: { trip: true, birthday_mine: true, birthday_theirs: true, appointment: true, renewal: true, return_by: true, parked: true }, my_birthday: null, hosted: false, forward_address: null };
 const PAGES = {
   space: () => <NewSpaceModal spaces={[]} onClose={noop} onCreated={noop} />,
   tools: () => <McpServersModal isOpen onClose={noop} kwants={[{ id: 'k1', name: 'Ann' }]} />,
@@ -128,7 +139,7 @@ const PAGES = {
   instructions: () => <ChannelInstructionsModal channelLabel="#orders" initial="" onClose={noop} onSave={async () => {}} />,
   import: () => <ImportDialog spaceName="Home" onClose={noop} onChanged={noop} localSources={[{ kind: 'off' }, async () => null]} />,
   channel: () => <NewChannelModal isOpen onClose={noop} kwants={[{ id: 'k1', name: 'Ann' }]} channels={[]} onCreate={noop} />,
-  telegram: () => <SetupSheet status={{ state: 'off', bot: null, paired: null, kinds: {}, allow_approvals: false, allow_since: null, status: 'off', queued: 0, last_message_at: null, pair_expires_at: null, pair_locked: false, undo_until: null, error: null, app_url: null, strangers: 0 }} api={{}} start="token" onStatus={noop} onClose={noop} initialToken="123" initialStep={{ kind: 'token', error: { text: 'Telegram didn’t accept this token.', net: false }, checking: false }} />,
+  telegram: () => <SetupSheet status={{ state: 'off', bot: null, paired: null, kinds: {}, allow_approvals: false, allow_since: null, status: 'off', queued: 0, last_message_at: null, pair_expires_at: null, pair_locked: false, undo_until: null, error: null, app_url: null, strangers: 0 }} api={{}} start="token" onStatus={noop} onClose={noop} initialToken="123" initialStep={{ kind: 'token', error: { text: 'Telegram didn’t accept this token.', net: false, wrong: 'token' }, checking: false }} />,
   idea: () => <div className="p-4"><IdeaQuickAdd spaceId="spc" variant={innerWidth < 640 ? 'phone' : 'hero'} /></div>,
   // wrong-value-has-a-red-border: saving never works here, so a good value can fail too.
   'repo-team': () => <Desk><DevStatusLine spaceId="spc" teams={[{ id: 't1', name: 'Shop' }, { id: 't2', name: 'Site' }]}
@@ -143,6 +154,10 @@ const PAGES = {
   token: () => <div className="p-6 max-w-md"><TokenForm notice={null} onSignedIn={noop} signinHint="Your token is in the app's settings." /></div>,
   jar: () => <div className="p-4 w-[280px]"><IdeaJarRow active={false} count={0} onOpen={noop} onDrop={async () => { throw new Error('Couldn’t drop it in the jar. Try again.'); }} className="w-full flex items-center gap-2 px-2 h-9" /></div>,
   'letter-date': () => <div className="p-4 max-w-md"><FieldRow fkey="deadline" label="Deadline" hint="2026-11-14" field={null} disabled={false} initialEditing onSave={async () => 'Couldn’t save it.'} /></div>,
+  'letter-amounts': () => <div className="p-4 max-w-md"><ListField fkey="amounts" label="Amounts" hint="GBP 142.60" empty="None" items={['GBP 142.60', '99'].map((value) => ({ value, confirmed: false }))} disabled={false} initialEditing onSave={async () => 'Couldn’t save it.'} /></div>,
+  // more-wrong-values-are-red: the link in "Move" and the calendar link, on their real screens.
+  move: () => <MoveSpaceDialog space={HOME} kwants={[{ id: 'k1', name: 'Ann' }]} onClose={noop} onMoved={noop} />,
+  calendar: () => { useState(() => Object.assign(lifeSettingsSource, { get: async () => LIFE, sources: async () => [], addSource: async (_, { url }) => { throw url.includes('private') ? new LifeApiError('That link points at a private address.', 422, 'url_refused') : new LifeApiError("That's already one of your Life sources.", 409, 'already_added'); } })); return <div className="p-4"><LifeSettings spaceId="spc" phone={innerWidth < 640} /></div>; },
   'letter-request': () => <div className="p-4 max-w-md"><FieldRow fkey="request" label="What they ask" hint="Pay the bill" field={null} disabled={false} initialEditing onSave={async () => 'Couldn’t save it.'} /></div>,
   'tool-note': () => <div className="p-4 max-w-xl"><NoteEditor phone={innerWidth < 640} onCancel={noop} onSave={async () => 'Couldn’t save the note. Try again.'} /></div>,
   floor: () => <div className="p-4"><ProdFloorCard id="ap_6" floor={FLOOR_NO_COMMAND.details.prod_floor} bot="Lin" command="psql" cwd={null} onResolve={noop} onSetCommand={async () => { throw new Error('Couldn’t save the command.'); }} onLoadBackup={async () => null} /></div>,
@@ -150,10 +165,31 @@ const PAGES = {
   jira: () => <div className="p-4"><button type="button" onClick={(e) => openJiraSetup({ space: 'spc', anchor: e.currentTarget })}>Connect Jira</button><JiraSetupHost /></div>,
   house: () => <HomeAssistantSheet req={{ door: 'tools' }} onClose={noop} />,
   'find-key': () => <div className="p-4 max-w-2xl"><FindTool browseWhenEmpty={false} initialQuery="gmail" onAddPreset={noop} onChooseBots={noop} phone={innerWidth < 640} /></div>,
+  // a-failure-is-no-mistake: the same fields before anything went wrong, sending for real.
+  'connect-key': () => <ConnectSheet app={APP_TILES[0]} composio={COMPOSIO} kwants={[{ id: 'k1', name: 'Ann', color: 'sky', avatar: '' }]} spaceName="Home" spaceMode="ask" onClose={noop} onDone={noop} phone={innerWidth < 640} />,
+  'telegram-check': () => <SetupSheet status={TG_OFF} api={telegramApi} start="token" onStatus={noop} onClose={noop} />,
+  'claude-code': () => { useState(() => storeChoice('spc', 'claude')); return <div className="p-4 max-w-2xl"><GetStarted space="spc" bots={[]} engines={[{ id: 'claude', name: 'Claude Code', installed: true, ready: false, status: 'signed_out', auth: 'none', detail: null, models: [] }]} reloadEngines={noop} loginApiOverride={{ ...loginApi, start: async () => CLAUDE, get: async () => CLAUDE }} hostOverride={null} /></div>; },
+  'own-bot': () => <div className="p-4 max-w-xl"><TelegramSetting value="on" bot="off" publicUrl={null} /></div>,
+  'desk-reply': () => <GuestReply />,
+  tool: () => <Suggested />,
   // The shared button (a ring of its own) and a dialog's own panel, which takes focus and shows none.
   kit: () => <div className="p-6 space-y-6"><Button id="own">Save</Button><button id="own-near" type="button" className="block rounded-lg px-3 py-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500">Near</button>
     <input id="own-field" aria-label="Name" className="block border border-zinc-700 focus:border-sky-500 focus:outline-none" /><div id="panel" tabIndex={-1} data-escape-focus="">Panel</div></div>,
 };
+const COMPOSIO = { id: 'composio', kind: 'mcp', name: 'Composio', description: '', optional: true, added: false, connection_id: null, enabled: false, logins_stored: 'composio', warning: '', add: '' };
+const TG_OFF = { state: 'off', bot: null, paired: null, kinds: {}, allow_approvals: false, allow_since: null, status: 'offline', queued: 0, last_message_at: null, pair_expires_at: null, pair_locked: false, undo_until: null, error: null, app_url: null, strangers: 0 };
+const CLAUDE = { session_id: 'L1', engine: 'claude', kind: 'paste_code', state: 'waiting_for_code', detail: null, url: 'https://claude.ai/oauth/authorize?code=true', user_code: null, expires_at: null };
+const TOOL = { kind: 'mcp_suggestion', suggestion_id: 's1', registry_name: 'com.example/shop', title: 'Shop', description: 'Reads orders.', version: '1.0.0', reason: null, transport: 'http', url: 'https://mcp.example.com', runs_on_your_computer: false, repository_url: null, fixed_env: [], fixed_headers: [], status: 'pending', last_error: null, server_id: null,
+  inputs: [{ name: 'X-Shop', kind: 'header', description: '', required: true, secret: false, template: null, placeholder: null }, { name: 'X-Key', kind: 'header', description: '', required: true, secret: true, template: null, placeholder: null }] };
+// As App does it: what the server answers goes to the card.
+const Suggested = () => {
+  const [live, setLive] = useState(null);
+  const send = suggesting.sendSuggestion ?? ((sent) => sent.then((res) => ({ res }), (e) => ({ error: e.message })));
+  return <div className="p-4"><McpSuggestionCard messageId="m1" kwantName="Ann" kwantId="k1" meta={parseSuggestionMeta(TOOL)} live={live} onSignIn={async () => {}}
+    onDismiss={(id) => suggesting.sayNotNow ? suggesting.sayNotNow(id, setLive) : suggestionsApi.dismiss(id).then(setLive, (e) => "Couldn't dismiss it: " + e.message)}
+    onInstall={async (id, body) => { const { res, ...failed } = await send(suggestionsApi.install(id, body), setLive); return res ? {} : failed; }} /></div>;
+};
+const GuestReply = () => { const guest = { code: 'seaview', guestId: 'pl_tom', guestName: 'Tom' }, desk = useDeskThread(guest, 1); return <div className="p-4"><DeskReplyComposer guest={guest} bot="Ann" desk={desk} phone={innerWidth < 640} /></div>; };
 const Trees = () => <div className="p-4"><WorktreesPanel space="sp1" data={{ list: parseList(trees.LIST), loading: false, error: null, missing: false }} bots={trees.BOTS} now={trees.NOW} home="/home/ann" phone={innerWidth < 640} /></div>;
 const View = PAGES[q.get('view')];
 createRoot(document.getElementById('root')).render(<div className="kw-canvas h-screen w-screen text-zinc-100 overflow-y-auto font-sans"><View /></div>);
@@ -168,11 +204,13 @@ const API = {
   '/api/sandbox/t1/screenshot': { image_base64: 'R0lGODlhAQABAIAAAMLCwgAAACH5BAAAAAAALAAAAAABAAEAAAICRAEAOw==', url: 'https://example.com', title: 'Example' },
   '/api/system/directories': { current_path: '/home/ann/shop', parent_path: '/home/ann', directories: ['orders', 'prices'], quick_paths: [{ name: 'Home', path: '/home/ann' }] },
 };
-const VIEW_API = { branches: { '/api/spaces/sp1/dev/worktrees/branches': { branches: ['main', 'lin/worktree-routes'].map((name) => ({ name, remote: false, checked_out_at: null })) } },
+const VIEW_API = { 'desk-reply': { '/api/pockets/seaview': { pocket: { code: 'seaview', state: 'live', ended_at: null }, summary: null, removed: 0 } }, move: { '/api/move/servers': { servers: [] }, '/api/spaces/spc/move/status': { state: 'none', move_id: null, server: null, started_at: null, waiting_for: [], rows_sent: false, files_done_bytes: 0, files_total_bytes: 0, counts: null, server_space_id: null, error: null } },
+  branches: { '/api/spaces/sp1/dev/worktrees/branches': { branches: ['main', 'lin/worktree-routes'].map((name) => ({ name, remote: false, checked_out_at: null })) } },
    'app-settings': { '/api/settings': { notify_webhook_url: '', notify_on: ['approval'], max_turns_per_agent: 2, max_turns_global: 6, delegation_follow_up_minutes: 10, agent_tools: true, timezone: 'UTC', chain_token_budget: 300000, daily_spend_stop_tokens: 0, daily_spend_stop_usd: 0, work_ahead: true, work_ahead_daily_cap: 3, idea_jar_daily_cap: 0, mission_board: true, auditor_model: 'sonnet' }, '/api/agent-connections': { connections: [], max: 20 } },
   budget: { '/api/kwants/k1/budget': { kwant_id: 'k1', kwant_name: 'Ann', budget_tokens: null, budget_usd: null, used_tokens: 0, used_usd: 0, month: '2026-12', state: 'off', percent: null, resets_at: '2027-01-01T00:00:00Z', timezone: 'UTC' } }, parallel: { '/api/parallel/scenarios': { scenarios: [] }, '/api/parallel/prices': { prices: [], stale_after_days: 30 } } };
 const READY = { 'space-settings': '#space-rename', 'app-settings': '#notify-webhook', goal: '[data-goal-form]', describe: '[data-goal-describe]', parallel: 'button', connect: 'input[aria-invalid="true"]', budget: 'button', instructions: 'textarea', import: '[role="dialog"] button', channel: '[role="dialog"] input', telegram: '[data-tg-token]', idea: 'input',
-  'repo-team': '[data-dv-norepo-action]', 'composio-link': '[data-composio-link-toggle]', 'dev-repo': '#dv-set-repo', 'dev-setup': '#dv-repo', limit: '[data-limit-custom]', trip: 'button:text-is("People")', branch: '[data-wt-new]', branches: '[data-wt-new]', token: '#kwnt-token', jar: '[data-jar-add]', 'letter-date': 'input', 'letter-request': 'textarea', 'tool-note': 'textarea', floor: '[data-floor-main]', tags: 'input', jira: 'button', house: '[data-ha-address]', 'find-key': '[data-find-input]',
+  'connect-key': '[data-sheet-step="1"] input', 'telegram-check': '[data-tg-token]', 'claude-code': '[data-open-claude]', 'own-bot': 'summary', 'desk-reply': '[data-desk-composer="open"] textarea', tool: 'form input',
+  'repo-team': '[data-dv-norepo-action]', 'composio-link': '[data-composio-link-toggle]', 'dev-repo': '#dv-set-repo', 'dev-setup': '#dv-repo', limit: '[data-limit-custom]', trip: 'button:text-is("People")', branch: '[data-wt-new]', branches: '[data-wt-new]', token: '#kwnt-token', jar: '[data-jar-add]', 'letter-date': 'input', 'letter-request': 'textarea', 'letter-amounts': 'input', move: '#move-link', calendar: '[data-life-row="calendar"] input', 'tool-note': 'textarea', floor: '[data-floor-main]', tags: 'input', jira: 'button', house: '[data-ha-address]', 'find-key': '[data-find-input]',
   space: '#space-name', tools: '[data-server-card="calendar"]', picker: '#agent-more-options li [role="switch"]', folder: '[title="/home/ann/shop"]', loose: '[role="tablist"]', letter: 'a[href="/bill.pdf"]', computer: 'button', review: 'figure pre', kit: '#own',
   search: '[role="combobox"]', names: '[aria-label="Add a name"]', plus: '[aria-label="Add"]', switcher: '[data-browser-switcher]', rename: '[data-bot]', charts: 'svg rect[tabindex]', popup: '[role="listbox"]', sandbox: 'main [tabindex]',
   need: 'textarea', note: '[data-ln-point] button', later: '[aria-haspopup="menu"]', steps: '.so-rv', repo: 'button', 'repo-kept': '[aria-label^="Stop watching"]', 'repos-kept': '[aria-label^="Stop watching"]' };

@@ -63,8 +63,8 @@ import { AUTO_CLOSE_DELAY_MS, PANE_EXIT_MS, PHONE_PANE_QUERY, type PaneOpener, s
 import { McpSuggestionCard, type SuggestionSignInResult } from './components/McpSuggestionCard';
 import { ConnectionSuggestionCard } from './components/ConnectionSuggestionCard';
 import { connectSheetFor, type ConnectionSuggestionMeta } from './connectionSuggestions';
-import { Suggestion, SuggestionMeta, applySuggestion, suggestionView, suggestionsApi } from './mcpSuggestions';
-import { type ServerStates, chatHasInstalledServer, fetchServerStates, suggestionServerState } from './suggestionServerState';
+import { Suggestion, SuggestionMeta, applySuggestion, sayNotNow, sendSuggestion, suggestionView, suggestionsApi } from './mcpSuggestions';
+import { type ServerStates, chatInstalledServers, fetchServerStates, noteInstalledServers, suggestionServerState } from './suggestionServerState';
 import { removedBotOf, sendFoundBotGone, type RemovedBot } from './botRemoved';
 import { ApiError, BotActionMeta, HireMeta, applyBotAction, applyHire, botActionView, botActionsApi, changesBots, decisionError, hireView, hiresApi, parseBotActionMeta } from './botActions';
 import { Reloader, debouncedReload, reloadListsFor } from './liveLists';
@@ -210,6 +210,7 @@ import {
   turnsAwaitingAnswer,
   questionView,
 } from './questions';
+import { TeamRuleMeta, botForRule } from './teamRules';
 import { AwayError, AwayItem, affectsAway, awayApi, clearAnswered, handOffRetryTask, resolveBody } from './away';
 import { scrollToDispute } from './memoryTidy';
 import { askAction, asksHere, closedId, markHolds, needsYouListedIds, onlyHeldPush, stripOwnsRetry, onlyLiveApproval, stripHasLiveApproval, isHandOff, dismissKind, dropClosed, loadAskWindow, openTarget as askOpenTarget, resendTarget, retryRoute, RetryStopped, switchFor, type AskAction, type Here } from './askHere';
@@ -683,7 +684,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     onSpacesChanged();
   };
   const [isMcpOpen, setIsMcpOpen] = useState(false);
-  // B2c: goes up when Edit bot or the servers screen closes, so Panel › Tools loads this bot's switches again
+  // B2c: goes up when Edit bot or the servers screen closes, so Panel › Tools loads this bot's switches again, and a chat's
+  // tool cards their list
   const [toolsRefresh, setToolsRefresh] = useState(0);
   // Connections' "+ Add connection" opens Tools straight on adding a server.
   const [mcpStartAdding, setMcpStartAdding] = useState(false);
@@ -1517,6 +1519,8 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   // sign-in) is only the optimistic value until a list fetched after it answers.
   const [serverStates, setServerStates] = useState<ServerStates | null>(null);
   const serverSeqRef = useRef(0);
+  // When this window first heard that a server is installed (its sequence number).
+  const heardInstalledRef = useRef(new Map<string, number>());
   // Taken during render so the card never compares a new local value with an older sequence number.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const needsSignInSeq = useMemo(() => ++serverSeqRef.current, [needsSignIn]);
@@ -3078,6 +3082,12 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     setEditingKwant(kwant);
     playSfx('click');
   };
+  const openTeamRules = (meta: TeamRuleMeta) => {
+    const id = botForRule(meta, teams);
+    const k = kwants.find((x) => x.id === id);
+    if (k) openAgentSettings(k, 'memory', meta.rule_id);
+    else pushToast('That bot no longer exists.');
+  };
   raiseBudgetRef.current = (kwantId: string) => {
     const k = kwants.find((x) => x.id === kwantId);
     if (!k) return;
@@ -3262,9 +3272,9 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
   /**
    * 22i: scrolls to an ask's card or message in the chat on screen and rings it (design.md §1). Loads the
    * messages around it when it is older than the latest page. False when it can't be found, or (quiet,
-   * when stepping) isn't already rendered.
+   * when stepping) isn't already rendered. `done`: looked at once those messages are in, true when they aren't needed any more.
    */
-  const findAsk = async (item: AwayItem, quiet = false): Promise<boolean> => {
+  const findAsk = async (item: AwayItem, quiet = false, done?: () => boolean): Promise<boolean> => {
     const t = awayLanding(item);
     const focus = t.focus;
     if (!focus) return false;
@@ -3278,6 +3288,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     if (quiet) return false;
     // 22x: a thread too (its route takes `around`); the window shows only while that chat is open.
     const w = await loadAskWindow<ChatMessage>(t, focus);
+    if (done?.()) return true;
     if (!w || openCtxRef.current !== w.ctx) return false;
     setHistoryWindow(w);
     return ring();
@@ -3311,9 +3322,12 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     // found at all: no toast and no scroll, the strip is the landing (design.md §1).
     const focus = t.focus;
     if (!focus || t.focusKind === 'approval') return;
+    // The chat's own messages can come while those load: then the message is ringed already, and showing the older window
+    // would swap the chat, ring it again and pull a reader back.
+    const landed = () => highlightRef.current !== focus || shownMessagesRef.current.some((m) => m.id === focus);
     window.setTimeout(() => {
-      if (highlightRef.current !== focus || shownMessagesRef.current.some((m) => m.id === focus)) return;
-      void findAsk(item).then((found) => {
+      if (landed()) return;
+      void findAsk(item, false, landed).then((found) => {
         if (found) return;
         setHighlightMessageId((h) => (h === focus ? null : h));
         setRingId((r) => (r === focus ? null : r));
@@ -3612,42 +3626,38 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
     );
   };
 
+  const showSuggestion = (sg: Suggestion) => setSuggestions((prev) => applySuggestion(prev, sg));
   const handleInstallSuggestion = async (id: string, body: { env?: Record<string, string>; headers?: Record<string, string> }) => {
-    try {
-      const res = await suggestionsApi.install(id, body);
-      setSuggestions((prev) => applySuggestion(prev, res.suggestion));
-      // 34i: false too, so the card says Ready right away instead of an older list's "Removed".
-      if (res.server?.id) setNeedsSignIn((prev) => ({ ...prev, [res.server.id]: !!res.oauth_required }));
-      return {};
-    } catch (err) {
-      return { error: errText(err) };
-    }
+    const { res, ...failed } = await sendSuggestion(suggestionsApi.install(id, body), showSuggestion);
+    if (!res) return failed;
+    showSuggestion(res.suggestion);
+    // 34i: false too, so the card says Ready right away instead of an older list's "Removed".
+    if (res.server?.id) setNeedsSignIn((prev) => ({ ...prev, [res.server.id]: !!res.oauth_required }));
+    return {};
   };
-  const handleDismissSuggestion = async (id: string): Promise<string | void> => {
-    try {
-      const sg = await suggestionsApi.dismiss(id);
-      setSuggestions((prev) => applySuggestion(prev, sg));
-    } catch (err) {
-      return `Couldn't dismiss it: ${errText(err)}`;
-    }
-  };
+  const handleDismissSuggestion = (id: string) => sayNotNow(id, showSuggestion);
   // 34h: the flow lives in mcp.ts (signInToServer), shared with the Connections row's "Sign in again".
   const handleSuggestionSignIn = async (serverId: string): Promise<SuggestionSignInResult> => {
     const result = await signInToServer(serverId);
     if (result === undefined) setNeedsSignIn((prev) => ({ ...prev, [serverId]: false }));
     return result;
   };
-  // 34i: the open chat shows an installed tool suggestion, so its card needs the server's real state.
-  const hasInstalledMcpCard = useMemo(() => chatHasInstalledServer(messages, suggestions), [messages, suggestions]);
-  // Once per opened chat, again when Settings closes, and after Install or a card sign-in. No polling.
+  // 34i: the open chat shows installed tool suggestions, so their cards need the servers' real state; also around an older
+  // message opened from search.
+  const cardsHere = historyWindow?.ctx === openCtx ? historyWindow.messages : messages;
+  const installedHere = useMemo(() => chatInstalledServers(cardsHere, suggestions), [cardsHere, suggestions]);
+  // Noted during render, before the read below, so that read is the newer one.
+  useMemo(() => noteInstalledServers(heardInstalledRef.current, installedHere, suggestions, () => ++serverSeqRef.current), [installedHere, suggestions]);
+  // Once per opened chat, again when Settings or the tools window closes, when a tool is installed here or in another window,
+  // and after a card sign-in. No polling.
   // A failed list keeps what the card had: an error never shows "Removed".
   useEffect(() => {
-    if (!hasInstalledMcpCard) return;
+    if (!installedHere) return;
     const seq = ++serverSeqRef.current;
     fetchServerStates(seq)
       .then((r) => setServerStates((prev) => (prev && prev.seq > r.seq ? prev : r)))
       .catch(() => {});
-  }, [hasInstalledMcpCard, openCtx, settingsClosedCount, needsSignIn]);
+  }, [installedHere, openCtx, settingsClosedCount, toolsRefresh, needsSignIn]);
   const renderMcpSuggestion = (msg: ChatMessage, meta: SuggestionMeta, flash: boolean) => {
     if (readOnlyChat && ['pending', 'installing'].includes(suggestionView(meta, suggestions[meta.suggestion_id]).status)) return closedAsk(msg, flash, msg.text);
     const live = suggestions[meta.suggestion_id];
@@ -3661,7 +3671,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
         kwantName={name ?? (msg.sender_id && msg.sender_id.length <= 20 ? msg.sender_id : chatTitle)}
         kwantId={owner}
         live={live}
-        serverState={serverId ? suggestionServerState(serverId, serverStates, needsSignIn[serverId], needsSignInSeq) : undefined}
+        serverState={serverId ? suggestionServerState(serverId, serverStates, needsSignIn[serverId], needsSignInSeq, heardInstalledRef.current.get(serverId)) : undefined}
         onInstall={handleInstallSuggestion}
         onDismiss={handleDismissSuggestion}
         onSignIn={handleSuggestionSignIn}
@@ -6346,6 +6356,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
           renderBotAction={renderBotAction}
           renderBotPlan={renderBotPlan}
           onOpenToolNote={openToolNote}
+          onOpenTeamRules={openTeamRules}
           onOpenConnections={openConnections}
           renderWatchReport={renderWatchReport}
           renderHire={renderHire}
@@ -6881,6 +6892,7 @@ export const SpaceApp: React.FC<SpaceAppProps> = ({
             setIsMcpOpen(false);
             setMcpStartAdding(false);
             setMcpStartWith(null);
+            setToolsRefresh((n) => n + 1);
             openConnections();
           }}
         />

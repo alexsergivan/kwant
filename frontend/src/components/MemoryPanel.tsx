@@ -20,6 +20,7 @@ import { LessonLine, missionsApi } from '../missions';
 import { isPhoneLayout } from '../layout';
 import { useAfterRender } from '../focusAfterRender';
 import { MemoryTidyCard } from './MemoryTidyCard';
+import { TeamRulesOnMemoryTab } from './TeamRules';
 
 const btnShape =
   'inline-flex items-center gap-1 px-2 py-1 rounded-md text-meta font-medium border transition-colors disabled:opacity-50';
@@ -316,7 +317,7 @@ export const MemoryPanel: React.FC<{
   kwantId: string;
   kwantName: string;
   onOpenTask?: (taskId: string) => void;
-  /** search-notes-and-files: scroll this note into view and highlight it once it has loaded. */
+  /** search-notes-and-files: scroll this note into view and highlight it once it has loaded. Also a team rule's id, from its line in the chat. */
   focusNoteId?: string | null;
   /** cb1b memory-tidy-card: the Truth Ledger at a dispute (Mission board on), and Settings at the tidy switch. */
   onOpenDispute?: (disputeId: string) => void;
@@ -437,6 +438,7 @@ export const MemoryPanel: React.FC<{
 
   return (
     <div className="space-y-3">
+      <TeamRulesOnMemoryTab kwantId={kwantId} kwantName={kwantName} focusRuleId={focusFromProps} />
       <p className="text-meta text-zinc-500 leading-relaxed">
         {notesOff ? (
           <>

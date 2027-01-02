@@ -144,10 +144,13 @@ export const telegramApi = {
   disconnect: () => call('DELETE', '', undefined, () => undefined),
 };
 
+/** The token itself is wrong. Any other answer means it couldn't be checked or saved. */
+export const tokenRefused = (e: unknown): boolean => e instanceof TelegramError && (e.code === 'token_rejected' || e.code === 'token_shape');
+
 /** The setup error line for a failed token check: our own words for the two the design draws, else the server's. */
 export function tokenErrorText(e: unknown): { text: string; net: boolean } {
   if (e instanceof TelegramError) {
-    if (e.code === 'token_rejected' || e.code === 'token_shape') return { text: COPY.rejected, net: false };
+    if (tokenRefused(e)) return { text: COPY.rejected, net: false };
     if (e.code === 'telegram_unreachable' || e.code === 'network') return { text: COPY.unreachable, net: true };
     // Not the token's fault: the field isn't marked wrong
     if (e.code === 'rate_limited' || e.code === 'telegram_error') return { text: e.message, net: true };

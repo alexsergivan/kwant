@@ -24,7 +24,7 @@ use kwnt::{
     server::{bot_budget, continuity, create_router, delegation::pause_release, engine_routes, scheduler, spend_stop, AppState},
     tools::ToolRunner,
 };
-use kwnt::server::{continuity::SelfScope, turns::Slot};
+use kwnt::server::{continuity::SelfScope, scheduler_heartbeat::Heartbeat, turns::Slot};
 use serde_json::{json, Value};
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -173,20 +173,24 @@ async fn wait_for<F: Future<Output = bool>>(what: &str, mut done: impl FnMut() -
     }
 }
 
+/// Whether a scheduler pass that started after `asked` is over. Its end must be later than its start:
+/// with both in the same millisecond, that end can be the pass before's, while this one has only begun.
+fn a_pass_is_over(heartbeat: &Heartbeat, asked: DateTime<Utc>) -> bool {
+    let time = |t: Option<String>| t.and_then(|t| DateTime::parse_from_rfc3339(&t).ok());
+    let s = heartbeat.status_at(Utc::now().timestamp_millis());
+    matches!((time(s.pass_started_at), time(s.last_tick_at)), (Some(started), Some(ended)) if started > asked && ended > started)
+}
+
 impl Env {
     /// One whole scheduler pass that started after this call.
     async fn pass(&self) {
         let asked = Utc::now();
-        let time = |t: Option<String>| t.and_then(|t| DateTime::parse_from_rfc3339(&t).ok());
         wait_for("a scheduler pass", || async {
-            let s = self.state.scheduler_heartbeat.status_at(Utc::now().timestamp_millis());
-            match (time(s.pass_started_at), time(s.last_tick_at)) {
-                (Some(started), Some(ended)) if started > asked && ended >= started => true,
-                _ => {
-                    self.state.scheduler_wake.notify_one();
-                    false
-                }
+            let over = a_pass_is_over(&self.state.scheduler_heartbeat, asked);
+            if !over {
+                self.state.scheduler_wake.notify_one();
             }
+            over
         })
         .await;
     }
@@ -318,9 +322,14 @@ impl Env {
         assert_eq!(self.on_cards(&self.ann, "parked_for").await, [Value::Null]);
     }
 
+    /// The kept messages are 24 hours old.
+    async fn a_day_passes(&self) {
+        self.set_time("UPDATE parked_turns SET retry_at = ?", Utc::now() - Span::minutes(1)).await;
+    }
+
     /// The kept messages are 24 hours old, and kwant looks at them.
     async fn a_day_later(&self) {
-        self.set_time("UPDATE parked_turns SET retry_at = ?", Utc::now() - Span::minutes(1)).await;
+        self.a_day_passes().await;
         self.pass().await;
         assert_eq!(self.cards().await, [Value::Null], "the card offers Send again");
     }
@@ -989,4 +998,56 @@ async fn a_message_too_old_in_a_moved_space_asks_nothing() {
     env.state.db.set_space_moved(&SpaceId::default_space(), "http://127.0.0.1:9", "spc_there").await.unwrap();
     env.a_day_later().await;
     assert!(env.needs_you().await.is_empty());
+}
+
+/// The pass can't tell yet whether the next message gets an answer. It is refused too, so the first
+/// one waits on with it, and nothing is lost.
+#[tokio::test]
+async fn a_day_old_message_waits_while_the_next_ones_turn_runs() {
+    let mut env = setup("out", true).await;
+    env.write("The BLUE list.").await;
+    env.stop_scheduler().await;
+    env.a_day_passes().await;
+    env.sign_in_as("expired").await;
+    env.hold_turns();
+    let body = json!({"kwant_id": env.ann, "prompt": "The GREEN list.", "sender_id": "user"});
+    ok(&env.app, "POST", "/api/chat/send", Some(body)).await;
+    env.a_turn_is_held().await;
+    env.start_scheduler();
+    env.pass().await;
+    assert_eq!(env.cards().await, ["waiting"], "not given up without a word");
+    env.let_go();
+    env.idle(&env.ann).await;
+    env.assert_both_wait_for_one_answer(&env.ann, "The BLUE list.", "The GREEN list.").await;
+    assert!(env.needs_you().await.is_empty());
+}
+
+/// A database that can't be read for one pass decides nothing: the next pass asks, once.
+#[tokio::test]
+async fn a_day_old_message_asks_once_the_database_can_be_read_again() {
+    let env = setup("out", true).await;
+    env.write("The BLUE list.").await;
+    env.state.db.exec_raw_for_test("ALTER TABLE spaces RENAME COLUMN moved_to TO moved_to_gone").await.unwrap();
+    env.a_day_passes().await;
+    env.pass().await;
+    assert_eq!(env.cards().await, ["waiting"], "not given up without a word");
+    assert!(env.needs_you().await.is_empty());
+    env.state.db.exec_raw_for_test("ALTER TABLE spaces RENAME COLUMN moved_to_gone TO moved_to").await.unwrap();
+    env.pass().await;
+    assert_eq!(env.cards().await, [Value::Null], "the card offers Send again");
+    env.pass().await;
+    assert_eq!(env.needs_you().await.len(), 1, "it asks once");
+}
+
+/// These tests read what a pass did once it is over. One that began in the millisecond in which the
+/// pass before ended isn't over: a card can have changed while Needs you doesn't ask yet.
+#[test]
+fn a_pass_that_began_as_the_one_before_ended_is_not_over() {
+    let asked = DateTime::from_timestamp_millis(1_700_000_000_000).unwrap();
+    let ms = asked.timestamp_millis();
+    let heartbeat = Heartbeat::default();
+    heartbeat.set_for_tests(ms - 9, ms + 5, ms + 5);
+    assert!(!a_pass_is_over(&heartbeat, asked), "that end is the pass before's");
+    heartbeat.set_for_tests(ms - 9, ms + 5, ms + 6);
+    assert!(a_pass_is_over(&heartbeat, asked));
 }

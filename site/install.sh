@@ -249,6 +249,8 @@ Restart=on-failure
 RestartSec=5
 # Stop and restart only kwnt itself: programs a bot left running in the background keep running
 KillMode=process
+# When memory runs out and the system ends a program a bot started, kwnt itself keeps running
+OOMPolicy=continue
 
 [Install]
 WantedBy=default.target

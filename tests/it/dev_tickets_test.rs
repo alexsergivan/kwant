@@ -490,6 +490,35 @@ async fn the_person_answers_on_the_card_and_edits_the_brief() {
     assert_eq!(hooks::work_seam(st, sp, "TRAIL-999").await, hooks::WorkSeam::default(), "no brief, no work");
 }
 
+/// A bot's message in the brief's chat answers none of its questions: the brief waits on. The person's does.
+#[tokio::test]
+async fn a_bots_message_in_the_briefs_chat_answers_nothing() {
+    let q = json!({"text": "Should the export be CSV or XLSX?", "choices": ["CSV", "XLSX"], "default": "CSV",
+                   "default_reason": "the ticket says CSV", "why_blocks": "the file format changes the code and its tests",
+                   "conflict_sources": ["ticket", "comment:20001"]});
+    let args = brief_args("Export all orders", &["Orders download as a file"], json!({"questions": [q]}));
+    let w = world("Posts", fixture("", &call_tool_marker("submit_brief", args), ""), false).await;
+    w.start("TRAIL-102").await;
+    let b = w.state_is("TRAIL-102", &["needs_answer", "failed", "working"]).await;
+    assert_eq!(b["state"], "needs_answer", "{b}");
+    let card = b["brief"]["questions"][0]["card_id"].as_str().unwrap().to_string();
+    let chat = b["thread_id"].as_str().expect("the brief's chat").to_string();
+    let scope = kwnt::server::continuity::SelfScope { kwant_id: w.env.b.clone(), kwant_name: "B".into(), ..Default::default() };
+    w.env.state.self_tools.lock().await.insert("brief-token".into(), scope);
+    let body = json!({"thread_id": chat, "prompt": "XLSX", "sender_id": "user"});
+
+    let (s, v) = call_with(&w.env.app, "POST", "/api/chat/send", Some(body.clone()), &[("authorization", "Bearer brief-token")]).await;
+    assert_eq!(s.as_u16(), 200, "{v}");
+    assert_ne!(v["status"], "answered", "{v}");
+    assert_eq!(w.brief("TRAIL-102").await["state"], "needs_answer");
+    assert_eq!(w.env.state.db.get_question(&card).await.unwrap().unwrap().status, "open");
+
+    let (s, v) = call(&w.env.app, "POST", "/api/chat/send", Some(body)).await;
+    assert_eq!((s.as_u16(), v["status"].as_str()), (200, Some("answered")), "{v}");
+    let b = w.state_is("TRAIL-102", &["working", "failed"]).await;
+    assert_eq!((b["state"].as_str(), b["brief"]["questions"][0]["answer"]["value"].as_str()), (Some("working"), Some("XLSX")), "{b}");
+}
+
 /// J13 (0.9.5): Dev mode has no daily model call cap unless KWANT_DEV_CALL_CAP sets one, so a
 /// space that already made more than the old 30 calls today still gets its brief.
 #[tokio::test]

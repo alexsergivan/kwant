@@ -31,7 +31,7 @@ test('the mark: only while much less is in view than the window is high, with ev
     trackAppHeight(w.win);
     return w.mark();
   };
-  for (const [view, mark] of [[300, '460 600 761'], [459, '460 600 761'], [460, '600 761'], [599, '600 761'], [600, '761'], [731, '761'], [761, '']])
+  for (const [view, mark] of [[300, '400 460 600 761'], [399, '400 460 600 761'], [400, '460 600 761'], [459, '460 600 761'], [460, '600 761'], [599, '600 761'], [600, '761'], [731, '761'], [761, '']])
     assert.equal(marked(900, view), mark, `${view} of 900 px`);
   assert.equal(marked(667, 667), null, 'no keyboard');
   assert.equal(marked(667, 547), '600 761', '120 px less is a keyboard');
@@ -46,7 +46,7 @@ test('the mark follows the keyboard and the window, and its listeners go', async
   const stop = trackAppHeight(w.win);
   w.win.visualViewport.height = 360;
   w.heardVv.get('resize')();
-  assert.equal(w.mark(), '460 600 761');
+  assert.equal(w.mark(), '400 460 600 761');
   // The window's own height can change second, with nothing more from the visual viewport.
   w.win.innerHeight = 360;
   w.heard.get('resize')();
@@ -62,8 +62,8 @@ test('no height query is written by hand: the low windows are variants (tailwind
       .filter((line) => /\((?:max|min)-height\s*:/.test(line))
       .map((line) => `${f.replaceAll('\\', '/')}: ${line.trim()}`));
   assert.deepEqual(found, [
-    // One use, beside the keyboard's own flag, which knows an iPhone's keyboard.
-    "layout.ts: export const LOW_QUERY = '(max-height: 399.98px)';",
+    // Asked together with the mark (useLowView in useMedia.ts).
+    'layout.ts: export const LOW_QUERY = `(max-height: ${LOW_HEIGHTS.chat - 0.02}px)`;',
     // How tall the window is, for the mark itself.
     'pwa.ts: if (win.matchMedia?.(`(min-height: ${height + KEYBOARD_TAKES}px)`).matches)',
     // The plugins sheet, which has no box to type in beside what it shortens.
@@ -73,10 +73,14 @@ test('no height query is written by hand: the low windows are variants (tailwind
 
 const at = (sec) => new Date(NOW - sec * 1000).toISOString();
 const LONG = 'cp art/signs/open.png build/signs/open.png && cp art/signs/shut.png build/signs/shut.png && ls -la build/signs && rm -r art/old && cp art/map/north.png build/map/north.png && cp art/map/south.png build/map/south.png';
+// The server sends the bot's folder with a command, so a real card has "Show details" under it.
+const FOLDER = { cwd: '/home/sam/kwnt/spaces/home/bots/gameart' };
 const COMMANDS = {
-  'a plain command': ['ls art/signs'],
-  'a git push grant': ['git push origin signs', { grant: { kind: 'program', target: 'git push', label: 'running `git push`' } }],
-  'a long command': [LONG],
+  'a plain command': ['ls art/signs', FOLDER],
+  'a plain command without a folder': ['ls art/signs'],
+  'a git push grant': ['git push origin signs', { ...FOLDER, grant: { kind: 'program', target: 'git push', label: 'running `git push`' } }],
+  'a long command': [LONG, FOLDER],
+  'a payment with a long command': [LONG, { ...FOLDER, payment_reason: 'a request that writes to api.stripe.com, a payment service' }],
 };
 const world = (kind) => {
   const [command, more = {}] = COMMANDS[kind];
@@ -138,10 +142,12 @@ describe('in a real browser', { skip, concurrency: 3 }, () => {
   // [window, what stays in view, the command, the mark]
   for (const [width, full, view, kind, marked] of [
     // The window itself is 460 px or more here, what is in view is not.
-    [320, 568, 300, 'a plain command', '460 600 761'],
-    [375, 667, 360, 'a long command', '460 600 761'],
+    [320, 568, 300, 'a plain command', '400 460 600 761'],
+    [375, 667, 360, 'a long command', '400 460 600 761'],
     [375, 667, 420, 'a git push grant', '460 600 761'],
     [393, 852, 460, 'a plain command', '600 761'],
+    [375, 667, 420, 'a plain command without a folder', '460 600 761'],
+    [393, 852, 540, 'a payment with a long command', '600 761'],
     [393, 852, 540, 'a git push grant', '600 761'],
     // An 852 px window is over 760: only the mark can bring the edge of a cut command.
     [393, 852, 700, 'a long command', '761'],

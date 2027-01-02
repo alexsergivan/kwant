@@ -39,6 +39,7 @@ import {
   ConnectionsError,
   ConnectionsList,
   DirectoryEntry,
+  composioAlreadyAdded,
   connectionsApi,
 } from '../connections';
 import { APP_TILES, appInitials, listNames } from '../appsAccounts';
@@ -287,7 +288,14 @@ const openKeyPage = (url: string) => window.open(url, '_blank', 'noopener,norefe
 
 // ── The key field (§2, and Replace key for a refused saved key) ──────────────────────────────
 
-export type KeyPhase = { s: 'idle' } | { s: 'checking' } | { s: 'refused'; text: string } | { s: 'down'; text: string };
+export type KeyPhase = { s: 'idle' } | { s: 'checking' } | { s: 'refused' | 'added' | 'down'; text: string };
+
+/** After a failed send: the key is wrong, Composio was added already (not the key's fault), or nobody looked at the key. */
+export const keyPhaseOf = (e: unknown): KeyPhase => {
+  const text = e instanceof Error ? e.message : 'Something went wrong.';
+  const answered = e instanceof ConnectionsError && (e.status === 409 || e.status === 400);
+  return { s: !answered ? 'down' : composioAlreadyAdded(e) ? 'added' : 'refused', text };
+};
 
 export interface KeyFieldProps {
   id: string;
@@ -312,7 +320,7 @@ export const KeyField: React.FC<KeyFieldProps> = ({ id, app, replace, keyUrl, ph
   const [value, setValue] = useState('');
   const [shown, setShown] = useState(false);
   const checking = phase.s === 'checking';
-  const err = phase.s === 'refused' || phase.s === 'down' ? phase : null;
+  const err = 'text' in phase ? phase : null;
   const label = o.label ?? (replace ? 'New Composio API key' : 'Your Composio API key');
   const action = o.action ?? (replace ? 'Save key' : app ? `Connect ${app.name}` : 'Add Composio');
   return (
@@ -393,11 +401,11 @@ export const KeyField: React.FC<KeyFieldProps> = ({ id, app, replace, keyUrl, ph
                 Open your API keys <ExternalLink size={12} aria-hidden="true" />
                 <span className="sr-only"> (opens a new tab)</span>
               </button>
-            ) : (
+            ) : err.s === 'down' ? (
               <button type="button" className={linkBtn} onClick={() => value.trim() && onSubmit(value)}>
                 <RefreshCw size={12} aria-hidden="true" /> Try again
               </button>
-            )}
+            ) : null}
           </span>
         </div>
       )}
@@ -674,9 +682,7 @@ export const FindTool: React.FC<FindToolProps> = (p) => {
     } catch (e) {
       tab?.close();
       if (!alive.current) return;
-      const text = e instanceof Error ? e.message : 'Something went wrong.';
-      const refused = e instanceof ConnectionsError && (e.status === 409 || e.status === 400);
-      setKeyPhase(refused ? { s: 'refused', text } : { s: 'down', text });
+      setKeyPhase(keyPhaseOf(e));
       focusAfterRender(() => keyRef.current);
       return;
     }

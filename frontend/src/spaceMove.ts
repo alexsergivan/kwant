@@ -221,6 +221,9 @@ export interface MoveWords {
   space: string;
 }
 
+/** The link itself is wrong, not the adding of it: only then its field is marked. */
+export const isLinkMistake = (e: unknown) => e instanceof MoveError && ['bad_link', 'unreachable', 'not_kwant', 'link_used', 'link_wrong'].includes(e.code);
+
 /** Copy for one of `preview.problems` (step 1, inline; Continue stays off). */
 export function problemCopy(p: MoveProblem, w: MoveWords): string {
   switch (p.code) {

@@ -22,6 +22,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use uuid::Uuid;
 
 /// Most entries one search shows the agent.
 const MAX_RESULTS: usize = 8;
@@ -83,6 +84,11 @@ fn inputs_json(plan: &InstallPlan) -> Value {
         .collect::<Vec<_>>())
 }
 
+/// The server a suggestion's reader may use: none while it is still being tested, when it can go again.
+fn installed_server(s: &McpSuggestion) -> Option<&str> {
+    s.server_id.as_deref().filter(|_| s.status == "installed")
+}
+
 /// The card's `meta`: everything the person needs to decide, never a secret value.
 fn card_meta(s: &McpSuggestion) -> Value {
     let plan = s.install_plan();
@@ -107,7 +113,7 @@ fn card_meta(s: &McpSuggestion) -> Value {
         "fixed_headers": p.map(|p| p.fixed_headers.keys().cloned().collect::<Vec<_>>()).unwrap_or_default(),
         "inputs": p.map(inputs_json).unwrap_or(json!([])),
         "status": s.status,
-        "server_id": s.server_id,
+        "server_id": installed_server(s),
         "last_error": s.last_error,
     })
 }
@@ -115,6 +121,7 @@ fn card_meta(s: &McpSuggestion) -> Value {
 /// The suggestion as the API returns it, with its card's fields.
 fn suggestion_json(s: &McpSuggestion) -> Value {
     let mut v = serde_json::to_value(s).unwrap_or(Value::Null);
+    v["server_id"] = json!(installed_server(s));
     v["card"] = card_meta(s);
     v
 }
@@ -416,6 +423,18 @@ fn error(status: StatusCode, message: impl Into<String>) -> Response {
     (status, Json(json!({ "error": message.into() }))).into_response()
 }
 
+/// An answer the person reads on the card when pressing the button again can't help: the card then
+/// doesn't offer another try.
+fn final_error(status: StatusCode, message: &str) -> Response {
+    (status, Json(json!({ "error": message, "retry": false }))).into_response()
+}
+
+/// The suggesting bot was deleted. That deletes its suggestions too, and nothing else does, so a card whose suggestion
+/// is gone gets this as well. Nothing is left to decide, not even "Not now": with `gone` the card closes.
+fn bot_gone(status: StatusCode) -> Response {
+    (status, Json(json!({ "error": "The bot that suggested this tool no longer exists.", "retry": false, "gone": true }))).into_response()
+}
+
 /// Agents' turn tokens (self tools, gateway, permission prompt) are bearer tokens that are not
 /// the API token: a request carrying one is an agent's, and agents may not install or dismiss.
 #[allow(clippy::result_large_err)]
@@ -439,17 +458,33 @@ pub(super) async fn calling_bot(state: &AppState, headers: &HeaderMap) -> Option
     None
 }
 
+/// What the request's `Authorization` headers present, for the checks that tell a bot's token from the
+/// person. A `Basic` login isn't there: it is the password of a proxy in front of kwant, which the
+/// person's browser sends along with every request, and never a bot's token.
+pub(super) fn presented_tokens(headers: &HeaderMap) -> Vec<&str> {
+    headers
+        .get_all(header::AUTHORIZATION)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .filter(|v| !is_basic_login(v))
+        .map(|v| v.strip_prefix("Bearer ").unwrap_or(v).trim())
+        .collect()
+}
+
+/// `Basic <login>` and nothing after it: a proxy may join several headers into one with commas, and
+/// then the rest still counts.
+fn is_basic_login(value: &str) -> bool {
+    let mut words = value.split_whitespace();
+    words.next().is_some_and(|scheme| scheme.eq_ignore_ascii_case("basic"))
+        && words.next().is_none_or(|login| login.chars().all(|c| c.is_ascii_alphanumeric() || "-._~+/=".contains(c)))
+        && words.next().is_none()
+}
+
 /// 403 `refusal` when the request carries an agent's turn token or any bearer that isn't the API
 /// token. A request with no token at all passes, as everywhere else (auth decides that).
 #[allow(clippy::result_large_err)]
 pub(super) async fn refuse_agent_tokens(state: &AppState, headers: &HeaderMap, refusal: &str) -> Result<(), Response> {
-    let presented: Vec<&str> = headers
-        .get_all(header::AUTHORIZATION)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .map(|v| v.strip_prefix("Bearer ").unwrap_or(v).trim())
-        .collect();
-    for token in presented {
+    for token in presented_tokens(headers) {
         let turn_token = state.self_tools.lock().await.contains_key(token) || state.mcp_sessions.lock().await.contains_key(token);
         if turn_token || !state.api_token.matches(token) {
             return Err(error(StatusCode::FORBIDDEN, refusal));
@@ -481,13 +516,25 @@ pub async fn list(State(state): State<AppState>, Scope(space): Scope, Query(q): 
 async fn load(state: &AppState, id: &str) -> Result<McpSuggestion, Response> {
     match state.db.get_mcp_suggestion(id).await {
         Ok(Some(s)) => Ok(s),
-        Ok(None) => Err(error(StatusCode::NOT_FOUND, "suggestion not found")),
+        Ok(None) => Err(bot_gone(StatusCode::NOT_FOUND)),
         Err(_) => Err(StatusCode::INTERNAL_SERVER_ERROR.into_response()),
     }
 }
 
+/// `s` was installed or put away meanwhile, say in another window. It comes with the answer, so the
+/// card can show how it is now instead of an error.
 fn not_pending(s: &McpSuggestion) -> Response {
-    error(StatusCode::CONFLICT, format!("this suggestion is {}", s.status))
+    let mut body = json!({ "suggestion": suggestion_json(s) });
+    let message = match s.status.as_str() {
+        "installed" => "This tool is already installed.",
+        "dismissed" => "You already said no to this tool.",
+        _ => "This tool is being installed right now.",
+    };
+    body["error"] = json!(message);
+    if matches!(s.status.as_str(), "installed" | "dismissed") {
+        body["retry"] = json!(false);
+    }
+    (StatusCode::CONFLICT, Json(body)).into_response()
 }
 
 #[derive(Deserialize, Default)]
@@ -531,6 +578,12 @@ pub(super) struct Installed {
     pub oauth_required: bool,
 }
 
+/// The suggestion a server is installed for: it is switched on for that suggestion's bot only.
+pub(super) struct ForSuggestion<'a> {
+    pub id: &'a str,
+    pub kwant_id: &'a str,
+}
+
 /// Why setting one up failed; `test` when it was created but didn't start (and was removed).
 pub(super) struct InstallFailed {
     pub status: StatusCode,
@@ -538,10 +591,27 @@ pub(super) struct InstallFailed {
     pub test: Option<Value>,
 }
 
+/// The server `plan` describes, or what is wrong with the plan: never something the person typed.
+fn planned_server(plan: &InstallPlan, name: String, env: BTreeMap<String, String>, headers: BTreeMap<String, String>) -> Result<McpServer, String> {
+    let input = McpServerInput {
+        name,
+        transport: plan.transport.clone(),
+        command: plan.command.clone(),
+        args: Some(plan.args.clone()),
+        url: plan.url.clone(),
+        env: Some(env),
+        headers: Some(headers),
+        enabled: Some(true),
+        timeout_secs: None,
+    };
+    mcp::build_server(input, None).map_err(|e| format!("This tool can't be set up: {e}."))
+}
+
 /// The shared core of installing a registry entry (a suggestion, or the person's pick from the
 /// directory): create the server from `plan` and the resolved values under a free name, test
 /// it, and keep it if it starts or only needs sign-in. A server that doesn't start is removed.
-/// `for_kwant` switches it on for that bot only; `None` adds it like any server the person adds.
+/// The server gets the id `server_id`, so the caller knows what to remove when this breaks off.
+/// `suggestion` switches it on for the suggesting bot only; `None` adds it like any server the person adds.
 /// `preferred_name` is the Name the person saw on the form (see `install_name`).
 /// Values are never logged.
 #[allow(clippy::too_many_arguments)]
@@ -553,29 +623,24 @@ pub(super) async fn create_and_test(
     plan: &InstallPlan,
     env: BTreeMap<String, String>,
     headers: BTreeMap<String, String>,
-    for_kwant: Option<&str>,
+    server_id: &str,
+    suggestion: Option<ForSuggestion<'_>>,
 ) -> Result<Installed, InstallFailed> {
     let failed = |status, error: String, test| InstallFailed { status, error, test };
     let taken: Vec<String> = state.db.list_mcp_servers(space).await.unwrap_or_default().into_iter().map(|s| s.name).collect();
-    let input = McpServerInput {
-        name: install_name(preferred_name, registry_name, &taken),
-        transport: plan.transport.clone(),
-        command: plan.command.clone(),
-        args: Some(plan.args.clone()),
-        url: plan.url.clone(),
-        env: Some(env),
-        headers: Some(headers),
-        enabled: Some(true),
-        timeout_secs: None,
-    };
-    let server = mcp::build_server(input, None).map_err(|e| failed(StatusCode::BAD_REQUEST, e, None))?;
-    let created = match for_kwant {
-        Some(kwant) => state.db.create_mcp_server_for_kwant(space, &server, kwant).await,
-        None => state.db.create_mcp_server(space, &server).await,
+    let name = install_name(preferred_name, registry_name, &taken);
+    let mut server = planned_server(plan, name, env, headers).map_err(|e| failed(StatusCode::BAD_REQUEST, e, None))?;
+    let created = match suggestion {
+        Some(s) => {
+            server.id = server_id.to_string();
+            state.db.create_mcp_server_for_kwant(space, &server, s.kwant_id, s.id).await
+        }
+        None => state.db.create_mcp_server_as(server_id, space, &server).await,
     };
     let created = created.map_err(|e| {
-        let (status, Json(body)) = db_err(e);
-        failed(status, body["error"].as_str().unwrap_or("database error").to_string(), None)
+        let (status, _) = db_err(e);
+        let msg = if status == StatusCode::CONFLICT { "Another tool with the same name was added just now." } else { "The tool couldn't be saved." };
+        failed(status, msg.into(), None)
     })?;
     let test = run_test(state, &created).await;
     let oauth_required = test["auth_required"] == json!(true);
@@ -591,6 +656,7 @@ pub(super) async fn create_and_test(
 /// The server is created from the stored plan only, switched on for the suggesting agent only,
 /// and tested. A failed test removes it again and the suggestion stays pending with the error;
 /// a server that needs sign-in is kept and answers `oauth_required: true`.
+/// The install finishes in a task of its own: closing the window ends this request, not the install.
 pub async fn install(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -613,7 +679,10 @@ pub async fn install(
         return r;
     }
     let Some(plan) = s.install_plan() else {
-        return error(StatusCode::INTERNAL_SERVER_ERROR, "the suggestion's install plan is unreadable");
+        return final_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "The saved steps for installing this tool can't be read. Press \"Not now\", then ask the bot to suggest it again.",
+        );
     };
     let (env, header_values) = match plan.resolve(&p.env, &p.headers) {
         Ok(v) => v,
@@ -621,69 +690,138 @@ pub async fn install(
     };
     match state.db.get_kwant(&s.kwant_id).await {
         Ok(Some(_)) => {}
-        Ok(None) => return error(StatusCode::CONFLICT, "the agent that suggested this server no longer exists"),
+        Ok(None) => return bot_gone(StatusCode::CONFLICT),
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
-    match state.db.claim_mcp_suggestion(&id).await {
-        Ok(true) => {}
-        Ok(false) => {
-            return match load(&state, &id).await {
-                Ok(now) => not_pending(&now),
-                Err(r) => r,
+    // Before the install starts, so it isn't kept as a failed try that a reload would offer again
+    if let Err(e) = planned_server(&plan, server_name_for(&s.registry_name), env.clone(), header_values.clone()) {
+        return final_error(StatusCode::BAD_REQUEST, &e);
+    }
+    let install = InstallTask { state, suggestion: s, server_id: Uuid::new_v4().to_string() };
+    tokio::spawn(install.claim_and_run(space, plan, env, header_values))
+        .await
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+/// One press of Install, from the claim to the answer. It runs in a task of its own, so it always reaches one of its
+/// ends: installed, or pending again with nothing left behind.
+#[derive(Clone)]
+struct InstallTask {
+    state: AppState,
+    /// As it was read before the claim.
+    suggestion: McpSuggestion,
+    /// The id the tool's server gets.
+    server_id: String,
+}
+
+impl InstallTask {
+    async fn claim_and_run(self, space: SpaceId, plan: InstallPlan, env: BTreeMap<String, String>, headers: BTreeMap<String, String>) -> Response {
+        let id = &self.suggestion.id;
+        match self.state.db.claim_mcp_suggestion(id).await {
+            Ok(true) => {}
+            Ok(false) => {
+                return match load(&self.state, id).await {
+                    Ok(now) => not_pending(&now),
+                    Err(r) => r,
+                }
             }
+            Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
         }
-        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        let work = self.clone();
+        self.answer_of(tokio::spawn(async move { work.run(&space, &plan, env, headers).await })).await
     }
 
-    let fail = |status: StatusCode, msg: String, test: Option<Value>| {
-        let state = state.clone();
-        let id = id.clone();
-        async move {
-            let _ = state.db.release_mcp_suggestion(&id, &msg).await;
-            let now = state.db.get_mcp_suggestion(&id).await.ok().flatten();
-            if let Some(now) = &now {
-                changed(&state, now).await;
-            }
-            let mut body = json!({ "error": msg, "suggestion": now.as_ref().map(suggestion_json) });
-            if let Some(t) = test {
-                body["test"] = t;
-            }
-            (status, Json(body)).into_response()
+    /// The answer of the install's work; when the work broke off, what is left of it is undone first.
+    async fn answer_of(&self, work: tokio::task::JoinHandle<Response>) -> Response {
+        if let Ok(answer) = work.await {
+            return answer;
         }
-    };
+        // Not the panic's own text: it could quote what the person typed
+        tracing::error!(suggestion_id = %self.suggestion.id, "suggested MCP server's install broke off");
+        match self.state.db.get_mcp_suggestion(&self.suggestion.id).await {
+            // Only what comes after the install broke off
+            Ok(Some(now)) if now.status == "installed" => {
+                changed(&self.state, &now).await;
+                not_pending(&now)
+            }
+            Ok(_) => self.not_saved().await,
+            Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        }
+    }
 
-    let done = match create_and_test(&state, &space, &s.registry_name, None, &plan, env, header_values, Some(&s.kwant_id)).await {
-        Ok(done) => done,
-        Err(InstallFailed { status, error, test }) => {
-            if test.is_some() {
-                tracing::info!(suggestion_id = %id, "suggested MCP server failed its test; removed");
+    async fn run(&self, space: &SpaceId, plan: &InstallPlan, env: BTreeMap<String, String>, headers: BTreeMap<String, String>) -> Response {
+        let (state, s) = (&self.state, &self.suggestion);
+        let suggestion = ForSuggestion { id: &s.id, kwant_id: &s.kwant_id };
+        let done = match create_and_test(state, space, &s.registry_name, None, plan, env, headers, &self.server_id, Some(suggestion)).await {
+            Ok(done) => done,
+            Err(InstallFailed { status, error, test }) => {
+                if test.is_some() {
+                    tracing::info!(suggestion_id = %s.id, "suggested MCP server failed its test; removed");
+                } else if matches!(state.db.get_mcp_suggestion(&s.id).await, Ok(None)) {
+                    // The bot was deleted before the server was saved
+                    return bot_gone(StatusCode::NOT_FOUND);
+                }
+                return self.failed(status, error, test).await;
             }
-            return fail(status, error, test).await;
+        };
+        let Installed { server: created, test, oauth_required } = done;
+        if !matches!(state.db.mark_mcp_suggestion_installed(&s.id, &created.id).await, Ok(true)) {
+            // The bot was deleted while its tool was being tested, or the database refused
+            return self.not_saved().await;
         }
-    };
-    let Installed { server: created, test, oauth_required } = done;
-    if state.db.mark_mcp_suggestion_installed(&id, &created.id).await.is_err() {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        let now = match load(state, &s.id).await {
+            Ok(s) => s,
+            Err(r) => return r,
+        };
+        changed(state, &now).await;
+        tracing::info!(suggestion_id = %s.id, server_id = %created.id, kwant_id = %now.kwant_id, "suggested MCP server installed");
+        if !oauth_required {
+            // 34g: nothing more to do before the bot can use it: its chat carries on now
+            carry_on_connected(state, &created.id).await;
+        }
+        let mut view = McpServerView::from(&created);
+        view.disabled_for_kwants = state.db.list_mcp_kwant_opt_outs(space).await.unwrap_or_default().remove(&created.id).unwrap_or_default();
+        Json(json!({
+            "suggestion": suggestion_json(&now),
+            "server": view,
+            "test": test,
+            "oauth_required": oauth_required,
+        }))
+        .into_response()
     }
-    let now = match load(&state, &id).await {
-        Ok(s) => s,
-        Err(r) => return r,
-    };
-    changed(&state, &now).await;
-    tracing::info!(suggestion_id = %id, server_id = %created.id, kwant_id = %now.kwant_id, "suggested MCP server installed");
-    if !oauth_required {
-        // 34g: nothing more to do before the bot can use it: its chat carries on now
-        carry_on_connected(&state, &created.id).await;
+
+    /// The install can't be kept: the tool goes again, with the key the person typed.
+    async fn not_saved(&self) -> Response {
+        let (state, id, server_id) = (&self.state, &self.suggestion.id, &self.server_id);
+        if let Err(e) = state.db.delete_mcp_server(server_id).await {
+            tracing::warn!(suggestion_id = %id, server_id = %server_id, error = %e, "suggested MCP server not installed, but not removed either");
+        }
+        match state.db.get_mcp_suggestion(id).await {
+            Ok(None) => bot_gone(StatusCode::NOT_FOUND),
+            _ => self.failed(StatusCode::INTERNAL_SERVER_ERROR, "The tool couldn't be saved.".into(), None).await,
+        }
     }
-    let mut view = McpServerView::from(&created);
-    view.disabled_for_kwants = state.db.list_mcp_kwant_opt_outs(&space).await.unwrap_or_default().remove(&created.id).unwrap_or_default();
-    Json(json!({
-        "suggestion": suggestion_json(&now),
-        "server": view,
-        "test": test,
-        "oauth_required": oauth_required,
-    }))
-    .into_response()
+
+    /// The suggestion is pending again, with why, and every window hears it. Not when a second kwant on the same folder
+    /// started and its install has the suggestion now: that one goes on, and the answer says how it is.
+    async fn failed(&self, status: StatusCode, msg: String, test: Option<Value>) -> Response {
+        let (state, id) = (&self.state, &self.suggestion.id);
+        if let Err(e) = state.db.release_mcp_suggestion(id, &self.server_id, &msg).await {
+            tracing::warn!(suggestion_id = %id, error = %e, "suggested MCP server not installed; its suggestion stays on installing until kwant restarts");
+        }
+        let now = state.db.get_mcp_suggestion(id).await.ok().flatten();
+        if let Some(now) = &now {
+            if now.server_id.as_ref().is_some_and(|other| *other != self.server_id) {
+                return not_pending(now);
+            }
+            changed(state, now).await;
+        }
+        let mut body = json!({ "error": msg, "suggestion": now.as_ref().map(suggestion_json) });
+        if let Some(t) = test {
+            body["test"] = t;
+        }
+        (status, Json(body)).into_response()
+    }
 }
 
 /// `POST /api/mcp/suggestions/:id/dismiss`: the person says no; nothing is installed.
@@ -691,13 +829,18 @@ pub async fn dismiss(State(state): State<AppState>, headers: HeaderMap, Path(id)
     if let Err(r) = refuse_agents(&state, &headers).await {
         return r;
     }
-    let s = match load(&state, &id).await {
-        Ok(s) => s,
-        Err(r) => return r,
-    };
+    if let Err(r) = load(&state, &id).await {
+        return r;
+    }
     match state.db.dismiss_mcp_suggestion(&id).await {
         Ok(true) => {}
-        Ok(false) => return not_pending(&s),
+        Ok(false) => {
+            // Read again: another window's answer can have come since
+            return match load(&state, &id).await {
+                Ok(now) => not_pending(&now),
+                Err(r) => r,
+            };
+        }
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
     let now = match load(&state, &id).await {
@@ -740,6 +883,43 @@ mod tests {
             timeout_secs: 30,
             created_at: None,
         }
+    }
+
+    /// An install whose work breaks off (a panic) leaves neither its tool nor a card that says it is being installed.
+    #[tokio::test]
+    async fn an_install_that_breaks_off_leaves_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = crate::config::Config { data_dir: tmp.path().to_path_buf(), ..Default::default() };
+        let state = AppState::new(
+            config.clone(),
+            crate::db::Database::init(tmp.path()).await.unwrap(),
+            crate::tools::ToolRunner::new(tmp.path().join("workspace")),
+            crate::broker::PermissionBroker::new(),
+            crate::router::LayaRouter::new(config.laya_url.clone()),
+        );
+        let space = SpaceId::default_space();
+        let kwant_id = state.db.list_kwants(&space).await.unwrap()[0].id.clone();
+        let new = NewMcpSuggestion { space_id: space.as_str().into(), kwant_id: kwant_id.clone(), registry_name: "a/one".into(), plan: "{}".into(), ..Default::default() };
+        let (suggestion, ..) = state.db.create_mcp_suggestion_with_card(&new, |_| None).await.unwrap();
+        let id = suggestion.id.clone();
+        assert!(state.db.claim_mcp_suggestion(&id).await.unwrap());
+        let task = InstallTask { state: state.clone(), suggestion, server_id: "srv-1".into() };
+        let server = McpServer { id: "srv-1".into(), ..server("npx", &["x"]) };
+        state.db.create_mcp_server_for_kwant(&space, &server, &kwant_id, &id).await.unwrap();
+
+        let answer = task.answer_of(tokio::spawn(async { panic!("broke off") })).await;
+        assert_eq!(answer.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let now = state.db.get_mcp_suggestion(&id).await.unwrap().unwrap();
+        assert_eq!((now.status.as_str(), now.server_id, now.last_error.as_deref()), ("pending", None, Some("The tool couldn't be saved.")));
+        assert!(state.db.list_mcp_servers(&space).await.unwrap().is_empty());
+
+        // After the tool was installed: it stays, and the answer says how it is
+        assert!(state.db.claim_mcp_suggestion(&id).await.unwrap());
+        state.db.create_mcp_server_for_kwant(&space, &server, &kwant_id, &id).await.unwrap();
+        assert!(state.db.mark_mcp_suggestion_installed(&id, "srv-1").await.unwrap());
+        let answer = task.answer_of(tokio::spawn(async { panic!("broke off") })).await;
+        assert_eq!(answer.status(), StatusCode::CONFLICT);
+        assert_eq!(state.db.list_mcp_servers(&space).await.unwrap().len(), 1);
     }
 
     #[test]

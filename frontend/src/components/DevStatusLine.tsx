@@ -66,11 +66,10 @@ export interface DevStatusLineProps {
 /** Where the Link form is open: a team row (`team:{id}`), the quiet no-repo line (`norepo`), or the single line (`line`). */
 type Linking = string | null;
 
-/** A refused or unknown repo reads as Mira's one error; anything else keeps the server's plain sentence. */
-const linkError = (e: unknown): string => {
-  if (e instanceof DevModeError && e.code && e.code !== 'bad_repo' && e.code !== 'no_branch') return e.message;
-  if (e instanceof DevModeError && !e.code && e.status === 0) return e.message;
-  return LINK_ERROR;
+/** A refused repo reads as Mira's one error, and only then is the field marked; anything else keeps its plain sentence. */
+const linkError = (e: unknown): LinkRefusal & { failed?: boolean } => {
+  if (e instanceof DevModeError && (e.code === 'bad_repo' || e.code === 'no_branch')) return { text: LINK_ERROR, connect: false };
+  return { text: e instanceof DevModeError ? e.message : 'Something went wrong. Try again.', connect: false, failed: true };
 };
 
 export const DevStatusLine: React.FC<DevStatusLineProps> = ({ spaceId, state, teams = [], onConnect = (anchor) => openGitHubConnect({ space: spaceId, anchor }), checked = null, checkedAt = null, save = devApi.linkRepo, remove = devApi.removeRepo }) => {
@@ -429,7 +428,7 @@ const LinkForm: React.FC<{
   const [picked, setPicked] = useState<DevTeamRef | null>(team ?? pick?.[0] ?? null);
   const [typed, setTyped] = useState('');
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<LinkRefusal | null>(null);
+  const [error, setError] = useState<(LinkRefusal & { failed?: boolean }) | null>(null);
   const submit = useRef<HTMLButtonElement>(null);
   const focusAfterRender = useFocusAfterRender();
   useEffect(() => first.current?.focus(), []);
@@ -449,6 +448,8 @@ const LinkForm: React.FC<{
   const ok = typed.trim() ? typedRepo(typed) : null;
   const typedErr = typed.trim() && !ok ? LINK_ERROR : null;
   const shown = error?.text ?? typedErr;
+  // Red only for the repo itself, not when saving failed or GitHub isn't connected yet.
+  const wrong = error ? !error.failed && !error.connect : !!typedErr;
   return (
     <form
       className="kw-dv-repo-form"
@@ -474,7 +475,7 @@ const LinkForm: React.FC<{
           },
           (err: unknown) => {
             setBusy(false);
-            setError({ text: linkError(err), connect: false });
+            setError(linkError(err));
           },
         );
       }}
@@ -516,7 +517,7 @@ const LinkForm: React.FC<{
           spellCheck={false}
           autoCapitalize="off"
           autoComplete="off"
-          aria-invalid={!!shown || undefined}
+          aria-invalid={wrong || undefined}
           aria-describedby={`${id}-help ${id}-err`}
           className="kw-dv-picker-input"
         />

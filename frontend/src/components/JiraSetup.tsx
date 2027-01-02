@@ -355,7 +355,8 @@ export const JiraSetupForm: React.FC<{
   const confToken = useRef('');
   const [hasToken, setHasToken] = useState(false);
   const [addrErr, setAddrErr] = useState<string | null>(null);
-  const [tokErr, setTokErr] = useState<string | null>(null);
+  // `wrong`: the token itself, not a check that didn't run.
+  const [tokErr, setTokErr] = useState<{ text: string; wrong: boolean } | null>(null);
   const [mailErr, setMailErr] = useState<string | null>(null);
   const [noProjects, setNoProjects] = useState(false);
   const [slowDown, setSlowDown] = useState<string | null>(null);
@@ -495,7 +496,7 @@ export const JiraSetupForm: React.FC<{
       return;
     }
     if (!token.current && !site) {
-      setTokErr(effKind === 'cloud' ? 'Paste the API token.' : 'Paste the personal access token.');
+      setTokErr({ text: effKind === 'cloud' ? 'Paste the API token.' : 'Paste the personal access token.', wrong: true });
       tokRef.current?.focus();
       return;
     }
@@ -506,7 +507,7 @@ export const JiraSetupForm: React.FC<{
       if (err) {
         if (err.field === 'address') setAddrErr(err.text);
         else if (err.field === 'email') setMailErr(err.text);
-        else setTokErr(err.text);
+        else setTokErr({ text: err.text, wrong: err.field === 'token' });
         return;
       }
       if (c.result === 'no_projects') {
@@ -528,7 +529,7 @@ export const JiraSetupForm: React.FC<{
         setSpaces(names.slice(0, 2).map((s) => s.key));
       }
     } catch (e) {
-      setTokErr(e instanceof Error ? e.message : 'The check didn’t run.');
+      setTokErr({ text: e instanceof Error ? e.message : 'The check didn’t run.', wrong: false });
     } finally {
       setChecking(false);
     }
@@ -655,7 +656,7 @@ export const JiraSetupForm: React.FC<{
         if (err) {
           setStage(1);
           if (err.field === 'address') setAddrErr(err.text);
-          else setTokErr(err.text);
+          else setTokErr({ text: err.text, wrong: err.field === 'token' });
         } else if (e.check.result === 'no_projects') {
           setStage(1);
           setNoProjects(true);
@@ -771,13 +772,13 @@ export const JiraSetupForm: React.FC<{
               placeholder={effKind === 'cloud' ? 'Paste the API token' : 'Paste the personal access token'}
               autoComplete="off"
               spellCheck={false}
-              aria-invalid={!!tokErr || undefined}
+              aria-invalid={tokErr?.wrong || undefined}
               aria-describedby={`${id}-tok-h`}
-              className={inp(!!tokErr)}
+              className={inp(!!tokErr?.wrong)}
               data-jira-token
             />
             {tokErr ? (
-              <Err id={`${id}-tok-h`}>{tokErr}</Err>
+              <Err id={`${id}-tok-h`}>{tokErr.text}</Err>
             ) : noProjects ? (
               <div id={`${id}-tok-h`} role="alert" className="mt-2 rounded-lg border border-warn/30 bg-warn/10 px-3 py-2" data-jira-no-projects>
                 <p className="text-meta leading-[18px] text-warn">{noProjectsText(email.trim() || null)}</p>
