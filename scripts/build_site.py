@@ -666,7 +666,7 @@ PERSONAS = {
         "crumb": "For business", "role": "architect", "demo": "b",
         "h1": "AI agents for your business. They draft; you send.",
         "lede": "A team for your shop, your clients or your bookings. Bots read new mail, draft the answers and route each "
-                "enquiry to the right place. Every reply waits for you, unsent.",
+                "enquiry to the right place. The ready-made teams leave sending to you.",
         "small": "Free and open source. One space per client or shop. Runs on your computer, Railway or your server.",
         "also": None,
         "still": ("thumb-v0102-online-shop-640.webp", "The Online shop pack: Orders, Reviews and Listings bots with their routines."),
@@ -683,20 +683,22 @@ PERSONAS = {
         "packs": "business", "packs_h": "Ready-made teams for your business.", "methods": False,
         "works_h": "It works with the tools you already use.",
         "works": [("Gmail or Outlook drafts", "Replies are saved in your mail app, still unsent."),
-                  ("Any mailbox, read-only", "Bots read new mail over IMAP. They can’t send from it."),
+                  ("Any mailbox, read-only", "Loose ends reads it over IMAP to find replies you owe and questions nobody "
+                   "answered. It never sends anything."),
                   ("Inbox", "What finished, what’s stuck and the one thing that waits for you."),
                   ("Routines", "Morning orders, new enquiries, a Friday wrap-up. Off until you turn them on."),
                   ("A space per client", "Each space has its own bots, chats, accounts and rules. Nothing leaks between them."),
                   ("A CRM", "The Sales pack skips companies you already have."),
                   ("On your phone", "Approve and answer from the phone’s browser. No app store."),
                   ("Telegram", "Get questions and approvals in a Telegram chat.")],
-        "safe_line": "Every business pack drafts and routes. Anything that reaches a customer, a client or a candidate "
-                     "waits for your OK.",
+        "safe_line": "Every business pack drafts and routes. Sending to a customer, a client or a candidate is left "
+                     "to you.",
         "safe_packs": ["online-shop", "agency", "local-services"],
         "safe_extra": "Payments always ask you, even behind a plain “Continue”.",
         "faq_h": "Business questions",
-        "faq": [("Does it send email for me?", "No. Bots draft replies and save them in Gmail or Outlook, unsent. You read "
-                 "them and press send."),
+        "faq": [("Does it send email for me?", "Not on its own. The ready-made teams are set up to draft, and you send. If "
+                 "you ask a bot to send from a connected Gmail or Outlook, it asks for your OK first, unless you chose "
+                 "“Always allow” or “Don’t ask”."),
                 ("Can it handle complaints or refunds?", "No. A complaint, a refund, a discount or a price change always comes to "
                  "you. The bot flags it and leaves it to you."),
                 ("Can I keep clients apart?", "Yes. Give each client or shop its own space, with its own bots, chats, accounts "
